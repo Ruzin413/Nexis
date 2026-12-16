@@ -2,6 +2,7 @@
 
 use rusqlite::params;
 
+use crate::paths::path_key;
 use crate::{Result, Store, map_sqlite};
 
 /// One file in the recent list.
@@ -21,9 +22,9 @@ impl Store {
     pub fn touch_recent_file(&mut self, path: &str, opened_at: i64) -> Result<()> {
         self.conn
             .execute(
-                "INSERT INTO recent_files (path, opened_at) VALUES (?1, ?2) \
-                 ON CONFLICT(path) DO UPDATE SET opened_at = excluded.opened_at",
-                params![path, opened_at],
+                "INSERT INTO recent_files (path_key, path, opened_at) VALUES (?1, ?2, ?3) \
+                 ON CONFLICT(path_key) DO UPDATE SET opened_at = excluded.opened_at",
+                params![path_key(path), path, opened_at],
             )
             .map_err(map_sqlite)?;
         Ok(())
@@ -57,8 +58,8 @@ impl Store {
         let changed = self
             .conn
             .execute(
-                "UPDATE recent_files SET pinned = ?2 WHERE path = ?1",
-                params![path, i64::from(pinned)],
+                "UPDATE recent_files SET pinned = ?2 WHERE path_key = ?1",
+                params![path_key(path), i64::from(pinned)],
             )
             .map_err(map_sqlite)?;
         Ok(changed > 0)
@@ -68,7 +69,10 @@ impl Store {
     pub fn remove_recent_file(&mut self, path: &str) -> Result<bool> {
         let removed = self
             .conn
-            .execute("DELETE FROM recent_files WHERE path = ?1", params![path])
+            .execute(
+                "DELETE FROM recent_files WHERE path_key = ?1",
+                params![path_key(path)],
+            )
             .map_err(map_sqlite)?;
         Ok(removed > 0)
     }

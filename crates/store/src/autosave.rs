@@ -6,6 +6,7 @@
 
 use rusqlite::{Row, params};
 
+use crate::paths::path_key;
 use crate::{Result, Store, StoreError, column, map_sqlite};
 
 /// Identifies the document a recovery copy belongs to.
@@ -34,10 +35,10 @@ impl DocId {
     }
 
     /// The row key. Windows paths that differ only in case are one file, so a
-    /// path key is folded to lower case; an unsaved id is kept exactly.
+    /// path key is case-folded; an unsaved id is kept exactly.
     fn key(&self) -> String {
         match self {
-            DocId::Path(path) => path.to_ascii_lowercase(),
+            DocId::Path(path) => path_key(path),
             DocId::Unsaved(id) => id.clone(),
         }
     }

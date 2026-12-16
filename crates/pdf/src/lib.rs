@@ -7,6 +7,7 @@
 pub mod export;
 pub mod file;
 pub mod object;
+mod sfnt;
 
 pub use export::{PdfExport, TextSpan};
 pub use object::Object;
@@ -16,6 +17,9 @@ pub use object::Object;
 pub enum Error {
     #[error("invalid font: {0}")]
     InvalidFont(String),
+    /// The font's licence bits (OS/2 `fsType`) do not allow embedding it.
+    #[error("the font's licence does not allow embedding it in a PDF: {0}")]
+    EmbeddingNotAllowed(String),
     #[error("font {0:?} was already added")]
     DuplicateFont(ed_render::FontId),
     #[error("font {0:?} has not been added")]

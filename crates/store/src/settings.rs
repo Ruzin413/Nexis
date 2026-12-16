@@ -5,8 +5,18 @@ use serde_json::Value;
 
 use crate::{Result, Store, StoreError, map_sqlite};
 
-/// Names that mark a key as holding a secret.
-const SECRET_MARKERS: [&str; 5] = ["api_key", "apikey", "token", "secret", "password"];
+/// Names that mark a key as holding a secret, compared after the key is
+/// lower-cased and stripped of everything but letters and digits, so that
+/// `api_key`, `Api-Key` and `apiKey` all match.
+const SECRET_MARKERS: [&str; 7] = [
+    "apikey",
+    "accesskey",
+    "privatekey",
+    "token",
+    "secret",
+    "password",
+    "passwd",
+];
 
 impl Store {
     /// Stores a JSON value under `key`, replacing any earlier value.
@@ -16,6 +26,7 @@ impl Store {
     /// not in this file.
     pub fn set_setting(&mut self, key: &str, value: &Value) -> Result<()> {
         refuse_secret_key(key)?;
+        refuse_secret_keys_inside(key, value)?;
         let text = serde_json::to_string(value)?;
         self.conn
             .execute(
@@ -55,11 +66,36 @@ impl Store {
 }
 
 /// `max_tokens` is the token budget of a request, which is an ordinary
-/// setting. Everything else that mentions a token does is a secret.
+/// setting. Everything else that mentions a token is a secret.
 fn refuse_secret_key(key: &str) -> Result<()> {
-    let scanned = key.to_lowercase().replace("max_tokens", "");
+    let scanned: String = key
+        .chars()
+        .filter(|c| c.is_alphanumeric())
+        .flat_map(char::to_lowercase)
+        .collect();
+    let scanned = scanned.replace("maxtokens", "");
     if SECRET_MARKERS.iter().any(|marker| scanned.contains(marker)) {
         return Err(StoreError::SecretKey(key.to_owned()));
+    }
+    Ok(())
+}
+
+/// A secret can hide one level down too: `{"provider": {"api_key": ...}}`.
+fn refuse_secret_keys_inside(path: &str, value: &Value) -> Result<()> {
+    match value {
+        Value::Object(map) => {
+            for (key, inner) in map {
+                let inner_path = format!("{path}.{key}");
+                refuse_secret_key(key).map_err(|_| StoreError::SecretKey(inner_path.clone()))?;
+                refuse_secret_keys_inside(&inner_path, inner)?;
+            }
+        }
+        Value::Array(items) => {
+            for (index, inner) in items.iter().enumerate() {
+                refuse_secret_keys_inside(&format!("{path}[{index}]"), inner)?;
+            }
+        }
+        _ => {}
     }
     Ok(())
 }

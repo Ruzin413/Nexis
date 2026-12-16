@@ -86,9 +86,25 @@ impl PdfFile {
             out.extend_from_slice(info.to_string().as_bytes());
             out.extend_from_slice(b" 0 R");
         }
+        // PDF 32000-1 14.4: both parts are equal for a file that was never
+        // updated. They come from the file's own bytes, so the same document
+        // always gets the same identifier.
+        let id = Object::HexString(content_hash(&out).to_vec());
+        out.extend_from_slice(b" /ID ");
+        write_object(&Object::Array(vec![id.clone(), id]), &mut out)?;
         out.extend_from_slice(b" >>\nstartxref\n");
         out.extend_from_slice(xref_offset.to_string().as_bytes());
         out.extend_from_slice(b"\n%%EOF\n");
         Ok(out)
     }
+}
+
+/// 128-bit FNV-1a.
+fn content_hash(bytes: &[u8]) -> [u8; 16] {
+    const OFFSET: u128 = 0x6c62_272e_07bb_0142_62b8_2175_6295_c58d;
+    const PRIME: u128 = 0x0000_0000_0100_0000_0000_0000_0000_013B;
+    let hash = bytes.iter().fold(OFFSET, |hash, &byte| {
+        (hash ^ u128::from(byte)).wrapping_mul(PRIME)
+    });
+    hash.to_be_bytes()
 }

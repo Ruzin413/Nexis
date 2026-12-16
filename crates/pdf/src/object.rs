@@ -120,8 +120,7 @@ pub fn write_name(name: &str, out: &mut Vec<u8>) {
     out.push(b'/');
     for &byte in name.as_bytes() {
         let escape = byte == b'#'
-            || byte < 0x21
-            || byte > 0x7E
+            || !(0x21..=0x7E).contains(&byte)
             || matches!(
                 byte,
                 b'(' | b')' | b'<' | b'>' | b'[' | b']' | b'{' | b'}' | b'/' | b'%'

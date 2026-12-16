@@ -15,12 +15,13 @@
 mod autosave;
 mod chat;
 mod error;
+mod paths;
 mod recent;
 mod schema;
 mod settings;
 
 use std::path::Path;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use rusqlite::{Connection, ErrorCode};
 
@@ -30,7 +31,7 @@ pub use error::StoreError;
 pub use recent::RecentFile;
 
 /// The schema version this build writes into `PRAGMA user_version`.
-pub const SCHEMA_VERSION: i64 = 2;
+pub const SCHEMA_VERSION: i64 = 3;
 
 /// How long a writer waits for another connection to release the lock.
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
@@ -63,22 +64,17 @@ impl Store {
     fn configure(mut conn: Connection) -> Result<Store> {
         conn.busy_timeout(BUSY_TIMEOUT).map_err(map_sqlite)?;
 
-        // Read the version first: a file we cannot read, or one from a newer
-        // build, must be rejected before anything writes to it.
-        let found = read_schema_version(&conn)?;
-        if found > SCHEMA_VERSION {
-            return Err(StoreError::NewerSchema {
-                found,
-                supported: SCHEMA_VERSION,
-            });
-        }
+        // Everything up to the migration only reads: a file we cannot read,
+        // one from a newer build or one with damaged pages must be refused
+        // before anything writes to it.
+        check_schema_version(read_schema_version(&conn)?)?;
+        check_integrity(&conn)?;
 
         conn.pragma_update(None, "foreign_keys", "ON")
             .map_err(map_sqlite)?;
-        conn.pragma_update(None, "journal_mode", "WAL")
-            .map_err(map_sqlite)?;
+        use_write_ahead_log(&conn)?;
 
-        schema::migrate(&mut conn, found)?;
+        schema::migrate(&mut conn)?;
 
         Ok(Store { conn })
     }
@@ -92,6 +88,52 @@ impl Store {
 fn read_schema_version(conn: &Connection) -> Result<i64> {
     conn.pragma_query_one::<i64>(None, "user_version")
         .map_err(map_sqlite)
+}
+
+pub(crate) fn check_schema_version(found: i64) -> Result<()> {
+    if found > SCHEMA_VERSION {
+        return Err(StoreError::NewerSchema {
+            found,
+            supported: SCHEMA_VERSION,
+        });
+    }
+    if found < 0 {
+        return Err(StoreError::Corrupt(format!("schema version {found}")));
+    }
+    Ok(())
+}
+
+/// Switches the file to write-ahead logging. SQLite does not wait for the
+/// busy timeout here, so when another connection is opening the same new file
+/// at this moment the switch is retried until [`BUSY_TIMEOUT`] runs out.
+fn use_write_ahead_log(conn: &Connection) -> Result<()> {
+    let deadline = Instant::now() + BUSY_TIMEOUT;
+    loop {
+        match conn.pragma_update(None, "journal_mode", "WAL") {
+            Ok(()) => return Ok(()),
+            Err(rusqlite::Error::SqliteFailure(inner, _))
+                if inner.code == ErrorCode::DatabaseBusy && Instant::now() < deadline =>
+            {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            Err(error) => return Err(map_sqlite(error)),
+        }
+    }
+}
+
+/// Reads every page once. A damaged file fails here instead of half way
+/// through some later query.
+fn check_integrity(conn: &Connection) -> Result<()> {
+    let mut stmt = conn.prepare("PRAGMA quick_check").map_err(map_sqlite)?;
+    let problems = stmt
+        .query_map([], |row| row.get::<_, String>(0))
+        .map_err(map_sqlite)?
+        .collect::<rusqlite::Result<Vec<String>>>()
+        .map_err(map_sqlite)?;
+    if problems.len() == 1 && problems[0] == "ok" {
+        return Ok(());
+    }
+    Err(StoreError::Corrupt(problems.join("; ")))
 }
 
 /// Keeps the detail of a SQLite error, but reports a damaged file as damage

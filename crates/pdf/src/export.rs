@@ -11,6 +11,11 @@ use skrifa::{Font, GlyphId};
 use crate::Error;
 use crate::file::PdfFile;
 use crate::object::{Object, Stream, format_real_places};
+use crate::sfnt::FontProgram;
+
+/// The longest text a ToUnicode `bfchar` entry may hold: 512 bytes of
+/// UTF-16BE. Longer text goes into `/ActualText` instead.
+const MAX_CMAP_UNITS: usize = 256;
 
 /// Source text for a group of glyphs in a display list.
 ///
@@ -32,7 +37,7 @@ impl TextSpan {
 }
 
 struct FontEntry {
-    data: Vec<u8>,
+    program: FontProgram,
     font: Font,
     glyph_count: u32,
     units_per_em: u16,
@@ -46,12 +51,16 @@ struct FontEntry {
     resource: String,
     used_glyphs: BTreeSet<u16>,
     to_unicode: BTreeMap<u16, String>,
+    /// For text without a span: the character each glyph draws by the font's
+    /// own cmap, the lowest one when several share a glyph.
+    cmap_text: BTreeMap<u16, char>,
 }
 
 impl FontEntry {
     fn parse(id: FontId, data: &[u8], resource: String) -> Result<Self, Error> {
         let font = Font::new(data.to_vec(), 0)
             .ok_or_else(|| Error::InvalidFont("not a supported font file".to_string()))?;
+        let program = FontProgram::parse(data)?;
         if font.tables().glyf().is_err() {
             return Err(Error::InvalidFont(
                 "font has no TrueType outlines".to_string(),
@@ -90,7 +99,9 @@ impl FontEntry {
             .italic_angle
             .map(|angle| angle.to_f64())
             .unwrap_or(0.0);
-        let mut flags = 32;
+        // Symbolic: the glyphs are reached by glyph number, not through a
+        // Latin encoding, and Devanagari is outside the standard Latin set.
+        let mut flags = 4;
         if style.is_fixed_pitch == Some(true) {
             flags |= 1;
         }
@@ -101,14 +112,25 @@ impl FontEntry {
             .names()
             .get(NameId::POSTSCRIPT_NAME)
             .and_then(|name| name.english_or_first())
-            .map(|localized| {
-                let encoded = localized.name();
-                encoded.chars().collect::<String>()
-            })
+            .map(|localized| postscript_safe(localized.name().chars()))
             .filter(|name| !name.is_empty())
             .unwrap_or_else(|| format!("Font{}", id.0));
+        let mut cmap_text = BTreeMap::new();
+        for (codepoint, glyph) in font.charmap().unicodes() {
+            let (Ok(gid), Some(ch)) = (u16::try_from(glyph.to_u32()), char::from_u32(codepoint))
+            else {
+                continue;
+            };
+            if ch.is_control() {
+                continue;
+            }
+            cmap_text
+                .entry(gid)
+                .and_modify(|seen: &mut char| *seen = (*seen).min(ch))
+                .or_insert(ch);
+        }
         Ok(Self {
-            data: data.to_vec(),
+            program,
             font,
             glyph_count,
             units_per_em: upem,
@@ -122,6 +144,7 @@ impl FontEntry {
             resource,
             used_glyphs: BTreeSet::new(),
             to_unicode: BTreeMap::new(),
+            cmap_text,
         })
     }
 }
@@ -217,8 +240,11 @@ impl PdfExport {
         let mut multi_starts: BTreeMap<usize, &TextSpan> = BTreeMap::new();
         let mut multi_ends: BTreeMap<usize, &TextSpan> = BTreeMap::new();
         let mut single_text: BTreeMap<usize, &str> = BTreeMap::new();
+        // Glyphs the caller said carry no text at all.
+        let mut silent: BTreeSet<usize> = BTreeSet::new();
         for span in &active {
             if span.text.is_empty() {
+                silent.extend(span.glyphs.clone());
                 continue;
             }
             if span.glyphs.len() == 1 {
@@ -233,7 +259,7 @@ impl PdfExport {
         let mut used_fonts = BTreeSet::new();
         let mut used_alphas = BTreeSet::new();
         let mut local_glyphs: BTreeMap<FontId, BTreeSet<u16>> = BTreeMap::new();
-        let mut local_unicode: BTreeMap<FontId, Vec<(u16, String)>> = BTreeMap::new();
+        let mut local_unicode: BTreeMap<FontId, BTreeMap<u16, String>> = BTreeMap::new();
 
         let mut flat = 0usize;
         for item in &display_list.items {
@@ -335,11 +361,45 @@ impl PdfExport {
                         let gid = glyph.id as u16;
                         used_fonts.insert(glyph.font);
                         local_glyphs.entry(glyph.font).or_default().insert(gid);
-                        if let Some(text) = single_text.get(&flat) {
-                            local_unicode
-                                .entry(glyph.font)
-                                .or_default()
-                                .push((gid, (*text).to_string()));
+
+                        // ToUnicode holds one text per glyph for the whole
+                        // file. The first text a glyph is seen with goes
+                        // there; a different or overlong one later is kept
+                        // with /ActualText around that glyph alone.
+                        let page_map = local_unicode.entry(glyph.font).or_default();
+                        let mapped = page_map
+                            .get(&gid)
+                            .or_else(|| entry.to_unicode.get(&gid))
+                            .cloned();
+                        let mut own_text = None;
+                        if let Some(&text) = single_text.get(&flat) {
+                            let fits = text.encode_utf16().count() <= MAX_CMAP_UNITS;
+                            match mapped {
+                                None if fits => {
+                                    page_map.insert(gid, text.to_string());
+                                }
+                                Some(known) if known == text => {}
+                                _ => own_text = Some(text),
+                            }
+                        } else if mapped.is_none()
+                            && !silent.contains(&flat)
+                            && let Some(&ch) = entry.cmap_text.get(&gid)
+                        {
+                            page_map.insert(gid, ch.to_string());
+                        }
+
+                        if let Some(text) = own_text {
+                            flush_run(
+                                &mut content,
+                                &self.fonts,
+                                &mut run_font,
+                                &mut run,
+                                style,
+                                &mut used_alphas,
+                            )?;
+                            content.extend_from_slice(b"/Span << /ActualText ");
+                            content.extend_from_slice(actual_text_hex(text).as_bytes());
+                            content.extend_from_slice(b" >> BDC\n");
                         }
 
                         if run_font != Some(glyph.font) {
@@ -358,6 +418,17 @@ impl PdfExport {
                             x: (origin_x + glyph_x) * scale,
                             y: height - (origin_y + glyph_y) * scale,
                         });
+                        if own_text.is_some() {
+                            flush_run(
+                                &mut content,
+                                &self.fonts,
+                                &mut run_font,
+                                &mut run,
+                                style,
+                                &mut used_alphas,
+                            )?;
+                            content.extend_from_slice(b"EMC\n");
+                        }
                         flat += 1;
                         if multi_ends.contains_key(&flat) {
                             flush_run(
@@ -616,13 +687,23 @@ struct EmbeddedFontRefs {
     type0: u32,
 }
 
-/// Embeds the whole TrueType file and builds the Type0/CIDFontType2 objects.
-/// Subsetting can replace this function's body later.
+/// Embeds the font program, a subset when the licence allows it, and builds
+/// the Type0/CIDFontType2 objects.
 fn embed_font(file: &mut PdfFile, entry: &FontEntry) -> Result<EmbeddedFontRefs, Error> {
-    let base_font = entry.postscript_name.clone();
+    let program = entry.program.build(&entry.used_glyphs);
+    // PDF 32000-1 9.6.4: a subset font's name starts with a six-letter tag.
+    let base_font = if entry.program.may_subset() {
+        format!(
+            "{}+{}",
+            subset_tag(&entry.postscript_name, &entry.used_glyphs),
+            entry.postscript_name
+        )
+    } else {
+        entry.postscript_name.clone()
+    };
     let font_file = Object::Stream(Stream::with_dict(
-        vec![("Length1".to_string(), Object::Int(entry.data.len() as i64))],
-        entry.data.clone(),
+        vec![("Length1".to_string(), Object::Int(program.len() as i64))],
+        program,
     ));
     let font_file_ref = file.add_object(font_file);
 
@@ -722,6 +803,33 @@ fn embed_font(file: &mut PdfFile, entry: &FontEntry) -> Result<EmbeddedFontRefs,
     Ok(EmbeddedFontRefs { type0: type0_ref })
 }
 
+/// Six capital letters that differ between subsets of different glyphs.
+fn subset_tag(name: &str, glyphs: &BTreeSet<u16>) -> String {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    let bytes = name
+        .bytes()
+        .chain(glyphs.iter().flat_map(|gid| gid.to_be_bytes()));
+    for byte in bytes {
+        hash = (hash ^ u64::from(byte)).wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    (0..6)
+        .map(|_| {
+            let letter = b'A' + (hash % 26) as u8;
+            hash /= 26;
+            char::from(letter)
+        })
+        .collect()
+}
+
+/// A PostScript font name may hold only printable ASCII without PDF
+/// delimiters, and a PDF name cannot hold a NUL byte at all.
+fn postscript_safe(chars: impl Iterator<Item = char>) -> String {
+    chars
+        .filter(|c| c.is_ascii_graphic() && !"()<>[]{}/%".contains(*c))
+        .take(63)
+        .collect()
+}
+
 fn glyph_width(font: &Font, units_per_em: u16, gid: u16) -> i64 {
     let advance = font
         .glyph_metrics()
@@ -753,4 +861,30 @@ fn build_to_unicode(map: &BTreeMap<u16, String>) -> String {
     }
     out.push_str("endcmap\nCMapName currentdict /CMap defineresource pop\nend\nend\n");
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn postscript_names_lose_characters_a_name_cannot_hold() {
+        assert_eq!(
+            postscript_safe("Noto Sans\0(Dev)/a%b".chars()),
+            "NotoSansDevab"
+        );
+        assert_eq!(postscript_safe("नमस्ते".chars()), "");
+        assert_eq!(postscript_safe("A".repeat(100).chars()).len(), 63);
+    }
+
+    #[test]
+    fn subset_tags_are_six_capitals_and_follow_the_glyphs() {
+        let one: BTreeSet<u16> = [1, 2, 3].into();
+        let other: BTreeSet<u16> = [1, 2, 4].into();
+        let tag = subset_tag("Font", &one);
+        assert_eq!(tag.len(), 6);
+        assert!(tag.chars().all(|c| c.is_ascii_uppercase()));
+        assert_eq!(tag, subset_tag("Font", &one));
+        assert_ne!(tag, subset_tag("Font", &other));
+    }
 }

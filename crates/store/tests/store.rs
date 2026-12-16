@@ -726,3 +726,330 @@ proptest! {
         }
     }
 }
+
+#[test]
+fn secret_keys_inside_nested_objects_are_refused() {
+    const SECRET_VALUE: &str = "sk-or-v1-NESTEDSECRET-0987654321";
+
+    let dir = TempDir::new("nested-secrets");
+    let path = dir.db();
+    {
+        let mut store = Store::open(&path).expect("open");
+
+        let refused = [
+            (
+                "ai",
+                json!({ "provider": { "name": "openrouter", "api_key": SECRET_VALUE } }),
+            ),
+            (
+                "ai",
+                json!({ "headers": [{ "Authorization-Token": SECRET_VALUE }] }),
+            ),
+            ("ai", json!({ "X-Api-Key": SECRET_VALUE })),
+            ("ai.x-api-key", json!(SECRET_VALUE)),
+            ("ai.Api Key", json!(SECRET_VALUE)),
+        ];
+        for (key, value) in refused {
+            let error = store
+                .set_setting(key, &value)
+                .expect_err("a secret inside the value must be refused");
+            assert!(
+                matches!(error, StoreError::SecretKey(_)),
+                "{key} {value} gave {error}"
+            );
+        }
+
+        let allowed = json!({ "max_tokens": 4096, "maxTokens": 1024, "temperature": 0.2 });
+        store
+            .set_setting("ai.request", &allowed)
+            .expect("token budgets are ordinary settings");
+        assert_eq!(store.get_setting("ai.request").expect("get"), Some(allowed));
+    }
+
+    let mut bytes = fs::read(&path).expect("read the store file");
+    if let Ok(log) = fs::read(dir.join("store.db-wal")) {
+        bytes.extend_from_slice(&log);
+    }
+    assert!(
+        !contains(&bytes, SECRET_VALUE.as_bytes()),
+        "the secret value reached the file"
+    );
+}
+
+#[test]
+fn recent_files_fold_case_beyond_ascii() {
+    let mut store = Store::in_memory().expect("in-memory store");
+    store
+        .touch_recent_file(r"C:\Ärzte\Überblick.docx", 100)
+        .expect("touch");
+    store
+        .touch_recent_file(r"c:\ärzte\ÜBERBLICK.DOCX", 200)
+        .expect("touch again");
+    store
+        .touch_recent_file(r"C:\दस्तावेज़\रिपोर्ट.xlsx", 300)
+        .expect("touch devanagari");
+    store
+        .touch_recent_file(r"c:\दस्तावेज़\रिपोर्ट.XLSX", 400)
+        .expect("touch devanagari again");
+    // Windows does not treat ß and SS as the same letter.
+    store
+        .touch_recent_file(r"C:\Straße.pdf", 500)
+        .expect("touch");
+    store
+        .touch_recent_file(r"C:\STRASSE.pdf", 600)
+        .expect("touch");
+
+    let files = store.list_recent_files(10).expect("list");
+    assert_eq!(
+        paths(&files),
+        [
+            r"C:\STRASSE.pdf",
+            r"C:\Straße.pdf",
+            r"C:\दस्तावेज़\रिपोर्ट.xlsx",
+            r"C:\Ärzte\Überblick.docx",
+        ]
+    );
+    assert_eq!(files[3].opened_at, 200);
+
+    assert!(
+        store
+            .set_recent_file_pinned(r"C:\ÄRZTE\überblick.docx", true)
+            .expect("pin")
+    );
+    assert!(store.list_recent_files(10).expect("list")[0].pinned);
+    assert!(
+        store
+            .remove_recent_file(r"c:\ärzte\überblick.docx")
+            .expect("remove")
+    );
+    assert_eq!(store.list_recent_files(10).expect("list").len(), 3);
+}
+
+#[test]
+fn recovery_copies_fold_case_beyond_ascii() {
+    let mut store = Store::in_memory().expect("in-memory store");
+    store
+        .save_recovery(&DocId::path(r"C:\Ärzte\Bericht.docx"), b"first", 1, None)
+        .expect("save");
+    store
+        .save_recovery(&DocId::path(r"c:\ärzte\bericht.docx"), b"second", 2, None)
+        .expect("save under another case");
+
+    let entries = store.list_recoveries().expect("list");
+    assert_eq!(entries.len(), 1, "one document, not two: {entries:?}");
+    let copy = store
+        .load_recovery(&DocId::path(r"C:\ÄRZTE\BERICHT.DOCX"))
+        .expect("load")
+        .expect("a copy");
+    assert_eq!(copy.bytes, b"second");
+}
+
+#[test]
+fn a_version_two_file_folds_its_paths_when_migrated() {
+    let dir = TempDir::new("migrate-paths");
+    let path = dir.db();
+    {
+        let conn = Connection::open(&path).expect("open a version 2 file");
+        conn.execute_batch(V1_SCHEMA).expect("version 1 schema");
+        conn.execute_batch(
+            "ALTER TABLE messages ADD COLUMN cost REAL NOT NULL DEFAULT 0;
+             CREATE INDEX messages_by_chat ON messages (chat_id, id);",
+        )
+        .expect("version 2 schema");
+        // NOCASE let these two in as different files.
+        conn.execute_batch(
+            "INSERT INTO recent_files (path, opened_at, pinned) VALUES ('C:\\Ärzte.docx', 100, 1);
+             INSERT INTO recent_files (path, opened_at, pinned) VALUES ('C:\\ärzte.docx', 200, 0);
+             INSERT INTO recent_files (path, opened_at, pinned) VALUES ('C:\\Plain.docx', 50, 0);
+             INSERT INTO autosave VALUES (0, 'c:\\Ärzte.docx', 'C:\\Ärzte.docx', X'6F6C64', 100, NULL);
+             INSERT INTO autosave VALUES (0, 'c:\\ärzte.docx', 'C:\\ärzte.docx', X'6E6577', 200, NULL);
+             INSERT INTO autosave VALUES (0, 'c:\\docs\\a.docx', 'C:\\Docs\\A.docx', X'61', 300, 7);
+             INSERT INTO autosave VALUES (1, 'Untitled 1', 'Untitled 1', X'75', 400, NULL);",
+        )
+        .expect("version 2 rows");
+        conn.pragma_update(None, "user_version", 2)
+            .expect("mark as version 2");
+    }
+
+    let mut store = Store::open(&path).expect("open the version 2 file");
+    assert_eq!(store.schema_version().expect("version"), SCHEMA_VERSION);
+
+    let files = store.list_recent_files(10).expect("list");
+    assert_eq!(paths(&files), [r"C:\ärzte.docx", r"C:\Plain.docx"]);
+    assert_eq!(files[0].opened_at, 200);
+    assert!(files[0].pinned, "the pin of the merged entry is kept");
+
+    assert_eq!(store.list_recoveries().expect("list").len(), 3);
+    let newest = store
+        .load_recovery(&DocId::path(r"C:\ÄRZTE.DOCX"))
+        .expect("load")
+        .expect("a copy");
+    assert_eq!(newest.bytes, b"new");
+    let plain = store
+        .load_recovery(&DocId::path(r"c:\DOCS\a.DOCX"))
+        .expect("load")
+        .expect("a copy");
+    assert_eq!(plain.bytes, b"a");
+    assert_eq!(plain.doc, DocId::path(r"C:\Docs\A.docx"));
+    assert_eq!(plain.file_modified_at, Some(7));
+    assert!(
+        store
+            .load_recovery(&DocId::unsaved("Untitled 1"))
+            .expect("load")
+            .is_some()
+    );
+
+    store
+        .touch_recent_file(r"c:\PLAIN.docx", 900)
+        .expect("touch after migration");
+    assert_eq!(store.list_recent_files(10).expect("list").len(), 2);
+}
+
+#[test]
+fn a_failed_migration_leaves_the_old_schema() {
+    let dir = TempDir::new("failed-migration");
+    let path = dir.db();
+    {
+        let conn = Connection::open(&path).expect("open a version 1 file");
+        conn.execute_batch(V1_SCHEMA).expect("version 1 schema");
+        // Version 2 creates this index, so its migration fails part way.
+        conn.execute_batch("CREATE INDEX messages_by_chat ON messages (chat_id);")
+            .expect("clashing index");
+        conn.pragma_update(None, "user_version", 1)
+            .expect("mark as version 1");
+    }
+
+    assert!(Store::open(&path).is_err(), "the migration must fail");
+
+    let conn = Connection::open(&path).expect("reopen with plain SQLite");
+    let version: i64 = conn
+        .pragma_query_value(None, "user_version", |row| row.get(0))
+        .expect("version");
+    assert_eq!(version, 1);
+    let has_cost: bool = conn
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('messages') WHERE name = 'cost')",
+            [],
+            |row| row.get(0),
+        )
+        .expect("columns");
+    assert!(!has_cost, "the first half of the migration was rolled back");
+}
+
+#[test]
+fn opening_one_new_file_from_several_threads_at_once_works() {
+    for round in 0..8 {
+        let dir = TempDir::new(&format!("concurrent-{round}"));
+        let path = dir.db();
+        let barrier = std::sync::Arc::new(std::sync::Barrier::new(4));
+        let handles: Vec<_> = (0..4)
+            .map(|thread| {
+                let path = path.clone();
+                let barrier = barrier.clone();
+                std::thread::spawn(move || {
+                    barrier.wait();
+                    let mut store = Store::open(&path)?;
+                    store.create_chat(&format!("chat {thread}"), None, thread)?;
+                    store.schema_version()
+                })
+            })
+            .collect();
+        for handle in handles {
+            let version = handle.join().expect("no panic").expect("open works");
+            assert_eq!(version, SCHEMA_VERSION);
+        }
+        let store = Store::open(&path).expect("open again");
+        assert_eq!(store.list_chats().expect("chats").len(), 4);
+    }
+}
+
+#[test]
+fn a_negative_schema_version_is_refused_and_left_alone() {
+    let dir = TempDir::new("negative");
+    let path = dir.db();
+    {
+        let conn = Connection::open(&path).expect("open");
+        conn.execute_batch("CREATE TABLE other (id INTEGER PRIMARY KEY);")
+            .expect("schema");
+        conn.pragma_update(None, "user_version", -1).expect("mark");
+    }
+    let before = fs::read(&path).expect("read before");
+    assert!(Store::open(&path).is_err());
+    assert_eq!(fs::read(&path).expect("read after"), before);
+}
+
+#[test]
+fn a_damaged_page_is_refused_and_left_alone() {
+    let dir = TempDir::new("damaged");
+    let path = dir.db();
+    {
+        let mut store = Store::open(&path).expect("open");
+        let chat = store.create_chat("chat", None, 1).expect("chat");
+        for index in 0..200 {
+            store
+                .append_message(chat, NewMessage::new(Role::User, "x".repeat(500), index))
+                .expect("append");
+        }
+    }
+    {
+        // Move everything from the log into the main file and leave WAL mode,
+        // so the damage below is the whole story.
+        let conn = Connection::open(&path).expect("plain open");
+        conn.pragma_update(None, "journal_mode", "DELETE")
+            .expect("leave WAL");
+    }
+    let mut bytes = fs::read(&path).expect("read");
+    let page_size = usize::from(u16::from_be_bytes([bytes[16], bytes[17]]));
+    assert!(bytes.len() > page_size * 6);
+    for byte in &mut bytes[page_size * 4..page_size * 5] {
+        *byte = 0xA5;
+    }
+    fs::write(&path, &bytes).expect("damage a page");
+
+    match Store::open(&path) {
+        Ok(_) => panic!("a damaged file must not be opened"),
+        Err(StoreError::Corrupt(_)) => {}
+        Err(other) => panic!("wrong error: {other}"),
+    }
+    assert_eq!(fs::read(&path).expect("read after"), bytes);
+}
+
+#[test]
+fn a_message_without_a_cost_counts_as_zero() {
+    let mut store = Store::in_memory().expect("in-memory store");
+    let chat = store.create_chat("costs", None, 1).expect("chat");
+
+    let mut priced = NewMessage::new(Role::Assistant, "priced", 2);
+    priced.cost = 0.25;
+    store.append_message(chat, priced).expect("append");
+    for cost in [f64::NAN, f64::INFINITY, -f64::INFINITY] {
+        let mut unpriced = NewMessage::new(Role::Assistant, "provider sent no usable cost", 3);
+        unpriced.cost = cost;
+        store
+            .append_message(chat, unpriced)
+            .expect("a message must not be lost because its cost is unusable");
+    }
+
+    let messages = store.messages(chat).expect("messages");
+    assert_eq!(messages.len(), 4);
+    assert_eq!(messages[1].cost, 0.0);
+    assert_eq!(store.chat_cost(chat).expect("cost"), 0.25);
+}
+
+#[test]
+fn messages_with_the_same_time_keep_their_order() {
+    let mut store = Store::in_memory().expect("in-memory store");
+    let chat = store.create_chat("ties", None, 1).expect("chat");
+    for text in ["first", "second", "third"] {
+        store
+            .append_message(chat, NewMessage::new(Role::User, text, 50))
+            .expect("append");
+    }
+    let texts: Vec<String> = store
+        .messages(chat)
+        .expect("messages")
+        .into_iter()
+        .map(|message| message.content)
+        .collect();
+    assert_eq!(texts, ["first", "second", "third"]);
+}

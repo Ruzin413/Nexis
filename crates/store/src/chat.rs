@@ -217,7 +217,7 @@ impl Store {
                 message.model,
                 message.prompt_tokens,
                 message.completion_tokens,
-                message.cost,
+                recorded_cost(message.cost),
                 message.created_at,
             ],
         )
@@ -257,6 +257,12 @@ impl Store {
             )
             .map_err(map_sqlite)
     }
+}
+
+/// A cost the provider did not report in a usable form counts as nothing.
+/// SQLite would turn NaN into NULL and refuse the whole message.
+fn recorded_cost(cost: f64) -> f64 {
+    if cost.is_finite() { cost } else { 0.0 }
 }
 
 fn chat_from_row(row: &Row<'_>) -> rusqlite::Result<Chat> {

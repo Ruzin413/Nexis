@@ -37,7 +37,7 @@ fn glyph(font: FontId, id: u32, x: f32, y: f32) -> Glyph {
     Glyph { font, id, x, y }
 }
 
-fn content_stream<'a>(pdf: &'a CheckedPdf) -> String {
+fn content_stream(pdf: &CheckedPdf) -> String {
     let pages = pdf.pages();
     assert_eq!(pages.len(), 1, "expected one page");
     let (content_ref, generation) =
@@ -144,7 +144,7 @@ fn alpha_colors_use_ext_graphics_state() {
 }
 
 #[test]
-fn embeds_whole_truetype_font_and_matches_spec_objects() {
+fn embeds_truetype_font_and_matches_spec_objects() {
     let font_data = load_font("Carlito-Regular.ttf");
     let a = gid(&font_data, 'A');
     let b = gid(&font_data, 'B');
@@ -172,7 +172,7 @@ fn embeds_whole_truetype_font_and_matches_spec_objects() {
     let type0 = support::body_text(find_type0(&pdf));
     assert!(type0.contains("/Subtype /Type0"), "{type0}");
     assert!(type0.contains("/Encoding /Identity-H"), "{type0}");
-    assert!(type0.contains("/BaseFont /Carlito-Regular"), "{type0}");
+    assert!(type0.contains("+Carlito-Regular"), "{type0}");
     let descendant_start =
         type0.find("/DescendantFonts ").expect("descendant font") + "/DescendantFonts ".len();
     let (descendants, _) = parse_object(&type0.as_bytes()[descendant_start..]);
@@ -183,10 +183,7 @@ fn embeds_whole_truetype_font_and_matches_spec_objects() {
     let Parsed::Reference(descendant_font) = descendants[0] else {
         panic!("descendant font must be an indirect reference");
     };
-    assert_eq!(
-        support::body_text(pdf.object(descendant_font)).contains("/Subtype /CIDFontType2"),
-        true
-    );
+    assert!(support::body_text(pdf.object(descendant_font)).contains("/Subtype /CIDFontType2"));
 
     let cid = find_cid_font(&pdf);
     let cid_body = support::body_text(cid);
@@ -203,10 +200,7 @@ fn embeds_whole_truetype_font_and_matches_spec_objects() {
     let (descriptor_ref, _) = extract_ref(&cid_body, "/FontDescriptor ").expect("descriptor");
     let descriptor = support::body_text(pdf.object(descriptor_ref));
     assert!(descriptor.contains("/Type /FontDescriptor"), "{descriptor}");
-    assert!(
-        descriptor.contains("/FontName /Carlito-Regular"),
-        "{descriptor}"
-    );
+    assert!(descriptor.contains("+Carlito-Regular"), "{descriptor}");
     let parsed_font = Font::new(font_data.clone(), 0).unwrap();
     let metrics = parsed_font.metrics();
     let upem = f64::from(metrics.units_per_em);
@@ -224,13 +218,15 @@ fn embeds_whole_truetype_font_and_matches_spec_objects() {
     );
     assert_eq!(extract_int(&descriptor, "/ItalicAngle ").unwrap(), 0);
 
-    // Check the FontFile2 stream inflates to the exact original bytes.
+    // The FontFile2 stream is one TrueType font, smaller than the original
+    // because it is a subset (tests/fonts.rs checks its contents).
     let (font_file_ref, _) = extract_ref(&descriptor, "/FontFile2 ").expect("FontFile2");
     let font_file = pdf.stream(font_file_ref);
-    assert_eq!(font_file.inflated, font_data);
+    assert_eq!(&font_file.inflated[..4], &[0, 1, 0, 0]);
+    assert!(font_file.inflated.len() < font_data.len());
     assert_eq!(
         extract_int(&font_file.dict, "/Length1 ").unwrap() as usize,
-        font_data.len()
+        font_file.inflated.len()
     );
 
     // Check W widths for the glyphs we used.
@@ -333,7 +329,7 @@ fn multi_glyph_span_writes_utf16be_actual_text() {
     let latin_x = gid(&latin, 'X');
     let latex_type0 = type0s
         .iter()
-        .find(|object| support::body_text(object).contains("/Carlito-Regular"))
+        .find(|object| support::body_text(object).contains("+Carlito-Regular"))
         .unwrap();
     let (cmap_ref, _) = extract_ref(&support::body_text(latex_type0), "/ToUnicode ").unwrap();
     let cmap = pdf.inflated_text(cmap_ref);
@@ -513,7 +509,13 @@ fn rejects_bad_inputs_without_panicking() {
         Err(Error::InvalidTextSpan(_))
     ));
     assert!(matches!(
-        export.add_page(100.0, 100.0, 1.0, &two, &[TextSpan::new(1..0, "ab")]),
+        export.add_page(
+            100.0,
+            100.0,
+            1.0,
+            &two,
+            &[TextSpan::new(support::range(1, 0), "ab")]
+        ),
         Err(Error::InvalidTextSpan(_))
     ));
     assert!(matches!(
@@ -698,5 +700,21 @@ proptest! {
         let bytes = export.finish().unwrap();
         let pdf = check_pdf(&bytes);
         prop_assert_eq!(pdf.pages().len(), 1);
+
+        // q/Q, BT/ET and BDC/EMC nest properly and close.
+        let mut open: Vec<&str> = Vec::new();
+        let content = content_stream(&pdf);
+        for line in content.lines() {
+            let operator = line.rsplit(' ').next().unwrap_or("");
+            match operator {
+                "q" | "BT" | "BDC" => open.push(operator),
+                "Q" | "ET" | "EMC" => {
+                    let expected = match operator { "Q" => "q", "ET" => "BT", _ => "BDC" };
+                    prop_assert_eq!(open.pop(), Some(expected), "unbalanced {}", operator);
+                }
+                _ => {}
+            }
+        }
+        prop_assert!(open.is_empty(), "left open: {:?}", open);
     }
 }
