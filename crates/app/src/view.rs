@@ -1,27 +1,30 @@
 //! The document view: a custom element painting the editor's display list,
 //! keyboard actions, mouse handling and the platform input handler.
 //!
-//! On its own it fills the window (the bare window used for measuring). As
-//! the Word page it draws the grey area, the page and a scroll bar itself,
-//! so only what is visible is laid out and painted.
+//! On its own it fills the window (the bare window used for measuring, with
+//! the plain-text spike editor). As the Word page it shows a formatted
+//! document: the editor lays out pages and paints what is visible, and the
+//! view adds the grey area around them and a scroll bar.
 
 use std::{
     ops::Range,
     time::{Duration, Instant},
 };
 
+use ed_editor::rich::{Clip, DocEditor, StyleChoice};
 use ed_editor::{Edit, Editor, Motion};
+use ed_model::doc::{Align, Highlight};
 use ed_model::history::History;
 use ed_render::DisplayList;
 use ed_text::Shaper;
-use ed_ui::EditState;
-use ed_ui::actions::{Copy, Cut, Paste, Redo, Undo};
+use ed_ui::actions::{Bold, Copy, Cut, Italic, Paste, Redo, Undo};
+use ed_ui::{EditState, FormatCommand, FormatState, ParaAlign, StyleName};
 use gpui::{
-    App, Bounds, BoxShadow, ClipboardItem, ContentMask, Context, CursorStyle, Div, ElementId,
+    App, Bounds, ClipboardItem, ContentMask, Context, CursorStyle, Div, ElementId,
     ElementInputHandler, Entity, EntityInputHandler, FocusHandle, Focusable, GlobalElementId,
     Hitbox, HitboxBehavior, InspectorElementId, KeyBinding, LayoutId, MouseButton, MouseDownEvent,
     MouseMoveEvent, MouseUpEvent, Pixels, ScrollEvent, Style, UTF16Selection, Window, actions, div,
-    fill, hsla, point, prelude::*, px, relative, rgb, size,
+    fill, point, prelude::*, px, relative, rgb, size,
 };
 
 use crate::options::Options;
@@ -29,11 +32,7 @@ use crate::paint::Painter;
 
 pub const CONTEXT: &str = "Document";
 
-/// Word's A4 page at 96 pixels per inch, with 1 inch margins.
-pub const PAGE_WIDTH: f32 = 794.0;
-pub const PAGE_HEIGHT: f32 = 1123.0;
-pub const PAGE_MARGIN: f32 = 96.0;
-/// Grey space around the page.
+/// Grey space beside the pages when the window is narrow.
 const PAGE_GAP: f32 = 20.0;
 const SCROLLBAR_WIDTH: f32 = 12.0;
 const THUMB_MIN: f32 = 24.0;
@@ -63,6 +62,12 @@ impl Shaper for AppShaper {
     }
     fn outline(&self, font: ed_render::FontId, glyph: u32, size: f32) -> Vec<ed_render::PathCmd> {
         self.0.outline(font, glyph, size)
+    }
+    fn shape_runs(&self, text: &str, runs: &[ed_text::StyledRun]) -> ed_text::ShapedText {
+        self.0.shape_runs(text, runs)
+    }
+    fn match_font(&self, name: &str) -> ed_text::FontMatch {
+        self.0.match_font(name)
     }
 }
 
@@ -102,7 +107,23 @@ motions! {
     MoveDocEnd SelectDocEnd "ctrl-end" DocEnd;
 }
 
-actions!(document, [Backspace, Delete, Newline, Tab, SelectAll]);
+actions!(
+    document,
+    [
+        Backspace,
+        Delete,
+        Newline,
+        LineBreak,
+        Tab,
+        BackTab,
+        SelectAll,
+        Underline,
+        AlignLeft,
+        AlignCenter,
+        AlignRight,
+        Justify
+    ]
+);
 
 pub fn key_bindings() -> Vec<KeyBinding> {
     let mut v = motion_bindings();
@@ -111,8 +132,16 @@ pub fn key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("shift-backspace", Backspace, Some(CONTEXT)),
         KeyBinding::new("delete", Delete, Some(CONTEXT)),
         KeyBinding::new("enter", Newline, Some(CONTEXT)),
-        KeyBinding::new("shift-enter", Newline, Some(CONTEXT)),
+        KeyBinding::new("shift-enter", LineBreak, Some(CONTEXT)),
         KeyBinding::new("tab", Tab, Some(CONTEXT)),
+        KeyBinding::new("shift-tab", BackTab, Some(CONTEXT)),
+        KeyBinding::new("ctrl-b", Bold, Some(CONTEXT)),
+        KeyBinding::new("ctrl-i", Italic, Some(CONTEXT)),
+        KeyBinding::new("ctrl-u", Underline, Some(CONTEXT)),
+        KeyBinding::new("ctrl-l", AlignLeft, Some(CONTEXT)),
+        KeyBinding::new("ctrl-e", AlignCenter, Some(CONTEXT)),
+        KeyBinding::new("ctrl-r", AlignRight, Some(CONTEXT)),
+        KeyBinding::new("ctrl-j", Justify, Some(CONTEXT)),
         KeyBinding::new("ctrl-a", SelectAll, Some(CONTEXT)),
         KeyBinding::new("ctrl-c", Copy, Some(CONTEXT)),
         KeyBinding::new("ctrl-insert", Copy, Some(CONTEXT)),
@@ -133,6 +162,9 @@ pub fn normalize_newlines(s: &str) -> String {
 }
 
 pub enum Doc {
+    /// A formatted document on pages: the Word page.
+    Word(Box<DocEditor<AppShaper>>),
+    /// Plain text filling the window: the bare measuring window.
     Editor(Box<Editor<AppShaper>>),
     /// A fixed display list, for checking painting without the editor.
     Fixed(AppShaper, DisplayList),
@@ -162,27 +194,24 @@ fn summary(name: &str, v: &[Duration]) -> String {
     )
 }
 
-/// Where the page, the text on it and the scroll bar are, in window
-/// coordinates, for a page area with `bounds`.
+/// Where the pages and the scroll bar are, in window coordinates, for a
+/// page area with `bounds`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PageGeometry {
-    pub page: Bounds<Pixels>,
-    /// Top left of the text: the display list's origin.
-    pub text: gpui::Point<Pixels>,
+    /// Left edge of the pages and the viewport's top: the display list's
+    /// origin.
+    pub origin: gpui::Point<Pixels>,
+    pub page_width: f32,
     pub thumb: Option<Bounds<Pixels>>,
 }
 
 impl PageGeometry {
-    /// `offset` is how far the content is scrolled, `content` its height,
-    /// both including the grey gap above and below the page.
-    pub fn new(bounds: Bounds<Pixels>, offset: f64, content: f64) -> Self {
+    /// `offset` is how far the content is scrolled and `content` its
+    /// height, both including the grey gap above and below the pages.
+    pub fn new(bounds: Bounds<Pixels>, page_width: f32, offset: f64, content: f64) -> Self {
         let (w, h) = (bounds.size.width.as_f32(), bounds.size.height.as_f32());
-        let left = bounds.origin.x.as_f32() + ((w - PAGE_WIDTH) / 2.0).max(PAGE_GAP);
-        let top = bounds.origin.y.as_f32() - offset as f32 + PAGE_GAP;
-        let page = Bounds::new(
-            point(px(left), px(top)),
-            size(px(PAGE_WIDTH), px(content as f32 - 2.0 * PAGE_GAP)),
-        );
+        let left =
+            bounds.origin.x.as_f32() + ((w - SCROLLBAR_WIDTH - page_width) / 2.0).max(PAGE_GAP);
         let thumb = (content > h as f64 + 0.5).then(|| {
             let thumb_h = (h * h / content as f32).clamp(THUMB_MIN.min(h), h);
             let range = (content - h as f64).max(1.0);
@@ -196,10 +225,19 @@ impl PageGeometry {
             )
         });
         Self {
-            page,
-            text: point(px(left + PAGE_MARGIN), bounds.origin.y),
+            origin: point(px(left), bounds.origin.y),
+            page_width,
             thumb,
         }
+    }
+
+    /// The part of `bounds` the pages take, for the I-beam cursor.
+    pub fn page_area(&self, bounds: Bounds<Pixels>) -> Bounds<Pixels> {
+        Bounds::new(
+            point(self.origin.x, bounds.origin.y),
+            size(px(self.page_width), bounds.size.height),
+        )
+        .intersect(&bounds)
     }
 }
 
@@ -213,7 +251,12 @@ struct ThumbDrag {
 pub struct DocumentView {
     focus: FocusHandle,
     doc: Doc,
+    /// Undo for the bare window's plain editor; the Word page's editor
+    /// keeps its own.
     history: History<Editor<AppShaper>>,
+    /// What was last copied in this window with its formatting, used when
+    /// the clipboard still holds its text.
+    clip: Option<Clip>,
     painter: Painter,
     options: Options,
     /// Draw the Word page around the text.
@@ -230,15 +273,11 @@ pub struct DocumentView {
 
 impl DocumentView {
     pub fn new(doc: Doc, options: Options, page: bool, cx: &mut Context<Self>) -> Self {
-        let mut doc = doc;
-        if page && let Doc::Editor(e) = &mut doc {
-            let inset = PAGE_GAP + PAGE_MARGIN;
-            e.set_insets(inset, inset, PAGE_HEIGHT + 2.0 * PAGE_GAP);
-        }
         Self {
             focus: cx.focus_handle(),
             doc,
             history: History::new(),
+            clip: None,
             painter: Painter::new(options.glyphs),
             bench_left: options.bench,
             options,
@@ -255,16 +294,36 @@ impl DocumentView {
     /// The document's text, for the AI.
     pub fn text(&self) -> String {
         match &self.doc {
+            Doc::Word(e) => e.text(),
             Doc::Editor(e) => e.text(),
             Doc::Fixed(..) => String::new(),
         }
     }
 
-    /// Empties the page and its undo history, for a new document.
-    pub fn clear(&mut self, cx: &mut Context<Self>) {
-        if let Doc::Editor(e) = &mut self.doc {
-            e.select_all();
-            e.insert("");
+    /// The Word page's editor.
+    pub fn word(&self) -> Option<&DocEditor<AppShaper>> {
+        match &self.doc {
+            Doc::Word(e) => Some(e),
+            _ => None,
+        }
+    }
+
+    pub fn word_mut(&mut self) -> Option<&mut DocEditor<AppShaper>> {
+        match &mut self.doc {
+            Doc::Word(e) => Some(e),
+            _ => None,
+        }
+    }
+
+    /// Puts `doc` on the page with an empty undo history.
+    pub fn set_document(&mut self, doc: ed_model::doc::Doc, cx: &mut Context<Self>) {
+        match &mut self.doc {
+            Doc::Word(e) => e.set_document(doc),
+            Doc::Editor(e) => {
+                e.select_all();
+                e.insert("");
+            }
+            Doc::Fixed(..) => {}
         }
         self.history = History::new();
         cx.notify();
@@ -273,6 +332,12 @@ impl DocumentView {
     /// For the title strip, ribbon and status bar.
     pub fn edit_state(&self) -> EditState {
         match &self.doc {
+            Doc::Word(e) => EditState {
+                can_undo: e.can_undo(),
+                can_redo: e.can_redo(),
+                has_selection: e.has_selection(),
+                words: Some(e.word_count()),
+            },
             Doc::Editor(e) => {
                 let (a, h) = e.selection();
                 EditState {
@@ -286,10 +351,82 @@ impl DocumentView {
         }
     }
 
+    /// Formatting at the caret, for the ribbon.
+    pub fn format_state(&self) -> FormatState {
+        let Doc::Word(e) = &self.doc else {
+            return FormatState::default();
+        };
+        let c = e.char_state();
+        let p = e.para_state();
+        FormatState {
+            bold: c.bold,
+            italic: c.italic,
+            underline: c.underline,
+            strike: c.strike,
+            align: match p.align {
+                Some(Align::Center) => ParaAlign::Center,
+                Some(Align::Right) => ParaAlign::Right,
+                Some(Align::Justify | Align::Distribute) => ParaAlign::Justify,
+                _ => ParaAlign::Left,
+            },
+            style: p.style.map(|(_, name)| name),
+            bullets: p.bullets,
+            numbers: p.numbers,
+            size: c.size,
+            font: c.font,
+            color: c.color,
+        }
+    }
+
+    /// "Page 2 of 5" for the status bar.
+    pub fn page_status(&mut self) -> Option<String> {
+        let (page, pages) = self.word_mut()?.page_info();
+        Some(format!("Page {page} of {pages}"))
+    }
+
+    /// Carries out a formatting command from the ribbon or a key.
+    pub fn format(&mut self, command: FormatCommand, window: &mut Window, cx: &mut Context<Self>) {
+        let Doc::Word(e) = &mut self.doc else {
+            return;
+        };
+        match command {
+            FormatCommand::Bold => e.toggle_bold(),
+            FormatCommand::Italic => e.toggle_italic(),
+            FormatCommand::Underline => e.toggle_underline(),
+            FormatCommand::Strike => e.toggle_strike(),
+            FormatCommand::Align(a) => e.set_align(match a {
+                ParaAlign::Left => Align::Left,
+                ParaAlign::Center => Align::Center,
+                ParaAlign::Right => Align::Right,
+                ParaAlign::Justify => Align::Justify,
+            }),
+            FormatCommand::Bullets => e.toggle_bullets(),
+            FormatCommand::Numbers => e.toggle_numbers(),
+            FormatCommand::Indent(more) => e.indent(more),
+            FormatCommand::Style(s) => e.apply_style(match s {
+                StyleName::Normal => StyleChoice::Normal,
+                StyleName::Heading1 => StyleChoice::Heading1,
+                StyleName::Heading2 => StyleChoice::Heading2,
+                StyleName::Title => StyleChoice::Title,
+            }),
+            FormatCommand::Size(pt) => e.set_size(pt),
+            FormatCommand::Grow(up) => {
+                let now = e.char_state().size.unwrap_or(11.0);
+                e.set_size(next_size(now, up));
+            }
+            FormatCommand::Font(name) => e.set_font(&name),
+            FormatCommand::Color(c) => e.set_color(c),
+            FormatCommand::Highlight(h) => e.set_highlight(h.map(highlight_of)),
+            FormatCommand::LineSpacing(l) => e.set_line_spacing(l),
+            FormatCommand::ParaSpacing(before, after) => e.set_spacing(before, after),
+        }
+        self.changed(window, cx);
+    }
+
     fn editor(&mut self) -> Option<&mut Editor<AppShaper>> {
         match &mut self.doc {
             Doc::Editor(e) => Some(e),
-            Doc::Fixed(..) => None,
+            _ => None,
         }
     }
 
@@ -311,7 +448,10 @@ impl DocumentView {
     }
 
     fn motion(&mut self, m: Motion, extend: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(e) = self.editor() {
+        if let Doc::Word(e) = &mut self.doc {
+            e.move_cursor(m, extend);
+            self.selection_changed(window, cx);
+        } else if let Some(e) = self.editor() {
             e.move_cursor(m, extend);
             self.history.end_merge();
             self.selection_changed(window, cx);
@@ -346,67 +486,167 @@ impl DocumentView {
     }
 
     fn selected_text(&mut self) -> Option<String> {
+        if let Doc::Word(e) = &self.doc {
+            return e.has_selection().then(|| e.selected_text());
+        }
         let e = self.editor()?;
         let (a, h) = e.selection();
         (a != h).then(|| e.text_in(a.min(h)..a.max(h)))
     }
 
+    /// Runs `f` on the Word editor, then reports the change.
+    fn word_edit(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        f: impl FnOnce(&mut DocEditor<AppShaper>),
+    ) -> bool {
+        let Doc::Word(e) = &mut self.doc else {
+            return false;
+        };
+        f(e);
+        self.changed(window, cx);
+        true
+    }
+
     fn backspace(&mut self, _: &Backspace, w: &mut Window, cx: &mut Context<Self>) {
-        self.apply(Edit::Backspace, "Delete", Some(BACKSPACE), w, cx);
+        if !self.word_edit(w, cx, |e| e.backspace()) {
+            self.apply(Edit::Backspace, "Delete", Some(BACKSPACE), w, cx);
+        }
     }
     fn delete(&mut self, _: &Delete, w: &mut Window, cx: &mut Context<Self>) {
-        self.apply(Edit::DeleteForward, "Delete", Some(DELETE), w, cx);
+        if !self.word_edit(w, cx, |e| e.delete_forward()) {
+            self.apply(Edit::DeleteForward, "Delete", Some(DELETE), w, cx);
+        }
     }
     fn newline(&mut self, _: &Newline, w: &mut Window, cx: &mut Context<Self>) {
-        self.apply(Edit::Insert("\n".into()), "New paragraph", None, w, cx);
+        if !self.word_edit(w, cx, |e| e.newline()) {
+            self.apply(Edit::Insert("\n".into()), "New paragraph", None, w, cx);
+        }
+    }
+    fn line_break(&mut self, _: &LineBreak, w: &mut Window, cx: &mut Context<Self>) {
+        if !self.word_edit(w, cx, |e| e.line_break()) {
+            self.apply(Edit::Insert("\n".into()), "New paragraph", None, w, cx);
+        }
     }
     fn tab(&mut self, _: &Tab, w: &mut Window, cx: &mut Context<Self>) {
-        self.apply(Edit::Insert("\t".into()), "Typing", Some(TYPING), w, cx);
+        if !self.word_edit(w, cx, |e| e.tab(false)) {
+            self.apply(Edit::Insert("\t".into()), "Typing", Some(TYPING), w, cx);
+        }
+    }
+    fn back_tab(&mut self, _: &BackTab, w: &mut Window, cx: &mut Context<Self>) {
+        self.word_edit(w, cx, |e| e.tab(true));
+    }
+    fn bold(&mut self, _: &Bold, w: &mut Window, cx: &mut Context<Self>) {
+        self.format(FormatCommand::Bold, w, cx);
+    }
+    fn italic(&mut self, _: &Italic, w: &mut Window, cx: &mut Context<Self>) {
+        self.format(FormatCommand::Italic, w, cx);
+    }
+    fn underline(&mut self, _: &Underline, w: &mut Window, cx: &mut Context<Self>) {
+        self.format(FormatCommand::Underline, w, cx);
+    }
+    fn align_left(&mut self, _: &AlignLeft, w: &mut Window, cx: &mut Context<Self>) {
+        self.format(FormatCommand::Align(ParaAlign::Left), w, cx);
+    }
+    fn align_center(&mut self, _: &AlignCenter, w: &mut Window, cx: &mut Context<Self>) {
+        self.format(FormatCommand::Align(ParaAlign::Center), w, cx);
+    }
+    fn align_right(&mut self, _: &AlignRight, w: &mut Window, cx: &mut Context<Self>) {
+        self.format(FormatCommand::Align(ParaAlign::Right), w, cx);
+    }
+    fn justify(&mut self, _: &Justify, w: &mut Window, cx: &mut Context<Self>) {
+        self.format(FormatCommand::Align(ParaAlign::Justify), w, cx);
     }
     fn select_all(&mut self, _: &SelectAll, w: &mut Window, cx: &mut Context<Self>) {
-        if let Some(e) = self.editor() {
+        if let Doc::Word(e) = &mut self.doc {
+            e.select_all();
+            self.selection_changed(w, cx);
+        } else if let Some(e) = self.editor() {
             e.select_all();
             self.history.end_merge();
             self.selection_changed(w, cx);
         }
     }
     fn undo(&mut self, _: &Undo, w: &mut Window, cx: &mut Context<Self>) {
-        if let Doc::Editor(e) = &mut self.doc {
-            // Inverses are plain replacements, which always apply.
-            let _ = self.history.undo(e.as_mut());
-            self.changed(w, cx);
+        match &mut self.doc {
+            Doc::Word(e) => {
+                e.undo();
+            }
+            Doc::Editor(e) => {
+                // Inverses are plain replacements, which always apply.
+                let _ = self.history.undo(e.as_mut());
+            }
+            Doc::Fixed(..) => return,
         }
+        self.changed(w, cx);
     }
     fn redo(&mut self, _: &Redo, w: &mut Window, cx: &mut Context<Self>) {
-        if let Doc::Editor(e) = &mut self.doc {
-            let _ = self.history.redo(e.as_mut());
-            self.changed(w, cx);
+        match &mut self.doc {
+            Doc::Word(e) => {
+                e.redo();
+            }
+            Doc::Editor(e) => {
+                let _ = self.history.redo(e.as_mut());
+            }
+            Doc::Fixed(..) => return,
+        }
+        self.changed(w, cx);
+    }
+    /// Copies the selection: plain text for other programs, and the
+    /// formatting kept here for pasting in Nexis.
+    fn copy_selection(&mut self, cx: &mut Context<Self>) -> bool {
+        if let Doc::Word(e) = &self.doc {
+            let Some(clip) = e.copy() else {
+                return false;
+            };
+            cx.write_to_clipboard(ClipboardItem::new_string(clipboard_text(&clip.text)));
+            self.clip = Some(clip);
+            return true;
+        }
+        match self.selected_text() {
+            Some(text) => {
+                cx.write_to_clipboard(ClipboardItem::new_string(text));
+                true
+            }
+            None => false,
         }
     }
     fn copy(&mut self, _: &Copy, _: &mut Window, cx: &mut Context<Self>) {
-        if let Some(text) = self.selected_text() {
-            cx.write_to_clipboard(ClipboardItem::new_string(text));
-        }
+        self.copy_selection(cx);
     }
     fn cut(&mut self, _: &Cut, w: &mut Window, cx: &mut Context<Self>) {
-        if let Some(text) = self.selected_text() {
-            cx.write_to_clipboard(ClipboardItem::new_string(text));
+        if !self.copy_selection(cx) {
+            return;
+        }
+        if !self.word_edit(w, cx, |e| e.delete_selection("Cut")) {
             self.apply(Edit::Insert(String::new()), "Cut", None, w, cx);
         }
     }
     fn paste(&mut self, _: &Paste, w: &mut Window, cx: &mut Context<Self>) {
-        if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
-            let text = normalize_newlines(&text);
+        let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) else {
+            return;
+        };
+        let text = normalize_newlines(&text);
+        let clip = self.clip.clone().filter(|c| c.text == text);
+        if !self.word_edit(w, cx, |e| match &clip {
+            Some(clip) => e.paste_clip(clip),
+            None => e.insert_text(&text, "Paste"),
+        }) {
             self.apply(Edit::Insert(text), "Paste", None, w, cx);
         }
     }
 
     fn page_geometry(&self) -> Option<PageGeometry> {
-        let Doc::Editor(e) = &self.doc else {
+        let Doc::Word(e) = &self.doc else {
             return None;
         };
-        self.page
-            .then(|| PageGeometry::new(self.bounds, e.scroll_offset(), e.content_height()))
+        Some(PageGeometry::new(
+            self.bounds,
+            e.page_width(),
+            e.scroll_offset(),
+            e.content_height(),
+        ))
     }
 
     fn mouse_down(&mut self, ev: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -415,7 +655,7 @@ impl DocumentView {
         if let Some(g) = self.page_geometry()
             && ev.position.x >= right - px(SCROLLBAR_WIDTH)
         {
-            if let (Some(thumb), Doc::Editor(e)) = (g.thumb, &mut self.doc) {
+            if let (Some(thumb), Doc::Word(e)) = (g.thumb, &mut self.doc) {
                 let y = ev.position.y;
                 if y < thumb.origin.y || y > thumb.origin.y + thumb.size.height {
                     // Page up or down towards the click.
@@ -431,6 +671,17 @@ impl DocumentView {
             return;
         }
         let at = self.local(ev.position);
+        if let Doc::Word(e) = &mut self.doc {
+            if ev.click_count >= 2 && !ev.modifiers.shift {
+                e.select_word_at(at);
+                self.selecting = false;
+            } else {
+                e.click(at, ev.modifiers.shift);
+                self.selecting = true;
+            }
+            self.selection_changed(window, cx);
+            return;
+        }
         self.history.end_merge();
         let Some(e) = self.editor() else { return };
         if ev.click_count >= 2 && !ev.modifiers.shift {
@@ -455,7 +706,7 @@ impl DocumentView {
                 return;
             }
             let h = self.viewport.1;
-            if let (Some(g), Doc::Editor(e)) = (self.page_geometry(), &mut self.doc)
+            if let (Some(g), Doc::Word(e)) = (self.page_geometry(), &mut self.doc)
                 && let Some(thumb) = g.thumb
             {
                 let track = (h - thumb.size.height.as_f32()).max(1.0) as f64;
@@ -472,7 +723,10 @@ impl DocumentView {
             return;
         }
         let at = self.local(ev.position);
-        if let Some(e) = self.editor() {
+        if let Doc::Word(e) = &mut self.doc {
+            e.click(at, true);
+            self.selection_changed(window, cx);
+        } else if let Some(e) = self.editor() {
             e.click(at, true);
             self.selection_changed(window, cx);
         }
@@ -482,7 +736,10 @@ impl DocumentView {
         // One wheel line, about one line of text at the default sizes.
         let line = 22.0;
         let dy = ev.delta.pixel_delta(px(line)).y.as_f32();
-        if let Some(e) = self.editor() {
+        if let Doc::Word(e) = &mut self.doc {
+            e.scroll_by(-dy);
+            cx.notify();
+        } else if let Some(e) = self.editor() {
             e.scroll_by(-dy);
             cx.notify();
         }
@@ -492,16 +749,19 @@ impl DocumentView {
     fn build(&mut self, bounds: Bounds<Pixels>, focused: bool) -> DisplayList {
         let start = Instant::now();
         self.bounds = bounds;
-        let width = if self.page {
-            PAGE_WIDTH - 2.0 * PAGE_MARGIN
-        } else {
-            bounds.size.width.as_f32()
-        };
-        let viewport = (width, bounds.size.height.as_f32());
+        let viewport = (bounds.size.width.as_f32(), bounds.size.height.as_f32());
         let bench = self.bench_left.is_some();
         let resized = viewport != self.viewport;
         self.viewport = viewport;
         let list = match &mut self.doc {
+            Doc::Word(e) => {
+                e.set_viewport(viewport.1);
+                e.set_cursor_visible(focused || bench);
+                if bench && self.timing.frame > 0 {
+                    e.scroll_by(97.0);
+                }
+                e.display_list()
+            }
             Doc::Editor(e) => {
                 if resized {
                     e.set_viewport(viewport.0, viewport.1);
@@ -514,27 +774,15 @@ impl DocumentView {
             }
             Doc::Fixed(_, list) => list.clone(),
         };
-        self.origin = self.page_geometry().map_or(bounds.origin, |g| g.text);
+        self.origin = self.page_geometry().map_or(bounds.origin, |g| g.origin);
         self.timing.build.push(start.elapsed());
         list
     }
 
-    /// The grey area, the page and its shadow.
+    /// The grey area around the pages; the editor paints the pages.
     fn paint_page(&self, bounds: Bounds<Pixels>, window: &mut Window) -> Option<PageGeometry> {
         let g = self.page_geometry()?;
         window.paint_quad(fill(bounds, rgb(CANVAS)));
-        window.paint_drop_shadows(
-            g.page,
-            Default::default(),
-            &[BoxShadow {
-                color: hsla(0.0, 0.0, 0.0, 0.18),
-                offset: point(px(0.0), px(1.0)),
-                blur_radius: px(4.0),
-                spread_radius: px(0.0),
-                inset: false,
-            }],
-        );
-        window.paint_quad(fill(g.page, rgb(0xffffff)));
         Some(g)
     }
 
@@ -547,11 +795,13 @@ impl DocumentView {
     ) {
         let start = Instant::now();
         let page = self.paint_page(bounds, window);
-        let shaper = match &self.doc {
-            Doc::Editor(e) => e.shaper(),
-            Doc::Fixed(s, _) => s,
+        let (shaper, media) = match &self.doc {
+            Doc::Word(e) => (e.shaper(), Some(&e.doc().media)),
+            Doc::Editor(e) => (e.shaper(), None),
+            Doc::Fixed(s, _) => (s, None),
         };
-        self.painter.paint(list, self.origin, shaper, window, cx);
+        self.painter
+            .paint(list, self.origin, shaper, media, window, cx);
         if let Some(thumb) = page.and_then(|g| g.thumb) {
             window.paint_quad(fill(thumb, rgb(THUMB)).corner_radii(px(4.0)));
         }
@@ -633,7 +883,16 @@ impl Render for DocumentView {
             .on_action(cx.listener(Self::backspace))
             .on_action(cx.listener(Self::delete))
             .on_action(cx.listener(Self::newline))
+            .on_action(cx.listener(Self::line_break))
             .on_action(cx.listener(Self::tab))
+            .on_action(cx.listener(Self::back_tab))
+            .on_action(cx.listener(Self::bold))
+            .on_action(cx.listener(Self::italic))
+            .on_action(cx.listener(Self::underline))
+            .on_action(cx.listener(Self::align_left))
+            .on_action(cx.listener(Self::align_center))
+            .on_action(cx.listener(Self::align_right))
+            .on_action(cx.listener(Self::justify))
             .on_action(cx.listener(Self::select_all))
             .on_action(cx.listener(Self::copy))
             .on_action(cx.listener(Self::cut))
@@ -657,7 +916,11 @@ impl EntityInputHandler for DocumentView {
         _: &mut Window,
         _: &mut Context<Self>,
     ) -> Option<String> {
-        Some(self.editor()?.text_utf16(range))
+        match &self.doc {
+            Doc::Word(e) => Some(e.text_utf16(range)),
+            Doc::Editor(e) => Some(e.text_utf16(range)),
+            Doc::Fixed(..) => None,
+        }
     }
 
     fn selected_text_range(
@@ -666,22 +929,29 @@ impl EntityInputHandler for DocumentView {
         _: &mut Window,
         _: &mut Context<Self>,
     ) -> Option<UTF16Selection> {
-        let (range, reversed) = self.editor()?.selection_utf16();
+        let (range, reversed) = match &self.doc {
+            Doc::Word(e) => e.selection_utf16(),
+            Doc::Editor(e) => e.selection_utf16(),
+            Doc::Fixed(..) => return None,
+        };
         Some(UTF16Selection { range, reversed })
     }
 
     fn marked_text_range(&self, _: &mut Window, _: &mut Context<Self>) -> Option<Range<usize>> {
         match &self.doc {
+            Doc::Word(e) => e.composition_utf16(),
             Doc::Editor(e) => e.composition_utf16(),
             Doc::Fixed(..) => None,
         }
     }
 
     fn unmark_text(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(e) = self.editor() {
-            e.end_composition();
-            self.changed(window, cx);
+        match &mut self.doc {
+            Doc::Word(e) => e.end_composition(),
+            Doc::Editor(e) => e.end_composition(),
+            Doc::Fixed(..) => return,
         }
+        self.changed(window, cx);
     }
 
     fn replace_text_in_range(
@@ -691,6 +961,11 @@ impl EntityInputHandler for DocumentView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if let Doc::Word(e) = &mut self.doc {
+            e.replace_utf16(range, text);
+            self.changed(window, cx);
+            return;
+        }
         let edit = Edit::ReplaceUtf16 {
             range,
             text: text.into(),
@@ -706,6 +981,11 @@ impl EntityInputHandler for DocumentView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if let Doc::Word(e) = &mut self.doc {
+            e.compose_utf16(range, text, selected);
+            self.changed(window, cx);
+            return;
+        }
         let edit = Edit::ComposeUtf16 {
             range,
             text: text.into(),
@@ -722,7 +1002,11 @@ impl EntityInputHandler for DocumentView {
         _: &mut Context<Self>,
     ) -> Option<Bounds<Pixels>> {
         let origin = self.origin;
-        let r = self.editor()?.bounds_utf16(range)?;
+        let r = match &mut self.doc {
+            Doc::Word(e) => e.bounds_utf16(range)?,
+            Doc::Editor(e) => e.bounds_utf16(range)?,
+            Doc::Fixed(..) => return None,
+        };
         Some(Bounds::new(
             point(origin.x + px(r.x), origin.y + px(r.y)),
             size(px(r.w), px(r.h)),
@@ -736,8 +1020,65 @@ impl EntityInputHandler for DocumentView {
         _: &mut Context<Self>,
     ) -> Option<usize> {
         let at = self.local(p);
-        Some(self.editor()?.offset_utf16_at(at))
+        match &mut self.doc {
+            Doc::Word(e) => Some(e.offset_utf16_at(at)),
+            Doc::Editor(e) => Some(e.offset_utf16_at(at)),
+            Doc::Fixed(..) => None,
+        }
     }
+}
+
+/// The next size in Word's list of font sizes, up or down.
+pub fn next_size(now: f32, up: bool) -> f32 {
+    const SIZES: [f32; 16] = [
+        8.0, 9.0, 10.0, 10.5, 11.0, 12.0, 14.0, 16.0, 18.0, 20.0, 24.0, 28.0, 36.0, 48.0, 72.0,
+        96.0,
+    ];
+    if up {
+        SIZES
+            .iter()
+            .copied()
+            .find(|s| *s > now + 0.01)
+            .unwrap_or((now + 10.0).min(1638.0))
+    } else {
+        SIZES
+            .iter()
+            .rev()
+            .copied()
+            .find(|s| *s < now - 0.01)
+            .unwrap_or((now - 1.0).max(1.0))
+    }
+}
+
+/// The Word highlight colour of 0xRRGGBB, yellow if it is none of them.
+fn highlight_of(rgb: u32) -> Highlight {
+    use Highlight::*;
+    [
+        Yellow,
+        Green,
+        Cyan,
+        Magenta,
+        Blue,
+        Red,
+        DarkBlue,
+        DarkCyan,
+        DarkGreen,
+        DarkMagenta,
+        DarkRed,
+        DarkYellow,
+        DarkGray,
+        LightGray,
+        Black,
+        White,
+    ]
+    .into_iter()
+    .find(|h| h.rgb() == Some(rgb))
+    .unwrap_or(Yellow)
+}
+
+/// Paragraph breaks as Windows programs expect them on the clipboard.
+fn clipboard_text(text: &str) -> String {
+    text.replace('\n', "\r\n")
 }
 
 struct DocumentElement {
@@ -780,10 +1121,11 @@ impl Element for DocumentElement {
     ) -> (DisplayList, Option<Hitbox>) {
         let focused = self.view.read(cx).focus.is_focused(window);
         let list = self.view.update(cx, |v, _| v.build(bounds, focused));
-        let page = self.view.read(cx).page_geometry().map(|g| {
-            let visible = g.page.intersect(&bounds);
-            window.insert_hitbox(visible, HitboxBehavior::Normal)
-        });
+        let page = self
+            .view
+            .read(cx)
+            .page_geometry()
+            .map(|g| window.insert_hitbox(g.page_area(bounds), HitboxBehavior::Normal));
         (list, page)
     }
 
@@ -875,30 +1217,54 @@ mod tests {
     }
 
     #[test]
-    fn page_is_centred_with_its_margins() {
-        // Content: 20 gap + 1123 page + 20 gap.
-        let g = PageGeometry::new(area(100.0, 50.0, 1000.0, 600.0), 0.0, 1163.0);
-        assert_eq!(g.page, area(203.0, 70.0, 794.0, 1123.0));
-        assert_eq!(g.text, point(px(299.0), px(50.0)));
-        // A narrow area keeps the page 20 px from the left edge.
-        let g = PageGeometry::new(area(0.0, 0.0, 500.0, 600.0), 0.0, 1163.0);
-        assert_eq!(g.page.origin.x, px(20.0));
-        // Scrolled 300 px.
-        let g = PageGeometry::new(area(0.0, 0.0, 1000.0, 600.0), 300.0, 1163.0);
-        assert_eq!(g.page.origin.y, px(-280.0));
+    fn pages_are_centred_beside_the_scroll_bar() {
+        // 1000 wide less the 12 px bar: (988 - 794) / 2 = 97.
+        let g = PageGeometry::new(area(100.0, 50.0, 1000.0, 600.0), 794.0, 0.0, 1163.0);
+        assert_eq!(g.origin, point(px(197.0), px(50.0)));
+        // A narrow area keeps the pages 20 px from the left edge.
+        let g = PageGeometry::new(area(0.0, 0.0, 500.0, 600.0), 794.0, 0.0, 1163.0);
+        assert_eq!(g.origin.x, px(20.0));
+        assert_eq!(
+            g.page_area(area(0.0, 0.0, 500.0, 600.0)),
+            area(20.0, 0.0, 480.0, 600.0)
+        );
     }
 
     #[test]
     fn scroll_thumb_shows_position_and_proportion() {
         let bounds = area(0.0, 10.0, 1000.0, 600.0);
-        assert_eq!(PageGeometry::new(bounds, 0.0, 600.0).thumb, None);
-        let thumb = |offset| PageGeometry::new(bounds, offset, 1200.0).thumb.unwrap();
+        assert_eq!(PageGeometry::new(bounds, 794.0, 0.0, 600.0).thumb, None);
+        let thumb = |offset| {
+            PageGeometry::new(bounds, 794.0, offset, 1200.0)
+                .thumb
+                .unwrap()
+        };
         assert_eq!(thumb(0.0), area(990.0, 10.0, 8.0, 300.0));
         assert_eq!(thumb(600.0).origin.y, px(310.0));
         assert_eq!(thumb(300.0).origin.y, px(160.0));
         // A very long document keeps a thumb that can be grabbed.
-        let g = PageGeometry::new(bounds, 0.0, 10_000_000.0);
+        let g = PageGeometry::new(bounds, 794.0, 0.0, 10_000_000.0);
         assert_eq!(g.thumb.unwrap().size.height, px(THUMB_MIN));
+    }
+
+    #[test]
+    fn font_sizes_step_through_words_list() {
+        assert_eq!(next_size(11.0, true), 12.0);
+        assert_eq!(next_size(11.0, false), 10.5);
+        assert_eq!(next_size(13.0, true), 14.0);
+        assert_eq!(next_size(96.0, true), 106.0);
+        assert_eq!(next_size(8.0, false), 7.0);
+    }
+
+    #[test]
+    fn clipboard_uses_windows_line_ends_and_reads_back() {
+        assert_eq!(clipboard_text("a\nb"), "a\r\nb");
+        assert_eq!(
+            normalize_newlines(&clipboard_text("a\nनेपाली\n")),
+            "a\nनेपाली\n"
+        );
+        assert_eq!(highlight_of(0x00FF00), Highlight::Green);
+        assert_eq!(highlight_of(0x123456), Highlight::Yellow);
     }
 
     #[test]

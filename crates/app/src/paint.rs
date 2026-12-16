@@ -1,9 +1,16 @@
 //! Paints the engine's display list with GPUI primitives.
 
-use std::{borrow::Cow, collections::HashMap, rc::Rc, sync::Arc};
+use std::{
+    borrow::Cow,
+    collections::{BTreeMap, HashMap},
+    rc::Rc,
+    sync::Arc,
+};
+
+use ed_model::doc::Media;
 
 use ed_render::{Color, DisplayList, FontId, Glyph, Item, PathCmd, Rect};
-use ed_text::Shaper;
+use ed_text::{BUNDLED, Shaper};
 use gpui::{
     App, Bounds, Corners, FillOptions, FillRule, GlyphId, Image, ImageFormat, PathBuilder,
     PathStyle, Pixels, RenderImage, Window, fill, point, px, rgba, size,
@@ -11,21 +18,6 @@ use gpui::{
 
 use crate::options::GlyphMode;
 use crate::raster;
-
-/// The files `ed_text::TextShaper::bundled` loads, in its `FontId` order,
-/// with their family names and units per em.
-const ATLAS_FONTS: [(&[u8], &str, u32); 2] = [
-    (
-        include_bytes!("../../../assets/fonts/Carlito-Regular.ttf"),
-        "Carlito",
-        2048,
-    ),
-    (
-        include_bytes!("../../../assets/fonts/NotoSansDevanagari-Regular.ttf"),
-        "Noto Sans Devanagari",
-        1000,
-    ),
-];
 
 /// Horizontal glyph positions are kept to a quarter of a device pixel.
 const SUBPIXEL_STEPS: f32 = 4.0;
@@ -68,7 +60,23 @@ pub struct Painter {
     /// GPUI's ids for our fonts, by our `FontId`; `None` where GPUI did not
     /// load the same font, and those glyphs are painted as paths.
     atlas_fonts: Option<Vec<Option<gpui::FontId>>>,
+    /// Decoded pictures by media key and the address and length of their
+    /// bytes; `None` for formats that cannot be shown.
+    pictures: HashMap<(String, usize, usize), Option<Arc<RenderImage>>>,
     pub stats: FrameStats,
+}
+
+/// GPUI's format for a picture's MIME type.
+pub fn image_format(content_type: &str) -> Option<ImageFormat> {
+    Some(match content_type.to_ascii_lowercase().as_str() {
+        "image/png" => ImageFormat::Png,
+        "image/jpeg" | "image/jpg" => ImageFormat::Jpeg,
+        "image/gif" => ImageFormat::Gif,
+        "image/bmp" => ImageFormat::Bmp,
+        "image/tiff" => ImageFormat::Tiff,
+        "image/webp" => ImageFormat::Webp,
+        _ => return None,
+    })
 }
 
 /// Split a device x coordinate into a whole pixel and a subpixel phase.
@@ -121,6 +129,7 @@ impl Painter {
             images: HashMap::new(),
             image_scale: 0.0,
             atlas_fonts: None,
+            pictures: HashMap::new(),
             stats: FrameStats::default(),
         }
     }
@@ -141,6 +150,7 @@ impl Painter {
         list: &DisplayList,
         origin: gpui::Point<Pixels>,
         shaper: &S,
+        media: Option<&BTreeMap<String, Media>>,
         window: &mut Window,
         cx: &mut App,
     ) {
@@ -165,6 +175,29 @@ impl Painter {
                         if let Ok(path) = b.build() {
                             window.paint_path(path, rgba(color.0));
                         }
+                    }
+                }
+                Item::Image { rect, media: key } => {
+                    let b = bounds(origin, *rect);
+                    let picture = media.and_then(|m| m.get(key)).and_then(|m| {
+                        let id = (key.clone(), m.bytes.as_ptr() as usize, m.bytes.len());
+                        self.pictures
+                            .entry(id)
+                            .or_insert_with(|| {
+                                let format = image_format(&m.content_type)?;
+                                Image::from_bytes(format, m.bytes.to_vec())
+                                    .to_image_data(cx.svg_renderer())
+                                    .ok()
+                            })
+                            .clone()
+                    });
+                    match picture {
+                        Some(image) => {
+                            window
+                                .paint_image(b, b, Corners::default(), image, 0, false)
+                                .ok();
+                        }
+                        None => window.paint_quad(fill(b, rgba(0xd8d8d8ff))),
                     }
                 }
                 Item::Glyphs {
@@ -349,22 +382,44 @@ impl Painter {
     }
 }
 
-/// Registers the bundled fonts with GPUI and checks that each name now
+/// Registers the bundled fonts with GPUI and checks that each face now
 /// resolves to that font, not to a fallback or a different installed copy.
+/// Slanted faces are not fonts of their own, so they are painted as paths.
 fn atlas_fonts(cx: &App) -> Vec<Option<gpui::FontId>> {
     let text = cx.text_system();
-    let data = ATLAS_FONTS.iter().map(|f| Cow::Borrowed(f.0)).collect();
-    if text.add_fonts(data).is_err() {
-        return vec![None; ATLAS_FONTS.len()];
+    let mut data: Vec<Cow<'static, [u8]>> = Vec::new();
+    for f in BUNDLED.iter().filter(|f| !f.slanted) {
+        if !data.iter().any(|d| std::ptr::eq(d.as_ref(), f.data)) {
+            data.push(Cow::Borrowed(f.data));
+        }
     }
-    ATLAS_FONTS
+    if text.add_fonts(data).is_err() {
+        return vec![None; BUNDLED.len()];
+    }
+    BUNDLED
         .iter()
-        .map(|&(_, family, units)| {
-            let id = text.resolve_font(&gpui::font(family));
-            let same = text
-                .get_font_for_id(id)
-                .is_some_and(|f| f.family.as_ref() == family)
-                && text.units_per_em(id) == units;
+        .map(|face| {
+            if face.slanted {
+                return None;
+            }
+            let font = gpui::Font {
+                weight: if face.bold {
+                    gpui::FontWeight::BOLD
+                } else {
+                    gpui::FontWeight::NORMAL
+                },
+                style: if face.italic {
+                    gpui::FontStyle::Italic
+                } else {
+                    gpui::FontStyle::Normal
+                },
+                ..gpui::font(face.family)
+            };
+            let id = text.resolve_font(&font);
+            let units = ed_text::FontStore::units_per_em_of(face.data);
+            let same = text.get_font_for_id(id).is_some_and(|f| {
+                f.family.as_ref() == face.family && f.weight == font.weight && f.style == font.style
+            }) && Some(text.units_per_em(id)) == units;
             same.then_some(id)
         })
         .collect()

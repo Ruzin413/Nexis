@@ -4,12 +4,13 @@ use std::path::PathBuf;
 
 use gpui::{
     Action, AnyEntity, AnyView, App, ClickEvent, Context, Div, Entity, EventEmitter, ExternalPaths,
-    FocusHandle, Focusable, FontWeight, Hsla, MouseButton, SharedString, Stateful, Window, div,
-    prelude::*, px, rgb,
+    FocusHandle, Focusable, FontWeight, Hsla, MouseButton, SharedString, Stateful, Window,
+    anchored, deferred, div, prelude::*, px, rgb,
 };
 
 use crate::actions::{
-    AutoSum, Bold, Copy, Cut, EditState, Italic, Open, Paste, Percent, Redo, Save, SaveAs, Undo,
+    AutoSum, Bold, Copy, Cut, EditState, FormatCommand, FormatState, Italic, Open, ParaAlign,
+    Paste, Percent, Redo, Save, SaveAs, StyleName, Undo,
 };
 use crate::chat::{Chat, ChatEvent};
 use crate::home::{Home, HomeEvent, RecentRow, RecoveryRow, Start, recent_list};
@@ -23,14 +24,68 @@ pub enum Kind {
 }
 
 /// What the shell tells the app.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum ShellEvent {
     /// The Word page or the spreadsheet is now shown.
     KindChanged(Kind),
     /// A file command for the app to carry out. The shell changes nothing
     /// itself: the app may first ask about unsaved work.
     File(FileCommand),
+    /// Formatting for the Word page, from the ribbon.
+    Format(FormatCommand),
 }
+
+/// A drop-down list open under a ribbon field.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Menu {
+    Font,
+    Size,
+    Color,
+    Highlight,
+    Spacing,
+}
+
+/// Fonts offered in the Word ribbon.
+pub const FONTS: [&str; 6] = [
+    "Calibri",
+    "Carlito",
+    "Arial",
+    "Times New Roman",
+    "Cambria",
+    "Noto Sans Devanagari",
+];
+/// Font sizes offered in the Word ribbon, in points.
+pub const SIZES: [f32; 16] = [
+    8.0, 9.0, 10.0, 10.5, 11.0, 12.0, 14.0, 16.0, 18.0, 20.0, 24.0, 28.0, 36.0, 48.0, 72.0, 96.0,
+];
+/// Font colours: automatic, then Word's standard colours.
+pub const COLORS: [(Option<u32>, &str); 9] = [
+    (None, "Automatic"),
+    (Some(0xC00000), "Dark red"),
+    (Some(0xFF0000), "Red"),
+    (Some(0xFFC000), "Orange"),
+    (Some(0x00B050), "Green"),
+    (Some(0x0070C0), "Blue"),
+    (Some(0x002060), "Dark blue"),
+    (Some(0x7030A0), "Purple"),
+    (Some(0x7F7F7F), "Grey"),
+];
+/// Highlight colours, as Word's highlight palette has them.
+pub const HIGHLIGHTS: [(Option<u32>, &str); 6] = [
+    (None, "No colour"),
+    (Some(0xFFFF00), "Yellow"),
+    (Some(0x00FF00), "Bright green"),
+    (Some(0x00FFFF), "Turquoise"),
+    (Some(0xFF00FF), "Pink"),
+    (Some(0xC0C0C0), "Grey"),
+];
+pub const SPACINGS: [f32; 4] = [1.0, 1.15, 1.5, 2.0];
+/// Paragraph spacing choices: label, points before, points after.
+pub const PARA_SPACINGS: [(&str, f32, f32); 3] = [
+    ("No space between paragraphs", 0.0, 0.0),
+    ("8 pt after paragraphs", 0.0, 8.0),
+    ("12 pt before, 8 pt after", 12.0, 8.0),
+];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum FileCommand {
@@ -93,6 +148,13 @@ pub struct Shell {
     busy: Option<SharedString>,
     /// A message at the top of the window until dismissed.
     notice: Option<SharedString>,
+    /// Formatting at the Word page's caret.
+    format: FormatState,
+    /// The ribbon's open drop-down list.
+    menu: Option<Menu>,
+    /// The Word document's name and whether it has unsaved changes.
+    document_title: SharedString,
+    document_modified: bool,
 }
 
 impl Shell {
@@ -124,6 +186,10 @@ impl Shell {
             recoveries: Vec::new(),
             busy: None,
             notice: None,
+            format: FormatState::default(),
+            menu: None,
+            document_title: "Document1".into(),
+            document_modified: false,
         };
         match kind {
             Some(kind) => shell.set_kind(kind, cx),
@@ -208,7 +274,8 @@ impl Shell {
             return String::new();
         }
         match self.kind {
-            Kind::Word => "Document1".to_owned(),
+            Kind::Word if self.document_modified => format!("{} •", self.document_title),
+            Kind::Word => self.document_title.to_string(),
             Kind::Excel if self.sheet_modified => format!("{} •", self.sheet_title),
             Kind::Excel => self.sheet_title.to_string(),
         }
@@ -273,6 +340,38 @@ impl Shell {
     /// [`crate::actions`].
     pub fn set_document_focus(&mut self, focus: FocusHandle) {
         self.document.focus = Some(focus);
+    }
+
+    /// The Word document's name for the title strip, with a mark when it
+    /// has unsaved changes.
+    pub fn set_document_title(
+        &mut self,
+        title: SharedString,
+        modified: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if self.document_title != title || self.document_modified != modified {
+            self.document_title = title;
+            self.document_modified = modified;
+            self.update_chat_document(cx);
+            cx.notify();
+        }
+    }
+
+    /// Formatting at the Word page's caret, for the ribbon.
+    pub fn set_document_format(&mut self, format: FormatState, cx: &mut Context<Self>) {
+        if self.format != format {
+            self.format = format;
+            cx.notify();
+        }
+    }
+
+    /// Left side of the status bar on the Word page, such as "Page 2 of 5".
+    pub fn set_document_status(&mut self, status: String, cx: &mut Context<Self>) {
+        if self.document.status.as_ref() != Some(&status) {
+            self.document.status = Some(status);
+            cx.notify();
+        }
     }
 
     pub fn set_document_state(&mut self, state: EditState, cx: &mut Context<Self>) {
@@ -351,7 +450,7 @@ impl Shell {
     fn update_chat_document(&mut self, cx: &mut Context<Self>) {
         let (name, suggestions, can_edit) = match self.kind {
             Kind::Word => (
-                SharedString::from("Document1"),
+                self.document_title.clone(),
                 [
                     "Summarise this document",
                     "What are the main points?",
@@ -456,7 +555,7 @@ impl Shell {
                     .child(command(
                         "save",
                         "save",
-                        (self.kind == Kind::Excel).then(|| self.file(FileCommand::Save, cx)),
+                        Some(self.file(FileCommand::Save, cx)),
                     ))
                     .child(command("undo", "undo-2", self.send(Undo, |s| s.can_undo)))
                     .child(command("redo", "redo-2", self.send(Redo, |s| s.can_redo))),
@@ -505,7 +604,376 @@ impl Shell {
             }))
     }
 
-    fn ribbon(&self) -> Div {
+    fn format(&self, command: FormatCommand, cx: &mut Context<Self>) -> Click {
+        Box::new(cx.listener(move |this, _, _, cx| {
+            this.menu = None;
+            cx.emit(ShellEvent::Format(command.clone()));
+            cx.notify();
+        }))
+    }
+
+    fn toggle_menu(&self, menu: Menu, cx: &mut Context<Self>) -> Click {
+        Box::new(cx.listener(move |this, _, _, cx| {
+            this.menu = if this.menu == Some(menu) {
+                None
+            } else {
+                Some(menu)
+            };
+            cx.notify();
+        }))
+    }
+
+    /// The drop-down list `menu`, when it is the open one.
+    fn menu_list(&self, menu: Menu, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+        if self.menu != Some(menu) {
+            return None;
+        }
+        let mut entry = |id: usize,
+                         label: String,
+                         chosen: bool,
+                         command: FormatCommand,
+                         swatch: Option<Option<u32>>| {
+            enable(
+                div()
+                    .id(("menu-entry", id))
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .px_2()
+                    .py_0p5()
+                    .rounded_sm()
+                    .when(chosen, |d| d.bg(rgb(theme::HOVER)))
+                    .children(swatch.map(|c| {
+                        div()
+                            .size(px(14.))
+                            .border_1()
+                            .border_color(rgb(theme::BORDER))
+                            .bg(rgb(c.unwrap_or(theme::SURFACE)))
+                    }))
+                    .child(label),
+                Some(self.format(command, cx)),
+                rgb(theme::HOVER),
+            )
+        };
+        let f = &self.format;
+        let entries: Vec<Stateful<Div>> =
+            match menu {
+                Menu::Font => FONTS
+                    .iter()
+                    .enumerate()
+                    .map(|(i, name)| {
+                        entry(
+                            i,
+                            name.to_string(),
+                            f.font.as_deref() == Some(*name),
+                            FormatCommand::Font(name.to_string()),
+                            None,
+                        )
+                    })
+                    .collect(),
+                Menu::Size => SIZES
+                    .iter()
+                    .enumerate()
+                    .map(|(i, s)| {
+                        entry(
+                            i,
+                            size_label(*s),
+                            f.size == Some(*s),
+                            FormatCommand::Size(*s),
+                            None,
+                        )
+                    })
+                    .collect(),
+                Menu::Color => COLORS
+                    .iter()
+                    .enumerate()
+                    .map(|(i, (c, name))| {
+                        entry(
+                            i,
+                            name.to_string(),
+                            f.color == *c,
+                            FormatCommand::Color(*c),
+                            Some(*c),
+                        )
+                    })
+                    .collect(),
+                Menu::Highlight => HIGHLIGHTS
+                    .iter()
+                    .enumerate()
+                    .map(|(i, (c, name))| {
+                        entry(
+                            i,
+                            name.to_string(),
+                            false,
+                            FormatCommand::Highlight(*c),
+                            Some(*c),
+                        )
+                    })
+                    .collect(),
+                Menu::Spacing => SPACINGS
+                    .iter()
+                    .map(|l| (format!("Line spacing {l}"), FormatCommand::LineSpacing(*l)))
+                    .chain(PARA_SPACINGS.iter().map(|(label, b, a)| {
+                        (label.to_string(), FormatCommand::ParaSpacing(*b, *a))
+                    }))
+                    .enumerate()
+                    .map(|(i, (label, command))| entry(i, label, false, command, None))
+                    .collect(),
+            };
+        let list = div()
+            .id("ribbon-menu")
+            .occlude()
+            .flex()
+            .flex_col()
+            .min_w(px(140.))
+            .max_h(px(320.))
+            .overflow_y_scroll()
+            .p_1()
+            .mt_1()
+            .rounded_md()
+            .border_1()
+            .border_color(rgb(theme::BORDER))
+            .bg(rgb(theme::SURFACE))
+            .shadow_md()
+            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                this.menu = None;
+                cx.notify();
+            }))
+            .children(entries);
+        Some(deferred(anchored().snap_to_window().child(list)).with_priority(1))
+    }
+
+    /// A field that opens a drop-down list.
+    fn picker(
+        &self,
+        id: &'static str,
+        value: String,
+        width: f32,
+        menu: Menu,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        column()
+            .child(enable(
+                div()
+                    .id(id)
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .w(px(width))
+                    .px_1p5()
+                    .py_0p5()
+                    .border_1()
+                    .border_color(rgb(theme::BORDER))
+                    .rounded_sm()
+                    .bg(rgb(theme::SURFACE))
+                    .child(div().overflow_hidden().whitespace_nowrap().child(value))
+                    .child(icon("chevron-down", 12., theme::MUTED)),
+                Some(self.toggle_menu(menu, cx)),
+                rgb(theme::HOVER),
+            ))
+            .children(self.menu_list(menu, cx))
+    }
+
+    /// A formatting button that shows whether its format is on.
+    fn format_button(
+        &self,
+        id: &'static str,
+        name: &str,
+        on: bool,
+        command: FormatCommand,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        tool_button(id, name, Some(self.format(command, cx)))
+            .when(on, |d| d.bg(rgb(theme::PRESSED)))
+    }
+
+    /// A button with a drop-down list beside it.
+    fn menu_button(&self, id: &'static str, name: &str, menu: Menu, cx: &mut Context<Self>) -> Div {
+        column()
+            .child(tool_button(id, name, Some(self.toggle_menu(menu, cx))))
+            .children(self.menu_list(menu, cx))
+    }
+
+    fn word_font_group(&self, cx: &mut Context<Self>) -> Div {
+        use FormatCommand as F;
+        let f = self.format.clone();
+        group(
+            "Font",
+            column()
+                .gap_1()
+                .child(
+                    div()
+                        .flex()
+                        .gap_1()
+                        .child(self.picker(
+                            "font",
+                            f.font.clone().unwrap_or_default(),
+                            130.,
+                            Menu::Font,
+                            cx,
+                        ))
+                        .child(self.picker(
+                            "size",
+                            f.size.map(size_label).unwrap_or_default(),
+                            52.,
+                            Menu::Size,
+                            cx,
+                        ))
+                        .child(tool_button(
+                            "grow",
+                            "font-grow",
+                            Some(self.format(F::Grow(true), cx)),
+                        ))
+                        .child(tool_button(
+                            "shrink",
+                            "font-shrink",
+                            Some(self.format(F::Grow(false), cx)),
+                        )),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .gap_0p5()
+                        .child(self.format_button("bold", "bold", f.bold, F::Bold, cx))
+                        .child(self.format_button("italic", "italic", f.italic, F::Italic, cx))
+                        .child(self.format_button(
+                            "underline",
+                            "underline",
+                            f.underline,
+                            F::Underline,
+                            cx,
+                        ))
+                        .child(self.format_button(
+                            "strike",
+                            "strikethrough",
+                            f.strike,
+                            F::Strike,
+                            cx,
+                        ))
+                        .child(self.menu_button("highlight", "highlighter", Menu::Highlight, cx))
+                        .child(self.menu_button("color", "font-color", Menu::Color, cx)),
+                ),
+        )
+    }
+
+    fn word_paragraph_group(&self, cx: &mut Context<Self>) -> Div {
+        use FormatCommand as F;
+        let f = self.format.clone();
+        let align = |this: &Self, id, name, a: ParaAlign, cx: &mut Context<Self>| {
+            this.format_button(id, name, f.align == a, F::Align(a), cx)
+        };
+        group(
+            "Paragraph",
+            column()
+                .gap_1()
+                .child(
+                    div()
+                        .flex()
+                        .gap_0p5()
+                        .child(self.format_button("bullets", "list", f.bullets, F::Bullets, cx))
+                        .child(self.format_button(
+                            "numbers",
+                            "list-ordered",
+                            f.numbers,
+                            F::Numbers,
+                            cx,
+                        ))
+                        .child(tool_button(
+                            "outdent",
+                            "indent-less",
+                            Some(self.format(F::Indent(false), cx)),
+                        ))
+                        .child(tool_button(
+                            "indent",
+                            "indent-more",
+                            Some(self.format(F::Indent(true), cx)),
+                        )),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .gap_0p5()
+                        .child(align(self, "left", "align-left", ParaAlign::Left, cx))
+                        .child(align(self, "center", "align-center", ParaAlign::Center, cx))
+                        .child(align(self, "right", "align-right", ParaAlign::Right, cx))
+                        .child(align(
+                            self,
+                            "justify",
+                            "align-justify",
+                            ParaAlign::Justify,
+                            cx,
+                        ))
+                        .child(self.menu_button("spacing", "line-spacing", Menu::Spacing, cx)),
+                ),
+        )
+    }
+
+    fn word_styles_group(&self, cx: &mut Context<Self>) -> Div {
+        let current = self.format.style.clone().unwrap_or_default().to_lowercase();
+        let card = |this: &Self,
+                    id,
+                    label: &'static str,
+                    size,
+                    color,
+                    style: StyleName,
+                    names: &[&str],
+                    cx: &mut Context<Self>| {
+            let active = names.contains(&current.as_str());
+            style_card(id, label, size, color, active)
+                .cursor_pointer()
+                .hover(|s| s.bg(rgb(theme::HOVER)))
+                .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+                .on_click(this.format(FormatCommand::Style(style), cx))
+        };
+        group(
+            "Styles",
+            div()
+                .flex()
+                .gap_1()
+                .child(card(
+                    self,
+                    "normal",
+                    "Normal",
+                    13.,
+                    theme::TEXT,
+                    StyleName::Normal,
+                    &["normal"],
+                    cx,
+                ))
+                .child(card(
+                    self,
+                    "h1",
+                    "Heading 1",
+                    17.,
+                    theme::WORD,
+                    StyleName::Heading1,
+                    &["heading 1"],
+                    cx,
+                ))
+                .child(card(
+                    self,
+                    "h2",
+                    "Heading 2",
+                    15.,
+                    theme::WORD,
+                    StyleName::Heading2,
+                    &["heading 2"],
+                    cx,
+                ))
+                .child(card(
+                    self,
+                    "title",
+                    "Title",
+                    19.,
+                    theme::TEXT,
+                    StyleName::Title,
+                    &["title"],
+                    cx,
+                )),
+        )
+    }
+
+    fn ribbon(&self, cx: &mut Context<Self>) -> Div {
         let bar = div()
             .flex()
             .flex_none()
@@ -550,39 +1018,18 @@ impl Shell {
                         )),
                 ),
         );
-        // Character formatting exists only for cells so far.
-        let cells = self.kind == Kind::Excel;
-        let bar = bar.child(clipboard).child(font_group(
-            self.send(Bold, |_| true).filter(|_| cells),
-            self.send(Italic, |_| true).filter(|_| cells),
-        ));
+        let bar = bar.child(clipboard);
         match self.kind {
             Kind::Word => bar
-                .child(group(
-                    "Paragraph",
-                    column()
-                        .gap_1()
-                        .child(
-                            div()
-                                .flex()
-                                .gap_0p5()
-                                .child(tool("bullets", "list"))
-                                .child(tool("numbers", "list-ordered")),
-                        )
-                        .child(alignment().child(tool("justify", "align-justify"))),
-                ))
-                .child(group(
-                    "Styles",
-                    div()
-                        .flex()
-                        .gap_1()
-                        .child(style_card("normal", "Normal", 13., theme::TEXT, true))
-                        .child(style_card("h1", "Heading 1", 17., theme::WORD, false))
-                        .child(style_card("h2", "Heading 2", 15., theme::WORD, false))
-                        .child(style_card("title", "Title", 19., theme::TEXT, false)),
-                ))
+                .child(self.word_font_group(cx))
+                .child(self.word_paragraph_group(cx))
+                .child(self.word_styles_group(cx))
                 .child(group("Editing", labelled("find", "search", "Find", None))),
             Kind::Excel => bar
+                .child(font_group(
+                    self.send(Bold, |_| true),
+                    self.send(Italic, |_| true),
+                ))
                 .child(group("Alignment", alignment()))
                 .child(group(
                     "Number",
@@ -819,7 +1266,7 @@ impl Shell {
                 gpui::white().opacity(0.2),
             )
         };
-        let can_save = self.kind == Kind::Excel;
+        let can_save = true;
         let menu = div()
             .flex()
             .flex_col()
@@ -871,11 +1318,7 @@ impl Shell {
                 "Save as",
                 can_save.then(|| self.file(FileCommand::SaveAs, cx)),
             ));
-        let note = (!can_save).then(|| {
-            div()
-                .text_color(rgb(theme::MUTED))
-                .child("Word documents cannot be saved yet. Switch to Excel to save a workbook.")
-        });
+        let note: Option<Div> = None;
         div().flex().flex_1().min_h_0().child(menu).child(
             div()
                 .id("file-page")
@@ -999,7 +1442,7 @@ impl Render for Shell {
             Kind::Excel => body.child(self.sheet(cx)),
         };
         root.child(self.tabs(cx))
-            .child(self.ribbon())
+            .child(self.ribbon(cx))
             .child(body.when(self.chat_open, |d| d.child(self.chat.clone())))
             .child(self.status())
             .children(busy)
@@ -1147,6 +1590,15 @@ fn field(value: &'static str, width: f32) -> Div {
         .child(icon("chevron-down", 12., theme::MUTED))
 }
 
+/// "11", "10.5"
+fn size_label(points: f32) -> String {
+    if points.fract() == 0.0 {
+        format!("{points:.0}")
+    } else {
+        format!("{points}")
+    }
+}
+
 fn style_card(
     id: &'static str,
     label: &'static str,
@@ -1165,8 +1617,6 @@ fn style_card(
         .border_1()
         .border_color(rgb(if active { theme::WORD } else { theme::BORDER }))
         .bg(rgb(theme::SURFACE))
-        // Every paragraph is Normal; the other styles cannot be applied yet.
-        .when(!active, |d| d.opacity(DISABLED))
         .text_size(px(size))
         .text_color(rgb(color))
         .child(label)

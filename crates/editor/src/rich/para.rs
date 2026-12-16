@@ -1,0 +1,669 @@
+//! One paragraph: shaped once, wrapped to a width, then placed on pages.
+//! Offsets are byte offsets into the paragraph; x is from the left edge of
+//! the column the paragraph sits in, y from the paragraph's top.
+
+use ed_model::doc::{Align, LineSpacing, ParaFormat};
+use ed_text::{Glyph, RunStyle, ShapedText, Shaper, StyledRun};
+
+use super::runs::{Paint, twips};
+
+const EPS: f32 = 1e-3;
+/// Word's default tab stops: every half inch.
+const TAB_STOP: f32 = 48.0;
+
+/// Where pages are, for placing lines. Absolute y, in pixels.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Pages {
+    /// Grey space above every page.
+    pub gap: f64,
+    pub height: f64,
+    pub top: f64,
+    pub bottom: f64,
+}
+
+impl Pages {
+    /// One endless page, for text that does not break across pages.
+    pub const ENDLESS: Pages = Pages {
+        gap: 0.0,
+        height: f64::INFINITY,
+        top: 0.0,
+        bottom: 0.0,
+    };
+
+    pub fn stride(&self) -> f64 {
+        self.height + self.gap
+    }
+
+    /// The page `y` is on or above, counting the gap above a page as its.
+    pub fn page_of(&self, y: f64) -> usize {
+        if !self.height.is_finite() {
+            return 0;
+        }
+        let p = ((y - self.gap) / self.stride()).floor();
+        if p.is_finite() && p > 0.0 {
+            p.min(1e9) as usize
+        } else {
+            0
+        }
+    }
+
+    pub fn page_top(&self, p: usize) -> f64 {
+        if !self.height.is_finite() {
+            return 0.0;
+        }
+        self.gap + p as f64 * self.stride()
+    }
+
+    pub fn text_top(&self, p: usize) -> f64 {
+        self.page_top(p) + self.top
+    }
+
+    pub fn text_bottom(&self, p: usize) -> f64 {
+        self.page_top(p) + self.height - self.bottom
+    }
+
+    /// Where a box `h` tall starting at `y` goes: `y`, unless it would
+    /// cross the bottom of the text, then the top of the next page. A box
+    /// already at the top of a page stays, however tall.
+    pub fn fit(&self, y: f64, h: f64) -> f64 {
+        if !self.height.is_finite() {
+            return y;
+        }
+        let p = self.page_of(y);
+        let top = self.text_top(p);
+        if y < top - 1e-6 {
+            return top;
+        }
+        if y + h > self.text_bottom(p) + 1e-6 && y > top + 1e-6 {
+            self.text_top(p + 1)
+        } else {
+            y
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct GlyphRun {
+    /// Index into the paragraph's paints.
+    pub paint: usize,
+    pub size: f32,
+    /// x from the column's left edge, y from the baseline.
+    pub glyphs: Vec<Glyph>,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct Line {
+    pub start: usize,
+    pub end: usize,
+    /// Shaped x of `start`.
+    pub x0: f32,
+    /// x of the line's start from the column's left edge.
+    pub left: f32,
+    /// Extra width given to each space in `spaces` when justified.
+    pub extra: f32,
+    pub spaces: Vec<usize>,
+    pub height: f32,
+    /// From the line's top.
+    pub baseline: f32,
+    /// From the paragraph's top; set by [`ParaLayout::flow`].
+    pub top: f32,
+    /// The line ends with a page break.
+    pub page_break: bool,
+    pub glyphs: Vec<GlyphRun>,
+}
+
+/// A list label or other text shown before the first line.
+#[derive(Clone, Debug)]
+pub(crate) struct Label {
+    pub shaped: ShapedText,
+    pub style: RunStyle,
+    pub paint: Paint,
+}
+
+/// Paragraph formatting in pixels, as layout uses it.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Geometry {
+    pub left: f32,
+    pub right: f32,
+    pub first: f32,
+    pub align: Align,
+    pub before: f32,
+    pub after: f32,
+    pub spacing: LineSpacing,
+}
+
+impl Geometry {
+    pub fn of(f: &ParaFormat) -> Self {
+        Geometry {
+            left: twips(f.indent_left.unwrap_or(0)),
+            right: twips(f.indent_right.unwrap_or(0)),
+            first: twips(f.indent_first.unwrap_or(0)),
+            align: f.align.clone().unwrap_or(Align::Left),
+            before: twips(f.space_before.unwrap_or(0).max(0)),
+            after: twips(f.space_after.unwrap_or(0).max(0)),
+            spacing: f.line_spacing.unwrap_or(LineSpacing::Auto(240)),
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct ParaLayout {
+    pub shaped: ShapedText,
+    pub paints: Vec<Paint>,
+    /// Cursor positions: cluster boundaries that are also grapheme
+    /// boundaries, always including 0 and the length.
+    pub stops: Vec<usize>,
+    breaks: Vec<usize>,
+    /// Offsets right after a line break or page break.
+    forced: Vec<usize>,
+    /// Extents of the paragraph mark, for empty lines.
+    mark: (f32, f32),
+    pub label: Option<Label>,
+    pub geometry: Geometry,
+    pub lines: Vec<Line>,
+    pub wrap_width: f32,
+    /// Where it was last placed, absolute, and on which pages.
+    pub flowed_at: Option<(f64, Pages)>,
+    pub height: f32,
+}
+
+fn is_control(text: &str) -> bool {
+    text.chars().all(|c| c.is_control())
+}
+
+impl ParaLayout {
+    #[allow(clippy::too_many_arguments)]
+    pub fn new<S: Shaper>(
+        shaper: &S,
+        text: &str,
+        runs: &[StyledRun],
+        paints: Vec<Paint>,
+        mark: (RunStyle, Paint),
+        label: Option<String>,
+        geometry: Geometry,
+        width: f32,
+    ) -> Self {
+        let mut shaped = shaper.shape_runs(text, runs);
+        let mark_shaped = if text.is_empty() || shaped.runs.is_empty() {
+            shaper.shape_runs(
+                " ",
+                &[StyledRun {
+                    len: 1,
+                    style: mark.0,
+                }],
+            )
+        } else {
+            ShapedText::default()
+        };
+        let mark_extents = if text.is_empty() || shaped.runs.is_empty() {
+            (mark_shaped.ascent, mark_shaped.descent)
+        } else {
+            let last = shaped.runs.last().expect("checked above");
+            (last.ascent, last.descent)
+        };
+        let label = label.filter(|l| !l.is_empty()).map(|l| Label {
+            shaped: shaper.shape_runs(
+                &l,
+                &[StyledRun {
+                    len: l.len(),
+                    style: mark.0,
+                }],
+            ),
+            style: mark.0,
+            paint: mark.1.clone(),
+        });
+        expand_tabs(text, &mut shaped);
+        let len = text.len();
+        let valid = |o: &usize| *o <= len && text.is_char_boundary(*o);
+        let clusters = sorted(
+            shaped
+                .clusters
+                .iter()
+                .map(|c| c.text.start)
+                .filter(valid)
+                .chain([0, len])
+                .collect(),
+        );
+        let graphemes = sorted(
+            shaper
+                .graphemes(text)
+                .into_iter()
+                .filter(valid)
+                .chain([0, len])
+                .collect(),
+        );
+        let stops = clusters
+            .into_iter()
+            .filter(|o| graphemes.binary_search(o).is_ok())
+            .collect();
+        let mut breaks = shaper.line_breaks(text);
+        let forced: Vec<usize> = text
+            .char_indices()
+            .filter(|(_, c)| *c == '\n' || *c == '\u{C}')
+            .map(|(i, c)| i + c.len_utf8())
+            .collect();
+        breaks.extend(forced.iter().copied());
+        let breaks = sorted(breaks.into_iter().filter(|o| *o > 0 && valid(o)).collect());
+        let mut layout = ParaLayout {
+            shaped,
+            paints,
+            stops,
+            breaks,
+            forced,
+            mark: mark_extents,
+            label,
+            geometry,
+            lines: Vec::new(),
+            wrap_width: f32::NAN,
+            flowed_at: None,
+            height: 0.0,
+        };
+        layout.wrap(text, width);
+        layout
+    }
+
+    /// Where the first line's text starts, after the list label.
+    fn first_left(&self) -> f32 {
+        let g = &self.geometry;
+        let first = g.left + g.first;
+        match &self.label {
+            None => first.max(0.0),
+            Some(label) => {
+                let end = first + label.shaped.width;
+                if g.left > end + 2.0 {
+                    g.left
+                } else {
+                    // The next default tab stop after the label.
+                    ((end + 2.0) / TAB_STOP).floor() * TAB_STOP + TAB_STOP
+                }
+            }
+        }
+    }
+
+    pub fn label_x(&self) -> f32 {
+        (self.geometry.left + self.geometry.first).max(0.0)
+    }
+
+    /// Greedy wrapping at line-break opportunities that are also cursor
+    /// stops. Trailing white space hangs past the edge. A word wider than
+    /// the line breaks at the last cluster that fits, taking at least one.
+    pub fn wrap(&mut self, text: &str, width: f32) {
+        self.wrap_width = width;
+        self.flowed_at = None;
+        let g = self.geometry.clone();
+        let len = text.len();
+        let mut ranges: Vec<(usize, usize)> = Vec::new();
+        let mut s = 0;
+        let mut bi = 0;
+        let first_left = self.first_left();
+        while s < len {
+            let left = if ranges.is_empty() {
+                first_left
+            } else {
+                g.left
+            };
+            let avail = (width - left - g.right).max(1.0);
+            while bi < self.breaks.len() && self.breaks[bi] <= s {
+                bi += 1;
+            }
+            let forced = self.forced.iter().copied().find(|&f| f > s);
+            let x0 = self.x(text, s);
+            let mut end = None;
+            for &b in &self.breaks[bi..] {
+                if forced.is_some_and(|f| b > f) {
+                    break;
+                }
+                if self.stops.binary_search(&b).is_err() {
+                    continue;
+                }
+                let visible = s + text[s..b].trim_end().len();
+                if self.x(text, visible) - x0 <= avail + EPS || forced == Some(b) && end.is_none() {
+                    end = Some(b);
+                    if forced == Some(b) {
+                        break;
+                    }
+                } else {
+                    break;
+                }
+            }
+            let e = end.unwrap_or_else(|| {
+                let k = self.stops.partition_point(|&t| t <= s);
+                let mut e = self.stops.get(k).copied().unwrap_or(len);
+                for &t in self.stops.get(k + 1..).unwrap_or(&[]) {
+                    if forced.is_some_and(|f| t > f) {
+                        break;
+                    }
+                    if self.x(text, t) - x0 <= avail + EPS {
+                        e = t;
+                    } else {
+                        break;
+                    }
+                }
+                e
+            });
+            ranges.push((s, e));
+            s = e;
+        }
+        // A line break at the very end leaves an empty last line.
+        if ranges.is_empty() || self.forced.last() == Some(&len) {
+            ranges.push((len, len));
+        }
+        let count = ranges.len();
+        self.lines = ranges
+            .into_iter()
+            .enumerate()
+            .map(|(k, (start, end))| self.make_line(text, k, count, start, end, first_left))
+            .collect();
+    }
+
+    fn make_line(
+        &self,
+        text: &str,
+        k: usize,
+        count: usize,
+        start: usize,
+        end: usize,
+        first_left: f32,
+    ) -> Line {
+        let g = &self.geometry;
+        let left = if k == 0 { first_left } else { g.left };
+        let avail = (self.wrap_width - left - g.right).max(0.0);
+        let x0 = self.x(text, start);
+        let visible_end = start + text[start..end].trim_end().len();
+        let used = self.x(text, visible_end) - x0;
+        let free = (avail - used).max(0.0);
+        let ends_forced = self.forced.contains(&end) && end > start;
+        let last = k + 1 == count;
+        let mut extra = 0.0;
+        let mut spaces = Vec::new();
+        let shift = match g.align {
+            Align::Center => free / 2.0,
+            Align::Right => free,
+            Align::Justify | Align::Distribute => {
+                let stretch = matches!(g.align, Align::Distribute) || (!last && !ends_forced);
+                if stretch {
+                    spaces = text[start..visible_end]
+                        .char_indices()
+                        .filter(|(_, c)| *c == ' ')
+                        .map(|(i, _)| start + i)
+                        .collect();
+                    if !spaces.is_empty() {
+                        extra = free / spaces.len() as f32;
+                    }
+                }
+                0.0
+            }
+            _ => 0.0,
+        };
+        let left = left + shift;
+        // Extents of the runs on the line.
+        let (mut ascent, mut descent) = (0.0f32, 0.0f32);
+        for r in &self.shaped.runs {
+            if r.text.start < end.max(start + 1) && r.text.end > start {
+                let raise = self.paints.get(r.style).map_or(0.0, |p| p.raise);
+                ascent = ascent.max(r.ascent + raise);
+                descent = descent.max(r.descent - raise);
+            }
+        }
+        if ascent + descent <= 0.0 {
+            (ascent, descent) = self.mark;
+        }
+        let natural = ascent + descent;
+        let height = match g.spacing {
+            LineSpacing::Auto(n) => natural * (n.clamp(24, 2400) as f32 / 240.0),
+            LineSpacing::AtLeast(t) => natural.max(twips(t)),
+            LineSpacing::Exact(t) => twips(t).max(1.0),
+        };
+        let baseline = (height - descent).max(ascent.min(height));
+        let line = Line {
+            start,
+            end,
+            x0,
+            left,
+            extra,
+            spaces,
+            height,
+            baseline,
+            top: 0.0,
+            page_break: text[start..end].ends_with('\u{C}'),
+            glyphs: Vec::new(),
+        };
+        let glyphs = self.line_glyphs(text, &line);
+        Line { glyphs, ..line }
+    }
+
+    /// The line's glyphs, grouped by run, with x from the column's edge.
+    fn line_glyphs(&self, text: &str, line: &Line) -> Vec<GlyphRun> {
+        let cs = &self.shaped.clusters;
+        let first = cs.partition_point(|c| c.text.start < line.start);
+        let mut out: Vec<GlyphRun> = Vec::new();
+        let mut next = 0;
+        for c in &cs[first..] {
+            if c.text.start >= line.end {
+                break;
+            }
+            let g0 = c.glyphs.start.max(next);
+            let g1 = c.glyphs.end.min(self.shaped.glyphs.len());
+            next = next.max(g1);
+            if g0 >= g1 || text.get(c.text.clone()).is_none_or(is_control) {
+                continue;
+            }
+            let run = self
+                .shaped
+                .runs
+                .partition_point(|r| r.glyphs.end <= g0)
+                .min(self.shaped.runs.len().saturating_sub(1));
+            let Some(r) = self.shaped.runs.get(run) else {
+                continue;
+            };
+            let dx = line.left - line.x0 + line.extra * self.spaces_before(line, c.text.start);
+            let raise = self.paints.get(r.style).map_or(0.0, |p| p.raise);
+            let glyphs = self.shaped.glyphs[g0..g1].iter().map(|g| Glyph {
+                x: g.x + dx,
+                y: g.y - raise,
+                ..*g
+            });
+            match out.last_mut() {
+                Some(last) if last.paint == r.style && last.size == r.size => {
+                    last.glyphs.extend(glyphs)
+                }
+                _ => out.push(GlyphRun {
+                    paint: r.style,
+                    size: r.size,
+                    glyphs: glyphs.collect(),
+                }),
+            }
+        }
+        out
+    }
+
+    fn spaces_before(&self, line: &Line, off: usize) -> f32 {
+        line.spaces.partition_point(|&s| s < off) as f32
+    }
+
+    /// Places the lines with the paragraph's top at absolute `y`, moving a
+    /// line that does not fit to the next page. Returns the height.
+    pub fn flow(&mut self, y: f64, pages: &Pages) -> f32 {
+        let mut cur = y + self.geometry.before as f64;
+        for k in 0..self.lines.len() {
+            let h = self.lines[k].height as f64;
+            cur = pages.fit(cur, h);
+            self.lines[k].top = (cur - y) as f32;
+            cur += h;
+            if self.lines[k].page_break && k + 1 < self.lines.len() {
+                cur = pages.text_top(pages.page_of(cur - 1e-6) + 1);
+            }
+        }
+        cur += self.geometry.after as f64;
+        self.flowed_at = Some((y, *pages));
+        self.height = ((cur - y) as f32).max(1.0);
+        self.height
+    }
+
+    /// Height without pages, as an estimate.
+    pub fn plain_height(&self) -> f32 {
+        let lines: f32 = self.lines.iter().map(|l| l.height).sum();
+        (lines + self.geometry.before + self.geometry.after).max(1.0)
+    }
+
+    /// Shaped x of a position. Inside a cluster (only while composing or
+    /// after an edit) it is interpolated by characters.
+    pub fn x(&self, text: &str, off: usize) -> f32 {
+        let cs = &self.shaped.clusters;
+        let n = cs.partition_point(|c| c.text.start <= off);
+        let Some(c) = n.checked_sub(1).map(|k| &cs[k]) else {
+            return 0.0;
+        };
+        if off == c.text.start {
+            return c.x;
+        }
+        if off >= c.text.end {
+            return c.x + c.advance;
+        }
+        let (all, before) = match (text.get(c.text.clone()), text.get(c.text.start..off)) {
+            (Some(a), Some(b)) => (a.chars().count(), b.chars().count()),
+            _ => (c.text.len(), off - c.text.start),
+        };
+        c.x + c.advance * before as f32 / all.max(1) as f32
+    }
+
+    /// x of a position on line `k`, from the column's left edge.
+    pub fn line_x(&self, text: &str, k: usize, off: usize) -> f32 {
+        let line = &self.lines[k];
+        line.left + self.x(text, off) - line.x0 + line.extra * self.spaces_before(line, off)
+    }
+
+    /// The line showing `off`. A position at a soft wrap is the start of
+    /// the next line, unless `upstream`.
+    pub fn line_index(&self, off: usize, upstream: bool) -> usize {
+        let k = self
+            .lines
+            .partition_point(|l| l.start <= off)
+            .saturating_sub(1);
+        let k = if upstream && k > 0 && self.lines[k].start == off {
+            k - 1
+        } else {
+            k
+        };
+        // An offset after a trailing line break is on the empty last line.
+        k.min(self.lines.len() - 1)
+    }
+
+    /// The line at `y` from the paragraph's top, the nearest one when `y`
+    /// is in the spacing above or below.
+    pub fn line_at_y(&self, y: f32) -> usize {
+        self.lines
+            .partition_point(|l| l.top <= y)
+            .saturating_sub(1)
+            .min(self.lines.len() - 1)
+    }
+
+    /// The cursor stop on line `k` nearest to `x`, and whether it is the
+    /// upstream end of a soft-wrapped line.
+    pub fn hit(&self, text: &str, k: usize, x: f32) -> (usize, bool) {
+        let line = &self.lines[k];
+        let last = k + 1 == self.lines.len();
+        let lo = self.stops.partition_point(|&s| s < line.start);
+        let hi = self.stops.partition_point(|&s| s <= line.end);
+        let mut best = (line.start, false);
+        let mut best_d = f32::INFINITY;
+        for &s in &self.stops[lo..hi] {
+            // A forced break's character is not a place to stop before the
+            // line's end; the end is the start of the next line.
+            if s == line.end
+                && !last
+                && (self.forced.contains(&s)
+                    || s > line.start
+                        && line.end == self.lines[k + 1].start
+                        && self.forced.contains(&s))
+            {
+                continue;
+            }
+            let d = (self.line_x(text, k, s) - x).abs();
+            if d < best_d {
+                best_d = d;
+                best = (s, !last && s == line.end && s != line.start);
+            }
+        }
+        best
+    }
+
+    pub fn prev_stop(&self, off: usize) -> usize {
+        let k = self.stops.partition_point(|&s| s < off);
+        k.checked_sub(1).map_or(0, |k| self.stops[k])
+    }
+
+    pub fn next_stop(&self, off: usize) -> usize {
+        let k = self.stops.partition_point(|&s| s <= off);
+        self.stops
+            .get(k)
+            .or(self.stops.last())
+            .copied()
+            .unwrap_or(0)
+    }
+
+    pub fn floor_stop(&self, off: usize) -> usize {
+        let k = self.stops.partition_point(|&s| s <= off);
+        k.checked_sub(1).map_or(0, |k| self.stops[k])
+    }
+
+    pub fn ceil_stop(&self, off: usize) -> usize {
+        let k = self.stops.partition_point(|&s| s < off);
+        self.stops
+            .get(k)
+            .or(self.stops.last())
+            .copied()
+            .unwrap_or(0)
+    }
+
+    /// The end of line `k` where the cursor can stand: before a forced
+    /// break's character.
+    pub fn line_end_stop(&self, text: &str, k: usize) -> usize {
+        let line = &self.lines[k];
+        if self.forced.contains(&line.end) && line.end > line.start {
+            let c = text[..line.end]
+                .chars()
+                .next_back()
+                .map_or(0, char::len_utf8);
+            line.end - c
+        } else {
+            line.end
+        }
+    }
+}
+
+/// Widens each tab to the next default tab stop, from the paragraph's
+/// start, and moves what follows.
+fn expand_tabs(text: &str, shaped: &mut ShapedText) {
+    let mut shift = 0.0f32;
+    let mut glyph_shift: Vec<(usize, f32)> = Vec::new();
+    for c in &mut shaped.clusters {
+        c.x += shift;
+        if text.get(c.text.clone()) == Some("\t") {
+            let stop = ((c.x + 1.0) / TAB_STOP).floor() * TAB_STOP + TAB_STOP;
+            let want = (stop - c.x).max(2.0);
+            shift += want - c.advance;
+            c.advance = want;
+            glyph_shift.push((c.glyphs.end, shift));
+        }
+    }
+    if glyph_shift.is_empty() {
+        return;
+    }
+    shaped.width += shift;
+    let mut k = 0;
+    let mut cur = 0.0;
+    for (i, g) in shaped.glyphs.iter_mut().enumerate() {
+        while k < glyph_shift.len() && glyph_shift[k].0 <= i {
+            cur = glyph_shift[k].1;
+            k += 1;
+        }
+        g.x += cur;
+    }
+}
+
+fn sorted(mut v: Vec<usize>) -> Vec<usize> {
+    v.sort_unstable();
+    v.dedup();
+    v
+}

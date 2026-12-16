@@ -14,6 +14,7 @@
 
 mod fenwick;
 mod layout;
+pub mod rich;
 #[cfg(test)]
 mod tests;
 

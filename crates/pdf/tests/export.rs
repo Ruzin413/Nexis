@@ -346,7 +346,7 @@ fn info_title_handles_ascii_and_unicode() {
     let pdf = check_pdf(&export.finish().unwrap());
     let info = pdf.info.expect("/Info must be present");
     let body = support::body_text(pdf.object(info));
-    assert!(body.contains("/Producer (ed-pdf)"), "{body}");
+    assert!(body.contains("/Producer (Nexis)"), "{body}");
     // UTF-16BE with BOM: "Exam " + U+0928 U+092E U+0938 U+094D U+0924 U+0947.
     assert!(
         body.contains("/Title <FEFF004500780061006D00200928092E0938094D09240947>"),

@@ -33,9 +33,27 @@ pub struct Glyph {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Item {
-    Rect { rect: Rect, color: Color },
-    Line { from: Point, to: Point, width: f32, color: Color },
-    Glyphs { origin: Point, size: f32, color: Color, glyphs: Vec<Glyph> },
+    Rect {
+        rect: Rect,
+        color: Color,
+    },
+    Line {
+        from: Point,
+        to: Point,
+        width: f32,
+        color: Color,
+    },
+    Glyphs {
+        origin: Point,
+        size: f32,
+        color: Color,
+        glyphs: Vec<Glyph>,
+    },
+    /// A picture, by the key of its bytes in the document's media.
+    Image {
+        rect: Rect,
+        media: String,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Default)]

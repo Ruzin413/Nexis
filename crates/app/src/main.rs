@@ -12,6 +12,7 @@ mod stress;
 mod view;
 
 use ed_editor::Editor;
+use ed_editor::rich::DocEditor;
 use ed_render::{Color, DisplayList, Item, Point, Rect};
 use ed_text::{FakeShaper, Shaper, TextShaper};
 use ed_ui::{Icons, Kind, Shell};
@@ -98,6 +99,13 @@ fn main() {
         let s = shaper();
         let list = fixed_display_list(&s, font_size);
         Doc::Fixed(s, list)
+    } else if !bare {
+        let doc = if options.stress {
+            word_document(&stress::generate(10_000))
+        } else {
+            ed_docx::blank()
+        };
+        Doc::Word(Box::new(DocEditor::new(shaper(), doc)))
     } else {
         let text = if options.stress {
             stress::generate(10_000)
@@ -113,6 +121,29 @@ fn main() {
     } else {
         run_shell(doc, options);
     }
+}
+
+/// A new document holding `text`, one paragraph per line.
+fn word_document(text: &str) -> ed_model::doc::Doc {
+    use ed_model::doc::{Block, Container, ParaFormat, Paragraph};
+    let mut doc = ed_docx::blank();
+    let first = doc.body()[0];
+    let mut lines = text.split('\n');
+    let ops = lines.next().filter(|l| !l.is_empty()).map(|l| {
+        ed_model::doc_ops::DocOp::insert_text(
+            ed_model::doc::Pos::new(first, 0),
+            l,
+            Default::default(),
+        )
+    });
+    if let Some(op) = ops {
+        let _ = ed_model::history::Document::apply(&mut doc, &op);
+    }
+    for line in lines {
+        let p = Paragraph::new(line, ParaFormat::default());
+        let _ = doc.append(Container::Body, Block::Paragraph(p));
+    }
+    doc
 }
 
 /// The folder for settings, chats, recent files and recovery copies:
@@ -210,10 +241,16 @@ fn run_shell(doc: Doc, options: Options) {
                 let shell = cx.new(|cx| Shell::new(kind, window, cx));
                 let focus = document.focus_handle(cx);
                 let state = document.read(cx).edit_state();
+                let format = document.read(cx).format_state();
+                let status = document.update(cx, |d, _| d.page_status());
                 shell.update(cx, |shell, cx| {
                     shell.set_document(document.clone().into(), cx);
                     shell.set_document_focus(focus);
                     shell.set_document_state(state, cx);
+                    shell.set_document_format(format, cx);
+                    if let Some(status) = status {
+                        shell.set_document_status(status, cx);
+                    }
                     shell.set_sheet(sheet.clone().into(), cx);
                     shell.set_sheet_focus(sheet_focus);
                     shell.set_sheet_state(sheet_state, cx);
@@ -234,11 +271,37 @@ fn run_shell(doc: Doc, options: Options) {
                 .detach();
                 let weak = shell.downgrade();
                 cx.observe(&document, move |document, cx| {
-                    let state = document.read(cx).edit_state();
-                    weak.update(cx, |shell, cx| shell.set_document_state(state, cx))
-                        .ok();
+                    let (state, format) = {
+                        let d = document.read(cx);
+                        (d.edit_state(), d.format_state())
+                    };
+                    let status = document.update(cx, |d, _| d.page_status());
+                    weak.update(cx, |shell, cx| {
+                        shell.set_document_state(state, cx);
+                        shell.set_document_format(format, cx);
+                        if let Some(status) = status {
+                            shell.set_document_status(status, cx);
+                        }
+                    })
+                    .ok();
                 })
                 .detach();
+                let target = document.clone();
+                window
+                    .subscribe(
+                        &shell,
+                        cx,
+                        move |shell, event: &ed_ui::ShellEvent, window, cx| {
+                            if let ed_ui::ShellEvent::Format(command) = event {
+                                target.update(cx, |d, cx| d.format(command.clone(), window, cx));
+                                let focus = target.read(cx).focus_handle(cx);
+                                if shell.read(cx).kind() == Kind::Word {
+                                    window.focus(&focus, cx);
+                                }
+                            }
+                        },
+                    )
+                    .detach();
                 let assistant = cx.new(|cx| {
                     Assistant::new(
                         &shell,

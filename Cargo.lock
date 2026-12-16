@@ -1137,6 +1137,7 @@ version = "0.0.1"
 dependencies = [
  "ed-ai-client",
  "ed-ai-tools",
+ "ed-docx",
  "ed-editor",
  "ed-grid",
  "ed-model",
@@ -1166,6 +1167,7 @@ dependencies = [
 name = "ed-editor"
 version = "0.0.1"
 dependencies = [
+ "ed-docx",
  "ed-model",
  "ed-render",
  "ed-text",

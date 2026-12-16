@@ -1,6 +1,7 @@
 //! Carries out file commands in the window: file dialogs, the questions
 //! before work is thrown away, the busy cover, the title, autosave and
-//! closing. The rules live in the window-free modules next to this one.
+//! closing, for the workbook and the Word document alike. The rules live in
+//! the window-free modules next to this one.
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -11,24 +12,44 @@ use ed_store::{DocId, Store};
 use ed_ui::home::RecoveryRow;
 use ed_ui::{FileCommand, Kind, Shell, ShellEvent};
 use gpui::{
-    AsyncWindowContext, ClipboardItem, Context, Entity, PathPromptOptions, PromptLevel,
-    Subscription, Task, WeakEntity, Window,
+    AsyncWindowContext, Context, Entity, PathPromptOptions, PromptLevel, Subscription, Task,
+    WeakEntity, Window,
 };
 
 use super::Setup;
 use super::disk::{self, FileKind, ReadError, RealIo, Stamp, WriteError};
 use super::guard::{self, Leave, Question, Then, Work};
+use super::link::{Check, SaveError};
 use super::recent;
 use super::recovery::{self, Autosaver, Job, Left, Session, Timer};
-use super::sheet_file::{self, Check, SaveError, SheetFile};
+use super::sheet_file::{self, SheetFile};
+use super::word_file::{self, WordFile};
 use crate::ai::panel::Assistant;
 use crate::ai::saved::{ago, now_ms};
 use crate::view::DocumentView;
 
 /// The name of a workbook that was never saved.
 const UNTITLED: &str = "Book1";
+/// The name of a document that was never saved.
+const UNTITLED_DOC: &str = "Document1";
 /// How often autosave looks whether a copy is due.
 const TICK: Duration = Duration::from_secs(1);
+
+/// The file extension of each kind.
+fn ext(kind: Kind) -> &'static str {
+    match kind {
+        Kind::Excel => "xlsx",
+        Kind::Word => "docx",
+    }
+}
+
+/// Autosave state of one open document.
+#[derive(Default)]
+struct Copies {
+    timer: Timer,
+    /// This window's recovery copy in the store, if one was written.
+    copy: Option<DocId>,
+}
 
 pub struct Files {
     shell: Entity<Shell>,
@@ -36,12 +57,14 @@ pub struct Files {
     document: Entity<DocumentView>,
     assistant: Entity<Assistant>,
     link: SheetFile,
+    word: WordFile,
     store: Arc<Mutex<Store>>,
     session: Session,
     autosaver: Autosaver,
-    timer: Timer,
-    /// This window's recovery copy in the store, if one was written.
-    copy: Option<DocId>,
+    sheet_copies: Copies,
+    word_copies: Copies,
+    /// The Word document's change count when last seen.
+    word_changes: u64,
     /// Copies left by sessions that crashed, offered on the start page.
     left: Vec<Left>,
     /// A command is running; others are ignored until it ends.
@@ -73,12 +96,26 @@ impl Files {
                     match event {
                         ShellEvent::KindChanged(_) => this.update_title(window, cx),
                         ShellEvent::File(command) => this.command(command.clone(), window, cx),
+                        ShellEvent::Format(_) => {}
                     }
                 }),
                 cx.subscribe_in(&sheet, window, |this, _, event: &SheetEvent, window, cx| {
                     if *event == SheetEvent::Changed {
                         if this.sheet.read(cx).book().is_modified() {
-                            this.timer.changed(now_ms());
+                            this.sheet_copies.timer.changed(now_ms());
+                        }
+                        this.update_title(window, cx);
+                    }
+                }),
+                cx.observe_in(&document, window, |this, document, window, cx| {
+                    let (changes, modified) = document
+                        .read(cx)
+                        .word()
+                        .map_or((0, false), |e| (e.changes(), e.is_modified()));
+                    if changes != this.word_changes {
+                        this.word_changes = changes;
+                        if modified {
+                            this.word_copies.timer.changed(now_ms());
                         }
                         this.update_title(window, cx);
                     }
@@ -102,11 +139,13 @@ impl Files {
             document,
             assistant,
             link,
+            word: WordFile::new(),
             autosaver: Autosaver::start(setup.store.clone()),
             store: setup.store,
             session,
-            timer: Timer::default(),
-            copy: None,
+            sheet_copies: Copies::default(),
+            word_copies: Copies::default(),
+            word_changes: 0,
             left,
             working: false,
             closing: false,
@@ -174,24 +213,50 @@ impl Files {
 
     fn closed(&mut self) {
         self.closing = true;
-        self.drop_copy();
+        self.drop_copy(Kind::Excel);
+        self.drop_copy(Kind::Word);
         self.autosaver.flush();
         self.session.end();
+    }
+
+    fn word_modified(&self, cx: &Context<Self>) -> bool {
+        self.document
+            .read(cx)
+            .word()
+            .is_some_and(|e| e.is_modified())
     }
 
     fn work(&self, cx: &Context<Self>) -> Work {
         let sheet = self.sheet.read(cx);
         Work {
             sheet_modified: sheet.book().is_modified() || sheet.is_editing(),
-            word_text: !self.document.read(cx).text().trim().is_empty(),
+            word_modified: self.word_modified(cx),
+        }
+    }
+
+    fn name(&self, kind: Kind) -> String {
+        match kind {
+            Kind::Excel => self.link.name(UNTITLED),
+            Kind::Word => self.word.name(UNTITLED_DOC),
+        }
+    }
+
+    fn path(&self, kind: Kind) -> Option<&Path> {
+        match kind {
+            Kind::Excel => self.link.path(),
+            Kind::Word => self.word.path(),
         }
     }
 
     fn update_title(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let modified = self.sheet.read(cx).book().is_modified();
         let name = self.link.name(UNTITLED);
-        self.shell
-            .update(cx, |s, cx| s.set_sheet_title(name.into(), modified, cx));
+        let word_modified = self.word_modified(cx);
+        let word_name = self.word.name(UNTITLED_DOC);
+        self.shell.update(cx, |s, cx| {
+            s.set_sheet_title(name.into(), modified, cx);
+            s.set_document_title(word_name.into(), word_modified, cx);
+        });
         let title = self.shell.read(cx).title();
         window.set_window_title(&if title.is_empty() {
             "Nexis".to_owned()
@@ -200,38 +265,70 @@ impl Files {
         });
     }
 
-    /// Writes a recovery copy when one is due, and drops it once the
-    /// changes are saved or undone.
+    fn copies(&mut self, kind: Kind) -> &mut Copies {
+        match kind {
+            Kind::Excel => &mut self.sheet_copies,
+            Kind::Word => &mut self.word_copies,
+        }
+    }
+
+    /// Writes recovery copies when due, and drops them once the changes
+    /// are saved or undone.
     fn tick(&mut self, cx: &mut Context<Self>) {
         while let Ok(problem) = self.autosaver.problems.try_recv() {
             self.shell
                 .update(cx, |s, cx| s.set_notice(Some(problem.into()), cx));
         }
         let now = now_ms();
-        let modified = self.sheet.read(cx).book().is_modified();
-        if modified && self.timer.due(now) {
-            self.timer.reset();
-            self.write_copy(cx);
-        } else if !modified && self.copy.is_some() {
-            self.drop_copy();
+        for kind in [Kind::Excel, Kind::Word] {
+            let modified = match kind {
+                Kind::Excel => self.sheet.read(cx).book().is_modified(),
+                Kind::Word => self.word_modified(cx),
+            };
+            let copies = self.copies(kind);
+            if modified && copies.timer.due(now) {
+                copies.timer.reset();
+                self.write_copy(kind, cx);
+            } else if !modified && copies.copy.is_some() {
+                self.drop_copy(kind);
+            }
         }
     }
 
-    fn write_copy(&mut self, cx: &mut Context<Self>) {
-        let book = self.sheet.read(cx).book();
-        match self.link.snapshot(book) {
-            Ok(snapshot) => {
-                let doc = self.session.doc_id(self.link.path());
-                if let Some(old) = self.copy.take().filter(|old| *old != doc) {
+    fn write_copy(&mut self, kind: Kind, cx: &mut Context<Self>) {
+        let made = match kind {
+            Kind::Excel => {
+                let book = self.sheet.read(cx).book();
+                self.link.snapshot(book).map(|s| {
+                    (
+                        recovery::Snapshot::from(s),
+                        self.session.doc_id(self.link.path()),
+                        self.link.stamp(),
+                    )
+                })
+            }
+            Kind::Word => match self.document.read(cx).word() {
+                Some(e) => Ok((
+                    self.word.snapshot(e.doc()).into(),
+                    self.session.word_doc_id(self.word.path()),
+                    self.word.stamp(),
+                )),
+                None => return,
+            },
+        };
+        match made {
+            Ok((snapshot, doc, stamp)) => {
+                let old = self.copies(kind).copy.take().filter(|old| *old != doc);
+                if let Some(old) = old {
                     self.autosaver.send(Job::Delete(old));
                 }
                 self.autosaver.send(Job::Save {
                     doc: doc.clone(),
                     snapshot,
-                    file_modified_at: self.link.stamp().and_then(|s| s.modified_ms),
+                    file_modified_at: stamp.and_then(|s| s.modified_ms),
                     at: now_ms(),
                 });
-                self.copy = Some(doc);
+                self.copies(kind).copy = Some(doc);
             }
             Err(e) => self.shell.update(cx, |s, cx| {
                 s.set_notice(
@@ -242,21 +339,63 @@ impl Files {
         }
     }
 
-    fn drop_copy(&mut self) {
-        if let Some(doc) = self.copy.take() {
+    fn drop_copy(&mut self, kind: Kind) {
+        let copies = self.copies(kind);
+        copies.timer.reset();
+        if let Some(doc) = copies.copy.take() {
             self.autosaver.send(Job::Delete(doc));
         }
-        self.timer.reset();
     }
 
     /// Puts another workbook in the spreadsheet.
     fn install(&mut self, book: Book, link: SheetFile, cx: &mut Context<Self>) {
-        self.drop_copy();
+        self.drop_copy(Kind::Excel);
         self.link = link;
         self.sheet.update(cx, |view, cx| view.set_book(book, cx));
         let path = self.path_text();
         self.assistant
             .update(cx, |a, cx| a.sheet_replaced(path, cx));
+    }
+
+    /// Puts another document on the Word page.
+    fn install_word(
+        &mut self,
+        doc: ed_model::doc::Doc,
+        link: WordFile,
+        unsaved: bool,
+        cx: &mut Context<Self>,
+    ) {
+        self.drop_copy(Kind::Word);
+        self.word = link;
+        self.document.update(cx, |d, cx| {
+            d.set_document(doc, cx);
+            if unsaved && let Some(e) = d.word_mut() {
+                e.mark_unsaved();
+            }
+        });
+        self.word_changes = self.document.read(cx).word().map_or(0, |e| e.changes());
+        self.assistant.update(cx, |a, cx| a.word_replaced(cx));
+    }
+
+    /// Tells the user which fonts of the document are drawn with others.
+    fn notice_fonts(&mut self, cx: &mut Context<Self>) {
+        let fonts = self
+            .document
+            .update(cx, |d, _| d.word_mut().map(|e| e.substituted_fonts()))
+            .unwrap_or_default();
+        // Carlito has Calibri's widths, so lines break as in Word.
+        let fonts: Vec<String> = fonts
+            .into_iter()
+            .filter(|f| !f.eq_ignore_ascii_case("Calibri"))
+            .collect();
+        if !fonts.is_empty() {
+            let text = format!(
+                "This document uses fonts Nexis does not have, shown with similar ones: {}. Lines may break differently than in Word.",
+                fonts.join(", ")
+            );
+            self.shell
+                .update(cx, |s, cx| s.set_notice(Some(text.into()), cx));
+        }
     }
 
     fn path_text(&self) -> Option<String> {
@@ -281,10 +420,16 @@ impl Files {
             .iter()
             .enumerate()
             .map(|(id, left)| {
-                let name = left.path.as_deref().and_then(Path::file_name).map_or_else(
-                    || "Unsaved workbook".to_owned(),
-                    |n| n.to_string_lossy().into_owned(),
-                );
+                let unsaved = if left.word {
+                    "Unsaved document"
+                } else {
+                    "Unsaved workbook"
+                };
+                let name = left
+                    .path
+                    .as_deref()
+                    .and_then(Path::file_name)
+                    .map_or_else(|| unsaved.to_owned(), |n| n.to_string_lossy().into_owned());
                 let mut detail = format!("Unsaved changes from {}", ago(now, left.saved_at));
                 if let Some(folder) = left.path.as_deref().and_then(Path::parent) {
                     detail += &format!("  ·  {}", folder.to_string_lossy());
@@ -302,22 +447,38 @@ impl Files {
         });
     }
 
-    /// Saves the workbook to `target`. Runs on the window's thread: the
-    /// book cannot change while it is written.
+    /// Saves the workbook or the document to `target`. Runs on the
+    /// window's thread: the document cannot change while it is written.
     fn save_to(
         &mut self,
+        kind: Kind,
         target: &Path,
         check: Check,
         cx: &mut Context<Self>,
     ) -> Result<(), SaveError> {
-        let before = self.link.path().map(Path::to_path_buf);
-        let link = &mut self.link;
-        self.sheet.update(cx, |view, cx| {
-            view.update_book(cx, |book| link.save(book, target, check, &mut RealIo))
-        })?;
-        self.drop_copy();
+        let before = self.path(kind).map(Path::to_path_buf);
+        match kind {
+            Kind::Excel => {
+                let link = &mut self.link;
+                self.sheet.update(cx, |view, cx| {
+                    view.update_book(cx, |book| link.save(book, target, check, &mut RealIo))
+                })?;
+            }
+            Kind::Word => {
+                let word = &mut self.word;
+                self.document.update(cx, |d, cx| {
+                    let r = match d.word_mut() {
+                        Some(e) => word.save(e, target, check, &mut RealIo),
+                        None => Err(SaveError::Encode("there is no document".into())),
+                    };
+                    cx.notify();
+                    r
+                })?;
+            }
+        }
+        self.drop_copy(kind);
         self.touch_recent(target);
-        if before.as_deref() != Some(target) {
+        if kind == Kind::Excel && before.as_deref() != Some(target) {
             let path = target.to_string_lossy().into_owned();
             self.assistant.update(cx, |a, _| a.sheet_saved_as(path));
         }
@@ -375,47 +536,28 @@ async fn confirm(
     cx: &mut AsyncWindowContext,
     leave: Leave,
 ) -> Option<bool> {
-    let (work, name) = this
-        .update(cx, |this, cx| (this.work(cx), this.link.name(UNTITLED)))
-        .ok()?;
+    let work = this.update(cx, |this, cx| this.work(cx)).ok()?;
     for question in guard::questions(leave, work) {
-        let answer = match question {
-            Question::SaveSheet => {
-                ask(
-                    cx,
-                    PromptLevel::Warning,
-                    &format!("Save changes to {name}?"),
-                    "If you don't save, your changes are lost.",
-                    &guard::SAVE_ANSWERS,
-                )
-                .await
-            }
-            Question::WordText => {
-                ask(
-                    cx,
-                    PromptLevel::Warning,
-                    "The text on the Word page will be lost",
-                    "Word documents cannot be saved yet. Copy the text to paste it into another program before you go on.",
-                    &guard::WORD_ANSWERS,
-                )
-                .await
-            }
+        let kind = match question {
+            Question::SaveSheet => Kind::Excel,
+            Question::SaveWord => Kind::Word,
         };
+        let name = this.update(cx, |this, _| this.name(kind)).ok()?;
+        let answer = ask(
+            cx,
+            PromptLevel::Warning,
+            &format!("Save changes to {name}?"),
+            "If you don't save, your changes are lost.",
+            &guard::SAVE_ANSWERS,
+        )
+        .await;
         match guard::answer(question, answer) {
             Then::Save => {
-                if !save(this, false, cx).await? {
+                if !save(this, kind, false, cx).await? {
                     return Some(false);
                 }
             }
-            Then::Discard => this.update(cx, |this, _| this.drop_copy()).ok()?,
-            Then::CopyWordText => {
-                let text = this
-                    .update(cx, |this, cx| this.document.read(cx).text())
-                    .ok()?;
-                cx.update(|_, cx| cx.write_to_clipboard(ClipboardItem::new_string(text)))
-                    .ok()?;
-            }
-            Then::GoOn => {}
+            Then::Discard => this.update(cx, |this, _| this.drop_copy(kind)).ok()?,
             Then::Cancel => return Some(false),
         }
     }
@@ -437,10 +579,7 @@ async fn new(this: &WeakEntity<Files>, kind: Kind, cx: &mut AsyncWindowContext) 
                 let link = SheetFile::new(&book);
                 this.install(book, link, cx);
             }
-            Kind::Word => {
-                this.document.update(cx, |d, cx| d.clear(cx));
-                this.assistant.update(cx, |a, cx| a.word_replaced(cx));
-            }
+            Kind::Word => this.install_word(ed_docx::blank(), WordFile::new(), false, cx),
         }
         this.shell
             .update(cx, |s, cx| s.show_editor(kind, window, cx));
@@ -456,8 +595,7 @@ async fn home(this: &WeakEntity<Files>, cx: &mut AsyncWindowContext) -> Option<(
         let book = Book::new();
         let link = SheetFile::new(&book);
         this.install(book, link, cx);
-        this.document.update(cx, |d, cx| d.clear(cx));
-        this.assistant.update(cx, |a, cx| a.word_replaced(cx));
+        this.install_word(ed_docx::blank(), WordFile::new(), false, cx);
         this.refresh_lists(cx);
         this.shell.update(cx, |s, cx| s.show_home(window, cx));
     })
@@ -500,23 +638,32 @@ fn file_name(path: &Path) -> String {
         .into_owned()
 }
 
-/// Reads a workbook off the window's thread, then puts it in the
-/// spreadsheet once unsaved work there is dealt with. A file that cannot be
-/// read changes nothing.
+/// What was read from a file, before it replaces what is open.
+enum Read {
+    Sheet(Box<(Book, SheetFile)>),
+    Word(Box<(ed_model::doc::Doc, WordFile)>),
+}
+
+/// Reads a workbook or document off the window's thread, then shows it once
+/// unsaved work it replaces is dealt with. A file that cannot be read
+/// changes nothing.
 async fn open_path(
     this: &WeakEntity<Files>,
     path: PathBuf,
     cx: &mut AsyncWindowContext,
 ) -> Option<()> {
     let name = file_name(&path);
-    match disk::kind_of(&path) {
-        FileKind::Xlsx => {}
+    let kind = match disk::kind_of(&path) {
+        FileKind::Xlsx => Kind::Excel,
+        FileKind::Docx => Kind::Word,
         FileKind::NotYet(what) => {
             tell(
                 cx,
                 PromptLevel::Info,
                 &format!("{what} cannot be opened yet"),
-                &format!("{name} was not opened. Nexis opens Excel workbooks (.xlsx) for now."),
+                &format!(
+                    "{name} was not opened. Nexis opens Word documents (.docx) and Excel workbooks (.xlsx) for now."
+                ),
             )
             .await;
             return Some(());
@@ -526,15 +673,15 @@ async fn open_path(
                 cx,
                 PromptLevel::Info,
                 &format!("Nexis cannot open {name}"),
-                "Nexis opens Excel workbooks (.xlsx) for now.",
+                "Nexis opens Word documents (.docx) and Excel workbooks (.xlsx) for now.",
             )
             .await;
             return Some(());
         }
-    }
+    };
     let already = this
         .update(cx, |this, _| {
-            this.link.path().is_some_and(|p| {
+            this.path(kind).is_some_and(|p| {
                 p.to_string_lossy().to_lowercase() == path.to_string_lossy().to_lowercase()
             })
         })
@@ -544,7 +691,7 @@ async fn open_path(
         return this
             .update_in(cx, |this, window, cx| {
                 this.shell
-                    .update(cx, |s, cx| s.show_editor(Kind::Excel, window, cx))
+                    .update(cx, |s, cx| s.show_editor(kind, window, cx))
             })
             .ok();
     }
@@ -561,12 +708,21 @@ async fn open_path(
             let stamp = disk::stamp(&reading).ok().flatten();
             let bytes =
                 disk::read(&reading).map_err(|e| (e == ReadError::NotFound, e.to_string()))?;
-            let (book, link) = sheet_file::read_xlsx(&bytes).map_err(|e| (false, e))?;
-            Ok::<_, (bool, String)>((book, link.opened(reading, stamp)))
+            let read = match kind {
+                Kind::Excel => {
+                    let (book, link) = sheet_file::read_xlsx(&bytes).map_err(|e| (false, e))?;
+                    Read::Sheet(Box::new((book, link.opened(reading, stamp))))
+                }
+                Kind::Word => {
+                    let (doc, link) = word_file::read_docx(&bytes).map_err(|e| (false, e))?;
+                    Read::Word(Box::new((doc, link.opened(reading, stamp))))
+                }
+            };
+            Ok::<_, (bool, String)>(read)
         })
         .await;
     this.update(cx, |this, cx| this.busy(None, cx)).ok()?;
-    let (book, link) = match read {
+    let read = match read {
         Ok(read) => read,
         Err((true, _)) => {
             let answer = ask(
@@ -599,18 +755,33 @@ async fn open_path(
             return Some(());
         }
     };
-    if !confirm(this, cx, Leave::ReplaceSheet).await? {
+    let leave = match kind {
+        Kind::Excel => Leave::ReplaceSheet,
+        Kind::Word => Leave::ReplaceWord,
+    };
+    if !confirm(this, cx, leave).await? {
         return Some(());
     }
     this.update_in(cx, |this, window, cx| {
-        this.install(book, link, cx);
+        match read {
+            Read::Sheet(read) => this.install(read.0, read.1, cx),
+            Read::Word(read) => this.install_word(read.0, read.1, false, cx),
+        }
         this.touch_recent(&path);
         this.refresh_lists(cx);
         this.shell
-            .update(cx, |s, cx| s.show_editor(Kind::Excel, window, cx));
+            .update(cx, |s, cx| s.show_editor(kind, window, cx));
         this.update_title(window, cx);
     })
-    .ok()
+    .ok()?;
+    if kind == Kind::Word {
+        // The fonts are known once the first page is laid out.
+        cx.background_executor()
+            .timer(Duration::from_millis(300))
+            .await;
+        this.update(cx, |this, cx| this.notice_fonts(cx)).ok()?;
+    }
+    Some(())
 }
 
 async fn save_command(
@@ -627,47 +798,40 @@ async fn save_command(
     if home {
         return Some(());
     }
-    if kind == Kind::Word {
-        tell(
-            cx,
-            PromptLevel::Info,
-            "Word documents cannot be saved yet",
-            "Saving .docx files is being built. To save the workbook, switch to Excel.",
-        )
-        .await;
-        return Some(());
-    }
-    save(this, save_as, cx).await.map(|_| ())
+    save(this, kind, save_as, cx).await.map(|_| ())
 }
 
-/// Saves the workbook, asking for a name when it has none or `save_as`
-/// says so. True when it was saved.
+/// Saves the workbook or the document, asking for a name when it has none
+/// or `save_as` says so. True when it was saved.
 async fn save(
     this: &WeakEntity<Files>,
+    kind: Kind,
     save_as: bool,
     cx: &mut AsyncWindowContext,
 ) -> Option<bool> {
-    let committed = this
-        .update(cx, |this, cx| {
-            this.sheet.update(cx, |v, cx| v.commit_edit(cx))
-        })
-        .ok()?;
-    if !committed {
-        tell(
-            cx,
-            PromptLevel::Warning,
-            "The cell being edited cannot be entered",
-            "Correct the entry or press Esc, then save again.",
-        )
-        .await;
-        return Some(false);
+    if kind == Kind::Excel {
+        let committed = this
+            .update(cx, |this, cx| {
+                this.sheet.update(cx, |v, cx| v.commit_edit(cx))
+            })
+            .ok()?;
+        if !committed {
+            tell(
+                cx,
+                PromptLevel::Warning,
+                "The cell being edited cannot be entered",
+                "Correct the entry or press Esc, then save again.",
+            )
+            .await;
+            return Some(false);
+        }
     }
     let current = this
-        .update(cx, |this, _| this.link.path().map(Path::to_path_buf))
+        .update(cx, |this, _| this.path(kind).map(Path::to_path_buf))
         .ok()?;
     let mut target = match (&current, save_as) {
         (Some(path), false) => path.clone(),
-        _ => match ask_path(current.as_deref(), cx).await {
+        _ => match ask_path(kind, current.as_deref(), cx).await {
             Some(path) => path,
             None => return Some(false),
         },
@@ -676,7 +840,7 @@ async fn save(
     loop {
         let name = file_name(&target);
         let saved = this
-            .update(cx, |this, cx| this.save_to(&target, check, cx))
+            .update(cx, |this, cx| this.save_to(kind, &target, check, cx))
             .ok()?;
         let error = match saved {
             Ok(()) => return Some(true),
@@ -694,7 +858,7 @@ async fn save(
                 .await;
                 match answer {
                     Some(0) => check = Check::Overwrite,
-                    Some(1) => match ask_path(Some(&target), cx).await {
+                    Some(1) => match ask_path(kind, Some(&target), cx).await {
                         Some(path) => {
                             target = path;
                             check = Check::IfUnchanged;
@@ -718,7 +882,7 @@ async fn save(
                 if answer != Some(0) {
                     return Some(false);
                 }
-                match ask_path(Some(&target), cx).await {
+                match ask_path(kind, Some(&target), cx).await {
                     Some(path) => {
                         target = path;
                         check = Check::IfUnchanged;
@@ -752,13 +916,21 @@ async fn save(
 
 /// Asks where to save, suggesting the current file's folder and name.
 /// `None` when the user cancels.
-async fn ask_path(current: Option<&Path>, cx: &mut AsyncWindowContext) -> Option<PathBuf> {
+async fn ask_path(
+    kind: Kind,
+    current: Option<&Path>,
+    cx: &mut AsyncWindowContext,
+) -> Option<PathBuf> {
     let dir = current
         .and_then(Path::parent)
         .map(Path::to_path_buf)
         .or_else(|| std::env::var_os("USERPROFILE").map(|h| PathBuf::from(h).join("Documents")))
         .unwrap_or_default();
-    let suggested = current.map_or_else(|| format!("{UNTITLED}.xlsx"), file_name);
+    let untitled = match kind {
+        Kind::Excel => UNTITLED,
+        Kind::Word => UNTITLED_DOC,
+    };
+    let suggested = current.map_or_else(|| format!("{untitled}.{}", ext(kind)), file_name);
     let picked = cx
         .update(|_, cx| cx.prompt_for_new_path(&dir, Some(&suggested)))
         .ok()?
@@ -778,8 +950,9 @@ async fn ask_path(current: Option<&Path>, cx: &mut AsyncWindowContext) -> Option
             return None;
         }
     };
-    let path = disk::with_xlsx(chosen.clone());
-    // The dialog asked about the name typed, not the one with .xlsx added.
+    let path = disk::with_ext(chosen.clone(), ext(kind));
+    // The dialog asked about the name typed, not the one with the extension
+    // added.
     if path != chosen && path.exists() {
         let answer = ask(
             cx,
@@ -828,12 +1001,19 @@ async fn restore(this: &WeakEntity<Files>, id: usize, cx: &mut AsyncWindowContex
     })
     .ok()?;
     let bytes = copy.bytes;
+    let word = left.word;
     let read = cx
         .background_executor()
-        .spawn(async move { sheet_file::read_xlsx(&bytes) })
+        .spawn(async move {
+            if word {
+                word_file::read_docx(&bytes).map(|r| Read::Word(Box::new(r)))
+            } else {
+                sheet_file::read_xlsx(&bytes).map(|r| Read::Sheet(Box::new(r)))
+            }
+        })
         .await;
     this.update(cx, |this, cx| this.busy(None, cx)).ok()?;
-    let (mut book, mut link) = match read {
+    let read = match read {
         Ok(read) => read,
         Err(why) => {
             tell(
@@ -846,27 +1026,44 @@ async fn restore(this: &WeakEntity<Files>, id: usize, cx: &mut AsyncWindowContex
             return Some(());
         }
     };
-    if !confirm(this, cx, Leave::ReplaceSheet).await? {
+    let (kind, leave) = if word {
+        (Kind::Word, Leave::ReplaceWord)
+    } else {
+        (Kind::Excel, Leave::ReplaceSheet)
+    };
+    if !confirm(this, cx, leave).await? {
         return Some(());
     }
-    if let Some(path) = &left.path {
-        let stamp = copy.file_modified_at.map(|m| Stamp {
-            modified_ms: Some(m),
-            len: None,
-        });
-        link = link.opened(path.clone(), stamp);
-    }
-    book.mark_unsaved();
+    let stamp = copy.file_modified_at.map(|m| Stamp {
+        modified_ms: Some(m),
+        len: None,
+    });
     this.update_in(cx, |this, window, cx| {
-        this.install(book, link, cx);
+        match read {
+            Read::Sheet(read) => {
+                let (mut book, mut link) = *read;
+                if let Some(path) = &left.path {
+                    link = link.opened(path.clone(), stamp);
+                }
+                book.mark_unsaved();
+                this.install(book, link, cx);
+            }
+            Read::Word(read) => {
+                let (doc, mut link) = *read;
+                if let Some(path) = &left.path {
+                    link = link.opened(path.clone(), stamp);
+                }
+                this.install_word(doc, link, true, cx);
+            }
+        }
         // Our own copy first, then the old one goes: a crash in between
         // leaves two copies, never none.
-        this.write_copy(cx);
+        this.write_copy(kind, cx);
         this.autosaver.send(Job::Delete(left.doc.clone()));
         this.left.retain(|l| l.doc != left.doc);
         this.refresh_lists(cx);
         this.shell
-            .update(cx, |s, cx| s.show_editor(Kind::Excel, window, cx));
+            .update(cx, |s, cx| s.show_editor(kind, window, cx));
         this.update_title(window, cx);
     })
     .ok()
@@ -876,10 +1073,15 @@ async fn discard(this: &WeakEntity<Files>, id: usize, cx: &mut AsyncWindowContex
     let left = this
         .update(cx, |this, _| this.left.get(id).cloned())
         .ok()??;
+    let unsaved = if left.word {
+        "this unsaved document"
+    } else {
+        "this unsaved workbook"
+    };
     let name = left
         .path
         .as_deref()
-        .map_or_else(|| "this unsaved workbook".to_owned(), file_name);
+        .map_or_else(|| unsaved.to_owned(), file_name);
     let answer = ask(
         cx,
         PromptLevel::Warning,

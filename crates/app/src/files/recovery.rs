@@ -15,7 +15,34 @@ use std::thread;
 use ed_store::{DocId, Store};
 
 use super::disk;
-use super::sheet_file::Snapshot;
+use super::{sheet_file, word_file};
+
+/// A document as it is now, to encode on another thread.
+pub enum Snapshot {
+    Sheet(sheet_file::Snapshot),
+    Word(Box<word_file::Snapshot>),
+}
+
+impl Snapshot {
+    pub fn encode(&self) -> Result<Vec<u8>, String> {
+        match self {
+            Snapshot::Sheet(s) => s.encode(),
+            Snapshot::Word(w) => w.encode(),
+        }
+    }
+}
+
+impl From<sheet_file::Snapshot> for Snapshot {
+    fn from(s: sheet_file::Snapshot) -> Self {
+        Snapshot::Sheet(s)
+    }
+}
+
+impl From<word_file::Snapshot> for Snapshot {
+    fn from(w: word_file::Snapshot) -> Self {
+        Snapshot::Word(Box::new(w))
+    }
+}
 
 /// Copy this long after changes stop...
 pub const QUIET_MS: i64 = 3_000;
@@ -85,11 +112,22 @@ impl Session {
         }
     }
 
-    /// The store's id for this session's copy of a document saved at
+    /// The store's id for this session's copy of a workbook saved at
     /// `path`, or of an unsaved one.
     pub fn doc_id(&self, path: Option<&Path>) -> DocId {
         let path = path.map(|p| p.to_string_lossy().into_owned());
         DocId::unsaved(format!("{}|{}", self.id, path.unwrap_or_default()))
+    }
+
+    /// The same for a Word document. `*`, which no file name holds, marks
+    /// it as one.
+    pub fn word_doc_id(&self, path: Option<&Path>) -> DocId {
+        let path = path.map(|p| p.to_string_lossy().into_owned());
+        DocId::unsaved(format!(
+            "{}|{WORD_MARK}{}",
+            self.id,
+            path.unwrap_or_default()
+        ))
     }
 
     /// Whether the session that wrote a copy has ended. This session and
@@ -141,26 +179,38 @@ fn sweep(dir: &Path) {
     }
 }
 
+const WORD_MARK: &str = "*docx|";
+
 /// A copy left by an ended session, as the start page offers it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Left {
     pub doc: DocId,
+    /// A Word document rather than a workbook.
+    pub word: bool,
     /// The file the work belongs to, if it had been saved.
     pub path: Option<PathBuf>,
     pub saved_at: i64,
     pub file_modified_at: Option<i64>,
 }
 
-/// Reads a copy's label back into its session and path.
-fn parse(doc: &DocId) -> (String, Option<PathBuf>) {
+/// Reads a copy's label back into its session, path and whether it is a
+/// Word document.
+fn parse(doc: &DocId) -> (String, Option<PathBuf>, bool) {
     match doc {
-        DocId::Path(p) => (String::new(), Some(PathBuf::from(p))),
+        DocId::Path(p) => (String::new(), Some(PathBuf::from(p)), false),
         DocId::Unsaved(label) => match label.split_once('|') {
-            Some((session, path)) => (
-                session.to_owned(),
-                (!path.is_empty()).then(|| PathBuf::from(path)),
-            ),
-            None => (String::new(), None),
+            Some((session, rest)) => {
+                let (path, word) = match rest.strip_prefix(WORD_MARK) {
+                    Some(path) => (path, true),
+                    None => (rest, false),
+                };
+                (
+                    session.to_owned(),
+                    (!path.is_empty()).then(|| PathBuf::from(path)),
+                    word,
+                )
+            }
+            None => (String::new(), None, false),
         },
     }
 }
@@ -173,9 +223,10 @@ pub fn left_behind(store: &Store, session: &Session) -> Vec<Left> {
     entries
         .into_iter()
         .filter_map(|e| {
-            let (owner, path) = parse(&e.doc);
+            let (owner, path, word) = parse(&e.doc);
             session.ended(&owner).then_some(Left {
                 doc: e.doc,
+                word,
                 path,
                 saved_at: e.saved_at,
                 file_modified_at: e.file_modified_at,
@@ -314,7 +365,7 @@ mod tests {
         let doc = session.doc_id(None);
         saver.send(Job::Save {
             doc: doc.clone(),
-            snapshot: link.snapshot(&book).unwrap(),
+            snapshot: link.snapshot(&book).unwrap().into(),
             file_modified_at: None,
             at: 5,
         });
@@ -328,7 +379,7 @@ mod tests {
         // A save and a delete sent together end with no copy.
         saver.send(Job::Save {
             doc: doc.clone(),
-            snapshot: link.snapshot(&book).unwrap(),
+            snapshot: link.snapshot(&book).unwrap().into(),
             file_modified_at: None,
             at: 6,
         });
@@ -378,9 +429,17 @@ mod tests {
     #[test]
     fn labels_read_back() {
         let s = Session::start(None, 9);
-        assert_eq!(parse(&s.doc_id(None)), (s.id.clone(), None));
+        assert_eq!(parse(&s.doc_id(None)), (s.id.clone(), None, false));
         let p = PathBuf::from(r"C:\a|b\c.xlsx");
-        assert_eq!(parse(&s.doc_id(Some(&p))), (s.id.clone(), Some(p)));
-        assert_eq!(parse(&DocId::unsaved("junk")), (String::new(), None));
+        assert_eq!(parse(&s.doc_id(Some(&p))), (s.id.clone(), Some(p), false));
+        assert_eq!(parse(&DocId::unsaved("junk")), (String::new(), None, false));
+        // Word documents are told apart, saved or not.
+        assert_eq!(parse(&s.word_doc_id(None)), (s.id.clone(), None, true));
+        let d = PathBuf::from(r"C:\कागज\Report.docx");
+        assert_eq!(
+            parse(&s.word_doc_id(Some(&d))),
+            (s.id.clone(), Some(d), true)
+        );
+        assert_ne!(s.doc_id(None), s.word_doc_id(None));
     }
 }

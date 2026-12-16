@@ -75,7 +75,7 @@ fn check_invariants(text: &str, s: &ShapedText) {
 #[test]
 fn bundled_fonts_load_in_order() {
     let store = FontStore::bundled().unwrap();
-    assert_eq!(store.len(), 2);
+    assert_eq!(store.len(), 8);
     assert_eq!(CARLITO, FontId(0));
     assert_eq!(NOTO_SANS_DEVANAGARI, FontId(1));
 }

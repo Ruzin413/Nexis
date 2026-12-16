@@ -17,7 +17,10 @@ use icu_segmenter::{
 };
 
 use crate::fonts::{FontError, FontStore, LoadedFont};
-use crate::{Cluster, FontId, Glyph, PathCmd, ShapedText, Shaper};
+use crate::{
+    Cluster, FontId, FontMatch, Glyph, PathCmd, RunStyle, ShapedRun, ShapedText, Shaper, StyledRun,
+    grapheme_runs,
+};
 
 /// Shapes with the fonts of a [`FontStore`].
 ///
@@ -54,6 +57,25 @@ struct Run {
     graphemes: Range<usize>,
     font: usize,
     script: Option<Script>,
+}
+
+/// Graphemes `range` of `text` (given as grapheme `bounds`) to shape at
+/// `size` with the fonts of `order`, best first.
+struct Part<'a> {
+    text: &'a str,
+    bounds: &'a [usize],
+    range: Range<usize>,
+    order: &'a [usize],
+    size: f32,
+}
+
+/// What [`TextShaper::shape_part`] made with one font.
+struct FontPart {
+    text: Range<usize>,
+    glyphs: Range<usize>,
+    font: usize,
+    ascent: f32,
+    descent: f32,
 }
 
 /// One glyph of a run, scaled, y down.
@@ -96,21 +118,37 @@ impl TextShaper {
             .all(|c| self.ignorable.contains(c) || font.covers(c))
     }
 
-    /// Splits the text, given as grapheme boundaries, into runs.
-    fn itemize(&self, text: &str, bounds: &[usize]) -> Vec<Run> {
+    /// Splits graphemes `range` of the text, given as grapheme boundaries,
+    /// into runs of one font and script. `order` lists the fonts to try,
+    /// best first.
+    fn itemize(
+        &self,
+        text: &str,
+        bounds: &[usize],
+        range: Range<usize>,
+        order: &[usize],
+    ) -> Vec<Run> {
         let fonts = self.fonts.all();
-        let count = bounds.len().saturating_sub(1);
         let grapheme = |i: usize| &text[bounds[i]..bounds[i + 1]];
-        let first_cover = |i: usize| fonts.iter().position(|f| self.covers(f, grapheme(i)));
+        let first_cover = |i: usize| {
+            order
+                .iter()
+                .copied()
+                .find(|&f| self.covers(&fonts[f], grapheme(i)))
+        };
         let covers = |font: usize, i: usize| self.covers(&fonts[font], grapheme(i));
+        let fallback = order.first().copied().unwrap_or(0);
+        let base = range.start;
+        let count = range.len();
 
         // Strong script of each grapheme, and the font chosen for each strong
         // grapheme before neutrals are resolved.
-        let scripts: Vec<Option<Script>> = (0..count).map(|i| strong_script(grapheme(i))).collect();
+        let scripts: Vec<Option<Script>> =
+            range.clone().map(|i| strong_script(grapheme(i))).collect();
         let strong_font: Vec<Option<usize>> = (0..count)
-            .map(|i| {
-                if scripts[i].is_some() {
-                    first_cover(i)
+            .map(|k| {
+                if scripts[k].is_some() {
+                    first_cover(base + k)
                 } else {
                     None
                 }
@@ -119,18 +157,19 @@ impl TextShaper {
         // For each grapheme, the font and script of the next strong grapheme.
         let mut next_strong: Vec<(Option<usize>, Option<Script>)> = vec![(None, None); count];
         let mut ahead = (None, None);
-        for i in (0..count).rev() {
-            if scripts[i].is_some() {
-                ahead = (strong_font[i], scripts[i]);
+        for k in (0..count).rev() {
+            if scripts[k].is_some() {
+                ahead = (strong_font[k], scripts[k]);
             }
-            next_strong[i] = ahead;
+            next_strong[k] = ahead;
         }
 
         let mut runs: Vec<Run> = Vec::new();
-        for i in 0..count {
+        for k in 0..count {
+            let i = base + k;
             let prev = runs.last().map(|r| (r.font, r.script));
-            let (next_font, next_script) = next_strong[i];
-            let font = match (scripts[i], strong_font[i]) {
+            let (next_font, next_script) = next_strong[k];
+            let font = match (scripts[k], strong_font[k]) {
                 (Some(_), Some(f)) => f,
                 _ => {
                     let prev_font = prev.map(|p| p.0);
@@ -141,10 +180,10 @@ impl TextShaper {
                         .or_else(|| first_cover(i))
                         .or(prev_font)
                         .or(next_font)
-                        .unwrap_or(0)
+                        .unwrap_or(fallback)
                 }
             };
-            let script = scripts[i].or(prev.and_then(|p| p.1)).or(next_script);
+            let script = scripts[k].or(prev.and_then(|p| p.1)).or(next_script);
             match runs.last_mut() {
                 Some(run) if run.font == font && run.script == script => run.graphemes.end = i + 1,
                 _ => runs.push(Run {
@@ -155,6 +194,51 @@ impl TextShaper {
             }
         }
         runs
+    }
+
+    /// Shapes graphemes `range` with fonts tried in `order` at `size` and
+    /// appends them to `out`. Returns the font runs made.
+    fn shape_part(
+        &self,
+        scratch: &mut Scratch,
+        out: &mut ShapedText,
+        part: Part<'_>,
+    ) -> Vec<FontPart> {
+        let Part {
+            text,
+            bounds,
+            range,
+            order,
+            size,
+        } = part;
+        let fonts = self.fonts.all();
+        let mut made = Vec::new();
+        for run in self.itemize(text, bounds, range, order) {
+            let run_bounds = &bounds[run.graphemes.start..=run.graphemes.end];
+            let text_range = run_bounds[0]..run_bounds[run_bounds.len() - 1];
+            let loaded = &fonts[run.font];
+            let scale = size / loaded.units_per_em;
+            let glyphs = self
+                .shape_run(
+                    scratch,
+                    text,
+                    text_range.clone(),
+                    run.font,
+                    run.script,
+                    scale,
+                )
+                .unwrap_or_default();
+            let start = out.glyphs.len();
+            append_run(out, FontId(run.font as u32), run_bounds, &glyphs);
+            made.push(FontPart {
+                text: text_range,
+                glyphs: start..out.glyphs.len(),
+                font: run.font,
+                ascent: loaded.ascent * scale,
+                descent: loaded.descent * scale,
+            });
+        }
+        made
     }
 
     /// Shapes one run with HarfRust. `None` if the shaper failed.
@@ -207,6 +291,20 @@ impl TextShaper {
             .collect();
         Some(glyphs)
     }
+}
+
+/// One empty cluster per grapheme, for a store without fonts.
+fn unshaped(bounds: &[usize]) -> ShapedText {
+    let mut out = ShapedText::default();
+    for w in bounds.windows(2) {
+        out.clusters.push(Cluster {
+            text: w[0]..w[1],
+            glyphs: 0..0,
+            x: 0.0,
+            advance: 0.0,
+        });
+    }
+    out
 }
 
 /// The script of the first character that has one, ignoring characters
@@ -288,43 +386,118 @@ impl Shaper for TextShaper {
         let fonts = self.fonts.all();
         let bounds = self.graphemes(text);
         let mut out = ShapedText::default();
-        let mut used = vec![false; fonts.len()];
 
         if fonts.is_empty() {
-            for w in bounds.windows(2) {
-                let glyphs = out.glyphs.len()..out.glyphs.len();
-                out.clusters.push(Cluster {
-                    text: w[0]..w[1],
-                    glyphs,
-                    x: 0.0,
-                    advance: 0.0,
-                });
-            }
-            return out;
+            return unshaped(&bounds);
         }
 
+        let order: Vec<usize> = (0..fonts.len()).collect();
         let mut scratch = self.scratch.lock().unwrap_or_else(|e| e.into_inner());
-        for run in self.itemize(text, &bounds) {
-            let run_bounds = &bounds[run.graphemes.start..=run.graphemes.end];
-            let range = run_bounds[0]..run_bounds[run_bounds.len() - 1];
-            let loaded = &fonts[run.font];
-            let scale = size / loaded.units_per_em;
-            let glyphs = self
-                .shape_run(&mut scratch, text, range, run.font, run.script, scale)
-                .unwrap_or_default();
-            used[run.font] = true;
-            append_run(&mut out, FontId(run.font as u32), run_bounds, &glyphs);
+        let count = bounds.len().saturating_sub(1);
+        let part = Part {
+            text,
+            bounds: &bounds,
+            range: 0..count,
+            order: &order,
+            size,
+        };
+        let made = self.shape_part(&mut scratch, &mut out, part);
+        let mut used: Vec<usize> = made.iter().map(|m| m.font).collect();
+        if used.is_empty() {
+            used.push(0);
         }
-
-        if !used.contains(&true) {
-            used[0] = true;
-        }
-        for (f, _) in fonts.iter().zip(&used).filter(|(_, u)| **u) {
-            let scale = size / f.units_per_em;
-            out.ascent = out.ascent.max(f.ascent * scale);
-            out.descent = out.descent.max(f.descent * scale);
+        for f in used {
+            let scale = size / fonts[f].units_per_em;
+            out.ascent = out.ascent.max(fonts[f].ascent * scale);
+            out.descent = out.descent.max(fonts[f].descent * scale);
         }
         out
+    }
+
+    fn shape_runs(&self, text: &str, runs: &[StyledRun]) -> ShapedText {
+        let fonts = self.fonts.all();
+        let bounds = self.graphemes(text);
+        if fonts.is_empty() {
+            return unshaped(&bounds);
+        }
+        let default = [StyledRun {
+            len: text.len(),
+            style: RunStyle::new(16.0),
+        }];
+        let runs = if runs.is_empty() { &default[..] } else { runs };
+        let owner = grapheme_runs(&bounds, runs);
+        let mut out = ShapedText::default();
+        let mut scratch = self.scratch.lock().unwrap_or_else(|e| e.into_inner());
+        let mut g = 0;
+        while g < owner.len() {
+            let r = owner[g];
+            let mut end = g + 1;
+            while end < owner.len() && owner[end] == r {
+                end += 1;
+            }
+            let style = runs[r].style;
+            let size = if style.size.is_finite() && style.size > 0.0 {
+                style.size
+            } else {
+                16.0
+            };
+            match style.object {
+                Some(object) => {
+                    let glyphs = out.glyphs.len();
+                    for w in bounds[g..=end].windows(2) {
+                        out.clusters.push(Cluster {
+                            text: w[0]..w[1],
+                            glyphs: glyphs..glyphs,
+                            x: out.width,
+                            advance: object.width,
+                        });
+                        out.width += object.width;
+                    }
+                    out.ascent = out.ascent.max(object.ascent);
+                    out.descent = out.descent.max(object.descent);
+                    out.runs.push(ShapedRun {
+                        text: bounds[g]..bounds[end],
+                        glyphs: glyphs..glyphs,
+                        style: r,
+                        size,
+                        font: FontId(0),
+                        ascent: object.ascent,
+                        descent: object.descent,
+                    });
+                }
+                None => {
+                    let order = self
+                        .fonts
+                        .preference(style.family, style.bold, style.italic);
+                    let part = Part {
+                        text,
+                        bounds: &bounds,
+                        range: g..end,
+                        order: &order,
+                        size,
+                    };
+                    for m in self.shape_part(&mut scratch, &mut out, part) {
+                        out.ascent = out.ascent.max(m.ascent);
+                        out.descent = out.descent.max(m.descent);
+                        out.runs.push(ShapedRun {
+                            text: m.text,
+                            glyphs: m.glyphs,
+                            style: r,
+                            size,
+                            font: FontId(m.font as u32),
+                            ascent: m.ascent,
+                            descent: m.descent,
+                        });
+                    }
+                }
+            }
+            g = end;
+        }
+        out
+    }
+
+    fn match_font(&self, name: &str) -> FontMatch {
+        self.fonts.match_font(name)
     }
 
     fn graphemes(&self, text: &str) -> Vec<usize> {

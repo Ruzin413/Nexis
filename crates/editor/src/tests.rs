@@ -434,7 +434,7 @@ fn display_list_is_ordered_and_visible_only() {
     e.compose_utf16(None, "ab", Some(0..1));
     let rank = |i: &Item| match i {
         Item::Rect { color, .. } if *color == SELECTION_COLOR => 0,
-        Item::Glyphs { .. } => 1,
+        Item::Glyphs { .. } | Item::Image { .. } => 1,
         Item::Line { .. } => 2,
         Item::Rect { .. } => 3,
     };

@@ -6,6 +6,72 @@ gpui::actions!(
     [Undo, Redo, Cut, Copy, Paste, Bold, Italic, Percent, AutoSum]
 );
 
+/// Paragraph alignment as the ribbon shows it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ParaAlign {
+    #[default]
+    Left,
+    Center,
+    Right,
+    Justify,
+}
+
+/// The styles the Word ribbon offers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StyleName {
+    Normal,
+    Heading1,
+    Heading2,
+    Title,
+}
+
+/// Formatting the Word ribbon asks the document for.
+#[derive(Clone, Debug, PartialEq)]
+pub enum FormatCommand {
+    Bold,
+    Italic,
+    Underline,
+    Strike,
+    Align(ParaAlign),
+    Bullets,
+    Numbers,
+    /// More or less indent; a list level in a list.
+    Indent(bool),
+    Style(StyleName),
+    /// Points.
+    Size(f32),
+    /// Points up or down one step of the size list.
+    Grow(bool),
+    Font(String),
+    /// 0xRRGGBB, or `None` for automatic.
+    Color(Option<u32>),
+    /// 0xRRGGBB of a Word highlight colour, or `None` for none.
+    Highlight(Option<u32>),
+    /// Lines: 1.0, 1.15, 1.5, 2.0.
+    LineSpacing(f32),
+    /// Space before and after paragraphs, in points.
+    ParaSpacing(f32, f32),
+}
+
+/// Formatting at the Word page's caret, for the ribbon.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct FormatState {
+    pub bold: bool,
+    pub italic: bool,
+    pub underline: bool,
+    pub strike: bool,
+    pub align: ParaAlign,
+    /// The paragraph style's name.
+    pub style: Option<String>,
+    pub bullets: bool,
+    pub numbers: bool,
+    /// Points; `None` when mixed.
+    pub size: Option<f32>,
+    pub font: Option<String>,
+    /// 0xRRGGBB; `None` for automatic.
+    pub color: Option<u32>,
+}
+
 // File commands, answered by the shell wherever the focus is.
 gpui::actions!(file, [Open, Save, SaveAs]);
 

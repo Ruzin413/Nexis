@@ -10,4 +10,5 @@ ed-render.workspace = true
 ed-text.workspace = true
 
 [dev-dependencies]
+ed-docx.workspace = true
 proptest.workspace = true

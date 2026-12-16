@@ -16,3 +16,5 @@ pub const FOCUS: u32 = 0x0078d4;
 /// Background and border of a notice that needs attention.
 pub const WARN: u32 = 0xfff4ce;
 pub const WARN_BORDER: u32 = 0xf2d675;
+/// A formatting button that is on, such as Bold over bold text.
+pub const PRESSED: u32 = 0xc9daf0;

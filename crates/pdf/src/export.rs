@@ -264,6 +264,8 @@ impl PdfExport {
         let mut flat = 0usize;
         for item in &display_list.items {
             match item {
+                // Pictures are not exported yet.
+                Item::Image { .. } => {}
                 Item::Rect { rect, color } => {
                     let x = finite(rect.x, "rectangle x")?;
                     let y = finite(rect.y, "rectangle y")?;

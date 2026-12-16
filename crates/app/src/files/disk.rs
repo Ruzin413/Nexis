@@ -59,6 +59,7 @@ pub fn unix_ms(t: SystemTime) -> i64 {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FileKind {
     Xlsx,
+    Docx,
     /// Known, but not supported yet; the text says what it is.
     NotYet(&'static str),
     Unknown,
@@ -72,7 +73,12 @@ pub fn kind_of(path: &Path) -> FileKind {
         .unwrap_or_default();
     match ext.as_str() {
         "xlsx" => FileKind::Xlsx,
-        "docx" | "doc" | "dotx" | "rtf" | "odt" => FileKind::NotYet("Word documents"),
+        "docx" => FileKind::Docx,
+        "doc" => FileKind::NotYet("Word 97-2003 documents (.doc)"),
+        "docm" => FileKind::NotYet("Word documents with macros (.docm)"),
+        "dotx" | "dotm" => FileKind::NotYet("Word templates"),
+        "rtf" => FileKind::NotYet("RTF documents"),
+        "odt" => FileKind::NotYet("OpenDocument text documents"),
         "xlsm" => FileKind::NotYet("Excel workbooks with macros (.xlsm)"),
         "xls" => FileKind::NotYet("Excel 97-2003 workbooks (.xls)"),
         "xlsb" => FileKind::NotYet("Excel binary workbooks (.xlsb)"),
@@ -256,7 +262,9 @@ fn write_error(e: io::Error, path: &Path) -> WriteError {
         return WriteError::InUse;
     }
     match e.kind() {
-        io::ErrorKind::PermissionDenied if excel_lock(path).exists() => WriteError::InUse,
+        io::ErrorKind::PermissionDenied if office_locks(path).iter().any(|l| l.exists()) => {
+            WriteError::InUse
+        }
         io::ErrorKind::PermissionDenied => WriteError::Denied,
         io::ErrorKind::NotFound => WriteError::FolderMissing,
         _ => WriteError::Other(e.to_string()),
@@ -272,16 +280,37 @@ pub fn excel_lock(path: &Path) -> PathBuf {
     path.with_file_name(format!("~${name}"))
 }
 
-/// `path` with `.xlsx` added unless it already ends so, in any case.
-pub fn with_xlsx(path: PathBuf) -> PathBuf {
+/// The owner files Excel and Word keep next to a file they have open:
+/// `~$Budget.xlsx`, and for Word, with long names, `~$port.docx` for
+/// `Report.docx`.
+pub fn office_locks(path: &Path) -> Vec<PathBuf> {
+    let mut v = vec![excel_lock(path)];
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let stem = path
+        .file_stem()
+        .map(|n| n.to_string_lossy().chars().count())
+        .unwrap_or_default();
+    if stem > 6 {
+        let short: String = name.chars().skip(2).collect();
+        v.push(path.with_file_name(format!("~${short}")));
+    }
+    v
+}
+
+/// `path` with `.ext` added unless it already ends so, in any case.
+pub fn with_ext(path: PathBuf, ext: &str) -> PathBuf {
     let has = path
         .extension()
-        .is_some_and(|e| e.eq_ignore_ascii_case("xlsx"));
+        .is_some_and(|e| e.eq_ignore_ascii_case(ext));
     if has {
         path
     } else {
         let mut s = path.into_os_string();
-        s.push(".xlsx");
+        s.push(".");
+        s.push(ext);
         PathBuf::from(s)
     }
 }
@@ -451,29 +480,34 @@ mod tests {
     #[test]
     fn file_kinds_and_names() {
         assert_eq!(kind_of(Path::new("a.XLSX")), FileKind::Xlsx);
-        assert_eq!(
-            kind_of(Path::new("r.docx")),
-            FileKind::NotYet("Word documents")
-        );
+        assert_eq!(kind_of(Path::new("r.DocX")), FileKind::Docx);
+        assert!(matches!(kind_of(Path::new("r.doc")), FileKind::NotYet(_)));
         assert!(matches!(kind_of(Path::new("x.xls")), FileKind::NotYet(_)));
         assert!(matches!(kind_of(Path::new("x.xlsm")), FileKind::NotYet(_)));
         assert!(matches!(kind_of(Path::new("x.pdf")), FileKind::NotYet(_)));
         assert_eq!(kind_of(Path::new("notes")), FileKind::Unknown);
         assert_eq!(
-            with_xlsx(PathBuf::from(r"C:\a\Budget")),
+            with_ext(PathBuf::from(r"C:\a\Budget"), "xlsx"),
             PathBuf::from(r"C:\a\Budget.xlsx")
         );
         assert_eq!(
-            with_xlsx(PathBuf::from(r"C:\a\B.XLSX")),
+            with_ext(PathBuf::from(r"C:\a\B.XLSX"), "xlsx"),
             PathBuf::from(r"C:\a\B.XLSX")
         );
         assert_eq!(
-            with_xlsx(PathBuf::from("खाता.v2")),
-            PathBuf::from("खाता.v2.xlsx")
+            with_ext(PathBuf::from("खाता.v2"), "docx"),
+            PathBuf::from("खाता.v2.docx")
         );
         assert_eq!(
             excel_lock(Path::new(r"C:\a\B.xlsx")),
             PathBuf::from(r"C:\a\~$B.xlsx")
+        );
+        assert_eq!(
+            office_locks(Path::new(r"C:\a\Quarterly.docx")),
+            [
+                PathBuf::from(r"C:\a\~$Quarterly.docx"),
+                PathBuf::from(r"C:\a\~$arterly.docx")
+            ]
         );
     }
 

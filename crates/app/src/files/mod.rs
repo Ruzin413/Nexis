@@ -5,10 +5,12 @@
 
 pub mod disk;
 pub mod guard;
+pub mod link;
 pub mod recent;
 pub mod recovery;
 pub mod sheet_file;
 pub mod window;
+pub mod word_file;
 
 #[cfg(test)]
 mod testdir;

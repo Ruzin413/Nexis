@@ -14,52 +14,18 @@ use ed_grid::Book;
 use ed_model::sheet::Workbook;
 use ed_xlsx::{SheetOrigins, XlsxFile};
 
-use super::disk::{self, Io, Stamp, WriteError};
+use super::disk::{Io, Stamp};
+use super::link::Link;
+pub use super::link::{Check, SaveError};
 
 pub struct SheetFile {
-    path: Option<PathBuf>,
+    link: Link,
     /// The package the book was read from; `None` for a book made from
     /// nothing.
     base: Option<Arc<XlsxFile>>,
     origins: SheetOrigins,
     /// How much of the book's sheet list `origins` has followed.
     seen: usize,
-    /// The file as it was when read or saved.
-    stamp: Option<Stamp>,
-}
-
-/// Why a save did not happen. The file on disk is unchanged.
-#[derive(Debug, PartialEq, Eq)]
-pub enum SaveError {
-    /// The workbook could not be turned into a file.
-    Encode(String),
-    /// The file on disk changed since it was opened or last saved.
-    Changed,
-    Write(WriteError),
-    /// The file was written, but reading it back failed: it may be
-    /// damaged. The book stays marked as changed.
-    Verify(String),
-}
-
-impl std::fmt::Display for SaveError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            SaveError::Encode(e) => write!(f, "The workbook could not be written as .xlsx: {e}"),
-            SaveError::Changed => f.write_str("The file changed on disk since it was opened."),
-            SaveError::Write(e) => e.fmt(f),
-            SaveError::Verify(e) => write!(
-                f,
-                "The file was written, but reading it back failed ({e}). Save a copy with Save as."
-            ),
-        }
-    }
-}
-
-/// Whether to stop when the file changed on disk.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Check {
-    IfUnchanged,
-    Overwrite,
 }
 
 /// What is needed to encode the workbook away from the window.
@@ -85,11 +51,10 @@ pub fn read_xlsx(bytes: &[u8]) -> Result<(Book, SheetFile), String> {
         .map_err(|e| format!("This is not an Excel workbook that Nexis can read ({e})."))?;
     let book = Book::from_workbook(workbook);
     let link = SheetFile {
-        path: None,
+        link: Link::default(),
         origins: file.sheet_origins(),
         base: Some(Arc::new(file)),
         seen: book.sheet_moves().len(),
-        stamp: None,
     };
     Ok((book, link))
 }
@@ -98,35 +63,30 @@ impl SheetFile {
     /// A workbook made from nothing.
     pub fn new(book: &Book) -> SheetFile {
         SheetFile {
-            path: None,
+            link: Link::default(),
             base: None,
             origins: SheetOrigins(vec![None; book.sheet_count()]),
             seen: book.sheet_moves().len(),
-            stamp: None,
         }
     }
 
     /// A book read from `path`, whose bytes were `stamp` on disk.
     pub fn opened(mut self, path: PathBuf, stamp: Option<Stamp>) -> SheetFile {
-        self.path = Some(path);
-        self.stamp = stamp;
+        self.link = Link::opened(path, stamp);
         self
     }
 
     pub fn path(&self) -> Option<&Path> {
-        self.path.as_deref()
+        self.link.path()
     }
 
     pub fn stamp(&self) -> Option<Stamp> {
-        self.stamp
+        self.link.stamp()
     }
 
     /// The file name, or `untitled` for a book never saved.
     pub fn name(&self, untitled: &str) -> String {
-        self.path
-            .as_deref()
-            .and_then(Path::file_name)
-            .map_or_else(|| untitled.to_owned(), |n| n.to_string_lossy().into_owned())
+        self.link.name(untitled)
     }
 
     fn follow(&mut self, book: &Book) -> Result<(), String> {
@@ -151,17 +111,10 @@ impl SheetFile {
         })
     }
 
-    /// Whether the file on disk is still the one read or last saved. A
-    /// file that is gone or was never saved counts as unchanged.
+    /// Whether the file on disk is still the one read or last saved.
+    #[cfg(test)]
     pub fn unchanged_on_disk(&self) -> bool {
-        match (&self.path, &self.stamp) {
-            (Some(path), Some(stamp)) => match disk::stamp(path) {
-                Ok(Some(now)) => stamp.matches(&now),
-                Ok(None) => true,
-                Err(_) => false,
-            },
-            _ => true,
-        }
+        self.link.unchanged_on_disk()
     }
 
     /// Saves the book to `path`, marks it saved and makes `path` its file.
@@ -178,13 +131,7 @@ impl SheetFile {
             .snapshot(book)
             .and_then(|s| s.encode())
             .map_err(SaveError::Encode)?;
-        let same_file = self.path.as_deref() == Some(path);
-        if check == Check::IfUnchanged && same_file && !self.unchanged_on_disk() {
-            return Err(SaveError::Changed);
-        }
-        let stamp = disk::replace_safely(path, &bytes, io).map_err(SaveError::Write)?;
-        self.path = Some(path.to_path_buf());
-        self.stamp = Some(stamp);
+        self.link.write(&bytes, path, check, io)?;
         // Later saves still patch the package first read, not this one: a
         // sheet removed and saved, then brought back by undo, finds its
         // charts and comments there.
@@ -207,7 +154,7 @@ mod tests {
     use ed_model::sheet_ops::SheetOp;
 
     use super::*;
-    use crate::files::disk::RealIo;
+    use crate::files::disk::{self, RealIo, WriteError};
     use crate::files::testdir::TestDir;
 
     const EXCEL: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../xlsx/tests/data/excel.xlsx");
