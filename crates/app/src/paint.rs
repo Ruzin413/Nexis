@@ -1,16 +1,31 @@
 //! Paints the engine's display list with GPUI primitives.
 
-use std::{collections::HashMap, rc::Rc, sync::Arc};
+use std::{borrow::Cow, collections::HashMap, rc::Rc, sync::Arc};
 
 use ed_render::{Color, DisplayList, FontId, Glyph, Item, PathCmd, Rect};
 use ed_text::Shaper;
 use gpui::{
-    App, Bounds, Corners, FillOptions, FillRule, Image, ImageFormat, PathBuilder, PathStyle,
-    Pixels, RenderImage, Window, fill, point, px, rgba, size,
+    App, Bounds, Corners, FillOptions, FillRule, GlyphId, Image, ImageFormat, PathBuilder,
+    PathStyle, Pixels, RenderImage, Window, fill, point, px, rgba, size,
 };
 
 use crate::options::GlyphMode;
 use crate::raster;
+
+/// The files `ed_text::TextShaper::bundled` loads, in its `FontId` order,
+/// with their family names and units per em.
+const ATLAS_FONTS: [(&[u8], &str, u32); 2] = [
+    (
+        include_bytes!("../../../assets/fonts/Carlito-Regular.ttf"),
+        "Carlito",
+        2048,
+    ),
+    (
+        include_bytes!("../../../assets/fonts/NotoSansDevanagari-Regular.ttf"),
+        "Noto Sans Devanagari",
+        1000,
+    ),
+];
 
 /// Horizontal glyph positions are kept to a quarter of a device pixel.
 const SUBPIXEL_STEPS: f32 = 4.0;
@@ -50,6 +65,9 @@ pub struct Painter {
     /// `None` for glyphs with nothing to paint, such as spaces.
     images: HashMap<ImageKey, Option<GlyphImage>>,
     image_scale: f32,
+    /// GPUI's ids for our fonts, by our `FontId`; `None` where GPUI did not
+    /// load the same font, and those glyphs are painted as paths.
+    atlas_fonts: Option<Vec<Option<gpui::FontId>>>,
     pub stats: FrameStats,
 }
 
@@ -102,6 +120,7 @@ impl Painter {
             outlines: HashMap::new(),
             images: HashMap::new(),
             image_scale: 0.0,
+            atlas_fonts: None,
             stats: FrameStats::default(),
         }
     }
@@ -162,6 +181,9 @@ impl Painter {
                         }
                         GlyphMode::Image => {
                             self.paint_images(run, *size, *color, glyphs, shaper, window, cx)
+                        }
+                        GlyphMode::Atlas => {
+                            self.paint_atlas(run, *size, *color, glyphs, shaper, window, cx)
                         }
                     }
                 }
@@ -274,6 +296,42 @@ impl Painter {
         }
     }
 
+    /// Each glyph from GPUI's glyph atlas, which rasterises it once per size
+    /// and subpixel position. Positions and glyph ids are still ours.
+    #[allow(clippy::too_many_arguments)]
+    fn paint_atlas<S: Shaper>(
+        &mut self,
+        run: gpui::Point<Pixels>,
+        size: f32,
+        color: Color,
+        glyphs: &[Glyph],
+        shaper: &S,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let fonts = self
+            .atlas_fonts
+            .get_or_insert_with(|| atlas_fonts(cx))
+            .clone();
+        let gpui_color = gpui::Hsla::from(rgba(color.0));
+        let baseline = snap(run.y.as_f32(), window.scale_factor());
+        let mut missing = Vec::new();
+        for g in glyphs {
+            match fonts.get(g.font.0 as usize).copied().flatten() {
+                Some(font) => {
+                    let at = point(run.x + px(g.x), px(baseline + g.y));
+                    window
+                        .paint_glyph(at, font, GlyphId(g.id), px(size), gpui_color)
+                        .ok();
+                }
+                None => missing.push(*g),
+            }
+        }
+        if !missing.is_empty() {
+            self.paint_paths(run, size, color, &missing, shaper, window);
+        }
+    }
+
     fn rasterise<S: Shaper>(&mut self, shaper: &S, key: ImageKey, cx: &App) -> Option<GlyphImage> {
         let outline = self.outline(shaper, key.outline);
         let mask = raster::rasterize(&outline, key.phase as f32 / SUBPIXEL_STEPS, 0.0)?;
@@ -289,6 +347,27 @@ impl Painter {
             height: mask.height,
         })
     }
+}
+
+/// Registers the bundled fonts with GPUI and checks that each name now
+/// resolves to that font, not to a fallback or a different installed copy.
+fn atlas_fonts(cx: &App) -> Vec<Option<gpui::FontId>> {
+    let text = cx.text_system();
+    let data = ATLAS_FONTS.iter().map(|f| Cow::Borrowed(f.0)).collect();
+    if text.add_fonts(data).is_err() {
+        return vec![None; ATLAS_FONTS.len()];
+    }
+    ATLAS_FONTS
+        .iter()
+        .map(|&(_, family, units)| {
+            let id = text.resolve_font(&gpui::font(family));
+            let same = text
+                .get_font_for_id(id)
+                .is_some_and(|f| f.family.as_ref() == family)
+                && text.units_per_em(id) == units;
+            same.then_some(id)
+        })
+        .collect()
 }
 
 #[cfg(test)]

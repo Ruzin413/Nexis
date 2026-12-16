@@ -1,3 +1,7 @@
+// No console window beside the app. Measuring output still reaches a pipe or
+// a file (`ed-app --bench | cat`, `ed-app --bench > out.txt`).
+#![windows_subsystem = "windows"]
+
 mod options;
 mod paint;
 mod raster;
@@ -7,12 +11,18 @@ mod view;
 use ed_editor::Editor;
 use ed_render::{Color, DisplayList, Item, Point, Rect};
 use ed_text::{FakeShaper, Shaper, TextShaper};
+use ed_ui::{Icons, Kind, Shell};
 use gpui::{
     App, AppContext, Bounds, Focusable, TaskExt, TitlebarOptions, WindowBounds, WindowOptions, px,
     size,
 };
 
+use options::{Options, Start};
 use view::{AppShaper, Doc, DocumentView};
+
+/// Word's default: Carlito (Calibri's stand-in) at 11 pt, 96 pixels per inch.
+const PAGE_FONT_SIZE: f32 = 11.0 * 96.0 / 72.0;
+const BARE_FONT_SIZE: f32 = 18.0;
 
 fn shaper() -> AppShaper {
     match TextShaper::bundled() {
@@ -73,19 +83,82 @@ fn main() {
             std::process::exit(2);
         }
     };
+    let bare = options.start == Start::Bare;
+    let font_size = options
+        .font_size
+        .unwrap_or(if bare { BARE_FONT_SIZE } else { PAGE_FONT_SIZE });
     let doc = if options.fixed {
         let s = shaper();
-        let list = fixed_display_list(&s, options.font_size);
+        let list = fixed_display_list(&s, font_size);
         Doc::Fixed(s, list)
     } else {
         let text = if options.stress {
             stress::generate(10_000)
-        } else {
+        } else if bare {
             stress::SAMPLE.to_string()
+        } else {
+            String::new()
         };
-        Doc::Editor(Box::new(Editor::new(shaper(), &text, options.font_size)))
+        Doc::Editor(Box::new(Editor::new(shaper(), &text, font_size)))
     };
+    if bare {
+        run_bare(doc, options);
+    } else {
+        run_shell(doc, options);
+    }
+}
 
+/// The start page, ribbon and chat, with the document on the Word page.
+fn run_shell(doc: Doc, options: Options) {
+    let kind = match options.start {
+        Start::Word => Some(Kind::Word),
+        Start::Excel => Some(Kind::Excel),
+        Start::Home | Start::Bare => None,
+    };
+    gpui_platform::application()
+        .with_assets(Icons)
+        .run(move |cx: &mut App| {
+            ed_ui::init(cx);
+            cx.bind_keys(view::key_bindings());
+            cx.on_window_closed(|cx, _| cx.quit()).detach();
+            let bounds = Bounds::centered(None, size(px(1280.0), px(800.0)), cx);
+            let window_options = WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(bounds)),
+                titlebar: Some(TitlebarOptions {
+                    title: Some("Editor".into()),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            };
+            cx.open_window(window_options, move |window, cx| {
+                let document = cx.new(|cx| DocumentView::new(doc, options, true, cx));
+                let shell = cx.new(|cx| Shell::new(kind, window, cx));
+                let focus = document.focus_handle(cx);
+                let state = document.read(cx).edit_state();
+                shell.update(cx, |shell, cx| {
+                    shell.set_document(document.clone().into(), cx);
+                    shell.set_document_focus(focus);
+                    shell.set_document_state(state, cx);
+                    if kind.is_some() {
+                        shell.focus_editor(window, cx);
+                    }
+                });
+                let weak = shell.downgrade();
+                cx.observe(&document, move |document, cx| {
+                    let state = document.read(cx).edit_state();
+                    weak.update(cx, |shell, cx| shell.set_document_state(state, cx))
+                        .ok();
+                })
+                .detach();
+                shell
+            })
+            .detach_and_log_err(cx);
+            cx.activate(true);
+        });
+}
+
+/// The document alone, filling the window: for measuring.
+fn run_bare(doc: Doc, options: Options) {
     gpui_platform::application().run(move |cx: &mut App| {
         cx.bind_keys(view::key_bindings());
         cx.on_window_closed(|cx, _| cx.quit()).detach();
@@ -99,7 +172,7 @@ fn main() {
             ..Default::default()
         };
         cx.open_window(window_options, move |window, cx| {
-            let view = cx.new(|cx| DocumentView::new(doc, options, cx));
+            let view = cx.new(|cx| DocumentView::new(doc, options, false, cx));
             window.focus(&view.focus_handle(cx), cx);
             view
         })

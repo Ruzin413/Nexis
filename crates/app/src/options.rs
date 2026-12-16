@@ -6,10 +6,25 @@ pub enum GlyphMode {
     Path,
     /// Coverage masks rasterised by us, painted as images.
     Image,
+    /// Our glyph ids rasterised by GPUI into its shared glyph atlas, from
+    /// the same font files the shaper used.
+    Atlas,
+}
+
+/// What the window opens on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Start {
+    /// The start page.
+    Home,
+    Word,
+    Excel,
+    /// The bare document window used for measuring.
+    Bare,
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Options {
+    pub start: Start,
     pub stress: bool,
     pub glyphs: GlyphMode,
     pub timing: bool,
@@ -17,26 +32,31 @@ pub struct Options {
     pub bench: Option<u32>,
     /// Paint a fixed display list instead of an editable document.
     pub fixed: bool,
-    pub font_size: f32,
+    /// `None` uses the default: 18 px in the bare window, 11 pt on the page.
+    pub font_size: Option<f32>,
 }
 
 impl Default for Options {
     fn default() -> Self {
         Self {
+            start: Start::Home,
             stress: false,
-            glyphs: GlyphMode::Path,
+            glyphs: GlyphMode::Atlas,
             timing: false,
             bench: None,
             fixed: false,
-            font_size: 18.0,
+            font_size: None,
         }
     }
 }
 
 pub const USAGE: &str = "\
-usage: ed-app [--stress] [--glyphs=path|image] [--timing] [--bench[=FRAMES]] [--fixed] [--size=PX]
+usage: ed-app [--word | --excel] [--stress] [--glyphs=path|image|atlas] [--timing] [--bench[=FRAMES]] [--fixed] [--size=PX]
+  --word, --excel   skip the start page; with the options below, measure the Word page
+The options below alone open the bare document window instead of the start page.
   --stress          open 10,000 generated paragraphs of English and Devanagari
-  --glyphs=MODE     paint glyphs as GPU paths (path) or as images we rasterise (image)
+  --glyphs=MODE     paint glyphs as GPU paths (path), as images we rasterise (image),
+                    or from GPUI's glyph atlas (atlas, the default)
   --timing          print display-list and paint times for every frame
   --bench[=FRAMES]  paint FRAMES frames (default 300) scrolling down, print a summary, quit
   --fixed           paint a fixed display list instead of the editor
@@ -44,17 +64,31 @@ usage: ed-app [--stress] [--glyphs=path|image] [--timing] [--bench[=FRAMES]] [--
 
 pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Options, String> {
     let mut o = Options::default();
+    let mut measuring = false;
     for arg in args {
+        measuring |= !matches!(arg.as_str(), "--word" | "--excel");
         let (name, value) = match arg.split_once('=') {
             Some((n, v)) => (n, Some(v)),
             None => (arg.as_str(), None),
         };
         match (name, value) {
+            ("--word", None) | ("--excel", None) => {
+                let start = if name == "--word" {
+                    Start::Word
+                } else {
+                    Start::Excel
+                };
+                if o.start != Start::Home && o.start != start {
+                    return Err("choose one of --word and --excel".into());
+                }
+                o.start = start;
+            }
             ("--stress", None) => o.stress = true,
             ("--timing", None) => o.timing = true,
             ("--fixed", None) => o.fixed = true,
             ("--glyphs", Some("path")) => o.glyphs = GlyphMode::Path,
             ("--glyphs", Some("image")) => o.glyphs = GlyphMode::Image,
+            ("--glyphs", Some("atlas")) => o.glyphs = GlyphMode::Atlas,
             ("--bench", None) => o.bench = Some(300),
             ("--bench", Some(n)) => {
                 let n: u32 = n.parse().map_err(|_| format!("bad frame count: {arg}"))?;
@@ -65,10 +99,13 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Options, String>
                 if !(4.0..=200.0).contains(&s) {
                     return Err(format!("size out of range 4..200: {arg}"));
                 }
-                o.font_size = s;
+                o.font_size = Some(s);
             }
             _ => return Err(format!("unknown option: {arg}")),
         }
+    }
+    if o.fixed || (measuring && o.start == Start::Home) {
+        o.start = Start::Bare;
     }
     Ok(o)
 }
@@ -85,7 +122,8 @@ mod tests {
     fn defaults() {
         let o = p(&[]).unwrap();
         assert_eq!(o, Options::default());
-        assert_eq!(o.glyphs, GlyphMode::Path);
+        assert_eq!(o.start, Start::Home);
+        assert_eq!(o.glyphs, GlyphMode::Atlas);
         assert!(!o.stress && !o.timing && o.bench.is_none());
     }
 
@@ -100,10 +138,12 @@ mod tests {
         ])
         .unwrap();
         assert!(o.stress && o.timing);
+        assert_eq!(o.start, Start::Bare);
         assert_eq!(o.glyphs, GlyphMode::Image);
         assert_eq!(o.bench, Some(50));
-        assert_eq!(o.font_size, 24.0);
+        assert_eq!(o.font_size, Some(24.0));
         assert_eq!(p(&["--glyphs=path"]).unwrap().glyphs, GlyphMode::Path);
+        assert_eq!(p(&["--glyphs=atlas"]).unwrap().glyphs, GlyphMode::Atlas);
         assert_eq!(p(&["--bench"]).unwrap().bench, Some(300));
     }
 
@@ -115,5 +155,25 @@ mod tests {
         assert!(p(&["--bench=x"]).is_err());
         assert!(p(&["--size=0"]).is_err());
         assert!(p(&["stress"]).is_err());
+        assert!(p(&["--word", "--excel"]).is_err());
+    }
+
+    #[test]
+    fn measuring_alone_opens_the_bare_window() {
+        for opt in [
+            "--stress",
+            "--timing",
+            "--bench",
+            "--glyphs=path",
+            "--size=12",
+        ] {
+            assert_eq!(p(&[opt]).unwrap().start, Start::Bare, "{opt}");
+        }
+        assert_eq!(p(&["--word"]).unwrap().start, Start::Word);
+        assert_eq!(p(&["--excel", "--excel"]).unwrap().start, Start::Excel);
+        let o = p(&["--stress", "--word", "--bench=5"]).unwrap();
+        assert_eq!((o.start, o.stress, o.bench), (Start::Word, true, Some(5)));
+        // The fixed display list has no page.
+        assert_eq!(p(&["--word", "--fixed"]).unwrap().start, Start::Bare);
     }
 }

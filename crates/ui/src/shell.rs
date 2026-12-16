@@ -1,10 +1,11 @@
 //! The main window: title strip, ribbon, document area, status bar, chat.
 
 use gpui::{
-    AnyView, Context, Div, Entity, FocusHandle, Focusable, FontWeight, Stateful, Window, div,
-    prelude::*, px, rgb,
+    Action, AnyView, App, ClickEvent, Context, Div, Entity, FocusHandle, Focusable, FontWeight,
+    Hsla, MouseButton, Stateful, Window, div, prelude::*, px, rgb,
 };
 
+use crate::actions::{Copy, Cut, EditState, Paste, Redo, Undo};
 use crate::chat::{Author, Chat, ChatEvent};
 use crate::home::{Home, Start};
 use crate::icons::icon;
@@ -19,6 +20,19 @@ pub enum Kind {
 const TABS: [&str; 6] = ["File", "Home", "Insert", "Layout", "Review", "View"];
 const ROWS: u32 = 40;
 const COLS: u32 = 20;
+/// Opacity of buttons that do nothing yet.
+const DISABLED: f32 = 0.4;
+
+/// An editor view placed in the window by the app.
+#[derive(Default)]
+struct Pane {
+    view: Option<AnyView>,
+    focus: Option<FocusHandle>,
+    /// `None` until the editor reports it; buttons stay enabled meanwhile.
+    state: Option<EditState>,
+}
+
+type Click = Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 
 pub struct Shell {
     /// `Some` while the start page is shown.
@@ -30,7 +44,9 @@ pub struct Shell {
     cell: (u32, u32),
     focus: FocusHandle,
     /// Replaces the placeholder page once the document view is connected.
-    document: Option<AnyView>,
+    document: Pane,
+    /// Replaces the placeholder grid once the spreadsheet view is connected.
+    sheet: Pane,
 }
 
 impl Shell {
@@ -56,7 +72,8 @@ impl Shell {
             chat,
             cell: (0, 0),
             focus: cx.focus_handle(),
-            document: None,
+            document: Pane::default(),
+            sheet: Pane::default(),
         };
         match kind {
             Some(kind) => shell.set_kind(kind, cx),
@@ -72,7 +89,10 @@ impl Shell {
             this.tab = 1;
             this.chat_open = true;
             this.set_kind(start.kind, cx);
-            window.focus(&this.chat.focus_handle(cx), cx);
+            // A typed request goes on in the chat; a new file starts typing.
+            if start.request.is_some() || !this.focus_editor(window, cx) {
+                window.focus(&this.chat.focus_handle(cx), cx);
+            }
             this.chat.update(cx, |chat, cx| {
                 chat.clear(cx);
                 if let Some(request) = &start.request {
@@ -86,9 +106,74 @@ impl Shell {
         cx.notify();
     }
 
+    /// The Word page: the view fills the area under the ribbon and draws
+    /// its own page and scrolling.
     pub fn set_document(&mut self, view: AnyView, cx: &mut Context<Self>) {
-        self.document = Some(view);
+        self.document.view = Some(view);
         cx.notify();
+    }
+
+    /// Where the document view takes keys. Buttons send it the actions in
+    /// [`crate::actions`].
+    pub fn set_document_focus(&mut self, focus: FocusHandle) {
+        self.document.focus = Some(focus);
+    }
+
+    pub fn set_document_state(&mut self, state: EditState, cx: &mut Context<Self>) {
+        if self.document.state != Some(state) {
+            self.document.state = Some(state);
+            cx.notify();
+        }
+    }
+
+    /// The spreadsheet: the view fills the area under the ribbon.
+    pub fn set_sheet(&mut self, view: AnyView, cx: &mut Context<Self>) {
+        self.sheet.view = Some(view);
+        cx.notify();
+    }
+
+    pub fn set_sheet_focus(&mut self, focus: FocusHandle) {
+        self.sheet.focus = Some(focus);
+    }
+
+    pub fn set_sheet_state(&mut self, state: EditState, cx: &mut Context<Self>) {
+        if self.sheet.state != Some(state) {
+            self.sheet.state = Some(state);
+            cx.notify();
+        }
+    }
+
+    /// Focus the document or sheet now shown. False if it has no focus
+    /// handle or the start page is shown.
+    pub fn focus_editor(&self, window: &mut Window, cx: &mut App) -> bool {
+        match (&self.home, &self.pane().focus) {
+            (None, Some(focus)) => {
+                window.focus(focus, cx);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    fn pane(&self) -> &Pane {
+        match self.kind {
+            Kind::Word => &self.document,
+            Kind::Excel => &self.sheet,
+        }
+    }
+
+    /// A click handler that focuses the current editor and sends it
+    /// `action`, or `None` if there is no editor or `enabled` says no.
+    fn send(&self, action: impl Action, enabled: impl Fn(EditState) -> bool) -> Option<Click> {
+        let pane = self.pane();
+        let focus = pane.focus.clone()?;
+        if !pane.state.is_none_or(enabled) {
+            return None;
+        }
+        Some(Box::new(move |_, window, cx| {
+            window.focus(&focus, cx);
+            focus.dispatch_action(&action, window, cx);
+        }))
     }
 
     fn set_kind(&mut self, kind: Kind, cx: &mut Context<Self>) {
@@ -124,14 +209,26 @@ impl Shell {
     }
 
     fn title_strip(&self, cx: &mut Context<Self>) -> Div {
+        let white = gpui::white().opacity(0.2);
         let on_accent = |id: &'static str, name: &str| {
             div()
                 .id(id)
                 .p_1()
                 .rounded_md()
                 .cursor_pointer()
-                .hover(|s| s.bg(gpui::white().opacity(0.2)))
+                .hover(move |s| s.bg(white))
                 .child(icon(name, 16., theme::SURFACE))
+        };
+        let command = |id: &'static str, name: &str, click: Option<Click>| {
+            enable(
+                div()
+                    .id(id)
+                    .p_1()
+                    .rounded_md()
+                    .child(icon(name, 16., theme::SURFACE)),
+                click,
+                white,
+            )
         };
         let mode = |id: &'static str, label: &'static str, name: &str, kind: Kind| {
             div()
@@ -148,10 +245,18 @@ impl Shell {
                 .child(icon(name, 14., theme::SURFACE))
                 .child(label)
         };
-        let word = mode("word", "Word", "file-text", Kind::Word)
-            .on_click(cx.listener(|this, _, _, cx| this.set_kind(Kind::Word, cx)));
-        let excel = mode("excel", "Excel", "sheet", Kind::Excel)
-            .on_click(cx.listener(|this, _, _, cx| this.set_kind(Kind::Excel, cx)));
+        let word = mode("word", "Word", "file-text", Kind::Word).on_click(cx.listener(
+            |this, _, window, cx| {
+                this.set_kind(Kind::Word, cx);
+                this.focus_editor(window, cx);
+            },
+        ));
+        let excel = mode("excel", "Excel", "sheet", Kind::Excel).on_click(cx.listener(
+            |this, _, window, cx| {
+                this.set_kind(Kind::Excel, cx);
+                this.focus_editor(window, cx);
+            },
+        ));
         let toggle =
             on_accent("toggle-chat", "panel-right").on_click(cx.listener(|this, _, window, cx| {
                 this.chat_open = !this.chat_open;
@@ -178,9 +283,9 @@ impl Shell {
                         on_accent("home", "house")
                             .on_click(cx.listener(|this, _, window, cx| this.go_home(window, cx))),
                     )
-                    .child(on_accent("save", "save"))
-                    .child(on_accent("undo", "undo-2"))
-                    .child(on_accent("redo", "redo-2")),
+                    .child(command("save", "save", None))
+                    .child(command("undo", "undo-2", self.send(Undo, |s| s.can_undo)))
+                    .child(command("redo", "redo-2", self.send(Redo, |s| s.can_redo))),
             )
             .child(match self.kind {
                 Kind::Word => "Document1",
@@ -249,7 +354,35 @@ impl Shell {
                 .text_color(rgb(theme::MUTED))
                 .child("Nothing here yet. The Home tab shows the layout.");
         }
-        let bar = bar.child(clipboard_group()).child(font_group());
+        let clipboard = group(
+            "Clipboard",
+            div()
+                .flex()
+                .gap_1()
+                .child(big(
+                    "paste",
+                    "clipboard-paste",
+                    "Paste",
+                    self.send(Paste, |_| true),
+                ))
+                .child(
+                    column()
+                        .gap_0p5()
+                        .child(labelled(
+                            "cut",
+                            "scissors",
+                            "Cut",
+                            self.send(Cut, |s| s.has_selection),
+                        ))
+                        .child(labelled(
+                            "copy",
+                            "copy",
+                            "Copy",
+                            self.send(Copy, |s| s.has_selection),
+                        )),
+                ),
+        );
+        let bar = bar.child(clipboard).child(font_group());
         match self.kind {
             Kind::Word => bar
                 .child(group(
@@ -275,7 +408,7 @@ impl Shell {
                         .child(style_card("h2", "Heading 2", 15., theme::WORD, false))
                         .child(style_card("title", "Title", 19., theme::TEXT, false)),
                 ))
-                .child(group("Editing", labelled("find", "search", "Find"))),
+                .child(group("Editing", labelled("find", "search", "Find", None))),
             Kind::Excel => bar
                 .child(group("Alignment", alignment()))
                 .child(group(
@@ -285,18 +418,26 @@ impl Shell {
                         .child(field("General", 110.))
                         .child(div().flex().child(tool("percent", "percent"))),
                 ))
-                .child(group("Cells", big("format", "table", "Format")))
+                .child(group("Cells", big("format", "table", "Format", None)))
                 .child(group(
                     "Editing",
                     column()
                         .gap_0p5()
-                        .child(labelled("sum", "sigma", "AutoSum"))
-                        .child(labelled("find", "search", "Find")),
+                        .child(labelled("sum", "sigma", "AutoSum", None))
+                        .child(labelled("find", "search", "Find", None)),
                 )),
         }
     }
 
     fn page(&self) -> Stateful<Div> {
+        if let Some(view) = &self.document.view {
+            return div()
+                .id("page-area")
+                .flex_1()
+                .min_w_0()
+                .h_full()
+                .child(view.clone());
+        }
         let page = div()
             .w(px(794.))
             .min_h(px(1123.))
@@ -314,16 +455,17 @@ impl Shell {
             .flex_col()
             .items_center()
             .py_5()
-            .child(match &self.document {
-                Some(view) => page.child(view.clone()),
-                None => page
-                    .text_size(px(15.))
+            .child(
+                page.text_size(px(15.))
                     .text_color(rgb(theme::MUTED))
                     .child("Your document goes here. Typing on the page is being built."),
-            })
+            )
     }
 
     fn sheet(&self, cx: &mut Context<Self>) -> Div {
+        if let Some(view) = &self.sheet.view {
+            return div().flex().flex_1().min_w_0().h_full().child(view.clone());
+        }
         let (row, col) = self.cell;
         let header = |active: bool| {
             div()
@@ -446,10 +588,21 @@ impl Shell {
             .border_color(rgb(theme::BORDER))
             .text_size(px(12.))
             .text_color(rgb(theme::MUTED))
-            .child(match self.kind {
-                Kind::Word => "Page 1 of 1",
-                Kind::Excel => "Ready",
-            })
+            .child(
+                div()
+                    .flex()
+                    .gap_4()
+                    .child(match self.kind {
+                        Kind::Word => "Page 1 of 1",
+                        Kind::Excel => "Ready",
+                    })
+                    .children(
+                        self.pane()
+                            .state
+                            .and_then(|s| s.words)
+                            .map(|n| format!("{} {}", n, if n == 1 { "word" } else { "words" })),
+                    ),
+            )
             .child("100%")
     }
 }
@@ -504,22 +657,6 @@ fn column() -> Div {
     div().flex().flex_col()
 }
 
-fn clipboard_group() -> Div {
-    group(
-        "Clipboard",
-        div()
-            .flex()
-            .gap_1()
-            .child(big("paste", "clipboard-paste", "Paste"))
-            .child(
-                column()
-                    .gap_0p5()
-                    .child(labelled("cut", "scissors", "Cut"))
-                    .child(labelled("copy", "copy", "Copy")),
-            ),
-    )
-}
-
 fn font_group() -> Div {
     group(
         "Font",
@@ -572,20 +709,36 @@ fn group(label: &'static str, content: impl IntoElement) -> Div {
         )
 }
 
-fn button(id: &'static str) -> Stateful<Div> {
-    div()
-        .id(id)
-        .rounded_md()
-        .cursor_pointer()
-        .hover(|s| s.bg(rgb(theme::HOVER)))
+/// A button that runs `click`, or a visibly disabled one if there is none.
+/// Pressing it leaves the keyboard focus where it was.
+fn enable(button: Stateful<Div>, click: Option<Click>, hover: impl Into<Hsla>) -> Stateful<Div> {
+    let hover = hover.into();
+    match click {
+        Some(click) => button
+            .cursor_pointer()
+            .hover(move |s| s.bg(hover))
+            .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+            .on_click(click),
+        None => button.opacity(DISABLED),
+    }
 }
 
+fn button(id: &'static str, click: Option<Click>) -> Stateful<Div> {
+    enable(div().id(id).rounded_md(), click, rgb(theme::HOVER))
+}
+
+/// Formatting tools do nothing yet.
 fn tool(id: &'static str, name: &str) -> Stateful<Div> {
-    button(id).p_1().child(icon(name, 16., theme::TEXT))
+    button(id, None).p_1().child(icon(name, 16., theme::TEXT))
 }
 
-fn labelled(id: &'static str, name: &str, label: &'static str) -> Stateful<Div> {
-    button(id)
+fn labelled(
+    id: &'static str,
+    name: &str,
+    label: &'static str,
+    click: Option<Click>,
+) -> Stateful<Div> {
+    button(id, click)
         .flex()
         .items_center()
         .gap_1p5()
@@ -595,8 +748,8 @@ fn labelled(id: &'static str, name: &str, label: &'static str) -> Stateful<Div> 
         .child(label)
 }
 
-fn big(id: &'static str, name: &str, label: &'static str) -> Stateful<Div> {
-    button(id)
+fn big(id: &'static str, name: &str, label: &'static str, click: Option<Click>) -> Stateful<Div> {
+    button(id, click)
         .flex()
         .flex_col()
         .items_center()
@@ -619,6 +772,7 @@ fn field(value: &'static str, width: f32) -> Div {
         .border_color(rgb(theme::BORDER))
         .rounded_sm()
         .bg(rgb(theme::SURFACE))
+        .opacity(DISABLED)
         .child(value)
         .child(icon("chevron-down", 12., theme::MUTED))
 }
@@ -641,8 +795,8 @@ fn style_card(
         .border_1()
         .border_color(rgb(if active { theme::WORD } else { theme::BORDER }))
         .bg(rgb(theme::SURFACE))
-        .cursor_pointer()
-        .hover(|s| s.bg(rgb(theme::HOVER)))
+        // Every paragraph is Normal; the other styles cannot be applied yet.
+        .when(!active, |d| d.opacity(DISABLED))
         .text_size(px(size))
         .text_color(rgb(color))
         .child(label)

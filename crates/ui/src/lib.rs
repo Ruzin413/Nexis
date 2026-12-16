@@ -1,5 +1,6 @@
 //! Window chrome: ribbon, sheet grid, status bar and AI chat panel.
 
+pub mod actions;
 pub mod chat;
 pub mod home;
 pub mod icons;
@@ -7,6 +8,7 @@ pub mod prompt;
 pub mod shell;
 pub mod theme;
 
+pub use actions::EditState;
 pub use icons::Icons;
 pub use shell::{Kind, Shell};
 

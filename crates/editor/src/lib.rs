@@ -7,6 +7,10 @@
 //! not yet laid out have an estimated height. The scroll position is held as
 //! a paragraph plus an offset into it, so correcting an estimate above the
 //! viewport does not move the visible text.
+//!
+//! Every change can also go through [`ed_model::history::History`]: `Editor`
+//! is a [`Document`] whose operations are [`Edit`]s, and the inverse of an
+//! edit holds only the text it removed.
 
 mod fenwick;
 mod layout;
@@ -16,6 +20,7 @@ mod tests;
 use std::borrow::Cow;
 use std::ops::Range;
 
+use ed_model::history::Document;
 use ed_render::{Color, DisplayList, Item, Point, Rect};
 use ed_text::Shaper;
 
@@ -46,6 +51,7 @@ struct Para {
     text: String,
     len16: usize,
     chars: usize,
+    words: usize,
     /// `None` once the text changed; reshaped when next needed.
     layout: Option<Layout>,
 }
@@ -56,6 +62,7 @@ impl Para {
             text: String::new(),
             len16: 0,
             chars: 0,
+            words: 0,
             layout: None,
         };
         p.set_text(text);
@@ -65,6 +72,7 @@ impl Para {
     fn set_text(&mut self, text: String) {
         self.len16 = text.encode_utf16().count();
         self.chars = text.chars().count();
+        self.words = count_words(&text);
         self.text = text;
         self.layout = None;
     }
@@ -99,8 +107,16 @@ pub struct Editor<S: Shaper> {
     width: f32,
     height: f32,
     /// The viewport top is `scroll_off` pixels into paragraph `scroll_para`.
+    /// Negative only in paragraph 0, down to `-inset_top`.
     scroll_para: usize,
     scroll_off: f64,
+    inset_top: f64,
+    inset_bottom: f64,
+    min_height: f64,
+    words: usize,
+    show_cursor: bool,
+    /// Where the last `replace` put its text, and the text it removed.
+    last_change: Option<(Range<usize>, String)>,
 }
 
 impl<S: Shaper> Editor<S> {
@@ -131,6 +147,12 @@ impl<S: Shaper> Editor<S> {
             height: 600.0,
             scroll_para: 0,
             scroll_off: 0.0,
+            inset_top: 0.0,
+            inset_bottom: 0.0,
+            min_height: 0.0,
+            words: 0,
+            show_cursor: true,
+            last_change: None,
         };
         let heights = ed.paras.iter().map(|p| ed.estimate(p)).collect();
         ed.rebuild_index(heights);
@@ -184,16 +206,69 @@ impl<S: Shaper> Editor<S> {
         if dy.abs() > (4.0 * vh).max(2000.0) {
             // A long jump: go by the estimates instead of laying out every
             // paragraph passed over.
-            let max = (self.heights.total() - vh).max(0.0);
-            let y = (self.scroll_y() + dy).clamp(0.0, max);
-            self.scroll_para = self.heights.find(y);
-            self.scroll_off = (y - self.heights.prefix(self.scroll_para)).max(0.0);
+            let top = self.inset_top;
+            let max = (self.heights.total() + self.bottom_extra() - vh).max(-top);
+            let y = (self.scroll_y() + dy).clamp(-top, max);
+            if y < 0.0 {
+                self.scroll_para = 0;
+                self.scroll_off = y;
+            } else {
+                self.scroll_para = self.heights.find(y);
+                self.scroll_off = (y - self.heights.prefix(self.scroll_para)).max(0.0);
+            }
         } else if dy < 0.0 {
             self.scroll_up(-dy);
         } else {
             self.scroll_off += dy;
         }
         self.settle_viewport();
+    }
+
+    /// Empty space that scrolls with the text: `top` above the first line,
+    /// at least `bottom` below the last, and at least `min_height` in all, as
+    /// around the text on a page. Display list and point coordinates stay
+    /// relative to the viewport, with the first line at y = `top` when
+    /// scrolled to the top.
+    pub fn set_insets(&mut self, top: f32, bottom: f32, min_height: f32) {
+        let ok = |v: f32| {
+            if v.is_finite() {
+                v.max(0.0) as f64
+            } else {
+                0.0
+            }
+        };
+        let old_top = self.inset_top;
+        self.inset_top = ok(top);
+        self.inset_bottom = ok(bottom);
+        self.min_height = ok(min_height);
+        if self.scroll_para == 0 && self.scroll_off <= 0.0 && self.scroll_off == -old_top {
+            // Stay at the very top.
+            self.scroll_off = -self.inset_top;
+        }
+        self.settle_viewport();
+    }
+
+    /// Distance from the top of the content (insets included) to the top of
+    /// the viewport.
+    pub fn scroll_offset(&self) -> f64 {
+        self.scroll_y() + self.inset_top
+    }
+
+    /// Height of the text and insets. Paragraphs not laid out yet count with
+    /// their estimated height.
+    pub fn content_height(&self) -> f64 {
+        self.inset_top + self.heights.total() + self.bottom_extra()
+    }
+
+    /// Runs of characters between white space, as Word counts words. Kept up
+    /// to date per paragraph, so reading it costs nothing.
+    pub fn word_count(&self) -> usize {
+        self.words
+    }
+
+    /// Whether `display_list` includes the cursor, as when the view has focus.
+    pub fn set_cursor_visible(&mut self, visible: bool) {
+        self.show_cursor = visible;
     }
 
     /// Replace the selection (or the composition, if any) and end composition.
@@ -503,7 +578,7 @@ impl<S: Shaper> Editor<S> {
                         });
                     }
                 }
-                if cursor_line == Some(k) {
+                if self.show_cursor && cursor_line == Some(k) {
                     let cx = x(self.head);
                     cursor_items.push(Item::Rect {
                         rect: row(cx, cx + CURSOR_WIDTH),
@@ -588,6 +663,8 @@ impl<S: Shaper> Editor<S> {
         let (pi, ls) = self.locate(range.start.min(range.end));
         let (pj, le) = self.locate(range.start.max(range.end));
         let start = self.para_start(pi) + ls;
+        let removed = self.text_in(start..self.para_start(pj) + le);
+        self.last_change = Some((start..start + text.len(), removed));
         let mut joined = String::with_capacity(ls + text.len() + self.paras[pj].text.len() - le);
         joined.push_str(&self.paras[pi].text[..ls]);
         joined.push_str(&text);
@@ -598,7 +675,9 @@ impl<S: Shaper> Editor<S> {
 
         if pi == pj && !text.contains('\n') {
             let p = &mut self.paras[pi];
+            let old_words = p.words;
             p.set_text(joined);
+            self.words = self.words - old_words + p.words;
             let (len, len16) = (p.text.len() as i64, p.len16 as i64);
             self.bytes.set(pi, len + 1);
             self.units.set(pi, len16 + 1);
@@ -797,6 +876,7 @@ impl<S: Shaper> Editor<S> {
         self.bytes = Fenwick::new(self.paras.iter().map(|p| p.text.len() as i64 + 1).collect());
         self.units = Fenwick::new(self.paras.iter().map(|p| p.len16 as i64 + 1).collect());
         self.heights = Fenwick::new(heights);
+        self.words = self.paras.iter().map(|p| p.words).sum();
     }
 
     fn ensure_layout(&mut self, i: usize) {
@@ -836,8 +916,14 @@ impl<S: Shaper> Editor<S> {
         }
     }
 
+    /// Text y at the viewport top; negative while the top inset shows.
     fn scroll_y(&self) -> f64 {
         self.heights.prefix(self.scroll_para) + self.scroll_off
+    }
+
+    /// Space below the last line.
+    fn bottom_extra(&self) -> f64 {
+        (self.min_height - self.inset_top - self.heights.total()).max(self.inset_bottom)
     }
 
     fn scroll_up(&mut self, d: f64) {
@@ -847,7 +933,11 @@ impl<S: Shaper> Editor<S> {
             self.ensure_layout(self.scroll_para);
             self.scroll_off += self.heights.get(self.scroll_para);
         }
-        self.scroll_off = self.scroll_off.max(0.0);
+        self.scroll_off = self.scroll_off.max(if self.scroll_para == 0 {
+            -self.inset_top
+        } else {
+            0.0
+        });
     }
 
     /// Lay out what is visible, move the anchor to the paragraph it points
@@ -858,8 +948,11 @@ impl<S: Shaper> Editor<S> {
             self.scroll_para = n - 1;
             self.scroll_off = 0.0;
         }
-        if self.scroll_off.is_nan() || self.scroll_off < 0.0 {
+        if self.scroll_off.is_nan() {
             self.scroll_off = 0.0;
+        }
+        if self.scroll_off < 0.0 {
+            self.scroll_up(0.0);
         }
         loop {
             self.ensure_layout(self.scroll_para);
@@ -879,8 +972,9 @@ impl<S: Shaper> Editor<S> {
             y += self.heights.get(k);
             k += 1;
         }
-        if y < vh {
-            self.scroll_up(vh - y);
+        let end = y + self.bottom_extra();
+        if k == n && end < vh {
+            self.scroll_up(vh - end);
         }
     }
 
@@ -898,7 +992,12 @@ impl<S: Shaper> Editor<S> {
         let vh = self.height as f64;
         if rel < 0.0 {
             self.scroll_para = i;
-            self.scroll_off = line_top;
+            // On the first line, show the space above it too.
+            self.scroll_off = if i == 0 && k == 0 && self.inset_top + lh <= vh {
+                -self.inset_top
+            } else {
+                line_top
+            };
         } else if rel + lh > vh {
             // Bottom-align the line, laying out paragraphs above it so the
             // estimates there cannot push it out of view again.
@@ -910,6 +1009,93 @@ impl<S: Shaper> Editor<S> {
             }
         }
     }
+}
+
+/// An undoable change, for [`ed_model::history::History`]. Apart from
+/// `Replace`, these do what the method of the same name does.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Edit {
+    /// Replace a byte range, then select `select` (anchor, head). Inverses
+    /// are always of this kind.
+    Replace {
+        range: Range<usize>,
+        text: String,
+        select: (usize, usize),
+    },
+    Insert(String),
+    Backspace,
+    DeleteForward,
+    ReplaceUtf16 {
+        range: Option<Range<usize>>,
+        text: String,
+    },
+    ComposeUtf16 {
+        range: Option<Range<usize>>,
+        text: String,
+        selected: Option<Range<usize>>,
+    },
+}
+
+/// The edit had nothing to change, such as Backspace at the start. The
+/// selection may still have moved.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NoChange;
+
+impl std::fmt::Display for NoChange {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("nothing to change")
+    }
+}
+
+impl std::error::Error for NoChange {}
+
+impl<S: Shaper> Document for Editor<S> {
+    type Op = Edit;
+    type Error = NoChange;
+
+    fn apply(&mut self, op: &Edit) -> Result<Edit, NoChange> {
+        let before = (self.anchor, self.head);
+        self.last_change = None;
+        match op {
+            Edit::Replace {
+                range,
+                text,
+                select,
+            } => {
+                self.replace(range.clone(), text);
+                let at = |e: &Self, g: usize| {
+                    let (i, l) = e.locate(g);
+                    e.para_start(i) + l
+                };
+                self.anchor = at(self, select.0);
+                self.head = at(self, select.1);
+                self.reveal();
+            }
+            Edit::Insert(text) => self.insert(text),
+            Edit::Backspace => self.backspace(),
+            Edit::DeleteForward => self.delete_forward(),
+            Edit::ReplaceUtf16 { range, text } => self.replace_utf16(range.clone(), text),
+            Edit::ComposeUtf16 {
+                range,
+                text,
+                selected,
+            } => self.compose_utf16(range.clone(), text, selected.clone()),
+        }
+        let (range, removed) = self.last_change.take().ok_or(NoChange)?;
+        let replace = matches!(op, Edit::Replace { .. });
+        if !replace && range.is_empty() && removed.is_empty() {
+            return Err(NoChange);
+        }
+        Ok(Edit::Replace {
+            range,
+            text: removed,
+            select: before,
+        })
+    }
+}
+
+fn count_words(text: &str) -> usize {
+    text.split_whitespace().count()
 }
 
 fn normalise(text: &str) -> Cow<'_, str> {

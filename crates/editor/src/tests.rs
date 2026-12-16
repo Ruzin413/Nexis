@@ -5,7 +5,9 @@ use ed_render::{FontId, Glyph, Item, Point};
 use ed_text::{Cluster, PathCmd, ShapedText, Shaper};
 use proptest::prelude::*;
 
-use super::{CURSOR_COLOR, Editor, Motion, SELECTION_COLOR};
+use ed_model::history::History;
+
+use super::{CURSOR_COLOR, Edit, Editor, Motion, NoChange, SELECTION_COLOR};
 
 /// Several chars form one cluster: Devanagari signs and Latin combining marks
 /// join the char before them, and a virama joins the next consonant. Each
@@ -768,6 +770,200 @@ proptest! {
             prop_assert_eq!(r16, model_to_utf16(&model, a.min(h))..model_to_utf16(&model, a.max(h)));
             let _ = e.bounds_utf16(0..usize::MAX);
             let _ = e.offset_utf16_at(pt(13.0, 17.0));
+            prop_assert_eq!(e.word_count(), model.split_whitespace().count());
         }
     }
+
+    #[test]
+    fn undo_and_redo_restore_text_and_selection(
+        init in text_strategy(),
+        edits in prop::collection::vec(edit_strategy(), 0..30),
+    ) {
+        let mut e = Editor::new(TestShaper::new(), &init, 10.0);
+        e.set_viewport(30.0, 50.0);
+        let mut h: History<Editor<TestShaper>> = History::new();
+        // Selection before the first recorded step.
+        let mut first = None;
+        for (edit, key, motion) in edits {
+            if let Some((m, extend)) = motion {
+                e.move_cursor(m, extend);
+                h.end_merge();
+            }
+            let before = (e.text(), e.selection());
+            match h.transact_merging(&mut e, "edit", key, |tx| tx.apply(&edit)) {
+                Ok(()) => {
+                    first.get_or_insert(before.1);
+                }
+                Err(NoChange) => prop_assert_eq!(e.text(), before.0),
+            }
+        }
+        let end = e.text();
+        while h.undo(&mut e).unwrap() {}
+        prop_assert_eq!(e.text(), norm(&init));
+        if let Some(sel) = first {
+            prop_assert_eq!(e.selection(), sel);
+        }
+        while h.redo(&mut e).unwrap() {}
+        prop_assert_eq!(e.text(), end);
+    }
+}
+
+fn edit_strategy() -> impl Strategy<Value = (Edit, u64, Option<(Motion, bool)>)> {
+    let edit = prop_oneof![
+        3 => text_strategy().prop_map(Edit::Insert),
+        2 => Just(Edit::Backspace),
+        1 => Just(Edit::DeleteForward),
+        1 => (range_strategy(), text_strategy())
+            .prop_map(|(range, text)| Edit::ReplaceUtf16 { range, text }),
+    ];
+    let motion = prop::option::of((
+        prop::sample::select(vec![
+            Motion::Left,
+            Motion::Right,
+            Motion::DocStart,
+            Motion::Up,
+        ]),
+        any::<bool>(),
+    ));
+    (edit, 0..3u64, motion)
+}
+
+#[test]
+fn page_insets_scroll_with_the_text() {
+    let text: Vec<String> = (0..100).map(|i| format!("line {i}")).collect();
+    let mut e = editor(&text.join("\n"), 1000.0, 120.0);
+    e.set_insets(30.0, 20.0, 0.0);
+    // Lines are 12 px apart with the baseline 9 px down.
+    assert_eq!(lines(&mut e)[0], (39.0, "line 0".into()));
+    assert_eq!(e.scroll_offset(), 0.0);
+    assert_eq!(e.content_height(), 30.0 + 1200.0 + 20.0);
+    // Clicks above the first line land at the start.
+    e.click(pt(20.0, 5.0), false);
+    assert_eq!(e.selection(), (0, 0));
+    assert_eq!(cursor_rect(&mut e), Some((0.0, 30.0)));
+
+    e.scroll_by(100_000.0);
+    assert_eq!(e.scroll_offset(), 1250.0 - 120.0);
+    assert_eq!(lines(&mut e).last(), Some(&(97.0, "line 99".into())));
+    e.scroll_by(-5.0);
+    assert_eq!(lines(&mut e).last(), Some(&(102.0, "line 99".into())));
+    e.scroll_by(-100_000.0);
+    assert_eq!(e.scroll_offset(), 0.0);
+    assert_eq!(lines(&mut e)[0], (39.0, "line 0".into()));
+
+    // The cursor is kept in view without showing the bottom space, and the
+    // first line comes back with the space above it.
+    e.move_cursor(Motion::DocEnd, false);
+    assert_eq!(cursor_rect(&mut e), Some((35.0, 108.0)));
+    e.move_cursor(Motion::DocStart, false);
+    assert_eq!(cursor_rect(&mut e), Some((0.0, 30.0)));
+    for _ in 0..20 {
+        e.scroll_by(7.0);
+    }
+    assert_eq!(e.scroll_offset(), 140.0);
+    for _ in 0..30 {
+        e.scroll_by(-7.0);
+    }
+    assert_eq!(e.scroll_offset(), 0.0);
+}
+
+#[test]
+fn a_short_text_fills_the_minimum_height() {
+    let mut e = editor("one line", 1000.0, 120.0);
+    e.set_insets(30.0, 20.0, 500.0);
+    assert_eq!(e.content_height(), 500.0);
+    e.scroll_by(1000.0);
+    assert_eq!(e.scroll_offset(), 380.0);
+    assert!(lines(&mut e).is_empty());
+    // Typing on the first line brings back the top of the page.
+    e.insert("x");
+    assert_eq!(e.scroll_offset(), 0.0);
+    assert_eq!(cursor_rect(&mut e), Some((5.0, 30.0)));
+    // Taller than the viewport but not the minimum: still scrolls to it.
+    let mut e = editor("a", 1000.0, 600.0);
+    e.set_insets(30.0, 20.0, 500.0);
+    e.scroll_by(50.0);
+    assert_eq!(e.scroll_offset(), 0.0);
+}
+
+#[test]
+fn hidden_cursor_is_not_painted() {
+    let mut e = editor("abc", 1000.0, 120.0);
+    assert!(cursor_rect(&mut e).is_some());
+    e.set_cursor_visible(false);
+    assert_eq!(cursor_rect(&mut e), None);
+}
+
+#[test]
+fn words_are_runs_between_white_space() {
+    let mut e = editor(
+        "Hello, world!\nनमस्ते  संसार।\n\n e-mail don't\tstop ",
+        1000.0,
+        120.0,
+    );
+    assert_eq!(e.word_count(), 2 + 2 + 3);
+    e.move_cursor(Motion::DocEnd, false);
+    e.insert("more");
+    assert_eq!(e.word_count(), 8);
+    // Splitting a word and joining paragraphs.
+    e.move_cursor(Motion::DocStart, false);
+    e.move_cursor(Motion::Right, false);
+    e.insert(" ");
+    assert_eq!(e.word_count(), 9);
+    e.move_cursor(Motion::LineEnd, false);
+    e.delete_forward();
+    assert_eq!(e.text_in(0..17), "H ello, world!न");
+    assert_eq!(e.word_count(), 8);
+    e.select_all();
+    e.insert("क्षत्रिय");
+    assert_eq!(e.word_count(), 1);
+    for _ in 0..7 {
+        e.backspace();
+        assert_eq!(e.word_count(), 1);
+    }
+    e.backspace();
+    assert_eq!(e.text(), "");
+    assert_eq!(e.word_count(), 0);
+}
+
+#[test]
+fn typing_merges_into_one_undo_step() {
+    let mut e = editor("abc\ndef", 1000.0, 120.0);
+    let mut h: History<Editor<TestShaper>> = History::new();
+    let typing = |h: &mut History<_>, e: &mut Editor<TestShaper>, t: &str| {
+        h.transact_merging(e, "Typing", 1, |tx| {
+            tx.apply(&Edit::ReplaceUtf16 {
+                range: None,
+                text: t.into(),
+            })
+        })
+    };
+    e.move_cursor(Motion::LineEnd, false);
+    for t in ["x", "क", "ि", "y"] {
+        typing(&mut h, &mut e, t).unwrap();
+    }
+    assert_eq!(e.text(), "abcxकिy\ndef");
+    assert!(h.undo(&mut e).unwrap());
+    assert_eq!((e.text().as_str(), e.selection()), ("abc\ndef", (3, 3)));
+    assert!(!h.can_undo());
+    assert!(h.redo(&mut e).unwrap());
+    assert_eq!(e.text(), "abcxकिy\ndef");
+    assert_eq!(e.selection(), (11, 11));
+
+    // Replacing a selection restores it on undo.
+    e.select_all();
+    h.end_merge();
+    let r = h.transact(&mut e, "Paste", |tx| tx.apply(&Edit::Insert("z".into())));
+    r.unwrap();
+    assert_eq!(e.text(), "z");
+    h.undo(&mut e).unwrap();
+    assert_eq!(e.text(), "abcxकिy\ndef");
+    assert_eq!(e.selection(), (0, 15));
+
+    // Nothing to delete leaves no step.
+    e.move_cursor(Motion::DocStart, false);
+    let r = h.transact(&mut e, "Backspace", |tx| tx.apply(&Edit::Backspace));
+    assert_eq!(r, Err(NoChange));
+    assert_eq!(h.undo_label(), Some("Typing"));
+    assert_eq!(h.redo_label(), Some("Paste"));
 }
