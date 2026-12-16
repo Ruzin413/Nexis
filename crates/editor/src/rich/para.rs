@@ -13,7 +13,7 @@ const TAB_STOP: f32 = 48.0;
 
 /// Where pages are, for placing lines. Absolute y, in pixels.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) struct Pages {
+pub struct Pages {
     /// Grey space above every page.
     pub gap: f64,
     pub height: f64,
@@ -83,7 +83,7 @@ impl Pages {
 }
 
 #[derive(Clone, Debug)]
-pub(crate) struct GlyphRun {
+pub struct GlyphRun {
     /// Index into the paragraph's paints.
     pub paint: usize,
     pub size: f32,
@@ -92,7 +92,7 @@ pub(crate) struct GlyphRun {
 }
 
 #[derive(Clone, Debug)]
-pub(crate) struct Line {
+pub struct Line {
     pub start: usize,
     pub end: usize,
     /// Shaped x of `start`.
@@ -114,7 +114,7 @@ pub(crate) struct Line {
 
 /// A list label or other text shown before the first line.
 #[derive(Clone, Debug)]
-pub(crate) struct Label {
+pub struct Label {
     pub shaped: ShapedText,
     pub style: RunStyle,
     pub paint: Paint,
@@ -122,7 +122,7 @@ pub(crate) struct Label {
 
 /// Paragraph formatting in pixels, as layout uses it.
 #[derive(Clone, Debug, PartialEq)]
-pub(crate) struct Geometry {
+pub struct Geometry {
     pub left: f32,
     pub right: f32,
     pub first: f32,
@@ -147,7 +147,7 @@ impl Geometry {
 }
 
 #[derive(Clone, Debug)]
-pub(crate) struct ParaLayout {
+pub struct ParaLayout {
     pub shaped: ShapedText,
     pub paints: Vec<Paint>,
     /// Cursor positions: cluster boundaries that are also grapheme

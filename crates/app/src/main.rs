@@ -3,6 +3,7 @@
 #![windows_subsystem = "windows"]
 
 mod ai;
+mod deck;
 mod files;
 mod options;
 mod paint;
@@ -23,6 +24,7 @@ use gpui::{
 
 use ai::keys::{MemoryKeys, SystemKeys};
 use ai::panel::{Assistant, Setup};
+use deck::SlidesView;
 use files::window::Files;
 use options::{FakeAi, Options, Start};
 use sheet::SheetPane;
@@ -253,7 +255,14 @@ fn run_shell(doc: Doc, options: Options) {
             ed_ui::init(cx);
             ed_grid::bind_keys(cx);
             cx.bind_keys(view::key_bindings());
-            cx.on_window_closed(|cx, _| cx.quit()).detach();
+            cx.bind_keys(deck::key_bindings());
+            // The slide show has a window of its own; the app ends with the last.
+            cx.on_window_closed(|cx, _| {
+                if cx.windows().is_empty() {
+                    cx.quit();
+                }
+            })
+            .detach();
             let bounds = Bounds::centered(None, size(px(1280.0), px(800.0)), cx);
             let window_options = WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -269,6 +278,9 @@ fn run_shell(doc: Doc, options: Options) {
                 let sheet_view = sheet.read(cx).view();
                 let sheet_focus = sheet.focus_handle(cx);
                 let sheet_state = sheet.read(cx).edit_state(cx);
+                let pres = ed_pptx::blank().map(|(p, _)| p).unwrap_or_default();
+                let slides = cx.new(|cx| SlidesView::new(shaper(), pres, cx));
+                let slides_focus = slides.focus_handle(cx);
                 let shell = cx.new(|cx| Shell::new(kind, window, cx));
                 let focus = document.focus_handle(cx);
                 let state = document.read(cx).edit_state();
@@ -285,6 +297,14 @@ fn run_shell(doc: Doc, options: Options) {
                     shell.set_sheet(sheet.clone().into(), cx);
                     shell.set_sheet_focus(sheet_focus);
                     shell.set_sheet_state(sheet_state, cx);
+                    shell.set_slides(slides.clone().into(), cx);
+                    shell.set_slides_focus(slides_focus);
+                    let s = slides.read(cx);
+                    let (state, status) = (s.edit_state(), s.status());
+                    let layouts = s.layout_names().into_iter().map(Into::into).collect();
+                    shell.set_slides_state(state, cx);
+                    shell.set_slides_status(status, cx);
+                    shell.set_slide_layouts(layouts, cx);
                     if kind.is_some() {
                         shell.focus_editor(window, cx);
                     }
@@ -296,6 +316,20 @@ fn run_shell(doc: Doc, options: Options) {
                     weak.update(cx, |shell, cx| {
                         shell.set_sheet_state(state, cx);
                         shell.set_sheet_status(status, cx);
+                    })
+                    .ok();
+                })
+                .detach();
+                let weak = shell.downgrade();
+                cx.observe(&slides, move |slides, cx| {
+                    let s = slides.read(cx);
+                    let (state, status) = (s.edit_state(), s.status());
+                    let layouts: Vec<gpui::SharedString> =
+                        s.layout_names().into_iter().map(Into::into).collect();
+                    weak.update(cx, |shell, cx| {
+                        shell.set_slides_state(state, cx);
+                        shell.set_slides_status(status, cx);
+                        shell.set_slide_layouts(layouts, cx);
                     })
                     .ok();
                 })
@@ -318,12 +352,20 @@ fn run_shell(doc: Doc, options: Options) {
                 })
                 .detach();
                 let target = document.clone();
+                let deck = slides.clone();
                 window
                     .subscribe(
                         &shell,
                         cx,
                         move |shell, event: &ed_ui::ShellEvent, window, cx| {
-                            if let ed_ui::ShellEvent::Format(command) = event {
+                            if let ed_ui::ShellEvent::Slides(command) = event {
+                                deck.update(cx, |d, cx| d.command(command.clone(), window, cx));
+                            }
+                            if let ed_ui::ShellEvent::Format(command) = event
+                                && shell.read(cx).kind() == Kind::Presentation
+                            {
+                                deck.update(cx, |d, cx| d.format(command.clone(), window, cx));
+                            } else if let ed_ui::ShellEvent::Format(command) = event {
                                 target.update(cx, |d, cx| d.format(command.clone(), window, cx));
                                 let focus = target.read(cx).focus_handle(cx);
                                 if shell.read(cx).kind() == Kind::Word {
@@ -338,6 +380,7 @@ fn run_shell(doc: Doc, options: Options) {
                         &shell,
                         sheet_view.clone(),
                         document.clone(),
+                        slides.clone(),
                         setup,
                         window,
                         cx,
@@ -349,6 +392,7 @@ fn run_shell(doc: Doc, options: Options) {
                         shell.clone(),
                         sheet_view,
                         document.clone(),
+                        slides.clone(),
                         assistant,
                         file_setup,
                         window,

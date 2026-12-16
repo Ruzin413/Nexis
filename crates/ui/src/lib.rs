@@ -8,7 +8,9 @@ pub mod prompt;
 pub mod shell;
 pub mod theme;
 
-pub use actions::{EditState, FormatCommand, FormatState, ParaAlign, StyleName};
+pub use actions::{
+    EditState, FormatCommand, FormatState, NewShape, ParaAlign, SlideCommand, StyleName,
+};
 pub use icons::Icons;
 pub use shell::{FileCommand, Kind, Shell, ShellEvent};
 

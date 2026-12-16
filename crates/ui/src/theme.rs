@@ -2,6 +2,7 @@
 
 pub const WORD: u32 = 0x185abd;
 pub const EXCEL: u32 = 0x107c41;
+pub const POWERPOINT: u32 = 0xc43e1c;
 
 pub const SURFACE: u32 = 0xffffff;
 pub const RIBBON: u32 = 0xf5f5f5;

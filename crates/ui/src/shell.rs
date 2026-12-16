@@ -9,8 +9,8 @@ use gpui::{
 };
 
 use crate::actions::{
-    AutoSum, Bold, Copy, Cut, EditState, FormatCommand, FormatState, Italic, Open, ParaAlign,
-    Paste, Percent, Redo, Save, SaveAs, StyleName, Undo,
+    AutoSum, Bold, Copy, Cut, EditState, FormatCommand, FormatState, Italic, NewShape, Open,
+    ParaAlign, Paste, Percent, Redo, Save, SaveAs, SlideCommand, StyleName, Undo,
 };
 use crate::chat::{Chat, ChatEvent};
 use crate::home::{Home, HomeEvent, RecentRow, RecoveryRow, Start, recent_list};
@@ -21,23 +21,48 @@ use crate::theme;
 pub enum Kind {
     Word,
     Excel,
+    Presentation,
+}
+
+impl Kind {
+    pub const ALL: [Kind; 3] = [Kind::Word, Kind::Excel, Kind::Presentation];
 }
 
 /// What the shell tells the app.
 #[derive(Clone, Debug, PartialEq)]
 pub enum ShellEvent {
-    /// The Word page or the spreadsheet is now shown.
+    /// The Word page, the spreadsheet or the presentation is now shown.
     KindChanged(Kind),
     /// A file command for the app to carry out. The shell changes nothing
     /// itself: the app may first ask about unsaved work.
     File(FileCommand),
-    /// Formatting for the Word page, from the ribbon.
+    /// Formatting for the Word page or the presentation, from the ribbon.
     Format(FormatCommand),
+    /// A command of the presentation ribbon.
+    Slides(SlideCommand),
 }
+
+/// Fill and outline colours offered for shapes: none, then the standard
+/// colours.
+pub const SHAPE_COLORS: [(Option<u32>, &str); 10] = [
+    (None, "None"),
+    (Some(0x4472C4), "Blue"),
+    (Some(0xED7D31), "Orange"),
+    (Some(0x70AD47), "Green"),
+    (Some(0xFFC000), "Gold"),
+    (Some(0xC00000), "Dark red"),
+    (Some(0x7030A0), "Purple"),
+    (Some(0xFFFFFF), "White"),
+    (Some(0x7F7F7F), "Grey"),
+    (Some(0x000000), "Black"),
+];
 
 /// A drop-down list open under a ribbon field.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Menu {
+    Layout,
+    Fill,
+    Outline,
     Font,
     Size,
     Color,
@@ -155,6 +180,12 @@ pub struct Shell {
     /// The Word document's name and whether it has unsaved changes.
     document_title: SharedString,
     document_modified: bool,
+    /// The presentation view, once connected.
+    slides: Pane,
+    slides_title: SharedString,
+    slides_modified: bool,
+    /// Names of the layouts a new slide can take.
+    layouts: Vec<SharedString>,
 }
 
 impl Shell {
@@ -190,6 +221,10 @@ impl Shell {
             menu: None,
             document_title: "Document1".into(),
             document_modified: false,
+            slides: Pane::default(),
+            slides_title: "Presentation1".into(),
+            slides_modified: false,
+            layouts: Vec::new(),
         };
         match kind {
             Some(kind) => shell.set_kind(kind, cx),
@@ -278,7 +313,64 @@ impl Shell {
             Kind::Word => self.document_title.to_string(),
             Kind::Excel if self.sheet_modified => format!("{} •", self.sheet_title),
             Kind::Excel => self.sheet_title.to_string(),
+            Kind::Presentation if self.slides_modified => format!("{} •", self.slides_title),
+            Kind::Presentation => self.slides_title.to_string(),
         }
+    }
+
+    /// The presentation: the view fills the area under the ribbon.
+    pub fn set_slides(&mut self, view: AnyView, cx: &mut Context<Self>) {
+        self.slides.view = Some(view);
+        cx.notify();
+    }
+
+    pub fn set_slides_focus(&mut self, focus: FocusHandle) {
+        self.slides.focus = Some(focus);
+    }
+
+    pub fn set_slides_state(&mut self, state: EditState, cx: &mut Context<Self>) {
+        if self.slides.state != Some(state) {
+            self.slides.state = Some(state);
+            cx.notify();
+        }
+    }
+
+    /// "Slide 2 of 8".
+    pub fn set_slides_status(&mut self, status: String, cx: &mut Context<Self>) {
+        if self.slides.status.as_ref() != Some(&status) {
+            self.slides.status = Some(status);
+            cx.notify();
+        }
+    }
+
+    /// The presentation's name for the title strip, with a mark when it has
+    /// unsaved changes.
+    pub fn set_slides_title(
+        &mut self,
+        title: SharedString,
+        modified: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if self.slides_title != title || self.slides_modified != modified {
+            self.slides_title = title;
+            self.slides_modified = modified;
+            self.update_chat_document(cx);
+            cx.notify();
+        }
+    }
+
+    /// The layouts the New slide list offers.
+    pub fn set_slide_layouts(&mut self, layouts: Vec<SharedString>, cx: &mut Context<Self>) {
+        if self.layouts != layouts {
+            self.layouts = layouts;
+            cx.notify();
+        }
+    }
+
+    /// Formatting at the caret: the Word page's or the presentation's,
+    /// whichever reports it.
+    pub fn set_format(&mut self, format: FormatState, cx: &mut Context<Self>) {
+        self.set_document_format(format, cx);
     }
 
     pub fn set_recent(&mut self, recent: Vec<RecentRow>, cx: &mut Context<Self>) {
@@ -421,6 +513,7 @@ impl Shell {
         match self.kind {
             Kind::Word => &self.document,
             Kind::Excel => &self.sheet,
+            Kind::Presentation => &self.slides,
         }
     }
 
@@ -467,6 +560,15 @@ impl Shell {
                 ],
                 true,
             ),
+            Kind::Presentation => (
+                self.slides_title.clone(),
+                [
+                    "Summarise these slides",
+                    "Which slide is the most crowded?",
+                    "Suggest a better title for each slide",
+                ],
+                false,
+            ),
         };
         self.chat.update(cx, |chat, cx| {
             chat.set_document(name, suggestions, can_edit, cx)
@@ -477,6 +579,7 @@ impl Shell {
         match self.kind {
             Kind::Word => theme::WORD,
             Kind::Excel => theme::EXCEL,
+            Kind::Presentation => theme::POWERPOINT,
         }
     }
 
@@ -529,6 +632,16 @@ impl Shell {
                 this.focus_editor(window, cx);
             },
         ));
+        let powerpoint = mode(
+            "powerpoint",
+            "PowerPoint",
+            "presentation",
+            Kind::Presentation,
+        )
+        .on_click(cx.listener(|this, _, window, cx| {
+            this.set_kind(Kind::Presentation, cx);
+            this.focus_editor(window, cx);
+        }));
         let toggle =
             on_accent("toggle-chat", "panel-right").on_click(cx.listener(|this, _, window, cx| {
                 this.chat_open = !this.chat_open;
@@ -568,6 +681,7 @@ impl Shell {
                     .gap_1()
                     .child(word)
                     .child(excel)
+                    .child(powerpoint)
                     .child(div().w_2())
                     .child(toggle),
             )
@@ -719,6 +833,7 @@ impl Shell {
                     .enumerate()
                     .map(|(i, (label, command))| entry(i, label, false, command, None))
                     .collect(),
+                Menu::Layout | Menu::Fill | Menu::Outline => self.slide_entries(menu, cx),
             };
         let list = div()
             .id("ribbon-menu")
@@ -1055,6 +1170,33 @@ impl Shell {
                         ))
                         .child(labelled("find", "search", "Find", None)),
                 )),
+            Kind::Presentation => bar
+                .child(self.slides_group(cx))
+                .child(self.word_font_group(cx))
+                .child(self.slides_paragraph_group(cx))
+                .child(self.drawing_group(cx))
+                .child(group(
+                    "Slide Show",
+                    column()
+                        .gap_0p5()
+                        .child(labelled(
+                            "show-start",
+                            "play",
+                            "From Beginning",
+                            Some(self.slide(
+                                SlideCommand::Show {
+                                    from_current: false,
+                                },
+                                cx,
+                            )),
+                        ))
+                        .child(labelled(
+                            "show-current",
+                            "presentation",
+                            "From Current Slide",
+                            Some(self.slide(SlideCommand::Show { from_current: true }, cx)),
+                        )),
+                )),
         }
     }
 
@@ -1225,6 +1367,7 @@ impl Shell {
                         match self.kind {
                             Kind::Word => "Page 1 of 1",
                             Kind::Excel => "Ready",
+                            Kind::Presentation => "Slide 1 of 1",
                         }
                         .to_string()
                     }))
@@ -1299,6 +1442,12 @@ impl Shell {
                 "sheet",
                 "New spreadsheet",
                 Some(self.file(FileCommand::New(Kind::Excel), cx)),
+            ))
+            .child(item(
+                "file-new-slides",
+                "presentation",
+                "New presentation",
+                Some(self.file(FileCommand::New(Kind::Presentation), cx)),
             ))
             .child(item(
                 "file-open",
@@ -1440,6 +1589,7 @@ impl Render for Shell {
         let body = match self.kind {
             Kind::Word => body.child(self.page()),
             Kind::Excel => body.child(self.sheet(cx)),
+            Kind::Presentation => body.child(self.slides_area()),
         };
         root.child(self.tabs(cx))
             .child(self.ribbon(cx))
@@ -1622,6 +1772,239 @@ fn style_card(
         .child(label)
 }
 
+/// The presentation's ribbon and area.
+impl Shell {
+    fn slide(&self, command: SlideCommand, cx: &mut Context<Self>) -> Click {
+        Box::new(cx.listener(move |this, _, _, cx| {
+            this.menu = None;
+            cx.emit(ShellEvent::Slides(command.clone()));
+            cx.notify();
+        }))
+    }
+
+    /// Entries of the New slide, Fill and Outline lists.
+    fn slide_entries(&self, menu: Menu, cx: &mut Context<Self>) -> Vec<Stateful<Div>> {
+        let entry = |this: &Self,
+                     id: usize,
+                     label: String,
+                     command: SlideCommand,
+                     swatch: Option<Option<u32>>,
+                     cx: &mut Context<Self>| {
+            enable(
+                div()
+                    .id(("slide-menu-entry", id))
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .px_2()
+                    .py_0p5()
+                    .rounded_sm()
+                    .children(swatch.map(|c| {
+                        div()
+                            .size(px(14.))
+                            .border_1()
+                            .border_color(rgb(theme::BORDER))
+                            .bg(rgb(c.unwrap_or(theme::SURFACE)))
+                    }))
+                    .child(label),
+                Some(this.slide(command, cx)),
+                rgb(theme::HOVER),
+            )
+        };
+        match menu {
+            Menu::Layout => self
+                .layouts
+                .clone()
+                .into_iter()
+                .enumerate()
+                .map(|(i, name)| {
+                    entry(
+                        self,
+                        i,
+                        name.to_string(),
+                        SlideCommand::NewSlide(i),
+                        None,
+                        cx,
+                    )
+                })
+                .collect(),
+            Menu::Fill | Menu::Outline => SHAPE_COLORS
+                .iter()
+                .enumerate()
+                .map(|(i, (c, name))| {
+                    let command = if menu == Menu::Fill {
+                        SlideCommand::Fill(*c)
+                    } else {
+                        SlideCommand::Outline(*c)
+                    };
+                    entry(self, i, name.to_string(), command, Some(*c), cx)
+                })
+                .collect(),
+            _ => Vec::new(),
+        }
+    }
+
+    fn slides_group(&self, cx: &mut Context<Self>) -> Div {
+        group(
+            "Slides",
+            div()
+                .flex()
+                .gap_1()
+                .child(
+                    column()
+                        .child(big(
+                            "new-slide",
+                            "layout-template",
+                            "New Slide",
+                            Some(self.toggle_menu(Menu::Layout, cx)),
+                        ))
+                        .children(self.menu_list(Menu::Layout, cx)),
+                )
+                .child(
+                    column()
+                        .gap_0p5()
+                        .child(labelled(
+                            "duplicate-slide",
+                            "copy-plus",
+                            "Duplicate",
+                            Some(self.slide(SlideCommand::Duplicate, cx)),
+                        ))
+                        .child(labelled(
+                            "delete-slide",
+                            "trash-2",
+                            "Delete",
+                            Some(self.slide(SlideCommand::Delete, cx)),
+                        )),
+                )
+                .child(column().gap_0p5().child(labelled(
+                    "hide-slide",
+                    "eye-off",
+                    "Hide",
+                    Some(self.slide(SlideCommand::Hide, cx)),
+                ))),
+        )
+    }
+
+    fn slides_paragraph_group(&self, cx: &mut Context<Self>) -> Div {
+        use FormatCommand as F;
+        let f = self.format.clone();
+        let align = |this: &Self, id, name, a: ParaAlign, cx: &mut Context<Self>| {
+            this.format_button(id, name, f.align == a, F::Align(a), cx)
+        };
+        group(
+            "Paragraph",
+            column()
+                .gap_1()
+                .child(
+                    div()
+                        .flex()
+                        .gap_0p5()
+                        .child(self.format_button("bullets", "list", f.bullets, F::Bullets, cx))
+                        .child(self.format_button(
+                            "numbers",
+                            "list-ordered",
+                            f.numbers,
+                            F::Numbers,
+                            cx,
+                        ))
+                        .child(tool_button(
+                            "outdent",
+                            "indent-less",
+                            Some(self.format(F::Indent(false), cx)),
+                        ))
+                        .child(tool_button(
+                            "indent",
+                            "indent-more",
+                            Some(self.format(F::Indent(true), cx)),
+                        )),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .gap_0p5()
+                        .child(align(self, "left", "align-left", ParaAlign::Left, cx))
+                        .child(align(self, "center", "align-center", ParaAlign::Center, cx))
+                        .child(align(self, "right", "align-right", ParaAlign::Right, cx))
+                        .child(align(
+                            self,
+                            "justify",
+                            "align-justify",
+                            ParaAlign::Justify,
+                            cx,
+                        )),
+                ),
+        )
+    }
+
+    fn drawing_group(&self, cx: &mut Context<Self>) -> Div {
+        let insert = |this: &Self, id, name, shape: NewShape, cx: &mut Context<Self>| {
+            tool_button(id, name, Some(this.slide(SlideCommand::Insert(shape), cx)))
+        };
+        group(
+            "Drawing",
+            column()
+                .gap_1()
+                .child(
+                    div()
+                        .flex()
+                        .gap_0p5()
+                        .child(insert(self, "insert-text", "type", NewShape::TextBox, cx))
+                        .child(insert(
+                            self,
+                            "insert-rect",
+                            "rectangle-horizontal",
+                            NewShape::Rect,
+                            cx,
+                        ))
+                        .child(insert(
+                            self,
+                            "insert-round",
+                            "rectangle-rounded",
+                            NewShape::RoundRect,
+                            cx,
+                        ))
+                        .child(insert(
+                            self,
+                            "insert-ellipse",
+                            "circle",
+                            NewShape::Ellipse,
+                            cx,
+                        ))
+                        .child(insert(self, "insert-line", "minus", NewShape::Line, cx))
+                        .child(tool_button(
+                            "insert-picture",
+                            "image",
+                            Some(self.slide(SlideCommand::Picture, cx)),
+                        )),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .gap_0p5()
+                        .child(self.menu_button("fill", "paint-bucket", Menu::Fill, cx))
+                        .child(self.menu_button("outline", "pen-line", Menu::Outline, cx))
+                        .child(tool_button(
+                            "to-front",
+                            "bring-to-front",
+                            Some(self.slide(SlideCommand::BringToFront, cx)),
+                        ))
+                        .child(tool_button(
+                            "to-back",
+                            "send-to-back",
+                            Some(self.slide(SlideCommand::SendToBack, cx)),
+                        )),
+                ),
+        )
+    }
+
+    fn slides_area(&self) -> Stateful<Div> {
+        let area = div().id("slides-area").flex_1().min_w_0().h_full();
+        match &self.slides.view {
+            Some(view) => area.child(view.clone()),
+            None => area.bg(rgb(theme::CANVAS)),
+        }
+    }
+}
 #[cfg(test)]
 mod tests {
     use super::column_name;

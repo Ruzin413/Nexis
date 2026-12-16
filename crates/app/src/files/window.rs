@@ -23,15 +23,19 @@ use super::link::{Check, SaveError};
 use super::recent;
 use super::recovery::{self, Autosaver, Job, Left, Session, Timer};
 use super::sheet_file::{self, SheetFile};
+use super::slides_file::{self, SlidesFile};
 use super::word_file::{self, WordFile};
 use crate::ai::panel::Assistant;
 use crate::ai::saved::{ago, now_ms};
+use crate::deck::SlidesView;
 use crate::view::DocumentView;
 
 /// The name of a workbook that was never saved.
 const UNTITLED: &str = "Book1";
 /// The name of a document that was never saved.
 const UNTITLED_DOC: &str = "Document1";
+/// The name of a presentation that was never saved.
+const UNTITLED_SLIDES: &str = "Presentation1";
 /// How often autosave looks whether a copy is due.
 const TICK: Duration = Duration::from_secs(1);
 
@@ -40,6 +44,34 @@ fn ext(kind: Kind) -> &'static str {
     match kind {
         Kind::Excel => "xlsx",
         Kind::Word => "docx",
+        Kind::Presentation => "pptx",
+    }
+}
+
+/// The name of an unsaved document of each kind.
+fn untitled(kind: Kind) -> &'static str {
+    match kind {
+        Kind::Excel => UNTITLED,
+        Kind::Word => UNTITLED_DOC,
+        Kind::Presentation => UNTITLED_SLIDES,
+    }
+}
+
+/// What closes when a document of `kind` is replaced.
+fn replacing(kind: Kind) -> Leave {
+    match kind {
+        Kind::Excel => Leave::ReplaceSheet,
+        Kind::Word => Leave::ReplaceWord,
+        Kind::Presentation => Leave::ReplaceSlides,
+    }
+}
+
+/// "Unsaved workbook" and the like.
+fn unsaved_name(kind: Kind) -> &'static str {
+    match kind {
+        Kind::Excel => "Unsaved workbook",
+        Kind::Word => "Unsaved document",
+        Kind::Presentation => "Unsaved presentation",
     }
 }
 
@@ -55,16 +87,21 @@ pub struct Files {
     shell: Entity<Shell>,
     sheet: Entity<SheetView>,
     document: Entity<DocumentView>,
+    slides: Entity<SlidesView>,
     assistant: Entity<Assistant>,
     link: SheetFile,
     word: WordFile,
+    deck: SlidesFile,
     store: Arc<Mutex<Store>>,
     session: Session,
     autosaver: Autosaver,
     sheet_copies: Copies,
     word_copies: Copies,
+    slides_copies: Copies,
     /// The Word document's change count when last seen.
     word_changes: u64,
+    /// The same for the presentation.
+    slides_changes: u64,
     /// Copies left by sessions that crashed, offered on the start page.
     left: Vec<Left>,
     /// A command is running; others are ignored until it ends.
@@ -76,10 +113,12 @@ pub struct Files {
 }
 
 impl Files {
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         shell: Entity<Shell>,
         sheet: Entity<SheetView>,
         document: Entity<DocumentView>,
+        slides: Entity<SlidesView>,
         assistant: Entity<Assistant>,
         setup: Setup,
         window: &mut Window,
@@ -96,7 +135,7 @@ impl Files {
                     match event {
                         ShellEvent::KindChanged(_) => this.update_title(window, cx),
                         ShellEvent::File(command) => this.command(command.clone(), window, cx),
-                        ShellEvent::Format(_) => {}
+                        ShellEvent::Format(_) | ShellEvent::Slides(_) => {}
                     }
                 }),
                 cx.subscribe_in(&sheet, window, |this, _, event: &SheetEvent, window, cx| {
@@ -120,6 +159,17 @@ impl Files {
                         this.update_title(window, cx);
                     }
                 }),
+                cx.observe_in(&slides, window, |this, slides, window, cx| {
+                    let e = slides.read(cx).editor();
+                    let (changes, modified) = (e.changes(), e.is_modified());
+                    if changes != this.slides_changes {
+                        this.slides_changes = changes;
+                        if modified {
+                            this.slides_copies.timer.changed(now_ms());
+                        }
+                        this.update_title(window, cx);
+                    }
+                }),
             ];
         let tick = cx.spawn(async move |this: WeakEntity<Files>, cx| {
             loop {
@@ -137,15 +187,19 @@ impl Files {
             shell,
             sheet,
             document,
+            slides,
             assistant,
             link,
             word: WordFile::new(),
+            deck: slides_file::blank().1,
             autosaver: Autosaver::start(setup.store.clone()),
             store: setup.store,
             session,
             sheet_copies: Copies::default(),
             word_copies: Copies::default(),
+            slides_copies: Copies::default(),
             word_changes: 0,
+            slides_changes: 0,
             left,
             working: false,
             closing: false,
@@ -215,6 +269,7 @@ impl Files {
         self.closing = true;
         self.drop_copy(Kind::Excel);
         self.drop_copy(Kind::Word);
+        self.drop_copy(Kind::Presentation);
         self.autosaver.flush();
         self.session.end();
     }
@@ -226,11 +281,16 @@ impl Files {
             .is_some_and(|e| e.is_modified())
     }
 
+    fn slides_modified(&self, cx: &Context<Self>) -> bool {
+        self.slides.read(cx).editor().is_modified()
+    }
+
     fn work(&self, cx: &Context<Self>) -> Work {
         let sheet = self.sheet.read(cx);
         Work {
             sheet_modified: sheet.book().is_modified() || sheet.is_editing(),
             word_modified: self.word_modified(cx),
+            slides_modified: self.slides_modified(cx),
         }
     }
 
@@ -238,6 +298,7 @@ impl Files {
         match kind {
             Kind::Excel => self.link.name(UNTITLED),
             Kind::Word => self.word.name(UNTITLED_DOC),
+            Kind::Presentation => self.deck.name(UNTITLED_SLIDES),
         }
     }
 
@@ -245,6 +306,7 @@ impl Files {
         match kind {
             Kind::Excel => self.link.path(),
             Kind::Word => self.word.path(),
+            Kind::Presentation => self.deck.path(),
         }
     }
 
@@ -253,9 +315,12 @@ impl Files {
         let name = self.link.name(UNTITLED);
         let word_modified = self.word_modified(cx);
         let word_name = self.word.name(UNTITLED_DOC);
+        let slides_modified = self.slides_modified(cx);
+        let slides_name = self.deck.name(UNTITLED_SLIDES);
         self.shell.update(cx, |s, cx| {
             s.set_sheet_title(name.into(), modified, cx);
             s.set_document_title(word_name.into(), word_modified, cx);
+            s.set_slides_title(slides_name.into(), slides_modified, cx);
         });
         let title = self.shell.read(cx).title();
         window.set_window_title(&if title.is_empty() {
@@ -269,6 +334,7 @@ impl Files {
         match kind {
             Kind::Excel => &mut self.sheet_copies,
             Kind::Word => &mut self.word_copies,
+            Kind::Presentation => &mut self.slides_copies,
         }
     }
 
@@ -280,10 +346,11 @@ impl Files {
                 .update(cx, |s, cx| s.set_notice(Some(problem.into()), cx));
         }
         let now = now_ms();
-        for kind in [Kind::Excel, Kind::Word] {
+        for kind in Kind::ALL {
             let modified = match kind {
                 Kind::Excel => self.sheet.read(cx).book().is_modified(),
                 Kind::Word => self.word_modified(cx),
+                Kind::Presentation => self.slides_modified(cx),
             };
             let copies = self.copies(kind);
             if modified && copies.timer.due(now) {
@@ -315,6 +382,14 @@ impl Files {
                 )),
                 None => return,
             },
+            Kind::Presentation => {
+                let pres = self.slides.read(cx).editor().presentation();
+                Ok((
+                    self.deck.snapshot(pres).into(),
+                    self.session.id_for(Kind::Presentation, self.deck.path()),
+                    self.deck.stamp(),
+                ))
+            }
         };
         match made {
             Ok((snapshot, doc, stamp)) => {
@@ -377,6 +452,26 @@ impl Files {
         self.assistant.update(cx, |a, cx| a.word_replaced(cx));
     }
 
+    /// Puts another presentation in the view.
+    fn install_slides(
+        &mut self,
+        pres: ed_model::slides::Presentation,
+        link: SlidesFile,
+        unsaved: bool,
+        cx: &mut Context<Self>,
+    ) {
+        self.drop_copy(Kind::Presentation);
+        self.deck = link;
+        self.slides.update(cx, |s, cx| {
+            s.set_presentation(pres, cx);
+            if unsaved {
+                s.editor_mut().mark_unsaved();
+            }
+        });
+        self.slides_changes = self.slides.read(cx).editor().changes();
+        self.assistant.update(cx, |a, cx| a.slides_replaced(cx));
+    }
+
     /// Tells the user which fonts of the document are drawn with others.
     fn notice_fonts(&mut self, cx: &mut Context<Self>) {
         let fonts = self
@@ -420,11 +515,7 @@ impl Files {
             .iter()
             .enumerate()
             .map(|(id, left)| {
-                let unsaved = if left.word {
-                    "Unsaved document"
-                } else {
-                    "Unsaved workbook"
-                };
+                let unsaved = unsaved_name(left.kind);
                 let name = left
                     .path
                     .as_deref()
@@ -471,6 +562,14 @@ impl Files {
                         Some(e) => word.save(e, target, check, &mut RealIo),
                         None => Err(SaveError::Encode("there is no document".into())),
                     };
+                    cx.notify();
+                    r
+                })?;
+            }
+            Kind::Presentation => {
+                let deck = &mut self.deck;
+                self.slides.update(cx, |s, cx| {
+                    let r = deck.save(s.editor_mut(), target, check, &mut RealIo);
                     cx.notify();
                     r
                 })?;
@@ -541,6 +640,7 @@ async fn confirm(
         let kind = match question {
             Question::SaveSheet => Kind::Excel,
             Question::SaveWord => Kind::Word,
+            Question::SaveSlides => Kind::Presentation,
         };
         let name = this.update(cx, |this, _| this.name(kind)).ok()?;
         let answer = ask(
@@ -565,11 +665,7 @@ async fn confirm(
 }
 
 async fn new(this: &WeakEntity<Files>, kind: Kind, cx: &mut AsyncWindowContext) -> Option<()> {
-    let leave = match kind {
-        Kind::Excel => Leave::ReplaceSheet,
-        Kind::Word => Leave::ReplaceWord,
-    };
-    if !confirm(this, cx, leave).await? {
+    if !confirm(this, cx, replacing(kind)).await? {
         return Some(());
     }
     this.update_in(cx, |this, window, cx| {
@@ -580,6 +676,10 @@ async fn new(this: &WeakEntity<Files>, kind: Kind, cx: &mut AsyncWindowContext) 
                 this.install(book, link, cx);
             }
             Kind::Word => this.install_word(ed_docx::blank(), WordFile::new(), false, cx),
+            Kind::Presentation => {
+                let (pres, link) = slides_file::blank();
+                this.install_slides(pres, link, false, cx);
+            }
         }
         this.shell
             .update(cx, |s, cx| s.show_editor(kind, window, cx));
@@ -596,6 +696,8 @@ async fn home(this: &WeakEntity<Files>, cx: &mut AsyncWindowContext) -> Option<(
         let link = SheetFile::new(&book);
         this.install(book, link, cx);
         this.install_word(ed_docx::blank(), WordFile::new(), false, cx);
+        let (pres, link) = slides_file::blank();
+        this.install_slides(pres, link, false, cx);
         this.refresh_lists(cx);
         this.shell.update(cx, |s, cx| s.show_home(window, cx));
     })
@@ -642,6 +744,7 @@ fn file_name(path: &Path) -> String {
 enum Read {
     Sheet(Box<(Book, SheetFile)>),
     Word(Box<(ed_model::doc::Doc, WordFile)>),
+    Slides(Box<(ed_model::slides::Presentation, SlidesFile)>),
 }
 
 /// Reads a workbook or document off the window's thread, then shows it once
@@ -656,13 +759,14 @@ async fn open_path(
     let kind = match disk::kind_of(&path) {
         FileKind::Xlsx => Kind::Excel,
         FileKind::Docx => Kind::Word,
+        FileKind::Pptx => Kind::Presentation,
         FileKind::NotYet(what) => {
             tell(
                 cx,
                 PromptLevel::Info,
                 &format!("{what} cannot be opened yet"),
                 &format!(
-                    "{name} was not opened. Nexis opens Word documents (.docx) and Excel workbooks (.xlsx) for now."
+                    "{name} was not opened. Nexis opens Word documents (.docx), Excel workbooks (.xlsx) and PowerPoint presentations (.pptx) for now."
                 ),
             )
             .await;
@@ -673,7 +777,7 @@ async fn open_path(
                 cx,
                 PromptLevel::Info,
                 &format!("Nexis cannot open {name}"),
-                "Nexis opens Word documents (.docx) and Excel workbooks (.xlsx) for now.",
+                "Nexis opens Word documents (.docx), Excel workbooks (.xlsx) and PowerPoint presentations (.pptx) for now.",
             )
             .await;
             return Some(());
@@ -717,6 +821,10 @@ async fn open_path(
                     let (doc, link) = word_file::read_docx(&bytes).map_err(|e| (false, e))?;
                     Read::Word(Box::new((doc, link.opened(reading, stamp))))
                 }
+                Kind::Presentation => {
+                    let (pres, link) = slides_file::read_pptx(&bytes).map_err(|e| (false, e))?;
+                    Read::Slides(Box::new((pres, link.opened(reading, stamp))))
+                }
             };
             Ok::<_, (bool, String)>(read)
         })
@@ -755,17 +863,14 @@ async fn open_path(
             return Some(());
         }
     };
-    let leave = match kind {
-        Kind::Excel => Leave::ReplaceSheet,
-        Kind::Word => Leave::ReplaceWord,
-    };
-    if !confirm(this, cx, leave).await? {
+    if !confirm(this, cx, replacing(kind)).await? {
         return Some(());
     }
     this.update_in(cx, |this, window, cx| {
         match read {
             Read::Sheet(read) => this.install(read.0, read.1, cx),
             Read::Word(read) => this.install_word(read.0, read.1, false, cx),
+            Read::Slides(read) => this.install_slides(read.0, read.1, false, cx),
         }
         this.touch_recent(&path);
         this.refresh_lists(cx);
@@ -926,11 +1031,7 @@ async fn ask_path(
         .map(Path::to_path_buf)
         .or_else(|| std::env::var_os("USERPROFILE").map(|h| PathBuf::from(h).join("Documents")))
         .unwrap_or_default();
-    let untitled = match kind {
-        Kind::Excel => UNTITLED,
-        Kind::Word => UNTITLED_DOC,
-    };
-    let suggested = current.map_or_else(|| format!("{untitled}.{}", ext(kind)), file_name);
+    let suggested = current.map_or_else(|| format!("{}.{}", untitled(kind), ext(kind)), file_name);
     let picked = cx
         .update(|_, cx| cx.prompt_for_new_path(&dir, Some(&suggested)))
         .ok()?
@@ -1001,14 +1102,16 @@ async fn restore(this: &WeakEntity<Files>, id: usize, cx: &mut AsyncWindowContex
     })
     .ok()?;
     let bytes = copy.bytes;
-    let word = left.word;
+    let kind = left.kind;
     let read = cx
         .background_executor()
         .spawn(async move {
-            if word {
-                word_file::read_docx(&bytes).map(|r| Read::Word(Box::new(r)))
-            } else {
-                sheet_file::read_xlsx(&bytes).map(|r| Read::Sheet(Box::new(r)))
+            match kind {
+                Kind::Word => word_file::read_docx(&bytes).map(|r| Read::Word(Box::new(r))),
+                Kind::Excel => sheet_file::read_xlsx(&bytes).map(|r| Read::Sheet(Box::new(r))),
+                Kind::Presentation => {
+                    slides_file::read_pptx(&bytes).map(|r| Read::Slides(Box::new(r)))
+                }
             }
         })
         .await;
@@ -1026,12 +1129,7 @@ async fn restore(this: &WeakEntity<Files>, id: usize, cx: &mut AsyncWindowContex
             return Some(());
         }
     };
-    let (kind, leave) = if word {
-        (Kind::Word, Leave::ReplaceWord)
-    } else {
-        (Kind::Excel, Leave::ReplaceSheet)
-    };
-    if !confirm(this, cx, leave).await? {
+    if !confirm(this, cx, replacing(kind)).await? {
         return Some(());
     }
     let stamp = copy.file_modified_at.map(|m| Stamp {
@@ -1055,6 +1153,13 @@ async fn restore(this: &WeakEntity<Files>, id: usize, cx: &mut AsyncWindowContex
                 }
                 this.install_word(doc, link, true, cx);
             }
+            Read::Slides(read) => {
+                let (pres, mut link) = *read;
+                if let Some(path) = &left.path {
+                    link = link.opened(path.clone(), stamp);
+                }
+                this.install_slides(pres, link, true, cx);
+            }
         }
         // Our own copy first, then the old one goes: a crash in between
         // leaves two copies, never none.
@@ -1073,15 +1178,11 @@ async fn discard(this: &WeakEntity<Files>, id: usize, cx: &mut AsyncWindowContex
     let left = this
         .update(cx, |this, _| this.left.get(id).cloned())
         .ok()??;
-    let unsaved = if left.word {
-        "this unsaved document"
-    } else {
-        "this unsaved workbook"
-    };
+    let unsaved = format!("this {}", unsaved_name(left.kind).to_lowercase());
     let name = left
         .path
         .as_deref()
-        .map_or_else(|| unsaved.to_owned(), file_name);
+        .map_or_else(|| unsaved.clone(), file_name);
     let answer = ask(
         cx,
         PromptLevel::Warning,

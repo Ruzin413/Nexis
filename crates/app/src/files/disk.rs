@@ -60,6 +60,7 @@ pub fn unix_ms(t: SystemTime) -> i64 {
 pub enum FileKind {
     Xlsx,
     Docx,
+    Pptx,
     /// Known, but not supported yet; the text says what it is.
     NotYet(&'static str),
     Unknown,
@@ -86,7 +87,12 @@ pub fn kind_of(path: &Path) -> FileKind {
         "csv" | "tsv" => FileKind::NotYet("CSV files"),
         "ods" => FileKind::NotYet("OpenDocument spreadsheets"),
         "pdf" => FileKind::NotYet("PDF files"),
-        "pptx" | "ppt" => FileKind::NotYet("PowerPoint presentations"),
+        "pptx" => FileKind::Pptx,
+        "ppt" => FileKind::NotYet("PowerPoint 97-2003 presentations (.ppt)"),
+        "pptm" => FileKind::NotYet("PowerPoint presentations with macros (.pptm)"),
+        "potx" | "potm" => FileKind::NotYet("PowerPoint templates"),
+        "ppsx" => FileKind::NotYet("PowerPoint shows (.ppsx)"),
+        "odp" => FileKind::NotYet("OpenDocument presentations"),
         _ => FileKind::Unknown,
     }
 }
@@ -481,6 +487,8 @@ mod tests {
     fn file_kinds_and_names() {
         assert_eq!(kind_of(Path::new("a.XLSX")), FileKind::Xlsx);
         assert_eq!(kind_of(Path::new("r.DocX")), FileKind::Docx);
+        assert_eq!(kind_of(Path::new("talk.PPTX")), FileKind::Pptx);
+        assert!(matches!(kind_of(Path::new("old.ppt")), FileKind::NotYet(_)));
         assert!(matches!(kind_of(Path::new("r.doc")), FileKind::NotYet(_)));
         assert!(matches!(kind_of(Path::new("x.xls")), FileKind::NotYet(_)));
         assert!(matches!(kind_of(Path::new("x.xlsm")), FileKind::NotYet(_)));

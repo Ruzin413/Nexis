@@ -9,7 +9,7 @@ use std::{
 
 use ed_model::doc::Media;
 
-use ed_render::{Color, DisplayList, FontId, Glyph, Item, PathCmd, Rect};
+use ed_render::{Affine, Color, DisplayList, FontId, Glyph, Item, PathCmd, Rect};
 use ed_text::{BUNDLED, Shaper};
 use gpui::{
     App, Bounds, Corners, FillOptions, FillRule, GlyphId, Image, ImageFormat, PathBuilder,
@@ -179,25 +179,48 @@ impl Painter {
                 }
                 Item::Image { rect, media: key } => {
                     let b = bounds(origin, *rect);
-                    let picture = media.and_then(|m| m.get(key)).and_then(|m| {
-                        let id = (key.clone(), m.bytes.as_ptr() as usize, m.bytes.len());
-                        self.pictures
-                            .entry(id)
-                            .or_insert_with(|| {
-                                let format = image_format(&m.content_type)?;
-                                Image::from_bytes(format, m.bytes.to_vec())
-                                    .to_image_data(cx.svg_renderer())
-                                    .ok()
-                            })
-                            .clone()
-                    });
-                    match picture {
+                    match self.picture(media, key, cx) {
                         Some(image) => {
                             window
                                 .paint_image(b, b, Corners::default(), image, 0, false)
                                 .ok();
                         }
                         None => window.paint_quad(fill(b, rgba(0xd8d8d8ff))),
+                    }
+                }
+                Item::ClippedImage {
+                    clip,
+                    image,
+                    media: key,
+                } => {
+                    let (clip, image) = (bounds(origin, *clip), bounds(origin, *image));
+                    match self.picture(media, key, cx) {
+                        Some(picture) => {
+                            window
+                                .paint_image(clip, image, Corners::default(), picture, 0, false)
+                                .ok();
+                        }
+                        None => window.paint_quad(fill(clip, rgba(0xd8d8d8ff))),
+                    }
+                }
+                Item::Path {
+                    cmds,
+                    color,
+                    stroke,
+                } => {
+                    let at = |p: ed_render::Point| point(origin.x + px(p.x), origin.y + px(p.y));
+                    paint_outline(cmds, at, *stroke, *color, window);
+                }
+                Item::Rotated {
+                    center,
+                    degrees,
+                    flip_h,
+                    flip_v,
+                    items,
+                } => {
+                    let turn = Affine::rotation(*center, *degrees, *flip_h, *flip_v);
+                    for inner in items {
+                        self.paint_turned(inner, &turn, origin, shaper, media, window, cx);
                     }
                 }
                 Item::Glyphs {
@@ -219,6 +242,142 @@ impl Painter {
                             self.paint_atlas(run, *size, *color, glyphs, shaper, window, cx)
                         }
                     }
+                }
+            }
+        }
+    }
+
+    /// A decoded picture, kept by its key and bytes.
+    fn picture(
+        &mut self,
+        media: Option<&BTreeMap<String, Media>>,
+        key: &str,
+        cx: &App,
+    ) -> Option<Arc<RenderImage>> {
+        let m = media?.get(key)?;
+        let id = (key.to_owned(), m.bytes.as_ptr() as usize, m.bytes.len());
+        self.pictures
+            .entry(id)
+            .or_insert_with(|| {
+                let format = image_format(&m.content_type)?;
+                Image::from_bytes(format, m.bytes.to_vec())
+                    .to_image_data(cx.svg_renderer())
+                    .ok()
+            })
+            .clone()
+    }
+
+    /// An item inside [`Item::Rotated`]: outlines are turned exactly, text
+    /// is painted as turned outlines, and pictures fill the box their turned
+    /// corners span.
+    #[allow(clippy::too_many_arguments)]
+    fn paint_turned<S: Shaper>(
+        &mut self,
+        item: &Item,
+        turn: &Affine,
+        origin: gpui::Point<Pixels>,
+        shaper: &S,
+        media: Option<&BTreeMap<String, Media>>,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let at = |p: ed_render::Point| {
+            let q = turn.apply(p);
+            point(origin.x + px(q.x), origin.y + px(q.y))
+        };
+        match item {
+            Item::Rect { rect, color } => {
+                let r = *rect;
+                let cmds = [
+                    PathCmd::MoveTo(ed_render::Point::new(r.x, r.y)),
+                    PathCmd::LineTo(ed_render::Point::new(r.x + r.w, r.y)),
+                    PathCmd::LineTo(ed_render::Point::new(r.x + r.w, r.y + r.h)),
+                    PathCmd::LineTo(ed_render::Point::new(r.x, r.y + r.h)),
+                    PathCmd::Close,
+                ];
+                paint_outline(&cmds, at, None, *color, window);
+            }
+            Item::Line {
+                from,
+                to,
+                width,
+                color,
+            } => {
+                let cmds = [PathCmd::MoveTo(*from), PathCmd::LineTo(*to)];
+                paint_outline(&cmds, at, Some(*width), *color, window);
+            }
+            Item::Path {
+                cmds,
+                color,
+                stroke,
+            } => paint_outline(cmds, at, *stroke, *color, window),
+            Item::Glyphs {
+                origin: run,
+                size,
+                color,
+                glyphs,
+            } => {
+                self.stats.glyphs += glyphs.len();
+                let mut cmds = Vec::new();
+                for g in glyphs {
+                    let outline = self.outline(
+                        shaper,
+                        OutlineKey {
+                            font: g.font,
+                            glyph: g.id,
+                            size: size.to_bits(),
+                        },
+                    );
+                    let (ox, oy) = (run.x + g.x, run.y + g.y);
+                    let shift = |p: ed_render::Point| ed_render::Point::new(p.x + ox, p.y + oy);
+                    cmds.extend(outline.iter().map(|c| match *c {
+                        PathCmd::MoveTo(p) => PathCmd::MoveTo(shift(p)),
+                        PathCmd::LineTo(p) => PathCmd::LineTo(shift(p)),
+                        PathCmd::QuadTo(a, p) => PathCmd::QuadTo(shift(a), shift(p)),
+                        PathCmd::CubicTo(a, b, p) => PathCmd::CubicTo(shift(a), shift(b), shift(p)),
+                        PathCmd::Close => PathCmd::Close,
+                    }));
+                }
+                paint_outline(&cmds, at, None, *color, window);
+            }
+            Item::Image { rect, media: key }
+            | Item::ClippedImage {
+                clip: rect,
+                media: key,
+                ..
+            } => {
+                let corners = [
+                    turn.apply(ed_render::Point::new(rect.x, rect.y)),
+                    turn.apply(ed_render::Point::new(rect.x + rect.w, rect.y)),
+                    turn.apply(ed_render::Point::new(rect.x, rect.y + rect.h)),
+                    turn.apply(ed_render::Point::new(rect.x + rect.w, rect.y + rect.h)),
+                ];
+                let (x0, y0) = corners
+                    .iter()
+                    .fold((f32::MAX, f32::MAX), |(x, y), p| (x.min(p.x), y.min(p.y)));
+                let (x1, y1) = corners
+                    .iter()
+                    .fold((f32::MIN, f32::MIN), |(x, y), p| (x.max(p.x), y.max(p.y)));
+                let b = bounds(origin, Rect::new(x0, y0, x1 - x0, y1 - y0));
+                match self.picture(media, key, cx) {
+                    Some(picture) => {
+                        window
+                            .paint_image(b, b, Corners::default(), picture, 0, false)
+                            .ok();
+                    }
+                    None => window.paint_quad(fill(b, rgba(0xd8d8d8ff))),
+                }
+            }
+            Item::Rotated {
+                center,
+                degrees,
+                flip_h,
+                flip_v,
+                items,
+            } => {
+                let inner = turn.then(&Affine::rotation(*center, *degrees, *flip_h, *flip_v));
+                for i in items {
+                    self.paint_turned(i, &inner, origin, shaper, media, window, cx);
                 }
             }
         }
@@ -379,6 +538,38 @@ impl Painter {
             width: mask.width,
             height: mask.height,
         })
+    }
+}
+
+/// Fills `cmds` (non-zero rule) or strokes them `stroke` wide, each point
+/// placed by `at`.
+fn paint_outline(
+    cmds: &[PathCmd],
+    at: impl Fn(ed_render::Point) -> gpui::Point<Pixels>,
+    stroke: Option<f32>,
+    color: Color,
+    window: &mut Window,
+) {
+    if cmds.is_empty() {
+        return;
+    }
+    let mut b = match stroke {
+        Some(w) => PathBuilder::stroke(px(w.max(0.1))),
+        None => PathBuilder::fill().with_style(PathStyle::Fill(FillOptions {
+            fill_rule: FillRule::NonZero,
+        })),
+    };
+    for cmd in cmds {
+        match *cmd {
+            PathCmd::MoveTo(p) => b.move_to(at(p)),
+            PathCmd::LineTo(p) => b.line_to(at(p)),
+            PathCmd::QuadTo(c, p) => b.curve_to(at(p), at(c)),
+            PathCmd::CubicTo(c1, c2, p) => b.cubic_bezier_to(at(p), at(c1), at(c2)),
+            PathCmd::Close => b.close(),
+        }
+    }
+    if let Ok(path) = b.build() {
+        window.paint_path(path, rgba(color.0));
     }
 }
 

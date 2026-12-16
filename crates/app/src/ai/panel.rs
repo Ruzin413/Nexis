@@ -21,6 +21,7 @@ use super::keys::KeyStore;
 use super::runner::{self, RunEvent, RunHandle};
 use super::saved;
 use super::settings;
+use crate::deck::SlidesView;
 use crate::view::DocumentView;
 
 /// How often a running request's events are read.
@@ -64,6 +65,7 @@ pub struct Assistant {
     chat: Entity<Chat>,
     sheet: Entity<SheetView>,
     document: Entity<DocumentView>,
+    deck: Entity<SlidesView>,
     kind: Kind,
     setup: Setup,
     /// Every service, presets first.
@@ -83,6 +85,7 @@ pub struct Assistant {
     settings_error: Option<String>,
     excel: Slot,
     word: Slot,
+    slides: Slot,
     /// The spreadsheet's file, so its chats are linked to it.
     sheet_path: Option<String>,
     /// The last chat about that file, offered while the chat is empty.
@@ -99,6 +102,7 @@ impl Assistant {
         shell: &Entity<Shell>,
         sheet: Entity<SheetView>,
         document: Entity<DocumentView>,
+        deck: Entity<SlidesView>,
         setup: Setup,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -125,6 +129,7 @@ impl Assistant {
             chat,
             sheet,
             document,
+            deck,
             kind,
             setup,
             services: Vec::new(),
@@ -137,6 +142,7 @@ impl Assistant {
             settings_error: None,
             excel: Slot::new(Kind::Excel),
             word: Slot::new(Kind::Word),
+            slides: Slot::new(Kind::Presentation),
             sheet_path: None,
             offer: None,
             polling: false,
@@ -176,6 +182,15 @@ impl Assistant {
             run.cancel();
         }
         self.word = Slot::new(Kind::Word);
+        self.refresh(cx);
+    }
+
+    /// The presentation was replaced by another or a new one.
+    pub fn slides_replaced(&mut self, cx: &mut Context<Self>) {
+        if let Some(run) = &self.slides.run {
+            run.cancel();
+        }
+        self.slides = Slot::new(Kind::Presentation);
         self.refresh(cx);
     }
 
@@ -246,7 +261,7 @@ impl Assistant {
         self.model = model;
         if let Some(model) = self.model.clone() {
             let label = self.label(&self.provider, &model);
-            for slot in [&mut self.excel, &mut self.word] {
+            for slot in [&mut self.excel, &mut self.word, &mut self.slides] {
                 if slot.run.is_none() {
                     slot.convo.use_service(&self.provider.id, &model, &label);
                 }
@@ -433,7 +448,7 @@ impl Assistant {
             },
             ChatEvent::DeleteChat(id) => {
                 if self.setup.store.delete_chat(*id).is_ok() {
-                    for slot in [&mut self.excel, &mut self.word] {
+                    for slot in [&mut self.excel, &mut self.word, &mut self.slides] {
                         if slot.convo.chat_id == Some(*id) {
                             *slot = Slot::new(slot.convo.kind);
                         }
@@ -480,6 +495,7 @@ impl Assistant {
         match kind {
             Kind::Excel => &mut self.excel,
             Kind::Word => &mut self.word,
+            Kind::Presentation => &mut self.slides,
         }
     }
 
@@ -596,6 +612,10 @@ impl Assistant {
                 let document = self.document.read(cx).text();
                 self.word.convo.begin_word(text, retry, &document)
             }
+            Kind::Presentation => {
+                let text_of_slides = self.deck.read(cx).editor().text();
+                self.slides.convo.begin_word(text, retry, &text_of_slides)
+            }
         };
         match job {
             Ok(job) => {
@@ -679,11 +699,12 @@ impl Assistant {
     /// keep reading.
     fn poll(&mut self, cx: &mut Context<Self>) -> bool {
         let mut changed = false;
-        for kind in [Kind::Excel, Kind::Word] {
+        for kind in Kind::ALL {
             loop {
                 let slot = match kind {
                     Kind::Excel => &mut self.excel,
                     Kind::Word => &mut self.word,
+                    Kind::Presentation => &mut self.slides,
                 };
                 let Some(run) = &slot.run else { break };
                 let event = match run.events.try_recv() {
@@ -710,7 +731,7 @@ impl Assistant {
                             let used = settings::encode_used(&provider.id, &model);
                             let path = match kind {
                                 Kind::Excel => self.sheet_path.as_deref(),
-                                Kind::Word => None,
+                                Kind::Word | Kind::Presentation => None,
                             };
                             if let Err(e) = saved::save(
                                 &mut self.setup.store,
@@ -747,6 +768,7 @@ impl Assistant {
         }
         let more = self.excel.run.is_some()
             || self.word.run.is_some()
+            || self.slides.run.is_some()
             || self
                 .lists
                 .values()
@@ -853,7 +875,7 @@ impl Assistant {
                 .offer
                 .clone()
                 .filter(|o| self.excel.convo.chat_id != Some(o.id)),
-            Kind::Word => None,
+            Kind::Word | Kind::Presentation => None,
         };
         let mut state = self.slot().convo.view(&model);
         state.offer = offer;

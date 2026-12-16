@@ -201,11 +201,19 @@ impl Render for Home {
                 cx,
             ))
             .child(self.card(
+                Some(Kind::Presentation),
+                "presentation",
+                theme::POWERPOINT,
+                "Presentation",
+                "Slides, talks, lessons",
+                cx,
+            ))
+            .child(self.card(
                 None,
                 "folder-open",
                 theme::FOCUS,
                 "Open a file",
-                "Excel workbooks (.xlsx)",
+                "Word, Excel or PowerPoint",
                 cx,
             ));
         div()
@@ -421,7 +429,8 @@ pub fn recent_list<V: EventEmitter<E> + 'static, E: 'static>(
     }))
 }
 
-/// Until the AI chooses, a request that names a spreadsheet opens one.
+/// Until the AI chooses, a request that names a spreadsheet or slides
+/// opens one.
 fn kind_for(request: &str) -> Kind {
     const SHEET: [&str; 7] = [
         "spreadsheet",
@@ -432,7 +441,11 @@ fn kind_for(request: &str) -> Kind {
         "formula",
         "invoice",
     ];
+    const SLIDES: [&str; 5] = ["presentation", "powerpoint", "pptx", "slide", "deck"];
     let request = request.to_lowercase();
+    if SLIDES.iter().any(|word| request.contains(word)) {
+        return Kind::Presentation;
+    }
     if SHEET.iter().any(|word| request.contains(word)) {
         Kind::Excel
     } else {
@@ -450,5 +463,7 @@ mod tests {
         assert!(kind_for("make an Excel file of my stock") == Kind::Excel);
         assert!(kind_for("write a letter to my landlord") == Kind::Word);
         assert!(kind_for("नमस्ते") == Kind::Word);
+        assert!(kind_for("Slides for my talk on rivers") == Kind::Presentation);
+        assert!(kind_for("a PowerPoint deck") == Kind::Presentation);
     }
 }

@@ -1142,7 +1142,9 @@ dependencies = [
  "ed-grid",
  "ed-model",
  "ed-opc",
+ "ed-pptx",
  "ed-render",
+ "ed-slides",
  "ed-store",
  "ed-text",
  "ed-ui",
@@ -1242,6 +1244,7 @@ version = "0.0.1"
 name = "ed-slides"
 version = "0.0.1"
 dependencies = [
+ "ed-editor",
  "ed-model",
  "ed-pptx",
  "ed-render",

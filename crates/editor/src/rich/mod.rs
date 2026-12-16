@@ -31,6 +31,13 @@ use ed_text::Shaper;
 pub use crate::Motion;
 pub use format::{CharState, Clip, ParaState, StyleChoice};
 
+/// Paragraph layout and run styles, shared with the slide editor: shaping
+/// by runs, wrapping, alignment, list labels, cursor stops and hit tests.
+pub mod text {
+    pub use super::para::{Geometry, GlyphRun, Label, Line, Pages, ParaLayout};
+    pub use super::runs::{FontCache, ObjectKind, Paint, is_complex, is_devanagari, style_of};
+}
+
 use self::core::Core;
 use self::edit::Plan;
 

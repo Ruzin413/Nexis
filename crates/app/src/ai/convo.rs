@@ -10,7 +10,7 @@ use ed_ui::chat::{ChatState, Entry};
 use super::review::Review;
 use super::runner::{Done, Job, RunEvent};
 use super::settings::{dollars, explain};
-use super::word::{self, WORD_SYSTEM_PROMPT, group_digits};
+use super::word::{self, SLIDES_SYSTEM_PROMPT, WORD_SYSTEM_PROMPT, group_digits};
 
 /// Longest chat title, in characters.
 const TITLE_CHARS: usize = 60;
@@ -73,7 +73,7 @@ impl Conversation {
     pub fn new(kind: Kind) -> Self {
         let engine = match kind {
             Kind::Excel => Engine::Sheet(Some(Session::new(""))),
-            Kind::Word => Engine::Word(Vec::new()),
+            Kind::Word | Kind::Presentation => Engine::Word(Vec::new()),
         };
         Self {
             kind,
@@ -115,6 +115,11 @@ impl Conversation {
             {
                 Kind::Word
             }
+            Some(m)
+                if m.role == Role::System && m.content.as_deref() == Some(SLIDES_SYSTEM_PROMPT) =>
+            {
+                Kind::Presentation
+            }
             _ => Kind::Excel,
         }
     }
@@ -147,7 +152,7 @@ impl Conversation {
         }
         let engine = match kind {
             Kind::Excel => Engine::Sheet(Some(Session::resume("", messages))),
-            Kind::Word => Engine::Word(
+            Kind::Word | Kind::Presentation => Engine::Word(
                 messages
                     .into_iter()
                     .filter(|m| matches!(m.role, Role::User | Role::Assistant))
@@ -230,7 +235,8 @@ impl Conversation {
         if self.running.is_some() {
             return Err("Wait for the answer, or stop it first.".into());
         }
-        let (messages, shortened) = word::wire_messages(history, document, text);
+        let slides = self.kind == Kind::Presentation;
+        let (messages, shortened) = word::wire_messages_for(slides, history, document, text);
         let from = self.start_items(text, retry);
         if shortened {
             let (sent, _) = word::limit(document, word::MAX_DOCUMENT_CHARS);
@@ -352,7 +358,8 @@ impl Conversation {
                         }
                         let mut messages = Vec::new();
                         if first_save {
-                            messages.push(Message::system(WORD_SYSTEM_PROMPT));
+                            let slides = self.kind == Kind::Presentation;
+                            messages.push(Message::system(word::system_prompt(slides)));
                         }
                         messages.extend(exchange);
                         Some((summary.text.clone(), summary.usage, messages))

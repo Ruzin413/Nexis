@@ -25,6 +25,19 @@ macro_rules! icons {
 }
 
 icons!(
+    "layout-template",
+    "pen-line",
+    "paint-bucket",
+    "send-to-back",
+    "bring-to-front",
+    "rectangle-rounded",
+    "rectangle-horizontal",
+    "minus",
+    "circle",
+    "eye-off",
+    "copy-plus",
+    "play",
+    "presentation",
     "align-center",
     "align-justify",
     "align-left",

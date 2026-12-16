@@ -264,8 +264,12 @@ impl PdfExport {
         let mut flat = 0usize;
         for item in &display_list.items {
             match item {
-                // Pictures are not exported yet.
-                Item::Image { .. } => {}
+                // Pictures, outlines and turned items are not exported yet;
+                // the Word page makes none of the last two.
+                Item::Image { .. }
+                | Item::ClippedImage { .. }
+                | Item::Path { .. }
+                | Item::Rotated { .. } => {}
                 Item::Rect { rect, color } => {
                     let x = finite(rect.x, "rectangle x")?;
                     let y = finite(rect.y, "rectangle y")?;

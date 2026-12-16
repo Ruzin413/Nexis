@@ -15,12 +15,15 @@ use std::thread;
 use ed_store::{DocId, Store};
 
 use super::disk;
-use super::{sheet_file, word_file};
+use ed_ui::Kind;
+
+use super::{sheet_file, slides_file, word_file};
 
 /// A document as it is now, to encode on another thread.
 pub enum Snapshot {
     Sheet(sheet_file::Snapshot),
     Word(Box<word_file::Snapshot>),
+    Slides(Box<slides_file::Snapshot>),
 }
 
 impl Snapshot {
@@ -28,6 +31,7 @@ impl Snapshot {
         match self {
             Snapshot::Sheet(s) => s.encode(),
             Snapshot::Word(w) => w.encode(),
+            Snapshot::Slides(s) => s.encode(),
         }
     }
 }
@@ -41,6 +45,12 @@ impl From<sheet_file::Snapshot> for Snapshot {
 impl From<word_file::Snapshot> for Snapshot {
     fn from(w: word_file::Snapshot) -> Self {
         Snapshot::Word(Box::new(w))
+    }
+}
+
+impl From<slides_file::Snapshot> for Snapshot {
+    fn from(s: slides_file::Snapshot) -> Self {
+        Snapshot::Slides(Box::new(s))
     }
 }
 
@@ -130,6 +140,25 @@ impl Session {
         ))
     }
 
+    /// The same for a presentation.
+    pub fn slides_doc_id(&self, path: Option<&Path>) -> DocId {
+        let path = path.map(|p| p.to_string_lossy().into_owned());
+        DocId::unsaved(format!(
+            "{}|{SLIDES_MARK}{}",
+            self.id,
+            path.unwrap_or_default()
+        ))
+    }
+
+    /// The id of this session's copy of a document of `kind`.
+    pub fn id_for(&self, kind: Kind, path: Option<&Path>) -> DocId {
+        match kind {
+            Kind::Excel => self.doc_id(path),
+            Kind::Word => self.word_doc_id(path),
+            Kind::Presentation => self.slides_doc_id(path),
+        }
+    }
+
     /// Whether the session that wrote a copy has ended. This session and
     /// sessions holding their lock are alive.
     fn ended(&self, session: &str) -> bool {
@@ -180,37 +209,40 @@ fn sweep(dir: &Path) {
 }
 
 const WORD_MARK: &str = "*docx|";
+const SLIDES_MARK: &str = "*pptx|";
 
 /// A copy left by an ended session, as the start page offers it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Left {
     pub doc: DocId,
-    /// A Word document rather than a workbook.
-    pub word: bool,
+    /// A workbook, a Word document or a presentation.
+    pub kind: Kind,
     /// The file the work belongs to, if it had been saved.
     pub path: Option<PathBuf>,
     pub saved_at: i64,
     pub file_modified_at: Option<i64>,
 }
 
-/// Reads a copy's label back into its session, path and whether it is a
-/// Word document.
-fn parse(doc: &DocId) -> (String, Option<PathBuf>, bool) {
+/// Reads a copy's label back into its session, path and kind.
+fn parse(doc: &DocId) -> (String, Option<PathBuf>, Kind) {
     match doc {
-        DocId::Path(p) => (String::new(), Some(PathBuf::from(p)), false),
+        DocId::Path(p) => (String::new(), Some(PathBuf::from(p)), Kind::Excel),
         DocId::Unsaved(label) => match label.split_once('|') {
             Some((session, rest)) => {
-                let (path, word) = match rest.strip_prefix(WORD_MARK) {
-                    Some(path) => (path, true),
-                    None => (rest, false),
+                let (path, kind) = if let Some(path) = rest.strip_prefix(WORD_MARK) {
+                    (path, Kind::Word)
+                } else if let Some(path) = rest.strip_prefix(SLIDES_MARK) {
+                    (path, Kind::Presentation)
+                } else {
+                    (rest, Kind::Excel)
                 };
                 (
                     session.to_owned(),
                     (!path.is_empty()).then(|| PathBuf::from(path)),
-                    word,
+                    kind,
                 )
             }
-            None => (String::new(), None, false),
+            None => (String::new(), None, Kind::Excel),
         },
     }
 }
@@ -223,10 +255,10 @@ pub fn left_behind(store: &Store, session: &Session) -> Vec<Left> {
     entries
         .into_iter()
         .filter_map(|e| {
-            let (owner, path, word) = parse(&e.doc);
+            let (owner, path, kind) = parse(&e.doc);
             session.ended(&owner).then_some(Left {
                 doc: e.doc,
-                word,
+                kind,
                 path,
                 saved_at: e.saved_at,
                 file_modified_at: e.file_modified_at,
@@ -429,17 +461,36 @@ mod tests {
     #[test]
     fn labels_read_back() {
         let s = Session::start(None, 9);
-        assert_eq!(parse(&s.doc_id(None)), (s.id.clone(), None, false));
+        assert_eq!(parse(&s.doc_id(None)), (s.id.clone(), None, Kind::Excel));
         let p = PathBuf::from(r"C:\a|b\c.xlsx");
-        assert_eq!(parse(&s.doc_id(Some(&p))), (s.id.clone(), Some(p), false));
-        assert_eq!(parse(&DocId::unsaved("junk")), (String::new(), None, false));
+        assert_eq!(
+            parse(&s.doc_id(Some(&p))),
+            (s.id.clone(), Some(p), Kind::Excel)
+        );
+        assert_eq!(
+            parse(&DocId::unsaved("junk")),
+            (String::new(), None, Kind::Excel)
+        );
         // Word documents are told apart, saved or not.
-        assert_eq!(parse(&s.word_doc_id(None)), (s.id.clone(), None, true));
+        assert_eq!(
+            parse(&s.word_doc_id(None)),
+            (s.id.clone(), None, Kind::Word)
+        );
         let d = PathBuf::from(r"C:\कागज\Report.docx");
         assert_eq!(
             parse(&s.word_doc_id(Some(&d))),
-            (s.id.clone(), Some(d), true)
+            (s.id.clone(), Some(d), Kind::Word)
         );
         assert_ne!(s.doc_id(None), s.word_doc_id(None));
+        // And presentations.
+        let pp = PathBuf::from(r"C:\स्लाइड\Talk.pptx");
+        assert_eq!(
+            parse(&s.slides_doc_id(Some(&pp))),
+            (s.id.clone(), Some(pp), Kind::Presentation)
+        );
+        assert_eq!(
+            parse(&s.id_for(Kind::Presentation, None)),
+            (s.id.clone(), None, Kind::Presentation)
+        );
     }
 }

@@ -437,6 +437,7 @@ fn display_list_is_ordered_and_visible_only() {
         Item::Glyphs { .. } | Item::Image { .. } => 1,
         Item::Line { .. } => 2,
         Item::Rect { .. } => 3,
+        _ => 4,
     };
     let items = e.display_list().items;
     let ranks: Vec<i32> = items.iter().map(rank).collect();

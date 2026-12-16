@@ -96,3 +96,39 @@ pub struct EditState {
     /// Shown in the status bar when known.
     pub words: Option<usize>,
 }
+
+/// A shape the Insert buttons of the presentation ribbon add.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NewShape {
+    TextBox,
+    Rect,
+    RoundRect,
+    Ellipse,
+    Line,
+}
+
+/// Commands of the presentation ribbon.
+#[derive(Clone, Debug, PartialEq)]
+pub enum SlideCommand {
+    /// A new slide from the layout at this index of the list the shell was
+    /// given.
+    NewSlide(usize),
+    Duplicate,
+    Delete,
+    /// Hide the current slide from the slide show, or show it again.
+    Hide,
+    /// Click and drag on the slide to place it, or click for a default size.
+    Insert(NewShape),
+    /// Ask for a picture file and put it on the slide.
+    Picture,
+    BringToFront,
+    SendToBack,
+    /// 0xRRGGBB, or `None` for no fill.
+    Fill(Option<u32>),
+    /// 0xRRGGBB, or `None` for no outline.
+    Outline(Option<u32>),
+    /// Full screen from the first slide, or from the current one.
+    Show {
+        from_current: bool,
+    },
+}

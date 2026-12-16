@@ -23,7 +23,7 @@ pub(crate) fn emu(e: i64) -> f32 {
 
 /// What an object character shows.
 #[derive(Clone, Debug, PartialEq)]
-pub(crate) enum ObjectKind {
+pub enum ObjectKind {
     /// Key into the document's media.
     Image(String),
     /// Content kept whole: a grey box with this label.
@@ -32,7 +32,7 @@ pub(crate) enum ObjectKind {
 
 /// How a run is painted, beside the [`RunStyle`] it was shaped with.
 #[derive(Clone, Debug, PartialEq)]
-pub(crate) struct Paint {
+pub struct Paint {
     /// 0xRRGGBB
     pub color: u32,
     pub underline: bool,
@@ -47,7 +47,7 @@ pub(crate) struct Paint {
 
 /// Fonts asked for and how they were matched, kept per document.
 #[derive(Default)]
-pub(crate) struct FontCache {
+pub struct FontCache {
     matches: HashMap<String, FontMatch>,
 }
 
@@ -83,13 +83,13 @@ impl FontCache {
     }
 }
 
-pub(crate) fn is_devanagari(c: char) -> bool {
+pub fn is_devanagari(c: char) -> bool {
     matches!(c, '\u{0900}'..='\u{097F}' | '\u{A8E0}'..='\u{A8FF}' | '\u{1CD0}'..='\u{1CFF}')
 }
 
 /// Characters that take the complex-script properties, as Word gives them
 /// to Devanagari. Neutral characters go with what precedes them.
-fn is_complex(c: char, previous: bool) -> bool {
+pub fn is_complex(c: char, previous: bool) -> bool {
     if is_devanagari(c) {
         return true;
     }
@@ -310,7 +310,7 @@ pub(crate) fn opaque_label(kind: &str, text: &str) -> String {
     }
 }
 
-fn style_of<S: Shaper>(
+pub fn style_of<S: Shaper>(
     shaper: &S,
     fonts: &mut FontCache,
     eff: &ed_model::doc::EffectiveChar,
