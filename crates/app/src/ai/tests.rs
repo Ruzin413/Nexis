@@ -3,7 +3,7 @@
 
 use std::time::Duration;
 
-use ed_ai_client::{ApiKey, Config};
+use ed_ai_client::{ApiKey, Config, Provider};
 use ed_ai_tools::Selection;
 use ed_grid::Book;
 use ed_model::history::Document;
@@ -28,10 +28,15 @@ fn at(row: u32, col: u32) -> CellRef {
     CellRef { row, col }
 }
 
-fn config(endpoint: &str) -> Config {
-    Config {
-        endpoint: endpoint.to_owned(),
-        ..Config::new(MODEL)
+/// OpenRouter, moved to the fake server at `base`.
+fn config(base: &str) -> Config {
+    Config::for_provider(at_base("openrouter", base), MODEL)
+}
+
+fn at_base(id: &str, base: &str) -> Provider {
+    Provider {
+        base_url: base.to_owned(),
+        ..Provider::by_id(id).unwrap()
     }
 }
 
@@ -71,7 +76,9 @@ fn finish(
             .recv_timeout(Duration::from_secs(20))
             .expect("the request ends");
         match event {
-            RunEvent::Done(done) => return (tools, convo.finish(*done, book)),
+            RunEvent::Done(done) => {
+                return (tools, convo.finish(*done, book, &Provider::openrouter()));
+            }
             RunEvent::Tool(what) => {
                 tools.push(what.clone());
                 convo.on_event(RunEvent::Tool(what));
@@ -113,7 +120,7 @@ fn a_table_with_totals_is_suggested_accepted_and_undone() {
         &book,
         "Make a small table with a total",
         false,
-        &server.endpoint,
+        &server.base,
     );
     assert_eq!(tools, ["Reading A1:D20", "Preparing cells from A1"]);
 
@@ -194,7 +201,8 @@ fn a_table_with_totals_is_suggested_accepted_and_undone() {
 
     // Saved and reopened, the conversation reads the same and continues.
     let mut store = Store::in_memory().unwrap();
-    saved::save(&mut store, &mut convo, saved.unwrap(), MODEL, None, 1_000).unwrap();
+    let used = super::settings::encode_used("openrouter", MODEL);
+    saved::save(&mut store, &mut convo, saved.unwrap(), &used, None, 1_000).unwrap();
     let id = convo.chat_id.unwrap();
     assert_eq!(
         store.list_chats().unwrap()[0].title,
@@ -216,7 +224,7 @@ fn a_table_with_totals_is_suggested_accepted_and_undone() {
             Entry::Note("Cost of this chat so far: $0.002".into()),
         ]
     );
-    let (_, more) = run_sheet(&mut reopened, &book, "Again", false, &server.endpoint);
+    let (_, more) = run_sheet(&mut reopened, &book, "Again", false, &server.base);
     let more = more.unwrap();
     // Only the new exchange is added to the saved chat.
     assert_eq!(more.messages.len(), 6);
@@ -229,7 +237,7 @@ fn inserting_rows_makes_suggestions_outdated() {
     let server = fake::start(Duration::ZERO).unwrap();
     let mut book = Book::new();
     let mut convo = Conversation::new(Kind::Excel);
-    run_sheet(&mut convo, &book, "Table", false, &server.endpoint);
+    run_sheet(&mut convo, &book, "Table", false, &server.base);
     let id = card_ids(&convo)[0];
     book.insert(0, Axis::Rows, 0, 1).unwrap();
     convo.review.check(&book);
@@ -252,7 +260,7 @@ fn editing_a_suggested_cell_makes_it_outdated() {
     let server = fake::start(Duration::ZERO).unwrap();
     let mut book = Book::new();
     let mut convo = Conversation::new(Kind::Excel);
-    run_sheet(&mut convo, &book, "Table", false, &server.endpoint);
+    run_sheet(&mut convo, &book, "Table", false, &server.base);
     let id = card_ids(&convo)[0];
     // An edit elsewhere changes nothing.
     book.enter(0, at(10, 5), "elsewhere").unwrap();
@@ -273,7 +281,7 @@ fn a_conflict_on_accept_says_what_changed_and_leaves_the_sheet() {
     let server = fake::start(Duration::ZERO).unwrap();
     let mut book = Book::new();
     let mut convo = Conversation::new(Kind::Excel);
-    run_sheet(&mut convo, &book, "Table", false, &server.endpoint);
+    run_sheet(&mut convo, &book, "Table", false, &server.base);
     let id = card_ids(&convo)[0];
     // Accepted before the outdated check ran: the accept itself refuses.
     book.enter(0, at(1, 1), "5").unwrap();
@@ -441,7 +449,7 @@ fn the_word_chat_answers_without_tools_and_notes_a_shortened_text() {
     assert!(convo.begin_sheet("x", false, &book, None, "AI").is_err());
     let document = "शब्द word ".repeat(6_000);
     let job = convo.begin_word("What is this?", false, &document).unwrap();
-    let run = runner::start(job, config(&server.endpoint), ApiKey::new(KEY));
+    let run = runner::start(job, config(&server.base), ApiKey::new(KEY));
     let (tools, saved) = finish(&mut convo, &book, &run);
     assert!(tools.is_empty());
     let shown = entries(&convo);
@@ -477,7 +485,7 @@ fn a_failed_request_can_be_tried_again_in_place() {
     // Nothing listens on this port.
     let closed = {
         let l = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
-        format!("http://{}/api/v1/chat/completions", l.local_addr().unwrap())
+        format!("http://{}/api/v1", l.local_addr().unwrap())
     };
     let book = Book::new();
     let mut convo = Conversation::new(Kind::Excel);
@@ -494,7 +502,7 @@ fn a_failed_request_can_be_tried_again_in_place() {
     assert_eq!(convo.retry_text().as_deref(), Some("Table"));
 
     let server = fake::start(Duration::ZERO).unwrap();
-    let (_, saved) = run_sheet(&mut convo, &book, "Table", true, &server.endpoint);
+    let (_, saved) = run_sheet(&mut convo, &book, "Table", true, &server.base);
     let saved = saved.unwrap();
     let shown = entries(&convo);
     assert_eq!(shown[0], Entry::User("Table".into()));
@@ -513,7 +521,7 @@ fn stopping_ends_the_request_and_the_chat_goes_on() {
     let job = convo
         .begin_sheet("Table", false, &book, a1(), "AI")
         .unwrap();
-    let run = runner::start(job, config(&server.endpoint), ApiKey::new(KEY));
+    let run = runner::start(job, config(&server.base), ApiKey::new(KEY));
     convo.stopping();
     assert_eq!(convo.view(MODEL).activity.as_deref(), Some("Stopping"));
     run.cancel();
@@ -526,7 +534,7 @@ fn stopping_ends_the_request_and_the_chat_goes_on() {
     assert!(note.starts_with("Stopped."), "{note}");
     assert!(!convo.view(MODEL).running);
     let fast = fake::start(Duration::ZERO).unwrap();
-    let (_, saved) = run_sheet(&mut convo, &book, "Again", false, &fast.endpoint);
+    let (_, saved) = run_sheet(&mut convo, &book, "Again", false, &fast.base);
     assert_eq!(saved.unwrap().messages.len(), 7);
 }
 
@@ -537,7 +545,7 @@ fn a_new_request_waits_for_the_running_one() {
     let mut convo = Conversation::new(Kind::Excel);
     let job = convo.begin_sheet("One", false, &book, a1(), "AI").unwrap();
     assert!(convo.begin_sheet("Two", false, &book, a1(), "AI").is_err());
-    let run = runner::start(job, config(&server.endpoint), ApiKey::new(KEY));
+    let run = runner::start(job, config(&server.base), ApiKey::new(KEY));
     // Dropping the handle, as closing the window or a new chat does,
     // cancels the request.
     drop(run);
@@ -547,10 +555,151 @@ fn a_new_request_waits_for_the_running_one() {
 #[test]
 fn keys_in_memory_never_touch_the_system_store() {
     let keys = MemoryKeys::default();
-    assert_eq!(keys.load().unwrap(), None);
-    keys.save(&ApiKey::new(" sk-or-v1-abc \n")).unwrap();
-    assert_eq!(keys.load().unwrap(), Some(ApiKey::new("sk-or-v1-abc")));
-    assert!(!format!("{:?}", keys.load().unwrap()).contains("abc"));
-    keys.remove().unwrap();
-    assert_eq!(keys.load().unwrap(), None);
+    let openai = Provider::by_id("openai").unwrap();
+    assert_eq!(keys.load(&openai).unwrap(), None);
+    keys.save(&openai, &ApiKey::new(" sk-abc \n")).unwrap();
+    let key = keys.load(&openai).unwrap().unwrap();
+    assert_eq!(key.expose_secret(), "sk-abc");
+    assert_eq!(key.host(), Some("api.openai.com"));
+    assert!(!format!("{key:?}").contains("abc"));
+    // Each service has its own key.
+    assert_eq!(keys.load(&Provider::openrouter()).unwrap(), None);
+    keys.remove(&openai).unwrap();
+    assert_eq!(keys.load(&openai).unwrap(), None);
+}
+
+#[test]
+fn the_openrouter_key_saved_before_services_still_works() {
+    // The account name the earlier version saved the key under.
+    let keys = MemoryKeys::with(&[(ed_ai_client::KEYRING_USER, "sk-or-v1-old")]);
+    let key = keys.load(&Provider::openrouter()).unwrap().unwrap();
+    assert_eq!(key.expose_secret(), "sk-or-v1-old");
+    assert_eq!(key.host(), Some("openrouter.ai"));
+    assert_eq!(
+        keys.load(&Provider::by_id("openai").unwrap()).unwrap(),
+        None
+    );
+}
+
+#[test]
+fn a_key_follows_its_service_and_never_reaches_another_host() {
+    let server = fake::start(Duration::ZERO).unwrap();
+    let keys = MemoryKeys::default();
+    let mut store = Store::in_memory().unwrap();
+    let custom = super::settings::add_custom(&mut store, "Office", &server.base, 1).unwrap();
+    keys.save(&custom, &ApiKey::new(KEY)).unwrap();
+    // The key read for the office server, sent with OpenAI's address.
+    let key = keys.load(&custom).unwrap().unwrap();
+    let book = Book::new();
+    let mut convo = Conversation::new(Kind::Excel);
+    let job = convo
+        .begin_sheet("Table", false, &book, a1(), "AI")
+        .unwrap();
+    let elsewhere = Config::for_provider(Provider::by_id("openai").unwrap(), "gpt");
+    let run = runner::start(job, elsewhere, key.clone());
+    let (_, saved) = finish(&mut convo, &book, &run);
+    assert!(saved.is_none());
+    let Some(Entry::Error(text)) = entries(&convo).last().cloned() else {
+        panic!("{:?}", entries(&convo))
+    };
+    assert!(text.contains("was not sent"), "{text}");
+    assert!(server.bodies.lock().unwrap().is_empty());
+    // To its own address it goes.
+    let (_, saved) = {
+        let job = convo.begin_sheet("Table", true, &book, a1(), "AI").unwrap();
+        let run = runner::start(job, Config::for_provider(custom, MODEL), key);
+        finish(&mut convo, &book, &run)
+    };
+    assert!(saved.is_some());
+}
+
+#[test]
+fn the_anthropic_format_makes_the_same_suggestions() {
+    let server = fake::start(Duration::ZERO).unwrap();
+    let book = Book::new();
+    let mut convo = Conversation::new(Kind::Excel);
+    let job = convo
+        .begin_sheet("Make a table", false, &book, a1(), "AI")
+        .unwrap();
+    let config = Config::for_provider(at_base("anthropic", &server.base), "claude-fake");
+    let run = runner::start(job, config, ApiKey::new(KEY));
+    let (tools, saved) = finish(&mut convo, &book, &run);
+    assert_eq!(tools.len(), 2, "{tools:?}");
+    let saved = saved.unwrap();
+    assert_eq!(saved.messages.len(), 7);
+    assert!(!saved.usage.cost_reported);
+    assert_eq!(card_ids(&convo).len(), 1);
+    let bodies = server.bodies.lock().unwrap().clone();
+    assert_eq!(bodies.len(), 3);
+    assert!(bodies[1].contains("tool_result"));
+    // Anthropic reports no cost, so none is shown.
+    let Some(Entry::Note(note)) = entries(&convo).last().cloned() else {
+        panic!()
+    };
+    assert_eq!(note.as_ref(), "540 tokens");
+}
+
+#[test]
+fn switching_mid_chat_is_noted_before_the_next_request() {
+    let server = fake::start(Duration::ZERO).unwrap();
+    let book = Book::new();
+    let mut convo = Conversation::new(Kind::Excel);
+    convo.use_service("openrouter", MODEL, "OpenRouter \u{b7} Fake: Careful");
+    run_sheet(&mut convo, &book, "Table", false, &server.base);
+    let before = entries(&convo).len();
+    // Same service and model: no note.
+    convo.use_service("openrouter", MODEL, "OpenRouter \u{b7} Fake: Careful");
+    assert_eq!(entries(&convo).len(), before);
+    convo.use_service("anthropic", "claude-fake", "Anthropic \u{b7} claude-fake");
+    assert_eq!(
+        entries(&convo)[before],
+        Entry::Note(
+            "Switched to Anthropic \u{b7} claude-fake. The conversation so far goes there with the next message."
+                .into()
+        )
+    );
+    // The whole conversation goes to the new service.
+    let job = convo
+        .begin_sheet("Again", false, &book, a1(), "AI")
+        .unwrap();
+    let config = Config::for_provider(at_base("anthropic", &server.base), "claude-fake");
+    let run = runner::start(job, config, ApiKey::new(KEY));
+    let (_, saved) = finish(&mut convo, &book, &run);
+    assert!(saved.is_some());
+    let bodies = server.bodies.lock().unwrap().clone();
+    assert_eq!(bodies.len(), 6);
+    assert!(bodies[3].contains("\"role\":\"user\""));
+    assert!(
+        bodies[3].contains("Table"),
+        "the earlier request went along"
+    );
+}
+
+#[test]
+fn a_reopened_chat_knows_its_service_even_when_it_is_gone() {
+    let server = fake::start(Duration::ZERO).unwrap();
+    let book = Book::new();
+    let mut store = Store::in_memory().unwrap();
+    let mut convo = Conversation::new(Kind::Excel);
+    let (_, saved) = run_sheet(&mut convo, &book, "Table", false, &server.base);
+    let used = super::settings::encode_used("custom-5", "office-large");
+    saved::save(&mut store, &mut convo, saved.unwrap(), &used, None, 1).unwrap();
+    let reopened = saved::reopen(&store, convo.chat_id.unwrap()).unwrap();
+    assert_eq!(
+        reopened.used,
+        Some(("custom-5".to_owned(), "office-large".to_owned()))
+    );
+    assert!(super::settings::service(&store, "custom-5").is_none());
+
+    // A chat saved before there were other services used OpenRouter.
+    let id = store.create_chat("Old", None, 1).unwrap();
+    let mut row = ed_store::NewMessage::new(ed_store::Role::User, "Hi", 1);
+    store.append_message(id, row.clone()).unwrap();
+    row.role = ed_store::Role::Assistant;
+    row.model = Some("openai/gpt-4o-mini".into());
+    store.append_message(id, row).unwrap();
+    assert_eq!(
+        saved::reopen(&store, id).unwrap().used,
+        Some(("openrouter".to_owned(), "openai/gpt-4o-mini".to_owned()))
+    );
 }

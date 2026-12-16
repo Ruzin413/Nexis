@@ -1,7 +1,7 @@
 //! One conversation in the chat panel: what it shows, the request running,
 //! and the suggestions it made. Works without a window.
 
-use ed_ai_client::{Error, Message, Role, Usage};
+use ed_ai_client::{Error, Message, Provider, Role, Usage};
 use ed_ai_tools::{Request, Selection, Session, request_text};
 use ed_grid::Book;
 use ed_ui::Kind;
@@ -9,7 +9,7 @@ use ed_ui::chat::{ChatState, Entry};
 
 use super::review::Review;
 use super::runner::{Done, Job, RunEvent};
-use super::settings::dollars;
+use super::settings::{dollars, explain};
 use super::word::{self, WORD_SYSTEM_PROMPT, group_digits};
 
 /// Longest chat title, in characters.
@@ -27,6 +27,8 @@ enum Item {
     Assistant(String),
     Note(String),
     Error(String),
+    /// The model refused tools: it cannot edit files.
+    Refused(String),
     Card(u64),
 }
 
@@ -63,6 +65,8 @@ pub struct Conversation {
     running: Option<Running>,
     /// The text of a failed request and its item, to send again.
     retry: Option<(String, usize)>,
+    /// The service id and model the last request went to.
+    pub used: Option<(String, String)>,
 }
 
 impl Conversation {
@@ -79,7 +83,28 @@ impl Conversation {
             review: Review::default(),
             running: None,
             retry: None,
+            used: None,
         }
+    }
+
+    /// Notes in the chat that requests now go to another service or
+    /// model, if they do, and remembers it. Call before sending.
+    pub fn use_service(&mut self, provider: &str, model: &str, label: &str) {
+        let now = (provider.to_owned(), model.to_owned());
+        if let Some(before) = &self.used
+            && *before != now
+            && !self.items.is_empty()
+        {
+            self.items.push(Item::Note(format!(
+                "Switched to {label}. The conversation so far goes there with the next message."
+            )));
+        }
+        self.used = Some(now);
+    }
+
+    /// Adds a quiet line, such as which service a reopened chat used.
+    pub fn note(&mut self, text: impl Into<String>) {
+        self.items.push(Item::Note(text.into()));
     }
 
     /// Which page a saved conversation belongs to, from its system prompt.
@@ -94,8 +119,14 @@ impl Conversation {
         }
     }
 
-    /// A saved conversation, ready to continue. `cost` is what it cost so far.
-    pub fn restore(chat_id: i64, messages: Vec<Message>, cost: f64) -> Self {
+    /// A saved conversation, ready to continue. `cost` is what it cost so
+    /// far; `used` the service id and model of its last answer.
+    pub fn restore(
+        chat_id: i64,
+        messages: Vec<Message>,
+        cost: f64,
+        used: Option<(String, String)>,
+    ) -> Self {
         let kind = Self::kind_of(&messages);
         let mut items = Vec::new();
         for m in &messages {
@@ -131,6 +162,7 @@ impl Conversation {
             review: Review::default(),
             running: None,
             retry: None,
+            used,
         }
     }
 
@@ -273,7 +305,8 @@ impl Conversation {
     }
 
     /// The request ended. Returns what to save when it succeeded.
-    pub fn finish(&mut self, done: Done, book: &Book) -> Option<Saved> {
+    /// `service` is where it went, to name it in errors.
+    pub fn finish(&mut self, done: Done, book: &Book, service: &Provider) -> Option<Saved> {
         let running = self.running.take()?;
         let first_save = self.chat_id.is_none();
         let streamed = running.open_text.is_some()
@@ -352,8 +385,16 @@ impl Conversation {
                 self.items.push(Item::Note(note));
                 None
             }
+            Err(Error::ToolsRefused { .. }) => {
+                self.items.push(Item::Refused(format!(
+                    "This model cannot edit files: {} refused a request that offered it tools. Choose another model, or ask a question that needs no changes.",
+                    service.name
+                )));
+                self.retry = Some((running.text, running.from));
+                None
+            }
             Err(e) => {
-                self.items.push(Item::Error(e.to_string()));
+                self.items.push(Item::Error(explain(&e, service)));
                 self.retry = Some((running.text, running.from));
                 None
             }
@@ -388,6 +429,7 @@ impl Conversation {
                     Item::Assistant(t) => Entry::Assistant(t.clone().into()),
                     Item::Note(t) => Entry::Note(t.clone().into()),
                     Item::Error(t) => Entry::Error(t.clone().into()),
+                    Item::Refused(t) => Entry::Refused(t.clone().into()),
                     Item::Card(id) => Entry::Card(self.review.card(*id)?),
                 })
             })
@@ -405,18 +447,21 @@ impl Conversation {
             can_retry: self.retry.is_some(),
             pending: self.review.acceptable(),
             model: model.to_owned().into(),
+            switch: Vec::new(),
             offer: None,
         }
     }
 }
 
-/// "Cost: $0.0042 · 1,234 tokens"
+/// "Cost: $0.0042 · 1,234 tokens", or "1,234 tokens" from a service that
+/// does not report its cost.
 pub fn cost_line(usage: &Usage) -> String {
-    format!(
-        "Cost: {} \u{b7} {} tokens",
-        dollars(usage.cost.max(0.0)),
-        group_digits(usage.total_tokens)
-    )
+    let tokens = format!("{} tokens", group_digits(usage.total_tokens));
+    if usage.cost_reported {
+        format!("Cost: {} \u{b7} {tokens}", dollars(usage.cost.max(0.0)))
+    } else {
+        tokens
+    }
 }
 
 /// The first line of the first request, shortened.

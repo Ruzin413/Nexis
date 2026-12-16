@@ -210,42 +210,31 @@ not.
    for PDFs.
 4. The provider is swappable and keys stay in the native process.
 
-### AI connection (OpenRouter)
+### AI connection
 
-Proposed design, checked against the OpenRouter docs on 2026-12-16.
+Built 2026-12-16 in `ai-client`, `ai-tools` and `app/src/ai`.
 
-- Settings: API key and model name, plus the endpoint URL
-  (`https://openrouter.ai/api/v1/chat/completions` by default). Changing
-  model is a setting, not new code.
-- Tool loop: send the conversation and our tool definitions; the model answers
-  with tool calls; the engine runs them; each result goes back with its call
-  ID. Repeat until the model answers in plain text. The definitions must be
-  sent with every request. Cap the number of rounds so a confused model
-  cannot loop and spend credit.
-- Reading tools run straight away. Editing tools only create suggestions
-  (rule 2).
-- Route of a tool call: requests and the open document are in the same
-  process, so a tool call is an ordinary function call into the engine. Run
-  network work on a background task so the UI never waits on it.
-- Models: most but not all support tools. List only those that do
-  (`/api/v1/models?supported_parameters=tools`), and set the routing option
-  `require_parameters: true` so requests only reach providers that support
-  them.
-- Privacy: document text leaves the machine. Set the routing option
-  `data_collection: "deny"` by default, because OpenRouter's own default
-  allows providers that store data and may train on it. This can rule out
-  some models.
-- Key handling: the user types the key once in settings. The app keeps it in
-  the operating system's credential store, never in a settings file or log,
-  and never shows it again in full.
-- Sign-in instead of a typed key (later option): OpenRouter's OAuth flow gives
-  the app a key owned by the user. It accepts a localhost callback, so it
-  needs no server of ours.
-- Chat pane: stream replies, offer a stop button, and show the cost reported
-  with each response. Stopping does not end billing with every provider.
-- Errors to explain in plain words: 401 bad key, 402 out of credit, 429 rate
-  limited, 502 or 503 model or provider unavailable.
+- Services: the user picks one in settings. Presets: OpenRouter (default),
+  OpenAI, Anthropic, Google Gemini, DeepSeek, Mistral, Groq, Ollama and LM
+  Studio on this PC, plus any custom address. Two request formats: OpenAI
+  chat completions, and Anthropic Messages.
+- Tool loop: send the conversation and tool definitions; the engine runs the
+  tool calls; results go back until the model answers in text. The number of
+  rounds is capped. Reading tools run at once; editing tools only create
+  suggestions (rule 2).
+- Fields that only one service understands go to that service alone.
+- Models: when a service does not say whether a model can use tools, the app
+  says so, and offers another model if a tool request is refused.
+- Privacy: OpenRouter requests exclude providers that may train on the data
+  (`data_collection: "deny"`). Other services get the text under their own
+  terms; local ones keep it on the PC. Settings state which applies.
+- Keys: one per service in the operating system's credential store, tied to
+  its host and never sent to another. https only, except localhost. No
+  redirects. Never in files, logs or the app's database.
+- Requests run off the UI thread and can be stopped. Cost is shown only when
+  the service reports it.
 - The editors work fully without a key or a network connection.
+- Later: OpenRouter sign-in (OAuth) instead of a typed key.
 
 ## 7. Build order
 

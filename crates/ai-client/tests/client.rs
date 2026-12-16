@@ -1,201 +1,16 @@
-use std::collections::HashMap;
-use std::io::{BufRead, BufReader, Read, Write};
-use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
+mod common;
+
+use std::io::Write;
+use std::net::TcpListener;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::thread::{self, JoinHandle};
+use std::thread;
 
+use common::*;
 use ed_ai_client::{
     ApiKey, Config, Error, Event, Message, ToolCall, ToolDefinition, Usage, list_models, run,
 };
 use serde_json::{Value, json};
-
-#[derive(Debug, Clone)]
-struct RecordedRequest {
-    method: String,
-    path: String,
-    headers: HashMap<String, String>,
-    body: Vec<u8>,
-}
-
-impl RecordedRequest {
-    fn json(&self) -> Value {
-        serde_json::from_slice(&self.body).expect("request body is JSON")
-    }
-}
-
-struct FakeServer {
-    addr: SocketAddr,
-    handle: Option<JoinHandle<()>>,
-    requests: Arc<Mutex<Vec<RecordedRequest>>>,
-}
-
-impl FakeServer {
-    fn start<F>(expected_requests: usize, handler: F) -> Self
-    where
-        F: Fn(usize, &RecordedRequest, &mut TcpStream) + Send + 'static,
-    {
-        let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind fake server");
-        let addr = listener.local_addr().expect("local addr");
-        let requests = Arc::new(Mutex::new(Vec::new()));
-        let recorded = Arc::clone(&requests);
-        let handle = thread::spawn(move || {
-            for index in 0..expected_requests {
-                let (mut stream, _) = listener.accept().expect("accept fake request");
-                let request = read_request(&stream);
-                recorded.lock().unwrap().push(request.clone());
-                handler(index, &request, &mut stream);
-                let _ = stream.flush();
-                let _ = stream.shutdown(Shutdown::Write);
-            }
-        });
-        Self {
-            addr,
-            handle: Some(handle),
-            requests,
-        }
-    }
-
-    fn endpoint(&self) -> String {
-        format!("http://{}/api/v1/chat/completions", self.addr)
-    }
-
-    fn finish(mut self) -> Vec<RecordedRequest> {
-        if let Some(handle) = self.handle.take() {
-            handle.join().expect("fake server thread panicked");
-        }
-        self.requests.lock().unwrap().clone()
-    }
-}
-
-impl Drop for FakeServer {
-    fn drop(&mut self) {
-        if let Some(handle) = self.handle.take() {
-            drop(handle);
-        }
-    }
-}
-
-fn read_request(stream: &TcpStream) -> RecordedRequest {
-    let mut reader = BufReader::new(stream.try_clone().expect("clone stream"));
-    let mut request_line = String::new();
-    reader.read_line(&mut request_line).expect("request line");
-    let mut parts = request_line.split_whitespace();
-    let method = parts.next().unwrap_or_default().to_owned();
-    let path = parts.next().unwrap_or_default().to_owned();
-
-    let mut headers = HashMap::new();
-    loop {
-        let mut line = String::new();
-        reader.read_line(&mut line).expect("header line");
-        if line == "\r\n" || line == "\n" || line.is_empty() {
-            break;
-        }
-        if let Some((name, value)) = line.split_once(':') {
-            headers.insert(name.trim().to_ascii_lowercase(), value.trim().to_owned());
-        }
-    }
-
-    let length = headers
-        .get("content-length")
-        .and_then(|value| value.parse::<usize>().ok())
-        .unwrap_or(0);
-    let mut body = vec![0u8; length];
-    if length > 0 {
-        reader.read_exact(&mut body).expect("request body");
-    }
-    RecordedRequest {
-        method,
-        path,
-        headers,
-        body,
-    }
-}
-
-fn write_json_response(
-    stream: &mut TcpStream,
-    status: u16,
-    extra_headers: &[(&str, &str)],
-    body: &str,
-) {
-    let reason = match status {
-        200 => "OK",
-        400 => "Bad Request",
-        401 => "Unauthorized",
-        402 => "Payment Required",
-        429 => "Too Many Requests",
-        502 => "Bad Gateway",
-        503 => "Service Unavailable",
-        _ => "Error",
-    };
-    let mut head = format!(
-        "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n",
-        body.len()
-    );
-    for (name, value) in extra_headers {
-        head.push_str(&format!("{name}: {value}\r\n"));
-    }
-    head.push_str("\r\n");
-    let _ = stream.write_all(head.as_bytes());
-    let _ = stream.write_all(body.as_bytes());
-    let _ = stream.flush();
-}
-
-fn write_sse(stream: &mut TcpStream, chunks: &[Vec<u8>]) {
-    let _ = stream.write_all(
-        b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nConnection: close\r\nTransfer-Encoding: chunked\r\n\r\n",
-    );
-    for chunk in chunks {
-        if chunk.is_empty() {
-            continue;
-        }
-        let header = format!("{:x}\r\n", chunk.len());
-        let _ = stream.write_all(header.as_bytes());
-        let _ = stream.write_all(chunk);
-        let _ = stream.write_all(b"\r\n");
-        let _ = stream.flush();
-    }
-    let _ = stream.write_all(b"0\r\n\r\n");
-    let _ = stream.flush();
-}
-
-fn sse_body(values: &[Value]) -> Vec<u8> {
-    let mut body = String::from(": OPENROUTER PROCESSING\r\n\r\n");
-    for value in values {
-        body.push_str(&format!("data: {value}\r\n\r\n"));
-    }
-    body.push_str("data: [DONE]\r\n\r\n");
-    body.into_bytes()
-}
-
-fn split_bytes(bytes: &[u8], chunk_size: usize) -> Vec<Vec<u8>> {
-    bytes
-        .chunks(chunk_size)
-        .map(|chunk| chunk.to_vec())
-        .collect()
-}
-
-fn config_for(server: &FakeServer) -> Config {
-    Config {
-        endpoint: server.endpoint(),
-        model: "test/model".to_owned(),
-        connect_timeout: std::time::Duration::from_secs(2),
-        idle_timeout: std::time::Duration::from_secs(5),
-        ..Config::default()
-    }
-}
-
-fn outline_tool() -> ToolDefinition {
-    ToolDefinition::function(
-        "get_outline",
-        "Get the document outline",
-        json!({
-            "type": "object",
-            "properties": {"section": {"type": "integer"}},
-            "required": ["section"]
-        }),
-    )
-}
 
 #[test]
 fn two_round_tool_conversation() {
@@ -259,7 +74,7 @@ fn two_round_tool_conversation() {
         let body = request.json();
         assert_eq!(body["model"], "test/model");
         assert_eq!(body["stream"], true);
-        // The routing options are OpenRouter's own; a local endpoint never gets them.
+        // The routing options are OpenRouter's own; other services never get them.
         assert!(body.get("provider").is_none());
         assert_eq!(body["stream_options"], json!({"include_usage": true}));
         let tools = body["tools"].as_array().expect("tools are always sent");
@@ -547,7 +362,27 @@ fn error_statuses_map_to_actionable_errors() {
 
     let cases: Vec<StatusCase<'_>> = vec![
         (401, &[], Error::BadKey, "API key was rejected (401)"),
-        (402, &[], Error::OutOfCredit, "out of credit (402)"),
+        (
+            402,
+            &[],
+            Error::OutOfCredit,
+            "out of credit or needs billing set up (402)",
+        ),
+        (
+            422,
+            &[],
+            Error::BadRequest {
+                status: 422,
+                message: "server said no".into(),
+            },
+            "rejected the request (422): server said no",
+        ),
+        (
+            529,
+            &[],
+            Error::ModelUnavailable { status: 529 },
+            "unavailable right now (529)",
+        ),
         (
             429,
             &[("Retry-After", "17")],
@@ -844,7 +679,7 @@ fn no_connection_is_reported() {
     drop(listener);
 
     let config = Config {
-        endpoint: format!("http://{addr}/api/v1/chat/completions"),
+        provider: local(&format!("http://{addr}/api/v1")),
         model: "test/model".to_owned(),
         connect_timeout: std::time::Duration::from_secs(1),
         idle_timeout: std::time::Duration::from_secs(2),
@@ -905,17 +740,17 @@ fn list_models_returns_only_tool_capable_models() {
         write_json_response(stream, 200, &[], &body);
     });
     let config = Config {
-        endpoint: server.endpoint(),
+        provider: local(&server.base()),
         model: String::new(),
         ..Config::default()
     };
-    let models = list_models(&config).expect("models list");
+    let models = list_models(&config, &ApiKey::new("")).expect("models list");
     let requests = server.finish();
     assert_eq!(requests.len(), 1);
     assert_eq!(requests[0].method, "GET");
     assert_eq!(
         requests[0].path,
-        // The filter in the query is OpenRouter's; a local server lists all.
+        // The filter in the query is OpenRouter's; other services list all.
         "/api/v1/models"
     );
     assert_eq!(models.len(), 4);
@@ -1046,7 +881,7 @@ fn stream_cut_off_before_the_end_is_an_error() {
 #[test]
 fn redirects_are_not_followed() {
     let elsewhere = FakeServer::start(0, |_index, _request, _stream| {});
-    let target = elsewhere.endpoint();
+    let target = format!("{}/chat/completions", elsewhere.base());
     let server = FakeServer::start(1, move |_index, _request, stream| {
         let head = format!(
             "HTTP/1.1 307 Temporary Redirect\r\nLocation: {target}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
@@ -1062,14 +897,17 @@ fn redirects_are_not_followed() {
 #[test]
 fn plain_http_is_refused_except_for_localhost() {
     let config = Config {
-        endpoint: "http://example.com/api/v1/chat/completions".to_owned(),
+        provider: local("http://example.com/api/v1"),
         ..Config::new("test/model")
     };
     let (result, _) = quiet_run(&config, &AtomicBool::new(false));
     let error = result.unwrap_err();
     assert!(matches!(error, Error::Config { .. }), "{error:?}");
     assert!(error.to_string().contains("https://"), "{error}");
-    assert!(matches!(list_models(&config), Err(Error::Config { .. })));
+    assert!(matches!(
+        list_models(&config, &ApiKey::new("")),
+        Err(Error::Config { .. })
+    ));
 }
 
 #[test]

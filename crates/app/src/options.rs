@@ -41,6 +41,9 @@ pub struct Options {
     pub fake_ai: Option<FakeAi>,
     /// For testing with `--fake-ai`: send this request when the window opens.
     pub ask: Option<String>,
+    /// For testing with `--fake-ai`: open the AI settings when the window
+    /// opens.
+    pub ai_settings: bool,
     /// Keep settings, chats, recent files and recovery copies here instead
     /// of the user's app data folder.
     pub data_dir: Option<PathBuf>,
@@ -67,6 +70,7 @@ impl Default for Options {
             fixed: false,
             font_size: None,
             fake_ai: None,
+            ai_settings: false,
             ask: None,
             data_dir: None,
             open: None,
@@ -90,7 +94,8 @@ The options below alone open the bare document window instead of the start page.
 For testing the AI chat without a key or a network:
   --fake-ai[=empty] answer from a local fake server; key and settings stay in memory
                     (=empty starts without a key or model)
-  --ask=TEXT        with --fake-ai, send TEXT when the window opens";
+  --ask=TEXT        with --fake-ai, send TEXT when the window opens
+  --ai-settings     with --fake-ai, open the AI settings when the window opens";
 
 pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Options, String> {
     let mut o = Options::default();
@@ -106,6 +111,7 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Options, String>
         measuring |= !(matches!(arg.as_str(), "--word" | "--excel")
             || arg.starts_with("--fake-ai")
             || arg.starts_with("--ask=")
+            || arg == "--ai-settings"
             || arg.starts_with("--data-dir="));
         let (name, value) = match arg.split_once('=') {
             Some((n, v)) => (n, Some(v)),
@@ -126,6 +132,7 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Options, String>
             ("--fake-ai", None) => o.fake_ai = Some(FakeAi::Ready),
             ("--fake-ai", Some("empty")) => o.fake_ai = Some(FakeAi::Empty),
             ("--ask", Some(text)) if !text.trim().is_empty() => o.ask = Some(text.to_owned()),
+            ("--ai-settings", None) => o.ai_settings = true,
             ("--data-dir", Some(dir)) if !dir.is_empty() => o.data_dir = Some(PathBuf::from(dir)),
             ("--stress", None) => o.stress = true,
             ("--timing", None) => o.timing = true,
@@ -150,6 +157,9 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Options, String>
     }
     if o.ask.is_some() && o.fake_ai.is_none() {
         return Err("--ask needs --fake-ai".into());
+    }
+    if o.ai_settings && o.fake_ai.is_none() {
+        return Err("--ai-settings needs --fake-ai".into());
     }
     if o.fixed || (measuring && o.start == Start::Home) {
         o.start = Start::Bare;
@@ -247,5 +257,9 @@ mod tests {
         assert_eq!(p(&["--fake-ai"]).unwrap().start, Start::Home);
         assert!(p(&["--ask=hello"]).is_err());
         assert!(p(&["--fake-ai=other"]).is_err());
+        let o = p(&["--excel", "--fake-ai", "--ai-settings"]).unwrap();
+        assert!(o.ai_settings);
+        assert_eq!(o.start, Start::Excel);
+        assert!(p(&["--ai-settings"]).is_err());
     }
 }

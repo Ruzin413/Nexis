@@ -9,6 +9,7 @@ use ed_ui::Kind;
 use ed_ui::chat::{ChatOffer, HistoryRow};
 
 use super::convo::{Conversation, Saved};
+use super::settings::decode_used;
 
 /// Unix milliseconds.
 pub fn now_ms() -> i64 {
@@ -36,12 +37,13 @@ fn wire_role(role: ed_store::Role) -> Role {
 }
 
 /// Saves a finished request, starting the chat in the store if needed. A
-/// new chat is linked to `document_path`, the file it is about.
+/// new chat is linked to `document_path`, the file it is about. `used` is
+/// the service and model, as [`super::settings::encode_used`] writes them.
 pub fn save(
     store: &mut Store,
     convo: &mut Conversation,
     saved: Saved,
-    model: &str,
+    used: &str,
     document_path: Option<&str>,
     now: i64,
 ) -> Result<(), String> {
@@ -63,7 +65,7 @@ pub fn save(
         }
         row.tool_call_id = m.tool_call_id;
         if i == last {
-            row.model = Some(model.to_owned());
+            row.model = Some(used.to_owned());
             row.prompt_tokens = saved.usage.prompt_tokens.min(u64::from(u32::MAX)) as u32;
             row.completion_tokens = saved.usage.completion_tokens.min(u64::from(u32::MAX)) as u32;
             row.cost = saved.usage.cost;
@@ -93,11 +95,18 @@ pub fn load(store: &Store, chat_id: i64) -> Result<Vec<Message>, String> {
         .collect())
 }
 
-/// Reopens a saved chat.
+/// Reopens a saved chat, remembering the service and model of its last
+/// answer.
 pub fn reopen(store: &Store, chat_id: i64) -> Result<Conversation, String> {
+    let rows = store.messages(chat_id).map_err(|e| e.to_string())?;
+    let used = rows
+        .iter()
+        .rev()
+        .find_map(|r| r.model.as_deref().filter(|m| !m.is_empty()))
+        .map(decode_used);
     let messages = load(store, chat_id)?;
     let cost = store.chat_cost(chat_id).unwrap_or(0.0);
-    Ok(Conversation::restore(chat_id, messages, cost))
+    Ok(Conversation::restore(chat_id, messages, cost, used))
 }
 
 /// The saved chats of one page, newest first.

@@ -1,7 +1,10 @@
-//! A local stand-in for OpenRouter, for tests and for looking at the window
-//! without a key or a network (`ed-app --fake-ai`). It lists three models
-//! and answers every spreadsheet request the same way: it reads a range,
-//! proposes a small table with a total, then says what it proposed.
+//! A local stand-in for the AI services, for tests and for looking at the
+//! window without a key or a network (`nexis --fake-ai`). It lists three
+//! models and answers every spreadsheet request the same way: it reads a
+//! range, proposes a small table with a total, then says what it proposed.
+//! It speaks the OpenAI format under `/api/v1/chat/completions` and
+//! Anthropic's under `/api/v1/messages`; under `/custom/` its model list
+//! says nothing about tools, as many servers' lists do not.
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -13,8 +16,8 @@ use std::time::Duration;
 const MAX_BODY: usize = 8 * 1024 * 1024;
 
 pub struct FakeServer {
-    /// The chat completions URL.
-    pub endpoint: String,
+    /// The base address, such as `http://127.0.0.1:5000/api/v1`.
+    pub base: String,
     /// Request bodies received, oldest first. Tests read them.
     #[cfg_attr(not(test), allow(dead_code))]
     pub bodies: Arc<Mutex<Vec<String>>>,
@@ -24,7 +27,7 @@ pub struct FakeServer {
 /// streamed pieces, to make streaming visible.
 pub fn start(delay: Duration) -> std::io::Result<FakeServer> {
     let listener = TcpListener::bind(("127.0.0.1", 0))?;
-    let endpoint = format!("http://{}/api/v1/chat/completions", listener.local_addr()?);
+    let base = format!("http://{}/api/v1", listener.local_addr()?);
     let bodies = Arc::new(Mutex::new(Vec::new()));
     let recorded = Arc::clone(&bodies);
     thread::spawn(move || {
@@ -35,7 +38,7 @@ pub fn start(delay: Duration) -> std::io::Result<FakeServer> {
             });
         }
     });
-    Ok(FakeServer { endpoint, bodies })
+    Ok(FakeServer { base, bodies })
 }
 
 fn answer(
@@ -63,12 +66,134 @@ fn answer(
     let body = String::from_utf8_lossy(&body).into_owned();
 
     if request_line.starts_with("GET") && request_line.contains("/models") {
+        if request_line.contains("/custom/") {
+            return write_json(&mut stream, PLAIN_MODELS);
+        }
         return write_json(&mut stream, MODELS);
     }
     if let Ok(mut list) = recorded.lock() {
         list.push(body.clone());
     }
+    if request_line.contains("/messages") {
+        return write_anthropic(&mut stream, &anthropic_reply(&body), delay);
+    }
     write_events(&mut stream, &reply(&body), delay)
+}
+
+/// A model list that says nothing about tools or prices.
+const PLAIN_MODELS: &str = r#"{"object":"list","data":[
+{"id":"office-large","object":"model","owned_by":"office"},
+{"id":"office-small","object":"model","owned_by":"office"}
+]}"#;
+
+/// Tool results sent since the user's last question, in an Anthropic
+/// request body.
+fn anthropic_results(body: &str) -> usize {
+    use ed_ai_client::serde_json::Value;
+    let Ok(value) = ed_ai_client::serde_json::from_str::<Value>(body) else {
+        return 0;
+    };
+    let Some(messages) = value.get("messages").and_then(Value::as_array) else {
+        return 0;
+    };
+    let blocks = |m: &Value| -> Vec<String> {
+        m.get("content")
+            .and_then(Value::as_array)
+            .map(|blocks| {
+                blocks
+                    .iter()
+                    .filter_map(|b| b.get("type").and_then(Value::as_str).map(str::to_owned))
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let question = messages
+        .iter()
+        .rposition(|m| {
+            m.get("role").and_then(Value::as_str) == Some("user")
+                && blocks(m).iter().any(|t| t == "text")
+        })
+        .unwrap_or(0);
+    messages[question..]
+        .iter()
+        .flat_map(blocks)
+        .filter(|t| t == "tool_result")
+        .count()
+}
+
+/// The same script in Anthropic's events.
+fn anthropic_reply(body: &str) -> Vec<String> {
+    let text = |parts: &[&str]| {
+        let mut events = vec![
+            r#"{"type":"message_start","message":{"usage":{"input_tokens":300,"output_tokens":1}}}"#.to_owned(),
+            r#"{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}"#.to_owned(),
+        ];
+        for part in parts {
+            events.push(format!(
+                r#"{{"type":"content_block_delta","index":0,"delta":{{"type":"text_delta","text":{}}}}}"#,
+                quote(part)
+            ));
+        }
+        events.push(r#"{"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":20}}"#.to_owned());
+        events.push(r#"{"type":"message_stop"}"#.to_owned());
+        events
+    };
+    let tool = |id: &str, name: &str, arguments: &str| {
+        vec![
+            r#"{"type":"message_start","message":{"usage":{"input_tokens":100,"output_tokens":1}}}"#.to_owned(),
+            format!(
+                r#"{{"type":"content_block_start","index":0,"content_block":{{"type":"tool_use","id":"{id}","name":"{name}","input":{{}}}}}}"#
+            ),
+            format!(
+                r#"{{"type":"content_block_delta","index":0,"delta":{{"type":"input_json_delta","partial_json":{}}}}}"#,
+                quote(arguments)
+            ),
+            r#"{"type":"message_delta","delta":{"stop_reason":"tool_use"},"usage":{"output_tokens":10}}"#.to_owned(),
+            r#"{"type":"message_stop"}"#.to_owned(),
+        ]
+    };
+    if !body.contains("\"tools\":") {
+        return text(&[
+            "This is the fake Claude model. ",
+            "It read the document text but cannot change the document.",
+        ]);
+    }
+    match anthropic_results(body) {
+        0 => tool("toolu_1", "read_range", r#"{"range":"A1:D20"}"#),
+        1 => tool(
+            "toolu_2",
+            "set_cells",
+            &format!(r#"{{"start":"A1","rows":{TABLE_ROWS}}}"#),
+        ),
+        _ => text(&[
+            "I proposed a small table ",
+            "with a total in B4. Review it and accept or reject it.",
+        ]),
+    }
+}
+
+/// Streams Anthropic's named events, pausing between them.
+fn write_anthropic(
+    stream: &mut TcpStream,
+    events: &[String],
+    delay: Duration,
+) -> std::io::Result<()> {
+    stream.write_all(
+        b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n",
+    )?;
+    for event in events {
+        thread::sleep(delay);
+        let kind = event
+            .split("\"type\":\"")
+            .nth(1)
+            .and_then(|rest| rest.split('"').next())
+            .unwrap_or("message");
+        let data = format!("event: {kind}\ndata: {event}\n\n");
+        write!(stream, "{:x}\r\n{data}\r\n", data.len())?;
+        stream.flush()?;
+    }
+    stream.write_all(b"0\r\n\r\n")?;
+    stream.flush()
 }
 
 const MODELS: &str = r#"{"data":[

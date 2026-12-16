@@ -36,6 +36,7 @@ icons!(
     "chevron-right",
     "clipboard-paste",
     "copy",
+    "external-link",
     "file-text",
     "font-color",
     "font-grow",

@@ -1239,6 +1239,18 @@ name = "ed-render"
 version = "0.0.1"
 
 [[package]]
+name = "ed-slides"
+version = "0.0.1"
+dependencies = [
+ "ed-model",
+ "ed-pptx",
+ "ed-render",
+ "ed-text",
+ "proptest",
+ "thiserror",
+]
+
+[[package]]
 name = "ed-store"
 version = "0.0.1"
 dependencies = [

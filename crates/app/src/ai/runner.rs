@@ -130,10 +130,10 @@ fn run(job: Job, config: &Config, key: &ApiKey, tx: &Sender<RunEvent>, cancel: &
 }
 
 /// Fetches the model list on its own thread.
-pub fn fetch_models(config: Config) -> Receiver<Result<Vec<ModelInfo>, Error>> {
+pub fn fetch_models(config: Config, key: ApiKey) -> Receiver<Result<Vec<ModelInfo>, Error>> {
     let (tx, rx) = channel();
     thread::spawn(move || {
-        let _ = tx.send(list_models(&config));
+        let _ = tx.send(list_models(&config, &key));
     });
     rx
 }

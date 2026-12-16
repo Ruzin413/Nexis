@@ -1,14 +1,18 @@
 //! Connects the chat panel to the sheet, the Word page, settings and the
 //! store. The logic lives in the window-free modules next to this one.
 
+use std::collections::HashMap;
 use std::sync::mpsc::{Receiver, TryRecvError};
 use std::time::Duration;
 
-use ed_ai_client::{ApiKey, Config, Error, ModelInfo};
+use ed_ai_client::{ApiKey, Error, KeyNeed, ModelInfo, Provider};
 use ed_ai_tools::Selection;
 use ed_grid::{SheetEvent, SheetView};
 use ed_store::Store;
-use ed_ui::chat::{Chat, ChatEvent, ChatOffer, KeyState, Models, SettingsState};
+use ed_ui::chat::{
+    Chat, ChatEvent, ChatOffer, KeyState, Models, ServiceDetail, ServiceRow, ServiceState,
+    SettingsState, SwitchRow, TestState,
+};
 use ed_ui::{Kind, Shell, ShellEvent};
 use gpui::{Context, Entity, Subscription, Task, Window};
 
@@ -24,16 +28,20 @@ const POLL: Duration = Duration::from_millis(30);
 
 /// Where the AI connects and keeps its things.
 pub struct Setup {
-    pub endpoint: String,
     pub keys: Box<dyn KeyStore>,
     pub store: Store,
     /// Why settings cannot be kept, if they cannot.
     pub store_problem: Option<String>,
+    /// For the practice mode only: presets whose address is replaced by a
+    /// local fake server's, as `(id, base_url)`.
+    pub addresses: Vec<(String, String)>,
 }
 
 struct Slot {
     convo: Conversation,
     run: Option<RunHandle>,
+    /// Where the running request went, with its model.
+    target: Option<(Provider, String)>,
 }
 
 impl Slot {
@@ -41,14 +49,14 @@ impl Slot {
         Self {
             convo: Conversation::new(kind),
             run: None,
+            target: None,
         }
     }
 }
 
 enum ModelList {
-    NotLoaded,
     Loading(Receiver<Result<Vec<ModelInfo>, Error>>),
-    Failed(String),
+    Failed(Error),
     Loaded(Vec<ModelInfo>),
 }
 
@@ -58,11 +66,21 @@ pub struct Assistant {
     document: Entity<DocumentView>,
     kind: Kind,
     setup: Setup,
+    /// Every service, presets first.
+    services: Vec<Provider>,
+    /// The service in use, and its model.
+    provider: Provider,
     model: Option<String>,
-    models: ModelList,
-    key: KeyState,
-    /// Why settings were opened instead of sending.
+    /// Each service's model list, once asked for.
+    lists: HashMap<String, ModelList>,
+    keys: HashMap<String, KeyState>,
+    /// The service opened in settings.
+    open: Option<String>,
+    /// Why settings were opened instead of sending, or what a change in
+    /// settings means.
     notice: Option<String>,
+    /// A change in settings that failed, in plain words.
+    settings_error: Option<String>,
     excel: Slot,
     word: Slot,
     /// The spreadsheet's file, so its chats are linked to it.
@@ -70,7 +88,7 @@ pub struct Assistant {
     /// The last chat about that file, offered while the chat is empty.
     offer: Option<ChatOffer>,
     polling: bool,
-    /// The model list started loading where no context was at hand.
+    /// A model list started loading where no context was at hand.
     polling_needed: bool,
     _poll: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
@@ -103,22 +121,20 @@ impl Assistant {
                 }
             }),
         ];
-        let key = match setup.keys.load() {
-            Ok(Some(_)) => KeyState::Saved,
-            Ok(None) => KeyState::Missing,
-            Err(e) => KeyState::Failed(e.into()),
-        };
-        let model = settings::model(&setup.store);
         let mut this = Self {
             chat,
             sheet,
             document,
             kind,
             setup,
-            model,
-            models: ModelList::NotLoaded,
-            key,
+            services: Vec::new(),
+            provider: Provider::openrouter(),
+            model: None,
+            lists: HashMap::new(),
+            keys: HashMap::new(),
+            open: None,
             notice: None,
+            settings_error: None,
             excel: Slot::new(Kind::Excel),
             word: Slot::new(Kind::Word),
             sheet_path: None,
@@ -128,6 +144,7 @@ impl Assistant {
             _poll: None,
             _subscriptions: subscriptions,
         };
+        this.reload_services();
         this.refresh(cx);
         this
     }
@@ -163,10 +180,90 @@ impl Assistant {
     }
 
     fn slot(&mut self) -> &mut Slot {
-        match self.kind {
-            Kind::Excel => &mut self.excel,
-            Kind::Word => &mut self.word,
+        self.slot_of(self.kind)
+    }
+
+    /// The service with its address as the practice mode replaces it.
+    fn placed(&self, provider: Provider) -> Provider {
+        match self
+            .setup
+            .addresses
+            .iter()
+            .find(|(id, _)| *id == provider.id)
+        {
+            Some((_, base)) => Provider {
+                base_url: base.clone(),
+                ..provider
+            },
+            None => provider,
         }
+    }
+
+    /// Reads the services, the one in use and the key states again.
+    fn reload_services(&mut self) {
+        let store = &self.setup.store;
+        let services: Vec<Provider> = settings::services(store)
+            .into_iter()
+            .map(|p| self.placed(p))
+            .collect();
+        let current = self.placed(settings::current(store));
+        self.model = settings::model_for(store, &current.id);
+        self.provider = current;
+        self.keys = services
+            .iter()
+            .map(|p| (p.id.clone(), self.key_state(p)))
+            .collect();
+        self.services = services;
+    }
+
+    fn key_state(&self, provider: &Provider) -> KeyState {
+        if provider.key_need == KeyNeed::None {
+            return KeyState::NotUsed;
+        }
+        match self.setup.keys.load(provider) {
+            Ok(Some(_)) => KeyState::Saved,
+            Ok(None) => KeyState::Missing,
+            Err(e) => KeyState::Failed(e.into()),
+        }
+    }
+
+    fn service(&self, id: &str) -> Option<Provider> {
+        self.services.iter().find(|p| p.id == id).cloned()
+    }
+
+    fn has_key(&self, provider: &Provider) -> bool {
+        provider.key_need != KeyNeed::Required
+            || self.keys.get(&provider.id) == Some(&KeyState::Saved)
+    }
+
+    /// Makes `provider` the service in use, with `model`, and notes the
+    /// switch in each conversation that has begun.
+    fn use_service(&mut self, provider: Provider, model: Option<String>) {
+        if let Err(e) = settings::set_current(&mut self.setup.store, &provider.id) {
+            self.setup.store_problem = Some(e);
+        }
+        self.provider = provider;
+        self.model = model;
+        if let Some(model) = self.model.clone() {
+            let label = self.label(&self.provider, &model);
+            for slot in [&mut self.excel, &mut self.word] {
+                if slot.run.is_none() {
+                    slot.convo.use_service(&self.provider.id, &model, &label);
+                }
+            }
+        }
+    }
+
+    /// "OpenRouter · GPT-4o"
+    fn label(&self, provider: &Provider, model: &str) -> String {
+        let name = match self.lists.get(&provider.id) {
+            Some(ModelList::Loaded(list)) => list
+                .iter()
+                .find(|m| m.id == model)
+                .map_or(model, |m| m.name.as_str()),
+            _ => model,
+        };
+        format!("{} \u{b7} {name}", provider.name)
     }
 
     fn on_chat(&mut self, event: &ChatEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -190,40 +287,144 @@ impl Assistant {
             ChatEvent::Close => {}
             ChatEvent::OpenSettings => {
                 self.notice = None;
-                self.load_models(false);
+                self.settings_error = None;
+                self.open = Some(self.provider.id.clone());
+                self.load_models(&self.provider.id.clone(), false);
+                // Whether the services on this PC are running.
+                let local: Vec<String> = self
+                    .services
+                    .iter()
+                    .filter(|p| p.is_local() && !p.custom)
+                    .map(|p| p.id.clone())
+                    .collect();
+                for id in local {
+                    self.load_models(&id, false);
+                }
             }
-            ChatEvent::SaveKey(text) => {
-                let key = ApiKey::new(text.as_str());
-                if !key.is_empty() {
-                    self.key = match self.setup.keys.save(&key) {
+            ChatEvent::OpenService(id) => {
+                self.settings_error = None;
+                if self.open.as_deref() == Some(id) {
+                    self.open = None;
+                } else {
+                    self.open = Some(id.clone());
+                    self.load_models(id, false);
+                }
+            }
+            ChatEvent::SaveKey { service, key } => {
+                let key = ApiKey::new(key.as_str());
+                if let Some(provider) = self.service(service)
+                    && !key.is_empty()
+                {
+                    let state = match self.setup.keys.save(&provider, &key) {
                         Ok(()) => KeyState::Saved,
                         Err(e) => KeyState::Failed(e.into()),
                     };
+                    self.keys.insert(provider.id.clone(), state);
+                    self.lists.remove(&provider.id);
+                    self.load_models(&provider.id, true);
                     self.back_to_chat_if_ready(window, cx);
                 }
             }
-            ChatEvent::RemoveKey => {
-                self.key = match self.setup.keys.remove() {
-                    Ok(()) => KeyState::Missing,
-                    Err(e) => KeyState::Failed(e.into()),
-                };
-            }
-            ChatEvent::ChooseModel(id) => {
-                self.model = Some(id.clone());
-                if let Err(e) = settings::set_model(&mut self.setup.store, id) {
-                    self.setup.store_problem = Some(e);
+            ChatEvent::RemoveKey(id) => {
+                if let Some(provider) = self.service(id) {
+                    let state = match self.setup.keys.remove(&provider) {
+                        Ok(()) => KeyState::Missing,
+                        Err(e) => KeyState::Failed(e.into()),
+                    };
+                    self.keys.insert(provider.id.clone(), state);
+                    if provider.key_need == KeyNeed::Required {
+                        self.lists.remove(&provider.id);
+                    }
                 }
-                self.back_to_chat_if_ready(window, cx);
             }
-            ChatEvent::ReloadModels => self.load_models(true),
+            ChatEvent::TestService(id) => self.load_models(id, true),
+            ChatEvent::ChooseModel { service, model } => {
+                if let Some(provider) = self.service(service) {
+                    let max_output = match self.lists.get(service) {
+                        Some(ModelList::Loaded(list)) => list
+                            .iter()
+                            .find(|m| &m.id == model)
+                            .and_then(|m| m.max_output),
+                        _ => None,
+                    };
+                    if let Err(e) =
+                        settings::set_model_for(&mut self.setup.store, service, model, max_output)
+                    {
+                        self.setup.store_problem = Some(e);
+                    }
+                    self.use_service(provider, Some(model.clone()));
+                    self.back_to_chat_if_ready(window, cx);
+                }
+            }
+            ChatEvent::Switch(id) => {
+                if let Some(provider) = self.service(id) {
+                    let model = settings::model_for(&self.setup.store, id);
+                    self.use_service(provider, model);
+                    if self.ready().is_err() {
+                        self.open_settings_for_send(window, cx);
+                    }
+                }
+            }
+            ChatEvent::AddService { name, address, key } => {
+                self.settings_error = None;
+                match settings::add_custom(&mut self.setup.store, name, address, saved::now_ms()) {
+                    Ok(provider) => {
+                        if let Some(key) = key.as_deref().map(ApiKey::new)
+                            && !key.is_empty()
+                            && let Err(e) = self.setup.keys.save(&provider, &key)
+                        {
+                            self.settings_error = Some(e);
+                        }
+                        self.reload_services();
+                        self.open = Some(provider.id.clone());
+                        self.load_models(&provider.id, true);
+                    }
+                    Err(e) => self.settings_error = Some(e),
+                }
+            }
+            ChatEvent::EditService { id, name, address } => {
+                self.settings_error = None;
+                match settings::edit_custom(
+                    &mut self.setup.store,
+                    self.setup.keys.as_ref(),
+                    id,
+                    name,
+                    address,
+                ) {
+                    Ok(edited) => {
+                        if edited.key_removed {
+                            self.notice = Some(format!(
+                                "{} now has an address on another host, so its saved key was removed. Enter the key for the new address.",
+                                edited.provider.name
+                            ));
+                        }
+                        self.reload_services();
+                        self.lists.remove(id);
+                        self.load_models(id, true);
+                    }
+                    Err(e) => self.settings_error = Some(e),
+                }
+            }
+            ChatEvent::RemoveService(id) => {
+                if let Err(e) =
+                    settings::remove_custom(&mut self.setup.store, self.setup.keys.as_ref(), id)
+                {
+                    self.settings_error = Some(e);
+                }
+                self.lists.remove(id);
+                self.open = None;
+                self.reload_services();
+            }
             ChatEvent::OpenHistory => self.show_history(cx),
             ChatEvent::OpenChat(id) => match saved::reopen(&self.setup.store, *id) {
                 Ok(convo) => {
-                    let slot = match convo.kind {
-                        Kind::Excel => &mut self.excel,
-                        Kind::Word => &mut self.word,
+                    let kind = convo.kind;
+                    *self.slot_of(kind) = Slot {
+                        convo,
+                        run: None,
+                        target: None,
                     };
-                    *slot = Slot { convo, run: None };
+                    self.resume_service(kind);
                 }
                 Err(e) => self
                     .slot()
@@ -275,26 +476,81 @@ impl Assistant {
         self.refresh(cx);
     }
 
+    fn slot_of(&mut self, kind: Kind) -> &mut Slot {
+        match kind {
+            Kind::Excel => &mut self.excel,
+            Kind::Word => &mut self.word,
+        }
+    }
+
+    /// A reopened chat goes on with the service and model it used, if that
+    /// service is still set up; otherwise it says so and uses the current
+    /// one.
+    fn resume_service(&mut self, kind: Kind) {
+        let Some((id, model)) = self.slot_of(kind).convo.used.clone() else {
+            return;
+        };
+        let current = self.model.clone().map(|m| (self.provider.id.clone(), m));
+        if current.as_ref() == Some(&(id.clone(), model.clone())) {
+            return;
+        }
+        match self.service(&id) {
+            Some(provider) => {
+                let label = self.label(&provider, &model);
+                if let Err(e) = settings::set_current(&mut self.setup.store, &id) {
+                    self.setup.store_problem = Some(e);
+                }
+                self.provider = provider;
+                self.model = Some(model);
+                self.slot_of(kind)
+                    .convo
+                    .note(format!("This chat used {label}, and goes on there."));
+            }
+            None => {
+                let now = match &self.model {
+                    Some(m) => self.label(&self.provider, m),
+                    None => self.provider.name.clone(),
+                };
+                let slot = self.slot_of(kind);
+                slot.convo.note(format!(
+                    "This chat used a service that is no longer set up ({id}). New messages go to {now}."
+                ));
+                slot.convo.used = current;
+            }
+        }
+    }
+
     /// The configuration and key for a request, or why there are none.
-    fn ready(&self) -> Result<(Config, ApiKey), String> {
-        let key = match self.setup.keys.load() {
-            Ok(key) => key,
+    fn ready(&self) -> Result<(ed_ai_client::Config, ApiKey), String> {
+        let provider = &self.provider;
+        let key = match self.setup.keys.load(provider) {
+            Ok(key) => key.unwrap_or_else(|| ApiKey::new("")),
             Err(e) => return Err(format!("The API key could not be read: {e}")),
         };
-        match (key, &self.model) {
-            (Some(key), Some(model)) => Ok((
-                Config {
-                    endpoint: self.setup.endpoint.clone(),
-                    ..Config::new(model.clone())
-                },
+        let needs_key = provider.key_need == KeyNeed::Required && key.is_empty();
+        let name = &provider.name;
+        match (needs_key, &self.model) {
+            (false, Some(model)) => Ok((
+                settings::config(&self.setup.store, provider.clone(), model),
                 key,
             )),
-            (None, None) => Err(
-                "To send messages, save your OpenRouter API key and choose a model below.".into(),
-            ),
-            (None, Some(_)) => Err("To send messages, save your OpenRouter API key below.".into()),
-            (Some(_), None) => Err("To send messages, choose a model below.".into()),
+            (true, None) => Err(format!(
+                "To send messages, save your {name} API key and choose a model below."
+            )),
+            (true, Some(_)) => Err(format!("To send messages, save your {name} API key below.")),
+            (false, None) => Err(format!("To send messages, choose a {name} model below.")),
         }
+    }
+
+    fn open_settings_for_send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Err(notice) = self.ready() {
+            self.notice = Some(notice);
+        }
+        self.open = Some(self.provider.id.clone());
+        self.load_models(&self.provider.id.clone(), false);
+        self.refresh(cx);
+        self.chat
+            .update(cx, |chat, cx| chat.show_settings(window, cx));
     }
 
     fn send(&mut self, text: &str, retry: bool, window: &mut Window, cx: &mut Context<Self>) {
@@ -305,19 +561,20 @@ impl Assistant {
         }
         let (config, key) = match self.ready() {
             Ok(ready) => ready,
-            Err(notice) => {
+            Err(_) => {
                 if !retry {
                     self.chat
                         .update(cx, |chat, cx| chat.set_prompt_text(text, cx));
                 }
-                self.notice = Some(notice);
-                self.load_models(false);
-                self.refresh(cx);
-                self.chat
-                    .update(cx, |chat, cx| chat.show_settings(window, cx));
+                self.open_settings_for_send(window, cx);
                 return;
             }
         };
+        let label = self.label(&self.provider, &config.model);
+        let provider = self.provider.clone();
+        self.slot()
+            .convo
+            .use_service(&provider.id, &config.model, &label);
         let job = match self.kind {
             Kind::Excel => {
                 let view = self.sheet.read(cx);
@@ -342,7 +599,10 @@ impl Assistant {
         };
         match job {
             Ok(job) => {
-                self.slot().run = Some(runner::start(job, config, key));
+                let model = config.model.clone();
+                let slot = self.slot();
+                slot.target = Some((provider, model));
+                slot.run = Some(runner::start(job, config, key));
                 self.start_polling(cx);
             }
             Err(e) => self.slot().convo.note_error(e),
@@ -357,20 +617,34 @@ impl Assistant {
         }
     }
 
-    fn load_models(&mut self, again: bool) {
-        let load = match self.models {
-            ModelList::NotLoaded | ModelList::Failed(_) => true,
-            ModelList::Loaded(_) => again,
-            ModelList::Loading(_) => false,
+    /// Starts reading a service's model list, unless it is loading, or
+    /// loaded and `again` is false. A service that needs a key it does not
+    /// have is not asked.
+    fn load_models(&mut self, id: &str, again: bool) {
+        let Some(provider) = self.service(id) else {
+            return;
         };
-        if load {
-            let config = Config {
-                endpoint: self.setup.endpoint.clone(),
-                ..Config::default()
-            };
-            self.models = ModelList::Loading(runner::fetch_models(config));
-            self.polling_needed = true;
+        let load = match self.lists.get(id) {
+            None | Some(ModelList::Failed(_)) => true,
+            Some(ModelList::Loaded(_)) => again,
+            Some(ModelList::Loading(_)) => false,
+        };
+        if !load || !self.has_key(&provider) {
+            return;
         }
+        let key = self
+            .setup
+            .keys
+            .load(&provider)
+            .ok()
+            .flatten()
+            .unwrap_or_else(|| ApiKey::new(""));
+        let config = ed_ai_client::Config::for_provider(provider, "");
+        self.lists.insert(
+            id.to_owned(),
+            ModelList::Loading(runner::fetch_models(config, key)),
+        );
+        self.polling_needed = true;
     }
 
     fn show_history(&mut self, cx: &mut Context<Self>) {
@@ -401,8 +675,8 @@ impl Assistant {
         }));
     }
 
-    /// Reads what arrived from requests and the model list. Returns whether
-    /// to keep reading.
+    /// Reads what arrived from requests and model lists. Returns whether to
+    /// keep reading.
     fn poll(&mut self, cx: &mut Context<Self>) -> bool {
         let mut changed = false;
         for kind in [Kind::Excel, Kind::Word] {
@@ -427,9 +701,13 @@ impl Assistant {
                 match event {
                     RunEvent::Done(done) => {
                         slot.run = None;
+                        let (provider, model) = slot
+                            .target
+                            .take()
+                            .unwrap_or_else(|| (self.provider.clone(), String::new()));
                         let book = self.sheet.read(cx).book();
-                        if let Some(result) = slot.convo.finish(*done, book) {
-                            let model = self.model.clone().unwrap_or_default();
+                        if let Some(result) = slot.convo.finish(*done, book, &provider) {
+                            let used = settings::encode_used(&provider.id, &model);
                             let path = match kind {
                                 Kind::Excel => self.sheet_path.as_deref(),
                                 Kind::Word => None,
@@ -438,7 +716,7 @@ impl Assistant {
                                 &mut self.setup.store,
                                 &mut slot.convo,
                                 result,
-                                &model,
+                                &used,
                                 path,
                                 saved::now_ms(),
                             ) {
@@ -451,39 +729,99 @@ impl Assistant {
                 }
             }
         }
-        if let ModelList::Loading(rx) = &self.models {
-            match rx.try_recv() {
-                Ok(Ok(list)) => self.models = ModelList::Loaded(list),
-                Ok(Err(e)) => self.models = ModelList::Failed(e.to_string()),
-                Err(TryRecvError::Empty) => {}
-                Err(TryRecvError::Disconnected) => {
-                    self.models = ModelList::Failed("The model list could not be loaded.".into())
+        for list in self.lists.values_mut() {
+            if let ModelList::Loading(rx) = list {
+                match rx.try_recv() {
+                    Ok(Ok(models)) => *list = ModelList::Loaded(models),
+                    Ok(Err(e)) => *list = ModelList::Failed(e),
+                    Err(TryRecvError::Empty) => {}
+                    Err(TryRecvError::Disconnected) => {
+                        *list = ModelList::Failed(Error::ConnectionLost)
+                    }
                 }
+                changed |= !matches!(list, ModelList::Loading(_));
             }
-            changed |= !matches!(self.models, ModelList::Loading(_));
         }
         if changed {
             self.refresh(cx);
         }
         let more = self.excel.run.is_some()
             || self.word.run.is_some()
-            || matches!(self.models, ModelList::Loading(_));
+            || self
+                .lists
+                .values()
+                .any(|l| matches!(l, ModelList::Loading(_)));
         if !more {
             self.polling = false;
         }
         more
     }
 
-    fn model_name(&self) -> String {
-        let Some(id) = &self.model else {
-            return String::new();
+    fn service_state(&self, provider: &Provider) -> ServiceState {
+        if !self.has_key(provider) {
+            return ServiceState::NeedsKey;
+        }
+        match self.lists.get(&provider.id) {
+            Some(ModelList::Loading(_)) => ServiceState::Checking,
+            Some(ModelList::Loaded(_)) => ServiceState::Ready,
+            Some(ModelList::Failed(Error::NoConnection)) if provider.is_local() => {
+                ServiceState::NotRunning
+            }
+            Some(ModelList::Failed(e)) => {
+                ServiceState::Problem(settings::explain(e, provider).into())
+            }
+            // On this PC and not tried yet: whether it runs is not known.
+            None if provider.is_local() => ServiceState::Unchecked,
+            // A key is saved, or none is needed.
+            None => ServiceState::Ready,
+        }
+    }
+
+    fn detail(&self, provider: &Provider) -> ServiceDetail {
+        let (test, models) = match self.lists.get(&provider.id) {
+            None => (TestState::Idle, Models::NotLoaded),
+            Some(ModelList::Loading(_)) => (TestState::Testing, Models::Loading),
+            Some(ModelList::Failed(e)) => {
+                let text = settings::explain(e, provider);
+                (
+                    TestState::Failed(text.clone().into()),
+                    Models::Failed(text.into()),
+                )
+            }
+            Some(ModelList::Loaded(list)) => (
+                TestState::Passed(settings::connected(list, provider).into()),
+                Models::Loaded(settings::model_rows(list)),
+            ),
         };
-        match &self.models {
-            ModelList::Loaded(list) => list
-                .iter()
-                .find(|m| &m.id == id)
-                .map_or_else(|| id.clone(), |m| m.name.clone()),
-            _ => id.clone(),
+        let test = if self.has_key(provider) {
+            test
+        } else {
+            TestState::Failed(format!("Save the {} API key first.", provider.name).into())
+        };
+        // A preset's own address, not the practice mode's.
+        let preset = Provider::by_id(&provider.id)
+            .filter(|_| !provider.custom)
+            .unwrap_or_else(|| provider.clone());
+        let link = provider.key_page.clone().map(|url| {
+            let text = if preset.is_local() {
+                format!("Download {}", provider.name.trim_end_matches(" on this PC"))
+            } else {
+                "Get a key".to_owned()
+            };
+            (text.into(), url.into())
+        });
+        ServiceDetail {
+            id: provider.id.clone().into(),
+            name: provider.name.clone().into(),
+            address: provider.base_url.clone().into(),
+            custom: provider.custom,
+            key: self.keys.get(&provider.id).cloned().unwrap_or_default(),
+            key_optional: provider.key_need == KeyNeed::Optional,
+            link,
+            test,
+            models,
+            selected: settings::model_for(&self.setup.store, &provider.id).map(Into::into),
+            privacy: preset.privacy_sentence().into(),
         }
     }
 
@@ -493,7 +831,23 @@ impl Assistant {
             self.polling_needed = false;
             self.start_polling(cx);
         }
-        let model = self.model_name();
+        let model = match &self.model {
+            Some(m) => self.label(&self.provider, m),
+            None => String::new(),
+        };
+        let switch: Vec<SwitchRow> = self
+            .services
+            .iter()
+            .filter(|p| self.has_key(p))
+            .filter_map(|p| {
+                let model = settings::model_for(&self.setup.store, &p.id)?;
+                Some(SwitchRow {
+                    service: p.id.clone().into(),
+                    label: self.label(p, &model).into(),
+                    current: p.id == self.provider.id,
+                })
+            })
+            .collect();
         let offer = match self.kind {
             Kind::Excel => self
                 .offer
@@ -503,17 +857,29 @@ impl Assistant {
         };
         let mut state = self.slot().convo.view(&model);
         state.offer = offer;
+        state.switch = if switch.len() > 1 { switch } else { Vec::new() };
         let settings = SettingsState {
             notice: self.notice.clone().map(Into::into),
-            key: self.key.clone(),
-            models: match &self.models {
-                ModelList::NotLoaded => Models::NotLoaded,
-                ModelList::Loading(_) => Models::Loading,
-                ModelList::Failed(e) => Models::Failed(e.clone().into()),
-                ModelList::Loaded(list) => Models::Loaded(settings::model_rows(list)),
-            },
-            selected: self.model.clone().map(Into::into),
-            problem: self.setup.store_problem.clone().map(Into::into),
+            services: self
+                .services
+                .iter()
+                .map(|p| ServiceRow {
+                    id: p.id.clone().into(),
+                    name: p.name.clone().into(),
+                    state: self.service_state(p),
+                    in_use: p.id == self.provider.id,
+                })
+                .collect(),
+            open: self
+                .open
+                .as_deref()
+                .and_then(|id| self.service(id))
+                .map(|p| self.detail(&p)),
+            problem: self
+                .settings_error
+                .clone()
+                .or_else(|| self.setup.store_problem.clone())
+                .map(Into::into),
         };
         self.chat.update(cx, |chat, cx| {
             chat.set_state(state, cx);

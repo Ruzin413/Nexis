@@ -157,25 +157,25 @@ fn data_dir(options: &Options) -> Option<std::path::PathBuf> {
     }
 }
 
-/// Where the AI connects and keeps the key and settings. With `--fake-ai`
-/// nothing real is touched: a local server answers, and memory or
+/// Where the AI connects and keeps the keys and settings. With `--fake-ai`
+/// nothing real is touched: local fake servers answer, and memory or
 /// `--data-dir` holds the rest.
 fn ai_setup(options: &Options) -> Setup {
     let Some(fake) = options.fake_ai else {
         let path = data_dir(options).map(|d| d.join(ai::settings::STORE_FILE));
         let (store, store_problem) = ai::settings::open_store_at(path);
         return Setup {
-            endpoint: ed_ai_client::DEFAULT_ENDPOINT.to_owned(),
             keys: Box::new(SystemKeys),
             store,
             store_problem,
+            addresses: Vec::new(),
         };
     };
     let server = ai::fake::start(std::time::Duration::from_millis(150));
-    let (endpoint, store_problem) = match server {
-        Ok(server) => (server.endpoint, None),
+    let (base, store_problem) = match server {
+        Ok(server) => (server.base, None),
         Err(e) => (
-            "http://127.0.0.1:9/api/v1/chat/completions".to_owned(),
+            "http://127.0.0.1:9/api/v1".to_owned(),
             Some(format!("The fake server did not start: {e}")),
         ),
     };
@@ -192,16 +192,46 @@ fn ai_setup(options: &Options) -> Setup {
     };
     let keys = match fake {
         FakeAi::Ready => {
-            let _ = ai::settings::set_model(&mut store, "fake/careful");
-            MemoryKeys::with(ed_ai_client::ApiKey::new("fake-key"))
+            let _ = ai::settings::set_model_for(&mut store, "openrouter", "fake/careful", None);
+            let keys = MemoryKeys::with(&[
+                ("openrouter-api-key", "fake-key"),
+                ("anthropic-api-key", "fake-key"),
+            ]);
+            // A service of the user's own on this PC, whose list says
+            // nothing about tools. The fake server's port changes each run.
+            let custom = base.replace("/api/v1", "/custom/v1");
+            let office = ai::settings::custom_services(&store)
+                .into_iter()
+                .find(|p| p.name == "Office server");
+            let _ = match office {
+                Some(p) => ai::settings::edit_custom(&mut store, &keys, &p.id, &p.name, &custom)
+                    .map(|_| ()),
+                None => {
+                    ai::settings::add_custom(&mut store, "Office server", &custom, 1).map(|_| ())
+                }
+            };
+            keys
         }
         FakeAi::Empty => MemoryKeys::default(),
     };
+    // Every preset that talks to a server goes to the fake one, except
+    // Ollama, which shows a service on this PC that is not running.
+    let addresses = ed_ai_client::PRESET_IDS
+        .iter()
+        .map(|&id| {
+            let address = if id == "ollama" {
+                "http://127.0.0.1:9/v1".to_owned()
+            } else {
+                base.clone()
+            };
+            (id.to_owned(), address)
+        })
+        .collect();
     Setup {
-        endpoint,
         keys: Box::new(keys),
         store,
         store_problem,
+        addresses,
     }
 }
 
@@ -211,6 +241,7 @@ fn run_shell(doc: Doc, options: Options) {
     let file_setup = files::Setup::open(data_dir(&options).as_deref());
     let open = options.open.clone();
     let ask = options.ask.clone();
+    let ai_settings = options.ai_settings;
     let kind = match options.start {
         Start::Word => Some(Kind::Word),
         Start::Excel => Some(Kind::Excel),
@@ -339,6 +370,10 @@ fn run_shell(doc: Doc, options: Options) {
                 if let Some(text) = &ask {
                     let chat = shell.read(cx).chat();
                     chat.update(cx, |chat, cx| chat.send(text, cx));
+                }
+                if ai_settings {
+                    let chat = shell.read(cx).chat();
+                    chat.update(cx, |chat, cx| chat.open_settings(window, cx));
                 }
                 shell
             })

@@ -6,7 +6,7 @@ use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 
-use ed_ai_client::{ApiKey, Config, Error};
+use ed_ai_client::{ApiKey, Config, Error, Provider};
 use ed_ai_tools::{
     Request, SYSTEM_PROMPT, Selection, Session, SessionEvent, describe_call, request_text,
 };
@@ -25,10 +25,7 @@ struct FakeServer {
 /// Answers each request with the next scripted stream of chunks.
 fn serve(script: Vec<Vec<Value>>) -> FakeServer {
     let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
-    let endpoint = format!(
-        "http://{}/api/v1/chat/completions",
-        listener.local_addr().unwrap()
-    );
+    let endpoint = format!("http://{}/api/v1", listener.local_addr().unwrap());
     let bodies = Arc::new(Mutex::new(Vec::new()));
     let recorded = Arc::clone(&bodies);
     let handle = thread::spawn(move || {
@@ -173,7 +170,10 @@ fn builds_a_budget_sheet_as_suggestions() {
     ];
     let server = serve(script);
     let config = Config {
-        endpoint: server.endpoint.clone(),
+        provider: Provider {
+            base_url: server.endpoint.clone(),
+            ..Provider::openrouter()
+        },
         ..Config::new("test/model")
     };
 

@@ -5,8 +5,10 @@
 //! caller returns at once and the thread closes the connection as soon as
 //! its current read ends. Closing the connection is what stops generation
 //! (and billing) at providers that support it.
+//!
+//! The loop, cancelling, errors and usage are shared; [`crate::openai`] and
+//! [`crate::anthropic`] know their request and stream formats.
 
-use std::collections::HashMap;
 use std::io::Read;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -16,11 +18,13 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::config::{Config, EndpointKind, check_endpoint};
+use crate::config::{Config, check_endpoint};
 use crate::error::{Error, map_status, redact};
 use crate::key::ApiKey;
+use crate::provider::{Format, KeyHeader, KeyNeed, Listing};
 use crate::sse::SseParser;
-use crate::types::{FunctionCall, Message, ToolCall, ToolDefinition, ToolExecutor, Usage};
+use crate::types::{Message, ToolCall, ToolDefinition, ToolExecutor, Usage};
+use crate::{anthropic, openai};
 
 const MAX_ERROR_BODY: usize = 64 * 1024;
 const MAX_STREAM_BYTES: usize = 64 * 1024 * 1024;
@@ -30,6 +34,8 @@ const READ_CHUNK: usize = 8192;
 const POLL: Duration = Duration::from_millis(25);
 /// Chunks in flight between the request thread and the caller.
 const CHANNEL_DEPTH: usize = 64;
+/// Pages of a paged model list read at most.
+const MAX_MODEL_PAGES: usize = 20;
 
 /// Something that happened while streaming a response.
 #[derive(Debug, Clone, PartialEq)]
@@ -51,22 +57,44 @@ pub struct RunSummary {
     pub tool_rounds: u32,
 }
 
-/// A model that supports tool calling.
+/// A model in a service's list. Every field but the id is optional, because
+/// services say different amounts about their models.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ModelInfo {
     pub id: String,
     pub name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context_length: Option<u64>,
-    /// US dollars per prompt token, when the server says.
+    /// US dollars per prompt token, when the service says.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prompt_price: Option<f64>,
-    /// US dollars per completion token, when the server says.
+    /// US dollars per completion token, when the service says.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub completion_price: Option<f64>,
+    /// Whether the model can use tools, when the service says.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tools: Option<bool>,
+    /// The longest answer the model can give, in tokens, when the service
+    /// says.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_output: Option<u64>,
 }
 
 impl ModelInfo {
+    /// A model known only by its id.
+    pub fn bare(id: impl Into<String>) -> Self {
+        let id = id.into();
+        Self {
+            name: id.clone(),
+            id,
+            context_length: None,
+            prompt_price: None,
+            completion_price: None,
+            tools: None,
+            max_output: None,
+        }
+    }
+
     /// True when both prices are known to be zero, or OpenRouter marks the
     /// model as a free variant.
     pub fn is_free(&self) -> bool {
@@ -75,65 +103,7 @@ impl ModelInfo {
     }
 }
 
-#[derive(Serialize)]
-struct ChatRequest<'a> {
-    model: &'a str,
-    messages: &'a [Message],
-    #[serde(skip_serializing_if = "slice_is_empty")]
-    tools: &'a [ToolDefinition],
-    stream: bool,
-    /// OpenRouter's routing extension; never sent elsewhere.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    provider: Option<ProviderRouting>,
-    /// OpenAI-style servers report usage in a stream only when asked.
-    /// OpenRouter always reports it.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    stream_options: Option<StreamOptions>,
-}
-
-fn slice_is_empty<T>(items: &[T]) -> bool {
-    items.is_empty()
-}
-
-#[derive(Serialize)]
-struct ProviderRouting {
-    require_parameters: bool,
-    data_collection: &'static str,
-}
-
-#[derive(Serialize)]
-struct StreamOptions {
-    include_usage: bool,
-}
-
-fn request_body(
-    config: &Config,
-    kind: EndpointKind,
-    messages: &[Message],
-    tools: &[ToolDefinition],
-) -> Result<String, Error> {
-    let openrouter = kind == EndpointKind::OpenRouter;
-    let request = ChatRequest {
-        model: config.model.trim(),
-        messages,
-        tools,
-        stream: true,
-        provider: openrouter.then_some(ProviderRouting {
-            require_parameters: true,
-            data_collection: if config.deny_data_collection {
-                "deny"
-            } else {
-                "allow"
-            },
-        }),
-        stream_options: (!openrouter).then_some(StreamOptions {
-            include_usage: true,
-        }),
-    };
-    serde_json::to_string(&request).map_err(|_| Error::Config {
-        message: "Could not encode the request.".to_owned(),
-    })
-}
+pub(crate) type Headers = Vec<(&'static str, ureq::http::HeaderValue)>;
 
 fn build_agent(config: &Config) -> ureq::Agent {
     // No overall deadline: a long answer that keeps arriving is healthy.
@@ -179,11 +149,9 @@ pub fn run(
             message: "No model is selected. Choose a model in Settings first.".to_owned(),
         });
     }
-    if key.is_empty() {
-        return Err(Error::BadKey);
-    }
-    let kind = check_endpoint(&config.endpoint)?;
-    let authorization = authorization_header(key)?;
+    check_endpoint(&config.provider.base_url)?;
+    let headers = request_headers(config, key)?;
+    let url = config.provider.chat_url();
 
     let agent = build_agent(config);
     let mut total_usage = Usage::default();
@@ -194,17 +162,34 @@ pub fn run(
             return Err(Error::Cancelled);
         }
 
-        let body = request_body(config, kind, messages, tools)?;
+        let (body, stream): (String, Box<dyn Stream>) = match config.provider.format {
+            Format::OpenAi => (
+                openai::request_body(config, messages, tools)?,
+                Box::new(openai::RoundState::new(tool_rounds)),
+            ),
+            Format::Anthropic => (
+                anthropic::request_body(config, messages, tools)?,
+                Box::new(anthropic::Answer::new(tool_rounds)),
+            ),
+        };
         let round = chat(
             &agent,
             config,
-            &authorization,
+            &url,
+            &headers,
             body,
+            stream,
             key.expose_secret(),
-            tool_rounds,
             on_event,
             cancel,
-        )?;
+        )
+        .map_err(|error| {
+            if tools.is_empty() {
+                error
+            } else {
+                tools_refused(error)
+            }
+        })?;
         total_usage.add(&round.usage);
         on_event(Event::Usage(round.usage));
 
@@ -253,6 +238,23 @@ pub fn run(
     }
 }
 
+/// A request that offered tools and was rejected because of them: services
+/// say so in their own words, which mention tools or functions.
+fn tools_refused(error: Error) -> Error {
+    let message = match &error {
+        Error::BadRequest { message, .. } | Error::NotFound { message } => message,
+        _ => return error,
+    };
+    let lower = message.to_lowercase();
+    if lower.contains("tool") || lower.contains("function") {
+        Error::ToolsRefused {
+            message: message.clone(),
+        }
+    } else {
+        error
+    }
+}
+
 fn push_not_run(messages: &mut Vec<Message>, calls: &[ToolCall], note: &str) {
     let content = serde_json::json!({ "error": note }).to_string();
     for call in calls {
@@ -260,15 +262,52 @@ fn push_not_run(messages: &mut Vec<Message>, calls: &[ToolCall], note: &str) {
     }
 }
 
-fn authorization_header(key: &ApiKey) -> Result<ureq::http::HeaderValue, Error> {
-    let mut value = ureq::http::HeaderValue::from_str(&format!("Bearer {}", key.expose_secret()))
-        .map_err(|_| Error::Config {
+/// The version of Anthropic's API the requests are written for.
+pub(crate) const ANTHROPIC_VERSION: &str = "2026-10-21";
+
+/// The key and format headers for the service. The key is sent only where
+/// the service takes one, and only to the host it was saved for.
+pub(crate) fn request_headers(config: &Config, key: &ApiKey) -> Result<Headers, Error> {
+    let provider = &config.provider;
+    let mut headers = Headers::new();
+    if provider.format == Format::Anthropic {
+        headers.push((
+            "anthropic-version",
+            ureq::http::HeaderValue::from_static(ANTHROPIC_VERSION),
+        ));
+    }
+    let send_key = match provider.key_need {
+        KeyNeed::None => false,
+        KeyNeed::Optional => !key.is_empty(),
+        KeyNeed::Required if key.is_empty() => return Err(Error::MissingKey),
+        KeyNeed::Required => true,
+    };
+    if !send_key {
+        return Ok(headers);
+    }
+    let host = provider.host().ok_or_else(|| Error::Config {
+        message: "The service address is not valid.".to_owned(),
+    })?;
+    if let Some(key_host) = key.host()
+        && key_host != host
+    {
+        return Err(Error::KeyForOtherHost {
+            key_host: key_host.to_owned(),
+            host,
+        });
+    }
+    let (name, text) = match provider.key_header {
+        KeyHeader::Bearer => ("Authorization", format!("Bearer {}", key.expose_secret())),
+        KeyHeader::XApiKey => ("x-api-key", key.expose_secret().to_owned()),
+    };
+    let mut value = ureq::http::HeaderValue::from_str(&text).map_err(|_| Error::Config {
         message:
             "The API key contains characters that are not allowed. Enter it again in Settings."
                 .to_owned(),
     })?;
     value.set_sensitive(true);
-    Ok(value)
+    headers.push((name, value));
+    Ok(headers)
 }
 
 fn run_tool_call(call: &ToolCall, executor: &mut dyn ToolExecutor) -> String {
@@ -324,18 +363,18 @@ struct Connection {
 fn start_request(
     agent: &ureq::Agent,
     url: &str,
-    authorization: Option<&ureq::http::HeaderValue>,
+    headers: &Headers,
     method: Method,
 ) -> Result<Connection, Error> {
     let (tx, rx) = mpsc::sync_channel(CHANNEL_DEPTH);
     let stop = Arc::new(AtomicBool::new(false));
     let agent = agent.clone();
     let url = url.to_owned();
-    let authorization = authorization.cloned();
+    let headers = headers.clone();
     let thread_stop = Arc::clone(&stop);
     std::thread::Builder::new()
         .name("ai-request".to_owned())
-        .spawn(move || request_thread(agent, url, authorization, method, thread_stop, tx))
+        .spawn(move || request_thread(agent, url, headers, method, thread_stop, tx))
         .map_err(|_| Error::Config {
             message: "Could not start the network task.".to_owned(),
         })?;
@@ -348,7 +387,7 @@ fn start_request(
 fn request_thread(
     agent: ureq::Agent,
     url: String,
-    authorization: Option<ureq::http::HeaderValue>,
+    headers: Headers,
     method: Method,
     stop: Arc<AtomicBool>,
     tx: SyncSender<Wire>,
@@ -356,8 +395,8 @@ fn request_thread(
     let result = match method {
         Method::Get => {
             let mut request = agent.get(&url).header("Accept", "application/json");
-            if let Some(value) = authorization {
-                request = request.header("Authorization", value);
+            for (name, value) in headers {
+                request = request.header(name, value);
             }
             request.call()
         }
@@ -366,8 +405,8 @@ fn request_thread(
                 .post(&url)
                 .header("Content-Type", "application/json")
                 .header("Accept", "text/event-stream");
-            if let Some(value) = authorization {
-                request = request.header("Authorization", value);
+            for (name, value) in headers {
+                request = request.header(name, value);
             }
             request.send(body.as_str())
         }
@@ -495,30 +534,49 @@ fn status_error(
 // ---------------------------------------------------------------------------
 // One chat request
 
-struct Round {
-    text: String,
-    tool_calls: Vec<ToolCall>,
-    usage: Usage,
+/// One model response: its text, the tools it asked for, and usage.
+pub(crate) struct Round {
+    pub text: String,
+    pub tool_calls: Vec<ToolCall>,
+    pub usage: Usage,
+}
+
+/// Reads one streamed answer in a service's format.
+pub(crate) trait Stream {
+    /// One event's data.
+    fn event(
+        &mut self,
+        data: &str,
+        key: &str,
+        on_event: &mut dyn FnMut(Event),
+    ) -> Result<(), Error>;
+    /// A whole JSON answer, from a server that did not stream.
+    fn whole_response(
+        &mut self,
+        body: &[u8],
+        key: &str,
+        on_event: &mut dyn FnMut(Event),
+    ) -> Result<(), Error>;
+    fn saw_event(&self) -> bool;
+    /// The answer said it was complete, so a closed connection is its end.
+    fn complete(&self) -> bool;
+    fn finish(self: Box<Self>) -> Round;
 }
 
 #[allow(clippy::too_many_arguments)]
 fn chat(
     agent: &ureq::Agent,
     config: &Config,
-    authorization: &ureq::http::HeaderValue,
+    url: &str,
+    headers: &Headers,
     body: String,
+    mut state: Box<dyn Stream>,
     key: &str,
-    round: u32,
     on_event: &mut dyn FnMut(Event),
     cancel: &AtomicBool,
 ) -> Result<Round, Error> {
     let idle = config.idle_timeout;
-    let connection = start_request(
-        agent,
-        config.endpoint.trim(),
-        Some(authorization),
-        Method::Post(body),
-    )?;
+    let connection = start_request(agent, url, headers, Method::Post(body))?;
     let (status, retry_after, json) = connection.head(Some(cancel), idle)?;
     if status != 200 {
         return Err(status_error(
@@ -530,12 +588,11 @@ fn chat(
             key,
         ));
     }
-    let mut state = RoundState::new(round);
     if json {
         // A server that ignored `stream`, or an error sent with status 200.
         let body = connection.body(Some(cancel), idle, MAX_JSON_BODY, false)?;
         state.whole_response(&body, key, on_event)?;
-        return state.finish();
+        return Ok(state.finish());
     }
 
     let mut parser = SseParser::new();
@@ -552,7 +609,7 @@ fn chat(
         if received > MAX_STREAM_BYTES {
             return Err(Error::TooLarge);
         }
-        if !state.saw_event && start.len() < MAX_ERROR_BODY {
+        if !state.saw_event() && start.len() < MAX_ERROR_BODY {
             let room = MAX_ERROR_BODY - start.len();
             start.extend_from_slice(&bytes[..bytes.len().min(room)]);
         }
@@ -563,7 +620,6 @@ fn chat(
             state.event(&data, key, on_event)?;
         }
         if parser.is_done() {
-            state.done = true;
             break;
         }
     }
@@ -573,7 +629,7 @@ fn chat(
         }
     }
 
-    if !state.saw_event {
+    if !state.saw_event() {
         if let Some(error) = error_from_json_body(&start, key) {
             return Err(error);
         }
@@ -581,95 +637,23 @@ fn chat(
             message: "The server returned an empty response.".to_owned(),
         });
     }
-    if !state.done && state.finish_reason.is_none() {
+    if !parser.is_done() && !state.complete() {
         // The connection closed in the middle of the answer.
         return Err(Error::ConnectionLost);
     }
-    state.finish()
+    Ok(state.finish())
 }
 
-#[derive(Debug, Deserialize)]
-struct StreamChunk {
-    #[serde(default)]
-    choices: Option<Vec<StreamChoice>>,
-    #[serde(default)]
-    usage: Option<UsageWire>,
-    #[serde(default)]
-    error: Option<ApiError>,
-}
-
-#[derive(Debug, Deserialize)]
-struct StreamChoice {
-    #[serde(default)]
-    delta: Option<StreamDelta>,
-    /// Non-streamed responses carry `message` instead of `delta`.
-    #[serde(default)]
-    message: Option<StreamDelta>,
-    #[serde(default)]
-    finish_reason: Option<String>,
-    #[serde(default)]
-    error: Option<ApiError>,
-}
-
-#[derive(Debug, Deserialize)]
-struct StreamDelta {
-    #[serde(default)]
-    content: Option<String>,
-    #[serde(default)]
-    tool_calls: Option<Vec<ToolCallDelta>>,
-}
-
-#[derive(Debug, Deserialize)]
-struct ToolCallDelta {
-    #[serde(default)]
-    index: Option<usize>,
-    #[serde(default)]
-    id: Option<String>,
-    #[serde(default)]
-    function: Option<FunctionDelta>,
-}
-
-#[derive(Debug, Deserialize)]
-struct FunctionDelta {
-    #[serde(default)]
-    name: Option<String>,
-    #[serde(default, deserialize_with = "de_arguments")]
-    arguments: Option<String>,
-}
-
+/// An error object, as both formats send it: OpenAI's has a `code`,
+/// Anthropic's a `type`.
 #[derive(Debug, Clone, Deserialize)]
-struct ApiError {
+pub(crate) struct ApiError {
     #[serde(default, deserialize_with = "de_opt_u16")]
     code: Option<u16>,
+    #[serde(default, rename = "type")]
+    kind: Option<String>,
     #[serde(default)]
     message: Option<String>,
-}
-
-#[derive(Debug, Default, Deserialize)]
-struct UsageWire {
-    #[serde(default)]
-    prompt_tokens: Option<u64>,
-    #[serde(default)]
-    completion_tokens: Option<u64>,
-    #[serde(default)]
-    total_tokens: Option<u64>,
-    #[serde(default, deserialize_with = "de_opt_f64")]
-    cost: Option<f64>,
-}
-
-impl UsageWire {
-    fn into_usage(self) -> Usage {
-        let prompt_tokens = self.prompt_tokens.unwrap_or(0);
-        let completion_tokens = self.completion_tokens.unwrap_or(0);
-        Usage {
-            prompt_tokens,
-            completion_tokens,
-            total_tokens: self
-                .total_tokens
-                .unwrap_or(prompt_tokens.saturating_add(completion_tokens)),
-            cost: self.cost.filter(|cost| cost.is_finite()).unwrap_or(0.0),
-        }
-    }
 }
 
 fn de_opt_u16<'de, D>(deserializer: D) -> Result<Option<u16>, D::Error>
@@ -684,243 +668,29 @@ where
     })
 }
 
-fn de_opt_f64<'de, D>(deserializer: D) -> Result<Option<f64>, D::Error>
-where
-    D: serde::Deserializer<'de>,
-{
-    let value = Option::<Value>::deserialize(deserializer)?;
-    Ok(match value {
-        Some(Value::Number(number)) => number.as_f64(),
-        Some(Value::String(text)) => text.trim().parse::<f64>().ok(),
-        _ => None,
+/// The HTTP status an error type stands for.
+fn status_of_kind(kind: &str) -> Option<u16> {
+    Some(match kind {
+        "invalid_request_error" => 400,
+        "authentication_error" => 401,
+        "billing_error" => 402,
+        "permission_error" => 403,
+        "not_found_error" => 404,
+        "request_too_large" => 413,
+        "rate_limit_error" => 429,
+        "api_error" => 500,
+        "timeout_error" => 504,
+        "overloaded_error" => 529,
+        _ => return None,
     })
 }
 
-/// Arguments are a JSON string, but some servers send the object itself.
-fn de_arguments<'de, D>(deserializer: D) -> Result<Option<String>, D::Error>
-where
-    D: serde::Deserializer<'de>,
-{
-    let value = Option::<Value>::deserialize(deserializer)?;
-    Ok(match value {
-        None | Some(Value::Null) => None,
-        Some(Value::String(text)) => Some(text),
-        Some(other) => Some(other.to_string()),
-    })
-}
-
-/// Tool calls as their pieces arrive.
-///
-/// Pieces are matched by `index`. Some servers repeat an index for a second
-/// call or leave it out, so a new `id` at a used index starts a new call, and
-/// a piece without an index goes to the call with its id, or else to the
-/// latest call.
-#[derive(Default)]
-struct ToolCalls {
-    parts: Vec<ToolCallBuilder>,
-    by_index: HashMap<usize, usize>,
-}
-
-#[derive(Default)]
-struct ToolCallBuilder {
-    id: String,
-    name: String,
-    arguments: String,
-}
-
-impl ToolCalls {
-    fn add(&mut self, delta: ToolCallDelta) {
-        let id = delta.id.filter(|id| !id.is_empty());
-        let slot = match delta.index {
-            Some(index) => match self.by_index.get(&index) {
-                Some(&slot)
-                    if id.as_ref().is_none_or(|id| {
-                        self.parts[slot].id.is_empty() || self.parts[slot].id == *id
-                    }) =>
-                {
-                    slot
-                }
-                _ => {
-                    let slot = self.new_part();
-                    self.by_index.insert(index, slot);
-                    slot
-                }
-            },
-            None => match &id {
-                Some(id) => match self.parts.iter().position(|part| part.id == *id) {
-                    Some(slot) => slot,
-                    None => self.new_part(),
-                },
-                None => match self.parts.len() {
-                    0 => self.new_part(),
-                    n => n - 1,
-                },
-            },
-        };
-        let part = &mut self.parts[slot];
-        if let Some(id) = id {
-            part.id = id;
-        }
-        if let Some(function) = delta.function {
-            if let Some(name) = function.name.filter(|name| !name.is_empty()) {
-                // Usually sent once; some servers repeat it with every piece.
-                if part.name != name {
-                    part.name.push_str(&name);
-                }
-            }
-            if let Some(arguments) = function.arguments {
-                part.arguments.push_str(&arguments);
-            }
-        }
-    }
-
-    fn new_part(&mut self) -> usize {
-        self.parts.push(ToolCallBuilder::default());
-        self.parts.len() - 1
-    }
-
-    fn finish(self, round: u32) -> Vec<ToolCall> {
-        self.parts
-            .into_iter()
-            .enumerate()
-            .map(|(n, part)| ToolCall {
-                id: if part.id.is_empty() {
-                    format!("call_r{round}_{n}")
-                } else {
-                    part.id
-                },
-                kind: "function".to_owned(),
-                function: FunctionCall {
-                    name: part.name,
-                    // A tool without parameters may get no arguments at all.
-                    arguments: if part.arguments.trim().is_empty() {
-                        "{}".to_owned()
-                    } else {
-                        part.arguments
-                    },
-                },
-            })
-            .collect()
-    }
-}
-
-struct RoundState {
-    round: u32,
-    text: String,
-    tool_calls: ToolCalls,
-    usage: Usage,
-    saw_event: bool,
-    done: bool,
-    finish_reason: Option<String>,
-}
-
-impl RoundState {
-    fn new(round: u32) -> Self {
-        Self {
-            round,
-            text: String::new(),
-            tool_calls: ToolCalls::default(),
-            usage: Usage::default(),
-            saw_event: false,
-            done: false,
-            finish_reason: None,
-        }
-    }
-
-    fn event(
-        &mut self,
-        data: &str,
-        key: &str,
-        on_event: &mut dyn FnMut(Event),
-    ) -> Result<(), Error> {
-        self.saw_event = true;
-        let chunk: StreamChunk =
-            serde_json::from_str(data).map_err(|_| Error::InvalidResponse {
-                message: "The server sent a stream chunk that was not valid JSON.".to_owned(),
-            })?;
-        self.chunk(chunk, key, on_event)
-    }
-
-    fn chunk(
-        &mut self,
-        chunk: StreamChunk,
-        key: &str,
-        on_event: &mut dyn FnMut(Event),
-    ) -> Result<(), Error> {
-        if let Some(error) = chunk.error {
-            return Err(map_stream_error(error, key));
-        }
-        if let Some(usage) = chunk.usage {
-            self.usage = usage.into_usage();
-        }
-        let Some(choice) = chunk.choices.and_then(|choices| choices.into_iter().next()) else {
-            return Ok(());
-        };
-        if let Some(error) = choice.error {
-            return Err(map_stream_error(error, key));
-        }
-        if let Some(reason) = choice.finish_reason {
-            if reason == "error" {
-                return Err(Error::StreamError {
-                    message: "the model provider stopped responding.".to_owned(),
-                });
-            }
-            self.finish_reason = Some(reason);
-        }
-        let Some(delta) = choice.delta.or(choice.message) else {
-            return Ok(());
-        };
-        if let Some(content) = delta.content
-            && !content.is_empty()
-        {
-            self.text.push_str(&content);
-            on_event(Event::Text(content));
-        }
-        for call in delta.tool_calls.into_iter().flatten() {
-            self.tool_calls.add(call);
-        }
-        Ok(())
-    }
-
-    fn whole_response(
-        &mut self,
-        body: &[u8],
-        key: &str,
-        on_event: &mut dyn FnMut(Event),
-    ) -> Result<(), Error> {
-        let chunk: StreamChunk =
-            serde_json::from_slice(body).map_err(|_| Error::InvalidResponse {
-                message: "The server sent a response that could not be read.".to_owned(),
-            })?;
-        let has_choice = chunk.choices.as_ref().is_some_and(|c| !c.is_empty());
-        if chunk.error.is_none() && !has_choice {
-            return Err(Error::InvalidResponse {
-                message: "The server returned an empty response.".to_owned(),
-            });
-        }
-        self.saw_event = true;
-        self.done = true;
-        self.chunk(chunk, key, on_event)
-    }
-
-    fn finish(self) -> Result<Round, Error> {
-        Ok(Round {
-            text: self.text,
-            tool_calls: self.tool_calls.finish(self.round),
-            usage: self.usage,
-        })
-    }
-}
-
-fn error_from_json_body(raw: &[u8], key: &str) -> Option<Error> {
-    let value: Value = serde_json::from_slice(raw).ok()?;
-    let error: ApiError = serde_json::from_value(value.get("error")?.clone()).ok()?;
-    Some(map_stream_error(error, key))
-}
-
-fn map_stream_error(error: ApiError, key: &str) -> Error {
+pub(crate) fn map_api_error(error: ApiError, key: &str) -> Error {
     let message = error.message.unwrap_or_default();
-    match error.code {
+    match error
+        .code
+        .or_else(|| error.kind.as_deref().and_then(status_of_kind))
+    {
         Some(code) => map_status(code, None, &message, key),
         None => {
             let message = if message.trim().is_empty() {
@@ -931,6 +701,12 @@ fn map_stream_error(error: ApiError, key: &str) -> Error {
             Error::StreamError { message }
         }
     }
+}
+
+fn error_from_json_body(raw: &[u8], key: &str) -> Option<Error> {
+    let value: Value = serde_json::from_slice(raw).ok()?;
+    let error: ApiError = serde_json::from_value(value.get("error")?.clone()).ok()?;
+    Some(map_api_error(error, key))
 }
 
 fn extract_error_message(body: &str) -> String {
@@ -961,7 +737,7 @@ fn map_send_error(error: ureq::Error) -> Error {
         ureq::Error::Timeout(_) => Error::Timeout,
         ureq::Error::Io(error) => map_io_error(&error),
         ureq::Error::BadUri(_) | ureq::Error::Http(_) => Error::Config {
-            message: "The endpoint URL in Settings is not valid.".to_owned(),
+            message: "The service address is not valid.".to_owned(),
         },
         ureq::Error::StatusCode(status) => Error::Server {
             status,
@@ -984,52 +760,45 @@ fn map_io_error(error: &std::io::Error) -> Error {
 // ---------------------------------------------------------------------------
 // Models
 
-#[derive(Debug, Deserialize)]
-struct ModelsResponse {
-    #[serde(default)]
-    data: Vec<ModelWire>,
-}
-
-#[derive(Debug, Deserialize)]
-struct ModelWire {
-    id: String,
-    #[serde(default)]
-    name: Option<String>,
-    #[serde(default)]
-    context_length: Option<u64>,
-    #[serde(default)]
-    supported_parameters: Option<Vec<String>>,
-    #[serde(default)]
-    pricing: Option<PricingWire>,
-}
-
-/// OpenRouter sends prices as decimal strings, in dollars per token.
-#[derive(Debug, Deserialize)]
-struct PricingWire {
-    #[serde(default)]
-    prompt: Option<Value>,
-    #[serde(default)]
-    completion: Option<Value>,
-}
-
-fn price(value: Option<&Value>) -> Option<f64> {
-    let price = match value? {
-        Value::String(text) => text.trim().parse::<f64>().ok()?,
-        Value::Number(number) => number.as_f64()?,
-        _ => return None,
-    };
-    // OpenRouter marks routers whose price varies with -1.
-    (price.is_finite() && price >= 0.0).then_some(price)
-}
-
-/// List models that support tool calling. Endpoints that do not say which
-/// parameters a model supports have all their models listed.
-pub fn list_models(config: &Config) -> Result<Vec<ModelInfo>, Error> {
-    let kind = check_endpoint(&config.endpoint)?;
-    let url = models_url(config.endpoint.trim(), kind)?;
+/// Lists the service's models. Services that say which models can use tools
+/// have only those listed; elsewhere every chat model is, with
+/// [`ModelInfo::tools`] unknown. The key is sent as for chat requests.
+pub fn list_models(config: &Config, key: &ApiKey) -> Result<Vec<ModelInfo>, Error> {
+    check_endpoint(&config.provider.base_url)?;
+    let headers = request_headers(config, key)?;
     let agent = build_agent(config);
+    let mut url = config.provider.models_url();
+    let mut models = Vec::new();
+    for _ in 0..MAX_MODEL_PAGES {
+        let body = get_json(&agent, config, &url, &headers, key.expose_secret())?;
+        if config.provider.listing != Listing::Anthropic {
+            return openai::parse_models(&body, config.provider.listing);
+        }
+        let (page, next) = anthropic::parse_models(&body)?;
+        models.extend(page);
+        match next {
+            Some(after) if models.len() < openai::MAX_MODELS => {
+                url = format!(
+                    "{}&after_id={}",
+                    config.provider.models_url(),
+                    query_escape(&after)
+                );
+            }
+            _ => break,
+        }
+    }
+    Ok(models)
+}
+
+fn get_json(
+    agent: &ureq::Agent,
+    config: &Config,
+    url: &str,
+    headers: &Headers,
+    key: &str,
+) -> Result<Vec<u8>, Error> {
     let idle = config.idle_timeout;
-    let connection = start_request(&agent, &url, None, Method::Get)?;
+    let connection = start_request(agent, url, headers, Method::Get)?;
     let (status, retry_after, _) = connection.head(None, idle)?;
     if status != 200 {
         return Err(status_error(
@@ -1038,180 +807,127 @@ pub fn list_models(config: &Config) -> Result<Vec<ModelInfo>, Error> {
             idle,
             status,
             retry_after,
-            "",
+            key,
         ));
     }
-    let body = connection.body(None, idle, MAX_JSON_BODY, false)?;
-    let parsed: ModelsResponse =
-        serde_json::from_slice(&body).map_err(|_| Error::InvalidResponse {
-            message: "The server sent a model list that could not be read.".to_owned(),
-        })?;
-
-    Ok(parsed
-        .data
-        .into_iter()
-        .filter(|model| {
-            model
-                .supported_parameters
-                .as_ref()
-                .is_none_or(|parameters| parameters.iter().any(|parameter| parameter == "tools"))
-        })
-        .map(|model| {
-            let pricing = model.pricing.as_ref();
-            ModelInfo {
-                name: model.name.unwrap_or_else(|| model.id.clone()),
-                prompt_price: price(pricing.and_then(|p| p.prompt.as_ref())),
-                completion_price: price(pricing.and_then(|p| p.completion.as_ref())),
-                id: model.id,
-                context_length: model.context_length,
-            }
-        })
-        .collect())
+    connection.body(None, idle, MAX_JSON_BODY, false)
 }
 
-fn models_url(endpoint: &str, kind: EndpointKind) -> Result<String, Error> {
-    let base = endpoint
-        .trim_end_matches('/')
-        .strip_suffix("/chat/completions")
-        .ok_or_else(|| Error::Config {
-            message: "The endpoint URL in Settings must end in /chat/completions to list models."
-                .to_owned(),
-        })?;
-    Ok(match kind {
-        EndpointKind::OpenRouter => format!("{base}/models?supported_parameters=tools"),
-        EndpointKind::Other => format!("{base}/models"),
-    })
+fn query_escape(text: &str) -> String {
+    text.bytes()
+        .map(|b| match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                (b as char).to_string()
+            }
+            other => format!("%{other:02X}"),
+        })
+        .collect()
 }
 
 #[cfg(test)]
 mod tests {
-    use serde_json::json;
-
     use super::*;
+    use crate::provider::Provider;
 
-    fn delta(index: Option<usize>, id: Option<&str>, name: Option<&str>, args: &str) -> Value {
-        json!({"index": index, "id": id, "function": {"name": name, "arguments": args}})
+    fn config(id: &str) -> Config {
+        Config::for_provider(Provider::by_id(id).unwrap(), "m")
     }
 
-    fn assemble(deltas: &[Value]) -> Vec<(String, String, String)> {
-        let mut calls = ToolCalls::default();
-        for d in deltas {
-            calls.add(serde_json::from_value(d.clone()).unwrap());
-        }
-        calls
-            .finish(0)
-            .into_iter()
-            .map(|c| (c.id, c.function.name, c.function.arguments))
-            .collect()
-    }
-
-    fn call(id: &str, name: &str, args: &str) -> (String, String, String) {
-        (id.to_owned(), name.to_owned(), args.to_owned())
+    fn header_names(headers: &Headers) -> Vec<&str> {
+        headers.iter().map(|(name, _)| *name).collect()
     }
 
     #[test]
-    fn tool_calls_interleaved_by_index() {
-        let got = assemble(&[
-            delta(Some(0), Some("a"), Some("f"), "{\"x\":"),
-            delta(Some(1), Some("b"), Some("g"), "{\"y\":"),
-            delta(Some(1), None, None, "2}"),
-            delta(Some(0), None, None, "1}"),
-        ]);
+    fn key_headers_follow_the_service() {
+        let key = ApiKey::new("sk-abc");
+        let openai = request_headers(&config("openai"), &key).unwrap();
+        assert_eq!(header_names(&openai), ["Authorization"]);
+        assert!(openai[0].1.is_sensitive());
+        assert_eq!(openai[0].1.to_str().unwrap(), "Bearer sk-abc");
+
+        let anthropic = request_headers(&config("anthropic"), &key).unwrap();
+        assert_eq!(header_names(&anthropic), ["anthropic-version", "x-api-key"]);
+        assert_eq!(anthropic[0].1.to_str().unwrap(), "2026-10-21");
+        assert_eq!(anthropic[1].1.to_str().unwrap(), "sk-abc");
+        assert!(anthropic[1].1.is_sensitive());
+
+        assert!(request_headers(&config("ollama"), &key).unwrap().is_empty());
+        let lmstudio = config("lmstudio");
+        assert!(
+            request_headers(&lmstudio, &ApiKey::new(""))
+                .unwrap()
+                .is_empty()
+        );
         assert_eq!(
-            got,
-            [call("a", "f", "{\"x\":1}"), call("b", "g", "{\"y\":2}")]
+            header_names(&request_headers(&lmstudio, &key).unwrap()),
+            ["Authorization"]
+        );
+        assert_eq!(
+            request_headers(&config("openai"), &ApiKey::new("")).unwrap_err(),
+            Error::MissingKey
         );
     }
 
     #[test]
-    fn tool_calls_index_starting_above_zero_and_repeated_name() {
-        let got = assemble(&[
-            delta(Some(3), Some("a"), Some("f"), "{\"x\""),
-            delta(Some(3), Some("a"), Some("f"), ":1}"),
-        ]);
-        assert_eq!(got, [call("a", "f", "{\"x\":1}")]);
-    }
-
-    #[test]
-    fn tool_calls_same_index_new_id_is_a_new_call() {
-        let got = assemble(&[
-            delta(Some(0), Some("a"), Some("f"), "{}"),
-            delta(Some(0), Some("b"), Some("g"), "{\"k\":"),
-            delta(Some(0), None, None, "1}"),
-        ]);
-        assert_eq!(got, [call("a", "f", "{}"), call("b", "g", "{\"k\":1}")]);
-    }
-
-    #[test]
-    fn tool_calls_without_index_or_id_or_arguments() {
-        let got = assemble(&[
-            delta(None, Some("a"), Some("f"), "{\"x\":"),
-            delta(None, None, None, "1}"),
-            delta(None, Some("b"), Some("g"), ""),
-            json!({"function": {"name": "h", "arguments": {"z": 1}}, "index": 5}),
-        ]);
+    fn a_key_is_never_sent_to_another_host() {
+        let key = ApiKey::for_host("sk-secret", "api.openai.com");
+        assert!(request_headers(&config("openai"), &key).is_ok());
+        let error = request_headers(&config("deepseek"), &key).unwrap_err();
         assert_eq!(
-            got,
-            [
-                call("a", "f", "{\"x\":1}"),
-                call("b", "g", "{}"),
-                call("call_r0_2", "h", "{\"z\":1}"),
-            ]
+            error,
+            Error::KeyForOtherHost {
+                key_host: "api.openai.com".into(),
+                host: "api.deepseek.com".into()
+            }
         );
-    }
-
-    fn body_json(config: &Config) -> Value {
-        let kind = check_endpoint(&config.endpoint).unwrap();
-        serde_json::from_str(&request_body(config, kind, &[Message::user("hi")], &[]).unwrap())
-            .unwrap()
+        assert!(!format!("{error:?}{error}").contains("sk-secret"));
+        // A service that takes no key never gets it, wherever it was saved.
+        assert!(request_headers(&config("ollama"), &key).unwrap().is_empty());
     }
 
     #[test]
-    fn provider_object_only_for_openrouter() {
-        let mut config = Config::new("m/x");
-        let body = body_json(&config);
-        assert_eq!(
-            body["provider"],
-            json!({"require_parameters": true, "data_collection": "deny"})
-        );
-        assert!(body.get("stream_options").is_none());
-        config.deny_data_collection = false;
-        assert_eq!(body_json(&config)["provider"]["data_collection"], "allow");
-
-        config.endpoint = "https://api.example.com/v1/chat/completions".to_owned();
-        let body = body_json(&config);
-        assert!(body.get("provider").is_none());
-        assert_eq!(body["stream_options"], json!({"include_usage": true}));
-        assert!(body.get("tools").is_none());
-    }
-
-    #[test]
-    fn models_urls() {
-        assert_eq!(
-            models_url(
-                "https://openrouter.ai/api/v1/chat/completions",
-                EndpointKind::OpenRouter
-            )
-            .unwrap(),
-            "https://openrouter.ai/api/v1/models?supported_parameters=tools"
-        );
-        assert_eq!(
-            models_url(
-                "http://localhost:1234/v1/chat/completions/",
-                EndpointKind::Other
-            )
-            .unwrap(),
-            "http://localhost:1234/v1/models"
-        );
-        assert!(models_url("https://x.example/v1/complete", EndpointKind::Other).is_err());
-    }
-
-    #[test]
-    fn key_header_is_sensitive_and_bad_keys_are_refused() {
-        let value = authorization_header(&ApiKey::new("sk-or-v1-abc")).unwrap();
-        assert!(value.is_sensitive());
-        assert_eq!(value.to_str().unwrap(), "Bearer sk-or-v1-abc");
-        let error = authorization_header(&ApiKey::new("sk-or\nsecret")).unwrap_err();
+    fn bad_key_characters_are_refused_without_showing_the_key() {
+        let error = request_headers(&config("openai"), &ApiKey::new("sk-or\nsecret")).unwrap_err();
         assert!(!format!("{error:?}{error}").contains("secret"));
+    }
+
+    #[test]
+    fn tool_refusals_are_recognised() {
+        let refused = tools_refused(Error::NotFound {
+            message: "No endpoints found that support tool use.".into(),
+        });
+        assert!(matches!(refused, Error::ToolsRefused { .. }));
+        let refused = tools_refused(Error::BadRequest {
+            status: 400,
+            message: "registry.ollama.ai/library/gemma does not support tools".into(),
+        });
+        assert!(matches!(refused, Error::ToolsRefused { .. }));
+        let other = Error::BadRequest {
+            status: 400,
+            message: "context too long".into(),
+        };
+        assert_eq!(tools_refused(other.clone()), other);
+        assert_eq!(tools_refused(Error::BadKey), Error::BadKey);
+    }
+
+    #[test]
+    fn error_types_map_to_statuses() {
+        let error = |kind: &str| ApiError {
+            code: None,
+            kind: Some(kind.into()),
+            message: Some("x".into()),
+        };
+        assert_eq!(
+            map_api_error(error("overloaded_error"), ""),
+            Error::ModelUnavailable { status: 529 }
+        );
+        assert_eq!(
+            map_api_error(error("authentication_error"), ""),
+            Error::BadKey
+        );
+        assert!(matches!(
+            map_api_error(error("something_new"), ""),
+            Error::StreamError { .. }
+        ));
     }
 }

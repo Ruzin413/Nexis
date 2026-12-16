@@ -2,15 +2,18 @@
 
 use thiserror::Error;
 
+/// What went wrong, in words that do not name the service; the app adds
+/// the service's name where it helps.
 #[derive(Debug, Clone, PartialEq, Error)]
 pub enum Error {
-    #[error(
-        "The API key was rejected (401). Check or replace your OpenRouter API key in Settings."
-    )]
+    #[error("The API key was rejected (401). Check or replace the key in Settings.")]
     BadKey,
 
+    #[error("No API key is saved for this service. Enter one in Settings.")]
+    MissingKey,
+
     #[error(
-        "Your OpenRouter account is out of credit (402). Add credit to your OpenRouter account and try again."
+        "The account is out of credit or needs billing set up (402). Add credit with the service and try again."
     )]
     OutOfCredit,
 
@@ -18,19 +21,19 @@ pub enum Error {
     RateLimited { retry_after: Option<u64> },
 
     #[error(
-        "The chosen model or provider is unavailable right now ({status}). Try again, or choose a different model in Settings."
+        "The chosen model or service is unavailable right now ({status}). Try again, or choose a different model in Settings."
     )]
     ModelUnavailable { status: u16 },
 
-    #[error("Could not reach OpenRouter. Check your internet connection and try again.")]
+    #[error("Could not reach the service. Check your internet connection and try again.")]
     NoConnection,
 
     #[error(
-        "The connection to OpenRouter was interrupted. Check your internet connection and try again."
+        "The connection to the service was interrupted. Check your internet connection and try again."
     )]
     ConnectionLost,
 
-    #[error("OpenRouter took too long to respond. Try again.")]
+    #[error("The service took too long to respond. Try again.")]
     Timeout,
 
     #[error("The request was cancelled.")]
@@ -41,32 +44,42 @@ pub enum Error {
     )]
     TooManyRounds { limit: u32 },
 
-    #[error("OpenRouter rejected the request (400): {message}")]
-    BadRequest { message: String },
+    #[error(
+        "This model cannot edit files: the service refused a request that offered it tools ({message}). Choose another model in Settings."
+    )]
+    ToolsRefused { message: String },
 
-    #[error("OpenRouter refused the request (403): {message}")]
+    #[error("The service rejected the request ({status}): {message}")]
+    BadRequest { status: u16, message: String },
+
+    #[error("The service refused the request (403): {message}")]
     Forbidden { message: String },
 
-    #[error("OpenRouter could not find the requested model or resource (404): {message}")]
+    #[error("The service could not find the requested model or address (404): {message}")]
     NotFound { message: String },
 
-    #[error("OpenRouter returned an error ({status}): {message}")]
+    #[error("The service returned an error ({status}): {message}")]
     Server { status: u16, message: String },
 
-    #[error("The OpenRouter stream ended with an error: {message}")]
+    #[error("The answer stopped with an error: {message}")]
     StreamError { message: String },
 
-    #[error("OpenRouter sent an unexpected response: {message}")]
+    #[error("The service sent an unexpected response: {message}")]
     InvalidResponse { message: String },
 
     #[error("Could not use the system credential store: {message}")]
     KeyStore { message: String },
 
+    #[error(
+        "The saved key belongs to {key_host}, so it was not sent to {host}. Enter the key for this address in Settings."
+    )]
+    KeyForOtherHost { key_host: String, host: String },
+
     #[error("{message}")]
     Config { message: String },
 
     #[error(
-        "The endpoint answered with a redirect ({status}), which is not followed so the key and document text stay with the address in Settings. Enter the final address in Settings."
+        "The service answered with a redirect ({status}), which is not followed so the key and document text stay with the address in Settings. Enter the final address in Settings."
     )]
     Redirected { status: u16 },
 
@@ -77,9 +90,9 @@ pub enum Error {
 fn rate_limited_message(retry_after: Option<u64>) -> String {
     match retry_after {
         Some(seconds) => format!(
-            "OpenRouter is limiting requests right now (429). Try again in {seconds} seconds."
+            "The service is limiting requests right now (429). Try again in {seconds} seconds."
         ),
-        None => "OpenRouter is limiting requests right now (429). Wait a moment and try again."
+        None => "The service is limiting requests right now (429). Wait a moment and try again."
             .to_owned(),
     }
 }
@@ -115,14 +128,14 @@ pub(crate) fn map_status(
 ) -> Error {
     let message = redact(server_message, key);
     match status {
-        400 => Error::BadRequest { message },
+        400 | 413 | 422 => Error::BadRequest { status, message },
         401 => Error::BadKey,
         402 => Error::OutOfCredit,
         403 => Error::Forbidden { message },
         404 => Error::NotFound { message },
         408 | 504 => Error::Timeout,
         429 => Error::RateLimited { retry_after },
-        502 | 503 => Error::ModelUnavailable { status },
+        502 | 503 | 529 => Error::ModelUnavailable { status },
         other => Error::Server {
             status: other,
             message,

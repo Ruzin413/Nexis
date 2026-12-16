@@ -140,15 +140,17 @@ pub struct FunctionDefinition {
     pub parameters: serde_json::Value,
 }
 
-/// Token usage and cost reported by OpenRouter for one response or a whole run.
+/// Token usage and cost reported for one response or a whole run.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Usage {
     pub prompt_tokens: u64,
     pub completion_tokens: u64,
     pub total_tokens: u64,
-    /// Cost in credits (USD), as reported in `usage.cost`.
+    /// Cost in US dollars, as reported in `usage.cost`; 0 when not reported.
     pub cost: f64,
+    /// The service reported a cost. Most report tokens only.
+    pub cost_reported: bool,
 }
 
 impl Usage {
@@ -157,6 +159,7 @@ impl Usage {
         self.completion_tokens += other.completion_tokens;
         self.total_tokens += other.total_tokens;
         self.cost += other.cost;
+        self.cost_reported |= other.cost_reported;
     }
 }
 
