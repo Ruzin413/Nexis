@@ -581,11 +581,9 @@ impl Workbook {
             .checked_sub(1)
             .ok_or(SheetError::NoStyle(0))?;
         let id = StyleId(last as u32);
-        if self
-            .sheets
-            .iter()
-            .any(|s| s.cells.values().any(|c| c.style == id))
-        {
+        // Style 0 is the default, which a workbook without styles also has.
+        let in_use = |s: &Sheet| s.cells.values().any(|c| c.style == id);
+        if last > 0 && self.sheets.iter().any(in_use) {
             return Err(SheetError::StyleInUse(id.0));
         }
         let style = self.styles.pop().ok_or(SheetError::NoStyle(0))?;
@@ -1001,6 +999,39 @@ impl Inspect for Workbook {
             SheetTarget::Style(i) => SheetValue::Style(self.styles.get(i as usize).cloned()),
         }
     }
+
+    /// Formula results are left out: they change on every recalculation.
+    fn same(then: &SheetValue, now: &SheetValue) -> bool {
+        fn cells<'a>(
+            a: impl ExactSizeIterator<Item = (&'a CellRef, &'a Cell)>,
+            b: impl ExactSizeIterator<Item = (&'a CellRef, &'a Cell)>,
+        ) -> bool {
+            a.len() == b.len() && a.zip(b).all(|((p, a), (q, b))| p == q && same_cell(a, b))
+        }
+        match (then, now) {
+            (SheetValue::Cell(Some(a)), SheetValue::Cell(Some(b))) => same_cell(a, b),
+            (SheetValue::Sheet(Some(a)), SheetValue::Sheet(Some(b))) => {
+                a.name == b.name
+                    && a.col_widths == b.col_widths
+                    && cells(a.cells.iter(), b.cells.iter())
+            }
+            (
+                SheetValue::Band {
+                    cells: a,
+                    widths: wa,
+                },
+                SheetValue::Band {
+                    cells: b,
+                    widths: wb,
+                },
+            ) => wa == wb && cells(a.iter().map(|(p, c)| (p, c)), b.iter().map(|(p, c)| (p, c))),
+            _ => then == now,
+        }
+    }
+}
+
+fn same_cell(a: &Cell, b: &Cell) -> bool {
+    a.formula == b.formula && a.style == b.style && (a.formula.is_some() || a.value == b.value)
 }
 
 fn clone_entry((p, c): (&CellRef, &Cell)) -> (CellRef, Cell) {

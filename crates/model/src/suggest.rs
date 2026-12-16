@@ -25,6 +25,10 @@ pub trait Inspect: Document {
     /// is now. Content only moved by `op` need not be listed.
     fn targets(&self, op: &Self::Op) -> Vec<Self::Target>;
     fn read(&self, target: &Self::Target) -> Self::Value;
+    /// Whether the content is still what a suggestion was based on.
+    fn same(then: &Self::Value, now: &Self::Value) -> bool {
+        then == now
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -283,7 +287,7 @@ fn check_and_apply<D: Inspect>(
 ) -> Result<(), SuggestionError<D>> {
     for change in &p.changes {
         let found = tx.doc().read(&change.target);
-        if found != change.old {
+        if !D::same(&found, &change.old) {
             return Err(SuggestError::Conflict(Box::new(Conflict {
                 suggestion: id,
                 op: index,
@@ -373,6 +377,43 @@ mod tests {
                 change(at(1, 0), Some(num(2.0)), None),
             ]
         );
+    }
+
+    #[test]
+    fn recalculation_is_not_a_conflict_but_a_new_formula_is() {
+        let formula = |text: &str, result| Cell {
+            formula: Some(text.into()),
+            ..num(result)
+        };
+        for (now, conflicts) in [
+            (formula("A1+1", 99.0), false),
+            (formula("A1+2", 2.0), true),
+            (num(2.0), true),
+        ] {
+            let mut wb = workbook();
+            wb.sheets[0].cells.insert(at(1, 0), formula("A1+1", 2.0));
+            let mut s = Suggestions::new();
+            let ops = vec![SheetOp::set_cell(0, at(1, 0), num(7.0))];
+            let id = s.propose(&mut wb, "x", "y", ops).unwrap();
+            wb.sheets[0].cells.insert(at(1, 0), now);
+            let result = s.accept(id, &mut wb, &mut History::new());
+            assert_eq!(result.is_err(), conflicts);
+        }
+    }
+
+    #[test]
+    fn a_style_can_be_proposed_in_a_workbook_without_styles() {
+        let mut wb = workbook();
+        assert!(wb.styles.is_empty());
+        let mut s = Suggestions::new();
+        s.propose(
+            &mut wb,
+            "x",
+            "y",
+            vec![SheetOp::AddStyle(Default::default())],
+        )
+        .unwrap();
+        assert_eq!(wb, workbook());
     }
 
     #[test]
