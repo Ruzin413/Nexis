@@ -25,6 +25,7 @@ ed-store = { path = "crates/store" }
 
 gpui = "=0.3.0"
 gpui_platform = "=0.3.0"
+embed-resource = "3"
 harfrust = "0.16"
 skrifa = "0.50"
 icu_segmenter = "2.4"

@@ -565,7 +565,7 @@ impl PdfExport {
             ("Pages".to_string(), Object::Reference(pages_ref)),
         ]));
 
-        let mut info = vec![("Producer".to_string(), Object::String(b"ed-pdf".to_vec()))];
+        let mut info = vec![("Producer".to_string(), Object::String(b"Nexis".to_vec()))];
         if let Some(title) = &self.title {
             info.push(("Title".to_string(), text_string(title)));
         }

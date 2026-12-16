@@ -169,7 +169,7 @@ fn run_shell(doc: Doc, options: Options) {
             let window_options = WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 titlebar: Some(TitlebarOptions {
-                    title: Some("Editor".into()),
+                    title: Some("Nexis".into()),
                     ..Default::default()
                 }),
                 ..Default::default()
@@ -236,7 +236,7 @@ fn run_bare(doc: Doc, options: Options) {
         let window_options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             titlebar: Some(TitlebarOptions {
-                title: Some("Editor".into()),
+                title: Some("Nexis".into()),
                 ..Default::default()
             }),
             ..Default::default()

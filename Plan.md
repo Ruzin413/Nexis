@@ -1,4 +1,4 @@
-# AI-Assisted Office Editor: Project Context
+# Nexis, an AI-Assisted Office Editor: Project Context
 
 Last updated: 2026-12-16
 Status: spike in progress
@@ -28,6 +28,7 @@ and PDF files.
 | Look | Word, Excel and PowerPoint style ribbon; AI chat in a side panel like Visual Studio Code | Decided |
 | App data | SQLite: chats, settings, recent files, autosave. Documents stay normal files; API keys stay in the credential store. | Decided |
 | PowerPoint | Added 2026-12-16. Shares text formatting, undo, suggestions, file package and chat with Word and Excel. | Decided |
+| Name and logo | Nexis; files in `assets/brand`. Crates keep the `ed-` prefix. | Decided |
 | VBA macros | Skip. The AI agent replaces them. | Decided |
 | AI provider | OpenRouter: external endpoint, reached with an API key | Decided |
 | How the AI edits | Tool calling: the model requests actions, our engine carries them out | Decided |

@@ -1144,6 +1144,7 @@ dependencies = [
  "ed-store",
  "ed-text",
  "ed-ui",
+ "embed-resource",
  "gpui",
  "gpui_platform",
 ]

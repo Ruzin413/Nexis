@@ -10,11 +10,11 @@ use ed_ui::chat::ModelRow;
 /// The chosen model's id, such as `openai/gpt-4o-mini`.
 pub const MODEL: &str = "ai.model";
 
-/// `%LOCALAPPDATA%\Editor\editor.db`, or `None` when Windows does not say
+/// `%LOCALAPPDATA%\Nexis\nexis.db`, or `None` when Windows does not say
 /// where local app data goes.
 pub fn store_path() -> Option<PathBuf> {
     let base = std::env::var_os("LOCALAPPDATA").filter(|v| !v.is_empty())?;
-    Some(PathBuf::from(base).join("Editor").join("editor.db"))
+    Some(PathBuf::from(base).join("Nexis").join("nexis.db"))
 }
 
 /// Opens the store in the user's local app data folder. When that fails the

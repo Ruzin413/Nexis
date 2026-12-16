@@ -362,7 +362,7 @@ impl Chat {
                     .bg(rgb(theme::SURFACE))
                     .child(text.clone()),
             ),
-            Entry::Assistant(text) => author("Editor AI", "sparkles").child(text.clone()),
+            Entry::Assistant(text) => author("Nexis AI", "sparkles").child(text.clone()),
             Entry::Note(text) => div()
                 .text_size(px(12.))
                 .text_color(rgb(theme::MUTED))

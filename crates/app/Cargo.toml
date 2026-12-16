@@ -4,6 +4,10 @@ version.workspace = true
 edition.workspace = true
 publish.workspace = true
 
+[[bin]]
+name = "nexis"
+path = "src/main.rs"
+
 [dependencies]
 ed-ai-client.workspace = true
 ed-ai-tools.workspace = true
@@ -17,3 +21,6 @@ ed-ui.workspace = true
 gpui.workspace = true
 gpui_platform.workspace = true
 
+
+[build-dependencies]
+embed-resource.workspace = true

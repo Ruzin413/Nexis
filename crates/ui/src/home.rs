@@ -1,11 +1,11 @@
 //! Start page: asks what the user wants to work on.
 
 use gpui::{
-    App, Context, Div, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, Window, div,
+    App, Context, Div, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, Window, div, img,
     prelude::*, px, rgb,
 };
 
-use crate::icons::icon;
+use crate::icons::{LOGO, icon};
 use crate::prompt::{Prompt, Submitted};
 use crate::shell::Kind;
 use crate::theme;
@@ -168,8 +168,21 @@ impl Render for Home {
             .flex_col()
             .items_center()
             .gap_5()
-            .pt(px(96.))
+            .pt(px(48.))
             .pb_8()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .child(img(LOGO).size(px(56.)))
+                    .child(
+                        div()
+                            .text_size(px(34.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child("Nexis"),
+                    ),
+            )
             .child(
                 div()
                     .text_size(px(28.))

@@ -1,4 +1,5 @@
-//! Lucide icons (ISC licence, see `icons/LICENSE`), embedded in the program.
+//! The logo and Lucide icons (ISC licence, see `icons/LICENSE`), embedded in
+//! the program.
 
 use std::borrow::Cow;
 
@@ -6,10 +7,14 @@ use gpui::{AssetSource, Result, SharedString, Styled, Svg, px, rgb, svg};
 
 pub struct Icons;
 
+/// Asset path of the Nexis logo, for `gpui::img`.
+pub const LOGO: &str = "nexis.png";
+
 macro_rules! icons {
     ($($name:literal),* $(,)?) => {
         fn bytes(path: &str) -> Option<&'static [u8]> {
             match path {
+                LOGO => Some(include_bytes!("../../../assets/brand/nexis-192.png")),
                 $(concat!("icons/", $name, ".svg") => {
                     Some(include_bytes!(concat!("../icons/", $name, ".svg")))
                 })*

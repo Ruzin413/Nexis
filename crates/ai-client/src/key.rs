@@ -4,7 +4,7 @@ use std::fmt;
 
 use crate::error::Error;
 
-pub const KEYRING_SERVICE: &str = "ai-assisted-office-editor";
+pub const KEYRING_SERVICE: &str = "Nexis";
 pub const KEYRING_USER: &str = "openrouter-api-key";
 
 /// An OpenRouter API key. Its `Debug` output never shows the key.
