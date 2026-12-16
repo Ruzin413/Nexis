@@ -1,0 +1,530 @@
+//! Reads a package into the model: the presentation part, masters with
+//! their themes, layouts, slides and their notes.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use ed_model::doc::{Media, Theme, ThemeColor, ThemeFonts};
+use ed_model::slides::*;
+use ed_opc::{Package, Relationship, resolve_target};
+
+use crate::props::{self, Ctx, attrs, emu, parts, u32v};
+use crate::shapes;
+use crate::xml::{self, Node};
+use crate::{Error, OrigSlide, PptxFile, text};
+
+pub(crate) fn part_text<'a>(package: &'a Package, part: &str) -> Result<&'a str, Error> {
+    let bytes = package
+        .part(part)
+        .ok_or_else(|| Error::Xml(format!("{part} is missing")))?;
+    xml::utf8(bytes, part)
+}
+
+fn child<'a>(children: &'a [Node], local: &str) -> Option<&'a Node> {
+    children.iter().find(|c| c.local == local)
+}
+
+fn kids(element: &str, node: &Node) -> Vec<Node> {
+    xml::children(element, node, "").unwrap_or_default()
+}
+
+/// The target part of the relationship with this id.
+pub(crate) fn rel_target(rels: &[Relationship], source: &str, id: &str) -> Option<String> {
+    let r = rels.iter().find(|r| r.id == id && !r.external)?;
+    resolve_target(Some(source), &r.target).ok()
+}
+
+/// The target part of the first relationship of a type.
+pub(crate) fn rel_of_type(rels: &[Relationship], source: &str, suffix: &str) -> Option<String> {
+    let r = rels
+        .iter()
+        .find(|r| !r.external && r.rel_type.ends_with(suffix))?;
+    resolve_target(Some(source), &r.target).ok()
+}
+
+const THEME_SLOTS: [&str; 12] = [
+    "dk1", "lt1", "dk2", "lt2", "accent1", "accent2", "accent3", "accent4", "accent5", "accent6",
+    "hlink", "folHlink",
+];
+
+pub(crate) fn read_theme(text: &str) -> Theme {
+    let mut theme = Theme::default();
+    let Ok(tree) = xml::Tree::parse(text, 0..text.len(), "") else {
+        return theme;
+    };
+    if let Some(scheme) = tree.nodes.iter().position(|n| n.local == "clrScheme") {
+        for c in tree.children(scheme) {
+            let Some(slot) = THEME_SLOTS.iter().position(|s| *s == c.local) else {
+                continue;
+            };
+            let Some(&inner) = c.children.first() else {
+                continue;
+            };
+            let n = &tree.nodes[inner];
+            let value = match n.local.as_str() {
+                "srgbClr" => xml::attr(text, n, "val"),
+                "sysClr" => xml::attr(text, n, "lastClr"),
+                _ => None,
+            };
+            if let Some(v) = value.and_then(|v| u32::from_str_radix(&v, 16).ok()) {
+                theme.colors[slot] = v & 0xFF_FFFF;
+            }
+        }
+    }
+    if let Some(fonts) = tree.nodes.iter().position(|n| n.local == "fontScheme") {
+        for (name, major) in [("majorFont", true), ("minorFont", false)] {
+            let Some(group) = tree.nodes[fonts]
+                .children
+                .iter()
+                .copied()
+                .find(|c| tree.nodes[*c].local == name)
+            else {
+                continue;
+            };
+            let mut f = ThemeFonts::default();
+            for c in tree.children(group) {
+                let face = xml::attr(text, c, "typeface").unwrap_or_default();
+                match c.local.as_str() {
+                    "latin" => f.latin = face,
+                    "ea" => f.east_asia = face,
+                    "cs" => f.cs = face,
+                    "font" => {
+                        if let Some(script) = xml::attr(text, c, "script") {
+                            f.scripts.insert(script, face);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            if major {
+                theme.major = f;
+            } else {
+                theme.minor = f;
+            }
+        }
+    }
+    theme
+}
+
+pub(crate) fn read_color_map(element: &str) -> Option<ColorMap> {
+    let (root, _) = parts(element).ok()?;
+    let a = attrs(element, &root);
+    let get = |k: &str, d: ThemeColor| xml::get(&a, k).and_then(props::scheme_color).unwrap_or(d);
+    let d = ColorMap::default();
+    Some(ColorMap {
+        background1: get("bg1", d.background1),
+        text1: get("tx1", d.text1),
+        background2: get("bg2", d.background2),
+        text2: get("tx2", d.text2),
+    })
+}
+
+/// `p:clrMapOvr`: `None` keeps the master's mapping.
+fn read_color_override(element: &str) -> Option<ColorMap> {
+    let (_, children) = parts(element).ok()?;
+    let o = child(&children, "overrideClrMapping")?;
+    read_color_map(o.text(element))
+}
+
+pub(crate) fn read_background(element: &str, ctx: &Ctx) -> Background {
+    let Ok((_, children)) = parts(element) else {
+        return Background::Inherit;
+    };
+    if let Some(pr) = child(&children, "bgPr") {
+        let t = pr.text(element);
+        if let Ok((_, k)) = parts(t)
+            && let Some(Fill::Solid(c)) = props::fill_of(t, &k, ctx)
+        {
+            return Background::Solid(c);
+        }
+    }
+    Background::Other(Arc::from(element))
+}
+
+/// What a slide-like part (slide, layout, master) holds.
+pub(crate) struct SlideParts {
+    pub background: Background,
+    pub shapes: Vec<Shape>,
+    pub color_map: Option<ColorMap>,
+    pub name: String,
+}
+
+/// Reads `p:cSld` and the colour map override of a slide-like part.
+pub(crate) fn read_slide_like(
+    text: &str,
+    ctx: &Ctx,
+    part: &str,
+    package: &Package,
+    pres: &mut Presentation,
+) -> Result<SlideParts, Error> {
+    let root = xml::root(text, part)?;
+    let children = xml::children(text, &root, part)?;
+    let mut out = SlideParts {
+        background: Background::Inherit,
+        shapes: Vec::new(),
+        color_map: None,
+        name: String::new(),
+    };
+    if let Some(c) = child(&children, "clrMapOvr") {
+        out.color_map = read_color_override(c.text(text));
+    }
+    let Some(c_sld) = child(&children, "cSld") else {
+        return Ok(out);
+    };
+    out.name = xml::attr(text, c_sld, "name").unwrap_or_default();
+    for c in kids(text, c_sld) {
+        match c.local.as_str() {
+            "bg" => out.background = read_background(c.text(text), ctx),
+            "spTree" => {
+                for s in shape_nodes(text, &c)? {
+                    let id = pres.new_shape_id();
+                    let media_of = |rid: &str| media_key(ctx.rels, part, rid, package);
+                    let shape = shapes::read_shape(s.text(text), id, ctx, &media_of);
+                    out.shapes.push(shape);
+                }
+            }
+            _ => {}
+        }
+    }
+    for s in &out.shapes {
+        if let ShapeKind::Picture(p) = &s.kind
+            && !pres.media.contains_key(&p.media)
+            && let Some(bytes) = package.part(&p.media)
+        {
+            let content_type = package
+                .content_type(&p.media)
+                .unwrap_or("application/octet-stream")
+                .to_string();
+            pres.media.insert(
+                p.media.clone(),
+                Media {
+                    content_type,
+                    bytes: Arc::from(bytes),
+                },
+            );
+        }
+    }
+    Ok(out)
+}
+
+/// The media key (part name) a picture relationship points to, if the part
+/// exists.
+pub(crate) fn media_key(
+    rels: &[Relationship],
+    part: &str,
+    rid: &str,
+    package: &Package,
+) -> Option<String> {
+    let target = rel_target(rels, part, rid)?;
+    package.part(&target).map(|_| target)
+}
+
+/// The shape elements of a shape tree, without its own properties.
+pub(crate) fn shape_nodes(text: &str, tree: &Node) -> Result<Vec<Node>, Error> {
+    Ok(xml::children(text, tree, "")?
+        .into_iter()
+        .filter(|n| !matches!(n.local.as_str(), "nvGrpSpPr" | "grpSpPr" | "extLst"))
+        .collect())
+}
+
+struct Reader<'a> {
+    package: &'a Package,
+    pres: Presentation,
+    layouts: HashMap<String, LayoutId>,
+    masters: HashMap<String, MasterId>,
+}
+
+impl Reader<'_> {
+    fn master(&mut self, part: &str) -> Result<MasterId, Error> {
+        if let Some(id) = self.masters.get(part) {
+            return Ok(*id);
+        }
+        let text = part_text(self.package, part)?;
+        let rels = self.package.relationships(Some(part))?;
+        let theme = match rel_of_type(&rels, part, "/theme") {
+            Some(t) => read_theme(part_text(self.package, &t)?),
+            None => Theme::default(),
+        };
+        let root = xml::root(text, part)?;
+        let children = xml::children(text, &root, part)?;
+        let map = child(&children, "clrMap")
+            .and_then(|c| read_color_map(c.text(text)))
+            .unwrap_or_default();
+        let ctx = Ctx {
+            theme: &theme,
+            map,
+            rels: &rels,
+        };
+        let sp = read_slide_like(text, &ctx, part, self.package, &mut self.pres)?;
+        let mut master = Master::new(theme.clone());
+        master.name = sp.name;
+        master.background = sp.background;
+        master.shapes = sp.shapes;
+        master.color_map = map;
+        master.source = Some(Arc::from(part));
+        if let Some(styles) = child(&children, "txStyles") {
+            for s in kids(text, styles) {
+                let style = props::read_list_style(s.text(text), &ctx);
+                match s.local.as_str() {
+                    "titleStyle" => master.title_style = style,
+                    "bodyStyle" => master.body_style = style,
+                    "otherStyle" => master.other_style = style,
+                    _ => {}
+                }
+            }
+        }
+        let id = self.pres.add_master(master);
+        self.masters.insert(part.to_string(), id);
+        if let Some(list) = child(&children, "sldLayoutIdLst") {
+            for l in kids(text, list) {
+                let Some(rid) = r_id(text, &l) else {
+                    continue;
+                };
+                if let Some(target) = rel_target(&rels, part, &rid)
+                    && self.package.part(&target).is_some()
+                {
+                    self.layout(&target)?;
+                }
+            }
+        }
+        Ok(id)
+    }
+
+    fn layout(&mut self, part: &str) -> Result<LayoutId, Error> {
+        if let Some(id) = self.layouts.get(part) {
+            return Ok(*id);
+        }
+        let text = part_text(self.package, part)?;
+        let rels = self.package.relationships(Some(part))?;
+        let master_part = rel_of_type(&rels, part, "/slideMaster")
+            .ok_or_else(|| Error::Xml(format!("{part} has no master")))?;
+        let master = self.master(&master_part)?;
+        if let Some(id) = self.layouts.get(part) {
+            return Ok(*id);
+        }
+        let m = &self.pres.masters[&master];
+        let theme = m.theme.clone();
+        let root = xml::root(text, part)?;
+        let ctx = Ctx {
+            theme: &theme,
+            map: m.color_map,
+            rels: &rels,
+        };
+        let sp = read_slide_like(text, &ctx, part, self.package, &mut self.pres)?;
+        let tag = root.tag(text);
+        let a = xml::tag_attrs(tag, part)?;
+        let layout = Layout {
+            name: sp.name,
+            kind: xml::get(&a, "type").map(str::to_string),
+            master,
+            background: sp.background,
+            shapes: sp.shapes,
+            show_master_shapes: props::toggle(xml::get(&a, "showMasterSp")).unwrap_or(true),
+            color_map: sp.color_map,
+            source: Some(Arc::from(part)),
+        };
+        let id = self
+            .pres
+            .add_layout(layout)
+            .map_err(|e| Error::Model(e.to_string()))?;
+        self.layouts.insert(part.to_string(), id);
+        Ok(id)
+    }
+
+    fn slide(&mut self, part: &str) -> Result<Slide, Error> {
+        let text = part_text(self.package, part)?;
+        let rels = self.package.relationships(Some(part))?;
+        let layout_part = rel_of_type(&rels, part, "/slideLayout")
+            .ok_or_else(|| Error::Xml(format!("{part} has no layout")))?;
+        let layout = self.layout(&layout_part)?;
+        let master = &self.pres.masters[&self.pres.layouts[&layout].master];
+        let theme = master.theme.clone();
+        let map = self.pres.layouts[&layout]
+            .color_map
+            .unwrap_or(master.color_map);
+        let root = xml::root(text, part)?;
+        let a = xml::tag_attrs(root.tag(text), part)?;
+        let ctx = Ctx {
+            theme: &theme,
+            map,
+            rels: &rels,
+        };
+        let sp = read_slide_like(text, &ctx, part, self.package, &mut self.pres)?;
+        let notes = match rel_of_type(&rels, part, "/notesSlide") {
+            Some(n) if self.package.part(&n).is_some() => Some(self.notes(&n)?),
+            _ => None,
+        };
+        Ok(Slide {
+            layout,
+            background: sp.background,
+            shapes: sp.shapes,
+            hidden: props::toggle(xml::get(&a, "show")) == Some(false),
+            notes,
+            color_map: sp.color_map,
+            source: Some(Arc::from(part)),
+        })
+    }
+
+    /// The text of the notes placeholder.
+    fn notes(&mut self, part: &str) -> Result<String, Error> {
+        let text = part_text(self.package, part)?;
+        let theme = Theme::default();
+        let ctx = Ctx {
+            theme: &theme,
+            map: ColorMap::default(),
+            rels: &[],
+        };
+        let tree = xml::Tree::parse(text, 0..text.len(), part)?;
+        let mut out = Vec::new();
+        for n in tree.nodes.iter().filter(|n| n.local == "sp") {
+            let element = n.text(text);
+            let is_body = xml::Tree::parse(element, 0..element.len(), part)?
+                .nodes
+                .iter()
+                .any(|k| {
+                    k.local == "ph" && xml::attr(element, k, "type").as_deref() == Some("body")
+                });
+            if !is_body {
+                continue;
+            }
+            if let Ok((_, k)) = parts(element)
+                && let Some(b) = child(&k, "txBody")
+            {
+                out.push(text::read_body(b.text(element), &ctx).to_plain());
+            }
+        }
+        Ok(out.join("\n"))
+    }
+}
+
+/// The relationship id attribute (`r:id`) of an element.
+pub(crate) fn r_id(text: &str, node: &Node) -> Option<String> {
+    attrs(text, node)
+        .into_iter()
+        .find(|(k, _)| k.ends_with(":id"))
+        .map(|(_, v)| v)
+}
+
+pub(crate) fn read_package(
+    package: Package,
+    main_part: String,
+) -> Result<(Presentation, PptxFile), Error> {
+    let text = part_text(&package, &main_part)?.to_string();
+    let rels = package.relationships(Some(&main_part))?;
+    let root = xml::root(&text, &main_part)?;
+    let children = xml::children(&text, &root, &main_part)?;
+    let mut reader = Reader {
+        package: &package,
+        pres: Presentation::default(),
+        layouts: HashMap::new(),
+        masters: HashMap::new(),
+    };
+    if let Some(sz) = child(&children, "sldSz") {
+        let a = attrs(&text, sz);
+        let size = SlideSize {
+            width: emu(xml::get(&a, "cx")).unwrap_or(SlideSize::WIDESCREEN.width),
+            height: emu(xml::get(&a, "cy")).unwrap_or(SlideSize::WIDESCREEN.height),
+        };
+        reader.pres.size = size;
+    }
+    if let Some(list) = child(&children, "sldMasterIdLst") {
+        for m in kids(&text, list) {
+            if let Some(target) = r_id(&text, &m).and_then(|id| rel_target(&rels, &main_part, &id))
+                && package.part(&target).is_some()
+            {
+                reader.master(&target)?;
+            }
+        }
+    }
+    let first_theme = reader
+        .pres
+        .masters
+        .values()
+        .next()
+        .map(|m| m.theme.clone())
+        .unwrap_or_default();
+    if let Some(d) = child(&children, "defaultTextStyle") {
+        let ctx = Ctx {
+            theme: &first_theme,
+            map: ColorMap::default(),
+            rels: &rels,
+        };
+        reader.pres.default_text = props::read_list_style(d.text(&text), &ctx);
+    }
+    let mut slides = Vec::new();
+    if let Some(list) = child(&children, "sldIdLst") {
+        for s in kids(&text, list) {
+            let Some(rid) = r_id(&text, &s) else { continue };
+            let Some(target) = rel_target(&rels, &main_part, &rid) else {
+                continue;
+            };
+            if package.part(&target).is_none() {
+                continue;
+            }
+            let number = u32v(xml::attr(&text, &s, "id").as_deref()).unwrap_or(0);
+            let slide = reader.slide(&target)?;
+            let id = reader
+                .pres
+                .push_slide(slide)
+                .map_err(|e| Error::Model(e.to_string()))?;
+            slides.push(OrigSlide {
+                id,
+                part: target,
+                number,
+                rel_id: rid,
+            });
+        }
+    }
+    let sections = read_sections(&text, &children, &slides);
+    if let Some(s) = &sections {
+        reader.pres.set_sections(s.clone());
+    }
+    let layout_parts = reader
+        .layouts
+        .iter()
+        .map(|(p, id)| (*id, p.clone()))
+        .collect();
+    let pres = reader.pres;
+    let file = PptxFile {
+        snapshot: pres.clone(),
+        main_part,
+        xml: text,
+        slides,
+        layout_parts,
+        sections,
+        package,
+    };
+    Ok((pres, file))
+}
+
+/// Sections as (name, id, number of slides), when they cover the slides in
+/// order.
+fn read_sections(
+    text: &str,
+    children: &[Node],
+    slides: &[OrigSlide],
+) -> Option<Vec<(String, String, usize)>> {
+    let ext = child(children, "extLst")?;
+    let tree = xml::Tree::parse(text, ext.range(), "").ok()?;
+    let list = tree.nodes.iter().position(|n| n.local == "sectionLst")?;
+    let mut out = Vec::new();
+    let mut at = 0;
+    for s in tree.children(list).filter(|n| n.local == "section") {
+        let name = xml::attr(text, s, "name").unwrap_or_default();
+        let id = xml::attr(text, s, "id").unwrap_or_default();
+        let ids: Vec<u32> = s
+            .children
+            .iter()
+            .filter(|c| tree.nodes[**c].local == "sldIdLst")
+            .flat_map(|c| tree.nodes[*c].children.iter())
+            .filter_map(|c| u32v(xml::attr(text, &tree.nodes[*c], "id").as_deref()))
+            .collect();
+        let len = ids.len();
+        if slides.get(at..at + len)?.iter().map(|s| s.number).ne(ids) {
+            return None;
+        }
+        at += len;
+        out.push((name, id, len));
+    }
+    (at == slides.len() && !out.is_empty()).then_some(out)
+}

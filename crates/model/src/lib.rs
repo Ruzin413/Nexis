@@ -5,4 +5,6 @@ pub mod doc_ops;
 pub mod history;
 pub mod sheet;
 pub mod sheet_ops;
+pub mod slide_ops;
+pub mod slides;
 pub mod suggest;

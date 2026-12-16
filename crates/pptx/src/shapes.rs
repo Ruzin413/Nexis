@@ -1,0 +1,867 @@
+//! Shapes in a shape tree (`p:spTree`).
+//!
+//! Read as the model knows them: `p:sp` and `p:cxnSp` are ordinary shapes,
+//! `p:pic` a picture, a `p:graphicFrame` holding `a:tbl` a table. Opaque,
+//! with their position where they have one: charts, SmartArt, embedded
+//! objects, groups, ink, video and audio, linked pictures, and anything in
+//! `mc:AlternateContent`.
+//!
+//! Writing starts from the shape's original markup and changes only the
+//! position, fill, outline or text that differ from it.
+
+use std::sync::Arc;
+
+use ed_model::doc::*;
+use ed_model::slides::*;
+
+use crate::Error;
+use crate::props::{self, Ctx, attrs, emu, i32v, parts, set_children, toggle, u32v};
+use crate::text::{self, TextOut};
+use crate::xml::{self, Node};
+
+const TABLE_URI: &str = "http://schemas.openxmlformats.org/drawingml/2006/table";
+
+/// How a shape's picture relationship resolves: rId to media key.
+pub(crate) type MediaOf<'a> = &'a dyn Fn(&str) -> Option<String>;
+
+fn child<'a>(children: &'a [Node], local: &str) -> Option<&'a Node> {
+    children.iter().find(|c| c.local == local)
+}
+
+fn kids(element: &str, node: &Node) -> Vec<Node> {
+    xml::children(element, node, "").unwrap_or_default()
+}
+
+fn read_xfrm(element: &str) -> Option<Transform> {
+    let (root, children) = parts(element).ok()?;
+    let a = attrs(element, &root);
+    let mut t = Transform {
+        rotation: i32v(xml::get(&a, "rot")).unwrap_or(0),
+        flip_h: toggle(xml::get(&a, "flipH")).unwrap_or(false),
+        flip_v: toggle(xml::get(&a, "flipV")).unwrap_or(false),
+        ..Transform::default()
+    };
+    if let Some(off) = child(&children, "off") {
+        let oa = attrs(element, off);
+        t.x = emu(xml::get(&oa, "x")).unwrap_or(0);
+        t.y = emu(xml::get(&oa, "y")).unwrap_or(0);
+    }
+    if let Some(ext) = child(&children, "ext") {
+        let ea = attrs(element, ext);
+        t.width = emu(xml::get(&ea, "cx")).unwrap_or(0).max(0);
+        t.height = emu(xml::get(&ea, "cy")).unwrap_or(0).max(0);
+    }
+    Some(t)
+}
+
+fn xfrm_xml(name: &str, t: &Transform) -> String {
+    let mut attrs = String::new();
+    if t.rotation != 0 {
+        attrs.push_str(&format!(r#" rot="{}""#, t.rotation));
+    }
+    if t.flip_h {
+        attrs.push_str(r#" flipH="1""#);
+    }
+    if t.flip_v {
+        attrs.push_str(r#" flipV="1""#);
+    }
+    format!(
+        r#"<{name}{attrs}><a:off x="{}" y="{}"/><a:ext cx="{}" cy="{}"/></{name}>"#,
+        t.x, t.y, t.width, t.height
+    )
+}
+
+/// The xfrm patched to `t`, keeping child offsets of groups.
+fn patch_xfrm(element: &str, t: &Transform) -> Result<String, Error> {
+    let flag = |b: bool| b.then(|| "1".to_string());
+    let mut s = props::set_root_attrs(
+        element,
+        &[
+            ("rot", (t.rotation != 0).then(|| t.rotation.to_string())),
+            ("flipH", flag(t.flip_h)),
+            ("flipV", flag(t.flip_v)),
+        ],
+    )?;
+    let order = ["off", "ext", "chOff", "chExt"];
+    s = set_children(
+        &s,
+        &["off"],
+        &format!(r#"<a:off x="{}" y="{}"/>"#, t.x, t.y),
+        &order,
+    )?;
+    set_children(
+        &s,
+        &["ext"],
+        &format!(r#"<a:ext cx="{}" cy="{}"/>"#, t.width, t.height),
+        &order,
+    )
+}
+
+fn read_style(element: &str, ctx: &Ctx) -> ShapeStyle {
+    let mut st = ShapeStyle::default();
+    let Ok((_, children)) = parts(element) else {
+        return st;
+    };
+    for c in &children {
+        let t = c.text(element);
+        let a = attrs(element, c);
+        let color = parts(t)
+            .ok()
+            .and_then(|(_, k)| props::read_color(k.first()?.text(t), ctx));
+        match c.local.as_str() {
+            "lnRef" => {
+                st.line_ref = u32v(xml::get(&a, "idx")).unwrap_or(0);
+                st.line_color = color;
+            }
+            "fillRef" => {
+                st.fill_ref = u32v(xml::get(&a, "idx")).unwrap_or(0);
+                st.fill_color = color;
+            }
+            "fontRef" => {
+                st.font_major = match xml::get(&a, "idx") {
+                    Some("major") => Some(true),
+                    Some("minor") => Some(false),
+                    _ => None,
+                };
+                st.font_color = color;
+            }
+            _ => {}
+        }
+    }
+    st
+}
+
+fn style_xml(st: &ShapeStyle) -> String {
+    let color = |c: &Option<Color>| c.as_ref().map(props::color_xml).unwrap_or_default();
+    let font = match st.font_major {
+        Some(true) => "major",
+        Some(false) => "minor",
+        None => "none",
+    };
+    format!(
+        r#"<p:style><a:lnRef idx="{}">{}</a:lnRef><a:fillRef idx="{}">{}</a:fillRef><a:effectRef idx="0"><a:scrgbClr r="0" g="0" b="0"/></a:effectRef><a:fontRef idx="{font}">{}</a:fontRef></p:style>"#,
+        st.line_ref,
+        color(&st.line_color),
+        st.fill_ref,
+        color(&st.fill_color),
+        color(&st.font_color),
+    )
+}
+
+/// Name, description, text box flag and placeholder from a non-visual
+/// properties element (`p:nvSpPr`, `p:nvPicPr`, ...).
+fn read_nv(element: &str, shape: &mut Shape) -> (bool, Vec<String>) {
+    let mut text_box = false;
+    let mut media = Vec::new();
+    let Ok((_, children)) = parts(element) else {
+        return (false, media);
+    };
+    for c in &children {
+        let a = attrs(element, c);
+        match c.local.as_str() {
+            "cNvPr" => {
+                shape.name = xml::get(&a, "name").unwrap_or("").to_string();
+                shape.description = xml::get(&a, "descr").unwrap_or("").to_string();
+            }
+            "cNvSpPr" => text_box = toggle(xml::get(&a, "txBox")).unwrap_or(false),
+            "nvPr" => {
+                for n in kids(element, c) {
+                    let na = attrs(element, &n);
+                    match n.local.as_str() {
+                        "ph" => {
+                            shape.placeholder = Some(Placeholder {
+                                kind: PlaceholderKind::from_name(
+                                    xml::get(&na, "type").unwrap_or("obj"),
+                                ),
+                                index: u32v(xml::get(&na, "idx")).unwrap_or(0),
+                            })
+                        }
+                        "videoFile" | "quickTimeFile" => media.push("video".into()),
+                        "audioFile" | "audioCd" | "wavAudioFile" => media.push("audio".into()),
+                        // Media embedded through the PowerPoint 2010 extension.
+                        "extLst" if n.text(element).contains(":media ") => {
+                            media.push("video".into())
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    (text_box, media)
+}
+
+/// Transform, geometry, fill and outline from `p:spPr`.
+fn read_sp_pr(element: &str, shape: &mut Shape, ctx: &Ctx) -> Geometry {
+    let mut geometry = Geometry::Rect;
+    let Ok((_, children)) = parts(element) else {
+        return geometry;
+    };
+    for c in &children {
+        let t = c.text(element);
+        match c.local.as_str() {
+            "xfrm" => shape.transform = read_xfrm(t),
+            "prstGeom" => {
+                geometry =
+                    Geometry::from_preset(xml::get(&attrs(element, c), "prst").unwrap_or("rect"))
+            }
+            "custGeom" => geometry = Geometry::Custom,
+            "ln" => shape.outline = props::read_outline(t, ctx),
+            l if props::FILLS.contains(&l) => shape.fill = props::read_fill(t, ctx),
+            _ => {}
+        }
+    }
+    geometry
+}
+
+fn opaque(element: &str, kind: &str) -> ShapeKind {
+    ShapeKind::Opaque(Opaque {
+        kind: kind.to_string(),
+        text: text::all_text(element),
+        raw: Arc::from(element),
+    })
+}
+
+/// The first `xfrm` in an element, for opaque content.
+fn first_xfrm(element: &str) -> Option<Transform> {
+    let tree = xml::Tree::parse(element, 0..element.len(), "").ok()?;
+    let n = tree.nodes.iter().find(|n| n.local == "xfrm")?;
+    read_xfrm(n.text(element))
+}
+
+/// Reads one element of a shape tree.
+pub(crate) fn read_shape(element: &str, id: ShapeId, ctx: &Ctx, media_of: MediaOf) -> Shape {
+    let mut shape = Shape::new(id, "", opaque(element, "unknown"));
+    shape.origin = Some(Arc::from(element));
+    let Ok((root, children)) = parts(element) else {
+        return shape;
+    };
+    match root.local.as_str() {
+        "sp" | "cxnSp" => {
+            let mut text_box = false;
+            let mut geometry = Geometry::Rect;
+            let mut body = None;
+            for c in &children {
+                let t = c.text(element);
+                match c.local.as_str() {
+                    "nvSpPr" | "nvCxnSpPr" => text_box = read_nv(t, &mut shape).0,
+                    "spPr" => geometry = read_sp_pr(t, &mut shape, ctx),
+                    "style" => shape.style = Some(read_style(t, ctx)),
+                    "txBody" => body = Some(text::read_body(t, ctx)),
+                    _ => {}
+                }
+            }
+            shape.kind = ShapeKind::Auto(AutoShape {
+                geometry,
+                text: body,
+                text_box,
+                connector: root.local == "cxnSp",
+            });
+        }
+        "pic" => {
+            let mut kind = None;
+            let mut picture = None;
+            for c in &children {
+                let t = c.text(element);
+                match c.local.as_str() {
+                    "nvPicPr" => {
+                        let (_, media) = read_nv(t, &mut shape);
+                        if let Some(m) = media.first() {
+                            kind = Some(m.clone());
+                        }
+                    }
+                    "blipFill" => picture = read_blip_fill(t, media_of),
+                    "spPr" => {
+                        read_sp_pr(t, &mut shape, ctx);
+                    }
+                    "style" => shape.style = Some(read_style(t, ctx)),
+                    _ => {}
+                }
+            }
+            shape.kind = match (kind, picture) {
+                (None, Some(p)) => ShapeKind::Picture(p),
+                (Some(k), _) => opaque(element, &k),
+                (None, None) => opaque(element, "linked picture"),
+            };
+        }
+        "graphicFrame" => {
+            let mut kind = opaque(element, "graphic");
+            for c in &children {
+                let t = c.text(element);
+                match c.local.as_str() {
+                    "nvGraphicFramePr" => {
+                        read_nv(t, &mut shape);
+                    }
+                    "xfrm" => shape.transform = read_xfrm(t),
+                    "graphic" => kind = read_graphic(t, element, ctx),
+                    _ => {}
+                }
+            }
+            shape.kind = kind;
+        }
+        "grpSp" => {
+            for c in &children {
+                let t = c.text(element);
+                match c.local.as_str() {
+                    "nvGrpSpPr" => {
+                        read_nv(t, &mut shape);
+                    }
+                    "grpSpPr" => {
+                        let (_, k) = parts(t).unwrap_or((root.clone(), Vec::new()));
+                        shape.transform = child(&k, "xfrm").and_then(|x| read_xfrm(x.text(t)));
+                    }
+                    _ => {}
+                }
+            }
+            shape.kind = opaque(element, "group");
+        }
+        "AlternateContent" => {
+            shape.transform = first_xfrm(element);
+            let tree = xml::Tree::parse(element, 0..element.len(), "").ok();
+            let what = tree.and_then(|t| {
+                t.nodes
+                    .iter()
+                    .find(|n| n.local == "cNvPr")
+                    .and_then(|n| xml::attr(element, n, "name"))
+            });
+            shape.name = what.unwrap_or_default();
+            shape.kind = opaque(element, "alternate content");
+        }
+        "contentPart" => shape.kind = opaque(element, "ink"),
+        other => shape.kind = opaque(element, other),
+    }
+    shape
+}
+
+fn read_blip_fill(element: &str, media_of: MediaOf) -> Option<Picture> {
+    let (_, children) = parts(element).ok()?;
+    let blip = child(&children, "blip")?;
+    let id = xml::get(&attrs(element, blip), "embed")?.to_string();
+    let media = media_of(&id)?;
+    let mut crop = Crop::default();
+    if let Some(r) = child(&children, "srcRect") {
+        let a = attrs(element, r);
+        let v = |k: &str| i32v(xml::get(&a, k)).unwrap_or(0);
+        crop = Crop {
+            left: v("l"),
+            top: v("t"),
+            right: v("r"),
+            bottom: v("b"),
+        };
+    }
+    Some(Picture { media, crop })
+}
+
+fn graphic_data(element: &str) -> Option<(Node, Vec<Node>, String)> {
+    let (_, children) = parts(element).ok()?;
+    let data = child(&children, "graphicData")?.clone();
+    let uri = xml::get(&attrs(element, &data), "uri")
+        .unwrap_or("")
+        .to_string();
+    let inner = kids(element, &data);
+    Some((data, inner, uri))
+}
+
+fn read_graphic(element: &str, frame: &str, ctx: &Ctx) -> ShapeKind {
+    let Some((_, inner, uri)) = graphic_data(element) else {
+        return opaque(frame, "graphic");
+    };
+    if uri == TABLE_URI
+        && let Some(tbl) = child(&inner, "tbl")
+        && let Some(t) = read_table(tbl.text(element), ctx)
+    {
+        return ShapeKind::Table(t);
+    }
+    let kind = if uri.ends_with("/chart") || uri.contains("chartex") {
+        "chart"
+    } else if uri.ends_with("/diagram") {
+        "SmartArt"
+    } else if uri.ends_with("/ole") {
+        "embedded object"
+    } else if uri == TABLE_URI {
+        "table"
+    } else {
+        "graphic"
+    };
+    opaque(frame, kind)
+}
+
+fn read_table(element: &str, ctx: &Ctx) -> Option<SlideTable> {
+    let (_, children) = parts(element).ok()?;
+    let mut t = SlideTable::default();
+    for c in &children {
+        match c.local.as_str() {
+            "tblPr" => {
+                for (k, v) in attrs(element, c) {
+                    if toggle(Some(&v)) == Some(true) {
+                        t.options.push(xml::local_of(&k).to_string());
+                    }
+                }
+                if let Some(id) = kids(element, c).iter().find(|k| k.local == "tableStyleId") {
+                    t.style = xml::text_in(element, id.inner(), "").ok();
+                }
+            }
+            "tblGrid" => {
+                for g in kids(element, c).iter().filter(|k| k.local == "gridCol") {
+                    t.columns
+                        .push(emu(xml::get(&attrs(element, g), "w")).unwrap_or(0));
+                }
+            }
+            "tr" => {
+                let mut row = SlideRow {
+                    height: emu(xml::get(&attrs(element, c), "h")).unwrap_or(0),
+                    cells: Vec::new(),
+                };
+                for tc in kids(element, c).iter().filter(|k| k.local == "tc") {
+                    let a = attrs(element, tc);
+                    let tkids = kids(element, tc);
+                    let text = child(&tkids, "txBody")
+                        .map(|b| text::read_body(b.text(element), ctx))
+                        .unwrap_or_default();
+                    let fill = child(&tkids, "tcPr").and_then(|p| {
+                        let pt = p.text(element);
+                        props::fill_of(pt, &parts(pt).ok()?.1, ctx)
+                    });
+                    row.cells.push(SlideCell {
+                        text,
+                        grid_span: u32v(xml::get(&a, "gridSpan")).unwrap_or(1).max(1),
+                        row_span: u32v(xml::get(&a, "rowSpan")).unwrap_or(1).max(1),
+                        h_merge: toggle(xml::get(&a, "hMerge")).unwrap_or(false),
+                        v_merge: toggle(xml::get(&a, "vMerge")).unwrap_or(false),
+                        fill,
+                    });
+                }
+                t.rows.push(row);
+            }
+            _ => {}
+        }
+    }
+    t.check().is_ok().then_some(t)
+}
+
+// ---------------------------------------------------------------------------
+// Writing
+
+/// What writing a shape needs besides the shape.
+pub(crate) struct ShapeOut<'a, 'b> {
+    pub text: TextOut<'a, 'b>,
+    /// The relationship id of a picture's media, added when needed.
+    pub media_id: &'b mut dyn FnMut(&str) -> String,
+    /// The `cNvPr` id for a new shape.
+    pub file_id: u32,
+}
+
+/// Shapes compare equal when everything but the model id is.
+pub(crate) fn same(a: &Shape, b: &Shape) -> bool {
+    Shape {
+        id: b.id,
+        ..a.clone()
+    } == *b
+}
+
+/// The markup for `new`. `old` is the shape as read from `new.origin`.
+pub(crate) fn write_shape(
+    old: Option<&Shape>,
+    new: &Shape,
+    out: &mut ShapeOut,
+) -> Result<String, Error> {
+    let (Some(origin), Some(old)) = (&new.origin, old) else {
+        return generate(new, out);
+    };
+    if same(old, new) {
+        return Ok(origin.to_string());
+    }
+    if let ShapeKind::Opaque(_) = new.kind {
+        return match (&old.transform, &new.transform) {
+            (a, Some(b)) if a.as_ref() != Some(b) => move_opaque(origin, b),
+            _ => Ok(origin.to_string()),
+        };
+    }
+    let (root, children) = parts(origin)?;
+    let mut edits: Vec<(std::ops::Range<usize>, String)> = Vec::new();
+    let pr_name = match root.local.as_str() {
+        "graphicFrame" => None,
+        _ => Some("spPr"),
+    };
+    match pr_name.and_then(|n| child(&children, n)) {
+        Some(sp_pr) => {
+            let t = sp_pr.text(origin);
+            let patched = patch_sp_pr(t, old, new)?;
+            if patched != t {
+                edits.push((sp_pr.range(), patched));
+            }
+        }
+        None => {
+            if old.transform != new.transform
+                && let Some(x) = child(&children, "xfrm")
+                && let Some(t) = &new.transform
+            {
+                edits.push((x.range(), patch_xfrm(x.text(origin), t)?));
+            }
+        }
+    }
+    match (&old.kind, &new.kind) {
+        (ShapeKind::Auto(a), ShapeKind::Auto(b)) if a.text != b.text => {
+            let body = child(&children, "txBody");
+            match (&b.text, body) {
+                (Some(t), Some(raw)) => {
+                    let s = text::write_body(
+                        "p:txBody",
+                        Some(raw.text(origin)),
+                        a.text.as_ref(),
+                        t,
+                        &mut out.text,
+                    )?;
+                    edits.push((raw.range(), s));
+                }
+                (Some(t), None) => {
+                    let s = text::write_body("p:txBody", None, None, t, &mut out.text)?;
+                    let at = child(&children, "extLst").map_or(root.inner_end, |e| e.start);
+                    edits.push((at..at, s));
+                }
+                (None, Some(raw)) => edits.push((raw.range(), String::new())),
+                (None, None) => {}
+            }
+        }
+        (ShapeKind::Table(a), ShapeKind::Table(b)) if a != b => {
+            if let Some((range, s)) = patch_table(origin, a, b, out)? {
+                edits.push((range, s));
+            }
+        }
+        _ => {}
+    }
+    Ok(xml::splice(origin, edits))
+}
+
+const SP_PR_ORDER: &[&str] = &[
+    "xfrm",
+    "custGeom",
+    "prstGeom",
+    "noFill",
+    "solidFill",
+    "gradFill",
+    "blipFill",
+    "pattFill",
+    "grpFill",
+    "ln",
+    "effectLst",
+    "effectDag",
+    "scene3d",
+    "sp3d",
+    "extLst",
+];
+
+fn patch_sp_pr(element: &str, old: &Shape, new: &Shape) -> Result<String, Error> {
+    let mut s = element.to_string();
+    if old.transform != new.transform {
+        let (_, children) = parts(&s)?;
+        let x = child(&children, "xfrm").map(|x| x.text(&s).to_string());
+        let e = match (&new.transform, x) {
+            (Some(t), Some(raw)) => patch_xfrm(&raw, t)?,
+            (Some(t), None) => xfrm_xml("a:xfrm", t),
+            (None, _) => String::new(),
+        };
+        s = set_children(&s, &["xfrm"], &e, SP_PR_ORDER)?;
+    }
+    if old.fill != new.fill {
+        let e = new.fill.as_ref().map(props::fill_xml).unwrap_or_default();
+        s = set_children(&s, props::FILLS, &e, SP_PR_ORDER)?;
+    }
+    if old.outline != new.outline {
+        let (_, children) = parts(&s)?;
+        let ln = child(&children, "ln").map(|x| x.text(&s).to_string());
+        let e = match &new.outline {
+            Some(o) => props::write_outline(
+                ln.as_deref(),
+                old.outline.as_ref().unwrap_or(&Outline::default()),
+                o,
+            )?,
+            None => String::new(),
+        };
+        s = set_children(&s, &["ln"], &e, SP_PR_ORDER)?;
+    }
+    Ok(s)
+}
+
+/// An opaque shape moved: its own `xfrm`, or in alternate content that of
+/// every choice.
+fn move_opaque(element: &str, t: &Transform) -> Result<String, Error> {
+    let (root, children) = parts(element)?;
+    let mut edits = Vec::new();
+    match root.local.as_str() {
+        "AlternateContent" => {
+            for c in &children {
+                for inner in kids(element, c) {
+                    let moved = move_opaque(inner.text(element), t)?;
+                    edits.push((inner.range(), moved));
+                }
+            }
+        }
+        "graphicFrame" => {
+            if let Some(x) = child(&children, "xfrm") {
+                edits.push((x.range(), patch_xfrm(x.text(element), t)?));
+            }
+        }
+        _ => {
+            let pr = children
+                .iter()
+                .find(|c| c.local == "spPr" || c.local == "grpSpPr");
+            if let Some(pr) = pr {
+                let pt = pr.text(element);
+                let (_, pk) = parts(pt)?;
+                if let Some(x) = child(&pk, "xfrm") {
+                    let s = xml::splice(pt, vec![(x.range(), patch_xfrm(x.text(pt), t)?)]);
+                    edits.push((pr.range(), s));
+                }
+            }
+        }
+    }
+    Ok(xml::splice(element, edits))
+}
+
+/// The changed cells' text written into the table markup: the range of the
+/// `a:tbl` element and its new text.
+fn patch_table(
+    frame: &str,
+    old: &SlideTable,
+    new: &SlideTable,
+    out: &mut ShapeOut,
+) -> Result<Option<(std::ops::Range<usize>, String)>, Error> {
+    if old.columns != new.columns || old.rows.len() != new.rows.len() {
+        return Ok(None);
+    }
+    let tree = xml::Tree::parse(frame, 0..frame.len(), "")?;
+    let Some(tbl) = tree.nodes.iter().position(|n| n.local == "tbl") else {
+        return Ok(None);
+    };
+    let rows: Vec<usize> = tree.nodes[tbl]
+        .children
+        .iter()
+        .copied()
+        .filter(|c| tree.nodes[*c].local == "tr")
+        .collect();
+    let mut edits = Vec::new();
+    for (r, (a, b)) in old.rows.iter().zip(&new.rows).enumerate() {
+        let Some(&tr) = rows.get(r) else { continue };
+        let cells: Vec<usize> = tree.nodes[tr]
+            .children
+            .iter()
+            .copied()
+            .filter(|c| tree.nodes[*c].local == "tc")
+            .collect();
+        for (c, (ca, cb)) in a.cells.iter().zip(&b.cells).enumerate() {
+            if ca.text == cb.text {
+                continue;
+            }
+            let Some(&tc) = cells.get(c) else { continue };
+            let body = tree.child(tc, "a", "txBody").or_else(|| {
+                tree.nodes[tc]
+                    .children
+                    .iter()
+                    .copied()
+                    .find(|k| tree.nodes[*k].local == "txBody")
+            });
+            match body {
+                Some(bi) => {
+                    let n = &tree.nodes[bi];
+                    let s = text::write_body(
+                        "a:txBody",
+                        Some(n.text(frame)),
+                        Some(&ca.text),
+                        &cb.text,
+                        &mut out.text,
+                    )?;
+                    edits.push((n.range(), s));
+                }
+                None => {
+                    let s = text::write_body("a:txBody", None, None, &cb.text, &mut out.text)?;
+                    let at = tree.nodes[tc].tag_end;
+                    edits.push((at..at, s));
+                }
+            }
+        }
+    }
+    let n = &tree.nodes[tbl];
+    let inner = xml::splice(frame, edits);
+    // The table's range in the new text: everything before it is unchanged.
+    let grown = inner.len() as isize - frame.len() as isize;
+    let end = (n.end as isize + grown) as usize;
+    Ok(Some((n.start..n.end, inner[n.start..end].to_string())))
+}
+
+fn nv_pr(shape: &Shape) -> String {
+    match &shape.placeholder {
+        None => "<p:nvPr/>".into(),
+        Some(p) => {
+            let mut a = String::new();
+            if p.kind != PlaceholderKind::Object {
+                a.push_str(&format!(r#" type="{}""#, xml::escape_attr(p.kind.name())));
+            }
+            if p.index != 0 {
+                a.push_str(&format!(r#" idx="{}""#, p.index));
+            }
+            format!("<p:nvPr><p:ph{a}/></p:nvPr>")
+        }
+    }
+}
+
+fn c_nv_pr(shape: &Shape, id: u32) -> String {
+    let descr = if shape.description.is_empty() {
+        String::new()
+    } else {
+        format!(r#" descr="{}""#, xml::escape_attr(&shape.description))
+    };
+    format!(
+        r#"<p:cNvPr id="{id}" name="{}"{descr}/>"#,
+        xml::escape_attr(&shape.name)
+    )
+}
+
+fn sp_pr(shape: &Shape, geometry: &str) -> Result<String, Error> {
+    let mut s = String::from("<p:spPr>");
+    if let Some(t) = &shape.transform {
+        s.push_str(&xfrm_xml("a:xfrm", t));
+    }
+    if !geometry.is_empty() {
+        s.push_str(&format!(
+            r#"<a:prstGeom prst="{}"><a:avLst/></a:prstGeom>"#,
+            xml::escape_attr(geometry)
+        ));
+    }
+    if let Some(f) = &shape.fill {
+        s.push_str(&props::fill_xml(f));
+    }
+    if let Some(o) = &shape.outline {
+        s.push_str(&props::write_outline(None, &Outline::default(), o)?);
+    }
+    s.push_str("</p:spPr>");
+    Ok(s)
+}
+
+/// Markup for a shape made in the editor.
+fn generate(shape: &Shape, out: &mut ShapeOut) -> Result<String, Error> {
+    let id = out.file_id;
+    let style = shape.style.as_ref().map(style_xml).unwrap_or_default();
+    Ok(match &shape.kind {
+        ShapeKind::Auto(a) if a.connector => format!(
+            "<p:cxnSp><p:nvCxnSpPr>{}<p:cNvCxnSpPr/>{}</p:nvCxnSpPr>{}{style}</p:cxnSp>",
+            c_nv_pr(shape, id),
+            nv_pr(shape),
+            sp_pr(shape, a.geometry.preset_name())?
+        ),
+        ShapeKind::Auto(a) => {
+            let c_nv_sp = if a.text_box {
+                r#"<p:cNvSpPr txBox="1"/>"#
+            } else if shape.placeholder.is_some() {
+                r#"<p:cNvSpPr><a:spLocks noGrp="1"/></p:cNvSpPr>"#
+            } else {
+                "<p:cNvSpPr/>"
+            };
+            // A placeholder takes its geometry from the layout.
+            let geometry = if shape.placeholder.is_some() && shape.transform.is_none() {
+                ""
+            } else {
+                a.geometry.preset_name()
+            };
+            let body = match &a.text {
+                Some(t) => text::write_body("p:txBody", None, None, t, &mut out.text)?,
+                None => String::new(),
+            };
+            format!(
+                "<p:sp><p:nvSpPr>{}{c_nv_sp}{}</p:nvSpPr>{}{style}{body}</p:sp>",
+                c_nv_pr(shape, id),
+                nv_pr(shape),
+                sp_pr(shape, geometry)?
+            )
+        }
+        ShapeKind::Picture(p) => {
+            let rid = (out.media_id)(&p.media);
+            let c = p.crop;
+            let crop = if c == Crop::default() {
+                String::new()
+            } else {
+                format!(
+                    r#"<a:srcRect l="{}" t="{}" r="{}" b="{}"/>"#,
+                    c.left, c.top, c.right, c.bottom
+                )
+            };
+            format!(
+                r#"<p:pic><p:nvPicPr>{}<p:cNvPicPr><a:picLocks noChangeAspect="1"/></p:cNvPicPr>{}</p:nvPicPr><p:blipFill><a:blip r:embed="{rid}"/>{crop}<a:stretch><a:fillRect/></a:stretch></p:blipFill>{}{style}</p:pic>"#,
+                c_nv_pr(shape, id),
+                nv_pr(shape),
+                sp_pr(shape, "rect")?
+            )
+        }
+        ShapeKind::Table(t) => {
+            let tr = shape.transform.unwrap_or_default();
+            let mut s = format!(
+                r#"<p:graphicFrame><p:nvGraphicFramePr>{}<p:cNvGraphicFramePr><a:graphicFrameLocks noGrp="1"/></p:cNvGraphicFramePr>{}</p:nvGraphicFramePr>{}<a:graphic><a:graphicData uri="{TABLE_URI}"><a:tbl><a:tblPr"#,
+                c_nv_pr(shape, id),
+                nv_pr(shape),
+                xfrm_xml("p:xfrm", &tr)
+            );
+            for o in &t.options {
+                s.push_str(&format!(r#" {}="1""#, xml::escape_attr(o)));
+            }
+            match &t.style {
+                Some(id) => s.push_str(&format!(
+                    "><a:tableStyleId>{}</a:tableStyleId></a:tblPr>",
+                    xml::escape_text(id)
+                )),
+                None => s.push_str("/>"),
+            }
+            s.push_str("<a:tblGrid>");
+            for w in &t.columns {
+                s.push_str(&format!(r#"<a:gridCol w="{w}"/>"#));
+            }
+            s.push_str("</a:tblGrid>");
+            for r in &t.rows {
+                s.push_str(&format!(r#"<a:tr h="{}">"#, r.height));
+                for c in &r.cells {
+                    let mut a = String::new();
+                    if c.grid_span > 1 {
+                        a.push_str(&format!(r#" gridSpan="{}""#, c.grid_span));
+                    }
+                    if c.row_span > 1 {
+                        a.push_str(&format!(r#" rowSpan="{}""#, c.row_span));
+                    }
+                    if c.h_merge {
+                        a.push_str(r#" hMerge="1""#);
+                    }
+                    if c.v_merge {
+                        a.push_str(r#" vMerge="1""#);
+                    }
+                    let body = text::write_body("a:txBody", None, None, &c.text, &mut out.text)?;
+                    let fill = c.fill.as_ref().map(props::fill_xml).unwrap_or_default();
+                    s.push_str(&format!("<a:tc{a}>{body}<a:tcPr>{fill}</a:tcPr></a:tc>"));
+                }
+                s.push_str("</a:tr>");
+            }
+            s.push_str("</a:tbl></a:graphicData></a:graphic></p:graphicFrame>");
+            s
+        }
+        ShapeKind::Opaque(o) => o.raw.to_string(),
+    })
+}
+
+/// The `cNvPr` id of a shape's markup, if it has one.
+pub(crate) fn file_id(element: &str) -> Option<u32> {
+    let tree = xml::Tree::parse(element, 0..element.len(), "").ok()?;
+    let n = tree.nodes.iter().find(|n| n.local == "cNvPr")?;
+    u32v(xml::attr(element, n, "id").as_deref())
+}
+
+/// The markup with its first `cNvPr` id replaced.
+pub(crate) fn set_file_id(element: &str, id: u32) -> Result<String, Error> {
+    let tree = xml::Tree::parse(element, 0..element.len(), "")?;
+    let Some(n) = tree.nodes.iter().find(|n| n.local == "cNvPr") else {
+        return Ok(element.to_string());
+    };
+    let tag = xml::set_attrs(
+        n.tag(element),
+        &[("id".to_string(), Some(id.to_string()))],
+        "",
+    )?;
+    Ok(xml::splice(element, vec![(n.start..n.tag_end, tag)]))
+}

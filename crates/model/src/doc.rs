@@ -1070,6 +1070,45 @@ impl Default for Theme {
     }
 }
 
+impl Theme {
+    /// The face a theme font stands for.
+    pub fn font(&self, t: ThemeFont) -> &str {
+        use ThemeFont::*;
+        match t {
+            MajorAscii | MajorHAnsi => &self.major.latin,
+            MajorEastAsia => &self.major.east_asia,
+            MajorBidi => &self.major.cs,
+            MinorAscii | MinorHAnsi => &self.minor.latin,
+            MinorEastAsia => &self.minor.east_asia,
+            MinorBidi => &self.minor.cs,
+        }
+    }
+
+    /// 0xRRGGBB of a colour; automatic is black. Tint and shade change the
+    /// luminance in HSL, as Word and PowerPoint do.
+    pub fn color_rgb(&self, c: &Color) -> u32 {
+        match *c {
+            Color::Auto => 0,
+            Color::Rgb(v) => v,
+            Color::Theme { color, tint, shade } => {
+                let base = self.colors[color.slot()];
+                if tint.is_none() && shade.is_none() {
+                    return base;
+                }
+                let (h, s, mut l) = to_hsl(base);
+                if let Some(v) = shade {
+                    l *= f64::from(v) / 255.0;
+                }
+                if let Some(v) = tint {
+                    let t = f64::from(v) / 255.0;
+                    l = l * t + (1.0 - t);
+                }
+                from_hsl(h, s, l.clamp(0.0, 1.0))
+            }
+        }
+    }
+}
+
 /// Bytes of a picture or other embedded file.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Media {
@@ -1565,7 +1604,7 @@ fn check_level(level: Option<u8>) -> Result<(), DocError> {
 }
 
 /// Hue in degrees, saturation and lightness in 0..=1.
-fn to_hsl(rgb: u32) -> (f64, f64, f64) {
+pub(crate) fn to_hsl(rgb: u32) -> (f64, f64, f64) {
     let c = |shift: u32| f64::from((rgb >> shift) & 0xFF) / 255.0;
     let (r, g, b) = (c(16), c(8), c(0));
     let max = r.max(g).max(b);
@@ -1587,6 +1626,11 @@ fn to_hsl(rgb: u32) -> (f64, f64, f64) {
 }
 
 fn from_hsl(h: f64, s: f64, l: f64) -> u32 {
+    from_hsl_with(h, s, l, false)
+}
+
+/// RGB from HSL; Word truncates each channel, PowerPoint rounds.
+pub(crate) fn from_hsl_with(h: f64, s: f64, l: f64, round: bool) -> u32 {
     let c = (1.0 - (2.0 * l - 1.0).abs()) * s;
     let x = c * (1.0 - ((h / 60.0).rem_euclid(2.0) - 1.0).abs());
     let m = l - c / 2.0;
@@ -1598,8 +1642,11 @@ fn from_hsl(h: f64, s: f64, l: f64) -> u32 {
         4 => (x, 0.0, c),
         _ => (c, 0.0, x),
     };
-    // Word truncates.
-    let byte = |v: f64| (((v + m) * 255.0 + 1e-6).floor().clamp(0.0, 255.0)) as u32;
+    let byte = |v: f64| {
+        let v = (v + m) * 255.0;
+        let v = if round { v.round() } else { (v + 1e-6).floor() };
+        v.clamp(0.0, 255.0) as u32
+    };
     (byte(r) << 16) | (byte(g) << 8) | byte(b)
 }
 

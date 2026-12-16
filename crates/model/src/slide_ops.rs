@@ -1,0 +1,737 @@
+//! Presentation operations: [`Document`] and [`Inspect`] for
+//! [`Presentation`].
+//!
+//! Every operation returns its exact inverse. Operations that create slides
+//! or shapes carry the new ids, so redoing one or accepting a suggestion
+//! makes the same ids again.
+
+use crate::doc::{CharFormat, CharProp, RichText, Span};
+use crate::history::Document;
+use crate::slides::*;
+use crate::suggest::Inspect;
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum SlideOp {
+    /// Inserts a slide at `index` into `section` (which must be `None`
+    /// exactly when there are no sections).
+    InsertSlide {
+        index: usize,
+        section: Option<usize>,
+        id: SlideId,
+        slide: Box<Slide>,
+    },
+    DeleteSlide {
+        id: SlideId,
+    },
+    /// Moves a slide so that it ends at `index`, in `section`.
+    MoveSlide {
+        id: SlideId,
+        index: usize,
+        section: Option<usize>,
+    },
+    SetBackground {
+        slide: SlideId,
+        background: Background,
+    },
+    SetHidden {
+        slide: SlideId,
+        hidden: bool,
+    },
+    /// Inserts a shape at `index` in drawing order (0 is at the back).
+    InsertShape {
+        slide: SlideId,
+        index: usize,
+        shape: Box<Shape>,
+    },
+    DeleteShape {
+        slide: SlideId,
+        shape: ShapeId,
+    },
+    /// Moves a shape to `index` in drawing order.
+    ReorderShape {
+        slide: SlideId,
+        shape: ShapeId,
+        index: usize,
+    },
+    /// Moves, resizes or rotates a shape; `None` returns a placeholder to
+    /// its layout's position.
+    SetTransform {
+        slide: SlideId,
+        shape: ShapeId,
+        transform: Option<Transform>,
+    },
+    SetFill {
+        slide: SlideId,
+        shape: ShapeId,
+        fill: Option<Fill>,
+    },
+    SetOutline {
+        slide: SlideId,
+        shape: ShapeId,
+        outline: Option<Outline>,
+    },
+    InsertText {
+        at: TextPos,
+        text: RichText,
+    },
+    DeleteText {
+        at: TextPos,
+        len: usize,
+    },
+    /// Changes properties of the text in `at .. at + len`.
+    FormatText {
+        at: TextPos,
+        len: usize,
+        props: Vec<CharProp>,
+    },
+    /// Gives the text from `at` on exactly these runs, as far as they reach.
+    SetSpans {
+        at: TextPos,
+        spans: Vec<Span>,
+    },
+    FormatParagraph {
+        loc: TextLoc,
+        para: usize,
+        props: Vec<SlideParaProp>,
+    },
+    SetParaFormat {
+        loc: TextLoc,
+        para: usize,
+        format: SlideParaFormat,
+    },
+    /// Sets the formatting of a paragraph's mark.
+    SetParaEnd {
+        loc: TextLoc,
+        para: usize,
+        end: CharFormat,
+    },
+    /// Moves the text after `at` into a new paragraph that follows. The new
+    /// paragraph gets `format` (paragraph and mark), or the split one's.
+    SplitParagraph {
+        at: TextPos,
+        format: Option<Box<(SlideParaFormat, CharFormat)>>,
+    },
+    /// Appends paragraph `para + 1` to `para` and removes it.
+    JoinParagraph {
+        loc: TextLoc,
+        para: usize,
+    },
+    /// Replaces a shape's or cell's whole text; `None` removes a shape's
+    /// text (a cell always has text).
+    SetText {
+        loc: TextLoc,
+        body: Option<Box<TextBody>>,
+    },
+}
+
+impl Document for Presentation {
+    type Op = SlideOp;
+    type Error = SlideError;
+
+    fn apply(&mut self, op: &SlideOp) -> Result<SlideOp, SlideError> {
+        match op {
+            SlideOp::InsertSlide {
+                index,
+                section,
+                id,
+                slide,
+            } => {
+                self.insert_slide(*index, *section, *id, (**slide).clone())?;
+                Ok(SlideOp::DeleteSlide { id: *id })
+            }
+            SlideOp::DeleteSlide { id } => {
+                let (index, section, slide) = self.remove_slide(*id)?;
+                Ok(SlideOp::InsertSlide {
+                    index,
+                    section,
+                    id: *id,
+                    slide: Box::new(slide),
+                })
+            }
+            SlideOp::MoveSlide { id, index, section } => self.move_slide(*id, *index, *section),
+            SlideOp::SetBackground { slide, background } => {
+                let s = self.slide_mut(*slide)?;
+                let old = std::mem::replace(&mut s.background, background.clone());
+                Ok(SlideOp::SetBackground {
+                    slide: *slide,
+                    background: old,
+                })
+            }
+            SlideOp::SetHidden { slide, hidden } => {
+                let s = self.slide_mut(*slide)?;
+                let old = std::mem::replace(&mut s.hidden, *hidden);
+                Ok(SlideOp::SetHidden {
+                    slide: *slide,
+                    hidden: old,
+                })
+            }
+            SlideOp::InsertShape {
+                slide,
+                index,
+                shape,
+            } => self.insert_shape(*slide, *index, shape),
+            SlideOp::DeleteShape { slide, shape } => {
+                let s = self.slide_mut(*slide)?;
+                let index = s
+                    .shape_index(*shape)
+                    .ok_or(SlideError::NoShape(*slide, *shape))?;
+                let removed = s.shapes.remove(index);
+                Ok(SlideOp::InsertShape {
+                    slide: *slide,
+                    index,
+                    shape: Box::new(removed),
+                })
+            }
+            SlideOp::ReorderShape {
+                slide,
+                shape,
+                index,
+            } => {
+                let s = self.slide_mut(*slide)?;
+                let from = s
+                    .shape_index(*shape)
+                    .ok_or(SlideError::NoShape(*slide, *shape))?;
+                if *index >= s.shapes.len() {
+                    return Err(SlideError::BadIndex(*index));
+                }
+                let x = s.shapes.remove(from);
+                s.shapes.insert(*index, x);
+                Ok(SlideOp::ReorderShape {
+                    slide: *slide,
+                    shape: *shape,
+                    index: from,
+                })
+            }
+            SlideOp::SetTransform {
+                slide,
+                shape,
+                transform,
+            } => {
+                if let Some(t) = transform
+                    && (t.width < 0 || t.height < 0)
+                {
+                    return Err(SlideError::BadSize(t.width, t.height));
+                }
+                let s = self.shape_mut(*slide, *shape)?;
+                let old = std::mem::replace(&mut s.transform, *transform);
+                Ok(SlideOp::SetTransform {
+                    slide: *slide,
+                    shape: *shape,
+                    transform: old,
+                })
+            }
+            SlideOp::SetFill { slide, shape, fill } => {
+                let s = self.drawn_shape_mut(*slide, *shape)?;
+                let old = std::mem::replace(&mut s.fill, fill.clone());
+                Ok(SlideOp::SetFill {
+                    slide: *slide,
+                    shape: *shape,
+                    fill: old,
+                })
+            }
+            SlideOp::SetOutline {
+                slide,
+                shape,
+                outline,
+            } => {
+                let s = self.drawn_shape_mut(*slide, *shape)?;
+                let old = std::mem::replace(&mut s.outline, outline.clone());
+                Ok(SlideOp::SetOutline {
+                    slide: *slide,
+                    shape: *shape,
+                    outline: old,
+                })
+            }
+            SlideOp::InsertText { at, text } => {
+                self.check_text_pos(*at)?;
+                check_para(&SlidePara {
+                    text: text.clone(),
+                    ..SlidePara::default()
+                })?;
+                let p = self.para_mut(at.loc, at.para)?;
+                p.text.insert(at.offset, text.clone());
+                Ok(SlideOp::DeleteText {
+                    at: *at,
+                    len: text.len(),
+                })
+            }
+            SlideOp::DeleteText { at, len } => {
+                let end = self.check_range(*at, *len)?;
+                let p = self.para_mut(at.loc, at.para)?;
+                let removed = p.text.remove(at.offset..end);
+                Ok(SlideOp::InsertText {
+                    at: *at,
+                    text: removed,
+                })
+            }
+            SlideOp::FormatText { at, len, props } => {
+                let end = self.check_range(*at, *len)?;
+                let p = self.para_mut(at.loc, at.para)?;
+                let old = p.text.slice(at.offset..end).spans;
+                let mut new = old.clone();
+                for s in &mut new {
+                    for prop in props {
+                        s.format.apply(prop);
+                    }
+                }
+                replace_spans(&mut p.text, at.offset, end, new);
+                Ok(SlideOp::SetSpans {
+                    at: *at,
+                    spans: old,
+                })
+            }
+            SlideOp::SetSpans { at, spans } => {
+                let len = spans
+                    .iter()
+                    .try_fold(0usize, |a, s| a.checked_add(s.len))
+                    .ok_or(SlideError::BadOffset {
+                        para: at.para,
+                        offset: usize::MAX,
+                    })?;
+                let end = self.check_range(*at, len)?;
+                let p = self.para_mut(at.loc, at.para)?;
+                let mut edge = at.offset;
+                for s in spans {
+                    edge += s.len;
+                    if s.len == 0 || !p.text.text.is_char_boundary(edge) {
+                        return Err(SlideError::BadOffset {
+                            para: at.para,
+                            offset: edge,
+                        });
+                    }
+                }
+                let old = p.text.slice(at.offset..end).spans;
+                replace_spans(&mut p.text, at.offset, end, spans.clone());
+                Ok(SlideOp::SetSpans {
+                    at: *at,
+                    spans: old,
+                })
+            }
+            SlideOp::FormatParagraph { loc, para, props } => {
+                let p = self.para_mut(*loc, *para)?;
+                let mut format = p.format.clone();
+                for prop in props {
+                    format.apply(prop);
+                }
+                check_level(format.level)?;
+                let old = std::mem::replace(&mut p.format, format);
+                Ok(SlideOp::SetParaFormat {
+                    loc: *loc,
+                    para: *para,
+                    format: old,
+                })
+            }
+            SlideOp::SetParaFormat { loc, para, format } => {
+                check_level(format.level)?;
+                let p = self.para_mut(*loc, *para)?;
+                let old = std::mem::replace(&mut p.format, format.clone());
+                Ok(SlideOp::SetParaFormat {
+                    loc: *loc,
+                    para: *para,
+                    format: old,
+                })
+            }
+            SlideOp::SetParaEnd { loc, para, end } => {
+                let p = self.para_mut(*loc, *para)?;
+                let old = std::mem::replace(&mut p.end, end.clone());
+                Ok(SlideOp::SetParaEnd {
+                    loc: *loc,
+                    para: *para,
+                    end: old,
+                })
+            }
+            SlideOp::SplitParagraph { at, format } => {
+                self.check_text_pos(*at)?;
+                if let Some(f) = format {
+                    check_level(f.0.level)?;
+                }
+                let body = self.text_mut(at.loc)?;
+                let p = &mut body.paragraphs[at.para];
+                let end = p.text.len();
+                let tail = p.text.remove(at.offset..end);
+                let (fmt, mark) = match format {
+                    Some(f) => (f.0.clone(), f.1.clone()),
+                    None => (p.format.clone(), p.end.clone()),
+                };
+                body.paragraphs.insert(
+                    at.para + 1,
+                    SlidePara {
+                        text: tail,
+                        format: fmt,
+                        end: mark,
+                    },
+                );
+                Ok(SlideOp::JoinParagraph {
+                    loc: at.loc,
+                    para: at.para,
+                })
+            }
+            SlideOp::JoinParagraph { loc, para } => {
+                let body = self.text_mut(*loc)?;
+                if *para >= body.paragraphs.len() {
+                    return Err(SlideError::NoParagraph(*loc, *para));
+                }
+                if *para + 1 >= body.paragraphs.len() {
+                    return Err(SlideError::NothingToJoin(*para));
+                }
+                let second = body.paragraphs.remove(para + 1);
+                let first = &mut body.paragraphs[*para];
+                let len = first.text.len();
+                first.text.append(second.text);
+                Ok(SlideOp::SplitParagraph {
+                    at: loc.at(*para, len),
+                    format: Some(Box::new((second.format, second.end))),
+                })
+            }
+            SlideOp::SetText { loc, body } => self.set_text(*loc, body.as_deref()),
+        }
+    }
+}
+
+impl Presentation {
+    fn move_slide(
+        &mut self,
+        id: SlideId,
+        index: usize,
+        section: Option<usize>,
+    ) -> Result<SlideOp, SlideError> {
+        let (old_index, old_section, slide) = self.remove_slide(id)?;
+        match self.insert_slide(index, section, id, slide.clone()) {
+            Ok(()) => Ok(SlideOp::MoveSlide {
+                id,
+                index: old_index,
+                section: old_section,
+            }),
+            Err(e) => {
+                self.insert_slide(old_index, old_section, id, slide)
+                    .expect("putting a slide back where it was");
+                Err(e)
+            }
+        }
+    }
+
+    fn insert_shape(
+        &mut self,
+        slide: SlideId,
+        index: usize,
+        shape: &Shape,
+    ) -> Result<SlideOp, SlideError> {
+        self.check_shape(shape)?;
+        let s = self.slides.get(&slide).ok_or(SlideError::NoSlide(slide))?;
+        if s.shape(shape.id).is_some() {
+            return Err(SlideError::IdInUse(shape.id.0));
+        }
+        if index > s.shapes.len() {
+            return Err(SlideError::BadIndex(index));
+        }
+        self.reserve(shape.id.0);
+        self.slide_mut(slide)?.shapes.insert(index, shape.clone());
+        Ok(SlideOp::DeleteShape {
+            slide,
+            shape: shape.id,
+        })
+    }
+
+    fn shape_mut(&mut self, slide: SlideId, shape: ShapeId) -> Result<&mut Shape, SlideError> {
+        self.slide_mut(slide)?
+            .shapes
+            .iter_mut()
+            .find(|s| s.id == shape)
+            .ok_or(SlideError::NoShape(slide, shape))
+    }
+
+    /// A shape whose own fill and outline can change.
+    fn drawn_shape_mut(
+        &mut self,
+        slide: SlideId,
+        shape: ShapeId,
+    ) -> Result<&mut Shape, SlideError> {
+        let s = self.shape_mut(slide, shape)?;
+        match s.kind {
+            ShapeKind::Auto(_) | ShapeKind::Picture(_) => Ok(s),
+            _ => Err(SlideError::NotEditable(shape)),
+        }
+    }
+
+    fn text_mut(&mut self, loc: TextLoc) -> Result<&mut TextBody, SlideError> {
+        let shape = self.shape_mut(loc.slide, loc.shape)?;
+        let body = match (&mut shape.kind, loc.cell) {
+            (ShapeKind::Auto(a), None) => a.text.as_mut(),
+            (ShapeKind::Table(t), Some((r, c))) => t
+                .rows
+                .get_mut(r)
+                .and_then(|row| row.cells.get_mut(c))
+                .map(|cell| &mut cell.text),
+            _ => None,
+        };
+        body.ok_or(SlideError::NoText(loc))
+    }
+
+    fn para_mut(&mut self, loc: TextLoc, para: usize) -> Result<&mut SlidePara, SlideError> {
+        self.text_mut(loc)?
+            .paragraphs
+            .get_mut(para)
+            .ok_or(SlideError::NoParagraph(loc, para))
+    }
+
+    /// Checks `at .. at + len` and returns its end.
+    fn check_range(&self, at: TextPos, len: usize) -> Result<usize, SlideError> {
+        let p = self.check_text_pos(at)?;
+        at.offset
+            .checked_add(len)
+            .filter(|e| p.text.text.is_char_boundary(*e))
+            .ok_or(SlideError::BadOffset {
+                para: at.para,
+                offset: at.offset.saturating_add(len),
+            })
+    }
+
+    fn set_text(&mut self, loc: TextLoc, body: Option<&TextBody>) -> Result<SlideOp, SlideError> {
+        if let Some(b) = body {
+            b.check()?;
+        }
+        let shape = self.shape_mut(loc.slide, loc.shape)?;
+        let old = match (&mut shape.kind, loc.cell) {
+            (ShapeKind::Auto(a), None) => std::mem::replace(&mut a.text, body.cloned()),
+            (ShapeKind::Table(t), Some((r, c))) => {
+                let cell = t
+                    .rows
+                    .get_mut(r)
+                    .and_then(|row| row.cells.get_mut(c))
+                    .ok_or(SlideError::NoText(loc))?;
+                let body = body.ok_or(SlideError::EmptyBody)?;
+                Some(std::mem::replace(&mut cell.text, body.clone()))
+            }
+            _ => return Err(SlideError::NoText(loc)),
+        };
+        Ok(SlideOp::SetText {
+            loc,
+            body: old.map(Box::new),
+        })
+    }
+
+    // -----------------------------------------------------------------------
+    // Operations for common edits
+
+    /// A new slide from a layout at `index`: it gets the layout's
+    /// placeholders except date, footer and slide number, empty and in the
+    /// layout's place.
+    pub fn add_slide(&mut self, layout: LayoutId, index: usize) -> Result<SlideOp, SlideError> {
+        let l = self
+            .layouts
+            .get(&layout)
+            .ok_or(SlideError::NoLayout(layout))?;
+        if index > self.order.len() {
+            return Err(SlideError::BadIndex(index));
+        }
+        let placeholders: Vec<(String, Placeholder, Option<TextBody>)> = l
+            .shapes
+            .iter()
+            .filter_map(|s| {
+                let p = s.placeholder.as_ref()?;
+                (!p.kind.is_footer()).then(|| {
+                    // The layout's body props and list style stay inherited.
+                    let text = TextBody::default();
+                    (s.name.clone(), p.clone(), Some(text))
+                })
+            })
+            .collect();
+        let mut slide = Slide::new(layout);
+        for (name, ph, text) in placeholders {
+            let id = self.new_shape_id();
+            let mut shape = Shape::new(
+                id,
+                &name,
+                ShapeKind::Auto(AutoShape {
+                    geometry: Geometry::Rect,
+                    text,
+                    text_box: false,
+                    connector: false,
+                }),
+            );
+            shape.placeholder = Some(ph);
+            slide.shapes.push(shape);
+        }
+        let id = self.new_slide_id();
+        Ok(SlideOp::InsertSlide {
+            index,
+            section: self.section_for_insert(index),
+            id,
+            slide: Box::new(slide),
+        })
+    }
+
+    /// A copy of a slide, right after it and in its section. The copy's
+    /// shapes get new ids; it keeps the original's source so a writer can
+    /// copy what the model does not hold.
+    pub fn duplicate_slide(&mut self, id: SlideId) -> Result<SlideOp, SlideError> {
+        let index = self.slide_index(id).ok_or(SlideError::NoSlide(id))?;
+        let mut slide = self.slides[&id].clone();
+        for s in &mut slide.shapes {
+            s.id = self.new_shape_id();
+        }
+        let new = self.new_slide_id();
+        Ok(SlideOp::InsertSlide {
+            index: index + 1,
+            section: self.section_of(index),
+            id: new,
+            slide: Box::new(slide),
+        })
+    }
+
+    /// Moves a slide to `index`, joining the section of the slide it then
+    /// follows (the first section at the start).
+    pub fn move_slide_op(&self, id: SlideId, index: usize) -> Result<SlideOp, SlideError> {
+        let from = self.slide_index(id).ok_or(SlideError::NoSlide(id))?;
+        if index >= self.order.len() {
+            return Err(SlideError::BadIndex(index));
+        }
+        let section = if self.sections.is_empty() {
+            None
+        } else {
+            // Sections without the moving slide.
+            let mut lens: Vec<usize> = self.sections.iter().map(Section::len).collect();
+            if let Some(s) = self.section_of(from) {
+                lens[s] -= 1;
+            }
+            Some(match index.checked_sub(1) {
+                None => 0,
+                Some(prev) => {
+                    let mut at = 0;
+                    let mut pick = lens.len() - 1;
+                    for (i, len) in lens.iter().enumerate() {
+                        at += len;
+                        if prev < at {
+                            pick = i;
+                            break;
+                        }
+                    }
+                    pick
+                }
+            })
+        };
+        Ok(SlideOp::MoveSlide { id, index, section })
+    }
+}
+
+/// Replaces the runs of `text[start..end]` with `spans` and normalises.
+fn replace_spans(text: &mut RichText, start: usize, end: usize, spans: Vec<Span>) {
+    let mut out = Vec::with_capacity(text.spans.len() + spans.len() + 2);
+    let mut at = 0;
+    let mut inserted = false;
+    for s in std::mem::take(&mut text.spans) {
+        let (a, b) = (at, at + s.len);
+        if a < start {
+            out.push(Span {
+                len: b.min(start) - a,
+                format: s.format.clone(),
+            });
+        }
+        if b > start && !inserted {
+            out.extend(spans.iter().cloned());
+            inserted = true;
+        }
+        if b > end {
+            out.push(Span {
+                len: b - a.max(end),
+                format: s.format,
+            });
+        }
+        at = b;
+    }
+    if !inserted {
+        out.extend(spans);
+    }
+    text.spans = out;
+    text.normalize();
+}
+
+// ---------------------------------------------------------------------------
+// Suggestions
+
+/// What a presentation operation reads or changes.
+#[derive(Clone, Debug, PartialEq)]
+pub enum SlideTarget {
+    /// The slide order and the sections.
+    Order,
+    /// A slide's own properties: layout, background, hidden, notes.
+    Slide(SlideId),
+    /// The order of a slide's shapes.
+    ShapeOrder(SlideId),
+    /// A shape whole, its text included.
+    Shape(SlideId, ShapeId),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum SlideValue {
+    Order(Vec<SlideId>, Vec<Section>),
+    /// The slide without its shapes.
+    Slide(Option<Box<Slide>>),
+    ShapeOrder(Option<Vec<ShapeId>>),
+    Shape(Option<Box<Shape>>),
+}
+
+impl Inspect for Presentation {
+    type Target = SlideTarget;
+    type Value = SlideValue;
+
+    fn targets(&self, op: &SlideOp) -> Vec<SlideTarget> {
+        use SlideTarget as T;
+        match op {
+            SlideOp::InsertSlide { id, .. } => vec![T::Order, T::Slide(*id)],
+            SlideOp::DeleteSlide { id } => {
+                let mut v = vec![T::Order, T::Slide(*id), T::ShapeOrder(*id)];
+                if let Some(s) = self.slide(*id) {
+                    v.extend(s.shapes.iter().map(|x| T::Shape(*id, x.id)));
+                }
+                v
+            }
+            SlideOp::MoveSlide { .. } => vec![T::Order],
+            SlideOp::SetBackground { slide, .. } | SlideOp::SetHidden { slide, .. } => {
+                vec![T::Slide(*slide)]
+            }
+            SlideOp::InsertShape { slide, shape, .. } => {
+                vec![T::ShapeOrder(*slide), T::Shape(*slide, shape.id)]
+            }
+            SlideOp::DeleteShape { slide, shape } => {
+                vec![T::ShapeOrder(*slide), T::Shape(*slide, *shape)]
+            }
+            SlideOp::ReorderShape { slide, .. } => vec![T::ShapeOrder(*slide)],
+            SlideOp::SetTransform { slide, shape, .. }
+            | SlideOp::SetFill { slide, shape, .. }
+            | SlideOp::SetOutline { slide, shape, .. } => vec![T::Shape(*slide, *shape)],
+            SlideOp::InsertText { at, .. }
+            | SlideOp::DeleteText { at, .. }
+            | SlideOp::FormatText { at, .. }
+            | SlideOp::SetSpans { at, .. }
+            | SlideOp::SplitParagraph { at, .. } => vec![T::Shape(at.loc.slide, at.loc.shape)],
+            SlideOp::FormatParagraph { loc, .. }
+            | SlideOp::SetParaFormat { loc, .. }
+            | SlideOp::SetParaEnd { loc, .. }
+            | SlideOp::JoinParagraph { loc, .. }
+            | SlideOp::SetText { loc, .. } => vec![T::Shape(loc.slide, loc.shape)],
+        }
+    }
+
+    fn read(&self, target: &SlideTarget) -> SlideValue {
+        match target {
+            SlideTarget::Order => SlideValue::Order(self.order.clone(), self.sections.clone()),
+            SlideTarget::Slide(id) => SlideValue::Slide(self.slide(*id).map(|s| {
+                Box::new(Slide {
+                    shapes: Vec::new(),
+                    ..s.clone()
+                })
+            })),
+            SlideTarget::ShapeOrder(id) => SlideValue::ShapeOrder(
+                self.slide(*id)
+                    .map(|s| s.shapes.iter().map(|x| x.id).collect()),
+            ),
+            SlideTarget::Shape(slide, shape) => {
+                SlideValue::Shape(self.shape(*slide, *shape).cloned().map(Box::new))
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;
