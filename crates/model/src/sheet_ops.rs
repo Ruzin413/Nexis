@@ -1,0 +1,1018 @@
+//! Spreadsheet operations: [`Document`] for [`Workbook`].
+//!
+//! Formula text is not rewritten here when rows, columns or sheets change.
+//! An operation that moves cells, renames or removes a sheet carries a
+//! [`Formulas`] value: [`Formulas::Rewrite`] calls a function from the
+//! formula crate on every formula, and the inverse operation carries the old
+//! text in [`Formulas::Set`], so undo restores it exactly.
+
+use std::collections::BTreeMap;
+
+use crate::history::Document;
+use crate::sheet::{Cell, CellRef, Sheet, Style, StyleId, Workbook};
+use crate::suggest::Inspect;
+
+/// A cell with its position.
+pub type Entry = (CellRef, Cell);
+
+pub const MAX_ROWS: u32 = 1_048_576;
+pub const MAX_COLS: u32 = 16_384;
+/// Excel counts sheet names in UTF-16 code units.
+pub const MAX_SHEET_NAME: usize = 31;
+pub const MAX_COL_WIDTH: f64 = 255.0;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Axis {
+    Rows,
+    Cols,
+}
+
+impl Axis {
+    pub fn limit(self) -> u32 {
+        match self {
+            Axis::Rows => MAX_ROWS,
+            Axis::Cols => MAX_COLS,
+        }
+    }
+
+    fn of(self, at: CellRef) -> u32 {
+        match self {
+            Axis::Rows => at.row,
+            Axis::Cols => at.col,
+        }
+    }
+
+    fn with(self, at: CellRef, v: u32) -> CellRef {
+        match self {
+            Axis::Rows => CellRef { row: v, ..at },
+            Axis::Cols => CellRef { col: v, ..at },
+        }
+    }
+}
+
+/// What happened to the workbook's structure, for rewriting formulas.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StructureChange<'a> {
+    Inserted {
+        sheet: &'a str,
+        axis: Axis,
+        at: u32,
+        count: u32,
+    },
+    Deleted {
+        sheet: &'a str,
+        axis: Axis,
+        at: u32,
+        count: u32,
+    },
+    SheetRenamed {
+        old: &'a str,
+        new: &'a str,
+    },
+    SheetRemoved {
+        name: &'a str,
+    },
+}
+
+/// Rewrites one formula (text without `=`) that sits on sheet `host` after
+/// `change`. Returns `None` to leave it unchanged. Cells inserted with
+/// content are not passed to it.
+pub type RewriteFn = fn(formula: &str, host: &str, change: &StructureChange<'_>) -> Option<String>;
+
+/// How formula text follows a structural change.
+#[derive(Clone, Debug)]
+pub enum Formulas {
+    Rewrite(RewriteFn),
+    /// Set these formula texts after the change, positions as they are after
+    /// it. Each must name a cell that has a formula. Empty leaves all as is.
+    Set(Vec<FormulaText>),
+}
+
+impl Default for Formulas {
+    fn default() -> Self {
+        Formulas::Set(Vec::new())
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct FormulaText {
+    pub sheet: usize,
+    pub at: CellRef,
+    pub text: String,
+}
+
+/// An edit to a workbook. Sheets are addressed by index.
+#[derive(Clone, Debug)]
+pub enum SheetOp {
+    /// `None` clears the cell.
+    SetCell {
+        sheet: usize,
+        at: CellRef,
+        cell: Option<Cell>,
+    },
+    /// Creates an empty cell if there is none.
+    SetStyle {
+        sheet: usize,
+        at: CellRef,
+        style: StyleId,
+    },
+    /// Appends a style; its id is the old number of styles.
+    AddStyle(Style),
+    /// Fails while a cell uses the last style.
+    RemoveLastStyle,
+    /// `None` returns the column to the default width.
+    SetColWidth {
+        sheet: usize,
+        col: u32,
+        width: Option<f64>,
+    },
+    /// Shifts rows or columns from `at` on by `count` and fills the gap with
+    /// `cells` (at their final positions) and, for columns, `widths`.
+    Insert {
+        sheet: usize,
+        axis: Axis,
+        at: u32,
+        count: u32,
+        cells: Vec<(CellRef, Cell)>,
+        widths: Vec<(u32, f64)>,
+        formulas: Formulas,
+    },
+    Delete {
+        sheet: usize,
+        axis: Axis,
+        at: u32,
+        count: u32,
+        formulas: Formulas,
+    },
+    /// `formulas` are set after the sheet is added, on other sheets.
+    AddSheet {
+        index: usize,
+        sheet: Box<Sheet>,
+        formulas: Vec<FormulaText>,
+    },
+    RemoveSheet {
+        index: usize,
+        formulas: Formulas,
+    },
+    RenameSheet {
+        index: usize,
+        name: String,
+        formulas: Formulas,
+    },
+    /// Takes the sheet out at `from` and puts it in at `to`.
+    MoveSheet {
+        from: usize,
+        to: usize,
+    },
+}
+
+impl SheetOp {
+    pub fn set_cell(sheet: usize, at: CellRef, cell: Cell) -> Self {
+        SheetOp::SetCell {
+            sheet,
+            at,
+            cell: Some(cell),
+        }
+    }
+
+    pub fn clear_cell(sheet: usize, at: CellRef) -> Self {
+        SheetOp::SetCell {
+            sheet,
+            at,
+            cell: None,
+        }
+    }
+
+    pub fn insert(sheet: usize, axis: Axis, at: u32, count: u32) -> Self {
+        let (cells, widths, formulas) = Default::default();
+        SheetOp::Insert {
+            sheet,
+            axis,
+            at,
+            count,
+            cells,
+            widths,
+            formulas,
+        }
+    }
+
+    pub fn delete(sheet: usize, axis: Axis, at: u32, count: u32) -> Self {
+        SheetOp::Delete {
+            sheet,
+            axis,
+            at,
+            count,
+            formulas: Formulas::default(),
+        }
+    }
+
+    pub fn add_sheet(index: usize, name: impl Into<String>) -> Self {
+        let sheet = Box::new(Sheet {
+            name: name.into(),
+            ..Sheet::default()
+        });
+        SheetOp::AddSheet {
+            index,
+            sheet,
+            formulas: Vec::new(),
+        }
+    }
+
+    pub fn remove_sheet(index: usize) -> Self {
+        SheetOp::RemoveSheet {
+            index,
+            formulas: Formulas::default(),
+        }
+    }
+
+    pub fn rename_sheet(index: usize, name: impl Into<String>) -> Self {
+        SheetOp::RenameSheet {
+            index,
+            name: name.into(),
+            formulas: Formulas::default(),
+        }
+    }
+
+    /// Rewrites formulas with `f` if this operation moves cells or renames or
+    /// removes a sheet.
+    pub fn rewriting(mut self, f: RewriteFn) -> Self {
+        match &mut self {
+            SheetOp::Insert { formulas, .. }
+            | SheetOp::Delete { formulas, .. }
+            | SheetOp::RemoveSheet { formulas, .. }
+            | SheetOp::RenameSheet { formulas, .. } => *formulas = Formulas::Rewrite(f),
+            _ => {}
+        }
+        self
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, thiserror::Error)]
+pub enum SheetError {
+    #[error("there is no sheet {0}")]
+    NoSheet(usize),
+    #[error("cell {0:?} is outside the sheet")]
+    CellOutOfRange(CellRef),
+    #[error("column {0} is outside the sheet")]
+    ColumnOutOfRange(u32),
+    #[error("{count} {axis:?} from {at} do not fit in the sheet")]
+    RangeOutOfRange { axis: Axis, at: u32, count: u32 },
+    #[error("inserting would push cells or column widths off the end of the sheet")]
+    PushedOff,
+    #[error("content to insert lies outside the inserted range")]
+    ContentOutsideRange,
+    #[error("column width {0} is not between 0 and 255")]
+    BadWidth(f64),
+    #[error("there is no style {0}")]
+    NoStyle(u32),
+    #[error("style {0} is still in use")]
+    StyleInUse(u32),
+    #[error("sheet name {name:?} {reason}")]
+    BadSheetName { name: String, reason: &'static str },
+    #[error("a sheet named {0:?} already exists")]
+    DuplicateSheetName(String),
+    #[error("cell {at:?} on sheet {sheet} has no formula to set")]
+    NoFormula { sheet: usize, at: CellRef },
+}
+
+/// Checks Excel's rules for a sheet name, apart from uniqueness.
+pub fn check_sheet_name(name: &str) -> Result<(), SheetError> {
+    let bad = |reason| {
+        Err(SheetError::BadSheetName {
+            name: name.to_owned(),
+            reason,
+        })
+    };
+    if name.is_empty() {
+        return bad("is empty");
+    }
+    if name.encode_utf16().count() > MAX_SHEET_NAME {
+        return bad("is longer than 31 characters");
+    }
+    if name.contains([':', '\\', '/', '?', '*', '[', ']']) {
+        return bad("contains one of : \\ / ? * [ ]");
+    }
+    if name.starts_with('\'') || name.ends_with('\'') {
+        return bad("starts or ends with an apostrophe");
+    }
+    Ok(())
+}
+
+fn check_cell(at: CellRef) -> Result<(), SheetError> {
+    if at.row < MAX_ROWS && at.col < MAX_COLS {
+        Ok(())
+    } else {
+        Err(SheetError::CellOutOfRange(at))
+    }
+}
+
+fn check_col(col: u32) -> Result<(), SheetError> {
+    if col < MAX_COLS {
+        Ok(())
+    } else {
+        Err(SheetError::ColumnOutOfRange(col))
+    }
+}
+
+fn check_width(width: f64) -> Result<(), SheetError> {
+    if (0.0..=MAX_COL_WIDTH).contains(&width) {
+        Ok(())
+    } else {
+        Err(SheetError::BadWidth(width))
+    }
+}
+
+/// Returns the end of the band.
+fn check_band(axis: Axis, at: u32, count: u32) -> Result<u32, SheetError> {
+    match at.checked_add(count) {
+        Some(end) if count > 0 && end <= axis.limit() => Ok(end),
+        _ => Err(SheetError::RangeOutOfRange { axis, at, count }),
+    }
+}
+
+/// Moves cells (and column widths) on `axis` from `at` on: by `count`
+/// towards the end when inserting, else back by `count` after removing the
+/// band `at..at + count`, which is returned.
+fn shift(
+    sheet: &mut Sheet,
+    axis: Axis,
+    at: u32,
+    count: u32,
+    insert: bool,
+) -> (Vec<Entry>, Vec<(u32, f64)>) {
+    let end = at + count;
+    let tail = match axis {
+        Axis::Rows => sheet.cells.split_off(&CellRef { row: at, col: 0 }),
+        Axis::Cols => std::mem::take(&mut sheet.cells),
+    };
+    let mut removed = Vec::new();
+    for (p, cell) in tail {
+        let v = axis.of(p);
+        if v < at {
+            sheet.cells.insert(p, cell);
+        } else if insert {
+            sheet.cells.insert(axis.with(p, v + count), cell);
+        } else if v < end {
+            removed.push((p, cell));
+        } else {
+            sheet.cells.insert(axis.with(p, v - count), cell);
+        }
+    }
+    let mut removed_widths = Vec::new();
+    if axis == Axis::Cols {
+        for (col, width) in sheet.col_widths.split_off(&at) {
+            if insert {
+                sheet.col_widths.insert(col + count, width);
+            } else if col < end {
+                removed_widths.push((col, width));
+            } else {
+                sheet.col_widths.insert(col - count, width);
+            }
+        }
+    }
+    (removed, removed_widths)
+}
+
+fn has_content_from(sheet: &Sheet, axis: Axis, from: u32) -> bool {
+    match axis {
+        Axis::Rows => sheet
+            .cells
+            .range(CellRef { row: from, col: 0 }..)
+            .next()
+            .is_some(),
+        Axis::Cols => {
+            sheet.cells.keys().any(|p| p.col >= from)
+                || sheet.col_widths.range(from..).next().is_some()
+        }
+    }
+}
+
+impl Workbook {
+    /// Checks what operations rely on: valid and unique sheet names, cells
+    /// and widths inside the sheet, known styles. A file reader should repair
+    /// or reject a workbook that fails, because an undo that would restore
+    /// such a state is refused.
+    pub fn check_limits(&self) -> Result<(), SheetError> {
+        for (i, sheet) in self.sheets.iter().enumerate() {
+            check_sheet_name(&sheet.name)?;
+            self.check_unique(&sheet.name, Some(i))?;
+            for (p, c) in &sheet.cells {
+                check_cell(*p)?;
+                self.check_style(c.style)?;
+            }
+            for (&col, &width) in &sheet.col_widths {
+                check_col(col)?;
+                check_width(width)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn check_sheet(&self, sheet: usize) -> Result<(), SheetError> {
+        if sheet < self.sheets.len() {
+            Ok(())
+        } else {
+            Err(SheetError::NoSheet(sheet))
+        }
+    }
+
+    /// Style 0 is the default and always valid, even with no styles listed.
+    fn check_style(&self, style: StyleId) -> Result<(), SheetError> {
+        if (style.0 as usize) < self.styles.len().max(1) {
+            Ok(())
+        } else {
+            Err(SheetError::NoStyle(style.0))
+        }
+    }
+
+    fn check_unique(&self, name: &str, except: Option<usize>) -> Result<(), SheetError> {
+        let lower = name.to_lowercase();
+        let taken = self
+            .sheets
+            .iter()
+            .enumerate()
+            .any(|(i, s)| Some(i) != except && s.name.to_lowercase() == lower);
+        if taken {
+            Err(SheetError::DuplicateSheetName(name.to_owned()))
+        } else {
+            Ok(())
+        }
+    }
+
+    /// Checks that each entry names a cell with a formula once the operation
+    /// is done. `before` maps a position after the operation to the one it
+    /// has now, or `None` if the operation itself creates that cell.
+    fn check_formula_targets(
+        &self,
+        list: &[FormulaText],
+        before: impl Fn(usize, CellRef) -> Option<(usize, CellRef)>,
+    ) -> Result<(), SheetError> {
+        for f in list {
+            let no_formula = SheetError::NoFormula {
+                sheet: f.sheet,
+                at: f.at,
+            };
+            check_cell(f.at).map_err(|_| no_formula.clone())?;
+            let cell = before(f.sheet, f.at).and_then(|(s, p)| self.sheets.get(s)?.cells.get(&p));
+            if cell.is_none_or(|c| c.formula.is_none()) {
+                return Err(no_formula);
+            }
+        }
+        Ok(())
+    }
+
+    /// Changes formula text after a structural change. Returns the old
+    /// texts, in the order that restores them.
+    fn update_formulas(
+        &mut self,
+        formulas: &Formulas,
+        change: StructureChange<'_>,
+        skip: impl Fn(usize, CellRef) -> bool,
+    ) -> Vec<FormulaText> {
+        match formulas {
+            Formulas::Set(list) => self.set_formulas(list),
+            Formulas::Rewrite(f) => {
+                let mut old = Vec::new();
+                for (i, sheet) in self.sheets.iter_mut().enumerate() {
+                    let Sheet { name, cells, .. } = sheet;
+                    for (p, cell) in cells.iter_mut() {
+                        let Some(text) = cell.formula.as_mut() else {
+                            continue;
+                        };
+                        if skip(i, *p) {
+                            continue;
+                        }
+                        if let Some(new) = f(text, name, &change).filter(|new| new != text) {
+                            let text = std::mem::replace(text, new);
+                            old.push(FormulaText {
+                                sheet: i,
+                                at: *p,
+                                text,
+                            });
+                        }
+                    }
+                }
+                old
+            }
+        }
+    }
+
+    fn set_formulas(&mut self, list: &[FormulaText]) -> Vec<FormulaText> {
+        let mut old = Vec::with_capacity(list.len());
+        for f in list {
+            let slot = self
+                .sheets
+                .get_mut(f.sheet)
+                .and_then(|s| s.cells.get_mut(&f.at))
+                .and_then(|c| c.formula.as_mut());
+            if let Some(slot) = slot {
+                let text = std::mem::replace(slot, f.text.clone());
+                old.push(FormulaText {
+                    sheet: f.sheet,
+                    at: f.at,
+                    text,
+                });
+            }
+        }
+        old.reverse();
+        old
+    }
+
+    fn set_cell(
+        &mut self,
+        sheet: usize,
+        at: CellRef,
+        cell: &Option<Cell>,
+    ) -> Result<SheetOp, SheetError> {
+        self.check_sheet(sheet)?;
+        check_cell(at)?;
+        if let Some(c) = cell {
+            self.check_style(c.style)?;
+        }
+        let cells = &mut self.sheets[sheet].cells;
+        let old = match cell {
+            Some(c) => cells.insert(at, c.clone()),
+            None => cells.remove(&at),
+        };
+        Ok(SheetOp::SetCell {
+            sheet,
+            at,
+            cell: old,
+        })
+    }
+
+    fn set_style(
+        &mut self,
+        sheet: usize,
+        at: CellRef,
+        style: StyleId,
+    ) -> Result<SheetOp, SheetError> {
+        self.check_sheet(sheet)?;
+        check_cell(at)?;
+        self.check_style(style)?;
+        let cells = &mut self.sheets[sheet].cells;
+        Ok(match cells.get_mut(&at) {
+            Some(c) => SheetOp::SetStyle {
+                sheet,
+                at,
+                style: std::mem::replace(&mut c.style, style),
+            },
+            None => {
+                cells.insert(
+                    at,
+                    Cell {
+                        style,
+                        ..Cell::default()
+                    },
+                );
+                SheetOp::SetCell {
+                    sheet,
+                    at,
+                    cell: None,
+                }
+            }
+        })
+    }
+
+    fn remove_last_style(&mut self) -> Result<SheetOp, SheetError> {
+        let last = self
+            .styles
+            .len()
+            .checked_sub(1)
+            .ok_or(SheetError::NoStyle(0))?;
+        let id = StyleId(last as u32);
+        if self
+            .sheets
+            .iter()
+            .any(|s| s.cells.values().any(|c| c.style == id))
+        {
+            return Err(SheetError::StyleInUse(id.0));
+        }
+        let style = self.styles.pop().ok_or(SheetError::NoStyle(0))?;
+        Ok(SheetOp::AddStyle(style))
+    }
+
+    fn set_col_width(
+        &mut self,
+        sheet: usize,
+        col: u32,
+        width: Option<f64>,
+    ) -> Result<SheetOp, SheetError> {
+        self.check_sheet(sheet)?;
+        check_col(col)?;
+        if let Some(w) = width {
+            check_width(w)?;
+        }
+        let widths = &mut self.sheets[sheet].col_widths;
+        let old = match width {
+            Some(w) => widths.insert(col, w),
+            None => widths.remove(&col),
+        };
+        Ok(SheetOp::SetColWidth {
+            sheet,
+            col,
+            width: old,
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn insert(
+        &mut self,
+        sheet: usize,
+        axis: Axis,
+        at: u32,
+        count: u32,
+        cells: &[(CellRef, Cell)],
+        widths: &[(u32, f64)],
+        formulas: &Formulas,
+    ) -> Result<SheetOp, SheetError> {
+        self.check_sheet(sheet)?;
+        let end = check_band(axis, at, count)?;
+        if has_content_from(&self.sheets[sheet], axis, axis.limit() - count) {
+            return Err(SheetError::PushedOff);
+        }
+        let in_band = |p: CellRef| (at..end).contains(&axis.of(p));
+        for (p, c) in cells {
+            check_cell(*p)?;
+            if !in_band(*p) {
+                return Err(SheetError::ContentOutsideRange);
+            }
+            self.check_style(c.style)?;
+        }
+        for &(col, width) in widths {
+            if axis != Axis::Cols || !(at..end).contains(&col) {
+                return Err(SheetError::ContentOutsideRange);
+            }
+            check_width(width)?;
+        }
+        if let Formulas::Set(list) = formulas {
+            self.check_formula_targets(list, |s, p| match axis.of(p) {
+                v if s != sheet || v < at => Some((s, p)),
+                v if v >= end => Some((s, axis.with(p, v - count))),
+                _ => None,
+            })?;
+        }
+
+        let target = &mut self.sheets[sheet];
+        shift(target, axis, at, count, true);
+        target.cells.extend(cells.iter().cloned());
+        target.col_widths.extend(widths.iter().copied());
+        let name = target.name.clone();
+        let change = StructureChange::Inserted {
+            sheet: &name,
+            axis,
+            at,
+            count,
+        };
+        let mut old = self.update_formulas(formulas, change, |s, p| s == sheet && in_band(p));
+        for f in &mut old {
+            let v = axis.of(f.at);
+            if f.sheet == sheet && v >= end {
+                f.at = axis.with(f.at, v - count);
+            }
+        }
+        Ok(SheetOp::Delete {
+            sheet,
+            axis,
+            at,
+            count,
+            formulas: Formulas::Set(old),
+        })
+    }
+
+    fn delete(
+        &mut self,
+        sheet: usize,
+        axis: Axis,
+        at: u32,
+        count: u32,
+        formulas: &Formulas,
+    ) -> Result<SheetOp, SheetError> {
+        self.check_sheet(sheet)?;
+        check_band(axis, at, count)?;
+        if let Formulas::Set(list) = formulas {
+            self.check_formula_targets(list, |s, p| match axis.of(p) {
+                v if s != sheet || v < at => Some((s, p)),
+                v => Some((s, axis.with(p, v.checked_add(count)?))),
+            })?;
+        }
+
+        let target = &mut self.sheets[sheet];
+        let (cells, widths) = shift(target, axis, at, count, false);
+        let name = target.name.clone();
+        let change = StructureChange::Deleted {
+            sheet: &name,
+            axis,
+            at,
+            count,
+        };
+        let mut old = self.update_formulas(formulas, change, |_, _| false);
+        for f in &mut old {
+            let v = axis.of(f.at);
+            if f.sheet == sheet && v >= at {
+                f.at = axis.with(f.at, v + count);
+            }
+        }
+        Ok(SheetOp::Insert {
+            sheet,
+            axis,
+            at,
+            count,
+            cells,
+            widths,
+            formulas: Formulas::Set(old),
+        })
+    }
+
+    fn add_sheet(
+        &mut self,
+        index: usize,
+        sheet: &Sheet,
+        formulas: &[FormulaText],
+    ) -> Result<SheetOp, SheetError> {
+        if index > self.sheets.len() {
+            return Err(SheetError::NoSheet(index));
+        }
+        check_sheet_name(&sheet.name)?;
+        self.check_unique(&sheet.name, None)?;
+        for (p, c) in &sheet.cells {
+            check_cell(*p)?;
+            self.check_style(c.style)?;
+        }
+        for (&col, &width) in &sheet.col_widths {
+            check_col(col)?;
+            check_width(width)?;
+        }
+        self.check_formula_targets(formulas, |s, p| match s {
+            s if s < index => Some((s, p)),
+            s if s > index => Some((s - 1, p)),
+            _ => None,
+        })?;
+
+        self.sheets.insert(index, sheet.clone());
+        let mut old = self.set_formulas(formulas);
+        for f in &mut old {
+            if f.sheet > index {
+                f.sheet -= 1;
+            }
+        }
+        Ok(SheetOp::RemoveSheet {
+            index,
+            formulas: Formulas::Set(old),
+        })
+    }
+
+    fn remove_sheet(&mut self, index: usize, formulas: &Formulas) -> Result<SheetOp, SheetError> {
+        self.check_sheet(index)?;
+        if let Formulas::Set(list) = formulas {
+            self.check_formula_targets(list, |s, p| Some((if s < index { s } else { s + 1 }, p)))?;
+        }
+
+        let removed = self.sheets.remove(index);
+        let change = StructureChange::SheetRemoved {
+            name: &removed.name,
+        };
+        let mut old = self.update_formulas(formulas, change, |_, _| false);
+        for f in &mut old {
+            if f.sheet >= index {
+                f.sheet += 1;
+            }
+        }
+        Ok(SheetOp::AddSheet {
+            index,
+            sheet: Box::new(removed),
+            formulas: old,
+        })
+    }
+
+    fn rename_sheet(
+        &mut self,
+        index: usize,
+        name: &str,
+        formulas: &Formulas,
+    ) -> Result<SheetOp, SheetError> {
+        self.check_sheet(index)?;
+        check_sheet_name(name)?;
+        self.check_unique(name, Some(index))?;
+        if let Formulas::Set(list) = formulas {
+            self.check_formula_targets(list, |s, p| Some((s, p)))?;
+        }
+
+        let old_name = std::mem::replace(&mut self.sheets[index].name, name.to_owned());
+        let change = StructureChange::SheetRenamed {
+            old: &old_name,
+            new: name,
+        };
+        let old = self.update_formulas(formulas, change, |_, _| false);
+        Ok(SheetOp::RenameSheet {
+            index,
+            name: old_name,
+            formulas: Formulas::Set(old),
+        })
+    }
+
+    fn move_sheet(&mut self, from: usize, to: usize) -> Result<SheetOp, SheetError> {
+        self.check_sheet(from)?;
+        self.check_sheet(to)?;
+        let sheet = self.sheets.remove(from);
+        self.sheets.insert(to, sheet);
+        Ok(SheetOp::MoveSheet { from: to, to: from })
+    }
+}
+
+impl Document for Workbook {
+    type Op = SheetOp;
+    type Error = SheetError;
+
+    fn apply(&mut self, op: &SheetOp) -> Result<SheetOp, SheetError> {
+        match op {
+            SheetOp::SetCell { sheet, at, cell } => self.set_cell(*sheet, *at, cell),
+            SheetOp::SetStyle { sheet, at, style } => self.set_style(*sheet, *at, *style),
+            SheetOp::AddStyle(style) => {
+                if self.styles.len() >= u32::MAX as usize {
+                    return Err(SheetError::NoStyle(u32::MAX));
+                }
+                self.styles.push(style.clone());
+                Ok(SheetOp::RemoveLastStyle)
+            }
+            SheetOp::RemoveLastStyle => self.remove_last_style(),
+            SheetOp::SetColWidth { sheet, col, width } => self.set_col_width(*sheet, *col, *width),
+            SheetOp::Insert {
+                sheet,
+                axis,
+                at,
+                count,
+                cells,
+                widths,
+                formulas,
+            } => self.insert(*sheet, *axis, *at, *count, cells, widths, formulas),
+            SheetOp::Delete {
+                sheet,
+                axis,
+                at,
+                count,
+                formulas,
+            } => self.delete(*sheet, *axis, *at, *count, formulas),
+            SheetOp::AddSheet {
+                index,
+                sheet,
+                formulas,
+            } => self.add_sheet(*index, sheet, formulas),
+            SheetOp::RemoveSheet { index, formulas } => self.remove_sheet(*index, formulas),
+            SheetOp::RenameSheet {
+                index,
+                name,
+                formulas,
+            } => self.rename_sheet(*index, name, formulas),
+            SheetOp::MoveSheet { from, to } => self.move_sheet(*from, *to),
+        }
+    }
+}
+
+/// A place in a workbook, for suggestions.
+#[derive(Clone, Debug, PartialEq)]
+pub enum SheetTarget {
+    /// The name of the sheet at this index.
+    SheetName(usize),
+    /// The whole sheet at this index.
+    Sheet(usize),
+    Cell {
+        sheet: usize,
+        at: CellRef,
+    },
+    ColWidth {
+        sheet: usize,
+        col: u32,
+    },
+    /// Rows or columns `at..at + count`.
+    Band {
+        sheet: usize,
+        axis: Axis,
+        at: u32,
+        count: u32,
+    },
+    Style(u32),
+}
+
+/// The content of a [`SheetTarget`]; `None` where there is nothing.
+#[derive(Clone, Debug, PartialEq)]
+pub enum SheetValue {
+    Name(Option<String>),
+    Sheet(Option<Box<Sheet>>),
+    Cell(Option<Cell>),
+    Width(Option<f64>),
+    /// Cells and, for columns, widths in the band.
+    Band {
+        cells: Vec<(CellRef, Cell)>,
+        widths: Vec<(u32, f64)>,
+    },
+    Style(Option<Style>),
+}
+
+impl Inspect for Workbook {
+    type Target = SheetTarget;
+    type Value = SheetValue;
+
+    fn targets(&self, op: &SheetOp) -> Vec<SheetTarget> {
+        use SheetTarget as T;
+        match *op {
+            SheetOp::SetCell { sheet, at, .. } | SheetOp::SetStyle { sheet, at, .. } => {
+                vec![T::SheetName(sheet), T::Cell { sheet, at }]
+            }
+            SheetOp::AddStyle(_) => vec![T::Style(self.styles.len() as u32)],
+            SheetOp::RemoveLastStyle => self
+                .styles
+                .len()
+                .checked_sub(1)
+                .map(|i| T::Style(i as u32))
+                .into_iter()
+                .collect(),
+            SheetOp::SetColWidth { sheet, col, .. } => {
+                vec![T::SheetName(sheet), T::ColWidth { sheet, col }]
+            }
+            SheetOp::Insert {
+                sheet,
+                axis,
+                at,
+                count,
+                ..
+            }
+            | SheetOp::Delete {
+                sheet,
+                axis,
+                at,
+                count,
+                ..
+            } => {
+                vec![
+                    T::SheetName(sheet),
+                    T::Band {
+                        sheet,
+                        axis,
+                        at,
+                        count,
+                    },
+                ]
+            }
+            SheetOp::AddSheet { index, .. } | SheetOp::RenameSheet { index, .. } => {
+                vec![T::SheetName(index)]
+            }
+            SheetOp::RemoveSheet { index, .. } => vec![T::Sheet(index)],
+            SheetOp::MoveSheet { from, to } if from == to => vec![T::SheetName(from)],
+            SheetOp::MoveSheet { from, to } => vec![T::SheetName(from), T::SheetName(to)],
+        }
+    }
+
+    fn read(&self, target: &SheetTarget) -> SheetValue {
+        let sheet = |i: usize| self.sheets.get(i);
+        match *target {
+            SheetTarget::SheetName(i) => SheetValue::Name(sheet(i).map(|s| s.name.clone())),
+            SheetTarget::Sheet(i) => SheetValue::Sheet(sheet(i).map(|s| Box::new(s.clone()))),
+            SheetTarget::Cell { sheet: i, at } => {
+                SheetValue::Cell(sheet(i).and_then(|s| s.cells.get(&at)).cloned())
+            }
+            SheetTarget::ColWidth { sheet: i, col } => {
+                SheetValue::Width(sheet(i).and_then(|s| s.col_widths.get(&col)).copied())
+            }
+            SheetTarget::Band {
+                sheet: i,
+                axis,
+                at,
+                count,
+            } => {
+                let end = at.saturating_add(count);
+                let (mut cells, mut widths) = (Vec::new(), Vec::new());
+                if let Some(s) = sheet(i) {
+                    cells = match axis {
+                        Axis::Rows => band_rows(&s.cells, at, end),
+                        Axis::Cols => s
+                            .cells
+                            .iter()
+                            .filter(|(p, _)| (at..end).contains(&p.col))
+                            .map(clone_entry)
+                            .collect(),
+                    };
+                    if axis == Axis::Cols {
+                        widths = s.col_widths.range(at..end).map(|(&c, &w)| (c, w)).collect();
+                    }
+                }
+                SheetValue::Band { cells, widths }
+            }
+            SheetTarget::Style(i) => SheetValue::Style(self.styles.get(i as usize).cloned()),
+        }
+    }
+}
+
+fn clone_entry((p, c): (&CellRef, &Cell)) -> (CellRef, Cell) {
+    (*p, c.clone())
+}
+
+fn band_rows(cells: &BTreeMap<CellRef, Cell>, at: u32, end: u32) -> Vec<(CellRef, Cell)> {
+    cells
+        .range(CellRef { row: at, col: 0 }..CellRef { row: end, col: 0 })
+        .map(clone_entry)
+        .collect()
+}
+
+#[cfg(test)]
+mod tests;

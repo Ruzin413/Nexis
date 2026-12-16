@@ -58,6 +58,19 @@ impl Chat {
         }
     }
 
+    /// Send a request as if the user had typed it here.
+    pub fn send(&mut self, text: &str, cx: &mut Context<Self>) {
+        self.prompt.update(cx, |p, cx| {
+            p.set_text(text, cx);
+            p.submit(cx);
+        });
+    }
+
+    pub fn clear(&mut self, cx: &mut Context<Self>) {
+        self.messages.clear();
+        cx.notify();
+    }
+
     pub fn push(&mut self, author: Author, text: impl Into<SharedString>, cx: &mut Context<Self>) {
         self.messages.push(Message {
             author,

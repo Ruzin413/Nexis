@@ -6,6 +6,7 @@ use gpui::{
 };
 
 use crate::chat::{Author, Chat, ChatEvent};
+use crate::home::{Home, Start};
 use crate::icons::icon;
 use crate::theme;
 
@@ -20,6 +21,8 @@ const ROWS: u32 = 40;
 const COLS: u32 = 20;
 
 pub struct Shell {
+    /// `Some` while the start page is shown.
+    home: Option<Entity<Home>>,
     kind: Kind,
     tab: usize,
     chat_open: bool,
@@ -31,7 +34,8 @@ pub struct Shell {
 }
 
 impl Shell {
-    pub fn new(kind: Kind, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    /// Opens on the start page unless `kind` says what to edit.
+    pub fn new(kind: Option<Kind>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let chat = cx.new(Chat::new);
         cx.subscribe(&chat, |this, chat, event, cx| match event {
             ChatEvent::Send(_) => chat.update(cx, |chat, cx| {
@@ -45,7 +49,8 @@ impl Shell {
         .detach();
         window.focus(&chat.focus_handle(cx), cx);
         let mut shell = Self {
-            kind,
+            home: None,
+            kind: Kind::Word,
             tab: 1,
             chat_open: true,
             chat,
@@ -53,8 +58,32 @@ impl Shell {
             focus: cx.focus_handle(),
             document: None,
         };
-        shell.set_kind(kind, cx);
+        match kind {
+            Some(kind) => shell.set_kind(kind, cx),
+            None => shell.go_home(window, cx),
+        }
         shell
+    }
+
+    fn go_home(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let home = cx.new(Home::new);
+        cx.subscribe_in(&home, window, |this, _, start: &Start, window, cx| {
+            this.home = None;
+            this.tab = 1;
+            this.chat_open = true;
+            this.set_kind(start.kind, cx);
+            window.focus(&this.chat.focus_handle(cx), cx);
+            this.chat.update(cx, |chat, cx| {
+                chat.clear(cx);
+                if let Some(request) = &start.request {
+                    chat.send(request, cx);
+                }
+            });
+        })
+        .detach();
+        window.focus(&home.focus_handle(cx), cx);
+        self.home = Some(home);
+        cx.notify();
     }
 
     pub fn set_document(&mut self, view: AnyView, cx: &mut Context<Self>) {
@@ -145,6 +174,10 @@ impl Shell {
                     .flex()
                     .items_center()
                     .gap_1()
+                    .child(
+                        on_accent("home", "house")
+                            .on_click(cx.listener(|this, _, window, cx| this.go_home(window, cx))),
+                    )
                     .child(on_accent("save", "save"))
                     .child(on_accent("undo", "undo-2"))
                     .child(on_accent("redo", "redo-2")),
@@ -189,7 +222,10 @@ impl Shell {
                     .cursor_pointer()
                     .hover(|s| s.bg(rgb(theme::HOVER)))
                     .child(name)
-                    .on_click(cx.listener(move |this, _, _, cx| {
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        if i == 0 {
+                            return this.go_home(window, cx);
+                        }
                         this.tab = i;
                         cx.notify();
                     }))
@@ -426,12 +462,7 @@ impl Focusable for Shell {
 
 impl Render for Shell {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let body = div().flex().flex_1().min_h_0();
-        let body = match self.kind {
-            Kind::Word => body.child(self.page()),
-            Kind::Excel => body.child(self.sheet(cx)),
-        };
-        div()
+        let root = div()
             .track_focus(&self.focus)
             .size_full()
             .flex()
@@ -439,8 +470,16 @@ impl Render for Shell {
             .font_family("Segoe UI")
             .text_size(px(13.))
             .text_color(rgb(theme::TEXT))
-            .bg(rgb(theme::SURFACE))
-            .child(self.title_strip(cx))
+            .bg(rgb(theme::SURFACE));
+        if let Some(home) = &self.home {
+            return root.child(home.clone());
+        }
+        let body = div().flex().flex_1().min_h_0();
+        let body = match self.kind {
+            Kind::Word => body.child(self.page()),
+            Kind::Excel => body.child(self.sheet(cx)),
+        };
+        root.child(self.title_strip(cx))
             .child(self.tabs(cx))
             .child(self.ribbon())
             .child(body.when(self.chat_open, |d| d.child(self.chat.clone())))

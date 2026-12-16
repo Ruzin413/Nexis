@@ -2,3 +2,5 @@
 
 pub mod history;
 pub mod sheet;
+pub mod sheet_ops;
+pub mod suggest;

@@ -1,12 +1,15 @@
-//! The window chrome on its own: `cargo run -p ed-ui --example preview [excel]`
+//! The window chrome on its own: `cargo run -p ed-ui --example preview [word|excel]`
+
+#![windows_subsystem = "windows"]
 
 use ed_ui::{Icons, Kind, Shell};
 use gpui::{App, Bounds, TitlebarOptions, WindowBounds, WindowOptions, prelude::*, px, size};
 
 fn main() {
     let kind = match std::env::args().nth(1).as_deref() {
-        Some("excel") => Kind::Excel,
-        _ => Kind::Word,
+        Some("word") => Some(Kind::Word),
+        Some("excel") => Some(Kind::Excel),
+        _ => None,
     };
     gpui_platform::application()
         .with_assets(Icons)
