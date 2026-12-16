@@ -1,0 +1,42 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.0.1"
+edition = "2024"
+publish = false
+
+[workspace.dependencies]
+ed-render = { path = "crates/render" }
+ed-text = { path = "crates/text" }
+ed-editor = { path = "crates/editor" }
+ed-model = { path = "crates/model" }
+ed-opc = { path = "crates/opc" }
+ed-xlsx = { path = "crates/xlsx" }
+ed-formula = { path = "crates/formula" }
+ed-pdf = { path = "crates/pdf" }
+ed-ai-client = { path = "crates/ai-client" }
+ed-ai-tools = { path = "crates/ai-tools" }
+
+gpui = "=0.3.0"
+gpui_platform = "=0.3.0"
+harfrust = "0.16"
+skrifa = "0.50"
+icu_segmenter = "2.4"
+icu_properties = "2.4"
+zip = { version = "9.9", default-features = false, features = ["deflate"] }
+quick-xml = "0.42"
+miniz_oxide = "0.9"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+ureq = { version = "3.6", features = ["json"] }
+keyring = "4.2"
+thiserror = "2"
+proptest = "1.12"
+
+[profile.dev]
+debug = "line-tables-only"
+[profile.dev.package."*"]
+opt-level = 1
+debug = false

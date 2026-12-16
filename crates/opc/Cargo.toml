@@ -1,0 +1,13 @@
+[package]
+name = "ed-opc"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+zip.workspace = true
+quick-xml.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true

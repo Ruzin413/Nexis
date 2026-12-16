@@ -1,0 +1,346 @@
+# AI-Assisted Office Editor: Project Context
+
+Last updated: 2026-12-16
+Status: planning, no code written yet
+
+## 1. Goal
+
+Build an AI-assisted editor for Word (.docx), Excel (.xlsx) and PDF files.
+
+- Built from scratch: no existing editor libraries or SDKs.
+- Long-term direction: everything Word can do, plus AI features Word lacks.
+- Full Word parity is a direction, not a first target. Work proceeds in tiers,
+  and each tier must be a usable product.
+
+## 2. Decisions so far
+
+| Topic | Decision | Status |
+|---|---|---|
+| Engine language | Rust | Decided |
+| "From scratch" boundary | Own the editors, models, layout, parsers. Use crates for low-level primitives. | Decided |
+| UI shell | GPUI (Zed's Rust UI framework), all in Rust, chrome widgets from gpui-component | Chosen, confirm after spike |
+| Fallback shell | Tauri (HTML chrome, Rust engine in WebAssembly drawing to a canvas) | Only if the GPUI spike fails |
+| Iced | Replaced by GPUI as the pure-Rust option | Set aside |
+| egui | Considered and set aside: fine for chrome, weak for document-grade text and input | Rejected as primary |
+| Languages | English and Devanagari (Nepali keyboard) from Tier 1; interface in English | Decided |
+| VBA macros | Skip. The AI agent replaces them. | Decided |
+| AI provider | OpenRouter: external endpoint, reached with an API key | Decided |
+| How the AI edits | Tool calling: the model requests actions, our engine carries them out | Decided |
+| Whose API key | Each user enters their own key in settings | Recommended, to confirm |
+
+### Primitives we allow ourselves (not written from scratch)
+
+- Zip and deflate: `zip` crate
+- XML parsing and writing: `quick-xml` crate
+- Text shaping: HarfRust
+- Font parsing: Skrifa
+- Unicode data, bidi, segmentation: ICU4X
+- Line layout helper (optional, for a faster Tier 1): Parley
+
+Everything above these is ours: document models, operation log, file format
+readers and writers, formula engine, page layout, rendering, editing, AI layer.
+
+## 3. Architecture
+
+### Shared core (used by all three editors)
+
+- Package layer: .docx and .xlsx are zip archives of XML parts linked by
+  relationship files. One reader/writer serves both.
+- Operation log: every edit is an operation (insert, delete, set attribute)
+  against the document model. Gives undo/redo and later collaboration.
+- AI layer: the model calls tools that emit the same operations as human edits.
+- Suggestions: a group of operations that is shown but not yet applied, with
+  accept and reject. AI edits arrive as suggestions in every editor, so this
+  is built with the operation log, not with Word's tracked changes (Tier 3).
+  Spreadsheet: changed cells are highlighted and show the old value. Word
+  before Tier 3: pending suggestions must be accepted or rejected before
+  saving; from Tier 3 they can be saved as Word tracked changes.
+- Unknown-content preservation: unrecognised XML is kept as opaque nodes and
+  written back untouched, so real-world files are never corrupted.
+
+### Fonts
+
+Layout is only identical on every machine if the fonts are identical, so the
+engine never measures text with whatever the system happens to have.
+
+- Bundle open-licensed fonts, including metric-compatible stand-ins for the
+  common Office fonts: Carlito for Calibri, Caladea for Cambria, Liberation
+  Sans, Serif and Mono for Arial, Times New Roman and Courier New.
+- Bundle Noto Sans Devanagari, and add other scripts as needed.
+- Fallback order for a character: the document's font, its stand-in, fonts
+  embedded in the file, bundled fonts by script, then a visible missing-glyph
+  box. System fonts are an opt-in setting, because they break "identical
+  everywhere".
+- Tell the user when a document's font was substituted, as Word does.
+
+### Rules for the Rust code
+
+- Engine crates have no UI dependencies.
+- Document trees use arenas and IDs, not pointers or reference cycles.
+- Layout is cached in the engine, never recomputed per frame.
+- The UI boundary stays narrow: operations go in, a display list comes out.
+
+### Suggested workspace layout
+
+- `model`: document model and operation log
+- `opc`: zip and XML package layer
+- `xlsx`, `docx`, `pdf`: format readers and writers
+- `formula`: tokenizer, parser, dependency graph, recalculation
+- `text`: font loading and fallback, shaping, segmentation, cursor positions
+- `layout`: line breaking, pagination, tables
+- `render`: display list generation
+- `ai-tools`: tool schemas and operation mapping
+- `ai-client`: OpenRouter requests, streaming, tool loop
+- `app`: GPUI shell (windows, chrome, files, printing, settings, API keys)
+
+Only `app` depends on GPUI. If the shell ever changes, the engine crates do
+not.
+
+### UI design (GPUI)
+
+- One native process, all Rust. No webview, no TypeScript, no type
+  duplication across a boundary.
+- Document surface: a custom GPUI element that paints the engine's display
+  list. Document text is shaped by our own stack (section 2), not by GPUI's
+  text system, which uses the operating system's shaper. Glyphs are painted
+  as paths or as images we rasterise ourselves; the spike picks one.
+- Typing: the document element implements GPUI's `EntityInputHandler`, the
+  same mechanism Zed's editor uses. It receives typed text and input-method
+  composition directly, and reports caret bounds so the candidate window
+  appears in the right place. GPUI counts text positions in UTF-16, so the
+  engine needs UTF-16 to UTF-8 position mapping.
+- Chrome: toolbars, dialogs, sidebars and the AI chat pane from
+  gpui-component, using GPUI's own text system (fine for UI text).
+- GPUI is pre-1.0 and its updates can break our code: pin the version and
+  upgrade deliberately, not on every release.
+
+## 4. Per-format scope
+
+### Excel (build first: no page layout)
+
+- Sparse cell store, shared strings, styles, number formats
+- Formula engine: tokenizer, parser, dependency graph, dirty-marking
+  recalculation, cycle detection
+- Reference rewriting on row and column insert or delete
+- Virtualised grid: a custom GPUI element that draws only the visible cells
+- Start with about 50 functions
+
+### Word
+
+- Model: blocks (paragraphs, tables, sections) containing styled runs, with
+  the style cascade resolved
+- Text storage: piece table or rope
+- Layout engine: line breaking, pagination, tables, headers and footers.
+  This is the hardest part of the project.
+- PDF export: a small PDF writer for new files (pages, text with embedded
+  font subsets, images, links). It is needed in Tier 1, long before the PDF
+  editor, and the PDF editor reuses it later.
+
+### PDF (build last)
+
+- Parser: cross-reference tables, objects, stream filters
+- Writer: incremental updates, covering annotations, form filling, signing
+  and page operations. Builds on the export writer from Word Tier 1.
+- Renderer: content-stream interpreter plus embedded fonts. Largest single piece.
+- Text editing: same-line replacements only. PDFs store positioned glyphs,
+  not paragraphs.
+
+## 5. Word feature tiers
+
+- Tier 1, core editor: typing, selection, clipboard, undo/redo, find and
+  replace, character and paragraph formatting, styles, lists, images, simple
+  tables, page setup, open and save .docx, print and PDF export, Devanagari
+  and other complex scripts written left to right (shaping, conjuncts,
+  cursor and selection by cluster)
+- Tier 2, page layout: sections, headers and footers, page numbers, columns,
+  footnotes and endnotes, floating images with text wrap, complex tables,
+  tabs, widow and orphan control, hyphenation
+- Tier 3, review and references: tracked changes, comments, compare, fields
+  (table of contents, cross-references, captions, bookmarks), citations,
+  bibliography, index
+- Tier 4, long tail: equations, shapes, text boxes, charts, SmartArt, content
+  controls, forms, mail merge, templates and themes, right-to-left text
+  (Arabic, Hebrew) and mixed-direction lines, spelling and grammar,
+  protection, accessibility,
+  co-authoring
+
+## 6. AI features
+
+- Writing: draft, rewrite, translate, change tone, delivered as suggestions
+  (see Suggestions in section 3)
+- Formatting by instruction: "make all headings consistent", "turn this into
+  a table", "fix the numbering"
+- Understanding: summaries and questions, with answers linked to locations
+- Checking: inconsistent terms, broken cross-references, numbers that disagree
+- Cross-format: pull a spreadsheet table or PDF data into a document
+- Agent tasks: multi-step jobs previewed before being applied
+
+### AI design rules
+
+1. The model calls tools (`get_outline`, `replace_block`, `read_range`,
+   `set_cells`, `add_annotation`). It never writes raw XML or file bytes.
+2. Every AI change is a suggestion the user accepts or rejects, on the same
+   undo stack as human edits.
+3. Send structure, not whole files: outline plus selection for documents;
+   headers, sample rows and formulas for sheets; text with page coordinates
+   for PDFs.
+4. The provider is swappable and keys stay in the native process.
+
+### AI connection (OpenRouter)
+
+Proposed design, checked against the OpenRouter docs on 2026-12-16.
+
+- Settings: API key and model name, plus the endpoint URL
+  (`https://openrouter.ai/api/v1/chat/completions` by default). Changing
+  model is a setting, not new code.
+- Tool loop: send the conversation and our tool definitions; the model answers
+  with tool calls; the engine runs them; each result goes back with its call
+  ID. Repeat until the model answers in plain text. The definitions must be
+  sent with every request. Cap the number of rounds so a confused model
+  cannot loop and spend credit.
+- Reading tools run straight away. Editing tools only create suggestions
+  (rule 2).
+- Route of a tool call: requests and the open document are in the same
+  process, so a tool call is an ordinary function call into the engine. Run
+  network work on a background task so the UI never waits on it.
+- Models: most but not all support tools. List only those that do
+  (`/api/v1/models?supported_parameters=tools`), and set the routing option
+  `require_parameters: true` so requests only reach providers that support
+  them.
+- Privacy: document text leaves the machine. Set the routing option
+  `data_collection: "deny"` by default, because OpenRouter's own default
+  allows providers that store data and may train on it. This can rule out
+  some models.
+- Key handling: the user types the key once in settings. The app keeps it in
+  the operating system's credential store, never in a settings file or log,
+  and never shows it again in full.
+- Sign-in instead of a typed key (later option): OpenRouter's OAuth flow gives
+  the app a key owned by the user. It accepts a localhost callback, so it
+  needs no server of ours.
+- Chat pane: stream replies, offer a stop button, and show the cost reported
+  with each response. Stopping does not end billing with every provider.
+- Errors to explain in plain words: 401 bad key, 402 out of credit, 429 rate
+  limited, 502 or 503 model or provider unavailable.
+- The editors work fully without a key or a network connection.
+
+## 7. Build order
+
+1. One-week spike (see section 9)
+2. Package layer, operation log and suggestions
+3. Spreadsheet with AI tools
+4. Word Tier 1 (including the PDF export writer), then Tier 2
+5. PDF parse, annotate, save
+6. PDF rendering
+7. Word Tiers 3 and 4
+
+Rough estimates for one experienced developer (guesses, not commitments):
+2-3 months for a usable spreadsheet, 4-6 for the Word subset, at least as
+long again for PDF with rendering.
+
+## 8. Known risks
+
+- Scope: full Word parity is beyond a solo developer or small team in any
+  language. Tiers 1-2 are realistic.
+- Word layout engine: slow to build and hard to match Word's output.
+- PDF renderer: heavy. Fonts are the main cost.
+- Rust iteration speed: all UI is now Rust, so every chrome change needs a
+  recompile. Keep `app` small and split it into crates that build fast.
+- GPUI: pre-1.0, with breaking changes between releases; documentation is
+  thinner than Tauri's; its direction follows Zed's needs. Pin the version.
+- Drawing our own glyphs: GPUI's fast text path expects its own text system.
+  If painting our glyphs is too slow, we need our own glyph cache (spike).
+- Young dependencies: check that each crate is actively maintained before
+  committing to it.
+
+## 9. First spike (one week)
+
+Build in GPUI: a window with a custom document element, Devanagari typed
+through an input method, and shaped, wrapped text with a working cursor and
+selection.
+
+The spike answers one question: can GPUI, painting text shaped by our own
+stack, give editing that feels native, including an input method? Throwaway
+code is fine, but the `text` crate should survive.
+
+- If it feels solid: GPUI is confirmed as the shell.
+- Checkpoint at the end of day 4: if input-method typing cannot be made to
+  work, stop and repeat days 1-4 in Tauri (canvas plus hidden text field).
+  The `text` crate carries over unchanged.
+
+Not in the spike: files, formatting, undo, AI, gpui-component.
+
+### Setup (done 2026-12-16)
+
+Rust 1.100.1 (MSVC), Windows SDK 10.0.26100, Nepali keyboard, workspace
+skeleton, Carlito and Noto Sans Devanagari bundled in `assets/fonts`.
+
+The Nepali keyboard sends finished characters, so it tests combining letters
+but not composition with a candidate window. Testing that needs a composing
+keyboard, such as Hindi Phonetic.
+
+### Plan by day
+
+1. Skeleton: GPUI window with one custom element that paints a display list
+   from the engine (rectangles and lines first). Sharp at 100%, 125%, 150%
+   and 200% display scaling.
+2. Glyphs: load the bundled fonts with Skrifa, shape with HarfRust, paint
+   glyphs both ways: as paths, and as images we rasterise and cache. Measure
+   both. Check conjuncts and reph (क्ष, त्र, ज्ञ, श्र, र्म) against the same
+   text in Word.
+3. Wrapping: line breaks from ICU4X, wrapped to the element's width, rewrapped
+   on resize. Cache shaped lines so only edited paragraphs are reshaped.
+4. Input: implement `EntityInputHandler` on the document element, following
+   GPUI's `input.rs` example. Show text being composed with an underline
+   (`replace_and_mark_text_in_range`), and report caret bounds
+   (`bounds_for_range`) so the candidate window appears beside the caret.
+   Map GPUI's UTF-16 positions to the engine's. Checkpoint (see above).
+5. Cursor and selection: grapheme clusters from ICU4X, arrow keys, Home/End,
+   click to place (`character_index_for_point`), shift and drag to select,
+   double-click for a word. Decide what Backspace removes in Devanagari (one
+   code point or a whole cluster) by comparing with Word and Notepad.
+6. Stress: a 10,000-paragraph text, plain-text copy and paste, typing speed.
+7. Write up the findings and decide: keep GPUI or fall back to Tauri.
+
+### Pass criteria
+
+- A Devanagari sentence typed through the input method arrives with no lost,
+  doubled or misplaced characters, and the candidate window sits at the caret.
+- Conjuncts and reph look the same as in Word with the same font.
+- The cursor never lands inside a cluster.
+- A keystroke shows on screen within one frame (about 16 ms) in a long
+  paragraph.
+- Text stays sharp at every display scaling tested.
+
+macOS and Linux are not tested this week. GPUI uses different graphics and
+input code on each, so the same checks must be repeated there before GPUI is
+final.
+
+## 10. Open questions
+
+- Team size and Rust experience?
+- Commercial closed-source product, or learning/internal project?
+- Target platforms (Windows, macOS, Linux, web)?
+- Which OpenRouter model should be the default?
+- Whose API key: each user's own (recommended), or one shared key? A shared
+  key needs a server, because a key inside a desktop app can be extracted.
+- How document glyphs get on screen in GPUI: outline paths (`paint_path`) or
+  glyphs we rasterise and cache (`paint_image`)? The spike measures both.
+- Use Parley for Tier 1 line layout, or write our own from the start?
+
+## 11. Testing
+
+- Corpus of real .docx, .xlsx and .pdf files from day one
+- Round-trip tests: open, save, compare
+- Fuzz every parser
+
+## 12. Reference links
+
+- HarfRust: https://github.com/harfbuzz/harfrust
+- Parley: https://github.com/linebender/parley
+- Rust GUI ecosystem tracker: https://areweguiyet.com/
+- GPUI: https://github.com/zed-industries/gpui (docs: https://gpui.rs/docs/)
+- GPUI examples, including text input: https://github.com/zed-industries/gpui/tree/main/crates/gpui/examples
+- gpui-component: https://github.com/longbridge/gpui-kit
+- OpenRouter tool calling: https://openrouter.ai/docs/guides/features/tool-calling
+- OpenRouter provider routing: https://openrouter.ai/docs/guides/routing/provider-selection
+- OpenRouter sign-in (OAuth): https://openrouter.ai/docs/guides/overview/auth/oauth

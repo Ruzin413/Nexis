@@ -1,0 +1,12 @@
+[package]
+name = "ed-app"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+ed-render.workspace = true
+ed-text.workspace = true
+ed-editor.workspace = true
+gpui.workspace = true
+gpui_platform.workspace = true
