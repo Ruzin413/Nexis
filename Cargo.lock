@@ -1132,8 +1132,10 @@ name = "ed-app"
 version = "0.0.1"
 dependencies = [
  "ed-editor",
+ "ed-grid",
  "ed-render",
  "ed-text",
+ "ed-ui",
  "gpui",
  "gpui_platform",
 ]
@@ -1153,6 +1155,18 @@ version = "0.0.1"
 dependencies = [
  "proptest",
  "thiserror",
+]
+
+[[package]]
+name = "ed-grid"
+version = "0.0.1"
+dependencies = [
+ "ed-formula",
+ "ed-model",
+ "gpui",
+ "gpui_platform",
+ "proptest",
+ "unicode-segmentation",
 ]
 
 [[package]]

@@ -19,6 +19,7 @@ ed-pdf = { path = "crates/pdf" }
 ed-ai-client = { path = "crates/ai-client" }
 ed-ai-tools = { path = "crates/ai-tools" }
 ed-ui = { path = "crates/ui" }
+ed-grid = { path = "crates/grid" }
 ed-store = { path = "crates/store" }
 
 gpui = "=0.3.0"
