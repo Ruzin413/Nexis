@@ -1,0 +1,939 @@
+//! A workbook with undo history and formulas kept up to date.
+
+use std::collections::BTreeMap;
+use std::fmt;
+
+use ed_formula::date::ymd_from_serial;
+use ed_formula::{
+    CellAddr, CellSource, CellStore, DateTime, DependencyGraph, ErrorKind, RecalcOptions,
+    StructuralChange, Value, apply_structural_change, delete_sheet, parse, rename_sheet,
+};
+use ed_model::history::{Document, History, Transaction};
+use ed_model::sheet::{Cell, CellRef, CellValue, Sheet, Style, StyleId, Workbook};
+use ed_model::sheet_ops::{Axis, MAX_COLS, SheetError, SheetOp, StructureChange};
+
+use crate::entry::{Entry, EntryError, edit_text, parse_entry};
+use crate::format::{Shown, is_general, show};
+use crate::nav::{Rect, has_content};
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum BookError {
+    Entry(EntryError),
+    Sheet(SheetError),
+}
+
+impl fmt::Display for BookError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            BookError::Entry(e) => e.fmt(f),
+            BookError::Sheet(e) => e.fmt(f),
+        }
+    }
+}
+
+impl std::error::Error for BookError {}
+
+impl From<EntryError> for BookError {
+    fn from(e: EntryError) -> Self {
+        BookError::Entry(e)
+    }
+}
+
+impl From<SheetError> for BookError {
+    fn from(e: SheetError) -> Self {
+        BookError::Sheet(e)
+    }
+}
+
+/// What an applied operation touched, so formulas can follow.
+#[derive(Clone, Copy, Debug)]
+enum Touch {
+    Cell(usize, CellRef),
+    Band { sheet: usize, axis: Axis, at: u32 },
+    Sheets,
+    Other,
+}
+
+/// The workbook as the history sees it: every applied operation is logged.
+pub struct Tracked {
+    wb: Workbook,
+    log: Vec<Touch>,
+}
+
+impl Document for Tracked {
+    type Op = SheetOp;
+    type Error = SheetError;
+
+    fn apply(&mut self, op: &SheetOp) -> Result<SheetOp, SheetError> {
+        let inverse = self.wb.apply(op)?;
+        self.log.push(match *op {
+            SheetOp::SetCell { sheet, at, .. } | SheetOp::SetStyle { sheet, at, .. } => {
+                Touch::Cell(sheet, at)
+            }
+            SheetOp::Insert {
+                sheet, axis, at, ..
+            } => Touch::Band { sheet, axis, at },
+            SheetOp::Delete {
+                sheet, axis, at, ..
+            } => Touch::Band { sheet, axis, at },
+            SheetOp::AddSheet { .. }
+            | SheetOp::RemoveSheet { .. }
+            | SheetOp::RenameSheet { .. }
+            | SheetOp::MoveSheet { .. } => Touch::Sheets,
+            SheetOp::AddStyle(_) | SheetOp::RemoveLastStyle | SheetOp::SetColWidth { .. } => {
+                Touch::Other
+            }
+        });
+        Ok(inverse)
+    }
+}
+
+/// Rewrites formula text after a structural change, for
+/// [`SheetOp::rewriting`]. Formulas that do not parse are left alone.
+pub fn rewrite_formula(formula: &str, host: &str, change: &StructureChange<'_>) -> Option<String> {
+    let mut expr = parse(formula).ok()?;
+    let before = expr.clone();
+    let structural = |axis: Axis, at: u32, count: u32, insert: bool| match (axis, insert) {
+        (Axis::Rows, true) => StructuralChange::InsertRows { at, count },
+        (Axis::Rows, false) => StructuralChange::DeleteRows { at, count },
+        (Axis::Cols, true) => StructuralChange::InsertColumns { at, count },
+        (Axis::Cols, false) => StructuralChange::DeleteColumns { at, count },
+    };
+    match *change {
+        StructureChange::Inserted {
+            sheet,
+            axis,
+            at,
+            count,
+        } => apply_structural_change(&mut expr, host, sheet, structural(axis, at, count, true)),
+        StructureChange::Deleted {
+            sheet,
+            axis,
+            at,
+            count,
+        } => apply_structural_change(&mut expr, host, sheet, structural(axis, at, count, false)),
+        StructureChange::SheetRenamed { old, new } => rename_sheet(&mut expr, old, new),
+        StructureChange::SheetRemoved { name } => delete_sheet(&mut expr, name),
+    }
+    (expr != before).then(|| expr.to_formula())
+}
+
+fn sheet_index(wb: &Workbook, name: &str) -> Option<u32> {
+    let lower = name.to_lowercase();
+    wb.sheets
+        .iter()
+        .position(|s| s.name.to_lowercase() == lower)
+        .map(|i| i as u32)
+}
+
+fn to_value(v: &CellValue) -> Value {
+    match v {
+        CellValue::Empty => Value::Blank,
+        CellValue::Number(n) => Value::Number(*n),
+        CellValue::Text(t) => Value::Text(t.clone()),
+        CellValue::Bool(b) => Value::Bool(*b),
+        CellValue::Error(e) => Value::Error(ErrorKind::from_literal(e).unwrap_or(ErrorKind::Value)),
+    }
+}
+
+fn from_value(v: Value) -> CellValue {
+    match v {
+        Value::Blank => CellValue::Number(0.0),
+        Value::Number(n) => CellValue::Number(n),
+        Value::Text(t) => CellValue::Text(t),
+        Value::Bool(b) => CellValue::Bool(b),
+        Value::Error(e) => CellValue::Error(e.as_str().to_owned()),
+    }
+}
+
+/// Cell values for the formula engine. Results are written straight into
+/// the workbook, outside the history: they follow from the formulas.
+struct Store<'a> {
+    wb: &'a mut Workbook,
+    extents: Vec<(u32, u32)>,
+}
+
+impl<'a> Store<'a> {
+    fn new(wb: &'a mut Workbook) -> Self {
+        let extents = wb
+            .sheets
+            .iter()
+            .map(|s| {
+                let rows = s.cells.keys().next_back().map_or(0, |p| p.row + 1);
+                let cols = s.cells.keys().map(|p| p.col + 1).max().unwrap_or(0);
+                (rows, cols)
+            })
+            .collect();
+        Store { wb, extents }
+    }
+}
+
+impl CellSource for Store<'_> {
+    fn value(&self, addr: CellAddr) -> Value {
+        self.wb
+            .sheets
+            .get(addr.sheet as usize)
+            .and_then(|s| {
+                s.cells.get(&CellRef {
+                    row: addr.row,
+                    col: addr.col,
+                })
+            })
+            .map_or(Value::Blank, |c| to_value(&c.value))
+    }
+
+    fn sheet_index(&self, name: &str) -> Option<u32> {
+        sheet_index(self.wb, name)
+    }
+
+    fn used_extent(&self, sheet: u32) -> (u32, u32) {
+        self.extents.get(sheet as usize).copied().unwrap_or((0, 0))
+    }
+}
+
+impl CellStore for Store<'_> {
+    fn set_value(&mut self, addr: CellAddr, value: Value) {
+        let at = CellRef {
+            row: addr.row,
+            col: addr.col,
+        };
+        if let Some(c) = self
+            .wb
+            .sheets
+            .get_mut(addr.sheet as usize)
+            .and_then(|s| s.cells.get_mut(&at))
+        {
+            c.value = from_value(value);
+        }
+    }
+}
+
+/// The current time in UTC, for TODAY and NOW.
+pub fn system_now() -> DateTime {
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    let days = (secs / 86_400) as i64;
+    let rem = (secs % 86_400) as u32;
+    let (year, month, day) = ymd_from_serial(days + 25_569, false).unwrap_or((1970, 1, 1));
+    DateTime {
+        year: year as i32,
+        month,
+        day,
+        hour: rem / 3600,
+        minute: rem / 60 % 60,
+        second: rem % 60,
+    }
+}
+
+/// Status bar figures for a selection.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Stats {
+    /// Cells with any content, as Excel's "Count".
+    pub count: usize,
+    /// Cells holding numbers.
+    pub numbers: usize,
+    pub sum: f64,
+    pub average: Option<f64>,
+}
+
+/// Excel's default column width in characters.
+pub const DEFAULT_COL_WIDTH: f64 = 8.43;
+
+static DEFAULT_STYLE: Style = Style {
+    number_format: String::new(),
+    bold: false,
+    italic: false,
+    font_color: None,
+    fill_color: None,
+};
+
+/// A workbook in a history, with the formula engine attached. Every change
+/// goes through operations, so it can be undone, and formula results are
+/// recalculated for the cells it affects.
+pub struct Book {
+    doc: Tracked,
+    history: History<Tracked>,
+    graph: DependencyGraph,
+    clock: fn() -> DateTime,
+    evaluated: Vec<CellAddr>,
+    cycles: Vec<CellAddr>,
+}
+
+impl Default for Book {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Book {
+    /// One empty sheet named Sheet1.
+    pub fn new() -> Self {
+        Self::from_workbook(Workbook {
+            sheets: vec![Sheet {
+                name: "Sheet1".to_owned(),
+                ..Sheet::default()
+            }],
+            styles: vec![Style::default()],
+            date1904: false,
+        })
+    }
+
+    /// Takes a workbook, for example one read from a file, and calculates
+    /// every formula.
+    pub fn from_workbook(wb: Workbook) -> Self {
+        Self::with_clock(wb, system_now)
+    }
+
+    /// Like [`Book::from_workbook`], with the clock TODAY and NOW read.
+    pub fn with_clock(mut wb: Workbook, clock: fn() -> DateTime) -> Self {
+        if wb.sheets.is_empty() {
+            wb.sheets.push(Sheet {
+                name: "Sheet1".to_owned(),
+                ..Sheet::default()
+            });
+        }
+        if wb.styles.is_empty() {
+            wb.styles.push(Style::default());
+        }
+        let mut book = Book {
+            doc: Tracked {
+                wb,
+                log: Vec::new(),
+            },
+            history: History::new(),
+            graph: DependencyGraph::new(),
+            clock,
+            evaluated: Vec::new(),
+            cycles: Vec::new(),
+        };
+        book.rebuild_graph();
+        book.recalc(None);
+        book
+    }
+
+    pub fn workbook(&self) -> &Workbook {
+        &self.doc.wb
+    }
+
+    pub fn sheet_count(&self) -> usize {
+        self.doc.wb.sheets.len()
+    }
+
+    pub fn sheet(&self, sheet: usize) -> Option<&Sheet> {
+        self.doc.wb.sheets.get(sheet)
+    }
+
+    pub fn cell(&self, sheet: usize, at: CellRef) -> Option<&Cell> {
+        self.sheet(sheet)?.cells.get(&at)
+    }
+
+    pub fn style(&self, id: StyleId) -> &Style {
+        self.doc
+            .wb
+            .styles
+            .get(id.0 as usize)
+            .unwrap_or(&DEFAULT_STYLE)
+    }
+
+    pub fn cell_style(&self, sheet: usize, at: CellRef) -> &Style {
+        self.cell(sheet, at)
+            .map_or(&DEFAULT_STYLE, |c| self.style(c.style))
+    }
+
+    /// The value as the cell shows it.
+    pub fn shown(&self, sheet: usize, at: CellRef) -> Shown {
+        let value = self.cell(sheet, at).map(|c| &c.value);
+        let code = &self.cell_style(sheet, at).number_format;
+        show(
+            value.unwrap_or(&CellValue::Empty),
+            code,
+            self.doc.wb.date1904,
+        )
+    }
+
+    /// The text the cell editor and formula bar start with.
+    pub fn edit_text(&self, sheet: usize, at: CellRef) -> String {
+        edit_text(
+            self.cell(sheet, at),
+            &self.cell_style(sheet, at).number_format,
+            self.doc.wb.date1904,
+        )
+    }
+
+    /// Formula cells evaluated by the last recalculation, in order.
+    pub fn last_evaluated(&self) -> &[CellAddr] {
+        &self.evaluated
+    }
+
+    /// Cells on a circular reference after the last recalculation.
+    pub fn cycles(&self) -> &[CellAddr] {
+        &self.cycles
+    }
+
+    pub fn set_clock(&mut self, clock: fn() -> DateTime) {
+        self.clock = clock;
+    }
+
+    pub fn can_undo(&self) -> bool {
+        self.history.can_undo()
+    }
+
+    pub fn can_redo(&self) -> bool {
+        self.history.can_redo()
+    }
+
+    pub fn undo_label(&self) -> Option<&str> {
+        self.history.undo_label()
+    }
+
+    pub fn redo_label(&self) -> Option<&str> {
+        self.history.redo_label()
+    }
+
+    pub fn is_modified(&self) -> bool {
+        self.history.is_modified()
+    }
+
+    pub fn mark_saved(&mut self) {
+        self.history.mark_saved();
+    }
+
+    /// Applies operations as one undo step, all or nothing. Use
+    /// [`rewrite_formula`] with [`SheetOp::rewriting`] for structural
+    /// operations, or [`Book::insert`] and friends, which do.
+    pub fn apply(&mut self, label: &str, ops: &[SheetOp]) -> Result<(), SheetError> {
+        let r = self.history.apply_ops(&mut self.doc, label, ops);
+        self.sync();
+        r
+    }
+
+    /// Runs `f` as one undo step; an error undoes everything it applied.
+    pub fn transact<T>(
+        &mut self,
+        label: &str,
+        f: impl FnOnce(&mut Transaction<'_, Tracked>) -> Result<T, BookError>,
+    ) -> Result<T, BookError> {
+        let r = self.history.transact(&mut self.doc, label, f);
+        self.sync();
+        r
+    }
+
+    pub fn undo(&mut self) -> bool {
+        let done = self.history.undo(&mut self.doc).unwrap_or(false);
+        self.sync();
+        done
+    }
+
+    pub fn redo(&mut self) -> bool {
+        let done = self.history.redo(&mut self.doc).unwrap_or(false);
+        self.sync();
+        done
+    }
+
+    /// Enters typed text in a cell, as pressing Enter in Excel does.
+    /// A formatted number (a date, say) that would not fit a column of the
+    /// default width widens the column, as Excel does on entry.
+    pub fn enter(&mut self, sheet: usize, at: CellRef, text: &str) -> Result<(), BookError> {
+        let date1904 = self.doc.wb.date1904;
+        let entry = parse_entry(text, date1904)?;
+        self.transact("Typing", |tx| {
+            put_entry(tx, sheet, at, entry)?;
+            let wb = &tx.doc().wb;
+            let Some(s) = wb.sheets.get(sheet) else {
+                return Ok(());
+            };
+            let Some(cell) = s.cells.get(&at) else {
+                return Ok(());
+            };
+            let code = &wb
+                .styles
+                .get(cell.style.0 as usize)
+                .cloned()
+                .unwrap_or_default()
+                .number_format;
+            if s.col_widths.contains_key(&at.col)
+                || is_general(code)
+                || !matches!(cell.value, CellValue::Number(_))
+            {
+                return Ok(());
+            }
+            let shown = show(&cell.value, code, date1904).text.unwrap_or_default();
+            let needed = shown.chars().count() as f64 + 0.71;
+            if needed > DEFAULT_COL_WIDTH {
+                tx.apply(&SheetOp::SetColWidth {
+                    sheet,
+                    col: at.col,
+                    width: Some(needed.min(255.0)),
+                })?;
+            }
+            Ok(())
+        })
+    }
+
+    /// Enters several texts as one undo step. Text that would be a broken
+    /// formula is entered as text.
+    pub fn enter_many(
+        &mut self,
+        sheet: usize,
+        label: &str,
+        entries: &[(CellRef, String)],
+    ) -> Result<(), BookError> {
+        let date1904 = self.doc.wb.date1904;
+        self.transact(label, |tx| {
+            for (at, text) in entries {
+                let entry = parse_entry(text, date1904).unwrap_or_else(|_| Entry::Value {
+                    value: CellValue::Text(text.clone()),
+                    format: None,
+                });
+                put_entry(tx, sheet, *at, entry)?;
+            }
+            Ok(())
+        })
+    }
+
+    /// Clears values and formulas in a rectangle, keeping formatting, as
+    /// the Delete key does.
+    pub fn clear(&mut self, sheet: usize, r: Rect) -> Result<(), BookError> {
+        let targets: Vec<(CellRef, Cell)> = self
+            .cells_in(sheet, r)
+            .filter(|(_, c)| has_content(c))
+            .map(|(p, c)| (*p, c.clone()))
+            .collect();
+        self.transact("Clear", |tx| {
+            for (at, c) in targets {
+                let cell = (c.style != StyleId(0)).then_some(Cell {
+                    style: c.style,
+                    ..Cell::default()
+                });
+                tx.apply(&SheetOp::SetCell { sheet, at, cell })?;
+            }
+            Ok(())
+        })
+    }
+
+    /// Existing cells inside `r`, row by row.
+    pub fn cells_in(&self, sheet: usize, r: Rect) -> impl Iterator<Item = (&CellRef, &Cell)> {
+        self.sheet(sheet)
+            .into_iter()
+            .flat_map(move |s| {
+                s.cells.range(
+                    CellRef { row: r.top, col: 0 }..=CellRef {
+                        row: r.bottom,
+                        col: MAX_COLS,
+                    },
+                )
+            })
+            .filter(move |(p, _)| p.col >= r.left && p.col <= r.right)
+    }
+
+    pub fn insert(
+        &mut self,
+        sheet: usize,
+        axis: Axis,
+        at: u32,
+        count: u32,
+    ) -> Result<(), SheetError> {
+        let label = match axis {
+            Axis::Rows => "Insert rows",
+            Axis::Cols => "Insert columns",
+        };
+        let op = SheetOp::insert(sheet, axis, at, count).rewriting(rewrite_formula);
+        self.apply(label, &[op])
+    }
+
+    pub fn delete(
+        &mut self,
+        sheet: usize,
+        axis: Axis,
+        at: u32,
+        count: u32,
+    ) -> Result<(), SheetError> {
+        let label = match axis {
+            Axis::Rows => "Delete rows",
+            Axis::Cols => "Delete columns",
+        };
+        let op = SheetOp::delete(sheet, axis, at, count).rewriting(rewrite_formula);
+        self.apply(label, &[op])
+    }
+
+    pub fn rename_sheet(&mut self, sheet: usize, name: &str) -> Result<(), SheetError> {
+        let op = SheetOp::rename_sheet(sheet, name).rewriting(rewrite_formula);
+        self.apply("Rename sheet", &[op])
+    }
+
+    /// Adds a sheet after the others with the first free name `SheetN`.
+    pub fn add_sheet(&mut self) -> Result<usize, SheetError> {
+        let taken = |n: &str| sheet_index(&self.doc.wb, n).is_some();
+        let name = (1..)
+            .map(|i| format!("Sheet{i}"))
+            .find(|n| !taken(n))
+            .unwrap_or_default();
+        let index = self.sheet_count();
+        self.apply("Add sheet", &[SheetOp::add_sheet(index, name)])?;
+        Ok(index)
+    }
+
+    pub fn remove_sheet(&mut self, sheet: usize) -> Result<(), SheetError> {
+        if self.sheet_count() <= 1 {
+            return Err(SheetError::NoSheet(sheet));
+        }
+        let op = SheetOp::remove_sheet(sheet).rewriting(rewrite_formula);
+        self.apply("Delete sheet", &[op])
+    }
+
+    /// Width in characters; `None` returns to the default.
+    pub fn set_col_width(
+        &mut self,
+        sheet: usize,
+        col: u32,
+        width: Option<f64>,
+    ) -> Result<(), SheetError> {
+        self.apply(
+            "Column width",
+            &[SheetOp::SetColWidth { sheet, col, width }],
+        )
+    }
+
+    /// Changes the style of the cells in `r`. Small ranges are styled cell
+    /// by cell; large ones (whole rows or columns) only where cells exist.
+    pub fn format_range(
+        &mut self,
+        sheet: usize,
+        r: Rect,
+        label: &str,
+        change: impl Fn(&mut Style),
+    ) -> Result<(), BookError> {
+        const EVERY_CELL_LIMIT: u64 = 20_000;
+        let positions: Vec<CellRef> =
+            if u64::from(r.rows()) * u64::from(r.cols()) <= EVERY_CELL_LIMIT {
+                (r.top..=r.bottom)
+                    .flat_map(|row| (r.left..=r.right).map(move |col| CellRef { row, col }))
+                    .collect()
+            } else {
+                self.cells_in(sheet, r).map(|(p, _)| *p).collect()
+            };
+        let current: Vec<(CellRef, StyleId)> = positions
+            .iter()
+            .map(|&p| (p, self.cell(sheet, p).map_or(StyleId(0), |c| c.style)))
+            .collect();
+        self.transact(label, |tx| {
+            let mut made: BTreeMap<u32, StyleId> = BTreeMap::new();
+            for (at, old) in current {
+                let id = match made.get(&old.0) {
+                    Some(id) => *id,
+                    None => {
+                        let mut style = tx
+                            .doc()
+                            .wb
+                            .styles
+                            .get(old.0 as usize)
+                            .cloned()
+                            .unwrap_or_default();
+                        change(&mut style);
+                        let id = style_id(tx, &style)?;
+                        made.insert(old.0, id);
+                        id
+                    }
+                };
+                if id != old {
+                    tx.apply(&SheetOp::SetStyle {
+                        sheet,
+                        at,
+                        style: id,
+                    })?;
+                }
+            }
+            Ok(())
+        })
+    }
+
+    /// Count, sum and average of a rectangle, for the status bar.
+    pub fn stats(&self, sheet: usize, r: Rect) -> Stats {
+        let mut s = Stats::default();
+        for (_, c) in self.cells_in(sheet, r) {
+            if !has_content(c) {
+                continue;
+            }
+            s.count += 1;
+            if let CellValue::Number(n) = c.value {
+                s.numbers += 1;
+                s.sum += n;
+            }
+        }
+        s.average = (s.numbers > 0).then(|| s.sum / s.numbers as f64);
+        s
+    }
+
+    /// The formula AutoSum proposes for `at`: a SUM of the numbers right
+    /// above it, or else right to its left.
+    pub fn autosum_formula(&self, sheet: usize, at: CellRef) -> String {
+        let number = |p: CellRef| {
+            self.cell(sheet, p)
+                .is_some_and(|c| matches!(c.value, CellValue::Number(_)))
+        };
+        let run = |up: bool| {
+            let mut first = None;
+            let mut p = at;
+            loop {
+                let next = if up {
+                    p.row.checked_sub(1).map(|row| CellRef { row, ..p })
+                } else {
+                    p.col.checked_sub(1).map(|col| CellRef { col, ..p })
+                };
+                match next {
+                    Some(n) if number(n) => {
+                        first = Some(n);
+                        p = n;
+                    }
+                    _ => break,
+                }
+            }
+            first.map(|f| {
+                let last = if up {
+                    CellRef {
+                        row: at.row - 1,
+                        ..at
+                    }
+                } else {
+                    CellRef {
+                        col: at.col - 1,
+                        ..at
+                    }
+                };
+                Rect::spanning(f, last).name()
+            })
+        };
+        match run(true).or_else(|| run(false)) {
+            Some(range) => format!("=SUM({range})"),
+            None => "=SUM()".to_owned(),
+        }
+    }
+
+    /// AutoSum on a selection of several cells: one row gets the sum of the
+    /// numbers above each cell; taller selections get column totals in the
+    /// row below. Returns the cells written.
+    pub fn autosum_rect(&mut self, sheet: usize, r: Rect) -> Result<Rect, BookError> {
+        let (entries, written) = if r.rows() == 1 {
+            let entries = (r.left..=r.right)
+                .map(|col| {
+                    let at = CellRef { row: r.top, col };
+                    (at, self.autosum_formula(sheet, at))
+                })
+                .collect::<Vec<_>>();
+            (entries, r)
+        } else {
+            let row = (r.bottom + 1).min(ed_model::sheet_ops::MAX_ROWS - 1);
+            let entries = (r.left..=r.right)
+                .map(|col| {
+                    let range = Rect {
+                        left: col,
+                        right: col,
+                        ..r
+                    };
+                    (CellRef { row, col }, format!("=SUM({})", range.name()))
+                })
+                .collect();
+            (
+                entries,
+                Rect {
+                    top: row,
+                    bottom: row,
+                    ..r
+                },
+            )
+        };
+        let date1904 = self.doc.wb.date1904;
+        self.transact("AutoSum", |tx| {
+            for (at, text) in entries {
+                put_entry(tx, sheet, at, parse_entry(&text, date1904)?)?;
+            }
+            Ok(())
+        })?;
+        Ok(written)
+    }
+
+    fn set_node(&mut self, sheet: usize, at: CellRef) {
+        let addr = CellAddr::new(sheet as u32, at.row, at.col);
+        let wb = &self.doc.wb;
+        let expr = wb
+            .sheets
+            .get(sheet)
+            .and_then(|s| s.cells.get(&at))
+            .and_then(|c| c.formula.as_deref())
+            .and_then(|f| parse(f).ok());
+        match expr {
+            Some(e) => self
+                .graph
+                .set_formula(addr, e, &|name| sheet_index(wb, name)),
+            None => {
+                self.graph.remove_formula(addr);
+            }
+        }
+    }
+
+    fn rebuild_graph(&mut self) {
+        let mut graph = DependencyGraph::new();
+        let wb = &self.doc.wb;
+        for (i, s) in wb.sheets.iter().enumerate() {
+            for (p, c) in &s.cells {
+                if let Some(e) = c.formula.as_deref().and_then(|f| parse(f).ok()) {
+                    graph.set_formula(CellAddr::new(i as u32, p.row, p.col), e, &|name| {
+                        sheet_index(wb, name)
+                    });
+                }
+            }
+        }
+        self.graph = graph;
+    }
+
+    /// Brings the dependency graph and formula results up to date with the
+    /// operations applied since the last call.
+    fn sync(&mut self) {
+        let log = std::mem::take(&mut self.doc.log);
+        let structural = log
+            .iter()
+            .filter(|t| matches!(t, Touch::Band { .. } | Touch::Sheets))
+            .count();
+        if structural == 0 {
+            let mut changed = Vec::new();
+            for t in &log {
+                if let Touch::Cell(sheet, at) = *t {
+                    self.set_node(sheet, at);
+                    changed.push(CellAddr::new(sheet as u32, at.row, at.col));
+                }
+            }
+            changed.sort();
+            changed.dedup();
+            if !changed.is_empty() {
+                self.recalc(Some(&changed));
+            }
+            return;
+        }
+        let old = std::mem::take(&mut self.graph);
+        self.rebuild_graph();
+        match log.as_slice() {
+            [
+                Touch::Band {
+                    sheet, axis, at, ..
+                },
+            ] => {
+                let dirty = self.band_dirty(&old, *sheet, *axis, *at);
+                self.recalc(Some(&dirty));
+            }
+            _ => self.recalc(None),
+        }
+    }
+
+    /// Formulas to recompute after rows or columns moved: those that moved,
+    /// whose text changed, or that read cells at or past the change.
+    fn band_dirty(
+        &self,
+        old: &DependencyGraph,
+        sheet: usize,
+        axis: Axis,
+        at: u32,
+    ) -> Vec<CellAddr> {
+        let s = sheet as u32;
+        let mut dirty: Vec<CellAddr> = self
+            .graph
+            .formula_cells()
+            .filter(|&a| {
+                let along = match axis {
+                    Axis::Rows => a.row,
+                    Axis::Cols => a.col,
+                };
+                let moved = a.sheet == s && along >= at;
+                let rewritten = old.formula(a) != self.graph.formula(a);
+                let reads_moved = self.graph.precedents(a).iter().any(|p| {
+                    p.sheet == s
+                        && match axis {
+                            Axis::Rows => p.last_row >= at,
+                            Axis::Cols => p.last_col >= at,
+                        }
+                });
+                moved || rewritten || reads_moved
+            })
+            .collect();
+        dirty.sort();
+        dirty
+    }
+
+    fn recalc(&mut self, changed: Option<&[CellAddr]>) {
+        let options = RecalcOptions {
+            now: (self.clock)(),
+            date1904: self.doc.wb.date1904,
+        };
+        let mut store = Store::new(&mut self.doc.wb);
+        let report = match changed {
+            Some(c) => self.graph.recalculate(&mut store, c, &options),
+            None => self.graph.recalculate_all(&mut store, &options),
+        };
+        self.evaluated = report.evaluated;
+        self.cycles = report.cycles;
+    }
+}
+
+/// The id of a style equal to `style`, adding it if there is none.
+fn style_id(tx: &mut Transaction<'_, Tracked>, style: &Style) -> Result<StyleId, SheetError> {
+    let styles = &tx.doc().wb.styles;
+    if let Some(i) = styles.iter().position(|s| s == style) {
+        return Ok(StyleId(i as u32));
+    }
+    let id = styles.len() as u32;
+    tx.apply(&SheetOp::AddStyle(style.clone()))?;
+    Ok(StyleId(id))
+}
+
+/// Writes an entry into a cell, keeping its style and adding the number
+/// format the entry implies when the cell has none.
+fn put_entry(
+    tx: &mut Transaction<'_, Tracked>,
+    sheet: usize,
+    at: CellRef,
+    entry: Entry,
+) -> Result<(), BookError> {
+    let wb = &tx.doc().wb;
+    let style_ref = wb
+        .sheets
+        .get(sheet)
+        .ok_or(SheetError::NoSheet(sheet))?
+        .cells
+        .get(&at)
+        .map_or(StyleId(0), |c| c.style);
+    let current = wb
+        .styles
+        .get(style_ref.0 as usize)
+        .cloned()
+        .unwrap_or_default();
+    let cell = match entry {
+        Entry::Clear => (style_ref != StyleId(0)).then_some(Cell {
+            style: style_ref,
+            ..Cell::default()
+        }),
+        Entry::Formula(f) => Some(Cell {
+            value: CellValue::Empty,
+            formula: Some(f),
+            style: style_ref,
+        }),
+        Entry::Value { value, format } => {
+            let style = match format {
+                Some(code) if is_general(&current.number_format) => style_id(
+                    tx,
+                    &Style {
+                        number_format: code.to_owned(),
+                        ..current
+                    },
+                )?,
+                _ => style_ref,
+            };
+            Some(Cell {
+                value,
+                formula: None,
+                style,
+            })
+        }
+    };
+    tx.apply(&SheetOp::SetCell { sheet, at, cell })?;
+    Ok(())
+}
