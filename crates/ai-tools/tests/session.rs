@@ -7,7 +7,9 @@ use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 
 use ed_ai_client::{ApiKey, Config, Error};
-use ed_ai_tools::{Request, SYSTEM_PROMPT, Selection, Session, SessionEvent};
+use ed_ai_tools::{
+    Request, SYSTEM_PROMPT, Selection, Session, SessionEvent, describe_call, request_text,
+};
 use ed_formula::DateTime;
 use ed_model::history::History;
 use ed_model::sheet::{Cell, CellRef, CellValue, Sheet, Style, Workbook};
@@ -279,11 +281,50 @@ fn builds_a_budget_sheet_as_suggestions() {
             "Format Budget!A5:B5"
         ]
     );
+    let calls: Vec<String> = events
+        .iter()
+        .filter_map(|e| match e {
+            SessionEvent::ToolCall(c) => {
+                Some(describe_call(&c.function.name, &c.function.arguments))
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        calls,
+        [
+            "Looking over the workbook",
+            "Preparing a new sheet “Budget”",
+            "Preparing cells from Budget!A1",
+            "Preparing cells from Budget!A5",
+            "Preparing formatting for Budget!A5:B5",
+            "Preparing cells from Budget!B6",
+            "Reading Budget!A1:B5",
+        ]
+    );
+    // The call is reported before its proposal.
+    let first_call = events
+        .iter()
+        .position(|e| matches!(e, SessionEvent::ToolCall(_)));
+    let first_proposal = events
+        .iter()
+        .position(|e| matches!(e, SessionEvent::Proposed(_)));
+    assert!(first_call < first_proposal);
     assert_eq!(summary.proposed.len(), 4);
     assert_eq!(summary.tool_rounds, 4);
     assert_eq!(summary.usage.total_tokens, 4 * 110 + 320);
     assert!((summary.usage.cost - 0.008).abs() < 1e-12);
     assert_eq!(session.messages().len(), 2 + 4 * 2 + 3 + 1);
+
+    // A saved conversation resumes with the same messages.
+    let resumed = Session::resume("AI", session.messages().to_vec());
+    assert_eq!(resumed.messages(), session.messages());
+    let without_system = Session::resume("AI", session.messages()[1..].to_vec());
+    assert_eq!(without_system.messages(), session.messages());
+    assert_eq!(
+        request_text(session.messages()[1].content.as_deref().unwrap()),
+        "Make a budget sheet with a total."
+    );
 
     // Nothing changed until the user accepts; one undo restores the original.
     assert_eq!(workbook, original());

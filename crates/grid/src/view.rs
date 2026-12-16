@@ -31,6 +31,10 @@ pub(crate) mod theme {
     pub const TEXT: u32 = 0x242424;
     pub const MUTED: u32 = 0x6b6b6b;
     pub const ERROR: u32 = 0xc42b1c;
+    /// Cells with a suggested change.
+    pub const PENDING_FILL: u32 = 0xf3eafd;
+    pub const PENDING_BORDER: u32 = 0x8a3ffc;
+    pub const PENDING_TEXT: u32 = 0x6929c4;
 }
 
 /// Height of the column header row and of every sheet row.
@@ -102,6 +106,19 @@ pub enum SheetEvent {
     SelectionChanged,
     /// The workbook changed: an edit, undo or redo.
     Changed,
+}
+
+/// A cell with a suggested change that is not accepted yet. The grid tints
+/// it and shows `text` in place of its content.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PendingCell {
+    pub sheet: usize,
+    pub at: CellRef,
+    /// The proposed content as it should read; empty when the cell would be
+    /// emptied.
+    pub text: String,
+    /// Aligned right, as numbers are.
+    pub right: bool,
 }
 
 /// The selection as the ribbon and status bar need it.
@@ -201,6 +218,7 @@ pub struct SheetView {
     pub(crate) caret_line: Option<(ShapedLine, Point<Pixels>)>,
     pub(crate) bar_line: Option<(ShapedLine, Point<Pixels>)>,
     notified: (usize, Selection),
+    pub(crate) pending: Vec<PendingCell>,
 }
 
 impl EventEmitter<SheetEvent> for SheetView {}
@@ -232,6 +250,15 @@ impl SheetView {
             caret_line: None,
             bar_line: None,
             notified: (0, Selection::default()),
+            pending: Vec::new(),
+        }
+    }
+
+    /// Cells to show with a suggested change. Replaces the earlier list.
+    pub fn set_pending(&mut self, cells: Vec<PendingCell>, cx: &mut Context<Self>) {
+        if self.pending != cells {
+            self.pending = cells;
+            cx.notify();
         }
     }
 

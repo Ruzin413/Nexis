@@ -876,7 +876,19 @@ fn list_models_returns_only_tool_capable_models() {
                 "id": "openai/gpt-4o",
                 "name": "OpenAI: GPT-4o",
                 "context_length": 128000,
-                "supported_parameters": ["temperature", "tools"]
+                "supported_parameters": ["temperature", "tools"],
+                "pricing": {"prompt": "0.0000025", "completion": "0.00001"}
+            },
+            {
+                "id": "meta/llama:free",
+                "name": "Llama (free)",
+                "supported_parameters": ["tools"],
+                "pricing": {"prompt": "0", "completion": "0"}
+            },
+            {
+                "id": "openrouter/auto",
+                "supported_parameters": ["tools"],
+                "pricing": {"prompt": "-1", "completion": "-1"}
             },
             {
                 "id": "other/no-tools",
@@ -906,13 +918,24 @@ fn list_models_returns_only_tool_capable_models() {
         // The filter in the query is OpenRouter's; a local server lists all.
         "/api/v1/models"
     );
-    assert_eq!(models.len(), 2);
+    assert_eq!(models.len(), 4);
     assert_eq!(models[0].id, "openai/gpt-4o");
     assert_eq!(models[0].name, "OpenAI: GPT-4o");
     assert_eq!(models[0].context_length, Some(128000));
-    assert_eq!(models[1].id, "bare/model");
-    assert_eq!(models[1].name, "bare/model");
-    assert_eq!(models[1].context_length, None);
+    assert_eq!(models[0].prompt_price, Some(0.0000025));
+    assert_eq!(models[0].completion_price, Some(0.00001));
+    assert!(!models[0].is_free());
+    assert_eq!(models[1].id, "meta/llama:free");
+    assert_eq!(models[1].prompt_price, Some(0.0));
+    assert!(models[1].is_free());
+    // A price of -1 means "varies", not a refund.
+    assert_eq!(models[2].prompt_price, None);
+    assert!(!models[2].is_free());
+    assert_eq!(models[3].id, "bare/model");
+    assert_eq!(models[3].name, "bare/model");
+    assert_eq!(models[3].context_length, None);
+    assert_eq!(models[3].prompt_price, None);
+    assert!(!models[3].is_free());
 }
 
 fn quiet_run(

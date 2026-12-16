@@ -17,6 +17,10 @@ impl SheetPane {
         Self { sheet }
     }
 
+    pub fn view(&self) -> Entity<SheetView> {
+        self.sheet.clone()
+    }
+
     pub fn edit_state(&self, cx: &App) -> EditState {
         let info = self.sheet.read(cx).selection_info();
         EditState {

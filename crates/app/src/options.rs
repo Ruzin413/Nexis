@@ -34,6 +34,19 @@ pub struct Options {
     pub fixed: bool,
     /// `None` uses the default: 18 px in the bare window, 11 pt on the page.
     pub font_size: Option<f32>,
+    /// For testing: the AI talks to a local fake server, and the key and
+    /// settings live in memory only.
+    pub fake_ai: Option<FakeAi>,
+    /// For testing with `--fake-ai`: send this request when the window opens.
+    pub ask: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FakeAi {
+    /// A key is saved and a model chosen.
+    Ready,
+    /// No key and no model yet.
+    Empty,
 }
 
 impl Default for Options {
@@ -46,6 +59,8 @@ impl Default for Options {
             bench: None,
             fixed: false,
             font_size: None,
+            fake_ai: None,
+            ask: None,
         }
     }
 }
@@ -60,13 +75,19 @@ The options below alone open the bare document window instead of the start page.
   --timing          print display-list and paint times for every frame
   --bench[=FRAMES]  paint FRAMES frames (default 300) scrolling down, print a summary, quit
   --fixed           paint a fixed display list instead of the editor
-  --size=PX         font size in logical pixels (default 18)";
+  --size=PX         font size in logical pixels (default 18)
+For testing the AI chat without a key or a network:
+  --fake-ai[=empty] answer from a local fake server; key and settings stay in memory
+                    (=empty starts without a key or model)
+  --ask=TEXT        with --fake-ai, send TEXT when the window opens";
 
 pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Options, String> {
     let mut o = Options::default();
     let mut measuring = false;
     for arg in args {
-        measuring |= !matches!(arg.as_str(), "--word" | "--excel");
+        measuring |= !(matches!(arg.as_str(), "--word" | "--excel")
+            || arg.starts_with("--fake-ai")
+            || arg.starts_with("--ask="));
         let (name, value) = match arg.split_once('=') {
             Some((n, v)) => (n, Some(v)),
             None => (arg.as_str(), None),
@@ -83,6 +104,9 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Options, String>
                 }
                 o.start = start;
             }
+            ("--fake-ai", None) => o.fake_ai = Some(FakeAi::Ready),
+            ("--fake-ai", Some("empty")) => o.fake_ai = Some(FakeAi::Empty),
+            ("--ask", Some(text)) if !text.trim().is_empty() => o.ask = Some(text.to_owned()),
             ("--stress", None) => o.stress = true,
             ("--timing", None) => o.timing = true,
             ("--fixed", None) => o.fixed = true,
@@ -103,6 +127,9 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Options, String>
             }
             _ => return Err(format!("unknown option: {arg}")),
         }
+    }
+    if o.ask.is_some() && o.fake_ai.is_none() {
+        return Err("--ask needs --fake-ai".into());
     }
     if o.fixed || (measuring && o.start == Start::Home) {
         o.start = Start::Bare;
@@ -175,5 +202,20 @@ mod tests {
         assert_eq!((o.start, o.stress, o.bench), (Start::Word, true, Some(5)));
         // The fixed display list has no page.
         assert_eq!(p(&["--word", "--fixed"]).unwrap().start, Start::Bare);
+    }
+
+    #[test]
+    fn fake_ai_options() {
+        let o = p(&["--excel", "--fake-ai", "--ask=Add a total"]).unwrap();
+        assert_eq!(o.start, Start::Excel);
+        assert_eq!(o.fake_ai, Some(FakeAi::Ready));
+        assert_eq!(o.ask.as_deref(), Some("Add a total"));
+        assert_eq!(
+            p(&["--fake-ai=empty"]).unwrap().fake_ai,
+            Some(FakeAi::Empty)
+        );
+        assert_eq!(p(&["--fake-ai"]).unwrap().start, Start::Home);
+        assert!(p(&["--ask=hello"]).is_err());
+        assert!(p(&["--fake-ai=other"]).is_err());
     }
 }

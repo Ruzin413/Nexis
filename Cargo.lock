@@ -1135,14 +1135,28 @@ dependencies = [
 name = "ed-app"
 version = "0.0.1"
 dependencies = [
+ "ed-ai-client",
+ "ed-ai-tools",
  "ed-editor",
  "ed-grid",
  "ed-model",
  "ed-render",
+ "ed-store",
  "ed-text",
  "ed-ui",
  "gpui",
  "gpui_platform",
+]
+
+[[package]]
+name = "ed-docx"
+version = "0.0.1"
+dependencies = [
+ "ed-model",
+ "ed-opc",
+ "proptest",
+ "quick-xml 0.42.0",
+ "thiserror",
 ]
 
 [[package]]

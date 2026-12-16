@@ -352,7 +352,15 @@ impl SheetView {
             }
         }
 
+        // Suggested changes: tinted and framed, text drawn after the others.
+        for p in self.pending.iter().filter(|p| p.sheet == sheet) {
+            if let Some(b) = l.cell_bounds(p.at) {
+                rect_quad(&mut d, b, color(theme::PENDING_FILL), clip);
+            }
+        }
+
         self.cell_texts(&l, window, &mut d);
+        self.pending_texts(&l, window, &mut d);
 
         // Copy marquee.
         if let Some(c) = &self.clip
@@ -397,10 +405,63 @@ impl SheetView {
         d
     }
 
+    fn pending_texts(&self, l: &Layout, window: &Window, d: &mut Vec<Draw>) {
+        let clip = l.cells_clip();
+        for p in self.pending.iter().filter(|p| p.sheet == self.sheet) {
+            let Some(b) = l.cell_bounds(p.at) else {
+                continue;
+            };
+            let inner = Bounds::new(
+                b.origin,
+                size(b.size.width - px(1.), b.size.height - px(1.)),
+            );
+            d.push(Draw::Quad(
+                quad(
+                    inner,
+                    px(0.),
+                    gpui::transparent_black(),
+                    px(1.),
+                    color(theme::PENDING_BORDER),
+                    BorderStyle::Dashed,
+                ),
+                clip,
+            ));
+            if p.text.is_empty() {
+                continue;
+            }
+            let style = self.book.cell_style(self.sheet, p.at);
+            let line = shape_cell(
+                window,
+                &p.text,
+                style.bold,
+                style.italic,
+                theme::PENDING_TEXT,
+            );
+            let w = f32::from(b.size.width);
+            let tw = f32::from(line.width);
+            let x = if p.right && tw <= w - 2.0 * PAD {
+                w - PAD - tw
+            } else {
+                PAD
+            };
+            d.push(Draw::Text(
+                Box::new(line),
+                b.origin + point(px(x), px(0.)),
+                b.intersect(&clip),
+            ));
+        }
+    }
+
     fn cell_texts(&self, l: &Layout, window: &Window, d: &mut Vec<Draw>) {
         let Some(s) = self.book.sheet(self.sheet) else {
             return;
         };
+        let pending: std::collections::HashSet<CellRef> = self
+            .pending
+            .iter()
+            .filter(|p| p.sheet == self.sheet)
+            .map(|p| p.at)
+            .collect();
         let clip = l.cells_clip();
         let (first_col, last_col) = (l.cols[0].0, l.cols[l.cols.len() - 1].0);
         let editing = match self.edit.as_ref().map(|e| e.target) {
@@ -432,7 +493,7 @@ impl SheetView {
                 .collect();
             for (i, &col) in list.iter().enumerate() {
                 let at = CellRef { row, col };
-                if editing == Some(at) {
+                if editing == Some(at) || pending.contains(&at) {
                     continue;
                 }
                 let x = match l.col(col) {
@@ -475,7 +536,11 @@ impl SheetView {
                 if shown.align == Align::Left && tw > avail {
                     let stop = list.get(i + 1).copied().unwrap_or(u32::MAX);
                     let mut next = col + 1;
-                    while tw > span - 2.0 * PAD && next < stop && next <= last_col {
+                    while tw > span - 2.0 * PAD
+                        && next < stop
+                        && next <= last_col
+                        && !pending.contains(&CellRef { row, col: next })
+                    {
                         let nw = self.col_px(next);
                         // Hide the grid line the text crosses.
                         if self

@@ -2,6 +2,7 @@
 // a file (`ed-app --bench | cat`, `ed-app --bench > out.txt`).
 #![windows_subsystem = "windows"]
 
+mod ai;
 mod options;
 mod paint;
 mod raster;
@@ -18,7 +19,9 @@ use gpui::{
     size,
 };
 
-use options::{Options, Start};
+use ai::keys::{MemoryKeys, SystemKeys};
+use ai::panel::{Assistant, Setup};
+use options::{FakeAi, Options, Start};
 use sheet::SheetPane;
 use view::{AppShaper, Doc, DocumentView};
 
@@ -110,8 +113,46 @@ fn main() {
     }
 }
 
+/// Where the AI connects and keeps the key and settings. With `--fake-ai`
+/// nothing real is touched: a local server answers and memory holds the rest.
+fn ai_setup(options: &Options) -> Setup {
+    let Some(fake) = options.fake_ai else {
+        let (store, store_problem) = ai::settings::open_store();
+        return Setup {
+            endpoint: ed_ai_client::DEFAULT_ENDPOINT.to_owned(),
+            keys: Box::new(SystemKeys),
+            store,
+            store_problem,
+        };
+    };
+    let server = ai::fake::start(std::time::Duration::from_millis(150));
+    let (endpoint, store_problem) = match server {
+        Ok(server) => (server.endpoint, None),
+        Err(e) => (
+            "http://127.0.0.1:9/api/v1/chat/completions".to_owned(),
+            Some(format!("The fake server did not start: {e}")),
+        ),
+    };
+    let mut store = ed_store::Store::in_memory().expect("in-memory store");
+    let keys = match fake {
+        FakeAi::Ready => {
+            let _ = ai::settings::set_model(&mut store, "fake/careful");
+            MemoryKeys::with(ed_ai_client::ApiKey::new("fake-key"))
+        }
+        FakeAi::Empty => MemoryKeys::default(),
+    };
+    Setup {
+        endpoint,
+        keys: Box::new(keys),
+        store,
+        store_problem,
+    }
+}
+
 /// The start page, ribbon and chat, with the document on the Word page.
 fn run_shell(doc: Doc, options: Options) {
+    let setup = ai_setup(&options);
+    let ask = options.ask.clone();
     let kind = match options.start {
         Start::Word => Some(Kind::Word),
         Start::Excel => Some(Kind::Excel),
@@ -136,6 +177,7 @@ fn run_shell(doc: Doc, options: Options) {
             cx.open_window(window_options, move |window, cx| {
                 let document = cx.new(|cx| DocumentView::new(doc, options, true, cx));
                 let sheet = cx.new(SheetPane::new);
+                let sheet_view = sheet.read(cx).view();
                 let sheet_focus = sheet.focus_handle(cx);
                 let sheet_state = sheet.read(cx).edit_state(cx);
                 let shell = cx.new(|cx| Shell::new(kind, window, cx));
@@ -170,6 +212,14 @@ fn run_shell(doc: Doc, options: Options) {
                         .ok();
                 })
                 .detach();
+                let assistant = cx.new(|cx| {
+                    Assistant::new(&shell, sheet_view, document.clone(), setup, window, cx)
+                });
+                shell.update(cx, |shell, _| shell.keep(assistant.into()));
+                if let Some(text) = &ask {
+                    let chat = shell.read(cx).chat();
+                    chat.update(cx, |chat, cx| chat.send(text, cx));
+                }
                 shell
             })
             .detach_and_log_err(cx);

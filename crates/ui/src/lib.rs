@@ -10,7 +10,7 @@ pub mod theme;
 
 pub use actions::EditState;
 pub use icons::Icons;
-pub use shell::{Kind, Shell};
+pub use shell::{Kind, Shell, ShellEvent};
 
 /// Call once at startup, with `Icons` installed as the asset source.
 pub fn init(cx: &mut gpui::App) {

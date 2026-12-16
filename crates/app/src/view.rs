@@ -252,6 +252,14 @@ impl DocumentView {
         }
     }
 
+    /// The document's text, for the AI.
+    pub fn text(&self) -> String {
+        match &self.doc {
+            Doc::Editor(e) => e.text(),
+            Doc::Fixed(..) => String::new(),
+        }
+    }
+
     /// For the title strip, ribbon and status bar.
     pub fn edit_state(&self) -> EditState {
         match &self.doc {

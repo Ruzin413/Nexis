@@ -1,20 +1,27 @@
 //! The main window: title strip, ribbon, document area, status bar, chat.
 
 use gpui::{
-    Action, AnyView, App, ClickEvent, Context, Div, Entity, FocusHandle, Focusable, FontWeight,
-    Hsla, MouseButton, Stateful, Window, div, prelude::*, px, rgb,
+    Action, AnyEntity, AnyView, App, ClickEvent, Context, Div, Entity, EventEmitter, FocusHandle,
+    Focusable, FontWeight, Hsla, MouseButton, Stateful, Window, div, prelude::*, px, rgb,
 };
 
 use crate::actions::{AutoSum, Bold, Copy, Cut, EditState, Italic, Paste, Percent, Redo, Undo};
-use crate::chat::{Author, Chat, ChatEvent};
+use crate::chat::{Chat, ChatEvent};
 use crate::home::{Home, Start};
 use crate::icons::icon;
 use crate::theme;
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
     Word,
     Excel,
+}
+
+/// What the shell tells the app.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ShellEvent {
+    /// The Word page or the spreadsheet is now shown.
+    KindChanged(Kind),
 }
 
 const TABS: [&str; 6] = ["File", "Home", "Insert", "Layout", "Review", "View"];
@@ -49,17 +56,16 @@ pub struct Shell {
     document: Pane,
     /// Replaces the placeholder grid once the spreadsheet view is connected.
     sheet: Pane,
+    /// App objects that live as long as the window.
+    kept: Vec<AnyEntity>,
 }
 
 impl Shell {
     /// Opens on the start page unless `kind` says what to edit.
     pub fn new(kind: Option<Kind>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let chat = cx.new(Chat::new);
-        cx.subscribe(&chat, |this, chat, event, cx| match event {
-            ChatEvent::Send(_) => chat.update(cx, |chat, cx| {
-                chat.push(Author::Assistant, "The AI is not connected yet.", cx)
-            }),
-            ChatEvent::Close => {
+        cx.subscribe(&chat, |this, _, event, cx| {
+            if let ChatEvent::Close = event {
                 this.chat_open = false;
                 cx.notify();
             }
@@ -76,6 +82,7 @@ impl Shell {
             focus: cx.focus_handle(),
             document: Pane::default(),
             sheet: Pane::default(),
+            kept: Vec::new(),
         };
         match kind {
             Some(kind) => shell.set_kind(kind, cx),
@@ -96,7 +103,7 @@ impl Shell {
                 window.focus(&this.chat.focus_handle(cx), cx);
             }
             this.chat.update(cx, |chat, cx| {
-                chat.clear(cx);
+                chat.new_chat(cx);
                 if let Some(request) = &start.request {
                     chat.send(request, cx);
                 }
@@ -106,6 +113,20 @@ impl Shell {
         window.focus(&home.focus_handle(cx), cx);
         self.home = Some(home);
         cx.notify();
+    }
+
+    /// The chat panel, for the app to fill and to answer.
+    pub fn chat(&self) -> Entity<Chat> {
+        self.chat.clone()
+    }
+
+    pub fn kind(&self) -> Kind {
+        self.kind
+    }
+
+    /// Keeps an app object alive until the window closes.
+    pub fn keep(&mut self, entity: AnyEntity) {
+        self.kept.push(entity);
     }
 
     /// The Word page: the view fills the area under the ribbon and draws
@@ -187,14 +208,16 @@ impl Shell {
 
     fn set_kind(&mut self, kind: Kind, cx: &mut Context<Self>) {
         self.kind = kind;
-        let (name, suggestions) = match kind {
+        // The Word chat has no editing tools yet, so it offers no edits.
+        let (name, suggestions, can_edit) = match kind {
             Kind::Word => (
                 "Document1",
                 [
-                    "Draft a one-page letter",
-                    "Make all headings consistent",
                     "Summarise this document",
+                    "What are the main points?",
+                    "Which sentences are unclear?",
                 ],
+                false,
             ),
             Kind::Excel => (
                 "Book1",
@@ -203,10 +226,13 @@ impl Shell {
                     "Add a totals row",
                     "Find numbers that disagree",
                 ],
+                true,
             ),
         };
-        self.chat
-            .update(cx, |chat, cx| chat.set_document(name, suggestions, cx));
+        self.chat.update(cx, |chat, cx| {
+            chat.set_document(name, suggestions, can_edit, cx)
+        });
+        cx.emit(ShellEvent::KindChanged(kind));
         cx.notify();
     }
 
@@ -632,6 +658,8 @@ impl Shell {
             .child("100%")
     }
 }
+
+impl EventEmitter<ShellEvent> for Shell {}
 
 impl Focusable for Shell {
     fn focus_handle(&self, _: &gpui::App) -> FocusHandle {

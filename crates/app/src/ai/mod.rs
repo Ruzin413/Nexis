@@ -1,0 +1,17 @@
+//! The AI chat: settings, requests on a background thread, suggestions as
+//! cards, and saved chats. See Plan.md, section 6.
+//!
+//! Everything but [`panel`] works without a window and is tested so.
+
+pub mod convo;
+pub mod fake;
+pub mod keys;
+pub mod panel;
+pub mod review;
+pub mod runner;
+pub mod saved;
+pub mod settings;
+pub mod word;
+
+#[cfg(test)]
+mod tests;

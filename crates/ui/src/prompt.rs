@@ -1,4 +1,7 @@
 //! Multi-line prompt box. Enter sends, Shift+Enter starts a new line.
+//! [`Prompt::masked`] makes a one-line box for a secret, shown as dots;
+//! [`Prompt::search`] a one-line box whose text the owner reads as it
+//! changes.
 
 use std::ops::Range;
 
@@ -61,6 +64,16 @@ pub fn bind_keys(cx: &mut App) {
 /// The text the user sent.
 pub struct Submitted(pub String);
 
+/// Shown in place of each character of a masked box.
+const DOT: char = '\u{2022}';
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Prompt,
+    Masked,
+    Search,
+}
+
 pub struct Prompt {
     focus: FocusHandle,
     text: String,
@@ -72,6 +85,7 @@ pub struct Prompt {
     bounds: Option<Bounds<Pixels>>,
     line_height: Pixels,
     dragging: bool,
+    kind: Kind,
 }
 
 impl EventEmitter<Submitted> for Prompt {}
@@ -95,11 +109,66 @@ impl Prompt {
             bounds: None,
             line_height: px(20.),
             dragging: false,
+            kind: Kind::Prompt,
+        }
+    }
+
+    /// One line whose text is shown as dots and cannot be copied. Enter
+    /// sends it and empties the box.
+    pub fn masked(placeholder: impl Into<SharedString>, cx: &mut Context<Self>) -> Self {
+        Self {
+            kind: Kind::Masked,
+            ..Self::new(placeholder, cx)
+        }
+    }
+
+    /// One line, kept when Enter is pressed. Observe it to read the text.
+    pub fn search(placeholder: impl Into<SharedString>, cx: &mut Context<Self>) -> Self {
+        Self {
+            kind: Kind::Search,
+            ..Self::new(placeholder, cx)
         }
     }
 
     pub fn is_empty(&self) -> bool {
         self.text.trim().is_empty()
+    }
+
+    /// The text being typed. Not available for a masked box.
+    pub fn text(&self) -> &str {
+        if self.kind == Kind::Masked {
+            ""
+        } else {
+            &self.text
+        }
+    }
+
+    /// The text as painted: dots in a masked box.
+    fn shown(&self) -> String {
+        match self.kind {
+            Kind::Masked => self.text.chars().map(|_| DOT).collect(),
+            _ => self.text.clone(),
+        }
+    }
+
+    /// Byte offset in the painted text for offset `at` in the text.
+    fn shown_index(&self, at: usize) -> usize {
+        match self.kind {
+            Kind::Masked => self.text[..at].chars().count() * DOT.len_utf8(),
+            _ => at,
+        }
+    }
+
+    /// Offset in the text for byte offset `at` in the painted text.
+    fn text_index(&self, at: usize) -> usize {
+        match self.kind {
+            Kind::Masked => self
+                .text
+                .char_indices()
+                .nth(at / DOT.len_utf8())
+                .map_or(self.text.len(), |(i, _)| i),
+            _ => at,
+        }
     }
 
     pub fn set_text(&mut self, text: &str, cx: &mut Context<Self>) {
@@ -109,7 +178,7 @@ impl Prompt {
     }
 
     pub fn submit(&mut self, cx: &mut Context<Self>) {
-        if self.is_empty() {
+        if self.is_empty() || self.kind == Kind::Search {
             return;
         }
         let text = std::mem::take(&mut self.text);
@@ -160,7 +229,11 @@ impl Prompt {
     }
 
     fn replace(&mut self, range: Range<usize>, text: &str, cx: &mut Context<Self>) {
-        let text = text.replace("\r\n", "\n").replace('\r', "\n");
+        let text = if self.kind == Kind::Prompt {
+            text.replace("\r\n", "\n").replace('\r', "\n")
+        } else {
+            text.replace(['\r', '\n'], "")
+        };
         self.text.replace_range(range.clone(), &text);
         self.marked = None;
         self.move_to(range.start + text.len(), cx);
@@ -168,6 +241,7 @@ impl Prompt {
 
     /// Position relative to the text's top left corner.
     fn position(&self, at: usize) -> Point<Pixels> {
+        let at = self.shown_index(at);
         let (mut start, mut y) = (0, px(0.));
         for line in &self.lines {
             if at <= start + line.len() {
@@ -196,7 +270,7 @@ impl Prompt {
             if local.y < y + height {
                 let p = point(local.x.max(px(0.)), local.y - y);
                 let (Ok(i) | Err(i)) = line.closest_index_for_position(p, self.line_height);
-                return start + i;
+                return self.text_index(start + i);
             }
             start += line.len() + 1;
             y += height;
@@ -226,7 +300,7 @@ impl Prompt {
     }
 
     fn copy(&self, cx: &mut Context<Self>) {
-        if !self.selected.is_empty() {
+        if !self.selected.is_empty() && self.kind != Kind::Masked {
             let text = self.text[self.selected.clone()].to_owned();
             cx.write_to_clipboard(ClipboardItem::new_string(text));
         }
@@ -274,7 +348,11 @@ impl EntityInputHandler for Prompt {
     ) -> Option<String> {
         let range = self.range_from(&range);
         *actual = Some(self.range_to(&range));
-        Some(self.text[range].to_owned())
+        let text = &self.text[range];
+        Some(match self.kind {
+            Kind::Masked => text.encode_utf16().map(|_| DOT).collect(),
+            _ => text.to_owned(),
+        })
     }
 
     fn selected_text_range(
@@ -387,8 +465,12 @@ impl Render for Prompt {
             .track_focus(&self.focus)
             .cursor(CursorStyle::IBeam)
             .w_full()
-            .min_h(px(44.))
-            .max_h(px(180.))
+            .when(self.kind == Kind::Prompt, |d| {
+                d.min_h(px(44.)).max_h(px(180.))
+            })
+            .when(self.kind != Kind::Prompt, |d| {
+                d.min_h(px(20.)).max_h(px(64.))
+            })
             .overflow_y_scroll()
             .line_height(px(20.))
             .text_size(px(13.))
@@ -439,19 +521,21 @@ impl Render for Prompt {
             .on_action(cx.listener(|this, _: &End, _, cx| this.move_to(this.line_edge(true), cx)))
             .on_action(cx.listener(|this, _: &Copy, _, cx| this.copy(cx)))
             .on_action(cx.listener(|this, _: &Cut, _, cx| {
-                this.copy(cx);
-                this.replace(this.selected.clone(), "", cx);
+                if this.kind != Kind::Masked {
+                    this.copy(cx);
+                    this.replace(this.selected.clone(), "", cx);
+                }
             }))
             .on_action(cx.listener(|this, _: &Paste, _, cx| {
                 if let Some(text) = cx.read_from_clipboard().and_then(|i| i.text()) {
                     this.replace(this.selected.clone(), &text, cx);
                 }
             }))
-            .on_action(
-                cx.listener(|this, _: &NewLine, _, cx| {
+            .on_action(cx.listener(|this, _: &NewLine, _, cx| {
+                if this.kind == Kind::Prompt {
                     this.replace(this.selected.clone(), "\n", cx)
-                }),
-            )
+                }
+            }))
             .on_action(cx.listener(|this, _: &Submit, _, cx| this.submit(cx)))
             .on_mouse_down(
                 MouseButton::Left,
@@ -492,7 +576,7 @@ impl PromptText {
         let text: SharedString = if empty {
             prompt.placeholder.clone()
         } else {
-            prompt.text.clone().into()
+            prompt.shown().into()
         };
         let run = |len: usize, marked: bool| TextRun {
             len,
@@ -509,7 +593,9 @@ impl PromptText {
             }),
             strikethrough: None,
         };
-        let marked = prompt.marked.clone().unwrap_or(0..0);
+        let marked = prompt.marked.clone().filter(|_| !empty).map_or(0..0, |m| {
+            prompt.shown_index(m.start)..prompt.shown_index(m.end)
+        });
         let runs = [
             run(marked.start, false),
             run(marked.len(), true),

@@ -45,6 +45,9 @@ impl Request {
 pub enum SessionEvent {
     /// A piece of the model's answer.
     Text(String),
+    /// The model asked for a tool, which runs next. See
+    /// [`crate::describe_call`] for a description to show.
+    ToolCall(ToolCall),
     /// A suggestion was added to the list. It is not applied.
     Proposed(Proposal),
     /// Tokens and cost of one model response.
@@ -75,6 +78,28 @@ impl Session {
             messages: vec![Message::system(SYSTEM_PROMPT)],
             author: author.into(),
         }
+    }
+
+    /// Continues a conversation saved earlier: `messages` as
+    /// [`Session::messages`] gave them. The system prompt is put back first
+    /// if it is missing.
+    pub fn resume(author: impl Into<String>, messages: Vec<Message>) -> Self {
+        let mut messages = messages;
+        let has_system = messages
+            .first()
+            .is_some_and(|m| m.role == ed_ai_client::Role::System);
+        if !has_system {
+            messages.insert(0, Message::system(SYSTEM_PROMPT));
+        }
+        Self {
+            messages,
+            author: author.into(),
+        }
+    }
+
+    /// Who is recorded on suggestions.
+    pub fn set_author(&mut self, author: impl Into<String>) {
+        self.author = author.into();
     }
 
     pub fn messages(&self) -> &[Message] {
@@ -157,6 +182,7 @@ struct Executor<'t, 'a, 'e, 'f> {
 
 impl ToolExecutor for Executor<'_, '_, '_, '_> {
     fn execute(&mut self, call: &ToolCall) -> Result<String, String> {
+        (self.events.borrow_mut())(SessionEvent::ToolCall(call.clone()));
         let before = self.tools.proposals().len();
         let result = self.tools.execute(call);
         for proposal in &self.tools.proposals()[before..] {

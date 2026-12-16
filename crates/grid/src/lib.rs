@@ -12,9 +12,9 @@ pub mod nav;
 mod paint;
 pub mod view;
 
-pub use book::{Book, BookError, Stats, rewrite_formula};
+pub use book::{AcceptError, Book, BookError, Changed, Stats, rewrite_formula};
 pub use clip::Clip;
 pub use entry::{Entry, EntryError, parse_entry};
 pub use format::{Align, Shown};
 pub use nav::{Dir, Rect, Selection};
-pub use view::{SelectionInfo, SheetEvent, SheetView, bind_keys};
+pub use view::{PendingCell, SelectionInfo, SheetEvent, SheetView, bind_keys};

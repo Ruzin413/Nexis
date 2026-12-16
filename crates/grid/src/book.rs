@@ -10,7 +10,10 @@ use ed_formula::{
 };
 use ed_model::history::{Document, History, Transaction};
 use ed_model::sheet::{Cell, CellRef, CellValue, Sheet, Style, StyleId, Workbook};
-use ed_model::sheet_ops::{Axis, MAX_COLS, SheetError, SheetOp, StructureChange};
+use ed_model::sheet_ops::{
+    Axis, MAX_COLS, SheetError, SheetOp, SheetTarget, SheetValue, StructureChange,
+};
+use ed_model::suggest::{Inspect, Proposed};
 
 use crate::entry::{Entry, EntryError, edit_text, parse_entry};
 use crate::format::{Shown, is_general, show};
@@ -42,6 +45,39 @@ impl From<EntryError> for BookError {
 impl From<SheetError> for BookError {
     fn from(e: SheetError) -> Self {
         BookError::Sheet(e)
+    }
+}
+
+/// Why suggested operations could not be accepted. Nothing was changed.
+#[derive(Clone, Debug, PartialEq)]
+pub enum AcceptError {
+    /// Content changed since the suggestion was made.
+    Conflict(Box<Changed>),
+    Failed(SheetError),
+}
+
+/// Content that is not what a suggestion was based on.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Changed {
+    pub target: SheetTarget,
+    pub expected: SheetValue,
+    pub found: SheetValue,
+}
+
+impl fmt::Display for AcceptError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            AcceptError::Conflict(_) => f.write_str("the cells changed since the suggestion"),
+            AcceptError::Failed(e) => e.fmt(f),
+        }
+    }
+}
+
+impl std::error::Error for AcceptError {}
+
+impl From<SheetError> for AcceptError {
+    fn from(e: SheetError) -> Self {
+        AcceptError::Failed(e)
     }
 }
 
@@ -258,6 +294,8 @@ pub struct Book {
     clock: fn() -> DateTime,
     evaluated: Vec<CellAddr>,
     cycles: Vec<CellAddr>,
+    /// Counts changes that move cells or sheets, undo and redo included.
+    structure: u64,
 }
 
 impl Default for Book {
@@ -306,6 +344,7 @@ impl Book {
             clock,
             evaluated: Vec::new(),
             cycles: Vec::new(),
+            structure: 0,
         };
         book.rebuild_graph();
         book.recalc(None);
@@ -377,6 +416,42 @@ impl Book {
 
     pub fn can_undo(&self) -> bool {
         self.history.can_undo()
+    }
+
+    /// Grows whenever rows, columns or sheets are inserted, deleted, moved or
+    /// renamed, including by undo and redo. While it stays the same, a cell
+    /// position still names the same cell.
+    pub fn structure_version(&self) -> u64 {
+        self.structure
+    }
+
+    /// Applies suggested operations, in order, as one undo step, and
+    /// recalculates. Before each operation the content it was based on is
+    /// compared with the workbook; on any difference or error nothing
+    /// changes.
+    pub fn accept_proposed(
+        &mut self,
+        label: &str,
+        ops: &[&Proposed<Workbook>],
+    ) -> Result<(), AcceptError> {
+        let r = self.history.transact(&mut self.doc, label, |tx| {
+            for p in ops {
+                for change in &p.changes {
+                    let found = tx.doc().wb.read(&change.target);
+                    if !Workbook::same(&change.old, &found) {
+                        return Err(AcceptError::Conflict(Box::new(Changed {
+                            target: change.target.clone(),
+                            expected: change.old.clone(),
+                            found,
+                        })));
+                    }
+                }
+                tx.apply(&p.op)?;
+            }
+            Ok(())
+        });
+        self.sync();
+        r
     }
 
     pub fn can_redo(&self) -> bool {
@@ -795,6 +870,9 @@ impl Book {
             .iter()
             .filter(|t| matches!(t, Touch::Band { .. } | Touch::Sheets))
             .count();
+        if structural > 0 {
+            self.structure += 1;
+        }
         if structural == 0 {
             let mut changed = Vec::new();
             for t in &log {

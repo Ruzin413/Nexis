@@ -7,6 +7,7 @@
 //! proposals is described in [`tools`].
 
 mod address;
+mod describe;
 mod formula;
 mod prompt;
 mod session;
@@ -15,7 +16,8 @@ pub mod tools;
 pub use address::{
     Range, area_name, cell_name, find_sheet, parse_cell, parse_range, quote_sheet, range_name,
 };
+pub use describe::describe_call;
 pub use formula::{check_formula, rewrite_formula};
-pub use prompt::{SYSTEM_PROMPT, request_message};
+pub use prompt::{SYSTEM_PROMPT, request_message, request_text};
 pub use session::{Request, Selection, Session, SessionEvent, SessionSummary, utc_now};
 pub use tools::{Proposal, TOOL_NAMES, Tools, definitions};

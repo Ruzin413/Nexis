@@ -76,6 +76,17 @@ pub struct ToolCall {
 }
 
 impl ToolCall {
+    /// A list of calls as JSON, as stored with a chat message.
+    pub fn list_to_json(calls: &[ToolCall]) -> serde_json::Value {
+        serde_json::to_value(calls).unwrap_or_default()
+    }
+
+    /// Reads a list written by [`ToolCall::list_to_json`]. `None` if it is
+    /// not one.
+    pub fn list_from_json(value: &serde_json::Value) -> Option<Vec<ToolCall>> {
+        Vec::<ToolCall>::deserialize(value).ok()
+    }
+
     pub fn function(
         id: impl Into<String>,
         name: impl Into<String>,
@@ -161,5 +172,31 @@ where
 {
     fn execute(&mut self, call: &ToolCall) -> Result<String, String> {
         self(call)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tool_call_lists_round_trip_through_json() {
+        let calls = vec![
+            ToolCall::function("c1", "read_range", r#"{"range":"A1:B2"}"#),
+            ToolCall::function("c2", "set_cells", "{}"),
+        ];
+        let json = ToolCall::list_to_json(&calls);
+        assert_eq!(
+            json,
+            serde_json::json!([
+                {"id": "c1", "type": "function", "function": {"name": "read_range", "arguments": "{\"range\":\"A1:B2\"}"}},
+                {"id": "c2", "type": "function", "function": {"name": "set_cells", "arguments": "{}"}},
+            ])
+        );
+        assert_eq!(ToolCall::list_from_json(&json), Some(calls));
+        assert_eq!(
+            ToolCall::list_from_json(&serde_json::json!({"id": 1})),
+            None
+        );
     }
 }

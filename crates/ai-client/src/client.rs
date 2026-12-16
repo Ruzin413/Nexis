@@ -52,12 +52,27 @@ pub struct RunSummary {
 }
 
 /// A model that supports tool calling.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ModelInfo {
     pub id: String,
     pub name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context_length: Option<u64>,
+    /// US dollars per prompt token, when the server says.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt_price: Option<f64>,
+    /// US dollars per completion token, when the server says.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub completion_price: Option<f64>,
+}
+
+impl ModelInfo {
+    /// True when both prices are known to be zero, or OpenRouter marks the
+    /// model as a free variant.
+    pub fn is_free(&self) -> bool {
+        self.id.ends_with(":free")
+            || (self.prompt_price == Some(0.0) && self.completion_price == Some(0.0))
+    }
 }
 
 #[derive(Serialize)]
@@ -984,6 +999,27 @@ struct ModelWire {
     context_length: Option<u64>,
     #[serde(default)]
     supported_parameters: Option<Vec<String>>,
+    #[serde(default)]
+    pricing: Option<PricingWire>,
+}
+
+/// OpenRouter sends prices as decimal strings, in dollars per token.
+#[derive(Debug, Deserialize)]
+struct PricingWire {
+    #[serde(default)]
+    prompt: Option<Value>,
+    #[serde(default)]
+    completion: Option<Value>,
+}
+
+fn price(value: Option<&Value>) -> Option<f64> {
+    let price = match value? {
+        Value::String(text) => text.trim().parse::<f64>().ok()?,
+        Value::Number(number) => number.as_f64()?,
+        _ => return None,
+    };
+    // OpenRouter marks routers whose price varies with -1.
+    (price.is_finite() && price >= 0.0).then_some(price)
 }
 
 /// List models that support tool calling. Endpoints that do not say which
@@ -1020,10 +1056,15 @@ pub fn list_models(config: &Config) -> Result<Vec<ModelInfo>, Error> {
                 .as_ref()
                 .is_none_or(|parameters| parameters.iter().any(|parameter| parameter == "tools"))
         })
-        .map(|model| ModelInfo {
-            name: model.name.unwrap_or_else(|| model.id.clone()),
-            id: model.id,
-            context_length: model.context_length,
+        .map(|model| {
+            let pricing = model.pricing.as_ref();
+            ModelInfo {
+                name: model.name.unwrap_or_else(|| model.id.clone()),
+                prompt_price: price(pricing.and_then(|p| p.prompt.as_ref())),
+                completion_price: price(pricing.and_then(|p| p.completion.as_ref())),
+                id: model.id,
+                context_length: model.context_length,
+            }
         })
         .collect())
 }
