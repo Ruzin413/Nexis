@@ -10,18 +10,20 @@ use ed_ui::chat::ModelRow;
 /// The chosen model's id, such as `openai/gpt-4o-mini`.
 pub const MODEL: &str = "ai.model";
 
-/// `%LOCALAPPDATA%\Nexis\nexis.db`, or `None` when Windows does not say
-/// where local app data goes.
-pub fn store_path() -> Option<PathBuf> {
+/// The store's file name inside the data folder.
+pub const STORE_FILE: &str = "nexis.db";
+
+/// `%LOCALAPPDATA%\Nexis`, or `None` when Windows does not say where local
+/// app data goes.
+pub fn data_dir() -> Option<PathBuf> {
     let base = std::env::var_os("LOCALAPPDATA").filter(|v| !v.is_empty())?;
-    Some(PathBuf::from(base).join("Nexis").join("nexis.db"))
+    Some(PathBuf::from(base).join("Nexis"))
 }
 
-/// Opens the store in the user's local app data folder. When that fails the
-/// app still works, with settings and chats kept only until it closes; the
-/// message says why.
-pub fn open_store() -> (Store, Option<String>) {
-    let opened = store_path()
+/// Opens the store at `path`. When that fails the app still works, with
+/// settings and chats kept only until it closes; the message says why.
+pub fn open_store_at(path: Option<PathBuf>) -> (Store, Option<String>) {
+    let opened = path
         .ok_or_else(|| "The local app data folder is not known.".to_owned())
         .and_then(|path| {
             if let Some(dir) = path.parent() {
@@ -33,7 +35,7 @@ pub fn open_store() -> (Store, Option<String>) {
         Ok(store) => (store, None),
         Err(why) => {
             let problem = format!(
-                "Settings and chats cannot be saved, so they last until Editor closes: {why}"
+                "Settings and chats cannot be saved, so they last until Nexis closes: {why}"
             );
             match Store::in_memory() {
                 Ok(store) => (store, Some(problem)),

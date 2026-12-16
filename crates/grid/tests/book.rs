@@ -243,3 +243,51 @@ fn a_typed_date_widens_a_default_column_in_the_same_step() {
     assert!(b.sheet(0).unwrap().col_widths.is_empty());
     assert!(b.cell(0, at("B2")).is_none());
 }
+
+#[test]
+fn sheet_moves_follow_edits_undo_redo_and_failed_steps() {
+    use ed_grid::SheetMove;
+    use ed_model::sheet_ops::SheetOp;
+    let mut b = book();
+    assert!(b.sheet_moves().is_empty());
+    assert_eq!(b.add_sheet().unwrap(), 1);
+    b.remove_sheet(0).unwrap();
+    b.apply("move", &[SheetOp::MoveSheet { from: 0, to: 0 }])
+        .unwrap();
+    assert!(b.undo()); // the move
+    assert!(b.undo()); // the removal comes back as an added sheet
+    assert!(b.redo());
+    // A failed step is rolled back: both halves are listed.
+    let bad = [SheetOp::remove_sheet(0), SheetOp::remove_sheet(5)];
+    assert!(b.apply("bad", &bad).is_err());
+    assert_eq!(
+        b.sheet_moves(),
+        &[
+            SheetMove::Added(1),
+            SheetMove::Removed(0),
+            SheetMove::Moved { from: 0, to: 0 },
+            SheetMove::Moved { from: 0, to: 0 },
+            SheetMove::Added(0),
+            SheetMove::Removed(0),
+            SheetMove::Removed(0),
+            SheetMove::Added(0),
+        ]
+    );
+    // Renames and cell edits are not moves.
+    b.rename_sheet(0, "Data").unwrap();
+    put(&mut b, "A1", "1");
+    assert_eq!(b.sheet_moves().len(), 8);
+}
+
+#[test]
+fn a_book_marked_unsaved_stays_modified_until_saved() {
+    let mut b = book();
+    assert!(!b.is_modified());
+    b.mark_unsaved();
+    assert!(b.is_modified());
+    put(&mut b, "A1", "1");
+    assert!(b.undo());
+    assert!(b.is_modified());
+    b.mark_saved();
+    assert!(!b.is_modified());
+}

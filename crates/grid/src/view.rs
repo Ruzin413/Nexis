@@ -266,6 +266,32 @@ impl SheetView {
         &self.book
     }
 
+    /// Shows another workbook, such as one opened from a file, on its first
+    /// sheet at A1. A cell being edited, the clipboard mark and suggested
+    /// cells belong to the old book and are dropped.
+    pub fn set_book(&mut self, book: Book, cx: &mut Context<Self>) {
+        self.places = vec![Place::default(); book.sheet_count()];
+        self.book = book;
+        self.sheet = 0;
+        self.sel = Selection::default();
+        self.top = 0;
+        self.left = 0;
+        self.scroll_rest = Point::default();
+        self.edit = None;
+        self.clip = None;
+        self.message = None;
+        self.drag = Drag::None;
+        self.resize_width = None;
+        self.pending.clear();
+        self.after_book_change(cx);
+        self.done(cx);
+    }
+
+    /// A cell or sheet name is being edited and not entered yet.
+    pub fn is_editing(&self) -> bool {
+        self.edit.is_some()
+    }
+
     /// Changes the book directly, for example from an AI tool, and redraws.
     pub fn update_book<T>(&mut self, cx: &mut Context<Self>, f: impl FnOnce(&mut Book) -> T) -> T {
         let r = f(&mut self.book);

@@ -1,13 +1,18 @@
 //! The main window: title strip, ribbon, document area, status bar, chat.
 
+use std::path::PathBuf;
+
 use gpui::{
-    Action, AnyEntity, AnyView, App, ClickEvent, Context, Div, Entity, EventEmitter, FocusHandle,
-    Focusable, FontWeight, Hsla, MouseButton, Stateful, Window, div, prelude::*, px, rgb,
+    Action, AnyEntity, AnyView, App, ClickEvent, Context, Div, Entity, EventEmitter, ExternalPaths,
+    FocusHandle, Focusable, FontWeight, Hsla, MouseButton, SharedString, Stateful, Window, div,
+    prelude::*, px, rgb,
 };
 
-use crate::actions::{AutoSum, Bold, Copy, Cut, EditState, Italic, Paste, Percent, Redo, Undo};
+use crate::actions::{
+    AutoSum, Bold, Copy, Cut, EditState, Italic, Open, Paste, Percent, Redo, Save, SaveAs, Undo,
+};
 use crate::chat::{Chat, ChatEvent};
-use crate::home::{Home, Start};
+use crate::home::{Home, HomeEvent, RecentRow, RecoveryRow, Start, recent_list};
 use crate::icons::icon;
 use crate::theme;
 
@@ -18,10 +23,31 @@ pub enum Kind {
 }
 
 /// What the shell tells the app.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ShellEvent {
     /// The Word page or the spreadsheet is now shown.
     KindChanged(Kind),
+    /// A file command for the app to carry out. The shell changes nothing
+    /// itself: the app may first ask about unsaved work.
+    File(FileCommand),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum FileCommand {
+    /// A new, empty document of this kind.
+    New(Kind),
+    /// Ask for a file to open.
+    Open,
+    /// Open this file: from the recent list, a drop or the command line.
+    OpenPath(PathBuf),
+    RemoveRecent(PathBuf),
+    Save,
+    SaveAs,
+    /// Close what is open and show the start page.
+    Home,
+    /// Restore the recovered work with this id.
+    Restore(usize),
+    DiscardRecovery(usize),
 }
 
 const TABS: [&str; 6] = ["File", "Home", "Insert", "Layout", "Review", "View"];
@@ -58,6 +84,15 @@ pub struct Shell {
     sheet: Pane,
     /// App objects that live as long as the window.
     kept: Vec<AnyEntity>,
+    /// The spreadsheet's name and whether it has unsaved changes.
+    sheet_title: SharedString,
+    sheet_modified: bool,
+    recent: Vec<RecentRow>,
+    recoveries: Vec<RecoveryRow>,
+    /// Shown over everything while the app works, such as "Opening...".
+    busy: Option<SharedString>,
+    /// A message at the top of the window until dismissed.
+    notice: Option<SharedString>,
 }
 
 impl Shell {
@@ -83,36 +118,134 @@ impl Shell {
             document: Pane::default(),
             sheet: Pane::default(),
             kept: Vec::new(),
+            sheet_title: "Book1".into(),
+            sheet_modified: false,
+            recent: Vec::new(),
+            recoveries: Vec::new(),
+            busy: None,
+            notice: None,
         };
         match kind {
             Some(kind) => shell.set_kind(kind, cx),
-            None => shell.go_home(window, cx),
+            None => shell.show_home(window, cx),
         }
         shell
     }
 
-    fn go_home(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Shows the start page. The app calls this once what was open is
+    /// closed; the Home button only asks for it with [`FileCommand::Home`].
+    pub fn show_home(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let home = cx.new(Home::new);
-        cx.subscribe_in(&home, window, |this, _, start: &Start, window, cx| {
-            this.home = None;
-            this.tab = 1;
-            this.chat_open = true;
-            this.set_kind(start.kind, cx);
-            // A typed request goes on in the chat; a new file starts typing.
-            if start.request.is_some() || !this.focus_editor(window, cx) {
-                window.focus(&this.chat.focus_handle(cx), cx);
-            }
-            this.chat.update(cx, |chat, cx| {
-                chat.new_chat(cx);
-                if let Some(request) = &start.request {
-                    chat.send(request, cx);
+        home.update(cx, |home, cx| {
+            home.set_lists(self.recent.clone(), self.recoveries.clone(), cx)
+        });
+        cx.subscribe_in(&home, window, |this, _, event: &HomeEvent, window, cx| {
+            let command = match event {
+                HomeEvent::Start(start) => return this.start(start, window, cx),
+                HomeEvent::Open => FileCommand::Open,
+                HomeEvent::OpenRecent(path) => FileCommand::OpenPath(PathBuf::from(path.as_ref())),
+                HomeEvent::RemoveRecent(path) => {
+                    FileCommand::RemoveRecent(PathBuf::from(path.as_ref()))
                 }
-            });
+                HomeEvent::Restore(id) => FileCommand::Restore(*id),
+                HomeEvent::DiscardRecovery(id) => FileCommand::DiscardRecovery(*id),
+            };
+            cx.emit(ShellEvent::File(command));
         })
         .detach();
         window.focus(&home.focus_handle(cx), cx);
         self.home = Some(home);
+        self.tab = 1;
         cx.notify();
+    }
+
+    fn start(&mut self, start: &Start, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_editor(start.kind, window, cx);
+        // A typed request goes on in the chat; a new file starts typing.
+        if start.request.is_some() || !self.focus_editor(window, cx) {
+            window.focus(&self.chat.focus_handle(cx), cx);
+        }
+        self.chat.update(cx, |chat, cx| {
+            chat.new_chat(cx);
+            if let Some(request) = &start.request {
+                chat.send(request, cx);
+            }
+        });
+    }
+
+    /// Leaves the start page or the File page for the Word page or the
+    /// spreadsheet.
+    pub fn show_editor(&mut self, kind: Kind, window: &mut Window, cx: &mut Context<Self>) {
+        let was_home = self.home.take().is_some();
+        self.tab = 1;
+        if was_home {
+            self.chat_open = true;
+        }
+        self.set_kind(kind, cx);
+        self.focus_editor(window, cx);
+        cx.notify();
+    }
+
+    pub fn is_home(&self) -> bool {
+        self.home.is_some()
+    }
+
+    /// The spreadsheet's name for the title strip, with a mark when it has
+    /// unsaved changes.
+    pub fn set_sheet_title(&mut self, title: SharedString, modified: bool, cx: &mut Context<Self>) {
+        if self.sheet_title != title || self.sheet_modified != modified {
+            self.sheet_title = title;
+            self.sheet_modified = modified;
+            self.update_chat_document(cx);
+            cx.notify();
+        }
+    }
+
+    /// The title strip's text for what is shown, as the window title uses
+    /// it too.
+    pub fn title(&self) -> String {
+        if self.home.is_some() {
+            return String::new();
+        }
+        match self.kind {
+            Kind::Word => "Document1".to_owned(),
+            Kind::Excel if self.sheet_modified => format!("{} •", self.sheet_title),
+            Kind::Excel => self.sheet_title.to_string(),
+        }
+    }
+
+    pub fn set_recent(&mut self, recent: Vec<RecentRow>, cx: &mut Context<Self>) {
+        self.recent = recent;
+        self.update_home(cx);
+    }
+
+    pub fn set_recoveries(&mut self, rows: Vec<RecoveryRow>, cx: &mut Context<Self>) {
+        self.recoveries = rows;
+        self.update_home(cx);
+    }
+
+    fn update_home(&mut self, cx: &mut Context<Self>) {
+        if let Some(home) = &self.home {
+            let (recent, recoveries) = (self.recent.clone(), self.recoveries.clone());
+            home.update(cx, |home, cx| home.set_lists(recent, recoveries, cx));
+        }
+        cx.notify();
+    }
+
+    /// Covers the window with a message, such as "Opening Budget.xlsx...",
+    /// or removes it.
+    pub fn set_busy(&mut self, busy: Option<SharedString>, cx: &mut Context<Self>) {
+        self.busy = busy;
+        cx.notify();
+    }
+
+    pub fn set_notice(&mut self, notice: Option<SharedString>, cx: &mut Context<Self>) {
+        self.notice = notice;
+        cx.notify();
+    }
+
+    fn file(&self, command: FileCommand, cx: &mut Context<Self>) -> Click {
+        Box::new(cx.listener(move |_, _, _, cx| cx.emit(ShellEvent::File(command.clone()))))
     }
 
     /// The chat panel, for the app to fill and to answer.
@@ -208,10 +341,17 @@ impl Shell {
 
     fn set_kind(&mut self, kind: Kind, cx: &mut Context<Self>) {
         self.kind = kind;
-        // The Word chat has no editing tools yet, so it offers no edits.
-        let (name, suggestions, can_edit) = match kind {
+        self.update_chat_document(cx);
+        cx.emit(ShellEvent::KindChanged(kind));
+        cx.notify();
+    }
+
+    /// Tells the chat which document it is about. The Word chat has no
+    /// editing tools yet, so it offers no edits.
+    fn update_chat_document(&mut self, cx: &mut Context<Self>) {
+        let (name, suggestions, can_edit) = match self.kind {
             Kind::Word => (
-                "Document1",
+                SharedString::from("Document1"),
                 [
                     "Summarise this document",
                     "What are the main points?",
@@ -220,7 +360,7 @@ impl Shell {
                 false,
             ),
             Kind::Excel => (
-                "Book1",
+                self.sheet_title.clone(),
                 [
                     "Explain this formula",
                     "Add a totals row",
@@ -232,8 +372,6 @@ impl Shell {
         self.chat.update(cx, |chat, cx| {
             chat.set_document(name, suggestions, can_edit, cx)
         });
-        cx.emit(ShellEvent::KindChanged(kind));
-        cx.notify();
     }
 
     fn accent(&self) -> u32 {
@@ -314,18 +452,16 @@ impl Shell {
                     .flex()
                     .items_center()
                     .gap_1()
-                    .child(
-                        on_accent("home", "house")
-                            .on_click(cx.listener(|this, _, window, cx| this.go_home(window, cx))),
-                    )
-                    .child(command("save", "save", None))
+                    .child(on_accent("home", "house").on_click(self.file(FileCommand::Home, cx)))
+                    .child(command(
+                        "save",
+                        "save",
+                        (self.kind == Kind::Excel).then(|| self.file(FileCommand::Save, cx)),
+                    ))
                     .child(command("undo", "undo-2", self.send(Undo, |s| s.can_undo)))
                     .child(command("redo", "redo-2", self.send(Redo, |s| s.can_redo))),
             )
-            .child(match self.kind {
-                Kind::Word => "Document1",
-                Kind::Excel => "Book1",
-            })
+            .child(self.title())
             .child(
                 div()
                     .flex()
@@ -362,10 +498,7 @@ impl Shell {
                     .cursor_pointer()
                     .hover(|s| s.bg(rgb(theme::HOVER)))
                     .child(name)
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        if i == 0 {
-                            return this.go_home(window, cx);
-                        }
+                    .on_click(cx.listener(move |this, _, _, cx| {
                         this.tab = i;
                         cx.notify();
                     }))
@@ -667,30 +800,209 @@ impl Focusable for Shell {
     }
 }
 
+impl Shell {
+    /// The File tab: new, open, save and recent files.
+    fn file_page(&self, cx: &mut Context<Self>) -> Div {
+        let accent = self.accent();
+        let item = |id: &'static str, name: &str, label: &'static str, click: Option<Click>| {
+            enable(
+                div()
+                    .id(id)
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .px_4()
+                    .py_2()
+                    .child(icon(name, 18., theme::SURFACE))
+                    .child(label),
+                click,
+                gpui::white().opacity(0.2),
+            )
+        };
+        let can_save = self.kind == Kind::Excel;
+        let menu = div()
+            .flex()
+            .flex_col()
+            .flex_none()
+            .w(px(220.))
+            .py_3()
+            .gap_0p5()
+            .bg(rgb(accent))
+            .text_color(rgb(theme::SURFACE))
+            .text_size(px(14.))
+            .child(item(
+                "file-back",
+                "arrow-left",
+                "Back",
+                Some(Box::new(cx.listener(|this, _, window, cx| {
+                    this.tab = 1;
+                    this.focus_editor(window, cx);
+                    cx.notify();
+                }))),
+            ))
+            .child(div().h_3())
+            .child(item(
+                "file-new-doc",
+                "file-text",
+                "New document",
+                Some(self.file(FileCommand::New(Kind::Word), cx)),
+            ))
+            .child(item(
+                "file-new-sheet",
+                "sheet",
+                "New spreadsheet",
+                Some(self.file(FileCommand::New(Kind::Excel), cx)),
+            ))
+            .child(item(
+                "file-open",
+                "folder-open",
+                "Open",
+                Some(self.file(FileCommand::Open, cx)),
+            ))
+            .child(item(
+                "file-save",
+                "save",
+                "Save",
+                can_save.then(|| self.file(FileCommand::Save, cx)),
+            ))
+            .child(item(
+                "file-save-as",
+                "save",
+                "Save as",
+                can_save.then(|| self.file(FileCommand::SaveAs, cx)),
+            ));
+        let note = (!can_save).then(|| {
+            div()
+                .text_color(rgb(theme::MUTED))
+                .child("Word documents cannot be saved yet. Switch to Excel to save a workbook.")
+        });
+        div().flex().flex_1().min_h_0().child(menu).child(
+            div()
+                .id("file-page")
+                .flex_1()
+                .overflow_y_scroll()
+                .bg(rgb(theme::PANEL))
+                .flex()
+                .flex_col()
+                .items_center()
+                .gap_3()
+                .pt_8()
+                .pb_8()
+                .children(note)
+                .child(recent_list(
+                    &self.recent,
+                    "Files you open or save will be listed here.",
+                    |path| ShellEvent::File(FileCommand::OpenPath(PathBuf::from(path.as_ref()))),
+                    |path| {
+                        ShellEvent::File(FileCommand::RemoveRecent(PathBuf::from(path.as_ref())))
+                    },
+                    cx,
+                )),
+        )
+    }
+
+    fn notice_bar(&self, cx: &mut Context<Self>) -> Option<Div> {
+        let notice = self.notice.clone()?;
+        Some(
+            div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap_2()
+                .px_3()
+                .py_1p5()
+                .bg(rgb(theme::WARN))
+                .border_b_1()
+                .border_color(rgb(theme::WARN_BORDER))
+                .child(div().flex_1().child(notice))
+                .child(
+                    div()
+                        .id("notice-close")
+                        .p_1()
+                        .rounded_md()
+                        .cursor_pointer()
+                        .hover(|s| s.bg(rgb(theme::WARN_BORDER)))
+                        .on_click(cx.listener(|this, _, _, cx| this.set_notice(None, cx)))
+                        .child(icon("x", 14., theme::TEXT)),
+                ),
+        )
+    }
+}
+
 impl Render for Shell {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let root = div()
+            .id("shell")
             .track_focus(&self.focus)
+            .relative()
             .size_full()
             .flex()
             .flex_col()
             .font_family("Segoe UI")
             .text_size(px(13.))
             .text_color(rgb(theme::TEXT))
-            .bg(rgb(theme::SURFACE));
+            .bg(rgb(theme::SURFACE))
+            .on_action(
+                cx.listener(|_, _: &Open, _, cx| cx.emit(ShellEvent::File(FileCommand::Open))),
+            )
+            .on_action(
+                cx.listener(|_, _: &Save, _, cx| cx.emit(ShellEvent::File(FileCommand::Save))),
+            )
+            .on_action(
+                cx.listener(|_, _: &SaveAs, _, cx| cx.emit(ShellEvent::File(FileCommand::SaveAs))),
+            )
+            .drag_over::<ExternalPaths>(|style, _, _, _| style.bg(rgb(theme::HOVER)))
+            .on_drop(cx.listener(|_, paths: &ExternalPaths, _, cx| {
+                if let Some(path) = paths.paths().first() {
+                    cx.emit(ShellEvent::File(FileCommand::OpenPath(path.clone())));
+                }
+            }));
+        let busy = self.busy.clone().map(|text| {
+            div()
+                .id("busy")
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .bg(gpui::white().opacity(0.7))
+                .occlude()
+                .child(
+                    div()
+                        .px_5()
+                        .py_3()
+                        .rounded_lg()
+                        .shadow_md()
+                        .bg(rgb(theme::SURFACE))
+                        .border_1()
+                        .border_color(rgb(theme::BORDER))
+                        .text_size(px(15.))
+                        .child(text),
+                )
+        });
+        let notice = self.notice_bar(cx);
         if let Some(home) = &self.home {
-            return root.child(home.clone());
+            return root
+                .children(notice)
+                .child(div().flex_1().min_h_0().child(home.clone()))
+                .children(busy);
+        }
+        let root = root.child(self.title_strip(cx)).children(notice);
+        if self.tab == 0 {
+            return root.child(self.file_page(cx)).children(busy);
         }
         let body = div().flex().flex_1().min_h_0();
         let body = match self.kind {
             Kind::Word => body.child(self.page()),
             Kind::Excel => body.child(self.sheet(cx)),
         };
-        root.child(self.title_strip(cx))
-            .child(self.tabs(cx))
+        root.child(self.tabs(cx))
             .child(self.ribbon())
             .child(body.when(self.chat_open, |d| d.child(self.chat.clone())))
             .child(self.status())
+            .children(busy)
     }
 }
 

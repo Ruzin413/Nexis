@@ -194,7 +194,7 @@ fn a_table_with_totals_is_suggested_accepted_and_undone() {
 
     // Saved and reopened, the conversation reads the same and continues.
     let mut store = Store::in_memory().unwrap();
-    saved::save(&mut store, &mut convo, saved.unwrap(), MODEL, 1_000).unwrap();
+    saved::save(&mut store, &mut convo, saved.unwrap(), MODEL, None, 1_000).unwrap();
     let id = convo.chat_id.unwrap();
     assert_eq!(
         store.list_chats().unwrap()[0].title,
@@ -465,7 +465,7 @@ fn the_word_chat_answers_without_tools_and_notes_a_shortened_text() {
     assert!(body.contains("cannot change the document"));
 
     let mut store = Store::in_memory().unwrap();
-    saved::save(&mut store, &mut convo, saved.unwrap(), MODEL, 5).unwrap();
+    saved::save(&mut store, &mut convo, saved.unwrap(), MODEL, None, 5).unwrap();
     let id = convo.chat_id.unwrap();
     assert_eq!(saved::reopen(&store, id).unwrap().kind, Kind::Word);
     assert_eq!(saved::history(&store, Kind::Word, Some(id), 5).len(), 1);

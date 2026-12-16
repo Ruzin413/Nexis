@@ -13,3 +13,6 @@ pub const HOVER: u32 = 0xe3e3e3;
 pub const TEXT: u32 = 0x242424;
 pub const MUTED: u32 = 0x6b6b6b;
 pub const FOCUS: u32 = 0x0078d4;
+/// Background and border of a notice that needs attention.
+pub const WARN: u32 = 0xfff4ce;
+pub const WARN_BORDER: u32 = 0xf2d675;

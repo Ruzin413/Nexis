@@ -1,0 +1,60 @@
+//! Opening and saving files, unsaved-changes questions, recent files and
+//! crash recovery.
+//!
+//! Everything but [`window`] works without a window and is tested so.
+
+pub mod disk;
+pub mod guard;
+pub mod recent;
+pub mod recovery;
+pub mod sheet_file;
+pub mod window;
+
+#[cfg(test)]
+mod testdir;
+#[cfg(test)]
+mod tests;
+
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+
+use ed_store::Store;
+
+/// Where the files side keeps its data: the recent list and recovery
+/// copies in the store, session locks in a folder.
+pub struct Setup {
+    pub store: Arc<Mutex<Store>>,
+    /// `None` when the store lives only in memory.
+    pub sessions: Option<PathBuf>,
+    /// Why recent files and recovery copies cannot be kept, if they cannot.
+    pub problem: Option<String>,
+}
+
+impl Setup {
+    /// Opens the store file in `data_dir`, or an in-memory store when there
+    /// is no folder or it fails.
+    pub fn open(data_dir: Option<&Path>) -> Setup {
+        let opened = data_dir.ok_or(None::<String>).and_then(|dir| {
+            std::fs::create_dir_all(dir).map_err(|e| Some(e.to_string()))?;
+            Store::open(dir.join(crate::ai::settings::STORE_FILE)).map_err(|e| Some(e.to_string()))
+        });
+        match opened {
+            Ok(store) => Setup {
+                store: Arc::new(Mutex::new(store)),
+                sessions: data_dir.map(|d| d.join("sessions")),
+                problem: None,
+            },
+            Err(why) => Setup {
+                store: Arc::new(Mutex::new(
+                    Store::in_memory().expect("an in-memory SQLite database"),
+                )),
+                sessions: None,
+                problem: why.map(|why| {
+                    format!(
+                        "Recent files and recovery copies cannot be kept, so they last until Nexis closes: {why}"
+                    )
+                }),
+            },
+        }
+    }
+}

@@ -8,7 +8,7 @@ use ed_ai_client::{ApiKey, Config, Error, ModelInfo};
 use ed_ai_tools::Selection;
 use ed_grid::{SheetEvent, SheetView};
 use ed_store::Store;
-use ed_ui::chat::{Chat, ChatEvent, KeyState, Models, SettingsState};
+use ed_ui::chat::{Chat, ChatEvent, ChatOffer, KeyState, Models, SettingsState};
 use ed_ui::{Kind, Shell, ShellEvent};
 use gpui::{Context, Entity, Subscription, Task, Window};
 
@@ -65,6 +65,10 @@ pub struct Assistant {
     notice: Option<String>,
     excel: Slot,
     word: Slot,
+    /// The spreadsheet's file, so its chats are linked to it.
+    sheet_path: Option<String>,
+    /// The last chat about that file, offered while the chat is empty.
+    offer: Option<ChatOffer>,
     polling: bool,
     /// The model list started loading where no context was at hand.
     polling_needed: bool,
@@ -93,9 +97,10 @@ impl Assistant {
                 }
             }),
             cx.subscribe(shell, |this, _, event: &ShellEvent, cx| {
-                let ShellEvent::KindChanged(kind) = *event;
-                this.kind = kind;
-                this.refresh(cx);
+                if let ShellEvent::KindChanged(kind) = *event {
+                    this.kind = kind;
+                    this.refresh(cx);
+                }
             }),
         ];
         let key = match setup.keys.load() {
@@ -116,6 +121,8 @@ impl Assistant {
             notice: None,
             excel: Slot::new(Kind::Excel),
             word: Slot::new(Kind::Word),
+            sheet_path: None,
+            offer: None,
             polling: false,
             polling_needed: false,
             _poll: None,
@@ -123,6 +130,36 @@ impl Assistant {
         };
         this.refresh(cx);
         this
+    }
+
+    /// The spreadsheet now holds another workbook, from `path` or new.
+    /// Suggestions about the old one are dropped, and the last chat about
+    /// the new file is offered.
+    pub fn sheet_replaced(&mut self, path: Option<String>, cx: &mut Context<Self>) {
+        if let Some(run) = &self.excel.run {
+            run.cancel();
+        }
+        self.excel = Slot::new(Kind::Excel);
+        self.offer = path
+            .as_deref()
+            .and_then(|p| saved::last_chat_for(&self.setup.store, p, saved::now_ms()));
+        self.sheet_path = path;
+        self.refresh(cx);
+    }
+
+    /// The workbook was saved under a new name: chats started from now on
+    /// belong to it.
+    pub fn sheet_saved_as(&mut self, path: String) {
+        self.sheet_path = Some(path);
+    }
+
+    /// The Word page was emptied for a new document.
+    pub fn word_replaced(&mut self, cx: &mut Context<Self>) {
+        if let Some(run) = &self.word.run {
+            run.cancel();
+        }
+        self.word = Slot::new(Kind::Word);
+        self.refresh(cx);
     }
 
     fn slot(&mut self) -> &mut Slot {
@@ -393,11 +430,16 @@ impl Assistant {
                         let book = self.sheet.read(cx).book();
                         if let Some(result) = slot.convo.finish(*done, book) {
                             let model = self.model.clone().unwrap_or_default();
+                            let path = match kind {
+                                Kind::Excel => self.sheet_path.as_deref(),
+                                Kind::Word => None,
+                            };
                             if let Err(e) = saved::save(
                                 &mut self.setup.store,
                                 &mut slot.convo,
                                 result,
                                 &model,
+                                path,
                                 saved::now_ms(),
                             ) {
                                 self.setup.store_problem =
@@ -452,7 +494,15 @@ impl Assistant {
             self.start_polling(cx);
         }
         let model = self.model_name();
-        let state = self.slot().convo.view(&model);
+        let offer = match self.kind {
+            Kind::Excel => self
+                .offer
+                .clone()
+                .filter(|o| self.excel.convo.chat_id != Some(o.id)),
+            Kind::Word => None,
+        };
+        let mut state = self.slot().convo.view(&model);
+        state.offer = offer;
         let settings = SettingsState {
             notice: self.notice.clone().map(Into::into),
             key: self.key.clone(),

@@ -3,6 +3,7 @@
 #![windows_subsystem = "windows"]
 
 mod ai;
+mod files;
 mod options;
 mod paint;
 mod raster;
@@ -21,6 +22,7 @@ use gpui::{
 
 use ai::keys::{MemoryKeys, SystemKeys};
 use ai::panel::{Assistant, Setup};
+use files::window::Files;
 use options::{FakeAi, Options, Start};
 use sheet::SheetPane;
 use view::{AppShaper, Doc, DocumentView};
@@ -113,11 +115,24 @@ fn main() {
     }
 }
 
+/// The folder for settings, chats, recent files and recovery copies:
+/// `--data-dir`, or nothing (memory only) with `--fake-ai`, or the user's
+/// app data folder.
+fn data_dir(options: &Options) -> Option<std::path::PathBuf> {
+    match (&options.data_dir, options.fake_ai) {
+        (Some(dir), _) => Some(dir.clone()),
+        (None, Some(_)) => None,
+        (None, None) => ai::settings::data_dir(),
+    }
+}
+
 /// Where the AI connects and keeps the key and settings. With `--fake-ai`
-/// nothing real is touched: a local server answers and memory holds the rest.
+/// nothing real is touched: a local server answers, and memory or
+/// `--data-dir` holds the rest.
 fn ai_setup(options: &Options) -> Setup {
     let Some(fake) = options.fake_ai else {
-        let (store, store_problem) = ai::settings::open_store();
+        let path = data_dir(options).map(|d| d.join(ai::settings::STORE_FILE));
+        let (store, store_problem) = ai::settings::open_store_at(path);
         return Setup {
             endpoint: ed_ai_client::DEFAULT_ENDPOINT.to_owned(),
             keys: Box::new(SystemKeys),
@@ -133,7 +148,17 @@ fn ai_setup(options: &Options) -> Setup {
             Some(format!("The fake server did not start: {e}")),
         ),
     };
-    let mut store = ed_store::Store::in_memory().expect("in-memory store");
+    let (mut store, store_problem) = match data_dir(options) {
+        Some(dir) => {
+            let (store, problem) =
+                ai::settings::open_store_at(Some(dir.join(ai::settings::STORE_FILE)));
+            (store, problem.or(store_problem))
+        }
+        None => (
+            ed_store::Store::in_memory().expect("in-memory store"),
+            store_problem,
+        ),
+    };
     let keys = match fake {
         FakeAi::Ready => {
             let _ = ai::settings::set_model(&mut store, "fake/careful");
@@ -152,6 +177,8 @@ fn ai_setup(options: &Options) -> Setup {
 /// The start page, ribbon and chat, with the document on the Word page.
 fn run_shell(doc: Doc, options: Options) {
     let setup = ai_setup(&options);
+    let file_setup = files::Setup::open(data_dir(&options).as_deref());
+    let open = options.open.clone();
     let ask = options.ask.clone();
     let kind = match options.start {
         Start::Word => Some(Kind::Word),
@@ -213,9 +240,39 @@ fn run_shell(doc: Doc, options: Options) {
                 })
                 .detach();
                 let assistant = cx.new(|cx| {
-                    Assistant::new(&shell, sheet_view, document.clone(), setup, window, cx)
+                    Assistant::new(
+                        &shell,
+                        sheet_view.clone(),
+                        document.clone(),
+                        setup,
+                        window,
+                        cx,
+                    )
                 });
-                shell.update(cx, |shell, _| shell.keep(assistant.into()));
+                shell.update(cx, |shell, _| shell.keep(assistant.clone().into()));
+                let files = cx.new(|cx| {
+                    Files::new(
+                        shell.clone(),
+                        sheet_view,
+                        document.clone(),
+                        assistant,
+                        file_setup,
+                        window,
+                        cx,
+                    )
+                });
+                let closing = files.downgrade();
+                window.on_window_should_close(cx, move |window, cx| {
+                    closing
+                        .update(cx, |files, cx| files.should_close(window, cx))
+                        .unwrap_or(true)
+                });
+                if let Some(path) = open {
+                    files.update(cx, |files, cx| {
+                        files.command(ed_ui::FileCommand::OpenPath(path), window, cx)
+                    });
+                }
+                shell.update(cx, |shell, _| shell.keep(files.into()));
                 if let Some(text) = &ask {
                     let chat = shell.read(cx).chat();
                     chat.update(cx, |chat, cx| chat.send(text, cx));

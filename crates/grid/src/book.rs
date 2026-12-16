@@ -94,6 +94,34 @@ enum Touch {
 pub struct Tracked {
     wb: Workbook,
     log: Vec<Touch>,
+    /// Every sheet added, removed or moved, in the order applied.
+    sheet_moves: Vec<SheetMove>,
+}
+
+/// A sheet added, removed or moved: what a file needs to follow to know
+/// which of its sheets each model sheet came from. See
+/// [`Book::sheet_moves`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SheetMove {
+    Added(usize),
+    Removed(usize),
+    Moved { from: usize, to: usize },
+}
+
+impl SheetMove {
+    /// The same change as a sheet operation, without the sheet's content,
+    /// for code that follows operations (such as `ed_xlsx::SheetOrigins`).
+    pub fn as_op(self) -> SheetOp {
+        match self {
+            SheetMove::Added(index) => SheetOp::AddSheet {
+                index,
+                sheet: Box::default(),
+                formulas: Vec::new(),
+            },
+            SheetMove::Removed(index) => SheetOp::remove_sheet(index),
+            SheetMove::Moved { from, to } => SheetOp::MoveSheet { from, to },
+        }
+    }
 }
 
 impl Document for Tracked {
@@ -102,6 +130,12 @@ impl Document for Tracked {
 
     fn apply(&mut self, op: &SheetOp) -> Result<SheetOp, SheetError> {
         let inverse = self.wb.apply(op)?;
+        match *op {
+            SheetOp::AddSheet { index, .. } => self.sheet_moves.push(SheetMove::Added(index)),
+            SheetOp::RemoveSheet { index, .. } => self.sheet_moves.push(SheetMove::Removed(index)),
+            SheetOp::MoveSheet { from, to } => self.sheet_moves.push(SheetMove::Moved { from, to }),
+            _ => {}
+        }
         self.log.push(match *op {
             SheetOp::SetCell { sheet, at, .. } | SheetOp::SetStyle { sheet, at, .. } => {
                 Touch::Cell(sheet, at)
@@ -338,6 +372,7 @@ impl Book {
             doc: Tracked {
                 wb,
                 log: Vec::new(),
+                sheet_moves: Vec::new(),
             },
             history: History::new(),
             graph: DependencyGraph::new(),
@@ -472,6 +507,20 @@ impl Book {
 
     pub fn mark_saved(&mut self) {
         self.history.mark_saved();
+    }
+
+    /// No state counts as saved, for example for a recovered copy.
+    pub fn mark_unsaved(&mut self) {
+        self.history.mark_unsaved();
+    }
+
+    /// Every sheet added, removed or moved since the book was made, in the
+    /// order applied: edits, undo, redo, accepted suggestions and the
+    /// roll-back of failed steps alike, because all of them pass through
+    /// the one place that applies operations. Code that maps sheets to a
+    /// file follows the part of this list it has not seen yet.
+    pub fn sheet_moves(&self) -> &[SheetMove] {
+        &self.doc.sheet_moves
     }
 
     /// Applies operations as one undo step, all or nothing. Use

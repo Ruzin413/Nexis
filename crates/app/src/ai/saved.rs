@@ -6,7 +6,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use ed_ai_client::{Message, Role, ToolCall};
 use ed_store::{NewMessage, Store};
 use ed_ui::Kind;
-use ed_ui::chat::HistoryRow;
+use ed_ui::chat::{ChatOffer, HistoryRow};
 
 use super::convo::{Conversation, Saved};
 
@@ -35,19 +35,21 @@ fn wire_role(role: ed_store::Role) -> Role {
     }
 }
 
-/// Saves a finished request, starting the chat in the store if needed.
+/// Saves a finished request, starting the chat in the store if needed. A
+/// new chat is linked to `document_path`, the file it is about.
 pub fn save(
     store: &mut Store,
     convo: &mut Conversation,
     saved: Saved,
     model: &str,
+    document_path: Option<&str>,
     now: i64,
 ) -> Result<(), String> {
     let chat_id = match convo.chat_id {
         Some(id) => id,
         None => {
             let id = store
-                .create_chat(&saved.title, None, now)
+                .create_chat(&saved.title, document_path, now)
                 .map_err(|e| e.to_string())?;
             convo.chat_id = Some(id);
             id
@@ -115,6 +117,26 @@ pub fn history(store: &Store, kind: Kind, current: Option<i64>, now: i64) -> Vec
         .collect()
 }
 
+/// The most recent chat about the file at `path`. Windows file names
+/// ignore case, so the comparison does too.
+pub fn last_chat_for(store: &Store, path: &str, now: i64) -> Option<ChatOffer> {
+    let key = path.to_lowercase();
+    store
+        .list_chats()
+        .ok()?
+        .into_iter()
+        .find(|c| {
+            c.document_path
+                .as_deref()
+                .is_some_and(|d| d.to_lowercase() == key)
+        })
+        .map(|c| ChatOffer {
+            id: c.id,
+            title: c.title.into(),
+            when: ago(now, c.updated_at).into(),
+        })
+}
+
 /// "just now", "5 min ago", "3 h ago", "2 days ago".
 pub fn ago(now: i64, then: i64) -> String {
     let minutes = (now - then).max(0) / 60_000;
@@ -130,6 +152,23 @@ pub fn ago(now: i64, then: i64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_last_chat_about_a_file_is_found_by_its_path() {
+        let mut store = Store::in_memory().unwrap();
+        let path = r"C:\काम\Budget.xlsx";
+        assert_eq!(last_chat_for(&store, path, 0), None);
+        store.create_chat("Older", Some(path), 1_000).unwrap();
+        let newer = store.create_chat("Totals", Some(path), 2_000).unwrap();
+        store
+            .create_chat("Other file", Some(r"C:\x.xlsx"), 3_000)
+            .unwrap();
+        store.create_chat("No file", None, 4_000).unwrap();
+        let offer = last_chat_for(&store, r"c:\काम\BUDGET.xlsx", 2_000 + 60_000).unwrap();
+        assert_eq!(offer.id, newer);
+        assert_eq!(offer.title.as_ref(), "Totals");
+        assert_eq!(offer.when.as_ref(), "1 min ago");
+    }
 
     #[test]
     fn times_read_naturally() {

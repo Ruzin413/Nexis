@@ -405,6 +405,7 @@ impl Conversation {
             can_retry: self.retry.is_some(),
             pending: self.review.acceptable(),
             model: model.to_owned().into(),
+            offer: None,
         }
     }
 }

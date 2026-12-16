@@ -260,6 +260,16 @@ impl DocumentView {
         }
     }
 
+    /// Empties the page and its undo history, for a new document.
+    pub fn clear(&mut self, cx: &mut Context<Self>) {
+        if let Doc::Editor(e) = &mut self.doc {
+            e.select_all();
+            e.insert("");
+        }
+        self.history = History::new();
+        cx.notify();
+    }
+
     /// For the title strip, ribbon and status bar.
     pub fn edit_state(&self) -> EditState {
         match &self.doc {

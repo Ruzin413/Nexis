@@ -79,6 +79,17 @@ pub struct ChatState {
     pub pending: usize,
     /// The chosen model, shown under the prompt.
     pub model: SharedString,
+    /// An earlier chat about the open file, offered while this chat is
+    /// empty.
+    pub offer: Option<ChatOffer>,
+}
+
+/// A saved chat about the open file.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ChatOffer {
+    pub id: i64,
+    pub title: SharedString,
+    pub when: SharedString,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -533,7 +544,39 @@ impl Chat {
             .flex()
             .flex_col()
             .gap_4()
-            .when(state.entries.is_empty(), |d| d.child(self.welcome(cx)))
+            .when(state.entries.is_empty(), |d| {
+                d.children(state.offer.clone().map(|offer| {
+                    let id = offer.id;
+                    div()
+                        .id("chat-offer")
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .p_3()
+                        .rounded_lg()
+                        .border_1()
+                        .border_color(rgb(theme::BORDER))
+                        .bg(rgb(theme::SURFACE))
+                        .cursor_pointer()
+                        .hover(|s| s.border_color(rgb(theme::FOCUS)))
+                        .on_click(cx.listener(move |_, _, _, cx| cx.emit(ChatEvent::OpenChat(id))))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .child(icon("history", 14., theme::FOCUS))
+                                .child("Continue your last chat about this file"),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(12.))
+                                .text_color(rgb(theme::MUTED))
+                                .child(format!("{}  ·  {}", offer.title, offer.when)),
+                        )
+                }))
+                .child(self.welcome(cx))
+            })
             .children(
                 state
                     .entries

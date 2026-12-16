@@ -1,5 +1,7 @@
 //! Command line options.
 
+use std::path::PathBuf;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GlyphMode {
     /// Outlines filled by GPUI's path renderer.
@@ -39,6 +41,11 @@ pub struct Options {
     pub fake_ai: Option<FakeAi>,
     /// For testing with `--fake-ai`: send this request when the window opens.
     pub ask: Option<String>,
+    /// Keep settings, chats, recent files and recovery copies here instead
+    /// of the user's app data folder.
+    pub data_dir: Option<PathBuf>,
+    /// A file to open when the window opens.
+    pub open: Option<PathBuf>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -61,13 +68,17 @@ impl Default for Options {
             font_size: None,
             fake_ai: None,
             ask: None,
+            data_dir: None,
+            open: None,
         }
     }
 }
 
 pub const USAGE: &str = "\
-usage: ed-app [--word | --excel] [--stress] [--glyphs=path|image|atlas] [--timing] [--bench[=FRAMES]] [--fixed] [--size=PX]
+usage: nexis [FILE] [--word | --excel] [--data-dir=DIR] [--stress] [--glyphs=path|image|atlas] [--timing] [--bench[=FRAMES]] [--fixed] [--size=PX]
+  FILE              open this workbook (.xlsx)
   --word, --excel   skip the start page; with the options below, measure the Word page
+  --data-dir=DIR    keep settings, chats, recent files and recovery copies in DIR
 The options below alone open the bare document window instead of the start page.
   --stress          open 10,000 generated paragraphs of English and Devanagari
   --glyphs=MODE     paint glyphs as GPU paths (path), as images we rasterise (image),
@@ -85,9 +96,17 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Options, String>
     let mut o = Options::default();
     let mut measuring = false;
     for arg in args {
+        if !arg.starts_with("--") {
+            if o.open.is_some() {
+                return Err(format!("open one file at a time: {arg}"));
+            }
+            o.open = Some(PathBuf::from(arg));
+            continue;
+        }
         measuring |= !(matches!(arg.as_str(), "--word" | "--excel")
             || arg.starts_with("--fake-ai")
-            || arg.starts_with("--ask="));
+            || arg.starts_with("--ask=")
+            || arg.starts_with("--data-dir="));
         let (name, value) = match arg.split_once('=') {
             Some((n, v)) => (n, Some(v)),
             None => (arg.as_str(), None),
@@ -107,6 +126,7 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Options, String>
             ("--fake-ai", None) => o.fake_ai = Some(FakeAi::Ready),
             ("--fake-ai", Some("empty")) => o.fake_ai = Some(FakeAi::Empty),
             ("--ask", Some(text)) if !text.trim().is_empty() => o.ask = Some(text.to_owned()),
+            ("--data-dir", Some(dir)) if !dir.is_empty() => o.data_dir = Some(PathBuf::from(dir)),
             ("--stress", None) => o.stress = true,
             ("--timing", None) => o.timing = true,
             ("--fixed", None) => o.fixed = true,
@@ -181,7 +201,8 @@ mod tests {
         assert!(p(&["--stress=1"]).is_err());
         assert!(p(&["--bench=x"]).is_err());
         assert!(p(&["--size=0"]).is_err());
-        assert!(p(&["stress"]).is_err());
+        assert!(p(&["a.xlsx", "b.xlsx"]).is_err());
+        assert!(p(&["--data-dir="]).is_err());
         assert!(p(&["--word", "--excel"]).is_err());
     }
 
@@ -202,6 +223,15 @@ mod tests {
         assert_eq!((o.start, o.stress, o.bench), (Start::Word, true, Some(5)));
         // The fixed display list has no page.
         assert_eq!(p(&["--word", "--fixed"]).unwrap().start, Start::Bare);
+    }
+
+    #[test]
+    fn a_file_and_a_data_folder() {
+        let o = p(&[r"C:\काम\Budget.xlsx", r"--data-dir=D:\test data"]).unwrap();
+        assert_eq!(o.open, Some(PathBuf::from(r"C:\काम\Budget.xlsx")));
+        assert_eq!(o.data_dir, Some(PathBuf::from(r"D:\test data")));
+        // Neither turns the start page into the measuring window.
+        assert_eq!(o.start, Start::Home);
     }
 
     #[test]
