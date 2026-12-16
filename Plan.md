@@ -30,7 +30,7 @@ and PDF files.
 | PowerPoint | Added 2026-12-16. Shares text formatting, undo, suggestions, file package and chat with Word and Excel. | Decided |
 | Name and logo | Nexis; files in `assets/brand`. Crates keep the `ed-` prefix. | Decided |
 | VBA macros | Skip. The AI agent replaces them. | Decided |
-| AI provider | OpenRouter: external endpoint, reached with an API key | Decided |
+| AI provider | The user chooses in settings: OpenRouter (default), other known services, or any compatible address. Each has its own key. | Decided 2026-12-16 |
 | How the AI edits | Tool calling: the model requests actions, our engine carries them out | Decided |
 | Whose API key | Each user enters their own key in settings | Recommended, to confirm |
 
