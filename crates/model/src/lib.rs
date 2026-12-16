@@ -1,5 +1,7 @@
 //! Document models and the operation log shared by every editor.
 
+pub mod doc;
+pub mod doc_ops;
 pub mod history;
 pub mod sheet;
 pub mod sheet_ops;

@@ -1,0 +1,106 @@
+﻿# Uses Microsoft Word through COM, without a window, to make one varied test
+# file and to check that files written by ed-docx open without a repair.
+#
+#   powershell -File word_check.ps1 make  <folder>   # writes word.docx
+#   powershell -File word_check.ps1 check <folder>   # opens every *.docx there
+#
+# Alerts are off. Only the Word process this script starts is quit; Word
+# windows that were already open are never touched. Personal information is
+# removed from the saved file.
+param(
+    [Parameter(Mandatory = $true)][ValidateSet('make', 'check')][string]$Mode,
+    [Parameter(Mandatory = $true)][string]$Folder
+)
+$ErrorActionPreference = 'Stop'
+$Folder = (Resolve-Path $Folder).Path
+$missing = [Type]::Missing
+
+$before = @(Get-Process WINWORD -ErrorAction SilentlyContinue | ForEach-Object { $_.Id })
+$word = New-Object -ComObject Word.Application
+$mine = @(Get-Process WINWORD -ErrorAction SilentlyContinue | Where-Object { $before -notcontains $_.Id } | ForEach-Object { $_.Id })
+$failed = $false
+try {
+    $word.Visible = $false
+    $word.DisplayAlerts = 0
+    if ($Mode -eq 'make') {
+        $doc = $word.Documents.Add()
+        $doc.RemovePersonalInformation = $true
+        # Appends a paragraph and returns the range of its text.
+        function Add([string]$text) {
+            $start = $doc.Content.End - 1
+            $doc.Content.InsertAfter($text)
+            $r = $doc.Range($start, $start + $text.Length)
+            $doc.Content.InsertParagraphAfter()
+            return $r
+        }
+        function At([int]$pos) { return $doc.Range($pos, $pos) }
+        $h = Add 'Word file शीर्षक'
+        $h.Style = $doc.Styles.Item(-2)   # Heading 1
+        $p = Add 'Plain bold नेपाली and more'
+        $doc.Range($p.Start + 6, $p.Start + 17).Font.Bold = 1
+        $l = Add 'a link'
+        $doc.Hyperlinks.Add($l, 'https://example.com/') | Out-Null
+        $f = Add 'Page '
+        $doc.Fields.Add((At $f.End), 33) | Out-Null   # PAGE
+        $n = Add 'with a note'
+        $doc.Footnotes.Add((At $n.End), $missing, 'a footnote') | Out-Null
+        $c = Add 'commented text'
+        $doc.Comments.Add($c, 'a comment') | Out-Null
+        $b1 = Add 'bullet one'
+        $b2 = Add 'bullet two'
+        $doc.Range($b1.Start, $b2.End).ListFormat.ApplyBulletDefault()
+        $n1 = Add 'number one'
+        $n2 = Add 'number two'
+        $doc.Range($n1.Start, $n2.End).ListFormat.ApplyNumberDefault()
+        $table = $doc.Tables.Add($doc.Paragraphs.Last.Range, 3, 2)
+        $table.Borders.Enable = $true
+        for ($r = 1; $r -le 3; $r++) {
+            for ($col = 1; $col -le 2; $col++) {
+                $table.Cell($r, $col).Range.Text = "r$r c$col क्ष"
+            }
+        }
+        $table.Cell(3, 1).Merge($table.Cell(3, 2))
+        # COM needs plain strings: a Join-Path result passed as is makes Word hang.
+        [string]$png = Join-Path $Folder 'dot.png'
+        $pic = Add 'picture: '
+        $doc.InlineShapes.AddPicture($png, $false, $true, (At $pic.End)) | Out-Null
+        $doc.TrackRevisions = $true
+        Add 'tracked insertion' | Out-Null
+        $doc.TrackRevisions = $false
+        Add 'last paragraph' | Out-Null
+        $doc.Sections.Item(1).Headers.Item(1).Range.Text = 'header text'
+        [string]$out = Join-Path $Folder 'word.docx'
+        $doc.SaveAs2($out, 12)
+        $doc.Close([ref]0)
+        Write-Output 'made word.docx'
+    }
+    else {
+        foreach ($file in Get-ChildItem -Path $Folder -Filter '*.docx') {
+            try {
+                # FileName, ConfirmConversions, ReadOnly, AddToRecentFiles; the
+                # rest keep their defaults, which do not repair.
+                [string]$path = $file.FullName
+                $doc = $word.Documents.Open($path, $false, $true, $false)
+                $count = $doc.Paragraphs.Count
+                $first = $doc.Paragraphs.Item(1).Range.Text.Trim()
+                Write-Output ("OK   {0}: {1} paragraphs, first: {2}" -f $file.Name, $count, $first)
+                $doc.Close([ref]0)
+            }
+            catch {
+                $failed = $true
+                Write-Output ("FAIL {0}: {1}" -f $file.Name, $_.Exception.Message)
+            }
+        }
+    }
+}
+finally {
+    $word.Quit([ref]0)
+    [System.Runtime.InteropServices.Marshal]::ReleaseComObject($word) | Out-Null
+    [GC]::Collect()
+    [GC]::WaitForPendingFinalizers()
+    Start-Sleep -Seconds 2
+    foreach ($id in $mine) {
+        Stop-Process -Id $id -Force -ErrorAction SilentlyContinue
+    }
+}
+if ($failed) { exit 1 }
