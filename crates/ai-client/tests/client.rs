@@ -180,7 +180,7 @@ fn config_for(server: &FakeServer) -> Config {
         endpoint: server.endpoint(),
         model: "test/model".to_owned(),
         connect_timeout: std::time::Duration::from_secs(2),
-        request_timeout: std::time::Duration::from_secs(5),
+        idle_timeout: std::time::Duration::from_secs(5),
         ..Config::default()
     }
 }
@@ -259,10 +259,9 @@ fn two_round_tool_conversation() {
         let body = request.json();
         assert_eq!(body["model"], "test/model");
         assert_eq!(body["stream"], true);
-        assert_eq!(
-            body["provider"],
-            json!({"require_parameters": true, "data_collection": "deny"})
-        );
+        // The routing options are OpenRouter's own; a local endpoint never gets them.
+        assert!(body.get("provider").is_none());
+        assert_eq!(body["stream_options"], json!({"include_usage": true}));
         let tools = body["tools"].as_array().expect("tools are always sent");
         assert_eq!(tools.len(), 1);
         assert_eq!(tools[0]["type"], "function");
@@ -776,6 +775,25 @@ fn round_limit_stops_the_loop() {
     let text = error.to_string();
     assert!(text.contains("2"), "{text}");
     assert!(text.contains("tool"), "{text}");
+    // Every tool call has a result, so the conversation can be sent again.
+    assert_every_call_answered(&messages);
+    let last = messages.last().unwrap();
+    assert_eq!(last.tool_call_id.as_deref(), Some("call_2"));
+    assert!(last.content.as_deref().unwrap().contains("limit"));
+}
+
+fn assert_every_call_answered(messages: &[Message]) {
+    for (i, message) in messages.iter().enumerate() {
+        for call in &message.tool_calls {
+            assert!(
+                messages[i + 1..]
+                    .iter()
+                    .any(|m| m.tool_call_id.as_deref() == Some(call.id.as_str())),
+                "call {} has no result",
+                call.id
+            );
+        }
+    }
 }
 
 #[test]
@@ -829,7 +847,7 @@ fn no_connection_is_reported() {
         endpoint: format!("http://{addr}/api/v1/chat/completions"),
         model: "test/model".to_owned(),
         connect_timeout: std::time::Duration::from_secs(1),
-        request_timeout: std::time::Duration::from_secs(2),
+        idle_timeout: std::time::Duration::from_secs(2),
         ..Config::default()
     };
     let mut executor = |_call: &ToolCall| Ok(String::new());
@@ -885,7 +903,8 @@ fn list_models_returns_only_tool_capable_models() {
     assert_eq!(requests[0].method, "GET");
     assert_eq!(
         requests[0].path,
-        "/api/v1/models?supported_parameters=tools"
+        // The filter in the query is OpenRouter's; a local server lists all.
+        "/api/v1/models"
     );
     assert_eq!(models.len(), 2);
     assert_eq!(models[0].id, "openai/gpt-4o");
@@ -894,4 +913,233 @@ fn list_models_returns_only_tool_capable_models() {
     assert_eq!(models[1].id, "bare/model");
     assert_eq!(models[1].name, "bare/model");
     assert_eq!(models[1].context_length, None);
+}
+
+fn quiet_run(
+    config: &Config,
+    cancel: &AtomicBool,
+) -> (Result<ed_ai_client::RunSummary, Error>, Vec<Message>) {
+    let mut executor = |_call: &ToolCall| Ok(String::new());
+    let mut messages = vec![Message::user("Hi")];
+    let mut on_event = |_event: Event| {};
+    let result = run(
+        config,
+        &ApiKey::new("sk-or-test-key"),
+        &mut messages,
+        &[],
+        &mut executor,
+        &mut on_event,
+        cancel,
+    );
+    (result, messages)
+}
+
+#[test]
+fn cancel_while_waiting_for_the_network() {
+    // The server accepts the request and then says nothing for a long time.
+    let server = FakeServer::start(1, move |_index, _request, _stream| {
+        thread::sleep(std::time::Duration::from_secs(3));
+    });
+    let cancel = Arc::new(AtomicBool::new(false));
+    let setter = Arc::clone(&cancel);
+    thread::spawn(move || {
+        thread::sleep(std::time::Duration::from_millis(200));
+        setter.store(true, Ordering::SeqCst);
+    });
+    let started = std::time::Instant::now();
+    let (result, messages) = quiet_run(&config_for(&server), &cancel);
+    let elapsed = started.elapsed();
+    assert_eq!(result.unwrap_err(), Error::Cancelled);
+    assert!(
+        elapsed < std::time::Duration::from_secs(1),
+        "took {elapsed:?}"
+    );
+    assert_eq!(messages.len(), 1, "a cancelled request adds nothing");
+    server.finish();
+}
+
+#[test]
+fn long_stream_that_keeps_sending_is_not_cut_off() {
+    // 12 pieces, 100 ms apart: 1.2 s in all, with an idle timeout of 400 ms.
+    let server = FakeServer::start(1, move |_index, _request, stream| {
+        let _ = stream.write_all(
+            b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\nTransfer-Encoding: chunked\r\n\r\n",
+        );
+        let mut send = |bytes: &[u8]| {
+            let _ = stream.write_all(format!("{:x}\r\n", bytes.len()).as_bytes());
+            let _ = stream.write_all(bytes);
+            let _ = stream.write_all(b"\r\n");
+            let _ = stream.flush();
+        };
+        for i in 0..12 {
+            let chunk = json!({"choices": [{"index": 0, "delta": {"content": format!("{i} ")}}]});
+            send(format!("data: {chunk}\n\n").as_bytes());
+            thread::sleep(std::time::Duration::from_millis(100));
+        }
+        let end = json!({"choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]});
+        send(format!("data: {end}\n\ndata: [DONE]\n\n").as_bytes());
+        let _ = stream.write_all(b"0\r\n\r\n");
+    });
+    let mut config = config_for(&server);
+    config.idle_timeout = std::time::Duration::from_millis(400);
+    let (result, _) = quiet_run(&config, &AtomicBool::new(false));
+    server.finish();
+    assert_eq!(result.unwrap().text, "0 1 2 3 4 5 6 7 8 9 10 11 ");
+}
+
+#[test]
+fn silent_server_times_out() {
+    let server = FakeServer::start(1, move |_index, _request, stream| {
+        let _ = stream.write_all(
+            b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n: OPENROUTER PROCESSING\n\n",
+        );
+        let _ = stream.flush();
+        thread::sleep(std::time::Duration::from_millis(1500));
+    });
+    let mut config = config_for(&server);
+    config.idle_timeout = std::time::Duration::from_millis(300);
+    let started = std::time::Instant::now();
+    let (result, _) = quiet_run(&config, &AtomicBool::new(false));
+    assert_eq!(result.unwrap_err(), Error::Timeout);
+    assert!(started.elapsed() < std::time::Duration::from_millis(1200));
+    server.finish();
+}
+
+#[test]
+fn stream_cut_off_before_the_end_is_an_error() {
+    let round = {
+        let chunk = json!({"choices": [{"index": 0, "delta": {"content": "Half an ans"}}]});
+        format!(": OPENROUTER PROCESSING\n\ndata: {chunk}\n\n").into_bytes()
+    };
+    let server = FakeServer::start(1, move |_index, _request, stream| {
+        write_sse(stream, std::slice::from_ref(&round));
+    });
+    let (result, messages) = quiet_run(&config_for(&server), &AtomicBool::new(false));
+    server.finish();
+    assert_eq!(result.unwrap_err(), Error::ConnectionLost);
+    assert_eq!(messages.len(), 1);
+}
+
+#[test]
+fn redirects_are_not_followed() {
+    let elsewhere = FakeServer::start(0, |_index, _request, _stream| {});
+    let target = elsewhere.endpoint();
+    let server = FakeServer::start(1, move |_index, _request, stream| {
+        let head = format!(
+            "HTTP/1.1 307 Temporary Redirect\r\nLocation: {target}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        );
+        let _ = stream.write_all(head.as_bytes());
+    });
+    let (result, _) = quiet_run(&config_for(&server), &AtomicBool::new(false));
+    assert_eq!(result.unwrap_err(), Error::Redirected { status: 307 });
+    assert_eq!(server.finish().len(), 1);
+    assert!(elsewhere.requests.lock().unwrap().is_empty());
+}
+
+#[test]
+fn plain_http_is_refused_except_for_localhost() {
+    let config = Config {
+        endpoint: "http://example.com/api/v1/chat/completions".to_owned(),
+        ..Config::new("test/model")
+    };
+    let (result, _) = quiet_run(&config, &AtomicBool::new(false));
+    let error = result.unwrap_err();
+    assert!(matches!(error, Error::Config { .. }), "{error:?}");
+    assert!(error.to_string().contains("https://"), "{error}");
+    assert!(matches!(list_models(&config), Err(Error::Config { .. })));
+}
+
+#[test]
+fn whole_json_response_is_accepted() {
+    let body = json!({
+        "choices": [{"index": 0, "finish_reason": "tool_calls", "message": {
+            "role": "assistant", "content": null,
+            "tool_calls": [{"id": "c1", "type": "function", "function": {"name": "get_outline", "arguments": "{\"section\":2}"}}]
+        }}],
+        "usage": {"prompt_tokens": 3, "completion_tokens": 4}
+    })
+    .to_string();
+    let answer = json!({"choices": [{"index": 0, "finish_reason": "stop", "message": {"role": "assistant", "content": "ok"}}]}).to_string();
+    let server = FakeServer::start(2, move |index, _request, stream| {
+        write_json_response(stream, 200, &[], if index == 0 { &body } else { &answer });
+    });
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let record = Arc::clone(&seen);
+    let mut executor = move |call: &ToolCall| -> Result<String, String> {
+        record.lock().unwrap().push(call.function.arguments.clone());
+        Ok("{}".to_owned())
+    };
+    let mut messages = vec![Message::user("Hi")];
+    let mut on_event = |_event: Event| {};
+    let summary = run(
+        &config_for(&server),
+        &ApiKey::new("sk-test"),
+        &mut messages,
+        &[outline_tool()],
+        &mut executor,
+        &mut on_event,
+        &AtomicBool::new(false),
+    )
+    .unwrap();
+    server.finish();
+    assert_eq!(*seen.lock().unwrap(), vec!["{\"section\":2}".to_owned()]);
+    assert_eq!(summary.text, "ok");
+    assert_eq!(summary.usage.total_tokens, 7);
+}
+
+#[test]
+fn error_in_a_200_json_body_is_an_error() {
+    let body = json!({"error": {"code": 402, "message": "no credit"}}).to_string();
+    let server = FakeServer::start(1, move |_index, _request, stream| {
+        write_json_response(stream, 200, &[], &body);
+    });
+    let (result, _) = quiet_run(&config_for(&server), &AtomicBool::new(false));
+    server.finish();
+    assert_eq!(result.unwrap_err(), Error::OutOfCredit);
+}
+
+#[test]
+fn cancel_between_tool_calls_answers_every_call() {
+    let round = sse_body(&[json!({"choices": [{"index": 0, "delta": {"tool_calls": [
+            {"index": 0, "id": "c1", "type": "function", "function": {"name": "get_outline", "arguments": "{}"}},
+            {"index": 1, "id": "c2", "type": "function", "function": {"name": "get_outline", "arguments": "{}"}}
+        ]}, "finish_reason": "tool_calls"}]})]);
+    let server = FakeServer::start(1, move |_index, _request, stream| {
+        write_sse(stream, std::slice::from_ref(&round));
+    });
+    let cancel = AtomicBool::new(false);
+    let mut executor = |_call: &ToolCall| -> Result<String, String> {
+        cancel.store(true, Ordering::SeqCst);
+        Ok("{}".to_owned())
+    };
+    let mut messages = vec![Message::user("Hi")];
+    let mut on_event = |_event: Event| {};
+    let error = run(
+        &config_for(&server),
+        &ApiKey::new("sk-test"),
+        &mut messages,
+        &[outline_tool()],
+        &mut executor,
+        &mut on_event,
+        &cancel,
+    )
+    .unwrap_err();
+    server.finish();
+    assert_eq!(error, Error::Cancelled);
+    assert_every_call_answered(&messages);
+    assert_eq!(messages[2].content.as_deref(), Some("{}"));
+    assert!(messages[3].content.as_deref().unwrap().contains("stopped"));
+}
+
+#[test]
+fn timeout_statuses_map_to_timeout() {
+    for status in [408u16, 504] {
+        let body = json!({"error": {"code": status, "message": "slow"}}).to_string();
+        let server = FakeServer::start(1, move |_index, _request, stream| {
+            write_json_response(stream, status, &[], &body);
+        });
+        let (result, _) = quiet_run(&config_for(&server), &AtomicBool::new(false));
+        server.finish();
+        assert_eq!(result.unwrap_err(), Error::Timeout, "status {status}");
+    }
 }

@@ -31,7 +31,7 @@ impl ApiKey {
                 message: "could not open the system credential store to read the key.".to_owned(),
             })?;
         match entry.get_password() {
-            Ok(secret) => Ok(Some(Self(secret))),
+            Ok(secret) => Ok(Some(Self::new(secret)).filter(|key| !key.is_empty())),
             Err(keyring::Error::NoEntry) => Ok(None),
             Err(_) => Err(Error::KeyStore {
                 message: "could not read the key from the system credential store.".to_owned(),

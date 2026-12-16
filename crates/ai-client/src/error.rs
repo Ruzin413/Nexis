@@ -64,6 +64,14 @@ pub enum Error {
 
     #[error("{message}")]
     Config { message: String },
+
+    #[error(
+        "The endpoint answered with a redirect ({status}), which is not followed so the key and document text stay with the address in Settings. Enter the final address in Settings."
+    )]
+    Redirected { status: u16 },
+
+    #[error("The response from the server was larger than allowed and was stopped.")]
+    TooLarge,
 }
 
 fn rate_limited_message(retry_after: Option<u64>) -> String {
@@ -76,13 +84,27 @@ fn rate_limited_message(retry_after: Option<u64>) -> String {
     }
 }
 
-/// Replace the API key in a server-supplied message, so it can never reach an error.
+/// Longest server-supplied message kept in an error, in characters.
+const MAX_MESSAGE_CHARS: usize = 500;
+
+/// Removes the API key from a server-supplied message, so it can never reach
+/// an error, and shortens the message. The key is removed before shortening,
+/// so a cut cannot leave part of it behind.
 pub(crate) fn redact(message: &str, key: &str) -> String {
-    if key.is_empty() {
+    let message = if key.is_empty() {
         message.to_owned()
     } else {
         message.replace(key, "[redacted]")
+    };
+    let mut short: String = message
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .take(MAX_MESSAGE_CHARS)
+        .collect();
+    if message.chars().nth(MAX_MESSAGE_CHARS).is_some() {
+        short.push('…');
     }
+    short
 }
 
 pub(crate) fn map_status(
@@ -98,6 +120,7 @@ pub(crate) fn map_status(
         402 => Error::OutOfCredit,
         403 => Error::Forbidden { message },
         404 => Error::NotFound { message },
+        408 | 504 => Error::Timeout,
         429 => Error::RateLimited { retry_after },
         502 | 503 => Error::ModelUnavailable { status },
         other => Error::Server {

@@ -1,0 +1,224 @@
+//! One chat about a workbook, connected to [`ed_ai_client::run`].
+
+use std::cell::RefCell;
+use std::sync::atomic::AtomicBool;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use ed_ai_client::{ApiKey, Config, Error, Message, ToolCall, ToolExecutor, Usage};
+use ed_formula::DateTime;
+use ed_model::sheet::{CellRef, Workbook};
+use ed_model::suggest::Suggestions;
+
+use crate::address::{Range, range_name};
+use crate::prompt::{SYSTEM_PROMPT, request_message};
+use crate::tools::{Proposal, Tools, definitions};
+
+/// The cells the user has selected.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Selection {
+    pub sheet: usize,
+    pub first: CellRef,
+    pub last: CellRef,
+}
+
+/// One request from the user.
+#[derive(Clone, Debug)]
+pub struct Request {
+    pub text: String,
+    pub selection: Option<Selection>,
+    /// The time TODAY and NOW give in proposed formulas. `None` uses UTC.
+    pub now: Option<DateTime>,
+}
+
+impl Request {
+    pub fn new(text: impl Into<String>) -> Self {
+        Self {
+            text: text.into(),
+            selection: None,
+            now: None,
+        }
+    }
+}
+
+/// What happens during a request, in order.
+#[derive(Clone, Debug, PartialEq)]
+pub enum SessionEvent {
+    /// A piece of the model's answer.
+    Text(String),
+    /// A suggestion was added to the list. It is not applied.
+    Proposed(Proposal),
+    /// Tokens and cost of one model response.
+    Usage(Usage),
+}
+
+/// The result of a finished request.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SessionSummary {
+    pub text: String,
+    pub usage: Usage,
+    pub tool_rounds: u32,
+    /// Suggestions made by this request, oldest first.
+    pub proposed: Vec<Proposal>,
+}
+
+/// A conversation about one workbook. Earlier requests and answers are kept
+/// and sent again with each new request.
+pub struct Session {
+    messages: Vec<Message>,
+    author: String,
+}
+
+impl Session {
+    /// `author` is recorded on every suggestion, such as "AI (model name)".
+    pub fn new(author: impl Into<String>) -> Self {
+        Self {
+            messages: vec![Message::system(SYSTEM_PROMPT)],
+            author: author.into(),
+        }
+    }
+
+    pub fn messages(&self) -> &[Message] {
+        &self.messages
+    }
+
+    /// Runs one request. `workbook` is a copy of the user's workbook; the
+    /// request works on it and never changes the user's. Proposals go into
+    /// `suggestions`, against which they can later be accepted into the
+    /// user's workbook. Suggestions made before an error or a cancel stay in
+    /// the list, and were already reported through `on_event`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn run(
+        &mut self,
+        config: &Config,
+        key: &ApiKey,
+        workbook: Workbook,
+        suggestions: &mut Suggestions<Workbook>,
+        request: &Request,
+        on_event: &mut dyn FnMut(SessionEvent),
+        cancel: &AtomicBool,
+    ) -> Result<SessionSummary, Error> {
+        let selection = request
+            .selection
+            .filter(|s| s.sheet < workbook.sheets.len());
+        let selected = selection.map(|s| {
+            range_name(
+                &workbook,
+                &Range {
+                    sheet: s.sheet,
+                    first: s.first,
+                    last: s.last,
+                },
+            )
+        });
+        let default_sheet = selection.map_or(0, |s| s.sheet);
+        let now = request.now.unwrap_or_else(utc_now);
+        let mut tools = Tools::new(workbook, suggestions, &self.author, default_sheet, now);
+        let outline = tools.outline(3);
+        self.messages.push(Message::user(request_message(
+            &outline,
+            selected.as_deref(),
+            &request.text,
+        )));
+
+        let events = RefCell::new(on_event);
+        let mut executor = Executor {
+            tools: &mut tools,
+            events: &events,
+        };
+        let mut forward = |event: ed_ai_client::Event| {
+            let event = match event {
+                ed_ai_client::Event::Text(text) => SessionEvent::Text(text),
+                ed_ai_client::Event::Usage(usage) => SessionEvent::Usage(usage),
+            };
+            (events.borrow_mut())(event);
+        };
+        let summary = ed_ai_client::run(
+            config,
+            key,
+            &mut self.messages,
+            &definitions(),
+            &mut executor,
+            &mut forward,
+            cancel,
+        )?;
+        Ok(SessionSummary {
+            text: summary.text,
+            usage: summary.usage,
+            tool_rounds: summary.tool_rounds,
+            proposed: tools.proposals().to_vec(),
+        })
+    }
+}
+
+struct Executor<'t, 'a, 'e, 'f> {
+    tools: &'t mut Tools<'a>,
+    events: &'e RefCell<&'f mut dyn FnMut(SessionEvent)>,
+}
+
+impl ToolExecutor for Executor<'_, '_, '_, '_> {
+    fn execute(&mut self, call: &ToolCall) -> Result<String, String> {
+        let before = self.tools.proposals().len();
+        let result = self.tools.execute(call);
+        for proposal in &self.tools.proposals()[before..] {
+            (self.events.borrow_mut())(SessionEvent::Proposed(proposal.clone()));
+        }
+        result
+    }
+}
+
+/// The current time in UTC.
+pub fn utc_now() -> DateTime {
+    let secs = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    from_unix_seconds(secs)
+}
+
+fn from_unix_seconds(secs: u64) -> DateTime {
+    let days = (secs / 86_400) as i64;
+    let rem = secs % 86_400;
+    // Civil date from days since 1970-01-01 (Howard Hinnant's algorithm).
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = (doy - (153 * mp + 2) / 5 + 1) as u32;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
+    let year = (yoe + era * 400 + i64::from(month <= 2)) as i32;
+    DateTime {
+        year,
+        month,
+        day,
+        hour: (rem / 3600) as u32,
+        minute: (rem % 3600 / 60) as u32,
+        second: (rem % 60) as u32,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unix_seconds_to_dates() {
+        let cases = [
+            (0, (1970, 1, 1, 0, 0, 0)),
+            (951_868_799, (2000, 2, 29, 23, 59, 59)),
+            (1_797_413_405, (2026, 12, 16, 9, 30, 5)),
+            (4_107_542_400, (2100, 3, 1, 0, 0, 0)),
+        ];
+        for (secs, (year, month, day, hour, minute, second)) in cases {
+            let expected = DateTime {
+                year,
+                month,
+                day,
+                hour,
+                minute,
+                second,
+            };
+            assert_eq!(from_unix_seconds(secs), expected, "{secs}");
+        }
+    }
+}
