@@ -122,11 +122,58 @@ fn round_trip_keeps_every_part_byte_for_byte() {
 }
 
 #[test]
-fn content_types_is_written_first() {
-    let saved = Package::open(&sample()).unwrap().save().unwrap();
-    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(saved)).unwrap();
-    assert_eq!(archive.by_index(0).unwrap().name().unwrap(), CONTENT_TYPES);
-    assert_eq!(archive.by_index(1).unwrap().name().unwrap(), "_rels/.rels");
+fn parts_keep_their_order_and_unchanged_ones_their_compressed_bytes() {
+    // Content types deliberately not first, and one part stored, not deflated.
+    let image = image();
+    let mut writer = ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    let deflated = SimpleFileOptions::default().compression_level(Some(1));
+    let stored = SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+    for (name, data, options) in [
+        ("_rels/.rels", PACKAGE_RELS.as_bytes(), deflated),
+        ("word/document.xml", DOCUMENT.as_bytes(), deflated),
+        (CONTENT_TYPES, SAMPLE_CONTENT_TYPES.as_bytes(), deflated),
+        ("word/media/image1.png", &image[..], stored),
+    ] {
+        writer.start_file(name, options).unwrap();
+        writer.write_all(data).unwrap();
+    }
+    let original = writer.finish().unwrap().into_inner();
+
+    let mut package = Package::open(&original).unwrap();
+    package
+        .set_part("/word/document.xml", WML_DOCUMENT, b"<changed/>".to_vec())
+        .unwrap();
+    package
+        .set_part("/word/new.xml", "application/new+xml", b"<new/>".to_vec())
+        .unwrap();
+    let saved = package.save().unwrap();
+
+    let mut before = zip::ZipArchive::new(std::io::Cursor::new(&original[..])).unwrap();
+    let mut after = zip::ZipArchive::new(std::io::Cursor::new(&saved[..])).unwrap();
+    let order: Vec<String> = (0..after.len())
+        .map(|i| after.by_index(i).unwrap().name().unwrap().to_string())
+        .collect();
+    assert_eq!(
+        order,
+        vec![
+            "_rels/.rels",
+            "word/document.xml",
+            CONTENT_TYPES,
+            "word/media/image1.png",
+            "word/new.xml"
+        ]
+    );
+    for i in [0, 3] {
+        let raw = |archive: &mut zip::ZipArchive<std::io::Cursor<&[u8]>>| {
+            let mut file = archive.by_index_raw(i).unwrap();
+            let mut bytes = Vec::new();
+            std::io::Read::read_to_end(&mut file, &mut bytes).unwrap();
+            (bytes, file.compression(), file.crc32())
+        };
+        assert_eq!(raw(&mut before), raw(&mut after), "entry {i}");
+    }
+    let image_entry = after.by_index(3).unwrap();
+    assert_eq!(image_entry.compression(), zip::CompressionMethod::Stored);
 }
 
 #[test]
@@ -472,6 +519,9 @@ fn hostile_part_names_are_rejected() {
         "../evil.xml",
         "word\\evil.xml",
         "word/./../evil.xml",
+        "word/./evil.xml",
+        "word//evil.xml",
+        "word/evil\u{1}.xml",
     ] {
         let bytes = zip_of(&[
             (CONTENT_TYPES, SAMPLE_CONTENT_TYPES.as_bytes()),
@@ -484,27 +534,152 @@ fn hostile_part_names_are_rejected() {
     }
 
     let mut package = Package::open(&sample()).unwrap();
-    assert!(matches!(
-        package.set_part("/word/../evil.xml", "application/xml", b"x"),
-        Err(Error::BadPartName(_))
-    ));
-    assert!(matches!(
-        package.set_part("/word/evil\\name.xml", "application/xml", b"x"),
-        Err(Error::BadPartName(_))
-    ));
+    for name in ["/word/../evil.xml", "/word/evil\\name.xml", "/word/", ""] {
+        assert!(
+            matches!(
+                package.set_part(name, "application/xml", b"x"),
+                Err(Error::BadPartName(_))
+            ),
+            "{name} should be rejected"
+        );
+    }
 }
 
 #[test]
 fn names_that_differ_only_in_case_are_duplicates() {
+    for (first, second) in [
+        ("word/document.xml", "WORD/Document.XML"),
+        ("word/\u{c4}.xml", "word/\u{e4}.xml"),
+        ("word/my file.xml", "word/my%20file.xml"),
+    ] {
+        let bytes = zip_of(&[
+            (CONTENT_TYPES, SAMPLE_CONTENT_TYPES.as_bytes()),
+            (first, DOCUMENT.as_bytes()),
+            (second, DOCUMENT.as_bytes()),
+        ]);
+        assert!(
+            matches!(Package::open(&bytes), Err(Error::DuplicatePart(_))),
+            "{first} and {second}"
+        );
+    }
+}
+
+#[test]
+fn percent_encoded_targets_find_their_parts() {
     let bytes = zip_of(&[
         (CONTENT_TYPES, SAMPLE_CONTENT_TYPES.as_bytes()),
-        ("word/document.xml", DOCUMENT.as_bytes()),
-        ("WORD/Document.XML", DOCUMENT.as_bytes()),
+        ("word/media/my image.png", &image()),
+        ("word/media/%E0%A4%95.png", &b"ka"[..]),
+    ]);
+    let package = Package::open(&bytes).unwrap();
+    let target = resolve_target(Some("/word/document.xml"), "media/my%20image.png").unwrap();
+    assert_eq!(package.part(&target), Some(image().as_slice()));
+    let target = resolve_target(Some("/word/document.xml"), "media/\u{915}.png").unwrap();
+    assert_eq!(package.part(&target), Some(&b"ka"[..]));
+    assert_eq!(package.content_type(&target), Some("image/png"));
+}
+
+/// Writes `data` deflated, then patches the uncompressed size in both
+/// headers to `claimed`.
+fn lying_zip(data: &[u8], claimed: u32) -> Vec<u8> {
+    let mut bytes = zip_of(&[
+        ("word/document.xml", data),
+        (CONTENT_TYPES, SAMPLE_CONTENT_TYPES.as_bytes()),
+    ]);
+    // The first entry's local header is at 0; its size field at 22.
+    bytes[22..26].copy_from_slice(&claimed.to_le_bytes());
+    let central = bytes
+        .windows(4)
+        .position(|w| w == [0x50, 0x4b, 0x01, 0x02])
+        .unwrap();
+    bytes[central + 24..central + 28].copy_from_slice(&claimed.to_le_bytes());
+    bytes
+}
+
+#[test]
+fn limits_count_real_bytes_not_claimed_sizes() {
+    let limits = Limits {
+        max_part_size: 1 << 20,
+        ..Limits::default()
+    };
+    // Claims 100 bytes, inflates to 4 MiB: refused, never fully read.
+    let bomb = lying_zip(&vec![0u8; 4 << 20], 100);
+    assert!(Package::open_with_limits(&bomb, limits).is_err());
+
+    // Claims nearly 4 GiB, holds 10 bytes: no huge allocation happens.
+    let liar = lying_zip(b"0123456789", 0xFFFF_FF00);
+    let _ = Package::open_with_limits(&liar, limits);
+
+    // The total counts real bytes too.
+    let total = Limits {
+        max_total_size: 3 << 20,
+        ..Limits::default()
+    };
+    let two = zip_of(&[
+        (CONTENT_TYPES, SAMPLE_CONTENT_TYPES.as_bytes()),
+        ("a.bin", &vec![1u8; 2 << 20]),
+        ("b.bin", &vec![2u8; 2 << 20]),
     ]);
     assert!(matches!(
-        Package::open(&bytes),
-        Err(Error::DuplicatePart(_))
+        Package::open_with_limits(&two, total),
+        Err(Error::PackageTooLarge { .. })
     ));
+}
+
+#[test]
+fn a_new_package_saves_and_opens() {
+    let mut package = Package::new();
+    package
+        .set_part("/word/document.xml", WML_DOCUMENT, DOCUMENT.as_bytes())
+        .unwrap();
+    let id = package.unused_relationship_id(None).unwrap();
+    assert_eq!(id, "rId1");
+    package
+        .add_relationship(
+            None,
+            Relationship {
+                id,
+                rel_type: OFFICE_DOCUMENT.to_string(),
+                target: "word/document.xml".to_string(),
+                external: false,
+            },
+        )
+        .unwrap();
+    let again = Package::open(&package.save().unwrap()).unwrap();
+    assert_eq!(again.content_type("/word/document.xml"), Some(WML_DOCUMENT));
+    assert_eq!(
+        again.content_type("/_rels/.rels"),
+        Some("application/vnd.openxmlformats-package.relationships+xml")
+    );
+    assert_eq!(
+        again.relationships(None).unwrap()[0].target,
+        "word/document.xml"
+    );
+    assert_eq!(again.unused_relationship_id(None).unwrap(), "rId2");
+}
+
+#[test]
+fn a_changed_type_is_visible_in_the_content_types_part_at_once() {
+    let mut package = Package::open(&sample()).unwrap();
+    package
+        .set_part(
+            "/word/document.xml",
+            "application/other+xml",
+            DOCUMENT.as_bytes(),
+        )
+        .unwrap();
+    let written = std::str::from_utf8(package.part("/[Content_Types].xml").unwrap()).unwrap();
+    assert!(written.contains("ContentType=\"application/other+xml\""));
+    // Asking for the same type, spelled in another case, changes nothing.
+    let before = package.part("/[Content_Types].xml").unwrap().to_vec();
+    package
+        .set_part(
+            "/word/document.xml",
+            "Application/Other+XML",
+            DOCUMENT.as_bytes(),
+        )
+        .unwrap();
+    assert_eq!(package.part("/[Content_Types].xml").unwrap(), &before[..]);
 }
 
 #[test]
@@ -544,6 +719,24 @@ fn binary_and_devanagari_parts_survive() {
 }
 
 proptest! {
+    #[test]
+    fn random_parts_round_trip(
+        parts in proptest::collection::vec(
+            ("[a-z]{1,8}(/[a-z]{1,8}){0,2}\\.[a-z]{1,3}", proptest::collection::vec(any::<u8>(), 0..512)),
+            0..8,
+        ),
+    ) {
+        let mut package = Package::new();
+        for (name, data) in &parts {
+            package.set_part(name, "application/octet-stream", data.clone()).unwrap();
+        }
+        let again = Package::open(&package.save().unwrap()).unwrap();
+        for name in package.part_names() {
+            prop_assert_eq!(again.part(name), package.part(name));
+        }
+        prop_assert_eq!(again.part_names(), package.part_names());
+    }
+
     #[test]
     fn random_bytes_never_panic(bytes in proptest::collection::vec(any::<u8>(), 0..4096)) {
         let _ = Package::open(&bytes);

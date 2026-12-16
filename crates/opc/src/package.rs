@@ -1,9 +1,9 @@
 //! The package itself: parts in their original order, their types, and the
 //! zip they came from.
 
-use std::borrow::Cow;
 use std::collections::HashMap;
 use std::io::{Cursor, Read, Seek, Write};
+use std::sync::Arc;
 
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, DateTime, ZipArchive, ZipWriter};
@@ -42,18 +42,49 @@ struct Part {
     data: Vec<u8>,
     compression: CompressionMethod,
     modified: DateTime,
+    /// Index of the entry in the original zip while the part is unchanged.
+    /// Such a part is copied raw on save: same compressed bytes, same header.
+    source: Option<usize>,
 }
 
 /// An Open Packaging Convention package.
 #[derive(Clone, Debug)]
 pub struct Package {
     parts: Vec<Part>,
-    /// Lowercased name to index in `parts`.
+    /// [`key`] of the name to index in `parts`.
     index: HashMap<String, usize>,
     content_types: ContentTypes,
+    /// The zip the package was opened from.
+    original: Option<Arc<[u8]>>,
+}
+
+impl Default for Package {
+    fn default() -> Self {
+        Package::new()
+    }
 }
 
 impl Package {
+    /// An empty package with only `/[Content_Types].xml`, which maps `rels`
+    /// and `xml` by default.
+    pub fn new() -> Package {
+        let content_types = ContentTypes::new();
+        let mut package = Package {
+            parts: Vec::new(),
+            index: HashMap::new(),
+            content_types,
+            original: None,
+        };
+        package.push_part(Part {
+            name: content_types::PART_NAME.to_string(),
+            data: package.content_types.to_xml().into_bytes(),
+            compression: CompressionMethod::Deflated,
+            modified: DateTime::default(),
+            source: None,
+        });
+        package
+    }
+
     /// Opens a package with [`Limits::default`].
     pub fn open(bytes: &[u8]) -> Result<Package, Error> {
         Package::open_with_limits(bytes, Limits::default())
@@ -74,26 +105,18 @@ impl Package {
 
         for number in 0..archive.len() {
             let mut file = archive.by_index(number)?;
-            if file.is_dir() {
-                continue;
-            }
             let raw = file.name()?.into_owned();
-            if raw.ends_with('/') {
+            if file.is_dir() || raw.ends_with('/') {
                 continue;
             }
-            let name = checked_name(&raw)?;
+            let name = checked_name(raw.strip_prefix('/').unwrap_or(&raw))?;
             let key = key(&name);
             if index.contains_key(&key) {
                 return Err(Error::DuplicatePart(name));
             }
 
-            let data = read_part(&mut file, &name, limits.max_part_size)?;
-            total = total.saturating_add(data.len() as u64);
-            if total > limits.max_total_size {
-                return Err(Error::PackageTooLarge {
-                    limit: limits.max_total_size,
-                });
-            }
+            let data = read_part(&mut file, &name, limits, total)?;
+            total += data.len() as u64;
 
             index.insert(key, parts.len());
             parts.push(Part {
@@ -101,6 +124,7 @@ impl Package {
                 data,
                 compression: compression(file.compression()),
                 modified: file.last_modified().unwrap_or_default(),
+                source: Some(number),
             });
         }
 
@@ -113,17 +137,19 @@ impl Package {
             parts,
             index,
             content_types,
+            original: Some(Arc::from(bytes)),
         })
     }
 
     /// The bytes of a part, or `None` if it does not exist. Names compare
-    /// ignoring ASCII case; the leading `/` is optional.
+    /// ignoring case and percent-encoding; the leading `/` is optional.
     pub fn part(&self, name: &str) -> Option<&[u8]> {
         let index = self.index.get(&key(name))?;
         Some(&self.parts[*index].data)
     }
 
     /// Every part name, with the leading `/`, in the order the file had them.
+    /// Parts added later come last.
     pub fn part_names(&self) -> Vec<&str> {
         self.parts.iter().map(|part| part.name.as_str()).collect()
     }
@@ -133,46 +159,33 @@ impl Package {
         self.content_types.get(&key(name))
     }
 
-    /// Adds a part or replaces its bytes and its type.
+    /// Adds a part or replaces its bytes and its type. A replaced part keeps
+    /// its place, its name's spelling and its compression.
     pub fn set_part(
         &mut self,
         name: &str,
         content_type: &str,
         bytes: impl Into<Vec<u8>>,
     ) -> Result<(), Error> {
-        let name = checked_name(name.trim_start_matches('/'))?;
+        let name = checked_name(name.strip_prefix('/').unwrap_or(name))?;
         let bytes = bytes.into();
-        let is_content_types = name.eq_ignore_ascii_case(content_types::PART_NAME);
+        if key(&name) == key(content_types::PART_NAME) {
+            self.content_types = ContentTypes::parse(&bytes)?;
+            self.replace_data(&name, bytes);
+            return Ok(());
+        }
 
-        let index = match self.index.get(&key(&name)).copied() {
-            Some(index) => {
-                let part = &mut self.parts[index];
-                part.data = bytes;
-                part.name = name.clone();
-                index
-            }
-            None => {
-                self.parts.push(Part {
-                    name: name.clone(),
-                    data: bytes,
-                    compression: CompressionMethod::default(),
-                    modified: DateTime::default(),
-                });
-                self.index.insert(key(&name), self.parts.len() - 1);
-                self.parts.len() - 1
-            }
-        };
-
-        if is_content_types {
-            self.content_types = ContentTypes::parse(&self.parts[index].data)?;
-        } else {
-            self.content_types.set(&name, content_type);
+        self.replace_data(&name, bytes);
+        if self.content_types.set(&key(&name), &name, content_type) {
+            self.sync_content_types();
         }
         Ok(())
     }
 
     /// Removes a part and its content-type override. Returns whether it was
-    /// there. `[Content_Types].xml` cannot be removed.
+    /// there. `[Content_Types].xml` cannot be removed. The part's own
+    /// relationship part and relationships pointing at it are the caller's
+    /// business.
     pub fn remove_part(&mut self, name: &str) -> bool {
         let part_key = key(name);
         if part_key == key(content_types::PART_NAME) {
@@ -181,9 +194,11 @@ impl Package {
         let Some(index) = self.index.remove(&part_key) else {
             return false;
         };
-        let removed = self.parts.remove(index);
+        self.parts.remove(index);
         self.reindex();
-        self.content_types.remove(&removed.name);
+        if self.content_types.remove(&part_key) {
+            self.sync_content_types();
+        }
         true
     }
 
@@ -194,6 +209,19 @@ impl Package {
         match self.part(&part_name) {
             Some(bytes) => Ok(RelsFile::parse(bytes, &part_name)?.relationships()),
             None => Ok(Vec::new()),
+        }
+    }
+
+    /// An Id of the form `rIdN` that `source` does not use yet.
+    pub fn unused_relationship_id(&self, source: Option<&str>) -> Result<String, Error> {
+        let used = self.relationships(source)?;
+        let mut n = used.len() + 1;
+        loop {
+            let id = format!("rId{n}");
+            if !used.iter().any(|r| r.id == id) {
+                return Ok(id);
+            }
+            n += 1;
         }
     }
 
@@ -226,52 +254,50 @@ impl Package {
         Ok(true)
     }
 
-    /// Writes the package as a zip. `[Content_Types].xml` comes first; every
-    /// other part keeps its bytes and its order.
+    /// Writes the package as a zip, every part in its place. Unchanged parts
+    /// are copied from the original zip without recompressing them.
     pub fn save(&self) -> Result<Vec<u8>, Error> {
-        let content_types: Cow<'_, [u8]> = if self.content_types.is_dirty() {
-            Cow::Owned(self.content_types.to_xml().into_bytes())
-        } else {
-            Cow::Borrowed(self.part(content_types::PART_NAME).unwrap_or(&[]))
+        let mut original = match &self.original {
+            Some(bytes) => Some(ZipArchive::new(Cursor::new(&bytes[..]))?),
+            None => None,
         };
-
-        let content_types_index = self.index.get(&key(content_types::PART_NAME)).copied();
         let mut writer = ZipWriter::new(Cursor::new(Vec::new()));
-
-        match content_types_index {
-            Some(index) => {
-                let part = &self.parts[index];
-                write_part(
-                    &mut writer,
-                    &part.name,
-                    &content_types,
-                    part.compression,
-                    part.modified,
-                )?;
+        for part in &self.parts {
+            if let (Some(number), Some(archive)) = (part.source, original.as_mut()) {
+                writer.raw_copy_file(archive.by_index_raw(number)?)?;
+            } else {
+                write_part(&mut writer, part)?;
             }
-            None => write_part(
-                &mut writer,
-                content_types::PART_NAME,
-                &content_types,
-                CompressionMethod::default(),
-                DateTime::default(),
-            )?,
         }
-
-        for (index, part) in self.parts.iter().enumerate() {
-            if Some(index) == content_types_index {
-                continue;
-            }
-            write_part(
-                &mut writer,
-                &part.name,
-                &part.data,
-                part.compression,
-                part.modified,
-            )?;
-        }
-
         Ok(writer.finish()?.into_inner())
+    }
+
+    fn replace_data(&mut self, name: &str, data: Vec<u8>) {
+        match self.index.get(&key(name)).copied() {
+            Some(index) => {
+                let part = &mut self.parts[index];
+                part.data = data;
+                part.source = None;
+            }
+            None => self.push_part(Part {
+                name: name.to_string(),
+                data,
+                compression: CompressionMethod::Deflated,
+                modified: DateTime::default(),
+                source: None,
+            }),
+        }
+    }
+
+    fn push_part(&mut self, part: Part) {
+        self.index.insert(key(&part.name), self.parts.len());
+        self.parts.push(part);
+    }
+
+    /// Writes the content-type model into its part after it changed.
+    fn sync_content_types(&mut self) {
+        let xml = self.content_types.to_xml().into_bytes();
+        self.replace_data(content_types::PART_NAME, xml);
     }
 
     fn reindex(&mut self) {
@@ -282,54 +308,48 @@ impl Package {
     }
 }
 
-fn write_part<W: Write + Seek>(
-    writer: &mut ZipWriter<W>,
-    name: &str,
-    data: &[u8],
-    compression: CompressionMethod,
-    modified: DateTime,
-) -> Result<(), Error> {
+fn write_part<W: Write + Seek>(writer: &mut ZipWriter<W>, part: &Part) -> Result<(), Error> {
     let options = SimpleFileOptions::default()
-        .compression_method(compression)
-        .last_modified_time(modified);
-    writer.start_file(name.trim_start_matches('/'), options)?;
-    writer.write_all(data)?;
+        .compression_method(part.compression)
+        .last_modified_time(part.modified);
+    writer.start_file(part.name.trim_start_matches('/'), options)?;
+    writer.write_all(&part.data)?;
     Ok(())
 }
 
-fn key(name: &str) -> String {
-    format!("/{}", name.trim_start_matches('/').to_ascii_lowercase())
+/// How part names compare: OPC names are equal ignoring case, and `%XX`
+/// escapes name the same characters as the characters themselves.
+pub(crate) fn key(name: &str) -> String {
+    let name = name.strip_prefix('/').unwrap_or(name);
+    let decoded = rels::percent_decode(name).unwrap_or_else(|_| name.to_string());
+    format!("/{}", decoded.to_lowercase())
 }
 
-/// Checks a part name from a file or from a caller and returns it absolute.
+/// Checks a part name without its leading `/` and returns it absolute.
+/// Empty, `.` and `..` segments, backslashes and control characters are
+/// refused rather than repaired, so the name is kept as the file spelled it.
 fn checked_name(raw: &str) -> Result<String, Error> {
     let bad = || Error::BadPartName(raw.to_string());
-    if raw.is_empty() || raw.contains('\\') {
+    if raw.contains('\\') || raw.chars().any(char::is_control) {
         return Err(bad());
     }
-    if raw.chars().any(|c| c < ' ' || c == '\u{7f}') {
+    if raw
+        .split('/')
+        .any(|segment| segment.is_empty() || segment == "." || segment == "..")
+    {
         return Err(bad());
     }
-    let mut name = String::with_capacity(raw.len() + 1);
-    name.push('/');
-    for segment in raw.split('/') {
-        if segment == ".." {
-            return Err(bad());
-        }
-        if segment.is_empty() || segment == "." {
-            continue;
-        }
-        name.push_str(segment);
-        name.push('/');
-    }
-    name.pop();
-    if name == "/" {
-        return Err(bad());
-    }
-    Ok(name)
+    Ok(format!("/{raw}"))
 }
 
-fn read_part<R: Read>(reader: &mut R, name: &str, limit: u64) -> Result<Vec<u8>, Error> {
+/// Reads until the end of the entry, counting the bytes that really come
+/// out, whatever the header claims.
+fn read_part<R: Read>(
+    reader: &mut R,
+    name: &str,
+    limits: Limits,
+    total_before: u64,
+) -> Result<Vec<u8>, Error> {
     let mut data = Vec::new();
     let mut buffer = [0u8; 32 * 1024];
     loop {
@@ -337,17 +357,24 @@ fn read_part<R: Read>(reader: &mut R, name: &str, limit: u64) -> Result<Vec<u8>,
         if read == 0 {
             return Ok(data);
         }
-        if (data.len() as u64).saturating_add(read as u64) > limit {
+        let size = data.len() as u64 + read as u64;
+        if size > limits.max_part_size {
             return Err(Error::PartTooLarge {
                 name: name.to_string(),
-                limit,
+                limit: limits.max_part_size,
+            });
+        }
+        if total_before.saturating_add(size) > limits.max_total_size {
+            return Err(Error::PackageTooLarge {
+                limit: limits.max_total_size,
             });
         }
         data.extend_from_slice(&buffer[..read]);
     }
 }
 
-/// Only the two methods every writer of ours can produce.
+/// Only the two methods every writer of ours can produce. Used for a part
+/// that is rewritten.
 fn compression(method: CompressionMethod) -> CompressionMethod {
     match method {
         CompressionMethod::Stored => CompressionMethod::Stored,

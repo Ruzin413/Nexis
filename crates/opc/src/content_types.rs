@@ -1,12 +1,13 @@
 //! `[Content_Types].xml`, the map from a part to its MIME type.
 //!
 //! A type comes from an `Override` for the exact part name, or failing that
-//! from a `Default` for the part's extension. Both compare ignoring ASCII
-//! case, as OPC requires.
+//! from a `Default` for the part's extension. Both compare ignoring case, as
+//! OPC requires.
 
 use quick_xml::events::Event;
 use quick_xml::reader::Reader;
 
+use crate::package::key;
 use crate::{Error, xml};
 
 pub(crate) const PART_NAME: &str = "/[Content_Types].xml";
@@ -14,21 +15,37 @@ pub(crate) const PART_NAME: &str = "/[Content_Types].xml";
 const NAMESPACE: &str = "http://schemas.openxmlformats.org/package/2006/content-types";
 
 #[derive(Clone, Debug)]
+struct Override {
+    /// [`key`] of the part name.
+    key: String,
+    /// As written.
+    name: String,
+    content_type: String,
+}
+
+#[derive(Clone, Debug)]
 pub(crate) struct ContentTypes {
     /// Extension without the dot, as written, with its type.
     defaults: Vec<(String, String)>,
-    /// Part name with the leading `/`, as written, with its type.
-    overrides: Vec<(String, String)>,
-    /// Set once the parsed model no longer matches the bytes in the part.
-    dirty: bool,
+    overrides: Vec<Override>,
 }
 
 impl ContentTypes {
+    /// The two defaults every package needs.
+    pub(crate) fn new() -> Self {
+        Self {
+            defaults: vec![
+                ("rels".to_string(), crate::rels::CONTENT_TYPE.to_string()),
+                ("xml".to_string(), "application/xml".to_string()),
+            ],
+            overrides: Vec::new(),
+        }
+    }
+
     pub(crate) fn parse(bytes: &[u8]) -> Result<Self, Error> {
         let mut parsed = Self {
             defaults: Vec::new(),
             overrides: Vec::new(),
-            dirty: false,
         };
         let mut reader = Reader::from_str(xml::text(bytes)?);
         reader.config_mut().trim_text(true);
@@ -45,14 +62,15 @@ impl ContentTypes {
                             .map_err(|e| bad(e.to_string()))?;
                         parsed.defaults.push((extension, content_type));
                     } else if xml::is(&element, "Override") {
-                        let mut name = xml::required(&element, "PartName", "Override")
+                        let name = xml::required(&element, "PartName", "Override")
                             .map_err(|e| bad(e.to_string()))?;
-                        if !name.starts_with('/') {
-                            name.insert(0, '/');
-                        }
                         let content_type = xml::required(&element, "ContentType", "Override")
                             .map_err(|e| bad(e.to_string()))?;
-                        parsed.overrides.push((name, content_type));
+                        parsed.overrides.push(Override {
+                            key: key(&name),
+                            name,
+                            content_type,
+                        });
                     }
                 }
                 _ => {}
@@ -61,61 +79,50 @@ impl ContentTypes {
         Ok(parsed)
     }
 
-    /// The type for a part name that starts with `/`.
-    pub(crate) fn get(&self, name: &str) -> Option<&str> {
-        if let Some((_, content_type)) = self
-            .overrides
-            .iter()
-            .find(|(part, _)| part.eq_ignore_ascii_case(name))
-        {
-            return Some(content_type);
+    /// The type for a part, by its [`key`].
+    pub(crate) fn get(&self, part_key: &str) -> Option<&str> {
+        if let Some(o) = self.overrides.iter().find(|o| o.key == part_key) {
+            return Some(&o.content_type);
         }
-        let extension = extension(name)?;
+        let extension = extension(part_key)?;
         self.defaults
             .iter()
-            .find(|(ext, _)| ext.eq_ignore_ascii_case(extension))
+            .find(|(ext, _)| ext.to_lowercase() == extension)
             .map(|(_, content_type)| content_type.as_str())
     }
 
     /// Points a part at a type, adding an `Override` only when no `Default`
-    /// already says the same thing. Does nothing when the type is unchanged,
-    /// so an untouched package keeps its original bytes.
-    pub(crate) fn set(&mut self, name: &str, content_type: &str) {
-        let mine = self
-            .overrides
-            .iter()
-            .position(|(part, _)| part.eq_ignore_ascii_case(name));
-        match mine {
-            Some(index) if self.overrides[index].1 == content_type => return,
-            None if self.get(name) == Some(content_type) => return,
-            _ => {}
+    /// already says the same thing. Returns whether anything changed, so an
+    /// untouched package keeps its original bytes.
+    pub(crate) fn set(&mut self, part_key: &str, name: &str, content_type: &str) -> bool {
+        if self
+            .get(part_key)
+            .is_some_and(|current| current.eq_ignore_ascii_case(content_type))
+        {
+            return false;
         }
-        self.overrides
-            .retain(|(part, _)| !part.eq_ignore_ascii_case(name));
-        let covered_by_default = extension(name).is_some_and(|extension| {
-            self.defaults
-                .iter()
-                .any(|(ext, ct)| ext.eq_ignore_ascii_case(extension) && ct == content_type)
+        self.overrides.retain(|o| o.key != part_key);
+        let covered_by_default = extension(part_key).is_some_and(|extension| {
+            self.defaults.iter().any(|(ext, ct)| {
+                ext.to_lowercase() == extension && ct.eq_ignore_ascii_case(content_type)
+            })
         });
         if !covered_by_default {
-            self.overrides
-                .push((name.to_string(), content_type.to_string()));
+            self.overrides.push(Override {
+                key: part_key.to_string(),
+                name: name.to_string(),
+                content_type: content_type.to_string(),
+            });
         }
-        self.dirty = true;
+        true
     }
 
     /// Drops an `Override`, if there is one, when its part goes away.
-    pub(crate) fn remove(&mut self, name: &str) {
+    /// Returns whether one was there.
+    pub(crate) fn remove(&mut self, part_key: &str) -> bool {
         let before = self.overrides.len();
-        self.overrides
-            .retain(|(part, _)| !part.eq_ignore_ascii_case(name));
-        if self.overrides.len() != before {
-            self.dirty = true;
-        }
-    }
-
-    pub(crate) fn is_dirty(&self) -> bool {
-        self.dirty
+        self.overrides.retain(|o| o.key != part_key);
+        self.overrides.len() != before
     }
 
     pub(crate) fn to_xml(&self) -> String {
@@ -129,11 +136,11 @@ impl ContentTypes {
                 xml::escape(content_type)
             ));
         }
-        for (name, content_type) in &self.overrides {
+        for o in &self.overrides {
             out.push_str(&format!(
                 "<Override PartName=\"{}\" ContentType=\"{}\"/>",
-                xml::escape(name),
-                xml::escape(content_type)
+                xml::escape(&o.name),
+                xml::escape(&o.content_type)
             ));
         }
         out.push_str("</Types>");

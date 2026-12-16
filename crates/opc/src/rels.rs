@@ -196,7 +196,7 @@ fn entry(element: &BytesStart<'_>, part_name: &str) -> Result<Entry, Error> {
             .normalized_value(XmlVersion::Implicit1_0)
             .map_err(|e| bad(part_name, e.to_string()))?
             .into_owned();
-        match attribute.key.local_name().as_ref() {
+        match attribute.key.as_ref() {
             "Id" => id = Some(value),
             "Type" => rel_type = Some(value),
             "Target" => target = Some(value),
@@ -224,7 +224,7 @@ fn bad(part_name: &str, message: String) -> Error {
     Error::BadRelationships(part_name.to_string(), message)
 }
 
-fn percent_decode(segment: &str) -> Result<String, Error> {
+pub(crate) fn percent_decode(segment: &str) -> Result<String, Error> {
     if !segment.contains('%') {
         return Ok(segment.to_string());
     }
