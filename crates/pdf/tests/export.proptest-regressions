@@ -1,0 +1,8 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 7a2d1a233882aa6daa59a8c257d771c742366a3846016018f196b072fa8ccd54 # shrinks to items = []
+cc 404800b9f9645034a168baa438600539039658212072096eff266834f4bca6cb # shrinks to items = [Glyphs { origin: Point { x: 0.0, y: 0.0 }, size: 1.0, color: Color(0), glyphs: [Glyph { font: FontId(0), id: 0, x: 0.0, y: 0.0 }] }]
