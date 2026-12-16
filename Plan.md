@@ -5,7 +5,8 @@ Status: spike in progress
 
 ## 1. Goal
 
-Build an AI-assisted editor for Word (.docx), Excel (.xlsx) and PDF files.
+Build an AI-assisted editor for Word (.docx), Excel (.xlsx), PowerPoint (.pptx)
+and PDF files.
 
 - Built from scratch: no existing editor libraries or SDKs.
 - Long-term direction: everything Word can do, plus AI features Word lacks.
@@ -23,9 +24,10 @@ Build an AI-assisted editor for Word (.docx), Excel (.xlsx) and PDF files.
 | Iced | Replaced by GPUI as the pure-Rust option | Set aside |
 | egui | Considered and set aside: fine for chrome, weak for document-grade text and input | Rejected as primary |
 | Languages | English and Devanagari (Nepali keyboard) from Tier 1; interface in English | Decided |
-| Start page | Opens on "What do you want to work on?" with a prompt box, new document, new spreadsheet and recent files | Decided |
-| Look | Word and Excel style ribbon; AI chat in a side panel like Visual Studio Code | Decided |
+| Start page | Opens on "What do you want to work on?" with a prompt box, new document, new spreadsheet, new presentation and recent files | Decided |
+| Look | Word, Excel and PowerPoint style ribbon; AI chat in a side panel like Visual Studio Code | Decided |
 | App data | SQLite: chats, settings, recent files, autosave. Documents stay normal files; API keys stay in the credential store. | Decided |
+| PowerPoint | Added 2026-12-16. Shares text formatting, undo, suggestions, file package and chat with Word and Excel. | Decided |
 | VBA macros | Skip. The AI agent replaces them. | Decided |
 | AI provider | OpenRouter: external endpoint, reached with an API key | Decided |
 | How the AI edits | Tool calling: the model requests actions, our engine carries them out | Decided |
@@ -87,7 +89,7 @@ engine never measures text with whatever the system happens to have.
 
 - `model`: document model and operation log
 - `opc`: zip and XML package layer
-- `xlsx`, `docx`, `pdf`: format readers and writers
+- `xlsx`, `docx`, `pptx`, `pdf`: format readers and writers
 - `formula`: tokenizer, parser, dependency graph, recalculation
 - `text`: font loading and fallback, shaping, segmentation, cursor positions
 - `layout`: line breaking, pagination, tables
@@ -140,6 +142,22 @@ not.
 - PDF export: a small PDF writer for new files (pages, text with embedded
   font subsets, images, links). It is needed in Tier 1, long before the PDF
   editor, and the PDF editor reuses it later.
+
+### PowerPoint
+
+- Model: slides holding shapes at fixed positions (text boxes, pictures,
+  simple shapes, tables), with slide layouts, masters and theme colours.
+  Text inside shapes uses the same formatted text as the Word model.
+- File layer: patch the original .pptx as with .xlsx, so animations, charts,
+  SmartArt, video and notes we do not edit survive saving.
+- Step 1, usable: open, save, new from a few built-in layouts; slide list with
+  thumbnails; add, duplicate, delete and reorder slides; type in text boxes;
+  move and resize; basic text formatting; insert pictures; undo.
+- Step 2: full-screen slide show, shapes and alignment guides, speaker notes,
+  tables, PDF export.
+- Later: themes, transitions, animations, charts.
+- AI tools: read the outline, add slides from a layout, write and shorten
+  text, turn a document or sheet into slides. Always as suggestions.
 
 ### PDF (build last)
 
@@ -233,10 +251,12 @@ Proposed design, checked against the OpenRouter docs on 2026-12-16.
 1. One-week spike (see section 9)
 2. Package layer, operation log and suggestions
 3. Spreadsheet with AI tools
-4. Word Tier 1 (including the PDF export writer), then Tier 2
-5. PDF parse, annotate, save
-6. PDF rendering
-7. Word Tiers 3 and 4
+4. Word Tier 1 (including the PDF export writer)
+5. PowerPoint step 1, then step 2
+6. Word Tier 2
+7. PDF parse, annotate, save
+8. PDF rendering
+9. Word Tiers 3 and 4
 
 Rough estimates for one experienced developer (guesses, not commitments):
 2-3 months for a usable spreadsheet, 4-6 for the Word subset, at least as
