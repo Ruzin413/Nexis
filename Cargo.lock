@@ -1224,6 +1224,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "ed-pptx"
+version = "0.0.1"
+dependencies = [
+ "ed-model",
+ "ed-opc",
+ "proptest",
+ "quick-xml 0.42.0",
+ "thiserror",
+]
+
+[[package]]
 name = "ed-render"
 version = "0.0.1"
 

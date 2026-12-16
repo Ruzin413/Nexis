@@ -15,6 +15,7 @@ ed-model = { path = "crates/model" }
 ed-opc = { path = "crates/opc" }
 ed-xlsx = { path = "crates/xlsx" }
 ed-docx = { path = "crates/docx" }
+ed-pptx = { path = "crates/pptx" }
 ed-formula = { path = "crates/formula" }
 ed-pdf = { path = "crates/pdf" }
 ed-ai-client = { path = "crates/ai-client" }
