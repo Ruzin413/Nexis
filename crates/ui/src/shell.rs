@@ -5,7 +5,7 @@ use gpui::{
     Hsla, MouseButton, Stateful, Window, div, prelude::*, px, rgb,
 };
 
-use crate::actions::{Copy, Cut, EditState, Paste, Redo, Undo};
+use crate::actions::{AutoSum, Bold, Copy, Cut, EditState, Italic, Paste, Percent, Redo, Undo};
 use crate::chat::{Author, Chat, ChatEvent};
 use crate::home::{Home, Start};
 use crate::icons::icon;
@@ -30,6 +30,8 @@ struct Pane {
     focus: Option<FocusHandle>,
     /// `None` until the editor reports it; buttons stay enabled meanwhile.
     state: Option<EditState>,
+    /// Left side of the status bar, when the editor provides it.
+    status: Option<String>,
 }
 
 type Click = Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
@@ -139,6 +141,13 @@ impl Shell {
     pub fn set_sheet_state(&mut self, state: EditState, cx: &mut Context<Self>) {
         if self.sheet.state != Some(state) {
             self.sheet.state = Some(state);
+            cx.notify();
+        }
+    }
+
+    pub fn set_sheet_status(&mut self, status: String, cx: &mut Context<Self>) {
+        if self.sheet.status.as_ref() != Some(&status) {
+            self.sheet.status = Some(status);
             cx.notify();
         }
     }
@@ -382,7 +391,12 @@ impl Shell {
                         )),
                 ),
         );
-        let bar = bar.child(clipboard).child(font_group());
+        // Character formatting exists only for cells so far.
+        let cells = self.kind == Kind::Excel;
+        let bar = bar.child(clipboard).child(font_group(
+            self.send(Bold, |_| true).filter(|_| cells),
+            self.send(Italic, |_| true).filter(|_| cells),
+        ));
         match self.kind {
             Kind::Word => bar
                 .child(group(
@@ -416,14 +430,23 @@ impl Shell {
                     column()
                         .gap_1()
                         .child(field("General", 110.))
-                        .child(div().flex().child(tool("percent", "percent"))),
+                        .child(div().flex().child(tool_button(
+                            "percent",
+                            "percent",
+                            self.send(Percent, |_| true),
+                        ))),
                 ))
                 .child(group("Cells", big("format", "table", "Format", None)))
                 .child(group(
                     "Editing",
                     column()
                         .gap_0p5()
-                        .child(labelled("sum", "sigma", "AutoSum", None))
+                        .child(labelled(
+                            "sum",
+                            "sigma",
+                            "AutoSum",
+                            self.send(AutoSum, |_| true),
+                        ))
                         .child(labelled("find", "search", "Find", None)),
                 )),
         }
@@ -592,10 +615,13 @@ impl Shell {
                 div()
                     .flex()
                     .gap_4()
-                    .child(match self.kind {
-                        Kind::Word => "Page 1 of 1",
-                        Kind::Excel => "Ready",
-                    })
+                    .child(self.pane().status.clone().unwrap_or_else(|| {
+                        match self.kind {
+                            Kind::Word => "Page 1 of 1",
+                            Kind::Excel => "Ready",
+                        }
+                        .to_string()
+                    }))
                     .children(
                         self.pane()
                             .state
@@ -657,7 +683,7 @@ fn column() -> Div {
     div().flex().flex_col()
 }
 
-fn font_group() -> Div {
+fn font_group(bold: Option<Click>, italic: Option<Click>) -> Div {
     group(
         "Font",
         column()
@@ -673,8 +699,8 @@ fn font_group() -> Div {
                 div()
                     .flex()
                     .gap_0p5()
-                    .child(tool("bold", "bold"))
-                    .child(tool("italic", "italic"))
+                    .child(tool_button("bold", "bold", bold))
+                    .child(tool_button("italic", "italic", italic))
                     .child(tool("underline", "underline"))
                     .child(tool("strike", "strikethrough"))
                     .child(tool("highlight", "highlighter"))
@@ -727,9 +753,13 @@ fn button(id: &'static str, click: Option<Click>) -> Stateful<Div> {
     enable(div().id(id).rounded_md(), click, rgb(theme::HOVER))
 }
 
-/// Formatting tools do nothing yet.
+/// A formatting tool that does nothing yet.
 fn tool(id: &'static str, name: &str) -> Stateful<Div> {
-    button(id, None).p_1().child(icon(name, 16., theme::TEXT))
+    tool_button(id, name, None)
+}
+
+fn tool_button(id: &'static str, name: &str, click: Option<Click>) -> Stateful<Div> {
+    button(id, click).p_1().child(icon(name, 16., theme::TEXT))
 }
 
 fn labelled(

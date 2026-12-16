@@ -1136,6 +1136,7 @@ name = "ed-app"
 version = "0.0.1"
 dependencies = [
  "ed-editor",
+ "ed-grid",
  "ed-model",
  "ed-render",
  "ed-text",

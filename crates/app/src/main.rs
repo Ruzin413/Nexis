@@ -5,6 +5,7 @@
 mod options;
 mod paint;
 mod raster;
+mod sheet;
 mod stress;
 mod view;
 
@@ -18,6 +19,7 @@ use gpui::{
 };
 
 use options::{Options, Start};
+use sheet::SheetPane;
 use view::{AppShaper, Doc, DocumentView};
 
 /// Word's default: Carlito (Calibri's stand-in) at 11 pt, 96 pixels per inch.
@@ -119,6 +121,7 @@ fn run_shell(doc: Doc, options: Options) {
         .with_assets(Icons)
         .run(move |cx: &mut App| {
             ed_ui::init(cx);
+            ed_grid::bind_keys(cx);
             cx.bind_keys(view::key_bindings());
             cx.on_window_closed(|cx, _| cx.quit()).detach();
             let bounds = Bounds::centered(None, size(px(1280.0), px(800.0)), cx);
@@ -132,6 +135,9 @@ fn run_shell(doc: Doc, options: Options) {
             };
             cx.open_window(window_options, move |window, cx| {
                 let document = cx.new(|cx| DocumentView::new(doc, options, true, cx));
+                let sheet = cx.new(SheetPane::new);
+                let sheet_focus = sheet.focus_handle(cx);
+                let sheet_state = sheet.read(cx).edit_state(cx);
                 let shell = cx.new(|cx| Shell::new(kind, window, cx));
                 let focus = document.focus_handle(cx);
                 let state = document.read(cx).edit_state();
@@ -139,10 +145,24 @@ fn run_shell(doc: Doc, options: Options) {
                     shell.set_document(document.clone().into(), cx);
                     shell.set_document_focus(focus);
                     shell.set_document_state(state, cx);
+                    shell.set_sheet(sheet.clone().into(), cx);
+                    shell.set_sheet_focus(sheet_focus);
+                    shell.set_sheet_state(sheet_state, cx);
                     if kind.is_some() {
                         shell.focus_editor(window, cx);
                     }
                 });
+                let weak = shell.downgrade();
+                cx.observe(&sheet, move |sheet, cx| {
+                    let pane = sheet.read(cx);
+                    let (state, status) = (pane.edit_state(cx), pane.status(cx));
+                    weak.update(cx, |shell, cx| {
+                        shell.set_sheet_state(state, cx);
+                        shell.set_sheet_status(status, cx);
+                    })
+                    .ok();
+                })
+                .detach();
                 let weak = shell.downgrade();
                 cx.observe(&document, move |document, cx| {
                     let state = document.read(cx).edit_state();
