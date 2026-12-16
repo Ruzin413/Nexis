@@ -10,3 +10,6 @@ harfrust.workspace = true
 skrifa.workspace = true
 icu_segmenter.workspace = true
 icu_properties.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true

@@ -1,0 +1,15 @@
+//! Window chrome: ribbon, sheet grid, status bar and AI chat panel.
+
+pub mod chat;
+pub mod icons;
+pub mod prompt;
+pub mod shell;
+pub mod theme;
+
+pub use icons::Icons;
+pub use shell::{Kind, Shell};
+
+/// Call once at startup, with `Icons` installed as the asset source.
+pub fn init(cx: &mut gpui::App) {
+    prompt::bind_keys(cx);
+}

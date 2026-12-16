@@ -18,6 +18,8 @@ ed-formula = { path = "crates/formula" }
 ed-pdf = { path = "crates/pdf" }
 ed-ai-client = { path = "crates/ai-client" }
 ed-ai-tools = { path = "crates/ai-tools" }
+ed-ui = { path = "crates/ui" }
+ed-store = { path = "crates/store" }
 
 gpui = "=0.3.0"
 gpui_platform = "=0.3.0"
@@ -33,7 +35,9 @@ serde_json = "1"
 ureq = { version = "3.6", features = ["json"] }
 keyring = "4.2"
 thiserror = "2"
+rusqlite = { version = "0.44", features = ["bundled"] }
 proptest = "1.12"
+unicode-segmentation = "1"
 
 [profile.dev]
 debug = "line-tables-only"

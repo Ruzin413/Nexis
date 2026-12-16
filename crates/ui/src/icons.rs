@@ -1,0 +1,81 @@
+//! Lucide icons (ISC licence, see `icons/LICENSE`), embedded in the program.
+
+use std::borrow::Cow;
+
+use gpui::{AssetSource, Result, SharedString, Styled, Svg, px, rgb, svg};
+
+pub struct Icons;
+
+macro_rules! icons {
+    ($($name:literal),* $(,)?) => {
+        fn bytes(path: &str) -> Option<&'static [u8]> {
+            match path {
+                $(concat!("icons/", $name, ".svg") => {
+                    Some(include_bytes!(concat!("../icons/", $name, ".svg")))
+                })*
+                _ => None,
+            }
+        }
+    };
+}
+
+icons!(
+    "align-center",
+    "align-justify",
+    "align-left",
+    "align-right",
+    "at-sign",
+    "bold",
+    "check",
+    "chevron-down",
+    "chevron-right",
+    "clipboard-paste",
+    "copy",
+    "file-text",
+    "highlighter",
+    "history",
+    "image",
+    "italic",
+    "list",
+    "list-ordered",
+    "message-square",
+    "paintbrush",
+    "panel-right",
+    "paperclip",
+    "percent",
+    "plus",
+    "printer",
+    "redo-2",
+    "save",
+    "scissors",
+    "search",
+    "send-horizontal",
+    "settings",
+    "sheet",
+    "sigma",
+    "sparkles",
+    "square",
+    "strikethrough",
+    "table",
+    "type",
+    "underline",
+    "undo-2",
+    "x",
+);
+
+impl AssetSource for Icons {
+    fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {
+        Ok(bytes(path).map(Cow::Borrowed))
+    }
+    fn list(&self, _: &str) -> Result<Vec<SharedString>> {
+        Ok(Vec::new())
+    }
+}
+
+pub fn icon(name: &str, size: f32, color: u32) -> Svg {
+    svg()
+        .path(format!("icons/{name}.svg"))
+        .size(px(size))
+        .flex_none()
+        .text_color(rgb(color))
+}

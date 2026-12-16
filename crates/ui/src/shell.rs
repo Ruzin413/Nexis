@@ -1,0 +1,624 @@
+//! The main window: title strip, ribbon, document area, status bar, chat.
+
+use gpui::{
+    AnyView, Context, Div, Entity, FocusHandle, Focusable, FontWeight, Stateful, Window, div,
+    prelude::*, px, rgb,
+};
+
+use crate::chat::{Author, Chat, ChatEvent};
+use crate::icons::icon;
+use crate::theme;
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum Kind {
+    Word,
+    Excel,
+}
+
+const TABS: [&str; 6] = ["File", "Home", "Insert", "Layout", "Review", "View"];
+const ROWS: u32 = 40;
+const COLS: u32 = 20;
+
+pub struct Shell {
+    kind: Kind,
+    tab: usize,
+    chat_open: bool,
+    chat: Entity<Chat>,
+    cell: (u32, u32),
+    focus: FocusHandle,
+    /// Replaces the placeholder page once the document view is connected.
+    document: Option<AnyView>,
+}
+
+impl Shell {
+    pub fn new(kind: Kind, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let chat = cx.new(Chat::new);
+        cx.subscribe(&chat, |this, chat, event, cx| match event {
+            ChatEvent::Send(_) => chat.update(cx, |chat, cx| {
+                chat.push(Author::Assistant, "The AI is not connected yet.", cx)
+            }),
+            ChatEvent::Close => {
+                this.chat_open = false;
+                cx.notify();
+            }
+        })
+        .detach();
+        window.focus(&chat.focus_handle(cx), cx);
+        let mut shell = Self {
+            kind,
+            tab: 1,
+            chat_open: true,
+            chat,
+            cell: (0, 0),
+            focus: cx.focus_handle(),
+            document: None,
+        };
+        shell.set_kind(kind, cx);
+        shell
+    }
+
+    pub fn set_document(&mut self, view: AnyView, cx: &mut Context<Self>) {
+        self.document = Some(view);
+        cx.notify();
+    }
+
+    fn set_kind(&mut self, kind: Kind, cx: &mut Context<Self>) {
+        self.kind = kind;
+        let (name, suggestions) = match kind {
+            Kind::Word => (
+                "Document1",
+                [
+                    "Draft a one-page letter",
+                    "Make all headings consistent",
+                    "Summarise this document",
+                ],
+            ),
+            Kind::Excel => (
+                "Book1",
+                [
+                    "Explain this formula",
+                    "Add a totals row",
+                    "Find numbers that disagree",
+                ],
+            ),
+        };
+        self.chat
+            .update(cx, |chat, cx| chat.set_document(name, suggestions, cx));
+        cx.notify();
+    }
+
+    fn accent(&self) -> u32 {
+        match self.kind {
+            Kind::Word => theme::WORD,
+            Kind::Excel => theme::EXCEL,
+        }
+    }
+
+    fn title_strip(&self, cx: &mut Context<Self>) -> Div {
+        let on_accent = |id: &'static str, name: &str| {
+            div()
+                .id(id)
+                .p_1()
+                .rounded_md()
+                .cursor_pointer()
+                .hover(|s| s.bg(gpui::white().opacity(0.2)))
+                .child(icon(name, 16., theme::SURFACE))
+        };
+        let mode = |id: &'static str, label: &'static str, name: &str, kind: Kind| {
+            div()
+                .id(id)
+                .flex()
+                .items_center()
+                .gap_1()
+                .px_2()
+                .py_0p5()
+                .rounded_md()
+                .cursor_pointer()
+                .when(self.kind == kind, |d| d.bg(gpui::white().opacity(0.25)))
+                .hover(|s| s.bg(gpui::white().opacity(0.2)))
+                .child(icon(name, 14., theme::SURFACE))
+                .child(label)
+        };
+        let word = mode("word", "Word", "file-text", Kind::Word)
+            .on_click(cx.listener(|this, _, _, cx| this.set_kind(Kind::Word, cx)));
+        let excel = mode("excel", "Excel", "sheet", Kind::Excel)
+            .on_click(cx.listener(|this, _, _, cx| this.set_kind(Kind::Excel, cx)));
+        let toggle =
+            on_accent("toggle-chat", "panel-right").on_click(cx.listener(|this, _, window, cx| {
+                this.chat_open = !this.chat_open;
+                if this.chat_open {
+                    window.focus(&this.chat.focus_handle(cx), cx);
+                }
+                cx.notify();
+            }));
+        div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_between()
+            .h(px(40.))
+            .px_3()
+            .bg(rgb(self.accent()))
+            .text_color(rgb(theme::SURFACE))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .child(on_accent("save", "save"))
+                    .child(on_accent("undo", "undo-2"))
+                    .child(on_accent("redo", "redo-2")),
+            )
+            .child(match self.kind {
+                Kind::Word => "Document1",
+                Kind::Excel => "Book1",
+            })
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .child(word)
+                    .child(excel)
+                    .child(div().w_2())
+                    .child(toggle),
+            )
+    }
+
+    fn tabs(&self, cx: &mut Context<Self>) -> Div {
+        let accent = self.accent();
+        div()
+            .flex()
+            .flex_none()
+            .px_2()
+            .bg(rgb(theme::RIBBON))
+            .children(TABS.iter().enumerate().map(|(i, name)| {
+                let name = match (self.kind, *name) {
+                    (Kind::Excel, "Layout") => "Formulas",
+                    (_, name) => name,
+                };
+                let active = i == self.tab;
+                div()
+                    .id(("tab", i))
+                    .px_3()
+                    .pt_1p5()
+                    .pb_1()
+                    .border_b_2()
+                    .border_color(rgb(if active { accent } else { theme::RIBBON }))
+                    .when(active, |d| d.font_weight(FontWeight::SEMIBOLD))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(rgb(theme::HOVER)))
+                    .child(name)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.tab = i;
+                        cx.notify();
+                    }))
+            }))
+    }
+
+    fn ribbon(&self) -> Div {
+        let bar = div()
+            .flex()
+            .flex_none()
+            .h(px(92.))
+            .px_2()
+            .py_1()
+            .bg(rgb(theme::RIBBON))
+            .border_b_1()
+            .border_color(rgb(theme::BORDER))
+            .overflow_hidden();
+        if self.tab != 1 {
+            return bar
+                .items_center()
+                .text_color(rgb(theme::MUTED))
+                .child("Nothing here yet. The Home tab shows the layout.");
+        }
+        let bar = bar.child(clipboard_group()).child(font_group());
+        match self.kind {
+            Kind::Word => bar
+                .child(group(
+                    "Paragraph",
+                    column()
+                        .gap_1()
+                        .child(
+                            div()
+                                .flex()
+                                .gap_0p5()
+                                .child(tool("bullets", "list"))
+                                .child(tool("numbers", "list-ordered")),
+                        )
+                        .child(alignment().child(tool("justify", "align-justify"))),
+                ))
+                .child(group(
+                    "Styles",
+                    div()
+                        .flex()
+                        .gap_1()
+                        .child(style_card("normal", "Normal", 13., theme::TEXT, true))
+                        .child(style_card("h1", "Heading 1", 17., theme::WORD, false))
+                        .child(style_card("h2", "Heading 2", 15., theme::WORD, false))
+                        .child(style_card("title", "Title", 19., theme::TEXT, false)),
+                ))
+                .child(group("Editing", labelled("find", "search", "Find"))),
+            Kind::Excel => bar
+                .child(group("Alignment", alignment()))
+                .child(group(
+                    "Number",
+                    column()
+                        .gap_1()
+                        .child(field("General", 110.))
+                        .child(div().flex().child(tool("percent", "percent"))),
+                ))
+                .child(group("Cells", big("format", "table", "Format")))
+                .child(group(
+                    "Editing",
+                    column()
+                        .gap_0p5()
+                        .child(labelled("sum", "sigma", "AutoSum"))
+                        .child(labelled("find", "search", "Find")),
+                )),
+        }
+    }
+
+    fn page(&self) -> Stateful<Div> {
+        let page = div()
+            .w(px(794.))
+            .min_h(px(1123.))
+            .flex_none()
+            .bg(rgb(theme::SURFACE))
+            .shadow_md()
+            .p(px(96.));
+        div()
+            .id("page-area")
+            .flex_1()
+            .min_w_0()
+            .overflow_scroll()
+            .bg(rgb(theme::CANVAS))
+            .flex()
+            .flex_col()
+            .items_center()
+            .py_5()
+            .child(match &self.document {
+                Some(view) => page.child(view.clone()),
+                None => page
+                    .text_size(px(15.))
+                    .text_color(rgb(theme::MUTED))
+                    .child("Your document goes here. Typing on the page is being built."),
+            })
+    }
+
+    fn sheet(&self, cx: &mut Context<Self>) -> Div {
+        let (row, col) = self.cell;
+        let header = |active: bool| {
+            div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .justify_center()
+                .h(px(22.))
+                .border_r_1()
+                .border_b_1()
+                .border_color(rgb(theme::BORDER))
+                .bg(rgb(if active { 0xcfe8d9 } else { theme::RIBBON }))
+                .text_size(px(12.))
+        };
+        let formula_bar = div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .h(px(30.))
+            .border_b_1()
+            .border_color(rgb(theme::BORDER))
+            .child(
+                div()
+                    .w(px(84.))
+                    .text_center()
+                    .border_r_1()
+                    .border_color(rgb(theme::BORDER))
+                    .child(format!("{}{}", column_name(col), row + 1)),
+            )
+            .child(
+                div()
+                    .px_3()
+                    .italic()
+                    .text_color(rgb(theme::MUTED))
+                    .child("fx"),
+            );
+        let column_headers = div()
+            .flex()
+            .child(header(false).w(px(44.)))
+            .children((0..COLS).map(|c| header(c == col).w(px(84.)).child(column_name(c))));
+        let mut rows = Vec::new();
+        for r in 0..ROWS {
+            let mut line = div()
+                .flex()
+                .child(header(r == row).w(px(44.)).child((r + 1).to_string()));
+            for c in 0..COLS {
+                line = line.child(
+                    div()
+                        .id(("cell", (r * COLS + c) as usize))
+                        .flex_none()
+                        .w(px(84.))
+                        .h(px(22.))
+                        .map(|d| {
+                            if (r, c) == (row, col) {
+                                d.border_2().border_color(rgb(theme::EXCEL))
+                            } else {
+                                d.border_r_1()
+                                    .border_b_1()
+                                    .border_color(rgb(theme::GRID_LINE))
+                            }
+                        })
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.cell = (r, c);
+                            window.focus(&this.focus, cx);
+                            cx.notify();
+                        })),
+                );
+            }
+            rows.push(line);
+        }
+        let sheet_tabs = div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .h(px(28.))
+            .px_3()
+            .gap_2()
+            .bg(rgb(theme::RIBBON))
+            .border_t_1()
+            .border_color(rgb(theme::BORDER))
+            .child(
+                div()
+                    .px_3()
+                    .border_b_2()
+                    .border_color(rgb(theme::EXCEL))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(rgb(theme::EXCEL))
+                    .child("Sheet1"),
+            )
+            .child(icon("plus", 14., theme::MUTED));
+        div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_w_0()
+            .bg(rgb(theme::SURFACE))
+            .child(formula_bar)
+            .child(
+                div()
+                    .id("grid")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_scroll()
+                    .child(column_headers)
+                    .children(rows),
+            )
+            .child(sheet_tabs)
+    }
+
+    fn status(&self) -> Div {
+        div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_between()
+            .h(px(24.))
+            .px_3()
+            .bg(rgb(theme::RIBBON))
+            .border_t_1()
+            .border_color(rgb(theme::BORDER))
+            .text_size(px(12.))
+            .text_color(rgb(theme::MUTED))
+            .child(match self.kind {
+                Kind::Word => "Page 1 of 1",
+                Kind::Excel => "Ready",
+            })
+            .child("100%")
+    }
+}
+
+impl Focusable for Shell {
+    fn focus_handle(&self, _: &gpui::App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
+impl Render for Shell {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let body = div().flex().flex_1().min_h_0();
+        let body = match self.kind {
+            Kind::Word => body.child(self.page()),
+            Kind::Excel => body.child(self.sheet(cx)),
+        };
+        div()
+            .track_focus(&self.focus)
+            .size_full()
+            .flex()
+            .flex_col()
+            .font_family("Segoe UI")
+            .text_size(px(13.))
+            .text_color(rgb(theme::TEXT))
+            .bg(rgb(theme::SURFACE))
+            .child(self.title_strip(cx))
+            .child(self.tabs(cx))
+            .child(self.ribbon())
+            .child(body.when(self.chat_open, |d| d.child(self.chat.clone())))
+            .child(self.status())
+    }
+}
+
+/// `A`, `Z`, `AA` and so on, from a zero-based column number.
+pub fn column_name(mut col: u32) -> String {
+    let mut name = Vec::new();
+    loop {
+        name.push(b'A' + (col % 26) as u8);
+        if col < 26 {
+            break;
+        }
+        col = col / 26 - 1;
+    }
+    name.iter().rev().map(|b| *b as char).collect()
+}
+
+fn column() -> Div {
+    div().flex().flex_col()
+}
+
+fn clipboard_group() -> Div {
+    group(
+        "Clipboard",
+        div()
+            .flex()
+            .gap_1()
+            .child(big("paste", "clipboard-paste", "Paste"))
+            .child(
+                column()
+                    .gap_0p5()
+                    .child(labelled("cut", "scissors", "Cut"))
+                    .child(labelled("copy", "copy", "Copy")),
+            ),
+    )
+}
+
+fn font_group() -> Div {
+    group(
+        "Font",
+        column()
+            .gap_1()
+            .child(
+                div()
+                    .flex()
+                    .gap_1()
+                    .child(field("Carlito", 118.))
+                    .child(field("11", 48.)),
+            )
+            .child(
+                div()
+                    .flex()
+                    .gap_0p5()
+                    .child(tool("bold", "bold"))
+                    .child(tool("italic", "italic"))
+                    .child(tool("underline", "underline"))
+                    .child(tool("strike", "strikethrough"))
+                    .child(tool("highlight", "highlighter"))
+                    .child(tool("color", "type")),
+            ),
+    )
+}
+
+fn alignment() -> Div {
+    div()
+        .flex()
+        .gap_0p5()
+        .child(tool("left", "align-left"))
+        .child(tool("center", "align-center"))
+        .child(tool("right", "align-right"))
+}
+
+fn group(label: &'static str, content: impl IntoElement) -> Div {
+    column()
+        .flex_none()
+        .justify_between()
+        .items_center()
+        .px_3()
+        .border_r_1()
+        .border_color(rgb(theme::BORDER))
+        .child(content)
+        .child(
+            div()
+                .text_size(px(11.))
+                .text_color(rgb(theme::MUTED))
+                .child(label),
+        )
+}
+
+fn button(id: &'static str) -> Stateful<Div> {
+    div()
+        .id(id)
+        .rounded_md()
+        .cursor_pointer()
+        .hover(|s| s.bg(rgb(theme::HOVER)))
+}
+
+fn tool(id: &'static str, name: &str) -> Stateful<Div> {
+    button(id).p_1().child(icon(name, 16., theme::TEXT))
+}
+
+fn labelled(id: &'static str, name: &str, label: &'static str) -> Stateful<Div> {
+    button(id)
+        .flex()
+        .items_center()
+        .gap_1p5()
+        .px_1p5()
+        .py_0p5()
+        .child(icon(name, 14., theme::TEXT))
+        .child(label)
+}
+
+fn big(id: &'static str, name: &str, label: &'static str) -> Stateful<Div> {
+    button(id)
+        .flex()
+        .flex_col()
+        .items_center()
+        .gap_1()
+        .px_2()
+        .py_1()
+        .child(icon(name, 24., theme::TEXT))
+        .child(label)
+}
+
+fn field(value: &'static str, width: f32) -> Div {
+    div()
+        .flex()
+        .items_center()
+        .justify_between()
+        .w(px(width))
+        .px_1p5()
+        .py_0p5()
+        .border_1()
+        .border_color(rgb(theme::BORDER))
+        .rounded_sm()
+        .bg(rgb(theme::SURFACE))
+        .child(value)
+        .child(icon("chevron-down", 12., theme::MUTED))
+}
+
+fn style_card(
+    id: &'static str,
+    label: &'static str,
+    size: f32,
+    color: u32,
+    active: bool,
+) -> Stateful<Div> {
+    div()
+        .id(id)
+        .flex()
+        .items_center()
+        .justify_center()
+        .w(px(92.))
+        .h(px(50.))
+        .rounded_sm()
+        .border_1()
+        .border_color(rgb(if active { theme::WORD } else { theme::BORDER }))
+        .bg(rgb(theme::SURFACE))
+        .cursor_pointer()
+        .hover(|s| s.bg(rgb(theme::HOVER)))
+        .text_size(px(size))
+        .text_color(rgb(color))
+        .child(label)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::column_name;
+
+    #[test]
+    fn column_names_match_excel() {
+        let known = [(0, "A"), (25, "Z"), (26, "AA"), (701, "ZZ"), (702, "AAA")];
+        for (col, name) in known {
+            assert_eq!(column_name(col), name);
+        }
+        assert_eq!(column_name(16_383), "XFD");
+    }
+}

@@ -5,6 +5,12 @@ use std::ops::Range;
 
 pub use ed_render::{FontId, Glyph, PathCmd};
 
+mod fonts;
+mod shaper;
+
+pub use fonts::{CARLITO, FontError, FontStore, NOTO_SANS_DEVANAGARI};
+pub use shaper::TextShaper;
+
 /// The smallest unit the cursor may move over: one grapheme cluster, or
 /// several when the font merged them (a ligature that cannot be split).
 #[derive(Clone, Debug, PartialEq)]
@@ -49,17 +55,34 @@ pub struct FakeShaper;
 impl Shaper for FakeShaper {
     fn shape(&self, text: &str, size: f32) -> ShapedText {
         let advance = size * 0.5;
-        let mut out = ShapedText { ascent: size * 0.8, descent: size * 0.2, ..Default::default() };
+        let mut out = ShapedText {
+            ascent: size * 0.8,
+            descent: size * 0.2,
+            ..Default::default()
+        };
         for (i, (at, ch)) in text.char_indices().enumerate() {
             let x = i as f32 * advance;
-            out.glyphs.push(Glyph { font: FontId(0), id: ch as u32, x, y: 0.0 });
-            out.clusters.push(Cluster { text: at..at + ch.len_utf8(), glyphs: i..i + 1, x, advance });
+            out.glyphs.push(Glyph {
+                font: FontId(0),
+                id: ch as u32,
+                x,
+                y: 0.0,
+            });
+            out.clusters.push(Cluster {
+                text: at..at + ch.len_utf8(),
+                glyphs: i..i + 1,
+                x,
+                advance,
+            });
             out.width = x + advance;
         }
         out
     }
     fn graphemes(&self, text: &str) -> Vec<usize> {
-        text.char_indices().map(|(i, _)| i).chain([text.len()]).collect()
+        text.char_indices()
+            .map(|(i, _)| i)
+            .chain([text.len()])
+            .collect()
     }
     fn line_breaks(&self, text: &str) -> Vec<usize> {
         let mut v: Vec<usize> = text.match_indices(' ').map(|(i, _)| i + 1).collect();

@@ -1,0 +1,632 @@
+//! Multi-line prompt box. Enter sends, Shift+Enter starts a new line.
+
+use std::ops::Range;
+
+use gpui::{
+    App, AvailableSpace, Bounds, ClipboardItem, Context, CursorStyle, Element, ElementId,
+    ElementInputHandler, Entity, EntityInputHandler, EventEmitter, FocusHandle, Focusable,
+    GlobalElementId, InspectorElementId, KeyBinding, LayoutId, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, Pixels, Point, SharedString, Style, TextAlign, TextRun,
+    UTF16Selection, UnderlineStyle, Window, WrappedLine, actions, div, fill, point, prelude::*, px,
+    relative, rgb, rgba, size,
+};
+use unicode_segmentation::UnicodeSegmentation;
+
+use crate::theme;
+
+actions!(
+    prompt,
+    [
+        Backspace,
+        Delete,
+        Left,
+        Right,
+        Up,
+        Down,
+        SelectLeft,
+        SelectRight,
+        SelectAll,
+        Home,
+        End,
+        Paste,
+        Cut,
+        Copy,
+        Submit,
+        NewLine,
+    ]
+);
+
+pub fn bind_keys(cx: &mut App) {
+    let c = Some("Prompt");
+    cx.bind_keys([
+        KeyBinding::new("backspace", Backspace, c),
+        KeyBinding::new("delete", Delete, c),
+        KeyBinding::new("left", Left, c),
+        KeyBinding::new("right", Right, c),
+        KeyBinding::new("up", Up, c),
+        KeyBinding::new("down", Down, c),
+        KeyBinding::new("shift-left", SelectLeft, c),
+        KeyBinding::new("shift-right", SelectRight, c),
+        KeyBinding::new("ctrl-a", SelectAll, c),
+        KeyBinding::new("ctrl-v", Paste, c),
+        KeyBinding::new("ctrl-c", Copy, c),
+        KeyBinding::new("ctrl-x", Cut, c),
+        KeyBinding::new("home", Home, c),
+        KeyBinding::new("end", End, c),
+        KeyBinding::new("enter", Submit, c),
+        KeyBinding::new("shift-enter", NewLine, c),
+    ]);
+}
+
+/// The text the user sent.
+pub struct Submitted(pub String);
+
+pub struct Prompt {
+    focus: FocusHandle,
+    text: String,
+    placeholder: SharedString,
+    selected: Range<usize>,
+    reversed: bool,
+    marked: Option<Range<usize>>,
+    lines: Vec<WrappedLine>,
+    bounds: Option<Bounds<Pixels>>,
+    line_height: Pixels,
+    dragging: bool,
+}
+
+impl EventEmitter<Submitted> for Prompt {}
+
+impl Focusable for Prompt {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
+impl Prompt {
+    pub fn new(placeholder: impl Into<SharedString>, cx: &mut Context<Self>) -> Self {
+        Self {
+            focus: cx.focus_handle(),
+            text: String::new(),
+            placeholder: placeholder.into(),
+            selected: 0..0,
+            reversed: false,
+            marked: None,
+            lines: Vec::new(),
+            bounds: None,
+            line_height: px(20.),
+            dragging: false,
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.text.trim().is_empty()
+    }
+
+    pub fn set_text(&mut self, text: &str, cx: &mut Context<Self>) {
+        self.text = text.to_owned();
+        self.marked = None;
+        self.move_to(self.text.len(), cx);
+    }
+
+    pub fn submit(&mut self, cx: &mut Context<Self>) {
+        if self.is_empty() {
+            return;
+        }
+        let text = std::mem::take(&mut self.text);
+        self.marked = None;
+        self.move_to(0, cx);
+        cx.emit(Submitted(text.trim().to_owned()));
+    }
+
+    fn cursor(&self) -> usize {
+        if self.reversed {
+            self.selected.start
+        } else {
+            self.selected.end
+        }
+    }
+
+    fn move_to(&mut self, at: usize, cx: &mut Context<Self>) {
+        self.selected = at..at;
+        self.reversed = false;
+        cx.notify();
+    }
+
+    fn select_to(&mut self, at: usize, cx: &mut Context<Self>) {
+        if self.reversed {
+            self.selected.start = at;
+        } else {
+            self.selected.end = at;
+        }
+        if self.selected.end < self.selected.start {
+            self.reversed = !self.reversed;
+            self.selected = self.selected.end..self.selected.start;
+        }
+        cx.notify();
+    }
+
+    fn before(&self, at: usize) -> usize {
+        self.text[..at]
+            .grapheme_indices(true)
+            .next_back()
+            .map_or(0, |(i, _)| i)
+    }
+
+    fn after(&self, at: usize) -> usize {
+        self.text[at..]
+            .graphemes(true)
+            .next()
+            .map_or(self.text.len(), |g| at + g.len())
+    }
+
+    fn replace(&mut self, range: Range<usize>, text: &str, cx: &mut Context<Self>) {
+        let text = text.replace("\r\n", "\n").replace('\r', "\n");
+        self.text.replace_range(range.clone(), &text);
+        self.marked = None;
+        self.move_to(range.start + text.len(), cx);
+    }
+
+    /// Position relative to the text's top left corner.
+    fn position(&self, at: usize) -> Point<Pixels> {
+        let (mut start, mut y) = (0, px(0.));
+        for line in &self.lines {
+            if at <= start + line.len() {
+                let p = line
+                    .position_for_index(at - start, self.line_height)
+                    .unwrap_or_default();
+                return point(p.x, p.y + y);
+            }
+            start += line.len() + 1;
+            y += line.size(self.line_height).height;
+        }
+        point(px(0.), px(0.))
+    }
+
+    fn index_at(&self, at: Point<Pixels>) -> usize {
+        let Some(bounds) = self.bounds.filter(|_| !self.text.is_empty()) else {
+            return 0;
+        };
+        let local = at - bounds.origin;
+        if local.y < px(0.) {
+            return 0;
+        }
+        let (mut start, mut y) = (0, px(0.));
+        for line in &self.lines {
+            let height = line.size(self.line_height).height;
+            if local.y < y + height {
+                let p = point(local.x.max(px(0.)), local.y - y);
+                let (Ok(i) | Err(i)) = line.closest_index_for_position(p, self.line_height);
+                return start + i;
+            }
+            start += line.len() + 1;
+            y += height;
+        }
+        self.text.len()
+    }
+
+    fn vertical(&mut self, lines: f32, cx: &mut Context<Self>) {
+        let Some(bounds) = self.bounds else { return };
+        let p = self.position(self.cursor());
+        let at = self.index_at(point(
+            bounds.left() + p.x,
+            bounds.top() + p.y + self.line_height * (lines + 0.5),
+        ));
+        self.move_to(at, cx);
+    }
+
+    fn line_edge(&self, end: bool) -> usize {
+        let at = self.cursor();
+        if end {
+            self.text[at..]
+                .find('\n')
+                .map_or(self.text.len(), |i| at + i)
+        } else {
+            self.text[..at].rfind('\n').map_or(0, |i| i + 1)
+        }
+    }
+
+    fn copy(&self, cx: &mut Context<Self>) {
+        if !self.selected.is_empty() {
+            let text = self.text[self.selected.clone()].to_owned();
+            cx.write_to_clipboard(ClipboardItem::new_string(text));
+        }
+    }
+
+    fn utf8_at(&self, offset: usize) -> usize {
+        let mut units = 0;
+        for (i, c) in self.text.char_indices() {
+            if units >= offset {
+                return i;
+            }
+            units += c.len_utf16();
+        }
+        self.text.len()
+    }
+
+    fn utf16_at(&self, at: usize) -> usize {
+        self.text[..at].encode_utf16().count()
+    }
+
+    fn range_from(&self, r: &Range<usize>) -> Range<usize> {
+        let start = self.utf8_at(r.start);
+        start..self.utf8_at(r.end).max(start)
+    }
+
+    fn range_to(&self, r: &Range<usize>) -> Range<usize> {
+        self.utf16_at(r.start)..self.utf16_at(r.end)
+    }
+
+    fn target(&self, range: Option<Range<usize>>) -> Range<usize> {
+        range
+            .map(|r| self.range_from(&r))
+            .or(self.marked.clone())
+            .unwrap_or(self.selected.clone())
+    }
+}
+
+impl EntityInputHandler for Prompt {
+    fn text_for_range(
+        &mut self,
+        range: Range<usize>,
+        actual: &mut Option<Range<usize>>,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) -> Option<String> {
+        let range = self.range_from(&range);
+        *actual = Some(self.range_to(&range));
+        Some(self.text[range].to_owned())
+    }
+
+    fn selected_text_range(
+        &mut self,
+        _: bool,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) -> Option<UTF16Selection> {
+        Some(UTF16Selection {
+            range: self.range_to(&self.selected),
+            reversed: self.reversed,
+        })
+    }
+
+    fn set_selected_text_range(
+        &mut self,
+        range: Range<usize>,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.selected = self.range_from(&range);
+        self.reversed = false;
+        cx.notify();
+    }
+
+    fn text_length_utf16(&mut self, _: &mut Window, _: &mut Context<Self>) -> Option<usize> {
+        Some(self.utf16_at(self.text.len()))
+    }
+
+    fn marked_text_range(&self, _: &mut Window, _: &mut Context<Self>) -> Option<Range<usize>> {
+        self.marked.as_ref().map(|r| self.range_to(r))
+    }
+
+    fn unmark_text(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        self.marked = None;
+        cx.notify();
+    }
+
+    fn replace_text_in_range(
+        &mut self,
+        range: Option<Range<usize>>,
+        text: &str,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.replace(self.target(range), text, cx);
+    }
+
+    fn replace_and_mark_text_in_range(
+        &mut self,
+        range: Option<Range<usize>>,
+        text: &str,
+        selected: Option<Range<usize>>,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let range = self.target(range);
+        self.text.replace_range(range.clone(), text);
+        let end = range.start + text.len();
+        self.marked = (!text.is_empty()).then_some(range.start..end);
+        let base = self.utf16_at(range.start);
+        self.selected = selected
+            .map(|s| self.range_from(&(base + s.start..base + s.end)))
+            .map_or(end..end, |s| s.start.min(end)..s.end.min(end));
+        self.reversed = false;
+        cx.notify();
+    }
+
+    fn bounds_for_range(
+        &mut self,
+        range: Range<usize>,
+        bounds: Bounds<Pixels>,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) -> Option<Bounds<Pixels>> {
+        let p = self.position(self.range_from(&range).start);
+        Some(Bounds::new(
+            bounds.origin + p,
+            size(px(1.), self.line_height),
+        ))
+    }
+
+    fn selection_bounds_for_range(
+        &mut self,
+        range: Range<usize>,
+        bounds: Bounds<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Vec<Bounds<Pixels>> {
+        self.bounds_for_range(range, bounds, window, cx)
+            .into_iter()
+            .collect()
+    }
+
+    fn character_index_for_point(
+        &mut self,
+        at: Point<Pixels>,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) -> Option<usize> {
+        Some(self.utf16_at(self.index_at(at)))
+    }
+}
+
+impl Render for Prompt {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .id("prompt")
+            .key_context("Prompt")
+            .track_focus(&self.focus)
+            .cursor(CursorStyle::IBeam)
+            .w_full()
+            .min_h(px(44.))
+            .max_h(px(180.))
+            .overflow_y_scroll()
+            .line_height(px(20.))
+            .text_size(px(13.))
+            .on_action(cx.listener(|this, _: &Backspace, _, cx| {
+                if this.selected.is_empty() {
+                    this.selected.start = this.before(this.selected.start);
+                }
+                this.replace(this.selected.clone(), "", cx);
+            }))
+            .on_action(cx.listener(|this, _: &Delete, _, cx| {
+                if this.selected.is_empty() {
+                    this.selected.end = this.after(this.selected.end);
+                }
+                this.replace(this.selected.clone(), "", cx);
+            }))
+            .on_action(cx.listener(|this, _: &Left, _, cx| {
+                let s = &this.selected;
+                let at = if s.is_empty() {
+                    this.before(s.start)
+                } else {
+                    s.start
+                };
+                this.move_to(at, cx);
+            }))
+            .on_action(cx.listener(|this, _: &Right, _, cx| {
+                let s = &this.selected;
+                let at = if s.is_empty() {
+                    this.after(s.end)
+                } else {
+                    s.end
+                };
+                this.move_to(at, cx);
+            }))
+            .on_action(cx.listener(|this, _: &Up, _, cx| this.vertical(-1., cx)))
+            .on_action(cx.listener(|this, _: &Down, _, cx| this.vertical(1., cx)))
+            .on_action(cx.listener(|this, _: &SelectLeft, _, cx| {
+                this.select_to(this.before(this.cursor()), cx)
+            }))
+            .on_action(cx.listener(|this, _: &SelectRight, _, cx| {
+                this.select_to(this.after(this.cursor()), cx)
+            }))
+            .on_action(cx.listener(|this, _: &SelectAll, _, cx| {
+                this.selected = 0..this.text.len();
+                this.reversed = false;
+                cx.notify();
+            }))
+            .on_action(cx.listener(|this, _: &Home, _, cx| this.move_to(this.line_edge(false), cx)))
+            .on_action(cx.listener(|this, _: &End, _, cx| this.move_to(this.line_edge(true), cx)))
+            .on_action(cx.listener(|this, _: &Copy, _, cx| this.copy(cx)))
+            .on_action(cx.listener(|this, _: &Cut, _, cx| {
+                this.copy(cx);
+                this.replace(this.selected.clone(), "", cx);
+            }))
+            .on_action(cx.listener(|this, _: &Paste, _, cx| {
+                if let Some(text) = cx.read_from_clipboard().and_then(|i| i.text()) {
+                    this.replace(this.selected.clone(), &text, cx);
+                }
+            }))
+            .on_action(
+                cx.listener(|this, _: &NewLine, _, cx| {
+                    this.replace(this.selected.clone(), "\n", cx)
+                }),
+            )
+            .on_action(cx.listener(|this, _: &Submit, _, cx| this.submit(cx)))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, e: &MouseDownEvent, window, cx| {
+                    window.focus(&this.focus, cx);
+                    this.dragging = true;
+                    let at = this.index_at(e.position);
+                    if e.modifiers.shift {
+                        this.select_to(at, cx)
+                    } else {
+                        this.move_to(at, cx)
+                    }
+                }),
+            )
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _: &MouseUpEvent, _, _| this.dragging = false),
+            )
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|this, _: &MouseUpEvent, _, _| this.dragging = false),
+            )
+            .on_mouse_move(cx.listener(|this, e: &MouseMoveEvent, _, cx| {
+                if this.dragging {
+                    this.select_to(this.index_at(e.position), cx);
+                }
+            }))
+            .child(PromptText(cx.entity()))
+    }
+}
+
+struct PromptText(Entity<Prompt>);
+
+impl PromptText {
+    fn shape(prompt: &Prompt, width: Option<Pixels>, window: &mut Window) -> Vec<WrappedLine> {
+        let style = window.text_style();
+        let empty = prompt.text.is_empty();
+        let text: SharedString = if empty {
+            prompt.placeholder.clone()
+        } else {
+            prompt.text.clone().into()
+        };
+        let run = |len: usize, marked: bool| TextRun {
+            len,
+            font: style.font(),
+            color: if empty {
+                rgb(theme::MUTED).into()
+            } else {
+                style.color
+            },
+            background_color: None,
+            underline: marked.then(|| UnderlineStyle {
+                thickness: px(1.),
+                ..Default::default()
+            }),
+            strikethrough: None,
+        };
+        let marked = prompt.marked.clone().unwrap_or(0..0);
+        let runs = [
+            run(marked.start, false),
+            run(marked.len(), true),
+            run(text.len() - marked.end, false),
+        ];
+        let font_size = style.font_size.to_pixels(window.rem_size());
+        window
+            .text_system()
+            .shape_text(text, font_size, &runs, width, None)
+            .map(|lines| lines.into_vec())
+            .unwrap_or_default()
+    }
+}
+
+impl Element for PromptText {
+    type RequestLayoutState = ();
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static core::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        window: &mut Window,
+        _: &mut App,
+    ) -> (LayoutId, ()) {
+        let mut style = Style::default();
+        style.size.width = relative(1.).into();
+        let prompt = self.0.clone();
+        let layout = window.request_measured_layout(style, move |known, available, window, cx| {
+            let width = known.width.or(match available.width {
+                AvailableSpace::Definite(w) => Some(w),
+                _ => None,
+            });
+            let line_height = window.line_height();
+            let lines = prompt.update(cx, |p, _| Self::shape(p, width, window));
+            let height = lines
+                .iter()
+                .fold(px(0.), |h, l| h + l.size(line_height).height)
+                .max(line_height);
+            size(width.unwrap_or(px(0.)), height)
+        });
+        (layout, ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        _: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let line_height = window.line_height();
+        self.0.update(cx, |p, _| {
+            p.lines = Self::shape(p, Some(bounds.size.width), window);
+            p.bounds = Some(bounds);
+            p.line_height = line_height;
+        });
+    }
+
+    fn paint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        _: &mut (),
+        _: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let focus = self.0.read(cx).focus.clone();
+        window.handle_input(&focus, ElementInputHandler::new(bounds, self.0.clone()), cx);
+
+        let prompt = self.0.read(cx);
+        let line_height = prompt.line_height;
+        let selected = prompt.selected.clone();
+        let cursor = prompt.position(prompt.cursor());
+        if !selected.is_empty() {
+            let (a, b) = (
+                prompt.position(selected.start),
+                prompt.position(selected.end),
+            );
+            let mut y = a.y;
+            while y <= b.y {
+                let left = if y == a.y { a.x } else { px(0.) };
+                let right = if y == b.y { b.x } else { bounds.size.width };
+                window.paint_quad(fill(
+                    Bounds::from_corners(
+                        bounds.origin + point(left, y),
+                        bounds.origin + point(right, y + line_height),
+                    ),
+                    rgba(0x0078d440),
+                ));
+                y += line_height;
+            }
+        }
+        let lines = self.0.update(cx, |p, _| std::mem::take(&mut p.lines));
+        let mut origin = bounds.origin;
+        for line in &lines {
+            let _ = line.paint(origin, line_height, TextAlign::Left, None, window, cx);
+            origin.y += line.size(line_height).height;
+        }
+        self.0.update(cx, |p, _| p.lines = lines);
+        if focus.is_focused(window) && selected.is_empty() {
+            window.paint_quad(fill(
+                Bounds::new(bounds.origin + cursor, size(px(1.5), line_height)),
+                rgb(theme::TEXT),
+            ));
+        }
+    }
+}
