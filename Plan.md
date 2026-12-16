@@ -1,7 +1,7 @@
 # AI-Assisted Office Editor: Project Context
 
 Last updated: 2026-12-16
-Status: planning, no code written yet
+Status: spike in progress
 
 ## 1. Goal
 
@@ -23,6 +23,9 @@ Build an AI-assisted editor for Word (.docx), Excel (.xlsx) and PDF files.
 | Iced | Replaced by GPUI as the pure-Rust option | Set aside |
 | egui | Considered and set aside: fine for chrome, weak for document-grade text and input | Rejected as primary |
 | Languages | English and Devanagari (Nepali keyboard) from Tier 1; interface in English | Decided |
+| Start page | Opens on "What do you want to work on?" with a prompt box, new document, new spreadsheet and recent files | Decided |
+| Look | Word and Excel style ribbon; AI chat in a side panel like Visual Studio Code | Decided |
+| App data | SQLite: chats, settings, recent files, autosave. Documents stay normal files; API keys stay in the credential store. | Decided |
 | VBA macros | Skip. The AI agent replaces them. | Decided |
 | AI provider | OpenRouter: external endpoint, reached with an API key | Decided |
 | How the AI edits | Tool calling: the model requests actions, our engine carries them out | Decided |
@@ -90,10 +93,12 @@ engine never measures text with whatever the system happens to have.
 - `layout`: line breaking, pagination, tables
 - `render`: display list generation
 - `ai-tools`: tool schemas and operation mapping
+- `ui`: start page, ribbon, sheet grid and chat panel (GPUI)
+- `store`: app data in SQLite
 - `ai-client`: OpenRouter requests, streaming, tool loop
 - `app`: GPUI shell (windows, chrome, files, printing, settings, API keys)
 
-Only `app` depends on GPUI. If the shell ever changes, the engine crates do
+Only `app` and `ui` depend on GPUI. If the shell ever changes, the engine crates do
 not.
 
 ### UI design (GPUI)
