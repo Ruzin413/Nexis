@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc f3a582aa705d1dbc42b1e94a572bba182bea841ffe0f488a2cdc1652fcd776a1 # shrinks to initial = [Number(0), Number(0), Number(0), Number(0), Number(0), Number(0), Number(0), Number(0), Number(0), Number(0), Number(0), Number(0), Formula("B5+A1"), Number(0), Number(0), Number(0), Number(0), Number(0), Number(0), Number(0), Formula("IF(A1>0,A3,A4*2)"), Number(0), Number(0), Number(0)], edits = [("B5", Number(-1)), ("A3", Formula("SUM(A:A)+A1"))]
