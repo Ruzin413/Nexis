@@ -1122,9 +1122,13 @@ dependencies = [
 name = "ed-ai-tools"
 version = "0.0.1"
 dependencies = [
+ "ed-ai-client",
+ "ed-formula",
  "ed-model",
+ "proptest",
  "serde",
  "serde_json",
+ "thiserror",
 ]
 
 [[package]]
