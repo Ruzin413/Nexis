@@ -1,0 +1,15 @@
+[package]
+name = "ed-slides"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+ed-model.workspace = true
+ed-render.workspace = true
+ed-text.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+ed-pptx.workspace = true
+proptest.workspace = true
