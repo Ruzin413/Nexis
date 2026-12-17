@@ -25,11 +25,11 @@ use ed_text::Shaper;
 use ed_ui::actions::{Bold, Copy, Cut, Italic, Paste, Redo, Undo};
 use ed_ui::{EditState, FormatCommand, FormatState, ParaAlign, SlideCommand};
 use gpui::{
-    App, Bounds, ClipboardItem, ContentMask, Context, Div, Element, ElementId,
-    ElementInputHandler, Entity, EntityInputHandler, FocusHandle, Focusable, GlobalElementId,
-    InspectorElementId, KeyBinding, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, PathPromptOptions, Pixels, ScrollEvent, Style, UTF16Selection, Window, actions,
-    div, point, prelude::*, px as gpx, relative, size,
+    App, Bounds, ClipboardItem, ContentMask, Context, Div, Element, ElementId, ElementInputHandler,
+    Entity, EntityInputHandler, FocusHandle, Focusable, GlobalElementId, InspectorElementId,
+    KeyBinding, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    PathPromptOptions, Pixels, ScrollEvent, Style, UTF16Selection, Window, actions, div, point,
+    prelude::*, px as gpx, relative, size,
 };
 
 use crate::paint::Painter;
@@ -196,7 +196,12 @@ impl Geometry {
             height,
             thumb_scale,
             thumb_h: slide_h * thumb_scale,
-            slide: Rect::new(STRIP + ((width - STRIP) - w) / 2.0, (height - h) / 2.0, w, h),
+            slide: Rect::new(
+                STRIP + ((width - STRIP) - w) / 2.0,
+                (height - h) / 2.0,
+                w,
+                h,
+            ),
             scale,
         }
     }
@@ -237,7 +242,7 @@ impl Geometry {
     }
 
     /// From element pixels to slide pixels.
-    pub fn to_slide(&self, p: Point) -> Point {
+    pub fn to_slide(self, p: Point) -> Point {
         Point::new(
             (p.x - self.slide.x) / self.scale,
             (p.y - self.slide.y) / self.scale,
@@ -245,7 +250,7 @@ impl Geometry {
     }
 
     /// From slide pixels to element pixels.
-    pub fn from_slide(&self) -> Scale {
+    pub fn to_element(self) -> Scale {
         Scale {
             s: self.scale,
             dx: self.slide.x,
@@ -500,7 +505,7 @@ impl SlidesView {
                     let detail = format!(
                         "{name} is not a picture Nexis can place. PNG, JPEG, GIF and BMP files work."
                     );
-                    let _ = window.prompt(
+                    let _answer = window.prompt(
                         gpui::PromptLevel::Info,
                         "The picture could not be inserted",
                         Some(&detail),
@@ -803,7 +808,13 @@ impl SlidesView {
     }
 
     fn show_from_start(&mut self, _: &ShowFromStart, w: &mut Window, cx: &mut Context<Self>) {
-        self.command(SlideCommand::Show { from_current: false }, w, cx);
+        self.command(
+            SlideCommand::Show {
+                from_current: false,
+            },
+            w,
+            cx,
+        );
     }
 
     fn show_from_current(&mut self, _: &ShowFromCurrent, w: &mut Window, cx: &mut Context<Self>) {
@@ -1243,12 +1254,16 @@ impl SlidesView {
             while self.wheel >= WHEEL_STEP {
                 self.wheel -= WHEEL_STEP;
                 let i = self.editor.current() + 1;
-                self.editor.go_to(i);
+                if i < self.editor.slide_count() {
+                    self.editor.go_to(i);
+                }
             }
             while self.wheel <= -WHEEL_STEP {
                 self.wheel += WHEEL_STEP;
                 let i = self.editor.current().saturating_sub(1);
-                self.editor.go_to(i);
+                if i != self.editor.current() {
+                    self.editor.go_to(i);
+                }
             }
             window.notify_text_input_changed(&self.focus);
         }
@@ -1392,7 +1407,7 @@ impl SlidesView {
         let Some(scene) = self.editor.scene(self.editor.current()) else {
             return;
         };
-        let to = g.from_slide();
+        let to = g.to_element();
         let width = 1.0 / g.scale;
         for id in &ids {
             let Some(b) = scene.shape(*id) else { continue };
@@ -1426,7 +1441,7 @@ impl SlidesView {
 
     /// Ghosts and guides while dragging, and the box being drawn.
     fn press_marks(&mut self, g: &Geometry, items: &mut Vec<Item>) {
-        let to = g.from_slide();
+        let to = g.to_element();
         let width = 1.0 / g.scale;
         let ghost = |t: Transform| {
             let f = Rect::new(px(t.x), px(t.y), px(t.width), px(t.height));
@@ -1508,7 +1523,7 @@ impl SlidesView {
     /// Slide pixels to window coordinates.
     fn window_rect(&self, r: Rect) -> Option<Bounds<Pixels>> {
         let g = self.geometry?;
-        let s = g.from_slide().rect(r);
+        let s = g.to_element().rect(r);
         Some(Bounds::new(
             point(self.origin.x + gpx(s.x), self.origin.y + gpx(s.y)),
             size(gpx(s.w), gpx(s.h)),
@@ -1518,7 +1533,12 @@ impl SlidesView {
 
 /// The box between two corners.
 fn span(a: Point, b: Point) -> Rect {
-    Rect::new(a.x.min(b.x), a.y.min(b.y), (b.x - a.x).abs(), (b.y - a.y).abs())
+    Rect::new(
+        a.x.min(b.x),
+        a.y.min(b.y),
+        (b.x - a.x).abs(),
+        (b.y - a.y).abs(),
+    )
 }
 
 /// The table cell at `q` (slide pixels, unturned).
@@ -1848,7 +1868,7 @@ mod tests {
         assert!((g.slide.y - 28.0).abs() < 1e-3);
         // Element and slide pixels map back and forth.
         let p = Point::new(400.0, 100.0);
-        let back = g.from_slide().point(g.to_slide(p));
+        let back = g.to_element().point(g.to_slide(p));
         assert!((back.x - p.x).abs() < 1e-3 && (back.y - p.y).abs() < 1e-3);
     }
 

@@ -49,7 +49,13 @@ pub enum NewShape {
 
 /// Where a shape's grips are, slide pixels: the unturned box's edges and
 /// corners turned with the shape, and the rotation grip above the top.
-pub fn handles(frame: Rect, degrees: f32, flip_h: bool, flip_v: bool, line: bool) -> Vec<(Handle, Point)> {
+pub fn handles(
+    frame: Rect,
+    degrees: f32,
+    flip_h: bool,
+    flip_v: bool,
+    line: bool,
+) -> Vec<(Handle, Point)> {
     let c = Point::new(frame.x + frame.w / 2.0, frame.y + frame.h / 2.0);
     let turn = Affine::rotation(c, degrees, flip_h, flip_v);
     let (x0, y0, x1, y1) = (frame.x, frame.y, frame.x + frame.w, frame.y + frame.h);
@@ -181,10 +187,7 @@ fn move_line_end(t: Transform, handle: Handle, dx: f32, dy: f32) -> Transform {
 /// The rotation that points the rotation grip of `t` at `p` (slide
 /// pixels), in 60,000ths of a degree; `snap` (Shift) rounds to 15°.
 pub fn rotation_towards(t: Transform, p: Point, snap: bool) -> i32 {
-    let c = Point::new(
-        px(t.x) + px(t.width) / 2.0,
-        px(t.y) + px(t.height) / 2.0,
-    );
+    let c = Point::new(px(t.x) + px(t.width) / 2.0, px(t.y) + px(t.height) / 2.0);
     // Straight up is 0°, clockwise.
     let mut deg = (p.x - c.x).atan2(c.y - p.y).to_degrees();
     if snap {
@@ -359,12 +362,12 @@ impl<S: Shaper> SlideEditor<S> {
 
     /// Where a shape of the current slide is, inherited or its own.
     pub fn transform_of(&self, id: ShapeId) -> Option<Transform> {
-        self.deck
-            .pres
-            .shape_transform(self.deck.view.slide?, id)
+        self.deck.pres.shape_transform(self.deck.view.slide?, id)
     }
 
-    fn keep_selection(&self) -> impl FnOnce(&ed_model::slides::Presentation, &View) -> View + use<S> {
+    fn keep_selection(
+        &self,
+    ) -> impl FnOnce(&ed_model::slides::Presentation, &View) -> View + use<S> {
         |_, v| v.clone()
     }
 
@@ -374,6 +377,12 @@ impl<S: Shaper> SlideEditor<S> {
         let Some(slide) = self.deck.view.slide else {
             return Ok(());
         };
+        if dx == 0 && dy == 0 {
+            if !nudge {
+                self.history.end_merge();
+            }
+            return Ok(());
+        }
         let mut ops = Vec::new();
         for id in self.deck.view.shapes.clone() {
             if let Some(t) = self.transform_of(id) {
@@ -391,12 +400,7 @@ impl<S: Shaper> SlideEditor<S> {
         if !nudge {
             self.history.end_merge();
         }
-        let r = self.edit(
-            "Move",
-            nudge.then_some(NUDGE),
-            ops,
-            self.keep_selection(),
-        );
+        let r = self.edit("Move", nudge.then_some(NUDGE), ops, self.keep_selection());
         if !nudge {
             self.history.end_merge();
         }
@@ -482,7 +486,11 @@ impl<S: Shaper> SlideEditor<S> {
                 .collect()
         };
         self.history.end_merge();
-        let label = if front { "Bring to front" } else { "Send to back" };
+        let label = if front {
+            "Bring to front"
+        } else {
+            "Send to back"
+        };
         self.edit(label, None, ops, self.keep_selection())
     }
 
@@ -797,7 +805,13 @@ mod tests {
     fn edges_and_corners_resize_from_the_opposite_side() {
         let r = resize(t(100.0, 100.0, 200.0, 100.0), Handle::E, 50.0, 30.0, false);
         assert_eq!(r, t(100.0, 100.0, 250.0, 100.0));
-        let r = resize(t(100.0, 100.0, 200.0, 100.0), Handle::NW, -20.0, -10.0, false);
+        let r = resize(
+            t(100.0, 100.0, 200.0, 100.0),
+            Handle::NW,
+            -20.0,
+            -10.0,
+            false,
+        );
         assert_eq!(r, t(80.0, 90.0, 220.0, 110.0));
         // Shift keeps 2:1 at a corner.
         let r = resize(t(100.0, 100.0, 200.0, 100.0), Handle::SE, 100.0, 10.0, true);
@@ -820,7 +834,10 @@ mod tests {
         let r = resize(tr, Handle::E, 0.0, 40.0, false);
         assert!(near(r.width, emu(240.0)) && near(r.height, emu(100.0)));
         let (cx, cy) = (px(r.x) + px(r.width) / 2.0, px(r.y) + px(r.height) / 2.0);
-        assert!((cx - 200.0).abs() < 0.01 && (cy - 170.0).abs() < 0.01, "{cx} {cy}");
+        assert!(
+            (cx - 200.0).abs() < 0.01 && (cy - 170.0).abs() < 0.01,
+            "{cx} {cy}"
+        );
     }
 
     #[test]
@@ -829,15 +846,24 @@ mod tests {
         let r = resize(line, Handle::End, -150.0, 0.0, false);
         // The start stays at (0, 0); the end is now at (-50, 50).
         assert_eq!((r.x, r.y), (emu(-50.0), 0));
-        assert_eq!((r.width, r.height, r.flip_h, r.flip_v), (emu(50.0), emu(50.0), true, false));
+        assert_eq!(
+            (r.width, r.height, r.flip_h, r.flip_v),
+            (emu(50.0), emu(50.0), true, false)
+        );
     }
 
     #[test]
     fn rotation_follows_the_grip_and_snaps_with_shift() {
         let tr = t(0.0, 0.0, 100.0, 100.0);
         assert_eq!(rotation_towards(tr, Point::new(50.0, -100.0), false), 0);
-        assert_eq!(rotation_towards(tr, Point::new(150.0, 50.0), false), 90 * 60_000);
-        assert_eq!(rotation_towards(tr, Point::new(50.0, 200.0), false), 180 * 60_000);
+        assert_eq!(
+            rotation_towards(tr, Point::new(150.0, 50.0), false),
+            90 * 60_000
+        );
+        assert_eq!(
+            rotation_towards(tr, Point::new(50.0, 200.0), false),
+            180 * 60_000
+        );
         let r = rotation_towards(tr, Point::new(150.0, 40.0), true);
         assert_eq!(r, 90 * 60_000);
     }
@@ -846,17 +872,41 @@ mod tests {
     fn moving_boxes_snap_to_the_centre_and_to_edges() {
         let slide = (1280.0, 720.0);
         // A 100-wide box whose centre lands 3 px right of the slide's.
-        let (dx, dy, guides) = snap(Rect::new(0.0, 0.0, 100.0, 50.0), 593.0, 300.0, &[], slide, 5.0);
+        let (dx, dy, guides) = snap(
+            Rect::new(0.0, 0.0, 100.0, 50.0),
+            593.0,
+            300.0,
+            &[],
+            slide,
+            5.0,
+        );
         assert_eq!(dx, 590.0);
         assert_eq!(dy, 300.0);
-        assert_eq!(guides, vec![(Point::new(640.0, 0.0), Point::new(640.0, 720.0))]);
+        assert_eq!(
+            guides,
+            vec![(Point::new(640.0, 0.0), Point::new(640.0, 720.0))]
+        );
         // Its top lines up with another box's top.
         let other = Rect::new(900.0, 202.0, 50.0, 50.0);
-        let (_, dy, guides) = snap(Rect::new(0.0, 0.0, 100.0, 50.0), 10.0, 200.0, &[other], slide, 5.0);
+        let (_, dy, guides) = snap(
+            Rect::new(0.0, 0.0, 100.0, 50.0),
+            10.0,
+            200.0,
+            &[other],
+            slide,
+            5.0,
+        );
         assert_eq!(dy, 202.0);
         assert_eq!(guides.len(), 1);
         // Too far: nothing snaps.
-        let (dx, dy, guides) = snap(Rect::new(0.0, 0.0, 10.0, 10.0), 100.0, 100.0, &[], slide, 5.0);
+        let (dx, dy, guides) = snap(
+            Rect::new(0.0, 0.0, 10.0, 10.0),
+            100.0,
+            100.0,
+            &[],
+            slide,
+            5.0,
+        );
         assert_eq!((dx, dy, guides.len()), (100.0, 100.0, 0));
     }
 

@@ -234,6 +234,7 @@ impl<S: Shaper> SlideEditor<S> {
             let to = if m == Motion::Left { a } else { b };
             self.set_text_selection(to, to);
             self.goal_x = None;
+            self.history.end_merge();
             return;
         }
         let tb = self.text_box(head.loc);
@@ -254,7 +255,8 @@ impl<S: Shaper> SlideEditor<S> {
         match m {
             Motion::Left => {
                 if at.offset > 0 {
-                    let prev = layout.map_or_else(|| prev_char(&text, at.offset), |l| l.prev_stop(at.offset));
+                    let prev = layout
+                        .map_or_else(|| prev_char(&text, at.offset), |l| l.prev_stop(at.offset));
                     loc.at(at.para, prev)
                 } else if at.para > 0 {
                     loc.at(at.para - 1, self.para_text(loc, at.para - 1).len())
@@ -264,7 +266,8 @@ impl<S: Shaper> SlideEditor<S> {
             }
             Motion::Right => {
                 if at.offset < text.len() {
-                    let next = layout.map_or_else(|| next_char(&text, at.offset), |l| l.next_stop(at.offset));
+                    let next = layout
+                        .map_or_else(|| next_char(&text, at.offset), |l| l.next_stop(at.offset));
                     loc.at(at.para, next)
                 } else if at.para < last {
                     loc.at(at.para + 1, 0)
@@ -286,7 +289,14 @@ impl<S: Shaper> SlideEditor<S> {
             }
             Motion::LineStart | Motion::LineEnd => {
                 let Some(l) = layout else {
-                    return loc.at(at.para, if m == Motion::LineStart { 0 } else { text.len() });
+                    return loc.at(
+                        at.para,
+                        if m == Motion::LineStart {
+                            0
+                        } else {
+                            text.len()
+                        },
+                    );
                 };
                 let k = l.line_index(at.offset, false);
                 if m == Motion::LineStart {
@@ -395,17 +405,23 @@ impl<S: Shaper> SlideEditor<S> {
         ops
     }
 
+    /// Gives a shape without a text body an empty one before text is
+    /// inserted into it.
+    fn ensure_text(&self, loc: TextLoc, ops: &mut Vec<SlideOp>) {
+        if self.deck.pres.text(loc).is_none() {
+            ops.push(SlideOp::SetText {
+                loc,
+                body: Some(Box::new(TextBody::default())),
+            });
+        }
+    }
+
     /// Operations replacing `a..b` with `text` (paragraphs split at line
     /// ends), and where the caret ends.
     fn replace_ops(&self, a: TextPos, b: TextPos, text: &str) -> (Vec<SlideOp>, TextPos) {
         let format = self.typing_format(a);
         let mut ops = Vec::new();
-        if self.deck.pres.text(a.loc).is_none() {
-            ops.push(SlideOp::SetText {
-                loc: a.loc,
-                body: Some(Box::new(TextBody::default())),
-            });
-        }
+        self.ensure_text(a.loc, &mut ops);
         ops.extend(self.delete_ops(a, b));
         let mut caret = a;
         for (i, piece) in text.split('\n').enumerate() {
@@ -477,9 +493,14 @@ impl<S: Shaper> SlideEditor<S> {
         let Some(clip) = clip.filter(|c| !c.paras.is_empty()) else {
             let text = clean(text);
             let (ops, caret) = self.replace_ops(a, b, &text);
-            return self.apply_text("Paste", None, ops, caret, caret);
+            let r = self.apply_text("Paste", None, ops, caret, caret);
+            self.pending.clear();
+            self.composition = None;
+            return r;
         };
-        let mut ops = self.delete_ops(a, b);
+        let mut ops = Vec::new();
+        self.ensure_text(a.loc, &mut ops);
+        ops.extend(self.delete_ops(a, b));
         let mut caret = a;
         for (i, piece) in clip.paras.iter().enumerate() {
             if i > 0 {
@@ -497,7 +518,10 @@ impl<S: Shaper> SlideEditor<S> {
                 caret.offset += piece.text.len();
             }
         }
-        self.apply_text("Paste", None, ops, caret, caret)
+        let r = self.apply_text("Paste", None, ops, caret, caret);
+        self.pending.clear();
+        self.composition = None;
+        r
     }
 
     /// The selection with its formatting, for copying.
@@ -511,7 +535,11 @@ impl<S: Shaper> SlideEditor<S> {
         for p in a.para..=b.para {
             let para = body.paragraphs.get(p)?;
             let s = if p == a.para { a.offset } else { 0 };
-            let e = if p == b.para { b.offset } else { para.text.len() };
+            let e = if p == b.para {
+                b.offset
+            } else {
+                para.text.len()
+            };
             paras.push(SlidePara {
                 text: para.text.slice(s..e),
                 format: SlideParaFormat {
@@ -548,15 +576,17 @@ impl<S: Shaper> SlideEditor<S> {
         if a.offset > 0 {
             let text = self.para_text(loc, a.para).to_string();
             let tb = self.text_box(loc);
-            let prev = tb
-                .as_ref()
-                .and_then(|t| t.paras.get(a.para))
-                .map_or_else(|| prev_char(&text, a.offset), |p| p.layout.prev_stop(a.offset));
+            let prev = tb.as_ref().and_then(|t| t.paras.get(a.para)).map_or_else(
+                || prev_char(&text, a.offset),
+                |p| p.layout.prev_stop(a.offset),
+            );
             let cluster = &text[prev..a.offset];
             // In Devanagari, Backspace takes back the last sign typed, as
             // on the Word page.
             let from = match cluster.chars().next_back() {
-                Some(last) if cluster.chars().nth(1).is_some() && cluster.chars().any(is_devanagari) => {
+                Some(last)
+                    if cluster.chars().nth(1).is_some() && cluster.chars().any(is_devanagari) =>
+                {
                     a.offset - last.len_utf8()
                 }
                 _ => prev,
@@ -589,10 +619,10 @@ impl<S: Shaper> SlideEditor<S> {
         let text = self.para_text(loc, a.para).to_string();
         if a.offset < text.len() {
             let tb = self.text_box(loc);
-            let next = tb
-                .as_ref()
-                .and_then(|t| t.paras.get(a.para))
-                .map_or_else(|| next_char(&text, a.offset), |p| p.layout.next_stop(a.offset));
+            let next = tb.as_ref().and_then(|t| t.paras.get(a.para)).map_or_else(
+                || next_char(&text, a.offset),
+                |p| p.layout.next_stop(a.offset),
+            );
             let ops = vec![SlideOp::DeleteText {
                 at: a,
                 len: next - a.offset,
@@ -622,13 +652,18 @@ impl<S: Shaper> SlideEditor<S> {
         };
         self.history.end_merge();
         let format = self.typing_format(a);
-        let mut ops = self.delete_ops(a, b);
+        let mut ops = Vec::new();
+        self.ensure_text(a.loc, &mut ops);
+        ops.extend(self.delete_ops(a, b));
         ops.push(SlideOp::InsertText {
             at: a,
             text: RichText::plain("\n", format),
         });
         let caret = a.loc.at(a.para, a.offset + 1);
-        self.apply_text("Line break", None, ops, caret, caret)
+        let r = self.apply_text("Line break", None, ops, caret, caret);
+        self.pending.clear();
+        self.composition = None;
+        r
     }
 
     /// Tab: a list level deeper at the start of a paragraph or over
@@ -666,7 +701,14 @@ impl<S: Shaper> SlideEditor<S> {
             }
         }
         self.history.end_merge();
-        self.edit_keeping_view(if by > 0 { "Increase level" } else { "Decrease level" }, ops)
+        self.edit_keeping_view(
+            if by > 0 {
+                "Increase level"
+            } else {
+                "Decrease level"
+            },
+            ops,
+        )
     }
 
     fn edit_keeping_view(&mut self, label: &str, ops: Vec<SlideOp>) -> Result<(), SlideError> {
@@ -843,7 +885,10 @@ impl<S: Shaper> SlideEditor<S> {
 
     pub fn toggle_bold(&mut self) -> Result<(), SlideError> {
         let on = !self.text_state().bold;
-        self.format_chars("Bold", vec![CharProp::Bold(Some(on)), CharProp::BoldCs(Some(on))])
+        self.format_chars(
+            "Bold",
+            vec![CharProp::Bold(Some(on)), CharProp::BoldCs(Some(on))],
+        )
     }
 
     pub fn toggle_italic(&mut self) -> Result<(), SlideError> {
@@ -973,10 +1018,7 @@ impl<S: Shaper> SlideEditor<S> {
     pub fn selection_utf16(&self) -> Option<(Range<usize>, bool)> {
         let (anchor, head) = self.deck.view.text?;
         let (a, b) = order(anchor, head);
-        Some((
-            self.to_utf16(a)..self.to_utf16(b),
-            head == a && a != b,
-        ))
+        Some((self.to_utf16(a)..self.to_utf16(b), head == a && a != b))
     }
 
     pub fn composition_utf16(&self) -> Option<Range<usize>> {
@@ -985,12 +1027,19 @@ impl<S: Shaper> SlideEditor<S> {
         Some(self.to_utf16(loc.at(p, r.start))..self.to_utf16(loc.at(p, r.end)))
     }
 
-    pub fn replace_utf16(&mut self, range: Option<Range<usize>>, text: &str) -> Result<(), SlideError> {
+    pub fn replace_utf16(
+        &mut self,
+        range: Option<Range<usize>>,
+        text: &str,
+    ) -> Result<(), SlideError> {
         let Some(loc) = self.editing_text() else {
             return Ok(());
         };
         if let Some(r) = range {
-            let (a, b) = (self.pos_at_utf16(loc, r.start), self.pos_at_utf16(loc, r.end));
+            let (a, b) = (
+                self.pos_at_utf16(loc, r.start),
+                self.pos_at_utf16(loc, r.end),
+            );
             self.set_text_selection(a, b);
         } else if let Some((p, r)) = self.composition.clone() {
             self.set_text_selection(loc.at(p, r.start), loc.at(p, r.end));
@@ -1011,7 +1060,10 @@ impl<S: Shaper> SlideEditor<S> {
         };
         let composing = self.composition.clone();
         if let Some(r) = range {
-            let (a, b) = (self.pos_at_utf16(loc, r.start), self.pos_at_utf16(loc, r.end));
+            let (a, b) = (
+                self.pos_at_utf16(loc, r.start),
+                self.pos_at_utf16(loc, r.end),
+            );
             self.set_text_selection(a, b);
         } else if let Some((p, r)) = &composing {
             self.set_text_selection(loc.at(*p, r.start), loc.at(*p, r.end));
@@ -1206,7 +1258,10 @@ fn word_left(text: &str, at: usize) -> usize {
 /// The start of the next word after `at`, past the spaces after this one.
 fn word_right(text: &str, at: usize) -> usize {
     let mut i = at;
-    let mut chars = text[at..].char_indices().map(|(j, c)| (at + j, c)).peekable();
+    let mut chars = text[at..]
+        .char_indices()
+        .map(|(j, c)| (at + j, c))
+        .peekable();
     while let Some((j, c)) = chars.peek().copied() {
         if !is_word(c) {
             break;

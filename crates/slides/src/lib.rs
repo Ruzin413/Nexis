@@ -23,8 +23,8 @@ mod tests;
 
 pub use editor::{Deck, DeckOp, SlideEditor, View};
 pub use scene::{BoxKind, Renderer, ShapeBox, SlideScene, background_rgb, prompt_text};
-pub use text::{EMU_PER_PX, TextBox, px};
 pub use shapes::{Handle, NewShape};
+pub use text::{EMU_PER_PX, TextBox, px};
 pub use textedit::{TextClip, TextState};
 
 /// Fonts asked for and how they were matched.

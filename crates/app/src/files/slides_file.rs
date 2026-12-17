@@ -437,6 +437,69 @@ mod tests {
     }
 
     #[test]
+    fn a_presentation_made_with_the_editor_saves_and_reopens() {
+        use ed_render::Rect;
+        use ed_slides::NewShape;
+        let dir = TestDir::new("slides-round-trip");
+        let path = dir.path().join("made with editor.pptx");
+        let (pres, mut link) = blank();
+        let mut e = SlideEditor::new(FakeShaper, pres);
+        let layout = e.layouts()[1].0;
+        e.add_slide(layout).unwrap();
+        assert_eq!(e.slide_count(), 2);
+        let s = slide(&e, 1);
+        // A text box typed with English and Devanagari.
+        let tb = e
+            .insert_shape(NewShape::TextBox, Rect::new(60.0, 40.0, 300.0, 80.0))
+            .unwrap();
+        e.type_text("Hello नमस्ते").unwrap();
+        e.end_text();
+        // An ellipse with text, moved ten pixels right and five up.
+        let ellipse = e
+            .insert_shape(NewShape::Ellipse, Rect::new(100.0, 100.0, 96.0, 48.0))
+            .unwrap();
+        e.edit_text_at(TextLoc::shape(s, ellipse).at(0, 0));
+        e.type_text("Label नेपाली").unwrap();
+        e.end_text();
+        e.select_shapes(vec![ellipse]);
+        e.move_shapes(95_250, -47_625, false).unwrap();
+        // The text box also rotated a quarter turn and nudged right.
+        let tb_transform = Transform {
+            x: 762_000,
+            y: 381_000,
+            width: 2_857_500,
+            height: 762_000,
+            rotation: 2_700_000,
+            flip_h: false,
+            flip_v: false,
+        };
+        e.select_shapes(vec![tb]);
+        e.set_transform(tb, tb_transform, "Rotate").unwrap();
+        let ellipse_transform = Transform::new(1_047_750, 904_875, 914_400, 457_200);
+        assert_eq!(e.transform_of(ellipse), Some(ellipse_transform));
+        assert_eq!(e.transform_of(tb), Some(tb_transform));
+        let expected_texts = slide_texts(e.presentation());
+        link.save(&mut e, &path, Check::IfUnchanged, &mut RealIo)
+            .unwrap();
+        if let Some(out) = std::env::var_os("NEXIS_PPTX_SAMPLES") {
+            fs::copy(&path, Path::new(&out).join("made-with-editor.pptx")).unwrap();
+        }
+        assert!(!e.is_modified());
+        let (back, _) = open_path(&path);
+        let p = back.presentation();
+        assert_eq!(p.slide_ids().len(), 2);
+        assert_eq!(slide_texts(p), expected_texts);
+        let bs = p.slide_ids()[1];
+        let shapes = &p.slide(bs).unwrap().shapes;
+        let n = shapes.len();
+        assert!(n >= 2);
+        assert_eq!(shapes[n - 2].text().unwrap().to_plain(), "Hello नमस्ते");
+        assert_eq!(shapes[n - 2].transform, Some(tb_transform));
+        assert_eq!(shapes[n - 1].text().unwrap().to_plain(), "Label नेपाली");
+        assert_eq!(shapes[n - 1].transform, Some(ellipse_transform));
+    }
+
+    #[test]
     fn recovery_copies_read_back_as_presentations() {
         let (pres, link) = read_pptx(&fs::read(PPTX).unwrap()).unwrap();
         let mut e = SlideEditor::new(FakeShaper, pres);

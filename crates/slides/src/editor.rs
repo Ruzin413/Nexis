@@ -255,13 +255,11 @@ impl<S: Shaper> SlideEditor<S> {
         else {
             return;
         };
-        if self.deck.view.slide != Some(id) {
-            self.deck.view = View {
-                slide: Some(id),
-                ..View::default()
-            };
-            self.reset_typing();
-        }
+        self.deck.view = View {
+            slide: Some(id),
+            ..View::default()
+        };
+        self.reset_typing();
     }
 
     /// "Slide 2 of 8".
