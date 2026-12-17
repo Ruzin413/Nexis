@@ -9,6 +9,7 @@ mod options;
 mod paint;
 mod raster;
 mod sheet;
+mod show;
 mod stress;
 mod view;
 
@@ -256,6 +257,7 @@ fn run_shell(doc: Doc, options: Options) {
             ed_grid::bind_keys(cx);
             cx.bind_keys(view::key_bindings());
             cx.bind_keys(deck::key_bindings());
+            cx.bind_keys(show::key_bindings());
             // The slide show has a window of its own; the app ends with the last.
             cx.on_window_closed(|cx, _| {
                 if cx.windows().is_empty() {
@@ -322,14 +324,21 @@ fn run_shell(doc: Doc, options: Options) {
                 .detach();
                 let weak = shell.downgrade();
                 cx.observe(&slides, move |slides, cx| {
+                    if let Some(from) = slides.update(cx, |s, _| s.take_show()) {
+                        let pres = slides.read(cx).editor().presentation().clone();
+                        show::open(pres, from, shaper(), cx);
+                    }
                     let s = slides.read(cx);
-                    let (state, status) = (s.edit_state(), s.status());
+                    let (state, status, format) = (s.edit_state(), s.status(), s.format_state());
                     let layouts: Vec<gpui::SharedString> =
                         s.layout_names().into_iter().map(Into::into).collect();
                     weak.update(cx, |shell, cx| {
                         shell.set_slides_state(state, cx);
                         shell.set_slides_status(status, cx);
                         shell.set_slide_layouts(layouts, cx);
+                        if shell.kind() == Kind::Presentation {
+                            shell.set_document_format(format, cx);
+                        }
                     })
                     .ok();
                 })
