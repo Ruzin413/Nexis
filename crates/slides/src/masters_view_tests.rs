@@ -38,9 +38,9 @@ fn the_view_opens_at_the_layout_and_gives_the_presentation_back() {
     let count = before.layouts.len() + before.masters.len();
     let view = MasterView::open(&mut e, FakeShaper);
     assert_eq!(e.slide_count(), count);
-    assert_eq!(view.state(&e).name, "Title and Content");
+    assert_eq!(view.state(&e).name, "Title and Text");
     assert!(!view.can_delete(&e));
-    assert_eq!(view.status(&e), "Title and Content layout, used by 1 slide");
+    assert_eq!(view.status(&e), "Title and Text layout, used by 1 slide");
     view.close(&mut e);
     assert!(*e.presentation() == before);
     assert_eq!(e.current(), 1);
@@ -87,9 +87,16 @@ fn layouts_are_added_named_and_deleted() {
     assert_eq!(s.name, "Custom Layout");
     assert!(s.title && s.footers);
     view.rename(&mut e, " मेरो layout ").unwrap();
-    view.insert_placeholder(&mut e, PlaceholderKind::Picture)
+    let area = ed_render::Rect::new(100.0, 200.0, 300.0, 150.0);
+    view.insert_placeholder(&mut e, PlaceholderKind::Picture, area)
         .unwrap();
-    assert_eq!(e.selected_shapes().len(), 1);
+    let id = e.selected_shapes()[0];
+    let slide = e.current_slide().unwrap();
+    let place = e.presentation().shape_transform(slide, id);
+    assert_eq!(
+        place,
+        Some(Transform::new(952_500, 1_905_000, 2_857_500, 1_428_750))
+    );
     view.toggle_title(&mut e).unwrap();
     view.toggle_footers(&mut e).unwrap();
     let s = view.state(&e);

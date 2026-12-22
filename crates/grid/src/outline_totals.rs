@@ -495,8 +495,8 @@ impl Dialog for Form {
         let done = view.book.subtotals(view.sheet, self.data, &how);
         let groups = done.map_err(|e| short_message(&e))?;
         view.after_book_change(cx);
-        view.message = Some(match groups {
-            1 => "1 subtotal added".into(),
+        view.say_done(match groups {
+            1 => "1 subtotal added".to_owned(),
             n => format!("{n} subtotals added"),
         });
         Ok(())
@@ -510,6 +510,9 @@ impl SheetView {
             return;
         }
         let (table, header) = self.book.table_at(self.sheet, self.rect());
+        // Totals need names for the columns: a first row of texts is taken
+        // as such even when the rows below are texts too.
+        let header = header || self.book.first_row_names(self.sheet, table);
         let mut data = table;
         data.top += u32::from(header);
         if data.top >= data.bottom {

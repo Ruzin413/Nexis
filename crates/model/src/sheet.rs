@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+mod cell_styles;
 mod drawing;
 pub mod header;
 mod links;
@@ -18,6 +19,7 @@ mod sparks;
 mod tab;
 mod tables;
 
+pub use cell_styles::{NORMAL_STYLE, NamedStyle, Pattern, PatternKind, Sets, Turn};
 pub use drawing::{
     Anchor, ChartPart, Corner, DrawingKind, DrawingLink, EMU_PER_POINT, LinkedTo, ShapePart,
     SheetDrawing,
@@ -41,8 +43,8 @@ pub use pivots::{
 };
 pub use protection::{BookProtection, EditRange, Password, Permission, SheetProtection};
 pub use rules::{
-    Allowed, Bounds, Comment, Look, Message, Relation, Rule, RuleKind, Severity, Stop, TextTest, Thread,
-    Validation, cut_ranges, origin,
+    Allowed, Bounds, Comment, Look, Message, Relation, Rule, RuleKind, Severity, Stop, TextTest,
+    Thread, Validation, cut_ranges, origin,
 };
 
 pub use sparks::{
@@ -112,6 +114,14 @@ pub struct Style {
     pub unlocked: bool,
     /// Its formula is not shown while the sheet is protected.
     pub formula_hidden: bool,
+    pub turn: Turn,
+    /// Text too wide for the cell is drawn smaller.
+    pub shrink: bool,
+    /// Drawn over `fill_color`.
+    pub pattern: Option<Pattern>,
+    /// The name of the style the cell was given; `None` is
+    /// [`NORMAL_STYLE`]. How the cell looks is all in the fields above.
+    pub cell_style: Option<Arc<str>>,
 }
 
 /// The font of a workbook whose style 0 names none.
@@ -293,4 +303,6 @@ pub struct Workbook {
     /// What the styles of tables take their colours from.
     pub theme: Theme,
     pub protection: BookProtection,
+    /// The named styles of the file, those every workbook has among them.
+    pub cell_styles: Vec<NamedStyle>,
 }

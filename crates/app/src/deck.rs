@@ -48,6 +48,7 @@ mod bar;
 pub(crate) mod chart;
 mod design;
 mod diagram;
+mod effect_marks;
 mod effects;
 pub(crate) mod fancy;
 mod form;
@@ -59,7 +60,10 @@ mod panes;
 mod preview;
 mod review;
 mod sections;
+mod show_setup;
 mod sorter;
+#[cfg(test)]
+mod speed_tests;
 mod spelling;
 mod spelling_menu;
 mod spelling_pane;
@@ -89,11 +93,7 @@ const THUMB_GAP: f32 = 14.0;
 const STRIP_TOP: f32 = 12.0;
 /// Grey space around the slide.
 const MARGIN: f32 = 28.0;
-const STRIP_BG: Color = Color(0xF0F0F0FF);
-const CANVAS: Color = Color(0xE6E6E6FF);
-const EDGE: Color = Color(0xC8C8C8FF);
 const ACCENT: Color = Color(0xC43E1CFF);
-const NUMBER: Color = Color(0x444444FF);
 const SELECT: Color = Color(0x7F7F7FFF);
 const HANDLE_FILL: Color = Color(0xFFFFFFFF);
 const GUIDE: Color = Color(0xE0592AFF);
@@ -109,6 +109,28 @@ const NUDGE: Emu = 76_200;
 const FINE_NUDGE: Emu = 12_700;
 /// What the clipboard holds when shapes were copied, so a paste knows them.
 const SHAPES_ON_CLIPBOARD: &str = "\u{2063}Nexis shapes";
+
+/// Draws the pictures of the galleries in the background, so that they open
+/// at once.
+pub(crate) fn draw_pictures() {
+    preview::draw_pictures();
+    effects::draw_pictures();
+}
+
+/// The colors around the slides, light or dark.
+fn themed(color: u32) -> Color {
+    Color(u32::from(ed_ui::theme::rgb(color)))
+}
+fn canvas_color() -> Color {
+    themed(ed_ui::theme::CANVAS)
+}
+fn edge_color() -> Color {
+    themed(ed_ui::theme::BORDER)
+}
+/// The numbers and names in the list of slides.
+fn number_color() -> Color {
+    themed(ed_ui::theme::TEXT)
+}
 
 macro_rules! motions {
     ($($move:ident $select:ident $key:literal $motion:ident;)*) => {
@@ -428,8 +450,8 @@ pub struct SlidesView {
     strip_active: bool,
     clip_text: Option<TextClip>,
     clip_shapes: Vec<Shape>,
-    /// Asks the window to show the slide show from this slide.
-    show: Option<usize>,
+    /// Asks the window to begin this slide show.
+    show: Option<crate::show::Start>,
     bar: Option<Bar>,
     notes: Option<Notes>,
     sorter: Option<Sorter>,
@@ -626,7 +648,7 @@ impl SlidesView {
         self.reading.take()
     }
 
-    pub fn take_show(&mut self) -> Option<usize> {
+    pub fn take_show(&mut self) -> Option<crate::show::Start> {
         self.show.take()
     }
 
@@ -668,11 +690,6 @@ impl SlidesView {
             Some(m) => m.view.status(&self.editor),
             None => self.editor.status(),
         }
-    }
-
-    /// Whether the slide show is to open the presenter view.
-    pub fn wants_presenter(&self) -> bool {
-        self.presenter
     }
 
     fn changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -829,9 +846,11 @@ impl SlidesView {
             SlideCommand::ThemeColors(i) => e.set_color_theme(i),
             SlideCommand::ThemeFonts(i) => e.set_font_theme(i),
             SlideCommand::Show { from_current } => {
-                self.show = Some(if from_current { e.current() } else { 0 });
+                let from = from_current.then(|| e.current());
+                self.show = Some(self.show_from(from));
                 Ok(())
             }
+            SlideCommand::SlideShow(c) => self.slide_show(c, window, cx),
         };
         self.report(r, window, cx);
     }
@@ -1281,10 +1300,7 @@ impl SlidesView {
             // Text pasted on the slide becomes a text box.
             let (sw, sh) = self.editor.slide_size();
             let rect = Rect::new(sw * 0.25, sh * 0.4, sw * 0.5, 40.0);
-            match self.editor.insert_shape(NewShape::TextBox, rect) {
-                Ok(_) => self.editor.paste_text(&text, None),
-                Err(e) => Err(e),
-            }
+            self.editor.paste_text_box(&text, rect)
         };
         self.report(r, w, cx);
     }
@@ -1384,6 +1400,11 @@ impl SlidesView {
                 dy: 0.0,
             });
             cx.notify();
+            return;
+        }
+        if let Some(i) = self.effect_mark_at(&g, at) {
+            self.editor.choose_animation(i);
+            self.changed(window, cx);
             return;
         }
         if let Some((id, handle)) = self.form_handle_at(p, g.scale) {
@@ -1740,6 +1761,8 @@ impl SlidesView {
                 self.inserting = None;
                 let (w, h) = (now.x - start.x, now.y - start.y);
                 let small = w.abs() < 4.0 && h.abs() < 4.0;
+                let area = Rect::new(start.x.min(now.x), start.y.min(now.y), w.abs(), h.abs());
+                let placed = self.draw_placeholder(area);
                 let rect = match (small, kind) {
                     (true, NewShape::TextBox) => Rect::new(start.x, start.y, 240.0, 40.0),
                     (true, _) if kind.is_line() => Rect::new(start.x, start.y, 96.0, 0.0),
@@ -1752,7 +1775,7 @@ impl SlidesView {
                         h.abs().max(4.0),
                     ),
                 };
-                self.editor.insert_shape(kind, rect).map(|_| ())
+                placed.unwrap_or_else(|| self.editor.insert_shape(kind, rect).map(|_| ()))
             }
             Press::Band { start, now } => {
                 let band = Rect::new(
@@ -1878,17 +1901,17 @@ impl SlidesView {
         let mut layers = Layers::of(vec![
             Item::Rect {
                 rect: Rect::new(0.0, 0.0, g.strip, h),
-                color: STRIP_BG,
+                color: themed(ed_ui::theme::RIBBON),
             },
             Item::Rect {
                 rect: Rect::new(g.strip, 0.0, (w - g.strip).max(0.0), h),
-                color: CANVAS,
+                color: canvas_color(),
             },
             Item::Line {
                 from: Point::new(g.strip - 0.5, 0.0),
                 to: Point::new(g.strip - 0.5, h),
                 width: 1.0,
-                color: EDGE,
+                color: edge_color(),
             },
         ]);
         if !self.outline_layers(&g, focused, &mut layers) {
@@ -1904,7 +1927,7 @@ impl SlidesView {
             let s = g.slide;
             items.push(Item::Rect {
                 rect: Rect::new(s.x - 1.0, s.y - 1.0, s.w + 2.0, s.h + 2.0),
-                color: EDGE,
+                color: edge_color(),
             });
             let cur = self.editor.current();
             items.extend(
@@ -1921,6 +1944,7 @@ impl SlidesView {
             );
             self.press_marks(&g, items);
             self.comment_marks(&g, items);
+            self.effect_marks(&g, items);
             self.bar_marks(&g, items);
             let list = DisplayList {
                 items: std::mem::take(items),
@@ -1945,7 +1969,7 @@ impl SlidesView {
             };
             layers.open().push(Item::Rect {
                 rect: frame,
-                color: if i == cur { ACCENT } else { EDGE },
+                color: if i == cur { ACCENT } else { edge_color() },
             });
             let at = Point::new(r.x, r.y);
             layers.clipped(r, self.editor.slide_list(i, g.thumb_scale, at, false));
@@ -1962,7 +1986,7 @@ impl SlidesView {
             layers.open().push(Item::Glyphs {
                 origin: Point::new(x, r.y + 12.0),
                 size: 12.0,
-                color: if i == cur { ACCENT } else { NUMBER },
+                color: if i == cur { ACCENT } else { number_color() },
                 glyphs: shaped.glyphs,
             });
             if hidden {
@@ -1970,7 +1994,7 @@ impl SlidesView {
                     from: Point::new(x - 2.0, r.y + 13.0),
                     to: Point::new(NUMBERS - 6.0, r.y + 1.0),
                     width: 1.0,
-                    color: NUMBER,
+                    color: number_color(),
                 });
             }
         }
@@ -2257,6 +2281,36 @@ fn handle_mark(c: Point, round: bool) -> Vec<Item> {
     ]
 }
 
+#[cfg(test)]
+impl SlidesView {
+    /// Undo or redo as the keys do it, also while the masters are open.
+    pub(crate) fn step(&mut self, back: bool) {
+        match back {
+            true => self.undo_step(),
+            false => self.redo_step(),
+        }
+    }
+
+    /// What it shows beside the slides, for the test of all buttons.
+    pub(crate) fn seen(&self) -> String {
+        format!(
+            "{:?}",
+            (
+                (self.zoom.fixed, self.zoom.ruler, self.bar.is_some()),
+                (self.masters.is_some(), self.outline.is_some()),
+                (self.notes.is_some(), self.sorter.is_some()),
+                (self.animation_pane, self.presenter, self.cropping),
+                (self.grid, self.show_guides, self.guides.len()),
+                (self.painting.is_some(), self.effects_taken.is_some()),
+                (self.preview.is_some(), self.playing.is_some()),
+                (self.inserting.is_some(), self.show.is_some()),
+                (self.sections.count_folded(), self.charts.is_open()),
+                (self.editor.current(), self.editor.selected_shapes().len()),
+            )
+        )
+    }
+}
+
 impl Focusable for SlidesView {
     fn focus_handle(&self, _: &App) -> FocusHandle {
         self.focus.clone()
@@ -2269,7 +2323,7 @@ impl Render for SlidesView {
         self.follow_speller(cx);
         self.check_shown(cx);
         let canvas = div()
-            .key_context(CONTEXT)
+            .key_context(self.keys(CONTEXT))
             .track_focus(&self.focus)
             .flex_1()
             .min_w_0()
@@ -2323,7 +2377,7 @@ impl Render for SlidesView {
             .children(self.render_preview(window))
             .children(self.render_playing(window));
         div()
-            .key_context(PAGE)
+            .key_context(self.keys(PAGE))
             .size_full()
             .flex()
             .flex_col()
@@ -2494,8 +2548,10 @@ impl Element for SlidesElement {
             let before = v.view_state().zoom;
             let layers = v.build(bounds, focused);
             if v.view_state().zoom != before {
-                // The size is in the ribbon and below the slide.
-                cx.notify();
+                // The size is in the ribbon and below the slide, which are
+                // drawn already.
+                let view = cx.entity();
+                window.defer(cx, move |_, cx| view.update(cx, |_, cx| cx.notify()));
             }
             layers
         })

@@ -77,6 +77,14 @@ impl WordMarks {
         self.shown.clear();
     }
 
+    /// Has a paragraph checked again whose words may have another language
+    /// now. Until then the lines stay.
+    pub(super) fn recheck(&mut self, id: BlockId) {
+        if let Some(checked) = self.checked.get_mut(&id) {
+            checked.rules = self.rules.wrapping_sub(1);
+        }
+    }
+
     /// The marks to draw in a paragraph that is in view now.
     pub(super) fn of(&mut self, id: BlockId, text: &str, head: Option<Pos>) -> Vec<WordMark> {
         if !self.on {
@@ -297,6 +305,25 @@ mod tests {
         e.display_list();
         check(&mut e);
         assert_eq!(waves(&mut e).len(), 1);
+    }
+
+    #[test]
+    fn another_language_is_checked_again() {
+        let mut e = with("good bazd good");
+        check(&mut e);
+        assert!(e.paragraphs_to_check().is_empty());
+        e.select_all();
+        for step in 0..3 {
+            match step {
+                0 => e.set_language("en-GB"),
+                1 => assert!(e.undo()),
+                _ => assert!(e.redo()),
+            }
+            assert_eq!(waves(&mut e).len(), 1);
+            assert_eq!(check(&mut e), 1, "{step}");
+            e.display_list();
+            assert!(e.paragraphs_to_check().is_empty());
+        }
     }
 
     #[test]

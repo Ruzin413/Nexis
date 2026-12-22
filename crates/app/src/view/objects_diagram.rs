@@ -10,10 +10,10 @@ use ed_ui::controls::{check, muted};
 use ed_ui::diagram_picker::Preview;
 use ed_ui::pane::{self, Pane};
 use ed_ui::prompt::{Indent, LEVEL, Outdent, Prompt};
-use ed_ui::theme;
+use ed_ui::theme::{self, rgb};
 use gpui::{
     App, AppContext, Context, Entity, FocusHandle, Focusable, KeyBinding, Subscription, WeakEntity,
-    Window, div, prelude::*, px as gpx, rgb,
+    Window, div, prelude::*, px as gpx,
 };
 
 use super::DocumentView;
@@ -135,10 +135,19 @@ impl DiagramPane {
 }
 
 impl Render for DiagramPane {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let body = div().size_full().flex().flex_col().gap_3().px_3().pb_3();
         let body = body.text_size(gpx(13.)).text_color(rgb(theme::TEXT));
         let Some(list) = self.list(cx) else {
+            // Keys go on to the page when the list goes away, as by an undo.
+            if self.text.focus_handle(cx).is_focused(window) {
+                let page = self.view.upgrade().map(|v| v.focus_handle(cx));
+                window.defer(cx, move |w, cx| {
+                    if let Some(page) = page {
+                        w.focus(&page, cx);
+                    }
+                });
+            }
             return body
                 .id("word-diagram-pane")
                 .child(muted("Select a diagram to change its list."));
@@ -197,7 +206,10 @@ impl DocumentView {
     /// The pane shows and goes.
     pub(super) fn toggle_diagram(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         match pane::is_shown(PANE, w, cx) {
-            true => pane::hide(PANE, w, cx),
+            true => {
+                pane::hide(PANE, w, cx);
+                w.focus(&self.focus_handle(cx), cx);
+            }
             false => self.show_diagram(false, w, cx),
         }
     }
@@ -213,7 +225,9 @@ impl DocumentView {
         w.defer(cx, move |w, cx| {
             let view = cx.new(|cx| DiagramPane::new(&this, cx));
             let text = view.read(cx).text.clone();
-            pane::show(Pane::new(PANE, "Diagram", "network", view, cx), w, cx);
+            let page = this.focus_handle(cx);
+            let pane = Pane::new(PANE, "Diagram", "network", view, cx);
+            pane::show(pane.on_close(move |w, cx| w.focus(&page, cx)), w, cx);
             if fresh {
                 text.update(cx, |t, cx| t.select_all(cx));
             }

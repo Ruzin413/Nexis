@@ -32,7 +32,13 @@ pub fn word(doc: Doc, title: &str) -> Result<Vec<u8>, String> {
     editor.lay_out_all();
     for page in editor.page_list() {
         let paper = Rect::new(0.0, 0.0, page.width, page.height);
-        let items = editor.print_page(&page).items;
+        let mut items = editor.print_page(&page).items;
+        // On paper the printer leaves it out, as Word does; in a file it is
+        // part of what the page looks like.
+        if let Some(rgb) = editor.page_color() {
+            let color = ed_render::Color(rgb << 8 | 0xFF);
+            items.insert(0, Item::Rect { rect: paper, color });
+        }
         out.add(paper, items, &media, &texts.borrow())?;
     }
     out.finish()

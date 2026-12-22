@@ -1,11 +1,31 @@
 //! What the Header & Footer tab does.
 
 use ed_editor::rich::{DocEditor, NumberLook, NumberPlace};
-use ed_model::doc::{self, Align, HeaderKind};
-use ed_ui::actions::{HeaderCommand as H, HeaderPages, HeaderState, ParaAlign};
+use ed_model::doc::{self, Align, HeaderKind, PageNumbers};
+use ed_ui::actions::{HeaderCommand as H, HeaderPages, HeaderState, Numbering, ParaAlign};
 use gpui::{Context, Window};
 
+use super::bar::BarKind;
 use super::{AppShaper, DocumentView};
+
+/// In the order of `NUMBER_FORMATS`.
+const FORMATS: [PageNumbers; 7] = [
+    PageNumbers::Decimal,
+    PageNumbers::LowerRoman,
+    PageNumbers::UpperRoman,
+    PageNumbers::LowerLetter,
+    PageNumbers::UpperLetter,
+    PageNumbers::Devanagari,
+    PageNumbers::DecimalZero,
+];
+
+pub(super) fn numbering(e: &DocEditor<AppShaper>) -> Numbering {
+    let (look, from) = e.page_numbering();
+    Numbering {
+        format: FORMATS.iter().position(|f| *f == look),
+        from,
+    }
+}
 
 fn kind(footer: bool) -> HeaderKind {
     match footer {
@@ -40,7 +60,16 @@ impl DocumentView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if command == H::AskNumberFrom {
+            return self.open_bar(BarKind::PagesFrom, window, cx);
+        }
         self.word_edit(window, cx, |e| match command {
+            H::Format(i) => {
+                let look = FORMATS.get(i).copied().unwrap_or_default();
+                e.set_page_numbering(look, e.page_numbering().1);
+            }
+            H::NumberFrom(first) => e.set_page_numbering(e.page_numbering().0, first),
+            H::AskNumberFrom => {}
             H::Footer(footer) => e.open_header(kind(footer)),
             H::Next(forward) => {
                 e.next_header(forward);

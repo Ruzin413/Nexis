@@ -262,11 +262,6 @@ impl Kind {
         self.scatter()
     }
 
-    /// The first series of the volume kinds are columns.
-    fn volume(self) -> bool {
-        matches!(self, Kind::StockVolume | Kind::StockVolumeOpen)
-    }
-
     /// How many of `n` series go to the first plot of a kind with two.
     fn first_plot(self, n: usize) -> usize {
         match self {

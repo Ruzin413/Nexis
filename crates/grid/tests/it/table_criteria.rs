@@ -139,6 +139,12 @@ fn rows_are_copied_to_another_place() {
     );
     assert_eq!(hidden(&b), Vec::<u32>::new());
     assert!(b.undo());
+    // What stands below the copy stays.
+    put(&mut b, "F8", "7");
+    put(&mut b, "F9", "8");
+    b.copy_by_cells(0, &a, (0, rect("E5"))).unwrap();
+    assert_eq!(shown(&b, "F6:F9"), ["18", "13", "7", "8"]);
+    assert!(b.undo());
     assert_eq!(shown(&b, "E5:G6"), ["||", "||"]);
     // Headings at the target choose the columns, and an old copy goes.
     for (name, text) in [("I5", "Age"), ("J5", "रुख"), ("I6", "1"), ("I7", "2")] {
@@ -152,4 +158,20 @@ fn rows_are_copied_to_another_place() {
     let refused = b.copy_by_cells(0, &a, (0, rect("I5:J5"))).unwrap_err();
     assert_eq!(refused, "The list has no column “Weight”");
     assert!(b.copy_by_cells(0, &a, (0, rect("B9"))).is_err());
+}
+
+#[test]
+fn a_gap_parts_the_conditions_from_the_list() {
+    let mut b = trees();
+    put(&mut b, "A2", "आँप");
+    let (list, all) = (rect("A5:C11"), rect("A1:C11"));
+    // With the active cell in the empty row, both are one block.
+    assert_eq!(b.below_gap(0, all, 3, None), list);
+    assert_eq!(b.below_gap(0, all, 7, Some(2)), list);
+    assert_eq!(b.below_gap(0, list, 7, None), list);
+    let conditions = b.conditions_guess(0, list);
+    assert_eq!(conditions.map(|r| r.top_left()), Some(at("A1")));
+    // Another list above is no condition.
+    put(&mut b, "B1", "Weight");
+    assert_eq!(b.conditions_guess(0, list), None);
 }

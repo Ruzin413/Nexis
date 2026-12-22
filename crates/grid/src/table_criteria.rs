@@ -62,10 +62,9 @@ pub(crate) fn left_out(names: &dyn CellSource, wb: &Workbook, sheet: usize, row:
 }
 
 /// The names without those of an advanced filter on `sheet`.
+/// The conditions are remembered for the next time.
 pub(crate) fn without_list(names: &[DefinedName], sheet: usize) -> Vec<DefinedName> {
-    let ours = |n: &&DefinedName| {
-        n.sheet == Some(sheet) && [LIST, CONDITIONS, ONCE].contains(&n.name.as_str())
-    };
+    let ours = |n: &&DefinedName| n.sheet == Some(sheet) && [LIST, ONCE].contains(&n.name.as_str());
     names.iter().filter(|n| !ours(n)).cloned().collect()
 }
 
@@ -101,6 +100,12 @@ impl Book {
             conditions: self.conditions_named(sheet),
             once: self.names().iter().any(once),
         })
+    }
+
+    /// Whether the first row of `r` is blank.
+    fn is_blank_row(&self, sheet: usize, r: Rect) -> bool {
+        let first = Rect { bottom: r.top, ..r };
+        self.is_blank(sheet, first)
     }
 
     /// `r` without the blank rows at its end.
@@ -188,6 +193,7 @@ impl Book {
 
     fn names_for(&self, sheet: usize, a: &Advanced, in_place: bool) -> Vec<DefinedName> {
         let mut names = without_list(self.names(), sheet);
+        names.retain(|n| n.sheet != Some(sheet) || n.name != CONDITIONS);
         let mut add = |name: &str, formula: String| {
             names.push(DefinedName {
                 name: name.to_owned(),
@@ -299,9 +305,13 @@ impl Book {
     }
 
     /// The cells below the headings of an earlier copy, down to a blank row.
+    /// Without headings there is none, and what stands there stays.
     fn old_copy(&self, sheet: usize, heads: Rect) -> Rect {
         let last = self.extent(sheet).0;
         let mut r = heads;
+        if self.is_blank(sheet, heads) {
+            return r;
+        }
         while r.bottom + 1 < last {
             let row = r.bottom + 1;
             let line = Rect {
@@ -469,6 +479,20 @@ impl Form {
             self.says
                 .push("Without conditions every row is taken.".into());
         }
+        if chosen(controls, HOW) == 1
+            && let Some((on, to)) = book.cells_named(view.sheet, &text(controls, TO, cx))
+        {
+            let wide = to.cols().max(a.list.cols());
+            let area = Rect {
+                bottom: to.top.saturating_add(found as u32),
+                right: to.left.saturating_add(wide - 1),
+                ..to
+            };
+            if !book.is_blank(on, area) {
+                self.says
+                    .push("Cells with content will be replaced.".into());
+            }
+        }
         if let Some(name) = book.strange_heading(sheet, &a) {
             self.says.push(match name.is_empty() {
                 true => "A condition has no heading above it.".into(),
@@ -538,9 +562,8 @@ impl Dialog for Form {
                     col: place.left,
                 }));
                 view.after_book_change(cx);
-                view.message = Some(
-                    "Write what to look for below the headings, such as >100, then choose Advanced again"
-                        .into(),
+                view.say_done(
+                    "Write what to look for below the headings, such as >100, then choose Advanced again",
                 );
                 true
             }
@@ -570,8 +593,8 @@ impl Dialog for Form {
                 view.sel.select_rect(area);
             }
             let count = area.rows() - 1;
-            view.message = Some(match count {
-                1 => "1 row copied".into(),
+            view.say_done(match count {
+                1 => "1 row copied".to_owned(),
                 n => format!("{n} rows copied"),
             });
         }
@@ -635,9 +658,8 @@ impl Book {
             bottom: place.top + 2,
             ..place
         };
-        let mut names = without_list(self.names(), sheet);
-        let kept = self.names().iter().filter(|n| n.sheet == Some(sheet));
-        names.extend(kept.filter(|n| n.name == LIST || n.name == ONCE).cloned());
+        let mut names = self.names().to_vec();
+        names.retain(|n| n.sheet != Some(sheet) || n.name != CONDITIONS);
         if let Some(s) = self.sheet(sheet) {
             names.push(DefinedName {
                 name: CONDITIONS.into(),
@@ -658,6 +680,55 @@ impl Book {
     }
 }
 
+impl Book {
+    /// The part of `list` below its conditions: a cell in the empty row
+    /// between them makes one block of both. The gap is at `row`, or below
+    /// the row `above` where the conditions end.
+    pub fn below_gap(&self, sheet: usize, list: Rect, row: u32, above: Option<u32>) -> Rect {
+        let line = |top| Rect { top, ..list };
+        let inside = |row: &u32| (list.top..list.bottom).contains(row);
+        let ends = above.filter(inside).map(|row| row + 1);
+        let gap = ends.or(Some(row).filter(inside));
+        let Some(gap) = gap.filter(|&row| self.is_blank_row(sheet, line(row))) else {
+            return list;
+        };
+        let mut rows = gap..list.bottom;
+        match rows.find(|&row| !self.is_blank_row(sheet, line(row))) {
+            Some(top) => line(top),
+            None => list,
+        }
+    }
+
+    /// Cells above a list that look like conditions for it: an empty row
+    /// between them, and every heading is one of the list.
+    pub fn conditions_guess(&self, sheet: usize, list: Rect) -> Option<Rect> {
+        let last = CellRef {
+            row: list.top.checked_sub(2)?,
+            col: list.left,
+        };
+        let gap = Rect {
+            top: list.top - 1,
+            ..list
+        };
+        if !self.is_blank_row(sheet, gap) {
+            return None;
+        }
+        let r = self.region(sheet, last);
+        let heading = |row, col| match &*self.value_at(sheet, CellRef { row, col }) {
+            CellValue::Text(t) => Some(t.trim().to_lowercase()).filter(|t| !t.is_empty()),
+            _ => None,
+        };
+        let names: std::collections::HashSet<String> = (list.left..=list.right)
+            .filter_map(|col| heading(list.top, col))
+            .collect();
+        let mut all = r.left..=r.right;
+        let fits = all.all(|col| heading(r.top, col).is_some_and(|t| names.contains(&t)));
+        // Another list with the same headings has no gaps, or is long.
+        let short = r.rows() < list.rows() || r.rows() <= 3;
+        (r.rows() > 1 && r.bottom == last.row && fits && short).then_some(r)
+    }
+}
+
 impl SheetView {
     /// Opens the dialog that filters by conditions in cells.
     pub fn open_advanced_filter(&mut self, cx: &mut Context<Self>) {
@@ -672,10 +743,11 @@ impl SheetView {
                 return Rect::from(t.filter_range());
             }
             let kept = self.book.conditions_named(sheet);
-            let place = kept.filter(|(s, r)| *s == sheet && r.contains(at));
+            let kept = kept.filter(|(s, _)| *s == sheet).map(|(_, r)| r);
+            let place = kept.filter(|r| r.contains(at));
             // From the conditions themselves the list is what is below.
             let from = match place {
-                Some((_, r)) => {
+                Some(r) => {
                     let below = CellRef {
                         row: r.bottom + 2,
                         col: r.left,
@@ -684,14 +756,18 @@ impl SheetView {
                 }
                 None => self.rect(),
             };
-            self.book.table_at(sheet, from).0
+            let list = self.book.table_at(sheet, from).0;
+            let above = kept.map(|r| r.bottom);
+            self.book.below_gap(sheet, list, at.row, above)
         };
         let list = now.map_or_else(around, |a| a.list);
         if list.rows() < 2 {
             self.message = Some("Select a cell in a list with headings first".into());
             return self.done(cx);
         }
-        let conditions = self.book.conditions_named(sheet).map(|(on, r)| {
+        let known = self.book.conditions_named(sheet);
+        let known = known.or_else(|| Some((sheet, self.book.conditions_guess(sheet, list)?)));
+        let conditions = known.map(|(on, r)| {
             let name = r.name();
             match self.book.sheet(on).filter(|_| on != sheet) {
                 Some(s) => sheet_area(&s.name, r),

@@ -40,6 +40,8 @@ pub struct FormulasState {
     /// Names that a formula here can use.
     pub names: Vec<SharedString>,
     pub library: FunctionLibrary,
+    /// The functions used last, with what they do.
+    pub recent: Vec<(&'static str, &'static str)>,
 }
 
 /// The functions of one kind: each a name and what it does.

@@ -2,6 +2,8 @@
 //! editor that stands in for the one of the presentation.
 
 use ed_model::slides::{PlaceholderKind, SlideError};
+use ed_render::Rect;
+use ed_slides::NewShape;
 use ed_slides::masters_view::MasterView;
 use ed_ui::SlideCommand;
 use ed_ui::actions::{MasterCommand, PlaceKind, SlideMasterState, SlideViewCommand};
@@ -22,6 +24,8 @@ pub(super) struct Masters {
     page: bool,
     /// How far the list of slides was scrolled.
     scroll: f32,
+    /// What the box being drawn will be a place for.
+    drawing: Option<PlaceKind>,
 }
 
 fn placeholder(kind: PlaceKind) -> PlaceholderKind {
@@ -71,7 +75,12 @@ impl SlidesView {
                     M::Duplicate if !v.state(e).master => e.duplicate_slide(),
                     M::Duplicate => Ok(()),
                     M::Delete => v.delete(e),
-                    M::Placeholder(kind) => v.insert_placeholder(e, placeholder(kind)),
+                    M::Placeholder(kind) => {
+                        m.drawing = Some(kind);
+                        self.inserting = Some(NewShape::Rect);
+                        e.select_shapes(Vec::new());
+                        Ok(())
+                    }
                     M::Title => v.toggle_title(e),
                     M::Footers => v.toggle_footers(e),
                     M::HideShapes => v.hide_shapes(e),
@@ -99,10 +108,19 @@ impl SlidesView {
             outline,
             page,
             scroll: self.strip_scroll,
+            drawing: None,
         });
         self.strip_scroll = 0.0;
         self.followed = None;
         window.focus(&self.focus, cx);
+    }
+
+    /// Puts the placeholder asked for where a box was drawn; `None` when
+    /// it was to be a shape.
+    pub(super) fn draw_placeholder(&mut self, area: Rect) -> Option<Result<(), SlideError>> {
+        let m = self.masters.as_mut()?;
+        let kind = placeholder(m.drawing.take()?);
+        Some(m.view.insert_placeholder(&mut self.editor, kind, area))
     }
 
     /// Back to the slides. Nothing to do when they are shown.
@@ -139,14 +157,15 @@ impl SlidesView {
         cx: &mut Context<Self>,
     ) -> bool {
         use SlideCommand as C;
-        if self.masters.is_none() {
+        let Some(m) = &mut self.masters else {
             return false;
-        }
+        };
+        m.drawing = None;
         let instead = match command {
             C::NewSlide(_) => MasterCommand::InsertLayout,
             C::Duplicate => MasterCommand::Duplicate,
             C::Delete => MasterCommand::Delete,
-            C::Show { .. } => {
+            C::Show { .. } | C::SlideShow(_) => {
                 self.close_masters(cx);
                 return false;
             }

@@ -77,6 +77,10 @@ pub struct SlideEditor<S: Shaper> {
     pub(crate) pending: Vec<ed_model::doc::CharProp>,
     /// Where Up and Down aim, across lines of different lengths.
     pub(crate) goal_x: Option<f32>,
+    /// The colors the variants were made from when one was chosen last.
+    pub(crate) variants_of: Option<crate::design::Colors>,
+    /// The effect chosen in the list: which one of this shape's.
+    pub(crate) effect_chosen: Option<(SlideId, ShapeId, usize)>,
 }
 
 impl<S: Shaper> SlideEditor<S> {
@@ -89,6 +93,8 @@ impl<S: Shaper> SlideEditor<S> {
             composition: None,
             pending: Vec::new(),
             goal_x: None,
+            variants_of: None,
+            effect_chosen: None,
         };
         e.set_presentation(pres);
         e

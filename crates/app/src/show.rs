@@ -3,16 +3,18 @@
 //! over. [`play`] knows what shows at a moment, [`window`] draws it, for the
 //! audience and in the presenter view.
 
-use ed_model::slides::{Presentation, ShowRange};
+use ed_model::slides::{Presentation, ShowKind, ShowRange, SlideId};
 use ed_render::Point;
-use gpui::{KeyBinding, actions};
+use gpui::{App, KeyBinding, actions};
 
 pub mod change;
+mod ink;
 pub mod moved;
 mod play;
+mod rehearse;
 mod window;
 
-pub use window::{open, read};
+pub use window::{elapsed, open, read};
 
 pub const CONTEXT: &str = "SlideShow";
 
@@ -27,6 +29,15 @@ actions!(
         ShowPresenter,
         ShowBlack,
         ShowWhite,
+        ShowSlides,
+        ShowStop,
+        ShowMenu,
+        UseArrow,
+        UseLaser,
+        UsePen,
+        UseHighlighter,
+        UseEraser,
+        EraseInk
     ]
 );
 
@@ -43,6 +54,19 @@ pub fn key_bindings() -> Vec<KeyBinding> {
     v.push(KeyBinding::new("end", ShowLast, c));
     v.push(KeyBinding::new("escape", ShowExit, c));
     v.push(KeyBinding::new("v", ShowPresenter, c));
+    for k in ["g", "-"] {
+        v.push(KeyBinding::new(k, ShowSlides, c));
+    }
+    for k in ["s", "+"] {
+        v.push(KeyBinding::new(k, ShowStop, c));
+    }
+    v.push(KeyBinding::new("shift-f10", ShowMenu, c));
+    v.push(KeyBinding::new("ctrl-a", UseArrow, c));
+    v.push(KeyBinding::new("ctrl-l", UseLaser, c));
+    v.push(KeyBinding::new("ctrl-p", UsePen, c));
+    v.push(KeyBinding::new("ctrl-i", UseHighlighter, c));
+    v.push(KeyBinding::new("ctrl-e", UseEraser, c));
+    v.push(KeyBinding::new("e", EraseInk, c));
     for k in ["b", "."] {
         v.push(KeyBinding::new(k, ShowBlack, c));
     }
@@ -50,6 +74,21 @@ pub fn key_bindings() -> Vec<KeyBinding> {
         v.push(KeyBinding::new(k, ShowWhite, c));
     }
     v
+}
+
+/// Gets the milliseconds each slide was shown.
+pub type Rehearsed = Box<dyn FnOnce(Vec<(SlideId, u32)>, &mut App)>;
+
+/// How a show begins.
+pub struct Start {
+    /// The slide to start at; the first one shown without.
+    pub from: Option<usize>,
+    pub range: ShowRange,
+    pub kind: ShowKind,
+    /// The presenter view opens on this screen when there is a second one.
+    pub presenter: bool,
+    /// The show is practiced, and this hears how long it took.
+    pub rehearsed: Option<Rehearsed>,
 }
 
 /// Where a show asked to start at slide `from` begins in `order`: that
@@ -347,6 +386,14 @@ mod tests {
         bound("slide_show::ShowLast", &["end"]);
         bound("slide_show::ShowExit", &["escape"]);
         bound("slide_show::ShowPresenter", &["v"]);
+        bound("slide_show::ShowSlides", &["g", "-"]);
+        bound("slide_show::ShowStop", &["s", "+"]);
+        bound("slide_show::UseArrow", &["ctrl-a"]);
+        bound("slide_show::UseLaser", &["ctrl-l"]);
+        bound("slide_show::UsePen", &["ctrl-p"]);
+        bound("slide_show::UseHighlighter", &["ctrl-i"]);
+        bound("slide_show::UseEraser", &["ctrl-e"]);
+        bound("slide_show::EraseInk", &["e"]);
     }
 
     #[test]

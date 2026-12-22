@@ -103,6 +103,11 @@ impl<S: Shaper> Play<S> {
         self.pres.slide_ids().get(self.nav.current()?).copied()
     }
 
+    /// The slide's place in the presentation.
+    pub fn at(&self) -> Option<usize> {
+        self.nav.current()
+    }
+
     /// The slide's number, and how many slides there are.
     pub fn place(&self) -> (usize, usize) {
         let all = self.pres.slide_ids().len();

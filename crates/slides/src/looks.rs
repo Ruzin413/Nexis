@@ -334,32 +334,36 @@ impl<S: Shaper> SlideEditor<S> {
         let Some((colors, fonts)) = THEMES.get(index) else {
             return Ok(());
         };
-        let (_, colors) = &COLOR_THEMES[*colors];
-        let (_, major, minor) = FONT_THEMES[*fonts];
+        let (color_name, colors) = &COLOR_THEMES[*colors];
+        let (font_name, major, minor) = FONT_THEMES[*fonts];
         self.change_theme("Theme", |t| {
-            t.colors = *colors;
+            (t.colors, t.color_name) = (*colors, color_name.to_string());
             t.major.latin = major.to_string();
             t.minor.latin = minor.to_string();
+            t.font_name = font_name.to_string();
         })
     }
 
     /// Gives every slide the colours of [`COLOR_THEMES`] at `index`.
     pub fn set_color_theme(&mut self, index: usize) -> Result<(), SlideError> {
-        let Some((_, colors)) = COLOR_THEMES.get(index) else {
+        let Some((name, colors)) = COLOR_THEMES.get(index) else {
             return Ok(());
         };
-        self.change_theme("Theme colours", |t| t.colors = *colors)
+        self.change_theme("Theme Colors", |t| {
+            (t.colors, t.color_name) = (*colors, name.to_string());
+        })
     }
 
     /// Gives every slide the fonts of [`FONT_THEMES`] at `index`. Fonts for
     /// other scripts, such as Devanagari, stay.
     pub fn set_font_theme(&mut self, index: usize) -> Result<(), SlideError> {
-        let Some((_, major, minor)) = FONT_THEMES.get(index) else {
+        let Some((name, major, minor)) = FONT_THEMES.get(index) else {
             return Ok(());
         };
-        self.change_theme("Theme fonts", |t| {
+        self.change_theme("Theme Fonts", |t| {
             t.major.latin = major.to_string();
             t.minor.latin = minor.to_string();
+            t.font_name = name.to_string();
         })
     }
 

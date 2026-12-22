@@ -2,10 +2,11 @@
 
 use super::ribbon::{Act, Button, Choices, Entry, Field, Group};
 use super::sheet::{BORDERS, CELL_FILLS, NUMBER_FORMATS, entries, number_format_name};
+use super::sheet_data_look::{clear_button, corner, decimal_buttons, number_buttons};
 use super::{COLORS, FONTS, SIZES, Shell, size_label};
 use crate::actions::{
-    AutoSum, CellVAlign, Copy, Cut, FormatCommand, MergeChoice, ParaAlign, Paste, Percent,
-    RuleChoice, SheetCommand, SheetPasteCommand, SheetTabCommand, SheetTabState,
+    AutoSum, CellVAlign, Copy, Cut, FormatCommand, FormatPage, MergeChoice, ParaAlign, Paste,
+    Percent, RuleChoice, SheetCommand, SheetPasteCommand, SheetTabCommand, SheetTabState,
 };
 
 const MERGES: [(SheetCommand, &str); 4] = [
@@ -169,10 +170,10 @@ impl Shell {
     pub(super) fn sheet_home_groups(&self) -> Vec<Group> {
         vec![
             self.sheet_clipboard_group(),
-            self.sheet_font_group().last_to_fold(),
-            self.sheet_alignment_group(),
-            self.sheet_number_group(),
-            sheet_styles_group(self.format_as_table_button()),
+            corner(self.sheet_font_group(), FormatPage::Font).last_to_fold(),
+            corner(self.sheet_alignment_group(), FormatPage::Alignment),
+            corner(self.sheet_number_group(), FormatPage::Number),
+            sheet_styles_group(self.format_as_table_button()).item(self.cell_style_button()),
             sheet_cells_group(),
             sheet_editing_group(),
         ]
@@ -365,6 +366,7 @@ impl Shell {
                     vertical("top", "align-top", "Top", "AT", CellVAlign::Top),
                     vertical("middle", "align-middle", "Middle", "AM", CellVAlign::Middle),
                     vertical("bottom", "align-bottom", "Bottom", "AB", CellVAlign::Bottom),
+                    self.orientation_button().into(),
                 ],
                 vec![
                     align("left", "align-left", "Left", "AL", ParaAlign::Left),
@@ -415,14 +417,16 @@ impl Shell {
                     })
                     .into(),
             ],
-            vec![
-                Button::new("percent", "percent", "Percent")
+            number_buttons()
+                .into_iter()
+                .chain([Button::new("percent", "percent", "Percent")
                     .letters("P")
                     .keys("Ctrl+Shift+%")
                     .help("Write 0.5 as 50%.")
                     .does(Act::send(Percent))
-                    .into(),
-            ],
+                    .into()])
+                .chain(decimal_buttons())
+                .collect(),
         ])
     }
 }
@@ -449,7 +453,7 @@ fn cell_choices(cells: &'static [(SheetCommand, &'static str)], sheet: Vec<Entry
     Choices::new(cells.chain([Entry::line()]).chain(sheet))
 }
 
-fn sheet_entries(now: &SheetTabState) -> Vec<Entry> {
+fn sheet_entries(now: &SheetTabState, protection: Vec<Entry>) -> Vec<Entry> {
     use SheetTabCommand as T;
     let mut out = vec![
         tab_entry(T::Rename, "Rename sheet"),
@@ -457,8 +461,10 @@ fn sheet_entries(now: &SheetTabState) -> Vec<Entry> {
         tab_entry(T::Place, "Move or copy sheet…"),
         tab_entry(T::Hide, "Hide sheet").enabled(now.others),
         tab_entry(T::Unhide, "Unhide sheet…").enabled(now.hidden),
-        Entry::heading("Tab Color"),
     ];
+    out.extend(protection);
+    // The longest part comes last: the list scrolls in a low window.
+    out.push(Entry::heading("Tab Color"));
     let none = std::iter::once((None, "No Color"));
     let colors = none.chain(now.colors.iter().map(|(c, name)| (Some(*c), *name)));
     out.extend(colors.map(|(color, name)| {
@@ -499,7 +505,8 @@ fn sheet_cells_group() -> Group {
                 .letters("O")
                 .help("Hide, show and fit rows and columns; name, move and color the sheet.")
                 .drop(|shell, _| {
-                    cell_choices(&CELLS[4..], sheet_entries(&shell.sheet_format.tabs))
+                    let entries = sheet_entries(&shell.sheet_format.tabs, shell.protect_entries());
+                    cell_choices(&CELLS[4..], entries)
                 }),
         )
 }
@@ -520,6 +527,7 @@ fn sheet_editing_group() -> Group {
                 .help("Copy the first cell of the selection into the others.")
                 .drop(|_, _| entries(&FILLS)),
         )
+        .item(clear_button())
         .split()
         .item(
             Button::new("sort", "funnel", "Sort and Filter")

@@ -4,7 +4,7 @@ use ed_render::{Color, Item, Point, Rect};
 use ed_text::Shaper;
 use ed_ui::actions::{SlideViewCommand, SlideViewState};
 use ed_ui::units::{self, Unit};
-use gpui::{Context, KeyBinding, Modifiers, ScrollDelta, ScrollWheelEvent, Window, actions, px};
+use gpui::{Context, KeyBinding, Modifiers, ScrollDelta, ScrollEvent, Window, actions, px};
 
 use super::tools::Guide;
 use super::{CONTEXT, Geometry, MARGIN, Press, SlidesView, outline, outline_page};
@@ -244,7 +244,7 @@ impl SlidesView {
     }
 
     /// The wheel over the slide. False when it is to turn the page.
-    pub(super) fn wheel_on_slide(&mut self, ev: &ScrollWheelEvent, at: Point) -> bool {
+    pub(super) fn wheel_on_slide(&mut self, ev: &ScrollEvent, at: Point) -> bool {
         let d = ev.delta.pixel_delta(px(20.0));
         let (dx, dy) = (-d.x.as_f32(), -d.y.as_f32());
         let Modifiers { control, shift, .. } = ev.modifiers;

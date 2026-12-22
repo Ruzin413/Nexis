@@ -1043,16 +1043,28 @@ pub fn show_totals(
     t.range.bottom = row;
     t.totals = true;
     if t.columns.iter().all(|c| c.total == Total::None) {
-        let numbers = (data.top..=data.bottom).any(|row| {
-            let col = data.right;
-            let cell = s.cells.get(&CellRef { row, col });
-            matches!(cell, Some(c) if matches!(c.value, CellValue::Number(_)))
+        // The last column with amounts; a sum of dates says nothing.
+        let amount = |c: &Cell| {
+            let style = wb.styles.get(c.style.0 as usize);
+            matches!(c.value, CellValue::Number(_))
+                && !style.is_some_and(|s| is_date(&s.number_format))
+        };
+        let sum = (data.left..=data.right).rev().find(|&col| {
+            let mut rows = data.top..=data.bottom;
+            rows.any(|row| s.cells.get(&CellRef { row, col }).is_some_and(amount))
         });
         if t.columns.len() > 1 {
             t.columns[0].total = Total::Label(label.to_owned());
         }
-        if let Some(last) = t.columns.last_mut() {
-            last.total = if numbers { Total::Sum } else { Total::Count };
+        let last = t.columns.len().saturating_sub(1);
+        let col = sum.map_or(last, |col| (col - data.left) as usize);
+        // Numbers only in the first column of several: it keeps the label.
+        let (col, total) = match sum {
+            Some(_) if col > 0 || last == 0 => (col, Total::Sum),
+            _ => (last, Total::Count),
+        };
+        if let Some(c) = t.columns.get_mut(col) {
+            c.total = total;
         }
     }
     let t = &tables[i];
@@ -1065,6 +1077,26 @@ pub fn show_totals(
     // The formulas in the cells need the table, but not to be entered.
     ops.push(change(sheet, tables, rewrite));
     Ok(ops)
+}
+
+/// Whether a number format shows dates or times.
+fn is_date(code: &str) -> bool {
+    let (mut quoted, mut bracket) = (false, false);
+    let mut chars = code.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '"' => quoted = !quoted,
+            _ if quoted => {}
+            '\\' | '_' | '*' => {
+                chars.next();
+            }
+            '[' => bracket = true,
+            ']' => bracket = false,
+            'y' | 'Y' | 'm' | 'M' | 'd' | 'D' | 'h' | 'H' | 's' | 'S' if !bracket => return true,
+            _ => {}
+        }
+    }
+    false
 }
 
 fn total_cell(s: &Sheet, t: &Table, c: &TableColumn, col: u32) -> Option<Cell> {

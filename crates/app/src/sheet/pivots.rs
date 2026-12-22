@@ -16,6 +16,9 @@ use super::tables::tile_cell;
 
 pub(super) fn run(pane: &mut SheetPane, command: PivotCommand, cx: &mut Context<SheetPane>) {
     let some = |style: &str| (!style.is_empty()).then(|| style.to_owned());
+    if !matches!(command, PivotCommand::Try(_) | PivotCommand::EndTry) {
+        pane.sheet.update(cx, |s, cx| s.leave_dialog(cx));
+    }
     pane.sheet.clone().update(cx, |s, cx| match command {
         PivotCommand::New => s.open_new_pivot(cx),
         PivotCommand::Refresh => s.refresh_pivot(cx),

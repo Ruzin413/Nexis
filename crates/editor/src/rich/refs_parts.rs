@@ -223,6 +223,7 @@ impl<S: Shaper> DocEditor<S> {
         let clip = Clip {
             text: String::new(),
             paragraphs: paras,
+            blocks: None,
         };
         self.core.composition = None;
         self.history.end_merge();

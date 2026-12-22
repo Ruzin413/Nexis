@@ -54,11 +54,44 @@ impl<S: Shaper> SlideEditor<S> {
         ids
     }
 
-    /// The last effect on what is selected: the one its timing is of.
+    /// The effect chosen in the list, or else the last one on what is
+    /// selected: the one the timing is of.
     pub fn current_animation(&self) -> Option<usize> {
+        self.chosen_animations().last().copied()
+    }
+
+    /// The effect chosen in the list, or else all on what is selected.
+    pub fn chosen_animations(&self) -> Vec<usize> {
+        if let Some(i) = self.one_chosen() {
+            return vec![i];
+        }
         let ids = self.to_animate();
+        let all = self.animations().iter().enumerate();
+        let on = all.filter(|(_, a)| ids.contains(&a.shape));
+        on.map(|(i, _)| i).collect()
+    }
+
+    fn one_chosen(&self) -> Option<usize> {
+        let (slide, shape, which) = self.effect_chosen?;
+        if self.deck.view.slide != Some(slide) || self.to_animate() != [shape] {
+            return None;
+        }
+        let all = self.animations().iter().enumerate();
+        let mut own = all.filter(|(_, a)| a.shape == shape);
+        own.nth(which).map(|(i, _)| i)
+    }
+
+    /// Chooses one effect in the list, and its shape with it.
+    pub fn choose_animation(&mut self, index: usize) {
         let all = self.animations();
-        all.iter().rposition(|a| ids.contains(&a.shape))
+        let Some(shape) = all.get(index).map(|a| a.shape) else {
+            return;
+        };
+        let which = all[..index].iter().filter(|a| a.shape == shape).count();
+        if self.to_animate() != [shape] {
+            self.select_shapes(vec![shape]);
+        }
+        self.effect_chosen = self.deck.view.slide.map(|s| (s, shape, which));
     }
 
     pub(crate) fn change_animations(
@@ -131,23 +164,31 @@ impl<S: Shaper> SlideEditor<S> {
         })
     }
 
-    /// Every effect of the selected shapes.
+    /// The effect chosen in the list, or else every one of the selected
+    /// shapes.
     pub fn remove_animations(&mut self) -> Result<(), SlideError> {
-        let ids = self.to_animate();
+        let gone = self.chosen_animations();
+        self.effect_chosen = None;
         self.change_animations("Remove animation", |all| {
-            all.retain(|a| !ids.contains(&a.shape));
+            let mut at = 0..;
+            all.retain(|_| !at.next().is_some_and(|i| gone.contains(&i)));
         })
     }
 
     /// Moves the effect at `from` to the gap before `gap`.
     pub fn move_animation(&mut self, from: usize, gap: usize) -> Result<(), SlideError> {
+        let count = self.animations().len();
+        if from >= count {
+            return Ok(());
+        }
+        let to = if gap > from { gap - 1 } else { gap };
+        let to = to.min(count - 1);
         self.change_animations("Reorder animation", |all| {
-            if from < all.len() {
-                let a = all.remove(from);
-                let to = if gap > from { gap - 1 } else { gap };
-                all.insert(to.min(all.len()), a);
-            }
-        })
+            let a = all.remove(from);
+            all.insert(to, a);
+        })?;
+        self.choose_animation(to);
+        Ok(())
     }
 }
 
@@ -202,26 +243,25 @@ impl Playback {
         play
     }
 
-    /// The same with the effects of these shapes only.
+    /// The same with only the effects at these places in the slide's list.
     pub fn only(
         pres: &Presentation,
         slide: SlideId,
         scene: &SlideScene,
-        shapes: &[ShapeId],
+        effects: &[usize],
     ) -> Playback {
         let mut play = Playback::of(pres, slide, scene);
-        let ids: Vec<ShapeId> = pres.slide(slide).map_or(Vec::new(), |s| {
-            let top = shapes.iter().filter_map(|id| s.outermost(*id));
-            top.map(|s| s.id).collect()
-        });
         for step in &mut play.steps {
-            step.retain(|t| ids.contains(&play.animations[t.index].shape));
+            step.retain(|t| effects.contains(&t.index));
             // They begin at once.
             let first = step.iter().map(|t| t.from).min().unwrap_or(0);
             for t in step {
                 (t.from, t.to) = (t.from - first, t.to - first);
             }
         }
+        play.steps.retain(|s| !s.is_empty());
+        // Nothing plays by itself.
+        play.steps.insert(0, Vec::new());
         play
     }
 

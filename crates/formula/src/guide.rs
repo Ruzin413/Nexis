@@ -173,11 +173,13 @@ fn read(text: &'static str) -> Vec<FunctionGuide> {
 /// All functions that can be used.
 pub fn function_guides() -> &'static [FunctionGuide] {
     static GUIDES: OnceLock<Vec<FunctionGuide>> = OnceLock::new();
-    GUIDES.get_or_init(|| read(concat!(
+    GUIDES.get_or_init(|| {
+        read(concat!(
             include_str!("guide.txt"),
             "\n",
             include_str!("guide_more.txt")
-        )))
+        ))
+    })
 }
 
 pub fn function_guide(name: &str) -> Option<&'static FunctionGuide> {

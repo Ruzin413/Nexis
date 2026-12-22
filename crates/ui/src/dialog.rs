@@ -1050,6 +1050,19 @@ impl Form {
         self.stops().iter().position(|f| f.is_focused(window))
     }
 
+    /// What has the keyboard may have become grey by its own use, such as
+    /// Delete with nothing left; the dialog itself has it then.
+    fn keep_focus(&self, window: &mut Window, cx: &mut App) {
+        let inputs = self.pages.iter().flat_map(|p| &p.rows);
+        let lost = inputs
+            .flat_map(|r| &r.inputs)
+            .filter(|i| !self.is_enabled(i))
+            .any(|i| i.focus.as_ref().is_some_and(|f| f.is_focused(window)));
+        if lost {
+            window.focus(&self.focus, cx);
+        }
+    }
+
     fn focus_input(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         let Some(input) = self.input(id) else { return };
         if let Some(focus) = input.focus.clone() {
@@ -1894,6 +1907,7 @@ fn push_button(name: SharedString, main: bool, on: bool) -> Div {
 
 impl Render for Form {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.keep_focus(window, cx);
         // Windows gives a window that was never shown a size far below zero.
         let room = window.viewport_size().map(|side| side.max(px(0.)));
         let width = px(self.width).min(room.width - px(24.)).max(px(0.));

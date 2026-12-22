@@ -433,6 +433,8 @@ fn tokens(source: &str, arriving: bool, links: bool) -> Vec<Token> {
     let mut open: [Option<usize>; 5] = [None; 5];
     // Lengths of backtick runs that have no second one further on.
     let mut single_ticks: Vec<usize> = Vec::new();
+    // Where the next "](" is, looked for once and not again for each "[".
+    let mut label_end = 0;
     let mut plain = String::new();
     let mut before: Option<char> = None;
     let mut at = 0;
@@ -483,7 +485,14 @@ fn tokens(source: &str, arriving: bool, links: bool) -> Vec<Token> {
                 signs(&mut out, &mut open, c, run, before, after, arriving);
             }
             '!' if links && rest[1..].starts_with('[') => {}
-            '[' if links => match link(rest) {
+            '[' if links => match {
+                if label_end < at {
+                    label_end = source[at..].find("](").map_or(usize::MAX, |i| at + i);
+                }
+                (label_end - from < 2 * MAX_LINK)
+                    .then(|| link(rest))
+                    .flatten()
+            } {
                 Some((label, url, len)) => {
                     flush(&mut plain, &mut out);
                     out.push(Token::Link(

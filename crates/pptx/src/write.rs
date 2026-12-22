@@ -1109,7 +1109,7 @@ impl ShapeWriter<'_> {
             .map(|o| shapes::read_shape(o, s.id, self.ctx, self.media_of));
         let id = self.claim(s.origin.as_deref().and_then(shapes::file_id));
         let text = matches!(s.kind, ShapeKind::Auto(_));
-        self.ids.insert(s.id, anim::Target { id, text });
+        self.ids.insert(s.id, anim::Target { id, text, group: 0 });
         let mut inside = Vec::new();
         for x in s.group.iter().flat_map(|g| &g.shapes) {
             inside.push(self.write(x)?);

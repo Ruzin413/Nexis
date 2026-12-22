@@ -5,7 +5,7 @@ use gpui::{AnyElement, div, prelude::*, px};
 use super::Shell;
 use super::ribbon::{Button, Choices, Entry, Group};
 use super::slides::background;
-use super::slides_gallery::{PICTURE, Tile, frame, gallery};
+use super::slides_gallery::{PICTURE, Tile, frame, gallery, small_gallery};
 use crate::actions::{FONT_THEMES, SLIDE_SIZES, SlideCommand as C, SlideDesignCommand as D};
 use crate::theme::rgb;
 
@@ -101,7 +101,7 @@ impl Shell {
                 .letters("H")
                 .help("Colors and fonts that go together, for all slides."),
         );
-        let variants = gallery(
+        let variants = small_gallery(
             Group::new("variants", "Variants", "variants"),
             "variant",
             variants,

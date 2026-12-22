@@ -23,6 +23,7 @@
 //!     )
 //! ```
 
+mod menu_keys;
 mod walk;
 
 use std::collections::{HashMap, HashSet};
@@ -653,6 +654,7 @@ pub(super) fn tab_letters(name: &str, excel: bool) -> &'static str {
         "Picture" => "JP",
         "Shape" => "JD",
         "Chart" => "JC",
+        "Sparkline" => "JS",
         "Header & Footer" => "JH",
         "Equation" => "JE",
         _ => "",
@@ -943,6 +945,8 @@ pub(super) struct Ribbon {
     pub folded: bool,
     /// A folded ribbon that is open for one command.
     pub peek: bool,
+    /// Rows and columns marked in the grid that inserts a table.
+    size: (usize, usize),
     /// The folded group whose panel is open.
     group: Option<&'static str>,
     /// The button whose list or view is open.
@@ -981,6 +985,7 @@ impl Default for Ribbon {
             names: HashMap::new(),
             folded: false,
             peek: false,
+            size: (0, 0),
             group: None,
             drop: None,
             view: None,
@@ -1663,7 +1668,13 @@ impl Shell {
     /// The list or view that is open, below its button.
     fn drop_down(&mut self, drop: &Opens, cx: &mut Context<Self>) -> Option<AnyElement> {
         let content = match drop {
-            Opens::Old(menu) => return self.menu_list(menu.0, cx).map(|l| l.into_any_element()),
+            Opens::Old(menu) => match self.size_grid(menu.0, cx) {
+                Some(grid) => {
+                    self.menu.filter(|m| *m == menu.0)?;
+                    grid.into_any_element()
+                }
+                None => return self.menu_list(menu.0, cx).map(|l| l.into_any_element()),
+            },
             Opens::View(_) => self.ribbon.view.as_ref()?.view.clone().into_any_element(),
             Opens::List(make) => {
                 let choices = make(self, cx);
@@ -1683,6 +1694,7 @@ impl Shell {
             .on_mouse_down_out(cx.listener(move |this, _, window, cx| {
                 this.ribbon.closed = id.clone().map(|id| (id, Instant::now()));
                 this.close_list(window, cx);
+                this.menu = None;
             }))
             .child(content);
         let frame = deferred(anchored().snap_to_window().child(frame)).with_priority(2);
@@ -1722,13 +1734,16 @@ impl Shell {
                     lines.push(name.into_any_element());
                 }
                 EntryKind::Choice => {
-                    let look = self.entry(i, e, tiles, ticks, at == Some(i), cx);
-                    if tiles {
+                    // One without a picture is a line of words below them.
+                    let tile = tiles && !matches!(e.picture, Picture::None);
+                    let look = self.entry(i, e, tile, ticks, at == Some(i), cx);
+                    if tile {
                         row.push(look.into_any_element());
                         if row.len() == choices.columns {
                             end(&mut row, &mut lines);
                         }
                     } else {
+                        end(&mut row, &mut lines);
                         lines.push(look.into_any_element());
                     }
                 }
@@ -1947,7 +1962,10 @@ impl Shell {
                 window.focus(&view.focus, cx);
                 self.ribbon.view = Some(view);
             }
-            Some(Opens::Old(menu)) => self.menu = Some(menu.0),
+            Some(Opens::Old(menu)) => {
+                self.ribbon.size = (0, 0);
+                self.menu = Some(menu.0);
+            }
             Some(Opens::List(_)) => {}
             None => return,
         }
@@ -2062,11 +2080,12 @@ impl Shell {
             .filter(|l| !l.is_empty())
     }
 
-    pub(super) fn tab_mark(&self, letters: &str) -> Option<Div> {
+    pub(super) fn tab_mark(&self, letters: &str) -> Option<gpui::Deferred> {
         let shows = self.ribbon.letters == Some(Letters::Tabs)
             && !letters.is_empty()
             && letters.starts_with(&self.ribbon.typed);
-        shows.then(|| letters_mark(letters))
+        // Over the ribbon, which is drawn after the tabs.
+        shows.then(|| deferred(letters_mark(letters)))
     }
 
     /// Alt alone, pressed and let go, shows the letters or hides them.
@@ -2133,7 +2152,19 @@ impl Shell {
         if self.ribbon.view.is_some() {
             return false;
         }
-        if self.ribbon.drop.is_some() && self.menu.is_none() {
+        if self.menu.is_some() {
+            if !m.modified() {
+                self.menu_key(key, window, cx);
+            }
+            return !m.modified();
+        }
+        // A click beside it closed the list that its owner draws.
+        let drawn = |s: &Spot| matches!(s.drop, Some(Opens::Old(_)));
+        let open = self.ribbon.drop.as_ref();
+        if open.is_some_and(|d| self.ribbon.spots.iter().any(|s| s.id == *d && drawn(s))) {
+            self.ribbon.drop = None;
+        }
+        if self.ribbon.drop.is_some() {
             return !m.modified() && self.list_key(key, window, cx);
         }
         let active = self.ribbon.letters.is_some()

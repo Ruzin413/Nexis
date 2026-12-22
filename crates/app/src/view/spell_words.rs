@@ -265,12 +265,12 @@ mod tests {
     fn own_words_and_pairs_count() {
         let mut s = Speller::for_tests(Proofing {
             pairs: [("hq".to_string(), "Head Office".to_string())].into(),
-            words: ["Bhaktapurish".to_string()].into(),
+            words: ["bhaktapurish".to_string()].into(),
             ..Proofing::default()
         });
         let wrong = |s: &Speller, t: &str| s.checker().check(t, &[]).len();
-        assert_eq!(wrong(&s, "A Bhaktapurish house"), 0);
-        assert_eq!(wrong(&s, "A Bhaktapurisch house"), 1);
+        assert_eq!(wrong(&s, "A bhaktapurish house"), 0);
+        assert_eq!(wrong(&s, "A bhaktapurisch house"), 1);
         let auto = |s: &Speller, t: &str| {
             let c = s.correction(t, ' ', RunLanguage::Auto);
             c.map(|c| c.text)

@@ -22,6 +22,8 @@ pub(super) struct ThesaurusPane {
     focus: FocusHandle,
     prompt: Entity<Prompt>,
     word: String,
+    /// The one that was put in its place in the text.
+    put: Option<String>,
     /// The words looked up before this one.
     before: Vec<String>,
     /// `None` while it is looked up.
@@ -81,6 +83,7 @@ impl ThesaurusPane {
             focus: cx.focus_handle(),
             prompt,
             word: String::new(),
+            put: None,
             before: Vec::new(),
             found: Some(Vec::new()),
             _sent: sent,
@@ -92,6 +95,7 @@ impl ThesaurusPane {
         if word == self.word {
             return;
         }
+        self.put = None;
         let old = std::mem::replace(&mut self.word, word.clone());
         if keep && !old.is_empty() {
             self.before.push(old);
@@ -116,28 +120,29 @@ impl ThesaurusPane {
     }
 
     /// Puts a word in place of the one at the caret, if that is the one that
-    /// was looked up, and else at the caret.
+    /// was looked up or was put there from here, and else at the caret.
     fn put(&mut self, with: &str, window: &mut Window, cx: &mut Context<Self>) {
         let looked = self.word.clone();
+        let with = cased(with, &looked);
+        let known = [self.put.replace(with.clone()), Some(looked)];
         self.document.update(cx, |v, cx| {
             let here = v.word().and_then(|e| e.words_here());
             v.word_edit(window, cx, |e| {
                 let part = here.and_then(|(block, range, text)| {
-                    let i = text.find(&looked)?;
+                    let mut known = known.iter().flatten();
+                    let (i, n) = known.find_map(|w| Some((text.find(w)?, w.len())))?;
                     let start = range.start + i;
-                    Some((block, start..start + looked.len()))
+                    Some((block, start..start + n))
                 });
                 match part {
                     Some((block, range)) => {
-                        e.correct(block, range, &cased(with, &looked));
+                        e.correct(block, range, &with);
                     }
-                    None => e.insert_text(with, "Insert word"),
+                    None => e.insert_text(&with, "Insert word"),
                 }
             });
             window.focus(&v.focus, cx);
         });
-        self.word = cased(with, &looked);
-        self.prompt.update(cx, |p, cx| p.set_text(&self.word, cx));
         cx.notify();
     }
 

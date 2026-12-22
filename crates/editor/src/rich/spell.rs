@@ -98,6 +98,18 @@ impl ProofText {
         self.text.push_str(text);
     }
 
+    /// Has the first `n` bytes left alone.
+    fn leave_out(&mut self, n: usize) {
+        if n == 0 {
+            return;
+        }
+        for l in &mut self.languages {
+            l.0.start = l.0.start.max(n);
+        }
+        self.languages.retain(|l| l.0.start < l.0.end);
+        self.languages.insert(0, (0..n, UNCHECKED.to_string()));
+    }
+
     fn place(&self, at: usize) -> usize {
         let k = self.pieces.partition_point(|p| p.0 <= at);
         let piece = k.checked_sub(1).map_or((0, 0), |k| self.pieces[k]);
@@ -176,7 +188,9 @@ impl<S: Shaper> DocEditor<S> {
                 if i < at {
                     continue;
                 }
-                if o.is_marker() || o.is_field_edge() || o.anchor().is_some() {
+                // What floats is somewhere else on the page.
+                let floats = o.placement().is_some();
+                if floats || o.is_marker() || o.is_field_edge() || o.anchor().is_some() {
                     if !gone {
                         out.push_as(&p.text.text[at..i], at, &format);
                     }
@@ -187,7 +201,20 @@ impl<S: Shaper> DocEditor<S> {
                 out.push_as(&p.text.text[at..end], at, &format);
             }
         }
+        if from == 0 && self.goes_on_from_cap(block) {
+            let end = out.text.find(char::is_whitespace);
+            out.leave_out(end.unwrap_or(out.text.len()));
+        }
         Some(out)
+    }
+
+    /// Whether the first letters of a paragraph's first word are the drop
+    /// cap before it.
+    fn goes_on_from_cap(&self, block: BlockId) -> bool {
+        let core = &self.core;
+        let own = core.item_of(block).filter(|i| core.items[*i].id == block);
+        let before = own.and_then(|i| i.checked_sub(1));
+        before.is_some_and(|i| core.cap_of(core.items[i].id).is_some())
     }
 
     /// All paragraphs to check: those of the text, then of headers, notes
@@ -406,6 +433,48 @@ mod tests {
         }
         let quick = all[p.range(4..9)].replace(OBJECT, "");
         assert_eq!(quick, "quick");
+    }
+
+    #[test]
+    fn words_go_on_over_floating_things_and_from_a_drop_cap() {
+        use ed_model::doc::{DropCap, Inline, Placement, Shape};
+        let (mut e, b) = with("Words of gold");
+        let shape = |placement| {
+            let shape = Shape {
+                width: 100,
+                height: 100,
+                placement,
+                ..Shape::default()
+            };
+            let mut text = RichText::default();
+            text.push_object(Inline::Shape(shape), CharFormat::default());
+            text
+        };
+        for (placement, expected) in [
+            (Some(Placement::default()), "Words of gold"),
+            (None, "Words of go\u{FFFC}ld"),
+        ] {
+            let at = Pos::new(b, "Words of go".len());
+            let plan = e.core.plan_put(at, at, shape(placement));
+            e.run("Shape", None, plan).unwrap();
+            assert_eq!(e.proof_text(b).unwrap().text, expected);
+            assert!(e.undo());
+        }
+        e.select_range(Pos::new(b, 0), Pos::new(b, 0));
+        let cap = DropCap {
+            in_margin: false,
+            lines: 3,
+            gap: 0,
+        };
+        assert!(e.set_drop_cap(Some(cap)));
+        let rest = e.doc().body()[1];
+        let p = e.proof_text(rest).unwrap();
+        assert_eq!(p.text, "ords of gold");
+        let expected = [
+            (0..4, UNCHECKED.to_string()),
+            (4..p.text.len(), "en-US".to_string()),
+        ];
+        assert_eq!(p.languages, expected);
     }
 
     #[test]

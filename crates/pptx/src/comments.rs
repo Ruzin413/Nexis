@@ -357,7 +357,9 @@ pub(crate) fn read(
         .any(|t| !t.chars().all(slide_char))
         {
             let a = Arc::make_mut(&mut r.author);
-            [&mut a.name, &mut a.initials, &mut a.user, &mut a.provider].map(clean);
+            for text in [&mut a.name, &mut a.initials, &mut a.user, &mut a.provider] {
+                clean(text);
+            }
         }
     }
     out

@@ -7,7 +7,7 @@ use gpui::{Context, Div, SharedString, Stateful, div, prelude::*, px};
 use super::home_slides::GRADIENTS;
 use super::slides_view_master::MASTER_TAB;
 use super::{SHAPE_COLORS, Shell, enable};
-use crate::actions::{EffectStart, Side, SlideCommand, SlideState, TableCommand};
+use crate::actions::{EffectStart, SlideCommand, SlideState, TableCommand};
 use crate::theme::{self, rgb};
 
 /// Places of the tabs in the ribbon; those only presentations have come after
@@ -58,12 +58,6 @@ pub(super) struct Ribbon {
 
 const TABLE_ROWS: usize = 8;
 const TABLE_COLUMNS: usize = 10;
-pub(super) const SIDES: [(Side, &str); 4] = [
-    (Side::Bottom, "bottom"),
-    (Side::Left, "left"),
-    (Side::Right, "right"),
-    (Side::Top, "top"),
-];
 pub(super) const TIMES: [u32; 7] = [250, 500, 700, 1000, 1500, 2000, 3000];
 pub(super) const WAITS: [u32; 7] = [1, 2, 3, 5, 10, 20, 60];
 

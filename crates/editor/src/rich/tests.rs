@@ -171,7 +171,19 @@ fn typing_continues_the_formatting_at_the_cursor() {
         e.doc().paragraph(p).unwrap().text.spans[0].format,
         CharFormat::default()
     );
-    // Ctrl+B with nothing selected sets what is typed next.
+    // Ctrl+B inside a word is for all of it, at its end for what is typed
+    // next.
+    e.select_range(Pos::new(p, 9), Pos::new(p, 9));
+    let was = e.char_state().bold;
+    e.toggle_bold();
+    let t = &e.doc().paragraph(p).unwrap().text;
+    assert_eq!(t.text, ">plain bolder");
+    let all = |r: std::ops::Range<usize>, on: bool| {
+        r.clone()
+            .all(|i| t.format_at(i).unwrap().bold.unwrap_or(false) == on)
+    };
+    assert!(all(7..13, !was) && t.format_at(6).unwrap().bold != Some(!was));
+    e.undo();
     e.move_cursor(Motion::DocEnd, false);
     e.toggle_bold();
     assert!(!e.char_state().bold);

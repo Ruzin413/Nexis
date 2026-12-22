@@ -86,7 +86,7 @@ impl Kinds {
             Tile {
                 kind: *kind,
                 name,
-                picture: Rc::new(picture(chart, theme.clone(), e.shaper())),
+                picture: Rc::new(picture(chart, theme, e.shaper())),
             }
         };
         let tiles = KINDS[group % KINDS.len()].1.iter().map(one).collect();

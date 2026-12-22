@@ -43,7 +43,7 @@ const WRAPS: [(ObjectWrap, Wrap); 6] = [
     (ObjectWrap::Front, Wrap::Front),
 ];
 
-type Word = DocEditor<AppShaper>;
+pub(super) type Word = DocEditor<AppShaper>;
 
 /// What the mouse holds.
 #[derive(Clone, Copy, PartialEq)]
@@ -60,6 +60,8 @@ struct Press {
     from: Point,
     now: Point,
     moved: bool,
+    /// Ctrl or Shift was down: it selects one more, or one less.
+    more: bool,
 }
 
 /// What the mouse is doing with objects.
@@ -78,15 +80,17 @@ enum Pen {
     Shape(Pick),
 }
 
-impl Pen {
-    fn is_line(self) -> bool {
-        matches!(self, Pen::Shape(p) if p.is_line())
+#[cfg(test)]
+impl Mouse {
+    /// Whether the next drag draws or crops.
+    pub(super) fn is_busy(&self) -> bool {
+        self.pen.is_some() || self.cropping
     }
 }
 
-impl Mouse {
-    pub fn is_down(&self) -> bool {
-        self.press.is_some()
+impl Pen {
+    fn is_line(self) -> bool {
+        matches!(self, Pen::Shape(p) if p.is_line())
     }
 }
 
@@ -96,7 +100,11 @@ fn crops(h: Handle) -> bool {
 
 fn grips(s: &ObjectState) -> Vec<(Handle, Point)> {
     let line = s.sort == ObjectSort::Line;
-    handles(s.frame, s.degrees, s.flip[0], s.flip[1], line)
+    let mut all = handles(s.frame, s.degrees, s.flip[0], s.flip[1], line);
+    if s.sort == ObjectSort::Chart {
+        all.retain(|(h, _)| *h != Handle::Rotate);
+    }
+    all
 }
 
 /// The cursor for a handle of an object turned by `degrees`.
@@ -342,12 +350,19 @@ impl DocumentView {
         let Some(e) = self.word_mut() else {
             return false;
         };
+        let mut more = ev.modifiers.control || ev.modifiers.shift;
+        more &= !e.chosen_objects().is_empty();
         let held = if let Some(pen) = pen {
             Held::Pen(pen)
         } else if let Some(h) = handle {
             Held::Handle(h)
+        } else if let Some(pos) = e.object_here(at).filter(|_| more) {
+            e.toggle_object(pos);
+            Held::Object
         } else if let Some(pos) = e.object_under(at) {
-            e.select_object(pos);
+            if !e.lead_object(pos) || ev.click_count >= 2 {
+                e.select_object(pos);
+            }
             if ev.click_count >= 2 {
                 // Into a shape to type in it.
                 if e.edit_shape_text() {
@@ -365,6 +380,7 @@ impl DocumentView {
             from: at,
             now: at,
             moved: false,
+            more,
         });
         self.selection_changed(window, cx);
         true
@@ -442,7 +458,18 @@ impl DocumentView {
                 self.draw_shape(pen, drawn, (p.from, p.now), window, cx);
                 return true;
             }
-            _ if !p.moved => return true,
+            _ if !p.moved => {
+                // A click on one of several leaves only that one selected.
+                if p.held == Held::Object
+                    && !p.more
+                    && let Some(e) = self.word_mut()
+                    && let [first, _, ..] = e.chosen_objects()[..]
+                {
+                    e.select_object(first);
+                    self.selection_changed(window, cx);
+                }
+                return true;
+            }
             Held::Object => "Move",
             Held::Handle(Handle::Rotate) => "Rotate",
             Held::Handle(_) if self.objects.cropping => "Crop",
@@ -524,6 +551,7 @@ impl DocumentView {
             from,
             now,
             moved: true,
+            ..
         }) = self.objects.press
         {
             let r = between(from, now, false);
@@ -547,6 +575,15 @@ impl DocumentView {
             });
             return;
         }
+        let others = self.word().map(|e| e.other_frames()).unwrap_or_default();
+        items.extend(others.into_iter().map(|(r, degrees)| {
+            let c = Point::new(r.x + r.w / 2.0, r.y + r.h / 2.0);
+            Item::Path {
+                cmds: frame(r, &Affine::rotation(c, degrees, false, false)),
+                color: SELECT,
+                stroke: Some(2.0 * thin),
+            }
+        }));
         let Some(s) = self.word().and_then(|e| e.object_state()) else {
             return;
         };
@@ -770,6 +807,7 @@ impl DocumentView {
             C::ChartNumbers => return self.toggle_numbers(window, cx),
             C::ChartParts => return self.chart_parts(window, cx),
             C::DiagramList => return self.toggle_diagram(window, cx),
+            C::List => return self.toggle_objects(window, cx),
             C::Details => return self.object_details(window, cx),
             C::AltText => return self.object_words(window, cx),
             _ => {}
@@ -806,6 +844,8 @@ impl DocumentView {
             },
             wrap: wrap.and_then(|w| WRAPS.iter().find(|p| p.1 == w).map(|p| p.0)),
             cropping: self.objects.cropping,
+            count: e.chosen_objects().len().max(1),
+            group: sort == ObjectSort::Group,
             diagram: e.diagram().is_some(),
             text: matches!(object, Inline::Shape(s) if !s.boxes().is_empty()),
             bend: match object {
@@ -831,23 +871,29 @@ impl DocumentView {
             _ => 0,
         };
         let turn = f64::from(turn) / 60_000.0;
+        let turns = self.word().and_then(|e| e.object_sort()) != Some(ObjectSort::Chart);
         let view = cx.entity();
         Dialog::new("Size")
-            .rows([
-                Row::new(
-                    "Width",
-                    Input::length("width", f64::from(w)).range(0.0, 1584.0),
-                ),
-                Row::new(
-                    "Height",
-                    Input::length("height", f64::from(h)).range(0.0, 1584.0),
-                ),
-                Row::wide(Input::check("ratio", "Keep the proportions", true)),
-                Row::new(
-                    "Turned by",
-                    Input::number("turn", turn).range(-360.0, 360.0).step(15.0),
-                ),
-            ])
+            .rows(
+                [
+                    Row::new(
+                        "Width",
+                        Input::length("width", f64::from(w)).range(0.0, 1584.0),
+                    ),
+                    Row::new(
+                        "Height",
+                        Input::length("height", f64::from(h)).range(0.0, 1584.0),
+                    ),
+                    Row::wide(Input::check("ratio", "Keep the proportions", true)),
+                ]
+                .into_iter()
+                .chain(turns.then(|| {
+                    Row::new(
+                        "Turned by",
+                        Input::number("turn", turn).range(-360.0, 360.0).step(15.0),
+                    )
+                })),
+            )
             .on_ok(move |form, window, cx| {
                 let new = |id, old: f32| {
                     let v = form.number(id)? as f32;
@@ -1028,6 +1074,9 @@ fn change(e: &mut Word, command: WordObjectCommand) -> bool {
             ObjectAlign::Middle => Side::Middle,
             ObjectAlign::Bottom => Side::Bottom,
         }),
+        C::Distribute { across } => e.distribute_objects(across),
+        C::Group => e.group_objects(),
+        C::Ungroup => e.ungroup_object(),
         C::Turn(degrees) => e.turn_object(degrees),
         C::Flip { across } => e.flip_object(across),
         C::Reset => e.reset_picture(),

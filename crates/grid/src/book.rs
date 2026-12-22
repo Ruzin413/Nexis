@@ -469,11 +469,12 @@ impl CellStore for Store<'_, &mut Workbook> {
     }
 }
 
-/// The current time in UTC, for TODAY and NOW.
+/// The time here, for TODAY and NOW.
 pub fn system_now() -> DateTime {
     let secs = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs());
+    let secs = secs.saturating_add_signed(crate::replies::ahead());
     let days = (secs / 86_400) as i64;
     let rem = (secs % 86_400) as u32;
     let (year, month, day) = ymd_from_serial(days + 25_569, false).unwrap_or((1970, 1, 1));
@@ -533,6 +534,10 @@ static DEFAULT_STYLE: Style = Style {
     },
     unlocked: false,
     formula_hidden: false,
+    turn: ed_model::sheet::Turn::Level,
+    shrink: false,
+    pattern: None,
+    cell_style: None,
 };
 
 /// Most cells formatting creates in a range that is not made of whole rows
@@ -555,6 +560,9 @@ pub enum BorderEdges {
 /// A part of a range and what formatting does to its cells.
 type Restyle<'a> = (Rect, &'a dyn Fn(&mut Style));
 
+/// The statistics worked out last, with the version, sheet and ranges.
+type KnownStats = (u64, usize, Vec<Rect>, Stats);
+
 /// A workbook in a history, with the formula engine attached. Every change
 /// goes through operations, so it can be undone, and formula results are
 /// recalculated for the cells it affects.
@@ -575,7 +583,7 @@ pub struct Book {
     merge_reach: Vec<Vec<u32>>,
     /// Counts changes of any kind.
     version: u64,
-    stats: std::cell::RefCell<Option<(u64, usize, Vec<Rect>, Stats)>>,
+    stats: std::cell::RefCell<Option<KnownStats>>,
     rules: std::cell::RefCell<RuleCache>,
     pub(crate) charts: std::cell::RefCell<ChartCache>,
     pub(crate) spark_cache: std::cell::RefCell<SparkCache>,

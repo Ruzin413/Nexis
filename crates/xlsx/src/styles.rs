@@ -5,8 +5,8 @@
 use std::collections::{BTreeMap, HashMap};
 
 use ed_model::sheet::{
-    Border, BorderLine, Borders, DEFAULT_FONT_NAME, DEFAULT_FONT_SIZE, HAlign, Look, Style, Theme,
-    VAlign,
+    Border, BorderLine, Borders, DEFAULT_FONT_NAME, DEFAULT_FONT_SIZE, HAlign, Look, Pattern, Sets,
+    Style, Theme, Turn, VAlign,
 };
 
 pub(crate) use ed_model::sheet::apply_tint;
@@ -16,6 +16,7 @@ use crate::parts::is_true;
 use crate::xml::{self, Node};
 
 pub(crate) mod look;
+mod named;
 
 pub(crate) const PART: &str = "styles.xml";
 
@@ -84,7 +85,7 @@ const BUILT_IN: &[(u32, &str)] = &[
     (43, "_(* #,##0.00_);_(* \\(#,##0.00\\);_(* \"-\"??_);_(@_)"),
     (
         44,
-        "_(\"$\"* #,##0.00_)_(\"$\"* \\(#,##0.00\\)_(\"$\"* \"-\"??_)_(@_)",
+        "_(\"$\"* #,##0.00_);_(\"$\"* \\(#,##0.00\\);_(\"$\"* \"-\"??_);_(@_)",
     ),
     (45, "mm:ss"),
     (46, "[h]:mm:ss"),
@@ -268,6 +269,8 @@ struct Alignment {
     indent: u32,
     v: VAlign,
     wrap: bool,
+    turn: Turn,
+    shrink: bool,
 }
 
 impl Alignment {
@@ -291,6 +294,8 @@ impl Alignment {
                 _ => VAlign::Bottom,
             },
             wrap: matches!(xml::get(attrs, "wrapText"), Some("1" | "true")),
+            turn: named::turn(xml::get(attrs, "textRotation")),
+            shrink: matches!(xml::get(attrs, "shrinkToFit"), Some("1" | "true")),
         }
     }
 
@@ -303,6 +308,8 @@ impl Alignment {
             },
             v: style.v_align,
             wrap: style.wrap,
+            turn: style.turn,
+            shrink: style.shrink,
         }
     }
 
@@ -338,6 +345,9 @@ impl Alignment {
         if self.wrap != wanted.wrap {
             out.push(("wrapText", wanted.wrap.then_some("1")));
         }
+        if self.shrink != wanted.shrink {
+            out.push(("shrinkToFit", wanted.shrink.then_some("1")));
+        }
         let own = |v: Option<&str>| v.map(str::to_owned);
         let mut out: Vec<_> = out.into_iter().map(|(k, v)| (k, own(v))).collect();
         if self.indent != wanted.indent {
@@ -346,6 +356,9 @@ impl Alignment {
                 "indent",
                 (wanted.indent > 0).then(|| wanted.indent.to_string()),
             ));
+        }
+        if self.turn != wanted.turn {
+            out.push(("textRotation", named::rotation(wanted.turn)));
         }
         out
     }
@@ -360,6 +373,8 @@ struct Xf {
     alignment: Alignment,
     unlocked: bool,
     formula_hidden: bool,
+    /// The place of its named style in `cellStyleXfs`.
+    named: usize,
 }
 
 /// What was read from `styles.xml`.
@@ -369,11 +384,16 @@ pub(crate) struct Styles {
     xml: String,
     custom_formats: Vec<(u32, String)>,
     fonts: Vec<Font>,
-    fills: Vec<Option<u32>>,
+    /// Color and pattern.
+    fills: Vec<(Option<u32>, Option<Pattern>)>,
     /// Whether each fill is `patternType="none"`.
     fill_none: Vec<bool>,
     borders: Vec<Borders>,
     xfs: Vec<Xf>,
+    named: Vec<named::Named>,
+    /// Entries of `cellStyleXfs`.
+    style_xfs: Vec<Xf>,
+    style_sets: Vec<Sets>,
     /// The formats of conditional formatting, by id.
     pub looks: Vec<Look>,
     /// The colours that theme and index numbers stand for.
@@ -394,6 +414,9 @@ impl Styles {
             fill_none: Vec::new(),
             borders: Vec::new(),
             xfs: Vec::new(),
+            named: Vec::new(),
+            style_xfs: Vec::new(),
+            style_sets: Vec::new(),
             looks: Vec::new(),
             palette: Palette::default(),
         };
@@ -458,6 +481,7 @@ impl Styles {
                 "fills" => {
                     for f in xml::children(text, s, PART)? {
                         let mut color = None;
+                        let mut over = None;
                         let mut none = false;
                         for p in xml::children(text, &f, PART)? {
                             if p.local != "patternFill" {
@@ -466,6 +490,18 @@ impl Styles {
                             let attrs = xml::tag_attrs(p.tag(text), PART)?;
                             let pattern = xml::get(&attrs, "patternType").unwrap_or("none");
                             none = pattern == "none";
+                            if let Some(kind) = named::pattern_kind(pattern) {
+                                let mut lines = None;
+                                for c in xml::children(text, &p, PART)? {
+                                    let attrs = xml::tag_attrs(c.tag(text), PART)?;
+                                    match c.local.as_str() {
+                                        "fgColor" => lines = palette.color(&attrs),
+                                        "bgColor" => color = palette.color(&attrs),
+                                        _ => {}
+                                    }
+                                }
+                                over = Some(Pattern { kind, color: lines });
+                            }
                             if pattern == "solid" {
                                 for c in xml::children(text, &p, PART)? {
                                     if c.local == "fgColor" {
@@ -475,7 +511,7 @@ impl Styles {
                                 }
                             }
                         }
-                        styles.fills.push(color);
+                        styles.fills.push((color, over));
                         styles.fill_none.push(none);
                     }
                 }
@@ -502,7 +538,8 @@ impl Styles {
                         styles.borders.push(borders);
                     }
                 }
-                "cellXfs" => {
+                "cellStyles" => styles.named = named::read(text, s)?,
+                "cellXfs" | "cellStyleXfs" => {
                     for x in xml::children(text, s, PART)? {
                         let mut alignment = Alignment::default();
                         let (mut unlocked, mut formula_hidden) = (false, false);
@@ -525,7 +562,7 @@ impl Styles {
                                 .and_then(|v| v.trim().parse::<u32>().ok())
                                 .unwrap_or(0)
                         };
-                        styles.xfs.push(Xf {
+                        let xf = Xf {
                             num_fmt: num("numFmtId"),
                             font: num("fontId") as usize,
                             fill: num("fillId") as usize,
@@ -533,7 +570,15 @@ impl Styles {
                             alignment,
                             unlocked,
                             formula_hidden,
-                        });
+                            named: num("xfId") as usize,
+                        };
+                        match s.local.as_str() {
+                            "cellXfs" => styles.xfs.push(xf),
+                            _ => {
+                                styles.style_xfs.push(xf);
+                                styles.style_sets.push(named::sets(&attrs));
+                            }
+                        }
                     }
                 }
                 "dxfs" => {
@@ -573,12 +618,14 @@ impl Styles {
 
     fn style_of(&self, xf: &Xf) -> Style {
         let font = self.fonts.get(xf.font).cloned().unwrap_or_default();
+        let (fill_color, pattern) = self.fills.get(xf.fill).copied().unwrap_or_default();
         Style {
             number_format: self.format_code(xf.num_fmt),
             bold: font.bold,
             italic: font.italic,
             font_color: font.color,
-            fill_color: self.fills.get(xf.fill).copied().flatten(),
+            fill_color,
+            pattern,
             font_name: font.name,
             font_size: font.size,
             underline: font.underline,
@@ -590,6 +637,9 @@ impl Styles {
             borders: self.borders.get(xf.border).copied().unwrap_or_default(),
             unlocked: xf.unlocked,
             formula_hidden: xf.formula_hidden,
+            turn: xf.alignment.turn,
+            shrink: xf.alignment.shrink,
+            cell_style: self.name_of(xf.named),
         }
     }
 
@@ -637,7 +687,8 @@ pub(crate) fn same_style(a: &Style, b: &Style) -> bool {
         || (general(&a.number_format) && general(&b.number_format));
     formats
         && Font::of(a) == Font::of(b)
-        && a.fill_color == b.fill_color
+        && (a.fill_color, a.pattern) == (b.fill_color, b.pattern)
+        && a.cell_style == b.cell_style
         && Alignment::of(a) == Alignment::of(b)
         && a.borders == b.borders
         && (a.unlocked, a.formula_hidden) == (b.unlocked, b.formula_hidden)
@@ -655,11 +706,12 @@ pub(crate) struct StyleWriter<'a> {
     new_borders: Vec<String>,
     new_xfs: Vec<String>,
     new_looks: Vec<(Look, String)>,
+    new_named: named::New,
     replaced_xfs: BTreeMap<usize, String>,
     derived: HashMap<(usize, usize), u32>,
     /// By the font derived from and the wanted font's debug text.
     fonts_made: HashMap<(usize, String), usize>,
-    fills_made: HashMap<Option<u32>, usize>,
+    fills_made: HashMap<(Option<u32>, Option<Pattern>), usize>,
     borders_made: HashMap<(usize, Borders), usize>,
     /// The `<xf>` elements of `cellXfs`, as written.
     xf_text: Vec<String>,
@@ -704,6 +756,7 @@ impl<'a> StyleWriter<'a> {
             new_borders: Vec::new(),
             new_xfs: Vec::new(),
             new_looks: Vec::new(),
+            new_named: named::New::default(),
             replaced_xfs: BTreeMap::new(),
             derived: HashMap::new(),
             fonts_made: HashMap::new(),
@@ -766,6 +819,7 @@ impl<'a> StyleWriter<'a> {
             alignment: Alignment::default(),
             unlocked: false,
             formula_hidden: false,
+            named: 0,
         });
         let current = &self.styles.resolved(&self.styles.style_of(&xf));
         let model = &self.styles.resolved(model);
@@ -783,8 +837,12 @@ impl<'a> StyleWriter<'a> {
             changes.push(("fontId", Some(id.to_string())));
             changes.push(("applyFont", Some("1".into())));
         }
-        if current.fill_color != model.fill_color {
-            let id = self.fill_id(model.fill_color);
+        if current.cell_style != model.cell_style {
+            let id = self.named_id(model.cell_style.as_deref())?;
+            changes.push(("xfId", Some(id.to_string())));
+        }
+        if (current.fill_color, current.pattern) != (model.fill_color, model.pattern) {
+            let id = self.fill_id(model.fill_color, model.pattern);
             changes.push(("fillId", Some(id.to_string())));
             changes.push(("applyFill", Some("1".into())));
         }
@@ -992,17 +1050,19 @@ impl<'a> StyleWriter<'a> {
         Ok(id)
     }
 
-    fn fill_id(&mut self, color: Option<u32>) -> usize {
-        if let Some(id) = self.fills_made.get(&color) {
+    fn fill_id(&mut self, color: Option<u32>, over: Option<Pattern>) -> usize {
+        if let Some(id) = self.fills_made.get(&(color, over)) {
             return *id;
         }
         let existing = match color {
+            _ if over.is_some() => None,
             None => self.styles.fill_none.iter().position(|n| *n),
             Some(_) => None,
         };
         let id = existing.unwrap_or_else(|| {
             let p = &self.prefix;
             let pattern = match color {
+                _ if over.is_some() => named::pattern_fill(p, color, over),
                 Some(c) => format!(
                     "<{p}patternFill patternType=\"solid\"><{p}fgColor rgb=\"FF{c:06X}\"/><{p}bgColor indexed=\"64\"/></{p}patternFill>"
                 ),
@@ -1011,7 +1071,7 @@ impl<'a> StyleWriter<'a> {
             self.new_fills.push(format!("<{p}fill>{pattern}</{p}fill>"));
             self.styles.fills.len() + self.new_fills.len() - 1
         });
-        self.fills_made.insert(color, id);
+        self.fills_made.insert((color, over), id);
         id
     }
 
@@ -1035,6 +1095,7 @@ impl<'a> StyleWriter<'a> {
             && self.new_borders.is_empty()
             && self.new_xfs.is_empty()
             && self.new_looks.is_empty()
+            && self.new_named.is_empty()
             && self.replaced_xfs.is_empty()
         {
             return Ok(None);
@@ -1056,7 +1117,17 @@ impl<'a> StyleWriter<'a> {
             .collect();
         let xf_total = self.styles.xfs.len() + self.new_xfs.len();
         let looks: Vec<String> = self.new_looks.iter().map(|(_, xml)| xml.clone()).collect();
-        let plans: [(&str, &[String], usize); 6] = [
+        let plans: [(&str, &[String], usize); 8] = [
+            (
+                "cellStyleXfs",
+                &self.new_named.xfs,
+                self.styles.style_xfs.len() + self.new_named.xfs.len(),
+            ),
+            (
+                "cellStyles",
+                &self.new_named.styles,
+                self.styles.named.len() + self.new_named.styles.len(),
+            ),
             (
                 "numFmts",
                 &formats,

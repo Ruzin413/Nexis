@@ -16,6 +16,8 @@ const BOX: f32 = 11.0;
 /// The groups of the sheet in front, found once after each change.
 #[derive(Default)]
 pub(crate) struct Groups {
+    /// The last message that was no complaint.
+    pub(crate) told: Option<String>,
     of: Option<(usize, u64)>,
     rows: Vec<Vec<LineGroup>>,
     cols: Vec<Vec<LineGroup>>,
@@ -26,6 +28,12 @@ fn is_rows(axis: Axis) -> bool {
 }
 
 impl SheetView {
+    /// Says how something went, in the line where complaints stand too.
+    pub(crate) fn say_done(&mut self, text: impl Into<String>) {
+        self.groups.told = Some(text.into());
+        self.message.clone_from(&self.groups.told);
+    }
+
     fn axis_of(&self, axis: Axis) -> Option<&OutlineAxis> {
         let outline = self.book.outline(self.sheet)?;
         Some(match axis {
@@ -44,6 +52,7 @@ impl SheetView {
                 .map(|o| (o.rows.groups(), o.cols.groups()))
                 .unwrap_or_default();
             self.groups = Groups {
+                told: self.groups.told.take(),
                 of: Some(now),
                 rows,
                 cols,

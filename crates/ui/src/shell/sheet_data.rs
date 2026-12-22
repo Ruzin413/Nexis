@@ -34,6 +34,13 @@ impl Shell {
                     .does(SheetCommand::Data(DataCommand::TextToColumns)),
             )
             .item(
+                Button::new("flash-fill", "flash-fill", "Flash Fill")
+                    .letters("FF")
+                    .keys("Ctrl+E")
+                    .help("Type one or two examples beside a list, such as only the first names: the other rows are filled in the same way.")
+                    .does(SheetCommand::Data(DataCommand::FlashFill)),
+            )
+            .item(
             Button::new("remove-duplicates", "remove-repeats", "Remove Duplicates")
                 .letters("M")
                 .help(

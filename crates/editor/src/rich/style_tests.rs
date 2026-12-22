@@ -115,6 +115,30 @@ fn styles_are_made_changed_named_and_deleted() {
 }
 
 #[test]
+fn the_default_style_takes_no_list_from_a_paragraph() {
+    let mut e = with("one\ntwo");
+    select(&mut e, 0, 3);
+    e.set_size(20.0);
+    e.set_list(super::lists::ListChoice::Number(
+        super::lists::Counting::Digits,
+        ".",
+    ));
+    assert!(e.update_style());
+    let formats = |e: &Ed| -> Vec<bool> {
+        let doc = e.doc();
+        let all = doc.body().iter();
+        all.map(|b| doc.paragraph(*b).unwrap().format.list.is_some())
+            .collect()
+    };
+    assert_eq!(formats(&e), [true, false]);
+    let default = e
+        .doc()
+        .default_style(ed_model::doc::StyleKind::Paragraph)
+        .unwrap();
+    assert_eq!((default.para.list, default.chars.size), (None, Some(40)));
+}
+
+#[test]
 fn a_style_stays_in_the_gallery_when_it_is_used() {
     let mut e = with("Some text");
     assert!(e.use_style("Heading2"));

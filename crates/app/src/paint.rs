@@ -328,6 +328,20 @@ pub fn axis_line_rect(from: ed_render::Point, to: ed_render::Point, width: f32) 
     }
 }
 
+/// A line thinner than a pixel of the screen fills one: between two of them
+/// it would not be seen at all.
+fn whole_pixels(mut b: Bounds<Pixels>, scale: f32) -> Bounds<Pixels> {
+    let snap = |at: &mut Pixels, long: &mut Pixels| {
+        if long.as_f32() * scale < 1.0 {
+            *at = px((at.as_f32() * scale).floor() / scale);
+            *long = px(1.0 / scale);
+        }
+    };
+    snap(&mut b.origin.x, &mut b.size.width);
+    snap(&mut b.origin.y, &mut b.size.height);
+    b
+}
+
 fn bounds(origin: gpui::Point<Pixels>, r: Rect) -> Bounds<Pixels> {
     Bounds::new(
         point(origin.x + px(r.x), origin.y + px(r.y)),
@@ -409,7 +423,8 @@ impl Painter {
                     color,
                 } => {
                     if let Some(r) = axis_line_rect(*from, *to, *width) {
-                        window.paint_quad(fill(bounds(origin, r), rgba(color.0)));
+                        let line = whole_pixels(bounds(origin, r), window.scale_factor());
+                        window.paint_quad(fill(line, rgba(color.0)));
                     } else {
                         let mut b = PathBuilder::stroke(px(*width));
                         b.move_to(point(origin.x + px(from.x), origin.y + px(from.y)));

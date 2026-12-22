@@ -10,7 +10,11 @@ fn plain(text: &str) -> SlidePara {
 
 fn field(f: SlideField, shown: &str) -> SlidePara {
     let mut text = RichText::default();
-    text.push_object(f.object(shown), CharFormat::default());
+    let format = CharFormat {
+        language: Some(f.language().into()),
+        ..CharFormat::default()
+    };
+    text.push_object(f.object(shown), format);
     SlidePara {
         text,
         ..SlidePara::default()
@@ -38,7 +42,9 @@ fn retyped(old: &TextBody, mut para: SlidePara) -> TextBody {
         para.end = first.end.clone();
         if let Some(s) = first.text.spans.first() {
             for x in &mut para.text.spans {
+                let own = x.format.language.take();
                 x.format = s.format.clone();
+                x.format.language = own.or(x.format.language.take());
             }
         }
     }

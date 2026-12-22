@@ -153,6 +153,15 @@ impl Look<'_> {
         evaluate(e, self.source, &self.ctx)
     }
 
+    /// Whether it is a cell with nothing in it, which counts as 0.
+    fn is_blank(&self, e: &Expr) -> bool {
+        let here = self.place.0 as u32;
+        let Expr::Ref(r) = e else { return false };
+        r.area(here, &|n| self.source.sheet_index(n))
+            .filter(|a| a.rows() == 1 && a.cols() == 1)
+            .is_some_and(|a| self.source.value(a.at(0, 0)) == Value::Blank)
+    }
+
     fn name(&self, place: Place) -> String {
         self.book.place_name(place, self.place.0)
     }
@@ -176,7 +185,7 @@ impl Look<'_> {
                     let taken = match self.value(&args[0]) {
                         Value::Error(_) => 0,
                         Value::Bool(false) | Value::Blank => 2,
-                        Value::Number(n) if n == 0.0 => 2,
+                        Value::Number(0.0) => 2,
                         _ => 1,
                     };
                     args.get(taken).into_iter().collect()
@@ -300,7 +309,7 @@ impl Look<'_> {
             };
         });
         let mut out = self.doubt(String::new());
-        out.part = Some(part.to_formula()).filter(|_| part != whole);
+        out.part = (part != whole).then(|| part.to_formula());
         let empty = || Expr::Text(String::new());
         out.because = match (error, part) {
             _ if lost => {
@@ -328,7 +337,7 @@ impl Look<'_> {
                         out.fix = self.fix(&call("IF", vec![test, empty(), whole.clone()]));
                         let what = match (bare, self.value(x)) {
                             (Expr::Number(_), _) => "It divides by 0".into(),
-                            (_, Value::Blank) => format!("{} is empty", bare.to_formula()),
+                            _ if self.is_blank(bare) => format!("{} is empty", bare.to_formula()),
                             _ => format!("{} is 0", bare.to_formula()),
                         };
                         format!("{what}, and nothing can be divided by 0.")
@@ -347,7 +356,7 @@ impl Look<'_> {
                 let texts: Vec<_> = all()
                     .filter_map(|x| match self.value(x) {
                         Value::Text(t) => Some(match x {
-                            Expr::Text(_) => short(&t),
+                            Expr::Text(_) => format!("{} is text", short(&t)),
                             x => format!("{} is the text {}", x.to_formula(), short(&t)),
                         }),
                         _ => None,
@@ -854,7 +863,7 @@ impl Dialog for Checking {
                 if let Some(fix) = &self.found.fix {
                     let (sheet, at) = fix.cell;
                     if let Err(e) = view.book.enter(sheet, at, &fix.text) {
-                        view.message = Some(crate::view::short_message(&e).into());
+                        view.message = Some(crate::view::short_message(&e));
                         return false;
                     }
                     view.after_book_change(cx);
@@ -880,7 +889,7 @@ impl Dialog for Checking {
                 false
             }
             None => {
-                view.message = Some("Nothing else looks wrong".into());
+                view.say_done("Nothing else looks wrong");
                 true
             }
         }
@@ -912,7 +921,7 @@ impl SheetView {
                 self.open_form(form, Vec::new(), cx);
             }
             None => {
-                self.message = Some("No errors found in this workbook".into());
+                self.say_done("No errors found in this workbook");
                 self.done(cx);
             }
         }
@@ -969,6 +978,12 @@ mod tests {
                 "B1 is the text “six”, and text cannot be calculated with.",
                 "=SUM(A1,B1)",
                 "6",
+            ),
+            (
+                vec![("A1", "6"), ("C1", "=A1+\"x\"")],
+                "“x” is text, and text cannot be calculated with.",
+                "",
+                "",
             ),
             (
                 vec![("A1", "6"), ("C1", "=SUMM(A1)")],

@@ -5,9 +5,7 @@ use std::collections::HashMap;
 
 use ed_model::slides::SlideId;
 use ed_render::Point;
-use gpui::{
-    Bounds, LineCap, LineJoin, PathBuilder, PathStyle, Pixels, Window, point, px, rgba,
-};
+use gpui::{Bounds, LineCap, LineJoin, PathBuilder, PathStyle, Pixels, Window, point, px, rgba};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Tool {
@@ -56,8 +54,20 @@ fn beside(p: Point, a: Point, b: Point) -> f32 {
 }
 
 impl Ink {
+    pub fn new(pen: u32) -> Self {
+        Ink {
+            pen,
+            ..Ink::default()
+        }
+    }
+
     pub fn of(&self, slide: SlideId) -> &[Stroke] {
         self.slides.get(&slide).map_or(&[], Vec::as_slice)
+    }
+
+    /// The mouse holds something that works on the slide.
+    pub fn draws(&self) -> bool {
+        matches!(self.tool, Tool::Pen | Tool::Highlighter | Tool::Eraser)
     }
 
     /// The button went down with a tool that works on the slide.
@@ -128,7 +138,12 @@ impl Ink {
 }
 
 /// The lines and the light, over a slide `scale` times as large at `corner`.
-pub fn paint(strokes: &[Stroke], laser: Option<Point>, to: (Bounds<Pixels>, f32, Point), window: &mut Window) {
+pub fn paint(
+    strokes: &[Stroke],
+    laser: Option<Point>,
+    to: (Bounds<Pixels>, f32, Point),
+    window: &mut Window,
+) {
     let (bounds, scale, corner) = to;
     let at = |p: &Point| {
         point(
@@ -188,7 +203,10 @@ mod tests {
         assert!(!ink.go(S, Point::new(20.5, 10.0)));
         ink.release();
         assert!(!ink.go(S, Point::new(90.0, 90.0)));
-        assert_eq!(ink.of(S)[0].points, [Point::new(10.0, 10.0), Point::new(20.0, 10.0)]);
+        assert_eq!(
+            ink.of(S)[0].points,
+            [Point::new(10.0, 10.0), Point::new(20.0, 10.0)]
+        );
         assert!(ink.of(SlideId(2)).is_empty());
     }
 

@@ -317,9 +317,13 @@ impl<S: Shaper> DocEditor<S> {
                 size: like.size,
                 size_cs: like.size_cs,
                 raise: like.raise,
-                origin: None,
+                origin: like.origin.clone(),
                 ..s.format.clone()
             };
+            // What the letter was read from belongs to its big size.
+            if s.format != like {
+                s.format.origin = None;
+            }
         }
         text.normalize();
         let len = text.len();
@@ -431,6 +435,30 @@ mod tests {
         assert_eq!(e.core.para_text(letter), "ने");
         assert!(e.core.layouts[&body].lines.iter().all(|l| l.left < 1.0));
         assert!(e.core.cap_shift(letter) < -10.0);
+    }
+
+    #[test]
+    fn without_the_cap_the_letter_is_like_the_others_again() {
+        use ed_model::history::Document;
+        let mut doc = ed_docx::blank();
+        let block = doc.body()[0];
+        let read = CharFormat {
+            origin: Some("<w:rPr/>".into()),
+            ..Default::default()
+        };
+        let text = ed_model::doc::RichText::plain("Words from a file", read);
+        doc.apply(&DocOp::InsertText {
+            at: Pos::new(block, 0),
+            text,
+        })
+        .unwrap();
+        let mut e = DocEditor::new(TextShaper::bundled().unwrap(), doc);
+        e.set_viewport(1000.0);
+        assert!(e.set_drop_cap(Some(CAP)));
+        assert!(e.set_drop_cap(None));
+        let p = e.doc().paragraph(e.doc().body()[0]).unwrap();
+        assert_eq!(p.text.spans.len(), 1);
+        assert_eq!(p.text.text, "Words from a file");
     }
 
     #[test]

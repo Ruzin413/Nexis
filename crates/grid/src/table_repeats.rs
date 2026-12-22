@@ -274,8 +274,8 @@ impl Dialog for Repeats {
             .remove_rows_of(view.sheet, self.data(controls), &self.gone)
             .map_err(|e| short_message(&e))?;
         view.after_book_change(cx);
-        view.message = Some(match self.gone.len() {
-            0 => "No duplicates found".into(),
+        view.say_done(match self.gone.len() {
+            0 => "No duplicates found".to_owned(),
             1 => format!("1 duplicate removed, {} rows stay", self.stay),
             n => format!("{n} duplicates removed, {} rows stay", self.stay),
         });

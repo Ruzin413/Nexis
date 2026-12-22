@@ -38,22 +38,19 @@ fn new_part(key: &str, k: f32) -> f32 {
 
 #[test]
 fn every_transition_begins_with_the_old_slide_and_ends_with_the_new() {
+    let mut wrong = Vec::new();
     for key in keys() {
-        assert!(
-            new_part(key, 0.0) < 0.03,
-            "{key} begins: {}",
-            new_part(key, 0.0)
-        );
-        assert!(
-            new_part(key, 1.0) > 0.97,
-            "{key} ends: {}",
-            new_part(key, 1.0)
-        );
+        let (begins, ends) = (new_part(key, 0.0), new_part(key, 1.0));
+        if begins >= 0.03 || ends <= 0.97 {
+            wrong.push((key, begins, ends));
+        }
     }
+    assert!(wrong.is_empty(), "{wrong:?}");
 }
 
 #[test]
 fn pieces_are_few_and_stay_in_bounds() {
+    let mut out = Vec::new();
     for key in keys() {
         for i in 0..=20 {
             let all = pieces(key, i as f32 / 20.0, RATIO, 7);
@@ -64,10 +61,14 @@ fn pieces_are_few_and_stay_in_bounds() {
                 }
                 assert!((0.0..=1.0).contains(&p.alpha), "{key} {}", p.alpha);
                 assert!((0.0..=1.0).contains(&p.shade), "{key} {}", p.shade);
-                assert!(p.from.x > -0.001 && p.from.x + p.from.w < 1.001, "{key}");
+                if p.from.x < -0.001 || p.from.x + p.from.w > 1.001 {
+                    out.push(key);
+                }
             }
         }
     }
+    out.dedup();
+    assert!(out.is_empty(), "{out:?}");
 }
 
 #[test]

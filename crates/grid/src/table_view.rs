@@ -238,6 +238,14 @@ impl SheetView {
         self.structural(cx, |book, sheet| book.resize_table(sheet, id, to));
     }
 
+    /// Closes an open dialog before a command of the ribbon does something
+    /// else with the cells.
+    pub fn leave_dialog(&mut self, cx: &mut Context<Self>) {
+        if self.form.is_some() {
+            self.close_form(cx);
+        }
+    }
+
     /// Makes plain cells of the table.
     pub fn table_to_range(&mut self, cx: &mut Context<Self>) {
         self.with_table(cx, |book, sheet, id| book.table_to_range(sheet, id));

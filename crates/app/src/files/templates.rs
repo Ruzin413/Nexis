@@ -480,7 +480,7 @@ mod tests {
                     (bytes, "docx")
                 }
                 Made::Sheet(book) => {
-                    let file = SheetFile::new(&book);
+                    let mut file = SheetFile::new(&book);
                     let bytes = file.snapshot(&book).unwrap().encode().unwrap();
                     let read = read_xlsx(&bytes).unwrap().0;
                     let at = CellRef { row: 0, col: 0 };

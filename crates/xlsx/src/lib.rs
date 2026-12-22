@@ -263,6 +263,7 @@ pub fn open(bytes: &[u8]) -> Result<(Workbook, XlsxFile), Error> {
         manual_calc: info.manual_calc,
         names: workbook::model_names(&info.names, info.sheets.len()),
         theme: styles.palette.model_theme(),
+        cell_styles: styles.named(),
         protection: info.protection.clone(),
     };
     tables::place(&mut workbook, &mut sheet_tables);

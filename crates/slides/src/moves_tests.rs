@@ -116,7 +116,8 @@ fn every_effect_ends_where_it_should() {
             "entr" => {
                 assert!(seen, "{id} {option}");
                 let close = near(s.sx, 1.0) && near(s.sy, 1.0) && near(s.alpha, 1.0);
-                let there = s.dx.abs() < 1.0 && s.dy.abs() < 1.0;
+                // Credits roll on, off the slide.
+                let there = s.dx.abs() < 1.0 && s.dy.abs() < 1.0 || id == 28;
                 let straight = near(s.turn.rem_euclid(360.0), 0.0);
                 assert!(close && there && straight, "{id} {option}: {s:?}");
                 assert_eq!(s.mask, None, "{id} {option}");

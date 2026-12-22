@@ -3,10 +3,11 @@
 
 use ed_model::doc::Allowed;
 use ed_ui::actions::Restrict;
-use ed_ui::prompt::Prompt;
+use ed_ui::prompt::{Prompt, Submitted};
 use ed_ui::theme::{self, rgb};
 use gpui::{
-    AppContext, Context, Div, Entity, Focusable, KeyBinding, Window, actions, div, prelude::*, px,
+    AppContext, Context, Div, Entity, Focusable, KeyBinding, Subscription, Window, actions, div,
+    prelude::*, px,
 };
 
 use super::DocumentView;
@@ -34,6 +35,7 @@ pub(super) struct Asking {
     step: Step,
     prompt: Entity<Prompt>,
     wrong: bool,
+    _sent: Subscription,
 }
 
 fn allowed(r: Restrict) -> Allowed {
@@ -86,34 +88,49 @@ impl DocumentView {
             Step::Stop => "Password",
         };
         let prompt = cx.new(|cx| Prompt::masked(hint, cx));
+        // The box gives its text only to who listens to it.
+        let sent = cx.subscribe_in(&prompt, window, |v, _, s: &Submitted, w, cx| {
+            v.password_given(&s.0, w, cx)
+        });
         window.focus(&prompt.focus_handle(cx), cx);
         self.protecting = Some(Asking {
             step,
             prompt,
             wrong: false,
+            _sent: sent,
         });
         cx.notify();
     }
 
-    fn password_given(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Enter, or the button.
+    fn send_password(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(asking) = &self.protecting else {
             return;
         };
-        let (step, password) = (asking.step, asking.prompt.read(cx).text().to_string());
+        let prompt = asking.prompt.clone();
+        match prompt.read(cx).is_empty() {
+            true => self.password_given("", window, cx),
+            false => prompt.update(cx, |p, cx| p.submit(cx)),
+        }
+    }
+
+    fn password_given(&mut self, password: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(step) = self.protecting.as_ref().map(|a| a.step) else {
+            return;
+        };
         let Some(e) = self.word_mut() else { return };
         let done = match step {
             Step::Start(allowed) => {
-                e.protect(allowed, &password);
+                e.protect(allowed, password);
                 true
             }
-            Step::Stop => e.unprotect(&password),
+            Step::Stop => e.unprotect(password),
         };
         if done {
             self.stop_asking(window, cx);
             self.changed(window, cx);
         } else if let Some(asking) = &mut self.protecting {
             asking.wrong = true;
-            asking.prompt.update(cx, |p, cx| p.select_all(cx));
             cx.notify();
         }
     }
@@ -129,7 +146,7 @@ impl DocumentView {
         let now = self.word()?.protection().map(|p| p.allowed);
         let bar = div()
             .key_context("WordProtect")
-            .on_action(cx.listener(|v, _: &ProtectEnter, w, cx| v.password_given(w, cx)))
+            .on_action(cx.listener(|v, _: &ProtectEnter, w, cx| v.send_password(w, cx)))
             .on_action(cx.listener(|v, _: &ProtectClose, w, cx| v.stop_asking(w, cx)))
             .flex()
             .flex_none()
@@ -183,7 +200,7 @@ impl DocumentView {
                 )
                 .child(
                     button("protect-ok", act, false)
-                        .on_click(cx.listener(|v, _, w, cx| v.password_given(w, cx))),
+                        .on_click(cx.listener(|v, _, w, cx| v.send_password(w, cx))),
                 )
                 .children(wrong)
                 .child(div().flex_1())

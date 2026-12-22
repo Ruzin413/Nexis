@@ -3,9 +3,9 @@
 //! others are fields that show the properties of the document.
 
 use ed_model::doc::{
-    Align, Block, BoxId, CharFormat, Color, Container, Emu, Fragment, FromX, FromY, Inline,
-    LineSpacing, PAGE_BREAK, ParaFormat, Paragraph, Place, Placement, Pos, Properties, RichText,
-    Section, Shape, ShapeFill, ShapeLine, ThemeColor, Wrap,
+    Align, Block, BoxId, CharFormat, Container, Emu, Fragment, FromX, FromY, Inline, LineSpacing,
+    PAGE_BREAK, ParaFormat, Paragraph, Place, Placement, Pos, Properties, RichText, Section, Shape,
+    ShapeFill, ShapeLine, ThemeColor, Wrap,
 };
 use ed_model::doc_ops::DocOp;
 use ed_text::Shaper;
@@ -96,6 +96,8 @@ impl Sheet<'_> {
             }),
             name: format!("{NAME}: {name}"),
             decorative: true,
+            fill: ShapeFill::None,
+            line: None,
             ..Shape::default()
         });
         self.shapes.last_mut().expect("just added")

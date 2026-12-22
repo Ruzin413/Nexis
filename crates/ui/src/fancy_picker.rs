@@ -62,6 +62,38 @@ fn letter_a(at: Point, h: f32) -> Vec<PathCmd> {
     out
 }
 
+/// Moves what sticks out of the frame inside, made smaller where it must be.
+fn fit<'a>(paths: impl Iterator<Item = &'a mut Vec<PathCmd>>, frame: Rect) {
+    let mut paths: Vec<_> = paths.collect();
+    let (mut low, mut high) = (
+        Point::new(f32::MAX, f32::MAX),
+        Point::new(f32::MIN, f32::MIN),
+    );
+    for b in paths.iter().filter_map(|p| ed_render::path_bounds(p)) {
+        low = Point::new(low.x.min(b.x), low.y.min(b.y));
+        high = Point::new(high.x.max(b.x + b.w), high.y.max(b.y + b.h));
+    }
+    let (w, h) = (high.x - low.x, high.y - low.y);
+    if w <= 0.0 || h <= 0.0 {
+        return;
+    }
+    let scale = (frame.w / w).min(frame.h / h).min(1.0);
+    let place = |low: f32, size: f32, start: f32, room: f32| {
+        if scale == 1.0 {
+            low.min(start + room - size).max(start)
+        } else {
+            start + (room - size * scale) / 2.0
+        }
+    };
+    let (x, y) = (
+        place(low.x, w, frame.x, frame.w),
+        place(low.y, h, frame.y, frame.h),
+    );
+    for c in paths.iter_mut().flat_map(|p| p.iter_mut()) {
+        *c = c.map(|p| Point::new(x + (p.x - low.x) * scale, y + (p.y - low.y) * scale));
+    }
+}
+
 impl Tile {
     /// The letter A in this look.
     pub fn style(p: &FancyPicture) -> Tile {
@@ -120,7 +152,8 @@ impl Tile {
             descent: 0.0,
         };
         let frame = Rect::new(9.0, 9.0, WIDE - 18.0, HIGH - 18.0);
-        let bent = bend(warp, frame, &[], &[line], 0.5);
+        let mut bent = bend(warp, frame, &[], &[line], 0.5);
+        fit(bent.iter_mut().flatten(), frame);
         let part = |cmds| Part {
             path: Rc::new(cmds),
             colors: (theme::FOCUS, theme::FOCUS),
@@ -306,8 +339,8 @@ mod tests {
         for (name, t) in all {
             for p in t.parts.iter() {
                 let b = ed_render::path_bounds(&p.path).unwrap();
-                let far = b.x < -WIDE / 2.0 || b.x + b.w > WIDE * 1.5;
-                assert!(!far && b.y.is_finite(), "{name} {b:?}");
+                let inside = b.x >= 0.0 && b.y >= 0.0 && b.x + b.w <= WIDE && b.y + b.h <= HIGH;
+                assert!(inside, "{name} {b:?}");
             }
         }
     }

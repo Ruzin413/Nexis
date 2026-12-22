@@ -774,7 +774,9 @@ fn shift_parts(sheet: &mut Sheet, axis: Axis, at: u32, count: u32, insert: bool)
     tables::shift_tables(sheet, axis, at, count, insert);
 }
 
-/// [`shift_parts`], then sets `parts`. Returns the old ones that changed.
+/// [`shift_parts`], then sets `parts`. Returns the old ones that changed, and
+/// those that shifting back would not restore: a rule for a whole column ends
+/// at the last row before and after an insertion, but not after its undo.
 fn change_parts(
     sheet: &mut Sheet,
     axis: Axis,
@@ -788,7 +790,12 @@ fn change_parts(
     for p in parts {
         sheet.set_part(p.clone());
     }
-    old.retain(|p| sheet.part(p.kind()) != *p);
+    let mut back = Sheet::default();
+    for kind in PartKind::ALL {
+        back.set_part(sheet.part(kind));
+    }
+    shift_parts(&mut back, axis, at, count, !insert);
+    old.retain(|p| sheet.part(p.kind()) != *p || back.part(p.kind()) != *p);
     old
 }
 

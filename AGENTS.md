@@ -73,6 +73,10 @@ out.pdf` write it from there, `--run look.ps1` runs your PowerShell with
 Use it instead of scripts of your own: agents take turns, and it ends only the
 process it started. Try every kind of file you write at least once.
 
+`python tools/screen.py [--max 120] <command>` runs what clicks, types or takes
+pictures in a real window of Nexis: one at a time, as two take the focus from
+each other. Keep a turn short, at most 240 seconds.
+
 ## Code
 
 - Languages: English and Devanagari. Nothing may assume one char is one

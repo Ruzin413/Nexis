@@ -37,6 +37,8 @@ const ALL: Rect = Rect {
 /// Steps of a soft edge. Every step is painted apart.
 const LEVELS: f32 = 8.0;
 const COLUMNS: usize = 96;
+/// Of an edge that goes straight over the slide.
+const BARS: usize = 320;
 
 fn whole(of: Of) -> Piece {
     part(of, ALL)
@@ -140,12 +142,14 @@ impl<'a> Key<'a> {
 /// The new slide shows where `mask` says, from 0 to 1, over the old one.
 /// `mask` gets a place in fractions of the screen.
 fn masked(across: usize, down: usize, mask: impl Fn(f32, f32) -> f32) -> Vec<Piece> {
-    let mut levels: Vec<Vec<Piece>> = vec![Vec::new(); LEVELS as usize + 1];
+    // Bars are few enough for an edge without steps to be seen.
+    let steps = if across.min(down) == 1 { 32.0 } else { LEVELS };
+    let mut levels: Vec<Vec<Piece>> = vec![Vec::new(); steps as usize + 1];
     let (w, h) = (1.0 / across as f32, 1.0 / down as f32);
     for y in 0..down {
         let level = |x: usize| {
             let v = mask((x as f32 + 0.5) * w, (y as f32 + 0.5) * h);
-            (v.clamp(0.0, 1.0) * LEVELS).round() as usize
+            (v.clamp(0.0, 1.0) * steps).round() as usize
         };
         let mut x = 0;
         while x < across {
@@ -163,7 +167,7 @@ fn masked(across: usize, down: usize, mask: impl Fn(f32, f32) -> f32) -> Vec<Pie
                         p.from = p.to;
                     }
                     _ => levels[now].push(Piece {
-                        alpha: now as f32 / LEVELS,
+                        alpha: now as f32 / steps,
                         ..part(Of::New, r)
                     }),
                 }
@@ -280,7 +284,7 @@ fn cube(key: &Key, k: f32) -> Vec<Piece> {
         )
     };
     let quarter = std::f32::consts::FRAC_PI_2;
-    let turn = if inside { way } else { -way };
+    let turn = if inside { -way } else { way };
     space(vec![
         face(Of::Old, turn * angle),
         face(Of::New, turn * (angle - quarter)),
@@ -345,10 +349,10 @@ fn doors(key: &Key, k: f32, opening: bool) -> Vec<Piece> {
     };
     let angle = open * std::f32::consts::FRAC_PI_2;
     let (sin, cos) = angle.sin_cos();
-    let swing = if opening { -1.0 } else { 1.0 };
     let half = |from: (f32, f32), side: f32| {
         let hinge = 0.5 * side;
-        let free = (hinge - side * cos * 0.5, swing * sin * 0.5);
+        // Towards the one who looks.
+        let free = (hinge - side * cos * 0.5, -sin * 0.5);
         let ends = if side < 0.0 {
             [(hinge, 0.0), free]
         } else {
@@ -461,7 +465,8 @@ fn page(key: &Key, k: f32, double: bool) -> Vec<Piece> {
         let (a, w) = (i as f32 / STEPS as f32, 1.0 / STEPS as f32);
         // The shadow on the page below, then the rolled back of the page.
         out.push(Piece {
-            alpha: (0.35 * (1.0 - a) * LEVELS).round() / LEVELS,
+            alpha: (0.35 * (1.0 - a) * (1.0 - k * k) * LEVELS).round() / LEVELS,
+            from: ALL,
             ..part(
                 Of::Color(0),
                 turn(Rect::new(fold + a * back * 0.6, 0.0, w * back * 0.6, 1.0)),
@@ -473,6 +478,7 @@ fn page(key: &Key, k: f32, double: bool) -> Vec<Piece> {
         let light = (a * std::f32::consts::PI).sin();
         out.push(Piece {
             shade: 0.45 - 0.4 * light,
+            from: ALL,
             ..part(
                 Of::Color(0xF4F4F4),
                 turn(Rect::new(fold - a * back - w * back, 0.0, w * back, 1.0)),
@@ -558,8 +564,8 @@ pub fn pieces(key: &str, k: f32, ratio: f32, chance: u64) -> Vec<Piece> {
             vec![new, at(Of::Old, x * gone, y * gone, 1.0, 1.0)]
         }
         "wipe" => masked(
-            if x == 0.0 { 1 } else { COLUMNS },
-            if y == 0.0 { 1 } else { COLUMNS },
+            if x == 0.0 { 1 } else { BARS },
+            if y == 0.0 { 1 } else { BARS },
             |u, v| {
                 let place = match (x, y) {
                     (x, _) if x > 0.0 => u,
@@ -861,11 +867,10 @@ fn preset(key: &Key, k: f32, ratio: f32) -> Vec<Piece> {
             let angle = k * k * std::f32::consts::FRAC_PI_2;
             let (sin, cos) = angle.sin_cos();
             let mut out = vec![whole(Of::New)];
-            out.extend(space(vec![Plane::new(
-                Of::Old,
-                [(0.5 - cos, sin), (0.5, 0.0)],
-                true,
-            )]));
+            out.extend(space(vec![Plane {
+                alpha: 1.0 - span(k, 0.8, 1.0),
+                ..Plane::new(Of::Old, [(0.5 - cos, sin), (0.5, 0.0)], true)
+            }]));
             out
         }
         "curtains" => cloth(k, true, 0.0),

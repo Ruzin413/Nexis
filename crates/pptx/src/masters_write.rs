@@ -183,7 +183,10 @@ impl Writer<'_> {
         let (base, before) = match old {
             Some(old) => {
                 let before = layout_page(id, old, read);
-                if before == now && old.name == l.name && old.kind == l.kind {
+                let same = old.name == l.name
+                    && old.kind == l.kind
+                    && old.show_master_shapes == l.show_master_shapes;
+                if before == now && same {
                     return Ok(());
                 }
                 (part.clone(), Some(before))
@@ -193,7 +196,9 @@ impl Writer<'_> {
                 let like = like.filter(|s| self.file.package.part(s).is_some());
                 match like {
                     Some(base) => {
-                        let text = part_text(&self.package, base)?.to_string();
+                        // As it was read: the layout it is a copy of may have
+                        // changed since.
+                        let text = part_text(&self.file.package, base)?.to_string();
                         self.package.set_part(&part, LAYOUT_CT, text)?;
                         self.copy_rels(base, &part)?;
                         let same = read
@@ -215,8 +220,12 @@ impl Writer<'_> {
             let map = l.color_map;
             self.write_page((&part, &base, LAYOUT_CT), before.as_ref(), now, (m, map))?;
         }
-        let kind = [("type".to_string(), l.kind.clone())];
-        let new = named(part_text(&self.package, &part)?, &l.name, &kind, &part)?;
+        let hides = (!l.show_master_shapes).then(|| "0".to_string());
+        let own = [
+            ("type".to_string(), l.kind.clone()),
+            ("showMasterSp".to_string(), hides),
+        ];
+        let new = named(part_text(&self.package, &part)?, &l.name, &own, &part)?;
         self.package.set_part(&part, LAYOUT_CT, new)?;
         Ok(())
     }

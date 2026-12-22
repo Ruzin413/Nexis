@@ -455,8 +455,14 @@ fn broken_tables_are_refused() {
 fn act(wb: &Workbook, what: u32, r: u32, c: u32, n: u32) -> Vec<SheetOp> {
     let id = wb.sheets[0].tables.first().map_or(0, |t| t.id);
     let ops = match what {
-        0 => create_table(wb, 0, range(r, c, r + n, c + n), n % 2 == 0, rewrite),
-        1 => show_totals(wb, 0, id, n % 2 == 0, "Total", rewrite),
+        0 => create_table(
+            wb,
+            0,
+            range(r, c, r + n, c + n),
+            n.is_multiple_of(2),
+            rewrite,
+        ),
+        1 => show_totals(wb, 0, id, n.is_multiple_of(2), "Total", rewrite),
         2 => resize_table(wb, 0, id, range(r, c, r + n, c + n), rewrite),
         3 => add_table_row(wb, 0, id, rewrite),
         4 => delete_rows(wb, 0, r, n + 1, rewrite),

@@ -11,7 +11,7 @@ use ed_model::slides::{
     Autofit, BodyProps, Fill, Geometry, Outline, Picture, Shape, ShapeId, ShapeKind, SlideError,
     SlideParaFormat, TextAnchor, TextBody, TextLoc, Transform,
 };
-use ed_render::{Affine, Point, Rect};
+use ed_render::Rect;
 use ed_text::Shaper;
 
 pub use ed_editor::frame::{Handle, handles, resize, rotation_towards, snap};
@@ -19,7 +19,7 @@ pub use ed_editor::picture::{picture_size, picture_type};
 
 use crate::editor::{SlideEditor, View};
 use crate::table::{resized, table_ops};
-use crate::text::{EMU_PER_PX, px};
+use crate::text::EMU_PER_PX;
 
 fn emu(v: f32) -> Emu {
     (v * EMU_PER_PX).round() as Emu
@@ -331,6 +331,17 @@ impl<S: Shaper> SlideEditor<S> {
     /// A new shape in `rect` (slide pixels), selected; a text box starts
     /// taking typing.
     pub fn insert_shape(&mut self, kind: NewShape, rect: Rect) -> Result<ShapeId, SlideError> {
+        self.insert_shape_with("Insert shape", None, kind, rect)
+    }
+
+    /// What follows with the same `merge` is one step with it.
+    pub(crate) fn insert_shape_with(
+        &mut self,
+        label: &str,
+        merge: Option<u64>,
+        kind: NewShape,
+        rect: Rect,
+    ) -> Result<ShapeId, SlideError> {
         let Some(slide) = self.deck.view.slide else {
             return Err(SlideError::NoSlide(ed_model::slides::SlideId(0)));
         };
@@ -394,8 +405,8 @@ impl<S: Shaper> SlideEditor<S> {
         self.history.end_merge();
         let text = kind == NewShape::TextBox;
         self.edit(
-            "Insert shape",
-            None,
+            label,
+            merge,
             vec![SlideOp::InsertShape {
                 slide,
                 index,
@@ -581,7 +592,10 @@ impl<S: Shaper> SlideEditor<S> {
 
 #[cfg(test)]
 mod tests {
+    use ed_render::Point;
+
     use super::*;
+    use crate::text::px;
 
     fn t(x: f32, y: f32, w: f32, h: f32) -> Transform {
         Transform::new(emu(x), emu(y), emu(w), emu(h))

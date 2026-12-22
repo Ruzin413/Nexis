@@ -64,6 +64,7 @@ pub(super) fn frame() -> Div {
         .overflow_hidden()
         .w(px(PICTURE.0))
         .h(px(PICTURE.1))
+        .bg(gpui::white())
         .border_1()
         .border_color(rgb(theme::BORDER))
 }
@@ -75,11 +76,30 @@ pub(super) fn gallery(
     tiles: fn(&Shell) -> Vec<Tile>,
     all: Button,
 ) -> Group {
+    gallery_of(&[7. * SPACE, 5. * SPACE, 3. * SPACE], group, id, tiles, all)
+}
+
+/// The same for a few tiles only.
+pub(super) fn small_gallery(
+    group: Group,
+    id: &'static str,
+    tiles: fn(&Shell) -> Vec<Tile>,
+    all: Button,
+) -> Group {
+    gallery_of(&[4. * SPACE, 3. * SPACE, 2. * SPACE], group, id, tiles, all)
+}
+
+fn gallery_of(
+    widths: &'static [f32],
+    group: Group,
+    id: &'static str,
+    tiles: fn(&Shell) -> Vec<Tile>,
+    all: Button,
+) -> Group {
     group
-        .own(
-            &[7. * SPACE, 5. * SPACE, 3. * SPACE],
-            move |shell, width, _, cx| strip(shell, id, tiles(shell), width, cx),
-        )
+        .own(widths, move |shell, width, _, cx| {
+            strip(shell, id, tiles(shell), width, cx)
+        })
         .item(all.big().drop(move |shell, _| list(tiles(shell))))
 }
 
@@ -139,15 +159,30 @@ fn tile(
         .on_click(shell.slide(t.command, cx))
 }
 
+/// A picture in a list of tiles with its name below it.
+pub(super) fn named(picture: AnyElement, name: SharedString) -> AnyElement {
+    let name = div().w_full().text_center().line_clamp(2).child(name);
+    div()
+        .flex()
+        .flex_col()
+        .items_center()
+        .gap_0p5()
+        .w(px(SPACE))
+        .text_size(px(11.))
+        .child(picture)
+        .child(name)
+        .into_any_element()
+}
+
 pub(super) fn list(tiles: Vec<Tile>) -> Choices {
     let mut entries = Vec::new();
     for t in tiles {
         entries.extend(t.heading.map(Entry::heading));
-        let picture = t.picture;
+        let (picture, name) = (t.picture, t.name.clone());
         entries.push(
             Entry::new(t.name)
                 .help(t.help)
-                .draw(move || picture())
+                .draw(move || named(picture(), name.clone()))
                 .on(t.on)
                 .enabled(t.enabled)
                 .does(t.command),

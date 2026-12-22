@@ -1,7 +1,9 @@
 //! The look of the whole text: sets of styles, and the space between
 //! paragraphs and lines.
 
-use ed_model::doc::{Align, CharFormat, Color, Defaults, LineSpacing, Style, StyleKind, ThemeColor};
+use ed_model::doc::{
+    Align, CharFormat, Color, Defaults, LineSpacing, Style, StyleKind, ThemeColor,
+};
 use ed_model::doc_ops::DocOp;
 use ed_text::Shaper;
 
@@ -17,7 +19,7 @@ struct Look {
     color: (ThemeColor, Option<u8>),
     bold: bool,
     italic: bool,
-    align: Align,
+    center: bool,
     /// Twips before and after.
     space: (u32, u32),
 }
@@ -34,7 +36,7 @@ const fn look(
         color,
         bold: false,
         italic: false,
-        align: Align::Left,
+        center: false,
         space,
     }
 }
@@ -45,11 +47,17 @@ impl Look {
     }
 
     const fn italic(self) -> Look {
-        Look { italic: true, ..self }
+        Look {
+            italic: true,
+            ..self
+        }
     }
 
     const fn center(self) -> Look {
-        Look { align: Align::Center, ..self }
+        Look {
+            center: true,
+            ..self
+        }
     }
 }
 
@@ -61,7 +69,7 @@ const TWO: (ThemeColor, Option<u8>) = (ThemeColor::Accent2, Some(0xBF));
 /// Titles, headings and quotes of a set.
 type Set = (&'static str, [Look; 6]);
 
-const SETS: [Set; 6] = [
+static SETS: [Set; 6] = [
     (
         "Office",
         [
@@ -148,6 +156,7 @@ pub const PARA_SPACINGS: [(&str, u32, u32, i32); 6] = [
 
 fn dressed(old: Style, l: &Look) -> Style {
     let (color, shade) = l.color;
+    let align = if l.center { Align::Center } else { Align::Left };
     let set = |on: bool| on.then_some(true);
     Style {
         chars: CharFormat {
@@ -166,7 +175,7 @@ fn dressed(old: Style, l: &Look) -> Style {
             ..old.chars
         },
         para: ed_model::doc::ParaFormat {
-            align: Some(l.align.clone()),
+            align: Some(align),
             space_before: Some(l.space.0 as _),
             space_after: Some(l.space.1 as _),
             borders: None,
@@ -269,7 +278,10 @@ mod tests {
         assert!(e.use_style_set(2));
         assert_eq!(e.style_set(), Some(2));
         let h = e.doc().style_named("heading 1").unwrap();
-        assert_eq!((h.chars.size, h.para.align.clone()), (Some(34), Some(Align::Center)));
+        assert_eq!(
+            (h.chars.size, h.para.align.clone()),
+            (Some(34), Some(Align::Center))
+        );
         // What a set does not speak of stays.
         assert_eq!((h.para.keep_next, h.para.outline), (Some(true), Some(0)));
         assert!(e.doc().style_named("Quote").is_some());
@@ -277,7 +289,10 @@ mod tests {
         let saved = ed_docx::save_new(e.doc()).unwrap();
         let (again, _) = ed_docx::open(&saved).unwrap();
         let read = again.style_named("heading 1").unwrap();
-        assert_eq!((read.chars.size, &read.para.align), (Some(34), &Some(Align::Center)));
+        assert_eq!(
+            (read.chars.size, &read.para.align),
+            (Some(34), &Some(Align::Center))
+        );
         assert!(e.undo());
         assert!(!e.can_undo() && e.doc().style_named("Quote").is_none());
     }
@@ -291,7 +306,10 @@ mod tests {
         assert_eq!(e.para_spacing(), Some(5));
         let saved = ed_docx::save_new(e.doc()).unwrap();
         let (again, _) = ed_docx::open(&saved).unwrap();
-        assert_eq!(again.defaults.para.line_spacing, Some(LineSpacing::Auto(480)));
+        assert_eq!(
+            again.defaults.para.line_spacing,
+            Some(LineSpacing::Auto(480))
+        );
         assert_eq!(again.defaults.para.space_after, Some(160));
         assert!(e.undo());
         assert_eq!(e.para_spacing(), None);

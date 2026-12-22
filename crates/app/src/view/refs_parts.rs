@@ -278,7 +278,7 @@ mod tests {
     fn names_that_files_can_have() {
         assert_eq!(clean(" My: address? "), Ok("My address".into()));
         assert_eq!(clean("हाम्रो ठेगाना"), Ok("हाम्रो ठेगाना".into()));
-        assert_eq!(clean("..\\..\\x"), Ok(".. x".into()));
+        assert_eq!(clean("..\\..\\x"), Ok("x".into()));
         for bad in ["", " . ", "con", "Com1.a", "LPT9"] {
             assert!(clean(bad).is_err(), "{bad}");
         }

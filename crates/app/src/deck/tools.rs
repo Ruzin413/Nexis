@@ -152,6 +152,7 @@ impl SlidesView {
             design: self.design_state(),
             change: self.change_state(),
             effect: self.effect_state(),
+            show: self.show_state(),
         }
     }
 

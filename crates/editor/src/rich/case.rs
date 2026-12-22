@@ -93,9 +93,17 @@ impl<S: Shaper> DocEditor<S> {
         if before.anchor == before.head {
             self.core.select_word(before.head);
         }
-        let (a, b) = self.core.ordered();
-        let blocks = self.core.selected_paras();
+        let (mut a, mut b) = self.core.ordered();
+        let mut blocks = self.core.selected_paras();
         self.core.sel = before;
+        if let Some(inside) = self.chosen_text() {
+            let (Some(first), Some(last)) = (inside.first(), inside.last()) else {
+                return;
+            };
+            a = Pos::new(*first, 0);
+            b = Pos::new(*last, self.core.para_text(*last).len());
+            blocks = inside;
+        }
         let mut ops = Vec::new();
         // Where the ends of the selection are afterwards.
         let mut ends = [before.anchor, before.head];

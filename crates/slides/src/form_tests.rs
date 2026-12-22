@@ -1,5 +1,5 @@
 use ed_model::slide_ops::SlideOp;
-use ed_model::slides::{Fill, Geometry, ShapeId, ShapeKind};
+use ed_model::slides::{Fill, Geometry, ShapeId, ShapeKind, Transform};
 use ed_render::{Item, Point, Rect};
 use ed_shapes::EndKind;
 
@@ -73,6 +73,22 @@ fn a_handle_follows_the_mouse_and_is_one_step() {
 }
 
 #[test]
+fn a_handle_is_on_its_shape_inside_a_group_too() {
+    let mut e = editor();
+    let mut put = |x| e.insert_shape(form("roundRect"), boxed(x, 100.0, 200.0, 100.0));
+    let ids = vec![put(100.0).unwrap(), put(400.0).unwrap()];
+    e.select_shapes(ids.clone());
+    e.group().unwrap();
+    // The group moves, its shapes keep their places in it.
+    e.move_shapes(285_750, 476_250, false).unwrap();
+    let at = e.form_handles(ids[1])[0];
+    assert!((at.x - 446.667).abs() < 0.1 && (at.y - 150.0).abs() < 0.1);
+    e.drag_form(ids[1], 0, Point::new(470.0, 150.0)).unwrap();
+    let at = e.form_handles(ids[1])[0];
+    assert!((at.x - 470.0).abs() < 0.1);
+}
+
+#[test]
 fn lines_get_heads_and_icons_fill() {
     let mut e = editor();
     let arrow = NewShape::Form {
@@ -137,6 +153,43 @@ fn a_cube_has_a_light_top_and_a_dark_side() {
     assert_eq!(face(0x64C832), [100.0, 125.0, 75.0, 75.0]);
     assert_eq!(face(0x83D35B), [100.0, 100.0, 100.0, 25.0]);
     assert_eq!(face(0x50A028), [175.0, 100.0, 25.0, 100.0]);
+}
+
+/// As a triangle flipped upside down shows in PowerPoint: its letters stand on
+/// their heads in the wide part, now at the top.
+#[test]
+fn text_turns_with_a_shape_flipped_upside_down() {
+    let mut e = editor();
+    let slide = e.current_slide().unwrap();
+    let id = e
+        .insert_shape(form("triangle"), boxed(100.0, 100.0, 200.0, 100.0))
+        .unwrap();
+    let old = e
+        .presentation()
+        .shape(slide, id)
+        .unwrap()
+        .transform
+        .unwrap();
+    let transform = Some(Transform {
+        flip_v: true,
+        ..old
+    });
+    let op = SlideOp::SetTransform {
+        slide,
+        shape: id,
+        transform,
+    };
+    let keep = e.keep_selection();
+    e.edit("Flip", None, vec![op], keep).unwrap();
+    let scene = e.scene(0).unwrap();
+    let b = scene.shape(id).unwrap();
+    let top = b.text_affine().apply(Point::new(110.0, 120.0));
+    assert!((top.x - 290.0).abs() < 0.01 && (top.y - 180.0).abs() < 0.01);
+    let area = b.text.as_ref().unwrap().frame;
+    // The text of a triangle is in its lower half.
+    let middle = Point::new(area.x + area.w / 2.0, area.y + area.h / 2.0);
+    let shown = b.text_affine().apply(middle);
+    assert!(shown.y < 150.0, "{shown:?}");
 }
 
 #[test]

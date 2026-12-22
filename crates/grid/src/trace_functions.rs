@@ -1,6 +1,8 @@
 //! Insert Function: finding a function by what it does, and filling in its
 //! arguments with a line of help for each and the result while typing.
 
+use std::sync::Mutex;
+
 use ed_formula::{
     Expr, FunctionGuide, FunctionKind, Value, argument_at, evaluate_array, function_guide,
     function_guides, parse, search_functions,
@@ -43,6 +45,32 @@ pub struct FunctionShelf {
 }
 
 /// All functions by kind, in the order Excel has them.
+/// The functions chosen last, the newest first. Until some were, those that
+/// are needed most.
+static RECENT: Mutex<Vec<&'static str>> = Mutex::new(Vec::new());
+const USUAL: [&str; 10] = [
+    "SUM", "AVERAGE", "IF", "COUNT", "MAX", "MIN", "SUMIF", "COUNTIF", "VLOOKUP", "ROUND",
+];
+
+pub(crate) fn used_function(name: &str) {
+    let Some(guide) = function_guide(name) else {
+        return;
+    };
+    let mut list = RECENT.lock().unwrap_or_else(|e| e.into_inner());
+    list.retain(|n| *n != guide.name);
+    list.insert(0, guide.name);
+    list.truncate(USUAL.len());
+}
+
+/// Ten functions with what they do, those used last first.
+pub fn recent_functions() -> Vec<(&'static str, &'static str)> {
+    let list = RECENT.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let rest = USUAL.into_iter().filter(|n| !list.contains(n));
+    let all: Vec<&str> = list.iter().copied().chain(rest).collect();
+    let guides = all.into_iter().filter_map(function_guide);
+    guides.take(USUAL.len()).map(|g| (g.name, g.help)).collect()
+}
+
 pub fn function_shelves() -> Vec<FunctionShelf> {
     let shelf = |kind: FunctionKind| {
         let of = |g: &&FunctionGuide| g.kind == kind && g.newer.is_none();
@@ -298,6 +326,7 @@ impl Dialog for Arguments {
         }
         let call = self.call(controls, cx);
         parse(&call).map_err(|e| e.message.to_string())?;
+        used_function(self.guide.name);
         let Into {
             sheet,
             at,
@@ -476,7 +505,7 @@ mod tests {
     #[test]
     fn every_kind_has_its_shelf() {
         let shelves = function_shelves();
-        assert_eq!(shelves.len(), 8);
+        assert_eq!(shelves.len(), FunctionKind::ALL.len());
         assert!(shelves.iter().all(|s| s.functions.len() > 5));
         let logical = &shelves[1];
         assert_eq!(logical.name, "Logical");

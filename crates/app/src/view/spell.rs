@@ -82,6 +82,9 @@ impl Found {
     /// What a suggestion is called: with the words around it where it is
     /// only about spaces and signs.
     pub(crate) fn label(&self, suggestion: &str) -> String {
+        if self.problem.kind == ProblemKind::RepeatedWord {
+            return "Delete Repeated Word".into();
+        }
         if suggestion.chars().any(char::is_alphanumeric) {
             return suggestion.to_string();
         }
@@ -332,6 +335,66 @@ mod tests {
         sentence(text, &(i..i + word.len()))
     }
 
+    /// Times of typing in 10,000 paragraphs with the lines shown.
+    #[test]
+    #[ignore = "takes a while; for measuring"]
+    fn typing_speed_with_spelling() {
+        use ed_model::doc::{Block, Container, Paragraph, Pos};
+        use std::time::Instant;
+        let mut doc = ed_docx::blank();
+        for i in 0..10_000 {
+            let text = format!(
+                "Paragraph {i} has some wrods in it, long enough to need a second line \
+                 on the page, and नेपाली अक्षरहरू पनि छन् so that both scripts are shaped."
+            );
+            let p = Paragraph::new(&text, Default::default());
+            doc.append(Container::Body, Block::Paragraph(p)).unwrap();
+        }
+        let middle = doc.body()[5_000];
+        let shaper = ed_text::TextShaper::bundled().unwrap();
+        let mut e = ed_editor::rich::DocEditor::new(shaper, doc);
+        e.set_viewport(900.0);
+        e.select_range(Pos::new(middle, 10), Pos::new(middle, 10));
+        let speller = Speller::for_tests(Default::default());
+        speller.checker().check("Load the wrods.", &[]);
+        for on in [false, true] {
+            e.show_word_marks(on);
+            e.display_list();
+            let (mut keys, mut checks) = (Vec::new(), Vec::new());
+            for c in "Now we type a few more words here to see how long each of them takes ".chars()
+            {
+                let t = Instant::now();
+                e.type_text(c.encode_utf8(&mut [0; 4]));
+                if on {
+                    let p = e.proof_before_caret().unwrap();
+                    speller.correction(&p.text, c, RunLanguage::Auto);
+                }
+                e.display_list();
+                let asked = e.paragraphs_to_check();
+                keys.push(t.elapsed());
+                // This part is done beside, while one types on.
+                let t = Instant::now();
+                for b in asked {
+                    let p = e.proof_text(b).unwrap();
+                    let found = check(speller.checker(), &Once::new(), b, &p);
+                    let marks = found.into_iter().map(|f| WordMark {
+                        range: f.range,
+                        grammar: false,
+                    });
+                    let marks = marks.collect();
+                    let text = e.doc().paragraph(b).unwrap().text.text.clone();
+                    assert!(e.set_word_marks(b, &text, marks));
+                }
+                checks.push(t.elapsed());
+            }
+            for (name, mut times) in [("key", keys), ("check beside", checks)] {
+                times.sort();
+                let (half, last) = (times[times.len() / 2], times[times.len() - 1]);
+                eprintln!("spelling {on}, {name}: median {half:?}, worst {last:?}");
+            }
+        }
+    }
+
     #[test]
     fn the_sentence_around_a_word() {
         let text = "One here. This is teh one! And more.";
@@ -358,7 +421,7 @@ mod tests {
         };
         assert_eq!(found.len(), 2);
         assert_eq!(labels(&found[0]), ["came,"]);
-        assert_eq!(labels(&found[1]), ["the"]);
+        assert_eq!(labels(&found[1]), ["Delete Repeated Word"]);
         let once = Once::from([(BlockId(1), "the the".to_string())]);
         assert_eq!(check(&checker, &once, BlockId(1), &p).len(), 1);
         assert_eq!(check(&checker, &once, BlockId(2), &p).len(), 2);

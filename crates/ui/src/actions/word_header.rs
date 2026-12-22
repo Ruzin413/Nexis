@@ -18,6 +18,13 @@ pub enum HeaderCommand {
         distance: i32,
     },
     Number(NumberPlace),
+    /// Place in [`NUMBER_FORMATS`].
+    Format(usize),
+    /// The first page of the section has this number; `None` goes on from
+    /// the section before.
+    NumberFrom(Option<u32>),
+    /// Asks for that number.
+    AskNumberFrom,
     RemoveNumbers,
     BlankPage,
 }
@@ -33,6 +40,25 @@ pub struct NumberPlace {
 
 /// Page numbers with their names, in the editor's order.
 pub const NUMBER_LOOKS: [&str; 5] = ["1", "- 1 -", "Page 1", "Page 1 of 9", "1 / 9"];
+
+/// How page numbers are written, in the app's order.
+pub const NUMBER_FORMATS: [&str; 7] = [
+    "1, 2, 3",
+    "i, ii, iii",
+    "I, II, III",
+    "a, b, c",
+    "A, B, C",
+    "१, २, ३",
+    "01, 02, 03",
+];
+
+/// The numbers of the pages of a section.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Numbering {
+    /// Place in [`NUMBER_FORMATS`]; `None` for another.
+    pub format: Option<usize>,
+    pub from: Option<u32>,
+}
 
 /// The pages that the open header or footer is for.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

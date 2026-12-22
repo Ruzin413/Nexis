@@ -9,6 +9,7 @@ mod dark;
 mod deck;
 mod files;
 mod habits;
+mod opening;
 mod options;
 mod paint;
 mod pdf_export;
@@ -300,11 +301,25 @@ fn run_shell(doc: Doc, options: Options) {
     // holds big recovery copies.
     let stores = {
         let options = options.clone();
+        let (answer, stores) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
             let first = ai_store(&options);
-            let files = files::Setup::open(data_dir(&options).as_deref(), first.1.is_none());
-            (first, files)
-        })
+            let files = match &first.1 {
+                None => files::Setup::open(data_dir(&options).as_deref(), true),
+                // It would wait as long again for the same file.
+                Some(problem) => {
+                    let why = problem.split_once(": ").map_or("", |(_, why)| why);
+                    files::Setup::in_memory(Some(format!(
+                        "Settings, recent files and recovery copies cannot be kept, so they last \
+                         until Nexis closes: {why}"
+                    )))
+                }
+            };
+            startup::step("data file read");
+            // Nobody waits for it when the window is closed by then.
+            let _ = answer.send((first, files));
+        });
+        stores
     };
     let open = options.open.clone();
     let ask = options.ask.clone();
@@ -339,56 +354,60 @@ fn run_shell(doc: Doc, options: Options) {
             };
             let opened = cx.open_window(window_options, move |window, cx| {
                 startup::step("window made");
-                let (ai_store, file_setup) = match stores.join() {
-                    Ok(stores) => stores,
-                    Err(panic) => std::panic::resume_unwind(panic),
-                };
-                let setup = ai_setup(&options, ai_store);
-                startup::step("stores opened");
-                // The shell begins with them.
-                if let Ok(store) = file_setup.store.lock() {
-                    habits::Kept::load(&store).put_into_effect(cx);
-                }
-                view::spell_words::Speller::start(file_setup.store.clone(), cx);
-                view::refs_parts::start(data_dir(&options).as_deref(), cx);
-                window.on_next_frame(|_, _| {
+                window.on_next_frame(|_, cx| {
                     crash::started();
                     startup::step("first frame shown");
+                    cx.background_spawn(async { deck::draw_pictures() })
+                        .detach();
                 });
-                let parts = window_parts(doc, options, kind, setup, file_setup, window, cx);
-                let Parts {
-                    shell,
-                    document,
-                    pdf,
-                    files,
-                    ..
-                } = parts;
-                let closing = files.downgrade();
-                window.on_window_should_close(cx, move |window, cx| {
-                    closing
-                        .update(cx, |files, cx| files.should_close(window, cx))
-                        .unwrap_or(true)
-                });
-                if pdf_times {
-                    pdf.update(cx, |pdf, _| pdf.measure());
-                }
-                files.update(cx, |files, cx| {
-                    files.start(open, kind.is_none(), window, cx)
-                });
-                shell.update(cx, |shell, _| shell.keep(files.into()));
-                if let Some(text) = &ask {
-                    let chat = shell.read(cx).chat();
-                    chat.update(cx, |chat, cx| chat.send(text, cx));
-                }
-                if ai_settings {
-                    let chat = shell.read(cx).chat();
-                    chat.update(cx, |chat, cx| chat.open_settings(cx));
-                }
-                if let Some(crash @ (Crash::Open | Crash::Edited)) = crash {
-                    crash_on_purpose(crash, document, cx);
-                }
-                startup::step("views made");
-                shell
+                let build = move |(ai_store, file_setup): ((_, _), files::Setup),
+                                  window: &mut gpui::Window,
+                                  cx: &mut App| {
+                    let setup = ai_setup(&options, ai_store);
+                    startup::step("stores opened");
+                    // The shell begins with them.
+                    if let Ok(store) = file_setup.store.lock() {
+                        habits::Kept::load(&store).put_into_effect(cx);
+                    }
+                    view::spell_words::Speller::start(file_setup.store.clone(), cx);
+                    view::refs_parts::start(data_dir(&options).as_deref(), cx);
+                    startup::step("spelling ready");
+                    let parts = window_parts(doc, options, kind, setup, file_setup, window, cx);
+                    let Parts {
+                        shell,
+                        document,
+                        pdf,
+                        files,
+                        ..
+                    } = parts;
+                    let closing = files.downgrade();
+                    window.on_window_should_close(cx, move |window, cx| {
+                        closing
+                            .update(cx, |files, cx| files.should_close(window, cx))
+                            .unwrap_or(true)
+                    });
+                    if pdf_times {
+                        pdf.update(cx, |pdf, _| pdf.measure());
+                    }
+                    files.update(cx, |files, cx| {
+                        files.start(open, kind.is_none(), window, cx)
+                    });
+                    shell.update(cx, |shell, _| shell.keep(files.into()));
+                    if let Some(text) = &ask {
+                        let chat = shell.read(cx).chat();
+                        chat.update(cx, |chat, cx| chat.send(text, cx));
+                    }
+                    if ai_settings {
+                        let chat = shell.read(cx).chat();
+                        chat.update(cx, |chat, cx| chat.open_settings(cx));
+                    }
+                    if let Some(crash @ (Crash::Open | Crash::Edited)) = crash {
+                        crash_on_purpose(crash, document, cx);
+                    }
+                    startup::step("views made");
+                    shell
+                };
+                opening::Opening::new(stores, build, window, cx)
             });
             end_without_a_window(opened, cx);
             cx.activate(true);
@@ -436,6 +455,7 @@ fn window_parts(
     let slides_focus = slides.focus_handle(cx);
     let pdf = cx.new(PdfView::new);
     let shell = cx.new(|cx| Shell::new(kind, window, cx));
+    startup::step("pages made");
     let focus = document.focus_handle(cx);
     let state = document.read(cx).edit_state();
     let format = document.read(cx).format_state();
@@ -484,10 +504,9 @@ fn window_parts(
     .detach();
     let weak = shell.downgrade();
     cx.observe(&slides, move |slides, cx| {
-        if let Some(from) = slides.update(cx, |s, _| s.take_show()) {
+        if let Some(start) = slides.update(cx, |s, _| s.take_show()) {
             let pres = slides.read(cx).editor().presentation().clone();
-            let presenter = slides.read(cx).wants_presenter();
-            show::open(pres, from, presenter, shaper(), cx);
+            show::open(pres, start, shaper(), cx);
         }
         if let Some(from) = slides.update(cx, |s, _| s.take_reading()) {
             let pres = slides.read(cx).editor().presentation().clone();
@@ -509,12 +528,18 @@ fn window_parts(
     .detach();
     let weak = shell.downgrade();
     cx.observe(&document, move |document, cx| {
+        if document.read(cx).is_trial() {
+            return;
+        }
         let catalog = document.update(cx, |d, _| d.word_catalog());
         let (state, format, word) = {
             let d = document.read(cx);
             (d.edit_state(), d.format_state(), d.word_state())
         };
-        let status = document.update(cx, |d, _| d.page_status());
+        let status = document.update(cx, |d, cx| {
+            d.count_pages(cx);
+            d.page_status()
+        });
         weak.update(cx, |shell, cx| {
             shell.set_document_state(state, cx);
             shell.set_word_catalog(catalog, cx);

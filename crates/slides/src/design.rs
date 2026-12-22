@@ -69,13 +69,23 @@ impl<S: Shaper> SlideEditor<S> {
     /// The variants of the current slide's theme.
     pub fn variants(&self) -> Option<[Colors; VARIANTS]> {
         let slide = self.deck.view.slide.unwrap_or(SlideId(0));
-        Some(variants(&self.deck.pres.colors(slide)?.0.colors))
+        let now = &self.deck.pres.colors(slide)?.0.colors;
+        // They stay where they are when one of them is chosen.
+        let same = self.variants_of.as_ref().map(variants);
+        let same = same.filter(|all| all.contains(now));
+        Some(same.unwrap_or_else(|| variants(now)))
     }
 
     pub fn set_variant(&mut self, index: usize) -> Result<(), SlideError> {
         let Some(colors) = self.variants().and_then(|v| v.get(index).copied()) else {
             return Ok(());
         };
+        let slide = self.deck.view.slide.unwrap_or(SlideId(0));
+        let now = self.deck.pres.colors(slide).map(|t| t.0.colors);
+        let same = self.variants_of.as_ref().map(variants);
+        if !same.is_some_and(|all| now.is_some_and(|n| all.contains(&n))) {
+            self.variants_of = now;
+        }
         self.change_theme("Variant", |t| t.colors = colors)
     }
 

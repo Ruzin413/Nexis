@@ -2,10 +2,10 @@
 //! notes below it, as it is printed.
 
 use ed_render::{Color, Item, Point, Rect};
-use gpui::{Context, Div, Focusable, Window, div, prelude::*, px as gpx, rgb};
+use gpui::{Context, Div, Focusable, MouseButton, Window, div, prelude::*, px as gpx, rgb};
 
 use super::panes::NOTES;
-use super::{EDGE, Geometry, Layers, MARGIN, SlidesView};
+use super::{Geometry, Layers, MARGIN, SlidesView, edge_color};
 
 const PAPER: Color = Color(0xFFFFFFFF);
 /// Of the width and height of the sheet, as the notes master of a new
@@ -95,16 +95,16 @@ impl SlidesView {
         let Some(sheet) = g.sheet else {
             return false;
         };
-        layers.open().extend(frame(sheet, EDGE));
+        layers.open().extend(frame(sheet, edge_color()));
         if self.editor.slide_count() == 0 {
             return true;
         }
-        layers.open().extend(frame(g.slide, EDGE));
+        layers.open().extend(frame(g.slide, edge_color()));
         let at = Point::new(g.slide.x, g.slide.y);
         let cur = self.editor.current();
         let list = self.editor.slide_list(cur, g.scale, at, false);
         layers.clipped(g.slide, list);
-        layers.open().extend(frame(notes_on(sheet), EDGE));
+        layers.open().extend(frame(notes_on(sheet), edge_color()));
         true
     }
 
@@ -135,6 +135,7 @@ impl SlidesView {
                 .key_context(NOTES)
                 .on_action(cx.listener(Self::undo))
                 .on_action(cx.listener(Self::redo))
+                .on_mouse_down(MouseButton::Left, cx.listener(Self::focus_notes))
                 .absolute()
                 .left(gpx(r.x))
                 .top(gpx(r.y))

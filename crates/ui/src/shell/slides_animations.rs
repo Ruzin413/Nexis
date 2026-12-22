@@ -15,10 +15,9 @@ const REPEATS: [u32; 6] = [1, 2, 3, 4, 5, 10];
 fn tiles(shell: &Shell, does: fn(usize) -> E) -> Vec<Tile> {
     let s = &shell.slide_ribbon.state;
     let mut group = "";
-    let one = |(i, o): (usize, &crate::actions::OfferedEffect)| {
-        let picture = o.picture.clone();
+    let one = |(i, o): (usize, &'static crate::actions::OfferedEffect)| {
         let look = move || {
-            let image = picture.clone().map(|p| img(p).size_full());
+            let image = o.picture.clone().map(|p| img(p).size_full());
             frame().children(image).into_any_element()
         };
         let mut t = Tile::new(o.name, look, C::Effect(does(i)));

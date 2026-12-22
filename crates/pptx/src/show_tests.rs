@@ -56,7 +56,7 @@ fn custom_shows_are_saved_with_the_presentation() {
     assert_eq!(p.show_order(p.show.range), [2, 0, 2]);
     assert_eq!(p.show_order(ShowRange::Slides(2, 9)), [1, 2, 3]);
     let bytes = file.save(&p).unwrap();
-    let (mut q, file) = crate::open(&bytes).unwrap();
+    let (mut q, saved) = crate::open(&bytes).unwrap();
     assert_eq!(q.show_order(q.show.range), [2, 0, 2]);
     let shows = |p: &ed_model::slides::Presentation| {
         let mut s = p.show.clone();
@@ -67,7 +67,7 @@ fn custom_shows_are_saved_with_the_presentation() {
     // Without the slide, and then without the show.
     let id = q.slide_ids()[2];
     q.apply(&SlideOp::DeleteSlide { id }).unwrap();
-    let (r, _) = crate::open(&file.save(&q).unwrap()).unwrap();
+    let (r, _) = crate::open(&saved.save(&q).unwrap()).unwrap();
     assert_eq!(r.show_order(r.show.range), [0]);
     p.apply(&undo).unwrap();
     let (r, _) = crate::open(&file.save(&p).unwrap()).unwrap();

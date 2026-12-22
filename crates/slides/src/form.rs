@@ -41,18 +41,16 @@ pub fn outlines(geometry: &Geometry, form: &Form, frame: Rect) -> Vec<Outline> {
     }
 }
 
-/// Where the text of a shape goes, before its margins. A mirrored shape has
-/// the place mirrored, not the letters.
-pub(crate) fn text_area(a: &AutoShape, form: &Form, frame: Rect, flip: [bool; 2]) -> Rect {
+/// Where the text of a shape goes, before its margins and before it is turned.
+/// `mirrored` is for a shape flipped one way only: its place is mirrored, not
+/// its letters.
+pub(crate) fn text_area(a: &AutoShape, form: &Form, frame: Rect, mirrored: bool) -> Rect {
     let Some(g) = steps(&a.geometry, form) else {
         return frame;
     };
     let mut r = g.text_area(frame, &form.adjusts);
-    if flip[0] {
+    if mirrored {
         r.x = 2.0 * frame.x + frame.w - r.x - r.w;
-    }
-    if flip[1] {
-        r.y = 2.0 * frame.y + frame.h - r.y - r.h;
     }
     r
 }
@@ -206,7 +204,7 @@ impl<S: Shaper> SlideEditor<S> {
             return None;
         };
         let g = steps(&a.geometry, &s.form)?;
-        let (frame, to_slide) = frame_of(&self.deck.pres.shape_transform(slide, id)?);
+        let (frame, to_slide) = frame_of(&self.deck.pres.placed_transform(slide, id)?);
         Some((s, g, frame, to_slide))
     }
 

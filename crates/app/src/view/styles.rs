@@ -3,7 +3,7 @@
 
 use std::rc::Rc;
 
-use ed_editor::rich::StyleLook;
+use ed_editor::rich::{PARA_SPACINGS, StyleLook};
 use ed_model::doc::{COLOR_SETS, FONT_SETS};
 use ed_ui::actions::{WordCatalog, WordStyle};
 use ed_ui::readable::readable;
@@ -52,6 +52,8 @@ impl DocumentView {
                 fancy: Rc::new(fancy),
                 colors: colors.collect(),
                 fonts: fonts.collect(),
+                style_sets: ed_editor::rich::style_sets().map(Into::into).collect(),
+                para_spacings: PARA_SPACINGS.map(|s| s.0.into()).to_vec(),
             });
             self.styles.looks = Rc::new(looks);
             self.styles.version = Some(version);
@@ -92,6 +94,7 @@ impl DocumentView {
         let rows = looks.iter().enumerate().map(|(i, s)| {
             let on = here == Some(i);
             let kind = if s.characters { "a" } else { "\u{b6}" };
+            let ground = if on { theme::PRESSED } else { theme::HOVER };
             let row = div()
                 .id(("style-row", i))
                 .flex()
@@ -114,7 +117,7 @@ impl DocumentView {
                         .text_ellipsis()
                         .font_family(s.font.clone())
                         .text_size(px((s.size * 1.1).clamp(12.0, 20.0)))
-                        .text_color(readable(s.color.unwrap_or(theme::TEXT), theme::HOVER))
+                        .text_color(readable(s.color.unwrap_or(theme::TEXT), ground))
                         .when(s.bold, |d| d.font_weight(FontWeight::BOLD))
                         .when(s.italic, |d| d.italic())
                         .when(s.underline, |d| d.underline())

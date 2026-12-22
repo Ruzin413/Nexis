@@ -235,18 +235,25 @@ impl SlideField {
         }
     }
 
+    /// The language its markup names, for the format of its letter.
+    pub fn language(self) -> &'static str {
+        match self {
+            SlideField::Date(d) if d.nepali => "ne-NP",
+            _ => "en-US",
+        }
+    }
+
     /// A new object for slide text showing `text` until it is worked out.
     pub fn object(self, text: &str) -> Inline {
-        let (id, kind, lang) = match self {
+        let lang = self.language();
+        let (id, kind) = match self {
             SlideField::Number => (
                 "{3F6A1E2C-7B4D-4E8A-9C1F-2D5B6A7C8E90}",
                 "slidenum".to_string(),
-                "en-US",
             ),
             SlideField::Date(d) => (
                 "{8D2C5F41-3B7E-4A96-B0D8-61E4F7A9C352}",
                 format!("datetime{}", d.format),
-                if d.nepali { "ne-NP" } else { "en-US" },
             ),
         };
         let escaped = text.replace('&', "&amp;").replace('<', "&lt;");

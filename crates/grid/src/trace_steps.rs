@@ -119,7 +119,7 @@ impl Walk<'_> {
                 // Only the way that is taken is gone.
                 let taken = match self.value(&args[0]).0 {
                     Some(Value::Bool(false) | Value::Blank) => 2,
-                    Some(Value::Number(n)) if n == 0.0 => 2,
+                    Some(Value::Number(0.0)) => 2,
                     Some(Value::Error(_)) => 0,
                     _ => 1,
                 };

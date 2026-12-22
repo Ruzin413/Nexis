@@ -45,7 +45,17 @@ pub enum WordObjectCommand {
     /// One of the nine places on the page, from 0 at the left and top to 2.
     Position(u8, u8),
     Order(ObjectOrder),
+    /// With the margins, or several with each other.
     Align(ObjectAlign),
+    /// The same room between several, left to right or top to bottom.
+    Distribute {
+        across: bool,
+    },
+    /// Makes one object of the selected ones.
+    Group,
+    Ungroup,
+    /// The list of all objects, in a pane.
+    List,
     /// Clockwise, in degrees.
     Turn(i32),
     /// Left to right, or top to bottom.
@@ -146,6 +156,10 @@ pub struct WordObjectState {
     pub kind: ObjectKind,
     pub wrap: Option<ObjectWrap>,
     pub cropping: bool,
+    /// How many are selected.
+    pub count: usize,
+    /// It is a group.
+    pub group: bool,
     pub diagram: bool,
     /// It has text.
     pub text: bool,

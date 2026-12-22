@@ -55,6 +55,7 @@ pub(crate) mod theme {
     pub const PENDING_FILL: u32 = 0xf3eafd;
     /// The corner of a cell with a note.
     pub const NOTE: u32 = 0xd13438;
+    pub const COMMENT: u32 = 0x7a3e9d;
     pub const PENDING_BORDER: u32 = 0x8a3ffc;
     pub const PENDING_TEXT: u32 = 0x6929c4;
 }
@@ -456,6 +457,11 @@ impl SheetView {
         self.find = None;
         self.drawings.clear();
         self.pending.clear();
+        self.traces.clear();
+        self.groups = Default::default();
+        let open = self.watches.open;
+        self.watches = Default::default();
+        self.watches.open = open;
         self.after_book_change(cx);
         self.done(cx);
     }
@@ -527,7 +533,8 @@ impl SheetView {
                 }
             },
             editing: self.edit.is_some(),
-            can_undo: self.book.can_undo(),
+            // Undo gives up what is being typed.
+            can_undo: self.edit.is_some() || self.book.can_undo(),
             can_redo: self.book.can_redo(),
         }
     }
@@ -575,8 +582,8 @@ impl SheetView {
         }
         if self.edit.take().is_some() {
             self.message = None;
-        } else if self.book.undo() {
-            self.drawings.picked = None;
+        } else if self.step_history(Book::undo) {
+            self.message = None;
             self.after_book_change(cx);
         }
         self.done(cx);
@@ -586,11 +593,26 @@ impl SheetView {
         if self.object_key(Key::Redo, cx) {
             return;
         }
-        if self.edit.is_none() && self.book.redo() {
-            self.drawings.picked = None;
+        if self.edit.is_none() && self.step_history(Book::redo) {
+            self.message = None;
             self.after_book_change(cx);
         }
         self.done(cx);
+    }
+
+    /// Undoes or redoes a step. Selected objects stay selected while the
+    /// sheet has the same objects as before.
+    fn step_history(&mut self, step: fn(&mut Book) -> bool) -> bool {
+        let names = |view: &Self| -> Vec<String> {
+            let all = view.book.drawings(view.sheet).iter();
+            all.map(|d| d.name.clone()).collect()
+        };
+        let before = self.drawings.picked.map(|_| names(self));
+        let done = step(&mut self.book);
+        if done && before.is_some_and(|b| b != names(self)) {
+            self.drawings.picked = None;
+        }
+        done
     }
 
     pub fn copy(&mut self, cx: &mut Context<Self>) {
@@ -869,6 +891,7 @@ impl SheetView {
         }
         self.save_place();
         self.reveal = None;
+        self.message = None;
         self.sheet = sheet;
         self.load_place();
         self.done(cx);
@@ -1583,6 +1606,7 @@ impl SheetView {
     ) {
         window.focus(&self.focus, cx);
         self.menu = None;
+        self.name_box = None;
         if e.button == MouseButton::Right {
             return self.open_menu(e.position, cx);
         }
@@ -2257,6 +2281,7 @@ impl Render for SheetView {
         // Set again by whichever element paints the caret this frame.
         self.caret_line = None;
         let message = self.message.clone();
+        let told = message.is_some() && self.groups.told == message;
         let find = self.render_find(cx);
         let sheet = div()
             .key_context(CONTEXT)
@@ -2356,18 +2381,6 @@ impl Render for SheetView {
             }))
             .map(|d| self.formula_keys(d, cx))
             .when(self.formula_bar, |d| d.child(self.render_bar(cx)))
-            .when_some(message, |d, m| {
-                d.child(
-                    div()
-                        .flex_none()
-                        .px_3()
-                        .py_0p5()
-                        .bg(rgb(0xfde7e9))
-                        .text_color(rgb(theme::ERROR))
-                        .text_size(px(12.))
-                        .child(m),
-                )
-            })
             .child(
                 div()
                     .flex_1()
@@ -2385,6 +2398,21 @@ impl Render for SheetView {
                     .children(self.render_objects_pane(cx))
                     .children(self.render_fields(cx)),
             )
+            // Below the cells, so that none moves under the mouse.
+            .when_some(message, |d, m| {
+                d.child(
+                    div()
+                        .flex_none()
+                        .px_3()
+                        .py_0p5()
+                        .map(|d| match told {
+                            true => d.bg(rgb(0xe8f3ec)).text_color(rgb(theme::TEXT)),
+                            false => d.bg(rgb(0xfde7e9)).text_color(rgb(theme::ERROR)),
+                        })
+                        .text_size(px(12.))
+                        .child(m),
+                )
+            })
             .child(self.render_tabs(cx));
         div()
             .key_context(AREA)

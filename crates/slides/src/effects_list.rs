@@ -6,6 +6,7 @@ use std::sync::{Arc, LazyLock};
 use ed_model::slides::{
     Animation, AnimationEffect, AnimationKind, AnimationStart, Edge, ShapeId, SlideError,
 };
+use ed_pptx::effect_names::name;
 use ed_pptx::effects::{self, Preset};
 use ed_text::Shaper;
 
@@ -202,7 +203,7 @@ const STAY_LIST: [Row; 16] = [
     ("Lighten", 30, ONE),
     ("Transparency", 9, ONE),
     ("Object Color", 19, ONE),
-    ("Complementary Color", 21, ONE),
+    ("Opposite Color", 21, ONE),
     ("Line Color", 7, &[("", 2)]),
     ("Fill Color", 1, &[("", 2)]),
     ("Font Color", 3, &[("", 2)]),
@@ -320,16 +321,8 @@ pub fn animation(shape: ShapeId, preset: Preset) -> Option<Animation> {
         (2, Some(edge)) => Some(AnimationEffect::Fly(edge)),
         _ => None,
     };
-    let name = || {
-        let all = offered().iter();
-        let of = |o: &&OfferedEffect| o.class == preset.0 && o.id == preset.1;
-        all.clone()
-            .find(of)
-            .map_or("Effect", |o| o.name)
-            .to_string()
-    };
     let effect = effect.unwrap_or_else(|| AnimationEffect::Other {
-        name: name(),
+        name: name(preset.0, preset.1).to_string(),
         raw: Arc::from(raw),
     });
     let mut a = Animation::new(shape, effect, kind);
@@ -342,9 +335,22 @@ pub fn animation(shape: ShapeId, preset: Preset) -> Option<Animation> {
 impl<S: Shaper> SlideEditor<S> {
     /// Gives each selected shape this effect instead of those it has, all on
     /// one click. The time and start of the one it had stay when it is only
-    /// another option.
+    /// another option. An effect chosen in the list is the only one to go.
     pub fn choose_effect(&mut self, preset: Preset) -> Result<(), SlideError> {
         let ids = self.to_animate();
+        if let &[at] = self.chosen_animations().as_slice() {
+            return self.change_animations("Animation", |all| {
+                let old = &mut all[at];
+                if let Some(new) = animation(old.shape, preset) {
+                    let (start, delay) = (old.start, old.delay);
+                    *old = Animation {
+                        start,
+                        delay,
+                        ..new
+                    };
+                }
+            });
+        }
         self.change_animations("Animation", |all| {
             let mut first = true;
             for id in ids {
@@ -370,14 +376,20 @@ impl<S: Shaper> SlideEditor<S> {
     pub fn add_effect(&mut self, preset: Preset) -> Result<(), SlideError> {
         let ids = self.to_animate();
         self.change_animations("Add Animation", |all| {
-            let new = ids.into_iter().filter_map(|id| animation(id, preset));
+            let new = ids.iter().filter_map(|id| animation(*id, preset));
             for (i, mut a) in new.enumerate() {
                 if i > 0 {
                     a.start = AnimationStart::WithPrevious;
                 }
                 all.push(a);
             }
-        })
+        })?;
+        // The new ones are what the timing is of now.
+        self.effect_chosen = None;
+        if let ([_], Some(last)) = (ids.as_slice(), self.animations().len().checked_sub(1)) {
+            self.choose_animation(last);
+        }
+        Ok(())
     }
 
     /// Another option for the effect at `index`; all else stays.

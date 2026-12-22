@@ -370,8 +370,15 @@ impl<S: Shaper> Core<S> {
                 let part = &parts[k];
                 let pages = &part.sheet.pages;
                 let above = view - part.paper.page_top(page);
+                // On a page left empty before an odd or even one there is
+                // nothing of this part, and the next strips are not its own.
+                let next = parts.get(k + 1).filter(|n| !n.joins);
+                let end = next.map_or(usize::MAX, |n| n.sheet.pages.first);
                 for c in 0..pages.cols {
                     let strip = part.strip(page, c);
+                    if strip >= end {
+                        break;
+                    }
                     let start = pages.page_top(strip);
                     // Parts one below the other can have the same strip.
                     if out.iter().rev().take(pages.cols).any(|w| w.strip == strip) {

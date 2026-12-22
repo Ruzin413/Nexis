@@ -15,7 +15,8 @@ impl ParaLayout {
     /// The end of a line from `s` on, `avail` wide, that would end at `end`
     /// with its spaces as they are.
     pub(crate) fn narrowed_end(&self, text: &str, s: usize, end: usize, avail: f32) -> usize {
-        if self.geometry.align != Align::Justify || text[s..end].contains('\t') {
+        let g = &self.geometry;
+        if !g.narrows || g.align != Align::Justify || text[s..end].contains('\t') {
             return end;
         }
         let x0 = self.x(text, s);
@@ -64,7 +65,13 @@ mod tests {
 
     /// The first line, and what each of its spaces is wider than in the font.
     fn first_line(text: &str, room: f32, align: Align) -> (String, f32) {
-        let mut e = DocEditor::new(TextShaper::bundled().unwrap(), ed_docx::blank());
+        first_line_in(Some(15), text, room, align)
+    }
+
+    fn first_line_in(version: Option<u8>, text: &str, room: f32, align: Align) -> (String, f32) {
+        let mut doc = ed_docx::blank();
+        doc.compat_mode = version;
+        let mut e = DocEditor::new(TextShaper::bundled().unwrap(), doc);
         e.set_viewport(1000.0);
         e.insert_text(text, "");
         // The text of an A4 page is 9026 twips wide.
@@ -113,5 +120,16 @@ mod tests {
             let (got, _) = first_line(&line, room(0.03), Align::Left);
             assert_eq!(got.trim_end(), before);
         }
+    }
+
+    #[test]
+    fn files_of_word_before_2013_keep_their_spaces() {
+        let text = "nnnnn nnnnn nnnnn nnnnn nnnnnnnnn nnnnn";
+        let room = 29.0 * N + 4.0 * SPACE * 0.8;
+        let words = |version| {
+            let (got, _) = first_line_in(version, text, room, Align::Justify);
+            got.split_whitespace().count()
+        };
+        assert_eq!((words(Some(15)), words(Some(14)), words(None)), (5, 4, 4));
     }
 }

@@ -424,16 +424,18 @@ impl<S: Shaper> Core<S> {
         let text = self.para_text(id).to_string();
         let selected = self.selected_in(id, text.len(), sel, keys);
         let head = self.sel.head;
+        let here = active && !self.printing && self.show_cursor && head.block == id;
         let caret =
-            (active && !self.printing && self.show_cursor && sel.is_none() && head.block == id)
-                .then_some(head.offset);
+            (here && sel.is_none() && self.chosen_object().is_none()).then_some(head.offset);
         let composition = self
             .composition
             .as_ref()
             .filter(|(b, _)| active && *b == id)
             .map(|(_, r)| r.clone());
         let upstream = self.upstream;
-        let words = match self.printing {
+        // They are about the text as it is now.
+        let original = self.markup.show == super::review::ShowChanges::Original;
+        let words = match self.printing || original {
             true => Vec::new(),
             false => self.word_marks.of(id, &text, active.then_some(head)),
         };

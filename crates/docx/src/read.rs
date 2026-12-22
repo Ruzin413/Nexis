@@ -136,6 +136,8 @@ impl Around {
     }
 }
 
+/// They live as long as one paragraph is read.
+#[allow(clippy::large_enum_variant)]
 enum Piece {
     Text(String, CharFormat),
     Object(Inline, CharFormat),
@@ -719,6 +721,10 @@ impl<'a> Reader<'a> {
                 None => pieces.push(object("hyperlink", self.display_text(tree, i))),
             },
             "proofErr" => {}
+            // The field in it is the citation; Word knows it by that.
+            "sdt" if let Some(content) = crate::sources::citation(tree, i, &self.w) => {
+                self.inlines(tree, &tree.nodes[content].children, around, pieces)?;
+            }
             "sdt" => {
                 if let Some(mut mark) = watermark::in_control(xml, tree, i, &self.w) {
                     mark.origin = Some(Arc::from(raw));

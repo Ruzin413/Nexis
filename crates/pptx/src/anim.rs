@@ -6,7 +6,7 @@
 //! their markup. Sequences other than the main one (on a click on a shape)
 //! stay as they are.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
 use ed_model::slides::{
@@ -28,24 +28,6 @@ const EDGES: [(u32, Edge); 4] = [
 const APPEAR: u32 = 1;
 const FLY: u32 = 2;
 const FADE: u32 = 10;
-
-/// Names of other effects, to show in the list.
-const NAMES: [(&str, u32, &str); 14] = [
-    ("entr", 3, "Blinds"),
-    ("entr", 14, "Random bars"),
-    ("entr", 16, "Split"),
-    ("entr", 21, "Wheel"),
-    ("entr", 22, "Wipe"),
-    ("entr", 23, "Zoom"),
-    ("entr", 26, "Bounce"),
-    ("entr", 31, "Grow and turn"),
-    ("entr", 42, "Float in"),
-    ("entr", 45, "Swivel"),
-    ("emph", 6, "Grow or shrink"),
-    ("emph", 8, "Spin"),
-    ("emph", 26, "Pulse"),
-    ("emph", 27, "Color pulse"),
-];
 
 fn parse(element: &str) -> Result<Tree, Error> {
     Tree::parse(element, 0..element.len(), "p:timing")
@@ -156,21 +138,12 @@ fn effect(
         _ => None,
     };
     let effect = known.unwrap_or_else(|| {
-        let known = match preset {
-            APPEAR => Some("Appear"),
-            FLY => Some("Fly"),
-            FADE => Some("Fade"),
-            // Exits have the numbers of the entrances.
-            _ => NAMES
-                .iter()
-                .find(|n| (n.0 == "emph") == (class == "emph") && n.1 == preset)
-                .map(|n| n.2),
-        };
+        let name = crate::effect_names::name(class, preset);
         let text = all.iter().any(|i| tree.nodes[*i].local == "txEl");
         AnimationEffect::Other {
-            name: match (known.unwrap_or("Effect"), text) {
-                (n, true) => format!("{n}, part of the text"),
-                (n, false) => n.to_string(),
+            name: match text {
+                true => format!("{name}, part of the text"),
+                false => name.to_string(),
             },
             raw: Arc::from(tree.nodes[par].text(element)),
         }
@@ -207,6 +180,9 @@ pub(crate) struct Target {
     pub id: u32,
     /// It has text of its own, so the file lists how that is built.
     pub text: bool,
+    /// Which of the shape's builds the effect belongs to; [`write`] gives
+    /// the numbers.
+    pub group: u32,
 }
 
 /// The attributes for how often an effect plays.
@@ -257,7 +233,10 @@ impl Writer {
         };
         let exit = a.kind == AnimationKind::Exit;
         let class = if exit { "exit" } else { "entr" };
-        let group = if to.text { r#" grpId="0""# } else { "" };
+        let group = match to.text {
+            true => format!(r#" grpId="{}""#, to.group),
+            false => String::new(),
+        };
         let again: String = repeats(a)
             .into_iter()
             .filter_map(|(name, v)| Some(format!(r#" {name}="{}""#, v?)))
@@ -339,7 +318,7 @@ impl Writer {
             longer = effects::stretch(raw, f64::from(a.duration) / f64::from(long))?;
             longer.as_str()
         };
-        let part = raw.contains("<p:txEl>");
+        let part = is_part(raw);
         let tree = parse(raw)?;
         let mut edits = Vec::new();
         let first = tree.nodes.iter().position(|n| n.local == "cTn");
@@ -355,7 +334,7 @@ impl Writer {
                         c.extend(repeats(a));
                         // What the shape's own build is for.
                         if to.text && !part {
-                            c.push(("grpId".into(), Some("0".into())));
+                            c.push(("grpId".into(), Some(to.group.to_string())));
                         }
                     }
                     c
@@ -431,12 +410,53 @@ impl Writer {
     }
 }
 
-/// The builds of shapes with text: those there were, and one for each newly
-/// animated shape.
+/// Whether an effect is for some of a shape's text, or only for what is
+/// behind it.
+fn is_part(raw: &str) -> bool {
+    raw.contains("<p:txEl>") || raw.contains("<p:bg/>")
+}
+
+/// Which build an effect on a part of a shape belongs to in its markup.
+fn part_group(a: &Animation) -> Option<u32> {
+    let AnimationEffect::Other { raw, .. } = &a.effect else {
+        return None;
+    };
+    if !is_part(raw) {
+        return None;
+    }
+    let tree = parse(raw).ok()?;
+    let first = tree.nodes.iter().position(|n| n.local == "cTn")?;
+    Some(number(raw, &tree, first, "grpId").unwrap_or(0))
+}
+
+/// Gives every effect on a whole shape with text a build of its own:
+/// PowerPoint drops the second effect with the same number.
+fn grouped<'a>(list: &[(&'a Animation, Target)]) -> Vec<(&'a Animation, Target)> {
+    let parts = list.iter().map(|(a, to)| Some((to.id, part_group(a)?)));
+    let parts: Vec<Option<(u32, u32)>> = parts.collect();
+    let mut used: HashSet<(u32, u32)> = parts.iter().flatten().copied().collect();
+    let mut next: HashMap<u32, u32> = HashMap::new();
+    let mut out = Vec::with_capacity(list.len());
+    for ((a, to), part) in list.iter().zip(&parts) {
+        let group = part.map_or_else(
+            || {
+                let n = next.entry(to.id).or_default();
+                while !used.insert((to.id, *n)) {
+                    *n += 1;
+                }
+                *n
+            },
+            |p| p.1,
+        );
+        out.push((*a, Target { group, ..*to }));
+    }
+    out
+}
+
+/// The builds of the animated shapes, as they were where there are such.
 fn builds(old: Option<(&str, &Tree)>, list: &[(&Animation, Target)]) -> String {
     let animated: HashSet<u32> = list.iter().map(|a| a.1.id).collect();
-    let mut out = String::new();
-    let mut have = HashSet::new();
+    let mut had: BTreeMap<(u32, u32), &str> = BTreeMap::new();
     if let Some((element, tree)) = old
         && let Some(all) = tree.nodes.iter().position(|n| n.local == "bldLst")
     {
@@ -444,22 +464,32 @@ fn builds(old: Option<(&str, &Tree)>, list: &[(&Animation, Target)]) -> String {
             if let Some(id) = number(element, tree, *i, "spid")
                 && animated.contains(&id)
             {
-                have.insert(id);
-                out.push_str(tree.nodes[*i].text(element));
+                let group = number(element, tree, *i, "grpId").unwrap_or(0);
+                had.insert((id, group), tree.nodes[*i].text(element));
             }
         }
     }
-    for (_, to) in list {
-        if to.text && have.insert(to.id) {
-            out.push_str(&format!(
-                r#"<p:bldP spid="{}" grpId="0" animBg="1"/>"#,
-                to.id
-            ));
+    let mut out: BTreeMap<(u32, u32), String> = BTreeMap::new();
+    // Those of charts and other frames, which are not numbered here.
+    for (key, text) in &had {
+        if !text.starts_with("<p:bldP ") {
+            out.insert(*key, text.to_string());
         }
     }
-    if out.is_empty() {
-        return out;
+    for (a, to) in list.iter().filter(|a| a.1.text) {
+        let key = (to.id, to.group);
+        let part = part_group(a).is_some();
+        let own = had.get(&key).filter(|t| t.contains("build=") == part);
+        let new = if part { "build=\"p\"" } else { "animBg=\"1\"" };
+        out.entry(key).or_insert_with(|| match own {
+            Some(text) => text.to_string(),
+            None => format!(r#"<p:bldP spid="{}" grpId="{}" {new}/>"#, key.0, key.1),
+        });
     }
+    if out.is_empty() {
+        return String::new();
+    }
+    let out: String = out.into_values().collect();
     format!("<p:bldLst>{out}</p:bldLst>")
 }
 
@@ -468,6 +498,7 @@ fn builds(old: Option<(&str, &Tree)>, list: &[(&Animation, Target)]) -> String {
 pub(crate) fn write(old: Option<&str>, list: &[(&Animation, Target)]) -> Result<String, Error> {
     let tree = old.map(parse).transpose()?;
     let old = old.zip(tree.as_ref());
+    let list = &grouped(list);
     let highest = old.map_or(0, |(element, tree)| {
         (0..tree.nodes.len())
             .filter(|i| tree.nodes[*i].local == "cTn")

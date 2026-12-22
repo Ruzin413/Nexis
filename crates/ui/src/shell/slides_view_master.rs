@@ -51,6 +51,7 @@ impl Shell {
                 .help("Take this layout away. Layouts that slides use stay.")
                 .enabled(s.can_delete),
         ]);
+        let edit = edit.last_to_fold();
         let places = Group::new("master-layout", "Master Layout", "layout-template").items([
             Button::new("insert-place", "layout-template", "Insert Placeholder")
                 .big()
@@ -85,12 +86,14 @@ impl Shell {
             .on(s.hidden_shapes)
             .enabled(layout),
         ]);
+        let places = places.last_to_fold();
         let close = Group::new("close-master", "Close", "x").item(
             button("close-master-view", "x", "Close Master View", M::Close)
                 .big()
                 .letters("C")
                 .help("Back to the slides."),
         );
+        let close = close.last_to_fold();
         let mut all = vec![edit, places];
         // Themes, colors, fonts and backgrounds are the same as for slides.
         all.extend(self.slide_design_groups());

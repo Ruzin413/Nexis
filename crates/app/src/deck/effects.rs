@@ -10,7 +10,7 @@ use ed_render::Rect;
 use ed_slides::effects_list::{offered, place_of};
 use ed_slides::transitions::{Of, pieces};
 use ed_slides::{Playback, Shown, Tint, moves, tinted};
-use ed_ui::actions::{OfferedEffect, SlideEffectCommand, SlideEffectState};
+use ed_ui::actions::{LatePicture, OfferedEffect, SlideEffectCommand, SlideEffectState};
 use gpui::{Context, Div, RenderImage, Window, div, prelude::*, px};
 
 use super::SlidesView;
@@ -112,6 +112,10 @@ fn picture(preset: Preset) -> Option<Arc<RenderImage>> {
     if preset == ("exit", 1, 0) {
         s.alpha = 0.0;
     }
+    if preset.0 == "emph" && (!seen || s.alpha < 0.4) {
+        // Gone for a moment: half there says it better than nothing.
+        s.alpha = 0.4;
+    }
     let tint = s.tints.iter().flatten().next();
     let [_, r, g, b] = tint.map_or(color, |t| tinted(color, *t)).to_be_bytes();
     let mut own = Canvas::new(shape, ed_render::Color(0));
@@ -157,20 +161,29 @@ fn picture(preset: Preset) -> Option<Arc<RenderImage>> {
 
 fn list() -> &'static [OfferedEffect] {
     static ALL: LazyLock<Vec<OfferedEffect>> = LazyLock::new(|| {
-        let one = |o: &ed_slides::effects_list::OfferedEffect| OfferedEffect {
+        let one = |o: &'static ed_slides::effects_list::OfferedEffect| OfferedEffect {
             name: o.name,
             group: o.group,
             options: o.options().map(|x| x.0).collect(),
-            picture: o.preset(0).and_then(picture),
+            picture: LatePicture::new(Box::new(move || o.preset(0).and_then(picture))),
         };
         offered().iter().map(one).collect()
     });
     &ALL
 }
 
+/// Draws the gallery's pictures, so that it opens at once.
+pub(super) fn draw_pictures() {
+    for o in list() {
+        LazyLock::force(&o.picture);
+    }
+}
+
 /// The slide's effects, playing in the editor.
 pub(super) struct Playing {
     playback: Playback,
+    /// The slide's effects when it began: other ones end it.
+    of: Vec<Animation>,
     slide: usize,
     moved: Moved,
     step: usize,
@@ -206,6 +219,7 @@ impl SlidesView {
         cx: &mut Context<Self>,
     ) -> Result<(), SlideError> {
         let now = self.editor.current_animation();
+        let before = self.editor.animations().to_vec();
         let time = |view: &mut Self, label: &str, change: &dyn Fn(&mut Animation)| match now {
             Some(i) => view.editor.time_effect(i, label, change),
             None => Ok(()),
@@ -220,7 +234,7 @@ impl SlidesView {
                 } else {
                     self.editor.choose_effect(preset)?;
                 }
-                self.play_effects(true, window, cx);
+                self.play_new_effects(&before, window, cx);
                 Ok(())
             }
             SlideEffectCommand::Option(option) => {
@@ -229,7 +243,7 @@ impl SlidesView {
                 let preset = place.and_then(|(at, _)| offered()[at].preset(option));
                 if let Some(preset) = preset {
                     self.editor.set_effect_option(i, preset)?;
-                    self.play_effects(true, window, cx);
+                    self.play_new_effects(&before, window, cx);
                 }
                 Ok(())
             }
@@ -248,14 +262,35 @@ impl SlidesView {
                 Ok(())
             }
             SlideEffectCommand::Preview => {
-                self.play_effects(false, window, cx);
+                self.play_effects(None, window, cx);
                 Ok(())
             }
         }
     }
 
-    /// Plays all effects of the slide, or only those of the selected shapes.
-    fn play_effects(&mut self, selected: bool, window: &mut Window, cx: &mut Context<Self>) {
+    /// Plays the effects that were not there before, or else the current one.
+    fn play_new_effects(
+        &mut self,
+        before: &[Animation],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let now = self.editor.animations().iter().enumerate();
+        let new = now.filter(|(_, a)| !before.contains(a)).map(|(i, _)| i);
+        let mut new: Vec<usize> = new.collect();
+        if new.is_empty() {
+            new.extend(self.editor.current_animation());
+        }
+        self.play_effects(Some(new), window, cx);
+    }
+
+    /// Plays all effects of the slide, or those at these places in its list.
+    fn play_effects(
+        &mut self,
+        only: Option<Vec<usize>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.stop_effects(window);
         let at = self.editor.current();
         let (Some(id), Some(scene)) = (self.editor.current_slide(), self.editor.scene(at)) else {
@@ -265,14 +300,13 @@ impl SlidesView {
             return;
         }
         let pres = self.editor.presentation();
-        let playback = if selected {
-            let ids = self.editor.selected_shapes();
-            Playback::only(pres, id, &scene, ids)
-        } else {
-            Playback::of(pres, id, &scene)
+        let playback = match only {
+            Some(effects) => Playback::only(pres, id, &scene, &effects),
+            None => Playback::of(pres, id, &scene),
         };
         self.playing = Some(Playing {
             playback,
+            of: self.editor.animations().to_vec(),
             slide: at,
             moved: Moved::default(),
             step: 0,
@@ -290,6 +324,10 @@ impl SlidesView {
     pub(super) fn render_playing(&mut self, window: &mut Window) -> Option<Div> {
         let mut p = self.playing.take()?;
         let g = self.geometry?;
+        if p.of != self.editor.animations() {
+            p.moved.drop_from(window);
+            return None;
+        }
         let mut ms = p.since.elapsed().as_millis() as u32;
         let long = |p: &Playing, step| match p.playback.length(step) {
             0 if step == 0 => 0,

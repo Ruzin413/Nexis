@@ -129,6 +129,7 @@ fn a_color_on_the_master_goes_to_every_slide_and_back() {
 #[test]
 fn a_layout_changes_only_its_own_slides() {
     let mut p = pages();
+    let style = p.pres.masters[&p.master].title_style.clone();
     let mut deck = p.pres.master_deck();
     let title = on_page(&deck, p.layout.0, 0);
     let to = Transform::new(50, 60, 700, 80);
@@ -151,10 +152,7 @@ fn a_layout_changes_only_its_own_slides() {
     assert_eq!(p.pres.shape_transform(p.slide, own.shape), Some(to));
     assert_eq!(p.pres.para_format(own, 0).unwrap().align, Align::Center);
     let m = &p.pres.masters[&p.master];
-    assert_eq!(
-        m.title_style.level(0).and_then(|l| l.para.align.clone()),
-        None
-    );
+    assert_eq!(m.title_style, style);
     assert_eq!(m.shapes[0].transform, Some(Transform::new(10, 20, 300, 40)));
 }
 

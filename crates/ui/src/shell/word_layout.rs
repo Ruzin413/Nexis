@@ -62,6 +62,7 @@ impl Shell {
             out.push(scope(whole));
         }
         out.push(paragraph(s));
+        out.push(super::word_objects::arrange_group(s.object));
         out
     }
 }

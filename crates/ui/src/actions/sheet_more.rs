@@ -14,6 +14,12 @@ pub enum SheetMoreCommand {
     Symbol(SharedString),
     Spark(SparkCommand),
     Protect(ProtectCommand),
+    /// Writes a comment, or a reply when the cell has one.
+    WriteComment,
+    DeleteComments,
+    NextComment {
+        back: bool,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -106,6 +112,8 @@ pub struct SheetSpark {
 pub struct SheetMore {
     /// The active cell or the selected object has a link.
     pub link: bool,
+    /// The active cell has a comment that can be answered.
+    pub comment: bool,
     pub sheet_protected: bool,
     pub book_protected: bool,
     pub locked: bool,

@@ -8,8 +8,9 @@ use std::ops::Range;
 use ed_model::doc::CharFormat;
 use ed_model::slide_ops::SlideOp;
 use ed_model::slides::{
-    Bullet, LevelStyle, PlaceholderKind, Presentation, Shape, ShapeId, ShapeKind, SlideError,
-    SlideId, SlidePara, SlideParaFormat, SlideParaProp, TextBody, TextLoc, TextPos, Transform,
+    Bullet, LayoutId, LevelStyle, PlaceholderKind, Presentation, Shape, ShapeId, ShapeKind,
+    SlideError, SlideId, SlidePara, SlideParaFormat, SlideParaProp, TextBody, TextLoc, TextPos,
+    Transform,
 };
 use ed_render::{Color, Item, Point, Rect};
 use ed_text::Shaper;
@@ -496,8 +497,13 @@ impl<S: Shaper> SlideEditor<S> {
                 .layouts
                 .get(&layout)
                 .and_then(|l| pres.masters.get(&l.master));
-            let mut all = master.into_iter().flat_map(|m| m.layouts.iter().copied());
-            layout = all.find(|l| takes(*l)).unwrap_or(layout);
+            let all = || master.into_iter().flat_map(|m| m.layouts.iter().copied());
+            // "Title and Content" before others that have more places.
+            let plain = |l: &LayoutId| pres.layouts[l].kind.as_deref() == Some("obj");
+            layout = all()
+                .find(|l| plain(l) && takes(*l))
+                .or_else(|| all().find(|l| takes(*l)))
+                .unwrap_or(layout);
         }
         let mut op = pres.add_slide(layout, index + 1)?;
         let SlideOp::InsertSlide { id, slide, .. } = &mut op else {

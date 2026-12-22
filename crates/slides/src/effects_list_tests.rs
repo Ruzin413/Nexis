@@ -41,3 +41,74 @@ fn a_repeated_effect_takes_longer() {
     a.repeat = FOREVER;
     assert_eq!(a.length(), 4_000);
 }
+
+#[test]
+fn one_of_several_effects_can_be_chosen() {
+    let mut e = SlideEditor::new(ed_text::FakeShaper, ed_pptx::blank().unwrap().0);
+    let place = |x| ed_render::Rect::new(x, 300.0, 100.0, 60.0);
+    let a = e.insert_shape(crate::NewShape::Rect, place(100.0)).unwrap();
+    let b = e.insert_shape(crate::NewShape::Rect, place(400.0)).unwrap();
+    let (fly, spin, fade) = (("entr", 2, 4), ("emph", 8, 0), ("entr", 10, 0));
+    e.select_shapes(vec![a]);
+    e.add_effect(fly).unwrap();
+    e.add_effect(spin).unwrap();
+    e.select_shapes(vec![b]);
+    e.add_effect(fade).unwrap();
+    // A shape that is clicked has all its effects chosen.
+    e.effect_chosen = None;
+    e.select_shapes(vec![a]);
+    assert_eq!(e.chosen_animations(), [0, 1]);
+    e.choose_animation(0);
+    assert_eq!(e.current_animation(), Some(0));
+    // It stays the chosen one behind the other.
+    e.nudge_animation(true).unwrap();
+    assert_eq!(e.chosen_animations(), [1]);
+    assert_eq!(e.animations()[1].kind, AnimationKind::Entrance);
+    // Another effect takes its place only.
+    e.choose_effect(fade).unwrap();
+    assert_eq!(e.animations().len(), 3);
+    assert_eq!(e.animations()[0].kind, AnimationKind::Emphasis);
+    e.remove_animations().unwrap();
+    let kinds: Vec<_> = e.animations().iter().map(|x| (x.shape, x.kind)).collect();
+    assert_eq!(
+        kinds,
+        [(a, AnimationKind::Emphasis), (b, AnimationKind::Entrance)]
+    );
+    e.undo();
+    assert_eq!(e.animations().len(), 3);
+    // The effect of the other shape brings its shape along.
+    e.choose_animation(2);
+    assert_eq!(e.selected_shapes(), [b]);
+}
+
+/// Every effect that is offered, one after another, in a file and back.
+#[test]
+fn effects_keep_their_names_in_a_file() {
+    let (pres, file) = ed_pptx::blank().unwrap();
+    let mut e = SlideEditor::new(ed_text::FakeShaper, pres);
+    e.insert_diagram(ed_shapes::Diagram::all().next().unwrap())
+        .unwrap();
+    let mut want = Vec::new();
+    for o in offered() {
+        for (_, preset) in o.options() {
+            e.add_effect(preset).unwrap();
+            want.push((preset, o.name));
+        }
+    }
+    let (back, _) = ed_pptx::open(&file.save(e.presentation()).unwrap()).unwrap();
+    let slide = back.slide(back.slide_ids()[0]).unwrap();
+    assert_eq!(slide.animations.len(), want.len());
+    for (a, (preset, name)) in slide.animations.iter().zip(want) {
+        assert_eq!(preset_of(a), Some(preset), "{name}");
+        if let AnimationEffect::Other { name: read, .. } = &a.effect {
+            assert_eq!(read, name);
+        }
+    }
+    let group = |s: &ed_model::slides::Slide| match &s.shapes.last().unwrap().kind {
+        ed_model::slides::ShapeKind::Opaque(o) => o.text.clone(),
+        _ => String::new(),
+    };
+    assert_eq!(group(slide), "First point Second point Third point");
+    let now = e.presentation();
+    assert_eq!(group(now.slide(now.slide_ids()[0]).unwrap()), group(slide));
+}

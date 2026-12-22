@@ -354,6 +354,15 @@ impl SlidesView {
         cx.notify();
     }
 
+    /// The key context: that of an open menu, which gets the arrows and Esc
+    /// for itself.
+    pub(super) fn keys(&self, usual: &'static str) -> &'static str {
+        match self.spelling.menu {
+            Some(_) => "SlideMenu",
+            None => usual,
+        }
+    }
+
     fn close_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.spelling.menu.take().is_some() {
             window.focus(&self.focus, cx);

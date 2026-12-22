@@ -3,7 +3,7 @@
 
 use super::Shell;
 use super::ribbon::{Button, Choices, Entry, Group};
-use crate::actions::{BorderChoice, ObjectCommand, SheetCommand};
+use crate::actions::{BorderChoice, SheetCommand};
 
 /// Places of the tabs. The first ones are those of [`super::TABS`], so that
 /// Home stays Home when another file comes to the front.
@@ -19,6 +19,10 @@ const TABLE_TAB: usize = 8;
 const CHART_TAB: usize = 9;
 /// Only while the active cell is in a pivot table.
 const PIVOT_TAB: usize = 10;
+/// Only while a shape or picture is selected.
+const OBJECT_TAB: usize = 11;
+/// Only while the active cell has a sparkline.
+const SPARK_TAB: usize = 12;
 
 /// The spreadsheet's tabs, in the order shown.
 pub(super) const TABS: [(usize, &str); 8] = [
@@ -101,7 +105,9 @@ impl Shell {
         let pivot = f.pivot.as_ref().map(|_| (PIVOT_TAB, "Pivot Table"));
         let chart = f.chart.map(|_| (CHART_TAB, "Chart"));
         let tabs = TABS.into_iter().chain(table).chain(pivot);
-        tabs.chain(chart).collect()
+        let object = self.sheet_object_tab().map(|name| (OBJECT_TAB, name));
+        let spark = f.more.spark.map(|_| (SPARK_TAB, "Sparkline"));
+        tabs.chain(chart).chain(object).chain(spark).collect()
     }
 
     pub(super) fn sheet_groups(&self) -> Vec<Group> {
@@ -115,6 +121,8 @@ impl Shell {
             TABLE_TAB => self.sheet_table_groups(),
             PIVOT_TAB => self.sheet_pivot_groups(),
             CHART_TAB => self.sheet_chart_groups(),
+            OBJECT_TAB => self.sheet_object_groups(),
+            SPARK_TAB => self.sheet_spark_groups(),
             _ => self.sheet_view_groups(),
         }
     }
@@ -183,37 +191,6 @@ impl Shell {
                 .help("Say what may be typed here: a list, a number, a date.")
                 .does(SheetCommand::Validation),
         )
-    }
-
-    /// Order of the charts and pictures on the sheet; gray while none is
-    /// chosen.
-    pub(super) fn sheet_arrange_group(&self) -> Group {
-        let chosen = self.sheet_format.object;
-        let button = |id, icon, label, letters, help: &'static str, command| {
-            Button::new(id, icon, label)
-                .big()
-                .letters(letters)
-                .help(help)
-                .enabled(chosen)
-                .does(SheetCommand::Object(command))
-        };
-        Group::new("arrange", "Arrange", "bring-to-front")
-            .item(button(
-                "object-front",
-                "bring-to-front",
-                "Bring to Front",
-                "AF",
-                "Lay the chosen object over the others.",
-                ObjectCommand::ToFront,
-            ))
-            .item(button(
-                "object-back",
-                "send-to-back",
-                "Send to Back",
-                "AE",
-                "Lay the chosen object under the others.",
-                ObjectCommand::ToBack,
-            ))
     }
 }
 

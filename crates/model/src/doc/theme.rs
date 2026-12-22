@@ -197,7 +197,7 @@ pub const FONT_SETS: [(&str, &str, &str); 9] = [
     ("Georgia", "Georgia", "Georgia"),
     ("Times New Roman-Arial", "Times New Roman", "Arial"),
     ("Arial-Times New Roman", "Arial", "Times New Roman"),
-    ("TrebuchetMs", "Trebuchet MS", "Trebuchet MS"),
+    ("Trebuchet MS", "Trebuchet MS", "Trebuchet MS"),
 ];
 
 impl Theme {

@@ -401,7 +401,7 @@ mod tests {
     use super::*;
 
     fn editor(text: &str) -> DocEditor<FakeShaper> {
-        let mut doc = ed_model::doc::Doc::new();
+        let mut doc = ed_model::doc::Doc::default();
         let p = Paragraph::new(text, ParaFormat::default());
         doc.append(Container::Body, Block::Paragraph(p)).unwrap();
         let mut e = DocEditor::new(FakeShaper, doc);

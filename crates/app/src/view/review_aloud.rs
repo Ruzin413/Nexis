@@ -139,7 +139,8 @@ fn bytes(text: &str, at: usize, len: usize) -> std::ops::Range<usize> {
     let mut units = 0;
     let (mut start, mut end) = (text.len(), text.len());
     for (i, c) in text.char_indices() {
-        if units <= at {
+        // Also a place in the middle of a letter.
+        if units + c.len_utf16() > at && start == text.len() {
             start = i;
         }
         if units >= at + len {

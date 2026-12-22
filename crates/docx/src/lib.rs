@@ -364,7 +364,7 @@ impl DocxFile {
             text = Some(self.with_background(old, doc.page.background)?);
         }
         if let Some(text) = text {
-            workbook::drop_unnamed(&mut package, &self.main.part, &text)?;
+            workbook::drop_unnamed(&mut package, &self.main.part, &self.main.xml, &text)?;
             replace(&mut package, &self.main.part, MAIN_CT, text)?;
         }
         self.drop_unused(&saved, &mut package)?;

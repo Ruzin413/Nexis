@@ -42,9 +42,11 @@ pub fn now() -> Option<Clock> {
     ))
 }
 
-/// What a field shows on the slide with this number at this moment.
+/// What a field shows on the slide with this number at this moment; 0 is a
+/// page that has none.
 pub(crate) fn shown(o: &Opaque, number: usize, now: Option<Clock>) -> String {
     match (SlideField::of(o), now) {
+        (Some(SlideField::Number), _) if number == 0 => "‹#›".into(),
         (Some(SlideField::Number), _) => number.to_string(),
         (Some(SlideField::Date(d)), Some(now)) => d.show(&now),
         _ => o.text.clone(),
@@ -138,6 +140,7 @@ mod tests {
         };
         let now = Some(Clock::from_unix(951_827_696));
         assert_eq!(shown(&opaque(SlideField::Number), 7, now), "7");
+        assert_eq!(shown(&opaque(SlideField::Number), 0, now), "‹#›");
         let date = opaque(SlideField::Date(DateField::new(4, false)));
         assert_eq!(shown(&date, 7, now), "February 29, 2000");
         assert_eq!(shown(&date, 7, None), "old");

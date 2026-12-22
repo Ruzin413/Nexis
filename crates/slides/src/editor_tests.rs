@@ -441,3 +441,24 @@ fn accepted_suggestions_are_one_undo_step_and_conflicts_change_nothing() {
     }
     assert_eq!(e.presentation(), &now);
 }
+
+#[test]
+fn text_pasted_on_the_slide_is_one_step() {
+    let mut e = SlideEditor::new(FakeShaper, file());
+    let s = e.current_slide().unwrap();
+    let count = |e: &SlideEditor<FakeShaper>| e.presentation().slide(s).unwrap().shapes.len();
+    let before = count(&e);
+    let place = ed_render::Rect::new(100.0, 100.0, 300.0, 40.0);
+    e.paste_text_box("one\nदुई", place).unwrap();
+    assert_eq!(count(&e), before + 1);
+    let id = e.selected_shapes()[0];
+    let loc = ed_model::slides::TextLoc::shape(s, id);
+    assert_eq!(e.presentation().text(loc).unwrap().to_plain(), "one\nदुई");
+    e.type_text("x").unwrap();
+    e.undo();
+    assert_eq!(e.presentation().text(loc).unwrap().to_plain(), "one\nदुई");
+    e.undo();
+    assert_eq!(count(&e), before);
+    e.redo();
+    assert_eq!(e.presentation().text(loc).unwrap().to_plain(), "one\nदुई");
+}

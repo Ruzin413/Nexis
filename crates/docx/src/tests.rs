@@ -1127,6 +1127,11 @@ proptest! {
                 expected.insert(0, part.to_string());
             }
         }
+        // So does a picture, with its part.
+        if !held("image") {
+            let gone = ["/word/media/image1.png", "/word/_rels/document.xml.rels", "/[Content_Types].xml"];
+            expected.extend(gone.map(String::from));
+        }
         expected.sort();
         prop_assert_eq!(&changed, &expected);
         let xml = part_text(&saved, "/word/document.xml");

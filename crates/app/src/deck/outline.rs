@@ -7,7 +7,7 @@ use ed_slides::outline::{Outline, OutlineHit, OutlineStep};
 use ed_text::Shaper;
 use gpui::{Context, KeyBinding, MouseDownEvent, Window, actions};
 
-use super::{ACCENT, CONTEXT, Geometry, Layers, NUMBER, Press, STRIP, SlidesView};
+use super::{ACCENT, CONTEXT, Geometry, Layers, Press, STRIP, SlidesView, number_color};
 
 actions!(
     slide_outline,
@@ -293,7 +293,7 @@ impl SlidesView {
             items.push(Item::Glyphs {
                 origin: Point::new(26.0 - shaped.width, y + 19.0),
                 size: 12.0,
-                color: if i == cur { ACCENT } else { NUMBER },
+                color: if i == cur { ACCENT } else { number_color() },
                 glyphs: shaped.glyphs,
             });
             let origin = Point::new(0.0, -o.scroll);

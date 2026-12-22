@@ -30,12 +30,15 @@ pub mod pickers;
 pub mod ribbon;
 mod sheet;
 mod sheet_data;
+mod sheet_data_look;
 mod sheet_data_pivots;
 mod sheet_data_tables;
 mod sheet_formulas;
 mod sheet_home;
 mod sheet_insert;
 mod sheet_layout;
+mod sheet_more;
+mod sheet_objects;
 mod sheet_review;
 mod sheet_view;
 mod slides;
@@ -60,6 +63,7 @@ mod word_objects_cover;
 mod word_refs;
 mod word_review;
 mod word_table;
+mod word_table_groups;
 mod word_view;
 
 pub use pdf::{PDF, Password, PdfCommand, PdfFit, PdfSide, PdfState};
@@ -1134,10 +1138,6 @@ impl Shell {
         self.ribbon.spots.clear();
         // Made before there was `ribbon`: what does not fit can be scrolled.
         let bar = ribbon_bar().flex_none().min_w_full();
-        let bar = match self.kind {
-            Kind::Presentation => bar,
-            Kind::Word | Kind::Excel | Kind::Pdf => self.word_ribbon(bar, cx),
-        };
         div()
             .id("ribbon-scroll")
             .flex()
@@ -1364,10 +1364,12 @@ impl Shell {
                 .bg(rgb(theme::WARN))
                 .border_b_1()
                 .border_color(rgb(theme::WARN_BORDER))
-                .child(div().flex_1().child(notice))
+                // A long one takes a second line; its button stays in the window.
+                .child(div().flex_1().min_w_0().child(notice))
                 .child(
                     div()
                         .id("notice-close")
+                        .flex_none()
                         .p_1()
                         .rounded_md()
                         .cursor_pointer()
@@ -1386,7 +1388,6 @@ impl Shell {
 
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.word_end_try(cx);
         let root = div()
             .id("shell")
             .track_focus(&self.focus)
@@ -1593,18 +1594,6 @@ fn labelled(
         .px_1p5()
         .py_0p5()
         .child(icon(name, 14., theme::TEXT))
-        .child(label)
-}
-
-fn big(id: &'static str, name: &str, label: &'static str, click: Option<Click>) -> Stateful<Div> {
-    button(id, click)
-        .flex()
-        .flex_col()
-        .items_center()
-        .gap_1()
-        .px_2()
-        .py_1()
-        .child(icon(name, 24., theme::TEXT))
         .child(label)
 }
 

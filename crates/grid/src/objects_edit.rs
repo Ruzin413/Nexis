@@ -132,6 +132,9 @@ pub(crate) fn corner_of(anchor: &Anchor) -> Corner {
     }
 }
 
+/// All drawings after a change, and which are selected then.
+type Changed = (Vec<SheetDrawing>, Vec<usize>);
+
 impl SheetView {
     // ---- Places, in EMU at 100% ----
 
@@ -290,7 +293,7 @@ impl SheetView {
     fn changed_objects(
         &self,
         f: impl FnOnce(&mut Stage) -> Result<(), SlideError>,
-    ) -> Result<Option<(Vec<SheetDrawing>, Vec<usize>)>, String> {
+    ) -> Result<Option<Changed>, String> {
         let chosen = self.chosen();
         let Some(painter) = self.drawings.painter.clone().filter(|_| !chosen.is_empty()) else {
             return Ok(None);
@@ -552,13 +555,12 @@ impl SheetView {
     /// Gives the last `count` drawings names nobody else has.
     pub(crate) fn name_new(&self, list: &mut [SheetDrawing], count: usize) {
         let used = list.iter().map(|d| numbered(&d.name).1);
-        let mut next = used.max().unwrap_or(0).min(u32::MAX - MOST as u32) + 1;
+        let first = used.max().unwrap_or(0).min(u32::MAX - MOST as u32) + 1;
         let from = list.len().saturating_sub(count);
-        for d in &mut list[from..] {
+        for (next, d) in (first..).zip(&mut list[from..]) {
             let base = numbered(&d.name).0;
             let base = if base.is_empty() { "Object" } else { base };
             d.name = format!("{base} {next}");
-            next += 1;
         }
     }
 

@@ -266,7 +266,7 @@ impl Dialog for EditRanges {
                     }
                 }
             }
-            Err(e) => view.tell(e, cx),
+            Err(e) => view.warn(e, cx),
         }
         false
     }
@@ -306,7 +306,7 @@ impl SheetView {
     }
 
     /// Shows a line under the formula bar.
-    pub(crate) fn tell(&mut self, message: impl Into<String>, cx: &mut Context<Self>) {
+    pub(crate) fn warn(&mut self, message: impl Into<String>, cx: &mut Context<Self>) {
         self.message = Some(message.into());
         cx.notify();
     }
@@ -363,7 +363,7 @@ impl SheetView {
             return;
         };
         if s.protection.on {
-            return self.tell("Unprotect the sheet first to change these ranges.", cx);
+            return self.warn("Unprotect the sheet first to change these ranges.", cx);
         }
         let list = s.protection.edit_ranges.clone();
         let name = format!("Range{}", list.len() + 1);
@@ -409,7 +409,7 @@ impl SheetView {
         match self.book().locked(self.sheet_index(), at) {
             None => false,
             Some(Locked::Whole) => {
-                self.tell(
+                self.warn(
                     "This cell is protected. To change it, choose Review > Unprotect Sheet first.",
                     cx,
                 );

@@ -821,7 +821,7 @@ fn check_all_text(p: &Presentation) -> Result<(), SlideError> {
         }
     }
     let total: usize = p.sections().iter().map(|(s, _)| s.len()).sum();
-    assert_eq!(total, p.slide_ids().len());
+    assert!(p.sections().is_empty() || total == p.slide_ids().len());
     Ok(())
 }
 

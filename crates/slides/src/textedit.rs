@@ -13,20 +13,22 @@ use ed_editor::rich::text::is_devanagari;
 use ed_model::doc::{Align, CharFormat, CharProp, Color, FontRef, Inline, RichText, Underline};
 use ed_model::slide_ops::SlideOp;
 use ed_model::slides::{
-    Bullet, SlideError, SlidePara, SlideParaFormat, SlideParaProp, TextBody, TextLoc, TextPos,
-    slide_char,
+    Bullet, SlideError, SlideField, SlidePara, SlideParaFormat, SlideParaProp, TextBody, TextLoc,
+    TextPos, slide_char,
 };
 use ed_render::{Affine, Color as DrawColor, Item, Point, Rect, Scale};
 use ed_text::Shaper;
 
 use crate::editor::{SlideEditor, View};
 use crate::headers::one_object;
+use crate::shapes::NewShape;
 use crate::text::TextBox;
 
 /// Undo merge keys: consecutive edits with one key join one step.
 pub(crate) const TYPING: u64 = 1;
 pub(crate) const BACKSPACE: u64 = 2;
 pub(crate) const DELETE: u64 = 3;
+const PASTE: u64 = 6;
 
 const SELECTION: DrawColor = DrawColor(0xB4D5FE99);
 const CARET: DrawColor = DrawColor(0x000000FF);
@@ -545,7 +547,13 @@ impl<S: Shaper> SlideEditor<S> {
         };
         self.history.end_merge();
         let (mut ops, mut caret) = self.replace_ops(a, b, "");
-        let text = one_object(o, self.typing_format(a));
+        let mut format = self.typing_format(a);
+        if let Inline::Opaque(o) = &o
+            && let Some(field) = SlideField::of(o)
+        {
+            format.language = Some(field.language().into());
+        }
+        let text = one_object(o, format);
         let len = text.len();
         ops.push(SlideOp::InsertText { at: caret, text });
         caret.offset += len;
@@ -593,6 +601,20 @@ impl<S: Shaper> SlideEditor<S> {
         let r = self.apply_text("Paste", None, ops, caret, caret);
         self.pending.clear();
         self.composition = None;
+        r
+    }
+
+    /// Pastes text into a new text box, all in one step.
+    pub fn paste_text_box(&mut self, text: &str, rect: Rect) -> Result<(), SlideError> {
+        self.insert_shape_with("Paste", Some(PASTE), NewShape::TextBox, rect)?;
+        let r = match self.ordered_text() {
+            Some((a, b)) => {
+                let (ops, caret) = self.replace_ops(a, b, &clean(text));
+                self.apply_text("Paste", Some(PASTE), ops, caret, caret)
+            }
+            None => Ok(()),
+        };
+        self.history.end_merge();
         r
     }
 
@@ -960,18 +982,12 @@ impl<S: Shaper> SlideEditor<S> {
 
     pub fn toggle_bold(&mut self) -> Result<(), SlideError> {
         let on = !self.text_state().bold;
-        self.format_chars(
-            "Bold",
-            vec![CharProp::Bold(Some(on)), CharProp::BoldCs(Some(on))],
-        )
+        self.format_chars("Bold", vec![CharProp::Bold(Some(on))])
     }
 
     pub fn toggle_italic(&mut self) -> Result<(), SlideError> {
         let on = !self.text_state().italic;
-        self.format_chars(
-            "Italic",
-            vec![CharProp::Italic(Some(on)), CharProp::ItalicCs(Some(on))],
-        )
+        self.format_chars("Italic", vec![CharProp::Italic(Some(on))])
     }
 
     pub fn toggle_underline(&mut self) -> Result<(), SlideError> {
@@ -991,10 +1007,7 @@ impl<S: Shaper> SlideEditor<S> {
     /// Points; stored in half-points.
     pub fn set_size(&mut self, points: f32) -> Result<(), SlideError> {
         let half = (points * 2.0).round().clamp(2.0, 8000.0) as u32;
-        self.format_chars(
-            "Font size",
-            vec![CharProp::Size(Some(half)), CharProp::SizeCs(Some(half))],
-        )
+        self.format_chars("Font size", vec![CharProp::Size(Some(half))])
     }
 
     pub fn set_font(&mut self, name: &str) -> Result<(), SlideError> {

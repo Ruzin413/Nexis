@@ -33,12 +33,7 @@ fn every_kind_reads_back_as_it_was_written() {
             assert_eq!(a, b, "{kind:?}");
         }
         assert_eq!(settled(back), settled(c.clone()), "{kind:?}");
-        let same = match kind {
-            // The same to look at.
-            Kind::Radar => Kind::Radar,
-            k => k,
-        };
-        assert_eq!(Kind::of(&c), Some(same));
+        assert_eq!(Kind::of(&c), Some(kind));
         assert!(!kind.name().is_empty());
         assert_eq!(c.unsupported().count(), 0);
     }

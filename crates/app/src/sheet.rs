@@ -3,6 +3,8 @@
 mod charts;
 mod data;
 mod formulas;
+mod more;
+mod objects;
 mod page_layout;
 mod paste;
 mod pivots;
@@ -16,9 +18,7 @@ use ed_grid::{
 };
 use ed_model::sheet::{Border, BorderLine, DEFAULT_FONT_SIZE, HAlign, Style, VAlign};
 use ed_model::sheet_ops::Axis;
-use ed_ui::actions::{
-    AutoSum, Bold, Copy, Cut, EditState, Italic, ObjectCommand, Paste, Percent, Redo, Undo,
-};
+use ed_ui::actions::{AutoSum, Bold, Copy, Cut, EditState, Italic, Paste, Percent, Redo, Undo};
 use ed_ui::{
     BorderChoice, CellVAlign, ChartChoice, FormatCommand, FormatState, MergeChoice, ParaAlign,
     RuleChoice, SheetCommand, SheetFormat,
@@ -50,6 +50,19 @@ impl ListPainter for ChartPainter {
     ) {
         let shaper = self.shaper.get_or_init(crate::shaper);
         self.painter.paint(list, origin, shaper, None, window, cx);
+    }
+
+    fn paint_with(
+        &mut self,
+        list: &ed_render::DisplayList,
+        media: &std::collections::BTreeMap<String, ed_model::doc::Media>,
+        origin: gpui::Point<gpui::Pixels>,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let shaper = self.shaper.get_or_init(crate::shaper);
+        self.painter
+            .paint(list, origin, shaper, Some(media), window, cx);
     }
 }
 
@@ -93,6 +106,11 @@ pub struct SheetPane {
 impl SheetPane {
     pub fn new(cx: &mut Context<Self>) -> Self {
         add_bundled_fonts(cx);
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+        let now = now.map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(0));
+        if let Some(local) = ed_store::local_time(now) {
+            ed_grid::set_local_time(now, &local.date, &local.time);
+        }
         let sheet = cx.new(|cx| {
             let mut view = SheetView::new(Book::new(), cx);
             view.set_painter(ChartPainter {
@@ -131,7 +149,9 @@ impl SheetPane {
         let pivot = pivots::state(sheet);
         let sheets = &sheet.book().workbook().sheets;
         SheetFormat {
-            object: sheet.has_drawing(),
+            chosen: objects::state(sheet),
+            object_pane: sheet.objects_pane_shows(),
+            more: more::state(sheet),
             page: page_layout::state(sheet),
             chart: charts::state(sheet),
             view: screen::state(sheet),
@@ -139,19 +159,24 @@ impl SheetPane {
             copied: sheet.has_copied(),
             painting: sheet.is_painting(),
             formulas: formulas::state(sheet),
+            look: data::look_state(sheet),
             note: sheet.has_note(),
             table_styles: self.tiles.of(sheet, table.as_ref()),
             table,
             pivot_styles: self.pivot_tiles.of(sheet, pivot.as_ref()),
             pivot,
             has_pivots: sheets.iter().any(|s| !s.pivots.is_empty()),
-            ..ribbon_format(&sheet.selection_info().style)
+            ..objects::text_format(sheet)
+                .unwrap_or_else(|| ribbon_format(&sheet.selection_info().style))
         }
     }
 
     /// Formatting from the buttons the three ribbons share.
     pub fn format(&mut self, command: FormatCommand, cx: &mut Context<Self>) {
         let sheet = self.sheet.clone();
+        if objects::format(&sheet, &command, cx) {
+            return;
+        }
         sheet.update(cx, |s, cx| {
             let now = s.selection_info().style;
             // Without a size of its own a cell has the workbook's.
@@ -217,9 +242,16 @@ impl SheetPane {
 
     /// Commands only the spreadsheet ribbon has.
     pub fn command(&mut self, command: SheetCommand, cx: &mut Context<Self>) {
+        // An open dialog is about other cells than the command. How the sheet
+        // shows may change behind it.
+        if !matches!(command, SheetCommand::View(_) | SheetCommand::Pivot(_)) {
+            self.sheet.update(cx, |s, cx| s.leave_dialog(cx));
+        }
         // What has a file of its own does its own work.
         let command = match command {
             SheetCommand::Chart(c) => return charts::run(self, c, cx),
+            SheetCommand::Object(c) => return objects::run(self, c, cx),
+            SheetCommand::More(c) => return more::run(self, c, cx),
             SheetCommand::View(c) => return screen::run(self, c, cx),
             SheetCommand::Page(c) => return page_layout::run(self, c, cx),
             SheetCommand::Tabs(c) => return tabs::run(self, c, cx),
@@ -231,6 +263,9 @@ impl SheetPane {
             command => command,
         };
         let sheet = self.sheet.clone();
+        if sheet.update(cx, |s, cx| objects::on_objects(s, &command, cx)) {
+            return;
+        }
         sheet.update(cx, |s, cx| match command {
             SheetCommand::VAlign(v) => {
                 let v = match v {
@@ -244,9 +279,11 @@ impl SheetPane {
                 let wrap = !s.selection_info().style.wrap;
                 s.format_selection("Wrap text", |c| c.wrap = wrap, cx)
             }
-            SheetCommand::Fill(color) => {
-                s.format_selection("Fill color", |c| c.fill_color = color, cx)
-            }
+            SheetCommand::Fill(color) => s.format_selection(
+                "Fill color",
+                |c| (c.fill_color, c.pattern) = (color, None),
+                cx,
+            ),
             SheetCommand::Borders(choice) => {
                 let (edges, line) = border_choice(choice);
                 s.set_borders(edges, line, cx)
@@ -291,10 +328,9 @@ impl SheetPane {
             SheetCommand::NextNote { back } => s.next_note(back, cx),
             SheetCommand::FillDown => s.fill_into_selection(Dir::Down, cx),
             SheetCommand::FillRight => s.fill_into_selection(Dir::Right, cx),
-            SheetCommand::Object(ObjectCommand::ToFront) => s.order_drawing(true, cx),
-            SheetCommand::Object(ObjectCommand::ToBack) => s.order_drawing(false, cx),
-            SheetCommand::Object(ObjectCommand::Delete) => s.delete_drawing(cx),
             SheetCommand::Chart(_)
+            | SheetCommand::Object(_)
+            | SheetCommand::More(_)
             | SheetCommand::View(_)
             | SheetCommand::Tabs(_)
             | SheetCommand::Paste(_)

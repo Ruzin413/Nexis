@@ -67,6 +67,12 @@ impl<S: Shaper> DocEditor<S> {
             ..self.core.typing_format(a)
         };
         let mut text = RichText::default();
+        let line = self.core.para_text(a.block);
+        let before = line[..a.offset].chars().next_back();
+        if old.is_none() && before.is_some_and(|c| !c.is_whitespace() && !"([\u{201C}".contains(c))
+        {
+            text.push_str(" ", format.clone());
+        }
         text.push_object(Inline::field_start(code), format.clone());
         text.push_str(shown, format.clone());
         text.push_object(Inline::field_end(), format);
@@ -148,6 +154,31 @@ mod tests {
     fn put(e: &mut Ed, para: usize, at: usize) {
         let b = e.doc().body()[para];
         e.select_range(Pos::new(b, at), Pos::new(b, at));
+    }
+
+    #[test]
+    fn a_citation_behind_a_note_is_no_part_of_its_number() {
+        use ed_model::doc::NoteKind;
+        let mut e = editor(doc(3));
+        let b = e.doc().body()[0];
+        put(&mut e, 0, 0);
+        e.type_text("Water runs.");
+        assert!(e.add_note(NoteKind::Footnote).is_some());
+        e.close_header();
+        let end = e.doc().paragraph(b).unwrap().text.len();
+        put(&mut e, 0, end);
+        let soils = source("Rai20", "Rai, Asha", "Soils", "2020");
+        assert!(e.cite(Some(vec![soils]), &["Rai20".into()], ""));
+        assert_eq!(lines(&e)[0], "Water runs. (Rai, 2020)");
+        let last = |e: &Ed| {
+            let t = &e.doc().paragraph(b).unwrap().text;
+            (t.format_at(t.len() - 1).cloned(), t.format_at(0).cloned())
+        };
+        assert_eq!(last(&e).0, last(&e).1);
+        e.undo();
+        put(&mut e, 0, end);
+        e.type_text("x");
+        assert_eq!(last(&e).0, last(&e).1);
     }
 
     #[test]

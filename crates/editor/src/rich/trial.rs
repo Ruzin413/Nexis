@@ -48,6 +48,10 @@ impl<S: Shaper> DocEditor<S> {
         true
     }
 
+    pub fn is_trial(&self) -> bool {
+        self.trial.is_some()
+    }
+
     /// The steps the user made, also while something is tried out.
     pub(super) fn steps(&self) -> &History<Core<S>> {
         match &self.trial {

@@ -103,6 +103,8 @@ pub enum SettingsEvent {
     PickFolder,
     /// Open the full licence texts.
     LicenceTexts,
+    /// Open what is set for spelling and corrections.
+    Spelling,
     Close,
 }
 
@@ -294,6 +296,14 @@ impl Settings {
                     .child(muted(
                         "For margins, indents and sizes. You can type any unit in a box, such as 2 cm or 0.5 in.",
                     )),
+            )
+            .child(
+                setting("Spelling and corrections while typing").child(
+                    div().flex().child(
+                        small_button("spelling", "Spelling and corrections...", false)
+                            .on_click(cx.listener(|_, _, _, cx| cx.emit(SettingsEvent::Spelling))),
+                    ),
+                ),
             )
     }
 

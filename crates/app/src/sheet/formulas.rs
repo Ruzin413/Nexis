@@ -10,6 +10,7 @@ use super::SheetPane;
 
 pub(super) fn run(pane: &mut SheetPane, command: FormulaCommand, cx: &mut Context<SheetPane>) {
     use FormulaCommand as C;
+    pane.sheet.update(cx, |s, cx| s.leave_dialog(cx));
     pane.sheet.update(cx, |s, cx| match command {
         C::Function(name) => s.insert_function(name, cx),
         C::Total(function) => s.auto_total(function, cx),
@@ -40,6 +41,7 @@ pub(super) fn state(sheet: &SheetView) -> FormulasState {
         stale: now.stale,
         names: now.names.into_iter().map(Into::into).collect(),
         library: library(),
+        recent: ed_grid::recent_functions(),
     }
 }
 

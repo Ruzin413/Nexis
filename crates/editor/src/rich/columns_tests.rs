@@ -357,3 +357,143 @@ fn selected_text_is_put_into_columns() {
     assert!(e.set_columns(SetupScope::ThisSection, Columns::equal(2, 720)));
     assert_eq!(e.doc().sections().len(), 1);
 }
+
+/// What is on the screen: x, y and text.
+fn on_screen(e: &mut Ed) -> Vec<(i32, i32, String)> {
+    let piece = |item: &Item| match item {
+        Item::Glyphs { origin, glyphs, .. } => {
+            let text = glyphs.iter().filter_map(|g| char::from_u32(g.id));
+            Some((
+                origin.x.round() as i32,
+                origin.y.round() as i32,
+                text.collect(),
+            ))
+        }
+        _ => None,
+    };
+    e.display_list().items.iter().filter_map(piece).collect()
+}
+
+/// Every change of columns shows its result at once, not with the next
+/// movement.
+#[test]
+fn a_change_of_columns_is_shown_at_once() {
+    use SectionStart::*;
+    let mut e = text(300);
+    e.set_viewport(700.0);
+    for (at, start, count) in [
+        (60, NextPage, 2),
+        (120, Continuous, 3),
+        (180, OddPage, 1),
+        (240, NextPage, 2),
+        (180, Continuous, 2),
+    ] {
+        section(&mut e, at, start);
+        let first = on_screen(&mut e);
+        assert_eq!(first, on_screen(&mut e), "break before {at}");
+        for n in [count, 1, 3, count] {
+            columns(&mut e, Columns::equal(n, 720));
+            let first = on_screen(&mut e);
+            let again = on_screen(&mut e);
+            assert_eq!(first, again, "{n} columns from {at}");
+            // The section with the caret begins at the margin.
+            let body = format!("Body {at}");
+            let place = first.iter().find(|p| p.2 == body);
+            assert!(place.is_some_and(|p| p.0 == 96), "{n} from {at}: {place:?}");
+        }
+    }
+}
+
+/// Word: 12 points before a paragraph and 8 after the one above leave 4 at
+/// the top of a page that a section begins.
+#[test]
+fn a_section_begins_with_what_is_left_of_the_space_above() {
+    use ed_model::doc::ParaProp;
+    let mut e = text(4);
+    section(&mut e, 2, SectionStart::NextPage);
+    let plain = find(&pieces(&mut e), "Body 2").2;
+    let b = e.doc().body().to_vec();
+    e.select_range(Pos::new(b[1], 0), Pos::new(b[1], 0));
+    e.set_paragraph(vec![ParaProp::SpaceAfter(Some(160))]);
+    e.select_range(Pos::new(b[2], 0), Pos::new(b[2], 0));
+    e.set_paragraph(vec![ParaProp::SpaceBefore(Some(240))]);
+    let now = find(&pieces(&mut e), "Body 2").2;
+    assert!([5, 6].contains(&(now - plain)), "{plain} {now}");
+}
+
+#[test]
+fn chapters_with_other_columns_are_shown_at_once() {
+    use SectionStart::*;
+    let long = "The harvest of the valley depends on the weather. ".repeat(9);
+    let mut e = text(1);
+    let mut words = String::new();
+    for c in 1..=5 {
+        words += &format!("Chapter {c}\n");
+        (0..6).for_each(|_| words += &format!("{long}\n"));
+    }
+    e.insert_text(&words, "");
+    let kept = [ed_model::doc::ParaProp::SpaceAfter(Some(160))];
+    e.select_all();
+    e.set_paragraph(kept.to_vec());
+    e.set_viewport(720.0);
+    let left = |e: &mut Ed| {
+        let first = Column {
+            width: 2700,
+            gap: 720,
+        };
+        let second = Column {
+            width: 5600,
+            gap: 0,
+        };
+        columns(e, Columns::custom(&[first, second]).unwrap());
+    };
+    for (c, start, n) in [
+        (2, NextPage, 2),
+        (3, Continuous, 0),
+        (4, OddPage, 1),
+        (5, NextPage, 1),
+    ] {
+        section(&mut e, 7 * (c - 1), start);
+        let first = on_screen(&mut e);
+        assert_eq!(first, on_screen(&mut e), "break before {c}");
+        match n {
+            0 => left(&mut e),
+            n => columns(&mut e, Columns::equal(n, 720)),
+        }
+        let first = on_screen(&mut e);
+        assert_eq!(first, on_screen(&mut e), "columns of {c}");
+        let body = format!("Chapter {c}");
+        let place = first.iter().find(|p| p.2 == body);
+        assert!(place.is_some_and(|p| p.0 == 96), "{c}: {place:?}");
+    }
+}
+
+/// A little at a time, the estimated number of pages becomes the right one.
+#[test]
+fn pages_are_counted_in_the_pauses() {
+    let time = std::time::Duration::from_micros(50);
+    let mut e = text(1);
+    e.insert_text(&"The harvest of the valley. ".repeat(20).repeat(3), "");
+    let line = "The harvest of the valley depends on the weather. ".repeat(9);
+    e.insert_text(&format!("\n{line}").repeat(80), "");
+    let right = {
+        let mut other = Ed::new(ed_text::FakeShaper, e.doc().clone());
+        other.lay_out_all();
+        other.page_list().len()
+    };
+    columns(&mut e, Columns::equal(3, 720));
+    e.lay_out_all();
+    e.undo();
+    let first = Pos::new(e.doc().body()[0], 0);
+    e.select_range(first, first);
+    assert!(e.is_page_count_open(1000) && !e.is_page_count_open(10));
+    let mut turns = 1;
+    while !e.lay_out_some(time) {
+        turns += 1;
+    }
+    assert!(turns > 1);
+    assert_eq!(e.page_info(), (1, right));
+    assert!(!e.is_page_count_open(1000));
+    e.type_text("x");
+    assert!(e.is_page_count_open(1000));
+}

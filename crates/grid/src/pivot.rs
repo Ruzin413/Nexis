@@ -10,6 +10,7 @@ use ed_model::sheet_ops::{
 };
 
 use crate::book::{Book, BookError, DEFAULT_COL_WIDTH, rewrite_formula, sheet_index, style_id};
+use crate::charts::sheet_area;
 use crate::format::show;
 use crate::nav::Rect;
 
@@ -39,23 +40,6 @@ fn shown(value: &CellValue, format: &str, date1904: bool) -> String {
 }
 
 const SHOW: ShowFn = shown;
-
-/// The cells as the source of a pivot table: `Data!$A$1:$D$9`.
-fn address(sheet: &str, r: Rect) -> String {
-    let mut chars = sheet.chars();
-    let simple = chars.next().is_some_and(|c| c.is_ascii_alphabetic())
-        && sheet.chars().all(|c| c.is_ascii_alphabetic() || c == '_');
-    let name = match simple {
-        true => sheet.to_owned(),
-        false => format!("'{}'", sheet.replace('\'', "''")),
-    };
-    let corner = |at: CellRef| format!("${}${}", ed_formula::column_name(at.col), at.row + 1);
-    let last = CellRef {
-        row: r.bottom,
-        col: r.right,
-    };
-    format!("{name}!{}:{}", corner(r.top_left()), corner(last))
-}
 
 /// Widens columns for what the pivot table writes, as Excel does.
 fn widths(s: &Sheet, sheet: usize, r: CellRange, date1904: bool, styles: &[Style]) -> Vec<SheetOp> {
@@ -126,7 +110,7 @@ impl Book {
         }
         let (r, _) = self.table_guess(sheet, sel);
         let name = self.sheet(sheet).map_or("", |s| s.name.as_str());
-        address(name, r)
+        sheet_area(name, r)
     }
 
     /// An empty place beside a list, for a pivot table on the same sheet.
@@ -148,7 +132,7 @@ impl Book {
 
     /// Cells with their sheet, as the source of a pivot table is written.
     pub fn source_address(&self, sheet: usize, r: Rect) -> String {
-        address(self.sheet(sheet).map_or("", |s| s.name.as_str()), r)
+        sheet_area(self.sheet(sheet).map_or("", |s| s.name.as_str()), r)
     }
 
     /// Lets a pivot table read other data. Its fields follow their names.
@@ -389,11 +373,11 @@ mod tests {
     #[test]
     fn sources_are_written_as_in_formulas() {
         let r = Rect::spanning(CellRef { row: 0, col: 0 }, CellRef { row: 8, col: 27 });
-        assert_eq!(address("Data", r), "Data!$A$1:$AB$9");
-        assert_eq!(address("My data", r), "'My data'!$A$1:$AB$9");
-        assert_eq!(address("It's", r), "'It''s'!$A$1:$AB$9");
-        assert_eq!(address("बिक्री", r), "'बिक्री'!$A$1:$AB$9");
-        assert_eq!(address("A1", r), "'A1'!$A$1:$AB$9");
+        assert_eq!(sheet_area("Data", r), "Data!$A$1:$AB$9");
+        assert_eq!(sheet_area("My data", r), "'My data'!$A$1:$AB$9");
+        assert_eq!(sheet_area("It's", r), "'It''s'!$A$1:$AB$9");
+        assert_eq!(sheet_area("बिक्री", r), "'बिक्री'!$A$1:$AB$9");
+        assert_eq!(sheet_area("A1", r), "'A1'!$A$1:$AB$9");
     }
 
     #[test]

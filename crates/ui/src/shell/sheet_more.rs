@@ -152,7 +152,7 @@ fn show_group(s: SheetSpark) -> Group {
     Group::new("spark-show", "Show", "check").items(buttons.map(
         move |(i, (part, name, letters, help))| {
             let on = s.marks[i];
-            Button::new(IDS[i], if on { "check" } else { "circle" }, name)
+            Button::new(IDS[i], if on { "checked" } else { "square" }, name)
                 .letters(letters)
                 .help(help)
                 .on(on)
@@ -268,6 +268,45 @@ impl Shell {
 
     pub(super) fn sheet_links_group(&self) -> Group {
         Group::new("sheet-links", "Links", "link").item(self.sheet_link_button())
+    }
+
+    pub(super) fn sheet_comments_group(&self) -> Group {
+        let has = self.sheet_format.more.comment;
+        let does = |command| SheetCommand::More(command);
+        Group::new("sheet-comments", "Comments", "message-square")
+            .item(
+                Button::new(
+                    "comment",
+                    "message-square-plus",
+                    if has {
+                        "Reply to Comment"
+                    } else {
+                        "New Comment"
+                    },
+                )
+                .big()
+                .letters("C")
+                .help("Write something about this cell that others can answer and settle.")
+                .does(does(M::WriteComment)),
+            )
+            .item(
+                Button::new("comment-back", "arrow-left", "Previous")
+                    .letters("B")
+                    .help("Go to the comment before.")
+                    .does(does(M::NextComment { back: true })),
+            )
+            .item(
+                Button::new("comment-next", "arrow-right", "Next")
+                    .letters("X")
+                    .help("Go to the comment after.")
+                    .does(does(M::NextComment { back: false })),
+            )
+            .item(
+                Button::new("comment-delete", "trash-2", "Delete")
+                    .letters("Z")
+                    .help("Delete the comments of the selected cells with their replies.")
+                    .does(does(M::DeleteComments)),
+            )
     }
 
     pub(super) fn sheet_protect_group(&self) -> Group {

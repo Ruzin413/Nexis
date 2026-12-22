@@ -11,7 +11,8 @@ use ed_ui::dialog::{Dialog, Input, Row};
 use gpui::{Context, Window};
 
 use super::{
-    ACCENT, Geometry, Layers, NUMBER, NUMBERS, STRIP, STRIP_TOP, SlidesView, THUMB_GAP, drop_index,
+    ACCENT, Geometry, Layers, NUMBERS, STRIP, STRIP_TOP, SlidesView, THUMB_GAP, drop_index,
+    number_color,
 };
 
 /// Height of a section's name in the list.
@@ -26,6 +27,13 @@ pub(super) struct Sections {
     folded: Vec<String>,
     /// Where a dragged slide would go.
     over: Option<usize>,
+}
+
+#[cfg(test)]
+impl Sections {
+    pub(super) fn count_folded(&self) -> usize {
+        self.folded.len()
+    }
 }
 
 /// Consecutive slides in the list, with the name of their section above.
@@ -435,10 +443,10 @@ impl SlidesView {
                     from: Point::new(x + p[0].0, y + p[0].1),
                     to: Point::new(x + p[1].0, y + p[1].1),
                     width: 1.4,
-                    color: NUMBER,
+                    color: number_color(),
                 });
             }
-            let color = if on { ACCENT } else { NUMBER };
+            let color = if on { ACCENT } else { number_color() };
             let line = r.y + r.h / 2.0 + 4.0;
             let number = self.editor.shaper().shape(&count.to_string(), SIZE);
             let end = r.x + r.w - 6.0 - number.width;
@@ -458,7 +466,7 @@ impl SlidesView {
             layers.open().push(Item::Glyphs {
                 origin: Point::new(end, line),
                 size: SIZE,
-                color: NUMBER,
+                color: number_color(),
                 glyphs: number.glyphs,
             });
         }

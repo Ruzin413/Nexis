@@ -94,11 +94,11 @@ fn it_changes_when_it_is_refreshed() {
     let mut b = list();
     let place = PivotPlace::At(0, at("F3"));
     let (_, id) = b.create_pivot("Sheet1!$A$1:$C$5", place).unwrap();
-    change(&mut b, 0, id, sums);
+    let _ = change(&mut b, 0, id, sums);
     assert_eq!(val(&b, 0, "I7"), "42");
     b.enter(0, at("C2"), "110").unwrap();
     assert_eq!(val(&b, 0, "I7"), "42");
-    b.refresh_pivot(0, id, false).unwrap();
+    let _ = b.refresh_pivot(0, id, false).unwrap();
     assert_eq!(val(&b, 0, "I7"), "142");
     b.undo();
     assert_eq!(
@@ -121,7 +121,7 @@ fn it_asks_before_it_covers_cells() {
     assert_eq!(val(&b, 0, "G6"), "mine");
     let mut p = b.pivot(0, id).unwrap().clone();
     sums(&mut p);
-    b.change_pivot("Fields", 0, p, true).unwrap();
+    let _ = b.change_pivot("Fields", 0, p, true).unwrap();
     assert_eq!(val(&b, 0, "G6"), "20");
     b.undo();
     assert_eq!(val(&b, 0, "G6"), "mine");
@@ -132,7 +132,7 @@ fn a_result_shows_its_records_and_the_table_goes_away() {
     let mut b = list();
     let place = PivotPlace::At(0, at("F3"));
     let (_, id) = b.create_pivot("Sheet1!$A$1:$C$5", place).unwrap();
-    change(&mut b, 0, id, sums);
+    let _ = change(&mut b, 0, id, sums);
     // Apple in Pokhara.
     let sheet = b.pivot_details(0, id, 0, 1).unwrap();
     let found = shown(&b, sheet, "A1 A2 B2 C2 A3");

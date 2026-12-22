@@ -34,6 +34,7 @@ use crate::paint::Painter;
 mod bar;
 mod commands;
 mod comments;
+mod counting;
 mod design;
 mod headers;
 mod home;
@@ -44,6 +45,7 @@ mod navigation;
 mod objects;
 mod objects_chart;
 mod objects_diagram;
+mod objects_pane;
 mod protect;
 mod refs;
 mod refs_dialogs;
@@ -71,7 +73,6 @@ pub const CONTEXT: &str = "Document";
 const PAGE_GAP: f32 = 20.0;
 const SCROLLBAR_WIDTH: f32 = 12.0;
 const THUMB_MIN: f32 = 24.0;
-const CANVAS: u32 = 0xe6e6e6;
 const THUMB: u32 = 0xc2c2c2;
 
 // Undo merge keys: consecutive edits with one of these join one step.
@@ -340,6 +341,8 @@ pub struct DocumentView {
     painting: Option<commands::Painting>,
     /// The command being carried out is only to be looked at.
     trying: bool,
+    /// The pages are being counted.
+    counting: bool,
     /// Taken with Ctrl+Shift+C.
     copied_format: Option<Brush>,
     notes: comments::Notes,
@@ -393,6 +396,7 @@ impl DocumentView {
             finding: Default::default(),
             painting: None,
             trying: false,
+            counting: false,
             copied_format: None,
             notes: Default::default(),
             styles: styles::Styles::default(),
@@ -1109,7 +1113,7 @@ impl DocumentView {
     /// The grey area around the pages; the editor paints the pages.
     fn paint_page(&self, bounds: Bounds<Pixels>, window: &mut Window) -> Option<PageGeometry> {
         let g = self.page_geometry()?;
-        window.paint_quad(fill(bounds, rgb(CANVAS)));
+        window.paint_quad(fill(bounds, ed_ui::theme::rgb(ed_ui::theme::CANVAS)));
         Some(g)
     }
 
@@ -1188,6 +1192,24 @@ impl DocumentView {
     }
 }
 
+#[cfg(test)]
+impl DocumentView {
+    /// What it shows beside the document, for the test of all buttons.
+    pub(crate) fn seen(&self) -> String {
+        let e = self.word();
+        format!(
+            "{:?}",
+            (
+                (self.zoom, self.pan, self.bar.is_some()),
+                (self.painting.is_some(), self.objects.is_busy()),
+                (self.navigation.is_some(), self.protecting.is_some()),
+                (self.styles.pane, self.aloud.is_some()),
+                e.map(|e| e.selection()),
+            )
+        )
+    }
+}
+
 impl Focusable for DocumentView {
     fn focus_handle(&self, _: &App) -> FocusHandle {
         self.focus.clone()
@@ -1210,7 +1232,7 @@ impl Render for DocumentView {
             .map(|d| {
                 if self.page {
                     // The element sets the I-beam over the page itself.
-                    d.bg(rgb(CANVAS))
+                    d.bg(ed_ui::theme::rgb(ed_ui::theme::CANVAS))
                 } else {
                     d.cursor(CursorStyle::IBeam).p(px(16.0)).bg(rgb(0xffffff))
                 }

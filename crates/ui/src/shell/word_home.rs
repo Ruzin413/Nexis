@@ -390,7 +390,7 @@ impl Shell {
                         .into(),
                     Button::new("sort", "arrow-down-a-z", "Sort")
                         .letters("SO")
-                        .help("Puts the selected paragraphs in order. Select at least two.")
+                        .help("Puts the selected paragraphs in order. In a table: its rows, by the column with the caret.")
                         .enabled(state.home.can_sort)
                         .drop(|_, _| {
                             choices(SORTS.map(|(name, numbers, falling)| {

@@ -15,9 +15,8 @@ fn kinds(shell: &Shell) -> Vec<Tile> {
     (none.on, none.help) = (!state.any, "The next slide is just there.");
     let mut group = "";
     let tiles = state.offered.iter().enumerate().map(|(i, o)| {
-        let picture = o.picture.clone();
         let look = move || {
-            let image = picture.clone().map(|p| img(p).size_full());
+            let image = o.picture.clone().map(|p| img(p).size_full());
             frame().children(image).into_any_element()
         };
         let mut t = Tile::new(o.name, look, C::Change(D::Kind(i)));

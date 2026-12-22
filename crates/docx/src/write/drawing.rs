@@ -344,7 +344,7 @@ impl<'a> Writer<'a> {
         let media = self.doc.media.get(key);
         let book = self.doc.media.get(&workbook_key(key));
         media.is_some_and(|m| self.package.part(key) == Some(&m.bytes[..]))
-            && (book.is_none() || workbook::read(&self.package, key).as_ref() == book)
+            && (book.is_none() || workbook::read(self.package, key).as_ref() == book)
     }
 
     /// The relationship id for a picture or chart, adding the part when
@@ -378,9 +378,9 @@ impl<'a> Writer<'a> {
                 }
             }
             if let Some(book) = self.doc.media.get(&workbook_key(key)).filter(|_| chart)
-                && workbook::read(&self.package, &name).as_ref() != Some(book)
+                && workbook::read(self.package, &name).as_ref() != Some(book)
             {
-                workbook::write(&mut self.package, dir, &name, book)?;
+                workbook::write(self.package, dir, &name, book)?;
             }
             name
         };

@@ -157,11 +157,29 @@ fn changed_masters_and_layouts_survive_a_file() {
     run(&mut deck, ops);
     let op = p.take_master_deck(&deck).unwrap();
     p.apply(&op).unwrap();
-    // One slide takes the copy.
-    let slide = p.slide_ids()[1];
-    let copy = by_name(&p, "1_Title and Content");
-    let ops = p.layout_ops(slide, copy).unwrap();
-    run(&mut p, ops);
+    let mut deck = p.master_deck();
+    let after = deck.duplicate_slide(SlideId(content.0)).unwrap();
+    run(&mut deck, vec![after]);
+    let op = p.take_master_deck(&deck).unwrap();
+    p.apply(&op).unwrap();
+    // One copy was made before the changes and one after.
+    let paper = Background::Solid(Color::Rgb(0xFFF2CC));
+    let copies = || {
+        let all = p.layouts.iter();
+        let mut all: Vec<_> = all
+            .filter(|(_, l)| l.name.ends_with("_Title and Content"))
+            .map(|(id, l)| (l.background == paper, *id))
+            .collect();
+        all.sort();
+        all
+    };
+    let copies = copies();
+    assert_eq!(copies.len(), 2);
+    for (slide, (_, copy)) in copies.iter().enumerate() {
+        let slide = p.slide_ids()[slide];
+        let ops = p.layout_ops(slide, *copy).unwrap();
+        run(&mut p, ops);
+    }
 
     let saved = file.save(&p).unwrap();
     check_package(&saved);
@@ -174,17 +192,19 @@ fn changed_masters_and_layouts_survive_a_file() {
     assert_eq!(names(&back), names(&p));
     assert!(!names(&back).contains(&"Comparison".to_string()));
     let s = back.slide(back.slide_ids()[1]).unwrap();
-    assert_eq!(back.layouts[&s.layout].name, "1_Title and Content");
-    let shown = |p: &Presentation| {
-        let slide = p.slide_ids()[1];
+    assert_eq!(back.layouts[&s.layout].name, p.layouts[&copies[1].1].name);
+    let shown = |p: &Presentation, slide: usize| {
+        let slide = p.slide_ids()[slide];
         let s = p.slide(slide).unwrap();
         let loc = TextLoc::shape(slide, s.shapes[0].id);
         let f = p.resolve_char(loc, 0, &CharFormat::default());
         (f.color, f.size, p.background(slide))
     };
-    let want = Background::Solid(Color::Rgb(0xFFF2CC));
-    assert_eq!(shown(&back), (Some(red), Some(100), want));
-    assert_eq!(shown(&back), shown(&p));
+    let (plain, changed) = (shown(&back, 0), shown(&back, 1));
+    assert_eq!((&plain.0, plain.1), (&Some(red.clone()), Some(88)));
+    assert_ne!(plain.2, paper);
+    assert_eq!(changed, (Some(red), Some(100), paper));
+    assert_eq!((plain, changed), (shown(&p, 0), shown(&p, 1)));
     let styles = |p: &Presentation| {
         let m = p.masters.values().next().unwrap().clone();
         let bare = |l: &LevelStyle| (l.chars.color.clone(), l.chars.size, l.para.margin_left);
@@ -226,4 +246,23 @@ fn another_size_and_a_changed_layout_are_saved_together() {
     let is = by_name(&back, "Title and Content");
     let paper = Background::Solid(Color::Rgb(0xFFF2CC));
     assert_eq!(back.layouts[&is].background, paper);
+}
+
+#[test]
+fn a_layout_without_the_shapes_of_its_master_is_saved() {
+    let (mut p, file) = open(&data_file("powerpoint.pptx")).unwrap();
+    let id = by_name(&p, "Title Only");
+    p.layouts.get_mut(&id).unwrap().show_master_shapes = false;
+    let saved = file.save(&p).unwrap();
+    check_package(&saved);
+    let (mut back, file) = open(&saved).unwrap();
+    let hidden = |p: &Presentation| {
+        let all = p.layouts.values().filter(|l| !l.show_master_shapes);
+        all.map(|l| l.name.clone()).collect::<Vec<_>>()
+    };
+    assert_eq!(hidden(&back), ["Title Only"]);
+    let id = by_name(&back, "Title Only");
+    back.layouts.get_mut(&id).unwrap().show_master_shapes = true;
+    let (back, _) = open(&file.save(&back).unwrap()).unwrap();
+    assert!(hidden(&back).is_empty());
 }

@@ -6,7 +6,7 @@ use ed_model::doc::{CiteStyle, Doc, Person, Source, SourceDate, SourceKind};
 use ed_opc::{Package, Relationship, resolve_target};
 
 use crate::props::W;
-use crate::xml::{self, Node};
+use crate::xml::{self, Node, Tree};
 use crate::{DocxFile, Error, REL_BASE};
 
 const NS: &str = "http://schemas.openxmlformats.org/officeDocument/2006/bibliography";
@@ -160,6 +160,14 @@ fn prefix(text: &str, root: &Node) -> Option<W> {
         false => tag.contains(&format!("xmlns:{used}=\"{NS}\"")),
     };
     own.then(|| W(used.clone()))
+}
+
+/// The content of the control `i` when it is what Word puts around a
+/// citation.
+pub(crate) fn citation(tree: &Tree, i: usize, w: &W) -> Option<usize> {
+    let pr = tree.child(i, w.p(), "sdtPr")?;
+    tree.child(pr, w.p(), "citation")?;
+    tree.child(i, w.p(), "sdtContent")
 }
 
 /// Reads the part, if one of those the document refers to is it.

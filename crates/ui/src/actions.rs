@@ -4,6 +4,8 @@
 mod sheet_chart;
 mod sheet_data;
 mod sheet_formula;
+mod sheet_more;
+mod sheet_objects;
 mod sheet_page;
 mod sheet_paste;
 mod sheet_tabs;
@@ -15,6 +17,7 @@ mod slides_effects;
 mod slides_insert;
 mod slides_review;
 mod slides_sections;
+mod slides_show;
 mod slides_view;
 mod word_header;
 mod word_home;
@@ -26,8 +29,14 @@ mod word_review;
 use gpui::SharedString;
 
 pub use sheet_chart::{ChartCommand, ChartState, LegendPlace};
-pub use sheet_data::DataCommand;
+pub use sheet_data::{
+    CellStyleShown, ClearChoice, DataCommand, FormatPage, LookCommand, LookState,
+};
 pub use sheet_formula::{FormulaCommand, FormulasState, FunctionLibrary, FunctionShelf};
+pub use sheet_more::{
+    ProtectCommand, SheetMore, SheetMoreCommand, SheetSpark, SparkCommand, SparkLook, SparkPart,
+};
+pub use sheet_objects::{SheetObject, SheetObjectCommand};
 pub use sheet_page::{PageCommand, PageState, SheetPageView};
 pub use sheet_paste::SheetPasteCommand;
 pub use sheet_tabs::{SheetTabCommand, SheetTabState};
@@ -36,17 +45,20 @@ pub use sheet_view::{SheetViewCommand, SheetViewState};
 use crate::shell::{
     PivotCommand, SheetPivot, SheetTable, StyleTiles, TableCommand as SheetTableCommand,
 };
-pub use slides_changes::{OfferedChange, SlideChangeCommand, SlideChangeState};
+pub use slides_changes::{LatePicture, OfferedChange, SlideChangeCommand, SlideChangeState};
 pub use slides_chart::SlideChartCommand;
 pub use slides_design::{SLIDE_SIZES, SlideDesignCommand, SlideDesignState};
 pub use slides_effects::{OfferedEffect, SlideEffectCommand, SlideEffectState};
 pub use slides_insert::{FancyPicture, InsertCommand, SlideFancyState, SlideInsertState};
 pub use slides_review::{SlideReviewCommand, SlideReviewPane, SlideReviewState};
 pub use slides_sections::{SectionCommand, SlideLayoutPicture, SlidePageCommand, SlidePageState};
+pub use slides_show::{SlideShowCommand, SlideShowState};
 pub use slides_view::{
     MasterCommand, PlaceKind, SlideMasterState, SlideViewCommand, SlideViewState,
 };
-pub use word_header::{HeaderCommand, HeaderPages, HeaderState, NUMBER_LOOKS, NumberPlace};
+pub use word_header::{
+    HeaderCommand, HeaderPages, HeaderState, NUMBER_FORMATS, NUMBER_LOOKS, NumberPlace, Numbering,
+};
 pub use word_home::{HomeCommand, HomeState, TextCase, TextUnderline};
 pub use word_layout::{
     ColumnKind, LayoutCommand, LayoutDialog, LayoutState, LineCount, ParaSpace, SectionBreak,
@@ -198,11 +210,30 @@ pub enum DesignCommand {
     /// Places in [`WordCatalog::colors`] and [`WordCatalog::fonts`].
     Colors(usize),
     Fonts(usize),
-    /// Only shows how the pages would look, until [`DesignCommand::EndTry`].
-    TryColors(usize),
-    TryFonts(usize),
-    EndTry,
+    /// Places in [`WordCatalog::style_sets`] and
+    /// [`WordCatalog::para_spacings`].
+    StyleSet(usize),
+    ParaSpacing(usize),
+    /// Place in [`WATERMARKS`].
+    Watermark {
+        text: usize,
+        diagonal: bool,
+    },
+    AskWatermark,
+    NoWatermark,
+    PageColor(crate::colors::Paint),
+    AskBorders,
 }
+
+/// The words of ready watermarks.
+pub const WATERMARKS: [&str; 6] = [
+    "CONFIDENTIAL",
+    "DO NOT COPY",
+    "DRAFT",
+    "SAMPLE",
+    "ASAP",
+    "URGENT",
+];
 
 /// Commands for the lists of a Word document.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -336,6 +367,7 @@ pub struct WordTableState {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct WordState {
     pub home: HomeState,
+    pub numbering: Numbering,
     pub table: Option<WordTableState>,
     pub can_insert_table: bool,
     pub tracking: bool,
@@ -370,6 +402,14 @@ pub struct WordState {
     /// Places in the catalog's theme colours and fonts.
     pub colors: Option<usize>,
     pub fonts: Option<usize>,
+    /// Places in the catalog's style sets and paragraph spacings.
+    pub style_set: Option<usize>,
+    pub para_spacing: Option<usize>,
+    /// The colours of the theme.
+    pub theme: [u32; 12],
+    pub page_color: crate::colors::Paint,
+    pub watermark: bool,
+    pub page_borders: bool,
     /// The selected picture, shape or text box.
     pub object: Option<WordObjectState>,
     /// The document has a cover page.
@@ -391,6 +431,9 @@ pub struct WordCatalog {
     pub colors: Vec<(SharedString, [u32; 12])>,
     /// Name, font of headings and font of text.
     pub fonts: Vec<(SharedString, SharedString, SharedString)>,
+    /// Looks for all titles and headings.
+    pub style_sets: Vec<SharedString>,
+    pub para_spacings: Vec<SharedString>,
 }
 
 /// A style with its look.
@@ -413,6 +456,7 @@ impl Default for WordState {
     fn default() -> Self {
         WordState {
             home: HomeState::default(),
+            numbering: Numbering::default(),
             table: None,
             can_insert_table: true,
             tracking: false,
@@ -438,6 +482,12 @@ impl Default for WordState {
             colors: None,
             fonts: None,
             object: None,
+            style_set: None,
+            para_spacing: None,
+            theme: crate::colors::OFFICE,
+            page_color: crate::colors::Paint::Clear,
+            watermark: false,
+            page_borders: false,
             cover: false,
             can_drop_cap: false,
             drop_cap: None,
@@ -541,7 +591,9 @@ pub enum SheetCommand {
     /// Ways to paste, and the format painter.
     Paste(SheetPasteCommand),
     /// Charts, pictures and shapes on the sheet.
-    Object(ObjectCommand),
+    Object(SheetObjectCommand),
+    /// Links, symbols, sparklines and protection.
+    More(SheetMoreCommand),
     /// Page Layout: paper, margins, print area.
     Page(PageCommand),
     /// The Formulas tab.
@@ -552,14 +604,6 @@ pub enum SheetCommand {
     Table(SheetTableCommand),
     /// Pivot tables, and their tab.
     Pivot(PivotCommand),
-}
-
-/// For the chosen object on the sheet.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ObjectCommand {
-    ToFront,
-    ToBack,
-    Delete,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -608,8 +652,11 @@ pub struct SheetFormat {
     pub fill: Option<u32>,
     /// An Excel format code; empty for General.
     pub number_format: String,
-    /// A chart or picture is chosen.
-    pub object: bool,
+    /// The selected charts, pictures and shapes.
+    pub chosen: Option<SheetObject>,
+    /// The Selection Pane shows.
+    pub object_pane: bool,
+    pub more: SheetMore,
     pub chart: Option<ChartState>,
     pub view: SheetViewState,
     pub tabs: SheetTabState,
@@ -618,6 +665,7 @@ pub struct SheetFormat {
     /// The format painter holds a format.
     pub painting: bool,
     pub formulas: FormulasState,
+    pub look: LookState,
     /// The active cell has a note.
     pub note: bool,
     /// The table of the active cell.
@@ -796,6 +844,7 @@ pub struct SlideState {
     pub design: SlideDesignState,
     pub change: SlideChangeState,
     pub effect: SlideEffectState,
+    pub show: SlideShowState,
 }
 
 /// Commands of the presentation ribbon.
@@ -861,6 +910,8 @@ pub enum SlideCommand {
     Change(SlideChangeCommand),
     /// The animations of the selected shapes.
     Effect(SlideEffectCommand),
+    /// Custom shows, the set up of the show and its times.
+    SlideShow(SlideShowCommand),
     Duplicate,
     Delete,
     /// Hide the current slide from the slide show, or show it again.

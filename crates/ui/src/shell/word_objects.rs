@@ -16,7 +16,7 @@ fn act(command: C) -> WordCommand {
 }
 
 /// Width of the outline: eighths of a point, and its name.
-const WEIGHTS: [(u16, &str); 9] = [
+pub(super) const WEIGHTS: [(u16, &str); 9] = [
     (2, "¼ pt"),
     (4, "½ pt"),
     (6, "¾ pt"),
@@ -93,6 +93,7 @@ fn wraps(now: Option<ObjectWrap>) -> Choices {
 pub(super) fn arrange_group(s: Option<WordObjectState>) -> Group {
     let some = s.is_some();
     let floats = s.is_some_and(|s| s.wrap.is_some());
+    let turns = s.is_some_and(|s| s.kind != ObjectKind::Chart);
     let order = |id, icon, name, letters, one: O, all: O, all_name, help| {
         Button::new(id, icon, name)
             .letters(letters)
@@ -154,10 +155,19 @@ pub(super) fn arrange_group(s: Option<WordObjectState>) -> Group {
         .item(
             Button::new("object-align", "align-left", "Align")
                 .letters("AA")
-                .help("Align the object with the margins of the page.")
+                .help("Align the object with the margins of the page, or several with each other.")
                 .enabled(some)
                 .drop(|shell, _| {
-                    let floats = object(shell).is_some_and(|s| s.wrap.is_some());
+                    let s = object(shell);
+                    let floats = s.is_some_and(|s| s.wrap.is_some());
+                    let three = s.is_some_and(|s| s.count > 2);
+                    let spread = |name, icon, across| {
+                        Entry::new(name)
+                            .icon(icon)
+                            .help("The same room between the objects. Select three or more.")
+                            .enabled(three)
+                            .does(act(C::Distribute { across }))
+                    };
                     let one = |name, icon, to, can| {
                         Entry::new(name)
                             .icon(icon)
@@ -172,14 +182,17 @@ pub(super) fn arrange_group(s: Option<WordObjectState>) -> Group {
                         one("Align Top", "align-top", A::Top, floats),
                         one("Align Middle", "align-middle", A::Middle, floats),
                         one("Align Bottom", "align-bottom", A::Bottom, floats),
+                        Entry::line(),
+                        spread("Distribute Horizontally", "distribute-across", true),
+                        spread("Distribute Vertically", "distribute-down", false),
                     ])
                 }),
         )
         .item(
             Button::new("object-rotate", "redo-2", "Rotate")
                 .letters("AY")
-                .help("Turn or mirror the object.")
-                .enabled(some)
+                .help("Turn or mirror the object. Charts stay upright.")
+                .enabled(turns)
                 .drop(|_, _| {
                     let one = |name, icon, c| Entry::new(name).icon(icon).does(act(c));
                     Choices::new([
@@ -189,6 +202,31 @@ pub(super) fn arrange_group(s: Option<WordObjectState>) -> Group {
                         one("Flip Horizontal", "chevron-right", C::Flip { across: true }),
                     ])
                 }),
+        )
+        .item(
+            Button::new("object-group", "group-objects", "Group")
+                .letters("AG")
+                .help("Make one object of several. Select them with Ctrl held down.")
+                .enabled(s.is_some_and(|s| s.count > 1 || s.group))
+                .drop(|shell, _| {
+                    let s = object(shell);
+                    Choices::new([
+                        Entry::new("Group")
+                            .icon("group-objects")
+                            .enabled(s.is_some_and(|s| s.count > 1))
+                            .does(act(C::Group)),
+                        Entry::new("Ungroup")
+                            .icon("ungroup-objects")
+                            .enabled(s.is_some_and(|s| s.count == 1 && s.group))
+                            .does(act(C::Ungroup)),
+                    ])
+                }),
+        )
+        .item(
+            Button::new("object-list", "list-checks", "Selection Pane")
+                .letters("AP")
+                .help("A list of all objects, to select, hide and name them.")
+                .does(act(C::List)),
         )
 }
 

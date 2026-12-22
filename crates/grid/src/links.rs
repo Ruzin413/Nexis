@@ -202,6 +202,11 @@ impl Dialog for EditLink {
         .into()
     }
 
+    /// The address, not the text before it.
+    fn first(&self) -> usize {
+        usize::from(self.text.is_some())
+    }
+
     fn rows(&self, controls: &[Control]) -> Vec<Row> {
         let mut rows = vec![Row::new("Link to", [at::KIND])];
         if self.text.is_some() {
@@ -479,11 +484,11 @@ impl SheetView {
                 return cx.open_url(&target);
             }
             // A program or file a stranger's workbook names is not started.
-            return self.tell(format!("Open this file yourself: {target}"), cx);
+            return self.warn(format!("Open this file yourself: {target}"), cx);
         };
         let place = place.to_owned();
         let Some((sheet, r)) = self.book().cells_named(self.sheet_index(), &place) else {
-            return self.tell(format!("{place} is not there any more."), cx);
+            return self.warn(format!("{place} is not there any more."), cx);
         };
         if sheet != self.sheet_index() {
             self.set_sheet(sheet, cx);

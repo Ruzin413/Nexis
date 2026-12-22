@@ -29,6 +29,9 @@ fn parts(key: &str, chart: &str, book: Option<Vec<u8>>) -> Vec<DocOp> {
     ops
 }
 
+/// The XML of a chart and its workbook.
+pub type ChartParts<'a> = (&'a Arc<[u8]>, Option<&'a Arc<[u8]>>);
+
 impl<S: Shaper> DocEditor<S> {
     /// The colours of the document's theme for charts.
     pub fn chart_theme(&self) -> ed_chart::Theme {
@@ -53,7 +56,7 @@ impl<S: Shaper> DocEditor<S> {
 
     /// The XML of the selected chart, and its workbook if it has one that
     /// can be opened.
-    pub fn selected_chart(&self) -> Option<(&Arc<[u8]>, Option<&Arc<[u8]>>)> {
+    pub fn selected_chart(&self) -> Option<ChartParts<'_>> {
         let Inline::Image(i) = self.selected_object()? else {
             return None;
         };
@@ -108,7 +111,6 @@ impl<S: Shaper> DocEditor<S> {
 
 #[cfg(test)]
 mod tests {
-    use ed_model::doc::{Block, Container, Doc, Fragment, Paragraph, RichText};
     use ed_text::FakeShaper;
 
     use super::*;

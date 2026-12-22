@@ -92,6 +92,20 @@ fn a_new_table_takes_the_width_of_the_text_and_tab_fills_it() {
 }
 
 #[test]
+fn another_document_may_have_a_larger_table_with_the_same_id() {
+    let mut e = with_table(3, 2);
+    let large = e.doc().clone();
+    let pos = at(&mut e, 1, 0);
+    e.select_range(pos, pos);
+    assert!(e.delete_rows());
+    fills(&mut e);
+    assert_eq!(show(&e), ["a|b", "e|f"]);
+    e.set_document(large);
+    fills(&mut e);
+    assert_eq!(show(&e), ["a|b", "c|d", "e|f"]);
+}
+
+#[test]
 fn rows_and_columns_come_and_go() {
     let mut e = with_table(2, 2);
     choose(&mut e, (0, 0), (0, 0));
@@ -313,6 +327,10 @@ fn rows_go_over_pages_and_header_rows_come_again() {
     let mut e = with_table(80, 2);
     choose(&mut e, (0, 0), (0, 0));
     e.type_text("HEAD");
+    // The caret alone in the next row still means the first one.
+    e.tab(false);
+    e.tab(false);
+    e.type_text("next");
     e.toggle_repeated_rows();
     assert!(e.table_state().unwrap().repeats);
     e.lay_out_all();
@@ -325,6 +343,7 @@ fn rows_go_over_pages_and_header_rows_come_again() {
             .map(|l| l.0)
             .collect();
         assert_eq!(heads.len(), 1, "page {p}");
+        assert_eq!(page.iter().any(|l| l.1.contains("next")), p == 0);
         assert!(page.iter().all(|l| l.0 >= heads[0] && l.0 < 1123 - 96));
     }
     // A cell with more text than a page breaks inside.

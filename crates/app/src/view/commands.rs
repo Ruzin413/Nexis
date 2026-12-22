@@ -12,6 +12,7 @@ use ed_ui::actions::{
     CellLines, CellVAlign, LayoutCommand, RefsCommand, ReviewCommand, WordList, WordTable,
     WordTableState,
 };
+use ed_ui::colors::Paint;
 use ed_ui::{WordCommand, WordState};
 use gpui::{Context, KeyBinding, Window, actions, prelude::*};
 
@@ -268,6 +269,12 @@ impl DocumentView {
         }
     }
 
+    /// Whether the document shows something that is only tried out. The
+    /// ribbon and the open menu then stay as they are.
+    pub fn is_trial(&self) -> bool {
+        matches!(&self.doc, Doc::Word(e) if e.is_trial())
+    }
+
     pub fn word_state(&self) -> WordState {
         let Doc::Word(e) = &self.doc else {
             return WordState::default();
@@ -284,6 +291,7 @@ impl DocumentView {
                 repeats: t.repeats,
             }),
             can_insert_table: e.can_insert_table(),
+            numbering: super::headers::numbering(e),
             tracking: e.is_tracking(),
             review: self.review_state(),
             can_comment: e.can_comment(),
@@ -306,6 +314,12 @@ impl DocumentView {
             grid: e.grid_shown(),
             colors: place(COLOR_SETS.iter().map(|s| s.0), &e.theme().color_name),
             fonts: place(FONT_SETS.iter().map(|s| s.0), &e.theme().font_name),
+            style_set: e.style_set(),
+            para_spacing: e.para_spacing(),
+            theme: e.theme().colors,
+            page_color: e.page_color().map_or(Paint::Clear, Paint::Rgb),
+            watermark: e.watermark().is_some(),
+            page_borders: !page.borders.is_empty(),
             object: self.object_state(),
             cover: e.has_cover(),
             can_drop_cap: e.can_drop_cap(),

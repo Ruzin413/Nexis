@@ -430,7 +430,7 @@ impl SheetView {
         };
         let all = TAB_COLORS.iter().enumerate();
         let colors: Vec<_> = std::iter::once(swatch(0, None, "No Color"))
-            .chain(all.map(|(i, (c, name))| swatch(i + 1, Some(*c), *name)))
+            .chain(all.map(|(i, (c, name))| swatch(i + 1, Some(*c), name)))
             .collect();
         div()
             .px_3()

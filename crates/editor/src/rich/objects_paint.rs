@@ -63,25 +63,45 @@ pub(crate) fn each_drawn<'a>(
     (degrees, flip): Turn,
     f: &mut dyn FnMut(&'a Inline, Rect, Turn),
 ) {
-    let Inline::Shape(Shape { group: Some(g), .. }) = object else {
-        f(object, frame, (degrees, flip));
-        return;
+    let group = match object {
+        Inline::Shape(s) if s.group.is_some() => s,
+        _ => return f(object, frame, (degrees, flip)),
     };
+    for (part, frame, turn) in parts_drawn(group, frame, (degrees, flip)) {
+        if !part.is_hidden() {
+            each_drawn(part, frame, turn, f);
+        }
+    }
+}
+
+/// The parts of a group, back to front, each with its unturned frame and how
+/// it is turned.
+pub(crate) fn parts_drawn(
+    group: &Shape,
+    frame: Rect,
+    (degrees, flip): Turn,
+) -> Vec<(&Inline, Rect, Turn)> {
+    let Some(g) = &group.group else {
+        return Vec::new();
+    };
+    let mut out = Vec::with_capacity(g.parts.len());
+    let most = frame.w.max(frame.h) * 1000.0;
     let center = Point::new(frame.x + frame.w / 2.0, frame.y + frame.h / 2.0);
     let turn = Affine::rotation(center, degrees, flip[0], flip[1]);
-    for part in g.parts.iter().filter(|p| !p.object.is_hidden()) {
+    for part in &g.parts {
         let Some((.., own, mirrored)) = extent(&part.object) else {
             continue;
         };
         let place = g.place(part, frame.w.into(), frame.h.into());
-        let [x, y, w, h] = place.map(|v| (v as f32).clamp(-40_000.0, 40_000.0));
+        let [x, y, w, h] = place.map(|v| (v as f32).clamp(-most, most));
         let at = turn.apply(Point::new(frame.x + x + w / 2.0, frame.y + y + h / 2.0));
         let inner = Rect::new(at.x - w / 2.0, at.y - h / 2.0, w, h);
         // In a mirror things turn the other way.
         let own = if flip[0] != flip[1] { -own } else { own };
         let flip = [flip[0] != mirrored[0], flip[1] != mirrored[1]];
-        each_drawn(&part.object, inner, (own + degrees, flip), f);
+        out.push((&part.object, inner, (own + degrees, flip)));
     }
+    out
 }
 
 /// The shape with the text of box `id` in an object, as it is drawn.

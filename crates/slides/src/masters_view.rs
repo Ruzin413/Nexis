@@ -8,9 +8,11 @@ use ed_model::slides::{
     PlaceholderKind, Presentation, Shape, ShapeId, ShapeKind, SlideError, SlideId, TextBody,
     Transform,
 };
+use ed_render::Rect;
 use ed_text::Shaper;
 
 use crate::editor::{SlideEditor, View};
+use crate::text::EMU_PER_PX;
 
 /// Changes that go on with the one before join its undo step, as they did in
 /// the editor shown.
@@ -166,8 +168,15 @@ impl<S: Shaper> MasterView<S> {
             let deck = self.real.deck.pres.master_deck();
             let old = &shown.deck.pres;
             let changed = |id: &SlideId| old.slide(*id) != deck.slide(*id);
+            // The style of a master's text is not on its page.
+            let restyled = |id: &SlideId| {
+                let m = MasterId(id.0);
+                old.masters.get(&m) != deck.masters.get(&m)
+            };
             let here = shown.current_slide().filter(changed);
-            let page = here.or_else(|| deck.slide_ids().iter().copied().find(changed));
+            let page = here
+                .or_else(|| deck.slide_ids().iter().copied().find(changed))
+                .or_else(|| deck.slide_ids().iter().copied().find(restyled));
             shown.end_merge();
             self.show(shown, page);
         }
@@ -236,6 +245,10 @@ impl<S: Shaper> MasterView<S> {
             1 => "used by 1 slide".to_string(),
             n => format!("used by {n} slides"),
         };
+        // "Custom Layout" says it already.
+        if !s.master && s.name.to_lowercase().ends_with(what) {
+            return format!("{}, {used}", s.name);
+        }
         format!("{} {what}, {used}", s.name)
             .trim_start()
             .to_string()
@@ -394,11 +407,13 @@ impl<S: Shaper> MasterView<S> {
         })
     }
 
-    /// Adds a place for content to the layout shown.
+    /// Adds a place for content to the layout shown, where `area` is or
+    /// begins.
     pub fn insert_placeholder(
         &mut self,
         shown: &mut SlideEditor<S>,
         kind: PlaceholderKind,
+        area: Rect,
     ) -> Result<(), SlideError> {
         let Some((_, m)) = self.master(shown) else {
             return Ok(());
@@ -440,15 +455,14 @@ impl<S: Shaper> MasterView<S> {
             let name = format!("{name} Placeholder {index}");
             let mut s = Shape::new(id, &name, ShapeKind::Auto(auto));
             s.placeholder = Some(Placeholder { kind, index });
-            // Each one a little beside the last, so that none is hidden.
-            let step = i64::from(index % 8) * size.height / 40;
-            let (width, height) = (size.width / 3, size.height / 3);
-            s.transform = Some(Transform::new(
-                size.width / 4 + step,
-                size.height / 3 + step,
-                width,
-                height,
-            ));
+            let emu = |v: f32| (v * EMU_PER_PX).round() as i64;
+            // A click without drawing.
+            let small = area.w < 4.0 && area.h < 4.0;
+            let (width, height) = match small {
+                true => (size.width / 3, size.height / 3),
+                false => (emu(area.w), emu(area.h)),
+            };
+            s.transform = Some(Transform::new(emu(area.x), emu(area.y), width, height));
             l.shapes.push(s);
         })?;
         shown.select_shapes(vec![id]);

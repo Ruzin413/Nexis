@@ -35,6 +35,7 @@ const EDIT: [Item; 4] = [
 struct On {
     merged: bool,
     note: bool,
+    talk: bool,
     filter: bool,
     link: bool,
 }
@@ -51,6 +52,9 @@ fn items(menu: ContextMenu, on: On, more: Vec<Item>) -> Vec<Item> {
             Some(("Fit row height", |v, cx| v.fit_rows(cx))),
             Some(("Hide rows", |v, cx| v.set_hidden(Axis::Rows, true, cx))),
             Some(("Unhide rows", |v, cx| v.set_hidden(Axis::Rows, false, cx))),
+            Some(("Format cells… (Ctrl+1)", |v, cx| {
+                v.open_format_cells(0, cx)
+            })),
         ],
         ContextMenu::Cols => &[
             Some(("Insert columns to the left", |v, cx| v.insert_cols(cx))),
@@ -60,6 +64,9 @@ fn items(menu: ContextMenu, on: On, more: Vec<Item>) -> Vec<Item> {
             Some(("Hide columns", |v, cx| v.set_hidden(Axis::Cols, true, cx))),
             Some(("Unhide columns", |v, cx| {
                 v.set_hidden(Axis::Cols, false, cx)
+            })),
+            Some(("Format cells… (Ctrl+1)", |v, cx| {
+                v.open_format_cells(0, cx)
             })),
         ],
         ContextMenu::Cells => &[
@@ -95,13 +102,26 @@ fn items(menu: ContextMenu, on: On, more: Vec<Item>) -> Vec<Item> {
                 out.push(Some(("Remove the link", |v, cx| v.remove_link(cx))));
             }
         }
+        match on.talk {
+            false => out.push(Some(("New comment…", |v, cx| v.write_comment(cx)))),
+            true => {
+                out.push(Some(("Reply to the comment…", |v, cx| {
+                    v.write_comment(cx)
+                })));
+                out.push(Some(("Delete the comment", |v, cx| v.delete_comments(cx))));
+            }
+        }
         match on.note {
+            false if on.talk => {}
             false => out.push(Some(("New note…", |v, cx| v.edit_note(cx)))),
             true => {
                 out.push(Some(("Edit the note…", |v, cx| v.edit_note(cx))));
                 out.push(Some(("Delete the note", |v, cx| v.delete_notes(cx))));
             }
         }
+        out.push(Some(("Format cells… (Ctrl+1)", |v, cx| {
+            v.open_format_cells(0, cx)
+        })));
         out.push(Some(match on.merged {
             true => (
                 "Unmerge cells",
@@ -189,9 +209,12 @@ impl SheetView {
         let on = On {
             merged,
             note: self.has_note(),
+            talk: self.has_talk(),
             filter,
             link: self.link().is_some(),
         };
+        // The sheets of a protected workbook stay as they are.
+        let fixed = menu == ContextMenu::Tab && self.book.workbook().protection.structure;
         let rows = items(menu, on, more)
             .into_iter()
             .enumerate()
@@ -203,12 +226,15 @@ impl SheetView {
                         .bg(rgb(theme::BORDER))
                         .into_any_element();
                 };
-                div()
-                    .id(("sheet-menu", i))
-                    .px_3()
-                    .py_1()
-                    .rounded_sm()
-                    .hover(|s| s.bg(rgb(theme::HEADER_ACTIVE)))
+                let row = div().id(("sheet-menu", i)).px_3().py_1().rounded_sm();
+                if fixed {
+                    return row
+                        .text_color(rgb(theme::MUTED))
+                        .opacity(0.6)
+                        .child(label)
+                        .into_any_element();
+                }
+                row.hover(|s| s.bg(rgb(theme::HEADER_ACTIVE)))
                     .cursor_pointer()
                     .child(label)
                     .on_click(cx.listener(move |v, _, window, cx| {

@@ -226,6 +226,10 @@ mod tests {
     #[test]
     fn a_resized_file_reads_back_as_it_was_shown() {
         use ed_model::history::Document;
+        let plain = |s: &mut ed_model::slides::ListStyle| {
+            let levels = s.levels.iter_mut().flatten();
+            levels.for_each(|l| (l.para.origin, l.chars.origin) = (None, None));
+        };
         let (mut pres, file) = crate::blank().unwrap();
         for (to, fill) in [
             (SlideSize::STANDARD, false),
@@ -244,13 +248,24 @@ mod tests {
             let boxes = |p: &ed_model::slides::Presentation| {
                 let shapes = p.layouts.values().flat_map(|l| &l.shapes);
                 let masters = p.masters.values().flat_map(|m| &m.shapes);
-                let of = |s: &ed_model::slides::Shape| (s.transform, s.text().cloned());
+                let of = |s: &ed_model::slides::Shape| {
+                    let mut text = s.text().cloned();
+                    // The markup it was read from: the old one or the new.
+                    if let Some(t) = &mut text {
+                        plain(&mut t.list_style);
+                        t.paragraphs.iter_mut().for_each(|p| p.format.origin = None);
+                    }
+                    (s.transform, text)
+                };
                 shapes.chain(masters).map(of).collect::<Vec<_>>()
             };
             assert_eq!(boxes(&back), boxes(&pres));
             let styles = |p: &ed_model::slides::Presentation| {
                 let m = p.masters.values().next().unwrap();
-                (m.title_style.clone(), m.body_style.clone())
+                let mut both = (m.title_style.clone(), m.body_style.clone());
+                plain(&mut both.0);
+                plain(&mut both.1);
+                both
             };
             assert_eq!(styles(&back), styles(&pres));
         }

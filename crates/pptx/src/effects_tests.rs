@@ -6,13 +6,19 @@ fn every_preset_has_markup_that_can_be_read() {
     for line in include_str!("effects.txt").lines() {
         let (head, raw) = line.split_at(line.find('<').unwrap());
         let e = effect(raw).unwrap();
-        assert!(!e.tracks.is_empty(), "{head}");
+        // Letters bold, underlined or set in another color: nothing here
+        // shows that, and those effects are not offered.
+        let letters = [10, 15, 16, 18, 31].map(|id| format!("emph {id} 0 "));
+        assert!(
+            !e.tracks.is_empty() || letters.iter().any(|l| l == head),
+            "{head}"
+        );
         let of = preset(raw).unwrap();
         assert_eq!(head.trim_end(), format!("{} {} {}", of.0, of.1, of.2));
         assert_eq!(markup(of), Some(raw));
         n += 1;
     }
-    assert_eq!(n, 270);
+    assert_eq!(n, 271);
     assert_eq!(markup(("entr", 999, 0)), None);
 }
 

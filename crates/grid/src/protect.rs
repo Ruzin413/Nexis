@@ -12,7 +12,7 @@ use crate::nav::Rect;
 const CELL: &str = "This cell is protected. To change it, choose Review > Unprotect Sheet first.";
 const SHEET: &str =
     "The sheet is protected against this. To do it, choose Review > Unprotect Sheet first.";
-const BOOK: &str = "The workbook is protected: its sheets stay as they are. To change them, choose Review > Protect Workbook first.";
+const BOOK: &str = "The workbook is protected: its sheets stay as they are. To change them, choose Review > Unprotect Workbook first.";
 
 /// The passwords of ranges that were answered in this session.
 #[derive(Debug, Default)]

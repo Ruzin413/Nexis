@@ -86,11 +86,11 @@ pub enum Drag {
 /// An object taken hold of.
 #[derive(Clone, Debug)]
 pub(crate) struct Grab {
-    object: Inline,
+    pub object: Inline,
     at: Pos,
     /// Its page, and its place from the page's top left corner.
-    page: usize,
-    from: Transform,
+    pub page: usize,
+    pub from: Transform,
 }
 
 fn px(e: i64) -> f32 {
@@ -118,7 +118,7 @@ pub(crate) fn sort_of(object: &Inline, chart: bool) -> Option<ObjectSort> {
     }
 }
 
-fn set_extent(object: &mut Inline, t: &Transform) {
+pub(crate) fn set_extent(object: &mut Inline, t: &Transform) {
     let flip = [t.flip_h, t.flip_v];
     match object {
         Inline::Image(i) => {
@@ -193,6 +193,33 @@ impl<S: Shaper> Core<S> {
         true
     }
 
+    /// Whether some of the selected object is in view.
+    pub(crate) fn sees_object(&mut self) -> bool {
+        let frame = self.chosen_object().and_then(|at| self.object_frame(at));
+        let (view, tall) = (self.view_top(), f64::from(self.view_height));
+        frame.is_some_and(|(_, top, _, h)| top < view + tall && top + f64::from(h) > view)
+    }
+
+    /// Scrolls until all of the selected object is in view, or its top if it
+    /// is too high.
+    pub(crate) fn show_object(&mut self) {
+        let frame = self.chosen_object().and_then(|at| self.object_frame(at));
+        let Some((_, top, _, h)) = frame else {
+            return;
+        };
+        let (view, tall) = (self.view_top(), f64::from(self.view_height) - 16.0);
+        let (from, to) = (top - 8.0, top - 8.0 + f64::from(h));
+        let down = if from < view || f64::from(h) > tall {
+            from - view
+        } else {
+            (to - view - tall).max(0.0)
+        };
+        if down != 0.0 {
+            self.scroll_by(down);
+            self.settle();
+        }
+    }
+
     /// The colour of plain text in a box, for one of its paragraphs.
     pub(crate) fn box_ink_of(&self, id: ed_model::doc::BlockId) -> Option<u32> {
         let ink = self.objects.ink?;
@@ -236,6 +263,7 @@ impl<S: Shaper> Core<S> {
         let mut flow = Flow::new(Container::Box(id), x, width);
         flow.anchor = Anchor::Top(top);
         flow.shown = Some((self.page_number(page), self.pages_total()));
+        self.numbers_as = self.page_numbers_as(page);
         self.swap_flow(&mut flow);
         self.lay_out_story();
         if self.items.is_empty() {
@@ -647,6 +675,9 @@ impl<S: Shaper> DocEditor<S> {
 
     /// Lets go of the object where it is now, as one undo step.
     pub fn drop_object(&mut self, label: &str) -> bool {
+        if let Some(done) = self.drop_many(label) {
+            return done;
+        }
         let plan = self.dropped();
         self.cancel_drag();
         let Some((ops, at)) = plan.filter(|p| !p.0.is_empty()) else {
@@ -809,6 +840,9 @@ impl<S: Shaper> DocEditor<S> {
         self.history.end_merge();
         let done = self.run(label, None, plan).is_ok();
         self.history.end_merge();
+        if done {
+            self.core.show_object();
+        }
         if done { count } else { 0 }
     }
 

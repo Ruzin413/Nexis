@@ -94,16 +94,23 @@ fn named(chart: &str, id: &str, part: &str) -> Result<String, Error> {
     Ok(xml::splice(chart, vec![(at, new)]))
 }
 
-/// Removes the pictures and charts of `part` that `text`, its new markup,
-/// does not name, with the workbooks and styles only they had.
-pub(crate) fn drop_unnamed(package: &mut Package, part: &str, text: &str) -> Result<(), Error> {
+/// Removes the pictures and charts of `part` that its markup named when it was
+/// `old` and does not name now, with the workbooks and styles only they had.
+/// What nothing named before is not ours to judge.
+pub(crate) fn drop_unnamed(
+    package: &mut Package,
+    part: &str,
+    old: &str,
+    text: &str,
+) -> Result<(), Error> {
     let mut gone = Vec::new();
     for r in package.relationships(Some(part))? {
         let kind = r.rel_type.rsplit('/').next().unwrap_or_default();
         let ours = !r.external && (kind == "image" || kind == "chart");
         let id = xml::escape_attr(&r.id);
-        let named = |q: char| text.contains(&format!("{q}{id}{q}"));
-        if ours && !named('"') && !named('\'') {
+        let quoted = ['"', '\''].map(|q| format!("{q}{id}{q}"));
+        let named = |t: &str| quoted.iter().any(|q| t.contains(q));
+        if ours && named(old) && !named(text) {
             package.remove_relationship(Some(part), &r.id)?;
             gone.extend(resolve_target(Some(part), &r.target).ok());
         }

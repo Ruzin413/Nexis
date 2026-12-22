@@ -181,6 +181,11 @@ impl Beta {
 fn beta_dist(ev: &Eval, args: &[Expr]) -> FnResult {
     let (x, beta) = Beta::read(ev, args, 4)?;
     check(x >= beta.low && x <= beta.high)?;
+    if !ev.opt_bool(args.get(3), false)? {
+        // Excel gives no height at an end where the curve does not reach 0.
+        check(x > beta.low || beta.a > 1.0)?;
+        check(x < beta.high || beta.b > 1.0)?;
+    }
     either(ev, args.get(3), || beta.below(x), || beta.density(x))
 }
 
@@ -279,7 +284,7 @@ fn negbinom_dist(ev: &Eval, args: &[Expr]) -> FnResult {
     let misses = ev.number(&args[0])?.trunc();
     let hits = ev.number(&args[1])?.trunc();
     let p = ev.number(&args[2])?;
-    check(misses >= 0.0 && hits >= 1.0 && (0.0..=1.0).contains(&p))?;
+    check(misses >= 0.0 && hits >= 1.0 && p > 0.0 && p < 1.0)?;
     let at = || {
         let miss = if misses == 0.0 {
             0.0
@@ -297,16 +302,11 @@ fn hypgeom_dist(ev: &Eval, args: &[Expr]) -> FnResult {
     let (hits, sample, marked, all) = (get(0)?, get(1)?, get(2)?, get(3)?);
     let least = (sample + marked - all).max(0.0);
     check(
-        sample > 0.0
-            && marked > 0.0
-            && all > 0.0
-            && sample <= all
-            && marked <= all
-            && hits >= 0.0
-            && hits <= sample.min(marked),
+        sample > 0.0 && marked > 0.0 && all > 0.0 && sample <= all && marked <= all && hits >= 0.0,
     )?;
+    let most = sample.min(marked);
     let at = |k: f64| {
-        if k < least {
+        if k < least || k > most {
             return 0.0;
         }
         let ways = ln_choose(marked, k) + ln_choose(all - marked, sample - k);
@@ -314,6 +314,9 @@ fn hypgeom_dist(ev: &Eval, args: &[Expr]) -> FnResult {
     };
     if !ev.opt_bool(args.get(4), false)? {
         return num(at(hits));
+    }
+    if hits >= most {
+        return num(1.0);
     }
     check(hits - least < MOST_STEPS)?;
     ev.charge((hits - least).max(0.0) as u64)?;
@@ -342,7 +345,11 @@ fn weibull(ev: &Eval, args: &[Expr]) -> FnResult {
     let (a, b) = (ev.number(&args[1])?, ev.number(&args[2])?);
     check(x >= 0.0 && a > 0.0 && b > 0.0)?;
     let power = (x / b).powf(a);
-    let at = || a / b * (x / b).powf(a - 1.0) * (-power).exp();
+    let at = || match x == 0.0 {
+        // So it is in Excel for every shape.
+        true => 0.0,
+        false => a / b * (x / b).powf(a - 1.0) * (-power).exp(),
+    };
     either(ev, args.get(3), || -(-power).exp_m1(), at)
 }
 
@@ -356,6 +363,7 @@ fn gamma_dist(ev: &Eval, args: &[Expr]) -> FnResult {
     let x = ev.number(&args[0])?;
     let (a, scale) = (ev.number(&args[1])?, ev.number(&args[2])?);
     check(x >= 0.0 && a > 0.0 && scale > 0.0)?;
+    check(x > 0.0 || a > 1.0 || ev.opt_bool(args.get(3), false)?)?;
     let below = || gamma_parts(a, x / scale).0;
     either(ev, args.get(3), below, || gamma_density(x, a, scale))
 }
@@ -674,7 +682,10 @@ fn z_test(ev: &Eval, args: &[Expr]) -> FnResult {
     }
     let spread = match args.get(2) {
         Some(e) => ev.number(e)?,
-        None => variance(&v, true)?.sqrt(),
+        None => match variance(&v, true)?.sqrt() {
+            0.0 => return Err(ErrorKind::Div0),
+            spread => spread,
+        },
     };
     check(spread > 0.0)?;
     let z = (mean(&v) - x) / (spread / (v.len() as f64).sqrt());

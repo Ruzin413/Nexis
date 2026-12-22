@@ -39,7 +39,7 @@ pub(super) struct Menu {
     focus: FocusHandle,
 }
 
-/// More suggestions than these make the menu long and are hardly right.
+/// More suggestions than these make the list long and are hardly right.
 const SUGGESTED: usize = 5;
 
 fn item(
@@ -70,7 +70,7 @@ fn when(mut line: Line, on: bool) -> Line {
 /// What can be done about something wrong.
 fn mending(f: &Found, suggestions: Vec<String>) -> Vec<Line> {
     let mut out = vec![Line::Note(f.problem.message.to_string().into())];
-    for s in suggestions.iter().take(SUGGESTED) {
+    for s in &suggestions {
         let (found, with) = (f.clone(), s.clone());
         out.push(Line::Item {
             name: f.label(s).into(),
@@ -110,11 +110,13 @@ fn mending(f: &Found, suggestions: Vec<String>) -> Vec<Line> {
 impl DocumentView {
     /// What the spelling suggests for something found.
     pub(super) fn suggestions(&self, f: &Found) -> Vec<String> {
-        if !f.problem.suggestions.is_empty() || !f.is_word() {
-            return f.problem.suggestions.clone();
+        let mut all = f.problem.suggestions.clone();
+        if all.is_empty() && f.is_word() {
+            let checker = self.checker();
+            all = checker.map_or(all, |c| c.0.suggest(&f.word, f.problem.language));
         }
-        let checker = self.checker();
-        checker.map_or_else(Vec::new, |c| c.0.suggest(&f.word, f.problem.language))
+        all.truncate(SUGGESTED);
+        all
     }
 
     pub(super) fn right_click(
@@ -296,7 +298,7 @@ impl DocumentView {
         let muted = rgb(theme::MUTED);
         let line = |(i, line): (usize, &Line)| match line {
             Line::Rule => div()
-                .my_1()
+                .my(px(3.))
                 .h(px(1.))
                 .bg(rgb(theme::BORDER))
                 .into_any_element(),
@@ -320,7 +322,7 @@ impl DocumentView {
                 .items_center()
                 .gap_4()
                 .px_3()
-                .py_1()
+                .py(px(1.))
                 .rounded_sm()
                 .when(*word, |d| d.font_weight(FontWeight::SEMIBOLD))
                 .when(menu.chosen == Some(i), |d| d.bg(rgb(theme::HOVER)))

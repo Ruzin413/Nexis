@@ -57,6 +57,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import traceback
@@ -75,11 +76,12 @@ HOLD = HOME / "hold"
 # What the present files do not compile with, for all to read; and messages for the build agent to pass on.
 ERRORS, STANDING, TELL = HOME / "errors.txt", HOME / "errors.json", HOME / "tell"
 FAILING, CHECKED = HOME / "failing.json", HOME / "checked.json"
-LOOK_EVERY, TEST_EVERY, TEST_IDLE = 120, 2400, 900
+LOOK_EVERY, TEST_EVERY, TEST_IDLE = 120, 4500, 900
 GOOD, BAD, SETS = HOME / "good.json", HOME / "bad.json", HOME / "sets.json"
 # Its libraries' features cover those of every other crate.
 WIDEST = "ed-app"
 JOBS = "4"
+STARTS = HOME / "starts.json"
 TESTS_AT_ONCE = 4
 TEST_LIMIT, MEASURE_LIMIT = 180, 900
 # Presses every button of the app. Takes long and wants the PC for itself, so only by name or in a "stop".
@@ -192,6 +194,8 @@ def client(argv):
         return watch()
     if kind == "stop":
         return integration_stop()
+    if kind == "starts":
+        return starts(*rest[:2])
     if kind == "app":
         waiting = [ask("app", names, mine=mine)]
     elif kind == "present":
@@ -206,7 +210,19 @@ def client(argv):
     else:
         print(__doc__)
         return 2
+    if kind == "app" and (mine or os.environ.get("T3CODE_THREAD_ID", "")).endswith(("ai", OWNERS["ai"][0])):
+        answer = wait_for(waiting[0])  # Works on the start of the app, so gets its time too.
+        print(answer["text"].rstrip(), flush=True)
+        time_starts(answer["text"])
+        return answer["code"]
     return max(answer_of(ident) for ident in waiting)
+
+
+def time_starts(text, tree=""):
+    """Of the program an answer names. Remembered only with a tree."""
+    if copy := re.search(r"start this copy: (.+)", text):
+        me = [sys.executable, __file__, "starts", copy[1].strip(), *([tree] if tree else [])]
+        subprocess.run([sys.executable, str(Path(__file__).with_name("screen.py")), "--max", "100", *me])
 
 
 def own_index(name):
@@ -238,15 +254,21 @@ def git(*words, index="index", given=None):
     return got.stdout.decode(errors="replace").strip("\n")
 
 
+SNAPPED = {}  # When each tree was what the files were.
+
+
 def snapshot(index="index"):
     """The files as they are now, as a git tree. Nothing is committed."""
     for left in (3, 2, 1, 0):
+        began = time.time()
         try:
             if not own_index(index).exists():
                 git("read-tree", "HEAD", index=index)
             git("add", "-A", index=index)
             git("rm", "-r", "-f", "-q", "--cached", "--ignore-unmatch", "tools/__pycache__", index=index)
-            return git("write-tree", index=index)
+            tree = git("write-tree", index=index)
+            SNAPPED[tree] = began
+            return tree
         except RuntimeError:  # Somebody is writing a file.
             if not left:
                 raise
@@ -309,7 +331,7 @@ def integration_stop():
         ask("doc", ["all"], tree=tree, stop=True),
         ask("clippy", ["all"], tree=tree, stop=True),
     ]
-    code = 0
+    code, built = 0, ""
     for name, ident in zip(("app", "test", "walk", "doc", "clippy"), asked):
         answer = wait_for(ident)
         write(HOME / f"stop-{name}.txt", answer["text"])
@@ -322,8 +344,49 @@ def integration_stop():
         if name == "clippy":
             shown = [f"{sum(l.startswith(w) for l in lines)} {w}s" for w in ("error", "warning")]
         print("\n".join([lines[0], *(f"  {l.strip()}" for l in shown[:60])]), flush=True)
+        if name == "app":
+            built = answer["text"]
+    time_starts(built, tree)
     print(f"tree {tree}; all of it in target/checks/stop-*.txt")
     return code
+
+
+def starts(program, tree=""):
+    """How long the app takes to start, beside the last stop and the best one."""
+    runs = []
+    with tempfile.TemporaryDirectory(prefix="nexis-starts-", ignore_cleanup_errors=True) as folder:
+        for _ in range(3):
+            words = [program, str(HOME / "start.docx"), f"--data-dir={folder}", "--startup-times"]
+            p = subprocess.Popen(words, stderr=subprocess.PIPE, encoding="utf-8", errors="replace")
+            late = threading.Timer(30, kill, (p,))
+            late.start()
+            steps, before = {}, 0.0
+            for line in p.stderr:
+                if step := re.match(r"\s*([\d.]+) ms  (.+)", line):
+                    steps[step[2].strip()], before = float(step[1]) - before, float(step[1])
+                    if "first frame" in line:
+                        runs.append(steps | dict(all=before))
+                        break
+            late.cancel()
+            kill(p)
+            p.wait()
+    if len(runs) < 3:
+        print(f"start: only {len(runs)} of 3 starts showed a window")
+        return 1
+    now = {n: sorted(r.get(n, 0.0) for r in runs)[1] for n in runs[0]}
+    known = load(STARTS, [])
+    line = f"start: first frame after {now['all']:.0f} ms (middle of 3)"
+    if known:
+        best = min(known, key=lambda k: k["steps"]["all"])
+        line += f", last stop {known[-1]['steps']['all']:.0f} ms, best {best['steps']['all']:.0f} ms ({best['when']})"
+        if now["all"] > 1.25 * best["steps"]["all"]:
+            slower = {n: (best["steps"].get(n, 0.0), t) for n, t in now.items() if n != "all"}
+            slower = sorted(slower.items(), key=lambda s: s[1][0] - s[1][1])
+            line += "\nSLOWER START: " + ", ".join(f"{n} {a:.0f} -> {b:.0f} ms" for n, (a, b) in slower if b - a > 20)
+    print(line)
+    if tree:
+        write(STARTS, json.dumps([*known, dict(when=time.strftime("%d. %H:%M"), tree=tree, steps=now)]))
+    return 0
 
 
 def watch():
@@ -458,7 +521,7 @@ class Build:
         self.success, self.stderr = False, ""
 
     def run(self, *cmd, after=()):
-        full = [cargo_path(), *cmd, "-j", jobs(), "--offline", "--message-format", "json", *after]
+        full, began = [cargo_path(), *cmd, "-j", jobs(), "--offline", "--message-format", "json", *after], time.time()
         p = subprocess.Popen(
             full,
             cwd=TREE,
@@ -493,6 +556,9 @@ class Build:
             except ValueError:
                 pass
         self.success = p.wait() == 0
+        with open(HOME / "builds.txt", "a", encoding="utf-8") as f:
+            words = " ".join(w for w in cmd if w not in ("-p", "--keep-going", "--no-fail-fast"))
+            f.write(f"{time.strftime('%H:%M:%S')} {time.time() - began:4.0f} s {'ok    ' if self.success else 'FAILED'} {words[:100]}\n")
         self.remember_use()
         reader.join()
         self.stderr = "".join(l for l in lines if not re.match(r"\s*(Compiling|Checking|Finished|Fresh)\b", l))
@@ -1042,7 +1108,8 @@ def keep_versions(path, tree):
     """Remembers this set of versions and since when each is known."""
     old, now, crates = load_versions(path), time.strftime("%H:%M"), versions(tree)
     at = {c: old["at"][c] if old["crates"].get(c) == v else now for c, v in crates.items()}
-    write(path, json.dumps(dict(tag=TAG, tree=tree, when=now, crates=crates, at=at), indent=1))
+    epoch = SNAPPED.get(tree, 0)
+    write(path, json.dumps(dict(tag=TAG, tree=tree, when=now, epoch=epoch, crates=crates, at=at), indent=1))
 
 
 def files_in(folder):
@@ -1275,10 +1342,18 @@ def learn(mode, crate, picks, build):
 
 def do_units(batch):
     """Tests, builds, clippy and programs."""
-    questions = [Question(a) for a in batch]
-    trees = dict.fromkeys(q.asked.get("tree") for q in questions)
-    for tree in trees:
-        work([q for q in questions if q.asked.get("tree") == tree], tree)
+    base, by_tree = load(BASE, {}), {}
+    at, newer = base.get("epoch", 0), snapshot() != base.get("tree")
+    for asked in batch:
+        q, tree = Question(asked), asked.get("tree")
+        if not tree and newer and int(asked["id"].split("-")[0]) / 1e9 < at:
+            # What was there when it was asked has compiled since: one build for all of them.
+            tree = base["tree"]
+            when = time.strftime("%H:%M:%S", time.localtime(at))
+            q.notes["base"] = f"with all files as of {when}, the newest that compile together and newer than the question"
+        by_tree.setdefault(tree, []).append(q)
+    for tree, questions in by_tree.items():
+        work(questions, tree)
 
 
 def work(pending, fixed):
@@ -1325,29 +1400,36 @@ def work(pending, fixed):
                 break
             before, moved = (sum(len(q.todo) for q in active), dict(picks)), False
             build = run_round(active, crates)
-            compiled(build.libs, picks)
-            for q in active:
-                for unit in sorted(q.todo):
-                    bad = sorted(build.culprits(unit))
-                    for c in bad:
-                        if c in build.broken_libs():
-                            learn("clippy" if clippy else "lib", c, picks, build)
-                    if not bad:  # Cargo stopped before it came to this one.
-                        continue
-                    stuck = not older or not all(moves(c, q.own, picks, older, *build.fault(c)[1:]) for c in bad)
-                    if stuck and older and q.unsure:
-                        q.unsure = False
-                        q.own = {p for p in q.own if not touched(p, 180)}
-                        moved = True
-                    elif stuck:
-                        q.result(unit, errors_for(unit, bad, build, picks, older), True)
-                    elif q is first:
-                        for c in bad:
-                            replace(c, q.own, picks, older, notes, build.fault(c))
+            moved = judge(build, active, first, picks, older, notes, clippy)
             if not moved and before == (sum(len(q.todo) for q in active), picks):
                 for unit in sorted(first.todo):
                     first.result(unit, "cargo failed:\n" + clip(build.stderr or "it did not build this", 3000), True)
             pending = [q for q in pending if q.todo is None or q.todo]
+
+
+def judge(build, active, first, picks, older, notes, clippy):
+    """Answers those whose own files do not compile, and takes older versions of others' for the first question."""
+    moved = False
+    compiled(build.libs, picks)
+    for q in active:
+        for unit in sorted(q.todo):
+            bad = sorted(build.culprits(unit))
+            for c in bad:
+                if c in build.broken_libs():
+                    learn("clippy" if clippy else "lib", c, picks, build)
+            if not bad:  # Cargo stopped before it came to this one.
+                continue
+            stuck = not older or not all(moves(c, q.own, picks, older, *build.fault(c)[1:]) for c in bad)
+            if stuck and older and q.unsure:
+                q.unsure = False
+                q.own = {p for p in q.own if not touched(p, 180)}
+                moved = True
+            elif stuck:
+                q.result(unit, errors_for(unit, bad, build, picks, older), True)
+            elif q is first:
+                for c in bad:
+                    replace(c, q.own, picks, older, notes, build.fault(c))
+    return moved
 
 
 def errors_for(unit, bad, build, picks, older):
@@ -1580,6 +1662,8 @@ def look_at(batch, tree):
     build = Build(crates)
     build.run("check", "--keep-going", "--all-targets", *[w for n in sorted(crates.packages) for w in ("-p", n)])
     compiled(build.libs, picks)
+    for c in build.broken_libs():
+        learn("lib", c, picks, build)
     bring_back()
     by_owner = {}
     for text in dict.fromkeys(t for list_ in build.errors.values() for t in list_):
@@ -1592,7 +1676,9 @@ def look_at(batch, tree):
     lines = [f"{who}:\n" + "\n".join(f"  {e}" for e in sorted(set(errors))) for who, errors in sorted(by_owner.items())]
     text = "\n".join([*notes.values(), *lines])
     if build.success:
+        began = SNAPPED.get(tree, 0)
         tree = compose(tree, picks, git("hash-object", "-w", str(TREE / "Cargo.lock")))
+        SNAPPED[tree] = began
         keep_versions(BASE, tree)
         text = "\n".join([f"The present files compile and are the base now: tree {tree}", *notes.values()])
     else:
@@ -1815,7 +1901,7 @@ def serve():
         now = time.time()
         # Tests asked for by name are quick: before the others, unless one has waited for five minutes.
         waits = lambda w: now - int(w[1]["id"].split("-")[0]) / 1e9
-        waiting.sort(key=lambda w: (not w[1].get("stop"), waits(w) < 300, not named(w[1])))
+        waiting.sort(key=lambda w: (not w[1].get("stop"), waits(w) < 300, waits(w) < 300 and not named(w[1])))
         # Every two minutes the present files are compiled as they are, if any has changed.
         stopping = waiting and waiting[0][1].get("stop")
         if not hold and not stopping and now - looked > LOOK_EVERY:

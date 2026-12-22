@@ -72,6 +72,7 @@ pub(super) fn state(sheet: &SheetView) -> SheetMore {
     let style = book.cell_style(index, sheet.selection().active);
     SheetMore {
         link: sheet.link().is_some(),
+        comment: sheet.has_talk(),
         sheet_protected: book.is_protected(index),
         book_protected: book.workbook().protection.structure,
         locked: !style.unlocked,
@@ -88,6 +89,9 @@ pub(super) fn run(pane: &mut SheetPane, command: SheetMoreCommand, cx: &mut Cont
         C::RemoveLink => s.remove_link(cx),
         C::Symbol(text) => s.insert_text(&text, cx),
         C::Spark(command) => run_spark(s, command, cx),
+        C::WriteComment => s.write_comment(cx),
+        C::DeleteComments => s.delete_comments(cx),
+        C::NextComment { back } => s.next_comment(back, cx),
         C::Protect(command) => match command {
             ProtectCommand::Sheet => s.toggle_sheet_protection(cx),
             ProtectCommand::Book => s.toggle_book_protection(cx),

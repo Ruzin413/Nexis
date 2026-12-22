@@ -4,9 +4,9 @@
 
 use ed_model::doc::*;
 
-use crate::{Error, effects};
 use crate::read::{BORDER_LINES, border_line_name, hex_color};
 use crate::xml::{self, Node};
+use crate::{Error, effects};
 
 /// The WordprocessingML prefix of a part, without the colon; empty for the
 /// default namespace.
@@ -14,10 +14,6 @@ use crate::xml::{self, Node};
 pub(crate) struct W(pub String);
 
 impl W {
-    pub fn new(prefix: &str) -> Self {
-        W(prefix.to_string())
-    }
-
     /// A qualified element or attribute name.
     pub fn q(&self, local: &str) -> String {
         if self.0.is_empty() {
@@ -995,12 +991,18 @@ pub(crate) fn write_ppr(
             None => Edit::Remove,
             Some(d) => {
                 let attrs = [
-                    ("dropCap", if d.in_margin { "margin" } else { "drop" }.to_string()),
+                    (
+                        "dropCap",
+                        if d.in_margin { "margin" } else { "drop" }.to_string(),
+                    ),
                     ("lines", d.lines.to_string()),
                     ("hSpace", d.gap.to_string()),
                     ("wrap", "around".to_string()),
                     ("vAnchor", "text".to_string()),
-                    ("hAnchor", if d.in_margin { "page" } else { "text" }.to_string()),
+                    (
+                        "hAnchor",
+                        if d.in_margin { "page" } else { "text" }.to_string(),
+                    ),
                 ];
                 let attrs = attrs.iter().filter(|a| a.0 != "hSpace" || d.gap != 0);
                 let attrs = attrs.map(|(k, v)| format!(" {}=\"{v}\"", w.q(k)));

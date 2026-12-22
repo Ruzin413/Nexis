@@ -81,15 +81,15 @@ fn cot(ev: &Eval, args: &[Expr]) -> FnResult {
 }
 
 fn sech(ev: &Eval, args: &[Expr]) -> FnResult {
-    num(1.0 / angle(ev, args)?.cosh())
+    num(1.0 / ev.number(&args[0])?.cosh())
 }
 
 fn csch(ev: &Eval, args: &[Expr]) -> FnResult {
-    inverse(angle(ev, args)?.sinh())
+    inverse(ev.number(&args[0])?.sinh())
 }
 
 fn coth(ev: &Eval, args: &[Expr]) -> FnResult {
-    inverse(angle(ev, args)?.tanh())
+    inverse(ev.number(&args[0])?.tanh())
 }
 
 fn acot(ev: &Eval, args: &[Expr]) -> FnResult {
@@ -156,12 +156,13 @@ fn multinomial(ev: &Eval, args: &[Expr]) -> FnResult {
             return Err(ErrorKind::Num);
         }
         // So many ways to choose the new ones among all so far.
-        for i in 1..=(n.min(1e4) as u32) {
+        // Excel works with the factorial of the sum, which ends at 170.
+        if sum + n > 170.0 {
+            return Err(ErrorKind::Num);
+        }
+        for i in 1..=(n as u32) {
             sum += 1.0;
             result = result * sum / f64::from(i);
-        }
-        if n > 1e4 || !result.is_finite() {
-            return Err(ErrorKind::Num);
         }
         Ok(())
     })?;
@@ -175,12 +176,7 @@ fn seriessum(ev: &Eval, args: &[Expr]) -> FnResult {
     let (mut sum, mut i) = (0.0, 0.0);
     ev.for_each(&args[3..], &mut |v, _| {
         let c = strict_value(ev, &v)?;
-        let power = n + i * m;
-        let at = match (x == 0.0, power) {
-            (true, 0.0) => 1.0,
-            _ => crate::eval::power(x, power)?,
-        };
-        sum += c * at;
+        sum += c * crate::eval::power(x, n + i * m)?;
         i += 1.0;
         Ok(())
     })?;
@@ -190,7 +186,7 @@ fn seriessum(ev: &Eval, args: &[Expr]) -> FnResult {
 fn permutationa(ev: &Eval, args: &[Expr]) -> FnResult {
     let n = ev.number(&args[0])?.trunc();
     let k = ev.number(&args[1])?.trunc();
-    if n < 0.0 || k < 0.0 || n == 0.0 && k > 0.0 {
+    if n < 0.0 || k < 0.0 {
         return Err(ErrorKind::Num);
     }
     num(n.powf(k))
@@ -241,6 +237,9 @@ fn bitxor(ev: &Eval, args: &[Expr]) -> FnResult {
 fn shift(ev: &Eval, args: &[Expr], left: bool) -> FnResult {
     let x = bits(ev, &args[0])?;
     let by = ev.number(&args[1])?.trunc();
+    if x == 0 {
+        return num(0.0);
+    }
     if by.abs() > 53.0 {
         return Err(ErrorKind::Num);
     }
@@ -248,11 +247,16 @@ fn shift(ev: &Eval, args: &[Expr], left: bool) -> FnResult {
     if by < 0.0 {
         return num((x >> (-by) as u32) as f64);
     }
-    let shifted = x as f64 * by.exp2();
-    if shifted >= BIT_LIMIT {
-        return Err(ErrorKind::Num);
+    // As in Excel, where everything is pushed out then.
+    if by >= 52.0 {
+        return num(0.0);
     }
-    num(shifted)
+    let shifted = x as f64 * by.exp2();
+    match shifted < BIT_LIMIT {
+        true => num(shifted),
+        false if left => Err(ErrorKind::Num),
+        false => num(0.0),
+    }
 }
 
 fn bitlshift(ev: &Eval, args: &[Expr]) -> FnResult {

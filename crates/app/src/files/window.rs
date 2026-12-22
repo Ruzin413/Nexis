@@ -312,6 +312,7 @@ impl Files {
                     cx.open_with_system(&file);
                 }
             }
+            SettingsEvent::Spelling => crate::view::spell_dialogs::open_options(0, window, cx),
             SettingsEvent::Close => {}
         }
     }

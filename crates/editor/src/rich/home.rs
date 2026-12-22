@@ -7,9 +7,10 @@ use ed_model::doc::{BlockId, CharProp, ParaProp, Pos, Underline, VerticalAlign};
 use ed_model::doc_ops::DocOp;
 use ed_text::Shaper;
 
-use super::DocEditor;
 use super::core::Core;
+use super::edit::Plan;
 use super::underline::UnderlineLook;
+use super::{DocEditor, Selection};
 
 /// By what paragraphs are sorted.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -58,7 +59,7 @@ fn by_text(a: &str, b: &str) -> Ordering {
 
 /// The places of `texts` in the order asked for. What has nothing to sort
 /// by is at the end in both directions.
-fn sorted(texts: &[&str], by: SortBy, falling: bool) -> Vec<usize> {
+pub(super) fn sorted(texts: &[&str], by: SortBy, falling: bool) -> Vec<usize> {
     let turn = |o: Ordering| if falling { o.reverse() } else { o };
     let mut out: Vec<usize> = (0..texts.len()).collect();
     match by {
@@ -187,6 +188,11 @@ impl<S: Shaper> DocEditor<S> {
     /// Takes all formats from the selected text. Whole paragraphs, and the
     /// one with the caret when nothing is selected, become plain text.
     pub fn clear_format(&mut self) {
+        if let Some(paras) = self.chosen_text() {
+            let mut props = vec![ParaProp::Style(None)];
+            props.extend(plain_paragraph());
+            return self.format_inside("Clear formatting", &paras, &plain_text(), &props);
+        }
         let (a, b) = self.core.ordered();
         let paras = self.core.selected_paras();
         let len = |b: BlockId| self.core.para_text(b).len();
@@ -209,12 +215,21 @@ impl<S: Shaper> DocEditor<S> {
     /// Whether [`Self::sort`] is for what is selected.
     pub fn can_sort(&self) -> bool {
         // Asked for every frame, so the ones between are not looked at.
+        self.can_sort_in_cell() || self.core.table_of(self.core.sel.head.block).is_some()
+    }
+
+    fn can_sort_in_cell(&self) -> bool {
         let (a, b) = self.core.ordered();
         a.block != b.block && self.core.doc.parent(a.block) == self.core.doc.parent(b.block)
     }
 
-    /// Puts the selected paragraphs in order.
+    /// Puts the selected paragraphs in order. In a table these are its rows,
+    /// by the column with the caret: the selected ones, or all below the
+    /// first, which has the names of the columns.
     pub fn sort(&mut self, by: SortBy, falling: bool) -> bool {
+        if !self.can_sort_in_cell() && self.core.table_of(self.core.sel.head.block).is_some() {
+            return self.sort_rows(by, falling);
+        }
         let Some(all) = self.core.sortable() else {
             return false;
         };
@@ -231,6 +246,12 @@ impl<S: Shaper> DocEditor<S> {
         if wanted == all {
             return true;
         }
+        // They stay selected.
+        let last = wanted[wanted.len() - 1];
+        let chosen = Selection {
+            anchor: Pos::new(wanted[0], 0),
+            head: Pos::new(last, self.core.para_text(last).len()),
+        };
         let mut after = before;
         let mut ops = Vec::with_capacity(wanted.len());
         for block in wanted {
@@ -242,7 +263,8 @@ impl<S: Shaper> DocEditor<S> {
             });
             after = Some(block);
         }
-        self.apply_ops("Sort", ops).is_ok()
+        self.history.end_merge();
+        self.run("Sort", None, Plan::new(ops, chosen)).is_ok()
     }
 }
 
@@ -251,6 +273,7 @@ mod tests {
     use ed_model::doc::Align;
     use ed_text::FakeShaper;
 
+    use super::super::table_design::TablePart;
     use super::*;
 
     type Ed = DocEditor<FakeShaper>;
@@ -297,6 +320,66 @@ mod tests {
         assert!(e.sort(SortBy::Number, true));
         let sorted = ["Top", "banana 10", "Apple 9", "कमल १", "", "cherry", "End"];
         assert_eq!(lines(&e), sorted);
+    }
+
+    #[test]
+    fn rows_of_a_table_are_sorted_by_the_column_of_the_caret() {
+        let mut e = with("");
+        assert!(e.insert_table(4, 2));
+        for (i, t) in ["Name", "Age", "Sita", "30", "Asha", "४", "Bir", "121"]
+            .iter()
+            .enumerate()
+        {
+            if i > 0 {
+                e.tab(false);
+            }
+            e.type_text(t);
+        }
+        let texts = |e: &Ed| -> Vec<String> {
+            let doc = e.doc();
+            let all = doc.blocks_in_order().into_iter();
+            let text = |b| Some(doc.paragraph(b)?.text.text.clone());
+            all.filter_map(text).filter(|t| !t.is_empty()).collect()
+        };
+        let before = texts(&e);
+        assert!(e.can_sort());
+        // The caret is in the second column.
+        assert!(e.sort(SortBy::Number, false));
+        let wanted = ["Name", "Age", "Asha", "४", "Sita", "30", "Bir", "121"];
+        assert_eq!(texts(&e), wanted);
+        e.undo();
+        assert_eq!(texts(&e), before);
+        // A total row stays below the others.
+        e.toggle_table_part(TablePart::TotalRow);
+        assert!(e.sort(SortBy::Number, true));
+        let wanted = ["Name", "Age", "Sita", "30", "Asha", "४", "Bir", "121"];
+        assert_eq!(texts(&e), wanted);
+        // Without a header row the first one is sorted, too.
+        e.toggle_table_part(TablePart::TotalRow);
+        e.toggle_table_part(TablePart::HeaderRow);
+        assert!(e.sort(SortBy::Number, true));
+        assert_eq!(texts(&e)[..4], ["Bir", "121", "Sita", "30"]);
+    }
+
+    #[test]
+    fn sorted_paragraphs_stay_selected() {
+        let mut e = with("pear\napple\nmango");
+        let b = e.doc().body().to_vec();
+        e.select_range(Pos::new(b[0], 0), Pos::new(b[2], 5));
+        assert!(e.sort(SortBy::Text, false));
+        assert_eq!(e.doc().body(), [b[1], b[2], b[0]]);
+        let (from, to) = e.core.ordered();
+        assert_eq!((from, to), (Pos::new(b[1], 0), Pos::new(b[0], 4)));
+    }
+
+    #[test]
+    fn a_paragraph_the_selection_only_reaches_is_left_alone() {
+        let mut e = with("one\ntwo\nthree");
+        let b = e.doc().body().to_vec();
+        e.select_range(Pos::new(b[0], 1), Pos::new(b[2], 0));
+        assert_eq!(e.core.selected_paras(), b[..2]);
+        e.select_range(Pos::new(b[0], 1), Pos::new(b[2], 1));
+        assert_eq!(e.core.selected_paras(), b);
     }
 
     #[test]

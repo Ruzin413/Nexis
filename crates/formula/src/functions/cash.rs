@@ -32,7 +32,7 @@ fn mirr(ev: &Eval, args: &[Expr]) -> FnResult {
     };
     let earned = worth(reinvest, |f| f > 0.0) * (1.0 + reinvest).powf(n);
     let paid = worth(finance, |f| f < 0.0) * (1.0 + finance);
-    if earned == 0.0 || paid == 0.0 {
+    if paid == 0.0 {
         return Err(ErrorKind::Div0);
     }
     num((-earned / paid).powf(1.0 / (n - 1.0)) - 1.0)
@@ -112,10 +112,7 @@ fn vdb(ev: &Eval, args: &[Expr]) -> FnResult {
     let salvage = ev.number(&args[1])?;
     let life = ev.number(&args[2])?;
     let (start, end) = (ev.number(&args[3])?, ev.number(&args[4])?);
-    let factor = match args.get(5) {
-        None | Some(Expr::Missing) => 2.0,
-        Some(e) => ev.number(e)?,
-    };
+    let factor = ev.opt_number(args.get(5), 2.0)?;
     let stay = ev.opt_bool(args.get(6), false)?;
     if cost < 0.0
         || salvage < 0.0
@@ -123,38 +120,47 @@ fn vdb(ev: &Eval, args: &[Expr]) -> FnResult {
         || start < 0.0
         || end < start
         || end > life
-        || factor <= 0.0
+        || factor < 0.0
+        || life > 1e6
     {
         return Err(ErrorKind::Num);
     }
-    if life > 1e6 {
-        return Err(ErrorKind::Num);
+    ev.charge(end as u64 + 2)?;
+    if cost < salvage && !stay {
+        // Excel writes it up at once.
+        return num(if start == 0.0 && end > 0.0 {
+            cost - salvage
+        } else {
+            0.0
+        });
     }
-    let whole_periods = end.ceil() as u64;
-    ev.charge(whole_periods)?;
-    let (mut book, mut total) = (cost, 0.0);
-    let mut even = None;
-    for i in 0..whole_periods {
-        let from = i as f64;
+    let rate = (factor / life).min(1.0);
+    let (mut book, mut total, mut at) = (cost, 0.0, 0.0);
+    // With a start within a year the years are counted from there, unless
+    // the method stays the same all the time.
+    let mut step = match start.fract() {
+        part if part > 0.0 && !stay => part,
+        _ => 1.0,
+    };
+    while at < end {
+        let next = if stay {
+            at + step
+        } else {
+            (at + step).min(end)
+        };
         let left = (book - salvage).max(0.0);
-        let declining = (book * factor / life).min(left);
-        let straight = match life - from {
-            rest if rest > 0.0 => left / rest,
-            _ => left,
+        let declining = book * rate;
+        let straight = left / (life - at);
+        let yearly = match !stay && straight > declining {
+            true => straight,
+            false => declining.min(left),
         };
-        let amount = match even {
-            Some(amount) => amount,
-            None if !stay && straight > declining => {
-                even = Some(straight);
-                straight
-            }
-            None => declining,
-        };
-        let amount = amount.min(left);
-        // The part of this period that counts.
-        let part = (end.min(from + 1.0) - start.max(from)).max(0.0);
-        total += amount * part;
+        let amount = yearly * (next - at);
+        let counted = (end.min(next) - start.max(at)).max(0.0);
+        total += amount * counted / (next - at);
         book -= amount;
+        at = next;
+        step = 1.0;
     }
     num(total)
 }
