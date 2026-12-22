@@ -35,7 +35,8 @@ Nobody has done a real day's work in Nexis yet, so expect faults.
 **A test that presses every button.** It presses each button and menu entry in a
 hidden window, undoes and redoes it, saves the file and reads it again. It cannot
 tell whether a button does what its name says; that is what the lists below are
-for. Result of 23 December, 00:47:
+for. It also does not reach most of the tabs that come with a selected table,
+picture or header yet. Result of 23 December, 00:47:
 
 | | Word | Excel | PowerPoint |
 |---|---|---|---|
@@ -163,16 +164,32 @@ themes, presenter view, slide sorter, notes, guides.
 
 ## How close to Microsoft Office?
 
-Not measured properly. In Excel, 400 of about 500 functions are there. In polish,
-speed of work with large files, and trust, Office is ahead until somebody has
-used Nexis for real work.
+Counted on 23 December against Microsoft's own list of all its ribbon buttons.
+Only the buttons on the tabs that are always there, without the ones for
+Microsoft's online services, add-ins and languages we do not support. Matched by
+hand, so a few can be judged differently:
+
+| | Buttons of Office | There in Nexis |
+|---|---|---|
+| Word | 227 | 136 (60 %) |
+| Excel | 232 | 138 (59 %) |
+| PowerPoint | 185 | 109 (59 %) |
+
+"There" does not mean tested; the lists above say what was tried. In polish and
+trust Office is far ahead until somebody has used Nexis for real work.
 
 ## Not done yet
 
-- **Word:** equations, read, web, outline and draft view, split window.
-- **Excel:** diagrams, slicers, Consolidate, Data Table, Scenarios, From
-  Text/CSV, page layout view, themes.
-- **PowerPoint:** equations, video and audio, comparing two files.
+Most used first:
+
+- **Excel:** the Format Cells window, more and fewer decimals, comma style, cell
+  styles, Clear, turned text; spelling; split window; themes; files with text
+  or CSV; slicers.
+- **Word:** borders and shading of paragraphs, whole themes, mail merge with
+  envelopes and labels, equations, the views Read, Web, Outline and Draft.
+- **PowerPoint:** change case, clear formatting, text highlight, vertical text
+  place, columns, equations, video and audio.
+- **All:** the Draw tab with pens.
 - An installer. Never tried on a real printer, on macOS or on Linux.
 
 The full plan is in [Plan.md](Plan.md).

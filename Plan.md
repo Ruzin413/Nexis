@@ -319,6 +319,41 @@ What every button needs:
 - Think how it can be better than Office's: fewer clicks, a live preview, a
   plain sentence instead of an error code, no window that blocks the page.
 
+**What is still missing, counted**
+
+On 2026-12-23 our tabs were compared with Microsoft's own list of all ribbon
+buttons (OfficeDev/office-fluent-ui-command-identifiers on GitHub; the names came
+from the real Office). Without buttons for online services, add-ins and languages
+we do not support: Word has 136 of 227, Excel 138 of 232, PowerPoint 109 of 185
+buttons on the tabs that are always there. "There" does not mean tested. Most
+used first; these come before anything rare:
+
+1. Excel, Home: Format Cells (Ctrl+1: number, alignment, font, border, fill,
+   protection), Increase and Decrease Decimal, Comma Style, Accounting,
+   Orientation (turned text), Cell Styles, Clear (all, formats, contents, notes,
+   links) [formula]
+2. Word, Home: Borders and Shading of paragraphs [word]; Text Effects on normal
+   text; Design: whole Themes, Effects, Set as Default [docx]
+3. PowerPoint, Home: Change Case, Clear Formatting, Text Highlight, Character
+   Spacing, Align Text (top, middle, bottom), Text Direction, Columns, paragraph
+   dialog, Quick Styles, Format pane, Select, Reuse Slides [deck]
+4. Excel, Review and View: Spelling, Thesaurus, Statistics, Accessibility, show
+   all notes and comments; Split, New Window, Arrange, Hide, Page Layout view;
+   Themes, Colors, Fonts [sheet, print]
+5. Excel, Data: From Text/CSV, Consolidate, Scenarios, Data Table, Forecast
+   Sheet; Insert: Slicer, Timeline, Pivot Chart, Recommended Pivot Tables,
+   Diagram, Fancy Text, histogram, box, waterfall, funnel, treemap [formula,
+   sheet]
+6. Word, Mailings (nothing there yet): Envelopes, Labels, Mail Merge from an
+   Excel list or CSV, with preview and check [refs]
+7. Word, View: Read, Web, Outline, Draft, Several Pages, Split, New Window, Side
+   by Side [word]; References: Add Text, Table of Authorities [refs]
+8. Equation in all three [shapes]; PowerPoint: Thesaurus, Compare, Grayscale,
+   Handout and Notes Master, Trigger, sound of a transition, Photo Album, Video,
+   Audio, screen recording [deck, slides]
+9. Draw: pens, highlighter, eraser on the page in all three [shapes]; Screenshot,
+   Object, Signature Line [docx]; macros: not planned
+
 **Shared by all three**
 
 - [shared] A ribbon that fits every window width: groups shrink, then turn
