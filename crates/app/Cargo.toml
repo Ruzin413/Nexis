@@ -24,6 +24,7 @@ ed-docx.workspace = true
 ed-pptx.workspace = true
 ed-pdf.workspace = true
 ed-pdf-read.workspace = true
+ed-print.workspace = true
 ed-slides.workspace = true
 ed-spell.workspace = true
 gpui.workspace = true

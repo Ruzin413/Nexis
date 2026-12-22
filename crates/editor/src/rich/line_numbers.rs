@@ -5,6 +5,8 @@
 //! every paragraph before, which [`Item::lines`] keeps, so only what changed
 //! is laid out again. As in Word, lines in tables and notes do not count.
 
+use std::time::{Duration, Instant};
+
 use ed_model::doc::{
     Block, CharFormat, Container, LineNumbers, LineRestart, PageSetup, ParaFormat, ParaProp,
 };
@@ -21,6 +23,8 @@ const INK: Color = Color(0x000000FF);
 /// From the numbers to the text: a quarter of an inch, or half of that
 /// between columns.
 const DISTANCE: f32 = 24.0;
+/// The time for counting lines above the view before a frame is drawn.
+const STEP: Duration = Duration::from_millis(8);
 
 impl<S: Shaper> Core<S> {
     fn counted(&self, item: &Item) -> bool {
@@ -64,14 +68,30 @@ impl<S: Shaper> Core<S> {
         let view = self.view_top();
         let end = view + f64::from(self.view_height);
         if self.goes_on() {
-            // Once for the whole text above; then only what changed.
-            for _ in 0..2 {
+            // Once for the whole text above, a little in every frame; then
+            // only what changed.
+            let begun = Instant::now();
+            self.counting = false;
+            // What was laid out last can move what came before it.
+            for _ in 0..4 {
+                let mut found = false;
                 let mut i = 0;
                 while i < self.items.len() && (i <= self.scroll_item || self.item_top(i) < end) {
-                    if self.items[i].lines.is_none() || self.items[i].geom.is_none() {
+                    let item = &self.items[i];
+                    let uncounted =
+                        item.lines.is_none() && self.parts[self.part_index(i)].numbers.is_some();
+                    if uncounted || item.geom.is_none() {
+                        if !self.printing && begun.elapsed() > STEP {
+                            self.counting = true;
+                            return;
+                        }
                         self.ensure_item(i);
+                        found = true;
                     }
                     i += 1;
+                }
+                if !found {
+                    break;
                 }
             }
         } else if !self.columned {
@@ -122,6 +142,9 @@ impl<S: Shaper> Core<S> {
             let Some(numbers) = part.numbers else {
                 continue;
             };
+            if self.counting && numbers.restart != LineRestart::Page {
+                continue;
+            }
             if !self.counted(&self.items[i]) {
                 continue;
             }
@@ -183,6 +206,12 @@ impl<S: Shaper> Core<S> {
 }
 
 impl<S: Shaper> DocEditor<S> {
+    /// Whether the numbers beside the lines are missing because the lines
+    /// above are still being counted: every [`Self::display_list`] goes on.
+    pub fn is_counting_lines(&self) -> bool {
+        self.core.counting
+    }
+
     /// Numbers beside the lines, or none.
     pub fn set_line_numbers(&mut self, scope: SetupScope, numbers: Option<LineNumbers>) -> bool {
         self.change_page_setup(scope, |p| PageSetup {

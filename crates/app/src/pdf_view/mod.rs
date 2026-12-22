@@ -5,7 +5,7 @@
 //! nothing it names opens but by a click on a link, and then only web and
 //! mail addresses.
 
-mod draw;
+pub mod draw;
 pub mod file;
 mod fonts;
 mod layout;

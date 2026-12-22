@@ -16,7 +16,7 @@ use ed_ui::{WordCommand, WordState};
 use gpui::{Context, KeyBinding, Window, actions, prelude::*};
 
 use super::bar::BarKind;
-use super::{AppShaper, CONTEXT, Doc, DocumentView, headers, layout};
+use super::{AppShaper, CONTEXT, Doc, DocumentView, headers, home, layout};
 
 actions!(
     document,
@@ -54,7 +54,8 @@ actions!(
 
 pub fn key_bindings() -> Vec<KeyBinding> {
     let c = Some(CONTEXT);
-    vec![
+    let mut all = home::key_bindings();
+    all.extend([
         KeyBinding::new("ctrl-f", Find, c),
         KeyBinding::new("ctrl-h", Replace, c),
         KeyBinding::new("f3", FindNext, c),
@@ -83,7 +84,8 @@ pub fn key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("alt-shift-right", Demote, c),
         KeyBinding::new("ctrl-m", IndentMore, c),
         KeyBinding::new("ctrl-shift-m", IndentLess, c),
-    ]
+    ]);
+    all
 }
 
 /// A second click on the painter this soon keeps it.
@@ -192,6 +194,7 @@ impl DocumentView {
             C::FormatPainter => return self.take_brush(cx),
             C::Layout(command) => return self.layout_command(command, window, cx),
             C::View(command) => return self.view_command(command, window, cx),
+            C::Home(command) => return self.home_command(command, window, cx),
             C::HeaderFooter(command) => return self.header_command(command, window, cx),
             C::Review(command) => return self.review_command(command, window, cx),
             C::Refs(command) => return self.refs_command(command, window, cx),
@@ -225,6 +228,7 @@ impl DocumentView {
             | C::Layout(_)
             | C::View(_)
             | C::HeaderFooter(_)
+            | C::Home(_)
             | C::Review(_)
             | C::Refs(_)
             | C::Object(_)
@@ -288,11 +292,14 @@ impl DocumentView {
             style: self.style_here(),
             style_pane: self.styles.pane,
             navigation: self.navigation.is_some(),
+            ruler: self.ruler.shown,
+            grid: e.grid_shown(),
             colors: place(COLOR_SETS.iter().map(|s| s.0), &e.theme().color_name),
             fonts: place(FONT_SETS.iter().map(|s| s.0), &e.theme().font_name),
             object: self.object_state(),
             layout: layout::state(e, &page),
             header: headers::state(e),
+            home: home::state(e),
             numbered: e.has_page_numbers(),
         }
     }

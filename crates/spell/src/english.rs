@@ -82,7 +82,7 @@ impl English {
                         .dawg
                         .get(rest)
                         .and_then(|v| self.step(v))
-                        .is_some_and(|f| f >= 16)
+                        .is_some_and(|f| f >= 12)
                 {
                     return Verdict::Right;
                 }
@@ -132,10 +132,34 @@ impl English {
         }
     }
 
+    /// The common name that a word in small letters stands for: `Nepal` for
+    /// `nepal`, but not `HTTP` for `http`.
+    pub fn name(&self, word: &str, least_used: u8) -> Option<String> {
+        let name = capital(word);
+        let used = self.frequency(&name).or_else(|| {
+            let owner = name.strip_suffix("'s").or(name.strip_suffix("’s"));
+            self.frequency(owner?)
+        });
+        used.filter(|&f| f >= least_used).map(|_| name)
+    }
+
     /// What the word was meant to be, the likeliest first.
     pub fn suggest(&self, word: &str, most: usize) -> Vec<String> {
-        let ranked = self.ranked(word, 24);
+        let mut ranked = self.ranked(word, 24);
+        if ranked.is_empty() && word.len() > 7 {
+            ranked = self.ranked(word, 36);
+        }
         let mut out: Vec<String> = Vec::new();
+        let small = word.to_lowercase().replace('\u{2019}', "'");
+        if let Some(meant) = crate::autocorrect::known_slip(&small)
+            && meant.split(' ').all(|w| self.verdict(w) == Verdict::Right)
+        {
+            out.push(match case_of(word) {
+                Case::Upper => meant.to_uppercase(),
+                Case::First => capital(meant),
+                _ => meant.to_owned(),
+            });
+        }
         for (text, _) in ranked {
             if text != word && !out.contains(&text) {
                 out.push(text);
@@ -151,8 +175,8 @@ impl English {
     /// name is a slip. Capitals do not count.
     pub fn nearest(&self, word: &str, least_used: u8) -> Option<u8> {
         let letters = encode(word)?;
-        let caps = letters.first()?.is_ascii_uppercase();
-        let found = fuzzy::search(&self.dawg, &letters, &Slips { caps }, 10);
+        let letters = letters.to_ascii_lowercase();
+        let found = fuzzy::search(&self.dawg, &letters, &Slips { caps: true }, 10);
         let used = found
             .iter()
             .filter(|m| self.step(m.value).is_some_and(|f| f >= least_used));
@@ -201,7 +225,7 @@ impl English {
                 take(&variant, (limit - cost).min(10), cost);
             }
         }
-        // Two words written as one.
+        // Two words written as one; not often what was meant.
         for at in 1..typed.len() {
             let (left, right) = typed.split_at(at);
             let used = |part: &[u8]| {
@@ -209,12 +233,12 @@ impl English {
                 self.dawg
                     .get(part)
                     .and_then(|v| self.step(v))
-                    .filter(|&f| !short && f >= 24)
+                    .filter(|&f| !short && f >= 20)
             };
             if let (Some(a), Some(b)) = (used(left), used(right)) {
                 add(
                     format!("{} {}", decode(left), decode(right)),
-                    score(11, a.min(b)),
+                    score(12, a.min(b)),
                 );
             }
         }

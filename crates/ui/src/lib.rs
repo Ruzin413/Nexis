@@ -6,7 +6,7 @@ pub mod asks;
 pub mod chat;
 pub mod color_picker;
 pub mod colors;
-mod controls;
+pub mod controls;
 pub mod dialog;
 pub mod fonts;
 pub mod habits;

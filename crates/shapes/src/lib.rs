@@ -23,6 +23,7 @@
 mod bend;
 mod curve;
 mod custom;
+mod diagram;
 mod gallery;
 mod geometry;
 mod icons;
@@ -33,6 +34,7 @@ mod reader;
 
 pub use bend::{Piece, TextLine, bend};
 pub use custom::{Custom, CustomCmd, CustomHandle, CustomPath, HandleRange, Value};
+pub use diagram::{Diagram, DiagramGroup, DiagramShape, Entry, Measure, Paint, diagram};
 pub use gallery::{Group, Preset, gallery, label};
 pub use geometry::{Adjust, Fill, Geometry, Outline, Site};
 pub use icons::{Icon, IconPaths, find_icons, icon, icon_groups, icons};

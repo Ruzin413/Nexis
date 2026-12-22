@@ -264,7 +264,12 @@ impl<S: Shaper> DocEditor<S> {
             return Some(Vec::new());
         }
         let mut found = OFFERED.iter().filter_map(|n| doc.builtin_style(n));
-        let style = found.find(|s| s.id == id)?;
+        // Once it is in the document, only this keeps it in the ribbon, here
+        // and in Word.
+        let style = Style {
+            in_gallery: true,
+            ..found.find(|s| s.id == id)?
+        };
         Some(vec![DocOp::SetStyle {
             id: id.into(),
             style: Some(style),

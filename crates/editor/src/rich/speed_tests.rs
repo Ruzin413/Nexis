@@ -258,3 +258,95 @@ fn speed_in_a_large_table() {
         }),
     );
 }
+
+/// Divides after every third letter.
+fn threes(word: &str) -> Vec<usize> {
+    let at = word.char_indices().map(|c| c.0).enumerate();
+    at.filter(|(n, _)| *n > 0 && n % 3 == 0)
+        .map(|c| c.1)
+        .collect()
+}
+
+#[test]
+#[ignore = "takes a while; for measuring"]
+fn speed_with_columns_hyphens_and_line_numbers() {
+    use ed_model::doc::{Align, Columns, Hyphenation, LineNumbers, LineRestart, ParaProp};
+    let kinds = ["plain", "justified", "hyphens", "columns", "numbers", "all"];
+    for kind in kinds {
+        let on = |k: &str| kind == k || kind == "all";
+        let mut doc = long_document();
+        for (i, block) in doc.body().to_vec().into_iter().enumerate() {
+            let mut props = Vec::new();
+            if on("justified") {
+                props.push(ParaProp::Align(Some(Align::Justify)));
+            }
+            if kind == "all" && i % 10 == 0 {
+                props.push(ParaProp::KeepNext(Some(true)));
+            }
+            doc.apply(&DocOp::FormatParagraph { block, props }).unwrap();
+        }
+        let mut e = DocEditor::new(TextShaper::bundled().unwrap(), doc);
+        e.set_divider(std::sync::Arc::new(threes));
+        if on("hyphens") {
+            e.set_hyphenation(Hyphenation {
+                auto: true,
+                ..Hyphenation::default()
+            });
+        }
+        if on("columns") {
+            e.set_columns(SetupScope::WholeDocument, Columns::equal(2, 720));
+        }
+        if on("numbers") {
+            let numbers = LineNumbers {
+                every: 1,
+                restart: LineRestart::Never,
+                ..LineNumbers::default()
+            };
+            e.set_line_numbers(SetupScope::WholeDocument, Some(numbers));
+        }
+        let t = Instant::now();
+        e.set_viewport(900.0);
+        e.display_list();
+        eprintln!("== {kind}: first page {:?}", t.elapsed());
+        let frame = |e: &mut DocEditor<TextShaper>| {
+            e.display_list();
+            e.page_info();
+        };
+        let middle = e.doc().body()[PARAGRAPHS / 2];
+        let t = Instant::now();
+        e.select_range(Pos::new(middle, 10), Pos::new(middle, 10));
+        frame(&mut e);
+        eprintln!("to the middle {:?}", t.elapsed());
+        report(
+            "typing",
+            timed(100, |_| {
+                e.type_text("a");
+                frame(&mut e);
+            }),
+        );
+        report(
+            "enter",
+            timed(20, |_| {
+                e.newline();
+                frame(&mut e);
+            }),
+        );
+        report(
+            "scrolling",
+            timed(200, |_| {
+                e.scroll_by(97.0);
+                frame(&mut e);
+            }),
+        );
+        let t = Instant::now();
+        e.lay_out_all();
+        eprintln!("everything laid out {:?}", t.elapsed());
+        report(
+            "typing after that",
+            timed(50, |_| {
+                e.type_text("a");
+                frame(&mut e);
+            }),
+        );
+    }
+}

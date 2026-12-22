@@ -19,6 +19,13 @@ impl DocumentView {
             ViewCommand::Zoom(percent) => self.set_zoom(f32::from(percent) / 100.0, None, cx),
             ViewCommand::Fit(fit) => self.fit_page(fit, cx),
             ViewCommand::Navigation => self.toggle_navigation(cx),
+            ViewCommand::Grid => {
+                if let Some(e) = self.word_mut() {
+                    e.show_grid(!e.grid_shown());
+                }
+                cx.notify();
+            }
+            ViewCommand::Ruler => self.toggle_ruler(cx),
         }
     }
 

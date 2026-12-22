@@ -15,6 +15,7 @@ mod pdf_export;
 mod pdf_view;
 mod pictures;
 mod preferences;
+mod print;
 mod raster;
 mod sheet;
 mod show;

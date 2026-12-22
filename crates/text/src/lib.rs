@@ -226,7 +226,7 @@ pub fn shape_runs_by_parts<S: Shaper + ?Sized>(
 }
 
 /// Deterministic stand-in for tests: every char is one cluster, half the font
-/// size wide; lines break after spaces.
+/// size wide; lines break after spaces and soft hyphens.
 pub struct FakeShaper;
 
 impl Shaper for FakeShaper {
@@ -262,7 +262,8 @@ impl Shaper for FakeShaper {
             .collect()
     }
     fn line_breaks(&self, text: &str) -> Vec<usize> {
-        let mut v: Vec<usize> = text.match_indices(' ').map(|(i, _)| i + 1).collect();
+        let breaks = text.match_indices([' ', '\u{AD}']);
+        let mut v: Vec<usize> = breaks.map(|(i, m)| i + m.len()).collect();
         if v.last() != Some(&text.len()) {
             v.push(text.len());
         }

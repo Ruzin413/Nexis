@@ -23,6 +23,7 @@ use super::para::{Foot, Geometry, LabelPlace, Pages, ParaLayout};
 use super::review::{Comments, Markup, NoteLabels, Reviewer};
 use super::runs::{self, FontCache, Shown};
 use super::table::TableGeom;
+use super::word_marks::WordMarks;
 use super::{EdOp, Selection};
 use crate::fenwick::Fenwick;
 
@@ -132,6 +133,13 @@ pub struct Core<S: Shaper> {
     pub(crate) shown_theme: Option<Box<Theme>>,
     pub(crate) labels_changed: bool,
     pub(crate) find: Option<Find>,
+    pub(crate) word_marks: WordMarks,
+    /// Spaces, tabs and ends of paragraphs are drawn.
+    pub(crate) symbols: bool,
+    /// Lines to put objects at are drawn on the pages.
+    pub(crate) grid: bool,
+    /// Not all lines above the view have been counted for their numbers.
+    pub(crate) counting: bool,
     pub(crate) reviewer: Reviewer,
     pub(crate) comments: Comments,
     pub(crate) markup: Markup,
@@ -219,6 +227,10 @@ impl<S: Shaper> Core<S> {
             shown_theme: None,
             labels_changed: false,
             find: None,
+            word_marks: WordMarks::default(),
+            symbols: false,
+            grid: false,
+            counting: false,
             reviewer: Reviewer::default(),
             comments: Comments::default(),
             markup: Markup::default(),

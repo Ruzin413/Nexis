@@ -12,6 +12,7 @@ impl Shell {
         use SheetCommand as C;
         let now = self.sheet_format.view;
         vec![
+            self.sheet_page_views(),
             Group::new("sheet-show", "Show", "eye").items([
                 Button::new("gridlines", "gridlines", "Gridlines")
                     .letters("VG")

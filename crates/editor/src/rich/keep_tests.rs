@@ -49,10 +49,14 @@ fn full() -> usize {
 fn splits(count: usize, props: &[ParaProp]) -> Vec<usize> {
     let full = full();
     let mut out = Vec::new();
-    for at in full - count - 2..=full {
-        let mut e = lines(full + 10, at, count);
-        choose(&mut e, at, at);
-        e.set_paragraph(props.to_vec());
+    let at = full - count - 1;
+    let mut e = lines(full + 10, at, count);
+    choose(&mut e, at, at);
+    e.set_paragraph(props.to_vec());
+    // Pushed down by less than a line each time.
+    for i in 0..count as i32 * 3 + 16 {
+        choose(&mut e, 0, 0);
+        e.set_paragraph(vec![ParaProp::SpaceAfter(Some(100 * i))]);
         out.push(on_first(&mut e));
     }
     out.dedup();

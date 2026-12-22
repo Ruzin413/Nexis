@@ -216,6 +216,11 @@ impl Typing<'_> {
         let at = self.before.len();
         let last = self.before.chars().next_back();
         match self.typed {
+            // rock 'n' roll
+            '\'' if self.on(Rule::Quotes) && self.before.ends_with(" ‘n") => {
+                let start = at - "‘n".len();
+                return change(start..self.text.len(), "’n’", Rule::Quotes);
+            }
             '"' | '\'' if self.on(Rule::Quotes) => {
                 let sign = self.quote(last)?;
                 return change(at..self.text.len(), sign, Rule::Quotes);
@@ -427,6 +432,11 @@ impl Typing<'_> {
             } else {
                 with
             };
+            let begins = case_of(word) == Case::Lower
+                && self
+                    .sentence_starts(start)
+                    .is_some_and(|rule| self.on(rule));
+            let with = if begins { capital(&with) } else { with };
             if with != word {
                 return change(start..self.before.len(), with, Rule::Replace);
             }
@@ -523,7 +533,7 @@ impl Typing<'_> {
                     if letters >= 4
                         && !matches!(self.typed, '/' | '-' | ':')
                         && english.verdict(word) == Verdict::Case
-                        && english.frequency(&capital(word)).is_some_and(|f| f >= 28)
+                        && english.frequency(&capital(word)).is_some_and(|f| f >= 14)
                     {
                         return change(range, capital(word), Rule::Names);
                     }
@@ -572,8 +582,10 @@ impl Typing<'_> {
                     continue;
                 };
                 let stem = &word[..at];
+                // गर्‍यो, पर्‍यो: a verb can be one letter before it.
+                let least = if wrong.starts_with('र') { 1 } else { 2 };
                 let rest = &word[at + wrong.len()..];
-                if stem.chars().count() < 2
+                if stem.chars().count() < least
                     || !after_plural(rest)
                     || *wrong != "हरु" && !rest.is_empty()
                 {
@@ -659,6 +671,11 @@ const VERBS_AT_END: [&str; 40] = [
     "गरिन्छ",
     "गरियो",
 ];
+
+/// What a well-known slip in small letters was meant to be.
+pub(crate) fn known_slip(word: &str) -> Option<&'static str> {
+    BUILT_IN.get(word).copied()
+}
 
 static BUILT_IN: LazyLock<HashMap<&'static str, &'static str>> = LazyLock::new(|| {
     let list = include_str!("../data/autocorrect.txt");

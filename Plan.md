@@ -297,8 +297,10 @@ progress first, then in this order within each app.
 ### Ribbon, tab by tab
 
 Asked for on 2026-12-22: fill Insert, Layout and Review of Word, Excel and
-PowerPoint as in Office, before any more AI work; then everything else here;
-then the AI features again. ✓ works already, ~ in progress, no mark: to do.
+PowerPoint as in Office; then everything else here. No AI features until the
+user asks for them again (decided 2026-12-22, 20:41); when this list is done,
+test, polish and speed up what is there. ✓ works already, ~ in progress, no
+mark: to do.
 The name in brackets is the agent that builds it. Within a tab the order is
 the order of work.
 

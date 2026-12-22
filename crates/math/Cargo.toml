@@ -9,6 +9,7 @@ ed-render.workspace = true
 quick-xml.workspace = true
 skrifa.workspace = true
 thiserror.workspace = true
+unicode-segmentation.workspace = true
 
 [dev-dependencies]
 proptest.workspace = true

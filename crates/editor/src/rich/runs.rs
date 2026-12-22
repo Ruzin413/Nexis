@@ -12,6 +12,7 @@ use ed_text::{FontMatch, ObjectBox, RunStyle, Shaper, StyledRun};
 use super::look::Under;
 use super::objects::object_box;
 use super::review::{Markup, NoteLabels};
+use super::underline::UnderlineLook;
 
 /// Points to pixels at 96 per inch.
 pub(crate) const PX_PER_PT: f32 = 96.0 / 72.0;
@@ -52,6 +53,8 @@ pub struct Paint {
     pub color: u32,
     pub underline: bool,
     pub double_underline: bool,
+    /// Only with [`Self::underline`].
+    pub underline_look: UnderlineLook,
     pub strike: bool,
     pub double_strike: bool,
     pub highlight: Option<u32>,
@@ -489,6 +492,7 @@ pub fn style_of<S: Shaper>(
         Underline::Double => (true, true),
         _ => (true, false),
     };
+    let underline_look = UnderlineLook::of(&eff.underline);
     let color = match eff.color {
         Some(c) => c,
         None if eff.link.is_some() => 0x0563C1,
@@ -509,6 +513,7 @@ pub fn style_of<S: Shaper>(
             color,
             underline,
             double_underline,
+            underline_look,
             strike: eff.strike,
             double_strike: eff.double_strike,
             highlight: eff.highlight,

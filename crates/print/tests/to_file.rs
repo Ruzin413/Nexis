@@ -65,10 +65,10 @@ fn pages_are_printed_in_bands_into_a_file() {
             let rows = rows.min(page.height - top);
             let mut band = vec![255u8; (page.width * rows * 4) as usize];
             // A red bar in the middle of the page.
-            for (i, pixel) in band.chunks_exact_mut(4).enumerate() {
+            for (i, pixel) in band.as_chunks_mut::<4>().0.iter_mut().enumerate() {
                 let y = top + i as u32 / page.width;
                 if y.abs_diff(page.height / 2) < 50 {
-                    pixel.copy_from_slice(&[0, 0, 255, 0]);
+                    *pixel = [0, 0, 255, 0];
                 }
             }
             job.band(top, &band).unwrap();

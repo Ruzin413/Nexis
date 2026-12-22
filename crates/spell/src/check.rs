@@ -6,7 +6,7 @@ use std::sync::{Arc, LazyLock, Mutex};
 use crate::english::{English, Verdict};
 use crate::grammar;
 use crate::letters::{Case, case_of};
-use crate::nepali::Nepali;
+use crate::nepali::engine::Nepali;
 use crate::nepali::rules::normalise;
 use crate::token::{Script, Word, is_apostrophe, words};
 use crate::{Language, Run, RunLanguage};
@@ -289,7 +289,13 @@ impl Checker {
             })
         };
         if language == Language::Nepali {
-            if NEPALI.is_right(typed, self.settings.strict_nepali) || self.is_own(typed) {
+            let strict = self.settings.strict_nepali;
+            if NEPALI.is_right(typed, strict)
+                || self.is_own(typed)
+                || !self.remember(typed, |word| {
+                    NEPALI.is_slip(word) || strict && NEPALI.is_right(word, false)
+                })
+            {
                 return None;
             }
             return problem(
@@ -298,16 +304,60 @@ impl Checker {
                 Vec::new(),
             );
         }
+        let other = match language {
+            Language::EnglishUk => Language::EnglishUs,
+            _ => Language::EnglishUk,
+        };
         let english = english(language);
-        match english.verdict(typed) {
+        let verdict = english.verdict(typed);
+        if verdict == Verdict::Right || self.is_own(typed) || is_foreign_part(typed) {
+            return None;
+        }
+        let case = case_of(typed);
+        if case != Case::Mixed && self::english(other).verdict(typed) == Verdict::Right {
+            // A name inside a sentence: the Labour party, Lincoln Center.
+            if case == Case::First && !starts_sentence(text, words, at) {
+                return None;
+            }
+            let country = match other {
+                Language::EnglishUk => "UK",
+                _ => "US",
+            };
+            return problem(
+                ProblemKind::Spelling,
+                format!("“{typed}” is the {country} spelling."),
+                Vec::new(),
+            );
+        }
+        let unknown = || {
+            problem(
+                ProblemKind::Spelling,
+                format!("“{typed}” is not in the dictionary."),
+                Vec::new(),
+            )
+        };
+        match verdict {
             Verdict::Right => None,
-            _ if self.is_own(typed) => None,
             Verdict::Case => {
-                if case_of(typed) == Case::Mixed && typed.chars().count() < 4 {
-                    return None;
-                }
-                let suggestions = english.suggest(typed, 3);
-                let first = suggestions.first()?;
+                let first = match case {
+                    Case::Lower if typed.chars().count() >= 4 => match english.name(typed, 14) {
+                        Some(name) => name,
+                        // `cant`: there are people called Cant.
+                        None if self.is_slip(typed, false, english) => return unknown(),
+                        None => return None,
+                    },
+                    // `THe`, `tHE`
+                    Case::Mixed if held_shift(typed) && typed.chars().count() > 3 => {
+                        let small = typed.to_lowercase();
+                        if typed.starts_with(char::is_uppercase) {
+                            crate::letters::capital(&small)
+                        } else {
+                            small
+                        }
+                    }
+                    _ => return None,
+                };
+                let suggestions = vec![first.clone()];
                 problem(
                     ProblemKind::Capitals,
                     format!("Usually written “{first}”."),
@@ -318,21 +368,18 @@ impl Checker {
                 if part_of_compound(text, words, at, english) {
                     return None;
                 }
-                let slip = match case_of(typed) {
+                let slip = match case {
                     Case::Lower => typed.chars().count() > 1,
                     // Names of programs, chemical formulas, code.
                     Case::Mixed => false,
                     Case::Upper => self.is_slip(typed, false, english),
+                    // Rosário, Vladimír
+                    Case::First if !typed.chars().all(|c| c.is_ascii() || is_apostrophe(c)) => {
+                        false
+                    }
                     Case::First => self.is_slip(typed, starts_sentence(text, words, at), english),
                 };
-                if !slip {
-                    return None;
-                }
-                problem(
-                    ProblemKind::Spelling,
-                    format!("“{typed}” is not in the dictionary."),
-                    Vec::new(),
-                )
+                slip.then(unknown).flatten()
             }
         }
     }
@@ -340,28 +387,73 @@ impl Checker {
     /// An unknown word with a capital is a name, unless a common word is very
     /// near.
     fn is_slip(&self, word: &str, starts: bool, english: &English) -> bool {
-        let key = format!("{word}{}", if starts { "." } else { "" });
-        if let Ok(names) = self.names.lock()
-            && let Some(&slip) = names.get(&key)
-        {
-            return slip;
-        }
         let letters = word.chars().filter(|&c| !is_apostrophe(c)).count();
         let near = match (letters, starts) {
             (0..=2, _) => 0,
             (3, true) | (5 | 6, false) => 6,
             (4..=6, true) | (7, false) => 8,
+            (4, false) if word.starts_with(char::is_lowercase) => 6,
             (3 | 4, false) => 0,
             _ => 10,
         };
-        let slip = near > 0 && english.nearest(word, 27).is_some_and(|cost| cost <= near);
+        near > 0
+            && self.remember(&format!("{word}{}", if starts { "." } else { "" }), |_| {
+                english.nearest(word, 18).is_some_and(|cost| cost <= near)
+                    // Names are misspelled as well: `Guatamala`.
+                    || letters >= 7 && english.nearest(word, 13).is_some_and(|cost| cost <= 8)
+            })
+    }
+
+    /// Looks for a common word near an unknown one, once for each word.
+    fn remember(&self, key: &str, look: impl FnOnce(&str) -> bool) -> bool {
+        if let Ok(names) = self.names.lock()
+            && let Some(&slip) = names.get(key)
+        {
+            return slip;
+        }
+        let slip = look(key);
         if let Ok(mut names) = self.names.lock() {
             if names.len() >= MANY_NAMES {
                 names.clear();
             }
-            names.insert(key, slip);
+            names.insert(key.to_owned(), slip);
         }
         slip
+    }
+}
+
+/// Small words in names, and French and Italian ones that keep their
+/// apostrophe: Ludwig van Beethoven, c’est, l’amour.
+pub(crate) fn is_foreign_part(word: &str) -> bool {
+    const PARTS: [&str; 21] = [
+        "vis", "von", "van", "der", "den", "ibn", "bin", "bint", "al", "el", "la", "le", "les",
+        "de", "du", "des", "di", "da", "del", "della", "dos",
+    ];
+    if PARTS.contains(&word) {
+        return true;
+    }
+    let mut parts = word.splitn(2, is_apostrophe);
+    let first = parts.next().unwrap_or_default().to_lowercase();
+    let rest = parts.next().unwrap_or_default();
+    rest.chars().count() > 2
+        && rest != "you"
+        && matches!(
+            first.as_str(),
+            "l" | "d" | "c" | "j" | "qu" | "dell" | "all"
+        )
+}
+
+/// Whether the shift key was held too long, or caps lock was on.
+fn held_shift(word: &str) -> bool {
+    let capital: Vec<bool> = word
+        .chars()
+        .filter(|c| c.is_alphabetic())
+        .map(char::is_uppercase)
+        .collect();
+    match capital[..] {
+        [true, true, ref rest @ ..] => !rest.is_empty() && !rest.contains(&true),
+        [false, ref rest @ ..] => rest.len() > 1 && !rest.contains(&false),
+        _ => false,
     }
 }
 

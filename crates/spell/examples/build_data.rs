@@ -177,6 +177,44 @@ const NEVER_OFFER: &[&str] = &[
     "pussy", "tits", "penis", "vagina", "rape", "rapist", "porn", "anal", "anus", "turd", "piss",
 ];
 
+/// Words that exist, or stand in some list, but are nearly always a slip.
+const SLIPS: &[&str] = &[
+    "wether",
+    "curch",
+    "stroy",
+    "diaster",
+    "specif",
+    "withing",
+    "internation",
+    "intergrated",
+    "interelated",
+    "propellor",
+    "propellors",
+    "superceded",
+    "midwifes",
+    "lsat",
+    "binominal",
+    "causalities",
+    "payed",
+    "licencing",
+    "licenced",
+    "interbread",
+    "lief",
+    "florescent",
+    "descendent",
+    "conquerer",
+    "useable",
+    "calender",
+    "calenders",
+    "cant",
+    "wont",
+    "thier",
+    "ot",
+    "alot",
+    "ect",
+    "Enlish",
+];
+
 fn english(raw: &Path, data: &Path) {
     const BOTH: u8 = 0;
     const US: u8 = 1;
@@ -233,8 +271,13 @@ fn english(raw: &Path, data: &Path) {
     {
         let line = line.split('#').next().unwrap_or_default();
         for word in line.split_whitespace() {
-            words.entry(word.to_owned()).or_insert((true, true, 60));
+            let level = words.get(word).map_or(60, |w| w.2);
+            words.insert(word.to_owned(), (true, true, level));
         }
+    }
+    for slip in SLIPS {
+        words.remove(*slip);
+        variants.remove(*slip);
     }
     let counts = read_counts(&raw.join("en.counts"));
     let count = |word: &str| {
@@ -254,6 +297,13 @@ fn english(raw: &Path, data: &Path) {
         .filter(|w| w.1 > 100)
         .collect();
     let near = Neighbours::new(known.iter().map(|(w, n)| (w.as_str(), *n)));
+    // The texts have the common slips often enough to look right.
+    let pairs = fs::read_to_string(data.join("autocorrect.txt")).expect("autocorrect.txt");
+    let pairs = pairs.lines().filter_map(|line| line.split_once('\t'));
+    let mut slips: HashSet<String> = pairs.map(|(typed, _)| typed.to_lowercase()).collect();
+    let short = words.keys().filter(|w| w.contains('\''));
+    slips.extend(SLIPS.iter().map(|w| w.to_lowercase()));
+    slips.extend(short.map(|w| w.replace('\'', "").to_lowercase()));
     let mut added: Vec<(String, u32)> = Vec::new();
     for (word, &(total, inside)) in &counts {
         let lower = word.to_lowercase();
@@ -263,6 +313,8 @@ fn english(raw: &Path, data: &Path) {
             || variants.contains_key(word)
             || word.contains('\'')
             || length < 2
+            || slips.contains(&lower)
+            || lower.starts_with("nbsp")
         {
             continue;
         }
@@ -287,7 +339,7 @@ fn english(raw: &Path, data: &Path) {
         let ratio = if capital {
             150
         } else if rare.contains(word) {
-            300
+            100
         } else {
             60
         };
@@ -452,11 +504,19 @@ fn nepali(raw: &Path, data: &Path) {
         .map(|(w, n)| (w.as_str(), *n))
         .collect();
     let near = Neighbours::new(common.into_iter());
+    // बिध्यालय is two slips from विद्यालय, one of them for the ear only.
+    let sounds: Vec<(&str, u32)> = groups
+        .iter()
+        .filter(|w| *w.1 >= 200)
+        .map(|(w, n)| (w.as_str(), *n))
+        .collect();
+    let near_sounds = Neighbours::new(sounds.into_iter());
     let mut right: HashMap<String, u32> = HashMap::new();
     let mut refused: Vec<(String, u32)> = Vec::new();
     for (word, &total) in &totals {
         let trust = trusted.contains(word);
-        let most = groups[&rules::sound_key(word)];
+        let key = rules::sound_key(word);
+        let most = groups[&key];
         let share = f64::from(total) / f64::from(most);
         let letters = word.chars().count();
         let ok = if trust {
@@ -464,7 +524,9 @@ fn nepali(raw: &Path, data: &Path) {
         } else {
             total >= 3
                 && share >= 0.12
-                && (letters < 4 || near.best(word) < total.saturating_mul(120))
+                && (letters < 6
+                    || near.best(word) < total.saturating_mul(250)
+                        && near_sounds.best(&key) < total.saturating_mul(400))
         };
         if ok {
             right.insert(word.clone(), total);
@@ -497,6 +559,19 @@ fn nepali(raw: &Path, data: &Path) {
     let mut verbs: Vec<(String, Conjugation, u32)> = stems
         .into_iter()
         .filter(|(key, _)| forms.get(key).is_some_and(|&n| n >= 5))
+        // So short a beginning fits many words by chance.
+        .filter(|(key, _)| {
+            let short = [
+                (Conjugation::Vowel, "खा जा धु धो रु रो छु"),
+                (Conjugation::Middle, "दि लि"),
+                (Conjugation::Glide, "आ पा ला गा छा पि सि जि"),
+            ];
+            key.0.chars().count() > 2
+                || key.1 == Conjugation::Consonant && !key.0.ends_with(|c| matches!(c, 'ा'..='ौ'))
+                || short
+                    .iter()
+                    .any(|(kind, list)| *kind == key.1 && list.split(' ').any(|s| s == key.0))
+        })
         .map(|((stem, kind), total)| (stem, kind, total))
         .collect();
     verbs.sort();
@@ -566,7 +641,11 @@ fn thesaurus(raw: &Path, data: &Path) {
     let mut synsets: HashMap<String, Synset> = HashMap::new();
     for (file, part) in [("noun", 'n'), ("verb", 'v'), ("adj", 'a'), ("adv", 'r')] {
         let text = fs::read_to_string(folder.join(format!("data.{file}"))).expect("WordNet");
-        for line in text.lines().filter(|line| !line.starts_with(' ')) {
+        // The licence at the top begins each line with a space.
+        for line in text
+            .lines()
+            .filter(|line| !line.starts_with(' ') && !line.is_empty())
+        {
             let (fields, gloss) = line.split_once(" | ").expect("gloss");
             let fields: Vec<&str> = fields.split(' ').collect();
             let count = usize::from_str_radix(fields[3], 16).expect("count of words");
@@ -595,8 +674,8 @@ fn thesaurus(raw: &Path, data: &Path) {
             // Only what is meant, without the examples.
             let about = gloss.split("; \"").next().unwrap_or(gloss).trim();
             let mut about = about.to_owned();
-            if about.chars().count() > 90 {
-                let cut = about.char_indices().nth(90).map_or(about.len(), |c| c.0);
+            if about.chars().count() > 70 {
+                let cut = about.char_indices().nth(70).map_or(about.len(), |c| c.0);
                 let cut = about[..cut].rfind([';', ' ']).unwrap_or(cut);
                 about.truncate(cut);
                 about = about.trim_end_matches([';', ',', ' ']).to_owned() + "…";
@@ -648,7 +727,7 @@ fn thesaurus(raw: &Path, data: &Path) {
     keys.sort();
     for key in keys {
         let synset = &synsets[key];
-        if synset.words.iter().all(|w| used(w) < 4) {
+        if synset.words.iter().all(|w| used(w) < 7) {
             continue;
         }
         let own = offer(&synset.words, &[], 14);

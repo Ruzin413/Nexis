@@ -1723,11 +1723,9 @@ impl Shell {
                 this.close_list(window, cx);
             }))
             .child(content);
-        Some(
-            deferred(anchored().snap_to_window().child(frame))
-                .with_priority(2)
-                .into_any_element(),
-        )
+        let frame = deferred(anchored().snap_to_window().child(frame)).with_priority(2);
+        let below = div().absolute().left_0().top_full().child(frame);
+        Some(below.into_any_element())
     }
 
     fn list(&mut self, choices: Choices, cx: &mut Context<Self>) -> Stateful<Div> {

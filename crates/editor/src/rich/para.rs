@@ -15,7 +15,7 @@ use super::hyphens::Hyphens;
 use super::notes::{NOTE_GAP, NoteLines, fit_with_notes};
 use super::runs::{ObjectKind, Paint, twips};
 
-const EPS: f32 = 1e-3;
+pub(crate) const EPS: f32 = 1e-3;
 /// The height of what is left out of the page. Not nothing, so that places
 /// on the page still have an order.
 pub(crate) const UNSEEN: f32 = 0.05;
@@ -425,7 +425,7 @@ pub struct ParaLayout {
     pub(crate) hyphens: Option<Hyphens>,
     pub(crate) divided: Vec<usize>,
     /// Offsets right after a line break or page break.
-    forced: Vec<usize>,
+    pub(super) forced: Vec<usize>,
     /// Tabs filled with dots and the like.
     pub(crate) leaders: Vec<(usize, TabLeader)>,
     /// Extents of the paragraph mark, for empty lines.
@@ -456,7 +456,7 @@ pub struct ParaLayout {
 }
 
 /// The length of `text` without the white space at its end.
-pub(super) fn visible(text: &str) -> usize {
+pub(crate) fn visible(text: &str) -> usize {
     text.trim_end_matches(|c: char| c.is_whitespace() || c == HIDDEN)
         .len()
 }
@@ -721,7 +721,16 @@ impl ParaLayout {
     /// is a place to break it. If not, its first word is too wide.
     pub(crate) fn line_end(&mut self, text: &str, s: usize, avail: f32) -> (usize, bool) {
         let (end, whole) = self.word_end(text, s, avail);
-        if self.hyphens.is_none() || end >= text.len() || self.forced.contains(&end) {
+        if end >= text.len() || self.forced.binary_search(&end).is_ok() {
+            return (end, whole);
+        }
+        if whole {
+            let more = self.narrowed_end(text, s, end, avail);
+            if more > end {
+                return (more, true);
+            }
+        }
+        if self.hyphens.is_none() {
             return (end, whole);
         }
         let next = self.breaks[self.breaks.partition_point(|&b| b <= end)..].first();
@@ -857,7 +866,8 @@ impl ParaLayout {
         let visible_end = start + visible(&text[start..end]);
         let used = self.x(text, visible_end) - x0;
         let dash = self.dash_width(text, start, end);
-        let free = (avail - used - dash.unwrap_or(0.0)).max(0.0);
+        let over = avail - used - dash.unwrap_or(0.0);
+        let free = over.max(0.0);
         let ends_forced = self.forced.contains(&end) && end > start;
         let mut extra = 0.0;
         let mut spaces = Vec::new();
@@ -865,7 +875,11 @@ impl ParaLayout {
             Align::Center => free / 2.0,
             Align::Right => free,
             Align::Justify | Align::Distribute => {
-                let stretch = matches!(g.align, Align::Distribute) || (!last && !ends_forced);
+                // Below zero the line has taken a word that needs the room of
+                // its spaces.
+                let narrow = over < -EPS && g.align == Align::Justify;
+                let stretch =
+                    matches!(g.align, Align::Distribute) || (!last && !ends_forced) || narrow;
                 if stretch {
                     // What is before a tab stays at its place.
                     let tab = text[start..visible_end].rfind('\t').map_or(0, |i| i + 1);
@@ -876,7 +890,7 @@ impl ParaLayout {
                         .map(|(i, _)| from + i)
                         .collect();
                     if !spaces.is_empty() {
-                        extra = free / spaces.len() as f32;
+                        extra = if narrow { over } else { free } / spaces.len() as f32;
                     }
                 }
                 0.0

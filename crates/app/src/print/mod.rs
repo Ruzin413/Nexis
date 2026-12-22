@@ -6,4 +6,4 @@ mod pane;
 mod source;
 mod work;
 
-pub use pane::{Leaves, PrintPane, Subject};
+pub use pane::{Leaves, OfWorkbook, PrintPane, Subject};

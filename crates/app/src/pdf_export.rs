@@ -656,6 +656,26 @@ mod tests {
         assert!(sheets(Workbook::default(), &[0], "none", names()).is_err());
     }
 
+    /// Makes PDFs of the workbooks in the folder `NEXIS_PDF_SAMPLES`, to
+    /// compare them with those of Excel.
+    #[test]
+    #[ignore]
+    fn workbooks_of_a_folder_as_pdf() {
+        let Some(dir) = std::env::var_os("NEXIS_PDF_SAMPLES") else {
+            return;
+        };
+        for file in fs::read_dir(dir).unwrap() {
+            let path = file.unwrap().path();
+            if path.extension().is_none_or(|e| e != "xlsx") {
+                continue;
+            }
+            let (wb, _) = ed_xlsx::open(&fs::read(&path).unwrap()).unwrap();
+            let name = path.file_name().unwrap().to_string_lossy().into_owned();
+            let pdf = sheets(wb, &[0], &name, (name.clone(), String::new())).unwrap();
+            fs::write(path.with_extension("nexis.pdf"), pdf).unwrap();
+        }
+    }
+
     #[test]
     fn pictures_that_are_not_jpegs_are_decoded() {
         let bmp = bmp().bytes;

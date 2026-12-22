@@ -8,7 +8,10 @@ fn marked(text: &str) -> Vec<(ProblemKind, &str)> {
 
 fn marked_by<'a>(checker: &Checker, text: &'a str) -> Vec<(ProblemKind, &'a str)> {
     let problems = checker.check(text, &[]);
-    problems.into_iter().map(|p| (p.kind, &text[p.range])).collect()
+    problems
+        .into_iter()
+        .map(|p| (p.kind, &text[p.range]))
+        .collect()
 }
 
 fn quiet(text: &str) {
@@ -16,13 +19,18 @@ fn quiet(text: &str) {
 }
 
 fn spelling(text: &str) -> Vec<&str> {
-    let spelling = marked(text).into_iter().filter(|(kind, _)| kind.is_spelling());
+    let spelling = marked(text)
+        .into_iter()
+        .filter(|(kind, _)| kind.is_spelling());
     spelling.map(|(_, word)| word).collect()
 }
 
 fn fix(text: &str) -> String {
     let mut out = text.to_owned();
-    for Problem { range, suggestions, .. } in Checker::default().check(text, &[]).into_iter().rev() {
+    for Problem {
+        range, suggestions, ..
+    } in Checker::default().check(text, &[]).into_iter().rev()
+    {
         out.replace_range(range, &suggestions[0]);
     }
     out
@@ -30,11 +38,26 @@ fn fix(text: &str) -> String {
 
 #[test]
 fn slips_are_marked() {
-    assert_eq!(spelling("I beleive this is teh goverment."), ["beleive", "teh", "goverment"]);
-    assert_eq!(spelling("Teh Januray report was recieved."), ["Teh", "Januray", "recieved"]);
-    assert_eq!(spelling("we live in kathmandu, nepal"), ["kathmandu", "nepal"]);
+    assert_eq!(
+        spelling("I beleive this is teh goverment."),
+        ["beleive", "teh", "goverment"]
+    );
+    assert_eq!(
+        spelling("Teh Januray report was recieved."),
+        ["Teh", "Januray", "recieved"]
+    );
+    assert_eq!(
+        spelling("we live in kathmandu, nepal"),
+        ["kathmandu", "nepal"]
+    );
     assert_eq!(spelling("उनी बिध्यालय गए।"), ["बिध्यालय"]);
     assert_eq!(spelling("मन्त्रि र कर्मचारि"), ["मन्त्रि", "कर्मचारि"]);
+    assert_eq!(
+        spelling("उनीहरू घर गएका थिएनन र कााम गर्छन"),
+        ["थिएनन", "कााम", "गर्छन"]
+    );
+    // Slips that are words in some large list.
+    assert_eq!(spelling("I cant say wether it stops"), ["cant", "wether"]);
 }
 
 #[test]
@@ -52,6 +75,11 @@ fn what_is_right_stays_quiet() {
         "उनीहरू गइरहेका थिए, तर कसैले केही भनेनन्।",
         "मैले Facebook मा The Kathmandu Post पढें।",
         "The word नमस्ते means hello.",
+        "Ludwig van Beethoven, l’amour, c’est la vie, a wifi link, the http protocol, 5 oz. of tea.",
+        "Learnt amongst grey theatres; the Labour party and Lincoln Centre.",
+        "Several CDs, UTs and PhDs.",
+        "डिस्ने र मेट्रोप्लसको अश्वदल, अध्यक्षीय भाषण, राष्ट्रीय वर्गमाइल।",
+        "सोमवार ईरानी टोली शोमा आयो।",
         "",
         "   ",
         "…—!?",
@@ -72,21 +100,44 @@ fn joiners_and_split_signs_do_not_matter() {
 fn language_of_the_run_decides() {
     let checker = Checker::default();
     let text = "The colour of the center.";
-    let run = |language| [Run { range: 0..text.len(), language }];
+    let run = |language| {
+        [Run {
+            range: 0..text.len(),
+            language,
+        }]
+    };
     let words = |language| -> Vec<&str> {
-        checker.check(text, &run(language)).into_iter().map(|p| &text[p.range]).collect()
+        checker
+            .check(text, &run(language))
+            .into_iter()
+            .map(|p| &text[p.range])
+            .collect()
     };
     assert_eq!(words(RunLanguage::from_tag("en-US")), ["colour"]);
     assert_eq!(words(RunLanguage::from_tag("en-GB")), ["center"]);
     assert_eq!(words(RunLanguage::Auto), ["colour"]);
+    assert_eq!(
+        checker.check(text, &[])[0].message,
+        "“colour” is the UK spelling."
+    );
     assert_eq!(words(RunLanguage::from_tag("fr-FR")), Vec::<&str>::new());
-    let uk = checker.with_settings(Settings { english: Language::EnglishUk, ..Settings::default() });
+    let uk = checker.with_settings(Settings {
+        english: Language::EnglishUk,
+        ..Settings::default()
+    });
     assert_eq!(marked_by(&uk, text), [(ProblemKind::Spelling, "center")]);
 
     // A run in the middle.
     let text = "right wrogn mauvais wrogn";
-    let runs = [Run { range: 12..19, language: RunLanguage::Other }];
-    let found: Vec<_> = checker.check(text, &runs).into_iter().map(|p| p.range.start).collect();
+    let runs = [Run {
+        range: 12..19,
+        language: RunLanguage::Other,
+    }];
+    let found: Vec<_> = checker
+        .check(text, &runs)
+        .into_iter()
+        .map(|p| p.range.start)
+        .collect();
     assert_eq!(found, [6, 20]);
 }
 
@@ -108,10 +159,17 @@ fn the_likeliest_word_comes_first() {
         ("RECIEVE", "RECEIVE"),
         ("goverment's", "government's"),
     ] {
-        assert_eq!(checker.suggest(wrong, Language::EnglishUs)[0], right, "{wrong}");
+        assert_eq!(
+            checker.suggest(wrong, Language::EnglishUs)[0],
+            right,
+            "{wrong}"
+        );
     }
-    assert_eq!(checker.suggest("dont’", Language::EnglishUs)[0], "don't");
-    assert_eq!(checker.suggest("couldnt’ve", Language::EnglishUs)[0], "couldn’t’ve");
+    assert_eq!(checker.suggest("dont’", Language::EnglishUs)[0], "don’t");
+    assert_eq!(
+        checker.suggest("theyr’e", Language::EnglishUs)[0],
+        "they’re"
+    );
     for (wrong, right) in [
         ("बिध्यालय", "विद्यालय"),
         ("मन्त्रि", "मन्त्री"),
@@ -121,7 +179,11 @@ fn the_likeliest_word_comes_first() {
         ("राष्ट्रपती", "राष्ट्रपति"),
         ("शिक्छा", "शिक्षा"),
     ] {
-        assert_eq!(checker.suggest(wrong, Language::Nepali)[0], right, "{wrong}");
+        assert_eq!(
+            checker.suggest(wrong, Language::Nepali)[0],
+            right,
+            "{wrong}"
+        );
     }
     assert!(checker.suggest("", Language::EnglishUs).is_empty());
     assert!(checker.suggest("", Language::Nepali).is_empty());
@@ -144,7 +206,10 @@ fn own_words_are_right() {
 fn widespread_nepali_spellings_are_an_option() {
     let text = "घरहरुको रुप";
     quiet(text);
-    let settings = Settings { strict_nepali: true, ..Settings::default() };
+    let settings = Settings {
+        strict_nepali: true,
+        ..Settings::default()
+    };
     let strict = Checker::new(settings);
     assert_eq!(marked_by(&strict, text).len(), 2);
     assert_eq!(strict.suggest("घरहरुको", Language::Nepali)[0], "घरहरूको");
@@ -156,16 +221,28 @@ fn widespread_nepali_spellings_are_an_option() {
 fn grammar_is_put_right() {
     for (wrong, right) in [
         ("This is the the end.", "This is the end."),
-        ("He ate a apple and an banana.", "He ate an apple and a banana."),
-        ("It took an hour, a university and an unusual day.", "It took an hour, a university and an unusual day."),
+        (
+            "He ate a apple and an banana.",
+            "He ate an apple and a banana.",
+        ),
+        (
+            "It took an hour, a university and an unusual day.",
+            "It took an hour, a university and an unusual day.",
+        ),
         ("We came , we saw.", "We came, we saw."),
         ("There are  two spaces.", "There are two spaces."),
         ("One,two and three.", "One, two and three."),
         ("It works. then it stops.", "It works. Then it stops."),
         ("You could of asked.", "You could have asked."),
-        ("Its a good day and the dog has it's own bed.", "It's a good day and the dog has its own bed."),
+        (
+            "Its a good day and the dog has it's own bed.",
+            "It's a good day and the dog has its own bed.",
+        ),
         ("It’s because its not here.", "It’s because it's not here."),
-        ("More then one of them, rather then none.", "More than one of them, rather than none."),
+        (
+            "More then one of them, rather then none.",
+            "More than one of them, rather than none.",
+        ),
         ("काम भयो र र घर गए।", "काम भयो र घर गए।"),
         ("राम , सीता र हरि", "राम, सीता र हरि"),
     ] {
@@ -196,11 +273,27 @@ fn checks_can_be_switched_off() {
     let text = "Teh teh , a apple";
     for kind in ProblemKind::ALL {
         let off = vec![kind];
-        let checker = Checker::new(Settings { off, ..Settings::default() });
-        assert!(marked_by(&checker, text).iter().all(|(found, _)| *found != kind));
+        let checker = Checker::new(Settings {
+            off,
+            ..Settings::default()
+        });
+        assert!(
+            marked_by(&checker, text)
+                .iter()
+                .all(|(found, _)| *found != kind)
+        );
     }
     let off = ProblemKind::ALL.to_vec();
-    assert_eq!(marked_by(&Checker::new(Settings { off, ..Settings::default() }), text), []);
+    assert_eq!(
+        marked_by(
+            &Checker::new(Settings {
+                off,
+                ..Settings::default()
+            }),
+            text
+        ),
+        []
+    );
 }
 
 #[test]

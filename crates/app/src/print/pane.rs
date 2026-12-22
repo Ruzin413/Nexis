@@ -11,14 +11,14 @@ use ed_model::sheet::{CellRange, Paper as SheetPaper, Workbook};
 use ed_model::slides::Presentation;
 use ed_pdf_read::Document;
 use ed_print::{Abilities, Settings, Sides};
-use ed_ui::Prompt;
 use ed_ui::controls::{check, choice, field, icon_button, label, muted, small_button};
 use ed_ui::icons::icon;
+use ed_ui::prompt::Prompt;
 use ed_ui::theme::{self, rgb};
 use gpui::{
     AnyElement, App, Bounds, ClickEvent, Context, Div, Entity, EventEmitter, FocusHandle,
-    Focusable, KeyDownEvent, Pixels, Render, RenderImage, ScrollWheelEvent, SharedString,
-    Subscription, Task, Window, anchored, canvas, deferred, div, img, prelude::*, px,
+    Focusable, KeyDownEvent, Pixels, Render, RenderImage, ScrollEvent, SharedString, Subscription,
+    Task, Window, anchored, canvas, deferred, div, img, prelude::*, px,
 };
 
 use super::layout::{Choices, Side, Size, Slides, Which, number, pages_typed, sides};
@@ -1050,8 +1050,8 @@ impl PrintPane {
         let mut row = div().flex().flex_wrap().gap_1();
         for (i, (text, to)) in [
             ("Automatic", None),
-            ("Upright", Some(false)),
-            ("Sideways", Some(true)),
+            ("Portrait", Some(false)),
+            ("Landscape", Some(true)),
         ]
         .into_iter()
         .enumerate()
@@ -1206,16 +1206,14 @@ impl PrintPane {
                             .size_full()
                             .flex()
                             .when(!self.zoomed, |d| {
-                                d.items_center()
-                                    .justify_center()
-                                    .on_scroll_wheel(cx.listener(
-                                        |this, e: &ScrollWheelEvent, window, cx| {
-                                            let by = e.delta.pixel_delta(window.line_height()).y;
-                                            if by != px(0.) {
-                                                this.step(if by < px(0.) { 1 } else { -1 }, cx);
-                                            }
-                                        },
-                                    ))
+                                d.items_center().justify_center().on_scroll(cx.listener(
+                                    |this, e: &ScrollEvent, window, cx| {
+                                        let by = e.delta.pixel_delta(window.line_height()).y;
+                                        if by != px(0.) {
+                                            this.step(if by < px(0.) { 1 } else { -1 }, cx);
+                                        }
+                                    },
+                                ))
                             })
                             .when(self.zoomed, |d| d.overflow_scroll())
                             .children(paper.filter(|_| note.is_none()))

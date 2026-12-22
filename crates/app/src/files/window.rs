@@ -39,6 +39,7 @@ use crate::view::DocumentView;
 
 mod compare;
 mod info;
+mod print;
 
 /// The name of a workbook that was never saved.
 const UNTITLED: &str = "Book1";
@@ -103,6 +104,7 @@ pub struct Files {
     document: Entity<DocumentView>,
     slides: Entity<SlidesView>,
     pdf: Entity<PdfView>,
+    print: Entity<crate::print::PrintPane>,
     assistant: Entity<Assistant>,
     link: SheetFile,
     word: WordFile,
@@ -158,7 +160,9 @@ impl Files {
             Err(_) => Default::default(),
         };
         let settings = shell.read(cx).settings();
+        let (print, print_leaves) = print::pane(&shell, window, cx);
         let subscriptions = vec![
+            print_leaves,
             cx.subscribe_in(&settings, window, |this, _, event, window, cx| {
                 this.on_settings(event, window, cx)
             }),
@@ -237,6 +241,7 @@ impl Files {
             document,
             slides,
             pdf,
+            print,
             assistant,
             link,
             word: WordFile::new(),
@@ -490,6 +495,7 @@ impl Files {
     /// are saved or undone.
     fn tick(&mut self, cx: &mut Context<Self>) {
         self.keep_habits(cx);
+        self.tidy_print(cx);
         while let Ok(problem) = self.autosaver.problems.try_recv() {
             self.shell
                 .update(cx, |s, cx| s.set_notice(Some(problem.into()), cx));
@@ -787,7 +793,8 @@ async fn run(this: &WeakEntity<Files>, command: FileCommand, cx: &mut AsyncWindo
         FileCommand::OpenVersion { id, copy } => info::open_version(this, id, copy, cx).await,
         FileCommand::NewFrom => info::new_from(this, cx).await,
         FileCommand::ShowInFolder(path) => cx.update(|_, cx| cx.reveal_path(&path)).ok(),
-        FileCommand::RemoveRecent(_) | FileCommand::ShowPrint => Some(()),
+        FileCommand::ShowPrint => this.update(cx, |this, cx| this.show_print(cx)).ok(),
+        FileCommand::RemoveRecent(_) => Some(()),
     };
 }
 

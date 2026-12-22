@@ -90,8 +90,9 @@ fn a_sheet_can_be_printed_with_another_paper_and_only_in_part() {
         scaling: Scaling::OnePage,
     };
     let pages = Pages::new(sheets(vec![0], None, landscape)).unwrap();
-    // A3 on its side, 420 by 297 mm, all on one page.
-    assert_eq!(pages.sizes().len(), 1);
+    // A3 on its side, 420 by 297 mm. The sheet prints two areas, each on
+    // pages of its own, and its comment at the end.
+    assert_eq!(pages.sizes().len(), 3);
     let (w, h) = pages.sizes()[0];
     assert!((w - 1190.6).abs() < 0.1 && (h - 841.9).abs() < 0.1);
 
@@ -102,7 +103,8 @@ fn a_sheet_can_be_printed_with_another_paper_and_only_in_part() {
         right: 0,
     };
     let pages = Pages::new(sheets(vec![0], Some(one), Change::default())).unwrap();
-    assert_eq!(pages.sizes().len(), 1);
+    // The cells and the comment.
+    assert_eq!(pages.sizes().len(), 2);
 }
 
 #[test]
@@ -149,5 +151,93 @@ fn notes_break_into_lines_that_fit() {
         };
         assert_eq!(origin.x, 10.0);
         assert!(glyphs.iter().all(|g| g.x <= 120.0));
+    }
+}
+
+/// Through "Microsoft Print to PDF" into a file: what arrives on paper is
+/// what the preview shows. Never uses another printer.
+#[cfg(windows)]
+#[test]
+fn what_is_printed_is_what_the_preview_shows() {
+    use super::super::work::{Watch, Worker, lying};
+    use std::sync::atomic::Ordering;
+
+    const TO_PDF: &str = "Microsoft Print to PDF";
+    if !ed_print::printers().iter().any(|p| p == TO_PDF) {
+        return;
+    }
+    let able = ed_print::abilities(TO_PDF).unwrap();
+    let choices = Choices {
+        papers: able
+            .papers
+            .iter()
+            .map(|p| (p.code, p.width, p.height))
+            .collect(),
+        usual: able.paper,
+        ..Choices::default()
+    };
+    let mut pages = Pages::new(word()).unwrap();
+    let mut order = sides(&choices, pages.sizes(), 0).unwrap();
+    order.truncate(2);
+    assert!(order.iter().all(|s| s.sheet.code != 0), "{order:?}");
+
+    let file = std::env::temp_dir().join(format!("nexis-pages-{}.pdf", std::process::id()));
+    let settings = ed_print::Settings {
+        printer: TO_PDF.into(),
+        title: "Nexis test".into(),
+        copies: 1,
+        output: Some(file.clone()),
+        ..Default::default()
+    };
+    let worker = Worker::start();
+    worker.load(word()).recv().unwrap().unwrap();
+    let watch = Arc::new(Watch::default());
+    let done = worker.print(order.clone(), settings, 1, watch.clone());
+    done.recv().unwrap().unwrap();
+    assert_eq!(watch.done.load(Ordering::Relaxed), order.len());
+
+    // The spooler writes the file a little later.
+    let mut printed = None;
+    for _ in 0..200 {
+        let bytes = fs::read(&file).unwrap_or_default();
+        if bytes.windows(5).rev().take(64).any(|w| w == b"%%EOF") {
+            printed = Some(bytes);
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    if let Some(dir) = std::env::var_os("NEXIS_PDF_SAMPLES") {
+        let _ = fs::copy(&file, PathBuf::from(dir).join("printed.pdf"));
+    }
+    let _ = fs::remove_file(&file);
+    let document = Document::open(printed.expect("nothing was printed")).unwrap();
+    assert_eq!(document.page_count(), order.len());
+    let mut paper = Pages::new(Source::Pdf(Arc::new(document))).unwrap();
+    let on_paper = sides(&Choices::default(), paper.sizes(), 0).unwrap();
+    for (ours, theirs) in order.iter().zip(&on_paper) {
+        let (w, h) = lying(ours);
+        let (tw, th) = lying(theirs);
+        assert!((w - tw).abs() < 2.0 && (h - th).abs() < 2.0);
+        // At the 600 dots to an inch it was sent in, across the ends of
+        // two bands.
+        let scale = 600.0 / 72.0;
+        let area = part(1000, 600, (w * scale) as usize);
+        let a = pages.draw(ours, (scale, scale), area).pixels;
+        let b = paper.draw(theirs, (scale, scale), area).pixels;
+        // The darkness of parts of 20 by 20 dots agrees.
+        let dark = |pixels: &[[u8; 4]], x: usize, y: usize| -> f32 {
+            let rows = (y * 20..y * 20 + 20).flat_map(|r| &pixels[r * area.width + x * 20..][..20]);
+            rows.map(|p| 255.0 - f32::from(p[1])).sum::<f32>() / 400.0
+        };
+        let mut ink = 0.0;
+        let mut off = 0.0;
+        for y in 0..area.height / 20 {
+            for x in 0..area.width / 20 {
+                let (a, b) = (dark(&a, x, y), dark(&b, x, y));
+                ink += a;
+                off += (a - b).abs();
+            }
+        }
+        assert!(ink > 0.0 && off < ink * 0.05, "ink {ink}, off by {off}");
     }
 }

@@ -35,7 +35,8 @@ struct BitmapInfo {
     bits: u16,
     compression: u32,
     image: u32,
-    per_meter: (i32, i32),
+    across_per_meter: i32,
+    down_per_meter: i32,
     used: u32,
     important: u32,
     colors: u32,
@@ -282,8 +283,8 @@ pub fn abilities(printer: &str) -> Result<Abilities, Error> {
     let names = p.list(16, 64);
     let papers = codes
         .iter()
-        .zip(sizes.chunks_exact(4))
-        .zip(names.chunks_exact(64))
+        .zip(sizes.as_chunks::<4>().0)
+        .zip(names.as_chunks::<64>().0)
         .map(|((&code, size), name)| {
             let points = |low: u16, high: u16| {
                 (u32::from(low) | u32::from(high) << 16) as f32 / 254.0 * 72.0
@@ -407,7 +408,8 @@ impl Job {
             bits: 32,
             compression: 0,
             image: 0,
-            per_meter: (0, 0),
+            across_per_meter: 0,
+            down_per_meter: 0,
             used: 0,
             important: 0,
             colors: 0,

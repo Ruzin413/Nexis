@@ -280,7 +280,7 @@ impl<S: Shaper> Core<S> {
         let (first, item) = start(self, pages.page_of(end(self) - 1e-6));
         let last = first + pages.cols - 1;
         let full = pages.page_bottom(first) - pages.text_top(first);
-        let mut fits = |c: &mut Self, height: f64| {
+        let fits = |c: &mut Self, height: f64| {
             c.parts[k].sheet.pages.limit = Some((first, height));
             c.sheets_rev += 1;
             c.ensure_items(item, to);

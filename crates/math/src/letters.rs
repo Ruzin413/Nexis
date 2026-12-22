@@ -1,7 +1,7 @@
 //! Letters in the styles of mathematics, and what kind of sign each is.
 
 use crate::symbols::{closing, is_closing, is_nary};
-use crate::tree::{Look, Script, Style};
+use crate::tree::Look;
 
 /// The character that shows `c` in this look: letters that lean, bold ones
 /// and the like have places of their own.
@@ -208,6 +208,7 @@ pub fn space(left: Class, right: Class) -> (f32, bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tree::{Script, Style};
 
     #[test]
     fn letters_get_their_style() {

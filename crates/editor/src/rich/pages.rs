@@ -22,6 +22,9 @@ use super::para::{Foot, Pages, ParaLayout};
 use super::runs::twips;
 use crate::fenwick::Fenwick;
 
+/// Between the margins there is always this much room.
+const LEAST_ROOM: f32 = 24.0;
+
 /// Laid out headers kept, to scroll without laying them out again.
 const HEADERS_KEPT: usize = 24;
 
@@ -468,9 +471,14 @@ impl<S: Shaper> Core<S> {
         widest: f32,
     ) -> Part {
         let (w, h) = (twips(p.width), twips(p.height).max(48.0));
-        let left = twips(p.left + p.gutter).min(w / 3.0);
-        let right = twips(p.right).min(w / 3.0);
-        let column = (w - left - right).max(48.0);
+        let sides = |k: f32| (twips(p.left + p.gutter) * k, twips(p.right) * k);
+        let (left, right) = sides(1.0);
+        // Margins that leave no room for text get smaller.
+        let (left, right) = match w - left - right < LEAST_ROOM && left + right > 0.0 {
+            true => sides((w - LEAST_ROOM).max(0.0) / (left + right)),
+            false => (left, right),
+        };
+        let column = (w - left - right).max(LEAST_ROOM);
         let paper = w.max(96.0);
         let x = (widest - paper) / 2.0;
         let offsets = [twips(p.header), twips(p.footer)].map(|o| o.min(h / 3.0) as f64);

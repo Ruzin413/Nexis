@@ -25,6 +25,7 @@ mod format;
 #[cfg(test)]
 mod header_tests;
 mod headers;
+mod home;
 mod hyphens;
 #[cfg(test)]
 mod hyphens_tests;
@@ -42,6 +43,7 @@ mod look;
 mod markup;
 #[cfg(test)]
 mod markup_tests;
+mod narrow;
 #[cfg(test)]
 mod nepali_tests;
 #[cfg(test)]
@@ -68,6 +70,7 @@ mod review_list;
 mod review_protect;
 #[cfg(test)]
 mod review_tests;
+mod ruler;
 mod runs;
 mod setup;
 #[cfg(test)]
@@ -75,6 +78,7 @@ mod speed_tests;
 #[cfg(test)]
 mod style_tests;
 mod styles;
+mod symbols;
 #[cfg(test)]
 mod tab_tests;
 mod table;
@@ -86,6 +90,8 @@ mod table_tests;
 mod tests;
 mod tools;
 mod trial;
+mod underline;
+mod word_marks;
 
 use std::ops::Range;
 
@@ -105,6 +111,7 @@ pub use chapters::chapter_end;
 pub use find::{FindOptions, FindState};
 pub use format::{CharState, Clip, ParaState, StyleChoice};
 pub use headers::{HeaderLook, NumberLook, NumberPlace};
+pub use home::SortBy;
 pub use hyphens::Divide;
 pub use lists::{BULLETS, Counting, ListChoice, ListState, MULTILEVELS, NUMBERINGS};
 pub use look::VAlign;
@@ -116,11 +123,14 @@ pub use refs::RefKind;
 pub use review::{CommentCard, CommentText, Markup, ShowChanges, author_color, change_label};
 pub use review_access::{AccessFinding, AccessKind};
 pub use review_list::{ReviewEntry, ReviewWhat};
+pub use ruler::{Ruler, RulerMark};
 pub use setup::SetupScope;
 pub use styles::StyleLook;
 pub use table_design::{TableDesign, TablePart};
 pub use table_edit::{BorderPen, CellBorders, ColumnLine, TableState};
 pub use tools::{Brush, Counts, LinkState, link_address};
+pub use underline::UnderlineLook;
+pub use word_marks::WordMark;
 
 /// Paragraph layout and run styles, shared with the slide editor: shaping
 /// by runs, wrapping, alignment, list labels, cursor stops and hit tests.

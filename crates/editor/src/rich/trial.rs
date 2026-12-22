@@ -1,6 +1,7 @@
 //! Showing what a change would look like before it is chosen: the mouse on an
 //! entry of a list, or a dialog that is open.
 
+use ed_model::doc::CharFormat;
 use ed_model::history::History;
 use ed_text::Shaper;
 
@@ -13,6 +14,7 @@ pub(super) struct Trial<S: Shaper> {
     /// so undo and redo never see them.
     history: History<Core<S>>,
     sel: Selection,
+    pending: Option<CharFormat>,
 }
 
 impl<S: Shaper> DocEditor<S> {
@@ -24,6 +26,7 @@ impl<S: Shaper> DocEditor<S> {
         self.trial = Some(Trial {
             history,
             sel: self.core.sel,
+            pending: self.core.pending.clone(),
         });
         f(self);
     }
@@ -41,6 +44,7 @@ impl<S: Shaper> DocEditor<S> {
         self.changes += u64::from(undone);
         self.history = trial.history;
         self.core.sel = trial.sel;
+        self.core.pending = trial.pending;
         true
     }
 

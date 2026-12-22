@@ -67,6 +67,8 @@ pub enum Paint {
     Line,
     /// Text without a shape.
     Bare,
+    /// The same on a strong shape, in the colour that shows there.
+    Over,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -681,12 +683,12 @@ impl Drawing<'_> {
     /// How large boxes of 5 by 3 around a circle can be with `room` of their
     /// width between them.
     fn box_around(&self, count: usize, room: f32) -> (f32, f32) {
-        let side = self.frame.w.min(self.frame.h * 1.2);
+        let side = self.frame.w.min(self.frame.h);
         let half = std::f32::consts::PI / count.max(2) as f32;
         // The way between two neighbours is 2 r sin(half).
         let reach = 2.0 * half.sin();
         let w = side * reach / 2.0 / (1.0 + room + 0.3 * reach);
-        let w = w.min(side * 0.36);
+        let w = w.min(side * 0.4);
         (w, w * 0.6)
     }
 
@@ -699,9 +701,17 @@ impl Drawing<'_> {
         let r = ((f.w - w) / 2.0).min((f.h - h) / 2.0).max(0.0);
         if count > 1 {
             let step = 360.0 / count as f32;
-            for (_, _, angle) in &places {
+            for (px, py, angle) in &places {
                 let (ax, ay) = turned(x, y, r, angle + step / 2.0);
-                self.arrow(ax, ay, w * 0.28, w * 0.28, angle + step / 2.0 + 90.0);
+                // Never larger than the room to the boxes beside it.
+                let next = turned(x, y, r, angle + step);
+                let room = [(*px, *py), next].map(|(bx, by)| {
+                    let dx = ((ax - bx).abs() - w / 2.0).max(0.0);
+                    let dy = ((ay - by).abs() - h / 2.0).max(0.0);
+                    dx.hypot(dy)
+                });
+                let size = (room[0].min(room[1]) * 1.6).min(w * 0.28);
+                self.arrow(ax, ay, size, size, angle + step / 2.0 + 90.0);
             }
         }
         for ((i, b), (px, py, _)) in tops.iter().enumerate().zip(places) {
@@ -755,7 +765,7 @@ impl Drawing<'_> {
                 -90.0 + step * (i as f32 + 0.5),
             );
             let s = self.whole("rect", Rect::new(px - w / 2.0, py - h / 2.0, w, h), b, i);
-            s.paint = Paint::Bare;
+            s.paint = Paint::Over;
         }
     }
 
@@ -903,15 +913,10 @@ impl Drawing<'_> {
         let (x, y) = (f.x + side / 2.0, f.y + f.h / 2.0);
         for i in (0..count).rev() {
             let d = side * (i + 1) as f32 / count as f32;
-            let paint = if (count - i) % 2 == 1 {
-                Paint::Strong
-            } else {
-                Paint::Framed
-            };
             self.put(
                 "ellipse",
                 Rect::new(x - d / 2.0, y - d / 2.0, d, d),
-                paint,
+                Paint::Strong,
                 i,
             );
         }
@@ -920,8 +925,11 @@ impl Drawing<'_> {
         let (h, step) = Self::parts(side, count, 0.1);
         for (i, b) in tops.iter().enumerate() {
             let top = y - side / 2.0 + step * i as f32;
+            // The lines leave at angles in the order of the names, so that
+            // none crosses another.
             let radius = side * (i as f32 + 0.5) / count as f32 / 2.0;
-            self.line((x, y - radius), (left, top + h / 2.0));
+            let spread = 120.0 * ((i as f32 + 0.5) / count as f32 - 0.5);
+            self.line(turned(x, y, radius, spread), (left, top + h / 2.0));
             let s = self.whole("rect", Rect::new(left, top, f.x + f.w - left, h), b, i);
             s.paint = Paint::Bare;
         }

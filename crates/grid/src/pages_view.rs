@@ -138,7 +138,7 @@ impl Book {
         if to > from && to <= last {
             // As many pages before the break as there were, at the largest
             // scale that allows it.
-            let mut fits = |scale: u16| {
+            let fits = |scale: u16| {
                 let page = PageSetup {
                     scale,
                     ..page.clone()

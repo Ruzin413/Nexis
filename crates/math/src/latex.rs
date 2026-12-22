@@ -243,7 +243,7 @@ impl Parser {
         }
         if let Some(op) = one_sign(&base).filter(|c| is_nary(*c)) {
             let limits = limits.unwrap_or(!crate::omml::is_integral(op));
-            let body = self.body(ends);
+            let body = self.body(ends, false);
             return vec![
                 Kind::Nary {
                     op,
@@ -284,7 +284,7 @@ impl Parser {
                     .into(),
                 ];
             }
-            let body = self.body(ends);
+            let body = self.body(ends, true);
             return vec![Kind::Function { name: named, body }.into()];
         }
         if let [
@@ -318,8 +318,9 @@ impl Parser {
         base
     }
 
-    /// What a sum or a function is of: up to the next plus or relation.
-    fn body(&mut self, ends: &[Word]) -> Row {
+    /// What a sum or a function is of: up to the next plus or relation, or for
+    /// a function to the next one.
+    fn body(&mut self, ends: &[Word], of_function: bool) -> Row {
         let mut out = Vec::new();
         self.skip();
         while !self.is_at(ends) {
@@ -331,8 +332,9 @@ impl Parser {
                     matches!(
                         n.as_str(),
                         "\\" | "right" | "over" | "middle" | "," | "quad" | "qquad"
-                    ) || symbol(n).is_some_and(|c| is_operator(c) && !matches!(c, '×' | '⋅'))
-                        && !out.is_empty()
+                    ) || of_function && !out.is_empty() && is_function(n)
+                        || symbol(n).is_some_and(|c| is_operator(c) && !matches!(c, '×' | '⋅'))
+                            && !out.is_empty()
                 }
                 _ => false,
             };
@@ -486,6 +488,25 @@ impl Parser {
                     Some(')'),
                     vec![fraction(FractionLine::None, num, den)],
                 )]
+            }
+            "genfrac" => {
+                let sides = [self.argument(), self.argument()];
+                let [open, close] = sides.map(|r| one_sign(&r));
+                let rule = self.argument();
+                self.argument();
+                let is_bare = matches!(rule.first().and_then(Node::as_text), Some(t) if t.text.starts_with('0'));
+                let line = if is_bare {
+                    FractionLine::None
+                } else {
+                    FractionLine::Bar
+                };
+                let (num, den) = (self.argument(), self.argument());
+                let made = fraction(line, num, den);
+                vec![if open.or(close).is_some() {
+                    fenced(open, close, vec![made])
+                } else {
+                    made
+                }]
             }
             "sqrt" => {
                 self.skip();
@@ -847,6 +868,49 @@ fn write_bracket(out: &mut String, side: &str, c: Option<char>) {
     }
 }
 
+/// In braces where a sign in it would end it.
+fn write_body(out: &mut String, body: &Row) {
+    let ends = |n: &Node| matches!(n.as_text(), Some(t) if !t.look.words && t.text.chars().any(is_operator));
+    if body.iter().any(ends) {
+        group(out, body);
+    } else {
+        write_row(out, body);
+    }
+}
+
+/// The name of a function with what stands at it.
+fn write_name(out: &mut String, name: &Row) {
+    match name.as_slice() {
+        [n] => match &n.kind {
+            Kind::Text(t) if is_function(&t.text) => {
+                out.push('\\');
+                out.push_str(&t.text);
+                out.push(' ');
+            }
+            Kind::Text(t) if !t.look.words => {
+                out.push_str("\\operatorname{");
+                t.text.chars().for_each(|c| write_sign(out, c));
+                out.push('}');
+            }
+            Kind::Script { base, sub, sup } => {
+                write_name(out, base);
+                write_scripts(out, sub.as_ref(), sup.as_ref());
+            }
+            Kind::Limit {
+                upper: false,
+                base,
+                limit,
+            } if matches!(base.as_slice(), [n] if n.as_text().is_some_and(|t| has_limits(&t.text))) =>
+            {
+                write_name(out, base);
+                write_scripts(out, Some(limit), None);
+            }
+            _ => write_row(out, name),
+        },
+        _ => write_row(out, name),
+    }
+}
+
 fn write_node(out: &mut String, n: &Node) {
     let command = |out: &mut String, name: &str, row: &Row| {
         out.push('\\');
@@ -936,7 +1000,7 @@ fn write_node(out: &mut String, n: &Node) {
                 out.push_str(if *limits { "\\limits" } else { "\\nolimits" });
             }
             write_scripts(out, sub.as_ref(), sup.as_ref());
-            write_row(out, body);
+            write_body(out, body);
         }
         Kind::Fenced {
             open,
@@ -955,8 +1019,8 @@ fn write_node(out: &mut String, n: &Node) {
             write_bracket(out, "\\right", *close);
         }
         Kind::Function { name, body } => {
-            write_row(out, name);
-            write_row(out, body);
+            write_name(out, name);
+            write_body(out, body);
         }
         Kind::Limit { upper, base, limit } => {
             let is_brace = matches!(

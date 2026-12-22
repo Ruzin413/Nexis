@@ -215,7 +215,10 @@ impl Parser {
         while let Some(c) = self.peek() {
             if ends.contains(&c)
                 || is_closing(c)
-                || matches!(c, '/' | '¦' | '⁄' | '∕' | '⒞' | '┤' | '&' | '@' | '▒')
+                || matches!(
+                    c,
+                    '/' | '¦' | '⁄' | '∕' | '⒞' | '┤' | '&' | '@' | '▒' | '\u{2061}'
+                )
             {
                 break;
             }
@@ -268,6 +271,7 @@ impl Parser {
         {
             let base = self.atom(ends);
             if !base.is_empty() {
+                let base = bare_group(base);
                 let (sub, sup) = (sub.unwrap_or_default(), sup.unwrap_or_default());
                 return vec![Kind::Before { sub, sup, base }.into()];
             }
@@ -294,8 +298,21 @@ impl Parser {
     }
 
     fn script(&mut self, inside: Inside, ends: &[char]) -> Row {
-        // A sign alone can be a script: x^∗, x^+.
-        let row = self.deeper(|p| p.operand(inside, ends));
+        // A sign alone can be a script: x^∗, x^+. One before a letter belongs
+        // to it: e^-x.
+        let starts = self
+            .text
+            .get(self.at + 1)
+            .is_some_and(|c| c.is_alphanumeric());
+        let before = self
+            .peek()
+            .filter(|c| starts && matches!(c, '+' | '-' | '−' | '±' | '∓'));
+        self.at += usize::from(before.is_some());
+        let mut row = self.deeper(|p| p.operand(inside, ends));
+        if let Some(c) = before {
+            row.insert(0, sign(c));
+            tidy(&mut row);
+        }
         if row.is_empty() && self.peek() == Some(' ') {
             self.at += 1;
         }
@@ -310,8 +327,22 @@ impl Parser {
             .map(str::to_string);
         let mut limits = None;
         let (mut sub, mut sup) = (None, None);
+        let mut limit_below = None;
         loop {
             match self.peek() {
+                // Small figures of their own: x₁².
+                Some(c) if sub.is_none() && small_sign(c).is_some_and(|s| !s.1) => {
+                    sub = Some(self.small(false));
+                    if sup.is_none() && self.eat('^') {
+                        sup = Some(bare(self.script(Inside::Sup, ends)));
+                    }
+                }
+                Some(c) if sup.is_none() && small_sign(c).is_some_and(|s| s.1) => {
+                    sup = Some(self.small(true));
+                    if sub.is_none() && self.eat('_') {
+                        sub = Some(bare(self.script(Inside::Sub, ends)));
+                    }
+                }
                 Some('_' | '^') if sub.is_none() && sup.is_none() => {
                     let from = self.at;
                     (sub, sup) = self.both(inside, ends);
@@ -322,7 +353,9 @@ impl Parser {
                 Some(c @ ('┬' | '┴')) => {
                     self.at += 1;
                     let limit = bare(self.script(Inside::Nothing, ends));
-                    if nary.is_some() {
+                    if name.is_some() && c == '┬' {
+                        limit_below = Some(limit);
+                    } else if nary.is_some() {
                         limits = Some(true);
                         if c == '┬' {
                             sub = Some(limit)
@@ -390,8 +423,10 @@ impl Parser {
                 })
                 .into(),
             ];
-            if has_limits(&name) && sub.is_some() {
-                let limit = sub.take().unwrap_or_default();
+            if limit_below.is_none() && has_limits(&name) {
+                limit_below = sub.take();
+            }
+            if let Some(limit) = limit_below {
                 named = vec![
                     Kind::Limit {
                         upper: false,
@@ -418,9 +453,22 @@ impl Parser {
             return vec![Kind::Function { name: named, body }.into()];
         }
         if sub.is_some() || sup.is_some() {
+            let base = bare_group(base);
             return vec![Kind::Script { base, sub, sup }.into()];
         }
         base
+    }
+
+    /// Raised or lowered figures as text.
+    fn small(&mut self, is_raised: bool) -> Row {
+        let mut text = String::new();
+        while let Some((c, raised)) = self.peek().and_then(small_sign)
+            && raised == is_raised
+        {
+            text.push(c);
+            self.at += 1;
+        }
+        vec![Node::text(text)]
     }
 
     /// One letter, a number, a name of a function, a bracket or a sign that
@@ -648,7 +696,7 @@ impl Parser {
                 let next = self.text.get(from + name.len());
                 let is_applied = matches!(
                     next,
-                    Some(' ' | '(' | '_' | '^' | '\u{2061}' | '⁡' | '┬' | '├' | '[' | '|' | '√')
+                    Some(' ' | '(' | '_' | '^' | '\u{2061}' | '┬' | '├' | '[' | '|' | '√')
                 );
                 let starts = from == 0 || !self.text[from - 1].is_ascii_alphabetic();
                 if starts && is_applied && is_function(&name) {
@@ -659,16 +707,13 @@ impl Parser {
             }
             _ => {
                 // Marks of Devanagari and others stay with their letter.
+                let has_marks = ('\u{900}'..'\u{2000}').contains(&c);
                 while let Some(n) = self.peek() {
-                    let is_word = !n.is_ascii()
-                        && n.is_alphabetic()
-                        && !c.is_ascii()
-                        && c.is_alphabetic()
-                        && c >= '\u{900}'
-                        && c < '\u{2000}';
+                    let is_word =
+                        !n.is_ascii() && n.is_alphabetic() && c.is_alphabetic() && has_marks;
                     let is_mark =
                         ('\u{900}'..'\u{E00}').contains(&n) || matches!(n, '\u{200C}' | '\u{200D}');
-                    if !(is_word || is_mark && c >= '\u{900}' && c < '\u{2000}') {
+                    if !(is_word || is_mark && has_marks) {
                         break;
                     }
                     self.at += 1;
@@ -778,17 +823,29 @@ pub(crate) fn fenced(open: Option<char>, close: Option<char>, row: Row) -> Node 
     .into()
 }
 
+/// The sign of which this is the small form, and whether it is raised.
+fn small_sign(c: char) -> Option<(char, bool)> {
+    const RAISED: &str = "⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻⁼⁽⁾ⁿⁱ";
+    const LOWERED: &str = "₀₁₂₃₄₅₆₇₈₉₊₋₌₍₎ₙᵢ";
+    [(RAISED, true), (LOWERED, false)]
+        .into_iter()
+        .find_map(|(small, is_raised)| {
+            let at = small.chars().position(|s| s == c)?;
+            Some(("0123456789+-=()ni".chars().nth(at)?, is_raised))
+        })
+}
+
 /// Without the brackets that only held it together.
 fn bare(mut row: Row) -> Row {
     let is_held = |n: &Node| matches!(&n.kind, Kind::Fenced { open: Some('(') | None, close: Some(')') | None, items, .. } if items.len() == 1);
-    if row.len() == 1 && is_held(&row[0]) {
-        if let Some(Node {
+    if row.len() == 1
+        && is_held(&row[0])
+        && let Some(Node {
             kind: Kind::Fenced { mut items, .. },
             ..
         }) = row.pop()
-        {
-            return items.pop().unwrap_or_default();
-        }
+    {
+        return items.pop().unwrap_or_default();
     }
     row
 }
@@ -879,6 +936,26 @@ fn held(out: &mut String, row: &Row) {
     }
 }
 
+/// What a sum or a function is of, held together if it is more than one part.
+fn write_body(out: &mut String, body: &Row) {
+    let is_one = match body.as_slice() {
+        [n] => match &n.kind {
+            Kind::Text(t) if t.look.words => true,
+            Kind::Text(t) => !t.text.chars().any(|c| is_operator(c) || c.is_whitespace()),
+            Kind::Fenced { open, close, .. } => open.is_some() || close.is_some(),
+            _ => true,
+        },
+        _ => false,
+    };
+    if is_one {
+        write_row(out, body);
+    } else {
+        out.push('〖');
+        write_row(out, body);
+        out.push('〗');
+    }
+}
+
 fn write_node(out: &mut String, n: &Node) {
     match &n.kind {
         Kind::Text(t) if t.look.words => {
@@ -930,7 +1007,14 @@ fn write_node(out: &mut String, n: &Node) {
         Kind::Before { sub, sup, base } => {
             write_scripts(out, Some(sub), Some(sup));
             out.push(' ');
-            held(out, base);
+            let is_bracket = matches!(base.as_slice(), [n] if matches!(n.kind, Kind::Fenced { open: Some(_), .. }));
+            if is_bracket || one_sign(base).is_some_and(char::is_alphanumeric) {
+                write_row(out, base);
+            } else {
+                out.push('〖');
+                write_row(out, base);
+                out.push('〗');
+            }
         }
         Kind::Root { degree: None, body } => {
             out.push('√');
@@ -962,36 +1046,32 @@ fn write_node(out: &mut String, n: &Node) {
                 }
             }
             out.push('▒');
-            match body.as_slice() {
-                [_] => write_row(out, body),
-                _ => {
-                    out.push('〖');
-                    write_row(out, body);
-                    out.push('〗');
-                }
-            }
+            write_body(out, body);
         }
         Kind::Fenced {
             open, close, items, ..
         } => {
+            let mut parts: Vec<String> = Vec::with_capacity(items.len());
+            for item in items {
+                let mut part = String::new();
+                write_row(&mut part, item);
+                parts.push(part);
+            }
+            let inside = parts.join("∣");
+            // Upright lines close themselves only where none is between them.
+            let is_pair = matches!(open, Some('|' | '‖'))
+                && close == open
+                && !inside.is_empty()
+                && !inside.contains(['|', '‖', '∣']);
             match open {
-                Some(c) if closing(*c).is_some() || matches!(c, '|' | '‖') && close == open => {
-                    out.push(*c)
-                }
+                Some(c) if closing(*c).is_some() || is_pair => out.push(*c),
                 None if close.is_none() => out.push('〖'),
                 Some(c) => out.extend(['├', *c]),
                 None => out.push_str("├ "),
             }
-            for (i, item) in items.iter().enumerate() {
-                if i > 0 {
-                    out.push('∣');
-                }
-                write_row(out, item);
-            }
+            out.push_str(&inside);
             match close {
-                Some(c) if is_closing(*c) || matches!(c, '|' | '‖') && close == open => {
-                    out.push(*c)
-                }
+                Some(c) if is_closing(*c) || is_pair => out.push(*c),
                 None if open.is_none() => out.push('〗'),
                 Some(c) => out.extend(['┤', *c]),
                 None => out.push_str("┤ "),
@@ -1017,14 +1097,7 @@ fn write_node(out: &mut String, n: &Node) {
                 _ => write_row(out, name),
             }
             out.push('\u{2061}');
-            match body.as_slice() {
-                [_] => write_row(out, body),
-                _ => {
-                    out.push('〖');
-                    write_row(out, body);
-                    out.push('〗');
-                }
-            }
+            write_body(out, body);
         }
         Kind::Limit { upper, base, limit } => {
             let is_brace = matches!(base.as_slice(), [Node { kind: Kind::Group { over, .. }, .. }] if over == upper);

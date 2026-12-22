@@ -1145,6 +1145,7 @@ dependencies = [
  "ed-pdf",
  "ed-pdf-read",
  "ed-pptx",
+ "ed-print",
  "ed-render",
  "ed-shapes",
  "ed-slides",
@@ -1228,6 +1229,7 @@ dependencies = [
  "quick-xml 0.42.0",
  "skrifa 0.50.0",
  "thiserror",
+ "unicode-segmentation",
 ]
 
 [[package]]
@@ -1342,7 +1344,6 @@ version = "0.0.1"
 dependencies = [
  "miniz_oxide 0.9.1",
  "proptest",
- "unicode-segmentation",
 ]
 
 [[package]]

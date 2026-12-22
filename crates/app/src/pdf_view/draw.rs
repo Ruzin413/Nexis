@@ -152,6 +152,31 @@ impl Drawer {
         Some(())
     }
 
+    /// Draws a page on a canvas, `scale` device pixels to a point across and
+    /// down, its corner at `at`.
+    pub fn draw_on(
+        &mut self,
+        page: usize,
+        (across, down): (f32, f32),
+        at: (f32, f32),
+        canvas: &mut Canvas,
+    ) {
+        if self.prepare(page, across).is_none() {
+            return;
+        }
+        let Some(ready) = self.ready.last_mut() else {
+            return;
+        };
+        let mut sources = FromPage {
+            renderer: &self.renderer,
+            view: &ready.view,
+            pictures: &mut ready.pictures,
+        };
+        let map = Affine([1.0, 0.0, 0.0, down / across, at.0, at.1]);
+        let items = &ready.view.list.items;
+        self.artist.draw(items, &map, canvas, &mut sources);
+    }
+
     /// Draws a part of a page. A page that cannot be read stays white.
     pub fn draw(&mut self, page: usize, scale: f32, area: Area) -> Option<Drawn> {
         let mut canvas = Canvas::new(area, Color(0xffffffff));

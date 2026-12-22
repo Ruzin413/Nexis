@@ -7,12 +7,12 @@ use gpui::{Context, Div, SharedString, Stateful, div, prelude::*, px};
 
 use super::ribbon::Act;
 use super::word_design::DesignMenu;
-use super::word_home::HomeMenu;
 use super::word_table::TableMenu;
 use super::{Click, Menu, Shell, ShellEvent, big, button, column, enable, icon};
 use crate::actions::{WordCatalog, WordCommand, WordState};
 use crate::theme::{self, rgb};
 
+const HOME_TAB: usize = 1;
 const INSERT_TAB: usize = 2;
 const DESIGN_TAB: usize = 3;
 const LAYOUT_TAB: usize = 4;
@@ -29,7 +29,7 @@ const HEADER_TAB: usize = 10;
 /// The tabs that are always there, in the order shown.
 const TABS: [(usize, &str); 8] = [
     (0, "File"),
-    (1, "Home"),
+    (HOME_TAB, "Home"),
     (INSERT_TAB, "Insert"),
     (DESIGN_TAB, "Design"),
     (LAYOUT_TAB, "Layout"),
@@ -51,6 +51,8 @@ pub(super) struct Ribbon {
     pub trying: bool,
     /// The tab shown before the header was opened.
     pub before_header: usize,
+    /// The style whose look the pages show while the mouse is on its card.
+    pub style_tried: Option<usize>,
 }
 
 impl Ribbon {
@@ -65,7 +67,6 @@ impl Ribbon {
 pub(super) enum WordMenu {
     /// The grid that inserts a table.
     NewTable,
-    Home(HomeMenu),
     Design(DesignMenu),
     Table(TableMenu),
 }
@@ -107,6 +108,7 @@ impl Shell {
         _cx: &mut Context<Self>,
     ) -> Option<Vec<super::ribbon::Group>> {
         match tab {
+            HOME_TAB => Some(self.word_home_groups()),
             INSERT_TAB => Some(self.word_insert_groups()),
             LAYOUT_TAB => Some(self.word_layout_groups()),
             OBJECT_TAB => Some(self.word_object_groups()),
@@ -134,7 +136,7 @@ impl Shell {
             }
             // The tab went with what it was for.
             if !self.word_tabs().iter().any(|t| t.0 == self.tab) {
-                self.tab = 1;
+                self.tab = HOME_TAB;
                 self.menu = None;
             }
             cx.notify();
@@ -167,8 +169,6 @@ impl Shell {
     ) -> Vec<Stateful<Div>> {
         let items = match menu {
             WordMenu::NewTable => return self.word_table_sizes(cx),
-            WordMenu::Home(HomeMenu::Styles) => return self.word_style_entries(cx),
-            WordMenu::Home(menu) => self.home_menu_items(menu),
             WordMenu::Design(menu) => return self.word_theme_entries(menu, cx),
             WordMenu::Table(menu) => self.table_menu_items(menu),
         };

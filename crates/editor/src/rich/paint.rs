@@ -10,12 +10,15 @@ use ed_text::Shaper;
 use super::core::{Core, Geom, OPAQUE_HEIGHT};
 use super::objects_paint::{Depth, Drawn};
 use super::runs::{Changed, ObjectKind};
+use super::underline::UnderlineLook;
+use super::word_marks::wave;
 
 pub(crate) const SELECTION: Color = Color(0xB4D5FEFF);
 /// Behind every match of a search.
 pub(crate) const FOUND: Color = Color(0xFFE38AFF);
 pub(super) const CURSOR: Color = Color(0x000000FF);
 const PAGE: Color = Color(0xFFFFFFFF);
+const GRID: Color = Color(0xD5DEEAFF);
 const PAGE_EDGE: Color = Color(0xC8C8C8FF);
 const OPAQUE_FILL: Color = Color(0xE4E4E4FF);
 const OPAQUE_TEXT: Color = Color(0x555555FF);
@@ -44,6 +47,30 @@ pub(crate) type Key = (usize, usize, usize);
 
 fn rgb(c: u32) -> Color {
     Color((c << 8) | 0xFF)
+}
+
+/// Lines half a centimetre apart, to line things up with.
+fn grid(area: Rect, out: &mut Vec<Item>) {
+    const STEP: f32 = 96.0 / 2.54 / 2.0;
+    let mut line = |from: (f32, f32), to: (f32, f32)| {
+        out.push(Item::Line {
+            from: Point::new(from.0, from.1),
+            to: Point::new(to.0, to.1),
+            width: 0.5,
+            color: GRID,
+        });
+    };
+    let (right, bottom) = (area.x + area.w, area.y + area.h);
+    // The paper of a file can be of any size.
+    let count = |length: f32| ((length / STEP) as usize).min(400);
+    for i in 0..=count(area.w) {
+        let x = area.x + i as f32 * STEP;
+        line((x, area.y), (x, bottom));
+    }
+    for i in 0..=count(area.h) {
+        let y = area.y + i as f32 * STEP;
+        line((area.x, y), (right, y));
+    }
 }
 
 #[derive(Default)]
@@ -91,6 +118,9 @@ impl<S: Shaper> Core<S> {
     fn paint_view(&mut self) -> DisplayList {
         self.settle();
         self.refresh_comments();
+        if !self.printing {
+            self.word_marks.begin();
+        }
         let top = self.view_top();
         let vh = self.view_height as f64;
         let mut out = Layers::default();
@@ -118,6 +148,15 @@ impl<S: Shaper> Core<S> {
                     rect: paper_rect,
                     color: PAGE,
                 });
+                if self.grid {
+                    let text = Rect::new(
+                        sheet.left,
+                        (sheet.pages.text_top(p) - top) as f32,
+                        sheet.column,
+                        (sheet.pages.text_bottom(p) - sheet.pages.text_top(p)) as f32,
+                    );
+                    grid(text, &mut paper);
+                }
             }
         }
         let editing = self.editing;
@@ -146,7 +185,9 @@ impl<S: Shaper> Core<S> {
                 {
                     self.paint_flow(0, top, true, &mut layers);
                     self.collect_floats(p, top, &mut layers);
-                    self.paint_header_edge(p, kind, top, &mut layers);
+                    if !self.printing {
+                        self.paint_header_edge(p, kind, top, &mut layers);
+                    }
                 } else if let Some(place) = self.header_at(p, kind) {
                     self.in_header(place, p, |c| {
                         c.paint_flow(0, top, false, &mut layers);
@@ -388,6 +429,10 @@ impl<S: Shaper> Core<S> {
             .filter(|(b, _)| active && *b == id)
             .map(|(_, r)| r.clone());
         let upstream = self.upstream;
+        let words = match self.printing {
+            true => Vec::new(),
+            false => self.word_marks.of(id, &text, active.then_some(head)),
+        };
         let Some(l) = self.layouts.get(&id).filter(|l| !l.unseen) else {
             return;
         };
@@ -527,6 +572,22 @@ impl<S: Shaper> Core<S> {
                         let (x0, x1) = (x(a), x(visible));
                         let w = (r.size / 18.0).max(1.0);
                         let color = rgb(author.unwrap_or(paint.color));
+                        let base = baseline - paint.raise;
+                        let uy = (base + (r.size * 0.12).max(1.5)).round() + 0.5;
+                        if underline {
+                            let look = paint.underline_look;
+                            let mut under = |a: usize, b: usize| {
+                                out.text.extend(look.draw((x(a), x(b)), uy, w, color));
+                            };
+                            if look == UnderlineLook::Words {
+                                for word in text[a..visible].split_whitespace() {
+                                    let at = word.as_ptr() as usize - text.as_ptr() as usize;
+                                    under(at, at + word.len());
+                                }
+                            } else {
+                                under(a, visible);
+                            }
+                        }
                         let mut line_at = |yy: f32| {
                             out.text.push(Item::Line {
                                 from: Point { x: x0, y: yy },
@@ -535,14 +596,6 @@ impl<S: Shaper> Core<S> {
                                 color,
                             });
                         };
-                        let base = baseline - paint.raise;
-                        if underline {
-                            let uy = (base + (r.size * 0.12).max(1.5)).round() + 0.5;
-                            line_at(uy);
-                            if paint.double_underline {
-                                line_at(uy + 2.0 * w);
-                            }
-                        }
                         if strike {
                             line_at(base - r.size * 0.27);
                         }
@@ -552,6 +605,23 @@ impl<S: Shaper> Core<S> {
                         }
                     }
                 }
+            }
+            for m in &words {
+                let (a, b) = (m.range.start.max(line.start), m.range.end.min(line.end));
+                if a < b {
+                    let y = baseline + (line.natural * 0.1).max(2.5);
+                    out.text.push(wave(x(a), x(b), y, m.grammar));
+                }
+            }
+            if self.symbols && !self.printing {
+                self.paint_symbols(
+                    (&text, line),
+                    x,
+                    baseline,
+                    (l.mark_size(), ox + line.room.1),
+                    last && mark.is_none(),
+                    out,
+                );
             }
             for h in found {
                 let (a, b) = (h.start.max(line.start), h.end.min(line.end));

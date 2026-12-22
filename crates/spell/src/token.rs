@@ -75,7 +75,8 @@ fn chunk_words(text: &str, chunk: Range<usize>, out: &mut Vec<Word>) {
     let part = &text[chunk.clone()];
     let mut chars = part.char_indices().peekable();
     while let Some(&(start, c)) = chars.peek() {
-        if !is_word_char(c) || is_mark(c) {
+        // U+02BC is a letter for Unicode, and an apostrophe begins no word.
+        if !is_word_char(c) || is_mark(c) || is_apostrophe(c) {
             chars.next();
             continue;
         }
@@ -178,6 +179,10 @@ mod tests {
         assert_eq!(kept("Wordमा file"), ["Word", "मा", "file"]);
         assert_eq!(kept("and/or"), ["and", "or"]);
         assert_eq!(kept("the end.Then we"), ["the", "end", "Then", "we"]);
+        assert_eq!(
+            kept("ʼ ʼtis camʼon камʼя 'ʼ'"),
+            ["tis", "camʼon", "кам", "я"]
+        );
     }
 
     #[test]

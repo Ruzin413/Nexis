@@ -36,6 +36,7 @@ mod commands;
 mod comments;
 mod design;
 mod headers;
+mod home;
 mod layout;
 mod layout_dialogs;
 mod layout_hyphens;
@@ -48,6 +49,7 @@ mod refs_index;
 mod review;
 mod review_access;
 mod review_pane;
+mod ruler;
 mod styles;
 mod viewing;
 
@@ -329,6 +331,7 @@ pub struct DocumentView {
     notes: comments::Notes,
     styles: styles::Styles,
     navigation: Option<Entity<navigation::NavigationPane>>,
+    ruler: ruler::RulerBar,
     protecting: Option<protect::Asking>,
     review_pane: WeakEntity<review_pane::ReviewPane>,
     access_pane: WeakEntity<review_access::AccessPane>,
@@ -373,6 +376,7 @@ impl DocumentView {
             notes: Default::default(),
             styles: styles::Styles::default(),
             navigation: None,
+            ruler: ruler::RulerBar::default(),
             protecting: None,
             review_pane: WeakEntity::new_invalid(),
             access_pane: WeakEntity::new_invalid(),
@@ -1203,6 +1207,7 @@ impl Render for DocumentView {
             .can_drop(|dragged, _, _| objects::are_pictures(dragged))
             .on_drop(cx.listener(Self::drop_files));
         let d = Self::on_commands(d, cx);
+        let d = Self::on_home_keys(d, cx);
         let page = on_motions(d, cx).child(DocumentElement { view: cx.entity() });
         if !self.page {
             return page;
@@ -1212,10 +1217,18 @@ impl Render for DocumentView {
         let page = div()
             .relative()
             .flex_1()
-            .min_w_0()
-            .h_full()
+            .min_h_0()
+            .w_full()
             .child(page)
             .child(comments::CommentLayer { view: cx.entity() });
+        let page = div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .children(self.render_ruler(cx))
+            .child(page);
         div()
             .size_full()
             .flex()
@@ -1449,6 +1462,11 @@ impl Element for DocumentElement {
         let focused = self.view.read(cx).focus.is_focused(window);
         let pixel = 1.0 / window.scale_factor();
         let list = self.view.update(cx, |v, _| v.build(bounds, focused, pixel));
+        let word = self.view.read(cx).word();
+        if word.is_some_and(|e| e.is_counting_lines()) {
+            let view = self.view.clone();
+            window.on_next_frame(move |_, cx| view.update(cx, |_, cx| cx.notify()));
+        }
         let page = self
             .view
             .read(cx)

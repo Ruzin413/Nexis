@@ -1,7 +1,7 @@
 //! Hands what is open to the page for printing.
 
 use ed_grid::Selection;
-use gpui::Focusable;
+use gpui::{AppContext, Focusable};
 
 use super::*;
 use crate::print::{Leaves, OfWorkbook, PrintPane, Subject};
