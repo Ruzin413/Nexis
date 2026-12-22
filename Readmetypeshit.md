@@ -6,12 +6,20 @@ written from scratch in Rust; only the window library (GPUI) is not ours.
 
 This is the list of everything done so far. State: 22 December 2026, 20:45.
 
+**What "done" means here:** the button is there, its code is written, and most
+of it has automatic tests. It does not mean that every button was pressed in the
+real window. All tabs were opened and looked at, and a part was tried by hand
+and in the real Office. A test that presses every button by itself is written
+but does not run yet. Nobody has done a real day's work in Nexis, so expect
+faults.
+
 | | |
 |---|---|
 | Started | 16 December 2026 |
 | Code | about 358,000 lines of Rust in 24 parts, tests included |
 | Tests | 1,981 pass, 12 fail (listed at the end) |
-| Start | under 1 second, about 50 MB of memory with a small file |
+| Start with a small file | 0.2 to 0.5 seconds; the real Word, Excel and PowerPoint on the same PC: 0.9 to 4.2 |
+| Memory with a small file | about 45 MB; the real ones: 82 to 136 MB |
 | Languages | English and Devanagari (Nepali) |
 
 ## How to start it
@@ -34,7 +42,8 @@ This is the list of everything done so far. State: 22 December 2026, 20:45.
 - Ribbon like in Office that fits every window width.
 - Chat panel at the right, like in VS Code. You choose the provider and model
   and use your own key. The AI can read and change the open file, and you
-  accept or reject each change. (No new AI work for now.)
+  accept or reject each change. Two cheap models did the everyday tasks right
+  in a test program. (No new AI work for now.)
 
 ## Word
 
@@ -108,6 +117,13 @@ Files saved by Nexis were opened in the real Word, Excel and PowerPoint: with
 columns, tables, charts, page setup, slides and equations. Office opened them
 without a repair message. The sheet we compared prints on the same 6 pages as in
 Excel.
+
+## How close to Microsoft Office?
+
+About half of the buttons in Office's tabs are there: Word about 55 %, Excel
+about 50 %, PowerPoint about 55 %. That is a rough count from memory and can be
+wrong by 10 points. Excel has about 500 functions, Nexis 253. In polish Office
+is far ahead.
 
 ## Not done yet
 
