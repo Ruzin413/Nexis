@@ -6,6 +6,8 @@ not needed. It is written in Rust. Ours are the reading and writing of the
 files, page layout, formulas, charts, shapes, equations, spelling and PDF. Open
 libraries do the window (GPUI), letter shapes (HarfRust, Skrifa), line breaks
 (ICU), zip and XML, the database (SQLite) and the network.
+Fonts, icons, word lists and the definitions of the shapes also come from open
+sources; their licenses are in the repository.
 
 This is the list of everything done so far. State: 22 December 2026, 20:45.
 
