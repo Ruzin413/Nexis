@@ -1,8 +1,11 @@
 # Nexis
 
-Our own office app for Windows. It opens, edits and saves Word, Excel,
-PowerPoint and PDF files in one window. Microsoft Office is not needed. It is
-written from scratch in Rust; only the window library (GPUI) is not ours.
+Our own office app for Windows. It opens, edits and saves Word, Excel and
+PowerPoint files, and shows PDF files, all in one window. Microsoft Office is
+not needed. It is written in Rust. Ours are the reading and writing of the
+files, page layout, formulas, charts, shapes, equations, spelling and PDF. Open
+libraries do the window (GPUI), letter shapes (HarfRust, Skrifa), line breaks
+(ICU), zip and XML, the database (SQLite) and the network.
 
 This is the list of everything done so far. State: 22 December 2026, 20:45.
 
@@ -98,7 +101,7 @@ faults.
 ## PDF
 
 - Open and read, also files with a password. Search, outline, small pictures of
-  the pages, zoom, copy text.
+  the pages, zoom, copy text. A PDF cannot be changed yet.
 - Save as PDF from Word, Excel and PowerPoint.
 
 ## Built and tested, but no button in the app yet
