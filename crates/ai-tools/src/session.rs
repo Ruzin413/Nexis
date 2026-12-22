@@ -12,7 +12,9 @@ use ed_model::slides::{Presentation, ShapeId, SlideId};
 use ed_model::suggest::Suggestions;
 
 use crate::address::{Range, range_name};
+use crate::pdf::{PDF_SYSTEM_PROMPT, PdfRequest, PdfSource, PdfTools, pdf_definitions, place_json};
 use crate::prompt::{
+    pdf_request_message,
     SLIDES_SYSTEM_PROMPT, SYSTEM_PROMPT, WORD_SYSTEM_PROMPT, request_message,
     slides_request_message, word_request_message,
 };
@@ -111,6 +113,11 @@ impl Session {
     /// A conversation about a presentation, for [`Session::run_slides`].
     pub fn for_slides(author: impl Into<String>, earlier: Vec<Message>) -> Self {
         Self::with_prompt(SLIDES_SYSTEM_PROMPT, author, earlier)
+    }
+
+    /// A conversation about a PDF file, for [`Session::run_pdf`].
+    pub fn for_pdf(author: impl Into<String>, earlier: Vec<Message>) -> Self {
+        Self::with_prompt(PDF_SYSTEM_PROMPT, author, earlier)
     }
 
     /// `earlier` may hold the system prompt it was saved with, which is
@@ -255,6 +262,33 @@ impl Session {
         )
     }
 
+    /// Runs one request about a PDF file. It is only read, so nothing is
+    /// suggested.
+    pub fn run_pdf(
+        &mut self,
+        config: &Config,
+        key: &ApiKey,
+        source: &dyn PdfSource,
+        request: &PdfRequest,
+        on_event: &mut dyn FnMut(SessionEvent),
+        cancel: &AtomicBool,
+    ) -> Result<SessionSummary, Error> {
+        let mut tools = PdfTools::new(source);
+        self.messages.push(Message::user(pdf_request_message(
+            &tools.outline(),
+            &place_json(request),
+            &request.text,
+        )));
+        self.exchange(
+            config,
+            key,
+            &pdf_definitions(),
+            &mut tools,
+            on_event,
+            cancel,
+        )
+    }
+
     /// Sends the conversation and runs tools until the model answers.
     fn exchange(
         &mut self,
@@ -316,6 +350,12 @@ impl Toolbox for WordTools<'_> {
 impl Toolbox for SlideTools<'_> {
     fn made(&self) -> &[Proposal] {
         self.proposals()
+    }
+}
+
+impl Toolbox for PdfTools<'_> {
+    fn made(&self) -> &[Proposal] {
+        &[]
     }
 }
 

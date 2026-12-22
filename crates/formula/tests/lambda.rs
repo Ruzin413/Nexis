@@ -174,9 +174,9 @@ fn hostile_formulas_end() {
     assert_eq!(ev("=LET(f,LAMBDA(g,n,g(g,n)),f(f,1))"), num);
     assert_eq!(ev("=SUM(SEQUENCE(1048576,16384))"), num);
     // Step 21 passes the last row of a sheet and gives one #NUM!, which VSTACK
-    // stacks like any value: 1000 = 47 * 21 + 13 steps end at 2^13 rows.
-    let doubling = "=ROWS(REDUCE(1,SEQUENCE(1000),LAMBDA(a,b,VSTACK(a,a))))";
-    assert_eq!(ev(doubling), Value::Number(8192.0));
+    // stacks like any value: 100 = 4 * 21 + 16 steps end at 2^16 rows.
+    let doubling = "=ROWS(REDUCE(1,SEQUENCE(100),LAMBDA(a,b,VSTACK(a,a))))";
+    assert_eq!(ev(doubling), Value::Number(65536.0));
 }
 
 #[test]

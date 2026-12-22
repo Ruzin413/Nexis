@@ -327,8 +327,8 @@ mod tests {
     use std::path::PathBuf;
 
     use ed_model::history::Document;
-    use ed_render::Color;
     use ed_model::slide_ops::SlideOp;
+    use ed_render::Color;
 
     use super::*;
     use crate::files::{slides_file::read_pptx, word_file::read_docx};

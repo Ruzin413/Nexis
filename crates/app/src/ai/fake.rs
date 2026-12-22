@@ -1,5 +1,5 @@
 //! A local stand-in for the AI services, for tests and for looking at the
-//! window without a key or a network (`nexis --fake-ai`). It lists three
+//! window without a key or a network (`nexis --fake-ai`). It lists four
 //! models and answers every spreadsheet request the same way: it reads a
 //! range, proposes a small table with a total, then says what it proposed.
 //! In a document it reads the text, proposes to change the first paragraph
@@ -46,6 +46,23 @@ pub fn start(delay: Duration) -> std::io::Result<FakeServer> {
     Ok(FakeServer { base, bodies })
 }
 
+/// Stands in for the browser in the practice mode: opens `url` and goes
+/// where it sends the user, both on this PC.
+pub fn browse(url: &str) {
+    fn get(url: &str) -> Option<String> {
+        let (host, path) = url.strip_prefix("http://")?.split_once('/')?;
+        let host = host.replace("localhost", "127.0.0.1");
+        let mut stream = TcpStream::connect(&host).ok()?;
+        write!(stream, "GET /{path} HTTP/1.1\r\nHost: {host}\r\n\r\n").ok()?;
+        let mut answer = String::new();
+        stream.read_to_string(&mut answer).ok()?;
+        let next = answer.lines().find_map(|l| l.strip_prefix("Location: "))?;
+        Some(next.to_owned())
+    }
+    let url = url.to_owned();
+    thread::spawn(move || get(&url).and_then(|next| get(&next)));
+}
+
 fn answer(
     mut stream: TcpStream,
     recorded: &Mutex<Vec<String>>,
@@ -76,6 +93,21 @@ fn answer(
         }
         return write_json(&mut stream, MODELS);
     }
+    // OpenRouter's login: the user "agrees" at once.
+    if let Some(query) = request_line.strip_prefix("GET /auth?") {
+        let value = |name: &str| {
+            let query = query.split(' ').next().unwrap_or_default();
+            let mut pairs = query.split('&').filter_map(|p| p.split_once('='));
+            let found = pairs.find(|(n, _)| *n == name).map(|(_, v)| v);
+            found.unwrap_or_default().replace("%3A", ":").replace("%2F", "/")
+        };
+        let back = format!("{}?code=fake-code&state={}", value("callback_url"), value("state"));
+        let head = "Content-Length: 0\r\nConnection: close\r\n\r\n";
+        return write!(stream, "HTTP/1.1 302 Found\r\nLocation: {back}\r\n{head}");
+    }
+    if request_line.starts_with("POST") && request_line.contains("/auth/keys") {
+        return write_json(&mut stream, r#"{"key":"fake-signed-in"}"#);
+    }
     if let Ok(mut list) = recorded.lock() {
         list.push(body.clone());
     }
@@ -104,6 +136,12 @@ fn step(body: &str, results: &[Value]) -> Step {
         word_steps(results)
     } else if offers("add_slide") {
         slide_steps(results)
+    } else if offers("read_pages") {
+        vec![
+            Step::Tool("read_pages", json!({"first": 1, "last": 3})),
+            Step::Tool("find", json!({"query": "the"})),
+            Step::Say(["This is what the first pages say ", "(page 1)."]),
+        ]
     } else {
         vec![
             Step::Tool("read_range", json!({"range": "A1:D20"})),
@@ -299,7 +337,8 @@ fn write_anthropic(
 const MODELS: &str = r#"{"data":[
 {"id":"fake/careful","name":"Fake: Careful","context_length":128000,"supported_parameters":["tools"],"pricing":{"prompt":"0.0000025","completion":"0.00001"}},
 {"id":"fake/quick:free","name":"Fake: Quick (free)","supported_parameters":["tools"],"pricing":{"prompt":"0","completion":"0"}},
-{"id":"fake/cheap","name":"Fake: Cheap","supported_parameters":["tools"],"pricing":{"prompt":"0.00000015","completion":"0.0000006"}}
+{"id":"fake/cheap","name":"Fake: Cheap","supported_parameters":["tools"],"pricing":{"prompt":"0.00000015","completion":"0.0000006"}},
+{"id":"fake/talker","name":"Fake: Talker","context_length":32768,"supported_parameters":["temperature"],"pricing":{"prompt":"0.0000001","completion":"0.0000002"}}
 ]}"#;
 
 /// The table the fake proposes.

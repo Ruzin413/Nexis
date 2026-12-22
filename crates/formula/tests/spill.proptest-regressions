@@ -1,0 +1,9 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 984a5fe74d3795a9e2ae70baa05e4c1ac2ede8bd80fbb9e5d9568b4d12e4c5a3 # shrinks to steps = [[(0, 2, "=B1:C4*2")], [(0, 3, "=SUM(B1:B1)")]]
+cc f645dcd4c5556ede03d83b09a7e7d0e1129a5007f34574dca5d3ef92183a39a1 # shrinks to steps = [[(1, 3, "=IFERROR(SUM(A4#),5)"), (0, 1, "=SEQUENCE(B3)")], [(0, 1, "=IFERROR(SUM(OFFSET(B1,A2,0)),9)")]]
+cc 524a023b47269f797050a10d51605cee52bdf3378b862e863e714f65a1f4692d # shrinks to steps = [[(0, 1, "=IFERROR(INDIRECT(\"B\"&D1),7)")], [(4, 2, "=D2+0"), (3, 1, "=SEQUENCE(2,1,D2)"), (2, 2, "=SEQUENCE(1,2,A2)")], [(0, 1, "=SUM(B1:B1)")]]

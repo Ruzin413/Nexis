@@ -5,6 +5,7 @@ use std::cmp::Ordering;
 use super::text::{Pat, folded, wildcard_match, wildcard_pattern};
 use super::{FnResult, num};
 use crate::ast::Expr;
+use crate::cache::{Key, Tally};
 use crate::coerce::{num_cmp, parse_number, text_cmp};
 use crate::eval::{Eval, Operand};
 use crate::value::{Area, ErrorKind, MAX_COLS, MAX_ROWS, Value};
@@ -32,6 +33,8 @@ enum Target {
 }
 
 struct Criterion {
+    /// The argument it was made from, if it can be compared.
+    key: Option<Key>,
     op: Op,
     target: Target,
     date1904: bool,
@@ -73,9 +76,32 @@ impl Criterion {
             }
         };
         Criterion {
+            key: match v {
+                Value::Blank => Key::new(&Value::Number(0.0)),
+                v => Key::new(v),
+            },
             op,
             target,
             date1904,
+        }
+    }
+
+    /// What to look up in an index of the cells to find those that match.
+    fn keys(&self) -> Option<Vec<Key>> {
+        if self.op != Op::Eq {
+            return None;
+        }
+        match &self.target {
+            Target::Number(n) => Some(vec![Key::new(&Value::Number(*n))?, Key::number_text(*n)]),
+            Target::Bool(b) => Some(vec![Key::new(&Value::Bool(*b))?]),
+            Target::Text(_, pattern) => {
+                let plain = pattern.iter().map(|p| match p {
+                    Pat::Char(c) => Some(*c),
+                    _ => None,
+                });
+                Some(vec![Key::Text(plain.collect::<Option<String>>()?.into())])
+            }
+            Target::Empty { .. } | Target::Error(_) => None,
         }
     }
 
@@ -140,6 +166,28 @@ pub(crate) fn resized(a: Area, rows: u32, cols: u32) -> Area {
     }
 }
 
+/// The test an index answers with the fewest cells, and their rows in order.
+fn indexed(ev: &Eval, tests: &[(Area, Criterion)]) -> Option<(usize, Vec<u32>)> {
+    let mut best: Option<(usize, Vec<u32>)> = None;
+    for (i, (area, crit)) in tests.iter().enumerate() {
+        let Some(keys) = crit.keys() else { continue };
+        let Some(index) = ev.column_index(area) else {
+            continue;
+        };
+        let count: usize = keys.iter().map(|k| index.rows(k).len()).sum();
+        if best.as_ref().is_none_or(|(_, b)| count < b.len()) {
+            let mut rows = Vec::with_capacity(count);
+            for k in &keys {
+                rows.extend_from_slice(index.rows(k));
+            }
+            // Two runs in order.
+            rows.sort();
+            best = Some((i, rows));
+        }
+    }
+    best
+}
+
 /// Calls `on_match` with each offset where every criterion holds. Returns
 /// how many matching cells lie past the used extent, all of them blank.
 fn scan(
@@ -148,6 +196,17 @@ fn scan(
     extra: Option<&Area>,
     on_match: &mut dyn FnMut(u32, u32) -> Result<(), ErrorKind>,
 ) -> Result<u64, ErrorKind> {
+    if let Some((known, candidates)) = indexed(ev, tests) {
+        ev.charge(candidates.len() as u64 * tests.len() as u64)?;
+        for r in candidates {
+            let mut others = tests.iter().enumerate().filter(|(i, _)| *i != known);
+            if others.all(|(_, (a, crit))| crit.matches(&ev.cell(a.at(r, 0)))) {
+                on_match(r, 0)?;
+            }
+        }
+        // Blank cells do not match the test that has an index.
+        return Ok(0);
+    }
     let (rows, cols) = (tests[0].0.rows(), tests[0].0.cols());
     let (mut scan_rows, mut scan_cols) = (0, 0);
     for a in tests.iter().map(|t| &t.0).chain(extra) {
@@ -189,35 +248,51 @@ fn criteria_pairs(ev: &Eval, args: &[Expr]) -> Result<Vec<(Area, Criterion)>, Er
     Ok(out)
 }
 
-/// Calls `f` with each number in `values` where the tests hold.
-fn numbers_where(
+/// What `find` finds out about the cells that pass the tests, or what it
+/// found for another formula with the same tests.
+fn shared(
     ev: &Eval,
     tests: &[(Area, Criterion)],
-    values: &Area,
-    f: &mut dyn FnMut(f64),
-) -> Result<(), ErrorKind> {
-    scan(ev, tests, Some(values), &mut |r, c| {
-        match ev.cell(values.at(r, c)) {
-            Value::Number(n) => f(n),
-            Value::Error(k) => return Err(k),
-            _ => {}
-        }
-        Ok(())
-    })?;
-    Ok(())
+    values: Option<&Area>,
+    find: &dyn Fn() -> Result<Tally, ErrorKind>,
+) -> Result<Tally, ErrorKind> {
+    let keys = tests.iter().map(|(a, c)| Some((*a, c.key.clone()?)));
+    let Some(cache) = ev.state.cache else {
+        return find();
+    };
+    let Some(keys) = keys.collect::<Option<Vec<_>>>() else {
+        return find();
+    };
+    let question = (keys, values.copied());
+    if let Some(known) = cache.tally(&question) {
+        return Ok(known);
+    }
+    let answer = find()?;
+    cache.remember(question, answer);
+    Ok(answer)
 }
 
-fn sum_where(
-    ev: &Eval,
-    tests: &[(Area, Criterion)],
-    values: &Area,
-) -> Result<(f64, u64), ErrorKind> {
-    let (mut sum, mut count) = (0.0, 0);
-    numbers_where(ev, tests, values, &mut |n| {
-        sum += n;
-        count += 1;
-    })?;
-    Ok((sum, count))
+/// The numbers in `values` where the tests hold.
+fn tally(ev: &Eval, tests: &[(Area, Criterion)], values: &Area) -> Result<Tally, ErrorKind> {
+    shared(ev, tests, Some(values), &|| {
+        let mut t = Tally::default();
+        scan(ev, tests, Some(values), &mut |r, c| {
+            match ev.cell(values.at(r, c)) {
+                Value::Number(n) => {
+                    (t.least, t.greatest) = match t.count {
+                        0 => (n, n),
+                        _ => (t.least.min(n), t.greatest.max(n)),
+                    };
+                    t.sum += n;
+                    t.count += 1;
+                }
+                Value::Error(k) => return Err(k),
+                _ => {}
+            }
+            Ok(())
+        })?;
+        Ok(t)
+    })
 }
 
 fn single_test(ev: &Eval, args: &[Expr]) -> Result<(Vec<(Area, Criterion)>, Area), ErrorKind> {
@@ -232,15 +307,15 @@ fn single_test(ev: &Eval, args: &[Expr]) -> Result<(Vec<(Area, Criterion)>, Area
 
 pub fn sumif(ev: &Eval, args: &[Expr]) -> FnResult {
     let (tests, values) = single_test(ev, args)?;
-    num(sum_where(ev, &tests, &values)?.0)
+    num(tally(ev, &tests, &values)?.sum)
 }
 
 fn average_where(ev: &Eval, tests: &[(Area, Criterion)], values: &Area) -> FnResult {
-    let (sum, count) = sum_where(ev, tests, values)?;
-    if count == 0 {
+    let t = tally(ev, tests, values)?;
+    if t.count == 0 {
         return Err(ErrorKind::Div0);
     }
-    num(sum / count as f64)
+    num(t.sum / t.count as f64)
 }
 
 pub fn averageif(ev: &Eval, args: &[Expr]) -> FnResult {
@@ -260,7 +335,7 @@ fn many_tests(ev: &Eval, args: &[Expr]) -> Result<(Vec<(Area, Criterion)>, Area)
 
 pub fn sumifs(ev: &Eval, args: &[Expr]) -> FnResult {
     let (tests, values) = many_tests(ev, args)?;
-    num(sum_where(ev, &tests, &values)?.0)
+    num(tally(ev, &tests, &values)?.sum)
 }
 
 pub fn averageifs(ev: &Eval, args: &[Expr]) -> FnResult {
@@ -268,21 +343,14 @@ pub fn averageifs(ev: &Eval, args: &[Expr]) -> FnResult {
     average_where(ev, &tests, &values)
 }
 
-fn extreme(ev: &Eval, args: &[Expr], pick: fn(f64, f64) -> f64) -> FnResult {
-    let (tests, values) = many_tests(ev, args)?;
-    let mut best = None;
-    numbers_where(ev, &tests, &values, &mut |n| {
-        best = Some(best.map_or(n, |b| pick(b, n)));
-    })?;
-    num(best.unwrap_or(0.0))
-}
-
 pub fn maxifs(ev: &Eval, args: &[Expr]) -> FnResult {
-    extreme(ev, args, f64::max)
+    let (tests, values) = many_tests(ev, args)?;
+    num(tally(ev, &tests, &values)?.greatest)
 }
 
 pub fn minifs(ev: &Eval, args: &[Expr]) -> FnResult {
-    extreme(ev, args, f64::min)
+    let (tests, values) = many_tests(ev, args)?;
+    num(tally(ev, &tests, &values)?.least)
 }
 
 pub fn countif(ev: &Eval, args: &[Expr]) -> FnResult {
@@ -291,10 +359,14 @@ pub fn countif(ev: &Eval, args: &[Expr]) -> FnResult {
 
 pub fn countifs(ev: &Eval, args: &[Expr]) -> FnResult {
     let tests = criteria_pairs(ev, args)?;
-    let mut n = 0u64;
-    let beyond = scan(ev, &tests, None, &mut |_, _| {
-        n += 1;
-        Ok(())
+    let found = shared(ev, &tests, None, &|| {
+        let mut t = Tally::default();
+        let beyond = scan(ev, &tests, None, &mut |_, _| {
+            t.count += 1;
+            Ok(())
+        })?;
+        t.count += beyond;
+        Ok(t)
     })?;
-    num((n + beyond) as f64)
+    num(found.count as f64)
 }

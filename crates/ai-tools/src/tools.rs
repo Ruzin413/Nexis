@@ -608,6 +608,7 @@ impl<'a> Tools<'a> {
                         value,
                         formula: None,
                         style,
+                        ..Cell::default()
                     }),
                     Input::Formula(text) => {
                         let formula = check_formula(&text, wb).map_err(|e| place() + &e)?;
@@ -621,6 +622,7 @@ impl<'a> Tools<'a> {
                             value,
                             formula: Some(formula),
                             style,
+                            ..Cell::default()
                         })
                     }
                 };

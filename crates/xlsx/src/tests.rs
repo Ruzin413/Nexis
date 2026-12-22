@@ -18,6 +18,8 @@ use crate::{SheetOrigins, open, save_new};
 
 const REL: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/";
 
+mod extras;
+
 fn at(name: &str) -> CellRef {
     crate::refs::parse_cell(name).unwrap()
 }
@@ -228,7 +230,9 @@ fn assert_consistent(bytes: &[u8]) {
     let p = Package::open(bytes).unwrap();
     let names: Vec<String> = p.part_names().iter().map(|n| n.to_lowercase()).collect();
     for name in p.part_names() {
-        assert!(p.content_type(name).is_some(), "{name} has no type");
+        // A name of an extension only has none to go by.
+        let typed = name == "/_rels/.rels" || p.content_type(name).is_some();
+        assert!(typed, "{name} has no type");
         let source = if name == "/_rels/.rels" {
             None
         } else if name.ends_with(".rels") {
@@ -572,11 +576,10 @@ fn sheets_added_removed_renamed_and_moved_stay_consistent() {
             formulas: Vec::new(),
         },
     ];
-    let removed = wb.sheets.remove(0);
-    origins.track(&ops[0]);
-    let chart = wb.sheets.remove(1);
-    wb.sheets.insert(0, chart);
-    origins.track(&ops[1]);
+    for op in &ops[..2] {
+        ed_model::history::Document::apply(&mut wb, op).unwrap();
+        origins.track(op);
+    }
     let mut added = Sheet {
         name: "New ✓".into(),
         ..Sheet::default()
@@ -587,6 +590,7 @@ fn sheets_added_removed_renamed_and_moved_stay_consistent() {
             value: CellValue::Number(7.0),
             formula: Some("3+4".into()),
             style: StyleId(1),
+            ..Cell::default()
         },
     );
     added.col_widths.insert(1, 30.0);
@@ -621,8 +625,10 @@ fn sheets_added_removed_renamed_and_moved_stay_consistent() {
     assert!(workbook.contains("activeTab=\"1\""));
     // The chart went with its sheet; a renamed sheet's charts follow it.
     let (again, _) = open(&saved).unwrap();
+    let total = again.names.iter().find(|n| n.name == "Total");
+    assert_eq!(total.unwrap().formula, "#REF!$A$1:$A$3");
+    wb.names = again.names.clone();
     assert_eq!(again, wb);
-    drop(removed);
 }
 
 #[test]
@@ -681,6 +687,7 @@ fn a_new_workbook_opens_with_what_was_written() {
             },
         ],
         date1904: true,
+        ..Workbook::default()
     };
     let s = &mut wb.sheets[0];
     s.cells.insert(
@@ -1020,6 +1027,7 @@ fn reads_100_000_cells() {
         sheets: vec![sheet],
         styles: vec![Style::default()],
         date1904: false,
+        ..Workbook::default()
     };
     let bytes = save_new(&wb).unwrap();
     let start = std::time::Instant::now();
@@ -1116,6 +1124,7 @@ fn styled() -> Workbook {
         }],
         styles: vec![base.clone()],
         date1904: false,
+        ..Workbook::default()
     };
     for (name, value, style) in cells {
         let id = StyleId(wb.styles.len() as u32);
@@ -1148,6 +1157,8 @@ fn write_samples_for_external_check() {
     let dir = std::path::Path::new(&dir);
     std::fs::write(dir.join("styled.xlsx"), save_new(&styled()).unwrap()).unwrap();
     std::fs::write(dir.join("shaped.xlsx"), save_new(&shaped()).unwrap()).unwrap();
+    let all = extras::everything();
+    std::fs::write(dir.join("everything.xlsx"), save_new(&all).unwrap()).unwrap();
     let (mut wb, file) = open(&fixture()).unwrap();
     std::fs::write(dir.join("fixture.xlsx"), fixture()).unwrap();
     wb.sheets[0].cells.get_mut(&at("A1")).unwrap().value = CellValue::Number(99.0);
@@ -1251,6 +1262,7 @@ fn write_samples_for_external_check() {
             },
         ],
         date1904: false,
+        ..Workbook::default()
     };
     let s = &mut new.sheets[0];
     s.cells.insert(

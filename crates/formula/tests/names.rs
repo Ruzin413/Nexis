@@ -6,7 +6,8 @@ use std::collections::HashMap;
 
 use common::{NOW, err, n};
 use ed_formula::{
-    CellAddr, CellSource, CellStore, DependencyGraph, ErrorKind, Expr, RecalcOptions, Value, parse,
+    CellAddr, CellSource, CellStore, DependencyGraph, ErrorKind, Expr, RecalcOptions, Value,
+    is_array_formula, is_array_formula_with_names, parse, to_file_formula, without_file_prefixes,
 };
 
 #[derive(Default)]
@@ -157,4 +158,63 @@ fn cells_behind_a_name_are_dependencies() {
     s.set_value(at(0, 0, 7), n(3.0));
     g.recalculate(&mut s, &[at(0, 0, 7)], &OPTIONS);
     assert_eq!(s.value(total), n(75.0));
+}
+
+/// Each formula was typed into Microsoft Excel 16 and saved: the file has
+/// this text.
+#[test]
+fn formulas_in_files_are_spelled_as_excel_does() {
+    let mut s = book();
+    s.define(None, "TextName", "=\"x\"");
+    s.define(None, "NumName", "=5");
+    s.define(None, "RangeName", "=Sheet1!$A$1:$A$3");
+    let mut wrong = Vec::new();
+    for line in include_str!("excel/file_text.tsv").lines() {
+        let mut parts = line.split('\t');
+        let (typed, kind, want) = (
+            parts.next().unwrap(),
+            parts.next().unwrap(),
+            parts.next().unwrap(),
+        );
+        let expr = parse(typed).unwrap();
+        let saved = to_file_formula(&expr, at(0, 9, 9), &s);
+        assert_eq!(saved.text, want, "{line}");
+        wrong.extend((saved.array != (kind == "array")).then_some(line));
+        // Saving what was read changes nothing.
+        let mut read = parse(&saved.text).unwrap();
+        assert_eq!(to_file_formula(&read, at(0, 9, 9), &s).text, want);
+        without_file_prefixes(&mut read);
+        assert!(!read.to_formula().to_lowercase().contains("_xl"), "{line}");
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+    // Microsoft's file format documentation; this Excel does not have them.
+    for (typed, want) in [
+        (
+            "=MAP(A1:A3,LAMBDA(a,a*2))",
+            "_xlfn.MAP(A1:A3,_xlfn.LAMBDA(_xlpm.a,_xlpm.a*2))",
+        ),
+        ("=VSTACK(A1:A3,B1)", "_xlfn.VSTACK(A1:A3,B1)"),
+    ] {
+        let expr = parse(typed).unwrap();
+        assert_eq!(to_file_formula(&expr, at(0, 9, 9), &s).text, want);
+    }
+}
+
+/// Each formula was typed into Microsoft Excel 16 and saved; the file says
+/// which became array formulas.
+#[test]
+fn array_formulas_are_those_excel_saves_as_such() {
+    let mut s = book();
+    s.define(None, "TextName", "=\"x\"");
+    s.define(None, "NumName", "=5");
+    s.define(None, "RangeName", "=Sheet1!$A$1:$A$3");
+    for line in include_str!("excel/saved.tsv").lines() {
+        let (text, saved) = line.split_once('\t').unwrap();
+        let expr = parse(text).unwrap();
+        let got = is_array_formula_with_names(&expr, at(0, 9, 9), &s);
+        assert_eq!(got, saved == "array", "{line}");
+        // Without the definitions, names count as ranges.
+        let named = ["=TextName", "=NumName", "=NumName*2"].contains(&text);
+        assert_eq!(is_array_formula(&expr), got || named, "{line}");
+    }
 }

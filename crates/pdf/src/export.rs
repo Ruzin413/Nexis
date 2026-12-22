@@ -449,6 +449,7 @@ fn glyph_count(item: &Item) -> usize {
     match item {
         Item::Glyphs { glyphs, .. } => glyphs.len(),
         Item::Rotated { items, .. } => items.iter().map(glyph_count).sum(),
+        Item::Layer(layer) => layer.items.iter().map(glyph_count).sum(),
         _ => 0,
     }
 }
@@ -479,6 +480,9 @@ impl PageWriter<'_> {
         let (scale, height) = (self.scale, self.height);
         for item in items {
             match item {
+                Item::Gradient { .. } | Item::Picture { .. } | Item::Layer(_) => {
+                    self.items(&item.plain())?;
+                }
                 Item::Image { rect, media } => self.image(*rect, None, media)?,
                 Item::ClippedImage { clip, image, media } => {
                     self.image(*image, Some(*clip), media)?

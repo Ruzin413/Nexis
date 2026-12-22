@@ -963,7 +963,7 @@ fn extend(line: &mut Polygon, p: Point) {
 /// How much of each pixel of a grid lies inside polygons (non-zero rule),
 /// from 0 to 255. The grid starts at 0,0 with pixels of size 1.
 pub fn coverage(polygons: &[Polygon], width: usize, height: usize) -> Vec<u8> {
-    const LINES: usize = 4;
+    const LINES: usize = 5;
     let mut edges: Vec<(Point, Point, i32)> = Vec::new();
     for polygon in polygons {
         let next = polygon.iter().cycle().skip(1);

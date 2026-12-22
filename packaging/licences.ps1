@@ -4,6 +4,9 @@
 #
 #   powershell -ExecutionPolicy Bypass -File packaging\licences.ps1 [-Out FILE]
 #
+# Also writes the names alone to crates\app\licences.txt, which the program
+# shows; run it before a release build.
+#
 # Ends with a list of licences that need attention.
 param([string]$Out)
 $ErrorActionPreference = 'Stop'
@@ -116,6 +119,9 @@ if ($noText.Count) {
 foreach ($t in $texts.Keys) {
     [void]$o.Append("`n$line`n$($texts[$t] -join ', ')`n$line`n`n$t`n")
 }
+# The short list the program itself shows, in Settings, About.
+$short = @($list | ForEach-Object { ($_ -split '  -  ')[0..1] -join '  -  ' })
+[IO.File]::WriteAllText("$root\crates\app\licences.txt", ($short -join "`n") + "`n", (New-Object Text.UTF8Encoding $false))
 [IO.File]::WriteAllText($Out, $o.ToString().Replace("`n", "`r`n"), (New-Object Text.UTF8Encoding $true))
 
 "$(@($third).Count) crates, $($texts.Count) different texts, $([int]((Get-Item $Out).Length / 1KB)) KB: $Out"

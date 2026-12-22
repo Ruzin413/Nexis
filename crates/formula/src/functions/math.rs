@@ -2,11 +2,28 @@ use super::{FnResult, num};
 use crate::array::{View, common_size, for_each_position};
 use crate::ast::Expr;
 use crate::coerce::round15;
-use crate::eval::Eval;
+use crate::eval::{Eval, Operand};
 use crate::value::{ErrorKind, Value};
 
 pub fn sum(ev: &Eval, args: &[Expr]) -> FnResult {
-    num(ev.numbers(args)?.iter().sum())
+    let mut sum = 0.0;
+    if let [one] = args {
+        let op = ev.operand(one);
+        if let Operand::Ref(area) = &op
+            && let Some(sum) = ev.shared_sum(area)
+        {
+            return num(sum?);
+        }
+        let slots = [op];
+        let ev = Eval {
+            slots: &slots,
+            ..*ev
+        };
+        ev.for_each_number(&[Eval::placeholder(0)], &mut |n| sum += n)?;
+    } else {
+        ev.for_each_number(args, &mut |n| sum += n)?;
+    }
+    num(sum)
 }
 
 pub fn product(ev: &Eval, args: &[Expr]) -> FnResult {
@@ -44,7 +61,7 @@ pub fn sumproduct(ev: &Eval, args: &[Expr]) -> FnResult {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Rounding {
+pub(super) enum Rounding {
     HalfAway,
     Away,
     Toward,
@@ -52,7 +69,7 @@ enum Rounding {
 
 /// Rounds on the 15-significant-digit decimal form, so `ROUND(2.15,1)` is 2.2
 /// although 2.15 is stored as 2.1499999…
-fn round_decimal(x: f64, digits: i32, mode: Rounding) -> f64 {
+pub(super) fn round_decimal(x: f64, digits: i32, mode: Rounding) -> f64 {
     if x == 0.0 || !x.is_finite() {
         return x;
     }
@@ -192,4 +209,32 @@ pub fn floor(ev: &Eval, args: &[Expr]) -> FnResult {
         return Err(ErrorKind::Div0);
     }
     whole_steps(x, step, f64::floor)
+}
+
+pub fn trunc(ev: &Eval, args: &[Expr]) -> FnResult {
+    let x = ev.number(&args[0])?;
+    let digits = ev.opt_number(args.get(1), 0.0)?.trunc();
+    let digits = digits.clamp(-400.0, 400.0) as i32;
+    num(round_decimal(x, digits, Rounding::Toward))
+}
+
+/// CEILING.MATH and FLOOR.MATH: up or down on the number line, and with a
+/// mode other than 0 the other way for negative numbers.
+fn to_multiple(ev: &Eval, args: &[Expr], up: bool) -> FnResult {
+    let x = ev.number(&args[0])?;
+    let step = ev.opt_number(args.get(1), 1.0)?.abs();
+    let mode = ev.opt_number(args.get(2), 0.0)?;
+    if x == 0.0 || step == 0.0 {
+        return num(0.0);
+    }
+    let up = up != (x < 0.0 && mode != 0.0);
+    whole_steps(x, step, if up { f64::ceil } else { f64::floor })
+}
+
+pub fn ceiling_math(ev: &Eval, args: &[Expr]) -> FnResult {
+    to_multiple(ev, args, true)
+}
+
+pub fn floor_math(ev: &Eval, args: &[Expr]) -> FnResult {
+    to_multiple(ev, args, false)
 }

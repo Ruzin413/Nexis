@@ -472,10 +472,56 @@ pub(crate) fn read_ppr(element: &str, w: &W, part: &str) -> Result<ParaFormat, E
                 };
             }
             "jc" => f.align = get("val").map(align),
+            "outlineLvl" => f.outline = uint(get("val")).map(|l| l.min(9) as u8),
+            "tabs" => {
+                let mut tabs = Vec::new();
+                for c in xml::children(element, &n, part)? {
+                    let a = xml::tag_attrs(c.tag(element), part)?;
+                    let pos = int(xml::get(&a, "pos"));
+                    let (true, Some(pos)) = (c.is(w.p(), "tab"), pos) else {
+                        continue;
+                    };
+                    tabs.push(TabStop {
+                        pos,
+                        align: named(TAB_ALIGNS, xml::get(&a, "val")),
+                        leader: named(TAB_LEADERS, xml::get(&a, "leader")),
+                    });
+                }
+                tabs.sort_by_key(|t| t.pos);
+                tabs.dedup_by_key(|t| t.pos);
+                f.tabs = Some(tabs.into());
+            }
             _ => {}
         }
     }
     Ok(f)
+}
+
+const TAB_ALIGNS: &[(&str, TabAlign)] = &[
+    ("left", TabAlign::Left),
+    ("start", TabAlign::Left),
+    ("center", TabAlign::Center),
+    ("right", TabAlign::Right),
+    ("end", TabAlign::Right),
+    ("decimal", TabAlign::Decimal),
+    ("bar", TabAlign::Bar),
+    ("clear", TabAlign::Clear),
+    // Word treats the old list tab as a left one.
+    ("num", TabAlign::Left),
+];
+
+const TAB_LEADERS: &[(&str, TabLeader)] = &[
+    ("none", TabLeader::None),
+    ("dot", TabLeader::Dot),
+    ("hyphen", TabLeader::Hyphen),
+    ("underscore", TabLeader::Underscore),
+    ("heavy", TabLeader::Heavy),
+    ("middleDot", TabLeader::MiddleDot),
+];
+
+fn named<T: Copy + Default>(table: &[(&str, T)], name: Option<&str>) -> T {
+    let found = table.iter().find(|(n, _)| Some(*n) == name);
+    found.map_or(T::default(), |(_, v)| *v)
 }
 
 // ---------------------------------------------------------------------------
@@ -728,6 +774,29 @@ pub(crate) fn write_ppr(
     }
     if f.align != was.align {
         edits.push(("jc", opt_val(w, f.align.as_ref().map(align_name))));
+    }
+    if f.tabs != was.tabs {
+        let edit = match f.tabs.as_deref() {
+            None | Some([]) => Edit::Remove,
+            Some(tabs) => {
+                let mut s = format!("<{}>", w.q("tabs"));
+                for t in tabs {
+                    let align = name_of(TAB_ALIGNS, t.align);
+                    s.push_str(&format!("<{} {}=\"{align}\"", w.q("tab"), w.q("val")));
+                    if t.leader != TabLeader::None {
+                        let leader = name_of(TAB_LEADERS, t.leader);
+                        s.push_str(&format!(" {}=\"{leader}\"", w.q("leader")));
+                    }
+                    s.push_str(&format!(" {}=\"{}\"/>", w.q("pos"), t.pos));
+                }
+                s.push_str(&format!("</{}>", w.q("tabs")));
+                Edit::Element(s)
+            }
+        };
+        edits.push(("tabs", edit));
+    }
+    if f.outline != was.outline {
+        edits.push(("outlineLvl", opt_val(w, f.outline)));
     }
     for (local, markup) in extra {
         edits.push((local.as_str(), Edit::Element(markup.clone())));

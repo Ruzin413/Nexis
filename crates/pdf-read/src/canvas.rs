@@ -1,5 +1,7 @@
 //! Turns painted paths into display list items.
 
+use std::borrow::Cow;
+
 use ed_render::{Color, Item, PathCmd, Point as At};
 
 use crate::document::Rect;
@@ -27,6 +29,17 @@ pub struct Stroke<'a> {
     pub phase: f64,
     /// From the units of the pen to pixels.
     pub matrix: Matrix,
+}
+
+impl Stroke<'_> {
+    /// A width of 0 means the thinnest line the screen can show.
+    fn visible_pen(&self) -> Pen {
+        let (mut pen, scale) = (self.pen, scale_of(self.matrix));
+        if pen.width.is_nan() || pen.width * scale < 0.01 {
+            pen.width = 1.0 / scale;
+        }
+        pen
+    }
 }
 
 pub struct Canvas {
@@ -77,10 +90,19 @@ impl Canvas {
             }
             return Ok(());
         }
-        let turned = even_odd.then(|| to_non_zero(path, TOLERANCE, &mut self.work));
-        let path = turned.as_deref().unwrap_or(path);
-        let cut = clip.apply(path, TOLERANCE, &mut self.work);
-        self.push(cut.as_deref().unwrap_or(path), None, color)
+        let outline = self.outline(path, even_odd, clip);
+        self.push(&outline, None, color)
+    }
+
+    /// The part of a path inside the clip, for the non-zero rule.
+    pub fn outline<'a>(&mut self, path: &'a [Seg], even_odd: bool, clip: &Clip) -> Cow<'a, [Seg]> {
+        let path = if even_odd {
+            to_non_zero(path, TOLERANCE, &mut self.work).into()
+        } else {
+            Cow::Borrowed(path)
+        };
+        let cut = clip.apply(&path, TOLERANCE, &mut self.work);
+        cut.map_or(path, Cow::Owned)
     }
 
     /// Strokes a path given in pixels.
@@ -94,14 +116,10 @@ impl Canvas {
         self.work = self.work.saturating_sub(path.len());
         let m = stroke.matrix;
         let scale = scale_of(m);
-        let (Some(inverse), true) = (invert(m), scale > 0.0) else {
+        if scale.is_nan() || scale <= 0.0 {
             return Ok(());
-        };
-        let mut pen = stroke.pen;
-        // A width of 0 means the thinnest line the screen can show.
-        if pen.width.is_nan() || pen.width * scale < 0.01 {
-            pen.width = 1.0 / scale;
         }
+        let pen = stroke.visible_pen();
         let width = pen.width * scale;
         // The box around the stroke, by how far the pen reaches at most.
         let longest = m[0].hypot(m[1]).max(m[2].hypot(m[3])) * pen.width / 2.0;
@@ -141,19 +159,29 @@ impl Canvas {
                 return self.push(path, Some(width as f32), color);
             }
         }
+        let outline = self.stroke_outline(path, stroke, clip);
+        self.push(&outline, None, color)
+    }
+
+    /// What a stroke covers inside the clip.
+    pub fn stroke_outline(&mut self, path: &[Seg], stroke: &Stroke, clip: &Clip) -> Vec<Seg> {
+        let m = stroke.matrix;
+        let Some(inverse) = invert(m) else {
+            return Vec::new();
+        };
         let own: Vec<Seg> = path.iter().map(|seg| seg.map(inverse)).collect();
-        let tolerance = TOLERANCE / scale;
+        let tolerance = TOLERANCE / scale_of(m);
         let mut contours: Vec<Contour> = flatten(&own, tolerance);
         if !stroke.dash.is_empty()
             && let Some(dashes) = path::dash(&contours, stroke.dash, stroke.phase, MAX_DASHES)
         {
             contours = dashes;
         }
-        let outline = from_polygons(&path::stroke(&contours, &pen, tolerance));
+        let outline = from_polygons(&path::stroke(&contours, &stroke.visible_pen(), tolerance));
         self.work = self.work.saturating_sub(outline.len());
         let outline: Vec<Seg> = outline.iter().map(|seg| seg.map(m)).collect();
         let cut = clip.apply(&outline, TOLERANCE, &mut self.work);
-        self.push(cut.as_deref().unwrap_or(&outline), None, color)
+        cut.unwrap_or(outline)
     }
 
     fn push(&mut self, path: &[Seg], stroke: Option<f32>, color: Color) -> Result<(), Stop> {

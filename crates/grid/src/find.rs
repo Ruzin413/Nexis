@@ -8,6 +8,7 @@ use ed_model::sheet_ops::MAX_COLS;
 use crate::book::{Book, BookError, put_entry};
 use crate::clip::cell_text;
 use crate::entry::{Entry, edit_text, parse_entry};
+use crate::format::is_general;
 use crate::nav::Rect;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -27,23 +28,49 @@ pub struct Replaced {
 }
 
 /// A query ready to be asked of many cells.
-struct Finder {
+#[derive(Clone)]
+pub(crate) struct Finder {
+    /// The text looked for, in lower case unless case matters.
+    text: String,
     chars: Vec<char>,
+    /// It can be part of a number shown as General.
+    numeric: bool,
     match_case: bool,
     whole_cell: bool,
 }
 
 impl Finder {
-    fn new(q: &Query) -> Option<Finder> {
+    pub fn new(q: &Query) -> Option<Finder> {
         let chars: Vec<char> = match q.match_case {
             true => q.text.chars().collect(),
             false => q.text.chars().flat_map(char::to_lowercase).collect(),
         };
         (!chars.is_empty()).then_some(Finder {
+            text: match q.match_case {
+                true => q.text.clone(),
+                false => q.text.to_lowercase(),
+            },
+            numeric: q.text.chars().all(|c| "0123456789.-+eE".contains(c)),
             chars,
             match_case: q.match_case,
             whole_cell: q.whole_cell,
         })
+    }
+
+    /// Whether `text` has a match, without working out where.
+    fn found_in(&self, text: &str) -> bool {
+        let lower;
+        let text = match self.match_case {
+            true => text,
+            false => {
+                lower = text.to_lowercase();
+                &lower
+            }
+        };
+        match self.whole_cell {
+            true => text == self.text,
+            false => text.contains(&self.text),
+        }
     }
 
     /// Where a match that starts at the beginning of `text` ends.
@@ -93,15 +120,19 @@ impl Finder {
 impl Book {
     /// What Find looks at: the text itself, or a formula or value as the
     /// formula bar shows it.
-    fn matches(&self, sheet: usize, at: CellRef, c: &Cell, f: &Finder) -> bool {
+    pub(crate) fn matches(&self, sheet: usize, at: CellRef, c: &Cell, f: &Finder) -> bool {
         match (&c.formula, &c.value) {
             (None, CellValue::Empty) => false,
-            (None, CellValue::Text(t)) => f.find(t, 0).is_some(),
+            (None, CellValue::Text(t)) => f.found_in(t),
+            (None, CellValue::Number(_))
+                if !f.numeric && is_general(&self.cell_style(sheet, at).number_format) =>
+            {
+                false
+            }
             _ => {
                 // The shown text too: dates and amounts are searched for as
                 // they are read.
-                f.find(&self.edit_text(sheet, at), 0).is_some()
-                    || f.find(&cell_text(self, sheet, at), 0).is_some()
+                f.found_in(&self.edit_text(sheet, at)) || f.found_in(&cell_text(self, sheet, at))
             }
         }
     }
@@ -135,6 +166,20 @@ impl Book {
     /// How many cells match, in `area` or in the whole sheet.
     pub fn count_matches(&self, sheet: usize, q: &Query, area: Option<Rect>) -> usize {
         self.all_matches(sheet, q, area).len()
+    }
+
+    /// The matches in rows and columns that show, in order.
+    pub(crate) fn matches_shown(
+        &self,
+        sheet: usize,
+        q: &Query,
+        area: Option<Rect>,
+    ) -> Vec<CellRef> {
+        let mut found = self.all_matches(sheet, q, area);
+        if let Some(s) = self.sheet(sheet) {
+            found.retain(|p| !s.hidden_rows.contains(p.row) && !s.hidden_cols.contains(p.col));
+        }
+        found
     }
 
     fn all_matches(&self, sheet: usize, q: &Query, area: Option<Rect>) -> Vec<CellRef> {
@@ -175,6 +220,9 @@ impl Book {
                     edit_text(Some(c), code, date1904).into()
                 }
             };
+            if !f.found_in(&text) {
+                continue;
+            }
             let Some(new) = f.replace(&text, with) else {
                 continue;
             };

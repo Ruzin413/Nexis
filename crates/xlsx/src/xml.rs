@@ -243,6 +243,27 @@ pub(crate) fn push_text(event: &Event<'_>, out: &mut String, part: &str) -> Resu
     Ok(())
 }
 
+/// The text inside an element, without its tags.
+pub(crate) fn element_text(xml: &str, node: &Node, part: &str) -> Result<String, Error> {
+    let mut reader = Reader::from_str(&xml[node.inner()]);
+    let mut out = String::new();
+    loop {
+        let event = reader.read_event().map_err(|e| xml_error(part, e))?;
+        if matches!(event, Event::Eof) {
+            break;
+        }
+        push_text(&event, &mut out, part)?;
+    }
+    Ok(out)
+}
+
+/// The start tag as one that holds children: without the end of an empty
+/// element.
+pub(crate) fn open_tag(tag: &str) -> String {
+    let inner = tag.trim_end_matches("/>").trim_end_matches('>');
+    format!("{inner}>")
+}
+
 pub(crate) fn escape_text(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for c in s.chars() {

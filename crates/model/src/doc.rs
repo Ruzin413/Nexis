@@ -18,13 +18,21 @@
 //!
 //! Edits go through [`crate::doc_ops::DocOp`].
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
+mod builtin;
+mod refs;
 mod review;
+mod section;
+mod tables;
 
+pub use refs::{BOOKMARK, Bookmark, FIELD_END, Field, Heading, is_bookmark_name};
+pub(crate) use refs::{BookmarkEdge, FieldArgs};
 pub(crate) use review::Segment;
 pub use review::*;
+pub use section::*;
+pub use tables::*;
 
 /// Stands for an inline object in paragraph text.
 pub const OBJECT: char = '\u{FFFC}';
@@ -158,6 +166,8 @@ pub enum DocError {
     WrongCellCount { expected: usize, found: usize },
     #[error("cell span {0} is not allowed")]
     BadSpan(u32),
+    #[error("{0:?} is no bookmark, or no name for one")]
+    BadBookmark(String),
     #[error("there is no style {0:?}")]
     NoStyle(String),
     #[error("style {0:?} is based on itself")]
@@ -536,6 +546,11 @@ pub struct ParaFormat {
     pub list: Option<u32>,
     /// List level, 0 to 8.
     pub list_level: Option<u8>,
+    /// Tab stops from left to right. They add to those of the style, and a
+    /// [`TabAlign::Clear`] stop takes one of the style's away.
+    pub tabs: Option<Arc<[TabStop]>>,
+    /// Level in the outline: 0 to 8 for headings, 9 for body text.
+    pub outline: Option<u8>,
     /// Formatting of the paragraph mark itself, the tracked insertion or
     /// deletion of the mark included. Not inherited, like the next two.
     pub mark: Option<Arc<CharFormat>>,
@@ -545,6 +560,49 @@ pub struct ParaFormat {
     pub comment: Option<Arc<CommentInfo>>,
     /// The markup this formatting was read from, in the source format.
     pub origin: Option<Arc<str>>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
+pub enum TabAlign {
+    #[default]
+    Left,
+    Center,
+    Right,
+    /// The decimal point is at the stop.
+    Decimal,
+    /// A vertical line, no stop.
+    Bar,
+    /// No stop here, though the style has one.
+    Clear,
+}
+
+/// What fills the space a tab leaves.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
+pub enum TabLeader {
+    #[default]
+    None,
+    Dot,
+    Hyphen,
+    Underscore,
+    Heavy,
+    MiddleDot,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
+pub struct TabStop {
+    /// From the left edge of the text area, not of the indent.
+    pub pos: Twips,
+    pub align: TabAlign,
+    pub leader: TabLeader,
+}
+
+/// The stops of `under` changed by those of `over`, from left to right.
+fn merge_tabs(under: &[TabStop], over: &[TabStop]) -> Arc<[TabStop]> {
+    let kept = |t: &&TabStop| over.iter().all(|o| o.pos != t.pos);
+    let mut out: Vec<TabStop> = under.iter().filter(kept).chain(over).copied().collect();
+    out.retain(|t| t.align != TabAlign::Clear);
+    out.sort_by_key(|t| t.pos);
+    out.into()
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -559,9 +617,40 @@ pub enum ParaProp {
     IndentFirst(Option<Twips>),
     List(Option<u32>),
     ListLevel(Option<u8>),
+    Tabs(Option<Arc<[TabStop]>>),
+    Outline(Option<u8>),
     Mark(Option<Arc<CharFormat>>),
     Change(Option<Arc<ParaChange>>),
     Comment(Option<Arc<CommentInfo>>),
+    /// The section break this paragraph of the body ends with. It is not
+    /// part of [`ParaFormat`], so copying a format never copies a break:
+    /// only [`DocOp::FormatParagraph`](crate::doc_ops::DocOp) knows it.
+    Section(Option<Arc<SectionBreak>>),
+}
+
+impl ParaProp {
+    /// The same property with the value it has in `f`.
+    pub(crate) fn of(&self, f: &ParaFormat) -> ParaProp {
+        use ParaProp as P;
+        match self {
+            P::Style(_) => P::Style(f.style.clone()),
+            P::Align(_) => P::Align(f.align.clone()),
+            P::SpaceBefore(_) => P::SpaceBefore(f.space_before),
+            P::SpaceAfter(_) => P::SpaceAfter(f.space_after),
+            P::LineSpacing(_) => P::LineSpacing(f.line_spacing),
+            P::IndentLeft(_) => P::IndentLeft(f.indent_left),
+            P::IndentRight(_) => P::IndentRight(f.indent_right),
+            P::IndentFirst(_) => P::IndentFirst(f.indent_first),
+            P::List(_) => P::List(f.list),
+            P::ListLevel(_) => P::ListLevel(f.list_level),
+            P::Tabs(_) => P::Tabs(f.tabs.clone()),
+            P::Outline(_) => P::Outline(f.outline),
+            P::Mark(_) => P::Mark(f.mark.clone()),
+            P::Change(_) => P::Change(f.change.clone()),
+            P::Comment(_) => P::Comment(f.comment.clone()),
+            P::Section(_) => P::Section(None),
+        }
+    }
 }
 
 impl ParaFormat {
@@ -578,9 +667,12 @@ impl ParaFormat {
             P::IndentFirst(v) => self.indent_first = v,
             P::List(v) => self.list = v,
             P::ListLevel(v) => self.list_level = v,
+            P::Tabs(v) => self.tabs = v,
+            P::Outline(v) => self.outline = v,
             P::Mark(v) => self.mark = v,
             P::Change(v) => self.change = v,
             P::Comment(v) => self.comment = v,
+            P::Section(_) => {}
         }
     }
 
@@ -601,6 +693,11 @@ impl ParaFormat {
             indent_first: pick(&self.indent_first, &over.indent_first),
             list: pick(&self.list, &over.list),
             list_level: pick(&self.list_level, &over.list_level),
+            tabs: match (&self.tabs, &over.tabs) {
+                (Some(a), Some(b)) => Some(merge_tabs(a, b)),
+                (a, b) => pick(a, b),
+            },
+            outline: pick(&self.outline, &over.outline),
             mark: self.mark.clone(),
             change: self.change.clone(),
             comment: self.comment.clone(),
@@ -942,6 +1039,8 @@ pub struct Cell {
     pub span: u32,
     pub v_merge: Option<VMerge>,
     pub width: Option<Twips>,
+    /// Tracked changes of the cell, its row and its table.
+    pub tracked: Option<Arc<CellTrack>>,
     /// The markup this cell's properties were read from.
     pub origin: Option<Arc<str>>,
 }
@@ -954,6 +1053,7 @@ impl Cell {
             span: 1,
             v_merge: None,
             width: None,
+            tracked: None,
             origin: None,
         }
     }
@@ -1164,6 +1264,11 @@ pub struct PageSetup {
     /// Even pages have their own headers and footers. This holds for the
     /// whole document: only the value in [`Doc::page`] counts.
     pub even_and_odd: bool,
+    /// Where the section starts, after the one before it.
+    pub start: SectionStart,
+    pub columns: Columns,
+    /// The number of the section's first page; `None` counts on.
+    pub first_number: Option<u32>,
 }
 
 impl PageSetup {
@@ -1182,6 +1287,9 @@ impl PageSetup {
             gutter: 0,
             first_page: false,
             even_and_odd: false,
+            start: SectionStart::NextPage,
+            columns: Columns::equal(1, 708),
+            first_number: None,
         }
     }
 
@@ -1194,6 +1302,7 @@ impl PageSetup {
             && [self.left, self.right, self.header, self.footer, self.gutter]
                 .iter()
                 .all(|m| (0..=31680).contains(m))
+            && self.columns.is_valid()
     }
 }
 
@@ -1307,10 +1416,13 @@ pub struct Doc {
     /// The blocks of each note and comment; never an empty list.
     pub(crate) notes: BTreeMap<NoteId, Vec<BlockId>>,
     pub(crate) comments: BTreeMap<CommentId, Vec<BlockId>>,
-    /// Page setup of the sections that end before the last one, by the
-    /// paragraph that ends them. An entry stays when its paragraph is
-    /// deleted, so that undo brings the section back.
-    breaks: BTreeMap<BlockId, PageSetup>,
+    /// The sections that end before the last one, by the paragraph that
+    /// ends them. An entry stays when its paragraph is deleted, so that undo
+    /// brings the section back.
+    breaks: BTreeMap<BlockId, SectionBreak>,
+    /// Paragraphs that were joined to the end of a section. Splitting them
+    /// off again leaves the section break where it is.
+    stays: BTreeSet<BlockId>,
     next_id: u64,
     pub defaults: Defaults,
     /// By style id.
@@ -1318,6 +1430,9 @@ pub struct Doc {
     pub numbering: Numbering,
     /// Page setup of the last section.
     pub page: PageSetup,
+    /// The markup the last section's setup was read from. A section made by
+    /// a new break starts with it.
+    pub page_origin: Option<Arc<str>>,
     pub theme: Theme,
     /// Picture bytes by key.
     pub media: BTreeMap<String, Media>,
@@ -1333,6 +1448,7 @@ impl PartialEq for Doc {
             && self.notes == other.notes
             && self.comments == other.comments
             && self.breaks == other.breaks
+            && self.stays == other.stays
             && self.defaults == other.defaults
             && self.styles == other.styles
             && self.numbering == other.numbering
@@ -1355,6 +1471,12 @@ impl Doc {
     pub fn new_block_id(&mut self) -> BlockId {
         self.next_id += 1;
         BlockId(self.next_id)
+    }
+
+    /// An id for an operation planned without changing the document, one
+    /// for each `key`, which is a block of it.
+    pub(crate) fn unused_block_id(&self, key: BlockId) -> BlockId {
+        BlockId(self.next_id + key.0)
     }
 
     pub fn new_cell_id(&mut self) -> CellId {
@@ -1411,12 +1533,8 @@ impl Doc {
     /// Makes `block`, a paragraph, end a section with this page setup. For
     /// building a document, like [`Doc::append`].
     pub fn add_section_break(&mut self, block: BlockId, page: PageSetup) -> Result<(), DocError> {
-        match self.block(block) {
-            None => return Err(DocError::NoBlock(block)),
-            Some(Block::Paragraph(_)) => {}
-            Some(_) => return Err(DocError::NotParagraph(block)),
-        }
-        self.breaks.insert(block, page);
+        let origin = None;
+        self.set_section_break(block, Some(SectionBreak { page, origin }))?;
         Ok(())
     }
 
@@ -1547,14 +1665,13 @@ impl Doc {
 
     /// Every block in a container in reading order, nested ones included.
     pub fn blocks_within(&self, c: Container) -> Vec<BlockId> {
+        self.blocks_from(self.children(c).unwrap_or_default())
+    }
+
+    /// `ids` and every block nested in them, in reading order.
+    pub(crate) fn blocks_from(&self, ids: &[BlockId]) -> Vec<BlockId> {
         let mut out = Vec::new();
-        let mut stack: Vec<BlockId> = self
-            .children(c)
-            .unwrap_or_default()
-            .iter()
-            .rev()
-            .copied()
-            .collect();
+        let mut stack: Vec<BlockId> = ids.iter().rev().copied().collect();
         while let Some(id) = stack.pop() {
             out.push(id);
             if let Some(Block::Table(t)) = self.block(id) {
@@ -1594,7 +1711,7 @@ impl Doc {
     pub fn section_page(&self, section: Section) -> Option<&PageSetup> {
         match section {
             Section::Last => Some(&self.page),
-            Section::EndedBy(b) => self.breaks.get(&b),
+            Section::EndedBy(b) => self.breaks.get(&b).map(|b| &b.page),
         }
     }
 
@@ -1725,6 +1842,11 @@ impl Doc {
             f = f.overlay(&l.para);
         }
         let mut f = f.overlay(direct);
+        if let Some(t) = &f.tabs
+            && t.iter().any(|t| t.align == TabAlign::Clear)
+        {
+            f.tabs = Some(merge_tabs(t, &[]));
+        }
         f.style = self.para_style_id(direct).map(str::to_string);
         f.origin = None;
         f

@@ -6,7 +6,7 @@ use std::ops::Range;
 use ed_model::sheet::{Border, CellRef, Frozen, Style};
 use ed_model::sheet_ops::{Axis, MAX_COLS, MAX_ROW_HEIGHT, MAX_ROWS};
 use gpui::{
-    App, ClipboardItem, Context, EntityInputHandler, EventEmitter, FocusHandle, Focusable,
+    App, Bounds, ClipboardItem, Context, EntityInputHandler, EventEmitter, FocusHandle, Focusable,
     FontWeight, KeyBinding, MouseButton, MouseDownEvent, Pixels, Point, ShapedLine, Size,
     UTF16Selection, Window, actions, div, prelude::*, px, rgb,
 };
@@ -15,12 +15,17 @@ use crate::book::{Book, BookError, BorderEdges, Stats};
 use crate::clip::{Clip, copy};
 use crate::edit::LineEdit;
 use crate::entry::EntryError;
+use crate::filter_menu::FilterMenu;
+use crate::find_bar::FindBar;
+use crate::form::{Form, NextFocus};
 use crate::menu::ContextMenu;
 use crate::nav::{Dir, Rect, Selection, jump, last_cell};
 use crate::paint::{BarElement, GridElement, Layout, MAX_ROW_H, RowHeights, TabEditElement};
 use crate::shape::Merge;
 
 pub const CONTEXT: &str = "SheetView";
+/// The sheet with the panels over it.
+const AREA: &str = "SheetArea";
 
 pub(crate) mod theme {
     pub const EXCEL: u32 = 0x107c41;
@@ -81,7 +86,12 @@ macro_rules! sheet_actions {
                 KeyBinding::new("shift-insert", Paste, Some(CONTEXT)),
                 KeyBinding::new("ctrl-shift-z", Redo, Some(CONTEXT)),
                 KeyBinding::new("shift-backspace", Backspace, Some(CONTEXT)),
+                KeyBinding::new("ctrl-f", Find, Some(AREA)),
+                KeyBinding::new("ctrl-h", Replace, Some(AREA)),
+                KeyBinding::new("f3", FindNext, Some(AREA)),
+                KeyBinding::new("shift-f3", FindBefore, Some(AREA)),
             ]);
+            crate::field::bind_keys(cx);
         }
     };
 }
@@ -100,6 +110,8 @@ sheet_actions! {
     Delete "delete"; Backspace "backspace"; EditCell "f2"; SelectAll "ctrl-a";
     Copy "ctrl-c"; Cut "ctrl-x"; Paste "ctrl-v"; Undo "ctrl-z"; Redo "ctrl-y";
     Bold "ctrl-b"; Italic "ctrl-i"; AutoSum "alt-=";
+    Find "ctrl-f"; Replace "ctrl-h"; FindNext "f3"; FindBefore "shift-f3";
+    FillDown "ctrl-d"; FillRight "ctrl-r"; ToggleFilter "ctrl-shift-l";
 }
 
 /// What the view tells its parent.
@@ -190,6 +202,17 @@ pub(crate) enum Drag {
         start_h: f32,
     },
     Bar,
+    /// Dragging the fill handle: what it would fill.
+    Fill(Rect),
+}
+
+/// A small button drawn in the grid.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Button {
+    /// Opens the list of a filter column, counted from the filter's left.
+    Filter(u32),
+    /// At the corner of the selection, for filling.
+    Fill,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -206,6 +229,7 @@ pub(crate) enum Hit {
     Row(u32),
     RowBorder(u32),
     Cell(CellRef),
+    Button(Button),
     Outside,
 }
 
@@ -240,6 +264,12 @@ pub struct SheetView {
     pub(crate) heights: RowHeights,
     /// A row to scroll to in the next frame, which knows the row heights.
     pub(crate) reveal: Option<u32>,
+    /// Buttons in the grid and where they are, from the last frame.
+    pub(crate) buttons: Vec<(Button, Bounds<Pixels>)>,
+    pub(crate) find: Option<FindBar>,
+    pub(crate) form: Option<Form>,
+    pub(crate) filter_menu: Option<FilterMenu>,
+    pub(crate) focus_next: NextFocus,
 }
 
 impl EventEmitter<SheetEvent> for SheetView {}
@@ -277,6 +307,11 @@ impl SheetView {
             fonts: Default::default(),
             heights: RowHeights::default(),
             reveal: None,
+            buttons: Vec::new(),
+            find: None,
+            form: None,
+            filter_menu: None,
+            focus_next: None,
         }
     }
 
@@ -310,7 +345,8 @@ impl SheetView {
         self.drag = Drag::None;
         self.resize_width = None;
         self.resize_height = None;
-        self.menu = None;
+        self.close_panels();
+        self.find = None;
         self.pending.clear();
         self.after_book_change(cx);
         self.done(cx);
@@ -700,7 +736,7 @@ impl SheetView {
         }
     }
 
-    fn after_book_change(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn after_book_change(&mut self, cx: &mut Context<Self>) {
         let count = self.book.sheet_count();
         self.places.resize(count, Place::default());
         if self.sheet >= count {
@@ -1110,10 +1146,11 @@ impl SheetView {
     }
 
     fn escape(&mut self, cx: &mut Context<Self>) {
-        if self.menu.take().is_some() {
+        if self.menu.is_some() || self.form.is_some() || self.filter_menu.is_some() {
+            self.close_panels();
         } else if self.edit.is_some() {
             self.cancel_edit();
-        } else {
+        } else if self.find.take().is_none() {
             self.clip = None;
             self.message = None;
         }
@@ -1145,6 +1182,10 @@ impl SheetView {
             || y > f32::from(l.bounds.size.height)
         {
             return Hit::Outside;
+        }
+        let button = self.buttons.iter().find(|(_, b)| b.contains(&pos));
+        if let Some((button, _)) = button {
+            return Hit::Button(*button);
         }
         if y < HEADER_H {
             if x < l.header_w {
@@ -1286,6 +1327,20 @@ impl SheetView {
         }
         let shift = e.modifiers.shift;
         match hit {
+            Hit::Button(Button::Fill) => {
+                let r = self.rect();
+                if e.click_count >= 2 {
+                    self.drag = Drag::None;
+                    let to = self.book.fill_down_to(self.sheet, r);
+                    return self.fill(to, true, cx);
+                }
+                self.drag = Drag::Fill(r);
+            }
+            Hit::Button(Button::Filter(column)) => {
+                let button = self.buttons.iter().find(|b| b.0 == Button::Filter(column));
+                let pos = button.map_or(e.position, |(_, b)| b.bottom_left());
+                return self.open_filter(column, pos, cx);
+            }
             Hit::Cell(at) => {
                 if e.click_count >= 2 && !shift {
                     self.sel = Selection::at(at);
@@ -1405,7 +1460,7 @@ impl SheetView {
     pub(crate) fn mouse_move(&mut self, pos: Point<Pixels>, pressed: bool, cx: &mut Context<Self>) {
         if !pressed {
             if self.drag != Drag::None {
-                self.mouse_up(cx);
+                self.mouse_up(false, cx);
             }
             return;
         }
@@ -1463,6 +1518,14 @@ impl SheetView {
                 self.resize_height = Some((row, h));
                 cx.notify();
             }
+            Drag::Fill(shown) => {
+                let at = self.cell_toward(pos);
+                let to = fill_area(self.rect(), at);
+                if to != shown {
+                    self.drag = Drag::Fill(to);
+                    cx.notify();
+                }
+            }
             Drag::Bar => {
                 if let (Some(e), Some((line, origin))) = (&mut self.edit, &self.bar_line) {
                     let i = line.closest_index_for_x(pos.x - origin.x);
@@ -1473,7 +1536,24 @@ impl SheetView {
         }
     }
 
-    pub(crate) fn mouse_up(&mut self, cx: &mut Context<Self>) {
+    /// Fills from the selection to `to` and selects it.
+    fn fill(&mut self, to: Rect, extend: bool, cx: &mut Context<Self>) {
+        let from = self.rect();
+        if to != from {
+            self.formatting(cx, |book, sheet, r| book.fill(sheet, r, to, extend));
+            let active = self.sel.active;
+            self.sel.select_rect(to);
+            self.sel.active = active;
+        }
+        self.done(cx);
+    }
+
+    /// `ctrl`: filling copies instead of going on, and the other way round.
+    pub(crate) fn mouse_up(&mut self, ctrl: bool, cx: &mut Context<Self>) {
+        if let Drag::Fill(to) = self.drag {
+            self.drag = Drag::None;
+            return self.fill(to, !ctrl, cx);
+        }
         if let Drag::Resize { col, start_w, .. } = self.drag
             && let Some((_, w)) = self.resize_width.take()
             && w != start_w
@@ -1762,6 +1842,24 @@ impl SheetView {
     }
 }
 
+/// What dragging the fill handle of `from` to `at` fills: along the row or
+/// the column, whichever goes further.
+fn fill_area(from: Rect, at: CellRef) -> Rect {
+    let up = from.top.saturating_sub(at.row);
+    let down = at.row.saturating_sub(from.bottom);
+    let left = from.left.saturating_sub(at.col);
+    let right = at.col.saturating_sub(from.right);
+    let mut to = from;
+    if up.max(down) >= left.max(right) {
+        to.top -= up;
+        to.bottom += down;
+    } else {
+        to.left -= left;
+        to.right += right;
+    }
+    to
+}
+
 /// One line for the message under the formula bar.
 pub(crate) fn short_message(e: &BookError) -> String {
     let s = e.to_string();
@@ -1772,19 +1870,18 @@ pub(crate) fn short_message(e: &BookError) -> String {
 }
 
 impl Render for SheetView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.move_focus(window, cx);
         // Set again by whichever element paints the caret this frame.
         self.caret_line = None;
         let message = self.message.clone();
-        div()
+        let find = self.render_find(cx);
+        let sheet = div()
             .key_context(CONTEXT)
             .track_focus(&self.focus)
             .size_full()
             .flex()
             .flex_col()
-            .font_family("Segoe UI")
-            .text_size(px(13.))
-            .text_color(rgb(theme::TEXT))
             .bg(rgb(theme::SURFACE))
             .on_action(cx.listener(|v, _: &MoveUp, _, cx| v.arrow(Dir::Up, false, false, cx)))
             .on_action(cx.listener(|v, _: &MoveDown, _, cx| v.arrow(Dir::Down, false, false, cx)))
@@ -1841,6 +1938,9 @@ impl Render for SheetView {
             .on_action(cx.listener(|v, _: &Bold, _, cx| v.toggle_bold(cx)))
             .on_action(cx.listener(|v, _: &Italic, _, cx| v.toggle_italic(cx)))
             .on_action(cx.listener(|v, _: &AutoSum, _, cx| v.auto_sum(cx)))
+            .on_action(cx.listener(|v, _: &FillDown, _, cx| v.fill_into_selection(Dir::Down, cx)))
+            .on_action(cx.listener(|v, _: &FillRight, _, cx| v.fill_into_selection(Dir::Right, cx)))
+            .on_action(cx.listener(|v, _: &ToggleFilter, _, cx| v.toggle_filter(cx)))
             .child(self.render_bar(cx))
             .when_some(message, |d, m| {
                 d.child(
@@ -1863,10 +1963,26 @@ impl Render for SheetView {
                         view: cx.entity(),
                         borders: Vec::new(),
                         row_borders: Vec::new(),
+                        buttons: Vec::new(),
                     }),
             )
+            .child(self.render_tabs(cx));
+        div()
+            .key_context(AREA)
+            .relative()
+            .size_full()
+            .font_family("Segoe UI")
+            .text_size(px(13.))
+            .text_color(rgb(theme::TEXT))
+            .on_action(cx.listener(|v, _: &Find, _, cx| v.open_find(false, cx)))
+            .on_action(cx.listener(|v, _: &Replace, _, cx| v.open_find(true, cx)))
+            .on_action(cx.listener(|v, _: &FindNext, _, cx| v.find_next(false, cx)))
+            .on_action(cx.listener(|v, _: &FindBefore, _, cx| v.find_next(true, cx)))
+            .child(sheet)
+            .children(find)
+            .children(self.render_form(cx))
             .children(self.render_menu(cx))
-            .child(self.render_tabs(cx))
+            .children(self.render_filter(cx))
     }
 }
 

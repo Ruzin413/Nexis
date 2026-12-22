@@ -408,8 +408,7 @@ impl Book {
                 ..Sheet::default()
             }],
             styles: vec![Style::default()],
-            date1904: false,
-        })
+            date1904: false, ..Workbook::default() })
     }
 
     /// Takes a workbook, for example one read from a file, and calculates
@@ -707,6 +706,7 @@ impl Book {
         let targets: Vec<(CellRef, StyleId)> = self
             .cells_in(sheet, r)
             .filter(|(_, c)| has_content(c))
+            .filter(|(p, _)| !self.left_out_row(sheet, r, p.row))
             .map(|(p, c)| (*p, c.style))
             .collect();
         self.transact("Clear", |tx| {
@@ -716,6 +716,12 @@ impl Book {
             }
             Ok(())
         })
+    }
+
+    /// A command on `r` leaves this row alone: the filter hides it. A single
+    /// row is meant as it is.
+    pub(crate) fn left_out_row(&self, sheet: usize, r: Rect, row: u32) -> bool {
+        r.top < r.bottom && self.sheet(sheet).is_some_and(|s| filtered_out(s, row))
     }
 
     /// Existing cells inside `r`, row by row.
@@ -1311,7 +1317,15 @@ pub(crate) fn empty_cell(wb: &Workbook, sheet: usize, at: CellRef, style: StyleI
     })
 }
 
-/// Applies `change` to every style in `r`.
+/// True for a row that the sheet's filter hides.
+pub(crate) fn filtered_out(s: &Sheet, row: u32) -> bool {
+    s.hidden_rows.contains(row)
+        && s.filter
+            .as_ref()
+            .is_some_and(|f| !f.columns.is_empty() && row > f.range.top && row <= f.range.bottom)
+}
+
+/// Applies `change` to every style in `r`, but for rows the filter hides.
 fn restyle(
     tx: &mut Transaction<'_, Tracked>,
     sheet: usize,
@@ -1386,6 +1400,11 @@ fn restyle(
         }
     }
 
+    if r.top < r.bottom && s.filter.is_some() {
+        cells.retain(|(at, _)| !filtered_out(s, at.row));
+        bands.retain(|(axis, i, _)| *axis == Axis::Cols || !filtered_out(s, *i));
+    }
+
     let mut made: BTreeMap<u32, StyleId> = BTreeMap::new();
     let mut changed = |tx: &mut Transaction<'_, Tracked>, old: StyleId| {
         if let Some(id) = made.get(&old.0) {
@@ -1447,8 +1466,7 @@ pub(crate) fn put_entry(
         Entry::Formula(f) => Some(Cell {
             value: CellValue::Empty,
             formula: Some(f),
-            style: style_ref,
-        }),
+            style: style_ref, ..Cell::default() }),
         Entry::Value { value, format } => {
             let style = match format {
                 Some(code) if is_general(&current.number_format) => style_id(
@@ -1463,8 +1481,7 @@ pub(crate) fn put_entry(
             Some(Cell {
                 value,
                 formula: None,
-                style,
-            })
+                style, ..Cell::default() })
         }
     };
     tx.apply(&SheetOp::SetCell { sheet, at, cell })?;

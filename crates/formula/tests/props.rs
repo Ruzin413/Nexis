@@ -230,13 +230,7 @@ proptest! {
     }
 }
 
-/// Every function with a name of its own, and the most arguments to try.
-const NAMES: &str = "XLOOKUP XMATCH INDEX MATCH HLOOKUP VLOOKUP CHOOSE IFS SWITCH IFNA COUNTIFS \
-    SUMIFS AVERAGEIFS MAXIFS MINIFS SUMPRODUCT SUBTOTAL TEXTJOIN CONCATENATE SUBSTITUTE REPLACE \
-    FIND SEARCH PROPER TEXT VALUE EXACT REPT CHAR CODE UNICHAR UNICODE LEFT RIGHT MID EDATE \
-    EOMONTH NETWORKDAYS WORKDAY WEEKDAY WEEKNUM DATEDIF YEARFRAC HOUR MINUTE SECOND TIME DATE \
-    ROUND ROUNDUP ROUNDDOWN MROUND CEILING FLOOR MEDIAN MODE STDEV STDEV.P VAR VAR.P LARGE SMALL \
-    RANK RANK.AVG PERCENTILE PERCENTILE.EXC QUARTILE QUARTILE.EXC PMT PV FV NPER RATE NPV IRR";
+const NAMES: &str = include_str!("functions.txt");
 
 fn argument() -> impl Strategy<Value = String> {
     prop_oneof![
@@ -276,7 +270,7 @@ fn argument() -> impl Strategy<Value = String> {
 }
 
 proptest! {
-    #![proptest_config(ProptestConfig::with_cases(4000))]
+    #![proptest_config(ProptestConfig::with_cases(12000))]
 
     #[test]
     fn functions_never_panic(
@@ -290,7 +284,7 @@ proptest! {
         b.column("A1", &[n(1.0), n(-7.5), t("क्षि"), n(1e300), t("3"), true.into(), t("")]);
         b.column("B1", &[n(45000.0), n(0.25), n(-1e300), err(ErrorKind::NA), n(2.0)]);
         b.column("C1", &[n(-100.0), n(30.0), n(40.0), n(50.0), n(0.0)]);
-        prop_assert!(ed_formula::is_supported(name));
+        prop_assert!(ed_formula::is_supported(name), "{}", name);
         let call = format!("{name}({})", args.join(","));
         let v = b.eval(&if inside { format!("=SUMPRODUCT({call})") } else { format!("={call}") });
         if let ed_formula::Value::Number(x) = v {

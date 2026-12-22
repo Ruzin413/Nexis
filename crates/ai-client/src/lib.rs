@@ -14,8 +14,10 @@ mod client;
 mod config;
 mod error;
 mod key;
+mod oauth;
 mod openai;
 mod provider;
+mod sha256;
 mod sse;
 mod types;
 
@@ -26,6 +28,7 @@ pub use config::{
 };
 pub use error::Error;
 pub use key::{ApiKey, KEYRING_SERVICE, KEYRING_USER};
+pub use oauth::{SIGN_IN_TIMEOUT, SignIn};
 pub use provider::{
     DEFAULT_PROVIDER, Format, KeyHeader, KeyNeed, Listing, PRESET_IDS, Provider, StreamUsage,
     normalize_base_url,

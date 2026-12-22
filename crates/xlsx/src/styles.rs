@@ -5,11 +5,13 @@
 use std::collections::{BTreeMap, HashMap};
 
 use ed_model::sheet::{
-    Border, BorderLine, Borders, DEFAULT_FONT_NAME, DEFAULT_FONT_SIZE, HAlign, Style, VAlign,
+    Border, BorderLine, Borders, DEFAULT_FONT_NAME, DEFAULT_FONT_SIZE, HAlign, Look, Style, VAlign,
 };
 
 use crate::Error;
 use crate::xml::{self, Node};
+
+pub(crate) mod look;
 
 pub(crate) const PART: &str = "styles.xml";
 
@@ -117,7 +119,7 @@ pub(crate) struct Palette {
 }
 
 impl Palette {
-    fn color(&self, attrs: &[(String, String)]) -> Option<u32> {
+    pub fn color(&self, attrs: &[(String, String)]) -> Option<u32> {
         let tint = xml::get(attrs, "tint")
             .and_then(|t| t.trim().parse::<f64>().ok())
             .filter(|t| t.is_finite())
@@ -420,6 +422,10 @@ pub(crate) struct Styles {
     fill_none: Vec<bool>,
     borders: Vec<Borders>,
     xfs: Vec<Xf>,
+    /// The formats of conditional formatting, by id.
+    pub looks: Vec<Look>,
+    /// The colours that theme and index numbers stand for.
+    pub palette: Palette,
 }
 
 fn flag(attrs: &[(String, String)]) -> bool {
@@ -436,6 +442,8 @@ impl Styles {
             fill_none: Vec::new(),
             borders: Vec::new(),
             xfs: Vec::new(),
+            looks: Vec::new(),
+            palette: Palette::default(),
         };
         let mut palette = palette.clone();
         let root = xml::root(text, PART)?;
@@ -566,9 +574,16 @@ impl Styles {
                         });
                     }
                 }
+                "dxfs" => {
+                    for x in xml::children(text, s, PART)? {
+                        let read = look::read(text, &x, &palette, &styles.custom_formats);
+                        styles.looks.push(read?);
+                    }
+                }
                 _ => {}
             }
         }
+        styles.palette = palette.clone();
         Ok((styles, palette))
     }
 
@@ -673,6 +688,7 @@ pub(crate) struct StyleWriter<'a> {
     new_fills: Vec<String>,
     new_borders: Vec<String>,
     new_xfs: Vec<String>,
+    new_looks: Vec<(Look, String)>,
     replaced_xfs: BTreeMap<usize, String>,
     derived: HashMap<(usize, usize), u32>,
     /// By the font derived from and the wanted font's debug text.
@@ -721,6 +737,7 @@ impl<'a> StyleWriter<'a> {
             new_fills: Vec::new(),
             new_borders: Vec::new(),
             new_xfs: Vec::new(),
+            new_looks: Vec::new(),
             replaced_xfs: BTreeMap::new(),
             derived: HashMap::new(),
             fonts_made: HashMap::new(),
@@ -1013,6 +1030,18 @@ impl<'a> StyleWriter<'a> {
         id
     }
 
+    /// The `dxfId` of a look.
+    pub fn look_id(&mut self, look: &Look) -> usize {
+        let new = self.new_looks.iter().map(|(l, _)| l);
+        if let Some(id) = self.styles.looks.iter().chain(new).position(|l| l == look) {
+            return id;
+        }
+        let format = look.number_format.as_ref().map(|code| self.format_id(code));
+        let text = look::write(&self.prefix, look, format);
+        self.new_looks.push((look.clone(), text));
+        self.styles.looks.len() + self.new_looks.len() - 1
+    }
+
     /// The new part text, or `None` when nothing changed.
     pub fn finish(self) -> Result<Option<String>, Error> {
         if self.new_formats.is_empty()
@@ -1020,6 +1049,7 @@ impl<'a> StyleWriter<'a> {
             && self.new_fills.is_empty()
             && self.new_borders.is_empty()
             && self.new_xfs.is_empty()
+            && self.new_looks.is_empty()
             && self.replaced_xfs.is_empty()
         {
             return Ok(None);
@@ -1040,7 +1070,8 @@ impl<'a> StyleWriter<'a> {
             })
             .collect();
         let xf_total = self.styles.xfs.len() + self.new_xfs.len();
-        let plans: [(&str, &[String], usize); 5] = [
+        let looks: Vec<String> = self.new_looks.iter().map(|(_, xml)| xml.clone()).collect();
+        let plans: [(&str, &[String], usize); 6] = [
             (
                 "numFmts",
                 &formats,
@@ -1062,6 +1093,7 @@ impl<'a> StyleWriter<'a> {
                 self.styles.borders.len() + self.new_borders.len(),
             ),
             ("cellXfs", &self.new_xfs, xf_total),
+            ("dxfs", &looks, self.styles.looks.len() + looks.len()),
         ];
         let mut new_root = None;
         for (name, added, count) in plans {

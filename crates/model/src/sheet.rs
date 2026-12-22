@@ -1,12 +1,22 @@
 //! Spreadsheet model. Rows and columns are zero-based.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
+mod drawing;
+mod names;
 mod parts;
+mod rules;
 
+pub use drawing::{Anchor, ChartPart, Corner, DrawingKind, EMU_PER_POINT, SheetDrawing};
+pub use names::{DefinedName, Spill, name_problem};
 pub use parts::{
     CellRange, Compare, Condition, Criteria, Filter, Frozen, Lines, PartKind, Run, Runs, SheetPart,
     usable_merges,
+};
+pub use rules::{
+    Allowed, Bounds, Comment, Look, Message, Relation, Rule, RuleKind, Severity, Stop, TextTest,
+    Validation, cut_ranges, origin,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -36,6 +46,9 @@ pub struct Cell {
     /// Without the leading `=`. `value` then holds the last result.
     pub formula: Option<String>,
     pub style: StyleId,
+    /// For a formula that gives an array and may fill the cells below and to
+    /// its right, all it gave. Those cells are not in `Sheet::cells`.
+    pub spill: Option<Arc<Spill>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Default)]
@@ -137,6 +150,12 @@ pub struct Sheet {
     pub merges: Vec<CellRange>,
     pub frozen: Frozen,
     pub filter: Option<Box<Filter>>,
+    /// Conditional formatting, the most important rule first.
+    pub rules: Vec<Rule>,
+    pub validations: Vec<Validation>,
+    pub comments: BTreeMap<CellRef, Comment>,
+    /// The one in front last.
+    pub drawings: Vec<SheetDrawing>,
 }
 
 impl Sheet {
@@ -148,6 +167,10 @@ impl Sheet {
             PartKind::HiddenCols => SheetPart::HiddenCols(self.hidden_cols.clone()),
             PartKind::Frozen => SheetPart::Frozen(self.frozen),
             PartKind::Filter => SheetPart::Filter(self.filter.clone()),
+            PartKind::Rules => SheetPart::Rules(self.rules.clone()),
+            PartKind::Validations => SheetPart::Validations(self.validations.clone()),
+            PartKind::Comments => SheetPart::Comments(self.comments.clone()),
+            PartKind::Drawings => SheetPart::Drawings(self.drawings.clone()),
         }
     }
 
@@ -161,6 +184,10 @@ impl Sheet {
             SheetPart::HiddenCols(v) => SheetPart::HiddenCols(replace(&mut self.hidden_cols, v)),
             SheetPart::Frozen(v) => SheetPart::Frozen(replace(&mut self.frozen, v)),
             SheetPart::Filter(v) => SheetPart::Filter(replace(&mut self.filter, v)),
+            SheetPart::Rules(v) => SheetPart::Rules(replace(&mut self.rules, v)),
+            SheetPart::Validations(v) => SheetPart::Validations(replace(&mut self.validations, v)),
+            SheetPart::Comments(v) => SheetPart::Comments(replace(&mut self.comments, v)),
+            SheetPart::Drawings(v) => SheetPart::Drawings(replace(&mut self.drawings, v)),
         }
     }
 
@@ -188,4 +215,5 @@ pub struct Workbook {
     pub styles: Vec<Style>,
     /// Dates count from 1904 instead of 1900.
     pub date1904: bool,
+    pub names: Vec<DefinedName>,
 }

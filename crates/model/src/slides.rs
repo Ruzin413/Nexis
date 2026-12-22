@@ -26,8 +26,10 @@ use crate::doc::{
     Opaque, RichText, Theme, ThemeColor, ThemeFont, Underline, VerticalAlign, allowed_char,
 };
 
+mod anim;
 mod look;
 
+pub use anim::*;
 pub use look::*;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -753,6 +755,23 @@ pub enum ShapeKind {
     Opaque(Opaque),
 }
 
+/// A chart as the file has it: the bytes of its XML part.
+#[derive(Clone, PartialEq, Eq)]
+pub struct ChartPart(pub Arc<[u8]>);
+
+/// By length: a slide is hashed for every frame, and charts are long.
+impl std::hash::Hash for ChartPart {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.0.len().hash(state);
+    }
+}
+
+impl std::fmt::Debug for ChartPart {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "ChartPart({} bytes)", self.0.len())
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Shape {
     pub id: ShapeId,
@@ -773,6 +792,8 @@ pub struct Shape {
     pub kind: ShapeKind,
     /// The shapes of a group, whose kind is opaque.
     pub group: Option<Box<Group>>,
+    /// The chart shown, for a shape whose kind is an opaque chart.
+    pub chart: Option<ChartPart>,
     /// The markup this shape was read from, in the source format.
     pub origin: Option<Arc<str>>,
 }
@@ -794,6 +815,7 @@ impl Shape {
             link: None,
             kind,
             group: None,
+            chart: None,
             origin: None,
         }
     }
@@ -943,6 +965,8 @@ pub struct Slide {
     pub notes: Option<String>,
     /// `None` when the file sets none: no effect, on a click.
     pub transition: Option<Transition>,
+    /// Effects in the order they play.
+    pub animations: Vec<Animation>,
     pub color_map: Option<ColorMap>,
     /// The part this slide was read from, or the slide it copies.
     pub source: Option<Arc<str>>,
@@ -958,6 +982,7 @@ impl Slide {
             hidden: false,
             notes: None,
             transition: None,
+            animations: Vec::new(),
             color_map: None,
             source: None,
         }

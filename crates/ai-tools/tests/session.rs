@@ -119,6 +119,7 @@ fn original() -> Workbook {
         }],
         styles: vec![Style::default()],
         date1904: false,
+        ..Workbook::default()
     }
 }
 

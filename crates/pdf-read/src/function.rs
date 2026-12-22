@@ -202,6 +202,15 @@ impl Function {
         })
     }
 
+    /// Inputs at which the result may jump.
+    pub fn breaks(&self) -> Vec<f64> {
+        match &self.kind {
+            Kind::Stitched { bounds, .. } => bounds.clone(),
+            Kind::Joined(parts) => parts.iter().flat_map(Self::breaks).collect(),
+            _ => Vec::new(),
+        }
+    }
+
     pub fn eval(&self, input: &[f64]) -> Vec<f64> {
         let mut input: Vec<f64> = input.to_vec();
         if !self.domain.is_empty() {

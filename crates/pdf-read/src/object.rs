@@ -4,6 +4,8 @@
 //! names must be UTF-8 and its streams hold uncompressed data. Files break all
 //! three, so the reader has its own type.
 
+use std::sync::Arc;
+
 /// An indirect reference.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Reference {
@@ -89,6 +91,21 @@ impl Object {
         }
     }
 
+    pub(crate) fn name(name: &str) -> Self {
+        Self::Name(name.as_bytes().to_vec())
+    }
+
+    pub(crate) fn reference(number: u32) -> Self {
+        Self::Reference(Reference {
+            number,
+            generation: 0,
+        })
+    }
+
+    pub(crate) fn numbers(values: &[f64]) -> Self {
+        Self::Array(values.iter().map(|value| Self::Real(*value)).collect())
+    }
+
     pub(crate) fn is_name(&self, name: &str) -> bool {
         self.as_name() == Some(name.as_bytes())
     }
@@ -111,9 +128,32 @@ impl Dict {
         entry.map(|(_, value)| value)
     }
 
+    pub(crate) fn set(&mut self, key: &str, value: Object) {
+        self.remove(key);
+        self.entries.push((key.as_bytes().to_vec(), value));
+    }
+
+    pub(crate) fn remove(&mut self, key: &str) {
+        self.entries.retain(|(name, _)| name != key.as_bytes());
+    }
+
     pub(crate) fn is_type(&self, name: &str) -> bool {
         self.get("Type").is_some_and(|value| value.is_name(name))
     }
+}
+
+/// Where the data of a stream is.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) enum Source {
+    #[default]
+    File,
+    /// In the file, encrypted for the object with this number.
+    Protected {
+        number: u32,
+        generation: u32,
+    },
+    /// In memory, until the document is saved.
+    Memory(Arc<Vec<u8>>),
 }
 
 /// A stream. The data stays in the file; `Document::decode` reads it.
@@ -124,4 +164,17 @@ pub struct Stream {
     pub offset: usize,
     /// Length of the encoded data.
     pub length: usize,
+    pub(crate) source: Source,
+}
+
+impl Stream {
+    /// A stream that is not in the file yet.
+    pub(crate) fn new(dict: Dict, data: Vec<u8>) -> Self {
+        Self {
+            dict,
+            offset: 0,
+            length: data.len(),
+            source: Source::Memory(Arc::new(data)),
+        }
+    }
 }

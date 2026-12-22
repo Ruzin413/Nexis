@@ -15,6 +15,7 @@ use ed_render::{Affine, Point, Rect};
 use ed_text::Shaper;
 
 use crate::editor::{SlideEditor, View};
+use crate::table::{resized, table_ops};
 use crate::text::{EMU_PER_PX, px};
 
 /// Undo merge key for arrow-key nudges.
@@ -419,7 +420,13 @@ impl<S: Shaper> SlideEditor<S> {
         let Some(slide) = self.deck.view.slide else {
             return Ok(());
         };
-        let ops = self.deck.pres.place_shapes(slide, &[(id, t)])?;
+        let table = self.deck.pres.shape(slide, id).and_then(Shape::table);
+        let ops = match (table, self.transform_of(id)) {
+            (Some(table), Some(now)) if (now.width, now.height) != (t.width, t.height) => {
+                table_ops(slide, id, t, resized(table, t.width, t.height))
+            }
+            _ => self.deck.pres.place_shapes(slide, &[(id, t)])?,
+        };
         self.history.end_merge();
         self.edit(label, None, ops, self.keep_selection())
     }
@@ -631,21 +638,12 @@ impl<S: Shaper> SlideEditor<S> {
         Ok(id)
     }
 
-    /// A picture from a file's bytes, centred on the slide at its own size
-    /// (96 pixels per inch), shrunk to fit.
-    pub fn insert_picture(&mut self, bytes: Vec<u8>, name: &str) -> Result<ShapeId, SlideError> {
-        let Some(slide) = self.deck.view.slide else {
-            return Err(SlideError::NoSlide(ed_model::slides::SlideId(0)));
-        };
+    /// Keeps a picture file's bytes in the presentation and gives the key
+    /// for it, or an error when it is not a picture that can be shown.
+    pub fn add_media(&mut self, bytes: Vec<u8>, name: &str) -> Result<String, SlideError> {
         let Some((mime, ext)) = picture_type(&bytes) else {
             return Err(SlideError::NoMedia(name.to_string()));
         };
-        let (w, h) = picture_size(&bytes).unwrap_or((400, 300));
-        let (sw, sh) = self.slide_size();
-        let fit = (sw * 0.8 / w.max(1) as f32)
-            .min(sh * 0.8 / h.max(1) as f32)
-            .min(1.0);
-        let (pw, ph) = (w as f32 * fit, h as f32 * fit);
         let mut n = 1;
         let key = loop {
             let k = format!("/ppt/media/nexis{n}.{ext}");
@@ -662,6 +660,22 @@ impl<S: Shaper> SlideEditor<S> {
                 bytes: bytes.into(),
             },
         );
+        Ok(key)
+    }
+
+    /// A picture from a file's bytes, centred on the slide at its own size
+    /// (96 pixels per inch), shrunk to fit.
+    pub fn insert_picture(&mut self, bytes: Vec<u8>, name: &str) -> Result<ShapeId, SlideError> {
+        let Some(slide) = self.deck.view.slide else {
+            return Err(SlideError::NoSlide(ed_model::slides::SlideId(0)));
+        };
+        let (w, h) = picture_size(&bytes).unwrap_or((400, 300));
+        let (sw, sh) = self.slide_size();
+        let fit = (sw * 0.8 / w.max(1) as f32)
+            .min(sh * 0.8 / h.max(1) as f32)
+            .min(1.0);
+        let (pw, ph) = (w as f32 * fit, h as f32 * fit);
+        let key = self.add_media(bytes, name)?;
         let id = self.deck.pres.new_shape_id();
         let mut shape = Shape::new(
             id,

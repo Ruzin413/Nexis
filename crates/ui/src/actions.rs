@@ -143,6 +143,13 @@ pub enum SheetCommand {
     ClearFilter,
     FillDown,
     FillRight,
+    /// Opens the dialog that sorts by several columns.
+    OpenSort,
+    ToggleFilter,
+    /// Filters again after cells changed.
+    ReapplyFilter,
+    Find,
+    Replace,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -218,9 +225,127 @@ pub enum ShapeAlign {
     Bottom,
 }
 
+/// The side something comes from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Side {
+    Left,
+    Right,
+    Top,
+    Bottom,
+}
+
+/// How a slide comes in.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SlideTransition {
+    #[default]
+    None,
+    Fade,
+    FadeThroughBlack,
+    Push(Side),
+    Wipe(Side),
+    /// One from a file that the ribbon does not offer.
+    Other,
+}
+
+/// How a shape comes or goes in the slide show.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ShapeEffect {
+    Appear,
+    Fade,
+    Fly(Side),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EffectStart {
+    OnClick,
+    WithPrevious,
+    AfterPrevious,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TableCommand {
+    RowAbove,
+    RowBelow,
+    ColumnLeft,
+    ColumnRight,
+    DeleteRow,
+    DeleteColumn,
+    DeleteTable,
+    HeaderRow,
+    BandedRows,
+}
+
+/// What the presentation ribbon shows as chosen.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SlideState {
+    pub transition: SlideTransition,
+    /// Milliseconds.
+    pub transition_time: u32,
+    pub on_click: bool,
+    /// Milliseconds after which the show moves on by itself.
+    pub after: Option<u32>,
+    pub in_table: bool,
+    pub can_link: bool,
+    pub shape_selected: bool,
+    pub picture_selected: bool,
+    pub cropping: bool,
+    /// The format painter holds a format.
+    pub painting: bool,
+    pub notes: bool,
+    pub sorter: bool,
+    pub presenter: bool,
+    pub grid: bool,
+    pub guides: bool,
+    pub animation_pane: bool,
+    /// The selected shape's effect: its start and length in milliseconds.
+    pub animation: Option<(EffectStart, u32)>,
+}
+
 /// Commands of the presentation ribbon.
 #[derive(Clone, Debug, PartialEq)]
 pub enum SlideCommand {
+    /// Ask for a picture file and fill the selected shapes with it.
+    FillPicture,
+    /// Ask for a picture file and put it behind the slide.
+    BackgroundPicture {
+        all: bool,
+    },
+    Transition(SlideTransition),
+    /// Milliseconds.
+    TransitionTime(u32),
+    AdvanceOnClick(bool),
+    /// Milliseconds.
+    AdvanceAfter(Option<u32>),
+    /// The current slide's transition and timing for every slide.
+    TransitionToAll,
+    InsertTable {
+        rows: usize,
+        columns: usize,
+    },
+    Table(TableCommand),
+    /// Opens the bar that edits the link of what is selected.
+    EditLink,
+    Find,
+    Replace,
+    ToggleNotes,
+    ToggleSorter,
+    /// Whether the slide show opens the presenter view.
+    TogglePresenter,
+    ToggleGrid,
+    ToggleGuides,
+    ToggleCrop,
+    /// Takes the format of the selection for the next thing clicked.
+    FormatPainter,
+    /// Adds an effect to the selected shapes.
+    Animate {
+        effect: ShapeEffect,
+        exit: bool,
+    },
+    AnimationStart(EffectStart),
+    /// Milliseconds.
+    AnimationTime(u32),
+    RemoveAnimation,
+    ToggleAnimationPane,
     /// A new slide from the layout at this index of the list the shell was
     /// given.
     NewSlide(usize),

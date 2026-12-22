@@ -514,3 +514,16 @@ fn hostile_formulas_end_soon() {
     assert_eq!(b.eval("=WORKDAY(1,-1E+300)"), err(ErrorKind::Num));
     assert!(start.elapsed().as_secs() < 20);
 }
+
+/// Excel stops at an error of about 1e-8, so its last digits are its own.
+#[test]
+fn xirr() {
+    let mut b = Book::new();
+    b.column("C1", &nums(&[39448.0, 39508.0, 39751.0, 39859.0, 39904.0]));
+    b.column("D1", &nums(&[-10000.0, 2750.0, 4250.0, 3250.0, 2750.0]));
+    for f in ["=XIRR(D1:D5,C1:C5)", "=XIRR(D1:D5,C1:C5,0.1)"] {
+        assert_close(b.eval(f), 0.3733625352382659, 1e-8);
+    }
+    assert_close(b.eval("=XIRR({-100,20},{39448,39813})"), -0.8, 1e-8);
+    assert_close(b.eval("=XIRR({-100,300},{39448,39813})"), 2.0, 1e-8);
+}

@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 
-use super::CellRef;
+use super::{CellRef, Comment, Rule, SheetDrawing, Validation};
 use crate::sheet_ops::{MAX_COLS, MAX_ROWS};
 
 /// A rectangle of cells, bounds inclusive.
@@ -265,6 +265,10 @@ pub enum SheetPart {
     HiddenCols(Lines),
     Frozen(Frozen),
     Filter(Option<Box<Filter>>),
+    Rules(Vec<Rule>),
+    Validations(Vec<Validation>),
+    Comments(BTreeMap<CellRef, Comment>),
+    Drawings(Vec<SheetDrawing>),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -275,16 +279,24 @@ pub enum PartKind {
     HiddenCols,
     Frozen,
     Filter,
+    Rules,
+    Validations,
+    Comments,
+    Drawings,
 }
 
 impl PartKind {
-    pub const ALL: [PartKind; 6] = [
+    pub const ALL: [PartKind; 10] = [
         PartKind::Merges,
         PartKind::RowHeights,
         PartKind::HiddenRows,
         PartKind::HiddenCols,
         PartKind::Frozen,
         PartKind::Filter,
+        PartKind::Rules,
+        PartKind::Validations,
+        PartKind::Comments,
+        PartKind::Drawings,
     ];
 }
 
@@ -297,6 +309,10 @@ impl SheetPart {
             SheetPart::HiddenCols(_) => PartKind::HiddenCols,
             SheetPart::Frozen(_) => PartKind::Frozen,
             SheetPart::Filter(_) => PartKind::Filter,
+            SheetPart::Rules(_) => PartKind::Rules,
+            SheetPart::Validations(_) => PartKind::Validations,
+            SheetPart::Comments(_) => PartKind::Comments,
+            SheetPart::Drawings(_) => PartKind::Drawings,
         }
     }
 }

@@ -215,6 +215,32 @@ fn deleting_filtered_rows_leaves_the_ones_not_shown() {
 }
 
 #[test]
+fn clear_format_and_copy_leave_filtered_out_rows_alone() {
+    let mut b = names();
+    b.enter(0, at(5, 2), "=B6*2").unwrap();
+    b.filter_by_cell(0, at(1, 0)).unwrap();
+    let r = rect(1, 0, 5, 2);
+    let clip = ed_grid::clip::copy(&b, 0, r, false);
+    assert_eq!(clip.text, "Sita\t10\t\r\nSita\t50\t100\r\n");
+    let area = b.paste_clip(0, &clip, Rect::cell(at(9, 0))).unwrap();
+    assert_eq!(area, rect(9, 0, 10, 2));
+    assert_eq!(b.edit_text(0, at(10, 2)), "=B11*2");
+
+    b.format_range(0, r, "Bold", |s| s.bold = true).unwrap();
+    let bold = |b: &Book, row| b.cell_style(0, at(row, 1)).bold;
+    assert_eq!(
+        [1, 2, 3, 4, 5].map(|r| bold(&b, r)),
+        [true, false, false, false, true]
+    );
+    let columns = rect(0, 1, 1_048_575, 1);
+    b.format_range(0, columns, "Italic", |s| s.italic = true)
+        .unwrap();
+    assert!(!b.cell_style(0, at(3, 1)).italic && b.cell_style(0, at(5, 1)).italic);
+    b.clear(0, r).unwrap();
+    assert_eq!(column(&b, 1, 1..6), ["", "20", "30", "40", ""]);
+}
+
+#[test]
 fn finds_onward_and_around_and_replaces_in_one_step() {
     let mut b = book(&[
         &["Cat", "=LEN(\"cat\")"],

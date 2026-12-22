@@ -140,6 +140,11 @@ impl SheetPane {
             SheetCommand::Sort { descending } => s.sort_by_active(descending, cx),
             SheetCommand::FilterByCell => s.filter_by_active(cx),
             SheetCommand::ClearFilter => s.remove_filter(cx),
+            SheetCommand::OpenSort => s.open_sort(cx),
+            SheetCommand::ToggleFilter => s.toggle_filter(cx),
+            SheetCommand::ReapplyFilter => s.reapply_filter(cx),
+            SheetCommand::Find => s.open_find(false, cx),
+            SheetCommand::Replace => s.open_find(true, cx),
             SheetCommand::FillDown => s.fill_into_selection(Dir::Down, cx),
             SheetCommand::FillRight => s.fill_into_selection(Dir::Right, cx),
         });

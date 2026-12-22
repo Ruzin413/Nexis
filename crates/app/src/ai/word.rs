@@ -4,7 +4,8 @@ use ed_ui::Kind;
 
 /// How the system prompts of each page begin, the older ones included, so
 /// that chats saved by earlier versions still open on their page.
-const OPENINGS: [(&str, Kind); 4] = [
+const OPENINGS: [(&str, Kind); 5] = [
+    ("You help the user understand a PDF file", Kind::Pdf),
     ("You help the user work on a text document", Kind::Word),
     ("You answer questions about a document open", Kind::Word),
     (
@@ -44,10 +45,11 @@ mod tests {
 
     #[test]
     fn prompts_name_their_page() {
-        use ed_ai_tools::{SLIDES_SYSTEM_PROMPT, SYSTEM_PROMPT, WORD_SYSTEM_PROMPT};
+        use ed_ai_tools::{PDF_SYSTEM_PROMPT, SLIDES_SYSTEM_PROMPT, SYSTEM_PROMPT, WORD_SYSTEM_PROMPT};
         assert_eq!(kind_of_prompt(SYSTEM_PROMPT), Kind::Excel);
         assert_eq!(kind_of_prompt(WORD_SYSTEM_PROMPT), Kind::Word);
         assert_eq!(kind_of_prompt(SLIDES_SYSTEM_PROMPT), Kind::Presentation);
+        assert_eq!(kind_of_prompt(PDF_SYSTEM_PROMPT), Kind::Pdf);
         // As version 0.0.1 saved them.
         assert_eq!(
             kind_of_prompt("You answer questions about a document open in an office editor. You"),

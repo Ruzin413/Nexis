@@ -1,26 +1,42 @@
 //! Dependency graph and recalculation.
 //!
-//! Small ranges are stored as one edge per cell. Larger ranges are stored
-//! once per column they span (or once per sheet when very wide), so `A:A`
-//! costs one entry, not a million. Recalculation finds the dirty cells
-//! breadth-first and orders them with an iterative Tarjan pass, so long
-//! chains cannot overflow the stack.
+//! A formula is filed under each single cell it reads and under each larger
+//! area; formulas that read the same area share one entry, so `A:A` costs
+//! one entry, not a million. Recalculation finds the dirty cells
+//! breadth-first and orders them with an iterative Tarjan pass over what
+//! they read, so long chains cannot overflow the stack.
+//!
+//! Two things are known only after a formula is calculated: the cells OFFSET
+//! and INDIRECT read, and the cells an array spills into. Both are kept from
+//! one calculation to the next, which makes the order right in most cases.
+//! Where they turn out different, the formulas that were calculated too early
+//! are calculated again in another round.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap, HashSet};
 
+use crate::area_index::{AreaIndex, Once, Set};
+use crate::array::{Array, MAX_ARRAY};
 use crate::ast::{Expr, Reference};
+use crate::cache::Cache;
 use crate::date::DateTime;
-use crate::eval::{CellSource, EvalContext, State, evaluate_cell, find_name, relative_to};
-use crate::functions::{is_supported, is_volatile, resized, sums_resized, uses_position};
-use crate::value::{Area, CellAddr, Value};
-
-/// Ranges with at most this many cells get one edge per cell.
-const EXPAND_CELLS: u64 = 16;
-/// Ranges at most this wide are indexed per column.
-const COLUMN_SPLIT: u32 = 16;
+use crate::eval::{
+    CellSource, EvalContext, Formulas, State, evaluate_cell, evaluate_spilling, find_name,
+    relative_to,
+};
+use crate::functions::{
+    asks_formula, finds_ranges, is_supported, is_volatile, may_be_many, resized, sees_hidden_rows,
+    sums_resized, uses_position,
+};
+use crate::order::{Step, calculation_order};
+use crate::value::{Area, CellAddr, ErrorKind, MAX_COLS, MAX_ROWS, Value};
 
 /// Most names one formula reaches through each other.
 const MAX_NAMES: usize = 200;
+/// Most rounds of one recalculation.
+const MAX_ROUNDS: usize = 100;
+/// A cell found on a circle this often in one recalculation stays at 0. An
+/// array can move off the cells that made the circle and back onto them.
+const MAX_CIRCLES: u8 = 3;
 
 /// Read and write access to cell values, implemented by the caller.
 pub trait CellStore: CellSource {
@@ -37,24 +53,25 @@ pub struct RecalcOptions {
 /// What a recalculation did.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct RecalcReport {
-    /// Cells evaluated, in evaluation order.
+    /// Cells evaluated, each once, in evaluation order.
     pub evaluated: Vec<CellAddr>,
     /// Cells on a circular reference, sorted. They are set to 0, as Excel
     /// shows them, and not evaluated.
     pub cycles: Vec<CellAddr>,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Span {
-    first_row: u32,
-    last_row: u32,
-    dependent: CellAddr,
+    /// Areas whose spilled values are new or gone, sorted. Their cells need
+    /// painting again although no value was set in them.
+    pub spilled: Vec<Area>,
 }
 
 #[derive(Clone, Debug)]
 struct Node {
     expr: Expr,
+    /// What the formula depends on: first cells whose formula it asks about
+    /// but not their value, then the areas its text names, then those it
+    /// found when it was last calculated.
     precedents: Vec<Area>,
+    asked: usize,
+    named: usize,
     flags: Flags,
 }
 
@@ -62,18 +79,194 @@ struct Node {
 #[derive(Clone, Copy, Debug, Default)]
 struct Flags {
     volatile: bool,
-    /// Calls SUBTOTAL, so other subtotals leave the cell out.
+    /// Calls SUBTOTAL or AGGREGATE: other subtotals leave the cell out, and
+    /// the result changes when rows are hidden.
     subtotal: bool,
     /// Uses defined names, or variables that may be names.
     names: bool,
+    /// Reads areas known only once it is calculated.
+    finds: bool,
+    /// May return an array that spills.
+    dynamic: bool,
+    /// Is dynamic, and its text does not rule out more than one value.
+    spills: bool,
+}
+
+/// The cells an array formula wants to fill.
+#[derive(Clone, Debug)]
+struct Claim {
+    area: Area,
+    state: ClaimState,
+}
+
+#[derive(Clone, Debug)]
+enum ClaimState {
+    Filled(Array),
+    /// Something is in the way.
+    Blocked,
+    /// The array fills cells the formula reads.
+    Circular,
+}
+
+impl Claim {
+    fn array(&self) -> Option<&Array> {
+        match &self.state {
+            ClaimState::Filled(a) => Some(a),
+            _ => None,
+        }
+    }
+
+    fn is_filled(&self) -> bool {
+        self.array().is_some()
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+struct Spills {
+    claims: HashMap<CellAddr, Claim>,
+    index: AreaIndex,
+    /// Rows and columns of each sheet that spilled values reach.
+    extents: HashMap<u32, (u32, u32)>,
+    /// Whether `extents` may be larger than needed.
+    shrunk: bool,
+}
+
+impl Spills {
+    fn filled(&self, anchor: CellAddr) -> Option<Area> {
+        let claim = self.claims.get(&anchor)?;
+        claim.is_filled().then_some(claim.area)
+    }
+
+    fn insert(&mut self, anchor: CellAddr, claim: Claim) {
+        self.index.insert(claim.area);
+        if claim.is_filled() {
+            self.reach(claim.area);
+        }
+        self.claims.insert(anchor, claim);
+    }
+
+    fn remove(&mut self, anchor: CellAddr) -> Option<Claim> {
+        let claim = self.claims.remove(&anchor)?;
+        self.index.remove(claim.area);
+        self.shrunk |= claim.is_filled();
+        Some(claim)
+    }
+
+    fn reach(&mut self, a: Area) {
+        let e = self.extents.entry(a.sheet).or_default();
+        *e = (e.0.max(a.last_row + 1), e.1.max(a.last_col + 1));
+    }
+
+    fn tighten(&mut self) {
+        if std::mem::take(&mut self.shrunk) {
+            self.extents.clear();
+            let filled = self.claims.values().filter(|c| c.is_filled());
+            let areas: Vec<Area> = filled.map(|c| c.area).collect();
+            for a in areas {
+                self.reach(a);
+            }
+        }
+    }
+
+    /// The array that fills a cell, and the cell with its formula.
+    fn at(&self, c: CellAddr) -> Option<(CellAddr, &Claim)> {
+        let (rows, cols) = *self.extents.get(&c.sheet)?;
+        if c.row >= rows || c.col >= cols {
+            return None;
+        }
+        self.index.holding(c).find_map(|a| {
+            let anchor = a.at(0, 0);
+            let claim = self.claims.get(&anchor)?;
+            claim.is_filled().then_some((anchor, claim))
+        })
+    }
+
+    fn value(&self, c: CellAddr) -> Option<&Value> {
+        let (anchor, claim) = self.at(c)?;
+        claim.array()?.get(c.row - anchor.row, c.col - anchor.col)
+    }
+}
+
+/// The caller's cells with the spilled values in the blank ones.
+struct Filled<'a> {
+    store: &'a dyn CellStore,
+    spills: &'a Spills,
+}
+
+impl CellSource for Filled<'_> {
+    fn value(&self, addr: CellAddr) -> Value {
+        match self.store.value(addr) {
+            Value::Blank if !self.spills.extents.is_empty() => {
+                self.spills.value(addr).cloned().unwrap_or_default()
+            }
+            v => v,
+        }
+    }
+
+    fn sheet_index(&self, name: &str) -> Option<u32> {
+        self.store.sheet_index(name)
+    }
+
+    fn used_extent(&self, sheet: u32) -> (u32, u32) {
+        let (rows, cols) = self.store.used_extent(sheet);
+        let spilled = self.spills.extents.get(&sheet);
+        let (r, c) = spilled.copied().unwrap_or_default();
+        (rows.max(r), cols.max(c))
+    }
+
+    fn row_hidden(&self, sheet: u32, row: u32) -> bool {
+        self.store.row_hidden(sheet, row)
+    }
+
+    fn row_filtered(&self, sheet: u32, row: u32) -> bool {
+        self.store.row_filtered(sheet, row)
+    }
+
+    fn formula_text(&self, addr: CellAddr) -> Option<String> {
+        self.store.formula_text(addr)
+    }
+
+    fn defined_name(&self, sheet: Option<u32>, name: &str) -> Option<&Expr> {
+        self.store.defined_name(sheet, name)
+    }
 }
 
 #[derive(Clone, Debug, Default)]
 pub struct DependencyGraph {
     nodes: HashMap<CellAddr, Node>,
-    by_cell: HashMap<CellAddr, Vec<CellAddr>>,
-    by_column: HashMap<(u32, u32), Vec<Span>>,
-    wide: HashMap<u32, Vec<(Area, CellAddr)>>,
+    /// Formulas by the single cells they read.
+    by_cell: HashMap<CellAddr, Set<CellAddr>>,
+    /// Formulas by the larger areas they read.
+    by_area: HashMap<Area, Set<CellAddr>>,
+    areas: AreaIndex,
+    volatile: BTreeSet<CellAddr>,
+    /// How many formulas may spill.
+    spilling: usize,
+    spills: Spills,
+    /// Areas whose array went away with its formula since the last
+    /// recalculation.
+    freed: Vec<Area>,
+    /// Formulas never calculated whose effects are not known until then.
+    pending: BTreeSet<CellAddr>,
+}
+
+impl Formulas for DependencyGraph {
+    fn is_subtotal(&self, cell: CellAddr) -> bool {
+        self.nodes.get(&cell).is_some_and(|n| n.flags.subtotal)
+    }
+
+    fn spill(&self, cell: CellAddr) -> Option<Area> {
+        if let Some(claim) = self.spills.claims.get(&cell) {
+            return claim.is_filled().then_some(claim.area);
+        }
+        // A formula that happens to return one value.
+        let node = self.nodes.get(&cell)?;
+        node.flags.dynamic.then(|| Area::cell(cell))
+    }
+
+    fn text(&self, cell: CellAddr) -> Option<String> {
+        self.nodes.get(&cell).map(|n| format!("={}", n.expr))
+    }
 }
 
 /// Finds the areas a formula reads.
@@ -85,6 +278,8 @@ struct Collector<'a> {
     seen: Vec<&'a Expr>,
     in_name: bool,
     areas: Vec<Area>,
+    /// Cells of which only the formula matters.
+    asked: Vec<Area>,
     flags: Flags,
 }
 
@@ -137,29 +332,27 @@ impl<'a> Collector<'a> {
                 }
             }
             Expr::Range(a, b) => {
-                // Either side is a cell of one of the areas it names, so the
-                // whole range lies between them.
-                let start = self.areas.len();
+                // The range between them is reported when it is calculated.
+                self.flags.finds = true;
                 self.collect(a);
                 self.collect(b);
-                let mut hulls: Vec<Area> = Vec::new();
-                for a in &self.areas[start..] {
-                    match hulls.iter_mut().find(|h| h.sheet == a.sheet) {
-                        Some(h) => *h = h.hull(a),
-                        None => hulls.push(*a),
-                    }
-                }
-                self.areas.extend(hulls);
             }
             Expr::Call { name, args } => {
                 self.flags.volatile |= is_volatile(name);
-                self.flags.subtotal |= name.eq_ignore_ascii_case("SUBTOTAL");
+                self.flags.subtotal |= sees_hidden_rows(name);
+                if finds_ranges(name) {
+                    self.flags.finds = true;
+                    // The text given to INDIRECT can be a name.
+                    self.flags.names = true;
+                }
                 if !is_supported(name) {
                     self.name(name);
                 }
-                for a in args {
-                    if !(uses_position(name) && self.area(a).is_some()) {
-                        self.collect(a);
+                for (i, a) in args.iter().enumerate() {
+                    match self.area(a) {
+                        Some(area) if asks_formula(name) => self.asked.push(area),
+                        Some(_) if uses_position(name, i, args) => {}
+                        _ => self.collect(a),
                     }
                 }
                 // SUMIF sums as many cells as it tests, whatever the size given.
@@ -181,40 +374,66 @@ impl DependencyGraph {
         Self::default()
     }
 
-    /// Sets or replaces the formula of a cell. `sheet_index` finds sheets
-    /// named in the formula; references to unknown sheets add no edges.
+    /// Sets or replaces the formula of a cell, which shows one value: a range
+    /// where one value is expected is reduced to the formula's row or column.
+    /// `sheet_index` finds sheets named in the formula; references to unknown
+    /// sheets add no edges.
     pub fn set_formula(
         &mut self,
         cell: CellAddr,
         expr: Expr,
         sheet_index: &dyn Fn(&str) -> Option<u32>,
     ) {
-        self.link_formula(cell, expr, sheet_index, None);
+        self.link_formula(cell, expr, sheet_index, None, false);
     }
 
     /// Like [`DependencyGraph::set_formula`], and follows the defined names
     /// of `source` to the cells they stand for. Call
     /// [`DependencyGraph::names_changed`] when a definition changes.
     pub fn set_formula_with_names(&mut self, cell: CellAddr, expr: Expr, source: &dyn CellSource) {
-        self.link_formula(cell, expr, &|name| source.sheet_index(name), Some(source));
+        let sheets = |name: &str| source.sheet_index(name);
+        self.link_formula(cell, expr, &sheets, Some(source), false);
+    }
+
+    /// Sets a formula that works on whole arrays and fills the cells below
+    /// and to the right with its result, as formulas typed into Excel do. It
+    /// is calculated in the next recalculation whatever changed.
+    pub fn set_dynamic_formula(&mut self, cell: CellAddr, expr: Expr, source: &dyn CellSource) {
+        let sheets = |name: &str| source.sheet_index(name);
+        self.link_formula(cell, expr, &sheets, Some(source), true);
     }
 
     /// Follows all defined names anew after one is added, changed or removed.
     /// Returns the formulas that use names, to be passed to
     /// [`DependencyGraph::recalculate`] as changed.
     pub fn names_changed(&mut self, source: &dyn CellSource) -> Vec<CellAddr> {
-        let mut cells: Vec<CellAddr> = self
-            .nodes
-            .iter()
-            .filter(|(_, n)| n.flags.names)
+        let cells = self.with(|f| f.names);
+        for &cell in &cells {
+            let Some(node) = self.nodes.get(&cell) else {
+                continue;
+            };
+            let dynamic = node.flags.dynamic;
+            if let Some(expr) = self.remove_formula(cell) {
+                let sheets = |name: &str| source.sheet_index(name);
+                self.link_formula(cell, expr, &sheets, Some(source), dynamic);
+            }
+        }
+        cells
+    }
+
+    /// Formulas to pass to [`DependencyGraph::recalculate`] as changed after
+    /// rows were hidden or shown: those with SUBTOTAL or AGGREGATE.
+    pub fn hidden_rows_changed(&self) -> Vec<CellAddr> {
+        self.with(|f| f.subtotal)
+    }
+
+    fn with(&self, wanted: impl Fn(&Flags) -> bool) -> Vec<CellAddr> {
+        let nodes = self.nodes.iter();
+        let mut cells: Vec<CellAddr> = nodes
+            .filter(|(_, n)| wanted(&n.flags))
             .map(|(c, _)| *c)
             .collect();
         cells.sort();
-        for &cell in &cells {
-            if let Some(expr) = self.remove_formula(cell) {
-                self.set_formula_with_names(cell, expr, source);
-            }
-        }
         cells
     }
 
@@ -224,6 +443,7 @@ impl DependencyGraph {
         expr: Expr,
         sheet_index: &dyn Fn(&str) -> Option<u32>,
         names: Option<&dyn CellSource>,
+        dynamic: bool,
     ) {
         self.remove_formula(cell);
         let mut collector = Collector {
@@ -233,27 +453,43 @@ impl DependencyGraph {
             seen: Vec::new(),
             in_name: false,
             areas: Vec::new(),
+            asked: Vec::new(),
             flags: Flags::default(),
         };
         collector.collect(&expr);
         let Collector {
-            areas: mut precedents,
-            flags,
+            mut areas,
+            asked: mut precedents,
+            mut flags,
             ..
         } = collector;
+        flags.dynamic = dynamic;
+        flags.spills = dynamic && may_be_many(&expr);
+        areas.sort();
+        areas.dedup();
         precedents.sort();
         precedents.dedup();
+        precedents.retain(|a| areas.binary_search(a).is_err());
+        let asked = precedents.len();
+        precedents.append(&mut areas);
         for a in &precedents {
             self.link(*a, cell);
         }
-        self.nodes.insert(
-            cell,
-            Node {
-                expr,
-                precedents,
-                flags,
-            },
-        );
+        if flags.volatile {
+            self.volatile.insert(cell);
+        }
+        self.spilling += usize::from(flags.spills);
+        if flags.spills || flags.finds {
+            self.pending.insert(cell);
+        }
+        let node = Node {
+            expr,
+            asked,
+            named: precedents.len(),
+            precedents,
+            flags,
+        };
+        self.nodes.insert(cell, node);
     }
 
     /// Removes a cell's formula and returns it.
@@ -261,6 +497,14 @@ impl DependencyGraph {
         let node = self.nodes.remove(&cell)?;
         for a in &node.precedents {
             self.unlink(*a, cell);
+        }
+        self.volatile.remove(&cell);
+        self.spilling -= usize::from(node.flags.spills);
+        self.pending.remove(&cell);
+        if let Some(claim) = self.spills.remove(cell)
+            && !matches!(claim.state, ClaimState::Blocked)
+        {
+            self.freed.push(claim.area);
         }
         Some(node.expr)
     }
@@ -273,263 +517,631 @@ impl DependencyGraph {
         self.nodes.keys().copied()
     }
 
-    /// The areas a cell's formula reads.
+    /// The areas a cell's formula reads, those OFFSET and INDIRECT found when
+    /// it was last calculated included.
     pub fn precedents(&self, cell: CellAddr) -> &[Area] {
         self.nodes.get(&cell).map_or(&[], |n| &n.precedents)
     }
 
+    /// The areas whose values the formula of a cell uses.
+    fn reads(&self, cell: CellAddr) -> &[Area] {
+        let node = self.nodes.get(&cell);
+        node.map_or(&[], |n| &n.precedents[n.asked..])
+    }
+
     /// Formula cells that read `cell` directly, sorted.
     pub fn dependents(&self, cell: CellAddr) -> Vec<CellAddr> {
-        let mut out = Vec::new();
-        self.push_dependents(cell, &mut out);
+        let single = self.by_cell.get(&cell).into_iter();
+        let areas = self.areas.holding(cell);
+        let sets = single.chain(areas.filter_map(|a| self.by_area.get(&a)));
+        let mut out: Vec<CellAddr> = sets.flat_map(Set::iter).collect();
         out.sort();
         out.dedup();
         out
     }
 
+    /// The cells the array formula in `anchor` fills, itself included.
+    /// `None` for formulas with one value and arrays that show `#SPILL!`.
+    pub fn spill_area(&self, anchor: CellAddr) -> Option<Area> {
+        self.spills.filled(anchor)
+    }
+
+    /// The cells a formula that shows `#SPILL!` would fill. The area can
+    /// reach past the end of the sheet.
+    pub fn blocked_spill(&self, anchor: CellAddr) -> Option<Area> {
+        let claim = self.spills.claims.get(&anchor)?;
+        matches!(claim.state, ClaimState::Blocked).then_some(claim.area)
+    }
+
+    /// The cell with the formula whose array fills `cell`; the formula's own
+    /// cell gives itself.
+    pub fn spill_anchor(&self, cell: CellAddr) -> Option<CellAddr> {
+        self.spills.at(cell).map(|(anchor, _)| anchor)
+    }
+
+    /// The value an array formula put into a cell.
+    pub fn spilled_value(&self, cell: CellAddr) -> Option<&Value> {
+        self.spills.value(cell)
+    }
+
+    /// The filled areas that share a cell with `area`, such as the visible
+    /// part of a sheet. The formula of each is in its first cell.
+    pub fn spills_in(&self, area: Area) -> Vec<Area> {
+        let mut out = self.spills.index.touching(area);
+        out.retain(|a| self.spills.filled(a.at(0, 0)).is_some());
+        out
+    }
+
     fn link(&mut self, a: Area, dependent: CellAddr) {
-        let cells = u64::from(a.rows()) * u64::from(a.cols());
-        if cells <= EXPAND_CELLS {
-            for r in 0..a.rows() {
-                for c in 0..a.cols() {
-                    self.by_cell.entry(a.at(r, c)).or_default().push(dependent);
-                }
-            }
-        } else if a.cols() <= COLUMN_SPLIT {
-            for col in a.first_col..=a.last_col {
-                self.by_column
-                    .entry((a.sheet, col))
-                    .or_default()
-                    .push(Span {
-                        first_row: a.first_row,
-                        last_row: a.last_row,
-                        dependent,
-                    });
-            }
-        } else {
-            self.wide.entry(a.sheet).or_default().push((a, dependent));
+        if a.count() == 1 {
+            self.by_cell
+                .entry(a.at(0, 0))
+                .or_default()
+                .insert(dependent);
+            return;
         }
+        let set = self.by_area.entry(a).or_default();
+        if set.is_empty() {
+            self.areas.insert(a);
+        }
+        set.insert(dependent);
     }
 
     fn unlink(&mut self, a: Area, dependent: CellAddr) {
-        let cells = u64::from(a.rows()) * u64::from(a.cols());
-        if cells <= EXPAND_CELLS {
-            for r in 0..a.rows() {
-                let key_cells = (0..a.cols()).map(|c| a.at(r, c));
-                for key in key_cells {
-                    if let Some(list) = self.by_cell.get_mut(&key) {
-                        list.retain(|d| *d != dependent);
-                        if list.is_empty() {
-                            self.by_cell.remove(&key);
-                        }
-                    }
+        if a.count() == 1 {
+            let cell = a.at(0, 0);
+            if let Some(set) = self.by_cell.get_mut(&cell) {
+                set.remove(&dependent);
+                if set.is_empty() {
+                    self.by_cell.remove(&cell);
                 }
             }
-        } else if a.cols() <= COLUMN_SPLIT {
-            for col in a.first_col..=a.last_col {
-                let key = (a.sheet, col);
-                if let Some(list) = self.by_column.get_mut(&key) {
-                    list.retain(|s| s.dependent != dependent);
-                    if list.is_empty() {
-                        self.by_column.remove(&key);
-                    }
-                }
-            }
-        } else if let Some(list) = self.wide.get_mut(&a.sheet) {
-            list.retain(|(_, d)| *d != dependent);
-            if list.is_empty() {
-                self.wide.remove(&a.sheet);
+        } else if let Some(set) = self.by_area.get_mut(&a) {
+            set.remove(&dependent);
+            if set.is_empty() {
+                self.by_area.remove(&a);
+                self.areas.remove(a);
             }
         }
     }
 
-    fn push_dependents(&self, cell: CellAddr, out: &mut Vec<CellAddr>) {
-        if let Some(list) = self.by_cell.get(&cell) {
-            out.extend_from_slice(list);
+    /// Replaces the areas a formula found with those of its last calculation.
+    /// Returns the ones that are new.
+    fn set_found(&mut self, cell: CellAddr, mut found: Vec<Area>) -> Vec<Area> {
+        let Some(node) = self.nodes.get_mut(&cell) else {
+            return Vec::new();
+        };
+        found.sort();
+        found.dedup();
+        // An area only asked about before is read from now on.
+        let (known, old) = node.precedents.split_at(node.named);
+        let (asked, named) = known.split_at(node.asked);
+        found.retain(|a| named.binary_search(a).is_err());
+        let old = old.to_vec();
+        let kept = |a: &Area| asked.contains(a);
+        let gone: Vec<Area> = old
+            .iter()
+            .filter(|a| found.binary_search(a).is_err() && !kept(a))
+            .copied()
+            .collect();
+        node.precedents.truncate(node.named);
+        node.precedents.extend_from_slice(&found);
+        for a in gone {
+            self.unlink(a, cell);
         }
-        if let Some(list) = self.by_column.get(&(cell.sheet, cell.col)) {
-            out.extend(
-                list.iter()
-                    .filter(|s| (s.first_row..=s.last_row).contains(&cell.row))
-                    .map(|s| s.dependent),
-            );
+        found.retain(|a| old.binary_search(a).is_err());
+        for a in &found {
+            self.link(*a, cell);
         }
-        if let Some(list) = self.wide.get(&cell.sheet) {
-            out.extend(
-                list.iter()
-                    .filter(|(a, _)| a.contains(cell))
-                    .map(|(_, d)| *d),
-            );
-        }
+        found
     }
 
     /// Recomputes the formulas that depend on the changed cells, directly or
     /// not, plus volatile formulas and their dependents. A changed cell that
     /// holds a formula is recomputed itself.
+    ///
+    /// Changed are cells with a new value or formula, or none any more, and
+    /// cells that begin or stop to block spilling.
     pub fn recalculate(
-        &self,
+        &mut self,
         store: &mut dyn CellStore,
         changed: &[CellAddr],
         options: &RecalcOptions,
     ) -> RecalcReport {
-        let mut dirty = Dirty::default();
+        let mut run = Run::new(options);
+        let mut spread = Spread::new(self);
         for &c in changed {
-            if self.nodes.contains_key(&c) {
-                dirty.add(c);
-            } else {
-                let mut deps = Vec::new();
-                self.push_dependents(c, &mut deps);
-                for d in deps {
-                    dirty.add(d);
+            for a in self.spills.index.holding(c) {
+                let anchor = a.at(0, 0);
+                if anchor != c {
+                    run.disturbed.insert(anchor);
+                    spread.add(anchor);
                 }
             }
-        }
-        for (c, n) in &self.nodes {
-            if n.flags.volatile {
-                dirty.add(*c);
+            if self.nodes.contains_key(&c) {
+                spread.add(c);
+            } else {
+                spread.readers_of_cell(c);
             }
         }
-        self.run(store, dirty, options)
+        for &a in &self.freed {
+            spread.readers_of_area(a);
+            for anchor in self.waiting_for(a) {
+                run.disturbed.insert(anchor);
+                spread.add(anchor);
+            }
+        }
+        for &c in self.volatile.iter().chain(&self.pending) {
+            spread.add(c);
+        }
+        spread.finish();
+        let dirty = spread.dirty;
+        self.run(store, dirty, run)
     }
 
     /// Recomputes every formula.
     pub fn recalculate_all(
-        &self,
+        &mut self,
         store: &mut dyn CellStore,
         options: &RecalcOptions,
     ) -> RecalcReport {
-        let mut dirty = Dirty::default();
         let mut cells: Vec<CellAddr> = self.nodes.keys().copied().collect();
         cells.sort();
+        let mut dirty = Dirty::default();
         for c in cells {
             dirty.add(c);
         }
-        self.run(store, dirty, options)
+        let mut run = Run::new(options);
+        run.disturbed.extend(self.spills.claims.keys());
+        self.run(store, dirty, run)
     }
 
-    fn run(
-        &self,
-        store: &mut dyn CellStore,
-        mut dirty: Dirty,
-        options: &RecalcOptions,
-    ) -> RecalcReport {
-        let mut scratch = Vec::new();
-        let mut next = 0;
-        while next < dirty.cells.len() {
-            scratch.clear();
-            self.push_dependents(dirty.cells[next], &mut scratch);
-            for &d in &scratch {
-                let j = dirty.add(d);
-                dirty.edges[next].push(j);
+    /// Formulas that want some cell of `area` and did not get it.
+    fn waiting_for(&self, area: Area) -> impl Iterator<Item = CellAddr> + '_ {
+        let claims = self.spills.index.touching(area).into_iter();
+        claims
+            .map(|a| a.at(0, 0))
+            .filter(|c| self.spills.filled(*c).is_none())
+    }
+
+    fn run(&mut self, store: &mut dyn CellStore, mut dirty: Dirty, mut run: Run) -> RecalcReport {
+        run.report.spilled = std::mem::take(&mut self.freed);
+        self.pending.clear();
+        for round in 0.. {
+            self.spills.tighten();
+            run.cache.clear();
+            self.round(store, &dirty, &mut run);
+            let again = std::mem::take(&mut run.again);
+            let stuck = |c: &CellAddr| run.circles.get(c).is_some_and(|n| *n >= MAX_CIRCLES);
+            let again: Vec<CellAddr> = again.into_iter().filter(|c| !stuck(c)).collect();
+            if again.is_empty() {
+                break;
             }
-            next += 1;
-        }
-        let mut report = RecalcReport::default();
-        for component in strongly_connected(&dirty.edges).iter().rev() {
-            let i = component[0];
-            if component.len() > 1 || dirty.edges[i].contains(&i) {
-                for &j in component {
-                    store.set_value(dirty.cells[j], Value::Number(0.0));
-                    report.cycles.push(dirty.cells[j]);
+            if round == MAX_ROUNDS {
+                for c in again {
+                    self.set_circular(store, c, &mut run);
                 }
-                continue;
+                break;
             }
-            let cell = dirty.cells[i];
-            let Some(node) = self.nodes.get(&cell) else {
-                continue;
-            };
-            let ctx = EvalContext {
-                cell,
-                now: options.now,
-                date1904: options.date1904,
-            };
-            let subtotal = |c| self.nodes.get(&c).is_some_and(|n| n.flags.subtotal);
-            let state = State::new(&subtotal, &|_| None);
-            let value = evaluate_cell(&node.expr, &*store, &ctx, &state);
-            store.set_value(cell, value);
-            report.evaluated.push(cell);
+            let mut spread = Spread::new(self);
+            for c in again {
+                spread.add(c);
+            }
+            spread.finish();
+            dirty = spread.dirty;
+            for (c, n) in &run.circles {
+                if *n >= MAX_CIRCLES {
+                    dirty.leave_out(*c);
+                }
+            }
         }
-        report.cycles.sort();
+        let mut report = run.report;
+        if run.repeats {
+            // Only the last time counts.
+            let mut seen = HashSet::new();
+            report.evaluated.reverse();
+            report.evaluated.retain(|c| seen.insert(*c));
+            report.evaluated.reverse();
+        }
+        if !run.circular.is_empty() {
+            report.evaluated.retain(|c| !run.circular.contains(c));
+        }
+        report.cycles = run.circular.into_iter().collect();
+        report.spilled.sort();
+        report.spilled.dedup();
         report
+    }
+
+    /// Calculates the dirty cells, each after those it reads.
+    fn round(&mut self, store: &mut dyn CellStore, dirty: &Dirty, run: &mut Run) {
+        let filled = |c: CellAddr| self.spills.filled(c);
+        let spills = |c: CellAddr| self.nodes.get(&c).is_some_and(|n| n.flags.spills);
+        // Formulas that may spill come first where nothing else decides, for
+        // the readers of cells they are about to fill.
+        let (mut roots, others): (Vec<usize>, Vec<usize>) = dirty
+            .live()
+            .partition(|&i| self.spilling > 0 && spills(dirty.cells[i]));
+        roots.extend(others);
+        let (order, places) = calculation_order(&dirty.cells, &roots, &|c| self.reads(c), &filled);
+        let mut done = vec![false; dirty.cells.len()];
+        for step in order {
+            match step {
+                Step::Cell(i) => {
+                    let cell = dirty.cells[i];
+                    self.calculate(store, cell, run, &mut |area| {
+                        places.any(area, &mut |j| !done[j])
+                    });
+                    done[i] = true;
+                    // Those not done yet come after this one anyway.
+                    let ahead = |c: &CellAddr| dirty.position(*c).is_some_and(|j| !done[j]);
+                    let mut early = std::mem::take(&mut run.early);
+                    early.retain(|c| !ahead(c));
+                    run.again.append(&mut early);
+                }
+                Step::Circle(members) => {
+                    let cells: Vec<CellAddr> = members.iter().map(|&i| dirty.cells[i]).collect();
+                    for &i in &members {
+                        done[i] = true;
+                    }
+                    // What a formula found or filled last time may be what
+                    // closes the circle: forget it and look again.
+                    let mut forgot = false;
+                    for &c in &cells {
+                        if !run.fresh.contains(&c) {
+                            forgot |= self.forget(c, run);
+                        }
+                    }
+                    if forgot {
+                        run.again.extend(cells);
+                    } else {
+                        for c in cells {
+                            self.set_circular(store, c, run);
+                        }
+                    }
+                }
+            }
+        }
+        let mut early = std::mem::take(&mut run.early);
+        run.again.append(&mut early);
+    }
+
+    /// Drops what is known only from the last calculation of a formula.
+    fn forget(&mut self, cell: CellAddr, run: &mut Run) -> bool {
+        let found = self
+            .nodes
+            .get(&cell)
+            .is_some_and(|n| n.precedents.len() > n.named);
+        if found {
+            self.set_found(cell, Vec::new());
+        }
+        let claim = self.spills.remove(cell);
+        let had = claim.is_some();
+        self.vacated(claim, run);
+        found || had
+    }
+
+    /// Has the readers of an array that is gone calculated again: they read
+    /// its values, or were on a circle through them.
+    fn vacated(&self, claim: Option<Claim>, run: &mut Run) {
+        let Some(claim) = claim.filter(|c| !matches!(c.state, ClaimState::Blocked)) else {
+            return;
+        };
+        if claim.is_filled() {
+            run.report.spilled.push(claim.area);
+        }
+        self.readers(claim.area, &mut |c| run.early.push(c));
+        for anchor in self.waiting_for(claim.area) {
+            run.disturbed.insert(anchor);
+            run.early.push(anchor);
+        }
+    }
+
+    fn set_circular(&mut self, store: &mut dyn CellStore, cell: CellAddr, run: &mut Run) {
+        if let Some(claim) = self.spills.remove(cell) {
+            let area = claim.area;
+            self.vacated(Some(claim), run);
+            // A change in the area can end the circle.
+            let state = ClaimState::Circular;
+            self.spills.insert(cell, Claim { area, state });
+        }
+        store.set_value(cell, Value::Number(0.0));
+        *run.circles.entry(cell).or_default() += 1;
+        run.circular.insert(cell);
+    }
+
+    /// Calculates one formula. `waiting` tells if a cell in an area is still
+    /// to be calculated in this round.
+    fn calculate(
+        &mut self,
+        store: &mut dyn CellStore,
+        cell: CellAddr,
+        run: &mut Run,
+        waiting: &mut dyn FnMut(&Area) -> bool,
+    ) {
+        let Some(node) = self.nodes.get(&cell) else {
+            return;
+        };
+        let flags = node.flags;
+        let ctx = EvalContext {
+            cell,
+            now: run.options.now,
+            date1904: run.options.date1904,
+        };
+        // The cells OFFSET and INDIRECT read may not be final yet: such
+        // formulas neither use nor fill the cache.
+        let cache = (!flags.finds).then_some(&run.cache);
+        let state = State::new(&*self, cache);
+        let source = Filled {
+            store: &*store,
+            spills: &self.spills,
+        };
+        let result = if flags.dynamic {
+            evaluate_spilling(&node.expr, &source, &ctx, &state)
+        } else {
+            Err(evaluate_cell(&node.expr, &source, &ctx, &state))
+        };
+        if flags.finds {
+            let found = self.set_found(cell, state.found.into_inner());
+            if found.iter().any(waiting) {
+                run.again.push(cell);
+            }
+        }
+        let value = match result {
+            Ok(array) if array.rows() > 1 || array.cols() > 1 => {
+                self.spill_array(&*store, cell, array.shown(), run)
+            }
+            Ok(array) => {
+                self.fill_none(cell, run);
+                array.shown().get(0, 0).cloned().unwrap_or_default()
+            }
+            Err(v) => {
+                self.fill_none(cell, run);
+                v
+            }
+        };
+        store.set_value(cell, value);
+        run.evaluated(cell);
+    }
+
+    fn fill_none(&mut self, cell: CellAddr, run: &mut Run) {
+        if !self.spills.claims.is_empty() {
+            let claim = self.spills.remove(cell);
+            self.vacated(claim, run);
+        }
+    }
+
+    /// Fills the cells of an array if nothing is in them. Returns what the
+    /// formula's own cell shows.
+    fn spill_array(
+        &mut self,
+        store: &dyn CellStore,
+        cell: CellAddr,
+        array: Array,
+        run: &mut Run,
+    ) -> Value {
+        let area = Area {
+            sheet: cell.sheet,
+            first_row: cell.row,
+            first_col: cell.col,
+            last_row: cell.row + array.rows() - 1,
+            last_col: cell.col + array.cols() - 1,
+        };
+        let old = self.spills.remove(cell);
+        let kept = old
+            .as_ref()
+            .is_some_and(|c| c.is_filled() && c.area == area);
+        let clear = kept && !run.disturbed.contains(&cell) || !self.is_blocked(store, cell, area);
+        let first = array.get(0, 0).cloned().unwrap_or_default();
+        let claim = Claim {
+            area,
+            state: if clear {
+                ClaimState::Filled(array)
+            } else {
+                ClaimState::Blocked
+            },
+        };
+        self.spills.insert(cell, claim);
+        if clear {
+            run.report.spilled.push(area);
+        }
+        if !(kept && clear) {
+            self.vacated(old, run);
+            if clear {
+                self.readers(area, &mut |c| run.early.push(c));
+            }
+        }
+        if clear {
+            first
+        } else {
+            Value::Error(ErrorKind::Spill)
+        }
+    }
+
+    fn is_blocked(&self, store: &dyn CellStore, anchor: CellAddr, area: Area) -> bool {
+        if area.last_row >= MAX_ROWS || area.last_col >= MAX_COLS || area.count() > MAX_ARRAY {
+            return true;
+        }
+        if !self.spills_in(area).is_empty() {
+            return true;
+        }
+        let taken = |c: CellAddr| c != anchor && area.contains(c);
+        let few = area.count() <= self.nodes.len() as u64;
+        if !few && self.nodes.keys().any(|c| taken(*c)) {
+            return true;
+        }
+        let (rows, cols) = store.used_extent(area.sheet);
+        for r in 0..area.rows() {
+            for c in 0..area.cols() {
+                let at = area.at(r, c);
+                if at != anchor
+                    && (store.blocks_spill(at)
+                        || few && self.nodes.contains_key(&at)
+                        || at.row < rows && at.col < cols && store.value(at) != Value::Blank)
+                {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    /// Visits the formulas that read any cell of `area`.
+    fn readers(&self, area: Area, f: &mut dyn FnMut(CellAddr)) {
+        self.single_readers(area, f);
+        for a in self.areas.touching(area) {
+            if let Some(set) = self.by_area.get(&a) {
+                set.iter().for_each(&mut *f);
+            }
+        }
+    }
+
+    /// Visits the formulas that name a cell of `area` on its own.
+    fn single_readers(&self, area: Area, f: &mut dyn FnMut(CellAddr)) {
+        if area.count() > self.by_cell.len() as u64 {
+            let mut cells: Vec<&CellAddr> =
+                self.by_cell.keys().filter(|c| area.contains(**c)).collect();
+            cells.sort();
+            for c in cells {
+                self.by_cell[c].iter().for_each(&mut *f);
+            }
+            return;
+        }
+        for r in 0..area.rows() {
+            for c in 0..area.cols() {
+                if let Some(set) = self.by_cell.get(&area.at(r, c)) {
+                    set.iter().for_each(&mut *f);
+                }
+            }
+        }
     }
 }
 
-/// Dirty formula cells, numbered in discovery order, with edges from each
-/// cell to the dirty cells that read it.
+/// One recalculation.
+struct Run {
+    options: RecalcOptions,
+    report: RecalcReport,
+    /// Arrays whose area has to be looked at again for something in the way.
+    disturbed: HashSet<CellAddr>,
+    /// Formulas calculated in this recalculation, for which what they found
+    /// and filled is up to date.
+    fresh: HashSet<CellAddr>,
+    /// Whether some formula was calculated more than once.
+    repeats: bool,
+    /// Formulas that read cells whose content has just changed.
+    early: Vec<CellAddr>,
+    /// Formulas for the next round.
+    again: Vec<CellAddr>,
+    /// How often each cell was found on a circle.
+    circles: HashMap<CellAddr, u8>,
+    circular: BTreeSet<CellAddr>,
+    /// For one round, in which a formula comes after all cells it reads.
+    cache: Cache,
+}
+
+impl Run {
+    fn new(options: &RecalcOptions) -> Self {
+        Run {
+            options: *options,
+            report: RecalcReport::default(),
+            disturbed: HashSet::new(),
+            fresh: HashSet::new(),
+            repeats: false,
+            early: Vec::new(),
+            again: Vec::new(),
+            circles: HashMap::new(),
+            circular: BTreeSet::new(),
+            cache: Cache::default(),
+        }
+    }
+
+    fn evaluated(&mut self, cell: CellAddr) {
+        self.report.evaluated.push(cell);
+        self.repeats |= !self.fresh.insert(cell);
+        self.circular.remove(&cell);
+    }
+}
+
+/// Formula cells to calculate, numbered in discovery order.
 #[derive(Default)]
 struct Dirty {
     index: HashMap<CellAddr, usize>,
     cells: Vec<CellAddr>,
-    edges: Vec<Vec<usize>>,
 }
 
 impl Dirty {
-    fn add(&mut self, c: CellAddr) -> usize {
-        if let Some(&i) = self.index.get(&c) {
-            return i;
+    fn add(&mut self, c: CellAddr) {
+        let next = self.cells.len();
+        if let std::collections::hash_map::Entry::Vacant(e) = self.index.entry(c) {
+            e.insert(next);
+            self.cells.push(c);
         }
-        let i = self.cells.len();
-        self.index.insert(c, i);
-        self.cells.push(c);
-        self.edges.push(Vec::new());
-        i
+    }
+
+    fn position(&self, c: CellAddr) -> Option<usize> {
+        self.index.get(&c).copied()
+    }
+
+    fn leave_out(&mut self, c: CellAddr) {
+        self.index.remove(&c);
+    }
+
+    fn live(&self) -> impl Iterator<Item = usize> + '_ {
+        (0..self.cells.len()).filter(|i| self.index.contains_key(&self.cells[*i]))
     }
 }
 
-/// Tarjan's algorithm without recursion. Components come out with every
-/// component reachable from one listed before it.
-fn strongly_connected(edges: &[Vec<usize>]) -> Vec<Vec<usize>> {
-    const UNSEEN: usize = usize::MAX;
-    let n = edges.len();
-    let mut index = vec![UNSEEN; n];
-    let mut low = vec![0; n];
-    let mut on_stack = vec![false; n];
-    let mut stack = Vec::new();
-    let mut calls: Vec<(usize, usize)> = Vec::new();
-    let mut counter = 0;
-    let mut out = Vec::new();
-    for root in 0..n {
-        if index[root] != UNSEEN {
-            continue;
+/// Finds everything that depends on some cells.
+struct Spread<'a> {
+    graph: &'a DependencyGraph,
+    areas: Once<'a>,
+    dirty: Dirty,
+    next: usize,
+}
+
+impl<'a> Spread<'a> {
+    fn new(graph: &'a DependencyGraph) -> Self {
+        Spread {
+            graph,
+            areas: Once::new(&graph.areas),
+            dirty: Dirty::default(),
+            next: 0,
         }
-        index[root] = counter;
-        low[root] = counter;
-        counter += 1;
-        stack.push(root);
-        on_stack[root] = true;
-        calls.push((root, 0));
-        while let Some(top) = calls.last_mut() {
-            let v = top.0;
-            if let Some(&w) = edges[v].get(top.1) {
-                top.1 += 1;
-                if index[w] == UNSEEN {
-                    index[w] = counter;
-                    low[w] = counter;
-                    counter += 1;
-                    stack.push(w);
-                    on_stack[w] = true;
-                    calls.push((w, 0));
-                } else if on_stack[w] {
-                    low[v] = low[v].min(index[w]);
-                }
-                continue;
-            }
-            calls.pop();
-            if let Some(&(u, _)) = calls.last() {
-                low[u] = low[u].min(low[v]);
-            }
-            if low[v] == index[v] {
-                let mut component = Vec::new();
-                while let Some(w) = stack.pop() {
-                    on_stack[w] = false;
-                    component.push(w);
-                    if w == v {
-                        break;
-                    }
-                }
-                out.push(component);
+    }
+
+    fn add(&mut self, c: CellAddr) {
+        self.dirty.add(c);
+    }
+
+    fn readers_of_cell(&mut self, c: CellAddr) {
+        if let Some(set) = self.graph.by_cell.get(&c) {
+            set.iter().for_each(|d| self.dirty.add(d));
+        }
+        let areas = self.areas.holding(c);
+        self.readers_through(&areas);
+    }
+
+    fn readers_of_area(&mut self, a: Area) {
+        let dirty = &mut self.dirty;
+        self.graph.single_readers(a, &mut |d| dirty.add(d));
+        let areas = self.areas.touching(a);
+        self.readers_through(&areas);
+    }
+
+    fn readers_through(&mut self, areas: &[Area]) {
+        for a in areas {
+            if let Some(set) = self.graph.by_area.get(a) {
+                set.iter().for_each(|d| self.dirty.add(d));
             }
         }
     }
-    out
+
+    fn finish(&mut self) {
+        while let Some(&c) = self.dirty.cells.get(self.next) {
+            self.next += 1;
+            match self.graph.spills.filled(c) {
+                Some(a) => self.readers_of_area(a),
+                None => self.readers_of_cell(c),
+            }
+        }
+    }
 }

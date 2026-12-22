@@ -73,8 +73,11 @@ impl Timer {
         self.last_change = Some(now);
     }
 
-    pub fn due(&self, now: i64) -> bool {
+    /// `every_secs` is how often the user wants copies; 0 is a moment after
+    /// changes stop.
+    pub fn due(&self, now: i64, every_secs: u32) -> bool {
         match (self.first_change, self.last_change) {
+            (Some(first), _) if every_secs > 0 => now - first >= i64::from(every_secs) * 1000,
             (Some(first), Some(last)) => now - last >= QUIET_MS || now - first >= MAX_MS,
             _ => false,
         }
@@ -156,6 +159,8 @@ impl Session {
             Kind::Excel => self.doc_id(path),
             Kind::Word => self.word_doc_id(path),
             Kind::Presentation => self.slides_doc_id(path),
+            // Only read, so never copied.
+            Kind::Pdf => self.doc_id(path),
         }
     }
 
@@ -360,19 +365,19 @@ mod tests {
     #[test]
     fn copies_wait_for_a_pause_but_not_longer_than_a_minute() {
         let mut t = Timer::default();
-        assert!(!t.due(0));
+        assert!(!t.due(0, 0));
         t.changed(1_000);
-        assert!(!t.due(3_999));
-        assert!(t.due(4_000));
+        assert!(!t.due(3_999, 0));
+        assert!(t.due(4_000, 0));
         // Typing without a pause: due a minute after the first change.
         let mut t = Timer::default();
         for now in (0..=60_000).step_by(1_000) {
-            assert!(!t.due(now) || now >= MAX_MS, "{now}");
+            assert!(!t.due(now, 0) || now >= MAX_MS, "{now}");
             t.changed(now);
         }
-        assert!(t.due(60_000));
+        assert!(t.due(60_000, 0));
         t.reset();
-        assert!(!t.due(120_000));
+        assert!(!t.due(120_000, 0));
     }
 
     fn wait_for(store: &Arc<Mutex<Store>>, f: impl Fn(&Store) -> bool) {

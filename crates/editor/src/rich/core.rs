@@ -2,55 +2,37 @@
 
 use std::collections::HashMap;
 use std::ops::Range;
+use std::sync::Arc;
 
 use ed_model::doc::{
-    Block, BlockId, CharFormat, Container, Doc, DocError, HeaderPlace, Paragraph, Pos,
+    Block, BlockId, CharFormat, Container, Doc, DocError, HeaderPlace, NoteId, ParaProp, Paragraph,
+    Pos, VMerge,
 };
 use ed_model::doc_ops::DocOp;
 use ed_model::history::Document;
 use ed_text::{RunStyle, ShapedText, Shaper, StyledRun};
 
+use super::find::Find;
+use super::look::{TableLook, Under};
+use super::notes::Placed;
 use super::pages::{Anchor, Editing, Flow, Part};
 use super::para::{Geometry, Pages, ParaLayout};
-use super::runs::{self, FontCache, twips};
+use super::review::{Comments, NoteLabels, Reviewer};
+use super::runs::{self, FontCache, Shown};
+use super::table::TableGeom;
 use super::{EdOp, Selection};
 use crate::fenwick::Fenwick;
 
 /// Grey space above each page and below the last.
 pub(crate) const PAGE_GAP: f32 = 20.0;
-/// Space between a table cell's edge and its text.
-pub(crate) const CELL_PAD_X: f32 = 7.2;
-pub(crate) const CELL_PAD_Y: f32 = 1.0;
 /// Height of an opaque block's box.
 pub(crate) const OPAQUE_HEIGHT: f32 = 26.0;
-
-#[derive(Clone, Debug)]
-pub(crate) struct CellGeom {
-    pub x: f32,
-    pub w: f32,
-    /// Paragraphs and their tops, from the row's top.
-    pub paras: Vec<(BlockId, f32)>,
-    /// Blocks shown as boxes (nested tables, opaque blocks): top, height.
-    pub boxes: Vec<(f32, f32, String)>,
-}
-
-#[derive(Clone, Debug)]
-pub(crate) struct RowGeom {
-    /// From the item's top, after placing on pages.
-    pub top: f32,
-    pub height: f32,
-    pub cells: Vec<CellGeom>,
-}
 
 #[derive(Clone, Debug)]
 pub(crate) enum Geom {
     /// Laid out in [`Core::layouts`].
     Para,
-    Table {
-        rows: Vec<RowGeom>,
-        /// Paragraph positions from the item's top and the column's left.
-        places: HashMap<BlockId, (f32, f32)>,
-    },
+    Table(Box<TableGeom>),
     Opaque {
         label: ShapedText,
         /// Top from the item's top, after placing on pages.
@@ -64,6 +46,11 @@ pub(crate) struct Item {
     pub len16: usize,
     /// `None` when the item must be laid out again.
     pub geom: Option<Geom>,
+    /// Top it was last placed at, and [`Core::sheets_rev`] then. While both
+    /// hold there is nothing to do for the item.
+    pub placed: Option<(f64, u64, (usize, f64))>,
+    /// [`Pages::foot`] after the item.
+    pub foot: (usize, f64),
     /// Where tables and opaque blocks were last placed.
     pub flowed_at: Option<(f64, Pages)>,
     /// Page number and page count its page fields show, if it has any.
@@ -93,6 +80,7 @@ pub struct Core<S: Shaper> {
     /// How far the places in `owner` may be off.
     pub(crate) drift: usize,
     pub(crate) layouts: HashMap<BlockId, ParaLayout>,
+    pub(crate) looks: HashMap<BlockId, Arc<TableLook>>,
     pub(crate) units: Fenwick<i64>,
     pub(crate) heights: Fenwick<f64>,
     pub(crate) sel: Selection,
@@ -113,7 +101,23 @@ pub struct Core<S: Shaper> {
     /// Column and height each header was measured at.
     pub(crate) header_heights: HashMap<HeaderPlace, (f32, f64)>,
     pub(crate) headers_changed: bool,
+    /// Counts changes to the geometry of any sheet.
+    pub(crate) sheets_rev: u64,
     pub(crate) labels_changed: bool,
+    pub(crate) find: Option<Find>,
+    pub(crate) reviewer: Reviewer,
+    pub(crate) comments: Comments,
+    /// What the references to notes show, and the paragraphs they are in.
+    pub(crate) note_labels: NoteLabels,
+    pub(crate) note_refs: Vec<(NoteId, BlockId)>,
+    pub(crate) notes_changed: bool,
+    /// Notes laid out, but not the one being edited.
+    pub(crate) note_flows: HashMap<NoteId, Flow>,
+    pub(crate) endnotes: Vec<Placed>,
+    /// Height of the endnotes, below the last item.
+    pub(crate) tail: f64,
+    /// A line being dragged: x from the page's left edge.
+    pub(crate) guide: Option<f32>,
     /// Drawing for paper: no caret, marks or fading.
     pub(crate) printing: bool,
     pub(crate) view_height: f32,
@@ -129,9 +133,10 @@ pub struct Core<S: Shaper> {
     pub(crate) shaped: usize,
 }
 
-fn count_words(text: &str) -> usize {
-    text.split(|c: char| c.is_whitespace() || c == ed_model::doc::OBJECT)
-        .filter(|w| !w.is_empty())
+pub(crate) fn count_words(text: &str) -> usize {
+    // Objects in a word, such as where a comment starts, do not end it.
+    text.split_whitespace()
+        .filter(|w| w.chars().any(|c| c != ed_model::doc::OBJECT))
         .count()
 }
 
@@ -152,6 +157,7 @@ impl<S: Shaper> Core<S> {
             owner: HashMap::new(),
             drift: 0,
             layouts: HashMap::new(),
+            looks: HashMap::new(),
             units: Fenwick::default(),
             heights: Fenwick::default(),
             sel: Selection {
@@ -171,7 +177,18 @@ impl<S: Shaper> Core<S> {
             shown_headers: HashMap::new(),
             header_heights: HashMap::new(),
             headers_changed: false,
+            sheets_rev: 0,
             labels_changed: false,
+            find: None,
+            reviewer: Reviewer::default(),
+            comments: Comments::default(),
+            note_labels: NoteLabels::default(),
+            note_refs: Vec::new(),
+            notes_changed: false,
+            note_flows: HashMap::new(),
+            endnotes: Vec::new(),
+            tail: 0.0,
+            guide: None,
             printing: false,
             view_height: 600.0,
             scroll_item: 0,
@@ -198,6 +215,17 @@ impl<S: Shaper> Core<S> {
         self.anchor = Anchor::Body;
         self.shown = None;
         self.dirty = false;
+        self.find = None;
+        self.comments = Comments {
+            stale: true,
+            ..Comments::default()
+        };
+        self.note_labels.clear();
+        self.note_flows.clear();
+        self.endnotes.clear();
+        self.tail = 0.0;
+        self.notes_changed = false;
+        self.refresh_notes();
         self.stale_tables.clear();
         self.shown_headers.clear();
         self.header_heights.clear();
@@ -252,6 +280,8 @@ impl<S: Shaper> Core<S> {
             words,
             len16,
             geom: None,
+            placed: None,
+            foot: (0, 0.0),
             flowed_at: None,
             shown: None,
             width: 0.0,
@@ -281,7 +311,7 @@ impl<S: Shaper> Core<S> {
     }
 
     /// The paragraphs of a table, in reading order. Paragraphs of tables
-    /// nested in it are not included.
+    /// nested in it, and of cells hidden by a merged one, are not included.
     pub(crate) fn table_paras(&self, table: BlockId) -> Vec<BlockId> {
         let Some(t) = self.doc.table(table) else {
             return Vec::new();
@@ -289,6 +319,7 @@ impl<S: Shaper> Core<S> {
         t.rows
             .iter()
             .flat_map(|r| &r.cells)
+            .filter(|c| c.v_merge != Some(VMerge::Continue))
             .flat_map(|c| &c.blocks)
             .copied()
             .filter(|b| self.doc.paragraph(*b).is_some())
@@ -318,6 +349,9 @@ impl<S: Shaper> Core<S> {
     /// that came or went before it have moved it a little.
     pub(crate) fn item_of(&self, block: BlockId) -> Option<usize> {
         let (item, hint) = *self.owner.get(&block)?;
+        if self.items.get(hint).is_some_and(|it| it.id == item) {
+            return Some(hint);
+        }
         let n = self.items.len();
         let is = |i: usize| self.items.get(i).is_some_and(|it| it.id == item);
         (0..=n)
@@ -330,6 +364,12 @@ impl<S: Shaper> Core<S> {
 
     fn own(&mut self, i: usize) {
         let id = self.items[i].id;
+        if self.find.is_some() {
+            let paras = self.item_paras(id);
+            if let Some(find) = &mut self.find {
+                find.stale.extend(paras);
+            }
+        }
         self.owner.insert(id, (id, i));
         if self.doc.table(id).is_some() {
             for b in self.table_paras(id) {
@@ -381,6 +421,9 @@ impl<S: Shaper> Core<S> {
                 self.words -= item.words;
                 self.layouts.remove(&id);
                 self.owner.remove(&id);
+                if let Some(find) = &mut self.find {
+                    find.stale.push(id);
+                }
             }
             heights.splice(head..old - tail, hs);
             units.splice(head..old - tail, items.iter().map(|it| it.len16 as i64));
@@ -432,11 +475,15 @@ impl<S: Shaper> Core<S> {
                 self.in_body(|c| c.refresh_labels());
             }
         }
+        if std::mem::take(&mut self.notes_changed) {
+            self.refresh_notes();
+        }
         let sections = self.body_parts().len() > 1 || self.doc.sections().len() > 1;
         if self.headers_changed || (structure && sections) {
             self.headers_changed = false;
             self.set_page();
         }
+        self.search_stale();
     }
 
     /// Whether the paragraph is, or was, in a list.
@@ -454,6 +501,10 @@ impl<S: Shaper> Core<S> {
     /// The content of the item holding `block` changed.
     pub(crate) fn touch(&mut self, block: BlockId) {
         self.layouts.remove(&block);
+        self.looks.remove(&block);
+        if let Some(find) = &mut self.find {
+            find.stale.push(block);
+        }
         let Some(i) = self.item_of(block) else {
             return;
         };
@@ -467,6 +518,7 @@ impl<S: Shaper> Core<S> {
         item.words = words;
         item.len16 = len16;
         item.geom = None;
+        item.placed = None;
         item.flowed_at = None;
         self.units.set(i, len16 as i64);
     }
@@ -504,12 +556,15 @@ impl<S: Shaper> Core<S> {
     /// Everything is laid out again, as after a style change.
     pub(crate) fn touch_all(&mut self) {
         self.layouts.clear();
+        self.looks.clear();
         self.fonts.clear();
         for item in &mut self.items {
             item.geom = None;
+            item.placed = None;
             item.flowed_at = None;
         }
         self.header_heights.clear();
+        self.note_flows.clear();
         self.headers_changed = true;
         self.labels = self.compute_labels();
     }
@@ -517,6 +572,7 @@ impl<S: Shaper> Core<S> {
     /// Updates the layout after `op` was applied; `inverse` is its undo.
     fn after_op(&mut self, op: &DocOp, inverse: &DocOp) {
         self.note_headers(op, inverse);
+        self.follow_anchors(op, inverse);
         self.update(op, inverse);
         if self.body.is_some() {
             // The operation may belong to the body, as when undoing.
@@ -540,6 +596,15 @@ impl<S: Shaper> Core<S> {
         if let Some(Container::Header(place)) = story {
             self.header_heights.remove(&place);
             self.headers_changed = true;
+        }
+        if let Some(Container::Note(id)) = story {
+            self.note_flows.remove(&id);
+            let at = self.note_refs.iter().find(|r| r.0 == id).map(|r| r.1);
+            self.in_body(|c| {
+                if let Some(i) = at.and_then(|b| c.item_of(b)) {
+                    c.items[i].placed = None;
+                }
+            });
         }
     }
 
@@ -571,6 +636,10 @@ impl<S: Shaper> Core<S> {
             }
             DocOp::FormatText { at, .. } | DocOp::SetSpans { at, .. } => self.touch(at.block),
             DocOp::FormatParagraph { block, .. } | DocOp::SetParaFormat { block, .. } => {
+                if let DocOp::FormatParagraph { props, .. } = op {
+                    let end = |p: &ParaProp| matches!(p, ParaProp::Section(_));
+                    self.headers_changed |= props.iter().any(end);
+                }
                 self.labels_changed |= self.in_list(*block);
                 self.touch(*block);
             }
@@ -784,6 +853,9 @@ impl<S: Shaper> Core<S> {
     /// The selection's start and end in reading order.
     pub(crate) fn ordered(&self) -> (Pos, Pos) {
         let (a, h) = (self.sel.anchor, self.sel.head);
+        if let Some(corners) = self.cell_corners(a.block, h.block) {
+            return corners;
+        }
         if self.key(a) <= self.key(h) {
             (a, h)
         } else {
@@ -797,18 +869,51 @@ impl<S: Shaper> Core<S> {
 
     /// Paragraphs from `a`'s to `b`'s in reading order, both included.
     pub(crate) fn paras_between(&self, a: BlockId, b: BlockId) -> Vec<BlockId> {
-        let mut out = vec![a];
-        let mut cur = a;
-        while cur != b {
-            match self.next_para(cur) {
-                Some(n) => {
-                    out.push(n);
-                    cur = n;
-                }
-                None => break,
+        let (Some(i), Some(j)) = (self.item_of(a), self.item_of(b)) else {
+            return vec![a];
+        };
+        let mut out: Vec<BlockId> = Vec::new();
+        for item in self.items.get(i..=j).unwrap_or_default() {
+            match self.doc.block(item.id) {
+                Some(Block::Table(_)) => out.extend(self.table_paras(item.id)),
+                Some(Block::Paragraph(_)) => out.push(item.id),
+                _ => {}
             }
         }
-        out
+        let start = out.iter().position(|x| *x == a).unwrap_or(0);
+        let end = out.iter().rposition(|x| *x == b).unwrap_or(out.len());
+        out.truncate(end + 1);
+        out.drain(..start.min(out.len()));
+        if out.is_empty() { vec![a] } else { out }
+    }
+
+    /// The part of every paragraph between two positions; for a selection
+    /// of whole cells, the paragraphs in them.
+    pub(crate) fn ranges_between(&self, a: Pos, b: Pos) -> Vec<(BlockId, Range<usize>)> {
+        let len = |b: BlockId| self.para_text(b).len();
+        if let Some(cells) = self.chosen_paras(a.block, b.block) {
+            let paras = cells.into_iter().flatten();
+            return paras.map(|b| (b, 0..len(b))).collect();
+        }
+        let paras = self.paras_between(a.block, b.block).into_iter();
+        paras
+            .map(|id| {
+                let start = if id == a.block { a.offset } else { 0 };
+                let end = if id == b.block { b.offset } else { len(id) };
+                (id, start.min(end)..end)
+            })
+            .collect()
+    }
+
+    /// Every paragraph of the body that has a place.
+    pub(crate) fn body_paras(&self) -> Vec<BlockId> {
+        let items = self.body.as_ref().map_or(&self.items, |b| &b.items);
+        items.iter().flat_map(|it| self.item_paras(it.id)).collect()
+    }
+
+    pub(crate) fn body_layout(&self, id: BlockId) -> Option<&ParaLayout> {
+        let layouts = self.body.as_ref().map_or(&self.layouts, |b| &b.layouts);
+        layouts.get(&id)
     }
 
     /// Plain text between two positions, paragraphs ending with `\n`.
@@ -835,6 +940,31 @@ impl<S: Shaper> Core<S> {
             if k + 1 < paras.len() {
                 out.push('\n');
             }
+        }
+        out
+    }
+
+    /// The selected text; whole cells row by row, with tabs between them.
+    pub(crate) fn selected_text(&self) -> String {
+        let (a, b) = self.ordered();
+        let Some(cells) = self.chosen_paras(a.block, b.block) else {
+            return self.text_between(a, b);
+        };
+        let mut out = String::new();
+        let mut row = None;
+        for cell in &cells {
+            let first = cell.first().and_then(|b| self.doc.parent(*b));
+            let table = self.table_of(a.block).and_then(|t| self.doc.table(t));
+            let at = match (first, table) {
+                (Some(Container::Cell(c)), Some(t)) => t.locate(c).map(|x| x.0),
+                _ => None,
+            };
+            if row.is_some() {
+                out.push(if row == Some(at) { '\t' } else { '\n' });
+            }
+            row = Some(at);
+            let text: Vec<&str> = cell.iter().map(|b| self.para_text(*b)).collect();
+            out.push_str(&text.join(" "));
         }
         out
     }
@@ -904,7 +1034,13 @@ impl<S: Shaper> Core<S> {
     // ---- Layout ----
 
     /// Lays out paragraph `id` at `width` if needed.
-    pub(crate) fn ensure_para(&mut self, id: BlockId, width: f32, shown: (usize, usize)) {
+    pub(crate) fn ensure_para(
+        &mut self,
+        id: BlockId,
+        width: f32,
+        shown: (usize, usize),
+        under: Option<&Under>,
+    ) {
         if let Some(l) = self.layouts.get_mut(&id) {
             if l.wrap_width != width {
                 let text = self.doc.paragraph(id).map_or("", |p| p.text.text.as_str());
@@ -915,8 +1051,25 @@ impl<S: Shaper> Core<S> {
         let Some(p) = self.doc.paragraph(id) else {
             return;
         };
-        let built = runs::build(&self.doc, &self.shaper, &mut self.fonts, p, width, shown);
-        let resolved = self.doc.resolve_para(&p.format);
+        let note = match self.doc.story(id) {
+            Some(Container::Note(n)) => Some(n),
+            _ => None,
+        };
+        let shown = &Shown {
+            page: shown,
+            notes: &self.note_labels,
+            note,
+        };
+        let built = runs::build(
+            &self.doc,
+            &self.shaper,
+            &mut self.fonts,
+            p,
+            width,
+            shown,
+            under,
+        );
+        let resolved = runs::resolve_para(&self.doc, &p.format, under);
         let label = self.labels.get(&id).cloned();
         let mark = if label.is_some() {
             runs::label_style(&self.doc, &self.shaper, &mut self.fonts, p, &resolved)
@@ -945,13 +1098,31 @@ impl<S: Shaper> Core<S> {
     /// Lays out and places item `i` at its current position if needed.
     pub(crate) fn ensure_item(&mut self, i: usize) {
         let y = self.item_top(i);
+        let foot = i.checked_sub(1).map_or((0, 0.0), |i| self.items[i].foot);
+        if self.items[i].placed == Some((y, self.sheets_rev, foot)) {
+            return;
+        }
+        self.place_item(i, y, foot);
+        // Page fields may change without the item moving.
+        if self.items[i].shown.is_none() {
+            self.items[i].placed = Some((y, self.sheets_rev, foot));
+        }
+    }
+
+    fn place_item(&mut self, i: usize, y: f64, foot: (usize, f64)) {
         let part = self.part_index(i);
         let sheet = self.parts[part].sheet;
-        let pages = sheet.pages;
+        let mut pages = sheet.pages;
+        if foot.1 > 0.0 {
+            pages.foot = foot;
+        }
         let id = self.items[i].id;
-        let shown = self
-            .shown
-            .unwrap_or_else(|| (pages.page_of(pages.fit(y, 1.0)) + 1, self.pages_total()));
+        let shown = self.shown.unwrap_or_else(|| {
+            (
+                pages.number(pages.page_of(pages.fit(y, 1.0))),
+                self.pages_total(),
+            )
+        });
         if self.items[i].shown.is_some_and(|s| s != shown) {
             self.items[i].geom = None;
             self.items[i].flowed_at = None;
@@ -967,20 +1138,36 @@ impl<S: Shaper> Core<S> {
         }
         let height = match self.doc.block(id) {
             Some(Block::Paragraph(_)) => {
-                self.ensure_para(id, sheet.column, shown);
+                self.ensure_para(id, sheet.column, shown, None);
                 self.items[i].geom = Some(Geom::Para);
+                let feet = self.feet(id, sheet.column);
                 let l = self.layouts.get_mut(&id).expect("laid out above");
-                if l.flowed_at == Some((y, pages)) {
+                if l.flowed_at == Some((y, pages)) && l.feet == feet {
                     return;
                 }
-                l.flow(y, &pages)
+                l.feet = feet;
+                let height = l.flow(y, &pages);
+                self.items[i].foot = l.foot;
+                height
             }
             Some(Block::Table(_)) => {
                 if self.items[i].geom.is_none() || self.items[i].width != sheet.column {
                     self.layout_table(i, sheet.column, shown);
                 }
-                if self.items[i].flowed_at == Some((y, pages)) {
+                let feet = self.row_feet(i, sheet.column);
+                let same = |g: &TableGeom| g.feet == feet;
+                if self.items[i].flowed_at == Some((y, pages))
+                    && matches!(&self.items[i].geom, Some(Geom::Table(g)) if same(g))
+                {
                     return;
+                }
+                // Rows broken for another place are whole again first.
+                let split = |g: &TableGeom| g.rows.iter().any(|r| r.split);
+                if matches!(&self.items[i].geom, Some(Geom::Table(g)) if split(g)) {
+                    self.layout_table(i, sheet.column, shown);
+                }
+                if let Some(Geom::Table(g)) = &mut self.items[i].geom {
+                    g.feet = feet;
                 }
                 self.flow_table(i, y, pages)
             }
@@ -1010,6 +1197,7 @@ impl<S: Shaper> Core<S> {
                     *t = (top - y) as f32;
                 }
                 self.items[i].flowed_at = Some((y, pages));
+                self.items[i].foot = pages.foot;
                 (top - y) as f32 + OPAQUE_HEIGHT + 4.0
             }
         };
@@ -1019,7 +1207,7 @@ impl<S: Shaper> Core<S> {
         }
     }
 
-    fn item_paras(&self, id: BlockId) -> Vec<BlockId> {
+    pub(crate) fn item_paras(&self, id: BlockId) -> Vec<BlockId> {
         match self.doc.block(id) {
             Some(Block::Table(_)) => self.table_paras(id),
             _ => vec![id],
@@ -1030,116 +1218,6 @@ impl<S: Shaper> Core<S> {
         self.doc
             .paragraph(id)
             .is_some_and(|p| p.text.objects.iter().any(|o| o.page_field().is_some()))
-    }
-
-    fn layout_table(&mut self, i: usize, width: f32, shown: (usize, usize)) {
-        let id = self.items[i].id;
-        let Some(t) = self.doc.table(id).cloned() else {
-            return;
-        };
-        let cols = t
-            .rows
-            .iter()
-            .map(|r| {
-                r.cells
-                    .iter()
-                    .map(|c| c.span.max(1) as usize)
-                    .sum::<usize>()
-            })
-            .max()
-            .unwrap_or(1)
-            .max(t.grid.len())
-            .max(1);
-        let mut grid: Vec<f32> = (0..cols)
-            .map(|k| t.grid.get(k).map_or(0.0, |w| twips(*w).max(0.0)))
-            .collect();
-        let sum: f32 = grid.iter().sum();
-        if sum <= 1.0 || grid.iter().any(|w| *w <= 0.0) {
-            grid = vec![width / cols as f32; cols];
-        } else if sum > width {
-            for w in &mut grid {
-                *w *= width / sum;
-            }
-        }
-        let mut rows = Vec::with_capacity(t.rows.len());
-        let mut places = HashMap::new();
-        for row in &t.rows {
-            let mut x = 0.0;
-            let mut col = 0;
-            let mut cells = Vec::with_capacity(row.cells.len());
-            let mut height = 0.0f32;
-            for cell in &row.cells {
-                let span = cell.span.max(1) as usize;
-                let w: f32 = grid[col.min(cols)..(col + span).min(cols)]
-                    .iter()
-                    .sum::<f32>()
-                    .max(8.0);
-                col += span;
-                let inner = (w - 2.0 * CELL_PAD_X).max(4.0);
-                let mut y = CELL_PAD_Y;
-                let mut paras = Vec::new();
-                let mut boxes = Vec::new();
-                for b in &cell.blocks {
-                    if self.doc.paragraph(*b).is_some() {
-                        self.ensure_para(*b, inner, shown);
-                        let l = self.layouts.get_mut(b).expect("laid out above");
-                        let h = if l.flowed_at.is_some_and(|f| f.1 == Pages::ENDLESS) {
-                            l.height
-                        } else {
-                            l.flow(0.0, &Pages::ENDLESS)
-                        };
-                        paras.push((*b, y));
-                        y += h;
-                    } else {
-                        let label = match self.doc.block(*b) {
-                            Some(Block::Table(_)) => "table".to_string(),
-                            Some(Block::Opaque(o)) => runs::opaque_label(&o.kind, &o.text),
-                            _ => String::new(),
-                        };
-                        boxes.push((y, OPAQUE_HEIGHT, label));
-                        y += OPAQUE_HEIGHT;
-                    }
-                }
-                height = height.max(y + CELL_PAD_Y);
-                cells.push(CellGeom { x, w, paras, boxes });
-                x += w;
-            }
-            rows.push(RowGeom {
-                top: 0.0,
-                height: height.max(8.0),
-                cells,
-            });
-        }
-        for row in &rows {
-            for cell in &row.cells {
-                for (b, _) in &cell.paras {
-                    places.insert(*b, (cell.x + CELL_PAD_X, 0.0));
-                }
-            }
-        }
-        self.items[i].geom = Some(Geom::Table { rows, places });
-        self.items[i].flowed_at = None;
-        self.items[i].width = width;
-    }
-
-    fn flow_table(&mut self, i: usize, y: f64, pages: Pages) -> f32 {
-        let Some(Geom::Table { rows, places, .. }) = &mut self.items[i].geom else {
-            return 1.0;
-        };
-        let mut cur = y + 4.0;
-        for row in rows.iter_mut() {
-            let top = pages.fit(cur, row.height as f64);
-            row.top = (top - y) as f32;
-            cur = top + row.height as f64;
-            for cell in &row.cells {
-                for (b, py) in &cell.paras {
-                    places.insert(*b, (cell.x + CELL_PAD_X, row.top + py));
-                }
-            }
-        }
-        cur += 6.0;
-        self.items[i].flowed_at = Some((y, pages));
-        ((cur - y) as f32).max(1.0)
     }
 
     /// Lays out the item holding `id` and returns the paragraph's top left,
@@ -1155,8 +1233,8 @@ impl<S: Shaper> Core<S> {
             return (left, top);
         }
         match &self.items[i].geom {
-            Some(Geom::Table { places, .. }) => {
-                let (x, y) = places.get(&id).copied().unwrap_or((0.0, 0.0));
+            Some(Geom::Table(g)) => {
+                let (x, y) = g.place(id);
                 (left + x, top + y as f64)
             }
             _ => (left, top),
@@ -1199,41 +1277,10 @@ impl<S: Shaper> Core<S> {
         let id = self.items[i].id;
         match self.doc.block(id) {
             Some(Block::Paragraph(_)) => self.hit_para(id, x - left, (y - top) as f32),
-            Some(Block::Table(_)) => {
-                let Some(Geom::Table { rows, .. }) = &self.items[i].geom else {
-                    return (self.valid(Pos::new(id, 0)), false);
-                };
-                let ry = (y - top) as f32;
-                let cx = x - left;
-                let row = rows
-                    .iter()
-                    .rposition(|r| r.top <= ry)
-                    .unwrap_or(0)
-                    .min(rows.len().saturating_sub(1));
-                let Some(row) = rows.get(row) else {
-                    return self.hit_beside(i);
-                };
-                let cell = row
-                    .cells
-                    .iter()
-                    .rposition(|c| c.x <= cx)
-                    .unwrap_or(0)
-                    .min(row.cells.len().saturating_sub(1));
-                let Some(cell) = row.cells.get(cell) else {
-                    return self.hit_beside(i);
-                };
-                let in_row = ry - row.top;
-                let para = cell
-                    .paras
-                    .iter()
-                    .rposition(|(_, py)| *py <= in_row)
-                    .unwrap_or(0);
-                let Some(&(b, py)) = cell.paras.get(para) else {
-                    return self.hit_beside(i);
-                };
-                let px = cell.x + CELL_PAD_X;
-                self.hit_para(b, cx - px, in_row - py)
-            }
+            Some(Block::Table(_)) => match self.table_hit(i, x - left, (y - top) as f32) {
+                Some((b, x, y)) => self.hit_para(b, x, y),
+                None => self.hit_beside(i),
+            },
             _ => self.hit_beside(i),
         }
     }
@@ -1339,7 +1386,11 @@ impl<S: Shaper> Core<S> {
     /// and scroll back if there is empty space below the end.
     pub(crate) fn settle(&mut self) {
         self.sync();
-        self.in_body(|c| c.settle_body());
+        self.in_body(|c| {
+            c.settle_page();
+            c.settle_body();
+        });
+        self.place_endnotes(false);
         self.place_editing();
     }
 

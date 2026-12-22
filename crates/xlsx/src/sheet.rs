@@ -5,17 +5,19 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ops::Range;
 
-use ed_model::sheet::{Cell, CellRef, CellValue, Sheet, StyleId};
+use ed_model::sheet::{Cell, CellRange, CellRef, CellValue, Look, Sheet, StyleId};
 use ed_model::sheet_ops::MAX_COLS;
 use quick_xml::XmlVersion;
 use quick_xml::events::{BytesStart, Event};
 use quick_xml::reader::Reader;
 
 use crate::Error;
+use crate::arrays::{self, Dynamic};
+use crate::links::Links;
 use crate::parts::{self, Parts, RowDefault, RowPlan, RowShape};
 use crate::refs;
 use crate::strings::{SharedStrings, StringWriter};
-use crate::styles::StyleWriter;
+use crate::styles::{Palette, StyleWriter};
 use crate::xml::{self, Node, xml_error};
 
 pub(crate) const TEMPLATE: &str = concat!(
@@ -38,6 +40,8 @@ pub(crate) struct Context<'a> {
     pub xf_count: usize,
     pub date1904: bool,
     pub part: &'a str,
+    pub looks: &'a [Look],
+    pub palette: &'a Palette,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -126,6 +130,13 @@ enum Collect {
     Inline,
 }
 
+/// The attributes of an `<f>`.
+struct FormulaAttrs {
+    kind: Option<String>,
+    group: Option<u32>,
+    range: Option<CellRange>,
+}
+
 struct Pending {
     at: CellRef,
     xf: u32,
@@ -135,7 +146,7 @@ struct Pending {
     value_text: Option<String>,
     inline_text: Option<String>,
     formula_text: Option<String>,
-    formula_attrs: Option<(Option<String>, Option<u32>, bool)>,
+    formula_attrs: Option<FormulaAttrs>,
     formula: Option<Range<usize>>,
     value: Option<Range<usize>>,
     collect_start: usize,
@@ -397,7 +408,7 @@ pub(crate) fn scan(
     if cell.is_some() || in_data {
         return Err(xml_error(part, "the sheet ends inside its data"));
     }
-    parts::read(text, &mut layout, part)?;
+    parts::read(text, &mut layout, ctx)?;
     let (heights, hidden) = parts::rows(listed, layout.row_default);
     layout.parts.heights = heights;
     layout.parts.hidden_rows = hidden;
@@ -525,14 +536,12 @@ fn cell_attrs(
     Ok((at, xf, kind))
 }
 
-fn formula_attrs(
-    e: &BytesStart<'_>,
-    part: &str,
-) -> Result<(Option<String>, Option<u32>, bool), Error> {
-    let t = attr(e, "t", part)?;
-    let si = attr(e, "si", part)?.and_then(|v| v.trim().parse().ok());
-    let has_ref = attr(e, "ref", part)?.is_some();
-    Ok((t, si, has_ref))
+fn formula_attrs(e: &BytesStart<'_>, part: &str) -> Result<FormulaAttrs, Error> {
+    Ok(FormulaAttrs {
+        kind: attr(e, "t", part)?,
+        group: attr(e, "si", part)?.and_then(|v| v.trim().parse().ok()),
+        range: attr(e, "ref", part)?.and_then(|v| parts::range(&v)),
+    })
 }
 
 fn read_col(attrs: &[(String, String)], ctx: &Context<'_>, layout: &mut Layout) {
@@ -621,12 +630,12 @@ fn finish(
     };
     let mut shared = None;
     let formula = match (&p.formula_attrs, p.formula_text) {
-        (Some((t, si, has_ref)), Some(text)) => {
+        (Some(attrs), Some(text)) => {
             let text = xml::decode_xstring(&text);
-            if t.as_deref() == Some("shared")
-                && let Some(si) = *si
+            if attrs.kind.as_deref() == Some("shared")
+                && let Some(si) = attrs.group
             {
-                if !text.is_empty() && (*has_ref || !masters.contains_key(&si)) {
+                if !text.is_empty() && (attrs.range.is_some() || !masters.contains_key(&si)) {
                     masters.insert(si, (p.at, text.clone()));
                     shared = Some((si, true));
                     Some(text)
@@ -644,6 +653,13 @@ fn finish(
         }
         _ => None,
     };
+    let spill = p.formula_attrs.as_ref().and_then(|a| {
+        let range = a
+            .range
+            .filter(|r| (r.top, r.left) == (p.at.row, p.at.col))?;
+        let array = a.kind.as_deref() == Some("array") && formula.is_some();
+        array.then(|| arrays::size_only(range))
+    });
     let style = if (p.xf as usize) < ctx.xf_count.max(1) {
         p.xf
     } else {
@@ -654,7 +670,9 @@ fn finish(
         cell: Cell {
             value,
             formula,
-            style: ed_model::sheet::StyleId(style),
+            style: StyleId(style),
+            spill,
+            ..Cell::default()
         },
         xf: p.xf,
         kind: p.kind,
@@ -725,7 +743,8 @@ pub(crate) fn read(text: &str, ctx: &Context<'_>, name: String) -> Result<Sheet,
             Ok(())
         },
     )?;
-    Ok(Sheet {
+    let (rules, validations) = layout.parts.rules.model();
+    let mut sheet = Sheet {
         name,
         cells,
         col_widths: layout.widths,
@@ -737,7 +756,12 @@ pub(crate) fn read(text: &str, ctx: &Context<'_>, name: String) -> Result<Sheet,
         merges: layout.parts.merges,
         frozen: layout.parts.frozen,
         filter: layout.parts.filter,
-    })
+        rules,
+        validations,
+        ..Sheet::default()
+    };
+    arrays::absorb(&mut sheet);
+    Ok(sheet)
 }
 
 /// What a patch did.
@@ -753,10 +777,13 @@ pub(crate) fn patch(
     text: &str,
     ctx: &Context<'_>,
     model: &Sheet,
+    links: &Links,
     styles: &mut StyleWriter<'_>,
     strings: &mut StringWriter<'_>,
+    dynamic: &mut Dynamic,
 ) -> Result<Option<Patched>, Error> {
     let part = ctx.part;
+    let model_cells = arrays::listed(model);
     let mut rows: Vec<RowInfo> = Vec::new();
     let mut infos: Vec<CellInfo> = Vec::new();
     let layout = scan(
@@ -772,19 +799,18 @@ pub(crate) fn patch(
     for (i, info) in infos.iter().enumerate() {
         base.insert(info.at, i);
     }
-    let cells_changed = base.len() != model.cells.len()
-        || model
-            .cells
+    let cells_changed = base.len() != model_cells.len()
+        || model_cells
             .iter()
             .any(|(at, c)| base.get(at).is_none_or(|&i| infos[i].cell != *c));
     // Whether anything a formula could see changed, not only styles.
     let content = |c: &Cell| c.value != CellValue::Empty || c.formula.is_some();
-    let values_changed = model.cells.iter().any(|(at, c)| match base.get(at) {
+    let values_changed = model_cells.iter().any(|(at, c)| match base.get(at) {
         Some(&i) => infos[i].cell.value != c.value || infos[i].cell.formula != c.formula,
         None => content(c),
     }) || infos
         .iter()
-        .any(|i| content(&i.cell) && !model.cells.contains_key(&i.at));
+        .any(|i| content(&i.cell) && !model_cells.contains_key(&i.at));
     let mut row_formats: BTreeMap<u32, StyleId> = BTreeMap::new();
     for r in &rows {
         if let Some(s) = r.style {
@@ -798,7 +824,7 @@ pub(crate) fn patch(
         || layout.col_styles != model.col_styles
         || old.hidden_cols != model.hidden_cols;
     let mut edits: Vec<(Range<usize>, String)> = Vec::new();
-    parts::patch(text, &layout, model, part, &mut edits)?;
+    parts::patch(text, &layout, model, part, links, styles, &mut edits)?;
     if !cells_changed && !rows_changed && !cols_changed && edits.is_empty() {
         return Ok(None);
     }
@@ -823,7 +849,7 @@ pub(crate) fn patch(
             .iter()
             .filter_map(|info| match info.shared {
                 Some((si, true)) => {
-                    let m = model.cells.get(&info.at);
+                    let m = model_cells.get(&info.at);
                     let intact = m.is_some_and(|m| m.formula == info.cell.formula)
                         && base
                             .get(&info.at)
@@ -840,7 +866,7 @@ pub(crate) fn patch(
             row_tags.entry(r.r).or_default().push(r);
         }
         let mut row_numbers: BTreeSet<u32> = row_tags.keys().copied().collect();
-        row_numbers.extend(model.cells.keys().map(|at| at.row));
+        row_numbers.extend(model_cells.keys().map(|at| at.row));
         row_numbers.extend(model.row_styles.keys());
         if shapes_changed {
             row_numbers.extend(plan.special(model));
@@ -851,7 +877,7 @@ pub(crate) fn patch(
             *written_per_row.entry(info.at.row).or_default() += 1;
         }
 
-        let mut out = String::with_capacity(data_span.len() + 64 * model.cells.len());
+        let mut out = String::with_capacity(data_span.len() + 64 * model_cells.len());
         let open = &text[data_tag.clone()];
         if data_empty {
             out.push_str(open.trim_end_matches("/>"));
@@ -866,7 +892,7 @@ pub(crate) fn patch(
                 col: MAX_COLS,
             };
             let originals: Vec<&CellInfo> = base.range(lo..hi).map(|(_, &i)| &infos[i]).collect();
-            let mine: Vec<(&CellRef, &Cell)> = model.cells.range(lo..hi).collect();
+            let mine: Vec<(&CellRef, &Cell)> = model_cells.range(lo..hi).collect();
             let tags = row_tags.get(&r);
             let single = tags.is_some_and(|t| t.len() == 1)
                 && written_per_row.get(&r).copied().unwrap_or(0) == originals.len();
@@ -957,7 +983,16 @@ pub(crate) fn patch(
                             orig,
                             group_broken,
                         };
-                        write_cell(&mut cells_xml, text, p, &target, styles, strings, part)?;
+                        write_cell(
+                            &mut cells_xml,
+                            text,
+                            p,
+                            &target,
+                            styles,
+                            strings,
+                            dynamic,
+                            part,
+                        )?;
                     }
                 }
             }
@@ -981,7 +1016,7 @@ pub(crate) fn patch(
         if let Some(dim) = layout.dimension.clone() {
             let tag = xml::set_attrs(
                 &text[dim.clone()],
-                &[("ref", Some(&dimension(model)))],
+                &[("ref", Some(&dimension(&model_cells)))],
                 part,
             )?;
             edits.push((dim, tag));
@@ -1007,13 +1042,28 @@ pub(crate) fn patch(
     }))
 }
 
-fn dimension(model: &Sheet) -> String {
-    let mut keys = model.cells.keys();
+/// An error the file format has. Excel writes newer ones as `#VALUE!` too.
+fn known_error(e: &str) -> &str {
+    let known = [
+        "#NULL!",
+        "#DIV/0!",
+        "#VALUE!",
+        "#REF!",
+        "#NAME?",
+        "#NUM!",
+        "#N/A",
+        "#GETTING_DATA",
+    ];
+    if known.contains(&e) { e } else { "#VALUE!" }
+}
+
+fn dimension(cells: &BTreeMap<CellRef, Cell>) -> String {
+    let mut keys = cells.keys();
     let Some(first) = keys.next() else {
         return "A1".into();
     };
     let (mut r0, mut c0, mut r1, mut c1) = (first.row, first.col, first.row, first.col);
-    for at in model.cells.keys() {
+    for at in cells.keys() {
         r0 = r0.min(at.row);
         r1 = r1.max(at.row);
         c0 = c0.min(at.col);
@@ -1034,6 +1084,7 @@ struct Target<'a> {
     group_broken: bool,
 }
 
+#[allow(clippy::too_many_arguments)]
 fn write_cell(
     out: &mut String,
     text: &str,
@@ -1041,6 +1092,7 @@ fn write_cell(
     target: &Target<'_>,
     styles: &mut StyleWriter<'_>,
     strings: &mut StringWriter<'_>,
+    dynamic: &mut Dynamic,
     part: &str,
 ) -> Result<(), Error> {
     let Target {
@@ -1054,7 +1106,7 @@ fn write_cell(
         (Some(o), Some(b)) if b.style == cell.style => o.xf,
         _ => styles.xf_for(cell.style.0 as usize, orig.map(|o| o.xf as usize))?,
     };
-    let formula_same = base.is_some_and(|b| b.formula == cell.formula);
+    let formula_same = base.is_some_and(|b| b.formula == cell.formula && b.spill == cell.spill);
     let value_same = base
         .is_some_and(|b| b.value == cell.value && b.formula.is_some() == cell.formula.is_some());
 
@@ -1064,10 +1116,25 @@ fn write_cell(
             Some(range) if formula_same && !group_broken => {
                 formula_xml.push_str(&text[range]);
             }
-            _ => formula_xml.push_str(&format!(
-                "<{p}f>{}</{p}f>",
-                xml::escape_text(&xml::encode_xstring(f))
-            )),
+            _ => {
+                let array = cell.spill.as_ref().map_or(String::new(), |s| {
+                    let to = CellRef {
+                        row: at.row + s.rows.max(1) - 1,
+                        col: at.col + s.cols.max(1) - 1,
+                    };
+                    let range = CellRange {
+                        top: at.row,
+                        left: at.col,
+                        bottom: to.row,
+                        right: to.col,
+                    };
+                    format!(" t=\"array\" ref=\"{}\"", parts::range_name(&range))
+                });
+                formula_xml.push_str(&format!(
+                    "<{p}f{array}>{}</{p}f>",
+                    xml::escape_text(&xml::encode_xstring(f))
+                ));
+            }
         }
     }
     let (kind, value_xml) = match orig {
@@ -1089,7 +1156,7 @@ fn write_cell(
             ),
             CellValue::Error(e) => (
                 Some("e".into()),
-                format!("<{p}v>{}</{p}v>", xml::escape_text(e)),
+                format!("<{p}v>{}</{p}v>", xml::escape_text(known_error(e))),
             ),
             CellValue::Text(t) if cell.formula.is_some() => (
                 Some("str".into()),
@@ -1116,6 +1183,10 @@ fn write_cell(
                 extra.push_str(&format!(" {k}=\"{}\"", xml::escape_attr(&v)));
             }
         }
+    }
+    if cell.spill.is_some() && !formula_same {
+        dynamic.used = true;
+        extra.push_str(&format!(" cm=\"{}\"", dynamic.cm));
     }
     out.push_str(&format!("<{p}c r=\"{}\"", refs::cell_name(at)));
     if xf != 0 {

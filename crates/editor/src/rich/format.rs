@@ -121,7 +121,56 @@ impl<S: Shaper> Core<S> {
     /// The paragraphs the selection touches, in reading order.
     pub(crate) fn selected_paras(&self) -> Vec<BlockId> {
         let (a, b) = self.ordered();
-        self.paras_between(a.block, b.block)
+        self.covered_paras(a.block, b.block)
+    }
+
+    /// The paragraphs between two in reading order, or those of the cells
+    /// between them when both are in one table.
+    pub(crate) fn covered_paras(&self, a: BlockId, b: BlockId) -> Vec<BlockId> {
+        match self.chosen_paras(a, b) {
+            Some(cells) => cells.into_iter().flatten().collect(),
+            None => self.paras_between(a, b),
+        }
+    }
+
+    /// Operations that change the letters between two positions.
+    pub(crate) fn char_ops(&self, a: Pos, b: Pos, props: &[CharProp]) -> Vec<DocOp> {
+        let ranges = self.ranges_between(a, b).into_iter();
+        let ops = ranges
+            .filter(|(_, r)| !r.is_empty())
+            .map(|(block, r)| DocOp::FormatText {
+                at: Pos::new(block, r.start),
+                len: r.len(),
+                props: props.to_vec(),
+            })
+            .collect();
+        self.track_formats(ops)
+    }
+
+    /// Operations that change whole paragraphs.
+    pub(crate) fn para_ops(&self, paras: Vec<BlockId>, props: &[ParaProp]) -> Vec<DocOp> {
+        let one = |block| DocOp::FormatParagraph {
+            block,
+            props: props.to_vec(),
+        };
+        self.track_formats(paras.into_iter().map(one).collect())
+    }
+
+    /// `r` without the places of notes and comments, which are there once.
+    fn without_anchors(r: &RichText) -> RichText {
+        let mut out = r.clone();
+        let anchors = r.objects_at().filter(|(_, o)| {
+            let number = matches!(o, ed_model::doc::Inline::Opaque(o) if o.kind == ed_model::doc::NOTE_NUMBER);
+            o.anchor().is_some() || o.is_marker() || number
+        });
+        let anchors: Vec<usize> = anchors.map(|a| a.0).collect();
+        for at in anchors.into_iter().rev() {
+            let end = at + ed_model::doc::OBJECT.len_utf8();
+            let rest = out.slice(end..out.len());
+            out = out.slice(0..at);
+            out.append(rest);
+        }
+        out
     }
 
     fn list_kind(&self, id: BlockId) -> Option<(ListKind, u32, u8)> {
@@ -149,7 +198,7 @@ impl<S: Shaper> Core<S> {
         } else {
             let mut v = Vec::new();
             for (k, id) in self
-                .paras_between(a.block, b.block)
+                .covered_paras(a.block, b.block)
                 .iter()
                 .enumerate()
                 .take(2000)
@@ -239,7 +288,6 @@ impl<S: Shaper> Core<S> {
         {
             return plan;
         }
-        let mut ops = self.delete_range(a, b);
         let new_id = self.doc.new_block_id();
         let len_after_delete = if a.block == b.block {
             self.para_text(a.block).len() - (b.offset - a.offset)
@@ -266,12 +314,9 @@ impl<S: Shaper> Core<S> {
         }
         // Typing goes on in the formatting before the break.
         let carry = self.typing_format(a);
-        ops.push(DocOp::Split {
-            at: a,
-            new_id,
-            format,
+        let plan = self.insertion(a, b, |c, at| {
+            (c.split_ops(at, new_id, format), Pos::new(new_id, 0))
         });
-        let plan = Plan::at(ops, Pos::new(new_id, 0));
         self.pending =
             (a.offset >= len_after_delete && carry != CharFormat::default()).then_some(carry);
         plan
@@ -509,7 +554,7 @@ impl<S: Shaper> Core<S> {
             return None;
         }
         let mut paragraphs = Vec::new();
-        for id in self.paras_between(a.block, b.block) {
+        for id in self.covered_paras(a.block, b.block) {
             let Some(p) = self.doc.paragraph(id) else {
                 continue;
             };
@@ -520,7 +565,7 @@ impl<S: Shaper> Core<S> {
                 p.text.len()
             };
             paragraphs.push(Paragraph {
-                text: p.text.slice(s..e),
+                text: Self::without_anchors(&p.text.slice(s..e)),
                 format: ParaFormat {
                     origin: None,
                     ..p.format.clone()
@@ -529,7 +574,7 @@ impl<S: Shaper> Core<S> {
         }
         // Other programs get the text without object characters.
         let text = self
-            .text_between(a, b)
+            .selected_text()
             .chars()
             .filter(|c| *c != ed_model::doc::OBJECT)
             .collect();
@@ -540,9 +585,14 @@ impl<S: Shaper> Core<S> {
     /// this document lacks, and styles or lists it lacks, are left out.
     pub(crate) fn plan_paste(&mut self, clip: &Clip) -> Plan {
         let (a, b) = self.ordered();
-        let mut ops = self.delete_range(a, b);
-        let mut cur = a;
+        self.insertion(a, b, |c, at| c.paste_ops(at, clip))
+    }
+
+    fn paste_ops(&mut self, at: Pos, clip: &Clip) -> (Vec<DocOp>, Pos) {
+        let mut ops = Vec::new();
+        let mut cur = at;
         let n = clip.paragraphs.len();
+        let by = self.revision().map(std::sync::Arc::new);
         let paste_text = |r: &RichText, doc: &ed_model::doc::Doc| -> RichText {
             let ok = r.objects.iter().all(|o| match o {
                 ed_model::doc::Inline::Image(i) => doc.media.contains_key(&i.media),
@@ -596,14 +646,15 @@ impl<S: Shaper> Core<S> {
         for (k, p) in clip.paragraphs.iter().enumerate() {
             if k > 0 {
                 let new_id = self.doc.new_block_id();
-                ops.push(DocOp::Split {
-                    at: cur,
-                    new_id,
-                    format: None,
-                });
+                ops.extend(self.split_ops(cur, new_id, None));
                 cur = Pos::new(new_id, 0);
             }
-            let text = paste_text(&p.text, &self.doc);
+            let mut text = paste_text(&p.text, &self.doc);
+            for s in &mut text.spans {
+                s.format = s.format.untracked();
+                s.format.inserted = by.clone();
+            }
+            text.normalize();
             if !text.is_empty() {
                 let len = text.len();
                 ops.push(DocOp::InsertText { at: cur, text });
@@ -612,13 +663,23 @@ impl<S: Shaper> Core<S> {
             // Whole paragraphs bring their formatting; the last one, cut
             // short, takes the one it lands in.
             if n > 1 && k + 1 < n {
+                let mut format = fix_format(&p.format, &self.doc);
+                format.change = None;
+                format.comment = None;
+                format.mark = by.as_ref().map(|by| {
+                    let inserted = Some(by.clone());
+                    std::sync::Arc::new(CharFormat {
+                        inserted,
+                        ..CharFormat::default()
+                    })
+                });
                 ops.push(DocOp::SetParaFormat {
                     block: cur.block,
-                    format: fix_format(&p.format, &self.doc),
+                    format,
                 });
             }
         }
-        Plan::at(ops, cur)
+        (ops, cur)
     }
 }
 
@@ -643,9 +704,8 @@ impl<S: Shaper> DocEditor<S> {
             self.core.pending = Some(f);
             return;
         }
-        if let Ok(ops) = self.core.doc.format_range(a, b, props) {
-            let _ = self.apply_ops(label, ops);
-        }
+        let ops = self.core.char_ops(a, b, props);
+        let _ = self.apply_ops(label, ops);
     }
 
     pub fn toggle_bold(&mut self) {
@@ -705,15 +765,7 @@ impl<S: Shaper> DocEditor<S> {
     }
 
     fn format_paras(&mut self, label: &str, props: Vec<ParaProp>) {
-        let ops: Vec<DocOp> = self
-            .core
-            .selected_paras()
-            .into_iter()
-            .map(|block| DocOp::FormatParagraph {
-                block,
-                props: props.clone(),
-            })
-            .collect();
+        let ops = self.core.para_ops(self.core.selected_paras(), &props);
         let _ = self.apply_ops(label, ops);
     }
 
@@ -758,6 +810,7 @@ impl<S: Shaper> DocEditor<S> {
     /// Moves the left indent by half an inch, or one level in a list.
     pub fn indent(&mut self, more: bool) {
         if let Some(ops) = self.core.plan_level(more) {
+            let ops = self.core.track_formats(ops);
             let _ = self.apply_ops(if more { "Indent" } else { "Outdent" }, ops);
             return;
         }
@@ -780,12 +833,17 @@ impl<S: Shaper> DocEditor<S> {
                 })
             })
             .collect();
+        let ops = self.core.track_formats(ops);
         let _ = self.apply_ops("Indent", ops);
     }
 
-    /// Tab: a list level deeper in a list, else a tab character.
+    /// Tab: the next cell of a table, a list level deeper in a list, else a tab character.
     pub fn tab(&mut self, back: bool) {
+        if self.tab_cell(back) {
+            return;
+        }
         if let Some(ops) = self.core.plan_level(!back) {
+            let ops = self.core.track_formats(ops);
             let _ = self.apply_ops("List level", ops);
         } else if !back {
             self.type_text("\t");
@@ -794,16 +852,19 @@ impl<S: Shaper> DocEditor<S> {
 
     pub fn apply_style(&mut self, choice: StyleChoice) {
         let ops = self.core.plan_style(choice);
+        let ops = self.core.track_formats(ops);
         let _ = self.apply_ops("Style", ops);
     }
 
     pub fn toggle_bullets(&mut self) {
         let ops = self.core.plan_list(ListKind::Bullets);
+        let ops = self.core.track_formats(ops);
         let _ = self.apply_ops("Bullets", ops);
     }
 
     pub fn toggle_numbers(&mut self) {
         let ops = self.core.plan_list(ListKind::Numbers);
+        let ops = self.core.track_formats(ops);
         let _ = self.apply_ops("Numbering", ops);
     }
 

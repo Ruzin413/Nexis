@@ -7,6 +7,7 @@ use crate::color::ColorSpace;
 use crate::document::Document;
 use crate::filter::{Decoded, ImageFormat};
 use crate::jpeg::{self, Jpeg};
+use crate::{fax, jbig2};
 use crate::object::{Dict, Object};
 use crate::resources::Resources;
 
@@ -28,6 +29,33 @@ pub enum Picture {
 }
 
 impl Picture {
+    /// The picture as RGBA. `None` when it is a damaged JPEG file.
+    pub fn decoded(&self) -> Option<Picture> {
+        let Self::Jpeg(data) = self else {
+            return Some(self.clone());
+        };
+        let info = jpeg::info(data)?;
+        let jpeg = Jpeg::decode(data, None, usize::MAX)?;
+        let mut pixels = Vec::with_capacity(info.width * info.height * 4);
+        let mut row = Vec::new();
+        for y in 0..info.height {
+            jpeg.row(y, &mut row);
+            for sample in row.chunks_exact(info.components) {
+                let [r, g, b] = match *sample {
+                    [r, g, b] => [r, g, b],
+                    _ => [sample[0]; 3],
+                };
+                pixels.extend([r, g, b, 255]);
+            }
+        }
+        Some(Self::Rgba {
+            width: info.width as u32,
+            height: info.height as u32,
+            pixels: pixels.into(),
+        })
+    }
+
+    /// Bytes in memory.
     pub fn size(&self) -> usize {
         match self {
             Self::Jpeg(data) => data.len(),
@@ -152,13 +180,53 @@ impl Loader<'_> {
                 };
                 Samples::Jpeg(jpeg)
             }
-            Decoded::Image { format, .. } => {
-                return Err(Unsupported(match format {
-                    ImageFormat::Jpeg2000 => "JPEG 2000 picture",
-                    ImageFormat::CcittFax => "fax picture",
-                    _ => "JBIG2 picture",
-                }));
+            Decoded::Image {
+                format: ImageFormat::CcittFax,
+                data,
+                params,
+            } => {
+                let number = |key: &str| params.get(key).and_then(Object::as_int);
+                let is_set = |key: &str| params.get(key) == Some(&Object::Bool(true));
+                let size = |own: Option<i64>, other: usize| {
+                    own.map_or(other, |v| v.clamp(0, MAX_SIDE) as usize)
+                };
+                layout.width = size(number("Columns"), 1728);
+                if layout.height == 0 {
+                    layout.height = size(number("Rows"), 0);
+                }
+                (layout.components, layout.bits) = (1, 1);
+                self.spend(layout.width.div_ceil(8) * layout.height)?;
+                Samples::Raw(fax::decode(
+                    &data,
+                    &fax::Params {
+                        k: number("K").unwrap_or(0),
+                        width: layout.width as u32,
+                        height: layout.height as u32,
+                        align: is_set("EncodedByteAlign"),
+                        black_is_1: is_set("BlackIs1"),
+                    },
+                ))
             }
+            Decoded::Image {
+                format: ImageFormat::Jbig2,
+                data,
+                params,
+            } => {
+                let globals = params.get("JBIG2Globals");
+                let globals = globals.and_then(|globals| self.document.resolve(globals).ok());
+                let globals = globals.and_then(|globals| {
+                    let stream = globals.as_stream()?;
+                    self.document.decode_data(stream, *self.budget, 0).ok()
+                });
+                let page = jbig2::decode(&globals.unwrap_or_default(), &data, *self.budget)
+                    .ok_or(Unsupported("damaged picture"))?;
+                self.spend(page.data.len())?;
+                (layout.width, layout.height) = (page.width, page.height);
+                (layout.components, layout.bits) = (1, 1);
+                // Ones are black.
+                Samples::Raw(page.data.iter().map(|byte| !byte).collect())
+            }
+            Decoded::Image { .. } => return Err(Unsupported("JPEG 2000 picture")),
         };
         let own = match layout.components {
             1 => ColorSpace::Gray,
@@ -189,6 +257,12 @@ impl Loader<'_> {
                 _ => return Ok(Loaded::Bitmap(bitmap)),
             };
             bitmap = self.apply_mask(bitmap, &mask, if is_soft { 0 } else { 3 })?;
+            let matte = self.get(&stream.dict, "Matte");
+            let matte = matte.as_array().unwrap_or_default().iter();
+            let matte: Vec<f64> = matte.filter_map(Object::as_number).collect();
+            if is_soft && matte.len() == space.components() {
+                bitmap.unmix(bytes(space.rgb(&matte)));
+            }
         }
         Ok(Loaded::Bitmap(bitmap))
     }
@@ -338,7 +412,6 @@ struct Converter<'a> {
 
 enum Kind<'a> {
     Rgb,
-    Cmyk,
     /// The colour of each value of the only component.
     Table(Vec<[u8; 4]>),
     General {
@@ -372,7 +445,6 @@ impl<'a> Converter<'a> {
         let plain = decode == default && key.is_none() && layout.bits == 8;
         let kind = match space {
             ColorSpace::Rgb if plain => Kind::Rgb,
-            ColorSpace::Cmyk if plain => Kind::Cmyk,
             _ if layout.components == 1 => {
                 let [low, high] = decode[0];
                 let color = |value: u32| {
@@ -413,13 +485,6 @@ impl<'a> Converter<'a> {
                     *out = [r, g, b, 255];
                 }
             }
-            Kind::Cmyk => {
-                for (out, &[c, m, y, k]) in out.iter_mut().zip(row.as_chunks().0) {
-                    let part =
-                        |ink: u8| ((255 - u32::from(ink)) * (255 - u32::from(k)) + 127) / 255;
-                    *out = [part(c) as u8, part(m) as u8, part(y) as u8, 255];
-                }
-            }
             Kind::Table(colors) => {
                 for (x, out) in out.iter_mut().enumerate() {
                     *out = colors[self.sample(row, x) as usize];
@@ -458,46 +523,26 @@ impl<'a> Converter<'a> {
 }
 
 impl Bitmap {
-    /// Multiplies the alpha.
-    pub fn fade(&mut self, alpha: f64) {
-        if alpha < 1.0 {
-            for pixel in self.pixels.as_chunks_mut::<4>().0 {
-                pixel[3] = (f64::from(pixel[3]) * alpha + 0.5) as u8;
-            }
-        }
-    }
-
-    pub fn paint(&mut self, [r, g, b]: [u8; 3]) {
+    /// Takes out a colour that the pixels were mixed with by their alpha.
+    fn unmix(&mut self, matte: [u8; 3]) {
         for pixel in self.pixels.as_chunks_mut::<4>().0 {
-            pixel[..3].copy_from_slice(&[r, g, b]);
+            let alpha = i32::from(pixel[3]);
+            if alpha == 0 {
+                continue;
+            }
+            for (value, matte) in pixel.iter_mut().zip(matte.map(i32::from)) {
+                let own = matte + (i32::from(*value) - matte) * 255 / alpha;
+                *value = own.clamp(0, 255) as u8;
+            }
         }
     }
 
-    /// Mirrored along the axes, after the axes were exchanged if `turned`.
-    pub fn turn(&self, turned: bool, flip_x: bool, flip_y: bool) -> Bitmap {
-        let (width, height) = if turned {
-            (self.height, self.width)
-        } else {
-            (self.width, self.height)
-        };
+    /// A copy with another colour and the same alpha.
+    pub fn painted(&self, [r, g, b]: [u8; 3]) -> Bitmap {
         let from = self.pixels.as_chunks::<4>().0;
-        let mut pixels = Vec::with_capacity(self.pixels.len());
-        for y in 0..height {
-            let y = if flip_y { height - 1 - y } else { y };
-            for x in 0..width {
-                let x = if flip_x { width - 1 - x } else { x };
-                let at = if turned {
-                    x * self.width + y
-                } else {
-                    y * self.width + x
-                };
-                pixels.extend_from_slice(&from[at]);
-            }
-        }
         Bitmap {
-            width,
-            height,
-            pixels,
+            pixels: from.iter().flat_map(|p| [r, g, b, p[3]]).collect(),
+            ..*self
         }
     }
 

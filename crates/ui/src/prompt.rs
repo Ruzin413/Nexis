@@ -11,11 +11,11 @@ use gpui::{
     GlobalElementId, InspectorElementId, KeyBinding, LayoutId, MouseButton, MouseDownEvent,
     MouseMoveEvent, MouseUpEvent, Pixels, Point, SharedString, Style, TextAlign, TextRun,
     UTF16Selection, UnderlineStyle, Window, WrappedLine, actions, div, fill, point, prelude::*, px,
-    relative, rgb, rgba, size,
+    relative, rgba, size,
 };
 use unicode_segmentation::UnicodeSegmentation;
 
-use crate::theme;
+use crate::theme::{self, rgb};
 
 actions!(
     prompt,

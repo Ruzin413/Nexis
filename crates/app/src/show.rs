@@ -1,26 +1,31 @@
-//! The slide show: a full-screen window showing one slide at a time, fitted
-//! on black. Hidden slides are skipped; animations and transitions are not
-//! played. After the last slide a black screen says the show is over.
+//! The slide show: full screen, one slide at a time, fitted on black. Hidden
+//! slides are skipped. After the last slide a black screen says the show is
+//! over. [`play`] knows what shows at a moment, [`window`] draws it, for the
+//! audience and in the presenter view.
 
 use ed_model::slides::Presentation;
-use ed_render::{Color, DisplayList, Item, Point, Rect};
-use ed_slides::Renderer;
-use ed_text::Shaper;
-use gpui::{
-    App, AppContext, Bounds, ContentMask, Context, Element, ElementId, Entity, FocusHandle,
-    Focusable, GlobalElementId, InspectorElementId, KeyBinding, LayoutId, MouseButton,
-    MouseDownEvent, Pixels, Style, Window, WindowBounds, WindowOptions, actions, div, prelude::*,
-    relative,
-};
+use ed_render::Point;
+use gpui::{KeyBinding, actions};
 
-use crate::paint::Painter;
-use crate::view::AppShaper;
+mod play;
+mod window;
+
+pub use window::open;
 
 pub const CONTEXT: &str = "SlideShow";
 
 actions!(
     slide_show,
-    [ShowNext, ShowPrev, ShowFirst, ShowLast, ShowExit]
+    [
+        ShowNext,
+        ShowPrev,
+        ShowFirst,
+        ShowLast,
+        ShowExit,
+        ShowPresenter,
+        ShowBlack,
+        ShowWhite
+    ]
 );
 
 pub fn key_bindings() -> Vec<KeyBinding> {
@@ -35,6 +40,13 @@ pub fn key_bindings() -> Vec<KeyBinding> {
     v.push(KeyBinding::new("home", ShowFirst, c));
     v.push(KeyBinding::new("end", ShowLast, c));
     v.push(KeyBinding::new("escape", ShowExit, c));
+    v.push(KeyBinding::new("v", ShowPresenter, c));
+    for k in ["b", "."] {
+        v.push(KeyBinding::new(k, ShowBlack, c));
+    }
+    for k in ["w", ","] {
+        v.push(KeyBinding::new(k, ShowWhite, c));
+    }
     v
 }
 
@@ -117,6 +129,24 @@ impl Nav {
         }
     }
 
+    /// The slide after the one shown, if there is one.
+    pub fn peek(&self) -> Option<usize> {
+        self.order.get(self.at + 1).copied()
+    }
+
+    /// To the slide at this index, also a hidden one: it then comes after
+    /// the one shown now.
+    pub fn go_to(&mut self, index: usize) {
+        self.at = match self.order.iter().position(|i| *i == index) {
+            Some(at) => at,
+            None => {
+                let at = (self.at + 1).min(self.order.len());
+                self.order.insert(at, index);
+                at
+            }
+        };
+    }
+
     /// Forward one: to the next slide, then the end screen, then close.
     pub fn next(&mut self) -> Step {
         if self.at < self.order.len() {
@@ -142,213 +172,6 @@ impl Nav {
     pub fn last(&mut self) -> Step {
         self.at = self.order.len().saturating_sub(1);
         self.here()
-    }
-}
-
-pub struct SlideShow {
-    focus: FocusHandle,
-    pres: Presentation,
-    renderer: Renderer<AppShaper>,
-    painter: Painter,
-    nav: Nav,
-    origin: gpui::Point<Pixels>,
-}
-
-/// Opens the show full screen from slide `from`.
-pub fn open(pres: Presentation, from: usize, shaper: AppShaper, cx: &mut App) {
-    let nav = Nav::new(&pres, from);
-    let bounds = cx
-        .primary_display()
-        .map(|d| d.bounds())
-        .unwrap_or_else(|| Bounds::centered(None, gpui::size(gpui::px(1280.), gpui::px(720.)), cx));
-    let options = WindowOptions {
-        window_bounds: Some(WindowBounds::Fullscreen(bounds)),
-        titlebar: None,
-        ..Default::default()
-    };
-    cx.open_window(options, move |window, cx| {
-        let view = cx.new(|cx| SlideShow {
-            focus: cx.focus_handle(),
-            pres,
-            renderer: Renderer::new(shaper),
-            painter: Painter::new(crate::options::GlyphMode::Atlas),
-            nav,
-            origin: gpui::point(gpui::px(0.), gpui::px(0.)),
-        });
-        window.focus(&view.focus_handle(cx), cx);
-        window.activate_window();
-        view
-    })
-    .detach_and_log_err(cx);
-}
-
-impl SlideShow {
-    fn apply(&mut self, step: Step, window: &mut Window, cx: &mut Context<Self>) {
-        match step {
-            Step::Close => window.remove_window(),
-            Step::Slide(_) | Step::End => cx.notify(),
-        }
-    }
-
-    fn next(&mut self, _: &ShowNext, w: &mut Window, cx: &mut Context<Self>) {
-        let step = self.nav.next();
-        self.apply(step, w, cx);
-    }
-    fn prev(&mut self, _: &ShowPrev, w: &mut Window, cx: &mut Context<Self>) {
-        let step = self.nav.prev();
-        self.apply(step, w, cx);
-    }
-    fn first(&mut self, _: &ShowFirst, _: &mut Window, cx: &mut Context<Self>) {
-        self.nav.first();
-        cx.notify();
-    }
-    fn last(&mut self, _: &ShowLast, _: &mut Window, cx: &mut Context<Self>) {
-        self.nav.last();
-        cx.notify();
-    }
-    fn exit(&mut self, _: &ShowExit, w: &mut Window, _: &mut Context<Self>) {
-        w.remove_window();
-    }
-
-    fn click(&mut self, ev: &MouseDownEvent, w: &mut Window, cx: &mut Context<Self>) {
-        let step = if ev.button == MouseButton::Right {
-            self.nav.prev()
-        } else {
-            self.nav.next()
-        };
-        self.apply(step, w, cx);
-    }
-
-    fn build(&mut self, bounds: Bounds<Pixels>) -> DisplayList {
-        self.origin = bounds.origin;
-        let (w, h) = (bounds.size.width.as_f32(), bounds.size.height.as_f32());
-        let mut items = vec![Item::Rect {
-            rect: Rect::new(0.0, 0.0, w, h),
-            color: Color(0x000000FF),
-        }];
-        match self
-            .nav
-            .current()
-            .and_then(|i| self.pres.slide_ids().get(i).copied())
-        {
-            Some(id) => {
-                let sw = ed_slides::px(self.pres.size.width);
-                let sh = ed_slides::px(self.pres.size.height);
-                let (s, origin) = fit(w, h, sw, sh);
-                items.extend(
-                    self.renderer
-                        .display_list(&self.pres, id, s, origin, false, None)
-                        .items,
-                );
-            }
-            None => {
-                let text = "End of slide show, click to exit.";
-                let shaped = self.renderer.shaper().shape(text, 18.0);
-                items.push(Item::Glyphs {
-                    origin: Point::new((w - shaped.width) / 2.0, 40.0),
-                    size: 18.0,
-                    color: Color(0xFFFFFFFF),
-                    glyphs: shaped.glyphs,
-                });
-            }
-        }
-        DisplayList { items }
-    }
-}
-
-impl Focusable for SlideShow {
-    fn focus_handle(&self, _: &App) -> FocusHandle {
-        self.focus.clone()
-    }
-}
-
-impl Render for SlideShow {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .key_context(CONTEXT)
-            .track_focus(&self.focus)
-            .size_full()
-            .on_action(cx.listener(Self::next))
-            .on_action(cx.listener(Self::prev))
-            .on_action(cx.listener(Self::first))
-            .on_action(cx.listener(Self::last))
-            .on_action(cx.listener(Self::exit))
-            .on_mouse_down(MouseButton::Left, cx.listener(Self::click))
-            .on_mouse_down(MouseButton::Right, cx.listener(Self::click))
-            .child(ShowElement { view: cx.entity() })
-    }
-}
-
-struct ShowElement {
-    view: Entity<SlideShow>,
-}
-
-impl Element for ShowElement {
-    type RequestLayoutState = ();
-    type PrepaintState = DisplayList;
-
-    fn id(&self) -> Option<ElementId> {
-        None
-    }
-
-    fn source_location(&self) -> Option<&'static core::panic::Location<'static>> {
-        None
-    }
-
-    fn request_layout(
-        &mut self,
-        _: Option<&GlobalElementId>,
-        _: Option<&InspectorElementId>,
-        window: &mut Window,
-        cx: &mut App,
-    ) -> (LayoutId, ()) {
-        let mut style = Style::default();
-        style.size.width = relative(1.).into();
-        style.size.height = relative(1.).into();
-        (window.request_layout(style, [], cx), ())
-    }
-
-    fn prepaint(
-        &mut self,
-        _: Option<&GlobalElementId>,
-        _: Option<&InspectorElementId>,
-        bounds: Bounds<Pixels>,
-        _: &mut (),
-        _: &mut Window,
-        cx: &mut App,
-    ) -> DisplayList {
-        self.view.update(cx, |v, _| v.build(bounds))
-    }
-
-    fn paint(
-        &mut self,
-        _: Option<&GlobalElementId>,
-        _: Option<&InspectorElementId>,
-        bounds: Bounds<Pixels>,
-        _: &mut (),
-        list: &mut DisplayList,
-        window: &mut Window,
-        cx: &mut App,
-    ) {
-        window.with_content_mask(Some(ContentMask { bounds }), |window| {
-            self.view.update(cx, |v, cx| {
-                let SlideShow {
-                    painter,
-                    renderer,
-                    pres,
-                    origin,
-                    ..
-                } = v;
-                painter.paint(
-                    list,
-                    *origin,
-                    renderer.shaper(),
-                    Some(&pres.media),
-                    window,
-                    cx,
-                );
-            });
-        });
     }
 }
 
@@ -411,6 +234,18 @@ mod tests {
     }
 
     #[test]
+    fn a_link_leads_to_a_hidden_slide_too() {
+        let pres = deck(4, true);
+        let mut nav = Nav::new(&pres, 2);
+        nav.go_to(1);
+        assert_eq!(nav.current(), Some(1));
+        // On from there as if it had been in its order.
+        assert_eq!(nav.next(), Step::Slide(3));
+        nav.go_to(0);
+        assert_eq!((nav.current(), nav.peek()), (Some(0), Some(2)));
+    }
+
+    #[test]
     fn home_and_end_jump_to_the_first_and_last_slide_shown() {
         let pres = deck(4, true);
         let mut nav = Nav::new(&pres, 0);
@@ -442,6 +277,7 @@ mod tests {
         assert_eq!(nav.first(), Step::End);
         assert_eq!(nav.last(), Step::End);
         assert_eq!(nav.next(), Step::Close);
+        assert_eq!(nav.peek(), None);
         // Shift+F5 with nothing shown.
         assert_eq!(
             Nav::new(&pres, 3),
@@ -482,6 +318,7 @@ mod tests {
         bound("slide_show::ShowFirst", &["home"]);
         bound("slide_show::ShowLast", &["end"]);
         bound("slide_show::ShowExit", &["escape"]);
+        bound("slide_show::ShowPresenter", &["v"]);
     }
 
     #[test]

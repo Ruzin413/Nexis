@@ -10,6 +10,7 @@ use std::rc::Rc;
 
 use crate::array::{Array, View, combine, common_size, for_each_position};
 use crate::ast::{BinaryOp, Expr, RefTarget, Reference, UnaryOp};
+use crate::cache::{Cache, ColumnIndex};
 use crate::coerce::{compare, join_text, text_eq, to_bool, to_number, to_text};
 use crate::date::DateTime;
 use crate::functions;
@@ -29,9 +30,23 @@ pub trait CellSource {
         (MAX_ROWS, MAX_COLS)
     }
 
-    /// True if the row is hidden: SUBTOTAL 101 to 111 leave it out.
+    /// True if the row is hidden, by hand or by a filter: SUBTOTAL 101 to 111
+    /// leave it out.
     fn row_hidden(&self, _sheet: u32, _row: u32) -> bool {
         false
+    }
+
+    /// True if a filter hides the row: SUBTOTAL leaves it out with every
+    /// function number.
+    fn row_filtered(&self, _sheet: u32, _row: u32) -> bool {
+        false
+    }
+
+    /// The formula of a cell as text with its `=`, for ISFORMULA and
+    /// FORMULATEXT. In a [`crate::DependencyGraph`] the graph's own formulas
+    /// are used when this gives `None`.
+    fn formula_text(&self, _addr: CellAddr) -> Option<String> {
+        None
     }
 
     /// The definition of a name, ignoring case: of the names that belong to
@@ -62,13 +77,13 @@ pub struct EvalContext {
 
 /// Evaluates a formula to the one value its cell shows.
 pub fn evaluate(expr: &Expr, source: &dyn CellSource, ctx: &EvalContext) -> Value {
-    let state = State::new(&|_| false, &|_| None);
+    let state = State::new(&NoFormulas, None);
     evaluate_cell(expr, source, ctx, &state)
 }
 
 /// Evaluates a formula to all the values it returns, as if it could spill.
 pub fn evaluate_array(expr: &Expr, source: &dyn CellSource, ctx: &EvalContext) -> Array {
-    let state = State::new(&|_| false, &|_| None);
+    let state = State::new(&NoFormulas, None);
     match evaluate_spilling(expr, source, ctx, &state) {
         Ok(a) => a,
         Err(v) => Array::single(v),
@@ -184,25 +199,41 @@ pub(crate) struct State<'a> {
     stack: Cell<usize>,
     /// Ranges read that the formula's text does not show.
     pub found: RefCell<Vec<Area>>,
-    /// Cells SUBTOTAL skips because they are subtotals themselves.
-    pub is_subtotal: &'a dyn Fn(CellAddr) -> bool,
-    /// The cells an array formula filled, for `A1#`.
-    pub spill: &'a dyn Fn(CellAddr) -> Option<Area>,
+    pub formulas: &'a dyn Formulas,
+    /// What formulas calculated from the same cells share.
+    pub cache: Option<&'a Cache>,
 }
 
+/// What functions ask about the formulas of other cells.
+pub(crate) trait Formulas {
+    /// SUBTOTAL skips cells that are subtotals themselves.
+    fn is_subtotal(&self, _cell: CellAddr) -> bool {
+        false
+    }
+
+    /// The cells an array formula filled, for `A1#`.
+    fn spill(&self, _cell: CellAddr) -> Option<Area> {
+        None
+    }
+
+    fn text(&self, _cell: CellAddr) -> Option<String> {
+        None
+    }
+}
+
+struct NoFormulas;
+impl Formulas for NoFormulas {}
+
 impl<'a> State<'a> {
-    pub fn new(
-        is_subtotal: &'a dyn Fn(CellAddr) -> bool,
-        spill: &'a dyn Fn(CellAddr) -> Option<Area>,
-    ) -> Self {
+    pub fn new(formulas: &'a dyn Formulas, cache: Option<&'a Cache>) -> Self {
         State {
             work: Cell::new(MAX_WORK),
             text: Cell::new(MAX_TEXT_BYTES),
             depth: Cell::new(0),
             stack: Cell::new(0),
             found: RefCell::new(Vec::new()),
-            is_subtotal,
-            spill,
+            formulas,
+            cache,
         }
     }
 }
@@ -668,6 +699,22 @@ impl Eval<'_> {
         Ok(())
     }
 
+    /// An index of the values in a column, once enough formulas read it.
+    pub fn column_index(&self, a: &Area) -> Option<Rc<ColumnIndex>> {
+        let cache = self.state.cache.filter(|_| a.cols() == 1)?;
+        let rows = self.extent(a).0;
+        let cell = |r| self.src.value(a.at(r, 0));
+        cache.column(*a, rows, self.date1904(), &cell, &|n| self.charge(n))
+    }
+
+    /// The sum of a column from a cell where many sums start.
+    pub fn shared_sum(&self, a: &Area) -> Option<Result<f64, ErrorKind>> {
+        let cache = self.state.cache.filter(|_| a.cols() == 1)?;
+        let rows = self.extent(a).0;
+        let cell = |r| self.src.value(a.at(r, 0));
+        cache.sum(a.at(0, 0), rows, &cell, &|n| self.charge(n))
+    }
+
     /// Visits every value in the arguments and says where it came from.
     pub fn for_each(
         &self,
@@ -701,16 +748,20 @@ impl Eval<'_> {
     /// converted; in references only numbers count. Errors propagate.
     pub fn numbers(&self, args: &[Expr]) -> Result<Vec<f64>, ErrorKind> {
         let mut out = Vec::new();
+        self.for_each_number(args, &mut |n| out.push(n))?;
+        Ok(out)
+    }
+
+    pub fn for_each_number(&self, args: &[Expr], f: &mut dyn FnMut(f64)) -> Result<(), ErrorKind> {
         self.for_each(args, &mut |v, from| {
             match v {
-                Value::Number(n) => out.push(n),
+                Value::Number(n) => f(n),
                 Value::Error(k) => return Err(k),
                 _ if from != From::Typed => {}
-                other => out.push(to_number(&other, self.date1904())?),
+                other => f(to_number(&other, self.date1904())?),
             }
             Ok(())
-        })?;
-        Ok(out)
+        })
     }
 }
 

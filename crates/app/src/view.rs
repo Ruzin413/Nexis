@@ -820,7 +820,7 @@ impl DocumentView {
         let bench = self.bench_left.is_some();
         let resized = viewport != self.viewport;
         self.viewport = viewport;
-        let list = match &mut self.doc {
+        let mut list = match &mut self.doc {
             Doc::Word(e) => {
                 e.set_viewport(viewport.1);
                 e.set_cursor_visible(focused || bench);
@@ -841,6 +841,9 @@ impl DocumentView {
             }
             Doc::Fixed(_, list) => list.clone(),
         };
+        if self.page && crate::dark::pages() {
+            crate::dark::darken(&mut list);
+        }
         self.origin = self.page_geometry().map_or(bounds.origin, |g| g.origin);
         self.timing.build.push(start.elapsed());
         list

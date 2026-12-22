@@ -10,15 +10,15 @@ use gpui::{
     App, BorderStyle, Bounds, ContentMask, CursorStyle, DispatchPhase, Element, ElementId,
     ElementInputHandler, Entity, Font, GlobalElementId, Hitbox, HitboxBehavior, Hsla,
     InspectorElementId, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    PaintQuad, Pixels, Point, ScrollEvent, ShapedLine, SharedString, StrikethroughStyle, Style,
-    TextAlign, TextRun, UnderlineStyle, Window, fill, font, point, px, quad, relative, rgb, rgba,
-    size,
+    PaintQuad, Path, PathBuilder, Pixels, Point, ScrollEvent, ShapedLine, SharedString,
+    StrikethroughStyle, Style, TextAlign, TextRun, UnderlineStyle, Window, fill, font, point, px,
+    quad, relative, rgb, rgba, size,
 };
 
 use crate::edit::LineEdit;
 use crate::format::{Align, general_number};
-use crate::nav::{Rect, has_content};
-use crate::view::{Drag, HEADER_H, ROW_H, SheetView, Target, theme};
+use crate::nav::{Dir, Rect, has_content};
+use crate::view::{Button, Drag, HEADER_H, ROW_H, SheetView, Target, theme};
 
 const CELL_FONT: &str = "Calibri";
 /// Drawn in place of a font that is not installed; the app bundles it.
@@ -217,6 +217,7 @@ pub(crate) enum Draw {
     Text(Box<ShapedLine>, Point<Pixels>, Bounds<Pixels>),
     /// A line of a cell's text with its line height.
     Line(Box<ShapedLine>, Point<Pixels>, Bounds<Pixels>, f32),
+    Path(Path, Hsla, Bounds<Pixels>),
 }
 
 /// A cell's text style, ready to shape.
@@ -371,6 +372,19 @@ fn color(c: u32) -> Hsla {
 
 fn rect_quad(d: &mut Vec<Draw>, b: Bounds<Pixels>, c: impl Into<Hsla>, clip: Bounds<Pixels>) {
     d.push(Draw::Quad(fill(b, c.into()), clip));
+}
+
+/// A small triangle that points down in the middle of `b`.
+fn triangle(d: &mut Vec<Draw>, b: Bounds<Pixels>, c: Hsla, clip: Bounds<Pixels>) {
+    let m = b.center();
+    let mut path = PathBuilder::fill();
+    path.move_to(m + point(px(-4.), px(-2.)));
+    path.line_to(m + point(px(4.), px(-2.)));
+    path.line_to(m + point(px(0.), px(2.5)));
+    path.close();
+    if let Ok(path) = path.build() {
+        d.push(Draw::Path(path, c, clip));
+    }
 }
 
 fn shape(window: &Window, text: &str, f: Font, font_size: f32, c: Hsla) -> ShapedLine {
@@ -801,6 +815,8 @@ impl SheetView {
                 bounds,
             );
         }
+        self.buttons = self.find_buttons(&l);
+        self.draw_buttons(&l, &mut d);
         self.headers(&l, window, &mut d);
         self.cell_editor(&l, window, &mut d);
         self.layout = Some(l);
@@ -852,6 +868,7 @@ impl SheetView {
             }
         }
 
+        self.found_cells(l, d);
         // Suggested changes: tinted and framed, text drawn after the others.
         for p in self.pending.iter().filter(|p| p.sheet == sheet) {
             if let Some(b) = l.cell_bounds(p.at) {
@@ -887,6 +904,103 @@ impl SheetView {
                 Bounds::new(b.origin - point(one, one), b.size + size(one, one)),
                 BorderStyle::Solid,
             );
+        }
+        if let Drag::Fill(to) = self.drag
+            && let Some(b) = l.rect_bounds(to)
+        {
+            frame(b, BorderStyle::Dashed);
+        }
+    }
+
+    /// The buttons in the grid that show, and where a click hits them.
+    fn find_buttons(&self, l: &Layout) -> Vec<(Button, Bounds<Pixels>)> {
+        let mut out = Vec::new();
+        if self.edit.is_some() {
+            return out;
+        }
+        let r = self.sel.rect();
+        if !r.full_rows() && !r.full_cols() && !matches!(self.drag, Drag::Cells) {
+            // The last row and column of the selection that show.
+            let last = CellRef {
+                row: r.bottom,
+                col: r.right,
+            };
+            let last = self.book.visible(self.sheet, last, Dir::Up);
+            let last = self.book.visible(self.sheet, last, Dir::Left);
+            if let Some(b) = self.shown_bounds(l, last) {
+                let corner = b.bottom_right() - point(px(5.), px(5.));
+                if l.cells_clip().contains(&corner) {
+                    out.push((Button::Fill, Bounds::new(corner, size(px(8.), px(8.)))));
+                }
+            }
+        }
+        if let Some(f) = self.book.filter(self.sheet) {
+            for col in l.cols.iter().map(|c| c.0) {
+                if col < f.range.left || col > f.range.right {
+                    continue;
+                }
+                let row = f.range.top;
+                if let Some(b) = l.cell_bounds(CellRef { row, col })
+                    && b.size.width > px(18.)
+                {
+                    let at = b.bottom_right() - point(px(18.), px(18.));
+                    out.push((
+                        Button::Filter(col - f.range.left),
+                        Bounds::new(at, size(px(16.), px(16.))),
+                    ));
+                }
+            }
+        }
+        out
+    }
+
+    fn draw_buttons(&self, l: &Layout, d: &mut Vec<Draw>) {
+        let clip = l.cells_clip();
+        for &(button, b) in &self.buttons {
+            match button {
+                Button::Fill => {
+                    rect_quad(d, b, color(theme::SURFACE), clip);
+                    let inner = Bounds::new(
+                        b.origin + point(px(1.), px(1.)),
+                        b.size - size(px(1.), px(1.)),
+                    );
+                    rect_quad(d, inner, color(theme::EXCEL), clip);
+                }
+                Button::Filter(column) => {
+                    let f = self.book.filter(self.sheet);
+                    let on = f.is_some_and(|f| f.columns.contains_key(&column));
+                    let (back, mark) = match on {
+                        true => (theme::EXCEL, theme::SURFACE),
+                        false => (theme::SURFACE, theme::HEADER_TEXT),
+                    };
+                    let frame = quad(
+                        b,
+                        px(2.),
+                        color(back),
+                        px(1.),
+                        color(theme::BORDER),
+                        BorderStyle::Solid,
+                    );
+                    d.push(Draw::Quad(frame, clip));
+                    triangle(d, b, color(mark), clip);
+                }
+            }
+        }
+    }
+
+    /// Tints the visible cells that the find bar's text is in.
+    fn found_cells(&self, l: &Pane, d: &mut Vec<Draw>) {
+        let Some(finder) = self.find.as_ref().and_then(|f| f.finder.as_ref()) else {
+            return;
+        };
+        for &(row, y, h) in &l.rows {
+            for &(col, x, w) in &l.cols {
+                let at = CellRef { row, col };
+                let cell = self.book.cell(self.sheet, at);
+                if cell.is_some_and(|c| self.book.matches(self.sheet, at, c, finder)) {
+                    rect_quad(d, l.abs(x, y, w - 1.0, h - 1.0), color(0xffe58a), l.clip);
+                }
+            }
         }
     }
 
@@ -1447,6 +1561,10 @@ fn paint_draws(draws: &[Draw], window: &mut Window, cx: &mut App) {
                 .with_content_mask(Some(ContentMask { bounds: *clip }), |w| {
                     w.paint_quad(q.clone())
                 }),
+            Draw::Path(path, c, clip) => window
+                .with_content_mask(Some(ContentMask { bounds: *clip }), |w| {
+                    w.paint_path(path.clone(), *c)
+                }),
             Draw::Text(line, origin, clip) => {
                 window.with_content_mask(Some(ContentMask { bounds: *clip }), |w| {
                     let _ = line.paint(*origin, px(ROW_H), TextAlign::Left, None, w, cx);
@@ -1500,6 +1618,7 @@ pub(crate) struct GridElement {
     pub borders: Vec<Hitbox>,
     /// Row borders in the header.
     pub row_borders: Vec<Hitbox>,
+    pub buttons: Vec<(Button, Hitbox)>,
 }
 
 impl Element for GridElement {
@@ -1533,6 +1652,10 @@ impl Element for GridElement {
                 .map(|b| window.insert_hitbox(b, HitboxBehavior::Normal))
                 .collect()
         };
+        let buttons = self.view.read(cx).buttons.clone();
+        let (kinds, places): (Vec<_>, Vec<_>) = buttons.into_iter().unzip();
+        let places: Vec<Hitbox> = boxes(places);
+        self.buttons = kinds.into_iter().zip(places).collect();
         self.borders = boxes(borders);
         self.row_borders = boxes(row_borders);
         (draws, hitbox)
@@ -1567,6 +1690,16 @@ impl Element for GridElement {
         for b in &self.borders {
             window.set_cursor_style(CursorStyle::ResizeLeftRight, b);
         }
+        if matches!(self.view.read(cx).drag, Drag::Fill(_)) {
+            window.set_cursor_style(CursorStyle::Crosshair, hitbox);
+        }
+        for (button, b) in &self.buttons {
+            let style = match button {
+                Button::Fill => CursorStyle::Crosshair,
+                Button::Filter(_) => CursorStyle::PointingHand,
+            };
+            window.set_cursor_style(style, b);
+        }
         paint_draws(draws, window, cx);
 
         let view = self.view.clone();
@@ -1584,9 +1717,9 @@ impl Element for GridElement {
             }
         });
         let view = self.view.clone();
-        window.on_mouse_event(move |_: &MouseUpEvent, phase, _, cx| {
+        window.on_mouse_event(move |e: &MouseUpEvent, phase, _, cx| {
             if phase == DispatchPhase::Bubble && view.read(cx).drag != Drag::None {
-                view.update(cx, |v, cx| v.mouse_up(cx));
+                view.update(cx, |v, cx| v.mouse_up(e.modifiers.control, cx));
             }
         });
         let view = self.view.clone();

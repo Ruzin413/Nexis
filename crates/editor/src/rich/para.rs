@@ -2,10 +2,11 @@
 //! Offsets are byte offsets into the paragraph; x is from the left edge of
 //! the column the paragraph sits in, y from the paragraph's top.
 
-use ed_model::doc::{Align, LineSpacing, ParaFormat};
+use ed_model::doc::{Align, LineSpacing, OBJECT, ParaFormat};
 use ed_text::{Glyph, RunStyle, ShapedText, Shaper, StyledRun};
 
-use super::runs::{Paint, twips};
+use super::notes::fit_with_notes;
+use super::runs::{ObjectKind, Paint, twips};
 
 const EPS: f32 = 1e-3;
 /// Word's default tab stops: every half inch.
@@ -26,6 +27,10 @@ pub struct Pages {
     /// where they differ.
     pub first_margins: Option<(f64, f64)>,
     pub even_margins: Option<(f64, f64)>,
+    /// A page's number less its index.
+    pub numbers: i64,
+    /// A page and the room taken at the bottom of its text, by footnotes.
+    pub foot: (usize, f64),
 }
 
 impl Pages {
@@ -39,16 +44,22 @@ impl Pages {
         start: 0.0,
         first_margins: None,
         even_margins: None,
+        numbers: 1,
+        foot: (0, 0.0),
     };
 
     pub fn stride(&self) -> f64 {
         self.height + self.gap
     }
 
+    pub fn number(&self, p: usize) -> usize {
+        (p as i64 + self.numbers).max(0) as usize
+    }
+
     fn margins(&self, p: usize) -> (f64, f64) {
         self.first_margins
             .filter(|_| p == self.first)
-            .or(self.even_margins.filter(|_| p % 2 == 1))
+            .or(self.even_margins.filter(|_| self.number(p) % 2 == 0))
             .unwrap_or((self.top, self.bottom))
     }
 
@@ -77,7 +88,8 @@ impl Pages {
     }
 
     pub fn text_bottom(&self, p: usize) -> f64 {
-        self.page_top(p) + self.height - self.margins(p).1
+        let foot = if self.foot.0 == p { self.foot.1 } else { 0.0 };
+        self.page_top(p) + self.height - self.margins(p).1 - foot
     }
 
     /// Where a box `h` tall starting at `y` goes: `y`, unless it would
@@ -183,6 +195,10 @@ pub struct ParaLayout {
     /// Where it was last placed, absolute, and on which pages.
     pub flowed_at: Option<(f64, Pages)>,
     pub height: f32,
+    /// Offsets that refer to footnotes, and how tall those are.
+    pub(crate) feet: Vec<(usize, f64)>,
+    /// [`Pages::foot`] after the paragraph.
+    pub(crate) foot: (usize, f64),
 }
 
 fn is_control(text: &str) -> bool {
@@ -202,7 +218,11 @@ impl ParaLayout {
         width: f32,
     ) -> Self {
         let mut shaped = shaper.shape_runs(text, runs);
-        let mark_shaped = if text.is_empty() || shaped.runs.is_empty() {
+        // Markers have no height to go by.
+        let tall = |r: &&ed_text::ShapedRun| r.ascent + r.descent > 0.0;
+        let last = shaped.runs.last().filter(tall);
+        let last = last.map(|r| (r.ascent, r.descent));
+        let mark_shaped = if last.is_none() {
             shaper.shape_runs(
                 " ",
                 &[StyledRun {
@@ -213,12 +233,7 @@ impl ParaLayout {
         } else {
             ShapedText::default()
         };
-        let mark_extents = if text.is_empty() || shaped.runs.is_empty() {
-            (mark_shaped.ascent, mark_shaped.descent)
-        } else {
-            let last = shaped.runs.last().expect("checked above");
-            (last.ascent, last.descent)
-        };
+        let mark_extents = last.unwrap_or((mark_shaped.ascent, mark_shaped.descent));
         let label = label.filter(|l| !l.is_empty()).map(|l| Label {
             shaped: shaper.shape_runs(
                 &l,
@@ -231,6 +246,17 @@ impl ParaLayout {
             paint: mark.1.clone(),
         });
         expand_tabs(text, &mut shaped);
+        // Offsets right after a marker.
+        let markers: Vec<usize> = runs
+            .iter()
+            .zip(&paints)
+            .scan(0, |at, (r, p)| {
+                *at += r.len;
+                Some((*at, p))
+            })
+            .filter(|(_, p)| matches!(p.object, Some(ObjectKind::Marker)))
+            .map(|(at, _)| at)
+            .collect();
         let len = text.len();
         let valid = |o: &usize| *o <= len && text.is_char_boundary(*o);
         let clusters = sorted(
@@ -250,11 +276,34 @@ impl ParaLayout {
                 .chain([0, len])
                 .collect(),
         );
+        // Of the places around markers, which all look the same, one is
+        // enough: before them, or at the end of the text.
+        let hidden = |o: usize| match markers.last() {
+            Some(&m) if m == len && o < len => {
+                let after = o + OBJECT.len_utf8();
+                markers.binary_search(&o).is_ok()
+                    || (after..=len)
+                        .step_by(OBJECT.len_utf8())
+                        .all(|m| markers.binary_search(&m).is_ok())
+            }
+            Some(_) => o < len && markers.binary_search(&o).is_ok(),
+            None => false,
+        };
         let stops = clusters
             .into_iter()
             .filter(|o| graphemes.binary_search(o).is_ok())
+            .filter(|o| *o == 0 || !hidden(*o))
             .collect();
-        let mut breaks = shaper.line_breaks(text);
+        let mut breaks = if markers.is_empty() {
+            shaper.line_breaks(text)
+        } else {
+            // A marker inside a word is no place to break the line.
+            let mut joined = text.to_string();
+            for m in &markers {
+                joined.replace_range(m - OBJECT.len_utf8()..*m, "\u{200D}");
+            }
+            shaper.line_breaks(&joined)
+        };
         let forced: Vec<usize> = text
             .char_indices()
             .filter(|(_, c)| *c == '\n' || *c == '\u{C}')
@@ -275,6 +324,8 @@ impl ParaLayout {
             wrap_width: f32::NAN,
             flowed_at: None,
             height: 0.0,
+            feet: Vec::new(),
+            foot: (0, 0.0),
         };
         layout.wrap(text, width);
         layout
@@ -503,9 +554,14 @@ impl ParaLayout {
     /// line that does not fit to the next page. Returns the height.
     pub fn flow(&mut self, y: f64, pages: &Pages) -> f32 {
         let mut cur = y + self.geometry.before as f64;
+        self.flowed_at = Some((y, *pages));
+        let mut pages = *pages;
         for k in 0..self.lines.len() {
-            let h = self.lines[k].height as f64;
-            cur = pages.fit(cur, h);
+            let line = &self.lines[k];
+            let h = line.height as f64;
+            let here = |(at, _): &&(usize, f64)| line.start <= *at && *at < line.end;
+            let foot = self.feet.iter().filter(here).map(|f| f.1).sum();
+            cur = fit_with_notes(&mut pages, cur, h, foot);
             self.lines[k].top = (cur - y) as f32;
             cur += h;
             if self.lines[k].page_break && k + 1 < self.lines.len() {
@@ -513,9 +569,15 @@ impl ParaLayout {
             }
         }
         cur += self.geometry.after as f64;
-        self.flowed_at = Some((y, *pages));
+        self.foot = pages.foot;
         self.height = ((cur - y) as f32).max(1.0);
         self.height
+    }
+
+    /// Font size of the paragraph's end.
+    pub(crate) fn mark_size(&self) -> f32 {
+        let last = self.shaped.runs.last().filter(|r| r.size > 0.0);
+        last.map_or((self.mark.0 + self.mark.1) * 0.8, |r| r.size)
     }
 
     /// Height without pages, as an estimate.

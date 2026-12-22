@@ -131,7 +131,7 @@ pub fn describe_slides_call(name: &str, arguments: &str) -> String {
     }
 }
 
-fn searching(args: &Value) -> String {
+pub(crate) fn searching(args: &Value) -> String {
     match args.get("query").and_then(Value::as_str) {
         Some(q) if !q.trim().is_empty() => {
             format!("Searching for \u{201c}{}\u{201d}", short(q.trim()))

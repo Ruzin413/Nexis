@@ -6,13 +6,19 @@
 
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
+use std::sync::Arc;
 
 use crate::doc::*;
 use crate::history::Document;
 use crate::suggest::Inspect;
 
 mod notes;
+mod refs;
+mod sections;
 mod track;
+mod track_table;
+
+pub use refs::{PageLabels, RefShows, RefTarget};
 
 /// A row with the content of its cells.
 #[derive(Clone, Debug, PartialEq)]
@@ -195,19 +201,7 @@ impl Document for Doc {
             DocOp::DeleteText { at, len } => self.delete_text(*at, *len),
             DocOp::FormatText { at, len, props } => self.format_text(*at, *len, props),
             DocOp::SetSpans { at, spans } => self.set_spans(*at, spans),
-            DocOp::FormatParagraph { block, props } => {
-                let p = self.paragraph_mut(*block)?;
-                let mut format = p.format.clone();
-                for prop in props {
-                    format.apply(prop);
-                }
-                check_level(&format)?;
-                let old = std::mem::replace(&mut p.format, format);
-                Ok(DocOp::SetParaFormat {
-                    block: *block,
-                    format: old,
-                })
-            }
+            DocOp::FormatParagraph { block, props } => self.format_paragraph(*block, props),
             DocOp::SetParaFormat { block, format } => {
                 check_level(format)?;
                 let p = self.paragraph_mut(*block)?;
@@ -349,6 +343,38 @@ impl Doc {
         }
     }
 
+    fn format_paragraph(&mut self, block: BlockId, props: &[ParaProp]) -> Result<DocOp, DocError> {
+        let p = self.paragraph(block).ok_or_else(|| not_para(self, block))?;
+        let mut format = p.format.clone();
+        let mut end = None;
+        for prop in props {
+            format.apply(prop);
+            if let ParaProp::Section(s) = prop {
+                end = Some(s.as_deref().cloned());
+            }
+        }
+        check_level(&format)?;
+        let mut undo = None;
+        if let Some(end) = end {
+            if self.parent(block) != Some(Container::Body) {
+                return Err(DocError::NotInContainer(block));
+            }
+            let mut was: Vec<ParaProp> = props.iter().map(|q| q.of(&p.format)).collect();
+            let old = self.set_section_break(block, end)?;
+            for w in &mut was {
+                if let ParaProp::Section(s) = w {
+                    *s = old.clone().map(Arc::new);
+                }
+            }
+            undo = Some(was);
+        }
+        let old = std::mem::replace(&mut self.paragraph_mut(block)?.format, format);
+        Ok(match undo {
+            Some(props) => DocOp::FormatParagraph { block, props },
+            None => DocOp::SetParaFormat { block, format: old },
+        })
+    }
+
     /// Checks a range `at .. at + len` and returns its end.
     fn check_range(&self, at: Pos, len: usize) -> Result<usize, DocError> {
         let p = self.check_pos(at)?;
@@ -448,6 +474,7 @@ impl Doc {
         self.children_mut(parent)
             .expect("the parent exists")
             .insert(index + 1, new_id);
+        self.split_break(at.block, new_id);
         Ok(DocOp::Join { first: at.block })
     }
 
@@ -468,6 +495,7 @@ impl Doc {
         self.children_mut(parent)
             .expect("the parent exists")
             .remove(index + 1);
+        self.join_break(first, second);
         let Some(Node {
             block: Block::Paragraph(p),
             ..
@@ -949,6 +977,8 @@ pub enum DocTarget {
     Num(u32),
     Page,
     Media(String),
+    /// The section break a paragraph ends with.
+    Section(BlockId),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -962,6 +992,7 @@ pub enum DocValue {
     Num(Option<Num>),
     Page(PageSetup),
     Media(Option<Media>),
+    Section(Option<Box<SectionBreak>>),
 }
 
 impl Doc {
@@ -1001,9 +1032,18 @@ impl Inspect for Doc {
             | DocOp::DeleteText { at, .. }
             | DocOp::FormatText { at, .. }
             | DocOp::SetSpans { at, .. } => vec![T::Block(at.block)],
-            DocOp::FormatParagraph { block, .. } | DocOp::SetParaFormat { block, .. } => {
-                vec![T::Block(*block)]
+            DocOp::FormatParagraph { block, props } => {
+                let end = |p: &ParaProp| matches!(p, ParaProp::Section(_));
+                let mut v = Vec::new();
+                if props.is_empty() || !props.iter().all(end) {
+                    v.push(T::Block(*block));
+                }
+                if props.iter().any(end) {
+                    v.push(T::Section(*block));
+                }
+                v
             }
+            DocOp::SetParaFormat { block, .. } => vec![T::Block(*block)],
             DocOp::Split { at, .. } => vec![T::Block(at.block), T::Following(at.block)],
             DocOp::Join { first } => {
                 let mut v = vec![T::Block(*first), T::Following(*first)];
@@ -1092,6 +1132,9 @@ impl Inspect for Doc {
             DocTarget::Num(id) => DocValue::Num(self.numbering.nums.get(id).cloned()),
             DocTarget::Page => DocValue::Page(self.page),
             DocTarget::Media(k) => DocValue::Media(self.media.get(k).cloned()),
+            DocTarget::Section(b) => {
+                DocValue::Section(self.section_break(*b).cloned().map(Box::new))
+            }
         }
     }
 }

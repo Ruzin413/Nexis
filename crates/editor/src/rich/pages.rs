@@ -8,7 +8,10 @@
 
 use std::collections::HashMap;
 
-use ed_model::doc::{BlockId, Container, HeaderKind, HeaderPages, HeaderPlace, PageSetup, Section};
+use ed_model::doc::{
+    BlockId, Container, HeaderKind, HeaderPages, HeaderPlace, NoteId, PageSetup, Section,
+    SectionStart,
+};
 use ed_text::Shaper;
 
 use super::Selection;
@@ -32,14 +35,17 @@ pub(crate) struct Sheet {
     pub column: f32,
 }
 
-/// A section as it is laid out. A section that only repeats the one before
-/// it is part of that one: the model does not say how a section starts, and
-/// one that changes nothing is most often a continuous one.
+/// A section as it is laid out. One that goes on below the section before it
+/// and changes nothing is part of that one.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Part {
     /// Items before this one belong to this part or an earlier one.
     pub end: usize,
     pub sheet: Sheet,
+    start: SectionStart,
+    /// Starts on the page the part before it ends on.
+    joins: bool,
+    first_number: Option<u32>,
     /// The first page has its own header and footer.
     first_page: bool,
     even_pages: bool,
@@ -67,7 +73,7 @@ fn kind_index(kind: HeaderKind) -> usize {
 
 impl Part {
     /// One endless page for a story that does not break across pages.
-    fn endless(left: f32, column: f32) -> Part {
+    pub(crate) fn endless(left: f32, column: f32) -> Part {
         Part {
             end: usize::MAX,
             sheet: Sheet {
@@ -77,6 +83,9 @@ impl Part {
                 left,
                 column,
             },
+            start: SectionStart::NextPage,
+            joins: false,
+            first_number: None,
             first_page: false,
             even_pages: false,
             places: [[None; 3]; 2],
@@ -87,9 +96,10 @@ impl Part {
 
     /// Which of the headers the page at `index` shows.
     fn pages_at(&self, index: usize) -> HeaderPages {
-        if self.first_page && index == self.sheet.pages.first {
+        let pages = &self.sheet.pages;
+        if self.first_page && index == pages.first && !self.joins {
             HeaderPages::First
-        } else if self.even_pages && index % 2 == 1 {
+        } else if self.even_pages && pages.number(index) % 2 == 0 {
             HeaderPages::Even
         } else {
             HeaderPages::Default
@@ -146,11 +156,26 @@ impl Flow {
     }
 }
 
-/// The header or footer being edited and the page it is edited on.
+/// The header, footer or note being edited and the page it is edited on.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Editing {
-    pub place: HeaderPlace,
+    pub place: Place,
     pub page: usize,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Place {
+    Header(HeaderPlace),
+    Note(NoteId),
+}
+
+impl Editing {
+    pub fn header(&self) -> Option<HeaderPlace> {
+        match self.place {
+            Place::Header(h) => Some(h),
+            Place::Note(_) => None,
+        }
+    }
 }
 
 /// A sheet of paper in the document, from [`super::DocEditor::page_list`].
@@ -225,11 +250,15 @@ impl<S: Shaper> Core<S> {
         self.parts[self.part_index(item)].sheet
     }
 
-    /// The part a page is in.
+    /// The part whose paper and headers a page has: the first one on it.
     fn part_of_page(&self, page: usize) -> &Part {
         let parts = self.body_parts();
         let k = parts.partition_point(|p| p.sheet.pages.first <= page);
-        &parts[k.saturating_sub(1)]
+        let mut k = k.saturating_sub(1);
+        while k > 0 && parts[k].joins && parts[k].sheet.pages.first == page {
+            k -= 1;
+        }
+        &parts[k]
     }
 
     /// The page absolute `y` is on, or the one above it between pages.
@@ -256,7 +285,7 @@ impl<S: Shaper> Core<S> {
     pub(crate) fn pages_total(&self) -> usize {
         let parts = self.body_parts();
         let last = parts[parts.len() - 1].sheet.pages;
-        let end = self.body_base() + self.body_heights().total();
+        let end = self.body_base() + self.body_heights().total() + self.tail;
         last.page_of(end - 1e-6).max(last.first) + 1
     }
 
@@ -265,6 +294,7 @@ impl<S: Shaper> Core<S> {
         self.in_body(|c| {
             let parts = c.read_parts();
             c.parts = parts;
+            c.sheets_rev += 1;
             c.place_parts(1, true);
         });
         self.shown_headers.clear();
@@ -303,9 +333,14 @@ impl<S: Shaper> Core<S> {
             }
             let same = PageSetup {
                 even_and_odd: false,
+                start: SectionStart::NextPage,
+                first_number: None,
                 ..*setup
             };
-            let repeats = !own && before.is_some_and(|b| b == same);
+            let repeats = !own
+                && setup.start == SectionStart::Continuous
+                && setup.first_number.is_none()
+                && before.is_some_and(|b| b == same);
             before = Some(same);
             let started = out.last().map_or(0, |p| p.end);
             if let Some(last) = out.last_mut()
@@ -366,12 +401,17 @@ impl<S: Shaper> Core<S> {
                     start: PAGE_GAP as f64,
                     first_margins: p.first_page.then_some(margins[1]),
                     even_margins: even_pages.then_some(margins[2]),
+                    numbers: p.first_number.map_or(1, i64::from),
+                    foot: (0, 0.0),
                 },
                 x,
                 width: paper,
                 left: x + left,
                 column,
             },
+            start: p.start,
+            joins: false,
+            first_number: p.first_number,
             first_page: p.first_page,
             even_pages,
             places,
@@ -385,16 +425,40 @@ impl<S: Shaper> Core<S> {
     pub(crate) fn place_parts(&mut self, from: usize, all: bool) {
         for k in from.max(1)..self.parts.len() {
             let end = self.base() + self.heights.prefix(self.parts[k - 1].end);
+            let paper = |s: &Sheet| (s.width, s.pages.height);
+            let same_paper = paper(&self.parts[k - 1].sheet) == paper(&self.parts[k].sheet);
             let before = self.parts[k - 1].sheet.pages;
             let last = before.page_of(end - 1e-6).max(before.first);
-            let start = before.page_top(last) + before.stride();
-            let pages = &mut self.parts[k].sheet.pages;
-            if !all && pages.first == last + 1 && pages.start == start {
+            let part = &mut self.parts[k];
+            // Without columns the next one is the next page.
+            part.joins = part.start == SectionStart::Continuous && same_paper;
+            let mut first = last + usize::from(!part.joins);
+            let number = |p: usize| match part.first_number {
+                Some(n) => n as usize,
+                None => before.number(p),
+            };
+            let even = match part.start {
+                SectionStart::EvenPage => Some(true),
+                SectionStart::OddPage => Some(false),
+                _ => None,
+            };
+            let skips = even.is_some_and(|e| (before.number(first) % 2 == 0) != e);
+            first += usize::from(skips);
+            let start = before.page_top(last) + (first - last) as f64 * before.stride();
+            let numbers = number(first) as i64 - first as i64;
+            let pages = &mut part.sheet.pages;
+            if !all && (pages.first, pages.start, pages.numbers) == (first, start, numbers) {
                 return;
             }
-            pages.first = last + 1;
+            pages.first = first;
             pages.start = start;
+            pages.numbers = numbers;
+            self.sheets_rev += 1;
         }
+    }
+
+    fn page_number(&self, page: usize) -> usize {
+        self.part_of_page(page).sheet.pages.number(page)
     }
 
     // ---- Headers and footers ----
@@ -434,6 +498,13 @@ impl<S: Shaper> Core<S> {
         let mut flow = Flow::new(Container::Header(place), left, column);
         flow.shown = Some(shown);
         self.swap_flow(&mut flow);
+        self.lay_out_story();
+        self.swap_flow(&mut flow);
+        flow
+    }
+
+    /// Lays out all of the flow in the fields.
+    pub(crate) fn lay_out_story(&mut self) {
         self.sync_items();
         if self.items.iter().any(|i| self.in_list(i.id)) {
             self.labels = self.doc.list_labels();
@@ -441,8 +512,6 @@ impl<S: Shaper> Core<S> {
         for i in 0..self.items.len() {
             self.ensure_item(i);
         }
-        self.swap_flow(&mut flow);
-        flow
     }
 
     /// Anchor of a page's header or footer.
@@ -468,12 +537,13 @@ impl<S: Shaper> Core<S> {
         let sheet = self.page_sheet(page);
         let anchor = self.header_anchor(page, place.kind);
         let plain = (place, 0, 0, sheet.left.to_bits());
-        let numbered = (place, page + 1, total, sheet.left.to_bits());
+        let number = self.page_number(page);
+        let numbered = (place, number, total, sheet.left.to_bits());
         let known = [plain, numbered]
             .into_iter()
             .find_map(|k| self.shown_headers.remove(&k));
         let mut flow = known.unwrap_or_else(|| {
-            self.lay_out_header(place, sheet.left, sheet.column, (page + 1, total))
+            self.lay_out_header(place, sheet.left, sheet.column, (number, total))
         });
         flow.anchor = anchor;
         self.swap_flow(&mut flow);
@@ -497,12 +567,18 @@ impl<S: Shaper> Core<S> {
             place,
             sheet.left,
             sheet.column,
-            (page + 1, self.pages_total()),
+            (self.page_number(page), self.pages_total()),
         );
         self.swap_flow(&mut flow);
-        self.body = Some(Box::new(flow));
+        let place = Place::Header(place);
+        self.start_editing(flow, Editing { place, page });
+    }
+
+    /// The story in the fields is edited from now on; `body` has the text.
+    pub(crate) fn start_editing(&mut self, body: Flow, editing: Editing) {
+        self.body = Some(Box::new(body));
         self.body_sel = self.sel;
-        self.editing = Some(Editing { place, page });
+        self.editing = Some(editing);
         self.place_editing();
         let first = self.first_para().unwrap_or(self.sel.head.block);
         let p = ed_model::doc::Pos::new(first, 0);
@@ -525,6 +601,7 @@ impl<S: Shaper> Core<S> {
     }
 
     fn after_story_change(&mut self) {
+        self.search_all();
         self.composition = None;
         self.pending = None;
         self.upstream = false;
@@ -541,6 +618,9 @@ impl<S: Shaper> Core<S> {
                 }
                 let page = self.page_showing(place);
                 self.enter_header(place, page);
+            }
+            Some(Container::Note(id)) if self.story != Container::Note(id) => {
+                self.enter_note(id);
             }
             Some(Container::Body) => self.leave_header(),
             _ => {}
@@ -562,19 +642,39 @@ impl<S: Shaper> Core<S> {
     /// Puts the header being edited in its place on its page, which may
     /// have moved.
     pub(crate) fn place_editing(&mut self) {
-        let Some(editing) = &mut self.editing else {
+        let Some(editing) = self.editing else {
             return;
         };
-        let (kind, page) = (editing.place.kind, editing.page);
+        let page = editing.page;
+        let kind = match editing.place {
+            Place::Header(place) => place.kind,
+            Place::Note(id) => {
+                if let Some((page, top)) = self.note_place(id) {
+                    let place = editing.place;
+                    self.editing = Some(Editing { place, page });
+                    self.anchor = Anchor::Top(top);
+                    let mut part = self.note_part(id, page);
+                    part.end = self.parts[0].end;
+                    if self.parts[0] != part {
+                        self.parts = vec![part];
+                        self.sheets_rev += 1;
+                    }
+                }
+                return;
+            }
+        };
         let total = self.pages_total();
         let page = page.min(total - 1);
         if let Some(e) = &mut self.editing {
             e.page = page;
         }
         self.anchor = self.header_anchor(page, kind);
-        self.shown = Some((page + 1, total));
+        self.shown = Some((self.page_number(page), total));
         let sheet = self.page_sheet(page);
         let own = &mut self.parts[0].sheet;
+        if own.column != sheet.column {
+            self.sheets_rev += 1;
+        }
         (own.left, own.column) = (sheet.left, sheet.column);
     }
 

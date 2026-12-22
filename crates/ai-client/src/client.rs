@@ -760,9 +760,8 @@ fn map_io_error(error: &std::io::Error) -> Error {
 // ---------------------------------------------------------------------------
 // Models
 
-/// Lists the service's models. Services that say which models can use tools
-/// have only those listed; elsewhere every chat model is, with
-/// [`ModelInfo::tools`] unknown. The key is sent as for chat requests.
+/// Lists the service's chat models, with what the service says of each; see
+/// [`ModelInfo::tools`]. The key is sent as for chat requests.
 pub fn list_models(config: &Config, key: &ApiKey) -> Result<Vec<ModelInfo>, Error> {
     check_endpoint(&config.provider.base_url)?;
     let headers = request_headers(config, key)?;
@@ -813,7 +812,36 @@ fn get_json(
     connection.body(None, idle, MAX_JSON_BODY, false)
 }
 
-fn query_escape(text: &str) -> String {
+/// Posts JSON and reads a JSON answer, without a key: for the login.
+pub(crate) fn post_json(
+    config: &Config,
+    url: &str,
+    body: String,
+    cancel: &AtomicBool,
+) -> Result<Vec<u8>, Error> {
+    check_endpoint(url)?;
+    let idle = config.idle_timeout;
+    let connection = start_request(
+        &build_agent(config),
+        url,
+        &Headers::new(),
+        Method::Post(body),
+    )?;
+    let (status, retry_after, _) = connection.head(Some(cancel), idle)?;
+    if status != 200 {
+        return Err(status_error(
+            &connection,
+            Some(cancel),
+            idle,
+            status,
+            retry_after,
+            "",
+        ));
+    }
+    connection.body(Some(cancel), idle, MAX_JSON_BODY, false)
+}
+
+pub(crate) fn query_escape(text: &str) -> String {
     text.bytes()
         .map(|b| match b {
             b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {

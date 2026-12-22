@@ -1,6 +1,10 @@
 //! Display list: what the engine hands to the UI shell. Plain data, no UI
 //! dependency. Units are logical pixels, y grows downwards.
 
+mod layer;
+
+pub use layer::{Blend, Gradient, GradientLine, Layer, path_bounds, rect_path};
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct FontId(pub u32);
 
@@ -77,6 +81,20 @@ pub enum Item {
         flip_v: bool,
         items: Vec<Item>,
     },
+    /// An outline (non-zero rule) filled with a gradient.
+    Gradient {
+        cmds: Vec<PathCmd>,
+        gradient: Gradient,
+    },
+    /// A picture placed freely: `map` takes the unit square, with the top
+    /// left corner of the picture at (0, 0) and the bottom right one at
+    /// (1, 1), to where it is shown. So it can be turned or lean.
+    Picture {
+        media: String,
+        map: Affine,
+    },
+    /// Items painted as one, cut by an outline, faded or blended.
+    Layer(Layer),
 }
 
 #[derive(Clone, Debug, PartialEq, Default)]
@@ -204,6 +222,23 @@ impl Scale {
                 flip_v: *flip_v,
                 items: self.items(items),
             },
+            Item::Gradient { cmds, gradient } => Item::Gradient {
+                cmds: cmds.iter().map(|c| self.cmd(c)).collect(),
+                gradient: gradient.map(&Affine::from(*self)),
+            },
+            Item::Picture { media, map } => Item::Picture {
+                media: media.clone(),
+                map: Affine::from(*self).then(map),
+            },
+            Item::Layer(layer) => Item::Layer(Layer {
+                clip: layer
+                    .clip
+                    .as_ref()
+                    .map(|cmds| cmds.iter().map(|c| self.cmd(c)).collect()),
+                alpha: layer.alpha,
+                blend: layer.blend,
+                items: self.items(&layer.items),
+            }),
         }
     }
 

@@ -60,6 +60,7 @@ fn workbook() -> Workbook {
             },
         ],
         date1904: false,
+        ..Workbook::default()
     }
 }
 

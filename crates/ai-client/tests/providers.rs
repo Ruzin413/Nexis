@@ -228,6 +228,7 @@ fn model_lists_with_missing_fields() {
         summary,
         [
             ("mistral-large", "Mistral Large", Some(131072), Some(true)),
+            ("ministral-old", "ministral-old", None, Some(false)),
             ("deepseek-flash", "DeepSeek-V4.1-Flash", Some(1048576), None),
             ("llama3.2", "llama3.2", None, None),
         ]
@@ -238,7 +239,7 @@ fn model_lists_with_missing_fields() {
             .all(|m| m.prompt_price.is_none() && !m.is_free())
     );
 
-    for broken in ["{}", "[]", "not json", r#"{"data": "x"}"#] {
+    for broken in ["{}", "7", "not json", r#"{"data": "x"}"#] {
         let server = FakeServer::start(1, move |_, _, stream| {
             write_json_response(stream, 200, &[], broken)
         });

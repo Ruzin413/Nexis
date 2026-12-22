@@ -7,7 +7,7 @@
 mod common;
 
 use common::*;
-use ed_formula::{ErrorKind, Value};
+use ed_formula::{Area, ErrorKind, Value};
 
 fn matches(got: &Value, want: &str) -> bool {
     match (got, want.split_once(':'), ErrorKind::from_literal(want)) {
@@ -124,6 +124,75 @@ fn check_arrays(cases: &str) {
     );
 }
 
+/// Like [`check_arrays`], with the formulas typed into Z1000 of a workbook
+/// that recalculates and spills.
+#[track_caller]
+fn check_typed(cases: &str) {
+    let mut b = Book::new();
+    let mut wrong = Vec::new();
+    let mut count = 0;
+    for line in cases.lines() {
+        if !line.starts_with('=') {
+            let (cell, content) = line.split_once(' ').expect("cell and content");
+            match content.strip_prefix('\'') {
+                Some(text) => b.set(cell, text),
+                None if content == "TRUE" => b.set(cell, true),
+                None if content.starts_with('=') => b.typed(cell, content),
+                None => b.set(cell, content.parse::<f64>().expect("number")),
+            };
+            b.recalc(&[cell]);
+            continue;
+        }
+        let (formula, want) = line.split_once('\t').expect("formula and result");
+        b.typed("Z1000", formula).recalc(&["Z1000"]);
+        let at = b.addr("Z1000");
+        let area = b.graph.spill_area(at).unwrap_or(Area::cell(at));
+        let rows: Vec<Vec<&str>> = match want.strip_prefix('{').and_then(|w| w.strip_suffix('}')) {
+            Some(w) => w.split(';').map(|r| r.split('|').collect()).collect(),
+            None => vec![vec![want]],
+        };
+        let got: Vec<Vec<Value>> = (0..area.rows())
+            .map(|r| (0..area.cols()).map(|c| b.shown(area.at(r, c))).collect())
+            .collect();
+        let same = got.len() == rows.len()
+            && got.iter().zip(&rows).all(|(got, want)| {
+                got.len() == want.len() && got.iter().zip(want).all(|(g, w)| matches(g, w))
+            });
+        count += 1;
+        if !same {
+            wrong.push(format!("{formula}: Excel {want}, here {got:?}"));
+        }
+    }
+    assert!(count > 0);
+    assert!(
+        wrong.is_empty(),
+        "{} of {count} differ:\n{}",
+        wrong.len(),
+        wrong.join("\n")
+    );
+}
+
+#[test]
+fn statistics_references_and_whole_numbers() {
+    check_typed(include_str!("excel/functions1.tsv"));
+}
+
+#[test]
+fn dates_money_and_basic_maths() {
+    check_typed(include_str!("excel/functions2.tsv"));
+}
+
+#[test]
+fn functions_over_ranges() {
+    check_typed(include_str!("excel/functions3.tsv"));
+}
+
+/// What binary search finds in data out of order.
+#[test]
+fn sorted_searches() {
+    check_typed(include_str!("excel/search.tsv"));
+}
+
 #[test]
 fn arrays() {
     check_arrays(include_str!("excel/arrays.tsv"));
@@ -136,7 +205,6 @@ fn dynamic_array_functions() {
 }
 
 #[test]
-#[ignore = "OFFSET and INDIRECT are off until the graph follows them"]
 fn computed_references() {
     check_arrays(include_str!("excel/references.tsv"));
 }

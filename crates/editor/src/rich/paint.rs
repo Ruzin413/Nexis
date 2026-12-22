@@ -7,21 +7,24 @@ use ed_model::doc::{Block, BlockId, HeaderKind, Pos};
 use ed_render::{Color, DisplayList, Item, Point, Rect};
 use ed_text::Shaper;
 
-use super::core::{CELL_PAD_X, Core, Geom, OPAQUE_HEIGHT};
-use super::runs::ObjectKind;
+use super::core::{Core, Geom, OPAQUE_HEIGHT};
+use super::review::mark_color;
+use super::runs::{Changed, ObjectKind};
 
-const SELECTION: Color = Color(0xB4D5FEFF);
+pub(crate) const SELECTION: Color = Color(0xB4D5FEFF);
+/// Behind every match of a search.
+pub(crate) const FOUND: Color = Color(0xFFE38AFF);
 const CURSOR: Color = Color(0x000000FF);
 const PAGE: Color = Color(0xFFFFFFFF);
 const PAGE_EDGE: Color = Color(0xC8C8C8FF);
 const OPAQUE_FILL: Color = Color(0xE4E4E4FF);
 const OPAQUE_TEXT: Color = Color(0x555555FF);
-const TABLE_LINE: Color = Color(0x000000FF);
 
+pub(crate) const SEPARATOR: Color = Color(0x000000FF);
 const HEADER_EDGE: Color = Color(0x4A6FA5FF);
 
 /// Half way to the white of the paper, for text that is not being edited.
-fn fade(items: &mut [Item]) {
+pub(crate) fn fade(items: &mut [Item]) {
     for item in items {
         if let Item::Glyphs { color, .. } | Item::Line { color, .. } = item {
             let c = color.0 >> 8;
@@ -30,24 +33,43 @@ fn fade(items: &mut [Item]) {
     }
 }
 
+/// Behind commented text, and where the caret is in it.
+const COMMENTED: Color = Color(0xFFF1CCFF);
+const COMMENT_ACTIVE: Color = Color(0xFFD98AFF);
+/// Beside lines with tracked changes.
+const CHANGE_BAR: Color = Color(0x8A8A8AFF);
+
 /// A position's place in reading order.
-type Key = (usize, usize, usize);
+pub(crate) type Key = (usize, usize, usize);
 
 fn rgb(c: u32) -> Color {
     Color((c << 8) | 0xFF)
 }
 
 #[derive(Default)]
-struct Layers {
-    back: Vec<Item>,
-    select: Vec<Item>,
-    text: Vec<Item>,
+pub(crate) struct Layers {
+    pub back: Vec<Item>,
+    /// Lines of tables, over the shading of every cell.
+    pub lines: Vec<Item>,
+    pub select: Vec<Item>,
+    pub text: Vec<Item>,
     front: Vec<Item>,
+}
+
+impl Layers {
+    pub fn append(&mut self, over: Layers) {
+        self.back.extend(over.back);
+        self.lines.extend(over.lines);
+        self.select.extend(over.select);
+        self.text.extend(over.text);
+        self.front.extend(over.front);
+    }
 }
 
 impl<S: Shaper> Core<S> {
     pub(crate) fn display_list(&mut self) -> DisplayList {
         self.settle();
+        self.refresh_comments();
         let top = self.view_top();
         let vh = self.view_height as f64;
         let mut out = Layers::default();
@@ -77,10 +99,13 @@ impl<S: Shaper> Core<S> {
         if editing.is_some() && !self.printing {
             fade(&mut out.text);
         }
+        self.paint_notes(&pages, top, &mut out);
         for &p in &pages {
             for kind in [HeaderKind::Header, HeaderKind::Footer] {
                 let mut layers = Layers::default();
-                if editing.is_some_and(|e| e.page == p && e.place.kind == kind) {
+                if editing
+                    .is_some_and(|e| e.page == p && e.header().is_some_and(|h| h.kind == kind))
+                {
                     self.paint_flow(0, top, true, &mut layers);
                     self.paint_header_edge(p, kind, top, &mut layers);
                 } else if let Some(place) = self.header_at(p, kind) {
@@ -89,13 +114,22 @@ impl<S: Shaper> Core<S> {
                         fade(&mut layers.text);
                     }
                 }
-                out.back.extend(layers.back);
-                out.select.extend(layers.select);
-                out.text.extend(layers.text);
-                out.front.extend(layers.front);
+                out.append(layers);
             }
         }
+        if let Some(x) = self.guide {
+            out.front.push(Item::Line {
+                from: Point { x, y: 0.0 },
+                to: Point {
+                    x,
+                    y: self.view_height,
+                },
+                width: 1.0,
+                color: HEADER_EDGE,
+            });
+        }
         let mut items = out.back;
+        items.extend(out.lines);
         items.extend(out.select);
         items.extend(out.text);
         items.extend(out.front);
@@ -136,7 +170,7 @@ impl<S: Shaper> Core<S> {
 
     /// Paints the visible part of the flow in the fields from item `i` on;
     /// `active` is whether the selection is in it.
-    fn paint_flow(&mut self, mut i: usize, top: f64, active: bool, out: &mut Layers) {
+    pub(crate) fn paint_flow(&mut self, mut i: usize, top: f64, active: bool, out: &mut Layers) {
         let vh = self.view_height as f64;
         let sel = self.ordered();
         let sel = (active && !self.printing && sel.0 != sel.1).then_some(sel);
@@ -151,58 +185,7 @@ impl<S: Shaper> Core<S> {
                     let x = sheet.left;
                     self.paint_para(id, x, item_top, top, sel, sel_keys, active, out);
                 }
-                Some(Block::Table(_)) => {
-                    let Some(Geom::Table { rows, .. }) = self.items[i].geom.clone() else {
-                        i += 1;
-                        continue;
-                    };
-                    for row in &rows {
-                        let ry = item_top + row.top as f64;
-                        if ry > top + vh || ry + (row.height as f64) < top {
-                            continue;
-                        }
-                        let y = (ry - top) as f32;
-                        for cell in &row.cells {
-                            let x = sheet.left + cell.x;
-                            let edges = [
-                                (x, y, x + cell.w, y),
-                                (x, y + row.height, x + cell.w, y + row.height),
-                                (x, y, x, y + row.height),
-                                (x + cell.w, y, x + cell.w, y + row.height),
-                            ];
-                            for (x0, y0, x1, y1) in edges {
-                                out.back.push(Item::Line {
-                                    from: Point { x: x0, y: y0 },
-                                    to: Point { x: x1, y: y1 },
-                                    width: 0.75,
-                                    color: TABLE_LINE,
-                                });
-                            }
-                            for (b, py) in &cell.paras {
-                                let px = x + CELL_PAD_X;
-                                self.paint_para(
-                                    *b,
-                                    px,
-                                    ry + *py as f64,
-                                    top,
-                                    sel,
-                                    sel_keys,
-                                    active,
-                                    out,
-                                );
-                            }
-                            for (by, bh, label) in &cell.boxes {
-                                let r = Rect {
-                                    x: x + CELL_PAD_X,
-                                    y: y + by,
-                                    w: (cell.w - 2.0 * CELL_PAD_X).max(4.0),
-                                    h: *bh - 2.0,
-                                };
-                                self.paint_box(r, label, out);
-                            }
-                        }
-                    }
-                }
+                Some(Block::Table(_)) => self.paint_table(i, top, sel, active, out),
                 _ => {
                     if let Some(Geom::Opaque { label, top: t }) = &self.items[i].geom {
                         let y = (item_top + *t as f64 - top) as f32;
@@ -234,7 +217,7 @@ impl<S: Shaper> Core<S> {
         }
     }
 
-    fn paint_box(&self, r: Rect, label: &str, out: &mut Layers) {
+    pub(crate) fn paint_box(&self, r: Rect, label: &str, out: &mut Layers) {
         out.back.push(Item::Rect {
             rect: r,
             color: OPAQUE_FILL,
@@ -282,8 +265,29 @@ impl<S: Shaper> Core<S> {
         Some((start..end, past))
     }
 
+    /// The sign for a paragraph's end that was inserted or deleted.
+    fn paint_mark(&self, x: f32, y: f32, size: f32, color: u32, deleted: bool, out: &mut Layers) {
+        let shaped = self.shaper.shape("\u{B6}", size);
+        let up = if deleted { size * 0.27 } else { -size * 0.12 };
+        out.text.push(Item::Line {
+            from: Point { x, y: y - up },
+            to: Point {
+                x: x + shaped.width,
+                y: y - up,
+            },
+            width: (size / 18.0).max(1.0),
+            color: rgb(color),
+        });
+        out.text.push(Item::Glyphs {
+            origin: Point { x, y },
+            size,
+            color: rgb(color),
+            glyphs: shaped.glyphs,
+        });
+    }
+
     #[allow(clippy::too_many_arguments)]
-    fn paint_para(
+    pub(crate) fn paint_para(
         &mut self,
         id: BlockId,
         ox: f32,
@@ -310,6 +314,18 @@ impl<S: Shaper> Core<S> {
         let Some(l) = self.layouts.get(&id) else {
             return;
         };
+        let found = self
+            .find
+            .as_ref()
+            .filter(|_| active && !self.printing)
+            .and_then(|f| f.hits.get(&id))
+            .map_or(&[][..], Vec::as_slice);
+        let comments = self.comments.marks.get(&id).filter(|_| !self.printing);
+        let comments = comments.map_or(&[][..], Vec::as_slice);
+        let current = (!comments.is_empty() && active).then(|| self.comment_at(head));
+        let format = self.doc.paragraph(id).map(|p| &p.format);
+        let mark = format.and_then(mark_color);
+        let reshaped = format.is_some_and(|f| f.change.is_some());
         let caret_line = caret.map(|c| l.line_index(c, upstream));
         for (k, line) in l.lines.iter().enumerate() {
             let line_top = oy + line.top as f64;
@@ -325,6 +341,26 @@ impl<S: Shaper> Core<S> {
                 w: x1 - x0,
                 h: line.height,
             };
+            let last = k + 1 == l.lines.len();
+            for (r, c) in comments {
+                let (a, b) = (r.start.max(line.start), r.end.min(line.end));
+                let empty = r.is_empty() && l.line_index(r.start, false) == k;
+                if (a < b || empty) && self.doc.comment(*c).is_some_and(|c| !c.resolved) {
+                    let x0 = x(a);
+                    let color = match current == Some(Some(*c)) {
+                        true => COMMENT_ACTIVE,
+                        false => COMMENTED,
+                    };
+                    out.back.push(Item::Rect {
+                        rect: row(x0, x(b).max(x0 + 3.0)),
+                        color,
+                    });
+                }
+            }
+            let mut changed = reshaped || (last && mark.is_some());
+            if last && let Some((color, deleted)) = mark {
+                self.paint_mark(x(line.end), baseline, l.mark_size(), color, deleted, out);
+            }
             // Highlight, decorations and objects, run by run.
             for r in &l.shaped.runs {
                 let (a, b) = (r.text.start.max(line.start), r.text.end.min(line.end));
@@ -334,12 +370,18 @@ impl<S: Shaper> Core<S> {
                 let Some(paint) = l.paints.get(r.style) else {
                     continue;
                 };
+                changed |= paint.changed.is_some();
                 if let Some(h) = paint.highlight {
                     out.back.push(Item::Rect {
                         rect: row(x(a), x(b)),
                         color: rgb(h),
                     });
                 }
+                let author = paint.changed.and_then(Changed::color);
+                let inserted = matches!(paint.changed, Some(Changed::Inserted(_)));
+                let deleted = matches!(paint.changed, Some(Changed::Deleted(_)));
+                let underline = paint.underline || inserted;
+                let strike = paint.strike || deleted;
                 if let Some(object) = &paint.object {
                     let (x0, x1) = (x(a), x(b));
                     let rect = Rect {
@@ -353,13 +395,14 @@ impl<S: Shaper> Core<S> {
                             rect,
                             media: key.clone(),
                         }),
+                        ObjectKind::Marker => {}
                         ObjectKind::Text(shaped) => out.text.push(Item::Glyphs {
                             origin: Point {
                                 x: x0,
                                 y: baseline - paint.raise,
                             },
                             size: r.size,
-                            color: rgb(paint.color),
+                            color: rgb(author.unwrap_or(paint.color)),
                             glyphs: shaped.glyphs.clone(),
                         }),
                         ObjectKind::Opaque(label) => {
@@ -381,7 +424,7 @@ impl<S: Shaper> Core<S> {
                         }
                     }
                 }
-                if paint.underline || paint.strike || paint.double_strike {
+                if underline || strike || paint.double_strike {
                     let visible = if b == line.end {
                         a + text[a..b].trim_end().len()
                     } else {
@@ -390,7 +433,7 @@ impl<S: Shaper> Core<S> {
                     if visible > a {
                         let (x0, x1) = (x(a), x(visible));
                         let w = (r.size / 18.0).max(1.0);
-                        let color = rgb(paint.color);
+                        let color = rgb(author.unwrap_or(paint.color));
                         let mut line_at = |yy: f32| {
                             out.text.push(Item::Line {
                                 from: Point { x: x0, y: yy },
@@ -400,14 +443,14 @@ impl<S: Shaper> Core<S> {
                             });
                         };
                         let base = baseline - paint.raise;
-                        if paint.underline {
+                        if underline {
                             let uy = (base + (r.size * 0.12).max(1.5)).round() + 0.5;
                             line_at(uy);
                             if paint.double_underline {
                                 line_at(uy + 2.0 * w);
                             }
                         }
-                        if paint.strike {
+                        if strike {
                             line_at(base - r.size * 0.27);
                         }
                         if paint.double_strike {
@@ -417,8 +460,16 @@ impl<S: Shaper> Core<S> {
                     }
                 }
             }
+            for h in found {
+                let (a, b) = (h.start.max(line.start), h.end.min(line.end));
+                if a < b {
+                    out.back.push(Item::Rect {
+                        rect: row(x(a), x(b)),
+                        color: FOUND,
+                    });
+                }
+            }
             if let Some((range, past)) = &selected {
-                let last = k + 1 == l.lines.len();
                 let (a, b) = (range.start.max(line.start), range.end.min(line.end));
                 let newline = last && *past;
                 if a < b || newline {
@@ -435,7 +486,10 @@ impl<S: Shaper> Core<S> {
                 }
             }
             for g in &line.glyphs {
-                let color = l.paints.get(g.paint).map_or(0, |p| p.color);
+                let color = l.paints.get(g.paint).map_or(0, |p| {
+                    let author = p.changed.and_then(Changed::color);
+                    author.unwrap_or(p.color)
+                });
                 out.text.push(Item::Glyphs {
                     origin: Point { x: ox, y: baseline },
                     size: g.size,
@@ -455,6 +509,18 @@ impl<S: Shaper> Core<S> {
                     size: label.style.size,
                     color: rgb(label.paint.color),
                     glyphs: label.shaped.glyphs.clone(),
+                });
+            }
+            if changed {
+                let x = ox - 10.0;
+                out.text.push(Item::Line {
+                    from: Point { x, y },
+                    to: Point {
+                        x,
+                        y: y + line.height,
+                    },
+                    width: 1.5,
+                    color: CHANGE_BAR,
                 });
             }
             if let Some(c) = &composition {

@@ -45,8 +45,7 @@ fn large() -> Workbook {
     Workbook {
         sheets: vec![sheet],
         styles: vec![Style::default()],
-        date1904: false,
-    }
+        date1904: false, ..Workbook::default() }
 }
 
 fn time<T>(what: &str, f: impl FnOnce() -> T) -> T {

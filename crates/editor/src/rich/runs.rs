@@ -4,9 +4,13 @@
 use std::collections::HashMap;
 
 use ed_model::doc::{
-    Doc, Inline, OBJECT, PageField, ParaFormat, Paragraph, Underline, VerticalAlign,
+    Anchor, CharFormat, Doc, Inline, NOTE_NUMBER, NoteId, OBJECT, PageField, ParaFormat, Paragraph,
+    Underline, VerticalAlign,
 };
 use ed_text::{FontMatch, ObjectBox, RunStyle, Shaper, StyledRun};
+
+use super::look::Under;
+use super::review::{NoteLabels, author_color};
 
 /// Points to pixels at 96 per inch.
 pub(crate) const PX_PER_PT: f32 = 96.0 / 72.0;
@@ -33,6 +37,8 @@ pub enum ObjectKind {
     /// Text that is not in the document, such as a page number, drawn in
     /// the run's format.
     Text(ed_text::ShapedText),
+    /// Takes no room and is not shown: where a comment or bookmark is.
+    Marker,
 }
 
 /// How a run is painted, beside the [`RunStyle`] it was shaped with.
@@ -48,6 +54,45 @@ pub struct Paint {
     /// Baseline shift upwards, for superscript and subscript.
     pub raise: f32,
     pub object: Option<ObjectKind>,
+    pub changed: Option<Changed>,
+}
+
+/// A tracked change of a run.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Changed {
+    /// The colour of who inserted it.
+    Inserted(u32),
+    Deleted(u32),
+    /// Only its formatting changed.
+    Formatted,
+}
+
+impl Changed {
+    fn of(f: &CharFormat) -> Option<Changed> {
+        if let Some(r) = &f.deleted {
+            Some(Changed::Deleted(author_color(&r.author)))
+        } else if let Some(r) = &f.inserted {
+            Some(Changed::Inserted(author_color(&r.author)))
+        } else {
+            f.change.is_some().then_some(Changed::Formatted)
+        }
+    }
+
+    pub fn color(self) -> Option<u32> {
+        match self {
+            Changed::Inserted(c) | Changed::Deleted(c) => Some(c),
+            Changed::Formatted => None,
+        }
+    }
+}
+
+/// What fields and notes in a paragraph show.
+pub(crate) struct Shown<'a> {
+    /// Page number and page count.
+    pub page: (usize, usize),
+    pub notes: &'a NoteLabels,
+    /// The note the paragraph is in.
+    pub note: Option<NoteId>,
 }
 
 /// Fonts asked for and how they were matched, kept per document.
@@ -104,6 +149,42 @@ pub fn is_complex(c: char, previous: bool) -> bool {
     previous
 }
 
+/// `f`, where it says no more than the document's defaults, as the table's
+/// style has it: defaults are below table styles, all others above.
+macro_rules! from_table {
+    ($f:ident, $direct:ident, $defaults:expr, $under:expr, $($field:ident)*) => {$(
+        if $under.$field.is_some()
+            && $direct.$field.is_none()
+            && $f.$field == $defaults.$field
+        {
+            $f.$field = $under.$field.clone();
+        }
+    )*};
+}
+
+fn resolve_char(
+    doc: &Doc,
+    para: &ParaFormat,
+    direct: &CharFormat,
+    under: Option<&Under>,
+) -> CharFormat {
+    let mut f = doc.resolve_char(para, direct);
+    if let Some(u) = under {
+        from_table!(f, direct, doc.defaults.chars, u.chars,
+            bold bold_cs italic italic_cs color size size_cs font font_cs);
+    }
+    f
+}
+
+pub(crate) fn resolve_para(doc: &Doc, direct: &ParaFormat, under: Option<&Under>) -> ParaFormat {
+    let mut f = doc.resolve_para(direct);
+    if let Some(u) = under {
+        from_table!(f, direct, doc.defaults.para, u.para,
+            align space_before space_after line_spacing);
+    }
+    f
+}
+
 /// The runs of a paragraph, with one [`Paint`] per run.
 pub(crate) struct Runs {
     pub runs: Vec<StyledRun>,
@@ -127,15 +208,15 @@ pub(crate) fn image_box(width: i64, height: i64, max_width: f32) -> ObjectBox {
     }
 }
 
-/// Builds the runs of `para`. `max_width` limits pictures; `shown` is the
-/// page number and page count its fields show.
+/// Builds the runs of `para`. `max_width` limits pictures.
 pub(crate) fn build<S: Shaper>(
     doc: &Doc,
     shaper: &S,
     fonts: &mut FontCache,
     para: &Paragraph,
     max_width: f32,
-    shown: (usize, usize),
+    shown: &Shown,
+    under: Option<&Under>,
 ) -> Runs {
     let text = &para.text.text;
     let mut runs: Vec<StyledRun> = Vec::new();
@@ -160,10 +241,25 @@ pub(crate) fn build<S: Shaper>(
     let mut complex = false;
     for span in &para.text.spans {
         let end = (at + span.len).min(text.len());
-        let resolved = doc.resolve_char(&para.format, &span.format);
+        let resolved = resolve_char(doc, &para.format, &span.format, under);
         let eff = doc.effective_char(&resolved);
-        let (latin, latin_paint) = style_of(shaper, fonts, &eff, false);
-        let (cs, cs_paint) = style_of(shaper, fonts, &eff, true);
+        let (latin, mut latin_paint) = style_of(shaper, fonts, &eff, false);
+        let (cs, mut cs_paint) = style_of(shaper, fonts, &eff, true);
+        latin_paint.changed = Changed::of(&span.format);
+        cs_paint.changed = latin_paint.changed;
+        let words = |shown: &str| {
+            let run = StyledRun {
+                len: shown.len(),
+                style: latin,
+            };
+            let shaped = shaper.shape_runs(shown, &[run]);
+            let bx = ObjectBox {
+                width: shaped.width,
+                ascent: shaped.ascent,
+                descent: shaped.descent,
+            };
+            (bx, ObjectKind::Text(shaped))
+        };
         let mut piece_start = at;
         let mut piece_complex = None;
         for (i, c) in text[at..end].char_indices() {
@@ -184,23 +280,28 @@ pub(crate) fn build<S: Shaper>(
                     ),
                     Some(Inline::Opaque(o)) if o.page_field().is_some() => {
                         let number = match o.page_field() {
-                            Some(PageField::PageCount) => shown.1,
-                            _ => shown.0,
-                        }
-                        .to_string();
-                        let run = StyledRun {
-                            len: number.len(),
-                            style: latin,
+                            Some(PageField::PageCount) => shown.page.1,
+                            _ => shown.page.0,
                         };
-                        let shaped = shaper.shape_runs(&number, &[run]);
-                        (
-                            ObjectBox {
-                                width: shaped.width,
-                                ascent: shaped.ascent,
-                                descent: shaped.descent,
-                            },
-                            ObjectKind::Text(shaped),
-                        )
+                        words(&number.to_string())
+                    }
+                    Some(o) if o.is_marker() => (
+                        ObjectBox {
+                            width: 0.0,
+                            ascent: 0.0,
+                            descent: 0.0,
+                        },
+                        ObjectKind::Marker,
+                    ),
+                    Some(o @ Inline::Opaque(q))
+                        if q.kind == NOTE_NUMBER || matches!(o.anchor(), Some(Anchor::Note(_))) =>
+                    {
+                        let note = match o.anchor() {
+                            Some(Anchor::Note(id)) => Some(id),
+                            _ => shown.note,
+                        };
+                        let label = note.and_then(|n| shown.notes.get(&n));
+                        words(label.map_or("*", String::as_str))
                     }
                     Some(Inline::Opaque(o)) => {
                         let label = opaque_label(&o.kind, &o.text);
@@ -266,7 +367,7 @@ pub(crate) fn build<S: Shaper>(
         }
         at = end;
     }
-    let mark = mark_style(doc, shaper, fonts, para);
+    let mark = mark_style(doc, shaper, fonts, para, under);
     Runs { runs, paints, mark }
 }
 
@@ -276,6 +377,7 @@ fn mark_style<S: Shaper>(
     shaper: &S,
     fonts: &mut FontCache,
     para: &Paragraph,
+    under: Option<&Under>,
 ) -> (RunStyle, Paint) {
     let direct = para
         .text
@@ -283,7 +385,7 @@ fn mark_style<S: Shaper>(
         .last()
         .map(|s| s.format.clone())
         .unwrap_or_default();
-    let eff = doc.effective_char(&doc.resolve_char(&para.format, &direct));
+    let eff = doc.effective_char(&resolve_char(doc, &para.format, &direct, under));
     style_of(shaper, fonts, &eff, false)
 }
 
@@ -389,6 +491,7 @@ pub fn style_of<S: Shaper>(
             highlight: eff.highlight,
             raise,
             object: None,
+            changed: None,
         },
     )
 }

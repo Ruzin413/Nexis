@@ -9,12 +9,18 @@
 //! ([`ed_editor::rich::text`]), so both editors wrap, align and place the
 //! cursor in the same way.
 
+pub mod anim;
+mod chart;
 pub mod editor;
 mod fills;
+pub mod find;
 pub mod geom;
+pub mod links;
 pub mod looks;
+pub mod painter;
 pub mod scene;
 pub mod shapes;
+pub mod table;
 pub mod text;
 pub mod textedit;
 
@@ -23,11 +29,18 @@ mod editor_tests;
 #[cfg(test)]
 mod looks_tests;
 #[cfg(test)]
+mod parts_tests;
+#[cfg(test)]
 mod tests;
 
+pub use anim::{Playback, Shown};
 pub use editor::{Deck, DeckOp, SlideEditor, View};
+pub use find::{Found, Query};
+pub use links::{link_at, link_text, parse_link, safe_url};
+pub use painter::Format;
 pub use scene::{BoxKind, Renderer, ShapeBox, SlideScene, background_rgb, prompt_text};
 pub use shapes::{Handle, NewShape};
+pub use table::TableEdit;
 pub use text::{EMU_PER_PX, TextBox, px};
 pub use textedit::{TextClip, TextState};
 

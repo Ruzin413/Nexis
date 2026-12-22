@@ -12,7 +12,7 @@ use crate::read::{self, part_text, r_id, shape_nodes};
 use crate::shapes::{self, ShapeOut};
 use crate::text::TextOut;
 use crate::xml::{self, Node};
-use crate::{Error, OrigSlide, PptxFile, REL_BASE, look, notes};
+use crate::{Error, OrigSlide, PptxFile, REL_BASE, anim, look, notes};
 
 pub(crate) const SLIDE_CT: &str =
     "application/vnd.openxmlformats-officedocument.presentationml.slide+xml";
@@ -887,6 +887,7 @@ fn slide_xml(
         next_id: 1,
         used: HashSet::new(),
         before: before_ids,
+        ids: HashMap::new(),
     };
     writer.next_id = writer.before.iter().copied().max().unwrap_or(1).max(1);
     for s in &new.shapes {
@@ -905,10 +906,33 @@ fn slide_xml(
     }
     // Animation steps and build entries of shapes that are gone.
     let gone: HashSet<u32> = writer.before.difference(&writer.used).copied().collect();
-    if !gone.is_empty()
-        && let Some(timing) = children.iter().find(|c| c.local == "timing")
-    {
-        edits.push((timing.range(), prune_timing(timing.text(text), &gone)?));
+    let node = children.iter().find(|c| c.local == "timing");
+    let old_timing = node.map(|n| n.text(text));
+    let mut timing = match old_timing {
+        Some(t) if !gone.is_empty() => prune_timing(t, &gone)?,
+        Some(t) => t.to_string(),
+        None => String::new(),
+    };
+    let ids: HashMap<u32, ShapeId> = writer.ids.iter().map(|(s, t)| (t.id, *s)).collect();
+    let animations: Vec<_> = new
+        .animations
+        .iter()
+        .filter_map(|a| Some((a, *writer.ids.get(&a.shape)?)))
+        .collect();
+    let now = anim::read(&timing, &ids);
+    if !now.iter().eq(animations.iter().map(|a| a.0)) {
+        timing = anim::write(
+            Some(&timing).filter(|t| !t.is_empty()).map(|t| t.as_str()),
+            &animations,
+        )?;
+    }
+    if timing != old_timing.unwrap_or("") {
+        let after = children
+            .iter()
+            .rfind(|c| matches!(c.local.as_str(), "cSld" | "clrMapOvr"))
+            .map_or(c_sld.end, |c| c.end);
+        let after = look::transition_node(text, &children).map_or(after, |n| n.end);
+        edits.push((node.map_or(after..after, |n| n.range()), timing));
     }
     Ok(xml::splice(text, edits))
 }
@@ -925,6 +949,8 @@ struct ShapeWriter<'a> {
     used: HashSet<u32>,
     /// The ids in the slide as it was.
     before: HashSet<u32>,
+    /// The shapes written, as animations name them.
+    ids: HashMap<ShapeId, anim::Target>,
 }
 
 impl ShapeWriter<'_> {
@@ -951,6 +977,8 @@ impl ShapeWriter<'_> {
             .as_deref()
             .map(|o| shapes::read_shape(o, s.id, self.ctx, self.media_of));
         let id = self.claim(s.origin.as_deref().and_then(shapes::file_id));
+        let text = matches!(s.kind, ShapeKind::Auto(_));
+        self.ids.insert(s.id, anim::Target { id, text });
         let mut inside = Vec::new();
         for x in s.group.iter().flat_map(|g| &g.shapes) {
             inside.push(self.write(x)?);

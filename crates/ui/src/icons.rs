@@ -3,7 +3,9 @@
 
 use std::borrow::Cow;
 
-use gpui::{AssetSource, Result, SharedString, Styled, Svg, px, rgb, svg};
+use gpui::{AssetSource, Result, SharedString, Styled, Svg, px, svg};
+
+use crate::theme::rgb;
 
 pub struct Icons;
 
@@ -25,6 +27,17 @@ macro_rules! icons {
 }
 
 icons!(
+    "funnel",
+    "chart-column",
+    "chart-bar",
+    "chart-line",
+    "chart-pie",
+    "arrow-down-a-z",
+    "arrow-down-z-a",
+    "table-cells-merge",
+    "list-checks",
+    "snowflake",
+    "tag",
     "layout-template",
     "pen-line",
     "paint-bucket",

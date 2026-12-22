@@ -1,6 +1,6 @@
 use super::{FnResult, num};
 use crate::ast::Expr;
-use crate::coerce::to_number;
+use crate::coerce::{parse_date_time, to_number};
 use crate::date::{
     add_months, date_function, days_in_month, max_serial, month_start, weekday as weekday_of,
     ymd_from_serial,
@@ -189,6 +189,68 @@ pub fn workday(ev: &Eval, args: &[Expr]) -> FnResult {
     num(at as f64)
 }
 
+/// ISO weeks belong to the year their Thursday is in.
+fn iso_week(s: i64, date1904: bool) -> Option<i64> {
+    let (year, _, _) = ymd_from_serial(s, date1904)?;
+    let thursday = s - after_monday(s, date1904) + 3;
+    let year = if thursday < month_start(year, 1, date1904) {
+        year - 1
+    } else if thursday >= month_start(year + 1, 1, date1904) {
+        year + 1
+    } else {
+        year
+    };
+    Some((thursday - month_start(year, 1, date1904)) / 7 + 1)
+}
+
+pub fn isoweeknum(ev: &Eval, args: &[Expr]) -> FnResult {
+    let s = serial(ev, &args[0])?;
+    num(iso_week(s, ev.date1904()).ok_or(ErrorKind::Num)? as f64)
+}
+
+pub fn days(ev: &Eval, args: &[Expr]) -> FnResult {
+    let end = serial(ev, &args[0])?;
+    let start = serial(ev, &args[1])?;
+    num((end - start) as f64)
+}
+
+/// Days between two dates in years of twelve months with 30 days.
+pub fn days360(ev: &Eval, args: &[Expr]) -> FnResult {
+    let (y1, m1, mut d1) = ymd(ev, &args[0])?;
+    let (y2, m2, mut d2) = ymd(ev, &args[1])?;
+    if ev.opt_bool(args.get(2), false)? {
+        (d1, d2) = (d1.min(30), d2.min(30));
+    } else {
+        if d1 == days_in_month(y1, m1, ev.date1904()) && (d1 == 31 || m1 == 2) {
+            d1 = 30;
+        }
+        if d2 == 31 && d1 >= 30 {
+            d2 = 30;
+        }
+    }
+    let months = (y2 - y1) * 12 + i64::from(m2) - i64::from(m1);
+    num((months * 30 + i64::from(d2) - i64::from(d1)) as f64)
+}
+
+/// The date and time a text says, each on its own.
+fn date_time(ev: &Eval, e: &Expr) -> Result<f64, ErrorKind> {
+    match ev.value(e) {
+        Value::Text(t) => {
+            parse_date_time(t.trim_matches(' '), ev.date1904()).ok_or(ErrorKind::Value)
+        }
+        Value::Error(k) => Err(k),
+        _ => Err(ErrorKind::Value),
+    }
+}
+
+pub fn datevalue(ev: &Eval, args: &[Expr]) -> FnResult {
+    num(date_time(ev, &args[0])?.floor())
+}
+
+pub fn timevalue(ev: &Eval, args: &[Expr]) -> FnResult {
+    num(date_time(ev, &args[0])?.rem_euclid(1.0))
+}
+
 pub fn weeknum(ev: &Eval, args: &[Expr]) -> FnResult {
     let date1904 = ev.date1904();
     let s = strict_serial(ev, &args[0])?;
@@ -203,17 +265,7 @@ pub fn weeknum(ev: &Eval, args: &[Expr]) -> FnResult {
         2 | 11 => 1,
         k @ 12..=16 => k - 10,
         21 => {
-            // ISO weeks belong to the year their Thursday is in.
-            let thursday = s - after_monday(s, date1904) + 3;
-            let year = if thursday < month_start(year, 1, date1904) {
-                year - 1
-            } else if thursday >= month_start(year + 1, 1, date1904) {
-                year + 1
-            } else {
-                year
-            };
-            let day = thursday - month_start(year, 1, date1904);
-            return num((day / 7 + 1) as f64);
+            return num(iso_week(s, date1904).ok_or(ErrorKind::Num)? as f64);
         }
         _ => return Err(ErrorKind::Num),
     };

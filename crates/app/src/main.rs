@@ -3,12 +3,16 @@
 #![windows_subsystem = "windows"]
 
 mod ai;
+mod canvas;
 mod crash;
+mod dark;
 mod deck;
 mod files;
 mod options;
 mod paint;
 mod pdf_export;
+mod pdf_view;
+mod preferences;
 mod raster;
 mod sheet;
 mod show;
@@ -22,14 +26,14 @@ use ed_render::{Color, DisplayList, Item, Point, Rect};
 use ed_text::{FakeShaper, Shaper, TextShaper};
 use ed_ui::{Icons, Kind, Shell};
 use gpui::{
-    App, AppContext, Bounds, Focusable, TitlebarOptions, WindowBounds, WindowOptions, px,
-    size,
+    App, AppContext, Bounds, Focusable, TitlebarOptions, WindowBounds, WindowOptions, px, size,
 };
 
 use ai::keys::{MemoryKeys, SystemKeys};
 use ai::panel::{Assistant, Setup};
 use deck::SlidesView;
 use files::window::Files;
+use pdf_view::{PdfEvent, PdfView};
 use options::{Crash, FakeAi, Options, Start};
 use sheet::SheetPane;
 use view::{AppShaper, Doc, DocumentView};
@@ -179,10 +183,7 @@ fn data_dir(options: &Options) -> Option<std::path::PathBuf> {
 /// The AI's settings and chats, and why they cannot be kept, if they cannot.
 fn ai_store(options: &Options) -> (ed_store::Store, Option<String>) {
     match (data_dir(options), options.fake_ai) {
-        (None, Some(_)) => (
-            ed_store::Store::in_memory().expect("in-memory store"),
-            None,
-        ),
+        (None, Some(_)) => (ed_store::Store::in_memory().expect("in-memory store"), None),
         (dir, _) => ai::settings::open_store_at(dir.map(|d| d.join(ai::settings::STORE_FILE))),
     }
 }
@@ -273,6 +274,7 @@ fn run_shell(doc: Doc, options: Options) {
     let ask = options.ask.clone();
     let ai_settings = options.ai_settings;
     let crash = options.crash;
+    let pdf_times = options.pdf_times;
     let kind = match options.start {
         Start::Word => Some(Kind::Word),
         Start::Excel => Some(Kind::Excel),
@@ -287,6 +289,7 @@ fn run_shell(doc: Doc, options: Options) {
             cx.bind_keys(view::key_bindings());
             cx.bind_keys(deck::key_bindings());
             cx.bind_keys(show::key_bindings());
+            cx.bind_keys(pdf_view::key_bindings());
             // The slide show has a window of its own; the app ends with the last.
             cx.on_window_closed(|cx, _| {
                 if cx.windows().is_empty() {
@@ -323,6 +326,7 @@ fn run_shell(doc: Doc, options: Options) {
                 let pres = ed_pptx::blank().map(|(p, _)| p).unwrap_or_default();
                 let slides = cx.new(|cx| SlidesView::new(shaper(), pres, cx));
                 let slides_focus = slides.focus_handle(cx);
+                let pdf = cx.new(PdfView::new);
                 let shell = cx.new(|cx| Shell::new(kind, window, cx));
                 let focus = document.focus_handle(cx);
                 let state = document.read(cx).edit_state();
@@ -342,10 +346,13 @@ fn run_shell(doc: Doc, options: Options) {
                     shell.set_sheet_format(sheet.read(cx).format_state(cx), cx);
                     shell.set_slides(slides.clone().into(), cx);
                     shell.set_slides_focus(slides_focus);
+                    shell.set_pdf(pdf.clone().into(), pdf.focus_handle(cx), cx);
                     let s = slides.read(cx);
                     let (state, status) = (s.edit_state(), s.status());
+                    let ribbon = s.slide_state();
                     let layouts = s.layout_names().into_iter().map(Into::into).collect();
                     shell.set_slides_state(state, cx);
+                    shell.set_slide_state(ribbon, cx);
                     shell.set_slides_status(status, cx);
                     shell.set_slide_layouts(layouts, cx);
                     if kind.is_some() {
@@ -369,14 +376,17 @@ fn run_shell(doc: Doc, options: Options) {
                 cx.observe(&slides, move |slides, cx| {
                     if let Some(from) = slides.update(cx, |s, _| s.take_show()) {
                         let pres = slides.read(cx).editor().presentation().clone();
-                        show::open(pres, from, shaper(), cx);
+                        let presenter = slides.read(cx).wants_presenter();
+                        show::open(pres, from, presenter, shaper(), cx);
                     }
                     let s = slides.read(cx);
                     let (state, status, format) = (s.edit_state(), s.status(), s.format_state());
+                    let ribbon = s.slide_state();
                     let layouts: Vec<gpui::SharedString> =
                         s.layout_names().into_iter().map(Into::into).collect();
                     weak.update(cx, |shell, cx| {
                         shell.set_slides_state(state, cx);
+                        shell.set_slide_state(ribbon, cx);
                         shell.set_slides_status(status, cx);
                         shell.set_slide_layouts(layouts, cx);
                         if shell.kind() == Kind::Presentation {
@@ -403,10 +413,25 @@ fn run_shell(doc: Doc, options: Options) {
                     .ok();
                 })
                 .detach();
+                let weak = shell.downgrade();
+                cx.observe(&pdf, move |pdf, cx| {
+                    let state = pdf.read(cx).state();
+                    weak.update(cx, |shell, cx| shell.set_pdf_state(state, cx))
+                        .ok();
+                })
+                .detach();
+                let weak = shell.downgrade();
+                window
+                    .subscribe(&pdf, cx, move |_, PdfEvent::Find, window, cx| {
+                        weak.update(cx, |shell, cx| shell.focus_pdf_find(window, cx))
+                            .ok();
+                    })
+                    .detach();
                 let target = document.clone();
                 let document_to_crash = document.clone();
                 let deck = slides.clone();
                 let cells = sheet.clone();
+                let pages = pdf.clone();
                 cx.subscribe(&shell, move |_, command: &ed_ui::SheetCommand, cx| {
                     sheet.update(cx, |s, cx| s.command(command.clone(), cx));
                 })
@@ -419,6 +444,9 @@ fn run_shell(doc: Doc, options: Options) {
                             if let ed_ui::ShellEvent::Word(command) = event {
                                 target.update(cx, |d, cx| d.word_command(*command, window, cx));
                                 window.focus(&target.read(cx).focus_handle(cx), cx);
+                            }
+                            if let ed_ui::ShellEvent::Pdf(command) = event {
+                                pages.update(cx, |p, cx| p.command(command.clone(), cx));
                             }
                             if let ed_ui::ShellEvent::Slides(command) = event {
                                 deck.update(cx, |d, cx| d.command(command.clone(), window, cx));
@@ -447,6 +475,7 @@ fn run_shell(doc: Doc, options: Options) {
                         sheet_view.clone(),
                         document.clone(),
                         slides.clone(),
+                        pdf.clone(),
                         setup,
                         window,
                         cx,
@@ -459,6 +488,7 @@ fn run_shell(doc: Doc, options: Options) {
                         sheet_view,
                         document.clone(),
                         slides.clone(),
+                        pdf.clone(),
                         assistant,
                         file_setup,
                         window,
@@ -471,11 +501,12 @@ fn run_shell(doc: Doc, options: Options) {
                         .update(cx, |files, cx| files.should_close(window, cx))
                         .unwrap_or(true)
                 });
-                if let Some(path) = open {
-                    files.update(cx, |files, cx| {
-                        files.command(ed_ui::FileCommand::OpenPath(path), window, cx)
-                    });
+                if pdf_times {
+                    pdf.update(cx, |pdf, _| pdf.measure());
                 }
+                files.update(cx, |files, cx| {
+                    files.start(open, kind.is_none(), window, cx)
+                });
                 shell.update(cx, |shell, _| shell.keep(files.into()));
                 if let Some(text) = &ask {
                     let chat = shell.read(cx).chat();
@@ -483,7 +514,7 @@ fn run_shell(doc: Doc, options: Options) {
                 }
                 if ai_settings {
                     let chat = shell.read(cx).chat();
-                    chat.update(cx, |chat, cx| chat.open_settings(window, cx));
+                    chat.update(cx, |chat, cx| chat.open_settings(cx));
                 }
                 if let Some(crash @ (Crash::Open | Crash::Edited)) = crash {
                     crash_on_purpose(crash, document_to_crash, cx);

@@ -9,8 +9,9 @@ use std::thread;
 use ed_ai_client::{ApiKey, Config, Error, ModelInfo, Usage, list_models};
 use ed_ai_tools::{
     Proposal, Request, Session, SessionEvent, SessionSummary, SlidesRequest, WordRequest,
-    describe_call, describe_slides_call, describe_word_call,
+    PdfRequest, describe_call, describe_pdf_call, describe_slides_call, describe_word_call,
 };
+use super::pdf::PdfPages;
 use ed_model::doc::Doc;
 use ed_model::sheet::Workbook;
 use ed_model::slides::Presentation;
@@ -33,6 +34,11 @@ pub enum Job {
         pres: Box<Presentation>,
         request: SlidesRequest,
     },
+    Pdf {
+        session: Session,
+        pages: PdfPages,
+        request: PdfRequest,
+    },
 }
 
 /// How a request ended.
@@ -47,6 +53,8 @@ pub enum Suggested {
     Sheet(Suggestions<Workbook>),
     Word(Suggestions<Doc>),
     Slides(Suggestions<Presentation>),
+    /// PDF files are only read.
+    Nothing,
 }
 
 pub enum RunEvent {
@@ -162,6 +170,19 @@ fn run(job: Job, config: &Config, key: &ApiKey, tx: &Sender<RunEvent>, cancel: &
             Done {
                 session,
                 suggestions: Suggested::Slides(list),
+                result,
+            }
+        }
+        Job::Pdf {
+            mut session,
+            pages,
+            request,
+        } => {
+            let mut on_event = forward(describe_pdf_call);
+            let result = session.run_pdf(config, key, &pages, &request, &mut on_event, cancel);
+            Done {
+                session,
+                suggestions: Suggested::Nothing,
                 result,
             }
         }

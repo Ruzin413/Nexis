@@ -1,25 +1,17 @@
 //! AI chat panel, laid out like the one in Visual Studio Code.
 //!
 //! The panel only shows what the app gives it ([`ChatState`],
-//! [`SettingsState`], [`HistoryRow`]) and reports what the user does as
-//! [`ChatEvent`]s; the conversation itself lives in the app.
+//! [`HistoryRow`]) and reports what the user does as [`ChatEvent`]s; the conversation itself lives in the app.
 
 use gpui::{
     App, ClickEvent, Context, Div, Entity, EventEmitter, FocusHandle, Focusable, FontWeight,
-    MouseButton, ScrollHandle, SharedString, Stateful, Window, div, prelude::*, px, rgb,
+    ScrollHandle, SharedString, Stateful, Window, div, prelude::*, px,
 };
 
+use crate::controls::{icon_button, muted, small_button};
 use crate::icons::icon;
 use crate::prompt::{Prompt, Submitted};
-use crate::theme;
-
-const ACCEPTED: u32 = 0x107c41;
-const ERROR: u32 = 0xc42b1c;
-/// The colour of proposed values, as in the grid.
-const PROPOSED: u32 = 0x6929c4;
-const NOTICE: u32 = 0xfff4ce;
-/// Most models listed at once; the search box narrows the rest.
-const MAX_MODEL_ROWS: usize = 150;
+use crate::theme::{self, rgb};
 
 /// One item in the conversation, oldest first.
 #[derive(Clone, Debug, PartialEq)]
@@ -107,102 +99,6 @@ pub struct SwitchRow {
     pub current: bool,
 }
 
-#[derive(Clone, Debug, Default, PartialEq)]
-pub enum KeyState {
-    #[default]
-    Missing,
-    Saved,
-    /// The service takes no key.
-    NotUsed,
-    /// The credential store failed; the message says how.
-    Failed(SharedString),
-}
-
-/// How a service stands, as the settings list shows it.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub enum ServiceState {
-    #[default]
-    Unchecked,
-    Checking,
-    Ready,
-    NeedsKey,
-    /// A service on this PC that does not answer.
-    NotRunning,
-    Problem(SharedString),
-}
-
-/// One service in the settings list.
-#[derive(Clone, Debug, PartialEq)]
-pub struct ServiceRow {
-    pub id: SharedString,
-    pub name: SharedString,
-    pub state: ServiceState,
-    /// Chat requests go here.
-    pub in_use: bool,
-}
-
-/// The result of "Test connection".
-#[derive(Clone, Debug, Default, PartialEq)]
-pub enum TestState {
-    #[default]
-    Idle,
-    Testing,
-    Passed(SharedString),
-    Failed(SharedString),
-}
-
-/// The service opened in the settings list.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct ServiceDetail {
-    pub id: SharedString,
-    pub name: SharedString,
-    pub address: SharedString,
-    /// Added by the user: name and address can be edited, and it removed.
-    pub custom: bool,
-    pub key: KeyState,
-    /// The service works without a key; one is sent if saved.
-    pub key_optional: bool,
-    /// Such as ("Get a key", url) or ("Download Ollama", url).
-    pub link: Option<(SharedString, SharedString)>,
-    pub test: TestState,
-    pub models: Models,
-    pub selected: Option<SharedString>,
-    /// Where document text goes with this service, in one sentence.
-    pub privacy: SharedString,
-}
-
-#[derive(Clone, Debug, Default, PartialEq)]
-pub enum Models {
-    #[default]
-    NotLoaded,
-    Loading,
-    Failed(SharedString),
-    Loaded(Vec<ModelRow>),
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct ModelRow {
-    pub id: SharedString,
-    pub name: SharedString,
-    /// Such as "$2.50 in, $10 out per million tokens"; empty when unknown.
-    pub price: SharedString,
-    pub free: bool,
-    /// Whether the model can use tools, when the service says.
-    pub tools: Option<bool>,
-}
-
-/// What the settings view shows.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct SettingsState {
-    /// Why the view was opened, such as a message that needs a key.
-    pub notice: Option<SharedString>,
-    pub services: Vec<ServiceRow>,
-    /// The service whose details are shown.
-    pub open: Option<ServiceDetail>,
-    /// Settings could not be saved or read.
-    pub problem: Option<SharedString>,
-}
-
 /// A saved chat in the history list.
 #[derive(Clone, Debug, PartialEq)]
 pub struct HistoryRow {
@@ -213,38 +109,15 @@ pub struct HistoryRow {
     pub current: bool,
 }
 
-/// What the user did in the panel. Not `Debug`: keys are secret.
+/// What the user did in the panel.
 pub enum ChatEvent {
     Send(String),
     Stop,
     Retry,
     NewChat,
     Close,
+    /// Show the AI part of the settings.
     OpenSettings,
-    /// Show this service's details in settings.
-    OpenService(String),
-    SaveKey {
-        service: String,
-        key: String,
-    },
-    RemoveKey(String),
-    ChooseModel {
-        service: String,
-        model: String,
-    },
-    /// List the service's models, saying what is wrong if that fails.
-    TestService(String),
-    AddService {
-        name: String,
-        address: String,
-        key: Option<String>,
-    },
-    EditService {
-        id: String,
-        name: String,
-        address: String,
-    },
-    RemoveService(String),
     /// Use this service, with the model chosen for it.
     Switch(String),
     OpenHistory,
@@ -261,34 +134,16 @@ pub enum ChatEvent {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Mode {
     Chat,
-    Settings,
     History,
 }
 
 pub struct Chat {
     prompt: Entity<Prompt>,
-    key: Entity<Prompt>,
-    search: Entity<Prompt>,
-    /// A custom service's name and address, being added or edited.
-    name: Entity<Prompt>,
-    address: Entity<Prompt>,
-    /// The key of a service being added.
-    new_key: Entity<Prompt>,
-    /// The form to add a service is open.
-    adding: bool,
-    /// Name and address of a service whose key is being read from
-    /// `new_key`.
-    pending_add: Option<(String, String)>,
-    /// The service whose name and address the edit fields hold.
-    editing: Option<SharedString>,
     /// The model label's menu is open.
     switching: bool,
     mode: Mode,
     state: ChatState,
-    settings: SettingsState,
     history: Vec<HistoryRow>,
-    /// The key field is open although a key is saved.
-    replacing: bool,
     /// Shown as the attached context, such as `Document1`.
     document: SharedString,
     /// The AI can suggest changes to this document.
@@ -301,10 +156,7 @@ impl EventEmitter<ChatEvent> for Chat {}
 
 impl Focusable for Chat {
     fn focus_handle(&self, cx: &App) -> FocusHandle {
-        match self.mode {
-            Mode::Settings if self.key_field_open() => self.key.focus_handle(cx),
-            _ => self.prompt.focus_handle(cx),
-        }
+        self.prompt.focus_handle(cx)
     }
 }
 
@@ -316,48 +168,12 @@ impl Chat {
         })
         .detach();
         cx.observe(&prompt, |_, _, cx| cx.notify()).detach();
-        let key = cx.new(|cx| Prompt::masked("Paste the API key", cx));
-        cx.subscribe(&key, |this, _, Submitted(text), cx| {
-            this.replacing = false;
-            if let Some(open) = &this.settings.open {
-                cx.emit(ChatEvent::SaveKey {
-                    service: open.id.to_string(),
-                    key: text.clone(),
-                });
-            }
-        })
-        .detach();
-        cx.observe(&key, |_, _, cx| cx.notify()).detach();
-        let search = cx.new(|cx| Prompt::search("Search models", cx));
-        cx.observe(&search, |_, _, cx| cx.notify()).detach();
-        let name = cx.new(|cx| Prompt::search("Name, such as Office server", cx));
-        cx.observe(&name, |_, _, cx| cx.notify()).detach();
-        let address = cx.new(|cx| Prompt::search("https://ai.example.com/v1", cx));
-        cx.observe(&address, |_, _, cx| cx.notify()).detach();
-        let new_key = cx.new(|cx| Prompt::masked("API key, if it needs one", cx));
-        cx.subscribe(&new_key, |this, _, Submitted(text), cx| {
-            if let Some((name, address)) = this.pending_add.take() {
-                this.finish_add(name, address, Some(text.clone()), cx);
-            }
-        })
-        .detach();
-        cx.observe(&new_key, |_, _, cx| cx.notify()).detach();
         Self {
             prompt,
-            key,
-            search,
-            name,
-            address,
-            new_key,
-            adding: false,
-            pending_add: None,
-            editing: None,
             switching: false,
             mode: Mode::Chat,
             state: ChatState::default(),
-            settings: SettingsState::default(),
             history: Vec::new(),
-            replacing: false,
             document: "".into(),
             can_edit: false,
             suggestions: [""; 3],
@@ -401,50 +217,9 @@ impl Chat {
         }
     }
 
-    pub fn set_settings(&mut self, settings: SettingsState, cx: &mut Context<Self>) {
-        if self.settings != settings {
-            let key = |s: &SettingsState| s.open.as_ref().map(|o| (o.id.clone(), o.key.clone()));
-            if key(&settings) != key(&self.settings) {
-                self.replacing = false;
-            }
-            let open = settings.open.as_ref().filter(|o| o.custom);
-            let editing = open.map(|o| o.id.clone());
-            if editing != self.editing {
-                if let Some(open) = open {
-                    let (name, address) = (open.name.clone(), open.address.clone());
-                    self.name.update(cx, |p, cx| p.set_text(&name, cx));
-                    self.address.update(cx, |p, cx| p.set_text(&address, cx));
-                }
-                self.editing = editing;
-            }
-            self.settings = settings;
-            cx.notify();
-        }
-    }
-
     pub fn set_history(&mut self, rows: Vec<HistoryRow>, cx: &mut Context<Self>) {
         self.history = rows;
         cx.notify();
-    }
-
-    pub fn show_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.mode = Mode::Settings;
-        if self.key_field_open() {
-            window.focus(&self.key.focus_handle(cx), cx);
-        }
-        cx.notify();
-    }
-
-    pub fn in_settings(&self) -> bool {
-        self.mode == Mode::Settings
-    }
-
-    /// Back to the conversation, leaving the keyboard where it is.
-    pub fn leave_settings(&mut self, cx: &mut Context<Self>) {
-        if self.in_settings() {
-            self.mode = Mode::Chat;
-            cx.notify();
-        }
     }
 
     pub fn show_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -463,53 +238,6 @@ impl Chat {
         self.document = name.into();
         self.suggestions = suggestions;
         self.can_edit = can_edit;
-        cx.notify();
-    }
-
-    fn key_field_open(&self) -> bool {
-        match &self.settings.open {
-            Some(open) => match open.key {
-                KeyState::Saved => self.replacing,
-                KeyState::NotUsed => false,
-                _ => true,
-            },
-            None => false,
-        }
-    }
-
-    /// The add form's Add button.
-    fn add_service(&mut self, cx: &mut Context<Self>) {
-        let name = self.name.read(cx).text().trim().to_owned();
-        let address = self.address.read(cx).text().trim().to_owned();
-        if self.new_key.read(cx).is_empty() {
-            self.finish_add(name, address, None, cx);
-        } else {
-            // A masked box gives its text only by submitting it.
-            self.pending_add = Some((name, address));
-            self.new_key.update(cx, |p, cx| p.submit(cx));
-        }
-    }
-
-    fn finish_add(
-        &mut self,
-        name: String,
-        address: String,
-        key: Option<String>,
-        cx: &mut Context<Self>,
-    ) {
-        self.adding = false;
-        self.editing = None;
-        cx.emit(ChatEvent::AddService { name, address, key });
-        cx.notify();
-    }
-
-    fn open_add_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.adding = true;
-        self.editing = None;
-        self.name.update(cx, |p, cx| p.set_text("", cx));
-        self.address.update(cx, |p, cx| p.set_text("", cx));
-        self.new_key.update(cx, |p, cx| p.set_text("", cx));
-        window.focus(&self.name.focus_handle(cx), cx);
         cx.notify();
     }
 
@@ -585,8 +313,8 @@ impl Chat {
                     .p_2()
                     .rounded_md()
                     .border_1()
-                    .border_color(rgb(ERROR))
-                    .text_color(rgb(ERROR))
+                    .border_color(rgb(theme::BAD))
+                    .text_color(rgb(theme::BAD))
                     .child(text.clone())
                     .when(last && self.state.can_retry && !self.state.running, |d| {
                         d.child(
@@ -605,14 +333,15 @@ impl Chat {
                 .p_2()
                 .rounded_md()
                 .border_1()
-                .border_color(rgb(ERROR))
-                .text_color(rgb(ERROR))
+                .border_color(rgb(theme::BAD))
+                .text_color(rgb(theme::BAD))
                 .child(text.clone())
-                .child(div().flex().child(
-                    small_button(("pick-model", index), "Choose another model", true).on_click(
-                        cx.listener(|this, _, window, cx| this.open_settings(window, cx)),
+                .child(
+                    div().flex().child(
+                        small_button(("pick-model", index), "Choose another model", true)
+                            .on_click(cx.listener(|this, _, _, cx| this.open_settings(cx))),
                     ),
-                )),
+                ),
             Entry::Card(card) => self.card(card, cx),
         }
     }
@@ -646,7 +375,7 @@ impl Chat {
                         .flex_1()
                         .min_w_0()
                         .truncate()
-                        .text_color(rgb(PROPOSED))
+                        .text_color(rgb(theme::PROPOSED))
                         .child(row.new.clone()),
                 )
         });
@@ -679,8 +408,8 @@ impl Chat {
                 .items_center()
                 .gap_1()
                 .text_size(px(12.))
-                .text_color(rgb(ACCEPTED))
-                .child(icon("check", 12., ACCEPTED))
+                .text_color(rgb(theme::GOOD))
+                .child(icon("check", 12., theme::GOOD))
                 .child("Accepted"),
             CardState::Rejected => div()
                 .text_size(px(12.))
@@ -705,10 +434,10 @@ impl Chat {
                 .p_2()
                 .rounded_md()
                 .border_1()
-                .border_color(rgb(if open { PROPOSED } else { theme::BORDER }))
+                .border_color(rgb(if open { theme::PROPOSED } else { theme::BORDER }))
                 .bg(rgb(theme::SURFACE))
                 .cursor_pointer()
-                .hover(|s| s.bg(rgb(0xfbf8ff)))
+                .hover(|s| s.bg(rgb(theme::PROPOSED_FILL)))
                 .on_click(cx.listener(move |_, _, _, cx| cx.emit(ChatEvent::ShowCard(id))))
                 .child(
                     div()
@@ -716,7 +445,7 @@ impl Chat {
                         .items_center()
                         .gap_2()
                         .font_weight(FontWeight::SEMIBOLD)
-                        .child(icon("table", 14., PROPOSED))
+                        .child(icon("table", 14., theme::PROPOSED))
                         .child(card.title.clone()),
                 )
                 .children(rows)
@@ -735,7 +464,7 @@ impl Chat {
                             .text_color(rgb(if card.state == CardState::Outdated {
                                 theme::MUTED
                             } else {
-                                ERROR
+                                theme::BAD
                             }))
                             .child(message),
                     )
@@ -895,7 +624,7 @@ impl Chat {
                     "send-horizontal",
                     16.,
                     if can_send {
-                        theme::SURFACE
+                        theme::ON_FOCUS
                     } else {
                         theme::MUTED
                     },
@@ -920,9 +649,9 @@ impl Chat {
                     }),
             )
             .child(icon("chevron-down", 12., theme::MUTED))
-            .on_click(cx.listener(|this, _, window, cx| {
+            .on_click(cx.listener(|this, _, _, cx| {
                 if this.state.switch.is_empty() {
-                    this.open_settings(window, cx);
+                    this.open_settings(cx);
                 } else {
                     this.switching = !this.switching;
                     cx.notify();
@@ -996,475 +725,15 @@ impl Chat {
                     false,
                 )
                 .text_color(rgb(theme::MUTED))
-                .on_click(cx.listener(|this, _, window, cx| this.open_settings(window, cx))),
+                .on_click(cx.listener(|this, _, _, cx| this.open_settings(cx))),
             )
     }
 
-    /// Opens settings as the gear button does.
-    pub fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Asks for the AI settings, as the gear button does.
+    pub fn open_settings(&mut self, cx: &mut Context<Self>) {
         self.switching = false;
-        self.show_settings(window, cx);
         cx.emit(ChatEvent::OpenSettings);
-    }
-
-    fn settings_view(&self, cx: &mut Context<Self>) -> Stateful<Div> {
-        let s = &self.settings;
-        div()
-            .id("settings")
-            .flex_1()
-            .min_h_0()
-            .overflow_y_scroll()
-            .px_4()
-            .py_3()
-            .flex()
-            .flex_col()
-            .gap_3()
-            .when_some(s.notice.clone(), |d, notice| {
-                d.child(
-                    div()
-                        .p_2()
-                        .rounded_md()
-                        .bg(rgb(NOTICE))
-                        .border_1()
-                        .border_color(rgb(theme::WARN_BORDER))
-                        .child(notice),
-                )
-            })
-            .when_some(s.problem.clone(), |d, problem| {
-                d.child(div().text_color(rgb(ERROR)).child(problem))
-            })
-            .child(heading("AI service"))
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_0p5()
-                    .children(s.services.iter().enumerate().map(|(i, row)| {
-                        let open = s.open.as_ref().is_some_and(|o| o.id == row.id);
-                        self.service_row(i, row, open, cx)
-                    })),
-            )
-            .when_some(s.open.as_ref().filter(|_| !self.adding), |d, open| {
-                d.child(self.service_detail(open, cx))
-            })
-            .child(if self.adding {
-                self.add_form(cx)
-            } else {
-                div().flex().child(
-                    small_button("add-service", "Add a service", false)
-                        .child(icon("plus", 12., theme::TEXT))
-                        .on_click(
-                            cx.listener(|this, _, window, cx| this.open_add_form(window, cx)),
-                        ),
-                )
-            })
-    }
-
-    fn service_row(
-        &self,
-        i: usize,
-        row: &ServiceRow,
-        open: bool,
-        cx: &mut Context<Self>,
-    ) -> Stateful<Div> {
-        let (state, color) = match &row.state {
-            ServiceState::Unchecked => (SharedString::from(""), theme::MUTED),
-            ServiceState::Checking => ("Checking\u{2026}".into(), theme::MUTED),
-            ServiceState::Ready => ("Ready".into(), ACCEPTED),
-            ServiceState::NeedsKey => ("Needs a key".into(), theme::MUTED),
-            ServiceState::NotRunning => ("Not running".into(), ERROR),
-            ServiceState::Problem(_) => ("Problem".into(), ERROR),
-        };
-        let id = row.id.to_string();
-        div()
-            .id(("service", i))
-            .flex()
-            .items_center()
-            .gap_2()
-            .px_2()
-            .py_1()
-            .rounded_md()
-            .cursor_pointer()
-            .when(open, |d| d.bg(rgb(0xe5f1fb)))
-            .hover(|s| s.bg(rgb(theme::HOVER)))
-            .on_click(cx.listener(move |this, _, _, cx| {
-                this.adding = false;
-                this.replacing = false;
-                cx.emit(ChatEvent::OpenService(id.clone()));
-            }))
-            .child(div().flex_1().min_w_0().truncate().child(row.name.clone()))
-            .when(row.in_use, |d| {
-                d.child(
-                    div()
-                        .flex_none()
-                        .px_1()
-                        .rounded_sm()
-                        .bg(rgb(0xe5f1fb))
-                        .text_size(px(11.))
-                        .text_color(rgb(theme::FOCUS))
-                        .child("In use"),
-                )
-            })
-            .child(
-                div()
-                    .flex_none()
-                    .text_size(px(11.))
-                    .text_color(rgb(color))
-                    .child(state),
-            )
-    }
-
-    fn key_section(&self, open: &ServiceDetail, cx: &mut Context<Self>) -> Div {
-        let key_field =
-            div()
-                .flex()
-                .items_center()
-                .gap_2()
-                .child(field(self.key.clone()))
-                .child(small_button("save-key", "Save", true).on_click(
-                    cx.listener(|this, _, _, cx| this.key.update(cx, |k, cx| k.submit(cx))),
-                ))
-                .when(self.replacing, |d| {
-                    d.child(
-                        small_button("cancel-key", "Cancel", false).on_click(cx.listener(
-                            |this, _, window, cx| {
-                                this.replacing = false;
-                                this.key.update(cx, |k, cx| k.set_text("", cx));
-                                window.focus(&this.prompt.focus_handle(cx), cx);
-                                cx.notify();
-                            },
-                        )),
-                    )
-                });
-        let service = open.id.to_string();
-        let state = match &open.key {
-            KeyState::Saved if !self.replacing => div()
-                .flex()
-                .items_center()
-                .gap_2()
-                .child(
-                    div()
-                        .flex()
-                        .flex_1()
-                        .items_center()
-                        .gap_1()
-                        .text_color(rgb(ACCEPTED))
-                        .child(icon("check", 14., ACCEPTED))
-                        .child("Saved"),
-                )
-                .child(
-                    small_button("replace-key", "Replace", false).on_click(cx.listener(
-                        |this, _, window, cx| {
-                            this.replacing = true;
-                            window.focus(&this.key.focus_handle(cx), cx);
-                            cx.notify();
-                        },
-                    )),
-                )
-                .child(small_button("remove-key", "Remove", false).on_click(
-                    cx.listener(move |_, _, _, cx| cx.emit(ChatEvent::RemoveKey(service.clone()))),
-                )),
-            KeyState::Failed(message) => div()
-                .flex()
-                .flex_col()
-                .gap_1()
-                .child(key_field)
-                .child(div().text_color(rgb(ERROR)).child(message.clone())),
-            _ => key_field,
-        };
-        div()
-            .flex()
-            .flex_col()
-            .gap_1()
-            .child(label(if open.key_optional {
-                "API key (optional)"
-            } else {
-                "API key"
-            }))
-            .child(state)
-            .child(muted(
-                "Kept in the Windows Credential Manager, sent only to this service's address, and never shown again.",
-            ))
-    }
-
-    fn service_detail(&self, open: &ServiceDetail, cx: &mut Context<Self>) -> Div {
-        let query = self.search.read(cx).text().trim().to_lowercase();
-        let service = open.id.to_string();
-        let models = match &open.models {
-            Models::NotLoaded => muted("Test the connection to list the models."),
-            Models::Loading => muted("Loading models\u{2026}"),
-            Models::Failed(_) => div(),
-            Models::Loaded(rows) => {
-                let matching: Vec<&ModelRow> = rows
-                    .iter()
-                    .filter(|m| {
-                        query.is_empty()
-                            || m.name.to_lowercase().contains(&query)
-                            || m.id.to_lowercase().contains(&query)
-                    })
-                    .collect();
-                let shown = matching.len().min(MAX_MODEL_ROWS);
-                let unknown_tools = rows.iter().any(|m| m.tools.is_none());
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_0p5()
-                    .when(unknown_tools, |d| {
-                        d.child(muted(
-                            "This service does not say which models can use tools. You can pick any model; one that cannot use tools can answer questions but not edit files.",
-                        ))
-                    })
-                    .when(rows.is_empty(), |d| {
-                        d.child(muted("The service lists no models."))
-                    })
-                    .when(matching.is_empty() && !rows.is_empty(), |d| {
-                        d.child(muted("No model matches."))
-                    })
-                    .children(
-                        matching[..shown]
-                            .iter()
-                            .enumerate()
-                            .map(|(i, m)| self.model_row(i, &service, m, cx))
-                            .collect::<Vec<_>>(),
-                    )
-                    .when(matching.len() > shown, |d| {
-                        d.child(muted(format!(
-                            "{} more. Type to narrow the list.",
-                            matching.len() - shown
-                        )))
-                    })
-            }
-        };
-        let test_service = open.id.to_string();
-        let test = div()
-            .flex()
-            .flex_col()
-            .gap_1()
-            .child(div().flex().child(
-                small_button("test-service", "Test connection", false).on_click(cx.listener(
-                    move |_, _, _, cx| cx.emit(ChatEvent::TestService(test_service.clone())),
-                )),
-            ))
-            .child(match &open.test {
-                TestState::Idle => div(),
-                TestState::Testing => muted("Connecting\u{2026}"),
-                TestState::Passed(text) => div()
-                    .flex()
-                    .items_center()
-                    .gap_1()
-                    .text_size(px(12.))
-                    .text_color(rgb(ACCEPTED))
-                    .child(icon("check", 12., ACCEPTED))
-                    .child(text.clone()),
-                TestState::Failed(text) => div()
-                    .text_size(px(12.))
-                    .text_color(rgb(ERROR))
-                    .child(text.clone()),
-            });
-        div()
-            .flex()
-            .flex_col()
-            .gap_3()
-            .pt_3()
-            .border_t_1()
-            .border_color(rgb(theme::BORDER))
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .child(heading_text(open.name.clone()))
-                    .when(!open.custom, |d| d.child(muted(open.address.clone()))),
-            )
-            .when(open.custom, |d| d.child(self.edit_form(open, cx)))
-            .when(open.key != KeyState::NotUsed, |d| {
-                d.child(self.key_section(open, cx))
-            })
-            .when_some(open.link.clone(), |d, (text, url)| {
-                d.child(
-                    div().flex().child(
-                        div()
-                            .id("service-link")
-                            .flex()
-                            .items_center()
-                            .gap_1()
-                            .text_size(px(12.))
-                            .text_color(rgb(theme::FOCUS))
-                            .cursor_pointer()
-                            .hover(|s| s.underline())
-                            .child(text)
-                            .child(icon("external-link", 12., theme::FOCUS))
-                            .on_click(move |_, _, cx| cx.open_url(&url)),
-                    ),
-                )
-            })
-            .child(test)
-            .child(label("Model"))
-            .child(
-                div()
-                    .px_2()
-                    .py_1()
-                    .rounded_md()
-                    .border_1()
-                    .border_color(rgb(theme::BORDER))
-                    .bg(rgb(theme::SURFACE))
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .child(icon("search", 14., theme::MUTED))
-                    .child(div().flex_1().min_w_0().child(self.search.clone())),
-            )
-            .child(models)
-            .child(muted(open.privacy.clone()))
-    }
-
-    /// Name and address of a custom service, and removing it.
-    fn edit_form(&self, open: &ServiceDetail, cx: &mut Context<Self>) -> Div {
-        let id = open.id.to_string();
-        let remove_id = id.clone();
-        div()
-            .flex()
-            .flex_col()
-            .gap_1()
-            .child(label("Name"))
-            .child(field(self.name.clone()))
-            .child(label("Address"))
-            .child(field(self.address.clone()))
-            .child(muted(
-                "The address of a server that speaks the OpenAI chat completions format, such as https://ai.example.com/v1. Plain http:// only for this PC.",
-            ))
-            .child(
-                div()
-                    .flex()
-                    .gap_2()
-                    .pt_1()
-                    .child(small_button("save-service", "Save changes", true).on_click(
-                        cx.listener(move |this, _, _, cx| {
-                            cx.emit(ChatEvent::EditService {
-                                id: id.clone(),
-                                name: this.name.read(cx).text().trim().to_owned(),
-                                address: this.address.read(cx).text().trim().to_owned(),
-                            })
-                        }),
-                    ))
-                    .child(
-                        small_button("remove-service", "Remove service", false).on_click(
-                            cx.listener(move |_, _, _, cx| {
-                                cx.emit(ChatEvent::RemoveService(remove_id.clone()))
-                            }),
-                        ),
-                    ),
-            )
-    }
-
-    fn add_form(&self, cx: &mut Context<Self>) -> Div {
-        div()
-            .flex()
-            .flex_col()
-            .gap_1()
-            .p_2()
-            .rounded_md()
-            .border_1()
-            .border_color(rgb(theme::BORDER))
-            .bg(rgb(theme::SURFACE))
-            .child(heading("Add a service"))
-            .child(muted(
-                "Any server that speaks the OpenAI chat completions format.",
-            ))
-            .child(label("Name"))
-            .child(field(self.name.clone()))
-            .child(label("Address"))
-            .child(field(self.address.clone()))
-            .child(label("API key (optional)"))
-            .child(field(self.new_key.clone()))
-            .child(
-                div()
-                    .flex()
-                    .gap_2()
-                    .pt_1()
-                    .child(
-                        small_button("add-confirm", "Add", true)
-                            .on_click(cx.listener(|this, _, _, cx| this.add_service(cx))),
-                    )
-                    .child(
-                        small_button("add-cancel", "Cancel", false).on_click(cx.listener(
-                            |this, _, _, cx| {
-                                this.adding = false;
-                                this.editing = None;
-                                this.new_key.update(cx, |p, cx| p.set_text("", cx));
-                                cx.notify();
-                            },
-                        )),
-                    ),
-            )
-    }
-
-    fn model_row(
-        &self,
-        i: usize,
-        service: &str,
-        m: &ModelRow,
-        cx: &mut Context<Self>,
-    ) -> Stateful<Div> {
-        let chosen = self
-            .settings
-            .open
-            .as_ref()
-            .is_some_and(|o| o.selected.as_ref() == Some(&m.id));
-        let id = m.id.to_string();
-        let service = service.to_owned();
-        div()
-            .id(("model-row", i))
-            .flex()
-            .items_center()
-            .gap_2()
-            .px_2()
-            .py_1()
-            .rounded_md()
-            .cursor_pointer()
-            .when(chosen, |d| {
-                d.bg(rgb(0xe5f1fb))
-                    .border_1()
-                    .border_color(rgb(theme::FOCUS))
-            })
-            .hover(|s| s.bg(rgb(theme::HOVER)))
-            .on_click(cx.listener(move |_, _, _, cx| {
-                cx.emit(ChatEvent::ChooseModel {
-                    service: service.clone(),
-                    model: id.clone(),
-                })
-            }))
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .flex_1()
-                    .min_w_0()
-                    .child(div().truncate().child(m.name.clone()))
-                    .child(
-                        div()
-                            .truncate()
-                            .text_size(px(11.))
-                            .text_color(rgb(theme::MUTED))
-                            .child(if m.price.is_empty() {
-                                m.id.clone()
-                            } else {
-                                format!("{} \u{b7} {}", m.id, m.price).into()
-                            }),
-                    ),
-            )
-            .when(m.free, |d| {
-                d.child(
-                    div()
-                        .flex_none()
-                        .px_1()
-                        .rounded_sm()
-                        .bg(rgb(0xdff6dd))
-                        .text_size(px(11.))
-                        .text_color(rgb(ACCEPTED))
-                        .child("Free"),
-                )
-            })
-            .when(chosen, |d| d.child(icon("check", 14., theme::FOCUS)))
+        cx.notify();
     }
 
     fn history_view(&self, cx: &mut Context<Self>) -> Stateful<Div> {
@@ -1492,7 +761,7 @@ impl Chat {
                     .py_1()
                     .rounded_md()
                     .cursor_pointer()
-                    .when(row.current, |d| d.bg(rgb(0xe5f1fb)))
+                    .when(row.current, |d| d.bg(rgb(theme::SELECTED)))
                     .hover(|s| s.bg(rgb(theme::HOVER)))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.show_chat(window, cx);
@@ -1513,7 +782,7 @@ impl Chat {
                             ),
                     )
                     .child(
-                        header_button(("delete-chat", row.id as u64), "trash-2").on_click(
+                        icon_button(("delete-chat", row.id as u64), "trash-2").on_click(
                             cx.listener(move |_, _, _, cx| {
                                 cx.stop_propagation();
                                 cx.emit(ChatEvent::DeleteChat(id));
@@ -1536,98 +805,15 @@ fn author(name: &'static str, image: &str) -> Div {
     )
 }
 
-fn heading(text: &'static str) -> Div {
-    heading_text(text.into())
-}
-
-fn heading_text(text: SharedString) -> Div {
-    div().font_weight(FontWeight::SEMIBOLD).child(text)
-}
-
-/// A small label above a field.
-fn label(text: &'static str) -> Div {
-    div()
-        .text_size(px(12.))
-        .font_weight(FontWeight::SEMIBOLD)
-        .child(text)
-}
-
-/// A one-line text box.
-fn field(prompt: Entity<Prompt>) -> Div {
-    div()
-        .flex_1()
-        .min_w_0()
-        .px_2()
-        .py_1()
-        .rounded_md()
-        .border_1()
-        .border_color(rgb(theme::BORDER))
-        .bg(rgb(theme::SURFACE))
-        .child(prompt)
-}
-
-fn muted(text: impl Into<SharedString>) -> Div {
-    div()
-        .text_size(px(12.))
-        .text_color(rgb(theme::MUTED))
-        .child(text.into())
-}
-
-fn small_button(
-    id: impl Into<gpui::ElementId>,
-    label: &'static str,
-    primary: bool,
-) -> Stateful<Div> {
-    div()
-        .id(id)
-        .flex()
-        .flex_none()
-        .items_center()
-        .gap_1()
-        .px_2()
-        .py_0p5()
-        .rounded_md()
-        .border_1()
-        .text_size(px(12.))
-        .cursor_pointer()
-        .map(|d| {
-            if primary {
-                d.bg(rgb(theme::FOCUS))
-                    .border_color(rgb(theme::FOCUS))
-                    .text_color(rgb(theme::SURFACE))
-                    .hover(|s| s.opacity(0.9))
-            } else {
-                d.bg(rgb(theme::SURFACE))
-                    .border_color(rgb(theme::BORDER))
-                    .text_color(rgb(theme::TEXT))
-                    .hover(|s| s.bg(rgb(theme::HOVER)))
-            }
-        })
-        // Buttons leave the keyboard focus where it was.
-        .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
-        .child(label)
-}
-
-fn header_button(id: impl Into<gpui::ElementId>, name: &str) -> Stateful<Div> {
-    div()
-        .id(id)
-        .p_1()
-        .rounded_md()
-        .cursor_pointer()
-        .hover(|s| s.bg(rgb(theme::HOVER)))
-        .child(icon(name, 16., theme::TEXT))
-}
-
 impl Render for Chat {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let title = match self.mode {
             Mode::Chat => "CHAT",
-            Mode::Settings => "SETTINGS",
             Mode::History => "HISTORY",
         };
-        let back = header_button("back", "arrow-left")
+        let back = icon_button("back", "arrow-left")
             .on_click(cx.listener(|this, _, window, cx| this.show_chat(window, cx)));
-        let history = header_button("history", "history").on_click(cx.listener(
+        let history = icon_button("history", "history").on_click(cx.listener(
             |this, _: &ClickEvent, _, cx| {
                 this.mode = Mode::History;
                 cx.emit(ChatEvent::OpenHistory);
@@ -1635,13 +821,13 @@ impl Render for Chat {
             },
         ));
         let new_chat =
-            header_button("new-chat", "plus").on_click(cx.listener(|this, _, window, cx| {
+            icon_button("new-chat", "plus").on_click(cx.listener(|this, _, window, cx| {
                 this.new_chat(cx);
                 window.focus(&this.prompt.focus_handle(cx), cx);
             }));
-        let settings = header_button("settings", "settings")
-            .on_click(cx.listener(|this, _, window, cx| this.open_settings(window, cx)));
-        let close = header_button("close-chat", "x")
+        let settings = icon_button("settings", "settings")
+            .on_click(cx.listener(|this, _, _, cx| this.open_settings(cx)));
+        let close = icon_button("close-chat", "x")
             .on_click(cx.listener(|_, _, _, cx| cx.emit(ChatEvent::Close)));
         let buttons = div()
             .flex()
@@ -1684,7 +870,6 @@ impl Render for Chat {
                 .child(self.conversation(cx))
                 .children(self.review_bar(cx))
                 .child(self.composer(window, cx)),
-            Mode::Settings => panel.child(self.settings_view(cx)),
             Mode::History => panel.child(self.history_view(cx)),
         }
     }

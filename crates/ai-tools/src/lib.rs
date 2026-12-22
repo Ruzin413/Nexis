@@ -9,6 +9,7 @@
 mod address;
 mod describe;
 mod formula;
+pub mod pdf;
 mod prompt;
 mod rewrite;
 mod session;
@@ -21,6 +22,9 @@ pub use address::{
 };
 pub use describe::{describe_call, describe_slides_call, describe_word_call};
 pub use formula::{check_formula, rewrite_formula};
+pub use pdf::{
+    PDF_SYSTEM_PROMPT, PdfRequest, PdfSource, PdfTools, describe_pdf_call, pdf_definitions,
+};
 pub use prompt::{
     SLIDES_SYSTEM_PROMPT, SYSTEM_PROMPT, WORD_SYSTEM_PROMPT, request_message, request_text,
 };

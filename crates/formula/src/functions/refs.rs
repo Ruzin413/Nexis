@@ -2,10 +2,10 @@
 
 use super::{FnResult, num, val};
 use crate::array::Array;
-use crate::ast::Expr;
+use crate::ast::{Expr, sheet_needs_quotes};
 use crate::eval::{Eval, Operand, find_name, unquoted};
 use crate::parser::parse;
-use crate::value::{Area, CellAddr, ErrorKind, MAX_COLS, MAX_ROWS, Value};
+use crate::value::{Area, CellAddr, ErrorKind, MAX_COLS, MAX_ROWS, Value, column_name};
 
 fn position(ev: &Eval, args: &[Expr], by_row: bool) -> FnResult {
     let cell = ev.ctx.cell;
@@ -65,9 +65,86 @@ pub fn columns(ev: &Eval, args: &[Expr]) -> FnResult {
     num(f64::from(size(ev, &args[0])?.1))
 }
 
+pub fn areas(ev: &Eval, args: &[Expr]) -> FnResult {
+    match ev.operand(&args[0]) {
+        Operand::Ref(_) => num(1.0),
+        Operand::Value(Value::Error(k)) => Err(k),
+        _ => Err(ErrorKind::Value),
+    }
+}
+
+/// One line of a reference in R1C1 style: `R2`, or `R[2]` counted from the
+/// cell that uses it.
+fn r1c1_line(letter: char, n: f64, absolute: bool) -> String {
+    match (absolute, n) {
+        (true, n) => format!("{letter}{n}"),
+        (false, 0.0) => letter.to_string(),
+        (false, n) => format!("{letter}[{n}]"),
+    }
+}
+
+pub fn address(ev: &Eval, args: &[Expr]) -> FnResult {
+    let given = |i: usize| args.get(i).filter(|e| **e != Expr::Missing);
+    let row = ev.number(&args[0])?.trunc();
+    let col = ev.number(&args[1])?.trunc();
+    let (row_abs, col_abs) = match ev.opt_number(given(2), 1.0)?.trunc() {
+        1.0 => (true, true),
+        2.0 => (true, false),
+        3.0 => (false, true),
+        4.0 => (false, false),
+        _ => return Err(ErrorKind::Value),
+    };
+    let a1 = ev.opt_bool(given(3), true)?;
+    let fits = |n: f64, limit: u32, absolute: bool| {
+        let limit = f64::from(limit);
+        if a1 || absolute {
+            (1.0..=limit).contains(&n)
+        } else {
+            n.abs() < limit
+        }
+    };
+    if !fits(row, MAX_ROWS, row_abs) || !fits(col, MAX_COLS, col_abs) {
+        return Err(ErrorKind::Value);
+    }
+    let cell = if a1 {
+        let dollar = |absolute: bool| if absolute { "$" } else { "" };
+        let letters = column_name(col as u32 - 1);
+        format!("{}{letters}{}{row}", dollar(col_abs), dollar(row_abs))
+    } else {
+        r1c1_line('R', row, row_abs) + &r1c1_line('C', col, col_abs)
+    };
+    let Some(sheet) = args.get(4) else {
+        return val(cell);
+    };
+    let sheet = ev.text(sheet)?;
+    // The name of a workbook in front does not call for quotes.
+    let own = match sheet.strip_prefix('[').and_then(|s| s.split_once(']')) {
+        Some((_, own)) => own,
+        None => &sheet,
+    };
+    // Letters of other scripts, vowel signs included, need none here either.
+    let plain: String = own
+        .chars()
+        .map(|c| if c.is_ascii() { c } else { '_' })
+        .collect();
+    val(if own.is_empty() || !sheet_needs_quotes(&plain) {
+        format!("{sheet}!{cell}")
+    } else {
+        format!("'{}'!{cell}", sheet.replace('\'', "''"))
+    })
+}
+
+/// The text to show for a link; following it is up to the program.
+pub fn hyperlink(ev: &Eval, args: &[Expr]) -> FnResult {
+    let target = ev.text(&args[0])?;
+    match args.get(1) {
+        None => val(target),
+        Some(e) => Ok(Operand::Value(ev.value(e))),
+    }
+}
+
 /// First and last line of a span that is moved and resized, on a sheet with
 /// `limit` lines. A negative size counts backwards.
-#[allow(dead_code)]
 fn span(first: u32, by: f64, size: f64, limit: u32) -> Result<(u32, u32), ErrorKind> {
     let start = f64::from(first) + by;
     let (a, b) = if size > 0.0 {
@@ -81,7 +158,6 @@ fn span(first: u32, by: f64, size: f64, limit: u32) -> Result<(u32, u32), ErrorK
     Ok((a as u32, b as u32))
 }
 
-#[allow(dead_code)]
 pub fn offset(ev: &Eval, args: &[Expr]) -> FnResult {
     let base = match ev.operand(&args[0]) {
         Operand::Ref(a) => a,
@@ -109,7 +185,6 @@ pub fn offset(ev: &Eval, args: &[Expr]) -> FnResult {
     Ok(Operand::Ref(area))
 }
 
-#[allow(dead_code)]
 pub fn indirect(ev: &Eval, args: &[Expr]) -> FnResult {
     let text = ev.text(&args[0])?;
     if !ev.opt_bool(args.get(1), true)? {
@@ -145,7 +220,6 @@ pub fn indirect(ev: &Eval, args: &[Expr]) -> FnResult {
 
 /// Reads one end of an R1C1 reference: a row, a column or both, each
 /// absolute (`R5`) or counted from the formula's cell (`R[-2]`, `R`).
-#[allow(dead_code)]
 fn r1c1_end(text: &str, cell: CellAddr) -> Option<(Option<u32>, Option<u32>)> {
     fn part(text: &str, letter: char, own: u32, limit: u32) -> Option<(Option<u32>, &str)> {
         let Some(rest) = text.strip_prefix([letter, letter.to_ascii_lowercase()]) else {
@@ -175,7 +249,6 @@ fn r1c1_end(text: &str, cell: CellAddr) -> Option<(Option<u32>, Option<u32>)> {
     (rest.is_empty() && (row.is_some() || col.is_some())).then_some((row, col))
 }
 
-#[allow(dead_code)]
 fn r1c1(ev: &Eval, text: &str) -> Option<Area> {
     let cell = ev.ctx.cell;
     let (sheet, text) = match text.rsplit_once('!') {
@@ -212,7 +285,7 @@ pub fn spill_range(ev: &Eval, args: &[Expr]) -> FnResult {
         Operand::Value(Value::Error(k)) => return Err(k),
         _ => return Err(ErrorKind::Ref),
     };
-    match (ev.state.spill)(anchor) {
+    match ev.state.formulas.spill(anchor) {
         Some(area) => Ok(Operand::Ref(area)),
         None => match ev.src.value(anchor) {
             Value::Error(ErrorKind::Spill) => Err(ErrorKind::Spill),

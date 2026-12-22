@@ -119,8 +119,9 @@ impl SheetView {
                 self.sel.select_rect(Rect::whole_sheet());
                 ContextMenu::Cells
             }
-            Hit::Outside => return,
+            Hit::Outside | Hit::Button(_) => return,
         };
+        self.close_panels();
         self.menu = Some((menu, pos));
         self.done(cx);
     }
@@ -173,6 +174,13 @@ impl SheetView {
         self.formatting(cx, |book, sheet, r| book.clear(sheet, r));
     }
 
+    /// Selects `at` and brings it into view.
+    pub(crate) fn show_cell(&mut self, at: ed_model::sheet::CellRef, cx: &mut Context<Self>) {
+        self.go(at, false);
+        self.scroll_to(at);
+        self.done(cx);
+    }
+
     /// Sorts the table around the selection by the active cell's column.
     pub fn sort_by_active(&mut self, descending: bool, cx: &mut Context<Self>) {
         let col = self.sel.active.col;
@@ -187,6 +195,11 @@ impl SheetView {
     pub fn filter_by_active(&mut self, cx: &mut Context<Self>) {
         let at = self.sel.active;
         self.formatting(cx, |book, sheet, _| book.filter_by_cell(sheet, at));
+    }
+
+    /// Filters again after cells changed.
+    pub fn reapply_filter(&mut self, cx: &mut Context<Self>) {
+        self.formatting(cx, |book, sheet, _| book.reapply_filter(sheet));
     }
 
     /// Shows every row again and takes the filter away.

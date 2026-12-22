@@ -6,7 +6,10 @@ use super::*;
 use crate::history::History;
 use crate::suggest::{SuggestError, Suggestions};
 
+mod refs;
 mod review;
+mod sections;
+mod tables;
 
 fn bold() -> CharFormat {
     CharFormat {
@@ -860,6 +863,7 @@ enum Action {
     Style(usize),
     Numbering(usize),
     Page(u16),
+    Section(usize, u16),
     Media(bool),
 }
 
@@ -882,6 +886,7 @@ fn action() -> impl Strategy<Value = Action> {
         1 => n().prop_map(Action::Style),
         1 => n().prop_map(Action::Numbering),
         1 => any::<u16>().prop_map(Action::Page),
+        2 => (n(), any::<u16>()).prop_map(|(a, b)| Action::Section(a, b)),
         1 => any::<bool>().prop_map(Action::Media),
     ]
 }
@@ -1184,6 +1189,23 @@ fn concrete(doc: &mut Doc, a: &Action) -> Option<DocOp> {
             even_and_odd: w % 3 == 0,
             ..PageSetup::a4()
         }),
+        Action::Section(p, w) => {
+            let page = PageSetup {
+                width: i32::from(w),
+                start: SectionStart::Continuous,
+                columns: Columns::equal((w % 47) as u8, 700),
+                ..PageSetup::a4()
+            };
+            let end = (w % 4 != 0).then(|| Arc::new(SectionBreak { page, origin: None }));
+            let mut props = vec![ParaProp::Section(end)];
+            if w % 3 == 0 {
+                props.push(ParaProp::Align(Some(Align::Right)));
+            }
+            DocOp::FormatParagraph {
+                block: pick(p)?,
+                props,
+            }
+        }
         Action::Media(remove) => DocOp::SetMedia {
             key: "m2".into(),
             media: (!remove).then(|| Media {

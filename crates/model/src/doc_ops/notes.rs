@@ -33,7 +33,7 @@ impl Doc {
 
     /// Untracked formatting for an anchor at `at`, so that it does not end
     /// the link it is put into.
-    fn anchor_format(&self, at: Pos) -> CharFormat {
+    pub(super) fn anchor_format(&self, at: Pos) -> CharFormat {
         let Some(p) = self.paragraph(at.block) else {
             return CharFormat::default();
         };

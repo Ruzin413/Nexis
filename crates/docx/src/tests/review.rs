@@ -380,7 +380,7 @@ fn an_edit_next_to_changes_keeps_them() {
         r#"w:date="2026-01-03T00:00:00Z"><w:r><w:t>moved</w:t></w:r></w:moveTo>"#,
         r#"<w:delInstrText xml:space="preserve"> PAGE </w:delInstrText>"#,
         r#"<w:hyperlink w:anchor="x" w:history="1"><w:ins "#,
-        r#"<w:commentRangeStart w:id="3"/><w:p>"#,
+        r#"<w:commentRangeStart w:id="3"/><w:commentRangeStart w:id="1"/>"#,
         // Word calls the file corrupted if either of these changes.
         r#"<w:r><w:footnoteReference w:customMarkFollows="1" w:id="5"/><w:t>*</w:t></w:r>"#,
         r#"<w:r><w:t>moved</w:t></w:r></w:moveFrom>"#,

@@ -41,6 +41,16 @@ impl Array {
         self.data.get(r * self.stored_cols as usize + c)
     }
 
+    /// The array as cells show it: a blank is 0.
+    pub(crate) fn shown(mut self) -> Self {
+        for v in &mut self.data {
+            if *v == Value::Blank {
+                *v = Value::Number(0.0);
+            }
+        }
+        self
+    }
+
     /// An array of one value.
     pub(crate) fn single(v: Value) -> Self {
         Array {

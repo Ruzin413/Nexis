@@ -1,0 +1,744 @@
+//! Tracked changes and comments.
+//!
+//! While changes are tracked, plans mark text as inserted or deleted
+//! instead of changing it; [`Core::insertion`] and [`Core::delete_range`]
+//! are where that is decided.
+
+use std::collections::HashMap;
+use std::ops::Range;
+use std::sync::Arc;
+
+use ed_model::doc::{
+    Anchor, Block, BlockId, Change, ChangeKind, CharFormat, CommentId, CommentInfo, Container,
+    Inline, NoteId, NoteKind, OBJECT, ParaFormat, ParaProp, Pos, Revision,
+};
+use ed_model::doc_ops::DocOp;
+use ed_text::Shaper;
+
+use super::core::Core;
+use super::edit::Plan;
+use super::{DocEditor, Selection};
+
+/// Colours of the people who change a document, as many as Word has.
+const AUTHORS: [u32; 8] = [
+    0xC0392B, 0x1F6FB2, 0x2E8540, 0x8E44AD, 0xB9770E, 0x117A7A, 0xAD1457, 0x5D4037,
+];
+
+/// The colour of what `author` changes and writes.
+pub fn author_color(author: &str) -> u32 {
+    let sum = author
+        .bytes()
+        .fold(7u32, |h, b| h.wrapping_mul(31).wrapping_add(b as u32));
+    AUTHORS[(sum % AUTHORS.len() as u32) as usize]
+}
+
+/// The date `seconds` after 1970 began, as `2026-12-22T10:05:00Z`.
+fn iso_date(seconds: u64) -> String {
+    let (days, rest) = ((seconds / 86_400) as i64, seconds % 86_400);
+    // Days since March 1st of the year 0, in 400 year eras.
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let day = z.rem_euclid(146_097);
+    let year = (day - day / 1460 + day / 36_524 - day / 146_096) / 365;
+    let of_year = day - (365 * year + year / 4 - year / 100);
+    let m = (5 * of_year + 2) / 153;
+    let d = of_year - (153 * m + 2) / 5 + 1;
+    let month = if m < 10 { m + 3 } else { m - 9 };
+    let year = year + era * 400 + i64::from(month <= 2);
+    let (h, min, s) = (rest / 3600, rest / 60 % 60, rest % 60);
+    format!("{year:04}-{month:02}-{d:02}T{h:02}:{min:02}:{s:02}Z")
+}
+
+fn now() -> String {
+    let since = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+    iso_date(since.map_or(0, |d| d.as_secs()))
+}
+
+/// Who edits, and whether what they change is tracked.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Reviewer {
+    pub author: String,
+    pub tracking: bool,
+}
+
+/// A comment thread on the page, for the margin.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CommentCard {
+    pub id: CommentId,
+    /// Where its text is, from the viewport's top.
+    pub y: f32,
+    pub resolved: bool,
+    /// The caret is in its text.
+    pub active: bool,
+    /// The comment and the answers to it.
+    pub notes: Vec<CommentText>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct CommentText {
+    pub id: CommentId,
+    pub author: String,
+    /// ISO 8601.
+    pub date: Option<String>,
+    pub text: String,
+}
+
+/// Where comments are; worked out again after edits that touch them.
+#[derive(Default)]
+pub(crate) struct Comments {
+    /// Commented text by paragraph.
+    pub marks: HashMap<BlockId, Vec<(Range<usize>, CommentId)>>,
+    /// Threads in reading order and the paragraph they start in.
+    pub threads: Vec<(CommentId, BlockId)>,
+    pub stale: bool,
+}
+
+impl Comments {
+    /// Follows text that came (`+`) or went (`-`) in a paragraph.
+    pub fn shift(&mut self, block: BlockId, at: usize, removed: usize, added: usize) {
+        let Some(marks) = self.marks.get_mut(&block) else {
+            return;
+        };
+        let new = |p: usize, end: bool| {
+            if p < at || (p == at && !end) || (p == at && removed == 0 && end) {
+                p
+            } else {
+                p.max(at + removed) - removed + added
+            }
+        };
+        for (r, _) in marks {
+            *r = new(r.start, false)..new(r.end, true);
+        }
+    }
+}
+
+impl<S: Shaper> Core<S> {
+    // ---- Tracking ----
+
+    /// Who and when, while changes are tracked.
+    pub(crate) fn revision(&self) -> Option<Revision> {
+        let r = &self.reviewer;
+        r.tracking.then(|| Revision::new(&r.author, &now()))
+    }
+
+    /// `f` for new text: marked as inserted while changes are tracked.
+    pub(crate) fn fresh(&self, f: &CharFormat) -> CharFormat {
+        CharFormat {
+            inserted: self.revision().map(Arc::new),
+            ..f.untracked()
+        }
+    }
+
+    /// Puts something in the place of `a..b`. `insert` gets where it goes
+    /// and returns the operations and where it ends. While changes are
+    /// tracked the deleted text stays, and the new text follows it.
+    pub(crate) fn insertion(
+        &mut self,
+        a: Pos,
+        b: Pos,
+        insert: impl FnOnce(&mut Self, Pos) -> (Vec<DocOp>, Pos),
+    ) -> Plan {
+        let mut deleted = self.delete_range(a, b);
+        if self.reviewer.tracking && a != b && self.cell_rect(a.block, b.block).is_none() {
+            let (ops, end) = insert(self, b);
+            return Plan {
+                then: deleted,
+                ..Plan::at(ops, end)
+            };
+        }
+        let (ops, end) = insert(self, a);
+        deleted.extend(ops);
+        Plan::at(deleted, end)
+    }
+
+    /// Deletes `a..b` and puts the caret at `to`, one of the two.
+    pub(crate) fn deletion(&self, a: Pos, b: Pos, to: Pos) -> Plan {
+        let ops = self.delete_range(a, b);
+        match self.reviewer.tracking {
+            // The caret follows what goes away and what only gets a mark.
+            true => Plan {
+                then: ops,
+                ..Plan::at(Vec::new(), to)
+            },
+            false => Plan::at(ops, a),
+        }
+    }
+
+    pub(crate) fn split_ops(
+        &self,
+        at: Pos,
+        new_id: BlockId,
+        format: Option<ParaFormat>,
+    ) -> Vec<DocOp> {
+        let Some(by) = self.revision() else {
+            return vec![DocOp::Split { at, new_id, format }];
+        };
+        // The paragraph may have changed by the time of the split: only its
+        // own mark matters here.
+        let start = Pos::new(at.block, 0);
+        let ops = self.doc.tracked_split(start, new_id, format.clone(), &by);
+        let mut ops = ops.unwrap_or_else(|_| vec![DocOp::Split { at, new_id, format }]);
+        if let Some(DocOp::Split { at: place, .. }) = ops.first_mut() {
+            *place = at;
+        }
+        ops
+    }
+
+    /// Formatting operations as tracked ones, while changes are tracked.
+    pub(crate) fn track_formats(&self, ops: Vec<DocOp>) -> Vec<DocOp> {
+        let Some(by) = self.revision() else {
+            return ops;
+        };
+        let mut out = Vec::new();
+        for op in ops {
+            let tracked = match &op {
+                DocOp::FormatParagraph { block, props }
+                    if !props.iter().any(|p| matches!(p, ParaProp::Section(_))) =>
+                {
+                    let at = Pos::new(*block, 0);
+                    self.doc.tracked_format_paragraphs(at, at, props, &by).ok()
+                }
+                DocOp::FormatText { at, len, props } => {
+                    let end = Pos::new(at.block, at.offset + len);
+                    self.doc.tracked_format(*at, end, props, &by).ok()
+                }
+                _ => None,
+            };
+            match tracked {
+                Some(ops) => out.extend(ops),
+                None => out.push(op),
+            }
+        }
+        out
+    }
+
+    // ---- Deleting text that holds objects ----
+
+    /// Deletes `range` of one paragraph for good. Footnotes go with their
+    /// numbers; a comment goes when all of its text does, else the marks of
+    /// comments and bookmarks stay.
+    pub(crate) fn delete_text(&self, block: BlockId, range: Range<usize>) -> Vec<DocOp> {
+        if range.is_empty() {
+            return Vec::new();
+        }
+        let whole = || {
+            vec![DocOp::DeleteText {
+                at: Pos::new(block, range.start),
+                len: range.len(),
+            }]
+        };
+        let Some(p) = self
+            .doc
+            .paragraph(block)
+            .filter(|p| !p.text.objects.is_empty())
+        else {
+            return whole();
+        };
+        let inside: Vec<(usize, &Inline)> = p
+            .text
+            .objects_at()
+            .filter(|(at, _)| range.contains(at))
+            .collect();
+        if inside.is_empty() {
+            return whole();
+        }
+        let count = |id: CommentId| {
+            let of = |a: Anchor| match a {
+                Anchor::CommentStart(c) | Anchor::CommentEnd(c) | Anchor::Comment(c) => c == id,
+                Anchor::Note(_) => false,
+            };
+            let all = inside.iter().filter_map(|(_, o)| o.anchor());
+            all.filter(|a| of(*a)).count()
+        };
+        let mut stories = Vec::new();
+        let mut ops = Vec::new();
+        let mut end = range.end;
+        for (at, o) in inside.iter().rev() {
+            match o.anchor() {
+                Some(Anchor::Note(id)) => stories.push(Container::Note(id)),
+                Some(Anchor::CommentStart(id) | Anchor::CommentEnd(id) | Anchor::Comment(id))
+                    if count(id) == 3 =>
+                {
+                    if let Some(Anchor::Comment(_)) = o.anchor() {
+                        stories.push(Container::Comment(id));
+                    }
+                }
+                _ if o.is_marker() => {
+                    let after = at + OBJECT.len_utf8();
+                    if end > after {
+                        ops.push(DocOp::DeleteText {
+                            at: Pos::new(block, after),
+                            len: end - after,
+                        });
+                    }
+                    end = *at;
+                }
+                _ => {}
+            }
+        }
+        if end > range.start {
+            ops.push(DocOp::DeleteText {
+                at: Pos::new(block, range.start),
+                len: end - range.start,
+            });
+        }
+        ops.extend(stories.into_iter().filter_map(|s| self.delete_story(s)));
+        ops
+    }
+
+    fn delete_story(&self, story: Container) -> Option<DocOp> {
+        let blocks = self.doc.children(story)?;
+        Some(DocOp::DeleteBlocks {
+            first: *blocks.first()?,
+            count: blocks.len(),
+        })
+    }
+
+    /// Operations for the notes and comments whose places go away with
+    /// whole blocks.
+    pub(crate) fn stories_of(&self, blocks: &[BlockId]) -> Vec<DocOp> {
+        let mut out = Vec::new();
+        for b in blocks {
+            let nested;
+            let paras: &[BlockId] = match self.doc.table(*b) {
+                Some(_) => {
+                    nested = self.table_paras(*b);
+                    &nested
+                }
+                None => std::slice::from_ref(b),
+            };
+            let objects = paras.iter().filter_map(|p| self.doc.paragraph(*p));
+            let objects = objects.flat_map(|p| &p.text.objects);
+            out.extend(objects.filter_map(|o| match o.anchor()? {
+                Anchor::Note(id) => self.delete_story(Container::Note(id)),
+                Anchor::Comment(id) => self.delete_story(Container::Comment(id)),
+                _ => None,
+            }));
+        }
+        out
+    }
+
+    /// Keeps where comments and notes are up to date after an operation.
+    pub(crate) fn follow_anchors(&mut self, op: &DocOp, inverse: &DocOp) {
+        let objects = |op: &DocOp| match op {
+            DocOp::InsertText { text, .. } => !text.objects.is_empty(),
+            DocOp::InsertBlocks { blocks, .. } => blocks.blocks.iter().any(|(_, b)| match b {
+                Block::Paragraph(p) => !p.text.objects.is_empty(),
+                _ => false,
+            }),
+            _ => false,
+        };
+        let touches = objects(op) || objects(inverse);
+        self.notes_changed |= touches;
+        self.comments.stale |= touches;
+        if self.comments.threads.is_empty() && self.note_refs.is_empty() {
+            return;
+        }
+        let marked = |b: &BlockId| self.comments.marks.contains_key(b);
+        let noted = |b: &BlockId| self.note_refs.iter().any(|r| r.1 == *b);
+        match op {
+            DocOp::InsertText { at, text } => {
+                self.comments.shift(at.block, at.offset, 0, text.len())
+            }
+            DocOp::DeleteText { at, len } => self.comments.shift(at.block, at.offset, *len, 0),
+            DocOp::Split { at, .. } => {
+                let (m, n) = (marked(&at.block), noted(&at.block));
+                self.comments.stale |= m;
+                self.notes_changed |= n;
+            }
+            DocOp::Join { first } => {
+                let second = match inverse {
+                    DocOp::Split { new_id, .. } => *new_id,
+                    _ => *first,
+                };
+                let (m, n) = (marked(first) || marked(&second), noted(&second));
+                self.comments.stale |= m;
+                self.notes_changed |= n;
+            }
+            DocOp::SetPage(_)
+            | DocOp::SetMedia { .. }
+            | DocOp::FormatText { .. }
+            | DocOp::SetSpans { .. }
+            | DocOp::FormatParagraph { .. }
+            | DocOp::SetParaFormat { .. }
+            | DocOp::SetColumnWidths { .. } => {}
+            DocOp::InsertBlocks { .. } => self.comments.stale = true,
+            _ => {
+                self.comments.stale = true;
+                self.notes_changed = true;
+            }
+        }
+    }
+
+    /// Numbers the notes again and lays out what shows another number.
+    pub(crate) fn refresh_notes(&mut self) {
+        let mut labels = NoteLabels::default();
+        self.note_refs.clear();
+        for kind in [NoteKind::Footnote, NoteKind::Endnote] {
+            for r in self.doc.note_refs(kind) {
+                self.note_refs.push((r.id, r.at.block));
+                labels.insert(r.id, r.label);
+            }
+        }
+        let old = std::mem::replace(&mut self.note_labels, labels);
+        let renamed = |(id, _): &&(NoteId, BlockId)| old.get(id) != self.note_labels.get(id);
+        let renamed: Vec<BlockId> = self.note_refs.iter().filter(renamed).map(|r| r.1).collect();
+        let same = |id: &NoteId| old.get(id) == self.note_labels.get(id);
+        self.note_flows.retain(|id, _| same(id));
+        if matches!(self.story, Container::Note(id) if !same(&id)) {
+            let shown: Vec<BlockId> = self.items.iter().map(|i| i.id).collect();
+            shown.into_iter().for_each(|b| self.touch(b));
+        }
+        if !renamed.is_empty() {
+            self.in_body(|c| renamed.into_iter().for_each(|b| c.touch(b)));
+        }
+    }
+
+    // ---- Comments ----
+
+    pub(crate) fn refresh_comments(&mut self) {
+        if !std::mem::take(&mut self.comments.stale) {
+            return;
+        }
+        self.comments.marks.clear();
+        self.comments.threads.clear();
+        if self.doc.comments().next().is_none() {
+            return;
+        }
+        for c in self.doc.comment_ranges() {
+            let first = self.doc.comment_thread(c.id) == c.id;
+            if !first || self.doc.story(c.start.block) != Some(Container::Body) {
+                continue;
+            }
+            self.comments.threads.push((c.id, c.start.block));
+            let paras = match c.start.block == c.end.block {
+                true => vec![c.start.block],
+                false => self.in_body(|core| core.paras_between(c.start.block, c.end.block)),
+            };
+            for b in paras {
+                let len = self.para_text(b).len();
+                let start = if b == c.start.block {
+                    c.start.offset
+                } else {
+                    0
+                };
+                let end = if b == c.end.block { c.end.offset } else { len };
+                let marks = self.comments.marks.entry(b).or_default();
+                marks.push((start.min(end)..end, c.id));
+            }
+        }
+    }
+
+    /// The comment whose text the caret is in.
+    pub(crate) fn comment_at(&self, p: Pos) -> Option<CommentId> {
+        let marks = self.comments.marks.get(&p.block)?;
+        let inside = |r: &Range<usize>| r.start <= p.offset && p.offset <= r.end;
+        let found = marks.iter().filter(|(r, _)| inside(r));
+        found.min_by_key(|(r, _)| r.len()).map(|m| m.1)
+    }
+}
+
+impl<S: Shaper> DocEditor<S> {
+    // ---- Tracked changes ----
+
+    /// The name tracked changes and comments get.
+    pub fn set_author(&mut self, name: &str) {
+        self.core.reviewer.author = name.to_string();
+    }
+
+    pub fn author(&self) -> &str {
+        &self.core.reviewer.author
+    }
+
+    pub fn is_tracking(&self) -> bool {
+        self.core.reviewer.tracking
+    }
+
+    pub fn set_tracking(&mut self, on: bool) {
+        self.history.end_merge();
+        self.core.reviewer.tracking = on;
+    }
+
+    /// Selects the next or the previous tracked change, going round at the
+    /// end. Returns false when there is none.
+    pub fn next_change(&mut self, forward: bool) -> bool {
+        self.core.sync();
+        let changes = self.core.doc.changes_of(self.core.story);
+        let core = &self.core;
+        let (a, b) = core.ordered();
+        // Changes in tables inside tables have no place on the page.
+        let shown = changes
+            .iter()
+            .filter(|c| core.item_of(c.start.block).is_some());
+        let shown: Vec<&Change> = shown.collect();
+        let at = core.key(if forward { b } else { a });
+        let found = match forward {
+            true => {
+                let next = |c: &&&Change| match a == b {
+                    true => core.key(c.start) >= at,
+                    false => core.key(c.start) >= at && core.key(c.end) > at,
+                };
+                shown.iter().find(next).or(shown.first())
+            }
+            false => {
+                let before = |c: &&&Change| core.key(c.end) <= at && core.key(c.start) < at;
+                shown.iter().rfind(before).or(shown.last())
+            }
+        };
+        let Some((start, end)) = found.map(|c| (c.start, c.end)) else {
+            return false;
+        };
+        self.select_range(start, end);
+        true
+    }
+
+    /// Whether the selection or the caret touches a tracked change.
+    pub fn change_here(&self) -> bool {
+        !self.changes_here().is_empty()
+    }
+
+    fn changes_here(&self) -> Vec<Change> {
+        let (a, b) = self.core.ordered();
+        if a != b {
+            return self.core.doc.changes_in(a, b).unwrap_or_default();
+        }
+        // The change the caret is in or right behind, as a whole.
+        let len = self.core.para_text(a.block).len();
+        let (from, to) = (Pos::new(a.block, 0), Pos::new(a.block, len));
+        let near = self.core.doc.changes_in(from, to).unwrap_or_default();
+        let at = near
+            .iter()
+            .find(|c| c.start.offset <= a.offset && a.offset <= c.end.offset)
+            .cloned();
+        at.into_iter().collect()
+    }
+
+    /// Accepts or rejects the changes in the selection or the one at the
+    /// caret, then goes to the next.
+    pub fn settle_here(&mut self, accept: bool) -> bool {
+        let (a, b) = self.core.ordered();
+        let ops = if a != b {
+            self.core.doc.settle_changes(a, b, accept)
+        } else {
+            match self.changes_here().first() {
+                Some(c) => self.core.doc.settle_change(c, accept),
+                None => return self.next_change(true),
+            }
+        };
+        let label = if accept {
+            "Accept change"
+        } else {
+            "Reject change"
+        };
+        let done = ops.is_ok_and(|ops| !ops.is_empty() && self.apply_ops(label, ops).is_ok());
+        if done {
+            let head = self.core.sel.head;
+            self.core.sel = Selection { anchor: head, head };
+            self.next_change(true);
+        }
+        done
+    }
+
+    /// Accepts or rejects every change in the document as one undo step.
+    pub fn settle_all(&mut self, accept: bool) {
+        let ops = self.core.doc.settle_all_changes(accept);
+        let label = if accept { "Accept all" } else { "Reject all" };
+        let _ = self.apply_ops(label, ops);
+    }
+
+    // ---- Comments ----
+
+    /// Whether there are comments to show in the margin.
+    pub fn has_comments(&mut self) -> bool {
+        self.core.refresh_comments();
+        !self.core.comments.threads.is_empty()
+    }
+
+    /// Whether a comment can be put on the selection.
+    pub fn can_comment(&self) -> bool {
+        self.core.story == Container::Body
+    }
+
+    /// Comments on the selection, or on the word at the caret.
+    pub fn add_comment(&mut self, text: &str) -> Option<CommentId> {
+        if !self.can_comment() || text.trim().is_empty() {
+            return None;
+        }
+        let kept = self.core.sel;
+        let (mut a, mut b) = self.core.ordered();
+        if a == b {
+            self.core.select_word(a);
+            (a, b) = self.core.ordered();
+            self.core.sel = kept;
+        }
+        let info = self.comment_info();
+        let made = self.core.doc.add_comment(a, b, info, text.trim());
+        let (id, ops) = made.ok()?;
+        self.apply_ops("Comment", ops).ok()?;
+        Some(id)
+    }
+
+    fn comment_info(&self) -> CommentInfo {
+        let author = self.core.reviewer.author.clone();
+        let initials = author
+            .split_whitespace()
+            .filter_map(|w| w.chars().next())
+            .take(3)
+            .collect();
+        CommentInfo {
+            author,
+            initials,
+            date: Some(now()),
+            ..CommentInfo::default()
+        }
+    }
+
+    pub fn reply_to_comment(&mut self, to: CommentId, text: &str) -> bool {
+        if text.trim().is_empty() {
+            return false;
+        }
+        let info = self.comment_info();
+        match self.core.doc.reply_to_comment(to, info, text.trim()) {
+            Ok((_, ops)) => self.apply_ops("Reply", ops).is_ok(),
+            Err(_) => false,
+        }
+    }
+
+    pub fn set_comment_text(&mut self, id: CommentId, text: &str) -> bool {
+        match self.core.doc.set_comment_text(id, text.trim()) {
+            Ok(ops) => self.apply_ops("Edit comment", ops).is_ok(),
+            Err(_) => false,
+        }
+    }
+
+    pub fn resolve_comment(&mut self, id: CommentId, resolved: bool) -> bool {
+        match self.core.doc.resolve_comment(id, resolved) {
+            Ok(ops) => self.apply_ops("Resolve comment", ops).is_ok(),
+            Err(_) => false,
+        }
+    }
+
+    pub fn delete_comment(&mut self, id: CommentId) -> bool {
+        match self.core.doc.delete_comment(id) {
+            Ok(ops) => self.apply_ops("Delete comment", ops).is_ok(),
+            Err(_) => false,
+        }
+    }
+
+    /// The comment threads whose text starts in or near the viewport.
+    pub fn comment_cards(&mut self) -> Vec<CommentCard> {
+        self.core.settle();
+        self.core.refresh_comments();
+        if self.core.comments.threads.is_empty() {
+            return Vec::new();
+        }
+        let head = self.core.sel.head;
+        let active = self.core.comment_at(head);
+        let core = &mut self.core;
+        let top = core.view_top();
+        let height = core.view_height as f64;
+        let near = core.in_body(|c| {
+            let from = c.scroll_item;
+            let threads = c.comments.threads.clone();
+            let mut out = Vec::new();
+            for (id, block) in threads {
+                let Some(i) = c.item_of(block) else { continue };
+                let y = c.item_top(i);
+                if i < from || y > top + height {
+                    continue;
+                }
+                let marks = c.comments.marks.get(&block);
+                let mark = marks.and_then(|m| m.iter().find(|m| m.1 == id));
+                let at = mark.map_or(0, |m| m.0.start);
+                let (_, y, _) = c.caret(Pos::new(block, at), false);
+                if y >= top - 40.0 && y < top + height {
+                    out.push((id, (y - top) as f32));
+                }
+            }
+            out
+        });
+        let doc = &self.core.doc;
+        let one = |id: CommentId| {
+            let info = doc.comment(id).unwrap_or_default();
+            CommentText {
+                id,
+                author: info.author,
+                date: info.date,
+                text: doc.story_text(Container::Comment(id)),
+            }
+        };
+        near.into_iter()
+            .map(|(id, y)| CommentCard {
+                id,
+                y,
+                resolved: doc.comment(id).is_some_and(|c| c.resolved),
+                active: active == Some(id),
+                notes: std::iter::once(id)
+                    .chain(doc.comment_replies(id))
+                    .map(one)
+                    .collect(),
+            })
+            .collect()
+    }
+
+    /// Selects the text of a comment.
+    pub fn show_comment(&mut self, id: CommentId) -> bool {
+        self.core.refresh_comments();
+        self.close_header();
+        let found = self.core.doc.comment_ranges();
+        let Some(c) = found.iter().find(|c| c.id == id) else {
+            return false;
+        };
+        self.select_range(c.start, c.end);
+        true
+    }
+
+    /// Goes to the next or previous comment, round at the end.
+    pub fn next_comment(&mut self, forward: bool) -> Option<CommentId> {
+        self.close_header();
+        self.core.refresh_comments();
+        let core = &self.core;
+        let here = self.core.key(self.core.ordered().0);
+        let place = |(id, block): &(CommentId, BlockId)| {
+            let marks = core.comments.marks.get(block)?;
+            let at = marks.iter().find(|m| m.1 == *id)?.0.start;
+            Some((core.key(Pos::new(*block, at)), *id))
+        };
+        let all: Vec<_> = core.comments.threads.iter().filter_map(place).collect();
+        let found = match forward {
+            true => all.iter().find(|c| c.0 > here).or(all.first()),
+            false => all.iter().rfind(|c| c.0 < here).or(all.last()),
+        };
+        let id = found?.1;
+        self.show_comment(id).then_some(id)
+    }
+}
+
+/// What a paragraph's own marks of tracked changes look like.
+pub(crate) fn mark_color(f: &ParaFormat) -> Option<(u32, bool)> {
+    let mark = f.mark.as_deref()?;
+    let deleted = mark
+        .deleted
+        .as_ref()
+        .map(|r| (author_color(&r.author), true));
+    deleted.or_else(|| Some((author_color(&mark.inserted.as_ref()?.author), false)))
+}
+
+/// Whether text at a paragraph's place says something about a change kind
+/// that has no text of its own.
+pub fn change_label(kind: ChangeKind) -> &'static str {
+    match kind {
+        ChangeKind::Inserted => "Inserted",
+        ChangeKind::Deleted => "Deleted",
+        ChangeKind::Formatted => "Formatted",
+        ChangeKind::ParagraphFormatted => "Paragraph formatted",
+        ChangeKind::RowInserted => "Row inserted",
+        ChangeKind::RowDeleted => "Row deleted",
+        ChangeKind::CellInserted => "Cell inserted",
+        ChangeKind::CellDeleted => "Cell deleted",
+        ChangeKind::TableFormatted => "Table formatted",
+    }
+}
+
+/// The labels notes show, by note.
+pub(crate) type NoteLabels = HashMap<NoteId, String>;

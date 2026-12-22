@@ -20,6 +20,7 @@
 //!
 //! See `shapes.rs` for what becomes opaque.
 
+mod anim;
 mod look;
 mod notes;
 mod props;
@@ -30,6 +31,8 @@ mod text;
 mod write;
 mod xml;
 
+#[cfg(test)]
+mod anim_tests;
 #[cfg(test)]
 mod look_tests;
 #[cfg(test)]

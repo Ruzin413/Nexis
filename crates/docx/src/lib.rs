@@ -33,6 +33,7 @@ mod tests;
 
 use std::collections::BTreeMap;
 use std::ops::Range;
+use std::sync::Arc;
 
 use ed_model::doc::{Container, Defaults, Doc, Numbering, PageSetup, Style};
 use ed_opc::{Package, Relationship, resolve_target};
@@ -206,6 +207,7 @@ fn read_package(package: Package, main_part: String) -> Result<(Doc, DocxFile), 
         page.even_and_odd = headers::even_and_odd(t, &w, part).unwrap_or(false);
     }
     doc.page = page;
+    doc.page_origin = sect_pr.clone().map(|r| Arc::from(&text[r]));
     let mut reader = read::Reader::new(&text, w.clone(), &main_part, &rels, &package, &mut doc);
     let trailing = reader.container(Container::Body, &content, body.tag_end, content_end)?;
     let origins = std::mem::take(&mut reader.origins);

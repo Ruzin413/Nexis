@@ -394,19 +394,19 @@ impl Stream for RoundState {
     }
 }
 /// Reads a model list. Entries without an id are skipped, and every other
-/// field may be missing. Models the list says cannot chat or use tools are
-/// left out.
+/// field may be missing. Models the list says cannot chat are left out.
 pub(crate) fn parse_models(body: &[u8], listing: Listing) -> Result<Vec<ModelInfo>, Error> {
     let value: Value = serde_json::from_slice(body).map_err(|_| Error::InvalidResponse {
         message: "The server sent a model list that could not be read.".to_owned(),
     })?;
-    let entries =
-        value
-            .get("data")
-            .and_then(Value::as_array)
-            .ok_or_else(|| Error::InvalidResponse {
-                message: "The server's answer has no model list.".to_owned(),
-            })?;
+    // Together AI sends the bare list.
+    let entries = value
+        .get("data")
+        .unwrap_or(&value)
+        .as_array()
+        .ok_or_else(|| Error::InvalidResponse {
+            message: "The server's answer has no model list.".to_owned(),
+        })?;
     Ok(entries
         .iter()
         .take(MAX_MODELS)
@@ -415,35 +415,71 @@ pub(crate) fn parse_models(body: &[u8], listing: Listing) -> Result<Vec<ModelInf
 }
 
 fn model_entry(entry: &Value, listing: Listing) -> Option<ModelInfo> {
+    // DeepInfra keeps the details one level down.
+    let details = entry.get("metadata").filter(|m| m.is_object());
+    let field = |name: &str| {
+        [Some(entry), details]
+            .into_iter()
+            .flatten()
+            .find_map(|v| v.get(name).filter(|v| !v.is_null()))
+    };
     let text = |name: &str| {
-        entry
-            .get(name)
+        field(name)
             .and_then(Value::as_str)
             .map(str::trim)
             .filter(|t| !t.is_empty())
             .map(str::to_owned)
     };
-    let number = |name: &str| entry.get(name).and_then(Value::as_u64);
+    let number = |name: &str| field(name).and_then(Value::as_u64);
+    let flag = |name: &str| field(name).and_then(Value::as_bool);
     let id = text("id")?;
-    let capabilities = entry.get("capabilities");
-    let capability = |name: &str| {
-        capabilities
-            .and_then(|c| c.get(name))
+    if !can_chat(entry, details) {
+        return None;
+    }
+    let has = |list: &Value, name: &str| {
+        list.as_array()
+            .is_some_and(|l| l.iter().any(|p| p.as_str() == Some(name)))
+    };
+    // Hugging Face: the services that run the model, each with its own
+    // price and limits.
+    let hosts: Vec<&Value> = entry
+        .get("providers")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|h| h.get("status").and_then(Value::as_str) != Some("error"))
+        .collect();
+    let tools = match field("supported_parameters").filter(|p| p.is_array()) {
+        Some(parameters) => Some(has(parameters, "tools")),
+        None if listing == Listing::OpenRouter => Some(false),
+        None if !hosts.is_empty() => all_agree(
+            hosts
+                .iter()
+                .map(|h| h.get("supports_tools").and_then(Value::as_bool)),
+        ),
+        None => entry
+            .get("capabilities")
+            .and_then(|c| c.get("function_calling"))
             .and_then(Value::as_bool)
+            .or_else(|| flag("supports_tools")),
     };
-    // Mistral lists embedding and moderation models too.
-    if capability("completion_chat") == Some(false) {
-        return None;
-    }
-    let tools = match entry.get("supported_parameters").and_then(Value::as_array) {
-        Some(parameters) => Some(parameters.iter().any(|p| p.as_str() == Some("tools"))),
-        None if listing == Listing::OpenRouter => Some(true),
-        None => capability("function_calling"),
+    let (prompt_price, completion_price) = if hosts.is_empty() {
+        prices(entry, field("pricing"))
+    } else {
+        // Which one answers is not known: the dearest, so that no request
+        // costs more than was shown.
+        let each: Vec<Prices> = hosts.iter().map(|h| prices(h, h.get("pricing"))).collect();
+        (
+            dearest(each.iter().map(|p| p.0)),
+            dearest(each.iter().map(|p| p.1)),
+        )
     };
-    if tools == Some(false) {
-        return None;
-    }
-    let pricing = entry.get("pricing");
+    let host_limit = |name: &str| {
+        hosts
+            .iter()
+            .filter_map(|h| h.get(name).and_then(Value::as_u64))
+            .min()
+    };
     Some(ModelInfo {
         name: text("name")
             .or_else(|| text("display_name"))
@@ -451,16 +487,106 @@ fn model_entry(entry: &Value, listing: Listing) -> Option<ModelInfo> {
         context_length: number("context_length")
             .or_else(|| number("context_window"))
             .or_else(|| number("max_context_length"))
-            .or_else(|| number("max_input_tokens")),
-        prompt_price: price(pricing.and_then(|p| p.get("prompt"))),
-        completion_price: price(pricing.and_then(|p| p.get("completion"))),
+            .or_else(|| number("max_input_tokens"))
+            .or_else(|| host_limit("context_length")),
+        prompt_price,
+        completion_price,
         tools,
-        max_output: number("max_tokens"),
+        max_output: number("max_tokens")
+            .or_else(|| number("max_completion_tokens"))
+            .or_else(|| host_limit("max_completion_tokens")),
         id,
     })
 }
 
-/// OpenRouter sends prices as decimal strings, in dollars per token.
+/// The answer all give, if all say the same.
+fn all_agree(mut answers: impl Iterator<Item = Option<bool>>) -> Option<bool> {
+    let first = answers.next()??;
+    answers.all(|a| a == Some(first)).then_some(first)
+}
+
+/// False only when the list says that the model does something else:
+/// embeddings, images, speech.
+fn can_chat(entry: &Value, details: Option<&Value>) -> bool {
+    let strings = |v: Option<&Value>| -> Vec<String> {
+        v.and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|v| v.as_str().map(str::to_owned))
+            .collect()
+    };
+    // Mistral.
+    let mistral = entry
+        .get("capabilities")
+        .and_then(|c| c.get("completion_chat"));
+    // Fireworks AI.
+    let fireworks = entry.get("supports_chat");
+    if [mistral, fireworks]
+        .into_iter()
+        .flatten()
+        .any(|v| v.as_bool() == Some(false))
+    {
+        return false;
+    }
+    // Together AI.
+    if let Some(kind) = entry.get("type").and_then(Value::as_str)
+        && !matches!(kind, "chat" | "language" | "model" | "code")
+    {
+        return false;
+    }
+    // OpenRouter and Hugging Face.
+    let output = strings(
+        entry
+            .get("architecture")
+            .and_then(|a| a.get("output_modalities")),
+    );
+    if !output.is_empty() && !output.iter().any(|m| m == "text") {
+        return false;
+    }
+    // DeepInfra.
+    let tags = strings(details.and_then(|d| d.get("tags")));
+    let other = ["embed", "image-gen", "video-gen", "tts", "stt"];
+    if tags.iter().any(|t| other.contains(&t.as_str())) {
+        return false;
+    }
+    // xAI's image models have a price per image and none for text.
+    let number = |name: &str| entry.get(name).and_then(Value::as_f64);
+    number("image_price").is_none() || number("completion_text_token_price").is_some()
+}
+
+/// The highest price, unless one of them is not known.
+fn dearest(mut prices: impl Iterator<Item = Option<f64>>) -> Option<f64> {
+    prices.try_fold(0.0, |most: f64, price| price.map(|p| most.max(p)))
+}
+
+/// Dollars per token for the prompt and the answer.
+type Prices = (Option<f64>, Option<f64>);
+
+/// The prices, from the ways services write them.
+fn prices(entry: &Value, pricing: Option<&Value>) -> Prices {
+    let pair = |from: Option<&Value>, prompt: &str, answer: &str, scale: f64| {
+        let get = |name: &str| price(from.and_then(|p| p.get(name))).map(|p| p / scale);
+        Some((get(prompt), get(answer))).filter(|p| p.0.is_some() || p.1.is_some())
+    };
+    // OpenRouter and SambaNova: per token.
+    pair(pricing, "prompt", "completion", 1.0)
+        // Together AI, Hugging Face and Perplexity: per million tokens.
+        .or_else(|| pair(pricing, "input", "output", 1e6))
+        // DeepInfra: per million tokens.
+        .or_else(|| pair(pricing, "input_tokens", "output_tokens", 1e6))
+        // xAI: cents per hundred million tokens.
+        .or_else(|| {
+            pair(
+                Some(entry),
+                "prompt_text_token_price",
+                "completion_text_token_price",
+                1e10,
+            )
+        })
+        .unwrap_or((None, None))
+}
+
+/// A price as a number or a decimal string.
 fn price(value: Option<&Value>) -> Option<f64> {
     let price = match value? {
         Value::String(text) => text.trim().parse::<f64>().ok()?,
@@ -546,5 +672,126 @@ mod tests {
                 call("call_r0_2", "h", "{\"z\":1}"),
             ]
         );
+    }
+}
+
+#[cfg(test)]
+mod model_list_tests {
+    use proptest::prelude::*;
+    use serde_json::json;
+
+    use super::*;
+
+    fn read(list: Value) -> Vec<ModelInfo> {
+        parse_models(list.to_string().as_bytes(), Listing::OpenAi).expect("a list")
+    }
+
+    fn close(price: Option<f64>, dollars_per_million: f64) -> bool {
+        price.is_some_and(|p| (p * 1e6 - dollars_per_million).abs() < 1e-9)
+    }
+
+    /// Entries in the shapes the services answered with or document, with
+    /// the prices from their own price pages.
+    #[test]
+    fn each_services_own_fields_are_read() {
+        let xai = &read(json!({"data": [
+            {"id": "grok", "context_length": 256000,
+             "prompt_text_token_price": 12500, "completion_text_token_price": 25000},
+            {"id": "grok-image", "image_price": 200000000}
+        ]}));
+        assert_eq!(xai.len(), 1);
+        assert_eq!(xai[0].context_length, Some(256000));
+        assert!(close(xai[0].prompt_price, 1.25) && close(xai[0].completion_price, 2.5));
+
+        let together = &read(json!([
+            {"id": "a/chat", "type": "chat", "context_length": 131072,
+             "pricing": {"input": 0.88, "output": 0.88}},
+            {"id": "a/image", "type": "image"}
+        ]));
+        assert_eq!(together.len(), 1);
+        assert!(close(together[0].prompt_price, 0.88));
+
+        let fireworks = &read(json!({"data": [
+            {"id": "f/1", "supports_chat": true, "supports_tools": false},
+            {"id": "f/2", "supports_chat": false}
+        ]}));
+        assert_eq!(fireworks.len(), 1);
+        assert_eq!(fireworks[0].tools, Some(false));
+
+        let deepinfra = &read(json!({"data": [
+            {"id": "d/1", "metadata": {"context_length": 32768, "max_tokens": 16384,
+             "pricing": {"input_tokens": 0.1, "output_tokens": 0.4}, "tags": ["chat"]}},
+            {"id": "d/2", "metadata": {"tags": ["embed"]}},
+            {"id": "d/3", "metadata": null}
+        ]}));
+        assert_eq!(deepinfra.len(), 2);
+        assert_eq!(deepinfra[0].context_length, Some(32768));
+        assert_eq!(deepinfra[0].max_output, Some(16384));
+        assert!(close(deepinfra[0].completion_price, 0.4));
+    }
+
+    #[test]
+    fn hugging_face_shows_the_dearest_of_the_services_that_answer() {
+        let host = |status: &str, tools: bool, input: f64, context: u64| {
+            json!({"status": status, "supports_tools": tools, "context_length": context,
+                   "pricing": {"input": input, "output": 2.0 * input}})
+        };
+        let models = read(json!({"data": [
+            {"id": "h/1", "providers": [
+                host("live", true, 0.5, 64000), host("live", true, 0.7, 32000),
+                host("error", false, 9.0, 1000)]},
+            {"id": "h/2", "providers": [host("live", true, 0.0, 8000), host("live", false, 0.1, 8000)]},
+            {"id": "h/3", "providers": [host("live", true, 0.0, 8000), {"status": "live"}]}
+        ]}));
+        assert!(close(models[0].prompt_price, 0.7) && close(models[0].completion_price, 1.4));
+        assert_eq!(models[0].context_length, Some(32000));
+        assert_eq!(models[0].tools, Some(true));
+        // Whether tools work, or whether it is free, depends on who answers.
+        assert_eq!(models[1].tools, None);
+        assert!(!models[1].is_free());
+        assert_eq!(models[2].prompt_price, None);
+    }
+
+    fn any_json() -> impl Strategy<Value = Value> {
+        let leaf = prop_oneof![
+            Just(Value::Null),
+            any::<bool>().prop_map(Value::from),
+            any::<f64>().prop_map(Value::from),
+            any::<u64>().prop_map(Value::from),
+            ".{0,6}".prop_map(Value::from),
+        ];
+        let name = prop::sample::select(vec![
+            "id",
+            "metadata",
+            "pricing",
+            "providers",
+            "status",
+            "tags",
+            "type",
+            "input",
+            "output",
+            "prompt",
+            "supported_parameters",
+            "context_length",
+            "architecture",
+        ]);
+        leaf.prop_recursive(4, 40, 6, move |inner| {
+            prop_oneof![
+                prop::collection::vec(inner.clone(), 0..4).prop_map(Value::from),
+                prop::collection::vec((name.clone(), inner), 0..6).prop_map(|fields| {
+                    fields.into_iter().map(|(n, v)| (n.to_owned(), v)).collect()
+                }),
+            ]
+        })
+    }
+
+    proptest! {
+        #[test]
+        fn odd_lists_never_panic(entries in prop::collection::vec(any_json(), 0..5)) {
+            for listing in [Listing::OpenAi, Listing::OpenRouter] {
+                let models = parse_models(Value::from(entries.clone()).to_string().as_bytes(), listing);
+                prop_assert!(models.unwrap().len() <= entries.len());
+            }
+        }
     }
 }

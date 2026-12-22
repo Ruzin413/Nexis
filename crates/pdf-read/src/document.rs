@@ -1,24 +1,39 @@
 //! Opens a file and gives access to its objects and pages.
 
-use std::collections::{HashMap, HashSet};
+use std::borrow::Cow;
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use crate::filter::{self, Decoded};
-use crate::object::{Dict, Object, Stream};
+use crate::object::{Dict, Object, Source, Stream};
 use crate::parse::{Parser, find};
+use crate::security::Security;
 use crate::xref::{self, Entries, Entry};
 use crate::{Error, Limits};
 
 /// Longest chain of references followed to reach one object.
 const MAX_CHAIN: usize = 16;
 
+/// An open file. A clone shares the file with the original and is cheap to
+/// make, so a program can clone the document, change the clone and keep the
+/// original to undo the change.
+#[derive(Clone)]
 pub struct Document {
-    data: Vec<u8>,
-    entries: Entries,
+    data: Arc<Vec<u8>>,
+    entries: Arc<Entries>,
     trailer: Dict,
     limits: Limits,
-    object_streams: Mutex<ObjectStreams>,
+    object_streams: Arc<Mutex<ObjectStreams>>,
     pages: Vec<PageNode>,
+    security: Option<Arc<Security>>,
+    /// Whether the objects had to be looked for.
+    rebuilt: bool,
+    /// Objects that differ from those in the file.
+    changed: BTreeMap<u32, Object>,
+    /// The next free object number. All clones share it, so that a number
+    /// never stands for two things.
+    next_number: Arc<AtomicU32>,
 }
 
 #[derive(Default)]
@@ -34,18 +49,19 @@ struct ObjectStream {
     objects: HashMap<u32, (usize, usize)>,
 }
 
-struct PageNode {
+#[derive(Clone)]
+pub(crate) struct PageNode {
     /// A reference or, against the rules, the dictionary itself.
-    object: Object,
-    inherited: Inherited,
+    pub object: Object,
+    pub inherited: Inherited,
 }
 
 #[derive(Clone, Default)]
-struct Inherited {
-    values: [Option<Arc<Object>>; 4],
+pub(crate) struct Inherited {
+    pub values: [Option<Arc<Object>>; 4],
 }
 
-const INHERITED: [&str; 4] = ["Resources", "MediaBox", "CropBox", "Rotate"];
+pub(crate) const INHERITED: [&str; 4] = ["Resources", "MediaBox", "CropBox", "Rotate"];
 
 /// A rectangle in PDF units, with `x0 <= x1` and `y0 <= y1`. Y grows upwards.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -76,6 +92,21 @@ impl Rect {
     }
 }
 
+/// What the owner of a file allows its users.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Permissions {
+    pub print: bool,
+    /// Change the content of pages.
+    pub change: bool,
+    /// Copy text and pictures.
+    pub copy: bool,
+    /// Add and change notes and other annotations.
+    pub annotate: bool,
+    pub fill_forms: bool,
+    /// Insert, delete and turn pages.
+    pub assemble: bool,
+}
+
 /// One page with its inherited attributes filled in.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Page {
@@ -93,7 +124,19 @@ impl Document {
         Self::open_with(data, Limits::default())
     }
 
-    pub fn open_with(mut data: Vec<u8>, limits: Limits) -> Result<Self, Error> {
+    /// Opens a file that is not protected, or that opens without a password.
+    /// Of others it gives [`Error::Encrypted`].
+    pub fn open_with(data: Vec<u8>, limits: Limits) -> Result<Self, Error> {
+        Self::open_protected(data, limits, "")
+    }
+
+    /// Opens a file with the password of its user or its owner. A wrong one
+    /// gives [`Error::Encrypted`].
+    pub fn open_protected(
+        mut data: Vec<u8>,
+        limits: Limits,
+        password: &str,
+    ) -> Result<Self, Error> {
         let head = &data[..data.len().min(1024)];
         let start = find(head, b"%PDF-", 0).ok_or(Error::NotPdf)?;
         let mut loaded = None;
@@ -113,20 +156,27 @@ impl Document {
             None => xref::rebuild(&data, &limits)?,
         };
         let mut document = Self {
-            data,
-            entries,
+            data: Arc::new(data),
+            entries: Arc::default(),
             trailer,
             limits,
-            object_streams: Mutex::default(),
+            object_streams: Arc::default(),
             pages: Vec::new(),
+            security: None,
+            rebuilt,
+            changed: BTreeMap::new(),
+            next_number: Arc::default(),
         };
-        document.check_encryption()?;
+        document.set_entries(entries);
+        document.unlock(password)?;
         if !rebuilt && !document.has_catalog() {
             let (entries, trailer) = xref::rebuild(&document.data, &limits)?;
-            document.entries = entries;
+            document.set_entries(entries);
             document.trailer = trailer;
-            document.object_streams = Mutex::default();
-            document.check_encryption()?;
+            document.rebuilt = true;
+            document.object_streams = Arc::default();
+            document.security = None;
+            document.unlock(password)?;
         }
         if !document.has_catalog() {
             document.find_catalog()?;
@@ -135,11 +185,115 @@ impl Document {
         Ok(document)
     }
 
-    fn check_encryption(&self) -> Result<(), Error> {
-        match self.trailer.get("Encrypt") {
-            None | Some(Object::Null) => Ok(()),
-            Some(_) => Err(Error::Encrypted),
+    fn set_entries(&mut self, entries: Entries) {
+        let size = self.trailer.get("Size").and_then(Object::as_int);
+        let size = size.unwrap_or(1).clamp(1, xref::MAX_NUMBER.into()) as u32;
+        let highest = entries.keys().max().map_or(0, |highest| highest + 1);
+        self.next_number = Arc::new(AtomicU32::new(size.max(highest)));
+        self.entries = Arc::new(entries);
+    }
+
+    fn unlock(&mut self, password: &str) -> Result<(), Error> {
+        let mut dict = match self.lookup(&self.trailer, "Encrypt")? {
+            Object::Dict(dict) => dict,
+            Object::Null => return Ok(()),
+            _ => return Err(Error::Damaged("wrong encryption dictionary")),
+        };
+        for (_, value) in &mut dict.entries {
+            *value = self.resolve(value)?;
         }
+        let id = self.lookup(&self.trailer, "ID")?;
+        let id = id.as_array().and_then(<[Object]>::first).cloned();
+        let id = self.resolve(&id.unwrap_or(Object::Null))?;
+        let id = id.as_string().unwrap_or_default();
+        self.security = Some(Arc::new(Security::open(&dict, id, password)?));
+        // What was read so far was read without the key.
+        self.object_streams = Arc::default();
+        Ok(())
+    }
+
+    /// What the owner of a protected file allows. All is allowed in others.
+    pub fn permissions(&self) -> Permissions {
+        let allows = |bit: u32| {
+            self.security
+                .as_ref()
+                .is_none_or(|s| s.is_owner || s.permissions >> (bit - 1) & 1 == 1)
+        };
+        Permissions {
+            print: allows(3),
+            change: allows(4),
+            copy: allows(5),
+            annotate: allows(6),
+            fill_forms: allows(6) || allows(9),
+            assemble: allows(4) || allows(11),
+        }
+    }
+
+    pub(crate) fn data(&self) -> &[u8] {
+        &self.data
+    }
+
+    pub(crate) fn shared_data(&self) -> Arc<Vec<u8>> {
+        self.data.clone()
+    }
+
+    pub(crate) fn set_trailer(&mut self, key: &str, value: Object) {
+        self.trailer.set(key, value);
+    }
+
+    /// Whether both are versions of one file as it was opened.
+    pub(crate) fn has_same_file(&self, other: &Document) -> bool {
+        Arc::ptr_eq(&self.data, &other.data)
+    }
+
+    pub(crate) fn changed(&self) -> &BTreeMap<u32, Object> {
+        &self.changed
+    }
+
+    pub fn is_changed(&self) -> bool {
+        !self.changed.is_empty()
+    }
+
+    pub(crate) fn was_rebuilt(&self) -> bool {
+        self.rebuilt
+    }
+
+    pub(crate) fn security(&self) -> Option<&Security> {
+        self.security.as_deref()
+    }
+
+    pub(crate) fn entry(&self, number: u32) -> Option<Entry> {
+        self.entries.get(&number).copied()
+    }
+
+    pub(crate) fn generation(&self, number: u32) -> u32 {
+        match self.entry(number) {
+            Some(Entry::InFile { start, .. }) => xref::generation(&self.data, start),
+            _ => 0,
+        }
+    }
+
+    pub(crate) fn new_number(&self) -> u32 {
+        self.next_number.fetch_add(1, Ordering::Relaxed)
+    }
+
+    /// Adds an object and gives a reference to it.
+    pub(crate) fn add(&mut self, object: Object) -> Object {
+        let number = self.new_number();
+        self.changed.insert(number, object);
+        Object::reference(number)
+    }
+
+    pub(crate) fn replace(&mut self, number: u32, object: Object) {
+        self.changed.insert(number, object);
+    }
+
+    pub(crate) fn pages(&self) -> &[PageNode] {
+        &self.pages
+    }
+
+    pub(crate) fn pages_mut(&mut self) -> &mut Vec<PageNode> {
+        &mut self.pages
     }
 
     fn has_catalog(&self) -> bool {
@@ -179,7 +333,9 @@ impl Document {
     pub fn numbers(&self) -> Vec<u32> {
         let used = self.entries.iter().filter(|(_, e)| **e != Entry::Free);
         let mut numbers: Vec<u32> = used.map(|(number, _)| *number).collect();
+        numbers.extend(self.changed.keys());
         numbers.sort_unstable();
+        numbers.dedup();
         numbers
     }
 
@@ -218,12 +374,20 @@ impl Document {
         if depth > MAX_CHAIN {
             return Err(Error::Damaged("references go around in circles"));
         }
+        if let Some(object) = self.changed.get(&number) {
+            return Ok(object.clone());
+        }
         match self.entries.get(&number) {
             None | Some(Entry::Free) => Ok(Object::Null),
             Some(&Entry::InFile { start, end }) => {
-                xref::read_object(&self.data, start, end, |length| {
+                let mut object = xref::read_object(&self.data, start, end, |length| {
                     self.resolve_at(length, depth + 1).ok()?.as_int()
-                })
+                })?;
+                if let Some(security) = &self.security {
+                    let generation = xref::generation(&self.data, start);
+                    security.open_object(&mut object, number, generation);
+                }
+                Ok(object)
             }
             Some(&Entry::InStream { stream }) => {
                 let stream = self.object_stream(stream, depth + 1)?;
@@ -295,12 +459,27 @@ impl Document {
         limit: usize,
         depth: usize,
     ) -> Result<Decoded, Error> {
-        let end = stream.offset.saturating_add(stream.length);
-        let data = self.data.get(stream.offset..end).unwrap_or_default();
+        let data = self.raw(stream);
         let filters = xref::filters(&stream.dict, "Filter", "DecodeParms", |object| {
             self.resolve_at(object, depth)
         })?;
-        filter::decode(data, filters, limit)
+        filter::decode(&data, filters, limit)
+    }
+
+    /// The data of a stream as its filters gave it.
+    pub(crate) fn raw<'a>(&'a self, stream: &'a Stream) -> Cow<'a, [u8]> {
+        let end = stream.offset.saturating_add(stream.length);
+        let all = match &stream.source {
+            Source::Memory(data) => data,
+            _ => &self.data,
+        };
+        let data = all.get(stream.offset..end).unwrap_or_default();
+        match (&self.security, &stream.source) {
+            (Some(security), Source::Protected { .. }) => {
+                security.decrypt_stream(stream, data).into()
+            }
+            _ => data.into(),
+        }
     }
 
     /// Decodes a stream that must not be an image, to at most `limit` bytes.

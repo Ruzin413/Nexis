@@ -23,16 +23,46 @@ pub struct Clip {
     /// from another program.
     pub text: String,
     pub cut: bool,
+    /// The row each row of `cells` came from, when the filter left some out.
+    rows: Option<Vec<u32>>,
+}
+
+impl Clip {
+    /// How many rows a paste fills.
+    fn height(&self) -> u32 {
+        let shown = self.rows.as_ref().map(|r| r.len() as u32);
+        shown.unwrap_or(self.rect.rows())
+    }
+
+    /// The row that row `offset` of `cells` came from.
+    fn source_row(&self, offset: u32) -> u32 {
+        let row = self.rows.as_ref().and_then(|r| r.get(offset as usize));
+        row.copied().unwrap_or(self.rect.top + offset)
+    }
 }
 
 /// Copies a rectangle. The text holds each cell as it is shown, tab
-/// separated, one line per row, as Excel puts it on the clipboard.
+/// separated, one line per row, as Excel puts it on the clipboard. Rows the
+/// filter hides are not copied.
 pub fn copy(book: &Book, sheet: usize, rect: Rect, cut: bool) -> Clip {
+    let last_row = book
+        .sheet(sheet)
+        .and_then(|s| s.cells.last_key_value())
+        .map_or(rect.top, |(p, _)| p.row.max(rect.top));
+    let rows: Vec<u32> = (rect.top..=rect.bottom.min(last_row))
+        .filter(|row| !book.left_out_row(sheet, rect, *row))
+        .collect();
+    let all = rows.len() as u32 == rect.bottom.min(last_row) - rect.top + 1;
+    let rows = Some(rows).filter(|r| !all && !r.is_empty());
+    let offset = |row: u32| match &rows {
+        Some(rows) => rows.binary_search(&row).ok().map(|i| i as u32),
+        None => Some(row - rect.top),
+    };
     let cells: Vec<(u32, u32, Cell)> = book
         .cells_in(sheet, rect)
-        .map(|(p, c)| (p.row - rect.top, p.col - rect.left, c.clone()))
+        .filter_map(|(p, c)| Some((offset(p.row)?, p.col - rect.left, c.clone())))
         .collect();
-    let mut rows = Vec::new();
+    let mut lines = Vec::new();
     // Only rows and columns up to the last cell with content are written.
     let used_rows = cells.iter().map(|c| c.0 + 1).max().unwrap_or(1);
     let used_cols = cells.iter().map(|c| c.1 + 1).max().unwrap_or(1);
@@ -40,19 +70,20 @@ pub fn copy(book: &Book, sheet: usize, rect: Rect, cut: bool) -> Clip {
         let mut row = Vec::new();
         for c in 0..used_cols.min(rect.cols()) {
             let at = CellRef {
-                row: rect.top + r,
+                row: rows.as_ref().map_or(rect.top + r, |rows| rows[r as usize]),
                 col: rect.left + c,
             };
             row.push(cell_text(book, sheet, at));
         }
-        rows.push(row);
+        lines.push(row);
     }
     Clip {
         sheet,
         rect,
         cells,
-        text: to_tsv(&rows),
+        text: to_tsv(&lines),
         cut,
+        rows,
     }
 }
 
@@ -183,7 +214,7 @@ impl Book {
     /// shift by the distance moved; cut cells move with their formulas
     /// unchanged and the source is cleared. Returns the pasted area.
     pub fn paste_clip(&mut self, sheet: usize, clip: &Clip, dest: Rect) -> Result<Rect, BookError> {
-        let rows = clip.rect.rows();
+        let rows = clip.height();
         let cols = clip.rect.cols();
         let once = paste_area(Rect::cell(dest.top_left()), rows, cols);
         let tiled = paste_area(dest, rows, cols);
@@ -196,7 +227,7 @@ impl Book {
         if clip.cut {
             for (r, c, _) in &clip.cells {
                 let at = CellRef {
-                    row: clip.rect.top + r,
+                    row: clip.source_row(*r),
                     col: clip.rect.left + c,
                 };
                 if clip.sheet != sheet || !area.contains(at) {
@@ -214,7 +245,6 @@ impl Book {
         while row <= area.bottom {
             let mut col = area.left;
             while col <= area.right {
-                let dr = i64::from(row) - i64::from(clip.rect.top);
                 let dc = i64::from(col) - i64::from(clip.rect.left);
                 for (r, c, cell) in &clip.cells {
                     let at = CellRef {
@@ -228,6 +258,7 @@ impl Book {
                     if !clip.cut
                         && let Some(f) = &cell.formula
                     {
+                        let dr = i64::from(at.row) - i64::from(clip.source_row(*r));
                         cell.formula = Some(shift_formula(f, dr, dc));
                     }
                     ops.push(SheetOp::set_cell(sheet, at, cell));

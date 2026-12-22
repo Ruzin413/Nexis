@@ -4,29 +4,43 @@
 //! Files are untrusted. Every loop and allocation is bounded by the size of
 //! the file or by [`Limits`].
 
+mod annotations;
 mod canvas;
 mod cmap;
 mod color;
+mod crypt;
 mod document;
 mod encoding;
+mod fax;
+mod field_look;
 mod filter;
 mod font;
+mod forms;
 mod function;
 mod glyphs;
 mod image;
+mod jbig2;
 mod jpeg;
 mod matrix;
 mod object;
+mod pages;
 mod parse;
 mod path;
+mod raster;
 mod resources;
 mod tables;
+mod security;
+mod shading;
 mod text;
 mod view;
+mod write;
 mod xref;
 
-pub use document::{Document, Page, Rect, text_string};
+pub use annotations::{Annotation, AnnotationKind, Mark, Style};
+pub use document::{Document, Page, Permissions, Rect, text_string};
+pub use field_look::{ShapeText, ShapedLine};
 pub use filter::{Decoded, ImageFormat};
+pub use forms::{Field, FieldKind, Signature, Widget};
 pub use glyphs::{FontFile, FontRequest, FontSource};
 pub use image::Picture;
 pub use object::{Dict, Object, Reference, Stream};
@@ -38,8 +52,10 @@ pub use view::{PageView, Renderer};
 pub enum Error {
     #[error("this is not a PDF file")]
     NotPdf,
-    #[error("the PDF file is encrypted; encrypted files cannot be read")]
+    #[error("the PDF file is protected with a password")]
     Encrypted,
+    #[error("the PDF file is protected in a way that is not supported")]
+    UnknownEncryption,
     #[error("the PDF file is damaged near byte {offset}: {message}")]
     Syntax {
         offset: usize,
@@ -53,6 +69,16 @@ pub enum Error {
     UnsupportedFilter(String),
     #[error("the PDF file has no page {0}")]
     NoSuchPage(usize),
+    #[error("a PDF file needs at least one page")]
+    LastPage,
+    #[error("there is no such annotation")]
+    NoSuchAnnotation,
+    #[error("the annotation marks nothing")]
+    EmptyAnnotation,
+    #[error("there is no such form field")]
+    NoSuchField,
+    #[error("{0}")]
+    WrongValue(&'static str),
 }
 
 /// Bounds on what an untrusted file may make the reader do.

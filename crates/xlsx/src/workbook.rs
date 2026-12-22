@@ -1,7 +1,9 @@
 //! `workbook.xml`: the sheet list, 1904 dates, defined names and the
 //! calculation settings, read and patched.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
+
+use ed_model::sheet::{CellRange, DefinedName};
 
 use crate::Error;
 use crate::refs;
@@ -53,6 +55,7 @@ pub(crate) struct SheetRef {
 pub(crate) struct Info {
     pub date1904: bool,
     pub sheets: Vec<SheetRef>,
+    pub names: Vec<FileName>,
 }
 
 pub(crate) fn read(text: &str) -> Result<Info, Error> {
@@ -60,6 +63,7 @@ pub(crate) fn read(text: &str) -> Result<Info, Error> {
     let mut info = Info {
         date1904: false,
         sheets: Vec::new(),
+        names: Vec::new(),
     };
     for child in xml::children(text, &root, PART)? {
         match child.local.as_str() {
@@ -83,6 +87,7 @@ pub(crate) fn read(text: &str) -> Result<Info, Error> {
                     });
                 }
             }
+            "definedNames" => info.names = read_names(text, &child)?,
             _ => {}
         }
     }
@@ -105,9 +110,13 @@ pub(crate) struct Changes<'a> {
     pub structure: bool,
     pub recalc: bool,
     pub date1904: Option<bool>,
+    pub names: &'a [DefinedName],
+    pub file_names: &'a [FileName],
+    /// The filters that changed, by sheet; `None` for one taken away.
+    pub filters: BTreeMap<usize, Option<CellRange>>,
 }
 
-pub(crate) fn patch(text: &str, changes: &Changes<'_>) -> Result<String, Error> {
+pub(crate) fn patch(text: &str, changes: &Changes<'_>) -> Result<Option<String>, Error> {
     let root = xml::root(text, PART)?;
     let children = xml::children(text, &root, PART)?;
     let p = root.prefix.clone();
@@ -140,10 +149,6 @@ pub(crate) fn patch(text: &str, changes: &Changes<'_>) -> Result<String, Error> 
                 moved.insert(o, i);
             }
         }
-        let renames = renames(changes.entries, changes.original_names);
-        if let Some(names) = find("definedNames") {
-            edits.push((names.range(), defined_names(text, names, &moved, &renames)?));
-        }
         if let Some(views) = find("bookViews") {
             for view in xml::children(text, views, PART)? {
                 if view.local != "workbookView" {
@@ -171,6 +176,16 @@ pub(crate) fn patch(text: &str, changes: &Changes<'_>) -> Result<String, Error> 
         }
     }
 
+    if let Some(names) = defined_names(&p, changes)? {
+        match find("definedNames") {
+            Some(node) => edits.push((node.range(), names)),
+            None => {
+                let at = xml::insert_at(&root, &children, ORDER, "definedNames");
+                edits.push((at..at, names));
+            }
+        }
+    }
+
     if changes.recalc {
         match find("calcPr") {
             Some(node) => {
@@ -183,7 +198,10 @@ pub(crate) fn patch(text: &str, changes: &Changes<'_>) -> Result<String, Error> 
             }
         }
     }
-    Ok(xml::splice(text, edits))
+    if edits.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some(xml::splice(text, edits)))
 }
 
 /// Lowercased old sheet name to new name, or `None` for a removed sheet.
@@ -213,32 +231,11 @@ pub(crate) fn patch_chart(
     renames: &HashMap<String, Option<String>>,
     part: &str,
 ) -> Result<Option<String>, Error> {
-    use quick_xml::events::Event;
-    let mut reader = quick_xml::reader::Reader::from_str(text);
     let mut edits = Vec::new();
-    let mut inside: Option<(usize, String)> = None;
-    loop {
-        let before = reader.buffer_position() as usize;
-        let event = reader.read_event().map_err(|e| xml::xml_error(part, e))?;
-        let after = reader.buffer_position() as usize;
-        match &event {
-            Event::Start(e) if e.local_name().as_ref() == "f" => {
-                inside = Some((after, String::new()))
-            }
-            Event::End(e) if e.local_name().as_ref() == "f" => {
-                if let Some((start, formula)) = inside.take() {
-                    let new = refs::rename_sheets(&formula, renames);
-                    if new != formula {
-                        edits.push((start..before, xml::escape_text(&new)));
-                    }
-                }
-            }
-            Event::Eof => break,
-            _ => {
-                if let Some((_, formula)) = inside.as_mut() {
-                    xml::push_text(&event, formula, part)?;
-                }
-            }
+    for (at, formula) in crate::drawings::chart_refs(text, part)? {
+        let new = refs::rename_sheets(&formula, renames);
+        if new != formula {
+            edits.push((at, xml::escape_text(&new)));
         }
     }
     Ok((!edits.is_empty()).then(|| xml::splice(text, edits)))
@@ -315,64 +312,142 @@ fn sheets_xml(
     Ok(out)
 }
 
-fn defined_names(
-    text: &str,
-    names: &Node,
-    moved: &HashMap<usize, usize>,
-    renames: &HashMap<String, Option<String>>,
-) -> Result<String, Error> {
-    let p = &names.prefix;
-    let mut body = String::new();
-    for n in xml::children(text, names, PART)? {
+/// A name in the file.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct FileName {
+    pub name: DefinedName,
+    /// Its start tag, for what the model does not know.
+    tag: String,
+}
+
+fn read_names(text: &str, list: &Node) -> Result<Vec<FileName>, Error> {
+    let mut out = Vec::new();
+    for n in xml::children(text, list, PART)? {
         if n.local != "definedName" {
-            body.push_str(&text[n.range()]);
             continue;
         }
         let attrs = xml::tag_attrs(n.tag(text), PART)?;
-        let mut tag = n.tag(text).to_string();
-        if let Some(scope) = xml::get(&attrs, "localSheetId") {
-            let Some(new) = scope
-                .trim()
-                .parse::<usize>()
-                .ok()
-                .and_then(|o| moved.get(&o))
-            else {
-                // Its sheet is gone, and the name with it.
-                continue;
-            };
-            tag = xml::set_attrs(&tag, &[("localSheetId", Some(&new.to_string()))], PART)?;
-        }
-        let formula = element_text(text, &n)?;
-        let rewritten = refs::rename_sheets(&formula, renames);
-        if rewritten == formula {
-            body.push_str(&tag);
-            body.push_str(&text[n.tag_end..n.end]);
-        } else {
-            let open = tag.trim_end_matches("/>").trim_end_matches('>');
-            body.push_str(&format!(
-                "{open}>{}</{}definedName>",
-                xml::escape_text(&rewritten),
-                n.prefix
-            ));
-        }
-    }
-    if body.is_empty() {
-        return Ok(String::new());
-    }
-    let open = names.tag(text).trim_end_matches("/>").trim_end_matches('>');
-    Ok(format!("{open}>{body}</{p}definedNames>"))
-}
-
-fn element_text(text: &str, node: &Node) -> Result<String, Error> {
-    use quick_xml::events::Event;
-    let mut reader = quick_xml::reader::Reader::from_str(&text[node.inner()]);
-    let mut out = String::new();
-    loop {
-        let event = reader.read_event().map_err(|e| xml::xml_error(PART, e))?;
-        if matches!(event, Event::Eof) {
-            break;
-        }
-        xml::push_text(&event, &mut out, PART)?;
+        let scope = xml::get(&attrs, "localSheetId").map(|v| v.trim().parse::<usize>());
+        let (Some(name), None | Some(Ok(_))) = (xml::get(&attrs, "name"), &scope) else {
+            continue;
+        };
+        out.push(FileName {
+            name: DefinedName {
+                name: name.to_owned(),
+                sheet: scope.and_then(Result::ok),
+                formula: xml::element_text(text, &n, PART)?,
+                hidden: matches!(xml::get(&attrs, "hidden"), Some("1" | "true")),
+            },
+            tag: n.tag(text).to_owned(),
+        });
     }
     Ok(out)
+}
+
+/// The names for the model: usable ones, each once, without those Excel
+/// keeps for filters.
+pub(crate) fn model_names(names: &[FileName], sheets: usize) -> Vec<DefinedName> {
+    let mut seen = HashSet::new();
+    let names = names.iter().map(|n| &n.name);
+    names
+        .filter(|n| n.name != FILTER_NAME && !n.name.is_empty())
+        .filter(|n| n.sheet.is_none_or(|s| s < sheets))
+        .filter(|n| seen.insert((n.sheet, n.name.to_lowercase())))
+        .cloned()
+        .collect()
+}
+
+/// What Excel calls the range of a sheet's filter.
+pub(crate) const FILTER_NAME: &str = "_xlnm._FilterDatabase";
+
+/// The names as they should be now, each with its place among the file's.
+/// `filters` gives the new filter ranges of the sheets where they changed.
+fn wanted_names(changes: &Changes<'_>) -> Vec<(DefinedName, Option<usize>)> {
+    let renames = renames(changes.entries, changes.original_names);
+    let old_sheet = |new: Option<usize>| match new {
+        None => Some(None),
+        Some(i) => changes.entries.get(i)?.original.map(Some),
+    };
+    let mut used = vec![false; changes.file_names.len()];
+    let mut out = Vec::new();
+    for n in changes.names {
+        let scope = old_sheet(n.sheet);
+        let lower = n.name.to_lowercase();
+        let source = changes
+            .file_names
+            .iter()
+            .position(|f| Some(f.name.sheet) == scope && f.name.name.to_lowercase() == lower);
+        let source = source.filter(|i| !std::mem::replace(&mut used[*i], true));
+        let mut n = n.clone();
+        // Sheets renamed without following the names in the model.
+        if source.is_some_and(|i| changes.file_names[i].name.formula == n.formula) {
+            n.formula = refs::rename_sheets(&n.formula, &renames);
+        }
+        out.push((n, source));
+    }
+    for (i, f) in changes.file_names.iter().enumerate() {
+        if f.name.name != FILTER_NAME {
+            continue;
+        }
+        let new = changes
+            .entries
+            .iter()
+            .position(|e| e.original.is_some() && e.original == f.name.sheet);
+        let Some(new) = new.filter(|s| !changes.filters.contains_key(s)) else {
+            continue;
+        };
+        let mut n = f.name.clone();
+        n.sheet = Some(new);
+        n.formula = refs::rename_sheets(&n.formula, &renames);
+        out.push((n, Some(i)));
+    }
+    for (sheet, range) in &changes.filters {
+        let Some(r) = range else { continue };
+        let cell = |row: u32, col: u32| format!("${}${}", refs::col_letters(col), row + 1);
+        let sheet_name = refs::quote_sheet(&changes.entries[*sheet].name);
+        let (a, b) = (cell(r.top, r.left), cell(r.bottom, r.right));
+        let name = DefinedName {
+            name: FILTER_NAME.to_owned(),
+            sheet: Some(*sheet),
+            formula: format!("{sheet_name}!{a}:{b}"),
+            hidden: true,
+        };
+        out.push((name, None));
+    }
+    out.sort_by_key(|(_, source)| source.unwrap_or(usize::MAX));
+    out
+}
+
+/// The `<definedNames>` element, empty without names; `None` if the file's
+/// says the same.
+fn defined_names(p: &str, changes: &Changes<'_>) -> Result<Option<String>, Error> {
+    let wanted = wanted_names(changes);
+    let same = wanted.len() == changes.file_names.len()
+        && wanted
+            .iter()
+            .enumerate()
+            .all(|(i, (n, source))| *source == Some(i) && *n == changes.file_names[i].name);
+    if same {
+        return Ok(None);
+    }
+    if wanted.is_empty() {
+        return Ok(Some(String::new()));
+    }
+    let mut out = format!("<{p}definedNames>");
+    let bare = format!("<{p}definedName>");
+    for (n, source) in wanted {
+        let tag = source.map_or(bare.as_str(), |i| &changes.file_names[i].tag);
+        let was_hidden = source.is_some_and(|i| changes.file_names[i].name.hidden);
+        let scope = n.sheet.map(|s| s.to_string());
+        let mut set = vec![
+            ("name", Some(n.name.as_str())),
+            ("localSheetId", scope.as_deref()),
+        ];
+        if n.hidden != was_hidden {
+            set.push(("hidden", n.hidden.then_some("1")));
+        }
+        out += &xml::open_tag(&xml::set_attrs(tag, &set, PART)?);
+        out += &format!("{}</{p}definedName>", xml::escape_text(&n.formula));
+    }
+    Ok(Some(out + &format!("</{p}definedNames>")))
 }

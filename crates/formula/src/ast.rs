@@ -374,7 +374,6 @@ impl Expr {
     }
 
     /// True for `A1#`.
-    #[allow(dead_code)]
     pub(crate) fn is_spill_range(&self) -> bool {
         matches!(self, Expr::Call { name, args } if name == SPILL_RANGE && args.len() == 1)
     }

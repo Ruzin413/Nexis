@@ -213,20 +213,19 @@ fn unusable_files_say_why() {
     assert_eq!(open(b""), Some(Error::NotPdf));
     assert_eq!(open(b"PK\x03\x04"), Some(Error::NotPdf));
     assert!(matches!(open(b"%PDF-1.4\n"), Some(Error::Damaged(_))));
-    let encrypted = pdf(
-        &[
-            CATALOG,
-            "<</Type/Pages/Kids[]/Count 0>>",
-            "<</Filter/Standard>>",
-        ],
-        "/Root 1 0 R/Encrypt 3 0 R",
-    );
-    assert_eq!(open(&encrypted), Some(Error::Encrypted));
-    assert!(Error::Encrypted.to_string().contains("encrypted"));
+    let encrypted = |dict| {
+        let pages = "<</Type/Pages/Kids[]/Count 0>>";
+        pdf(&[CATALOG, pages, dict], "/Root 1 0 R/Encrypt 3 0 R")
+    };
+    let other = encrypted("<</Filter/Adobe.PubSec>>");
+    assert_eq!(open(&other), Some(Error::UnknownEncryption));
     assert_eq!(
-        open(&replace(&encrypted, "startxref\n", "startxref\n9")),
-        Some(Error::Encrypted)
+        open(&replace(&other, "startxref\n", "startxref\n9")),
+        Some(Error::UnknownEncryption)
     );
+    let damaged = encrypted("<</Filter/Standard/V 1/R 2/P 0/O()/U()>>");
+    assert!(matches!(open(&damaged), Some(Error::Damaged(_))));
+    assert!(Error::Encrypted.to_string().contains("password"));
 }
 
 #[test]

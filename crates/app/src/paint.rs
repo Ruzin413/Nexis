@@ -9,18 +9,25 @@ use std::{
 
 use ed_model::doc::Media;
 
-use ed_render::{Affine, Color, DisplayList, FontId, Glyph, Item, PathCmd, Rect};
+use ed_render::{
+    Affine, Blend, Color, DisplayList, FontId, Glyph, GradientLine, Item, Layer, PathCmd, Rect,
+};
 use ed_text::{BUNDLED, Shaper};
 use gpui::{
     App, Bounds, Corners, FillOptions, FillRule, GlyphId, Image, ImageFormat, PathBuilder,
     PathStyle, Pixels, RenderImage, Window, fill, point, px, rgba, size,
 };
 
+use crate::canvas::{Area, Artist, Canvas, Picture, Sources};
 use crate::options::GlyphMode;
 use crate::raster;
 
 /// Horizontal glyph positions are kept to a quarter of a device pixel.
 const SUBPIXEL_STEPS: f32 = 4.0;
+/// Bytes of drawn gradients, turned pictures and layers kept.
+const MAX_DRAWN: usize = 64 << 20;
+/// Most pixels of one of them; a larger one is drawn coarser.
+const MAX_DRAWN_PIXELS: f32 = 8e6;
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 struct OutlineKey {
@@ -63,7 +70,213 @@ pub struct Painter {
     /// Decoded pictures by media key and the address and length of their
     /// bytes; `None` for formats that cannot be shown.
     pictures: HashMap<(String, usize, usize), Option<Arc<RenderImage>>>,
+    /// Items GPUI cannot paint, drawn by our canvas, by what they look like.
+    drawn: HashMap<u64, Drawn>,
+    artist: Artist,
+    /// Counts the frames, to know which of them were used last.
+    frame: u64,
     pub stats: FrameStats,
+}
+
+struct Drawn {
+    image: Arc<RenderImage>,
+    /// Where it lies from the origin of its item, in logical pixels.
+    place: Rect,
+    bytes: usize,
+    used: u64,
+}
+
+/// Feeds the canvas from the pictures and outlines the painter has.
+struct FromPainter<'a, S: Shaper> {
+    painter: &'a mut Painter,
+    shaper: &'a S,
+    media: Option<&'a BTreeMap<String, Media>>,
+    cx: &'a App,
+}
+
+impl<S: Shaper> Sources for FromPainter<'_, S> {
+    fn picture(&mut self, media: &str, width: f32, height: f32) -> Option<Picture> {
+        let image = self.painter.picture(self.media, media, self.cx)?;
+        Some(Picture::from_image(&image)?.reduced(width, height))
+    }
+
+    fn outline(&mut self, font: FontId, glyph: u32, size: f32) -> Vec<PathCmd> {
+        self.shaper.outline(font, glyph, size)
+    }
+}
+
+/// A number for what an item looks like, whatever `from` it is drawn at.
+/// Positions count in steps of 1/64 pixel, so that a moved item is the same.
+struct Look {
+    hash: std::hash::DefaultHasher,
+    from: ed_render::Point,
+}
+
+impl Look {
+    fn number(&mut self, v: f32) {
+        use std::hash::Hasher;
+        self.hash.write_i64((f64::from(v) * 64.0).round() as i64);
+    }
+
+    fn word(&mut self, v: u32) {
+        use std::hash::Hasher;
+        self.hash.write_u32(v);
+    }
+
+    fn point(&mut self, p: ed_render::Point) {
+        self.number(p.x - self.from.x);
+        self.number(p.y - self.from.y);
+    }
+
+    fn rect(&mut self, r: Rect) {
+        self.point(ed_render::Point::new(r.x, r.y));
+        self.number(r.w);
+        self.number(r.h);
+    }
+
+    fn cmds(&mut self, cmds: &[PathCmd]) {
+        self.word(cmds.len() as u32);
+        for cmd in cmds {
+            self.word(match cmd {
+                PathCmd::MoveTo(_) => 0,
+                PathCmd::LineTo(_) => 1,
+                PathCmd::QuadTo(..) => 2,
+                PathCmd::CubicTo(..) => 3,
+                PathCmd::Close => 4,
+            });
+            cmd.map(|p| {
+                self.point(p);
+                p
+            });
+        }
+    }
+
+    fn name(&mut self, name: &str) {
+        use std::hash::Hash;
+        name.hash(&mut self.hash);
+    }
+
+    fn items(&mut self, items: &[Item]) {
+        self.word(items.len() as u32);
+        items.iter().for_each(|item| self.item(item));
+    }
+
+    fn item(&mut self, item: &Item) {
+        match item {
+            Item::Rect { rect, color } => {
+                self.word(10);
+                self.rect(*rect);
+                self.word(color.0);
+            }
+            Item::Line {
+                from,
+                to,
+                width,
+                color,
+            } => {
+                self.word(11);
+                self.point(*from);
+                self.point(*to);
+                self.number(*width);
+                self.word(color.0);
+            }
+            Item::Glyphs {
+                origin,
+                size,
+                color,
+                glyphs,
+            } => {
+                self.word(12);
+                self.point(*origin);
+                self.number(*size);
+                self.word(color.0);
+                self.word(glyphs.len() as u32);
+                for g in glyphs {
+                    self.word(g.font.0);
+                    self.word(g.id);
+                    self.number(g.x);
+                    self.number(g.y);
+                }
+            }
+            Item::Image { rect, media } => {
+                self.word(13);
+                self.rect(*rect);
+                self.name(media);
+            }
+            Item::ClippedImage { clip, image, media } => {
+                self.word(14);
+                self.rect(*clip);
+                self.rect(*image);
+                self.name(media);
+            }
+            Item::Path {
+                cmds,
+                color,
+                stroke,
+            } => {
+                self.word(15);
+                self.cmds(cmds);
+                self.word(color.0);
+                self.number(stroke.unwrap_or(-1.0));
+            }
+            Item::Rotated {
+                center,
+                degrees,
+                flip_h,
+                flip_v,
+                items,
+            } => {
+                self.word(16 + u32::from(*flip_h) * 2 + u32::from(*flip_v));
+                self.point(*center);
+                // A 64th of a degree would show on a large picture.
+                self.number(degrees * 64.0);
+                self.items(items);
+            }
+            Item::Gradient { cmds, gradient } => {
+                self.word(20);
+                self.cmds(cmds);
+                match gradient.line {
+                    GradientLine::Linear { from, to } => {
+                        self.point(from);
+                        self.point(to);
+                    }
+                    GradientLine::Radial {
+                        from,
+                        from_radius,
+                        to,
+                        to_radius,
+                    } => {
+                        self.word(1);
+                        self.point(from);
+                        self.point(to);
+                        self.number(from_radius);
+                        self.number(to_radius);
+                    }
+                }
+                self.word(u32::from(gradient.extend.0) * 2 + u32::from(gradient.extend.1));
+                for (at, color) in &gradient.stops {
+                    self.number(at * 64.0);
+                    self.word(color.0);
+                }
+            }
+            Item::Picture { media, map } => {
+                self.word(21);
+                self.name(media);
+                map.0[..4].iter().for_each(|v| self.number(*v));
+                self.point(ed_render::Point::new(map.0[4], map.0[5]));
+            }
+            Item::Layer(layer) => {
+                self.word(22);
+                match &layer.clip {
+                    Some(clip) => self.cmds(clip),
+                    None => self.word(u32::MAX),
+                }
+                self.number(layer.alpha * 64.0);
+                self.word(layer.blend as u32);
+                self.items(&layer.items);
+            }
+        }
+    }
 }
 
 /// GPUI's format for a picture's MIME type.
@@ -130,6 +343,9 @@ impl Painter {
             image_scale: 0.0,
             atlas_fonts: None,
             pictures: HashMap::new(),
+            drawn: HashMap::new(),
+            artist: Artist::default(),
+            frame: 0,
             stats: FrameStats::default(),
         }
     }
@@ -155,8 +371,31 @@ impl Painter {
         cx: &mut App,
     ) {
         self.stats = FrameStats::default();
-        for item in &list.items {
+        self.frame += 1;
+        self.items(&list.items, origin, shaper, media, window, cx);
+    }
+
+    fn items<S: Shaper>(
+        &mut self,
+        items: &[Item],
+        origin: gpui::Point<Pixels>,
+        shaper: &S,
+        media: Option<&BTreeMap<String, Media>>,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        for item in items {
             match item {
+                Item::Gradient { .. } | Item::Picture { .. } => {
+                    self.paint_drawn(item, origin, shaper, media, window, cx);
+                }
+                Item::Layer(Layer {
+                    clip: None,
+                    alpha: 1.0..,
+                    blend: Blend::Normal,
+                    items,
+                }) => self.items(items, origin, shaper, media, window, cx),
+                Item::Layer(_) => self.paint_drawn(item, origin, shaper, media, window, cx),
                 Item::Rect { rect, color } => {
                     window.paint_quad(fill(bounds(origin, *rect), rgba(color.0)));
                 }
@@ -218,9 +457,13 @@ impl Painter {
                     flip_v,
                     items,
                 } => {
+                    if items.iter().any(needs_canvas) {
+                        self.paint_drawn(item, origin, shaper, media, window, cx);
+                        continue;
+                    }
                     let turn = Affine::rotation(*center, *degrees, *flip_h, *flip_v);
                     for inner in items {
-                        self.paint_turned(inner, &turn, origin, shaper, media, window, cx);
+                        self.paint_turned(inner, &turn, origin, shaper, window);
                     }
                 }
                 Item::Glyphs {
@@ -247,6 +490,105 @@ impl Painter {
         }
     }
 
+    /// Paints an item our canvas has drawn, once for as long as it looks the
+    /// same.
+    fn paint_drawn<S: Shaper>(
+        &mut self,
+        item: &Item,
+        origin: gpui::Point<Pixels>,
+        shaper: &S,
+        media: Option<&BTreeMap<String, Media>>,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let Some(b) = item.bounds() else { return };
+        // Only what can be seen, and twice as much, counts as its size.
+        let view = window.viewport_size();
+        let (vw, vh) = (view.width.as_f32() * 2.0, view.height.as_f32() * 2.0);
+        if !(b.w > 0.0 && b.h > 0.0) {
+            return;
+        }
+        let (x0, y0) = (b.x.max(-vw), b.y.max(-vh));
+        let (x1, y1) = (
+            (b.x + b.w).min(b.x.max(0.0) + vw),
+            (b.y + b.h).min(b.y.max(0.0) + vh),
+        );
+        if x1 <= x0 || y1 <= y0 {
+            return;
+        }
+        let mut scale = window.scale_factor();
+        scale *= (MAX_DRAWN_PIXELS / ((x1 - x0) * (y1 - y0) * scale * scale))
+            .sqrt()
+            .min(1.0);
+        let from =
+            ed_render::Point::new((x0 * scale).floor() / scale, (y0 * scale).floor() / scale);
+        let mut look = Look {
+            hash: std::hash::DefaultHasher::new(),
+            from,
+        };
+        look.number(scale * 64.0);
+        look.item(item);
+        let key = std::hash::Hasher::finish(&look.hash);
+        if !self.drawn.contains_key(&key) {
+            let map = Affine([scale, 0.0, 0.0, scale, -from.x * scale, -from.y * scale]);
+            let area = Area::around(Rect::new(
+                0.0,
+                0.0,
+                (x1 - from.x) * scale,
+                (y1 - from.y) * scale,
+            ));
+            let mut canvas = Canvas::new(area, Color(0));
+            let mut artist = std::mem::take(&mut self.artist);
+            let mut sources = FromPainter {
+                painter: self,
+                shaper,
+                media,
+                cx,
+            };
+            artist.draw(std::slice::from_ref(item), &map, &mut canvas, &mut sources);
+            self.artist = artist;
+            let Some(image) = canvas.image() else { return };
+            let (w, h) = (area.width as f32 / scale, area.height as f32 / scale);
+            let drawn = Drawn {
+                image,
+                place: Rect::new(0.0, 0.0, w, h),
+                bytes: canvas.pixels.len() * 4,
+                used: self.frame,
+            };
+            self.drawn.insert(key, drawn);
+            self.forget_drawn(window);
+        }
+        if let Some(drawn) = self.drawn.get_mut(&key) {
+            drawn.used = self.frame;
+            let place = drawn.place;
+            let b = bounds(origin, Rect::new(from.x, from.y, place.w, place.h));
+            let image = drawn.image.clone();
+            window
+                .paint_image(b, b, Corners::default(), image, 0, false)
+                .ok();
+        }
+    }
+
+    /// Keeps the drawn items within their limit, except those of this frame.
+    fn forget_drawn(&mut self, window: &mut Window) {
+        let mut bytes: usize = self.drawn.values().map(|d| d.bytes).sum();
+        if bytes <= MAX_DRAWN {
+            return;
+        }
+        let old = self.drawn.iter().filter(|(_, d)| d.used != self.frame);
+        let mut old: Vec<(u64, u64)> = old.map(|(key, d)| (d.used, *key)).collect();
+        old.sort_unstable();
+        for (_, key) in old {
+            if bytes <= MAX_DRAWN {
+                break;
+            }
+            if let Some(drawn) = self.drawn.remove(&key) {
+                bytes -= drawn.bytes;
+                window.drop_image(drawn.image).ok();
+            }
+        }
+    }
+
     /// A decoded picture, kept by its key and bytes.
     fn picture(
         &mut self,
@@ -267,19 +609,15 @@ impl Painter {
             .clone()
     }
 
-    /// An item inside [`Item::Rotated`]: outlines are turned exactly, text
-    /// is painted as turned outlines, and pictures fill the box their turned
-    /// corners span.
-    #[allow(clippy::too_many_arguments)]
+    /// An item inside [`Item::Rotated`] that has no pictures or layers in it:
+    /// outlines are turned exactly, and text is painted as turned outlines.
     fn paint_turned<S: Shaper>(
         &mut self,
         item: &Item,
         turn: &Affine,
         origin: gpui::Point<Pixels>,
         shaper: &S,
-        media: Option<&BTreeMap<String, Media>>,
         window: &mut Window,
-        cx: &mut App,
     ) {
         let at = |p: ed_render::Point| {
             let q = turn.apply(p);
@@ -340,34 +678,12 @@ impl Painter {
                 }
                 paint_outline(&cmds, at, None, *color, window);
             }
-            Item::Image { rect, media: key }
-            | Item::ClippedImage {
-                clip: rect,
-                media: key,
-                ..
-            } => {
-                let corners = [
-                    turn.apply(ed_render::Point::new(rect.x, rect.y)),
-                    turn.apply(ed_render::Point::new(rect.x + rect.w, rect.y)),
-                    turn.apply(ed_render::Point::new(rect.x, rect.y + rect.h)),
-                    turn.apply(ed_render::Point::new(rect.x + rect.w, rect.y + rect.h)),
-                ];
-                let (x0, y0) = corners
-                    .iter()
-                    .fold((f32::MAX, f32::MAX), |(x, y), p| (x.min(p.x), y.min(p.y)));
-                let (x1, y1) = corners
-                    .iter()
-                    .fold((f32::MIN, f32::MIN), |(x, y), p| (x.max(p.x), y.max(p.y)));
-                let b = bounds(origin, Rect::new(x0, y0, x1 - x0, y1 - y0));
-                match self.picture(media, key, cx) {
-                    Some(picture) => {
-                        window
-                            .paint_image(b, b, Corners::default(), picture, 0, false)
-                            .ok();
-                    }
-                    None => window.paint_quad(fill(b, rgba(0xd8d8d8ff))),
-                }
-            }
+            // `needs_canvas` has sent these another way.
+            Item::Image { .. }
+            | Item::ClippedImage { .. }
+            | Item::Gradient { .. }
+            | Item::Picture { .. }
+            | Item::Layer(_) => {}
             Item::Rotated {
                 center,
                 degrees,
@@ -377,7 +693,7 @@ impl Painter {
             } => {
                 let inner = turn.then(&Affine::rotation(*center, *degrees, *flip_h, *flip_v));
                 for i in items {
-                    self.paint_turned(i, &inner, origin, shaper, media, window, cx);
+                    self.paint_turned(i, &inner, origin, shaper, window);
                 }
             }
         }
@@ -538,6 +854,19 @@ impl Painter {
             width: mask.width,
             height: mask.height,
         })
+    }
+}
+
+/// Whether an item inside a turned one can only be drawn by our canvas.
+fn needs_canvas(item: &Item) -> bool {
+    match item {
+        Item::Image { .. }
+        | Item::ClippedImage { .. }
+        | Item::Gradient { .. }
+        | Item::Picture { .. }
+        | Item::Layer(_) => true,
+        Item::Rotated { items, .. } => items.iter().any(needs_canvas),
+        _ => false,
     }
 }
 

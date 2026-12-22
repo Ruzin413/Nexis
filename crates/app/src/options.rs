@@ -55,6 +55,8 @@ pub struct Options {
     pub crash: Option<Crash>,
     /// Print how long the steps up to the first drawn window took.
     pub startup_times: bool,
+    /// Print how fast the opened PDF file shows and scrolls, then quit.
+    pub pdf_times: bool,
 }
 
 /// Given by Nexis to itself when it starts again after a failed start.
@@ -99,13 +101,14 @@ impl Default for Options {
             attempt: 1,
             crash: None,
             startup_times: false,
+            pdf_times: false,
         }
     }
 }
 
 pub const USAGE: &str = "\
 usage: nexis [FILE] [--word | --excel] [--data-dir=DIR] [--stress] [--glyphs=path|image|atlas] [--timing] [--bench[=FRAMES]] [--fixed] [--size=PX]
-  FILE              open this workbook (.xlsx)
+  FILE              open this file (.docx, .xlsx, .pptx or .pdf)
   --word, --excel   skip the start page; with the options below, measure the Word page
   --data-dir=DIR    keep settings, chats, recent files and recovery copies in DIR
 The options below alone open the bare document window instead of the start page.
@@ -121,7 +124,8 @@ For testing the AI chat without a key or a network:
                     (=empty starts without a key or model)
   --ask=TEXT        with --fake-ai, send TEXT when the window opens
   --ai-settings     with --fake-ai, open the AI settings when the window opens
-  --startup-times   print how long each step up to the first drawn window took";
+  --startup-times   print how long each step up to the first drawn window took
+  --pdf-times       print how fast the PDF FILE shows and scrolls, then quit";
 
 pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Options, String> {
     let mut o = Options::default();
@@ -141,6 +145,7 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Options, String>
             || arg.starts_with("--data-dir=")
             || arg.starts_with(ATTEMPT_OPTION)
             || arg == "--startup-times"
+            || arg == "--pdf-times"
             || arg.starts_with("--crash"));
         let (name, value) = match arg.split_once('=') {
             Some((n, v)) => (n, Some(v)),
@@ -166,6 +171,7 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Options, String>
             ("--attempt", Some(n)) => {
                 o.attempt = n.parse().map_err(|_| format!("bad attempt: {arg}"))?;
             }
+            ("--pdf-times", None) => o.pdf_times = true,
             ("--startup-times", None) => o.startup_times = true,
             ("--crash", None) => o.crash = Some(Crash::Open),
             ("--crash", Some("edited")) => o.crash = Some(Crash::Edited),

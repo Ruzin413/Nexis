@@ -209,6 +209,16 @@ fn clips() {
     assert_eq!(items("10 10 5 5 re W f 10 10 1 1 re f").len(), 2);
 }
 
+/// Inks as Windows shows them: black, cyan, and yellow on magenta.
+const PRINTED_BLACK: u32 = 0x181717ff;
+const PRINTED_CYAN: u32 = 0x009ed5ff;
+const PRINTED_RED: u32 = 0xe4322bff;
+
+fn is_near(a: u32, b: u32) -> bool {
+    let parts = a.to_be_bytes().into_iter().zip(b.to_be_bytes());
+    parts.into_iter().all(|(a, b)| a.abs_diff(b) <= 4)
+}
+
 #[test]
 fn color_spaces() {
     let spaces = "/ColorSpace<</I [/ICCBased 5 0 R]\
@@ -231,13 +241,14 @@ fn color_spaces() {
          /I cs 1 0 0 0 scn {r} /X cs 1 sc {r} /S cs {r} 0 scn {r} /N cs {r} /P cs 1 scn {r}"
     );
     let view = view(page(&content, "", spaces, &more));
-    assert_eq!(
-        colors(&view.list.items),
-        [
-            0x333333ff, 0x0000ffff, 0x000000ff, 0x000000ff, 0xffff00ff, 0x00ffffff, 0x00ff00ff,
-            0xff0000ff, 0xffffffff, 0x800000ff
-        ]
-    );
+    let found = colors(&view.list.items);
+    let expected = [
+        0x333333ff, 0x0000ffff, PRINTED_BLACK, 0x000000ff, 0xffff00ff, PRINTED_CYAN, 0x00ff00ff,
+        PRINTED_RED, 0xffffffff, 0x800000ff,
+    ];
+    assert_eq!(found.len(), expected.len());
+    let same = found.iter().zip(expected).all(|(a, b)| is_near(*a, b));
+    assert!(same, "{found:x?}");
 }
 
 #[test]
@@ -521,11 +532,13 @@ fn pixels(view: &PageView) -> (u32, u32, Vec<u32>) {
     )
 }
 
+/// `/Fax` in the entries stands for one more filter.
 fn image(entries: &str, hex: &str) -> String {
-    stream(
-        &format!("/Subtype/Image/Filter/ASCIIHexDecode{entries}"),
-        hex,
-    )
+    let (filters, entries) = match entries.strip_prefix("/Fax") {
+        Some(entries) => ("[/ASCIIHexDecode/CCITTFaxDecode]", entries),
+        None => ("/ASCIIHexDecode", entries),
+    };
+    stream(&format!("/Subtype/Image/Filter{filters}{entries}"), hex)
 }
 
 fn drawn(matrix: &str, objects: &[&str]) -> PageView {
@@ -549,8 +562,8 @@ fn pictures_of_all_kinds() {
         ),
         (
             format!("{two} 8/ColorSpace/DeviceCMYK"),
-            "00FFFF00 FF00FF00 FFFF0000 00000000",
-            [RED, GREEN, BLUE, WHITE],
+            "00FFFF00 FF000000 000000FF 00000000",
+            [PRINTED_RED, PRINTED_CYAN, PRINTED_BLACK, WHITE],
         ),
         (
             format!("{two} 4/ColorSpace[/Indexed/DeviceRGB 2 <FF000000FF000000FF>]"),
@@ -590,9 +603,20 @@ fn pictures_of_all_kinds() {
             "FFFF",
             [WHITE, WHITE, 0, 0],
         ),
+        // Fax: one black and one white, then the same again.
+        (
+            format!("{two} 1/ColorSpace/DeviceGray/DecodeParms[null<</K -1/Columns 2>>]")
+                .replace("/Width", "/Fax/Width"),
+            // 001 00110101 010, 1; then 1 1 1.
+            "26 AB C0 00",
+            [0xff, WHITE, 0xff, WHITE],
+        ),
     ] {
         let view = drawn("40 0 0 20 10 30", &[&image(&entries, hex)]);
-        assert_eq!(pixels(&view), (2, 2, expected.to_vec()), "{entries}");
+        let (width, height, found) = pixels(&view);
+        assert_eq!((width, height), (2, 2));
+        let same = found.iter().zip(expected).all(|(a, b)| is_near(*a, b));
+        assert!(same, "{entries}: {found:x?}");
         let [Item::Image { rect, media }] = view.list.items.as_slice() else {
             panic!("{:?}", view.list.items);
         };
@@ -626,18 +650,20 @@ fn masks() {
 fn turned_and_cut_pictures() {
     let entries = "/Width 2/Height 2/BitsPerComponent 8/ColorSpace/DeviceRGB";
     let image = image(entries, "FF0000 00FF00 0000FF FFFFFF");
-    for (matrix, expected) in [
-        // Upside down, mirrored, and turned to the left.
-        ("20 0 0 -20 10 30", [BLUE, WHITE, RED, GREEN]),
-        ("-20 0 0 20 30 10", [GREEN, RED, WHITE, BLUE]),
-        ("0 20 -20 0 30 10", [GREEN, WHITE, RED, BLUE]),
+    // Upside down, mirrored, turned and leaning: the picture stays as it is
+    // and the matrix says how it lies.
+    for (matrix, map) in [
+        ("20 0 0 -20 10 30", [20.0, 0.0, 0.0, -20.0, 10.0, 90.0]),
+        ("-20 0 0 20 30 10", [-20.0, 0.0, 0.0, 20.0, 30.0, 70.0]),
+        ("0 20 -20 0 30 10", [0.0, -20.0, 20.0, 0.0, 10.0, 90.0]),
+        ("20 5 0 20 10 10", [20.0, -5.0, 0.0, 20.0, 10.0, 70.0]),
     ] {
         let view = drawn(matrix, &[&image]);
-        assert_eq!(pixels(&view).2, expected, "{matrix}");
-        assert!(matches!(
-            view.list.items.as_slice(),
-            [Item::Image { rect, .. }] if *rect == Rect::new(10.0, 70.0, 20.0, 20.0)
-        ));
+        assert_eq!(pixels(&view).2, [RED, GREEN, BLUE, WHITE], "{matrix}");
+        let [Item::Picture { map: found, .. }] = view.list.items.as_slice() else {
+            panic!("{:?}", view.list.items);
+        };
+        assert_eq!(found.0, map, "{matrix}");
     }
     // Cut off at the edge of the page.
     let view = drawn("20 0 0 20 -10 0", &[&image]);
@@ -647,14 +673,13 @@ fn turned_and_cut_pictures() {
             if *clip == Rect::new(0.0, 80.0, 10.0, 20.0)
                 && *image == Rect::new(-10.0, 80.0, 20.0, 20.0)
     ));
-    // Turned by 45 degrees: a diamond, green on the right, clear corners.
-    let view = drawn("20 20 -20 20 50 10", &[&image]);
-    let (width, height, pixels) = pixels(&view);
-    assert_eq!((width, height), (80, 80));
-    let at = |x: u32, y: u32| pixels[(y * width + x) as usize];
-    assert_eq!((at(1, 1), at(78, 1), at(1, 78), at(78, 78)), (0, 0, 0, 0));
-    assert_eq!((at(40, 5), at(5, 40)), (GREEN, RED));
-    assert_eq!((at(75, 40), at(40, 75)), (WHITE, BLUE));
+    // Turned and beyond the edge: cut by the page.
+    let view = drawn("20 20 -20 20 0 10", &[&image]);
+    let [Item::Layer(layer)] = view.list.items.as_slice() else {
+        panic!("{:?}", view.list.items);
+    };
+    let clip = ed_render::path_bounds(layer.clip.as_ref().unwrap()).unwrap();
+    assert_eq!(clip, Rect::new(0.0, 50.0, 20.0, 40.0));
 }
 
 #[test]
@@ -771,9 +796,15 @@ fn jpeg_files() {
     };
     assert_eq!((data.len(), &data[..2]), (702, &[0xFF, 0xD8][..]));
 
-    // Upside down it has to be decoded. These are the pixels GDI+ reads.
-    let view = drawn("40 0 0 -20 10 30", &[&file]);
-    let (width, height, pixels) = pixels(&view);
+    // These are the pixels GDI+ reads.
+    let Some(Picture::Rgba {
+        width,
+        height,
+        pixels,
+    }) = view.pictures.values().next().unwrap().decoded()
+    else {
+        panic!("not decoded");
+    };
     assert_eq!((width, height), (20, 12));
     for (x, y, expected) in [
         (0, 0, [48, 195, 62]),
@@ -783,11 +814,148 @@ fn jpeg_files() {
         (10, 6, [131, 129, 116]),
         (5, 3, [84, 165, 88]),
     ] {
-        let [r, g, b, a] = pixels[(11 - y) * 20 + x].to_be_bytes();
+        let [r, g, b, a] = pixels.as_chunks::<4>().0[y * 20 + x];
         assert_eq!(a, 255);
         for (value, expected) in [r, g, b].into_iter().zip(expected) {
             // GDI+ smooths the chrominance, which is not done here.
             assert!(value.abs_diff(expected) <= 14, "{r} {g} {b} at {x} {y}");
         }
+    }
+}
+
+/// The page of 100 x 100 as pixels, and the unsupported parts.
+fn painted(content: &str, resources: &str, objects: &[&str]) -> impl Fn(usize, usize) -> [u8; 3] + use<> {
+    let document = Document::open(page(content, "", resources, objects)).unwrap();
+    let mut renderer = Renderer::new(Arc::new(document));
+    let view = renderer.page(0, 1.0).unwrap();
+    assert_eq!((view.unsupported.as_slice(), view.truncated), (&[][..], false));
+    let Picture::Rgba { width, pixels, .. } = renderer.paint(&view) else {
+        panic!("no pixels");
+    };
+    move |x, y| {
+        let at = (y * width as usize + x) * 4;
+        pixels[at..at + 3].try_into().unwrap()
+    }
+}
+
+fn assert_color(found: [u8; 3], expected: [u8; 3]) {
+    let same = found.iter().zip(expected).all(|(a, b)| a.abs_diff(b) <= 3);
+    assert!(same, "{found:?} is not {expected:?}");
+}
+
+const RED_TO_BLUE: &str = "<</FunctionType 2/Domain[0 1]/C0[1 0 0]/C1[0 0 1]/N 1>>";
+
+#[test]
+fn gradients() {
+    let resources = format!(
+        "/Shading<</A<</ShadingType 2/ColorSpace/DeviceRGB/Coords[20 0 80 0]\
+         /Extend[true false]/Function {RED_TO_BLUE}>>\
+         /R<</ShadingType 3/ColorSpace/DeviceRGB/Coords[50 50 0 50 50 40]\
+         /Function {RED_TO_BLUE}>>>>"
+    );
+    let view = view(page("0 0 100 50 re W n /A sh", "", &resources, &[]));
+    let [Item::Gradient { cmds, gradient }] = view.list.items.as_slice() else {
+        panic!("{:?}", view.list.items);
+    };
+    let area = ed_render::path_bounds(cmds);
+    assert_eq!(area, Some(Rect::new(0.0, 50.0, 100.0, 50.0)));
+    assert_eq!(gradient.extend, (true, false));
+    let colors: Vec<(f32, u32)> = gradient.stops.iter().map(|s| (s.0, s.1.0)).collect();
+    assert_eq!(colors, [(0.0, RED), (1.0, BLUE)]);
+
+    let at = painted("/A sh", &resources, &[]);
+    assert_color(at(10, 50), [255, 0, 0]);
+    assert_color(at(50, 50), [126, 0, 129]);
+    assert_color(at(90, 50), [255, 255, 255]);
+    let at = painted("/R sh", &resources, &[]);
+    assert_color(at(50, 70), [124, 0, 131]);
+    assert_color(at(50, 95), [255, 255, 255]);
+    // Squeezed to half the height, the circle is an ellipse.
+    let at = painted("1 0 0 0.5 0 25 cm /R sh", &resources, &[]);
+    assert_color(at(50, 60), [124, 0, 131]);
+    assert_color(at(70, 50), [124, 0, 131]);
+    assert_color(at(50, 75), [255, 255, 255]);
+}
+
+#[test]
+fn shadings_by_points() {
+    let function = stream(
+        "/FunctionType 4/Domain[0 1 0 1]/Range[0 1 0 1 0 1]",
+        "{0}",
+    );
+    // Two triangles; the second one takes an edge of the first.
+    let mesh = stream(
+        "/ShadingType 4/ColorSpace/DeviceRGB/BitsPerCoordinate 8/BitsPerComponent 8\
+         /BitsPerFlag 8/Decode[0 255 0 255 0 1 0 1 0 1]/Filter/ASCIIHexDecode",
+        "00 0000 FF0000  00 6400 00FF00  00 0064 0000FF  01 6464 000000",
+    );
+    let resources = "/Shading<</P<</ShadingType 1/ColorSpace/DeviceRGB\
+                     /Matrix[100 0 0 100 0 0]/Function 5 0 R>>/M 6 0 R>>";
+    let at = painted("/P sh", resources, &[&function, &mesh]);
+    // The colour is that of the point: x to the right and y up.
+    assert_color(at(25, 25), [64, 191, 0]);
+    let at = painted("/M sh", resources, &[&function, &mesh]);
+    assert_color(at(0, 99), [252, 1, 1]);
+    assert_color(at(25, 74), [127, 64, 64]);
+    assert_color(at(50, 50), [0, 127, 126]);
+    assert_color(at(98, 1), [0, 4, 4]);
+}
+
+#[test]
+fn tiling_patterns() {
+    let own = stream(
+        "/PatternType 1/PaintType 1/TilingType 1/BBox[0 0 10 10]/XStep 20/YStep 10\
+         /Resources<<>>",
+        "1 0 0 rg 0 0 5 10 re f",
+    );
+    let ink = stream(
+        "/PatternType 1/PaintType 2/TilingType 1/BBox[0 0 100 100]/XStep 100/YStep 100\
+         /Matrix[1 0 0 1 10 0]/Resources<<>>",
+        "1 0 0 rg 0 0 20 20 re f",
+    );
+    let resources = "/Pattern<</O 5 0 R/I 6 0 R>>/ColorSpace<</C[/Pattern/DeviceRGB]>>";
+    let at = painted(
+        "/Pattern cs /O scn 0 50 100 50 re f /C cs 0 0 1 /I scn 0 0 100 40 re f",
+        resources,
+        &[&own, &ink],
+    );
+    let white = [255; 3];
+    let row: Vec<bool> = (0..60).map(|x| at(x, 20) == [255, 0, 0]).collect();
+    let expected: Vec<bool> = (0..60).map(|x| x % 20 < 5).collect();
+    assert_eq!(row, expected);
+    assert_eq!((at(2, 49), at(2, 50)), ([255, 0, 0], white));
+    // One tile, in the colour given with the pattern.
+    assert_eq!((at(9, 90), at(10, 90), at(29, 90)), (white, [0, 0, 255], [0, 0, 255]));
+    assert_eq!((at(30, 90), at(20, 79)), (white, white));
+}
+
+#[test]
+fn soft_masks_and_blend_modes() {
+    let half = stream(
+        "/Subtype/Form/BBox[0 0 100 100]/Group<</S/Transparency/CS/DeviceGray>>",
+        "1 g 0 0 50 100 re f 0.5 g 50 0 25 100 re f",
+    );
+    let resources = "/ExtGState<</S<</SMask<</S/Luminosity/G 5 0 R>>>>/N<</SMask/None>>\
+                     /M<</BM/Multiply>>/H<</ca 0.5>>>>/XObject<</G 6 0 R>>";
+    let group = stream(
+        "/Subtype/Form/BBox[0 0 100 100]/Group<</S/Transparency>>",
+        "0 g 0 0 60 100 re f 40 0 60 100 re f",
+    );
+    let objects: &[&str] = &[&half, &group];
+    let at = painted("/S gs 1 0 0 rg 0 0 100 50 re f /N gs 0 50 100 50 re f", resources, objects);
+    assert_color(at(25, 75), [255, 0, 0]);
+    assert_color(at(60, 75), [255, 127, 127]);
+    assert_color(at(90, 75), [255, 255, 255]);
+    assert_color(at(90, 25), [255, 0, 0]);
+
+    let content = "1 1 0 rg 0 0 50 100 re f /M gs 0 1 1 rg 0 0 100 100 re f";
+    let at = painted(content, resources, objects);
+    assert_color(at(25, 50), [0, 255, 0]);
+    assert_color(at(75, 50), [0, 255, 255]);
+
+    // Overlapping parts of a group count once.
+    let at = painted("/H gs /G Do", resources, objects);
+    for x in [20, 50, 80] {
+        assert_color(at(x, 50), [127, 127, 127]);
     }
 }

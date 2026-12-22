@@ -28,7 +28,8 @@ fn report(name: &str, mut times: Vec<Duration>) {
     times.sort();
     let ms = |d: Duration| d.as_secs_f64() * 1000.0;
     eprintln!(
-        "{name}: median {:.2} ms, worst {:.2} ms",
+        "{name}: best {:.2} ms, median {:.2} ms, worst {:.2} ms",
+        ms(times[0]),
         ms(times[times.len() / 2]),
         ms(times[times.len() - 1])
     );
@@ -76,6 +77,32 @@ fn speed_on_ten_thousand_paragraphs() {
             frame(&mut e);
         }),
     );
+    let t = Instant::now();
+    e.set_find("shaped", FindOptions::default());
+    eprintln!("find: {:?}, {:?}", t.elapsed(), e.find_state());
+    report(
+        "find next",
+        timed(50, |_| {
+            e.find_next(true);
+            e.find_state();
+            frame(&mut e);
+        }),
+    );
+    report(
+        "typing while finding",
+        timed(50, |_| {
+            e.type_text("a");
+            e.find_state();
+            frame(&mut e);
+        }),
+    );
+    let t = Instant::now();
+    e.replace_all("formed");
+    eprintln!("replace all: {:?}", t.elapsed());
+    let t = Instant::now();
+    e.undo();
+    eprintln!("undo: {:?}", t.elapsed());
+    e.set_find("", FindOptions::default());
     report(
         "scrolling",
         timed(200, |_| {

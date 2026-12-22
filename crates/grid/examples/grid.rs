@@ -151,21 +151,29 @@ fn main() {
             let sheet = cx.new(|cx| SheetView::new(sample(), cx));
             window.focus(&sheet.focus_handle(cx), cx);
             // Optional starting states, for looking at the view without input.
-            sheet.update(cx, |v, cx| match demo.as_str() {
-                "select" => v.select(Rect::spanning(at("B5"), at("D10")), cx),
-                "edit" => {
-                    v.select(Rect::cell(at("A20")), cx);
-                    v.start_editing(Some("नमस्ते संसार, हिन्दी"), cx);
-                }
-                "error" => {
-                    v.select(Rect::cell(at("C13")), cx);
-                    v.start_editing(Some("=B13*(1+"), cx);
-                    v.commit_edit(cx);
-                }
-                "far" => v.select(Rect::spanning(at("XFB1048570"), at("XFD1048576")), cx),
-                "tab" => v.rename_sheet(0, cx),
-                _ => {}
-            });
+            let states = demo.split(',').map(str::to_owned);
+            for state in states {
+                sheet.update(cx, |v, cx| match state.as_str() {
+                    "select" => v.select(Rect::spanning(at("B5"), at("D10")), cx),
+                    "edit" => {
+                        v.select(Rect::cell(at("A20")), cx);
+                        v.start_editing(Some("नमस्ते संसार, हिन्दी"), cx);
+                    }
+                    "error" => {
+                        v.select(Rect::cell(at("C13")), cx);
+                        v.start_editing(Some("=B13*(1+"), cx);
+                        v.commit_edit(cx);
+                    }
+                    "far" => v.select(Rect::spanning(at("XFB1048570"), at("XFD1048576")), cx),
+                    "tab" => v.rename_sheet(0, cx),
+                    "table" => v.select(Rect::cell(at("A5")), cx),
+                    "filter" => v.toggle_filter(cx),
+                    "sort" => v.open_sort(cx),
+                    "find" => v.open_find(false, cx),
+                    "replace" => v.open_find(true, cx),
+                    _ => {}
+                })
+            }
             cx.new(|cx| {
                 cx.subscribe(&sheet, |_, _, _: &SheetEvent, cx| cx.notify())
                     .detach();

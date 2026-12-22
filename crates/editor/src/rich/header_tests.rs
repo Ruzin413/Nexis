@@ -10,7 +10,7 @@ use ed_text::FakeShaper;
 use super::*;
 
 /// A4 is 1122.5 px high; with 96 px margins at top and bottom.
-fn doc(paragraphs: usize) -> Doc {
+pub(super) fn doc(paragraphs: usize) -> Doc {
     let mut doc = ed_docx::blank();
     for i in 0..paragraphs {
         let p = Paragraph::new(&format!("Body {i}"), ParaFormat::default());
@@ -29,7 +29,7 @@ fn add(doc: &mut Doc, at: HeaderPlace, text: &str) {
         .unwrap();
 }
 
-fn editor(doc: Doc) -> DocEditor<FakeShaper> {
+pub(super) fn editor(doc: Doc) -> DocEditor<FakeShaper> {
     let mut e = DocEditor::new(FakeShaper, doc);
     e.set_viewport(1000.0);
     e.lay_out_all();
@@ -37,7 +37,7 @@ fn editor(doc: Doc) -> DocEditor<FakeShaper> {
 }
 
 /// The text printed on each page; the fake shaper's glyph ids are chars.
-fn printed(e: &mut DocEditor<FakeShaper>) -> Vec<Vec<(i32, String)>> {
+pub(super) fn printed(e: &mut DocEditor<FakeShaper>) -> Vec<Vec<(i32, String)>> {
     let pages = e.page_list();
     pages
         .iter()
@@ -58,7 +58,7 @@ fn printed(e: &mut DocEditor<FakeShaper>) -> Vec<Vec<(i32, String)>> {
         .collect()
 }
 
-fn has(page: &[(i32, String)], text: &str) -> bool {
+pub(super) fn has(page: &[(i32, String)], text: &str) -> bool {
     page.iter().any(|l| l.1 == text)
 }
 

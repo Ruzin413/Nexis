@@ -583,7 +583,7 @@ fn concrete(p: &mut Presentation, a: &Action, layouts: &[LayoutId]) -> Option<Sl
                     GradientShape::Linear { angle: n as i32 },
                 )
             };
-            match v % 11 {
+            match v % 12 {
                 0 => SlideOp::SetNotes {
                     slide,
                     notes: (v > 40).then(|| format!("टिप्पणी\n{v}")),
@@ -603,6 +603,12 @@ fn concrete(p: &mut Presentation, a: &Action, layouts: &[LayoutId]) -> Option<Sl
                     slide,
                     shape,
                     link: (v > 40).then(|| ShapeLink::new(LinkTarget::Slide(slide))),
+                },
+                11 => SlideOp::SetAnimations {
+                    slide,
+                    animations: (0..v / 20)
+                        .map(|_| Animation::new(shape, AnimationEffect::Fade, AnimationKind::Exit))
+                        .collect(),
                 },
                 6 | 7 => p.ungroup_shape(slide, shape).ok()?,
                 _ => {

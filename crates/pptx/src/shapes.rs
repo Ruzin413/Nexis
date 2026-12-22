@@ -231,6 +231,21 @@ fn opaque(element: &str, kind: &str) -> ShapeKind {
     })
 }
 
+/// The relationship a shape that is a chart names its part by.
+pub(crate) fn chart_id(shape: &Shape) -> Option<String> {
+    let ShapeKind::Opaque(o) = &shape.kind else {
+        return None;
+    };
+    if o.kind != "chart" {
+        return None;
+    }
+    let (_, children) = parts(&o.raw).ok()?;
+    let graphic = child(&children, "graphic")?.text(&o.raw);
+    let (_, inner, _) = graphic_data(graphic)?;
+    let chart = child(&inner, "chart")?;
+    Some(xml::get(&attrs(graphic, chart), "id")?.to_string())
+}
+
 /// The first `xfrm` in an element, for opaque content.
 fn first_xfrm(element: &str) -> Option<Transform> {
     let tree = xml::Tree::parse(element, 0..element.len(), "").ok()?;
@@ -655,6 +670,19 @@ fn write_single(old: Option<&Shape>, new: &Shape, out: &mut ShapeOut) -> Result<
                 }
                 (None, Some(raw)) => edits.push((raw.range(), String::new())),
                 (None, None) => {}
+            }
+        }
+        (ShapeKind::Picture(a), ShapeKind::Picture(b)) if a.crop != b.crop => {
+            if let Some(fill) = child(&children, "blipFill") {
+                let inner = kids(origin, fill);
+                let crop = look::crop_xml(&b.crop);
+                match child(&inner, "srcRect") {
+                    Some(r) => edits.push((r.range(), crop)),
+                    None => {
+                        let at = child(&inner, "blip").map_or(fill.tag_end, |n| n.end);
+                        edits.push((at..at, crop));
+                    }
+                }
             }
         }
         (ShapeKind::Table(a), ShapeKind::Table(b)) if a != b => {

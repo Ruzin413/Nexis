@@ -14,7 +14,10 @@ use proptest::prelude::*;
 use crate::{blank, open, save_new};
 
 mod headers;
+mod refs;
 mod review;
+mod sections;
+mod tables;
 
 const REL: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/";
 const CT: &str = "application/vnd.openxmlformats-officedocument.wordprocessingml.";
@@ -45,7 +48,7 @@ const TABLE: &str = r#"<w:tbl><w:tblPr><w:tblStyle w:val="TableGrid"/><w:tblW w:
 
 const P_SECTION: &str = r#"<w:p><w:pPr><w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="720" w:footer="720" w:gutter="0"/></w:sectPr></w:pPr><w:r><w:t>end of section one</w:t></w:r></w:p>"#;
 
-const SDT_BLOCK: &str = r#"<w:sdt><w:sdtPr><w:id w:val="42"/></w:sdtPr><w:sdtContent><w:p><w:r><w:t>controlled</w:t></w:r></w:p></w:sdtContent></w:sdt>"#;
+const SDT_BLOCK: &str = r#"<w:sdt><w:sdtPr><w:id w:val="42"/><w:lock w:val="sdtContentLocked"/></w:sdtPr><w:sdtContent><w:p><w:r><w:t>controlled</w:t></w:r></w:p></w:sdtContent></w:sdt>"#;
 
 const P_LAST: &str = r#"<w:p><w:r><w:t>last</w:t></w:r></w:p>"#;
 
@@ -197,7 +200,10 @@ fn texts(doc: &Doc) -> Vec<String> {
 fn find(doc: &Doc, start: &str) -> BlockId {
     paragraphs(doc)
         .into_iter()
-        .find(|b| doc.paragraph(*b).unwrap().text.text.starts_with(start))
+        .find(|b| {
+            let text = &doc.paragraph(*b).unwrap().text.text;
+            text.starts_with(start) || text.trim_start_matches(OBJECT).starts_with(start)
+        })
         .unwrap_or_else(|| panic!("no paragraph starting with {start:?}"))
 }
 
@@ -223,7 +229,8 @@ fn reads_text_formatting_and_objects() {
             "Plain नमस्ते संसार\ta&b<c>\n 😀 suptrimmed".into(),
             format!("{o}site and back{o}{o} pic {o}{o}{o}end{o}"),
             format!("Page {o} of {o} new old{o}{o}"),
-            "first".into(),
+            // The bookmark that starts in front of it.
+            format!("{o}first"),
             "nested".into(),
             "second".into(),
             "A1".into(),
@@ -1266,7 +1273,10 @@ fn write_samples_for_external_check() {
     .unwrap();
     std::fs::write(dir.join("edited-fixture.docx"), file.save(&doc).unwrap()).unwrap();
 
+    refs::write_samples(dir);
     review::write_samples(dir);
+    sections::write_samples(dir);
+    tables::write_samples(dir);
     std::fs::write(dir.join("headers.docx"), headers::made()).unwrap();
     std::fs::write(dir.join("headers-fixture.docx"), headers::fixture()).unwrap();
     std::fs::write(dir.join("headers-edited.docx"), headers::edited()).unwrap();

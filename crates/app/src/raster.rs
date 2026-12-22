@@ -75,75 +75,88 @@ pub fn rasterize(cmds: &[PathCmd], dx: f32, dy: f32) -> Option<Mask> {
 }
 
 fn flatten(cmds: &[PathCmd], dx: f32, dy: f32) -> Vec<(Point, Point)> {
-    let at = |p: Point| Point {
-        x: p.x + dx,
-        y: p.y + dy,
-    };
+    let moved = cmds.iter().map(|cmd| {
+        cmd.map(|p| Point {
+            x: p.x + dx,
+            y: p.y + dy,
+        })
+    });
     let mut lines = Vec::new();
+    for line in polylines(moved) {
+        lines.extend(line.points.windows(2).map(|w| (w[0], w[1])));
+        if let (Some(&first), Some(&last)) = (line.points.first(), line.points.last())
+            && first != last
+        {
+            lines.push((last, first));
+        }
+    }
+    lines
+}
+
+/// One subpath with its curves turned into straight pieces.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Polyline {
+    pub points: Vec<Point>,
+    pub closed: bool,
+}
+
+/// The subpaths of an outline in device pixels.
+pub fn polylines(cmds: impl IntoIterator<Item = PathCmd>) -> Vec<Polyline> {
+    let mut lines = Vec::new();
+    let mut now = Polyline::default();
     let mut start = Point::default();
-    let mut cur = Point::default();
-    let mut open = false;
-    for &cmd in cmds {
+    for cmd in cmds {
+        let cur = now.points.last().copied().unwrap_or(start);
+        if now.points.is_empty() && !matches!(cmd, PathCmd::MoveTo(_) | PathCmd::Close) {
+            now.points.push(start);
+        }
         match cmd {
             PathCmd::MoveTo(p) => {
-                if open && cur != start {
-                    lines.push((cur, start));
+                if now.points.len() > 1 {
+                    lines.push(std::mem::take(&mut now));
                 }
-                start = at(p);
-                cur = start;
-                open = true;
+                now.points.clear();
+                now.points.push(p);
+                start = p;
             }
-            PathCmd::LineTo(p) => {
-                let p = at(p);
-                lines.push((cur, p));
-                cur = p;
-            }
+            PathCmd::LineTo(p) => now.points.push(p),
             PathCmd::QuadTo(c, p) => {
-                let (c, p) = (at(c), at(p));
                 let dev = len(cur.x - 2.0 * c.x + p.x, cur.y - 2.0 * c.y + p.y);
                 let n = segments(dev * 1.25);
-                let mut prev = cur;
-                for i in 1..=n {
+                now.points.extend((1..=n).map(|i| {
                     let t = i as f32 / n as f32;
                     let u = 1.0 - t;
-                    let q = Point {
+                    Point {
                         x: u * u * cur.x + 2.0 * u * t * c.x + t * t * p.x,
                         y: u * u * cur.y + 2.0 * u * t * c.y + t * t * p.y,
-                    };
-                    lines.push((prev, q));
-                    prev = q;
-                }
-                cur = p;
+                    }
+                }));
             }
             PathCmd::CubicTo(c1, c2, p) => {
-                let (c1, c2, p) = (at(c1), at(c2), at(p));
                 let dev = len(cur.x - 2.0 * c1.x + c2.x, cur.y - 2.0 * c1.y + c2.y)
                     .max(len(c1.x - 2.0 * c2.x + p.x, c1.y - 2.0 * c2.y + p.y));
                 let n = segments(dev * 7.5);
-                let mut prev = cur;
-                for i in 1..=n {
+                now.points.extend((1..=n).map(|i| {
                     let t = i as f32 / n as f32;
                     let u = 1.0 - t;
                     let (a, b, c, d) = (u * u * u, 3.0 * u * u * t, 3.0 * u * t * t, t * t * t);
-                    let q = Point {
+                    Point {
                         x: a * cur.x + b * c1.x + c * c2.x + d * p.x,
                         y: a * cur.y + b * c1.y + c * c2.y + d * p.y,
-                    };
-                    lines.push((prev, q));
-                    prev = q;
-                }
-                cur = p;
+                    }
+                }));
             }
             PathCmd::Close => {
-                if cur != start {
-                    lines.push((cur, start));
+                if now.points.len() > 1 {
+                    now.closed = true;
+                    lines.push(std::mem::take(&mut now));
                 }
-                cur = start;
+                now.points.clear();
             }
         }
     }
-    if open && cur != start {
-        lines.push((cur, start));
+    if now.points.len() > 1 {
+        lines.push(now);
     }
     lines
 }
@@ -167,8 +180,9 @@ fn add(acc: &mut [f32], base: usize, stride: usize, x: i64, v: f32) {
     }
 }
 
-/// Points are inside `[0, stride - 2] × [0, h]`.
-fn add_line(acc: &mut [f32], stride: usize, h: usize, p0: Point, p1: Point) {
+/// Adds the signed area to the right of a line to `acc`, `h` rows of
+/// `stride` cells. Points are inside `[0, stride - 2] × [0, h]`.
+pub fn add_line(acc: &mut [f32], stride: usize, h: usize, p0: Point, p1: Point) {
     if p0.y == p1.y {
         return;
     }

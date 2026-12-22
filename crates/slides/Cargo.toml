@@ -5,6 +5,7 @@ edition.workspace = true
 publish.workspace = true
 
 [dependencies]
+ed-chart.workspace = true
 ed-model.workspace = true
 ed-render.workspace = true
 ed-text.workspace = true

@@ -1,0 +1,157 @@
+//! The user's settings in the app's data store, and what they do to a new
+//! document. The page that shows them is [`ed_ui::settings`].
+
+use std::path::PathBuf;
+
+use ed_ai_client::serde_json::{Value, json};
+use ed_model::doc::Doc;
+use ed_store::Store;
+use ed_ui::settings::{COPY_TIMES, NEW_SIZES, Preferences};
+use ed_ui::shell::FONTS;
+use ed_ui::theme::Look;
+
+/// All of them are one entry in the store.
+const KEY: &str = "app.preferences";
+
+const LOOKS: [(Look, &str); 3] = [
+    (Look::Light, "light"),
+    (Look::Dark, "dark"),
+    (Look::System, "system"),
+];
+
+/// Anything missing, odd or from another version is as it is by default.
+pub fn load(store: &Store) -> Preferences {
+    let saved = store.get_setting(KEY).ok().flatten().unwrap_or(Value::Null);
+    let usual = Preferences::default();
+    let flag = |name: &str, usual: bool| saved[name].as_bool().unwrap_or(usual);
+    let look = saved["look"].as_str().unwrap_or_default();
+    let font = saved["font"].as_str().unwrap_or_default();
+    Preferences {
+        open_last: flag("open_last", usual.open_last),
+        look: LOOKS
+            .iter()
+            .find(|(_, name)| *name == look)
+            .map_or(usual.look, |(look, _)| *look),
+        dark_pages: flag("dark_pages", usual.dark_pages),
+        font: FONTS
+            .iter()
+            .find(|f| **f == font)
+            .map_or(usual.font, |f| (*f).into()),
+        size: saved["size"]
+            .as_f64()
+            .map(|s| s as f32)
+            .filter(|s| NEW_SIZES.contains(s))
+            .unwrap_or(usual.size),
+        copies: flag("copies", usual.copies),
+        copy_secs: saved["copy_secs"]
+            .as_u64()
+            .and_then(|s| u32::try_from(s).ok())
+            .filter(|s| COPY_TIMES.iter().any(|(secs, _)| secs == s))
+            .unwrap_or(usual.copy_secs),
+        folder: saved["folder"]
+            .as_str()
+            .map(PathBuf::from)
+            .filter(|f| f.is_absolute()),
+    }
+}
+
+pub fn save(store: &mut Store, p: &Preferences) -> Result<(), String> {
+    let look = LOOKS.iter().find(|(look, _)| *look == p.look);
+    let value = json!({
+        "open_last": p.open_last,
+        "look": look.map(|(_, name)| *name),
+        "dark_pages": p.dark_pages,
+        "font": p.font.as_ref(),
+        "size": p.size,
+        "copies": p.copies,
+        "copy_secs": p.copy_secs,
+        "folder": p.folder.as_ref().map(|f| f.to_string_lossy()),
+    });
+    store
+        .set_setting(KEY, &value)
+        .map_err(|e| format!("The settings could not be saved, so they last until Nexis closes: {e}"))
+}
+
+/// A new Word document in the font and size chosen. Devanagari text keeps
+/// its own font, as the chosen one may not have it.
+pub fn blank_word(p: &Preferences) -> Doc {
+    use ed_model::doc::FontRef;
+    let mut doc = ed_docx::blank();
+    let chars = &mut doc.defaults.chars;
+    let font = Some(FontRef::Name(p.font.to_string()));
+    chars.font = font.clone();
+    chars.font_east_asia = font;
+    // In half points.
+    let size = Some((p.size * 2.0).round() as u32);
+    chars.size = size;
+    chars.size_cs = size;
+    doc
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_is_saved_is_read_back() {
+        let mut store = Store::in_memory().unwrap();
+        assert_eq!(load(&store), Preferences::default());
+        let chosen = Preferences {
+            open_last: true,
+            look: Look::System,
+            dark_pages: true,
+            font: "Times New Roman".into(),
+            size: 10.5,
+            copies: false,
+            copy_secs: 300,
+            folder: Some(PathBuf::from("C:\\काम\\Letters")),
+        };
+        save(&mut store, &chosen).unwrap();
+        assert_eq!(load(&store), chosen);
+    }
+
+    #[test]
+    fn odd_values_fall_back_one_by_one() {
+        let mut store = Store::in_memory().unwrap();
+        for odd in [json!(null), json!([1]), json!("x")] {
+            store.set_setting(KEY, &odd).unwrap();
+            assert_eq!(load(&store), Preferences::default());
+        }
+        let odd = json!({"look": "pink", "size": 9000, "font": 7, "copy_secs": -1,
+            "folder": "not\\absolute", "open_last": true});
+        store.set_setting(KEY, &odd).unwrap();
+        let read = load(&store);
+        assert!(read.open_last);
+        assert_eq!(
+            read,
+            Preferences {
+                open_last: true,
+                ..Preferences::default()
+            }
+        );
+    }
+
+    #[test]
+    fn a_new_document_is_as_chosen_and_stays_so_in_its_file() {
+        // By default nothing about new documents changes.
+        assert_eq!(blank_word(&Preferences::default()), ed_docx::blank());
+        let doc = blank_word(&Preferences {
+            font: "Arial".into(),
+            size: 10.5,
+            ..Preferences::default()
+        });
+        let shown = |doc: &Doc| {
+            let c = doc.defaults.chars.clone();
+            (c.font, c.size, c.size_cs, c.font_cs)
+        };
+        use ed_model::doc::FontRef::Name;
+        let (font, size, size_cs, font_cs) = shown(&doc);
+        assert_eq!(font, Some(Name("Arial".into())));
+        assert_eq!((size, size_cs), (Some(21), Some(21)));
+        assert_eq!(font_cs, Some(Name("Noto Sans Devanagari".into())));
+        use crate::files::word_file::{WordFile, read_docx};
+        let bytes = WordFile::new().snapshot(&doc).encode().unwrap();
+        let (read, _) = read_docx(&bytes).unwrap();
+        assert_eq!(shown(&read), shown(&doc));
+    }
+}

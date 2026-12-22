@@ -6,6 +6,7 @@
 
 use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
+use std::ops::Range;
 use std::rc::Rc;
 
 use ed_model::doc::{Color as ModelColor, Inline, ThemeColor};
@@ -18,6 +19,7 @@ use ed_render::{Affine, Color, DisplayList, Item, PathCmd, Point, Rect, Scale};
 use ed_text::Shaper;
 
 use crate::Fonts;
+use crate::chart::Charts;
 use crate::fills;
 use crate::geom;
 use crate::text::{self, Request, Source, TextBox, color, px};
@@ -27,7 +29,7 @@ const OPAQUE_EDGE: Color = Color(0xA6A6A6FF);
 const OPAQUE_TEXT: Color = Color(0x555555FF);
 const PROMPT_EDGE: Color = Color(0x9A9A9AFF);
 /// PowerPoint's default table style, Medium Style 2 - Accent 1.
-const MEDIUM_STYLE_2: &str = "{5C22544A-7EE6-4342-B048-85BDC9FD1C3A}";
+pub(crate) const MEDIUM_STYLE_2: &str = "{5C22544A-7EE6-4342-B048-85BDC9FD1C3A}";
 
 /// What a shape is, for handles and editing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -103,6 +105,19 @@ impl ShapeBox {
         Affine::rotation(self.center(), self.degrees, self.flip_h, self.flip_v)
     }
 
+    /// The upright box around it as it is turned.
+    pub fn bounds(&self) -> Rect {
+        let (f, turn) = (self.frame, self.affine());
+        let (r, b) = (f.x + f.w, f.y + f.h);
+        let corners = [(f.x, f.y), (r, f.y), (r, b), (f.x, b)];
+        let corners = corners.map(|(x, y)| turn.apply(Point::new(x, y)));
+        let least = |v: [f32; 4]| v.into_iter().fold(f32::MAX, f32::min);
+        let most = |v: [f32; 4]| v.into_iter().fold(f32::MIN, f32::max);
+        let (xs, ys) = (corners.map(|p| p.x), corners.map(|p| p.y));
+        let (x, y) = (least(xs), least(ys));
+        Rect::new(x, y, most(xs) - x, most(ys) - y)
+    }
+
     /// From the unrotated text to the slide: text turns but is not
     /// mirrored.
     pub fn text_affine(&self) -> Affine {
@@ -159,16 +174,28 @@ pub struct SlideScene {
     pub shapes: Vec<ShapeBox>,
     /// The shapes inside groups, in drawing order, placed on the slide.
     pub inner: Vec<ShapeBox>,
+    /// Which of `items` draw each of the slide's own shapes, in order. What
+    /// comes before the first is behind them all.
+    pub parts: Vec<(ShapeId, Range<usize>)>,
 }
 
 impl SlideScene {
     /// The topmost shape at `p`; a group is there where one of its shapes
     /// is.
     pub fn shape_at(&self, p: Point, tol: f32) -> Option<&ShapeBox> {
-        self.shapes.iter().rev().find(|s| match s.kind {
+        self.shapes.iter().rev().find(|s| self.is_at(s, p, tol))
+    }
+
+    fn is_at(&self, s: &ShapeBox, p: Point, tol: f32) -> bool {
+        match s.kind {
             BoxKind::Group => self.inside_at(s.id, p, tol).is_some(),
             _ => s.hit(p, tol),
-        })
+        }
+    }
+
+    /// Whether `p` is on this shape of the slide.
+    pub(crate) fn covers(&self, s: &ShapeBox, p: Point) -> bool {
+        self.is_at(s, p, 0.0)
     }
 
     /// The topmost shape at `p` of those in a group.
@@ -189,6 +216,7 @@ impl SlideScene {
 pub struct Renderer<S: Shaper> {
     shaper: S,
     fonts: Fonts,
+    charts: Charts,
     cache: HashMap<SlideId, (u64, Rc<SlideScene>)>,
     laid_out: u64,
 }
@@ -198,6 +226,7 @@ impl<S: Shaper> Renderer<S> {
         Renderer {
             shaper,
             fonts: Fonts::default(),
+            charts: Charts::default(),
             cache: HashMap::new(),
             laid_out: 0,
         }
@@ -216,6 +245,7 @@ impl<S: Shaper> Renderer<S> {
     /// the last one's.
     pub fn clear(&mut self) {
         self.cache.clear();
+        self.charts.clear();
         self.fonts.clear();
     }
 
@@ -286,7 +316,7 @@ impl<S: Shaper> Renderer<S> {
         });
         if let Some(d) = pres.background_detail(slide) {
             let path = geom::rect(page);
-            fills::fill(pres, slide, d, &path, true, false, page, &mut scene.items);
+            fills::fill(pres, slide, d, &path, true, page, &mut scene.items);
         }
         let Some(s) = pres.slide(slide) else {
             return scene;
@@ -331,8 +361,10 @@ impl<S: Shaper> Renderer<S> {
             let Some(t) = pres.shape_transform(slide, shape.id) else {
                 continue;
             };
+            let first = scene.items.len();
             if shape.group.is_none() {
                 self.draw_own(pres, slide, number, shape, t, &mut scene);
+                scene.parts.push((shape.id, first..scene.items.len()));
                 continue;
             }
             let from = scene.shapes.len();
@@ -341,6 +373,7 @@ impl<S: Shaper> Renderer<S> {
                     self.draw_own(pres, slide, number, &x, t, &mut scene);
                 }
             }
+            scene.parts.push((shape.id, first..scene.items.len()));
             for mut b in scene.shapes.split_off(from) {
                 b.group = Some(shape.id);
                 scene.inner.push(b);
@@ -421,16 +454,7 @@ impl<S: Shaper> Renderer<S> {
                 if closed && let Some(c) = fill {
                     let boxed = matches!(a.geometry, Geometry::Rect | Geometry::Custom);
                     let drawn = look.detail.is_some_and(|d| {
-                        fills::fill(
-                            pres,
-                            slide,
-                            d,
-                            &path,
-                            boxed && !shape_turned,
-                            shape_turned,
-                            frame,
-                            &mut body,
-                        )
+                        fills::fill(pres, slide, d, &path, boxed, frame, &mut body)
                     });
                     if !drawn {
                         body.push(fill_item(&a.geometry, frame, path.clone(), c));
@@ -534,31 +558,52 @@ impl<S: Shaper> Renderer<S> {
                 let cells = self.draw_table(
                     pres, slide, number, shape.id, table, frame, own, &mut body, &mut words,
                 );
+                // Rows grow with their text, whatever the file says.
+                if let Some(c) = cells.first() {
+                    let (x, y) = (c.frame.x, c.frame.y);
+                    let far = |f: &dyn Fn(Rect) -> f32| {
+                        cells.iter().map(|c| f(c.frame)).fold(f32::MIN, f32::max)
+                    };
+                    bx.frame = Rect::new(x, y, far(&|r| r.x + r.w) - x, far(&|r| r.y + r.h) - y);
+                }
                 bx.cells = cells;
             }
             ShapeKind::Opaque(o) => {
                 bx.kind = BoxKind::Opaque;
-                body.push(Item::Rect {
-                    rect: frame,
-                    color: OPAQUE_FILL,
+                let chart = shape.chart.as_ref().and_then(|part| {
+                    let size = (frame.w, frame.h);
+                    self.charts.draw(pres, slide, part, size, &self.shaper)
                 });
-                body.push(Item::Path {
-                    cmds: geom::rect(frame),
-                    color: OPAQUE_EDGE,
-                    stroke: Some(1.0),
-                });
-                let size = 14.0f32.min(frame.h * 0.6).max(4.0);
-                let shaped = self.shaper.shape(&o.kind, size);
-                if !shaped.glyphs.is_empty() {
-                    words.push(Item::Glyphs {
-                        origin: Point::new(
-                            frame.x + (frame.w - shaped.width).max(0.0) / 2.0,
-                            frame.y + frame.h / 2.0 + size * 0.35,
-                        ),
-                        size,
-                        color: OPAQUE_TEXT,
-                        glyphs: shaped.glyphs,
+                if let Some(items) = &chart {
+                    let to = Scale {
+                        s: 1.0,
+                        dx: frame.x,
+                        dy: frame.y,
+                    };
+                    body.extend(to.items(items));
+                } else {
+                    body.push(Item::Rect {
+                        rect: frame,
+                        color: OPAQUE_FILL,
                     });
+                    body.push(Item::Path {
+                        cmds: geom::rect(frame),
+                        color: OPAQUE_EDGE,
+                        stroke: Some(1.0),
+                    });
+                    let size = 14.0f32.min(frame.h * 0.6).max(4.0);
+                    let shaped = self.shaper.shape(&o.kind, size);
+                    if !shaped.glyphs.is_empty() {
+                        words.push(Item::Glyphs {
+                            origin: Point::new(
+                                frame.x + (frame.w - shaped.width).max(0.0) / 2.0,
+                                frame.y + frame.h / 2.0 + size * 0.35,
+                            ),
+                            size,
+                            color: OPAQUE_TEXT,
+                            glyphs: shaped.glyphs,
+                        });
+                    }
                 }
             }
         }

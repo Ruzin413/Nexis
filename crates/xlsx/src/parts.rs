@@ -10,8 +10,11 @@ use ed_model::sheet::{
 use ed_model::sheet_ops::{MAX_COLS, MAX_ROW_HEIGHT, MAX_ROWS};
 
 use crate::Error;
+use crate::links::Links;
 use crate::refs;
-use crate::sheet::Layout;
+use crate::rules::{self, Rules};
+use crate::sheet::{Context, Layout};
+use crate::styles::StyleWriter;
 use crate::xml::{self, Node, escape_attr};
 
 /// The order the schema gives a worksheet's children.
@@ -70,6 +73,7 @@ pub(crate) struct Parts {
     pub hidden_cols: Lines,
     pub frozen: Frozen,
     pub filter: Option<Box<Filter>>,
+    pub rules: Rules,
 }
 
 /// What rows are like that the file does not list.
@@ -140,7 +144,7 @@ pub(crate) fn rows(mut listed: Vec<(u32, RowShape)>, default: RowDefault) -> (Ru
     (heights, hidden)
 }
 
-fn range(v: &str) -> Option<CellRange> {
+pub(crate) fn range(v: &str) -> Option<CellRange> {
     let v = v.trim();
     let (a, b) = v.split_once(':').unwrap_or((v, v));
     let (a, b) = (refs::parse_cell(a)?, refs::parse_cell(b)?);
@@ -153,7 +157,7 @@ fn range(v: &str) -> Option<CellRange> {
     r.is_valid().then_some(r)
 }
 
-fn range_name(r: &CellRange) -> String {
+pub(crate) fn range_name(r: &CellRange) -> String {
     let cell = |row, col| refs::cell_name(CellRef { row, col });
     let (a, b) = (cell(r.top, r.left), cell(r.bottom, r.right));
     if a == b { a } else { format!("{a}:{b}") }
@@ -164,7 +168,15 @@ fn top<'a>(layout: &'a Layout, name: &str) -> Option<&'a Node> {
 }
 
 /// Reads the elements around the cells into `layout.parts`.
-pub(crate) fn read(text: &str, layout: &mut Layout, part: &str) -> Result<(), Error> {
+pub(crate) fn read(text: &str, layout: &mut Layout, ctx: &Context<'_>) -> Result<(), Error> {
+    let part = ctx.part;
+    let reader = rules::Reader {
+        text,
+        part,
+        looks: ctx.looks,
+        palette: ctx.palette,
+    };
+    layout.parts.rules = reader.read(layout)?;
     if let Some(node) = top(layout, "mergeCells") {
         let mut list = Vec::new();
         for m in xml::children(text, node, part)? {
@@ -334,17 +346,40 @@ pub(crate) fn patch(
     layout: &Layout,
     model: &Sheet,
     part: &str,
+    links: &Links,
+    styles: &mut StyleWriter<'_>,
     edits: &mut Vec<(Range<usize>, String)>,
 ) -> Result<(), Error> {
     let p = layout.prefix.as_str();
-    let mut put = |name: &str, new: String| match top(layout, name) {
-        Some(node) => edits.push((node.range(), new)),
-        None if new.is_empty() => {}
-        None => {
+    let mut list: Vec<(usize, Range<usize>, String)> = Vec::new();
+    // Takes the place of all elements of this name.
+    let mut put = |name: &str, mut new: String| {
+        let rank = ORDER.iter().position(|o| *o == name);
+        let rank = rank.unwrap_or(ORDER.len());
+        for node in layout.top.iter().filter(|n| n.local == name) {
+            list.push((rank, node.range(), std::mem::take(&mut new)));
+        }
+        if !new.is_empty() {
             let at = xml::insert_at(&layout.root, &layout.top, ORDER, name);
-            edits.push((at..at, new));
+            list.push((rank, at..at, new));
         }
     };
+    let mut writer = rules::Writer {
+        text,
+        part,
+        layout,
+        old: &layout.parts.rules,
+        model,
+        styles,
+    };
+    writer.write(&mut put)?;
+    for (name, element) in &links.elements {
+        let new = match element.as_str() {
+            "" => String::new(),
+            e => format!("<{p}{e}/>"),
+        };
+        put(name, new);
+    }
     if layout.parts.frozen != model.frozen {
         put("sheetViews", views_xml(text, layout, model, part)?);
     }
@@ -366,6 +401,9 @@ pub(crate) fn patch(
         }
         put("mergeCells", new);
     }
+    // Several may go in at the same place.
+    list.sort_by_key(|(rank, ..)| *rank);
+    edits.extend(list.into_iter().map(|(_, at, new)| (at, new)));
     Ok(())
 }
 

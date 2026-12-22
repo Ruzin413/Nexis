@@ -315,7 +315,7 @@ fn parse_plain(t: &str) -> Option<f64> {
     Some(if negative { -v } else { v })
 }
 
-fn parse_date_time(t: &str, date1904: bool) -> Option<f64> {
+pub(crate) fn parse_date_time(t: &str, date1904: bool) -> Option<f64> {
     if let Some(v) = parse_time(t) {
         return Some(v);
     }

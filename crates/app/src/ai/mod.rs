@@ -8,10 +8,12 @@ pub mod fake;
 pub mod keys;
 pub mod pages;
 pub mod panel;
+pub mod pdf;
 pub mod review;
 pub mod runner;
 pub mod saved;
 pub mod settings;
+pub mod sign_in;
 pub mod word;
 
 #[cfg(test)]

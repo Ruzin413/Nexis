@@ -7,15 +7,20 @@ pub mod book;
 pub mod clip;
 pub mod edit;
 pub mod entry;
+mod field;
 mod fill;
 mod filter;
+mod filter_menu;
 mod find;
+mod find_bar;
+mod form;
 pub mod format;
 mod menu;
 pub mod nav;
 mod paint;
 mod shape;
 mod sort;
+mod sort_form;
 pub mod view;
 
 pub use book::{

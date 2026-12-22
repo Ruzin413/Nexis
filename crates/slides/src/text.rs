@@ -97,7 +97,19 @@ impl Source<'_> {
                 f.overlay(direct)
             }
         };
-        pres.effective_char(self.slide(), &f)
+        let mut c = pres.effective_char(self.slide(), &f);
+        if direct.link.is_some() {
+            let link = ed_model::doc::Color::Theme {
+                color: ed_model::doc::ThemeColor::Hyperlink,
+                tint: None,
+                shade: None,
+            };
+            c.color = Some(pres.rgb(self.slide(), &link));
+            if c.underline == ed_model::doc::Underline::None {
+                c.underline = ed_model::doc::Underline::Single;
+            }
+        }
+        c
     }
 
     pub fn body_props(&self, pres: &Presentation) -> BodyProps {

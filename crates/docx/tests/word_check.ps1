@@ -85,6 +85,30 @@ try {
                 $count = $doc.Paragraphs.Count
                 $first = $doc.Paragraphs.Item(1).Range.Text.Trim()
                 Write-Output ("OK   {0}: {1} paragraphs, first: {2}" -f $file.Name, $count, $first)
+                foreach ($x in $doc.Sections) {
+                    $ps = $x.PageSetup
+                    $cols = @($ps.TextColumns | ForEach-Object { '{0:0.#}+{1:0.#}' -f $_.Width, $_.SpaceAfter }) -join ' '
+                    $pn = $x.Footers.Item(1).PageNumbers
+                    Write-Output ("     section start={0} paper={1:0.#}x{2:0.#} columns={3} [{4}] line={5} number={6}/{7} header=[{8}]" -f $ps.SectionStart, $ps.PageWidth, $ps.PageHeight, $ps.TextColumns.Count, $cols, $ps.TextColumns.LineBetween, $pn.RestartNumberingAtSection, $pn.StartingNumber, $x.Headers.Item(1).Range.Text.Trim())
+                }
+                for ($i = 1; $i -le $doc.Tables.Count; $i++) {
+                    $t = $doc.Tables.Item($i)
+                    $cells = @($t.Range.Cells | ForEach-Object { '{0},{1}={2}' -f $_.RowIndex, $_.ColumnIndex, $_.Range.Text }) -join ' '
+                    Write-Output ("     table {0}x{1}: {2}" -f $t.Rows.Count, $t.Columns.Count, $cells)
+                }
+                $doc.Bookmarks.ShowHidden = $true
+                for ($i = 1; $i -le $doc.Bookmarks.Count; $i++) { $b = $doc.Bookmarks.Item($i); Write-Output ("     bookmark {0}: [{1}]" -f $b.Name, $b.Range.Text) }
+                # What Word works out itself must be what the file says.
+                $old = @(for ($i = 1; $i -le $doc.Fields.Count; $i++) { $doc.Fields.Item($i).Result.Text })
+                if ($old.Count -gt 0) {
+                    $doc.Repaginate()
+                    $doc.Fields.Update() | Out-Null
+                    for ($i = 1; $i -le $doc.Fields.Count; $i++) {
+                        $f = $doc.Fields.Item($i)
+                        $same = if ($f.Result.Text -ceq $old[$i - 1]) { 'same' } else { 'WAS [' + $old[$i - 1] + '] NOW' }
+                        Write-Output ("     field {0} {1} [{2}]" -f $f.Code.Text.Trim(), $same, $f.Result.Text)
+                    }
+                }
                 foreach ($c in $doc.Comments) {
                     $to = if ($c.Ancestor) { ' reply to ' + $c.Ancestor.Range.Text } else { '' }
                     Write-Output ("     comment [{0}] {1} ({2}) on [{3}] done={4}{5}" -f $c.Range.Text, $c.Author, $c.Initial, $c.Scope.Text, $c.Done, $to)

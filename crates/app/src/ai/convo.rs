@@ -3,7 +3,7 @@
 
 use ed_ai_client::{Error, Message, Provider, Role, Usage};
 use ed_ai_tools::{
-    Request, Selection, Session, SlidesRequest, WordRequest, WordSelection, request_text,
+    PdfRequest, Request, Selection, Session, SlidesRequest, WordRequest, WordSelection, request_text,
 };
 use ed_grid::Book;
 use ed_model::doc::Doc;
@@ -12,6 +12,7 @@ use ed_ui::Kind;
 use ed_ui::chat::{ChatState, Entry};
 
 use super::pages::PageReview;
+use super::pdf::PdfPages;
 use super::review::Review;
 use super::runner::{Done, Job, RunEvent, Suggested};
 use super::settings::{dollars, explain};
@@ -26,6 +27,7 @@ fn session_for(kind: Kind, messages: Vec<Message>) -> Session {
         Kind::Excel => Session::resume("", messages),
         Kind::Word => Session::for_word("", messages),
         Kind::Presentation => Session::for_slides("", messages),
+        Kind::Pdf => Session::for_pdf("", messages),
     }
 }
 
@@ -276,6 +278,22 @@ impl Conversation {
         })
     }
 
+    /// Starts a request about the PDF file shown.
+    pub fn begin_pdf(
+        &mut self,
+        retry: bool,
+        pages: PdfPages,
+        request: PdfRequest,
+    ) -> Result<Job, String> {
+        let session = self.take_session(Kind::Pdf, "")?;
+        self.start(&request.text, retry, &session, 0);
+        Ok(Job::Pdf {
+            session,
+            pages,
+            request,
+        })
+    }
+
     /// Adds the user's message, or for a retry clears what the failed
     /// attempt left after it. Returns the message's index.
     fn start_items(&mut self, text: &str, retry: bool) -> usize {
@@ -324,6 +342,7 @@ impl Conversation {
                     Kind::Excel => self.review.add(r.batch, p.id, &p.label),
                     Kind::Word => self.word_review.add(r.batch, p.id, &p.label),
                     Kind::Presentation => self.slides_review.add(r.batch, p.id, &p.label),
+                    Kind::Pdf => return,
                 };
                 self.items.push(Item::Card(card));
                 r.open_text = None;
@@ -353,6 +372,7 @@ impl Conversation {
             Suggested::Sheet(list) => self.review.fill(batch, list, book),
             Suggested::Word(list) => self.word_review.fill(batch, list),
             Suggested::Slides(list) => self.slides_review.fill(batch, list),
+            Suggested::Nothing => Vec::new(),
         };
         self.items.extend(cards.into_iter().map(Item::Card));
         let saved = match &result {
@@ -427,6 +447,7 @@ impl Conversation {
             Kind::Excel => self.review.acceptable(),
             Kind::Word => self.word_review.acceptable(),
             Kind::Presentation => self.slides_review.acceptable(),
+            Kind::Pdf => 0,
         }
     }
 
@@ -437,6 +458,7 @@ impl Conversation {
             Kind::Excel => (self.review.card(id), None),
             Kind::Word => (self.word_review.card(id), self.word_review.preview(id)),
             Kind::Presentation => (self.slides_review.card(id), self.slides_review.preview(id)),
+            Kind::Pdf => (None, None),
         };
         card.map(Entry::Card)
             .into_iter()

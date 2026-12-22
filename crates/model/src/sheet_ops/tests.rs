@@ -2,7 +2,10 @@ use proptest::prelude::*;
 
 use super::*;
 use crate::history::History;
-use crate::sheet::{CellValue, Compare, Condition, Criteria, Filter, Frozen, Lines, Runs};
+use crate::sheet::{
+    Allowed, CellValue, ChartPart, Comment, Compare, Condition, Criteria, Filter, Frozen, Lines,
+    Look, Rule, RuleKind, Runs, SheetDrawing, Validation,
+};
 
 fn at(row: u32, col: u32) -> CellRef {
     CellRef { row, col }
@@ -70,6 +73,65 @@ fn workbook() -> Workbook {
             },
         ],
         date1904: false,
+        names: vec![
+            defined("Rate", None, "Data!A2"),
+            defined("Local", Some(1), "Data!A5"),
+        ],
+        ..Workbook::default()
+    }
+}
+
+fn defined(name: &str, sheet: Option<usize>, formula: &str) -> DefinedName {
+    DefinedName {
+        name: name.into(),
+        sheet,
+        formula: formula.into(),
+        hidden: false,
+    }
+}
+
+fn rule(ranges: &[CellRange], formula: &str) -> Rule {
+    Rule {
+        ranges: ranges.to_vec(),
+        kind: RuleKind::Formula(formula.into()),
+        look: Look::default(),
+        stop: false,
+    }
+}
+
+fn validation(ranges: &[CellRange], formula: &str) -> Validation {
+    Validation {
+        ranges: ranges.to_vec(),
+        kind: Allowed::List(formula.into()),
+        ..Validation::default()
+    }
+}
+
+fn note(text: &str) -> Comment {
+    Comment {
+        author: "Asha".into(),
+        text: text.into(),
+    }
+}
+
+fn chart(from: (u32, u32), to: (u32, u32), refs: &[&str]) -> SheetDrawing {
+    let corner = |(row, col)| Corner {
+        cell: at(row, col),
+        dx: 100,
+        dy: 200,
+    };
+    SheetDrawing {
+        name: "Chart 1".into(),
+        anchor: Anchor::Cells {
+            from: corner(from),
+            to: corner(to),
+            sized: true,
+        },
+        kind: DrawingKind::Chart(ChartPart {
+            xml: "<c/>".into(),
+            refs: refs.iter().map(|r| r.to_string()).collect(),
+        }),
+        source: None,
     }
 }
 
@@ -526,6 +588,7 @@ fn cell_strategy() -> impl Strategy<Value = Cell> {
         value,
         formula: formula.map(str::to_owned),
         style: StyleId(style),
+        ..Cell::default()
     })
 }
 
@@ -564,6 +627,7 @@ fn filter(range: CellRange, column: u32) -> SheetPart {
 
 fn part_strategy() -> impl Strategy<Value = SheetPart> {
     let r = (0u32..9, 0u32..6, 0u32..4, 0u32..3).prop_map(|(t, l, h, w)| range(t, l, t + h, l + w));
+    let text = prop::sample::select(vec!["A1", "A5", "Data!A2", "Sheet1!A7"]);
     let set = prop::collection::vec((0u32..12, 0u32..4), 0..4)
         .prop_map(|v| lines(&v.iter().map(|(a, n)| (*a, a + n)).collect::<Vec<_>>()));
     prop_oneof![
@@ -577,12 +641,38 @@ fn part_strategy() -> impl Strategy<Value = SheetPart> {
         set.clone().prop_map(SheetPart::HiddenRows),
         set.prop_map(SheetPart::HiddenCols),
         (0u32..3, 0u32..3).prop_map(|(rows, cols)| SheetPart::Frozen(Frozen { rows, cols })),
-        (r, 0u32..3).prop_map(|(r, c)| filter(r, c)),
+        (r.clone(), 0u32..3).prop_map(|(r, c)| filter(r, c)),
+        (prop::collection::vec(r.clone(), 0..3), text.clone()).prop_map(|(v, f)| SheetPart::Rules(
+            vec![rule(&v, f), rule(&[range(1, 1, 5, 1)], "B3")]
+        )),
+        (r.clone(), text.clone())
+            .prop_map(|(r, f)| SheetPart::Validations(vec![validation(&[r], f)])),
+        prop::collection::btree_map((0u32..12, 0u32..4), "[a-c]", 0..5).prop_map(|m| {
+            SheetPart::Comments(
+                m.into_iter()
+                    .map(|((r, c), t)| (at(r, c), note(&t)))
+                    .collect(),
+            )
+        }),
+        (r, text).prop_map(|(r, f)| {
+            SheetPart::Drawings(vec![chart(
+                (r.top, r.left),
+                (r.bottom, r.right),
+                &[f, "Data!A2"],
+            )])
+        }),
         Just(SheetPart::Filter(None)),
     ]
 }
 
 fn op_strategy() -> impl Strategy<Value = SheetOp> {
+    prop_oneof![
+        8 => plain_op_strategy(),
+        1 => prop::collection::vec(plain_op_strategy(), 0..4).prop_map(SheetOp::Batch),
+    ]
+}
+
+fn plain_op_strategy() -> impl Strategy<Value = SheetOp> {
     let sheet = 0usize..3;
     let row = prop_oneof![6 => 0u32..10, 1 => MAX_ROWS - 3..MAX_ROWS + 1];
     let col = prop_oneof![6 => 0u32..6, 1 => MAX_COLS - 3..MAX_COLS + 1];
@@ -635,8 +725,112 @@ fn op_strategy() -> impl Strategy<Value = SheetOp> {
             if rw { op.rewriting(shift_refs) } else { op }
         }),
         1 => (sheet.clone(), name).prop_map(|(i, n)| SheetOp::rename_sheet(i, n).rewriting(shift_refs)),
-        1 => (sheet.clone(), sheet).prop_map(|(from, to)| SheetOp::MoveSheet { from, to }),
+        1 => (sheet.clone(), sheet.clone()).prop_map(|(from, to)| SheetOp::MoveSheet { from, to }),
+        2 => (prop::option::of(sheet), prop::sample::select(vec!["A5", "Data!A2", "Sheet1!A7"]))
+            .prop_map(|(sheet, f)| {
+                SheetOp::SetNames(vec![defined("Rate", None, "Sheet1!A5"), defined("X", sheet, f)])
+            }),
     ]
+}
+
+#[test]
+fn rules_notes_and_charts_move_with_the_cells() {
+    let mut wb = workbook();
+    let s = &mut wb.sheets[0];
+    s.rules = vec![
+        rule(&[range(2, 0, 8, 1), range(4, 3, 5, 3)], "Data!A2"),
+        rule(&[range(4, 0, 5, 9)], "A5"),
+    ];
+    s.validations = vec![validation(&[range(0, 0, 9, 0)], "A9")];
+    s.comments = [
+        (at(3, 0), note("x")),
+        (at(4, 1), note("y")),
+        (at(9, 2), note("z")),
+    ]
+    .into();
+    s.drawings = vec![
+        chart((1, 1), (6, 4), &["Sheet1!A9"]),
+        chart((4, 1), (5, 4), &["Sheet1!A5"]),
+        chart((8, 0), (10, 2), &["Data!A2"]),
+    ];
+    let start = wb.clone();
+    let mut h = History::new();
+    let delete = SheetOp::delete(0, Axis::Rows, 4, 2).rewriting(shift_refs);
+    h.apply(&mut wb, "delete", &delete).unwrap();
+    let s = &wb.sheets[0];
+    assert_eq!(s.rules, [rule(&[range(2, 0, 6, 1)], "Data!A2")]);
+    assert_eq!(s.validations, [validation(&[range(0, 0, 7, 0)], "A7")]);
+    assert_eq!(
+        s.comments,
+        [(at(3, 0), note("x")), (at(7, 2), note("z"))].into()
+    );
+    let place = |d: &SheetDrawing| match d.anchor {
+        Anchor::Cells { from, to, .. } => (from.cell, from.dy, to.cell, to.dy),
+        _ => unreachable!(),
+    };
+    let places: Vec<_> = s.drawings.iter().map(place).collect();
+    let expected = [
+        (at(1, 1), 200, at(4, 4), 200),
+        // Its rows are gone, its size is not.
+        (at(4, 1), 0, at(5, 4), 200),
+        (at(6, 0), 200, at(8, 2), 200),
+    ];
+    assert_eq!(places, expected);
+    let refs = |i: usize| match &wb.sheets[0].drawings[i].kind {
+        DrawingKind::Chart(c) => c.refs[0].clone(),
+        _ => unreachable!(),
+    };
+    assert_eq!((refs(0), refs(1)), ("Sheet1!A7".into(), "#REF!".into()));
+    assert!(h.undo(&mut wb).unwrap());
+    assert_eq!(wb, start);
+    assert!(h.redo(&mut wb).unwrap());
+    assert_eq!(wb.sheets[0].comments.len(), 2);
+}
+
+#[test]
+fn names_follow_rows_and_sheets() {
+    let mut wb = workbook();
+    let start = wb.clone();
+    let mut h = History::new();
+    let ops = [
+        SheetOp::insert(1, Axis::Rows, 0, 3).rewriting(shift_refs),
+        SheetOp::MoveSheet { from: 1, to: 0 },
+        SheetOp::rename_sheet(0, "Prices").rewriting(shift_refs),
+    ];
+    h.apply_ops(&mut wb, "edit", &ops).unwrap();
+    let expected = [
+        defined("Rate", None, "Prices!A5"),
+        defined("Local", Some(0), "Prices!A8"),
+    ];
+    assert_eq!(wb.names, expected);
+    let remove = SheetOp::remove_sheet(0).rewriting(shift_refs);
+    h.apply(&mut wb, "remove", &remove).unwrap();
+    assert_eq!(wb.names, [defined("Rate", None, "#REF!")]);
+    assert!(h.undo(&mut wb).unwrap());
+    assert_eq!(wb.names, expected);
+    assert!(h.undo(&mut wb).unwrap());
+    assert_eq!(wb, start);
+    let twice = SheetOp::SetNames(vec![defined("a", None, "1"), defined("A", None, "2")]);
+    assert_eq!(
+        wb.apply(&twice).unwrap_err(),
+        SheetError::BadName("A".into())
+    );
+    let nowhere = SheetOp::SetNames(vec![defined("a", Some(2), "1")]);
+    assert!(wb.apply(&nowhere).is_err());
+}
+
+#[test]
+fn a_batch_applies_all_or_nothing() {
+    let mut wb = workbook();
+    let good = SheetOp::set_cell(0, at(0, 0), num(9.0));
+    let bad = SheetOp::set_cell(7, at(0, 0), num(9.0));
+    assert!(wb.apply(&SheetOp::Batch(vec![good.clone(), bad])).is_err());
+    assert_eq!(wb, workbook());
+    let op = SheetOp::Batch(vec![good, SheetOp::set_cell(1, at(0, 0), num(8.0))]);
+    let names = |t: &SheetTarget| matches!(t, SheetTarget::SheetName(_));
+    assert_eq!(wb.targets(&op).iter().filter(|t| names(t)).count(), 2);
+    wb.apply(&op).unwrap();
+    assert_eq!(wb.sheets[1].cells[&at(0, 0)], num(8.0));
 }
 
 #[test]

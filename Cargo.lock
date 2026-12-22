@@ -1143,6 +1143,7 @@ dependencies = [
  "ed-model",
  "ed-opc",
  "ed-pdf",
+ "ed-pdf-read",
  "ed-pptx",
  "ed-render",
  "ed-slides",
@@ -1153,6 +1154,7 @@ dependencies = [
  "embed-resource",
  "gpui",
  "gpui_platform",
+ "proptest",
 ]
 
 [[package]]
@@ -1268,6 +1270,7 @@ version = "0.0.1"
 name = "ed-slides"
 version = "0.0.1"
 dependencies = [
+ "ed-chart",
  "ed-editor",
  "ed-model",
  "ed-pptx",

@@ -8,7 +8,7 @@ use ed_ai_client::{
     Config, DEFAULT_MAX_OUTPUT_TOKENS, DEFAULT_PROVIDER, Error, ModelInfo, Provider,
 };
 use ed_store::Store;
-use ed_ui::chat::ModelRow;
+use ed_ui::ai_settings::ModelRow;
 
 use super::keys::KeyStore;
 
@@ -344,10 +344,30 @@ pub fn model_rows(models: &[ModelInfo]) -> Vec<ModelRow> {
             id: m.id.clone().into(),
             name: m.name.clone().into(),
             price: price_text(m).into(),
+            context: context_text(m.context_length).into(),
             free: m.is_free(),
             tools: m.tools,
         })
         .collect()
+}
+
+/// "128K context", "1M context"; empty when unknown.
+pub fn context_text(tokens: Option<u64>) -> String {
+    match tokens.filter(|&n| n > 0) {
+        None => String::new(),
+        Some(n) if n >= 1_000_000 => {
+            // 1,048,576 is called 1M, and 1,250,000 is 1.2M.
+            let tenths = n / 100_000;
+            match tenths % 10 {
+                0 => format!("{}M context", tenths / 10),
+                t => format!("{}.{t}M context", tenths / 10),
+            }
+        }
+        // 131,072 is called 128K, and 128,000 is too.
+        Some(n) if n >= 1024 && n % 1024 == 0 => format!("{}K context", n / 1024),
+        Some(n) if n >= 1000 => format!("{}K context", n / 1000),
+        Some(n) => format!("{n} tokens of context"),
+    }
 }
 
 /// "$2.50 in, $10 out per million tokens"; empty when free or unknown.
@@ -414,6 +434,24 @@ mod tests {
         assert_eq!(dollars(0.0042), "$0.0042");
         assert_eq!(dollars(0.00001), "under $0.0001");
         assert_eq!(dollars(12.0), "$12");
+    }
+
+    #[test]
+    fn context_sizes_have_their_usual_names() {
+        for (tokens, text) in [
+            (None, ""),
+            (Some(0), ""),
+            (Some(512), "512 tokens of context"),
+            (Some(8192), "8K context"),
+            (Some(128_000), "128K context"),
+            (Some(131_072), "128K context"),
+            (Some(200_000), "200K context"),
+            (Some(1_000_000), "1M context"),
+            (Some(1_048_576), "1M context"),
+            (Some(1_250_000), "1.2M context"),
+        ] {
+            assert_eq!(context_text(tokens), text);
+        }
     }
 
     #[test]
