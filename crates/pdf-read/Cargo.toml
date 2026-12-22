@@ -5,9 +5,9 @@ edition.workspace = true
 publish.workspace = true
 
 [dependencies]
-ed-pdf.workspace = true
 miniz_oxide.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
+ed-pdf.workspace = true
 proptest.workspace = true
