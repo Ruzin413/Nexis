@@ -1,24 +1,37 @@
-//! Reads PDF files: objects, stream filters, the page tree and text with
-//! positions.
+//! Reads PDF files: objects, stream filters, the page tree, text with
+//! positions, and pages as display lists.
 //!
 //! Files are untrusted. Every loop and allocation is bounded by the size of
 //! the file or by [`Limits`].
 
+mod canvas;
 mod cmap;
+mod color;
 mod document;
 mod encoding;
 mod filter;
 mod font;
+mod function;
+mod glyphs;
+mod image;
+mod jpeg;
+mod matrix;
 mod object;
 mod parse;
+mod path;
+mod resources;
 mod tables;
 mod text;
+mod view;
 mod xref;
 
 pub use document::{Document, Page, Rect, text_string};
 pub use filter::{Decoded, ImageFormat};
+pub use glyphs::{FontFile, FontRequest, FontSource};
+pub use image::Picture;
 pub use object::{Dict, Object, Reference, Stream};
 pub use text::{PageText, TextGlyph, TextRun};
+pub use view::{PageView, Renderer};
 
 /// Errors from reading a PDF file.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
@@ -57,6 +70,10 @@ pub struct Limits {
     pub operators: usize,
     /// Most glyphs in the text of one page.
     pub glyphs: usize,
+    /// Most points in the outlines of one page.
+    pub path_points: usize,
+    /// Most pixels of one picture; larger ones are made smaller.
+    pub picture_pixels: usize,
 }
 
 impl Default for Limits {
@@ -67,6 +84,8 @@ impl Default for Limits {
             pages: 1_000_000,
             operators: 5_000_000,
             glyphs: 2_000_000,
+            path_points: 4_000_000,
+            picture_pixels: 16_000_000,
         }
     }
 }

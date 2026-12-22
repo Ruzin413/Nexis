@@ -21,6 +21,11 @@
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
+mod review;
+
+pub(crate) use review::Segment;
+pub use review::*;
+
 /// Stands for an inline object in paragraph text.
 pub const OBJECT: char = '\u{FFFC}';
 /// A line break inside a paragraph.
@@ -40,7 +45,8 @@ pub struct BlockId(pub u64);
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct CellId(pub u64);
 
-/// Where blocks live: the body, a table cell, or a header or footer.
+/// Where blocks live: the body, a table cell, a header or footer, a note or
+/// a comment.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Container {
     Body,
@@ -48,6 +54,10 @@ pub enum Container {
     /// A header or footer. It exists while it holds a block: inserting the
     /// first block creates it and removing the last one removes it.
     Header(HeaderPlace),
+    /// A footnote or endnote. Like a header it exists while it holds a block.
+    Note(NoteId),
+    /// A comment or a reply. Like a header it exists while it holds a block.
+    Comment(CommentId),
 }
 
 /// A section: the part of the body up to a section break.
@@ -164,6 +174,12 @@ pub enum DocError {
     MediaInUse(String),
     #[error("page size or margins are out of range")]
     BadPage,
+    #[error("there is no comment {0:?}")]
+    NoComment(CommentId),
+    #[error("there is no note {0:?}")]
+    NoNote(NoteId),
+    #[error("comments and notes cannot be put into block {0:?}")]
+    NoAnchorHere(BlockId),
     #[error("list level {0} is above 8")]
     BadLevel(u8),
 }
@@ -375,6 +391,12 @@ pub struct CharFormat {
     pub vertical: Option<VerticalAlign>,
     /// Not inherited from styles.
     pub link: Option<Link>,
+    /// Tracked: who inserted this text. Not inherited, like the next two.
+    pub inserted: Option<Arc<Revision>>,
+    /// Tracked: who deleted this text. It stays until that is accepted.
+    pub deleted: Option<Arc<Revision>>,
+    /// Tracked: who changed this formatting, and what it was.
+    pub change: Option<Arc<FormatChange>>,
     /// The markup this formatting was read from, in the source format.
     pub origin: Option<Arc<str>>,
 }
@@ -399,6 +421,9 @@ pub enum CharProp {
     Highlight(Option<Highlight>),
     Vertical(Option<VerticalAlign>),
     Link(Option<Link>),
+    Inserted(Option<Arc<Revision>>),
+    Deleted(Option<Arc<Revision>>),
+    Change(Option<Arc<FormatChange>>),
 }
 
 impl CharFormat {
@@ -422,11 +447,15 @@ impl CharFormat {
             P::Highlight(v) => self.highlight = v,
             P::Vertical(v) => self.vertical = v,
             P::Link(v) => self.link = v,
+            P::Inserted(v) => self.inserted = v,
+            P::Deleted(v) => self.deleted = v,
+            P::Change(v) => self.change = v,
         }
     }
 
     /// `self` with every property that `over` sets taken from `over`.
-    /// The link and the origin are not inherited and stay `self`'s.
+    /// The link, tracked changes and the origin are not inherited and stay
+    /// `self`'s.
     pub fn overlay(&self, over: &CharFormat) -> CharFormat {
         fn pick<T: Clone>(a: &Option<T>, b: &Option<T>) -> Option<T> {
             b.clone().or_else(|| a.clone())
@@ -449,7 +478,21 @@ impl CharFormat {
             highlight: pick(&self.highlight, &over.highlight),
             vertical: pick(&self.vertical, &over.vertical),
             link: self.link.clone(),
+            inserted: self.inserted.clone(),
+            deleted: self.deleted.clone(),
+            change: self.change.clone(),
             origin: self.origin.clone(),
+        }
+    }
+
+    /// The same formatting without tracked changes: what text typed next to
+    /// this gets.
+    pub fn untracked(&self) -> CharFormat {
+        CharFormat {
+            inserted: None,
+            deleted: None,
+            change: None,
+            ..self.clone()
         }
     }
 }
@@ -493,6 +536,13 @@ pub struct ParaFormat {
     pub list: Option<u32>,
     /// List level, 0 to 8.
     pub list_level: Option<u8>,
+    /// Formatting of the paragraph mark itself, the tracked insertion or
+    /// deletion of the mark included. Not inherited, like the next two.
+    pub mark: Option<Arc<CharFormat>>,
+    /// Tracked: who changed this formatting, and what it was.
+    pub change: Option<Arc<ParaChange>>,
+    /// On the first paragraph of a comment: whose it is.
+    pub comment: Option<Arc<CommentInfo>>,
     /// The markup this formatting was read from, in the source format.
     pub origin: Option<Arc<str>>,
 }
@@ -509,6 +559,9 @@ pub enum ParaProp {
     IndentFirst(Option<Twips>),
     List(Option<u32>),
     ListLevel(Option<u8>),
+    Mark(Option<Arc<CharFormat>>),
+    Change(Option<Arc<ParaChange>>),
+    Comment(Option<Arc<CommentInfo>>),
 }
 
 impl ParaFormat {
@@ -525,11 +578,14 @@ impl ParaFormat {
             P::IndentFirst(v) => self.indent_first = v,
             P::List(v) => self.list = v,
             P::ListLevel(v) => self.list_level = v,
+            P::Mark(v) => self.mark = v,
+            P::Change(v) => self.change = v,
+            P::Comment(v) => self.comment = v,
         }
     }
 
     /// `self` with every property that `over` sets taken from `over`; the
-    /// origin stays `self`'s.
+    /// origin and what is not inherited stay `self`'s.
     pub fn overlay(&self, over: &ParaFormat) -> ParaFormat {
         fn pick<T: Clone>(a: &Option<T>, b: &Option<T>) -> Option<T> {
             b.clone().or_else(|| a.clone())
@@ -545,6 +601,9 @@ impl ParaFormat {
             indent_first: pick(&self.indent_first, &over.indent_first),
             list: pick(&self.list, &over.list),
             list_level: pick(&self.list_level, &over.list_level),
+            mark: self.mark.clone(),
+            change: self.change.clone(),
+            comment: self.comment.clone(),
             origin: self.origin.clone(),
         }
     }
@@ -1245,6 +1304,9 @@ pub struct Doc {
     pub(crate) cells: HashMap<CellId, BlockId>,
     /// The blocks of each header and footer; never an empty list.
     pub(crate) headers: BTreeMap<HeaderPlace, Vec<BlockId>>,
+    /// The blocks of each note and comment; never an empty list.
+    pub(crate) notes: BTreeMap<NoteId, Vec<BlockId>>,
+    pub(crate) comments: BTreeMap<CommentId, Vec<BlockId>>,
     /// Page setup of the sections that end before the last one, by the
     /// paragraph that ends them. An entry stays when its paragraph is
     /// deleted, so that undo brings the section back.
@@ -1268,6 +1330,8 @@ impl PartialEq for Doc {
             && self.body == other.body
             && self.cells == other.cells
             && self.headers == other.headers
+            && self.notes == other.notes
+            && self.comments == other.comments
             && self.breaks == other.breaks
             && self.defaults == other.defaults
             && self.styles == other.styles
@@ -1335,7 +1399,7 @@ impl Doc {
     /// Checks that blocks can go into `c`: the cell or section exists.
     pub(crate) fn check_container(&self, c: Container) -> Result<(), DocError> {
         match c {
-            Container::Body => Ok(()),
+            Container::Body | Container::Note(_) | Container::Comment(_) => Ok(()),
             Container::Cell(cell) => self.cell(cell).map(|_| ()).ok_or(DocError::NoCell(cell)),
             Container::Header(place) => match place.section {
                 Section::EndedBy(b) if !self.breaks.contains_key(&b) => Err(DocError::NoSection(b)),
@@ -1390,21 +1454,25 @@ impl Doc {
     }
 
     /// The blocks of a container, in order; `None` if there is no such cell,
-    /// header or footer.
+    /// header, footer, note or comment.
     pub fn children(&self, c: Container) -> Option<&[BlockId]> {
         match c {
             Container::Body => Some(&self.body),
             Container::Cell(cell) => Some(&self.cell(cell)?.blocks),
             Container::Header(place) => self.headers.get(&place).map(Vec::as_slice),
+            Container::Note(id) => self.notes.get(&id).map(Vec::as_slice),
+            Container::Comment(id) => self.comments.get(&id).map(Vec::as_slice),
         }
     }
 
-    /// A header or footer that does not exist yet starts empty here; the
-    /// caller has to put a block into it or call `drop_empty_header`.
+    /// A header, note or comment that does not exist yet starts empty here;
+    /// the caller has to put a block into it or call `drop_empty_story`.
     pub(crate) fn children_mut(&mut self, c: Container) -> Option<&mut Vec<BlockId>> {
         match c {
             Container::Body => Some(&mut self.body),
             Container::Header(place) => Some(self.headers.entry(place).or_default()),
+            Container::Note(id) => Some(self.notes.entry(id).or_default()),
+            Container::Comment(id) => Some(self.comments.entry(id).or_default()),
             Container::Cell(cell) => {
                 let table = *self.cells.get(&cell)?;
                 match &mut self.nodes.get_mut(&table)?.block {
@@ -1415,11 +1483,15 @@ impl Doc {
         }
     }
 
-    pub(crate) fn drop_empty_header(&mut self, c: Container) {
-        if let Container::Header(place) = c
-            && self.headers.get(&place).is_some_and(Vec::is_empty)
-        {
-            self.headers.remove(&place);
+    pub(crate) fn drop_empty_story(&mut self, c: Container) {
+        if self.children(c).is_none_or(|b| !b.is_empty()) {
+            return;
+        }
+        match c {
+            Container::Header(place) => drop(self.headers.remove(&place)),
+            Container::Note(id) => drop(self.notes.remove(&id)),
+            Container::Comment(id) => drop(self.comments.remove(&id)),
+            Container::Body | Container::Cell(_) => {}
         }
     }
 
@@ -1467,7 +1539,8 @@ impl Doc {
     }
 
     /// Every block of the body in reading order, tables before their cells'
-    /// blocks. Headers and footers are not in it; see [`Doc::blocks_within`].
+    /// blocks. Headers, footers, notes and comments are not in it; see
+    /// [`Doc::blocks_within`].
     pub fn blocks_in_order(&self) -> Vec<BlockId> {
         self.blocks_within(Container::Body)
     }
@@ -1493,7 +1566,8 @@ impl Doc {
         out
     }
 
-    /// The body, header or footer a block is in, through any tables.
+    /// The body, header, footer, note or comment a block is in, through any
+    /// tables.
     pub fn story(&self, id: BlockId) -> Option<Container> {
         let mut c = self.parent(id)?;
         while let Container::Cell(cell) = c {
@@ -1783,13 +1857,12 @@ impl Doc {
     }
 
     /// The visible list label of every numbered paragraph, such as `2.` or
-    /// `•`, computed in one pass in reading order. The body and every header
-    /// and footer count on their own.
+    /// `•`, computed in one pass in reading order. The body and every
+    /// other story count on their own.
     pub fn list_labels(&self) -> HashMap<BlockId, String> {
         let mut out = HashMap::new();
-        self.label_story(Container::Body, &mut out);
-        for place in self.headers.keys() {
-            self.label_story(Container::Header(*place), &mut out);
+        for story in self.stories() {
+            self.label_story(story, &mut out);
         }
         out
     }

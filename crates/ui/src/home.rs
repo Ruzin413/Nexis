@@ -46,6 +46,8 @@ pub enum HomeEvent {
     RemoveRecent(SharedString),
     Restore(usize),
     DiscardRecovery(usize),
+    /// Open or close the settings beside the page.
+    Settings,
 }
 
 pub struct Home {
@@ -183,6 +185,9 @@ impl Render for Home {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let cards = div()
             .flex()
+            .flex_wrap()
+            .justify_center()
+            .px_4()
             .gap_4()
             .child(self.card(
                 Some(Kind::Word),
@@ -216,7 +221,26 @@ impl Render for Home {
                 "Word, Excel or PowerPoint",
                 cx,
             ));
-        div()
+        let settings = div()
+            .id("home-settings")
+            .absolute()
+            .top_3()
+            .right_4()
+            .flex()
+            .items_center()
+            .gap_2()
+            .px_3()
+            .py_1p5()
+            .rounded_md()
+            .border_1()
+            .border_color(rgb(theme::BORDER))
+            .bg(rgb(theme::SURFACE))
+            .cursor_pointer()
+            .hover(|s| s.bg(rgb(theme::HOVER)))
+            .on_click(cx.listener(|_, _, _, cx| cx.emit(HomeEvent::Settings)))
+            .child(icon("settings", 16., theme::TEXT))
+            .child("Settings");
+        let page = div()
             .id("home")
             .size_full()
             .overflow_y_scroll()
@@ -257,7 +281,8 @@ impl Render for Home {
                 HomeEvent::OpenRecent,
                 HomeEvent::RemoveRecent,
                 cx,
-            ))
+            ));
+        div().relative().size_full().child(page).child(settings)
     }
 }
 

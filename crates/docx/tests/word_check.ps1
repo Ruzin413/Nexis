@@ -3,6 +3,7 @@
 #
 #   powershell -File word_check.ps1 make  <folder>   # writes word.docx
 #   powershell -File word_check.ps1 check <folder>   # opens every *.docx there
+#                                                    # and lists what Word finds
 #
 # Alerts are off. Only the Word process this script starts is quit; Word
 # windows that were already open are never touched. Personal information is
@@ -84,6 +85,16 @@ try {
                 $count = $doc.Paragraphs.Count
                 $first = $doc.Paragraphs.Item(1).Range.Text.Trim()
                 Write-Output ("OK   {0}: {1} paragraphs, first: {2}" -f $file.Name, $count, $first)
+                foreach ($c in $doc.Comments) {
+                    $to = if ($c.Ancestor) { ' reply to ' + $c.Ancestor.Range.Text } else { '' }
+                    Write-Output ("     comment [{0}] {1} ({2}) on [{3}] done={4}{5}" -f $c.Range.Text, $c.Author, $c.Initial, $c.Scope.Text, $c.Done, $to)
+                }
+                foreach ($r in $doc.Revisions) {
+                    Write-Output ("     revision type {0} by {1} at {2:s}: [{3}]" -f $r.Type, $r.Author, $r.Date, $r.Range.Text)
+                }
+                # By number: listing them with foreach does not always end.
+                for ($i = 1; $i -le $doc.Footnotes.Count; $i++) { $n = $doc.Footnotes.Item($i); Write-Output ("     footnote {0}: [{1}]" -f $n.Index, $n.Range.Text) }
+                for ($i = 1; $i -le $doc.Endnotes.Count; $i++) { $n = $doc.Endnotes.Item($i); Write-Output ("     endnote {0}: [{1}]" -f $n.Index, $n.Range.Text) }
                 $doc.Close([ref]0)
             }
             catch {

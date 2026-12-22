@@ -435,6 +435,18 @@ impl Chat {
         cx.notify();
     }
 
+    pub fn in_settings(&self) -> bool {
+        self.mode == Mode::Settings
+    }
+
+    /// Back to the conversation, leaving the keyboard where it is.
+    pub fn leave_settings(&mut self, cx: &mut Context<Self>) {
+        if self.in_settings() {
+            self.mode = Mode::Chat;
+            cx.notify();
+        }
+    }
+
     pub fn show_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.mode = Mode::Chat;
         window.focus(&self.prompt.focus_handle(cx), cx);

@@ -11,7 +11,8 @@
 //!   elements), its section break, and every object it holds, each written
 //!   back from its original markup. Nothing it contains is dropped except
 //!   `w:proofErr` and `w:lastRenderedPageBreak`, which Word rebuilds.
-//! - Headers and footers are parts of their own, written the same way.
+//! - Headers and footers are parts of their own, written the same way, and
+//!   so is each comment and note inside its part.
 //! - Styles and numbering are patched one definition at a time.
 //!
 //! See `read.rs` for what becomes an opaque object or block.
@@ -20,6 +21,7 @@ mod headers;
 mod numbering;
 mod props;
 mod read;
+mod stories;
 mod styles;
 mod template;
 mod theme;
@@ -72,6 +74,9 @@ pub(crate) struct Source {
     pub w: W,
     /// The root's start tag.
     pub root: Range<usize>,
+    /// When this is one element of a part, the start tag of the part's
+    /// root; else empty.
+    pub outer: String,
     /// Prefix bound to the relationships namespace on the root, if any.
     pub r: Option<String>,
     /// Where the blocks start and end (the final `w:sectPr` of a body and
@@ -97,6 +102,10 @@ pub struct DocxFile {
     tail: Range<usize>,
     sect_pr: Option<Range<usize>>,
     headers: headers::Headers,
+    /// Comments and notes.
+    stories: stories::Stories,
+    /// What markup that uses a relationship contains, such as ` r:`.
+    link_marks: Vec<String>,
     /// The name of the settings part.
     settings: Option<String>,
     styles: Option<(String, Defaults, BTreeMap<String, Style>)>,
@@ -205,6 +214,7 @@ fn read_package(package: Package, main_part: String) -> Result<(Doc, DocxFile), 
         w,
         root: root.start..root.tag_end,
         r: r_prefix(root.tag(&text)),
+        outer: String::new(),
         content: body.tag_end..content_end,
         trailing,
         origins,
@@ -212,17 +222,27 @@ fn read_package(package: Package, main_part: String) -> Result<(Doc, DocxFile), 
     };
     let sect = sect_pr.clone().map(|r| &main.xml[r]);
     let headers = headers::read(&package, &main, &rels, sect, &mut doc);
-    let file = DocxFile {
+    let stories = stories::read(&package, &main.part, &rels, &mut doc);
+    let mut file = DocxFile {
         tail: content_end..body.inner_end,
         sect_pr,
         main,
         headers,
+        stories,
+        link_marks: Vec::new(),
         settings,
         styles,
         numbering,
         page,
         package,
     };
+    let mut marks: Vec<String> = file
+        .sources()
+        .filter_map(|s| s.r.as_ref().map(|r| format!(" {r}:")))
+        .collect();
+    marks.sort();
+    marks.dedup();
+    file.link_marks = marks;
     Ok((doc, file))
 }
 
@@ -243,8 +263,11 @@ impl DocxFile {
     /// Writes `doc` back into the file it was read from.
     pub fn save(&self, doc: &Doc) -> Result<Vec<u8>, Error> {
         let mut package = self.package.clone();
-        let saved = self.save_headers(doc, &mut package)?;
-        let mut writer = write::Writer::new(self, &self.main, Container::Body, doc, &mut package)?;
+        let shared = self.stories.shared(doc);
+        let mut saved = self.save_headers(doc, &mut package, &shared)?;
+        let notes = self.save_stories(doc, &mut package, &shared, &mut saved.next_drawing)?;
+        let body = Container::Body;
+        let mut writer = write::Writer::new(self, &self.main, body, doc, &mut package, &shared)?;
         writer.next_drawing = saved.next_drawing;
         writer.refs = saved.refs.clone();
         if !writer.unchanged_part() {
@@ -252,7 +275,7 @@ impl DocxFile {
             replace(&mut package, &self.main.part, MAIN_CT, text)?;
         }
         self.drop_unused(&saved, &mut package)?;
-        self.save_settings(doc, &mut package)?;
+        self.save_settings(doc, &mut package, &notes)?;
         self.save_styles(doc, &mut package)?;
         self.save_numbering(doc, &mut package)?;
         Ok(package.save()?)
@@ -316,6 +339,19 @@ impl DocxFile {
         rel: &str,
         text: String,
     ) -> Result<(), Error> {
+        let rel = format!("{REL_BASE}{rel}");
+        self.add_part_as(package, file, content_type, rel, text)
+    }
+
+    /// The same with a whole relationship type.
+    pub(crate) fn add_part_as(
+        &self,
+        package: &mut Package,
+        file: &str,
+        content_type: &str,
+        rel_type: String,
+        text: String,
+    ) -> Result<(), Error> {
         let dir = self.main.part.rsplit_once('/').map_or("", |(d, _)| d);
         let name = format!("{dir}/{file}");
         package.set_part(&name, content_type, text)?;
@@ -324,7 +360,7 @@ impl DocxFile {
             Some(&self.main.part),
             Relationship {
                 id,
-                rel_type: format!("{REL_BASE}{rel}"),
+                rel_type,
                 target: file.to_string(),
                 external: false,
             },

@@ -10,8 +10,10 @@ use std::sync::Arc;
 use crate::Error;
 use crate::document::{Document, Page, text_string};
 use crate::font::Font;
+use crate::matrix::{IDENTITY, Matrix, apply, multiply};
 use crate::object::{Dict, Object};
 use crate::parse::{Parser, Token, is_space};
+use crate::resources::{Cache, Resources, cached};
 
 /// How deep form XObjects may lie in one another.
 const MAX_FORM_DEPTH: usize = 12;
@@ -124,29 +126,10 @@ impl Document {
             marked_depth: 0,
             actual_text: None,
         };
-        let resources = Rc::new(Resources::new(page.resources.clone()));
+        let resources = Rc::new(PageResources::new(page.resources.clone()));
         reader.out.truncated = reader.run(&content, &resources, 0).is_err();
         Ok(reader.out)
     }
-}
-
-type Matrix = [f64; 6];
-const IDENTITY: Matrix = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
-
-/// The matrix that applies `a` first and then `b`.
-fn multiply(a: Matrix, b: Matrix) -> Matrix {
-    [
-        a[0] * b[0] + a[1] * b[2],
-        a[0] * b[1] + a[1] * b[3],
-        a[2] * b[0] + a[3] * b[2],
-        a[2] * b[1] + a[3] * b[3],
-        a[4] * b[0] + a[5] * b[2] + b[4],
-        a[4] * b[1] + a[5] * b[3] + b[5],
-    ]
-}
-
-fn apply(m: Matrix, x: f64, y: f64) -> [f64; 2] {
-    [x * m[0] + y * m[2] + m[4], x * m[1] + y * m[3] + m[5]]
 }
 
 #[derive(Clone)]
@@ -178,13 +161,10 @@ impl Default for State {
     }
 }
 
-type Cache<T> = RefCell<HashMap<Vec<u8>, Option<T>>>;
-
 /// A resource dictionary with what was already looked up in it, so that
 /// repeating an operator costs next to nothing.
-struct Resources {
-    dict: Dict,
-    categories: RefCell<HashMap<&'static str, Rc<Dict>>>,
+struct PageResources {
+    lookup: Resources,
     fonts: Cache<Rc<Font>>,
     forms: Cache<Rc<Form>>,
     /// Font and size set by graphics state dictionaries.
@@ -192,11 +172,10 @@ struct Resources {
     actual_texts: Cache<Rc<str>>,
 }
 
-impl Resources {
+impl PageResources {
     fn new(dict: Dict) -> Self {
         Self {
-            dict,
-            categories: RefCell::default(),
+            lookup: Resources::new(dict),
             fonts: RefCell::default(),
             forms: RefCell::default(),
             states: RefCell::default(),
@@ -204,38 +183,16 @@ impl Resources {
         }
     }
 
-    /// The resource `name` of one category, not resolved.
     fn find(&self, document: &Document, category: &'static str, name: &[u8]) -> Option<Object> {
-        let mut categories = self.categories.borrow_mut();
-        let dict = categories.entry(category).or_insert_with(|| {
-            Rc::new(match document.lookup(&self.dict, category) {
-                Ok(Object::Dict(dict)) => dict,
-                _ => Dict::default(),
-            })
-        });
-        dict.get_bytes(name).cloned()
+        self.lookup.find(document, category, name)
     }
-}
-
-/// The cached value for `name`, which `load` finds the first time.
-fn cached<T: Clone, E>(
-    cache: &Cache<T>,
-    name: &[u8],
-    load: impl FnOnce() -> Result<Option<T>, E>,
-) -> Result<Option<T>, E> {
-    if let Some(known) = cache.borrow().get(name) {
-        return Ok(known.clone());
-    }
-    let value = load()?;
-    cache.borrow_mut().insert(name.to_vec(), value.clone());
-    Ok(value)
 }
 
 struct Form {
     content: Vec<u8>,
     matrix: Matrix,
     /// `None`: uses those of the page.
-    resources: Option<Rc<Resources>>,
+    resources: Option<Rc<PageResources>>,
 }
 
 /// A limit was reached.
@@ -267,7 +224,12 @@ struct ActualText {
 }
 
 impl Reader<'_> {
-    fn run(&mut self, content: &[u8], resources: &Rc<Resources>, depth: usize) -> Result<(), Stop> {
+    fn run(
+        &mut self,
+        content: &[u8],
+        resources: &Rc<PageResources>,
+        depth: usize,
+    ) -> Result<(), Stop> {
         let mut parser = Parser::new(content, 0);
         let mut operands: Vec<Object> = Vec::new();
         loop {
@@ -300,7 +262,7 @@ impl Reader<'_> {
         &mut self,
         word: &[u8],
         operands: &[Object],
-        resources: &Resources,
+        resources: &PageResources,
     ) -> Result<(), Stop> {
         let number = |index: usize| operands.get(index).and_then(Object::as_number);
         let first = number(0).unwrap_or(0.0);
@@ -399,7 +361,7 @@ impl Reader<'_> {
     fn find_actual_text(
         &self,
         properties: Option<&Object>,
-        resources: &Resources,
+        resources: &PageResources,
     ) -> Option<ActualText> {
         let text_of = |dict: &Dict| -> Option<Rc<str>> {
             let text = self.document.lookup(dict, "ActualText").ok()?;
@@ -422,7 +384,7 @@ impl Reader<'_> {
         })
     }
 
-    fn graphics_state(&mut self, name: &[u8], resources: &Resources) -> Result<(), Stop> {
+    fn graphics_state(&mut self, name: &[u8], resources: &PageResources) -> Result<(), Stop> {
         let font = cached(&resources.states, name, || {
             let state = resources.find(self.document, "ExtGState", name);
             let state = state.and_then(|state| self.document.resolve(&state).ok());
@@ -446,7 +408,7 @@ impl Reader<'_> {
     fn font_by_name(
         &mut self,
         name: &[u8],
-        resources: &Resources,
+        resources: &PageResources,
     ) -> Result<Option<Rc<Font>>, Stop> {
         cached(&resources.fonts, name, || {
             let font = resources.find(self.document, "Font", name);
@@ -472,7 +434,7 @@ impl Reader<'_> {
     fn draw_form(
         &mut self,
         operands: &[Object],
-        resources: &Rc<Resources>,
+        resources: &Rc<PageResources>,
         depth: usize,
     ) -> Result<(), Stop> {
         let Some(Object::Name(name)) = operands.first() else {
@@ -528,7 +490,7 @@ impl Reader<'_> {
                             .and_then(|matrix| self.document.numbers_of(&matrix, 6))
                             .and_then(|matrix| Matrix::try_from(matrix).ok());
                         let resources = match get("Resources") {
-                            Ok(Object::Dict(dict)) => Some(Rc::new(Resources::new(dict))),
+                            Ok(Object::Dict(dict)) => Some(Rc::new(PageResources::new(dict))),
                             _ => None,
                         };
                         Some(Rc::new(Form {
@@ -605,7 +567,7 @@ impl Reader<'_> {
                         run.text.push_str(&actual.text);
                         actual.used = true;
                     }
-                    None => run.text.push_str(&shown.text),
+                    None => run.text.push_str(&font.text(shown.code)),
                 }
                 // One glyph may stand for a text of any length.
                 let Some(left) = self.decoded.checked_sub(run.text.len() - from) else {
@@ -648,8 +610,7 @@ impl Reader<'_> {
     }
 }
 
-/// Moves past `ID data EI`. The data has no stated length, so the end is an
-/// `EI` that text follows.
+/// Moves past the entries of an inline image and `ID data EI`.
 fn skip_inline_image(parser: &mut Parser, content: &[u8]) {
     loop {
         match parser.token() {
@@ -658,7 +619,15 @@ fn skip_inline_image(parser: &mut Parser, content: &[u8]) {
             _ => {}
         }
     }
-    let mut pos = parser.pos + 1;
+    inline_data(parser, content);
+}
+
+/// The data of an inline image. The parser is behind `ID` and moves behind
+/// `EI`. The data has no stated length, so the end is an `EI` that text
+/// follows.
+pub(crate) fn inline_data<'a>(parser: &mut Parser, content: &'a [u8]) -> &'a [u8] {
+    let start = parser.pos + 1;
+    let mut pos = start;
     while let Some(rest) = content.get(pos..).filter(|rest| rest.len() >= 2) {
         let after = &rest[2..];
         if rest.starts_with(b"EI")
@@ -670,9 +639,10 @@ fn skip_inline_image(parser: &mut Parser, content: &[u8]) {
                 .all(|&b| b.is_ascii_graphic() || (is_space(b) && b != 0))
         {
             parser.pos = pos + 2;
-            return;
+            return content.get(start..pos - 1).unwrap_or_default();
         }
         pos += 1;
     }
     parser.pos = content.len();
+    content.get(start..).unwrap_or_default()
 }

@@ -14,7 +14,7 @@ use ed_opc::{Package, Relationship, rels_part_name, resolve_target};
 
 use crate::props::{self, Edit, W};
 use crate::read::{self, Reader};
-use crate::write::{Writer, max_drawing_id};
+use crate::write::{Shared, Writer, max_drawing_id, unchanged_story};
 use crate::xml::{self, Node};
 use crate::{DocxFile, Error, REL_BASE, Source, r_prefix, replace, w_prefix};
 
@@ -174,6 +174,7 @@ fn read_part(
         w,
         root: root.start..root.tag_end,
         r: r_prefix(root.tag(&text)),
+        outer: String::new(),
         xml: text,
         content,
         trailing,
@@ -192,11 +193,26 @@ pub(crate) struct Saved {
 impl DocxFile {
     /// Every part with blocks in the model.
     pub(crate) fn sources(&self) -> impl Iterator<Item = &Source> {
-        std::iter::once(&self.main).chain(self.headers.read.values().map(|h| &h.source))
+        std::iter::once(&self.main)
+            .chain(self.headers.read.values().map(|h| &h.source))
+            .chain(self.stories.sources())
+    }
+
+    /// The root start tag of every such part.
+    pub(crate) fn root_tags(&self) -> impl Iterator<Item = &str> {
+        std::iter::once(&self.main)
+            .chain(self.headers.read.values().map(|h| &h.source))
+            .map(Source::root_tag)
+            .chain(self.stories.root_tags())
     }
 
     /// Writes the headers and footers that changed.
-    pub(crate) fn save_headers(&self, doc: &Doc, package: &mut Package) -> Result<Saved, Error> {
+    pub(crate) fn save_headers(
+        &self,
+        doc: &Doc,
+        package: &mut Package,
+        shared: &Shared,
+    ) -> Result<Saved, Error> {
         let max = self.sources().map(|s| max_drawing_id(&s.xml)).max();
         let mut out = Saved {
             refs: Refs::new(),
@@ -207,7 +223,7 @@ impl DocxFile {
             for kind in [HeaderKind::Header, HeaderKind::Footer] {
                 for pages in [HeaderPages::Default, HeaderPages::First, HeaderPages::Even] {
                     let place = HeaderPlace::new(section, kind, pages);
-                    if let Some(new) = self.save_header(place, doc, package, &mut out)? {
+                    if let Some(new) = self.save_header(place, doc, package, shared, &mut out)? {
                         out.refs
                             .entry(section)
                             .or_default()
@@ -227,6 +243,7 @@ impl DocxFile {
         place: HeaderPlace,
         doc: &Doc,
         package: &mut Package,
+        shared: &Shared,
         out: &mut Saved,
     ) -> Result<Option<Option<String>>, Error> {
         let story = Container::Header(place);
@@ -243,7 +260,7 @@ impl DocxFile {
         let mut new_part = None;
         let source = match old {
             Some(old) => {
-                if Writer::new(self, &old.source, story, doc, package)?.unchanged_part() {
+                if unchanged_story(&old.source, doc, story) {
                     return Ok(None);
                 }
                 if self.headers.uses.get(&old.source.part) == Some(&1) {
@@ -267,7 +284,7 @@ impl DocxFile {
                 self.empty_source(place.kind, name)
             }
         };
-        let mut writer = Writer::new(self, &source, story, doc, package)?;
+        let mut writer = Writer::new(self, &source, story, doc, package, shared)?;
         writer.next_drawing = out.next_drawing;
         let text = writer.text()?;
         out.next_drawing = writer.next_drawing;
@@ -299,22 +316,31 @@ impl DocxFile {
             .expect("an unused name exists")
     }
 
-    /// A header without blocks. Its root has the main part's namespaces, so
-    /// markup copied from there keeps its meaning.
+    /// A header without blocks.
     fn empty_source(&self, kind: HeaderKind, part: String) -> Source {
+        self.empty_part(
+            part,
+            match kind {
+                HeaderKind::Header => "hdr",
+                HeaderKind::Footer => "ftr",
+            },
+        )
+    }
+
+    /// A new part with the root element `name`. The root has the main
+    /// part's namespaces, so markup copied from there keeps its meaning.
+    pub(crate) fn empty_part(&self, part: String, name: &str) -> Source {
         let main = &self.main;
         let tag = xml::open_tag(main.root_tag());
         let attrs = &tag[1 + xml::tag_name(&tag).len()..];
-        let name = main.w.q(match kind {
-            HeaderKind::Header => "hdr",
-            HeaderKind::Footer => "ftr",
-        });
+        let name = main.w.q(name);
         let decl = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n";
         let start = format!("{decl}<{name}{attrs}");
         let at = start.len();
         Source {
             part,
             root: decl.len()..at,
+            outer: String::new(),
             xml: format!("{start}</{name}>"),
             w: main.w.clone(),
             r: main.r.clone(),
@@ -334,15 +360,51 @@ impl DocxFile {
         Ok(())
     }
 
-    pub(crate) fn save_settings(&self, doc: &Doc, package: &mut Package) -> Result<(), Error> {
-        if doc.page.even_and_odd == self.page.even_and_odd {
+    /// Writes the switch for even pages, and for each new notes part (its
+    /// settings element and note element) that it has separators.
+    pub(crate) fn save_settings(
+        &self,
+        doc: &Doc,
+        package: &mut Package,
+        notes: &[(&str, &str)],
+    ) -> Result<(), Error> {
+        let even = doc.page.even_and_odd;
+        if even == self.page.even_and_odd && notes.is_empty() {
             return Ok(());
         }
         let ct = format!("{CT}settings+xml");
+        let edit = |t: &str, w: &W, part: &str| -> Result<String, Error> {
+            let mut edits = Vec::new();
+            if even != self.page.even_and_odd {
+                edits.push((
+                    "evenAndOddHeaders",
+                    match even {
+                        true => Edit::Element(format!("<{}/>", w.q("evenAndOddHeaders"))),
+                        false => Edit::Remove,
+                    },
+                ));
+            }
+            let root = xml::root(t, part)?;
+            let kids = xml::children(t, &root, part)?;
+            for (pr, note) in notes {
+                if !kids.iter().any(|k| k.is(w.p(), pr)) {
+                    let (n, id, pr_name) = (w.q(note), w.q("id"), w.q(pr));
+                    edits.push((
+                        *pr,
+                        Edit::Element(format!(
+                            "<{pr_name}><{n} {id}=\"-1\"/><{n} {id}=\"0\"/></{pr_name}>"
+                        )),
+                    ));
+                }
+            }
+            let name = w.q("settings");
+            let new = props::patch(Some(root.text(t)), &name, w, SETTINGS_ORDER, edits, part)?;
+            Ok(xml::splice(t, vec![(root.range(), new)]))
+        };
         match &self.settings {
             Some(part) => {
                 let t = xml::utf8(package.part(part).unwrap_or_default(), part)?;
-                let new = set_even_and_odd(t, &w_prefix(t, part)?, doc.page.even_and_odd, part)?;
+                let new = edit(t, &w_prefix(t, part)?, part)?;
                 replace(package, part, &ct, new)
             }
             None => {
@@ -350,7 +412,7 @@ impl DocxFile {
                     "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<w:settings xmlns:w=\"{}\"/>",
                     crate::W_NS
                 );
-                let new = set_even_and_odd(&t, &W("w".into()), true, "settings")?;
+                let new = edit(&t, &W("w".into()), "settings")?;
                 self.add_part(package, "settings.xml", &ct, "settings", new)
             }
         }
@@ -418,22 +480,4 @@ pub(crate) fn even_and_odd(text: &str, w: &W, part: &str) -> Result<bool, Error>
         .iter()
         .find(|n| n.is(w.p(), "evenAndOddHeaders"))
         .is_some_and(|n| props::toggle(xml::attr(text, n, "val").as_deref())))
-}
-
-fn set_even_and_odd(text: &str, w: &W, on: bool, part: &str) -> Result<String, Error> {
-    let root = xml::root(text, part)?;
-    let edit = if on {
-        Edit::Element(format!("<{}/>", w.q("evenAndOddHeaders")))
-    } else {
-        Edit::Remove
-    };
-    let new = props::patch(
-        Some(root.text(text)),
-        &w.q("settings"),
-        w,
-        SETTINGS_ORDER,
-        vec![("evenAndOddHeaders", edit)],
-        part,
-    )?;
-    Ok(xml::splice(text, vec![(root.range(), new)]))
 }

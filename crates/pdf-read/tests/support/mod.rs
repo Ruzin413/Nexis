@@ -2,6 +2,8 @@
 
 #![allow(dead_code)]
 
+pub mod fonts;
+
 /// `N 0 obj ... endobj` for each body, a cross-reference table and a trailer.
 /// Object numbers count from 1.
 pub fn pdf(bodies: &[&str], trailer: &str) -> Vec<u8> {

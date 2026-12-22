@@ -1,5 +1,6 @@
-//! Fonts as far as text extraction needs them: codes, text and widths.
+//! What the codes of a font stand for and how wide they are.
 
+use std::borrow::Cow;
 use std::sync::Arc;
 
 use crate::cmap::{CodeMap, RangeMap, ToUnicode};
@@ -36,7 +37,9 @@ struct Composite {
 
 /// One glyph of a shown string.
 pub struct Shown {
-    pub text: String,
+    pub code: u32,
+    /// The character number in a composite font, else the code.
+    pub cid: u32,
     /// Advance for a font size of 1.
     pub advance: f64,
     /// Word spacing applies.
@@ -116,7 +119,8 @@ impl Font {
             let matrix = document.numbers_of(&get(dict, "FontMatrix"), 6);
             unit = matrix.map_or(unit, |matrix| matrix[0]);
         }
-        let texts = simple_texts(document, dict, &name, subtype.is_name("TrueType"));
+        let encoding = SimpleEncoding::load(document, dict);
+        let texts = encoding.texts(&name, subtype.is_name("TrueType"));
         let first = get(dict, "FirstChar").as_int().unwrap_or(0);
         let widths = get(dict, "Widths");
         let widths = widths.as_array().unwrap_or_default();
@@ -152,90 +156,105 @@ impl Font {
             Kind::Simple(glyphs) => {
                 let code = bytes[0];
                 *bytes = &bytes[1..];
-                let (text, width) = &glyphs[usize::from(code)];
                 Shown {
-                    text: text.clone(),
-                    advance: width * self.unit,
+                    code: code.into(),
+                    cid: code.into(),
+                    advance: glyphs[usize::from(code)].1 * self.unit,
                     is_space: code == b' ',
                 }
             }
             Kind::Composite(font) => {
-                let Composite {
-                    codes,
-                    unicode,
-                    to_unicode,
-                    widths,
-                    default_width,
-                } = &**font;
-                let (code, length) = codes.next(bytes);
-                let text = to_unicode.as_ref().and_then(|map| map.get(code));
-                let own = || char::from_u32(code).filter(|_| *unicode).map(String::from);
-                let width = widths
-                    .get(codes.cid(code))
-                    .map_or(*default_width, |(_, width)| *width);
+                let (code, length) = font.codes.next(bytes);
+                let cid = font.codes.cid(code);
+                let width = font.widths.get(cid);
+                let width = width.map_or(font.default_width, |(_, width)| *width);
                 Shown {
-                    text: text.or_else(own).unwrap_or_else(|| UNKNOWN.into()),
+                    code,
+                    cid,
                     advance: width * self.unit,
                     is_space: length == 1 && code == u32::from(b' '),
                 }
             }
         }
     }
+
+    /// What a code stands for, U+FFFD if the file does not say.
+    pub fn text(&self, code: u32) -> Cow<'_, str> {
+        let text = match &self.kind {
+            Kind::Simple(glyphs) => {
+                let glyph = glyphs.get(code as usize);
+                return glyph.map_or(UNKNOWN, |(text, _)| text).into();
+            }
+            Kind::Composite(font) => {
+                let own = || char::from_u32(code).filter(|_| font.unicode);
+                let mapped = font.to_unicode.as_ref().and_then(|map| map.get(code));
+                mapped.or_else(|| own().map(String::from))
+            }
+        };
+        text.map_or(UNKNOWN.into(), Cow::from)
+    }
 }
 
-/// The text of each code of a simple font, by its encoding.
-fn simple_texts(
-    document: &Document,
-    dict: &Dict,
-    name: &str,
-    true_type: bool,
-) -> Vec<Option<String>> {
-    let encoding = document.lookup(dict, "Encoding").unwrap_or(Object::Null);
-    let base = match &encoding {
-        Object::Name(name) => Encoding::named(name),
-        Object::Dict(dict) => {
-            let base = document
-                .lookup(dict, "BaseEncoding")
-                .unwrap_or(Object::Null);
-            base.as_name().and_then(Encoding::named)
-        }
-        _ => None,
-    };
-    let base = base.unwrap_or(if name.contains("ZapfDingbats") {
-        Encoding::ZapfDingbats
-    } else if name.ends_with("Symbol") || name.ends_with("SymbolMT") {
-        Encoding::Symbol
-    } else if true_type {
-        Encoding::WinAnsi
-    } else {
-        Encoding::Standard
-    });
-    let table = base.table();
-    let mut texts: Vec<Option<String>> = table.into_iter().map(|c| c.map(String::from)).collect();
-    let differences = encoding
-        .as_dict()
-        .and_then(|dict| document.lookup(dict, "Differences").ok());
-    let mut code = 0i64;
-    for item in differences
-        .as_ref()
-        .and_then(Object::as_array)
-        .unwrap_or_default()
-    {
-        match item {
-            Object::Int(first) => code = *first,
-            Object::Name(name) => {
-                let slot = usize::try_from(code)
-                    .ok()
-                    .and_then(|code| texts.get_mut(code));
-                if let Some(slot) = slot {
-                    *slot = glyph_text(name);
+/// The `/Encoding` of a simple font.
+#[derive(Default)]
+pub struct SimpleEncoding {
+    /// `None` when the file does not name one.
+    pub base: Option<Encoding>,
+    /// Glyph names that replace those of the base, in file order.
+    pub names: Vec<(u8, Vec<u8>)>,
+}
+
+impl SimpleEncoding {
+    pub fn load(document: &Document, dict: &Dict) -> Self {
+        let encoding = document.lookup(dict, "Encoding").unwrap_or(Object::Null);
+        let Object::Dict(dict) = &encoding else {
+            return Self {
+                base: encoding.as_name().and_then(Encoding::named),
+                names: Vec::new(),
+            };
+        };
+        let base = document.lookup(dict, "BaseEncoding");
+        let base = base.unwrap_or(Object::Null);
+        let differences = document.lookup(dict, "Differences");
+        let differences = differences.unwrap_or(Object::Null);
+        let mut names = Vec::new();
+        let mut code = 0i64;
+        for item in differences.as_array().unwrap_or_default() {
+            match item {
+                Object::Int(first) => code = *first,
+                Object::Name(name) => {
+                    if let Ok(code) = u8::try_from(code) {
+                        names.push((code, name.clone()));
+                    }
+                    code = code.saturating_add(1);
                 }
-                code = code.saturating_add(1);
+                _ => {}
             }
-            _ => {}
+        }
+        Self {
+            base: base.as_name().and_then(Encoding::named),
+            names,
         }
     }
-    texts
+
+    /// The characters of codes 0 to 255.
+    pub fn texts(&self, name: &str, true_type: bool) -> Vec<Option<String>> {
+        let base = self.base.unwrap_or(if name.contains("ZapfDingbats") {
+            Encoding::ZapfDingbats
+        } else if name.ends_with("Symbol") || name.ends_with("SymbolMT") {
+            Encoding::Symbol
+        } else if true_type {
+            Encoding::WinAnsi
+        } else {
+            Encoding::Standard
+        });
+        let table = base.table().into_iter();
+        let mut texts: Vec<Option<String>> = table.map(|c| c.map(String::from)).collect();
+        for (code, name) in &self.names {
+            texts[usize::from(*code)] = glyph_text(name);
+        }
+        texts
+    }
 }
 
 /// Reads `/W`: `first [w w ...]` or `first last w`.

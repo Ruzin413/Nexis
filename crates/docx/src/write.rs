@@ -1,6 +1,7 @@
 //! Writes `word/document.xml`, headers and footers from the model, copying
 //! every unchanged block from the original text.
 
+use std::cell::Cell as Counter;
 use std::collections::{HashMap, HashSet};
 
 use ed_model::doc::*;
@@ -8,7 +9,7 @@ use ed_opc::{Package, Relationship, resolve_target};
 
 use crate::headers::{Refs, references};
 use crate::props::{self, Edit, W};
-use crate::read::{field_format_run, read_grid, read_page, read_tcpr};
+use crate::read::{field_format_run, id_of, read_grid, read_page, read_tcpr};
 use crate::xml;
 use crate::{DocxFile, Error, REL_BASE, REL_NS, Source};
 
@@ -62,7 +63,33 @@ const DRAWING_NS: &str = "http://schemas.openxmlformats.org/drawingml/2006/wordp
 const A_NS: &str = "http://schemas.openxmlformats.org/drawingml/2006/main";
 const PIC_NS: &str = "http://schemas.openxmlformats.org/drawingml/2006/picture";
 
+/// What the writers of all parts of one save share.
+#[derive(Default)]
+pub(crate) struct Shared {
+    /// The next id for a tracked change; 0 before the first is needed.
+    pub next_id: Counter<u64>,
+    /// Comments that were read and are not there any more.
+    pub gone: HashSet<u32>,
+}
+
+impl Shared {
+    fn next_id(&self, file: &DocxFile) -> u64 {
+        let id = match self.next_id.get() {
+            0 => {
+                let ids = file.sources().map(|s| max_annotation_id(&s.xml));
+                ids.max().unwrap_or(0) + 1
+            }
+            id => id,
+        };
+        self.next_id.set(id + 1);
+        id
+    }
+}
+
 pub(crate) struct Writer<'a> {
+    shared: &'a Shared,
+    /// Comment anchors that are written already.
+    anchors: HashSet<Anchor>,
     file: &'a DocxFile,
     /// The part being written, as it was read.
     source: &'a Source,
@@ -87,9 +114,12 @@ impl<'a> Writer<'a> {
         story: Container,
         doc: &'a Doc,
         package: &'a mut Package,
+        shared: &'a Shared,
     ) -> Result<Self, Error> {
         let rels = package.relationships(Some(&source.part))?;
         Ok(Writer {
+            shared,
+            anchors: HashSet::new(),
             w: source.w.clone(),
             r: source.r.clone(),
             file,
@@ -110,34 +140,13 @@ impl<'a> Writer<'a> {
 
     /// Whether a block and everything in it is as read.
     fn unchanged(&self, id: BlockId) -> bool {
-        if self.refs.contains_key(&Section::EndedBy(id)) {
-            return false;
-        }
-        let Some(o) = self.source.origins.blocks.get(&id) else {
-            return false;
-        };
-        match (self.doc.block(id), &o.snapshot) {
-            (Some(Block::Paragraph(a)), Block::Paragraph(b)) => a == b,
-            (Some(Block::Opaque(a)), Block::Opaque(b)) => a == b,
-            (Some(Block::Table(a)), Block::Table(b)) => {
-                a == b
-                    && a.rows
-                        .iter()
-                        .flat_map(|r| &r.cells)
-                        .flat_map(|c| &c.blocks)
-                        .all(|b| self.unchanged(*b))
-            }
-            _ => false,
-        }
+        !self.refs.contains_key(&Section::EndedBy(id)) && unchanged(self.source, self.doc, id)
     }
 
     pub fn unchanged_part(&self) -> bool {
-        let orig = self.source.origins.containers.get(&self.story);
-        let now = self.doc.children(self.story).unwrap_or_default();
-        orig.map_or(&[][..], Vec::as_slice) == now
-            && self.refs.is_empty()
+        self.refs.is_empty()
             && (self.story != Container::Body || !self.page_changed())
-            && now.iter().all(|id| self.unchanged(*id))
+            && unchanged_story(self.source, self.doc, self.story)
     }
 
     /// Whether the last section's properties differ; the switch for even
@@ -164,8 +173,9 @@ impl<'a> Writer<'a> {
             }
             None => out.push_str(open),
         }
-        let trailing = &x[self.source.trailing.clone()];
+        let trailing = &without_gone(self.shared, &self.w, &x[self.source.trailing.clone()]);
         let blocks = self.doc.children(self.story).unwrap_or_default();
+        self.anchors = self.kept_anchors();
         self.container(self.story, blocks, trailing, &mut out)?;
         let mut end = content.end;
         if self.story == Container::Body {
@@ -191,14 +201,32 @@ impl<'a> Writer<'a> {
         self.with_namespaces(out)
     }
 
+    /// The comment anchors in paragraphs that will be copied as they are.
+    fn kept_anchors(&self) -> HashSet<Anchor> {
+        let mut out = HashSet::new();
+        for id in self.doc.blocks_within(self.story) {
+            let Some(p) = self.doc.paragraph(id) else {
+                continue;
+            };
+            let mut anchors = p.text.objects.iter().filter_map(Inline::anchor).peekable();
+            if anchors.peek().is_some() && self.unchanged(id) {
+                out.extend(anchors);
+            }
+        }
+        out
+    }
+
     /// Declares on the root the namespaces that markup copied from another
     /// part uses and this part does not know.
     fn with_namespaces(&self, text: String) -> Result<String, Error> {
         let tag = self.source.root_tag();
-        let has = xml::tag_attrs(tag, &self.source.part)?;
+        let mut has = xml::tag_attrs(tag, &self.source.part)?;
+        if !self.source.outer.is_empty() {
+            has.extend(xml::tag_attrs(&self.source.outer, &self.source.part)?);
+        }
         let mut add: Vec<(String, Option<String>)> = Vec::new();
-        for s in self.file.sources() {
-            for (k, v) in xml::tag_attrs(s.root_tag(), &s.part)? {
+        for tag in self.file.root_tags() {
+            for (k, v) in xml::tag_attrs(tag, &self.source.part)? {
                 let Some(p) = k.strip_prefix("xmlns:") else {
                     continue;
                 };
@@ -357,6 +385,7 @@ impl<'a> Writer<'a> {
         out: &mut String,
     ) -> Result<(), Error> {
         let x = self.x();
+        let (shared, w) = (self.shared, self.w.clone());
         let origins = &self.source.origins;
         let present: HashSet<BlockId> = ids.iter().copied().collect();
         let cut = !origins.wrappers.is_empty()
@@ -381,7 +410,7 @@ impl<'a> Writer<'a> {
                 }
             }
             s.push_str(&x[at..r.end]);
-            s
+            without_gone(shared, &w, &s)
         };
         let mut before: HashMap<BlockId, String> = HashMap::new();
         let mut at_end = String::new();
@@ -456,47 +485,168 @@ impl<'a> Writer<'a> {
             extra.retain(|(k, _)| k != "sectPr");
             extra.push(("sectPr".into(), sect));
         }
+        if let Some(mark) = &p.format.mark {
+            let rpr = self.mark_rpr(mark)?;
+            if !rpr.is_empty() {
+                extra.push(("rPr".into(), rpr));
+            }
+        }
+        if let Some(c) = &p.format.change {
+            let old = props::write_ppr(&c.old, &w, &[])?;
+            extra.push((
+                "pPrChange".into(),
+                self.change("pPrChange", &c.revision, &old, "pPr")?,
+            ));
+        }
         out.push_str(&props::write_ppr(&p.format, &w, &extra)?);
         self.runs(&p.text, out)?;
         out.push_str(&format!("</{}>", w.q("p")));
         Ok(())
     }
 
+    /// The start tag of the element that marks a tracked change, with an id
+    /// of its own.
+    fn revision_tag(&self, name: &str, r: &Revision) -> Result<String, Error> {
+        let w = &self.w;
+        let (id, author, date) = (w.q("id"), w.q("author"), w.q("date"));
+        let new = self.shared.next_id(self.file).to_string();
+        if let Some(o) = &r.origin {
+            let attrs = [
+                (id, Some(new)),
+                (author, Some(r.author.clone())),
+                (date, r.date.clone()),
+            ];
+            let tag = xml::set_attrs(o, &attrs, "tracked change")?;
+            return Ok(format!(
+                "<{}{}",
+                w.q(name),
+                &tag[1 + xml::tag_name(&tag).len()..]
+            ));
+        }
+        let mut s = format!(
+            "<{} {id}=\"{new}\" {author}=\"{}\"",
+            w.q(name),
+            xml::escape_attr(&r.author)
+        );
+        if let Some(d) = &r.date {
+            s.push_str(&format!(" {date}=\"{}\"", xml::escape_attr(d)));
+        }
+        s.push('>');
+        Ok(s)
+    }
+
+    /// A tracked change of formatting around the old properties.
+    fn change(&self, name: &str, r: &Revision, old: &str, empty: &str) -> Result<String, Error> {
+        let w = &self.w;
+        let bare = format!("<{}/>", w.q(empty));
+        let old = if old.is_empty() { &bare } else { old };
+        Ok(format!(
+            "{}{old}</{}>",
+            self.revision_tag(name, r)?,
+            w.q(name)
+        ))
+    }
+
+    /// The `w:rPr` of a run with its tracked change of formatting.
+    fn rpr(&self, f: &CharFormat) -> Result<String, Error> {
+        let rpr = props::write_rpr(f, &self.w, self.doc)?;
+        let Some(c) = &f.change else {
+            return Ok(rpr);
+        };
+        let old = props::write_rpr(&c.old, &self.w, self.doc)?;
+        let change = self.change("rPrChange", &c.revision, &old, "rPr")?;
+        self.patch_rpr(&rpr, vec![("rPrChange", Edit::Element(change))])
+    }
+
+    fn patch_rpr(&self, rpr: &str, edits: Vec<(&str, Edit)>) -> Result<String, Error> {
+        let base = (!rpr.is_empty()).then_some(rpr);
+        let w = &self.w;
+        props::patch(base, &w.q("rPr"), w, props::RPR_ORDER, edits, "rPr")
+    }
+
+    /// The `w:rPr` of a paragraph mark.
+    fn mark_rpr(&self, f: &CharFormat) -> Result<String, Error> {
+        let mut edits = Vec::new();
+        for (r, names) in [
+            (&f.inserted, ["ins", "moveTo"]),
+            (&f.deleted, ["del", "moveFrom"]),
+        ] {
+            if let Some(r) = r {
+                let name = names[usize::from(r.moved)];
+                let tag = self.revision_tag(name, r)?;
+                let tag = format!("{}/>", tag.trim_end_matches('>'));
+                edits.push((name, Edit::Element(tag)));
+            }
+        }
+        let rpr = self.rpr(f)?;
+        match edits.is_empty() {
+            true => Ok(rpr),
+            false => self.patch_rpr(&rpr, edits),
+        }
+    }
+
+    /// Writes runs and objects. A link goes around tracked insertions, and
+    /// those around deletions.
     fn runs(&mut self, text: &RichText, out: &mut String) -> Result<(), Error> {
         let mut link: Option<&Link> = None;
+        // Tracked changes that are open, with their end tags.
+        let mut open: [Option<(&Revision, String)>; 2] = [None, None];
         let mut at = 0;
         let mut object = 0;
         for span in &text.spans {
             let s = &text.text[at..at + span.len];
             at += span.len;
-            let want = span.format.link.as_ref();
-            if want != link {
+            let f = &span.format;
+            let want = [f.inserted.as_deref(), f.deleted.as_deref()];
+            let same = |i: usize| open[i].as_ref().map(|o| o.0) == want[i];
+            let new_link = f.link.as_ref() != link;
+            let from = if new_link || !same(0) {
+                0
+            } else if !same(1) {
+                1
+            } else {
+                2
+            };
+            for o in open[from..].iter_mut().rev() {
+                if let Some((_, end)) = o.take() {
+                    out.push_str(&end);
+                }
+            }
+            if new_link {
                 if link.is_some() {
                     out.push_str(&format!("</{}>", self.w.q("hyperlink")));
                 }
-                if let Some(l) = want {
+                if let Some(l) = &f.link {
                     out.push_str(&self.hyperlink_tag(l)?);
                 }
-                link = want;
+                link = f.link.as_ref();
+            }
+            for i in from..2 {
+                if let Some(r) = want[i] {
+                    let name = [["ins", "moveTo"], ["del", "moveFrom"]][i][usize::from(r.moved)];
+                    out.push_str(&self.revision_tag(name, r)?);
+                    open[i] = Some((r, format!("</{}>", self.w.q(name))));
+                }
             }
             for (k, piece) in s.split(OBJECT).enumerate() {
                 if k > 0 {
                     match text.objects.get(object) {
-                        Some(Inline::Opaque(o)) => match o.page_field() {
-                            Some(field) => {
-                                out.push_str(&self.page_field(field, o, &span.format)?);
-                            }
-                            None => out.push_str(&self.kept(&o.raw)?),
-                        },
-                        Some(Inline::Image(i)) => self.image(i, &span.format, out)?,
+                        Some(Inline::Opaque(o)) => {
+                            let markup = self.object(o, f)?;
+                            out.push_str(&self.deleted_names(markup, struck(f)));
+                        }
+                        Some(Inline::Image(i)) => self.image(i, f, out)?,
                         None => {}
                     }
                     object += 1;
                 }
                 if !piece.is_empty() {
-                    self.text_run(piece, &span.format, out)?;
+                    self.text_run(piece, f, out)?;
                 }
             }
+        }
+        for (_, end) in open.into_iter().rev().flatten() {
+            out.push_str(&end);
         }
         if link.is_some() {
             out.push_str(&format!("</{}>", self.w.q("hyperlink")));
@@ -504,12 +654,128 @@ impl<'a> Writer<'a> {
         Ok(())
     }
 
+    /// An object that is not a picture.
+    fn object(&mut self, o: &Opaque, f: &CharFormat) -> Result<String, Error> {
+        if let Some(field) = o.page_field() {
+            return self.page_field(field, o, f);
+        }
+        if let Some(a) = o.anchor() {
+            return self.anchor(a, o, f);
+        }
+        if o.kind == NOTE_NUMBER && o.raw.is_empty() {
+            let name = match self.story {
+                Container::Note(n) if n.kind == NoteKind::Footnote => "footnoteRef",
+                Container::Note(_) => "endnoteRef",
+                _ => return Ok(String::new()),
+            };
+            return self.run_around(&format!("<{}/>", self.w.q(name)), f);
+        }
+        let mut raw = self.kept(&o.raw)?;
+        let run =
+            raw.starts_with(&format!("<{}", self.w.q("r"))) && xml::tag_name(&raw) == self.w.q("r");
+        if run && f.change.is_none() && raw.contains("rPrChange") {
+            raw = self.settled(&raw);
+        }
+        Ok(raw)
+    }
+
+    /// A run around `inner`.
+    fn run_around(&self, inner: &str, f: &CharFormat) -> Result<String, Error> {
+        let tag = props::run_tag(f, &self.w);
+        Ok(format!("{tag}{}{inner}</{}>", self.rpr(f)?, self.w.q("r")))
+    }
+
+    /// Runs without their tracked changes of formatting.
+    fn settled(&self, raw: &str) -> String {
+        let Ok(tree) = xml::Tree::parse(raw, 0..raw.len(), "run") else {
+            return raw.to_string();
+        };
+        let cut = tree.nodes.iter().filter(|n| n.is(self.w.p(), "rPrChange"));
+        let cut = cut.map(|n| (n.range(), String::new())).collect();
+        xml::splice(raw, cut)
+    }
+
+    /// The anchor of a comment or note. It is left out where it means
+    /// nothing: its comment is gone, it was copied, or it is in a part that
+    /// cannot refer to such.
+    fn anchor(&mut self, a: Anchor, o: &Opaque, f: &CharFormat) -> Result<String, Error> {
+        let read = o.raw.starts_with('<');
+        let target = match a {
+            Anchor::Note(n) => Container::Note(n),
+            Anchor::Comment(c) | Anchor::CommentStart(c) | Anchor::CommentEnd(c) => {
+                if !self.anchors.insert(a) {
+                    return Ok(String::new());
+                }
+                Container::Comment(c)
+            }
+        };
+        let known = !read || self.file.stories.has(target);
+        let fits = match (self.story, target) {
+            (Container::Body, _) | (Container::Note(_), Container::Comment(_)) => true,
+            _ => read && holds_markup(self.source, &o.raw),
+        };
+        if !fits || (known && self.doc.children(target).is_none()) {
+            return Ok(String::new());
+        }
+        if read {
+            return self.kept(&o.raw);
+        }
+        let w = &self.w;
+        let element = |name: &str| format!("<{} {}=\"{}\"/>", w.q(name), w.q("id"), a.id());
+        match a {
+            Anchor::CommentStart(_) => Ok(element("commentRangeStart")),
+            Anchor::CommentEnd(_) => Ok(element("commentRangeEnd")),
+            Anchor::Comment(_) => self.run_around(&element("commentReference"), f),
+            Anchor::Note(n) => self.run_around(
+                &element(match n.kind {
+                    NoteKind::Footnote => "footnoteReference",
+                    NoteKind::Endnote => "endnoteReference",
+                }),
+                f,
+            ),
+        }
+    }
+
+    /// Kept runs with the element names that deleted text has, or that
+    /// other text has. Runs with changes or text boxes in them stay.
+    fn deleted_names(&self, raw: String, deleted: bool) -> String {
+        let w = &self.w;
+        let names = [("t", "delText"), ("instrText", "delInstrText")];
+        let wanted = |(plain, del): (&str, &str)| match deleted {
+            true => (w.q(plain), w.q(del)),
+            false => (w.q(del), w.q(plain)),
+        };
+        let found = |name: &str| {
+            let at = raw.find(&format!("</{name}>"));
+            at.is_some() || raw.contains(&format!("<{name}/>"))
+        };
+        if !names.iter().any(|n| found(&wanted(*n).0))
+            || raw.contains("txbxContent")
+            || ["ins", "del", "moveTo", "moveFrom"]
+                .iter()
+                .any(|n| raw.contains(&format!("<{} ", w.q(n))))
+        {
+            return raw;
+        }
+        let mut out = raw;
+        for n in names {
+            let (from, to) = wanted(n);
+            for (open, close) in [("<", ">"), ("<", " "), ("<", "/>"), ("</", ">")] {
+                out = out.replace(
+                    &format!("{open}{from}{close}"),
+                    &format!("{open}{to}{close}"),
+                );
+            }
+        }
+        out
+    }
+
     /// A PAGE or NUMPAGES field: its own markup, in the format it has now,
     /// or a new complex field.
     fn page_field(&self, field: PageField, o: &Opaque, f: &CharFormat) -> Result<String, Error> {
         let w = &self.w;
         let raw = &*o.raw;
-        let rpr = props::write_rpr(f, w, self.doc)?;
+        let rpr = self.rpr(f)?;
         if raw.is_empty() {
             let code = match field {
                 PageField::Page => "PAGE",
@@ -549,9 +815,9 @@ impl<'a> Writer<'a> {
         let now = CharFormat {
             link: None,
             origin: None,
-            ..f.clone()
+            ..f.untracked()
         };
-        if was == now {
+        if was == now && raw.contains("rPrChange") == f.change.is_some() {
             return Ok(raw.to_string());
         }
         let edits = runs
@@ -572,8 +838,8 @@ impl<'a> Writer<'a> {
     fn kept(&mut self, raw: &str) -> Result<String, Error> {
         let file = self.file;
         let pattern = |s: &Source| s.r.as_ref().map(|r| format!(" {r}:"));
-        let linked = |s: &Source| pattern(s).is_some_and(|p| raw.contains(&p));
-        if !file.sources().any(linked) || holds_markup(self.source, raw) {
+        let linked = file.link_marks.iter().any(|m| raw.contains(m));
+        if !linked || holds_markup(self.source, raw) {
             return Ok(raw.to_string());
         }
         for from in file.sources() {
@@ -639,13 +905,13 @@ impl<'a> Writer<'a> {
     fn text_run(&self, s: &str, f: &CharFormat, out: &mut String) -> Result<(), Error> {
         let w = &self.w;
         out.push_str(&props::run_tag(f, w));
-        out.push_str(&props::write_rpr(f, w, self.doc)?);
+        out.push_str(&self.rpr(f)?);
         let mut buf = String::new();
         let flush = |buf: &mut String, out: &mut String| {
             if buf.is_empty() {
                 return;
             }
-            let t = w.q("t");
+            let t = w.q(if struck(f) { "delText" } else { "t" });
             let preserve = buf.starts_with(' ') || buf.ends_with(' ') || buf.contains("  ");
             let space = if preserve {
                 " xml:space=\"preserve\""
@@ -794,7 +1060,7 @@ impl<'a> Writer<'a> {
         let descr = xml::escape_attr(&i.description);
         let (cx, cy) = (i.width, i.height);
         out.push_str(&props::run_tag(f, w));
-        out.push_str(&props::write_rpr(f, w, self.doc)?);
+        out.push_str(&self.rpr(f)?);
         out.push_str(&format!(
             "<{d}><wp:inline distT=\"0\" distB=\"0\" distL=\"0\" distR=\"0\" xmlns:wp=\"{DRAWING_NS}\">\
 <wp:extent cx=\"{cx}\" cy=\"{cy}\"/><wp:docPr id=\"{n}\" name=\"Picture {n}\" descr=\"{descr}\"/>\
@@ -1029,11 +1295,74 @@ impl<'a> Writer<'a> {
             .cell_trailing
             .get(&cell.id)
             .map_or("", |r| &self.x()[r.clone()]);
+        let trailing = &without_gone(self.shared, &w, trailing);
         self.container(Container::Cell(cell.id), &cell.blocks, trailing, out)?;
         self.end_with_paragraph(&cell.blocks, out);
         out.push_str(&format!("</{}>", w.q("tc")));
         Ok(())
     }
+}
+
+/// Markup between blocks without the anchors of deleted comments.
+fn without_gone(shared: &Shared, w: &W, markup: &str) -> String {
+    if shared.gone.is_empty() || !markup.contains("commentRange") {
+        return markup.to_string();
+    }
+    let nodes = xml::elements(markup, 0..markup.len(), "comments").unwrap_or_default();
+    let cut = nodes
+        .iter()
+        .filter(|n| n.is(w.p(), "commentRangeStart") || n.is(w.p(), "commentRangeEnd"))
+        .filter(|n| id_of(markup, n).is_some_and(|id| shared.gone.contains(&id)))
+        .map(|n| (n.range(), String::new()));
+    xml::splice(markup, cut.collect())
+}
+
+/// Whether a block and everything in it is as it was read from `source`.
+fn unchanged(source: &Source, doc: &Doc, id: BlockId) -> bool {
+    let Some(o) = source.origins.blocks.get(&id) else {
+        return false;
+    };
+    match (doc.block(id), &o.snapshot) {
+        (Some(Block::Paragraph(a)), Block::Paragraph(b)) => a == b || same_but_info(a, b),
+        (Some(Block::Opaque(a)), Block::Opaque(b)) => a == b,
+        (Some(Block::Table(a)), Block::Table(b)) => {
+            a == b
+                && a.rows
+                    .iter()
+                    .flat_map(|r| &r.cells)
+                    .flat_map(|c| &c.blocks)
+                    .all(|b| unchanged(source, doc, *b))
+        }
+        _ => false,
+    }
+}
+
+/// Whether only the comment's author, date or state differs, which is not
+/// written in the paragraph.
+fn same_but_info(a: &Paragraph, b: &Paragraph) -> bool {
+    a.format.comment != b.format.comment
+        && a.text == b.text
+        && ParaFormat {
+            comment: b.format.comment.clone(),
+            ..a.format.clone()
+        } == b.format
+}
+
+/// Whether the blocks of a story are as they were read from `source`.
+pub(crate) fn unchanged_story(source: &Source, doc: &Doc, story: Container) -> bool {
+    let orig = source.origins.containers.get(&story);
+    let now = doc.children(story).unwrap_or_default();
+    orig.map_or(&[][..], Vec::as_slice) == now && now.iter().all(|id| unchanged(source, doc, *id))
+}
+
+/// The highest id of a comment, note, bookmark or tracked change. Ids that
+/// leave no room are not counted.
+fn max_annotation_id(xml: &str) -> u64 {
+    let ids = xml.match_indices("id=\"").filter_map(|(i, m)| {
+        let rest = &xml[i + m.len()..];
+        rest[..rest.find('"')?].parse::<u64>().ok()
+    });
+    ids.filter(|id| *id < 1 << 30).max().unwrap_or(0)
 }
 
 /// Whether `raw` was read from this part as an opaque block or object.
@@ -1078,4 +1407,10 @@ fn extension(content_type: &str) -> &str {
         "image/x-wmf" => "wmf",
         _ => "bin",
     }
+}
+
+/// Whether text is written as deleted text. Text that was moved away is not:
+/// Word calls a file with deleted text in a move corrupted.
+fn struck(f: &CharFormat) -> bool {
+    f.deleted.as_ref().is_some_and(|r| !r.moved)
 }

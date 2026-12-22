@@ -6,6 +6,8 @@ use super::*;
 use crate::history::History;
 use crate::suggest::{SuggestError, Suggestions};
 
+mod review;
+
 fn bold() -> CharFormat {
     CharFormat {
         bold: Some(true),
@@ -886,11 +888,16 @@ fn action() -> impl Strategy<Value = Action> {
 
 const SNIPPETS: [&str; 6] = ["a", "क्ष", "😀 ", "\t", "\n", "नमस्ते world"];
 
-/// Every block, headers and footers after the body.
+/// Every block: the body, headers and footers, notes and comments.
 fn all_blocks(doc: &Doc) -> Vec<BlockId> {
     let mut v = doc.blocks_in_order();
     for place in doc.headers() {
         v.extend(doc.blocks_within(Container::Header(place)));
+    }
+    for story in doc.stories() {
+        if matches!(story, Container::Note(_) | Container::Comment(_)) {
+            v.extend(doc.blocks_within(story));
+        }
     }
     v
 }
@@ -909,7 +916,14 @@ fn boundary(doc: &Doc, id: BlockId, k: usize) -> usize {
 }
 
 fn containers(doc: &Doc) -> Vec<Container> {
-    let mut v = vec![Container::Body];
+    let note = |kind, id| Container::Note(NoteId { kind, id });
+    let mut v = vec![
+        Container::Body,
+        Container::Comment(CommentId(1)),
+        Container::Comment(CommentId(2)),
+        note(NoteKind::Footnote, 1),
+        note(NoteKind::Endnote, 1),
+    ];
     for section in doc.sections() {
         for kind in [HeaderKind::Header, HeaderKind::Footer] {
             for pages in [HeaderPages::Default, HeaderPages::First, HeaderPages::Even] {
@@ -938,7 +952,16 @@ fn tables(doc: &Doc) -> Vec<BlockId> {
 }
 
 fn char_prop(k: usize) -> CharProp {
-    match k % 8 {
+    let by = || Arc::new(Revision::new("Sita", "2026-12-22"));
+    match k % 11 {
+        8 => CharProp::Inserted((k < 40).then(by)),
+        9 => CharProp::Deleted((k < 40).then(by)),
+        10 => CharProp::Change((k < 40).then(|| {
+            Arc::new(FormatChange {
+                revision: Revision::new("Ram", ""),
+                old: bold(),
+            })
+        })),
         0 => CharProp::Bold(Some(k % 16 < 8)),
         1 => CharProp::Italic(Some(true)),
         2 => CharProp::Size(Some(20 + k as u32)),
@@ -987,7 +1010,10 @@ fn concrete(doc: &mut Doc, a: &Action) -> Option<DocOp> {
         }
         Action::FormatPara(p, k) => DocOp::FormatParagraph {
             block: pick(p)?,
-            props: vec![match k % 5 {
+            props: vec![match k % 8 {
+                5 => ParaProp::Mark(Some(Arc::new(bold()))),
+                6 => ParaProp::Change(Some(Arc::default())),
+                7 => ParaProp::Comment(Some(Arc::default())),
                 0 => ParaProp::Style(Some("Heading1".into())),
                 1 => ParaProp::Align(Some(Align::Center)),
                 2 => ParaProp::List(Some(1)),

@@ -28,6 +28,10 @@ impl W {
 }
 
 pub(crate) const RPR_ORDER: &[&str] = &[
+    "ins",
+    "del",
+    "moveFrom",
+    "moveTo",
     "rStyle",
     "rFonts",
     "b",

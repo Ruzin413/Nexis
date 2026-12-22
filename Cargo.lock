@@ -1242,8 +1242,10 @@ name = "ed-pdf-read"
 version = "0.0.1"
 dependencies = [
  "ed-pdf",
+ "ed-render",
  "miniz_oxide 0.9.1",
  "proptest",
+ "skrifa 0.50.0",
  "thiserror",
 ]
 

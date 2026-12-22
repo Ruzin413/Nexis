@@ -7,15 +7,17 @@
 //!
 //! What the model cannot represent becomes an [`Opaque`] object or block
 //! holding the original markup:
-//! - Tracked insertions and moves-to show their text; deletions and
-//!   moves-from show nothing. Comment anchors, bookmarks and permission
-//!   ranges are invisible objects; a comment reference is an object.
+//! - Tracked insertions, deletions and moves are ordinary text and objects
+//!   whose formatting says who changed them; see `ed_model::doc`.
+//! - Comment anchors, bookmarks, permission ranges and the edges of moved
+//!   ranges are invisible objects; a comment reference is one too.
 //! - A PAGE or NUMPAGES field, simple or complex, is one object (see
 //!   [`PageField`]) showing the number that was last saved.
 //! - Any other complex field's code (from `begin` to `separate`) and its `end` are
 //!   invisible objects; its result is ordinary text. A simple field is one
 //!   object showing its result.
-//! - Footnote and endnote references are objects showing their number.
+//! - Footnote and endnote references are objects showing their number. The
+//!   notes and comments themselves are read in `stories.rs`.
 //! - Content controls, smart tags, custom XML, equations, text boxes,
 //!   floating pictures, charts and shapes are objects showing their text.
 //! - Body-level content controls, custom XML and anything else unknown are
@@ -52,8 +54,8 @@ pub(crate) struct OrigBlock {
     pub snapshot: Block,
     /// A paragraph's start tag, as an open tag.
     pub start_tag: String,
-    /// `w:pPr` children the model leaves to the file: a section break and a
-    /// tracked change of formatting, as (local name, markup).
+    /// `w:pPr` children the model leaves to the file: a section break, as
+    /// (local name, markup).
     pub extra: Vec<(String, String)>,
 }
 
@@ -82,13 +84,31 @@ struct Code {
     depth: u32,
     raw: String,
     instr: String,
+    around: Around,
+}
+
+/// The elements around runs that are formatting in the model.
+#[derive(Clone, Default)]
+struct Around {
+    link: Option<Link>,
+    inserted: Option<Arc<Revision>>,
+    deleted: Option<Arc<Revision>>,
+}
+
+impl Around {
+    fn apply(&self, f: &mut CharFormat) {
+        f.link = self.link.clone();
+        f.inserted = self.inserted.clone();
+        f.deleted = self.deleted.clone();
+    }
 }
 
 enum Piece {
     Text(String, CharFormat),
-    /// An object with its format, or `None` to take a neighbour's, and the
-    /// link it sits in.
-    Object(Inline, Option<CharFormat>, Option<Link>),
+    Object(Inline, CharFormat),
+    /// An object that is not in a run. It takes the format of the nearest
+    /// text, apart from what is around it.
+    Bare(Inline, Around),
 }
 
 pub(crate) struct Reader<'a> {
@@ -99,8 +119,11 @@ pub(crate) struct Reader<'a> {
     pub package: &'a Package,
     pub doc: &'a mut Doc,
     pub origins: Origins,
+    /// For the first paragraph read: whose comment it is.
+    pub comment: Option<Arc<CommentInfo>>,
     code: Option<Code>,
     footnotes: u32,
+    endnotes: u32,
     depth: usize,
 }
 
@@ -139,11 +162,13 @@ fn opaque(kind: &str, text: String, raw: &str) -> Inline {
 fn kind_of(local: &str) -> &str {
     match local {
         "sdt" => "content control",
-        "ins" => "tracked insertion",
-        "del" => "tracked deletion",
-        "moveTo" => "tracked move",
-        "moveFrom" => "tracked move",
         "bookmarkStart" | "bookmarkEnd" => "bookmark",
+        "permStart" | "permEnd" => "permission",
+        "moveFromRangeStart" | "moveFromRangeEnd" | "moveToRangeStart" | "moveToRangeEnd" => {
+            "move range"
+        }
+        "annotationRef" => COMMENT_MARK,
+        "footnoteRef" | "endnoteRef" => NOTE_NUMBER,
         "commentRangeStart" | "commentRangeEnd" | "commentReference" => "comment",
         "footnoteReference" => "footnote",
         "endnoteReference" => "endnote",
@@ -173,8 +198,10 @@ impl<'a> Reader<'a> {
             package,
             doc,
             origins: Origins::default(),
+            comment: None,
             code: None,
             footnotes: 0,
+            endnotes: 0,
             depth: 0,
         }
     }
@@ -362,36 +389,20 @@ impl<'a> Reader<'a> {
         let mut format = ParaFormat::default();
         let mut extra = Vec::new();
         let mut pieces = Vec::new();
-        let kids = &tree.nodes[p].children;
-        let mut next = 0;
-        while let Some(&c) = kids.get(next) {
-            if self.code.is_none()
-                && let Some((field, count)) = self.complex_page_field(&tree, &kids[next..])?
-            {
-                pieces.push(field);
-                next += count;
-                continue;
-            }
-            next += 1;
-            let node = &tree.nodes[c];
-            if node.is(self.w.p(), "pPr") {
-                let (f, e) = self.ppr(&tree, c)?;
-                format = f;
-                extra = e;
-                continue;
-            }
-            self.inline(&tree, c, None, &mut pieces)?;
+        let mut kids = tree.nodes[p].children.clone();
+        if let Some(at) = tree.child(p, self.w.p(), "pPr") {
+            (format, extra) = self.ppr(&tree, at)?;
+            kids.retain(|c| !tree.nodes[*c].is(self.w.p(), "pPr"));
         }
+        format.comment = self.comment.take();
+        self.inlines(&tree, &kids, &Around::default(), &mut pieces)?;
         // A field code that goes on in the next paragraph.
         if let Some(code) = &mut self.code
             && !code.raw.is_empty()
         {
             let raw = std::mem::take(&mut code.raw);
-            pieces.push(Piece::Object(
-                opaque("field", String::new(), &raw),
-                None,
-                None,
-            ));
+            let around = code.around.clone();
+            pieces.push(Piece::Bare(opaque("field", String::new(), &raw), around));
         }
         let text = assemble(pieces);
         let block = Block::Paragraph(Paragraph { text, format });
@@ -401,54 +412,183 @@ impl<'a> Reader<'a> {
 
     /// Paragraph properties, and the children the model leaves to the file.
     fn ppr(&self, tree: &Tree, i: usize) -> Result<(ParaFormat, Vec<(String, String)>), Error> {
+        let (xml, w) = (self.xml, self.w.p());
         let n = &tree.nodes[i];
         let mut extra = Vec::new();
         let mut cut = Vec::new();
+        let mut mark = None;
+        let mut change = None;
         for c in tree.children(i) {
-            if c.is(self.w.p(), "sectPr") || c.is(self.w.p(), "pPrChange") {
-                extra.push((c.local.clone(), c.text(self.xml).to_string()));
-                cut.push((c.start - n.start..c.end - n.start, String::new()));
+            if c.is(w, "sectPr") {
+                extra.push((c.local.clone(), c.text(xml).to_string()));
+            } else if c.is(w, "rPr") {
+                mark = Some(Arc::new(self.mark_format(c.text(xml))?));
+            } else if c.is(w, "pPrChange") {
+                let old = xml::children(xml, c, self.part)?;
+                let old = old.iter().find(|k| k.is(w, "pPr"));
+                let old = match old {
+                    Some(o) => {
+                        let mut f = props::read_ppr(o.text(xml), &self.w, self.part)?;
+                        f.origin = Some(Arc::from(o.text(xml)));
+                        f
+                    }
+                    None => ParaFormat::default(),
+                };
+                let revision = self.revision(c.tag(xml), false)?;
+                change = Some(Arc::new(ParaChange { revision, old }));
+            } else {
+                continue;
             }
+            cut.push((c.start - n.start..c.end - n.start, String::new()));
         }
-        let origin = xml::splice(n.text(self.xml), cut);
+        let origin = xml::splice(n.text(xml), cut);
         let mut f = props::read_ppr(&origin, &self.w, self.part)?;
         f.origin = Some(Arc::from(origin.as_str()));
+        f.mark = mark;
+        f.change = change;
         Ok((f, extra))
     }
 
-    /// Reads one child of a paragraph or hyperlink.
+    /// Who made a tracked change, from its start tag.
+    fn revision(&self, tag: &str, moved: bool) -> Result<Revision, Error> {
+        let attrs = xml::tag_attrs(tag, self.part)?;
+        Ok(Revision {
+            author: xml::get(&attrs, "author").unwrap_or_default().to_string(),
+            date: xml::get(&attrs, "date").map(str::to_string),
+            moved,
+            origin: Some(Arc::from(xml::open_tag(tag).as_str())),
+        })
+    }
+
+    /// Takes a tracked change out of a `w:rPr`.
+    fn split_change(&self, rpr: &str) -> Result<(String, Option<FormatChange>), Error> {
+        let root = xml::root(rpr, self.part)?;
+        let kids = xml::children(rpr, &root, self.part)?;
+        let Some(c) = kids.iter().find(|k| k.is(self.w.p(), "rPrChange")) else {
+            return Ok((rpr.to_string(), None));
+        };
+        let old = xml::children(rpr, c, self.part)?;
+        let old = old.iter().find(|k| k.is(self.w.p(), "rPr"));
+        let old = match old {
+            Some(o) => {
+                let mut f = props::read_rpr(o.text(rpr), &self.w, self.part)?;
+                f.origin = Some(Arc::from(o.text(rpr)));
+                f
+            }
+            None => CharFormat::default(),
+        };
+        let revision = self.revision(c.tag(rpr), false)?;
+        let rest = xml::splice(rpr, vec![(c.range(), String::new())]);
+        Ok((rest, Some(FormatChange { revision, old })))
+    }
+
+    /// The format of a paragraph mark, from the `w:rPr` in a `w:pPr`.
+    fn mark_format(&self, rpr: &str) -> Result<CharFormat, Error> {
+        let (rpr, change) = self.split_change(rpr)?;
+        let root = xml::root(&rpr, self.part)?;
+        let mut f = CharFormat::default();
+        let mut cut = Vec::new();
+        for k in xml::children(&rpr, &root, self.part)? {
+            if k.prefix != self.w.p() {
+                continue;
+            }
+            let moved = k.local.starts_with("move");
+            let slot = match k.local.as_str() {
+                "ins" | "moveTo" => &mut f.inserted,
+                "del" | "moveFrom" => &mut f.deleted,
+                _ => continue,
+            };
+            *slot = Some(Arc::new(self.revision(k.tag(&rpr), moved)?));
+            cut.push((k.range(), String::new()));
+        }
+        let tracked = change.is_some() || !cut.is_empty();
+        let rest = xml::splice(&rpr, cut);
+        let mut out = props::read_rpr(&rest, &self.w, self.part)?;
+        out.inserted = f.inserted;
+        out.deleted = f.deleted;
+        out.change = change.map(Arc::new);
+        if !(tracked && props::is_bare(&rest)) {
+            out.origin = Some(Arc::from(rest.as_str()));
+        }
+        Ok(out)
+    }
+
+    /// Reads neighbouring children of a paragraph, link or tracked change.
+    fn inlines(
+        &mut self,
+        tree: &Tree,
+        kids: &[usize],
+        around: &Around,
+        pieces: &mut Vec<Piece>,
+    ) -> Result<(), Error> {
+        let mut next = 0;
+        while let Some(&c) = kids.get(next) {
+            if self.code.is_none()
+                && let Some((field, mut format, count)) =
+                    self.complex_page_field(tree, &kids[next..])?
+            {
+                around.apply(&mut format);
+                pieces.push(Piece::Object(field, format));
+                next += count;
+                continue;
+            }
+            next += 1;
+            self.inline(tree, c, around, pieces)?;
+        }
+        Ok(())
+    }
+
+    /// Reads one child of a paragraph, link or tracked change.
     fn inline(
         &mut self,
         tree: &Tree,
         i: usize,
-        link: Option<&Link>,
+        around: &Around,
         pieces: &mut Vec<Piece>,
     ) -> Result<(), Error> {
         let xml = self.xml;
         let n = &tree.nodes[i];
         let raw = n.text(xml);
         let is_w = n.prefix == self.w.p();
+        let change = is_w && matches!(n.local.as_str(), "ins" | "del" | "moveTo" | "moveFrom");
         if self.code.is_some() {
             if is_w && n.local == "r" {
-                self.field_run(tree, i, pieces)?;
-            } else if let Some(code) = &mut self.code {
-                code.raw.push_str(raw);
+                self.field_run(tree, i, around, pieces)?;
+                return Ok(());
             }
-            return Ok(());
+            // A change around part of a field code stays inside the code.
+            if !(change && tree.find(i, "fldChar").is_some()) {
+                if let Some(code) = &mut self.code {
+                    code.raw.push_str(raw);
+                }
+                return Ok(());
+            }
         }
         let object =
-            |kind: &str, text: String| Piece::Object(opaque(kind, text, raw), None, link.cloned());
+            |kind: &str, text: String| Piece::Bare(opaque(kind, text, raw), around.clone());
         if !is_w {
             pieces.push(object(kind_of(&n.local), self.display_text(tree, i)));
             return Ok(());
         }
+        if change {
+            let moved = n.local.starts_with("move");
+            let revision = Some(Arc::new(self.revision(n.tag(xml), moved)?));
+            let mut inner = around.clone();
+            match n.local.as_str() {
+                "ins" | "moveTo" => inner.inserted = revision,
+                _ => inner.deleted = revision,
+            }
+            return self.inlines(tree, &n.children, &inner, pieces);
+        }
         match n.local.as_str() {
-            "r" => self.run(tree, i, link, pieces)?,
+            "r" => self.run(tree, i, around, pieces)?,
             "hyperlink" => match self.link(n)? {
                 Some(l) => {
-                    for &c in &n.children {
-                        self.inline(tree, c, Some(&l), pieces)?;
-                    }
+                    let inner = Around {
+                        link: Some(l),
+                        ..around.clone()
+                    };
+                    self.inlines(tree, &n.children, &inner, pieces)?;
                 }
                 None => pieces.push(object("hyperlink", self.display_text(tree, i))),
             },
@@ -460,19 +600,22 @@ impl<'a> Reader<'a> {
                         .children(i)
                         .all(|c| c.is(self.w.p(), "r") && !c.children.is_empty()) =>
             {
-                let format = self.run_format(tree, field_format_run(tree, &n.children, &self.w))?;
+                let mut format =
+                    self.run_format(tree, field_format_run(tree, &n.children, &self.w))?;
+                around.apply(&mut format);
                 let shown = self.display_text(tree, i);
-                let format = CharFormat {
-                    link: link.cloned(),
-                    ..format
-                };
-                pieces.push(Piece::Object(
-                    field.with_markup(shown, raw),
-                    Some(format),
-                    None,
-                ));
+                pieces.push(Piece::Object(field.with_markup(shown, raw), format));
             }
-            "del" | "moveFrom" => pieces.push(object(kind_of(&n.local), String::new())),
+            "commentRangeStart" | "commentRangeEnd" if let Some(id) = id_of(xml, n) => {
+                let id = CommentId(id);
+                let anchor = if n.local == "commentRangeStart" {
+                    Anchor::CommentStart(id)
+                } else {
+                    Anchor::CommentEnd(id)
+                };
+                let object = anchor.with_markup(String::new(), raw);
+                pieces.push(Piece::Bare(object, around.clone()));
+            }
             local if MARKUP.contains(&local) => pieces.push(object(kind_of(local), String::new())),
             local => pieces.push(object(kind_of(local), self.display_text(tree, i))),
         }
@@ -504,25 +647,20 @@ impl<'a> Reader<'a> {
         &mut self,
         tree: &Tree,
         i: usize,
-        link: Option<&Link>,
+        around: &Around,
         pieces: &mut Vec<Piece>,
     ) -> Result<(), Error> {
         let xml = self.xml;
         let w = self.w.clone();
         let n = &tree.nodes[i];
         if tree.children(i).any(|c| c.is(w.p(), "fldChar")) {
-            return self.field_run(tree, i, pieces);
+            return self.field_run(tree, i, around, pieces);
         }
         let start_tag = xml::open_tag(n.tag(xml));
         let end_tag = format!("</{}>", w.q("r"));
         let rpr = tree.child(i, w.p(), "rPr").map(|r| tree.nodes[r].text(xml));
-        let origin = format!("{start_tag}{}{end_tag}", rpr.unwrap_or(""));
-        let mut format = match rpr {
-            Some(r) => props::read_rpr(r, &w, self.part)?,
-            None => CharFormat::default(),
-        };
-        format.origin = Some(Arc::from(origin.as_str()));
-        format.link = link.cloned();
+        let mut format = self.run_format(tree, i)?;
+        around.apply(&mut format);
         // A piece of the run kept as markup: the run's tag and properties
         // around one child.
         let whole = |child: &Node| {
@@ -546,15 +684,11 @@ impl<'a> Reader<'a> {
                 ""
             };
             let as_object = |kind: &str, shown: String| {
-                Piece::Object(
-                    opaque(kind, shown, &whole(child)),
-                    Some(format.clone()),
-                    None,
-                )
+                Piece::Object(opaque(kind, shown, &whole(child)), format.clone())
             };
             match local {
                 "rPr" | "lastRenderedPageBreak" => {}
-                "t" => {
+                "t" | "delText" if local == "t" || around.deleted.is_some() => {
                     let s = self.t_text(child)?;
                     if s.chars().all(|c| allowed_char(c) && c != OBJECT) {
                         text.push_str(&s);
@@ -582,19 +716,60 @@ impl<'a> Reader<'a> {
                 "drawing" => {
                     flush(&mut text, pieces);
                     match self.image(tree, c, &whole(child))? {
-                        Some(image) => pieces.push(Piece::Object(
-                            Inline::Image(image),
-                            Some(format.clone()),
-                            None,
-                        )),
+                        Some(image) => {
+                            pieces.push(Piece::Object(Inline::Image(image), format.clone()));
+                        }
                         None => pieces.push(as_object("drawing", String::new())),
                     }
                 }
                 "footnoteReference" | "endnoteReference" => {
                     flush(&mut text, pieces);
-                    self.footnotes += 1;
-                    let shown = self.footnotes.to_string();
-                    pieces.push(as_object(kind_of(local), shown));
+                    let (kind, count) = match local {
+                        "footnoteReference" => (NoteKind::Footnote, &mut self.footnotes),
+                        _ => (NoteKind::Endnote, &mut self.endnotes),
+                    };
+                    let attrs = xml::tag_attrs(child.tag(xml), self.part)?;
+                    let own = xml::get(&attrs, "customMarkFollows");
+                    if own.is_some_and(|v| props::toggle(Some(v))) {
+                        // The rest of the run is the mark: Word needs both
+                        // in one run.
+                        let rest = n.children.iter().skip_while(|r| **r != c);
+                        let rest: String = rest.map(|r| tree.nodes[*r].text(xml)).collect();
+                        let raw = format!("{start_tag}{}{rest}{end_tag}", rpr.unwrap_or(""));
+                        let mut mark = String::new();
+                        for t in tree.children(i).filter(|t| t.is(w.p(), "t")) {
+                            if t.start > child.start {
+                                mark.push_str(&self.t_text(t)?);
+                            }
+                        }
+                        let anchor = id_of(xml, child).map(|id| Anchor::Note(NoteId { kind, id }));
+                        let object = match anchor {
+                            Some(a) => a.with_markup(mark, &raw),
+                            None => opaque(kind_of(local), mark, &raw),
+                        };
+                        // Never let an id in the mark pass for the note's.
+                        let object = match object.anchor() == anchor {
+                            true => object,
+                            false => opaque("note", String::new(), &raw),
+                        };
+                        pieces.push(Piece::Object(object, format.clone()));
+                        return Ok(());
+                    }
+                    *count += 1;
+                    let shown = note_label(kind, *count);
+                    pieces.push(match id_of(xml, child) {
+                        Some(id) => Piece::Object(
+                            Anchor::Note(NoteId { kind, id }).with_markup(shown, &whole(child)),
+                            format.clone(),
+                        ),
+                        None => as_object(kind_of(local), shown),
+                    });
+                }
+                "commentReference" if let Some(id) = id_of(xml, child) => {
+                    flush(&mut text, pieces);
+                    let anchor = Anchor::Comment(CommentId(id));
+                    let object = anchor.with_markup(String::new(), &whole(child));
+                    pieces.push(Piece::Object(object, format.clone()));
                 }
                 "sym" => {
                     flush(&mut text, pieces);
@@ -634,18 +809,33 @@ impl<'a> Reader<'a> {
         Ok(s.replace("\r\n", " ").replace(['\r', '\n'], " "))
     }
 
-    /// The formatting of a run, without a link.
+    /// The formatting of a run, without what is around it.
     fn run_format(&self, tree: &Tree, i: usize) -> Result<CharFormat, Error> {
         let (xml, w) = (self.xml, &self.w);
         let rpr = tree.child(i, w.p(), "rPr").map(|r| tree.nodes[r].text(xml));
-        let mut format = match rpr {
-            Some(r) => props::read_rpr(r, w, self.part)?,
-            None => CharFormat::default(),
-        };
         let start_tag = xml::open_tag(tree.nodes[i].tag(xml));
-        format.origin = Some(Arc::from(
-            format!("{start_tag}{}</{}>", rpr.unwrap_or(""), w.q("r")).as_str(),
-        ));
+        let run = |rpr: &str| -> Arc<str> {
+            Arc::from(format!("{start_tag}{rpr}</{}>", w.q("r")).as_str())
+        };
+        let Some(rpr) = rpr else {
+            return Ok(CharFormat {
+                origin: Some(run("")),
+                ..CharFormat::default()
+            });
+        };
+        if !rpr.contains("rPrChange") {
+            let mut format = props::read_rpr(rpr, w, self.part)?;
+            format.origin = Some(run(rpr));
+            return Ok(format);
+        }
+        let (rest, change) = self.split_change(rpr)?;
+        let mut format = props::read_rpr(&rest, w, self.part)?;
+        format.origin = Some(run(&rest));
+        format.change = change.map(|mut c| {
+            let old = c.old.origin.as_deref().unwrap_or("");
+            c.old.origin = Some(run(old));
+            Arc::new(c)
+        });
         Ok(format)
     }
 
@@ -656,7 +846,7 @@ impl<'a> Reader<'a> {
         &self,
         tree: &Tree,
         kids: &[usize],
-    ) -> Result<Option<(Piece, usize)>, Error> {
+    ) -> Result<Option<(Inline, CharFormat, usize)>, Error> {
         #[derive(PartialEq)]
         enum At {
             Start,
@@ -687,12 +877,12 @@ impl<'a> Reader<'a> {
                 at = match (at, c.local.as_str(), mark.as_deref()) {
                     (at, "rPr" | "lastRenderedPageBreak", _) => at,
                     (At::Start, _, Some("begin")) => At::Code,
-                    (At::Code, "instrText", _) => {
+                    (At::Code, "instrText" | "delInstrText", _) => {
                         instr.push_str(&xml::text_in(xml, c.inner(), self.part)?);
                         At::Code
                     }
                     (At::Code, _, Some("separate")) => At::Result,
-                    (At::Result, "t", _) => {
+                    (At::Result, "t" | "delText", _) => {
                         shown.push_str(&self.t_text(c)?);
                         At::Result
                     }
@@ -714,7 +904,7 @@ impl<'a> Reader<'a> {
                     let format = self.run_format(tree, field_format_run(tree, &runs, &self.w))?;
                     let raw = &xml[tree.nodes[kids[0]].start..n.end];
                     let object = field.with_markup(shown, raw);
-                    return Ok(Some((Piece::Object(object, Some(format), None), k + 1)));
+                    return Ok(Some((object, format, k + 1)));
                 }
                 _ => {}
             }
@@ -724,7 +914,13 @@ impl<'a> Reader<'a> {
 
     /// A run of a complex field: collects the code from `begin` to
     /// `separate` (or `end`) into one invisible object.
-    fn field_run(&mut self, tree: &Tree, i: usize, pieces: &mut Vec<Piece>) -> Result<(), Error> {
+    fn field_run(
+        &mut self,
+        tree: &Tree,
+        i: usize,
+        around: &Around,
+        pieces: &mut Vec<Piece>,
+    ) -> Result<(), Error> {
         let xml = self.xml;
         let w = self.w.clone();
         let n = &tree.nodes[i];
@@ -732,7 +928,7 @@ impl<'a> Reader<'a> {
         let mut stray = false;
         let mut instr = String::new();
         for c in tree.children(i) {
-            if c.is(w.p(), "instrText") {
+            if c.is(w.p(), "instrText") || c.is(w.p(), "delInstrText") {
                 instr.push_str(&xml::text_in(xml, c.inner(), self.part)?);
             }
             if !c.is(w.p(), "fldChar") {
@@ -745,6 +941,7 @@ impl<'a> Reader<'a> {
                         depth: 1,
                         raw: String::new(),
                         instr: String::new(),
+                        around: around.clone(),
                     })
                 }
                 (Some(code), Some("begin")) => code.depth += 1,
@@ -756,7 +953,7 @@ impl<'a> Reader<'a> {
                 _ => stray = true,
             }
         }
-        let format = self.run_format(tree, i)?;
+        let mut format = self.run_format(tree, i)?;
         let raw = n.text(xml);
         match &mut self.code {
             Some(code) => {
@@ -766,20 +963,17 @@ impl<'a> Reader<'a> {
                     let word = code.instr.split_whitespace().next().unwrap_or("");
                     let kind = format!("field {word}");
                     let kind = kind.trim_end();
+                    code.around.apply(&mut format);
                     pieces.push(Piece::Object(
                         opaque(kind, String::new(), &code.raw),
-                        Some(format),
-                        None,
+                        format,
                     ));
                 }
             }
             None => {
                 let kind = if stray { "field end" } else { "field" };
-                pieces.push(Piece::Object(
-                    opaque(kind, String::new(), raw),
-                    Some(format),
-                    None,
-                ));
+                around.apply(&mut format);
+                pieces.push(Piece::Object(opaque(kind, String::new(), raw), format));
             }
         }
         Ok(())
@@ -1049,37 +1243,37 @@ pub(crate) fn read_tcpr(
     Ok((span, merge, width))
 }
 
+/// The number in the `id` attribute of an element.
+pub(crate) fn id_of(xml: &str, n: &Node) -> Option<u32> {
+    xml::attr(xml, n, "id")?.trim().parse().ok()
+}
+
 /// Builds paragraph text from pieces, giving objects without a format the
 /// format of the nearest text.
-fn assemble(mut pieces: Vec<Piece>) -> RichText {
-    let formats: Vec<Option<CharFormat>> = pieces
-        .iter()
-        .map(|p| match p {
-            Piece::Text(_, f) => Some(f.clone()),
-            Piece::Object(_, f, _) => f.clone(),
-        })
-        .collect();
-    for (i, p) in pieces.iter_mut().enumerate() {
-        if let Piece::Object(_, f @ None, link) = p {
-            let near = formats[..i]
-                .iter()
-                .rev()
-                .chain(formats[i + 1..].iter())
-                .flatten()
-                .next()
-                .cloned()
-                .unwrap_or_default();
-            *f = Some(CharFormat {
-                link: link.clone(),
-                ..near
-            });
-        }
-    }
+fn assemble(pieces: Vec<Piece>) -> RichText {
+    let own = |p: &Piece| match p {
+        Piece::Text(_, f) | Piece::Object(_, f) => Some(f.untracked()),
+        Piece::Bare(..) => None,
+    };
     let mut text = RichText::default();
+    // The last format before the current piece, or the first in the text.
+    let mut near: Option<CharFormat> = None;
+    let bare = pieces.iter().any(|p| matches!(p, Piece::Bare(..)));
+    if bare {
+        near = pieces.iter().find_map(own);
+    }
     for p in pieces {
+        if bare && let Some(f) = own(&p) {
+            near = Some(f);
+        }
         match p {
             Piece::Text(s, f) => text.push_str(&s, f),
-            Piece::Object(o, f, _) => text.push_object(o, f.unwrap_or_default()),
+            Piece::Object(o, f) => text.push_object(o, f),
+            Piece::Bare(o, around) => {
+                let mut f = near.clone().unwrap_or_default();
+                around.apply(&mut f);
+                text.push_object(o, f);
+            }
         }
     }
     text

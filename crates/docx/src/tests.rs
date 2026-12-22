@@ -14,6 +14,7 @@ use proptest::prelude::*;
 use crate::{blank, open, save_new};
 
 mod headers;
+mod review;
 
 const REL: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/";
 const CT: &str = "application/vnd.openxmlformats-officedocument.wordprocessingml.";
@@ -221,7 +222,7 @@ fn reads_text_formatting_and_objects() {
             "Report".to_string(),
             "Plain नमस्ते संसार\ta&b<c>\n 😀 suptrimmed".into(),
             format!("{o}site and back{o}{o} pic {o}{o}{o}end{o}"),
-            format!("Page {o} of {o}{o}{o}{o}{o}"),
+            format!("Page {o} of {o} new old{o}{o}"),
             "first".into(),
             "nested".into(),
             "second".into(),
@@ -237,7 +238,13 @@ fn reads_text_formatting_and_objects() {
     assert_eq!(
         kinds(objects),
         [
-            "bookmark", "bookmark", "comment", "comment", "comment", "image", "footnote"
+            "bookmark",
+            "bookmark",
+            "comment start",
+            "comment end",
+            "comment",
+            "image",
+            "footnote"
         ]
     );
     let Some(Inline::Image(img)) = objects.text.objects.get(5) else {
@@ -272,14 +279,7 @@ fn reads_text_formatting_and_objects() {
     let fields = doc.paragraph(find(&doc, "Page")).unwrap();
     assert_eq!(
         kinds(fields),
-        [
-            "page number",
-            "page count",
-            "tracked insertion",
-            "tracked deletion",
-            "content control",
-            "equation"
-        ]
+        ["page number", "page count", "content control", "equation"]
     );
     let shown: Vec<&str> = fields
         .text
@@ -290,7 +290,7 @@ fn reads_text_formatting_and_objects() {
             _ => "",
         })
         .collect();
-    assert_eq!(shown, ["3", "9", " new", "", " Sita", "x=1"]);
+    assert_eq!(shown, ["3", "9", " Sita", "x=1"]);
 
     // Formatting: direct, theme, complex script.
     let mixed = find(&doc, "Plain");
@@ -1087,6 +1087,17 @@ proptest! {
         if restyle {
             expected.push("/word/styles.xml".to_string());
         }
+        // A comment or note goes with its reference.
+        let held = |kind: &str| {
+            let has = |b| kinds(doc.paragraph(b).unwrap()).iter().any(|k| k == kind);
+            paragraphs(&doc).into_iter().any(has)
+        };
+        for (kind, part) in [("footnote", "/word/footnotes.xml"), ("comment", "/word/comments.xml")] {
+            if !held(kind) {
+                expected.insert(0, part.to_string());
+            }
+        }
+        expected.sort();
         prop_assert_eq!(&changed, &expected);
         let xml = part_text(&saved, "/word/document.xml");
         let original_xml = document();
@@ -1163,13 +1174,15 @@ fn a_file_saved_by_word_reads() {
     assert_eq!(rows[2].cells.len(), 1, "row 3 was merged");
     let pic = doc.paragraph(find(&doc, "picture")).unwrap();
     assert!(matches!(&pic.text.objects[0], Inline::Image(i) if i.width == i.height && i.width > 0));
-    let tracked = paragraphs(&doc)
-        .into_iter()
-        .find(|b| doc.paragraph(*b).unwrap().text.text == o.to_string())
-        .unwrap();
+    let tracked = doc.changes();
+    assert_eq!(tracked.len(), 1);
+    let start = tracked[0].start;
+    assert_eq!(tracked[0].kind, ChangeKind::Inserted);
+    assert_eq!(tracked[0].author, "Author");
+    assert_eq!(tracked[0].date.as_deref(), Some("2026-12-16T15:03:00Z"));
     assert_eq!(
-        kinds(doc.paragraph(tracked).unwrap()),
-        ["tracked insertion"]
+        doc.paragraph(start.block).unwrap().text.text,
+        "tracked insertion"
     );
     assert!(changed_parts(&bytes, &file.save(&doc).unwrap()).is_empty());
 }
@@ -1253,6 +1266,7 @@ fn write_samples_for_external_check() {
     .unwrap();
     std::fs::write(dir.join("edited-fixture.docx"), file.save(&doc).unwrap()).unwrap();
 
+    review::write_samples(dir);
     std::fs::write(dir.join("headers.docx"), headers::made()).unwrap();
     std::fs::write(dir.join("headers-fixture.docx"), headers::fixture()).unwrap();
     std::fs::write(dir.join("headers-edited.docx"), headers::edited()).unwrap();
@@ -1288,13 +1302,6 @@ fn write_samples_for_external_check() {
                 len,
                 props: vec![CharProp::Bold(Some(true))],
             })
-            .unwrap();
-            let c = find(&doc, &OBJECT.to_string());
-            doc.apply(&DocOp::insert_text(
-                Pos::new(c, 0),
-                "x",
-                CharFormat::default(),
-            ))
             .unwrap();
         }
         std::fs::write(dir.join(format!("edited-{name}")), file.save(&doc).unwrap()).unwrap();

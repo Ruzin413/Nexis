@@ -65,7 +65,7 @@ impl Rect {
         self.y1 - self.y0
     }
 
-    fn intersection(&self, other: &Rect) -> Option<Rect> {
+    pub(crate) fn intersection(&self, other: &Rect) -> Option<Rect> {
         let rect = Rect {
             x0: self.x0.max(other.x0),
             y0: self.y0.max(other.y0),
@@ -289,7 +289,12 @@ impl Document {
         self.decode_at(stream, self.limits.decoded_bytes, 0)
     }
 
-    fn decode_at(&self, stream: &Stream, limit: usize, depth: usize) -> Result<Decoded, Error> {
+    pub(crate) fn decode_at(
+        &self,
+        stream: &Stream,
+        limit: usize,
+        depth: usize,
+    ) -> Result<Decoded, Error> {
         let end = stream.offset.saturating_add(stream.length);
         let data = self.data.get(stream.offset..end).unwrap_or_default();
         let filters = xref::filters(&stream.dict, "Filter", "DecodeParms", |object| {
@@ -418,7 +423,7 @@ impl Document {
         })
     }
 
-    fn rect(&self, object: &Object) -> Option<Rect> {
+    pub(crate) fn rect(&self, object: &Object) -> Option<Rect> {
         let &[a, b, c, d] = self.numbers_of(object, 4)?.as_slice() else {
             return None;
         };

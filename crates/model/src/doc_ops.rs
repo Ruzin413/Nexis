@@ -11,6 +11,9 @@ use crate::doc::*;
 use crate::history::Document;
 use crate::suggest::Inspect;
 
+mod notes;
+mod track;
+
 /// A row with the content of its cells.
 #[derive(Clone, Debug, PartialEq)]
 pub struct RowContent {
@@ -627,7 +630,7 @@ impl Doc {
         let children = self.children_mut(parent).expect("checked above");
         let after = range.start.checked_sub(1).map(|i| children[i]);
         let top: Vec<BlockId> = children.drain(range).collect();
-        self.drop_empty_header(parent);
+        self.drop_empty_story(parent);
         let mut blocks = Vec::new();
         for id in &top {
             self.detach(*id, &mut blocks);
@@ -673,7 +676,7 @@ impl Doc {
         for id in &moved {
             self.nodes.get_mut(id).expect("moved blocks exist").parent = to;
         }
-        self.drop_empty_header(from);
+        self.drop_empty_story(from);
         Ok(DocOp::MoveBlocks {
             first,
             count,
@@ -887,34 +890,11 @@ impl Doc {
         end: Pos,
         mut f: impl FnMut(Pos, usize) -> Option<DocOp>,
     ) -> Result<Vec<DocOp>, DocError> {
-        self.check_pos(start)?;
-        self.check_pos(end)?;
-        let story = self
-            .story(start.block)
-            .ok_or(DocError::NoBlock(start.block))?;
-        let order: Vec<BlockId> = self
-            .blocks_within(story)
-            .into_iter()
-            .filter(|b| self.paragraph(*b).is_some())
-            .collect();
-        let a = order.iter().position(|b| *b == start.block);
-        let b = order.iter().position(|b| *b == end.block);
-        let (Some(a), Some(b)) = (a, b) else {
-            return Err(DocError::NotInContainer(end.block));
-        };
-        let (a, b, start, end) = if (a, start.offset) <= (b, end.offset) {
-            (a, b, start, end)
-        } else {
-            (b, a, end, start)
-        };
-        let mut ops = Vec::new();
-        for (i, id) in order[a..=b].iter().enumerate() {
-            let len = self.paragraph(*id).map_or(0, |p| p.text.len());
-            let from = if i == 0 { start.offset } else { 0 };
-            let to = if a + i == b { end.offset } else { len };
-            ops.extend(f(Pos::new(*id, from), to - from));
-        }
-        Ok(ops)
+        Ok(self
+            .segments(start, end)?
+            .iter()
+            .filter_map(|s| f(Pos::new(s.block, s.from), s.to - s.from))
+            .collect())
     }
 }
 

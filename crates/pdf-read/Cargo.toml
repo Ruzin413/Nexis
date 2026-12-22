@@ -5,7 +5,9 @@ edition.workspace = true
 publish.workspace = true
 
 [dependencies]
+ed-render.workspace = true
 miniz_oxide.workspace = true
+skrifa = { workspace = true, features = ["type1"] }
 thiserror.workspace = true
 
 [dev-dependencies]
