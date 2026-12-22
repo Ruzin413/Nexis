@@ -36,6 +36,18 @@ Read `Plan.md` first. It is the source of truth for what we build and why.
 - Tests must check behaviour against known-good values, not against the code's
   own output.
 
+## Speed
+
+- Nexis must feel faster than Office, on a PC with 8 GB of RAM.
+- Work done per key press, scroll or frame depends on what is visible or
+  changed, never on the size of the document. No whole-document clone, layout
+  or recalculation there; cache, and invalidate only what changed.
+- Choose the right algorithm and data structure first: no accidental O(n²), no
+  needless copies or allocations in loops.
+- Measure before tuning, on a large input (10,000 paragraphs, 100,000 cells,
+  200 slides), and give the numbers in your report. Correct and simple still
+  come first: no clever code without a measured gain.
+
 ## Final report
 
 Under 25 lines: what works, what does not, the exact test result line, anything
