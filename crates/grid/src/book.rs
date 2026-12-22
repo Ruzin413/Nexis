@@ -1,26 +1,35 @@
 //! A workbook with undo history and formulas kept up to date.
 
-use std::collections::BTreeMap;
+use std::borrow::Cow;
+use std::collections::{BTreeMap, HashMap};
 use std::fmt;
+use std::ops::Deref;
+use std::sync::Arc;
 
 use ed_formula::date::ymd_from_serial;
 use ed_formula::{
-    CellAddr, CellSource, CellStore, DateTime, DependencyGraph, ErrorKind, RecalcOptions,
-    StructuralChange, Value, apply_structural_change, delete_sheet, parse, rename_sheet,
+    CellAddr, CellSource, CellStore, DateTime, DependencyGraph, ErrorKind, Expr, RecalcOptions,
+    StructuralChange, Value, apply_structural_change, delete_sheet, delete_table,
+    delete_table_columns, is_array_formula_with_names, parse, rename_sheet, rename_table,
+    rename_table_column, shift_relative,
 };
 use ed_model::history::{Document, History, Transaction};
 use ed_model::sheet::{
     Border, Borders, Cell, CellRange, CellRef, CellValue, DEFAULT_FONT_NAME, DEFAULT_FONT_SIZE,
-    HAlign, PartKind, Sheet, SheetPart, Style, StyleId, VAlign, Workbook,
+    HAlign, PartKind, Sheet, SheetPart, Spill, Style, StyleId, VAlign, Workbook, cut_ranges,
+    origin,
 };
 use ed_model::sheet_ops::{
     Axis, MAX_COLS, MAX_ROWS, SheetError, SheetOp, SheetTarget, SheetValue, StructureChange,
+    TableChange,
 };
 use ed_model::suggest::{Inspect, Proposed};
 
+use crate::charts::ChartCache;
 use crate::entry::{Entry, EntryError, edit_text, parse_entry};
-use crate::format::{Shown, is_general, show};
+use crate::format::{is_general, show};
 use crate::nav::{Rect, has_content};
+use crate::rules::{RuleCache, move_formulas};
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum BookError {
@@ -101,6 +110,8 @@ enum Touch {
     /// Rows were hidden or shown, which SUBTOTAL looks at.
     HiddenRows,
     Merges,
+    /// Conditional formatting.
+    Rules,
     /// Defined names, which any formula may use.
     Names,
     Sheets,
@@ -111,6 +122,7 @@ enum Touch {
 pub struct Tracked {
     pub(crate) wb: Workbook,
     log: Vec<Touch>,
+    names: Names,
     /// Every sheet added, removed or moved, in the order applied.
     sheet_moves: Vec<SheetMove>,
 }
@@ -153,6 +165,49 @@ impl Document for Tracked {
 }
 
 impl Tracked {
+    /// What decides how a formula is linked: sheets and names, no values.
+    fn source(&self) -> Store<'_, &Workbook> {
+        Store {
+            wb: &self.wb,
+            names: &self.names,
+            cols_used: &[],
+            merge_reach: &[],
+            arrays: Vec::new(),
+        }
+    }
+
+    /// Marks a new formula that gives an array, as typing it does.
+    fn as_typed<'a>(&self, op: &'a SheetOp) -> Cow<'a, SheetOp> {
+        if let SheetOp::SetCell {
+            sheet,
+            at,
+            cell: Some(cell),
+        } = op
+            && let Some(f) = &cell.formula
+            && cell.spill.is_none()
+        {
+            let old = self.wb.sheets.get(*sheet).and_then(|s| s.cells.get(at));
+            let same = old.is_some_and(|c| c.formula.as_ref() == Some(f));
+            if !same && self.gives_array(*sheet, *at, f) {
+                return Cow::Owned(SheetOp::SetCell {
+                    sheet: *sheet,
+                    at: *at,
+                    cell: Some(Cell {
+                        spill: Some(one_cell()),
+                        ..cell.clone()
+                    }),
+                });
+            }
+        }
+        Cow::Borrowed(op)
+    }
+
+    /// Whether Excel would let a formula typed into the cell fill others.
+    fn gives_array(&self, sheet: usize, at: CellRef, formula: &str) -> bool {
+        let cell = CellAddr::new(sheet as u32, at.row, at.col);
+        parse(formula).is_ok_and(|e| is_array_formula_with_names(&e, cell, &self.source()))
+    }
+
     /// Logs what an applied operation touched.
     fn note(&mut self, op: &SheetOp) {
         match *op {
@@ -166,9 +221,11 @@ impl Tracked {
             SheetOp::SetNames(_) => Touch::Names,
             SheetOp::SetCell { sheet, at, .. } => Touch::Cell(sheet, at),
             SheetOp::Reorder { sheet, range, .. } => Touch::Order(sheet, range),
+            SheetOp::ChangeTables { .. } => Touch::Other,
             SheetOp::SetPart { ref part, .. } => match part.kind() {
                 PartKind::HiddenRows => Touch::HiddenRows,
                 PartKind::Merges => Touch::Merges,
+                PartKind::Rules => Touch::Rules,
                 _ => Touch::Other,
             },
             SheetOp::Insert {
@@ -194,6 +251,11 @@ impl Tracked {
 /// Rewrites formula text after a structural change, for
 /// [`SheetOp::rewriting`]. Formulas that do not parse are left alone.
 pub fn rewrite_formula(formula: &str, host: &str, change: &StructureChange<'_>) -> Option<String> {
+    if let StructureChange::Tables(changes) = change
+        && !TableChange::any_in(changes, formula)
+    {
+        return None;
+    }
     let mut expr = parse(formula).ok()?;
     let before = expr.clone();
     let structural = |axis: Axis, at: u32, count: u32, insert: bool| match (axis, insert) {
@@ -217,8 +279,26 @@ pub fn rewrite_formula(formula: &str, host: &str, change: &StructureChange<'_>) 
         } => apply_structural_change(&mut expr, host, sheet, structural(axis, at, count, false)),
         StructureChange::SheetRenamed { old, new } => rename_sheet(&mut expr, old, new),
         StructureChange::SheetRemoved { name } => delete_sheet(&mut expr, name),
+        StructureChange::Tables(changes) => follow_tables(&mut expr, changes),
+        StructureChange::Copied { rows, cols } => shift_relative(&mut expr, rows, cols),
     }
     (expr != before).then(|| expr.to_formula())
+}
+
+/// Follows tables and columns that were renamed or removed.
+fn follow_tables(expr: &mut Expr, changes: &[TableChange]) {
+    for change in changes {
+        match change {
+            TableChange::Renamed { old, new } => rename_table(expr, old, new),
+            TableChange::Removed { name } => delete_table(expr, name),
+            TableChange::ColumnRenamed { table, old, new } => {
+                rename_table_column(expr, table, old, new);
+            }
+            TableChange::ColumnRemoved { table, name } => {
+                delete_table_columns(expr, table, std::slice::from_ref(name));
+            }
+        }
+    }
 }
 
 fn sheet_index(wb: &Workbook, name: &str) -> Option<u32> {
@@ -239,7 +319,7 @@ fn to_value(v: &CellValue) -> Value {
     }
 }
 
-fn from_value(v: Value) -> CellValue {
+pub(crate) fn from_value(v: Value) -> CellValue {
     match v {
         Value::Blank => CellValue::Number(0.0),
         Value::Number(n) => CellValue::Number(n),
@@ -249,15 +329,32 @@ fn from_value(v: Value) -> CellValue {
     }
 }
 
-/// Cell values for the formula engine. Results are written straight into
-/// the workbook, outside the history: they follow from the formulas.
-struct Store<'a> {
-    wb: &'a mut Workbook,
-    /// See [`Book::cols_used`].
-    cols_used: &'a [u32],
+/// The definitions of the workbook's names, by sheet (`None` for names of
+/// the whole workbook) and name in lower case.
+type Names = HashMap<(Option<u32>, String), Expr>;
+
+fn parse_names(wb: &Workbook) -> Names {
+    let parsed = wb.names.iter().filter_map(|n| {
+        let key = (n.sheet.map(|s| s as u32), n.name.to_lowercase());
+        Some((key, parse(&n.formula).ok()?))
+    });
+    parsed.collect()
 }
 
-impl CellSource for Store<'_> {
+/// Cell values for the formula engine. Results are written straight into
+/// the workbook, outside the history: they follow from the formulas.
+struct Store<'a, W> {
+    wb: W,
+    names: &'a Names,
+    /// See [`Book::cols_used`].
+    cols_used: &'a [u32],
+    /// See [`Book::merge_reach`].
+    merge_reach: &'a [Vec<u32>],
+    /// Array formulas that were calculated.
+    arrays: Vec<CellAddr>,
+}
+
+impl<W: Deref<Target = Workbook>> CellSource for Store<'_, W> {
     fn value(&self, addr: CellAddr) -> Value {
         self.wb
             .sheets
@@ -272,7 +369,7 @@ impl CellSource for Store<'_> {
     }
 
     fn sheet_index(&self, name: &str) -> Option<u32> {
-        sheet_index(self.wb, name)
+        sheet_index(&self.wb, name)
     }
 
     fn used_extent(&self, sheet: u32) -> (u32, u32) {
@@ -289,9 +386,29 @@ impl CellSource for Store<'_> {
         let sheet = self.wb.sheets.get(sheet as usize);
         sheet.is_some_and(|s| s.hidden_rows.contains(row))
     }
+
+    fn defined_name(&self, sheet: Option<u32>, name: &str) -> Option<&Expr> {
+        self.names.get(&(sheet, name.to_lowercase()))
+    }
+
+    fn row_filtered(&self, sheet: u32, row: u32) -> bool {
+        let sheet = self.wb.sheets.get(sheet as usize);
+        sheet.is_some_and(|s| filtered_out(s, row))
+    }
+
+    fn blocks_spill(&self, addr: CellAddr) -> bool {
+        let sheet = addr.sheet as usize;
+        let at = CellRef {
+            row: addr.row,
+            col: addr.col,
+        };
+        let merges = self.wb.sheets.get(sheet).map_or(&[][..], |s| &s.merges);
+        let reach = self.merge_reach.get(sheet).map_or(&[][..], |v| v);
+        touching(merges, reach, Rect::cell(at)).next().is_some()
+    }
 }
 
-impl CellStore for Store<'_> {
+impl CellStore for Store<'_, &mut Workbook> {
     fn set_value(&mut self, addr: CellAddr, value: Value) {
         let at = CellRef {
             row: addr.row,
@@ -304,6 +421,9 @@ impl CellStore for Store<'_> {
             .and_then(|s| s.cells.get_mut(&at))
         {
             c.value = from_value(value);
+            if c.spill.is_some() {
+                self.arrays.push(addr);
+            }
         }
     }
 }
@@ -337,6 +457,16 @@ pub struct Stats {
     pub average: Option<f64>,
 }
 
+impl Stats {
+    fn add(&mut self, value: &CellValue) {
+        self.count += 1;
+        if let CellValue::Number(n) = value {
+            self.numbers += 1;
+            self.sum += n;
+        }
+    }
+}
+
 /// Excel's default column width in characters.
 pub const DEFAULT_COL_WIDTH: f64 = 8.43;
 
@@ -351,6 +481,7 @@ static DEFAULT_STYLE: Style = Style {
     underline: false,
     strike: false,
     h_align: HAlign::General,
+    indent: 0,
     v_align: VAlign::Bottom,
     wrap: false,
     borders: Borders {
@@ -402,6 +533,8 @@ pub struct Book {
     /// Counts changes of any kind.
     version: u64,
     stats: std::cell::RefCell<Option<(u64, usize, Rect, Stats)>>,
+    rules: std::cell::RefCell<RuleCache>,
+    pub(crate) charts: std::cell::RefCell<ChartCache>,
 }
 
 impl Default for Book {
@@ -445,6 +578,7 @@ impl Book {
             doc: Tracked {
                 wb,
                 log: Vec::new(),
+                names: Names::default(),
                 sheet_moves: Vec::new(),
             },
             history: History::new(),
@@ -457,12 +591,44 @@ impl Book {
             merge_reach: Vec::new(),
             version: 0,
             stats: Default::default(),
+            rules: Default::default(),
+            charts: Default::default(),
         };
+        book.doc.names = parse_names(&book.doc.wb);
         book.measure();
         book.index_merges();
         book.rebuild_graph();
         book.recalc(None);
         book
+    }
+
+    pub(crate) fn rule_cache(&self) -> &std::cell::RefCell<RuleCache> {
+        &self.rules
+    }
+
+    /// The cells as the formula engine reads them.
+    pub(crate) fn source(&self) -> impl CellSource {
+        self.doc.source()
+    }
+
+    pub(crate) fn name(&self, sheet: Option<u32>, name: &str) -> Option<&Expr> {
+        self.doc.names.get(&(sheet, name.to_lowercase()))
+    }
+
+    /// Rows and columns past which the sheet is blank.
+    pub(crate) fn extent(&self, sheet: usize) -> (u32, u32) {
+        let last = self.sheet(sheet).and_then(|s| s.cells.last_key_value());
+        let mut rows = last.map_or(0, |(at, _)| at.row + 1);
+        let mut cols = self.cols_used.get(sheet).copied().unwrap_or(0);
+        for a in self.arrays_in(sheet, Rect::whole_sheet()) {
+            rows = rows.max(a.bottom + 1);
+            cols = cols.max(a.right + 1);
+        }
+        (rows, cols)
+    }
+
+    pub(crate) fn graph(&self) -> &DependencyGraph {
+        &self.graph
     }
 
     pub fn workbook(&self) -> &Workbook {
@@ -512,17 +678,6 @@ impl Book {
         )
     }
 
-    /// The value as the cell shows it.
-    pub fn shown(&self, sheet: usize, at: CellRef) -> Shown {
-        let value = self.cell(sheet, at).map(|c| &c.value);
-        let code = &self.cell_style(sheet, at).number_format;
-        show(
-            value.unwrap_or(&CellValue::Empty),
-            code,
-            self.doc.wb.date1904,
-        )
-    }
-
     /// The text the cell editor and formula bar start with.
     pub fn edit_text(&self, sheet: usize, at: CellRef) -> String {
         edit_text(
@@ -540,6 +695,10 @@ impl Book {
     /// Cells on a circular reference after the last recalculation.
     pub fn cycles(&self) -> &[CellAddr] {
         &self.cycles
+    }
+
+    pub(crate) fn now(&self) -> DateTime {
+        (self.clock)()
     }
 
     pub fn set_clock(&mut self, clock: fn() -> DateTime) {
@@ -578,7 +737,7 @@ impl Book {
                         })));
                     }
                 }
-                tx.apply(&p.op)?;
+                tx.apply(&tx.doc().as_typed(&p.op))?;
             }
             Ok(())
         });
@@ -810,8 +969,69 @@ impl Book {
             Axis::Rows => "Delete rows",
             Axis::Cols => "Delete columns",
         };
-        let op = SheetOp::delete(sheet, axis, at, count).rewriting(rewrite_formula);
-        self.apply(label, &[op])
+        let mut ops = self.move_origins(sheet, axis, at, count);
+        ops.push(SheetOp::delete(sheet, axis, at, count).rewriting(rewrite_formula));
+        self.apply(label, &ops)
+    }
+
+    /// Formulas of conditional formats and validation are relative to the
+    /// first cell of their range. When that cell is about to be deleted they
+    /// are written for the first one that stays.
+    fn move_origins(&self, sheet: usize, axis: Axis, at: u32, count: u32) -> Vec<SheetOp> {
+        let Some(s) = self.sheet(sheet) else {
+            return Vec::new();
+        };
+        let whole = CellRange::from(Rect::whole_sheet());
+        let last = at.saturating_add(count.saturating_sub(1));
+        let band = match axis {
+            Axis::Rows => CellRange {
+                top: at,
+                bottom: last,
+                ..whole
+            },
+            Axis::Cols => CellRange {
+                left: at,
+                right: last,
+                ..whole
+            },
+        };
+        let follow = |ranges: &mut Vec<CellRange>, formulas: &mut dyn FnMut(CellRef, CellRef)| {
+            let from = origin(ranges);
+            let mut kept = ranges.clone();
+            cut_ranges(&mut kept, band);
+            if !band.contains(from) || kept.is_empty() {
+                return false;
+            }
+            *ranges = kept;
+            formulas(from, origin(ranges));
+            true
+        };
+        let mut ops = Vec::new();
+        let (mut rules, mut moved) = (s.rules.clone(), false);
+        for r in &mut rules {
+            let mut ranges = std::mem::take(&mut r.ranges);
+            moved |= follow(&mut ranges, &mut |a, b| {
+                move_formulas(r.formulas_mut(), a, b)
+            });
+            r.ranges = ranges;
+        }
+        if moved {
+            let part = SheetPart::Rules(rules);
+            ops.push(SheetOp::SetPart { sheet, part });
+        }
+        let (mut list, mut moved) = (s.validations.clone(), false);
+        for v in &mut list {
+            let mut ranges = std::mem::take(&mut v.ranges);
+            moved |= follow(&mut ranges, &mut |a, b| {
+                move_formulas(v.formulas_mut(), a, b)
+            });
+            v.ranges = ranges;
+        }
+        if moved {
+            let part = SheetPart::Validations(list);
+            ops.push(SheetOp::SetPart { sheet, part });
+        }
+        ops
     }
 
     pub fn rename_sheet(&mut self, sheet: usize, name: &str) -> Result<(), SheetError> {
@@ -986,11 +1206,10 @@ impl Book {
             if !has_content(c) {
                 continue;
             }
-            s.count += 1;
-            if let CellValue::Number(n) = c.value {
-                s.numbers += 1;
-                s.sum += n;
-            }
+            s.add(&c.value);
+        }
+        for at in self.filled_in(sheet, r) {
+            s.add(&self.value_at(sheet, at));
         }
         s.average = (s.numbers > 0).then(|| s.sum / s.numbers as f64);
         s
@@ -999,10 +1218,7 @@ impl Book {
     /// The formula AutoSum proposes for `at`: a SUM of the numbers right
     /// above it, or else right to its left.
     pub fn autosum_formula(&self, sheet: usize, at: CellRef) -> String {
-        let number = |p: CellRef| {
-            self.cell(sheet, p)
-                .is_some_and(|c| matches!(c.value, CellValue::Number(_)))
-        };
+        let number = |p| matches!(*self.value_at(sheet, p), CellValue::Number(_));
         let run = |up: bool| {
             let mut first = None;
             let mut p = at;
@@ -1086,18 +1302,11 @@ impl Book {
 
     fn set_node(&mut self, sheet: usize, at: CellRef) {
         let addr = CellAddr::new(sheet as u32, at.row, at.col);
-        let wb = &self.doc.wb;
-        let expr = wb
-            .sheets
-            .get(sheet)
-            .and_then(|s| s.cells.get(&at))
-            .and_then(|c| c.formula.as_deref())
-            .and_then(|f| parse(f).ok());
-        match expr {
-            Some(e) => self
-                .graph
-                .set_formula(addr, e, &|name| sheet_index(wb, name)),
-            None => {
+        let source = self.doc.source();
+        let sheet = source.wb.sheets.get(sheet);
+        match sheet.and_then(|s| s.cells.get(&at)) {
+            Some(cell) if link(&mut self.graph, addr, cell, &source) => {}
+            _ => {
                 self.graph.remove_formula(addr);
             }
         }
@@ -1105,14 +1314,15 @@ impl Book {
 
     fn rebuild_graph(&mut self) {
         let mut graph = DependencyGraph::new();
-        let wb = &self.doc.wb;
-        for (i, s) in wb.sheets.iter().enumerate() {
-            for (p, c) in &s.cells {
-                if let Some(e) = c.formula.as_deref().and_then(|f| parse(f).ok()) {
-                    graph.set_formula(CellAddr::new(i as u32, p.row, p.col), e, &|name| {
-                        sheet_index(wb, name)
-                    });
-                }
+        let source = self.doc.source();
+        for (i, s) in source.wb.sheets.iter().enumerate() {
+            for (p, cell) in &s.cells {
+                link(
+                    &mut graph,
+                    CellAddr::new(i as u32, p.row, p.col),
+                    cell,
+                    &source,
+                );
             }
         }
         self.graph = graph;
@@ -1140,12 +1350,7 @@ impl Book {
     pub fn merges_in(&self, sheet: usize, r: Rect) -> impl Iterator<Item = Rect> {
         let merges = self.sheet(sheet).map_or(&[][..], |s| &s.merges);
         let reach = self.merge_reach.get(sheet).map_or(&[][..], |v| v);
-        let end = merges.partition_point(|m| m.top <= r.bottom);
-        (0..end)
-            .rev()
-            .take_while(move |&i| reach.get(i).is_some_and(|b| *b >= r.top))
-            .map(|i| Rect::from(merges[i]))
-            .filter(move |m| m.intersects(&r))
+        touching(merges, reach, r)
     }
 
     /// The merged range `at` belongs to.
@@ -1173,13 +1378,20 @@ impl Book {
             self.structure += 1;
             self.measure();
         }
+        // Names follow moved cells and sheets.
+        if structural || log.iter().any(|t| matches!(t, Touch::Names)) {
+            self.doc.names = parse_names(&self.doc.wb);
+        }
         if structural || log.iter().any(|t| matches!(t, Touch::Merges)) {
             self.index_merges();
         }
-        log.retain(|t| !matches!(t, Touch::Merges | Touch::Other));
+        log.retain(|t| !matches!(t, Touch::Other));
         if structural {
+            self.rules.get_mut().reset();
+            self.charts.get_mut().reset();
             let old = std::mem::take(&mut self.graph);
             self.rebuild_graph();
+            log.retain(|t| !matches!(t, Touch::Merges));
             match log.as_slice() {
                 [Touch::Band { sheet, axis, at }] => {
                     let dirty = self.band_dirty(&old, *sheet, *axis, *at);
@@ -1191,6 +1403,7 @@ impl Book {
         }
         let mut changed = Vec::new();
         let mut all = false;
+        let rules = log.iter().any(|t| matches!(t, Touch::Rules | Touch::Names));
         for t in &log {
             match *t {
                 Touch::Cell(sheet, at) => {
@@ -1204,15 +1417,17 @@ impl Book {
                     self.reorder_nodes(sheet, range);
                     all = true;
                 }
-                Touch::Names => all = true,
-                Touch::HiddenRows => changed.extend(self.graph.formula_cells().filter(|a| {
-                    let at = CellRef {
-                        row: a.row,
-                        col: a.col,
-                    };
-                    let cell = self.cell(a.sheet as usize, at);
-                    let text = cell.and_then(|c| c.formula.as_deref()).unwrap_or("");
-                    text.to_ascii_uppercase().contains("SUBTOTAL")
+                Touch::Names => {
+                    let source = self.doc.source();
+                    changed.extend(self.graph.names_changed(&source));
+                }
+                Touch::HiddenRows => changed.extend(self.graph.hidden_rows_changed()),
+                // Merging can end an array and splitting bring it back. The
+                // graph looks again when a cell the array fills has changed.
+                Touch::Merges => changed.extend(self.graph.formula_cells().filter_map(|c| {
+                    let filled = self.graph.spill_area(c);
+                    let area = filled.or_else(|| self.graph.blocked_spill(c))?;
+                    Some(area.at(area.rows() - 1, area.cols() - 1))
                 })),
                 _ => {}
             }
@@ -1225,6 +1440,19 @@ impl Book {
             self.recalc(None);
         } else if !changed.is_empty() {
             self.recalc(Some(&changed));
+        }
+        let mut cache = self.rules.borrow_mut();
+        if all || rules {
+            cache.reset();
+        } else if !changed.is_empty() {
+            cache.changed(changed.iter().chain(&self.evaluated));
+        }
+        let mut charts = self.charts.borrow_mut();
+        let seen = |t: &Touch| matches!(t, Touch::HiddenRows | Touch::Names);
+        if all || log.iter().any(seen) {
+            charts.reset();
+        } else if !changed.is_empty() {
+            charts.changed(changed.iter().chain(&self.evaluated));
         }
     }
 
@@ -1296,12 +1524,39 @@ impl Book {
         };
         let mut store = Store {
             wb: &mut self.doc.wb,
+            names: &self.doc.names,
             cols_used: &self.cols_used,
+            merge_reach: &self.merge_reach,
+            arrays: Vec::new(),
         };
         let report = match changed {
             Some(c) => self.graph.recalculate(&mut store, c, &options),
             None => self.graph.recalculate_all(&mut store, &options),
         };
+        for a in std::mem::take(&mut store.arrays) {
+            let values = self.graph.spill_area(a).map_or_else(one_cell, |area| {
+                let cells = (0..area.rows()).flat_map(|r| (0..area.cols()).map(move |c| (r, c)));
+                let value = |(r, c)| self.graph.spilled_value(area.at(r, c)).cloned();
+                Arc::new(Spill {
+                    rows: area.rows(),
+                    cols: area.cols(),
+                    values: cells
+                        .map(|p| from_value(value(p).unwrap_or_default()))
+                        .collect(),
+                })
+            });
+            let sheet = store.wb.sheets.get_mut(a.sheet as usize);
+            let at = CellRef {
+                row: a.row,
+                col: a.col,
+            };
+            if let Some(cell) = sheet.and_then(|s| s.cells.get_mut(&at)) {
+                cell.spill = Some(values);
+            }
+        }
+        if !report.spilled.is_empty() {
+            self.rules.get_mut().reset();
+        }
         self.evaluated = report.evaluated;
         self.cycles = report.cycles;
     }
@@ -1329,6 +1584,21 @@ pub(crate) fn empty_cell(wb: &Workbook, sheet: usize, at: CellRef, style: StyleI
         style,
         ..Cell::default()
     })
+}
+
+/// The merged ranges that touch `r`; `reach` is one sheet's
+/// [`Book::merge_reach`].
+fn touching<'a>(
+    merges: &'a [CellRange],
+    reach: &'a [u32],
+    r: Rect,
+) -> impl Iterator<Item = Rect> + use<'a> {
+    let end = merges.partition_point(|m| m.top <= r.bottom);
+    (0..end)
+        .rev()
+        .take_while(move |&i| reach.get(i).is_some_and(|b| *b >= r.top))
+        .map(|i| Rect::from(merges[i]))
+        .filter(move |m| m.intersects(&r))
 }
 
 /// True for a row that the sheet's filter hides.
@@ -1456,6 +1726,32 @@ fn restyle(
     Ok(())
 }
 
+/// Puts the formula of a cell in the graph; false if it has none that parses.
+fn link(
+    graph: &mut DependencyGraph,
+    addr: CellAddr,
+    cell: &Cell,
+    source: &Store<'_, &Workbook>,
+) -> bool {
+    let Some(expr) = cell.formula.as_deref().and_then(|f| parse(f).ok()) else {
+        return false;
+    };
+    match cell.spill {
+        Some(_) => graph.set_dynamic_formula(addr, expr, source),
+        None => graph.set_formula_with_names(addr, expr, source),
+    }
+    true
+}
+
+/// An array that fills no other cells.
+fn one_cell() -> Arc<Spill> {
+    Arc::new(Spill {
+        rows: 1,
+        cols: 1,
+        values: Vec::new(),
+    })
+}
+
 /// Writes an entry into a cell, keeping its style and adding the number
 /// format the entry implies when the cell has none.
 pub(crate) fn put_entry(
@@ -1479,9 +1775,9 @@ pub(crate) fn put_entry(
         Entry::Clear => empty_cell(wb, sheet, at, style_ref),
         Entry::Formula(f) => Some(Cell {
             value: CellValue::Empty,
+            spill: tx.doc().gives_array(sheet, at, &f).then(one_cell),
             formula: Some(f),
             style: style_ref,
-            ..Cell::default()
         }),
         Entry::Value { value, format } => {
             let style = match format {

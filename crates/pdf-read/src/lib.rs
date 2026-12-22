@@ -8,7 +8,6 @@ mod annotations;
 mod canvas;
 mod cmap;
 mod color;
-mod crypt;
 mod document;
 mod encoding;
 mod fax;
@@ -22,6 +21,7 @@ mod image;
 mod jbig2;
 mod jpeg;
 mod matrix;
+mod navigation;
 mod object;
 mod pages;
 mod parse;
@@ -43,9 +43,10 @@ pub use filter::{Decoded, ImageFormat};
 pub use forms::{Field, FieldKind, Signature, Widget};
 pub use glyphs::{FontFile, FontRequest, FontSource};
 pub use image::Picture;
+pub use navigation::{Bookmark, Goal, PageLink};
 pub use object::{Dict, Object, Reference, Stream};
 pub use text::{PageText, TextGlyph, TextRun};
-pub use view::{PageView, Renderer};
+pub use view::{PageParts, PageView, Renderer, TextPart};
 
 /// Errors from reading a PDF file.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]

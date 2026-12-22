@@ -7,7 +7,7 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::thread;
 
 use super::pdf::PdfPages;
-use ed_ai_client::{ApiKey, Config, Error, ModelInfo, Usage, list_models};
+use ed_ai_client::{ApiKey, Config, Error, ModelInfo, Retrying, Usage, list_models};
 use ed_ai_tools::{
     PdfRequest, Proposal, Request, Session, SessionEvent, SessionSummary, SlidesRequest,
     WordRequest, describe_call, describe_pdf_call, describe_slides_call, describe_word_call,
@@ -63,6 +63,12 @@ pub enum RunEvent {
     Tool(String),
     Proposed(Proposal),
     Usage(Usage),
+    /// A piece of the model's thinking.
+    Thinking(String),
+    /// Turned away for the moment; sent again after a pause.
+    Retrying(Retrying),
+    /// Little credit is left, so answers are kept short.
+    LowCredit,
     Done(Box<Done>),
 }
 
@@ -106,6 +112,9 @@ fn run(job: Job, config: &Config, key: &ApiKey, tx: &Sender<RunEvent>, cancel: &
                 }
                 SessionEvent::Proposed(p) => RunEvent::Proposed(p),
                 SessionEvent::Usage(u) => RunEvent::Usage(u),
+                SessionEvent::Thinking(t) => RunEvent::Thinking(t),
+                SessionEvent::Retrying(r) => RunEvent::Retrying(r),
+                SessionEvent::LowCredit { .. } => RunEvent::LowCredit,
             })
         }
     };

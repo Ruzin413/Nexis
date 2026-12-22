@@ -65,9 +65,10 @@ impl Picture {
         })
     }
 
-    /// Adds the picture's objects and returns the image's number.
-    pub(crate) fn embed(&self, file: &mut PdfFile) -> u32 {
-        let image = |space: &str, data: Vec<u8>, more: Option<(&str, Object)>| {
+    /// Adds the picture's objects and returns the image's number. `small`
+    /// takes more time to find a short form of the pixels.
+    pub(crate) fn embed(&self, file: &mut PdfFile, small: bool) -> u32 {
+        let image = |space: &str, more: Vec<(&str, Object)>, data: Vec<u8>| {
             let mut dict = vec![
                 ("Type".to_string(), Object::Name("XObject".to_string())),
                 ("Subtype".to_string(), Object::Name("Image".to_string())),
@@ -76,24 +77,113 @@ impl Picture {
                 ("ColorSpace".to_string(), Object::Name(space.to_string())),
                 ("BitsPerComponent".to_string(), Object::Int(8)),
             ];
-            dict.extend(more.map(|(k, v)| (k.to_string(), v)));
+            dict.extend(more.into_iter().map(|(k, v)| (k.to_string(), v)));
             Object::Stream(Stream::with_dict(dict, data))
+        };
+        let pixels = |samples: &[u8], channels: usize| {
+            let space = if channels == 1 {
+                "DeviceGray"
+            } else {
+                "DeviceRGB"
+            };
+            if !small {
+                return (space, Vec::new(), samples.to_vec());
+            }
+            let row = self.width as usize * channels;
+            let (data, is_predicted) = squeeze(samples, row, channels);
+            let mut more = vec![("Filter", Object::Name("FlateDecode".to_string()))];
+            if is_predicted {
+                let int = |value: usize| Object::Int(value as i64);
+                let parameters = [
+                    ("Predictor", int(15)),
+                    ("Colors", int(channels)),
+                    ("Columns", int(self.width as usize)),
+                ];
+                let parameters = parameters.map(|(key, value)| (key.to_string(), value));
+                more.push(("DecodeParms", Object::Dict(parameters.to_vec())));
+            }
+            (space, more, data)
         };
         match &self.data {
             Data::Jpeg { bytes, gray } => {
                 let space = if *gray { "DeviceGray" } else { "DeviceRGB" };
                 let filter = Object::Name("DCTDecode".to_string());
-                file.add_object(image(space, bytes.clone(), Some(("Filter", filter))))
+                file.add_object(image(space, vec![("Filter", filter)], bytes.clone()))
             }
             Data::Pixels { rgb, alpha } => {
-                let mask = alpha.as_ref().map(|a| {
-                    let mask = file.add_object(image("DeviceGray", a.clone(), None));
-                    ("SMask", Object::Reference(mask))
+                let mask = alpha.as_ref().map(|alpha| {
+                    let (space, more, data) = pixels(alpha, 1);
+                    file.add_object(image(space, more, data))
                 });
-                file.add_object(image("DeviceRGB", rgb.clone(), mask))
+                let is_gray = |p: &[u8; 3]| p[0] == p[1] && p[1] == p[2];
+                let colors = rgb.as_chunks::<3>().0;
+                let (space, mut more, data) = if small && colors.iter().all(is_gray) {
+                    let gray: Vec<u8> = colors.iter().map(|p| p[0]).collect();
+                    pixels(&gray, 1)
+                } else {
+                    pixels(rgb, 3)
+                };
+                more.extend(mask.map(|mask| ("SMask", Object::Reference(mask))));
+                file.add_object(image(space, more, data))
             }
         }
     }
+}
+
+/// With more bytes than this only one way to compress a picture is tried.
+const MOST_TRIED: usize = 16 << 20;
+
+/// Compresses samples in rows, and says whether each row was written as the
+/// difference to its neighbours (PNG filters): shorter for photographs, but
+/// not always for drawings.
+fn squeeze(samples: &[u8], row: usize, step: usize) -> (Vec<u8>, bool) {
+    let compress = |data: &[u8]| miniz_oxide::deflate::compress_to_vec_zlib(data, 6);
+    let mut filtered = Vec::with_capacity(samples.len() + samples.len() / row.max(1) + 1);
+    let mut above = vec![0u8; row];
+    let mut tries: [Vec<u8>; 5] = std::array::from_fn(|_| vec![0; row]);
+    for line in samples.chunks_exact(row.max(1)) {
+        for (i, &value) in line.iter().enumerate() {
+            let left = if i >= step { line[i - step] } else { 0 };
+            let corner = if i >= step { above[i - step] } else { 0 };
+            let up = above[i];
+            let (l, u, c) = (i32::from(left), i32::from(up), i32::from(corner));
+            // Whichever is nearest to left + up - corner.
+            let (from_left, from_up) = ((u - c).abs(), (l - c).abs());
+            let from_corner = (l + u - 2 * c).abs();
+            let nearest = if from_left <= from_up && from_left <= from_corner {
+                left
+            } else if from_up <= from_corner {
+                up
+            } else {
+                corner
+            };
+            let guesses = [0, left, up, ((l + u) / 2) as u8, nearest];
+            for (tried, guess) in tries.iter_mut().zip(guesses) {
+                tried[i] = value.wrapping_sub(guess);
+            }
+        }
+        // The smallest differences compress best, as a rule.
+        let size = |tried: &Vec<u8>| -> u64 {
+            tried
+                .iter()
+                .map(|v| u64::from((*v as i8).unsigned_abs()))
+                .sum()
+        };
+        let best = (0..tries.len())
+            .min_by_key(|kind| size(&tries[*kind]))
+            .unwrap_or(0);
+        filtered.push(best as u8);
+        filtered.extend_from_slice(&tries[best]);
+        above.copy_from_slice(line);
+    }
+    let filtered = compress(&filtered);
+    if samples.len() <= MOST_TRIED {
+        let plain = compress(samples);
+        if plain.len() <= filtered.len() {
+            return (plain, false);
+        }
+    }
+    (filtered, true)
 }
 
 /// Width, height and number of colour components from a JPEG's frame header.

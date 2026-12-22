@@ -148,13 +148,17 @@ impl Inline {
     pub fn anchor(&self) -> Option<Anchor> {
         match self {
             Inline::Opaque(o) => o.anchor(),
-            Inline::Image(_) => None,
+            _ => None,
         }
     }
 
     /// See [`Opaque::is_marker`].
     pub fn is_marker(&self) -> bool {
-        matches!(self, Inline::Opaque(o) if o.is_marker())
+        match self {
+            Inline::Opaque(o) => o.is_marker(),
+            Inline::Watermark(_) => true,
+            _ => false,
+        }
     }
 }
 
@@ -289,13 +293,14 @@ impl RichText {
 }
 
 impl Doc {
-    /// Every story of the document: the body, headers and footers, notes
-    /// and comments.
+    /// Every story of the document: the body, headers and footers, notes,
+    /// comments and text boxes.
     pub fn stories(&self) -> Vec<Container> {
         std::iter::once(Container::Body)
             .chain(self.headers.keys().copied().map(Container::Header))
             .chain(self.notes.keys().copied().map(Container::Note))
             .chain(self.comments.keys().copied().map(Container::Comment))
+            .chain(self.boxes.keys().copied().map(Container::Box))
             .collect()
     }
 

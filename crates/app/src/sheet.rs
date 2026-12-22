@@ -1,15 +1,55 @@
 //! Connects the spreadsheet view to the window's buttons and status bar.
 
 use ed_grid::format::general_number;
-use ed_grid::{Book, BorderEdges, Dir, Merge, SelectionInfo, SheetView};
+use ed_grid::{
+    Book, BorderEdges, ChartKind, Dir, ListPainter, Merge, RuleStart, SelectionInfo, SheetView,
+};
 use ed_model::sheet::{Border, BorderLine, DEFAULT_FONT_SIZE, HAlign, Style, VAlign};
 use ed_model::sheet_ops::Axis;
 use ed_ui::actions::{AutoSum, Bold, Copy, Cut, EditState, Italic, Paste, Percent, Redo, Undo};
 use ed_ui::{
-    BorderChoice, CellVAlign, FormatCommand, FormatState, MergeChoice, ParaAlign, SheetCommand,
-    SheetFormat,
+    BorderChoice, CellVAlign, ChartChoice, FormatCommand, FormatState, MergeChoice, ParaAlign,
+    RuleChoice, SheetCommand, SheetFormat,
 };
 use gpui::{App, Context, Entity, FocusHandle, Focusable, Window, div, prelude::*};
+
+use crate::options::GlyphMode;
+use crate::paint::Painter;
+use crate::view::AppShaper;
+
+/// Draws charts the way slides are drawn. Its fonts are loaded for the first
+/// chart.
+struct ChartPainter {
+    shaper: std::cell::OnceCell<AppShaper>,
+    painter: Painter,
+}
+
+impl ListPainter for ChartPainter {
+    fn shaper(&self) -> &dyn ed_text::Shaper {
+        self.shaper.get_or_init(crate::shaper)
+    }
+
+    fn paint(
+        &mut self,
+        list: &ed_render::DisplayList,
+        origin: gpui::Point<gpui::Pixels>,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let shaper = self.shaper.get_or_init(crate::shaper);
+        self.painter.paint(list, origin, shaper, None, window, cx);
+    }
+}
+
+fn chart_kind(kind: ChartChoice) -> ChartKind {
+    match kind {
+        ChartChoice::Column => ChartKind::Column,
+        ChartChoice::Bar => ChartKind::Bar,
+        ChartChoice::Line => ChartKind::Line,
+        ChartChoice::Pie => ChartKind::Pie,
+        ChartChoice::Scatter => ChartKind::Scatter,
+    }
+}
 
 /// The sheet, answering the commands the ribbon and title strip send.
 pub struct SheetPane {
@@ -19,7 +59,15 @@ pub struct SheetPane {
 impl SheetPane {
     pub fn new(cx: &mut Context<Self>) -> Self {
         add_bundled_fonts(cx);
-        let sheet = cx.new(|cx| SheetView::new(Book::new(), cx));
+        let sheet = cx.new(|cx| {
+            let mut view = SheetView::new(Book::new(), cx);
+            view.set_painter(ChartPainter {
+                shaper: std::cell::OnceCell::new(),
+                painter: Painter::new(GlyphMode::Atlas),
+            });
+            view.set_author(&std::env::var("USERNAME").unwrap_or_default());
+            view
+        });
         cx.observe(&sheet, |_, _, cx| cx.notify()).detach();
         Self { sheet }
     }
@@ -145,6 +193,18 @@ impl SheetPane {
             SheetCommand::ReapplyFilter => s.reapply_filter(cx),
             SheetCommand::Find => s.open_find(false, cx),
             SheetCommand::Replace => s.open_find(true, cx),
+            SheetCommand::NewRule(rule) => s.open_rule(rule_start(rule), cx),
+            SheetCommand::ColorScale(colors) => s.add_scale(colors, cx),
+            SheetCommand::DataBars(color) => s.add_bars(color, cx),
+            SheetCommand::IconSet(set) => s.add_icons(set, cx),
+            SheetCommand::ManageRules => s.open_rules(cx),
+            SheetCommand::ClearRules { whole_sheet } => s.clear_rules(whole_sheet, cx),
+            SheetCommand::InsertChart(kind) => s.insert_chart(chart_kind(kind), cx),
+            SheetCommand::Names => s.open_names(cx),
+            SheetCommand::Validation => s.open_validation(cx),
+            SheetCommand::EditNote => s.edit_note(cx),
+            SheetCommand::DeleteNotes => s.delete_notes(cx),
+            SheetCommand::NextNote { back } => s.next_note(back, cx),
             SheetCommand::FillDown => s.fill_into_selection(Dir::Down, cx),
             SheetCommand::FillRight => s.fill_into_selection(Dir::Right, cx),
         });
@@ -214,6 +274,23 @@ fn step_size(size: f64, up: bool) -> f64 {
     }
 }
 
+fn rule_start(choice: RuleChoice) -> RuleStart {
+    match choice {
+        RuleChoice::Greater => RuleStart::Greater,
+        RuleChoice::Less => RuleStart::Less,
+        RuleChoice::Between => RuleStart::Between,
+        RuleChoice::Equal => RuleStart::Equal,
+        RuleChoice::Text => RuleStart::Text,
+        RuleChoice::Dates => RuleStart::Dates,
+        RuleChoice::Duplicates => RuleStart::Duplicates,
+        RuleChoice::Top => RuleStart::Top,
+        RuleChoice::Bottom => RuleStart::Bottom,
+        RuleChoice::AboveAverage => RuleStart::AboveAverage,
+        RuleChoice::BelowAverage => RuleStart::BelowAverage,
+        RuleChoice::Formula => RuleStart::Formula,
+    }
+}
+
 fn border_choice(choice: BorderChoice) -> (BorderEdges, Option<Border>) {
     let thin = Some(Border::default());
     let thick = Some(Border {
@@ -235,6 +312,9 @@ fn border_choice(choice: BorderChoice) -> (BorderEdges, Option<Border>) {
 /// `Ready`, with average, count and sum when several cells are selected.
 fn status_text(info: &SelectionInfo) -> String {
     let mut text = String::from(if info.editing { "Edit" } else { "Ready" });
+    if let Some(r) = info.records {
+        text += &format!("    {} of {} records found", r.shown, r.all);
+    }
     let single = info.rect.rows() == 1 && info.rect.cols() == 1;
     if single {
         return text;
@@ -287,7 +367,7 @@ impl Render for SheetPane {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ed_grid::nav::Rect;
+    use ed_grid::{Records, nav::Rect};
     use ed_model::sheet::CellRef;
 
     #[test]
@@ -335,6 +415,7 @@ mod tests {
             active: rect.top_left(),
             rect,
             stats: book.stats(0, rect),
+            records: None,
             bold: false,
             italic: false,
             number_format: String::new(),
@@ -344,6 +425,11 @@ mod tests {
             can_redo: false,
         };
         assert_eq!(status_text(&info(Rect::cell(at(0, 0)))), "Ready");
+        let filtered = SelectionInfo {
+            records: Some(Records { shown: 1, all: 2 }),
+            ..info(Rect::cell(at(0, 0)))
+        };
+        assert_eq!(status_text(&filtered), "Ready    1 of 2 records found");
         assert_eq!(
             status_text(&info(Rect::spanning(at(0, 0), at(2, 0)))),
             "Ready    Average: 15    Count: 3    Sum: 30"

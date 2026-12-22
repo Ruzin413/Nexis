@@ -3,9 +3,10 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use ed_model::sheet::{CellRange, DefinedName};
+use ed_model::sheet::{CellRange, CellRef, DefinedName};
 
 use crate::Error;
+use crate::formulas::{self, Formulas};
 use crate::refs;
 use crate::xml::{self, Node};
 
@@ -21,7 +22,7 @@ pub(crate) const TEMPLATE: &str = concat!(
 );
 
 /// Schema order of the children of `<workbook>`.
-const ORDER: &[&str] = &[
+pub(crate) const ORDER: &[&str] = &[
     "fileVersion",
     "fileSharing",
     "workbookPr",
@@ -111,6 +112,7 @@ pub(crate) struct Changes<'a> {
     pub recalc: bool,
     pub date1904: Option<bool>,
     pub names: &'a [DefinedName],
+    pub formulas: &'a Formulas<'a>,
     pub file_names: &'a [FileName],
     /// The filters that changed, by sheet; `None` for one taken away.
     pub filters: BTreeMap<usize, Option<CellRange>>,
@@ -335,7 +337,7 @@ fn read_names(text: &str, list: &Node) -> Result<Vec<FileName>, Error> {
             name: DefinedName {
                 name: name.to_owned(),
                 sheet: scope.and_then(Result::ok),
-                formula: xml::element_text(text, &n, PART)?,
+                formula: formulas::shown(xml::element_text(text, &n, PART)?),
                 hidden: matches!(xml::get(&attrs, "hidden"), Some("1" | "true")),
             },
             tag: n.tag(text).to_owned(),
@@ -447,7 +449,11 @@ fn defined_names(p: &str, changes: &Changes<'_>) -> Result<Option<String>, Error
             set.push(("hidden", n.hidden.then_some("1")));
         }
         out += &xml::open_tag(&xml::set_attrs(tag, &set, PART)?);
-        out += &format!("{}</{p}definedName>", xml::escape_text(&n.formula));
+        let sheet = n.sheet.unwrap_or(0);
+        let formula = changes
+            .formulas
+            .text(&n.formula, sheet, CellRef { row: 0, col: 0 });
+        out += &format!("{}</{p}definedName>", xml::escape_text(&formula));
     }
     Ok(Some(out + &format!("</{p}definedNames>")))
 }

@@ -276,7 +276,7 @@ fn embeds_truetype_font_and_matches_spec_objects() {
 }
 
 #[test]
-fn multi_glyph_span_writes_utf16be_actual_text() {
+fn glyphs_of_one_span_share_its_text() {
     let latin = load_font("Carlito-Regular.ttf");
     let deva = load_font("NotoSansDevanagari-Regular.ttf");
     let word: Vec<char> = "नमस्ते".chars().collect();
@@ -311,12 +311,8 @@ fn multi_glyph_span_writes_utf16be_actual_text() {
     export.add_page(300.0, 200.0, 1.0, &list, &spans).unwrap();
     let pdf = check_pdf(&export.finish().unwrap());
     let content = content_stream(&pdf);
-    // UTF-16BE with BOM for the six Devanagari code units.
-    assert!(
-        content.contains("/Span << /ActualText <FEFF0928092E0938094D09240947> >> BDC"),
-        "{content}"
-    );
-    assert!(content.contains("EMC"), "{content}");
+    // No reader has to know about /ActualText.
+    assert!(!content.contains("ActualText"), "{content}");
 
     // Both fonts embedded, with identity encoding and the right resource names.
     let type0s = pdf.objects_with_text("/Subtype /Type0");
@@ -325,7 +321,6 @@ fn multi_glyph_span_writes_utf16be_actual_text() {
     assert!(page.contains("/F1 "), "{page}");
     assert!(page.contains("/F2 "), "{page}");
 
-    // The Latin glyph has a ToUnicode entry; Devanagari glyphs are covered by ActualText.
     let latin_x = gid(&latin, 'X');
     let latex_type0 = type0s
         .iter()
@@ -334,6 +329,17 @@ fn multi_glyph_span_writes_utf16be_actual_text() {
     let (cmap_ref, _) = extract_ref(&support::body_text(latex_type0), "/ToUnicode ").unwrap();
     let cmap = pdf.inflated_text(cmap_ref);
     assert!(cmap.contains(&format!("<{latin_x:04X}> <0058>")), "{cmap}");
+    let deva_type0 = type0s
+        .iter()
+        .find(|object| support::body_text(object).contains("+NotoSansDevanagari"))
+        .unwrap();
+    let (cmap_ref, _) = extract_ref(&support::body_text(deva_type0), "/ToUnicode ").unwrap();
+    let cmap = pdf.inflated_text(cmap_ref);
+    // The signs lie on the letters, so the word became one glyph, which has a
+    // number after those of the font.
+    let hex: String = word.iter().map(|&c| format!("{:04X}", c as u32)).collect();
+    assert!(cmap.contains(&format!("> <{hex}>")), "{cmap}");
+    assert_eq!(cmap.matches(&hex[..4]).count(), 1, "{cmap}");
 }
 
 #[test]
@@ -747,18 +753,26 @@ fn glyphs_on_a_baseline_are_one_text_object() {
             glyph(FontId(0), a, 0.0, 0.0),
             glyph(FontId(0), a, advance, 0.0),
             glyph(FontId(0), a, 2.0 * advance + 1.0, 0.0),
-            glyph(FontId(0), a, 0.0, -2.0),
+            glyph(FontId(0), a, 2.0 * advance, -2.0),
+            glyph(FontId(0), a, 0.0, -6.0),
         ],
     }];
     let content = content_stream(&page_of(&mut export, items));
     let (start, shown) = (content.find('[').unwrap(), content.find("] TJ").unwrap());
     let gaps: Vec<f64> = content[start + 1..shown]
-        .split(&format!("<{a:04X}>"))
+        .split(&format!("{a:04X}"))
+        .map(|n| n.trim_matches(['<', '>']))
         .map(|n| n.parse().unwrap_or(0.0))
         .collect();
     assert_eq!(gaps[..2], [0.0, 0.0]);
     assert!((gaps[2] + 100.0).abs() <= 1.0, "{content}");
-    assert!(content.contains(&format!("1 0 0 1 10 62 Tm\n<{a:04X}> Tj")));
+    // A sign a little above the line stays in it, what is higher does not.
+    let raised = &content[content.find("\n2 Ts\n").expect("no rise")..];
+    assert!(
+        raised.contains(&format!("<{a:04X}>] TJ\n0 Ts\n")),
+        "{content}"
+    );
+    assert!(content.contains(&format!("1 0 0 1 10 66 Tm\n<{a:04X}> Tj")));
 }
 
 #[test]

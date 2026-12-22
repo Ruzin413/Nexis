@@ -408,7 +408,7 @@ fn set_cells_failures() {
         ),
         (json!({"start": "A1", "rows": [[null]]}), "Nothing to set"),
         (
-            json!({"start": "A1", "rows": "abc"}),
+            json!({"start": "A1", "rows": ["one row", "or two?"]}),
             "Bad arguments for set_cells",
         ),
         (json!({"start": "A1"}), "missing field `rows`"),
@@ -478,8 +478,8 @@ fn format_range_adds_and_reuses_styles() {
     );
     assert_eq!(result["proposed"], "Format Sales!A1:B1");
     assert_eq!(
-        result["format"],
-        json!({"bold": true, "fill_color": "#FFEE00"})
+        result["formats"],
+        json!([{"range": "Sales!A1:B1", "format": {"bold": true, "fill_color": "#FFEE00"}}])
     );
     let scratch = tools.scratch();
     assert_eq!(scratch.styles.len(), 2);
@@ -518,7 +518,7 @@ fn format_range_adds_and_reuses_styles() {
         err(
             &mut tools,
             "format_range",
-            json!({"range": "A1", "font_color": "red"})
+            json!({"range": "A1", "font_color": "reddish"})
         )
         .contains("#RRGGBB")
     );
@@ -728,6 +728,16 @@ fn a_proposal_that_needs_an_earlier_one_conflicts_alone() {
     assert_eq!(real, workbook());
 }
 
+fn full_format() -> Value {
+    json!({
+        "range": "A1", "number_format": "0.00", "bold": true, "italic": false,
+        "underline": true, "strike": false, "font": "Calibri", "size": 12,
+        "font_color": "#000000", "fill_color": "none", "align": "center",
+        "vertical": "top", "wrap": true, "borders": "all", "border_line": "thin",
+        "border_color": "#808080",
+    })
+}
+
 /// Example arguments using every property of each tool's schema.
 fn full_example(name: &str) -> Value {
     match name {
@@ -736,10 +746,12 @@ fn full_example(name: &str) -> Value {
         "find" => {
             json!({"query": "Tea", "sheet": "Sales", "match_case": false, "whole_cell": false})
         }
-        "set_cells" => json!({"start": "D1", "rows": [["x", 1, true, null, "=1+1"]]}),
+        "set_cells" => {
+            json!({"start": "D1", "rows": [["x", 1, true, null, "=1+1"]], "formats": [full_format()], "column_widths": [{"columns": "A", "width": 12}]})
+        }
         "clear_range" => json!({"range": "A1"}),
         "format_range" => {
-            json!({"range": "A1", "number_format": "0.00", "bold": true, "italic": false, "font_color": "#000000", "fill_color": "none"})
+            json!({"formats": [full_format()], "column_widths": [{"columns": "B:C", "width": "auto"}]})
         }
         "insert_rows" | "delete_rows" => json!({"sheet": "Sales", "row": 2, "count": 1}),
         "insert_columns" | "delete_columns" => json!({"sheet": "Sales", "column": "B", "count": 1}),
@@ -773,6 +785,12 @@ fn schemas_match_what_the_tools_accept() {
             properties.keys().collect::<Vec<_>>(),
             "{name}: example covers the schema"
         );
+
+        if let Some(fields) = schema["properties"]["formats"]["items"]["properties"].as_object() {
+            let format = full_format();
+            let keys: Vec<&String> = format.as_object().unwrap().keys().collect();
+            assert_eq!(keys, fields.keys().collect::<Vec<_>>(), "{name}");
+        }
 
         // Every property in the schema is accepted.
         let mut f = Fixture::new();
@@ -835,4 +853,124 @@ fn tools_call_fails(name: &str, args: &Value) -> bool {
     let mut f = Fixture::new();
     let mut tools = f.tools();
     tools.call(name, &args.to_string()).is_err()
+}
+
+#[test]
+fn a_table_with_its_look_is_one_call() {
+    let mut f = Fixture::new();
+    let mut tools = f.tools();
+    let result = ok(
+        &mut tools,
+        "set_cells",
+        json!({
+            "start": "'My Notes'!A3",
+            "rows": [["Guest", "Paid on", "Amount"], ["Sita", "2026-12-16", "1200"], ["Hari", null, "1,200"]],
+            // Addresses are on the sheet of the start.
+            "formats": [
+                {"range": "A3:C3", "bold": true, "fill_color": "navy", "font_color": "#FFF"},
+                {"range": "C4:C5", "number_format": "#,##0"},
+            ],
+            "column_widths": [{"columns": "A:B", "width": 18}, {"columns": "C", "width": "auto"}],
+        }),
+    );
+    assert_eq!(result["proposed"], "Set 'My Notes'!A3:C5");
+    assert_eq!(result["cells"], 8);
+    assert!(
+        result["kept_as_text"].as_str().unwrap().starts_with("C5 "),
+        "{result}"
+    );
+    assert_eq!(tools.proposals().len(), 1);
+    let wb = tools.scratch();
+    let style = |a1: &str| &wb.styles[cell(wb, 1, a1).unwrap().style.0 as usize];
+    assert!(style("B3").bold);
+    assert_eq!(style("B3").fill_color, Some(0x000080));
+    assert_eq!(style("B3").font_color, Some(0xFFFFFF));
+    assert_eq!(style("C4").number_format, "#,##0");
+    // 1200 in quotes is a number, and the date a real one: 16 December 2026
+    // is day 46372 in Excel.
+    assert_eq!(cell(wb, 1, "C4").unwrap().value, CellValue::Number(1200.0));
+    assert_eq!(cell(wb, 1, "B4").unwrap().value, CellValue::Number(46372.0));
+    assert!(style("B4").number_format.contains("yy"));
+    assert_eq!(
+        cell(wb, 1, "C5"),
+        Some(&Cell {
+            style: cell(wb, 1, "C4").unwrap().style,
+            ..text("1,200")
+        })
+    );
+    let widths = &wb.sheets[1].col_widths;
+    assert_eq!((widths[&0], widths[&1]), (18.0, 18.0));
+    assert_eq!(cell(wb, 0, "A3"), Some(&text("Coffee")));
+
+    // Nothing of a call is done when a part of it is wrong.
+    let error = err(
+        &mut tools,
+        "set_cells",
+        json!({"start": "A1", "rows": [[1]], "formats": [{"range": "A1:", "bold": true}]}),
+    );
+    assert!(error.contains("not a valid address"), "{error}");
+}
+
+#[test]
+fn clear_meaning_in_other_words_is_understood() {
+    let cases = [
+        (
+            "SetCells",
+            r#"{"start": "=\"Sales\"!C1", "rows": "[[5]]"}"#,
+            "Set Sales!C1",
+        ),
+        (
+            "set_cells",
+            r#"{"start": "'sales'!C1", "rows": 5}"#,
+            "Set Sales!C1",
+        ),
+        (
+            "clear_range",
+            r#"{"range": "Sales!A1:Sales!B2"}"#,
+            "Clear Sales!A1:B2",
+        ),
+        (
+            "clear_range",
+            r#"{"range": "'Sales!A1:B2'"}"#,
+            "Clear Sales!A1:B2",
+        ),
+        (
+            "clear_range",
+            r#"{"range": "My Notes!$A$1"}"#,
+            "Clear 'My Notes'!A1",
+        ),
+        (
+            "format_range",
+            r#"{"range": "A1", "Bold": "true"}"#,
+            "Format Sales!A1",
+        ),
+        (
+            "insert_rows",
+            r#"{"row": "3", "count": 2.0}"#,
+            "Insert 2 rows",
+        ),
+    ];
+    for (name, args, label) in cases {
+        let mut f = Fixture::new();
+        let mut tools = f.tools();
+        match tools.call(name, args) {
+            Ok(done) => {
+                let proposed = done["proposed"].as_str().unwrap();
+                assert!(proposed.starts_with(label), "{args}: {proposed}");
+            }
+            Err(e) => panic!("{name} {args}: {e}"),
+        }
+    }
+    let mut f = Fixture::new();
+    let mut tools = f.tools();
+    let all = ok(&mut tools, "read_range", json!({"range": "My Notes"}));
+    assert_eq!(all["cells"], json!([{"cell": "A1", "value": "नमस्ते संसार"}]));
+    // The name of a sheet alone is not enough to change something.
+    for range in ["My Notes", "Sales!A1:'My Notes'!B2", "A:A10", "B2:B", "B"] {
+        let error = err(&mut tools, "clear_range", json!({ "range": range }));
+        assert!(
+            error.contains("not a valid address") || error.contains("two sheets"),
+            "{range}: {error}"
+        );
+    }
 }

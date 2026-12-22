@@ -16,7 +16,7 @@ use ed_text::Shaper;
 
 use super::Selection;
 use super::core::{Core, Item, PAGE_GAP};
-use super::para::{Pages, ParaLayout};
+use super::para::{Foot, Pages, ParaLayout};
 use super::runs::twips;
 use crate::fenwick::Fenwick;
 
@@ -52,6 +52,8 @@ pub(crate) struct Part {
     /// By kind, then pages: see [`slot`].
     places: [[Option<HeaderPlace>; 3]; 2],
     sections: [Section; 2],
+    /// The first section laid out here.
+    pub section: Section,
     /// Header from the top of the page, footer from its bottom.
     offsets: [f64; 2],
 }
@@ -90,6 +92,7 @@ impl Part {
             even_pages: false,
             places: [[None; 3]; 2],
             sections: [Section::Last; 2],
+            section: Section::Last,
             offsets: [0.0; 2],
         }
     }
@@ -99,7 +102,7 @@ impl Part {
         let pages = &self.sheet.pages;
         if self.first_page && index == pages.first && !self.joins {
             HeaderPages::First
-        } else if self.even_pages && pages.number(index) % 2 == 0 {
+        } else if self.even_pages && pages.number(index).is_multiple_of(2) {
             HeaderPages::Even
         } else {
             HeaderPages::Default
@@ -286,7 +289,15 @@ impl<S: Shaper> Core<S> {
         let parts = self.body_parts();
         let last = parts[parts.len() - 1].sheet.pages;
         let end = self.body_base() + self.body_heights().total() + self.tail;
-        last.page_of(end - 1e-6).max(last.first) + 1
+        let page = last.page_of(end - 1e-6).max(last.first);
+        // Footnotes may go on on pages without text.
+        let items = self.body.as_ref().map_or(&self.items, |b| &b.items);
+        let foot = items.last().map_or(Foot::default(), |i| i.foot);
+        let pages = Pages { foot, ..last };
+        (page..)
+            .find(|p| pages.foot_on(*p).over <= 0.0)
+            .unwrap_or(page)
+            + 1
     }
 
     /// Reads the sections, their paper and their headers from the document.
@@ -402,7 +413,8 @@ impl<S: Shaper> Core<S> {
                     first_margins: p.first_page.then_some(margins[1]),
                     even_margins: even_pages.then_some(margins[2]),
                     numbers: p.first_number.map_or(1, i64::from),
-                    foot: (0, 0.0),
+                    foot: Foot::default(),
+                    note: None,
                 },
                 x,
                 width: paper,
@@ -416,6 +428,7 @@ impl<S: Shaper> Core<S> {
             even_pages,
             places,
             sections: [section; 2],
+            section,
             offsets,
         }
     }
@@ -442,7 +455,7 @@ impl<S: Shaper> Core<S> {
                 SectionStart::OddPage => Some(false),
                 _ => None,
             };
-            let skips = even.is_some_and(|e| (before.number(first) % 2 == 0) != e);
+            let skips = even.is_some_and(|e| before.number(first).is_multiple_of(2) != e);
             first += usize::from(skips);
             let start = before.page_top(last) + (first - last) as f64 * before.stride();
             let numbers = number(first) as i64 - first as i64;
@@ -457,7 +470,7 @@ impl<S: Shaper> Core<S> {
         }
     }
 
-    fn page_number(&self, page: usize) -> usize {
+    pub(crate) fn page_number(&self, page: usize) -> usize {
         self.part_of_page(page).sheet.pages.number(page)
     }
 
@@ -649,11 +662,10 @@ impl<S: Shaper> Core<S> {
         let kind = match editing.place {
             Place::Header(place) => place.kind,
             Place::Note(id) => {
-                if let Some((page, top)) = self.note_place(id) {
+                if let Some((page, top, mut part)) = self.note_place(id) {
                     let place = editing.place;
                     self.editing = Some(Editing { place, page });
                     self.anchor = Anchor::Top(top);
-                    let mut part = self.note_part(id, page);
                     part.end = self.parts[0].end;
                     if self.parts[0] != part {
                         self.parts = vec![part];

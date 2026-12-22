@@ -1,3 +1,5 @@
+use std::path::PathBuf;
+
 use super::*;
 use gpui::size;
 use proptest::prelude::*;
@@ -25,8 +27,8 @@ pub fn made(pages: usize, text: &str) -> Vec<u8> {
 }
 
 fn open(pages: usize) -> Open {
-    let file = PdfFile::open(made(pages, "Total 42")).unwrap();
-    Open::new(file, PathBuf::from("C:\\a\\b.pdf"), 1)
+    let file = PdfFile::open(made(pages, "Total 42"), "").unwrap();
+    Open::new(file, 1)
 }
 
 fn area(width: f32, height: f32) -> Bounds<Pixels> {
@@ -35,10 +37,11 @@ fn area(width: f32, height: f32) -> Bounds<Pixels> {
 
 #[test]
 fn zooming_keeps_what_is_under_the_mouse() {
-    let area = area(500.0, 400.0);
+    // Narrower than the page, which would else be centred.
+    let area = area(250.0, 400.0);
     let mut open = open(20);
     open.y = 3000.0;
-    let mouse = point(px(250.0), px(300.0));
+    let mouse = point(px(130.0), px(300.0));
     let before = open.spot(&area, mouse);
     for zoom in [1.3, 4.0, 2.0] {
         open.zoom = zoom;
@@ -150,7 +153,7 @@ proptest! {
             bytes[at] = byte;
         }
         bytes.truncate(cut.index(bytes.len()).max(200));
-        if let Ok(file) = PdfFile::open(bytes) {
+        if let Ok(file) = PdfFile::open(bytes, "") {
             let mut drawer = Drawer::new(file.document.clone());
             for page in 0..file.pages.len().min(4) {
                 let words = read_words(&file, page);
@@ -179,7 +182,7 @@ fn compare_with_windows() {
         }
         let name = path.file_stem().unwrap().to_string_lossy().into_owned();
         let start = Instant::now();
-        let file = PdfFile::open(std::fs::read(&path).unwrap()).unwrap();
+        let file = PdfFile::open(std::fs::read(&path).unwrap(), "").unwrap();
         println!(
             "{name}: opened in {:.0} ms, {} pages, {} entries in the outline",
             ms(start),
@@ -189,7 +192,14 @@ fn compare_with_windows() {
         let mut drawer = Drawer::new(file.document.clone());
         for page in 0..file.pages.len().min(4) {
             let place = file.pages[page];
-            let grid = Grid::new(place.width, place.height, 1.0);
+            let bmp = folder.join(format!("{name}-{}.bmp", page + 1));
+            let theirs = std::fs::read(bmp).ok();
+            // Windows draws larger on a dense screen.
+            let wide = theirs
+                .as_ref()
+                .map(|bmp| i32::from_le_bytes(bmp[18..22].try_into().unwrap()));
+            let scale = wide.map_or(1.0, |wide| wide as f32 / place.width);
+            let grid = Grid::new(place.width, place.height, scale);
             let start = Instant::now();
             let whole = Area {
                 left: 0,
@@ -197,20 +207,19 @@ fn compare_with_windows() {
                 width: grid.width,
                 height: grid.height,
             };
-            let drawn = drawer.draw(page, 1.0, whole).unwrap();
+            let drawn = drawer.draw(page, scale, whole).unwrap();
             let time = ms(start);
             let start = Instant::now();
             let words = read_words(&file, page);
             let read = ms(start);
             // BGRA from the top.
             let ours = drawn.image.as_bytes(0).unwrap();
-            let bmp = folder.join(format!("{name}-{}.bmp", page + 1));
-            let far = std::fs::read(bmp).map(|theirs| far(ours, &theirs, &grid));
+            let far = theirs.map(|theirs| far(ours, &theirs, &grid));
             println!(
                 "  page {}: drawn in {time:.0} ms, {} bytes of text in {read:.1} ms, {:.2?} % of blocks differ",
                 page + 1,
                 words.text.len(),
-                far.ok(),
+                far,
             );
             let mut out = b"BM".to_vec();
             let size = ours.len() as u32 + 54;

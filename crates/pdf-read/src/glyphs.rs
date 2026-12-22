@@ -65,6 +65,8 @@ pub struct Type3 {
 
 pub struct DrawFont {
     pub codes: Font,
+    /// What the font is called and how it looks.
+    pub look: Arc<FontRequest>,
     /// The stand-in to ask for, when the font is not embedded.
     pub request: Option<FontRequest>,
     pub type3: Option<Type3>,
@@ -166,8 +168,10 @@ impl DrawFont {
         let get = |dict: &Dict, key: &str| document.lookup(dict, key).unwrap_or(Object::Null);
         let codes = Font::load(document, dict, budget);
         let subtype = get(dict, "Subtype");
+        let look = request(&codes.name, None, 0, 400.0);
         let mut font = Self {
             codes,
+            look: Arc::new(look),
             request: None,
             type3: None,
             program: Program::None,
@@ -192,6 +196,10 @@ impl DrawFont {
             _ => Dict::default(),
         };
         let flags = get(&descriptor, "Flags").as_int().unwrap_or(0);
+        let family = get(&descriptor, "FontFamily");
+        let weight = get(&descriptor, "FontWeight").as_number().unwrap_or(400.0);
+        let request = request(&font.codes.name, family.as_string(), flags, weight);
+        font.look = Arc::new(request.clone());
 
         let mut decode = |object: Object| -> Option<Vec<u8>> {
             let limit = (*budget).min(MAX_FONT);
@@ -216,9 +224,6 @@ impl DrawFont {
             font.program = program;
             return font;
         }
-        let family = get(&descriptor, "FontFamily");
-        let weight = get(&descriptor, "FontWeight").as_number().unwrap_or(400.0);
-        let request = request(&font.codes.name, family.as_string(), flags, weight);
         if let Some(file) = source.and_then(|source| source(&request)) {
             font.program = Program::Substitute(file);
         }

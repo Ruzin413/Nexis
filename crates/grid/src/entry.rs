@@ -211,7 +211,7 @@ pub fn edit_text(cell: Option<&Cell>, number_format: &str, date1904: bool) -> St
     }
 }
 
-fn number_edit_text(n: f64, code: &str, date1904: bool) -> String {
+pub(crate) fn number_edit_text(n: f64, code: &str, date1904: bool) -> String {
     if !is_general(code) {
         match format::kind(code) {
             format::Kind::Date { time, date } if n >= 0.0 => {

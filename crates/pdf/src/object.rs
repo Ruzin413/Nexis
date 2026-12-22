@@ -79,32 +79,52 @@ pub fn write_object(object: &Object, out: &mut Vec<u8>) -> Result<(), Error> {
         }
         Object::Dict(entries) => write_dict(entries, out)?,
         Object::Stream(stream) => {
-            let encoded = stream.dict.iter().any(|(key, _)| key == "Filter");
-            let compressed = if encoded {
-                stream.data.clone()
-            } else {
-                miniz_oxide::deflate::compress_to_vec_zlib(&stream.data, 6)
-            };
-            out.extend_from_slice(b"<< /Length ");
-            out.extend_from_slice(compressed.len().to_string().as_bytes());
-            if !encoded {
-                out.extend_from_slice(b" /Filter /FlateDecode");
-            }
-            for (key, value) in &stream.dict {
-                out.push(b' ');
-                write_name(key, out);
-                out.push(b' ');
-                write_object(value, out)?;
-            }
-            out.extend_from_slice(b" >>\nstream\n");
-            out.extend_from_slice(&compressed);
-            out.extend_from_slice(b"\nendstream");
+            let (data, is_flate) = pack(stream, 6);
+            write_stream(&stream.dict, &data, is_flate, out)?;
         }
         Object::Reference(number) => {
             out.extend_from_slice(number.to_string().as_bytes());
             out.extend_from_slice(b" 0 R");
         }
     }
+    Ok(())
+}
+
+/// The data of a stream, compressed unless it has a filter already or is
+/// metadata, which programs look for without reading the file, and whether it
+/// was compressed here.
+pub(crate) fn pack(stream: &Stream, level: u8) -> (Vec<u8>, bool) {
+    let metadata = Object::Name("Metadata".to_string());
+    let stays =
+        |(key, value): &(String, Object)| key == "Filter" || key == "Type" && *value == metadata;
+    if stream.dict.iter().any(stays) {
+        (stream.data.clone(), false)
+    } else {
+        let data = miniz_oxide::deflate::compress_to_vec_zlib(&stream.data, level);
+        (data, true)
+    }
+}
+
+pub(crate) fn write_stream(
+    dict: &[(String, Object)],
+    data: &[u8],
+    is_flate: bool,
+    out: &mut Vec<u8>,
+) -> Result<(), Error> {
+    out.extend_from_slice(b"<< /Length ");
+    out.extend_from_slice(data.len().to_string().as_bytes());
+    if is_flate {
+        out.extend_from_slice(b" /Filter /FlateDecode");
+    }
+    for (key, value) in dict {
+        out.push(b' ');
+        write_name(key, out);
+        out.push(b' ');
+        write_object(value, out)?;
+    }
+    out.extend_from_slice(b" >>\nstream\n");
+    out.extend_from_slice(data);
+    out.extend_from_slice(b"\nendstream");
     Ok(())
 }
 

@@ -1,0 +1,6038 @@
+# Pivot tables made by real Excel from pivot-source.tsv: what was asked for, the
+# range without and with filters, then every cell: address, value, number format, indent.
+# one	rows=Region	values=Sum:Amount
+range	B6:C12	B6:C12
+B6	s:Row Labels
+C6	s:Sum of Amount
+B7	s:East
+C7	n:7009.4599999999991
+B8	s:North
+C8	n:6372.3600000000006
+B9	s:South
+C9	n:6957.670000000001
+B10	s:West
+C10	n:6877.99
+B11	s:(blank)
+C11	n:877.41
+B12	s:Grand Total
+C12	n:28094.890000000003
+# two	rows=Region,Product	values=Sum:Amount
+range	B6:C34	B6:C34
+B6	s:Row Labels
+C6	s:Sum of Amount
+B7	s:East
+C7	n:7009.4599999999991
+B8	s:10		1
+C8	n:2505.73
+B9	s:apple		1
+C9	n:607.84999999999991
+B10	s:Coffee		1
+C10	n:1235.98
+B11	s:Tea		1
+C11	n:1469.17
+B12	s:Ünit		1
+C12	n:1190.73
+B13	s:North
+C13	n:6372.3600000000006
+B14	s:10		1
+C14	n:1596.56
+B15	s:apple		1
+C15	n:1752.2400000000002
+B16	s:Coffee		1
+C16	n:2243.51
+B17	s:चिया		1
+C17	n:780.05
+B18	s:South
+C18	n:6957.670000000001
+B19	s:10		1
+C19	n:1705.21
+B20	s:apple		1
+C20	n:1731.06
+B21	s:Coffee		1
+C21	n:197.34
+B22	s:Tea		1
+C22	n:1425.91
+B23	s:Ünit		1
+C23	n:414.56
+B24	s:चिया		1
+C24	n:1483.59
+B25	s:West
+C25	n:6877.99
+B26	s:10		1
+C26	n:1434.73
+B27	s:apple		1
+C27	n:973.23000000000013
+B28	s:Coffee		1
+C28	n:1619.3
+B29	s:Tea		1
+C29	n:1779.09
+B30	s:Ünit		1
+C30	n:36.44
+B31	s:चिया		1
+C31	n:1035.1999999999998
+B32	s:(blank)
+C32	n:877.41
+B33	s:चिया		1
+C33	n:877.41
+B34	s:Grand Total
+C34	n:28094.89
+# cross	rows=Region	cols=Product	values=Sum:Amount
+range	B6:I13	B6:I13
+B6	s:Sum of Amount
+C6	s:Column Labels
+B7	s:Row Labels
+C7	s:10
+D7	s:apple
+E7	s:Coffee
+F7	s:Tea
+G7	s:Ünit
+H7	s:चिया
+I7	s:Grand Total
+B8	s:East
+C8	n:2505.73
+D8	n:607.84999999999991
+E8	n:1235.98
+F8	n:1469.17
+G8	n:1190.73
+I8	n:7009.4599999999991
+B9	s:North
+C9	n:1596.56
+D9	n:1752.2400000000002
+E9	n:2243.51
+H9	n:780.05
+I9	n:6372.3600000000006
+B10	s:South
+C10	n:1705.21
+D10	n:1731.06
+E10	n:197.34
+F10	n:1425.91
+G10	n:414.56
+H10	n:1483.59
+I10	n:6957.670000000001
+B11	s:West
+C11	n:1434.73
+D11	n:973.23000000000013
+E11	n:1619.3
+F11	n:1779.09
+G11	n:36.44
+H11	n:1035.1999999999998
+I11	n:6877.99
+B12	s:(blank)
+H12	n:877.41
+I12	n:877.41
+B13	s:Grand Total
+C13	n:7242.23
+D13	n:5064.38
+E13	n:5296.13
+F13	n:4674.17
+G13	n:1641.73
+H13	n:4176.25
+I13	n:28094.890000000003
+# years	rows=Region,Product	cols=Years	values=Sum:Amount,Count:Amount	opts=mqy:Date
+range	B6:J36	B6:J36
+C6	s:Column Labels
+C7	s:2024
+E7	s:2025
+G7	s:2026
+I7	s:Total Sum of Amount
+J7	s:Total Count of Amount
+B8	s:Row Labels
+C8	s:Sum of Amount
+D8	s:Count of Amount
+E8	s:Sum of Amount
+F8	s:Count of Amount
+G8	s:Sum of Amount
+H8	s:Count of Amount
+B9	s:East
+C9	n:3171.63
+D9	n:8
+E9	n:1853.37
+F9	n:4
+G9	n:1984.46
+H9	n:3
+I9	n:7009.4599999999991
+J9	n:15
+B10	s:10		1
+C10	n:1333.14
+D10	n:3
+E10	n:1172.59
+F10	n:2
+I10	n:2505.73
+J10	n:5
+B11	s:apple		1
+C11	n:92.56
+D11	n:1
+G11	n:515.29
+H11	n:1
+I11	n:607.84999999999991
+J11	n:2
+B12	s:Coffee		1
+C12	n:1065.46
+D12	n:3
+E12	n:170.52
+F12	n:1
+I12	n:1235.98
+J12	n:4
+B13	s:Tea		1
+G13	n:1469.17
+H13	n:2
+I13	n:1469.17
+J13	n:2
+B14	s:Ünit		1
+C14	n:680.47
+D14	n:1
+E14	n:510.26
+F14	n:1
+I14	n:1190.73
+J14	n:2
+B15	s:North
+C15	n:2613.53
+D15	n:5
+E15	n:2300.46
+F15	n:4
+G15	n:1458.37
+H15	n:2
+I15	n:6372.3600000000006
+J15	n:11
+B16	s:10		1
+C16	n:1423.76
+D16	n:3
+E16	n:172.8
+F16	n:1
+I16	n:1596.56
+J16	n:4
+B17	s:apple		1
+C17	n:478.93
+D17	n:1
+E17	n:594.99
+F17	n:1
+G17	n:678.32
+H17	n:1
+I17	n:1752.2400000000002
+J17	n:3
+B18	s:Coffee		1
+C18	n:710.84
+D18	n:1
+E18	n:1532.67
+F18	n:2
+I18	n:2243.51
+J18	n:3
+B19	s:चिया		1
+G19	n:780.05
+H19	n:1
+I19	n:780.05
+J19	n:1
+B20	s:South
+C20	n:4584.9100000000008
+D20	n:9
+E20	n:2069.31
+F20	n:6
+G20	n:303.45
+H20	n:1
+I20	n:6957.670000000001
+J20	n:16
+B21	s:10		1
+C21	n:1705.21
+D21	n:3
+I21	n:1705.21
+J21	n:3
+B22	s:apple		1
+C22	n:1512.01
+D22	n:2
+E22	n:219.05
+F22	n:1
+I22	n:1731.06
+J22	n:3
+B23	s:Coffee		1
+C23	n:197.34
+D23	n:1
+I23	n:197.34
+J23	n:1
+B24	s:Tea		1
+C24	n:163.26
+D24	n:1
+E24	n:1262.65
+F24	n:3
+I24	n:1425.91
+J24	n:4
+B25	s:Ünit		1
+C25	n:205.35
+D25	n:1
+E25	n:209.21
+F25	n:1
+I25	n:414.56
+J25	n:2
+B26	s:चिया		1
+C26	n:801.74
+D26	n:1
+E26	n:378.4
+F26	n:1
+G26	n:303.45
+H26	n:1
+I26	n:1483.59
+J26	n:3
+B27	s:West
+C27	n:3310.8599999999997
+D27	n:6
+E27	n:1963.1000000000001
+F27	n:7
+G27	n:1604.03
+H27	n:3
+I27	n:6877.99
+J27	n:16
+B28	s:10		1
+E28	n:477.59
+F28	n:1
+G28	n:957.14
+H28	n:2
+I28	n:1434.73
+J28	n:3
+B29	s:apple		1
+C29	n:484.98
+D29	n:1
+E29	n:488.25
+F29	n:3
+I29	n:973.23000000000013
+J29	n:4
+B30	s:Coffee		1
+C30	n:864.13
+D30	n:1
+E30	n:108.28
+F30	n:1
+G30	n:646.89
+H30	n:1
+I30	n:1619.3
+J30	n:3
+B31	s:Tea		1
+C31	n:926.55
+D31	n:2
+E31	n:852.54
+F31	n:1
+I31	n:1779.09
+J31	n:3
+B32	s:Ünit		1
+E32	n:36.44
+F32	n:1
+I32	n:36.44
+J32	n:1
+B33	s:चिया		1
+C33	n:1035.1999999999998
+D33	n:2
+I33	n:1035.1999999999998
+J33	n:2
+B34	s:(blank)
+G34	n:877.41
+H34	n:1
+I34	n:877.41
+J34	n:1
+B35	s:चिया		1
+G35	n:877.41
+H35	n:1
+I35	n:877.41
+J35	n:1
+B36	s:Grand Total
+C36	n:13680.930000000002
+D36	n:28
+E36	n:8186.2399999999989
+F36	n:21
+G36	n:6227.72
+H36	n:10
+I36	n:28094.89
+J36	n:59
+# tabular	rows=Region,Product	cols=Years	values=Sum:Amount,Count:Amount	opts=mqy:Date,tabular
+range	B6:K36	B6:K36
+D6	s:Years (Date)
+E6	s:Values
+D7	s:2024
+F7	s:2025
+H7	s:2026
+J7	s:Total Sum of Amount
+K7	s:Total Count of Amount
+B8	s:Region
+C8	s:Product
+D8	s:Sum of Amount
+E8	s:Count of Amount
+F8	s:Sum of Amount
+G8	s:Count of Amount
+H8	s:Sum of Amount
+I8	s:Count of Amount
+B9	s:East
+C9	s:10
+D9	n:1333.14
+E9	n:3
+F9	n:1172.59
+G9	n:2
+J9	n:2505.73
+K9	n:5
+C10	s:apple
+D10	n:92.56
+E10	n:1
+H10	n:515.29
+I10	n:1
+J10	n:607.84999999999991
+K10	n:2
+C11	s:Coffee
+D11	n:1065.46
+E11	n:3
+F11	n:170.52
+G11	n:1
+J11	n:1235.98
+K11	n:4
+C12	s:Tea
+H12	n:1469.17
+I12	n:2
+J12	n:1469.17
+K12	n:2
+C13	s:Ünit
+D13	n:680.47
+E13	n:1
+F13	n:510.26
+G13	n:1
+J13	n:1190.73
+K13	n:2
+B14	s:East Total
+D14	n:3171.63
+E14	n:8
+F14	n:1853.37
+G14	n:4
+H14	n:1984.46
+I14	n:3
+J14	n:7009.4599999999991
+K14	n:15
+B15	s:North
+C15	s:10
+D15	n:1423.76
+E15	n:3
+F15	n:172.8
+G15	n:1
+J15	n:1596.56
+K15	n:4
+C16	s:apple
+D16	n:478.93
+E16	n:1
+F16	n:594.99
+G16	n:1
+H16	n:678.32
+I16	n:1
+J16	n:1752.2400000000002
+K16	n:3
+C17	s:Coffee
+D17	n:710.84
+E17	n:1
+F17	n:1532.67
+G17	n:2
+J17	n:2243.51
+K17	n:3
+C18	s:चिया
+H18	n:780.05
+I18	n:1
+J18	n:780.05
+K18	n:1
+B19	s:North Total
+D19	n:2613.53
+E19	n:5
+F19	n:2300.46
+G19	n:4
+H19	n:1458.37
+I19	n:2
+J19	n:6372.3600000000006
+K19	n:11
+B20	s:South
+C20	s:10
+D20	n:1705.21
+E20	n:3
+J20	n:1705.21
+K20	n:3
+C21	s:apple
+D21	n:1512.01
+E21	n:2
+F21	n:219.05
+G21	n:1
+J21	n:1731.06
+K21	n:3
+C22	s:Coffee
+D22	n:197.34
+E22	n:1
+J22	n:197.34
+K22	n:1
+C23	s:Tea
+D23	n:163.26
+E23	n:1
+F23	n:1262.65
+G23	n:3
+J23	n:1425.91
+K23	n:4
+C24	s:Ünit
+D24	n:205.35
+E24	n:1
+F24	n:209.21
+G24	n:1
+J24	n:414.56
+K24	n:2
+C25	s:चिया
+D25	n:801.74
+E25	n:1
+F25	n:378.4
+G25	n:1
+H25	n:303.45
+I25	n:1
+J25	n:1483.59
+K25	n:3
+B26	s:South Total
+D26	n:4584.9100000000008
+E26	n:9
+F26	n:2069.31
+G26	n:6
+H26	n:303.45
+I26	n:1
+J26	n:6957.670000000001
+K26	n:16
+B27	s:West
+C27	s:10
+F27	n:477.59
+G27	n:1
+H27	n:957.14
+I27	n:2
+J27	n:1434.73
+K27	n:3
+C28	s:apple
+D28	n:484.98
+E28	n:1
+F28	n:488.25
+G28	n:3
+J28	n:973.23000000000013
+K28	n:4
+C29	s:Coffee
+D29	n:864.13
+E29	n:1
+F29	n:108.28
+G29	n:1
+H29	n:646.89
+I29	n:1
+J29	n:1619.3
+K29	n:3
+C30	s:Tea
+D30	n:926.55
+E30	n:2
+F30	n:852.54
+G30	n:1
+J30	n:1779.09
+K30	n:3
+C31	s:Ünit
+F31	n:36.44
+G31	n:1
+J31	n:36.44
+K31	n:1
+C32	s:चिया
+D32	n:1035.1999999999998
+E32	n:2
+J32	n:1035.1999999999998
+K32	n:2
+B33	s:West Total
+D33	n:3310.8599999999997
+E33	n:6
+F33	n:1963.1000000000001
+G33	n:7
+H33	n:1604.03
+I33	n:3
+J33	n:6877.99
+K33	n:16
+B34	s:(blank)
+C34	s:चिया
+H34	n:877.41
+I34	n:1
+J34	n:877.41
+K34	n:1
+B35	s:(blank) Total
+H35	n:877.41
+I35	n:1
+J35	n:877.41
+K35	n:1
+B36	s:Grand Total
+D36	n:13680.930000000002
+E36	n:28
+F36	n:8186.2399999999989
+G36	n:21
+H36	n:6227.72
+I36	n:10
+J36	n:28094.89
+K36	n:59
+# outline	rows=Region,Product	cols=Years	values=Sum:Amount,Count:Amount	opts=mqy:Date,outline
+range	B6:K36	B6:K36
+D6	s:Years (Date)
+E6	s:Values
+D7	s:2024
+F7	s:2025
+H7	s:2026
+J7	s:Total Sum of Amount
+K7	s:Total Count of Amount
+B8	s:Region
+C8	s:Product
+D8	s:Sum of Amount
+E8	s:Count of Amount
+F8	s:Sum of Amount
+G8	s:Count of Amount
+H8	s:Sum of Amount
+I8	s:Count of Amount
+B9	s:East
+D9	n:3171.63
+E9	n:8
+F9	n:1853.37
+G9	n:4
+H9	n:1984.46
+I9	n:3
+J9	n:7009.4599999999991
+K9	n:15
+C10	s:10
+D10	n:1333.14
+E10	n:3
+F10	n:1172.59
+G10	n:2
+J10	n:2505.73
+K10	n:5
+C11	s:apple
+D11	n:92.56
+E11	n:1
+H11	n:515.29
+I11	n:1
+J11	n:607.84999999999991
+K11	n:2
+C12	s:Coffee
+D12	n:1065.46
+E12	n:3
+F12	n:170.52
+G12	n:1
+J12	n:1235.98
+K12	n:4
+C13	s:Tea
+H13	n:1469.17
+I13	n:2
+J13	n:1469.17
+K13	n:2
+C14	s:Ünit
+D14	n:680.47
+E14	n:1
+F14	n:510.26
+G14	n:1
+J14	n:1190.73
+K14	n:2
+B15	s:North
+D15	n:2613.53
+E15	n:5
+F15	n:2300.46
+G15	n:4
+H15	n:1458.37
+I15	n:2
+J15	n:6372.3600000000006
+K15	n:11
+C16	s:10
+D16	n:1423.76
+E16	n:3
+F16	n:172.8
+G16	n:1
+J16	n:1596.56
+K16	n:4
+C17	s:apple
+D17	n:478.93
+E17	n:1
+F17	n:594.99
+G17	n:1
+H17	n:678.32
+I17	n:1
+J17	n:1752.2400000000002
+K17	n:3
+C18	s:Coffee
+D18	n:710.84
+E18	n:1
+F18	n:1532.67
+G18	n:2
+J18	n:2243.51
+K18	n:3
+C19	s:चिया
+H19	n:780.05
+I19	n:1
+J19	n:780.05
+K19	n:1
+B20	s:South
+D20	n:4584.9100000000008
+E20	n:9
+F20	n:2069.31
+G20	n:6
+H20	n:303.45
+I20	n:1
+J20	n:6957.670000000001
+K20	n:16
+C21	s:10
+D21	n:1705.21
+E21	n:3
+J21	n:1705.21
+K21	n:3
+C22	s:apple
+D22	n:1512.01
+E22	n:2
+F22	n:219.05
+G22	n:1
+J22	n:1731.06
+K22	n:3
+C23	s:Coffee
+D23	n:197.34
+E23	n:1
+J23	n:197.34
+K23	n:1
+C24	s:Tea
+D24	n:163.26
+E24	n:1
+F24	n:1262.65
+G24	n:3
+J24	n:1425.91
+K24	n:4
+C25	s:Ünit
+D25	n:205.35
+E25	n:1
+F25	n:209.21
+G25	n:1
+J25	n:414.56
+K25	n:2
+C26	s:चिया
+D26	n:801.74
+E26	n:1
+F26	n:378.4
+G26	n:1
+H26	n:303.45
+I26	n:1
+J26	n:1483.59
+K26	n:3
+B27	s:West
+D27	n:3310.8599999999997
+E27	n:6
+F27	n:1963.1000000000001
+G27	n:7
+H27	n:1604.03
+I27	n:3
+J27	n:6877.99
+K27	n:16
+C28	s:10
+F28	n:477.59
+G28	n:1
+H28	n:957.14
+I28	n:2
+J28	n:1434.73
+K28	n:3
+C29	s:apple
+D29	n:484.98
+E29	n:1
+F29	n:488.25
+G29	n:3
+J29	n:973.23000000000013
+K29	n:4
+C30	s:Coffee
+D30	n:864.13
+E30	n:1
+F30	n:108.28
+G30	n:1
+H30	n:646.89
+I30	n:1
+J30	n:1619.3
+K30	n:3
+C31	s:Tea
+D31	n:926.55
+E31	n:2
+F31	n:852.54
+G31	n:1
+J31	n:1779.09
+K31	n:3
+C32	s:Ünit
+F32	n:36.44
+G32	n:1
+J32	n:36.44
+K32	n:1
+C33	s:चिया
+D33	n:1035.1999999999998
+E33	n:2
+J33	n:1035.1999999999998
+K33	n:2
+B34	s:(blank)
+H34	n:877.41
+I34	n:1
+J34	n:877.41
+K34	n:1
+C35	s:चिया
+H35	n:877.41
+I35	n:1
+J35	n:877.41
+K35	n:1
+B36	s:Grand Total
+D36	n:13680.930000000002
+E36	n:28
+F36	n:8186.2399999999989
+G36	n:21
+H36	n:6227.72
+I36	n:10
+J36	n:28094.89
+K36	n:59
+# dates	rows=Years,Quarters,Date	values=Sum:Units	opts=mqy:Date
+range	B6:C78	B6:C78
+B6	s:Row Labels
+C6	s:Sum of Units
+B7	s:2024
+C7	n:270
+B8	s:Qtr1		1
+C8	n:44
+B9	n:45356	yyyy-mm-dd	2
+C9	n:18
+B10	n:45364	yyyy-mm-dd	2
+C10	n:6
+B11	n:45371	yyyy-mm-dd	2
+C11	n:1
+B12	n:45375	yyyy-mm-dd	2
+C12	n:6
+B13	n:45378	yyyy-mm-dd	2
+C13	n:13
+B14	s:Qtr2		1
+C14	n:89
+B15	n:45390	yyyy-mm-dd	2
+C15	n:14
+B16	n:45415	yyyy-mm-dd	2
+C16	n:7
+B17	n:45426	yyyy-mm-dd	2
+C17	n:14
+B18	n:45436	yyyy-mm-dd	2
+C18	n:0
+B19	n:45439	yyyy-mm-dd	2
+C19	n:11
+B20	n:45444	yyyy-mm-dd	2
+C20	n:19
+B21	n:45448	yyyy-mm-dd	2
+C21	n:2
+B22	n:45457	yyyy-mm-dd	2
+C22	n:4
+B23	n:45464	yyyy-mm-dd	2
+C23	n:2
+B24	n:45470	yyyy-mm-dd	2
+C24	n:16
+B25	s:Qtr3		1
+C25	n:78
+B26	n:45482	yyyy-mm-dd	2
+C26	n:19
+B27	n:45496	yyyy-mm-dd	2
+C27	n:4
+B28	n:45499	yyyy-mm-dd	2
+C28	n:10
+B29	n:45501	yyyy-mm-dd	2
+C29	n:12
+B30	n:45507	yyyy-mm-dd	2
+C30	n:2
+B31	n:45523	yyyy-mm-dd	2
+C31	n:18
+B32	n:45550	yyyy-mm-dd	2
+C32	n:12
+B33	n:45561	yyyy-mm-dd	2
+C33	n:1
+B34	s:Qtr4		1
+C34	n:59
+B35	n:45577	yyyy-mm-dd	2
+C35	n:16
+B36	n:45578	yyyy-mm-dd	2
+C36	n:5
+B37	n:45609	yyyy-mm-dd	2
+C37	n:17
+B38	n:45610	yyyy-mm-dd	2
+C38	n:12
+B39	n:45657	yyyy-mm-dd	2
+C39	n:9
+B40	s:2025
+C40	n:216
+B41	s:Qtr1		1
+C41	n:86
+B42	n:45658	yyyy-mm-dd	2
+C42	n:8
+B43	n:45659	yyyy-mm-dd	2
+C43	n:15
+B44	n:45683	yyyy-mm-dd	2
+C44	n:2
+B45	n:45685	yyyy-mm-dd	2
+C45	n:32
+B46	n:45689	yyyy-mm-dd	2
+C46	n:7
+B47	n:45704	yyyy-mm-dd	2
+C47	n:4
+B48	n:45722	yyyy-mm-dd	2
+C48	n:18
+B49	s:Qtr2		1
+C49	n:55
+B50	n:45759	yyyy-mm-dd	2
+C50	n:3
+B51	n:45760	yyyy-mm-dd	2
+C51	n:16
+B52	n:45763	yyyy-mm-dd	2
+C52	n:14
+B53	n:45789	yyyy-mm-dd	2
+C53	n:19
+B54	n:45826	yyyy-mm-dd	2
+C54	n:3
+B55	s:Qtr3		1
+C55	n:36
+B56	n:45841	yyyy-mm-dd	2
+C56	n:11
+B57	n:45857	yyyy-mm-dd	2
+C57	n:10
+B58	n:45891	yyyy-mm-dd	2
+C58	n:7
+B59	n:45913	yyyy-mm-dd	2
+C59	n:1
+B60	n:45929	yyyy-mm-dd	2
+C60	n:7
+B61	s:Qtr4		1
+C61	n:39
+B62	n:45931	yyyy-mm-dd	2
+C62	n:17
+B63	n:45932	yyyy-mm-dd	2
+B64	n:45945	yyyy-mm-dd	2
+C64	n:3
+B65	n:45997	yyyy-mm-dd	2
+C65	n:19
+B66	s:2026
+C66	n:117
+B67	s:Qtr1		1
+C67	n:99
+B68	n:46044	yyyy-mm-dd	2
+C68	n:18
+B69	n:46049	yyyy-mm-dd	2
+C69	n:13
+B70	n:46065	yyyy-mm-dd	2
+C70	n:10
+B71	n:46075	yyyy-mm-dd	2
+C71	n:13
+B72	n:46100	yyyy-mm-dd	2
+C72	n:9
+B73	n:46109	yyyy-mm-dd	2
+C73	n:36
+B74	s:Qtr2		1
+C74	n:18
+B75	n:46134	yyyy-mm-dd	2
+C75	n:12
+B76	n:46198	yyyy-mm-dd	2
+C76	n:5
+B77	n:46200	yyyy-mm-dd	2
+C77	n:1
+B78	s:Grand Total
+C78	n:603
+# plaindates	rows=Date	values=Sum:Units
+range	B6:C65	B6:C65
+B6	s:Row Labels
+C6	s:Sum of Units
+B7	n:45356	yyyy-mm-dd
+C7	n:18
+B8	n:45364	yyyy-mm-dd
+C8	n:6
+B9	n:45371	yyyy-mm-dd
+C9	n:1
+B10	n:45375	yyyy-mm-dd
+C10	n:6
+B11	n:45378	yyyy-mm-dd
+C11	n:13
+B12	n:45390	yyyy-mm-dd
+C12	n:14
+B13	n:45415	yyyy-mm-dd
+C13	n:7
+B14	n:45426	yyyy-mm-dd
+C14	n:14
+B15	n:45436	yyyy-mm-dd
+C15	n:0
+B16	n:45439	yyyy-mm-dd
+C16	n:11
+B17	n:45444	yyyy-mm-dd
+C17	n:19
+B18	n:45448	yyyy-mm-dd
+C18	n:2
+B19	n:45457	yyyy-mm-dd
+C19	n:4
+B20	n:45464	yyyy-mm-dd
+C20	n:2
+B21	n:45470	yyyy-mm-dd
+C21	n:16
+B22	n:45482	yyyy-mm-dd
+C22	n:19
+B23	n:45496	yyyy-mm-dd
+C23	n:4
+B24	n:45499	yyyy-mm-dd
+C24	n:10
+B25	n:45501	yyyy-mm-dd
+C25	n:12
+B26	n:45507	yyyy-mm-dd
+C26	n:2
+B27	n:45523	yyyy-mm-dd
+C27	n:18
+B28	n:45550	yyyy-mm-dd
+C28	n:12
+B29	n:45561	yyyy-mm-dd
+C29	n:1
+B30	n:45577	yyyy-mm-dd
+C30	n:16
+B31	n:45578	yyyy-mm-dd
+C31	n:5
+B32	n:45609	yyyy-mm-dd
+C32	n:17
+B33	n:45610	yyyy-mm-dd
+C33	n:12
+B34	n:45657	yyyy-mm-dd
+C34	n:9
+B35	n:45658	yyyy-mm-dd
+C35	n:8
+B36	n:45659	yyyy-mm-dd
+C36	n:15
+B37	n:45683	yyyy-mm-dd
+C37	n:2
+B38	n:45685	yyyy-mm-dd
+C38	n:32
+B39	n:45689	yyyy-mm-dd
+C39	n:7
+B40	n:45704	yyyy-mm-dd
+C40	n:4
+B41	n:45722	yyyy-mm-dd
+C41	n:18
+B42	n:45759	yyyy-mm-dd
+C42	n:3
+B43	n:45760	yyyy-mm-dd
+C43	n:16
+B44	n:45763	yyyy-mm-dd
+C44	n:14
+B45	n:45789	yyyy-mm-dd
+C45	n:19
+B46	n:45826	yyyy-mm-dd
+C46	n:3
+B47	n:45841	yyyy-mm-dd
+C47	n:11
+B48	n:45857	yyyy-mm-dd
+C48	n:10
+B49	n:45891	yyyy-mm-dd
+C49	n:7
+B50	n:45913	yyyy-mm-dd
+C50	n:1
+B51	n:45929	yyyy-mm-dd
+C51	n:7
+B52	n:45931	yyyy-mm-dd
+C52	n:17
+B53	n:45932	yyyy-mm-dd
+B54	n:45945	yyyy-mm-dd
+C54	n:3
+B55	n:45997	yyyy-mm-dd
+C55	n:19
+B56	n:46044	yyyy-mm-dd
+C56	n:18
+B57	n:46049	yyyy-mm-dd
+C57	n:13
+B58	n:46065	yyyy-mm-dd
+C58	n:10
+B59	n:46075	yyyy-mm-dd
+C59	n:13
+B60	n:46100	yyyy-mm-dd
+C60	n:9
+B61	n:46109	yyyy-mm-dd
+C61	n:36
+B62	n:46134	yyyy-mm-dd
+C62	n:12
+B63	n:46198	yyyy-mm-dd
+C63	n:5
+B64	n:46200	yyyy-mm-dd
+C64	n:1
+B65	s:Grand Total
+C65	n:603
+# steps	rows=Code	cols=Region	values=Average:Amount	opts=steps:Code:::10
+range	B6:H13	B6:H13
+B6	s:Average of Amount
+C6	s:Column Labels
+B7	s:Row Labels
+C7	s:East
+D7	s:North
+E7	s:South
+F7	s:West
+G7	s:(blank)
+H7	s:Grand Total
+B8	s:0-9
+C8	n:520.93
+D8	n:352.3475
+E8	n:678.1025
+F8	n:616.36
+H8	n:540.98416666666662
+B9	s:10-19
+C9	n:425.73
+D9	n:694.14
+E9	n:270.97166666666664
+F9	n:721.32999999999993
+H9	n:439.028
+B10	s:20-29
+C10	n:410.476
+D10	n:636.655
+E10	n:525.71
+F10	n:380.795
+G10	n:877.41
+H10	n:501.34250000000003
+B11	s:30-39
+C11	n:750.43000000000006
+D11	n:745.44499999999994
+E11	n:312.85333333333335
+F11	n:313.85111111111109
+H11	n:422.18562500000007
+B12	s:40-49
+C12	n:403.32000000000005
+D12	n:810.49
+E12	n:629.45
+H12	n:561.645
+B13	s:Grand Total
+C13	n:467.29733333333326
+D13	n:579.3054545454545
+E13	n:434.85437500000006
+F13	n:429.874375
+G13	n:877.41
+H13	n:476.18457627118642
+# numbers	rows=Code	values=Sum:Units
+range	B6:C43	B6:C43
+B6	s:Row Labels
+C6	s:Sum of Units
+B7	n:0
+C7	n:2
+B8	n:1
+C8	n:7
+B9	n:3
+C9	n:37
+B10	n:4
+C10	n:6
+B11	n:5
+C11	n:12
+B12	n:6
+C12	n:1
+B13	n:7
+C13	n:18
+B14	n:9
+C14	n:13
+B15	n:10
+C15	n:10
+B16	n:11
+C16	n:11
+B17	n:12
+C17	n:4
+B18	n:13
+C18	n:2
+B19	n:14
+C19	n:19
+B20	n:15
+C20	n:42
+B21	n:16
+C21	n:9
+B22	n:17
+C22	n:14
+B23	n:18
+C23	n:6
+B24	n:19
+C24	n:16
+B25	n:21
+C25	n:30
+B26	n:22
+C26	n:30
+B27	n:23
+C27	n:28
+B28	n:25
+C28	n:52
+B29	n:26
+C29	n:24
+B30	n:28
+C30	n:3
+B31	n:30
+C31	n:14
+B32	n:31
+C32	n:12
+B33	n:32
+C33	n:23
+B34	n:33
+C34	n:19
+B35	n:34
+C35	n:9
+B36	n:35
+C36	n:12
+B37	n:36
+C37	n:18
+B38	n:37
+C38	n:17
+B39	n:38
+C39	n:15
+B40	n:39
+C40	n:18
+B41	n:40
+C41	n:13
+B42	n:41
+C42	n:37
+B43	s:Grand Total
+C43	n:603
+# onrows	rows=Region	cols=Product	values=Sum:Amount,Max:Units	opts=valuesonrows
+range	B6:I24	B6:I24
+C6	s:Column Labels
+B7	s:Row Labels
+C7	s:10
+D7	s:apple
+E7	s:Coffee
+F7	s:Tea
+G7	s:Ünit
+H7	s:चिया
+I7	s:Grand Total
+B8	s:East
+B9	s:Sum of Amount		1
+C9	n:2505.73
+D9	n:607.84999999999991
+E9	n:1235.98
+F9	n:1469.17
+G9	n:1190.73
+I9	n:7009.46
+B10	s:Max of Units		1
+C10	n:19
+D10	n:18
+E10	n:19
+F10	n:10
+G10	n:9
+I10	n:19
+B11	s:North
+B12	s:Sum of Amount		1
+C12	n:1596.56
+D12	n:1752.2400000000002
+E12	n:2243.51
+H12	n:780.05
+I12	n:6372.3600000000006
+B13	s:Max of Units		1
+C13	n:14
+D13	n:19
+E13	n:18
+H13	n:12
+I13	n:19
+B14	s:South
+B15	s:Sum of Amount		1
+C15	n:1705.21
+D15	n:1731.06
+E15	n:197.34
+F15	n:1425.91
+G15	n:414.56
+H15	n:1483.59
+I15	n:6957.670000000001
+B16	s:Max of Units		1
+C16	n:6
+D16	n:16
+E16	n:1
+F16	n:19
+G16	n:12
+H16	n:15
+I16	n:19
+B17	s:West
+B18	s:Sum of Amount		1
+C18	n:1434.73
+D18	n:973.23000000000013
+E18	n:1619.3
+F18	n:1779.09
+G18	n:36.44
+H18	n:1035.1999999999998
+I18	n:6877.99
+B19	s:Max of Units		1
+C19	n:7
+D19	n:18
+E19	n:17
+F19	n:11
+G19	n:18
+H19	n:17
+I19	n:18
+B20	s:(blank)
+B21	s:Sum of Amount		1
+H21	n:877.41
+I21	n:877.41
+B22	s:Max of Units		1
+H22	n:13
+I22	n:13
+B23	s:Total Sum of Amount
+C23	n:7242.2300000000005
+D23	n:5064.3799999999992
+E23	n:5296.13
+F23	n:4674.17
+G23	n:1641.73
+H23	n:4176.25
+I23	n:28094.890000000003
+B24	s:Total Max of Units
+C24	n:19
+D24	n:19
+E24	n:19
+F24	n:19
+G24	n:18
+H24	n:17
+I24	n:19
+# onrows2	rows=Region,Product	values=Sum:Amount,Min:Units	opts=valuesonrows
+range	B6:C89	B6:C89
+B6	s:Row Labels
+B7	s:East
+B8	s:10		1
+B9	s:Sum of Amount		2
+C9	n:2505.73
+B10	s:Min of Units		2
+C10	n:5
+B11	s:apple		1
+B12	s:Sum of Amount		2
+C12	n:607.84999999999991
+B13	s:Min of Units		2
+C13	n:14
+B14	s:Coffee		1
+B15	s:Sum of Amount		2
+C15	n:1235.98
+B16	s:Min of Units		2
+C16	n:10
+B17	s:Tea		1
+B18	s:Sum of Amount		2
+C18	n:1469.17
+B19	s:Min of Units		2
+C19	n:9
+B20	s:Ünit		1
+B21	s:Sum of Amount		2
+C21	n:1190.73
+B22	s:Min of Units		2
+C22	n:4
+B23	s:East Sum of Amount
+C23	n:7009.46
+B24	s:East Min of Units
+C24	n:4
+B25	s:North
+B26	s:10		1
+B27	s:Sum of Amount		2
+C27	n:1596.56
+B28	s:Min of Units		2
+C28	n:2
+B29	s:apple		1
+B30	s:Sum of Amount		2
+C30	n:1752.2400000000002
+B31	s:Min of Units		2
+C31	n:12
+B32	s:Coffee		1
+B33	s:Sum of Amount		2
+C33	n:2243.51
+B34	s:Min of Units		2
+C34	n:14
+B35	s:चिया		1
+B36	s:Sum of Amount		2
+C36	n:780.05
+B37	s:Min of Units		2
+C37	n:12
+B38	s:North Sum of Amount
+C38	n:6372.3600000000006
+B39	s:North Min of Units
+C39	n:2
+B40	s:South
+B41	s:10		1
+B42	s:Sum of Amount		2
+C42	n:1705.21
+B43	s:Min of Units		2
+C43	n:1
+B44	s:apple		1
+B45	s:Sum of Amount		2
+C45	n:1731.06
+B46	s:Min of Units		2
+C46	n:2
+B47	s:Coffee		1
+B48	s:Sum of Amount		2
+C48	n:197.34
+B49	s:Min of Units		2
+C49	n:1
+B50	s:Tea		1
+B51	s:Sum of Amount		2
+C51	n:1425.91
+B52	s:Min of Units		2
+C52	n:3
+B53	s:Ünit		1
+B54	s:Sum of Amount		2
+C54	n:414.56
+B55	s:Min of Units		2
+C55	n:3
+B56	s:चिया		1
+B57	s:Sum of Amount		2
+C57	n:1483.59
+B58	s:Min of Units		2
+C58	n:6
+B59	s:South Sum of Amount
+C59	n:6957.670000000001
+B60	s:South Min of Units
+C60	n:1
+B61	s:West
+B62	s:10		1
+B63	s:Sum of Amount		2
+C63	n:1434.73
+B64	s:Min of Units		2
+C64	n:1
+B65	s:apple		1
+B66	s:Sum of Amount		2
+C66	n:973.23000000000013
+B67	s:Min of Units		2
+C67	n:2
+B68	s:Coffee		1
+B69	s:Sum of Amount		2
+C69	n:1619.3
+B70	s:Min of Units		2
+C70	n:8
+B71	s:Tea		1
+B72	s:Sum of Amount		2
+C72	n:1779.09
+B73	s:Min of Units		2
+C73	n:1
+B74	s:Ünit		1
+B75	s:Sum of Amount		2
+C75	n:36.44
+B76	s:Min of Units		2
+C76	n:18
+B77	s:चिया		1
+B78	s:Sum of Amount		2
+C78	n:1035.1999999999998
+B79	s:Min of Units		2
+C79	n:4
+B80	s:West Sum of Amount
+C80	n:6877.99
+B81	s:West Min of Units
+C81	n:1
+B82	s:(blank)
+B83	s:चिया		1
+B84	s:Sum of Amount		2
+C84	n:877.41
+B85	s:Min of Units		2
+C85	n:13
+B86	s:(blank) Sum of Amount
+C86	n:877.41
+B87	s:(blank) Min of Units
+C87	n:13
+B88	s:Total Sum of Amount
+C88	n:28094.889999999996
+B89	s:Total Min of Units
+C89	n:1
+# onrows2t	rows=Region,Product	values=Sum:Amount,Min:Units	opts=valuesonrows,tabular
+range	B6:E62	B6:E62
+B6	s:Region
+C6	s:Product
+D6	s:Values
+B7	s:East
+C7	s:10
+D7	s:Sum of Amount
+E7	n:2505.73
+D8	s:Min of Units
+E8	n:5
+C9	s:apple
+D9	s:Sum of Amount
+E9	n:607.84999999999991
+D10	s:Min of Units
+E10	n:14
+C11	s:Coffee
+D11	s:Sum of Amount
+E11	n:1235.98
+D12	s:Min of Units
+E12	n:10
+C13	s:Tea
+D13	s:Sum of Amount
+E13	n:1469.17
+D14	s:Min of Units
+E14	n:9
+C15	s:Ünit
+D15	s:Sum of Amount
+E15	n:1190.73
+D16	s:Min of Units
+E16	n:4
+B17	s:East Sum of Amount
+E17	n:7009.46
+B18	s:East Min of Units
+E18	n:4
+B19	s:North
+C19	s:10
+D19	s:Sum of Amount
+E19	n:1596.56
+D20	s:Min of Units
+E20	n:2
+C21	s:apple
+D21	s:Sum of Amount
+E21	n:1752.2400000000002
+D22	s:Min of Units
+E22	n:12
+C23	s:Coffee
+D23	s:Sum of Amount
+E23	n:2243.51
+D24	s:Min of Units
+E24	n:14
+C25	s:चिया
+D25	s:Sum of Amount
+E25	n:780.05
+D26	s:Min of Units
+E26	n:12
+B27	s:North Sum of Amount
+E27	n:6372.3600000000006
+B28	s:North Min of Units
+E28	n:2
+B29	s:South
+C29	s:10
+D29	s:Sum of Amount
+E29	n:1705.21
+D30	s:Min of Units
+E30	n:1
+C31	s:apple
+D31	s:Sum of Amount
+E31	n:1731.06
+D32	s:Min of Units
+E32	n:2
+C33	s:Coffee
+D33	s:Sum of Amount
+E33	n:197.34
+D34	s:Min of Units
+E34	n:1
+C35	s:Tea
+D35	s:Sum of Amount
+E35	n:1425.91
+D36	s:Min of Units
+E36	n:3
+C37	s:Ünit
+D37	s:Sum of Amount
+E37	n:414.56
+D38	s:Min of Units
+E38	n:3
+C39	s:चिया
+D39	s:Sum of Amount
+E39	n:1483.59
+D40	s:Min of Units
+E40	n:6
+B41	s:South Sum of Amount
+E41	n:6957.670000000001
+B42	s:South Min of Units
+E42	n:1
+B43	s:West
+C43	s:10
+D43	s:Sum of Amount
+E43	n:1434.73
+D44	s:Min of Units
+E44	n:1
+C45	s:apple
+D45	s:Sum of Amount
+E45	n:973.23000000000013
+D46	s:Min of Units
+E46	n:2
+C47	s:Coffee
+D47	s:Sum of Amount
+E47	n:1619.3
+D48	s:Min of Units
+E48	n:8
+C49	s:Tea
+D49	s:Sum of Amount
+E49	n:1779.09
+D50	s:Min of Units
+E50	n:1
+C51	s:Ünit
+D51	s:Sum of Amount
+E51	n:36.44
+D52	s:Min of Units
+E52	n:18
+C53	s:चिया
+D53	s:Sum of Amount
+E53	n:1035.1999999999998
+D54	s:Min of Units
+E54	n:4
+B55	s:West Sum of Amount
+E55	n:6877.99
+B56	s:West Min of Units
+E56	n:1
+B57	s:(blank)
+C57	s:चिया
+D57	s:Sum of Amount
+E57	n:877.41
+D58	s:Min of Units
+E58	n:13
+B59	s:(blank) Sum of Amount
+E59	n:877.41
+B60	s:(blank) Min of Units
+E60	n:13
+B61	s:Total Sum of Amount
+E61	n:28094.889999999996
+B62	s:Total Min of Units
+E62	n:1
+# onrows2o	rows=Region,Product	values=Sum:Amount,Min:Units	opts=valuesonrows,outline
+range	B6:E89	B6:E89
+B6	s:Region
+C6	s:Product
+D6	s:Values
+B7	s:East
+C8	s:10
+D9	s:Sum of Amount
+E9	n:2505.73
+D10	s:Min of Units
+E10	n:5
+C11	s:apple
+D12	s:Sum of Amount
+E12	n:607.84999999999991
+D13	s:Min of Units
+E13	n:14
+C14	s:Coffee
+D15	s:Sum of Amount
+E15	n:1235.98
+D16	s:Min of Units
+E16	n:10
+C17	s:Tea
+D18	s:Sum of Amount
+E18	n:1469.17
+D19	s:Min of Units
+E19	n:9
+C20	s:Ünit
+D21	s:Sum of Amount
+E21	n:1190.73
+D22	s:Min of Units
+E22	n:4
+B23	s:East Sum of Amount
+E23	n:7009.46
+B24	s:East Min of Units
+E24	n:4
+B25	s:North
+C26	s:10
+D27	s:Sum of Amount
+E27	n:1596.56
+D28	s:Min of Units
+E28	n:2
+C29	s:apple
+D30	s:Sum of Amount
+E30	n:1752.2400000000002
+D31	s:Min of Units
+E31	n:12
+C32	s:Coffee
+D33	s:Sum of Amount
+E33	n:2243.51
+D34	s:Min of Units
+E34	n:14
+C35	s:चिया
+D36	s:Sum of Amount
+E36	n:780.05
+D37	s:Min of Units
+E37	n:12
+B38	s:North Sum of Amount
+E38	n:6372.3600000000006
+B39	s:North Min of Units
+E39	n:2
+B40	s:South
+C41	s:10
+D42	s:Sum of Amount
+E42	n:1705.21
+D43	s:Min of Units
+E43	n:1
+C44	s:apple
+D45	s:Sum of Amount
+E45	n:1731.06
+D46	s:Min of Units
+E46	n:2
+C47	s:Coffee
+D48	s:Sum of Amount
+E48	n:197.34
+D49	s:Min of Units
+E49	n:1
+C50	s:Tea
+D51	s:Sum of Amount
+E51	n:1425.91
+D52	s:Min of Units
+E52	n:3
+C53	s:Ünit
+D54	s:Sum of Amount
+E54	n:414.56
+D55	s:Min of Units
+E55	n:3
+C56	s:चिया
+D57	s:Sum of Amount
+E57	n:1483.59
+D58	s:Min of Units
+E58	n:6
+B59	s:South Sum of Amount
+E59	n:6957.670000000001
+B60	s:South Min of Units
+E60	n:1
+B61	s:West
+C62	s:10
+D63	s:Sum of Amount
+E63	n:1434.73
+D64	s:Min of Units
+E64	n:1
+C65	s:apple
+D66	s:Sum of Amount
+E66	n:973.23000000000013
+D67	s:Min of Units
+E67	n:2
+C68	s:Coffee
+D69	s:Sum of Amount
+E69	n:1619.3
+D70	s:Min of Units
+E70	n:8
+C71	s:Tea
+D72	s:Sum of Amount
+E72	n:1779.09
+D73	s:Min of Units
+E73	n:1
+C74	s:Ünit
+D75	s:Sum of Amount
+E75	n:36.44
+D76	s:Min of Units
+E76	n:18
+C77	s:चिया
+D78	s:Sum of Amount
+E78	n:1035.1999999999998
+D79	s:Min of Units
+E79	n:4
+B80	s:West Sum of Amount
+E80	n:6877.99
+B81	s:West Min of Units
+E81	n:1
+B82	s:(blank)
+C83	s:चिया
+D84	s:Sum of Amount
+E84	n:877.41
+D85	s:Min of Units
+E85	n:13
+B86	s:(blank) Sum of Amount
+E86	n:877.41
+B87	s:(blank) Min of Units
+E87	n:13
+B88	s:Total Sum of Amount
+E88	n:28094.889999999996
+B89	s:Total Min of Units
+E89	n:1
+# filter	rows=Product	filters=Region:East,Note	values=Sum:Amount
+range	B6:C12	B3:C12
+B3	s:Note
+C3	s:(All)
+B4	s:Region
+C4	s:East
+B6	s:Row Labels
+C6	s:Sum of Amount
+B7	s:10
+C7	n:2505.73
+B8	s:apple
+C8	n:607.84999999999991
+B9	s:Coffee
+C9	n:1235.98
+B10	s:Tea
+C10	n:1469.17
+B11	s:Ünit
+C11	n:1190.73
+B12	s:Grand Total
+C12	n:7009.4599999999991
+# filterhide	rows=Product	filters=Region	values=Sum:Amount	opts=hide:Region:East
+range	B6:C13	B4:C13
+B4	s:Region
+C4	s:(Multiple Items)
+B6	s:Row Labels
+C6	s:Sum of Amount
+B7	s:10
+C7	n:4736.5000000000009
+B8	s:apple
+C8	n:4456.5300000000007
+B9	s:Coffee
+C9	n:4060.15
+B10	s:Tea
+C10	n:3204.9999999999995
+B11	s:Ünit
+C11	n:451
+B12	s:चिया
+C12	n:4176.2499999999991
+B13	s:Grand Total
+C13	n:21085.43
+# hide	rows=Region	cols=Product	values=Sum:Amount	opts=hide:Region:West,hide:Product:Tea
+range	B6:H12	B6:H12
+B6	s:Sum of Amount
+C6	s:Column Labels
+B7	s:Row Labels
+C7	s:10
+D7	s:apple
+E7	s:Coffee
+F7	s:Ünit
+G7	s:चिया
+H7	s:Grand Total
+B8	s:East
+C8	n:2505.73
+D8	n:607.84999999999991
+E8	n:1235.98
+F8	n:1190.73
+H8	n:5540.2899999999991
+B9	s:North
+C9	n:1596.5600000000002
+D9	n:1752.24
+E9	n:2243.51
+G9	n:780.05
+H9	n:6372.3600000000006
+B10	s:South
+C10	n:1705.21
+D10	n:1731.06
+E10	n:197.34
+F10	n:414.56
+G10	n:1483.59
+H10	n:5531.76
+B11	s:(blank)
+G11	n:877.41
+H11	n:877.41
+B12	s:Grand Total
+C12	n:5807.5
+D12	n:4091.15
+E12	n:3676.8300000000004
+F12	n:1605.29
+G12	n:3141.0499999999997
+H12	n:18321.82
+# percent	rows=Region	cols=Product	values=Sum:Amount:PercentOfTotal
+range	B6:I13	B6:I13
+B6	s:Sum of Amount
+C6	s:Column Labels
+B7	s:Row Labels
+C7	s:10
+D7	s:apple
+E7	s:Coffee
+F7	s:Tea
+G7	s:Ünit
+H7	s:चिया
+I7	s:Grand Total
+B8	s:East
+C8	n:0.08918810502550463	0.00%
+D8	n:0.021635607044555073	0.00%
+E8	n:0.043993053541053193	0.00%
+F8	n:0.052293139428558004	0.00%
+G8	n:0.042382440365489951	0.00%
+H8	n:0	0.00%
+I8	n:0.2494923454051608	0.00%
+B9	s:North
+C9	n:0.056827415946458584	0.00%
+D9	n:0.062368637143622917	0.00%
+E9	n:0.079854735149345657	0.00%
+F9	n:0	0.00%
+G9	n:0	0.00%
+H9	n:0.02776483552703	0.00%
+I9	n:0.22681562376645717	0.00%
+B10	s:South
+C10	n:0.060694667250877292	0.00%
+D10	n:0.061614763396475293	0.00%
+E10	n:0.0070240531285226592	0.00%
+F10	n:0.0507533576390582	0.00%
+G10	n:0.014755708244452994	0.00%
+H10	n:0.052806400025057931	0.00%
+I10	n:0.2476489496844444	0.00%
+B11	s:West
+C11	n:0.051067293732063014	0.00%
+D11	n:0.034640819024384865	0.00%
+E11	n:0.057636815805294124	0.00%
+F11	n:0.063324326950559326	0.00%
+G11	n:0.0012970330191718136	0.00%
+H11	n:0.03684655821752638	0.00%
+I11	n:0.24481284674899953	0.00%
+B12	s:(blank)
+C12	n:0	0.00%
+D12	n:0	0.00%
+E12	n:0	0.00%
+F12	n:0	0.00%
+G12	n:0	0.00%
+H12	n:0.031230234394938008	0.00%
+I12	n:0.031230234394938008	0.00%
+B13	s:Grand Total
+C13	n:0.25777748195490352	0.00%
+D13	n:0.18025982660903814	0.00%
+E13	n:0.18850865762421562	0.00%
+F13	n:0.16637082401817554	0.00%
+G13	n:0.058435181629114756	0.00%
+H13	n:0.14864802816455233	0.00%
+I13	n:1	0.00%
+# percentrow	rows=Region,Product	cols=Years	values=Sum:Amount:PercentOfRow	opts=mqy:Date
+range	B6:F35	B6:F35
+B6	s:Sum of Amount
+C6	s:Column Labels
+B7	s:Row Labels
+C7	s:2024
+D7	s:2025
+E7	s:2026
+F7	s:Grand Total
+B8	s:East
+C8	n:0.45247850761684932	0.00%
+D8	n:0.26440981188279838	0.00%
+E8	n:0.2831116805003524	0.00%
+F8	n:1	0.00%
+B9	s:10		1
+C9	n:0.5320365721765713	0.00%
+D9	n:0.46796342782342865	0.00%
+E9	n:0	0.00%
+F9	n:1	0.00%
+B10	s:apple		1
+C10	n:0.15227440980505061	0.00%
+D10	n:0	0.00%
+E10	n:0.84772559019494953	0.00%
+F10	n:1	0.00%
+B11	s:Coffee		1
+C11	n:0.86203660253402159	0.00%
+D11	n:0.13796339746597841	0.00%
+E11	n:0	0.00%
+F11	n:1	0.00%
+B12	s:Tea		1
+C12	n:0	0.00%
+D12	n:0	0.00%
+E12	n:1	0.00%
+F12	n:1	0.00%
+B13	s:Ünit		1
+C13	n:0.57147296196450914	0.00%
+D13	n:0.4285270380354908	0.00%
+E13	n:0	0.00%
+F13	n:1	0.00%
+B14	s:North
+C14	n:0.41013533447576722	0.00%
+D14	n:0.36100596953091157	0.00%
+E14	n:0.22885869599332112	0.00%
+F14	n:1	0.00%
+B15	s:10		1
+C15	n:0.89176729969434287	0.00%
+D15	n:0.10823270030565717	0.00%
+E15	n:0	0.00%
+F15	n:1	0.00%
+B16	s:apple		1
+C16	n:0.27332443044331822	0.00%
+D16	n:0.3395596493631009	0.00%
+E16	n:0.38711592019358076	0.00%
+F16	n:1	0.00%
+B17	s:Coffee		1
+C17	n:0.3168428043556748	0.00%
+D17	n:0.6831571956443252	0.00%
+E17	n:0	0.00%
+F17	n:1	0.00%
+B18	s:चिया		1
+C18	n:0	0.00%
+D18	n:0	0.00%
+E18	n:1	0.00%
+F18	n:1	0.00%
+B19	s:South
+C19	n:0.6589720409274944	0.00%
+D19	n:0.29741422056521788	0.00%
+E19	n:0.043613738507287635	0.00%
+F19	n:1	0.00%
+B20	s:10		1
+C20	n:1	0.00%
+D20	n:0	0.00%
+E20	n:0	0.00%
+F20	n:1	0.00%
+B21	s:apple		1
+C21	n:0.873459036659619	0.00%
+D21	n:0.12654096334038104	0.00%
+E21	n:0	0.00%
+F21	n:1	0.00%
+B22	s:Coffee		1
+C22	n:1	0.00%
+D22	n:0	0.00%
+E22	n:0	0.00%
+F22	n:1	0.00%
+B23	s:Tea		1
+C23	n:0.11449530475275436	0.00%
+D23	n:0.88550469524724562	0.00%
+E23	n:0	0.00%
+F23	n:1	0.00%
+B24	s:Ünit		1
+C24	n:0.49534446159783868	0.00%
+D24	n:0.50465553840216137	0.00%
+E24	n:0	0.00%
+F24	n:1	0.00%
+B25	s:चिया		1
+C25	n:0.5404053680599088	0.00%
+D25	n:0.25505699013878497	0.00%
+E25	n:0.20453764180130629	0.00%
+F25	n:1	0.00%
+B26	s:West
+C26	n:0.48137028405100907	0.00%
+D26	n:0.28541768743484652	0.00%
+E26	n:0.23321202851414441	0.00%
+F26	n:1	0.00%
+B27	s:10		1
+C27	n:0	0.00%
+D27	n:0.33287796310107126	0.00%
+E27	n:0.66712203689892868	0.00%
+F27	n:1	0.00%
+B28	s:apple		1
+C28	n:0.49832002712616752	0.00%
+D28	n:0.50167997287383248	0.00%
+E28	n:0	0.00%
+F28	n:1	0.00%
+B29	s:Coffee		1
+C29	n:0.53364416723275487	0.00%
+D29	n:0.066868399925893912	0.00%
+E29	n:0.39948743284135119	0.00%
+F29	n:1	0.00%
+B30	s:Tea		1
+C30	n:0.520799959529872	0.00%
+D30	n:0.479200040470128	0.00%
+E30	n:0	0.00%
+F30	n:1	0.00%
+B31	s:Ünit		1
+C31	n:0	0.00%
+D31	n:1	0.00%
+E31	n:0	0.00%
+F31	n:1	0.00%
+B32	s:चिया		1
+C32	n:1	0.00%
+D32	n:0	0.00%
+E32	n:0	0.00%
+F32	n:1	0.00%
+B33	s:(blank)
+C33	n:0	0.00%
+D33	n:0	0.00%
+E33	n:1	0.00%
+F33	n:1	0.00%
+B34	s:चिया		1
+C34	n:0	0.00%
+D34	n:0	0.00%
+E34	n:1	0.00%
+F34	n:1	0.00%
+B35	s:Grand Total
+C35	n:0.48695438921455114	0.00%
+D35	n:0.29137825419497992	0.00%
+E35	n:0.22166735659046896	0.00%
+F35	n:1	0.00%
+# percentcol	rows=Region,Product	cols=Years	values=Sum:Amount:PercentOfColumn	opts=mqy:Date
+range	B6:F35	B6:F35
+B6	s:Sum of Amount
+C6	s:Column Labels
+B7	s:Row Labels
+C7	s:2024
+D7	s:2025
+E7	s:2026
+F7	s:Grand Total
+B8	s:East
+C8	n:0.23182853797219927	0.00%
+D8	n:0.22640064303025564	0.00%
+E8	n:0.31864952181536743	0.00%
+F8	n:0.24949234540516085	0.00%
+B9	s:10		1
+C9	n:0.09744512982670038	0.00%
+D9	n:0.14323914275662575	0.00%
+E9	n:0	0.00%
+F9	n:0.089188105025504644	0.00%
+B10	s:apple		1
+C10	n:0.0067656219277490636	0.00%
+D10	n:0	0.00%
+E10	n:0.082741356387249262	0.00%
+F10	n:0.021635607044555076	0.00%
+B11	s:Coffee		1
+C11	n:0.077879208504100239	0.00%
+D11	n:0.020830075834571183	0.00%
+E11	n:0	0.00%
+F11	n:0.0439930535410532	0.00%
+B12	s:Tea		1
+C12	n:0	0.00%
+D12	n:0	0.00%
+E12	n:0.23590816542811816	0.00%
+F12	n:0.052293139428558011	0.00%
+B13	s:Ünit		1
+C13	n:0.049738577713649583	0.00%
+D13	n:0.062331424439058716	0.00%
+E13	n:0	0.00%
+F13	n:0.042382440365489951	0.00%
+B14	s:North
+C14	n:0.1910345276234876	0.00%
+D14	n:0.2810154600891252	0.00%
+E14	n:0.23417398341608162	0.00%
+F14	n:0.2268156237664572	0.00%
+B15	s:10		1
+C15	n:0.10406894852908391	0.00%
+D15	n:0.021108591978735051	0.00%
+E15	n:0	0.00%
+F15	n:0.056827415946458591	0.00%
+B16	s:apple		1
+C16	n:0.035007123053769004	0.00%
+D16	n:0.072681719568446573	0.00%
+E16	n:0.10891947614857445	0.00%
+F16	n:0.062368637143622924	0.00%
+B17	s:Coffee		1
+C17	n:0.051958456040634662	0.00%
+D17	n:0.18722514854194358	0.00%
+E17	n:0	0.00%
+F17	n:0.079854735149345671	0.00%
+B18	s:चिया		1
+C18	n:0	0.00%
+D18	n:0	0.00%
+E18	n:0.1252545072675072	0.00%
+F18	n:0.027764835527030005	0.00%
+B19	s:South
+C19	n:0.33513145670652511	0.00%
+D19	n:0.25277905363145964	0.00%
+E19	n:0.048725697365970204	0.00%
+F19	n:0.24764894968444442	0.00%
+B20	s:10		1
+C20	n:0.12464138037399504	0.00%
+D20	n:0	0.00%
+E20	n:0	0.00%
+F20	n:0.0606946672508773	0.00%
+B21	s:apple		1
+C21	n:0.1105195333942941	0.00%
+D21	n:0.026758316394339773	0.00%
+E21	n:0	0.00%
+F21	n:0.0616147633964753	0.00%
+B22	s:Coffee		1
+C22	n:0.014424457986408819	0.00%
+D22	n:0	0.00%
+E22	n:0	0.00%
+F22	n:0.00702405312852266	0.00%
+B23	s:Tea		1
+C23	n:0.011933399264523683	0.00%
+D23	n:0.15424053045109845	0.00%
+E23	n:0	0.00%
+F23	n:0.050753357639058208	0.00%
+B24	s:Ünit		1
+C24	n:0.015009944499387102	0.00%
+D24	n:0.025556299351106249	0.00%
+E24	n:0	0.00%
+F24	n:0.014755708244452995	0.00%
+B25	s:चिया		1
+C25	n:0.058602741187916321	0.00%
+D25	n:0.046223907434915175	0.00%
+E25	n:0.048725697365970204	0.00%
+F25	n:0.052806400025057938	0.00%
+B26	s:West
+C26	n:0.24200547769778805	0.00%
+D26	n:0.23980484324915957	0.00%
+E26	n:0.25756296044138144	0.00%
+F26	n:0.24481284674899956	0.00%
+B27	s:10		1
+C27	n:0	0.00%
+D27	n:0.058340581268079117	0.00%
+E27	n:0.15369027509265026	0.00%
+F27	n:0.051067293732063021	0.00%
+B28	s:apple		1
+C28	n:0.035449344452460473	0.00%
+D28	n:0.059642766398248767	0.00%
+E28	n:0	0.00%
+F28	n:0.034640819024384865	0.00%
+B29	s:Coffee		1
+C29	n:0.06316310367789324	0.00%
+D29	n:0.013227073723711985	0.00%
+E29	n:0.10387268534873115	0.00%
+F29	n:0.057636815805294131	0.00%
+B30	s:Tea		1
+C30	n:0.0677256590012521	0.00%
+D30	n:0.10414304980064107	0.00%
+E30	n:0	0.00%
+F30	n:0.06332432695055934	0.00%
+B31	s:Ünit		1
+C31	n:0	0.00%
+D31	n:0.0044513720584786172	0.00%
+E31	n:0	0.00%
+F31	n:0.0012970330191718138	0.00%
+B32	s:चिया		1
+C32	n:0.075667370566182252	0.00%
+D32	n:0	0.00%
+E32	n:0	0.00%
+F32	n:0.036846558217526387	0.00%
+B33	s:(blank)
+C33	n:0	0.00%
+D33	n:0	0.00%
+E33	n:0.14088783696119928	0.00%
+F33	n:0.031230234394938012	0.00%
+B34	s:चिया		1
+C34	n:0	0.00%
+D34	n:0	0.00%
+E34	n:0.14088783696119928	0.00%
+F34	n:0.031230234394938012	0.00%
+B35	s:Grand Total
+C35	n:1	0.00%
+D35	n:1	0.00%
+E35	n:1	0.00%
+F35	n:1	0.00%
+# sorted	rows=Region,Product	values=Sum:Amount	opts=desc:Product:0,desc:Region
+range	B6:C34	B6:C34
+B6	s:Row Labels
+C6	s:Sum of Amount
+B7	s:(blank)
+C7	n:877.41
+B8	s:चिया		1
+C8	n:877.41
+B9	s:West
+C9	n:6877.99
+B10	s:Tea		1
+C10	n:1779.09
+B11	s:Coffee		1
+C11	n:1619.3
+B12	s:10		1
+C12	n:1434.73
+B13	s:चिया		1
+C13	n:1035.1999999999998
+B14	s:apple		1
+C14	n:973.23000000000013
+B15	s:Ünit		1
+C15	n:36.44
+B16	s:South
+C16	n:6957.670000000001
+B17	s:apple		1
+C17	n:1731.06
+B18	s:10		1
+C18	n:1705.21
+B19	s:चिया		1
+C19	n:1483.59
+B20	s:Tea		1
+C20	n:1425.91
+B21	s:Ünit		1
+C21	n:414.56
+B22	s:Coffee		1
+C22	n:197.34
+B23	s:North
+C23	n:6372.3600000000006
+B24	s:Coffee		1
+C24	n:2243.51
+B25	s:apple		1
+C25	n:1752.2400000000002
+B26	s:10		1
+C26	n:1596.56
+B27	s:चिया		1
+C27	n:780.05
+B28	s:East
+C28	n:7009.4599999999991
+B29	s:10		1
+C29	n:2505.73
+B30	s:Tea		1
+C30	n:1469.17
+B31	s:Coffee		1
+C31	n:1235.98
+B32	s:Ünit		1
+C32	n:1190.73
+B33	s:apple		1
+C33	n:607.84999999999991
+B34	s:Grand Total
+C34	n:28094.889999999996
+# nototals	rows=Region	cols=Product	values=Sum:Amount	opts=norowtotal,nocoltotal
+range	B6:H12	B6:H12
+B6	s:Sum of Amount
+C6	s:Column Labels
+B7	s:Row Labels
+C7	s:10
+D7	s:apple
+E7	s:Coffee
+F7	s:Tea
+G7	s:Ünit
+H7	s:चिया
+B8	s:East
+C8	n:2505.73
+D8	n:607.84999999999991
+E8	n:1235.98
+F8	n:1469.17
+G8	n:1190.73
+B9	s:North
+C9	n:1596.56
+D9	n:1752.2400000000002
+E9	n:2243.51
+H9	n:780.05
+B10	s:South
+C10	n:1705.21
+D10	n:1731.06
+E10	n:197.34
+F10	n:1425.91
+G10	n:414.56
+H10	n:1483.59
+B11	s:West
+C11	n:1434.73
+D11	n:973.23000000000013
+E11	n:1619.3
+F11	n:1779.09
+G11	n:36.44
+H11	n:1035.1999999999998
+B12	s:(blank)
+H12	n:877.41
+# norowtotal	rows=Region	cols=Product	values=Sum:Amount	opts=norowtotal
+range	B6:I12	B6:I12
+B6	s:Sum of Amount
+C6	s:Column Labels
+B7	s:Row Labels
+C7	s:10
+D7	s:apple
+E7	s:Coffee
+F7	s:Tea
+G7	s:Ünit
+H7	s:चिया
+I7	s:Grand Total
+B8	s:East
+C8	n:2505.73
+D8	n:607.84999999999991
+E8	n:1235.98
+F8	n:1469.17
+G8	n:1190.73
+I8	n:7009.4599999999991
+B9	s:North
+C9	n:1596.56
+D9	n:1752.2400000000002
+E9	n:2243.51
+H9	n:780.05
+I9	n:6372.3600000000006
+B10	s:South
+C10	n:1705.21
+D10	n:1731.06
+E10	n:197.34
+F10	n:1425.91
+G10	n:414.56
+H10	n:1483.59
+I10	n:6957.670000000001
+B11	s:West
+C11	n:1434.73
+D11	n:973.23000000000013
+E11	n:1619.3
+F11	n:1779.09
+G11	n:36.44
+H11	n:1035.1999999999998
+I11	n:6877.99
+B12	s:(blank)
+H12	n:877.41
+I12	n:877.41
+# nocoltotal	rows=Region	cols=Product	values=Sum:Amount	opts=nocoltotal
+range	B6:H13	B6:H13
+B6	s:Sum of Amount
+C6	s:Column Labels
+B7	s:Row Labels
+C7	s:10
+D7	s:apple
+E7	s:Coffee
+F7	s:Tea
+G7	s:Ünit
+H7	s:चिया
+B8	s:East
+C8	n:2505.73
+D8	n:607.84999999999991
+E8	n:1235.98
+F8	n:1469.17
+G8	n:1190.73
+B9	s:North
+C9	n:1596.56
+D9	n:1752.2400000000002
+E9	n:2243.51
+H9	n:780.05
+B10	s:South
+C10	n:1705.21
+D10	n:1731.06
+E10	n:197.34
+F10	n:1425.91
+G10	n:414.56
+H10	n:1483.59
+B11	s:West
+C11	n:1434.73
+D11	n:973.23000000000013
+E11	n:1619.3
+F11	n:1779.09
+G11	n:36.44
+H11	n:1035.1999999999998
+B12	s:(blank)
+H12	n:877.41
+B13	s:Grand Total
+C13	n:7242.23
+D13	n:5064.38
+E13	n:5296.13
+F13	n:4674.17
+G13	n:1641.73
+H13	n:4176.25
+# functions	rows=Region	values=Sum:Units,Count:Units,Average:Units,Max:Units,Min:Units,Product:Units,CountNumbers:Units,StdDev:Units,StdDevP:Units,Var:Units,VarP:Units
+range	B6:M12	B6:M12
+B6	s:Row Labels
+C6	s:Sum of Units
+D6	s:Count of Units
+E6	s:Average of Units
+F6	s:Max of Units
+G6	s:Min of Units
+H6	s:Product of Units
+I6	s:CountNumbers of Units
+J6	s:StdDev of Units
+K6	s:StdDevP of Units
+L6	s:Var of Units
+M6	s:VarP of Units
+B7	s:East
+C7	n:177
+D7	n:15
+E7	n:11.8
+F7	n:19
+G7	n:4
+H7	n:3.00408466176E+15
+I7	n:15
+J7	n:4.82848689697774
+K7	n:4.6647615158762408
+L7	n:23.31428571428572
+M7	n:21.76
+B8	s:North
+C8	n:141
+D8	n:11
+E8	n:12.818181818181818
+F8	n:19
+G8	n:2
+H8	n:149654034432
+I8	n:11
+J8	n:5.996968931354937
+K8	n:5.71788552491505
+L8	n:35.963636363636375
+M8	n:32.694214876033058
+B9	s:South
+C9	n:138
+D9	n:16
+E9	n:8.625
+F9	n:19
+G9	n:1
+H9	n:1593082183680
+I9	n:16
+J9	n:6.6620817567283979
+K9	n:6.4505329237203339
+L9	n:44.383333333333333
+M9	n:41.609375
+B10	s:West
+C10	n:134
+D10	n:16
+E10	n:8.9333333333333336
+F10	n:18
+G10	n:1
+H10	n:1243575970560
+I10	n:15
+J10	n:6.14662121664841
+K10	n:5.9382002511048935
+L10	n:37.780952380952385
+M10	n:35.262222222222221
+B11	s:(blank)
+C11	n:13
+D11	n:1
+E11	n:13
+F11	n:13
+G11	n:13
+H11	n:13
+I11	n:1
+J11	e:#DIV/0!
+K11	n:0
+L11	e:#DIV/0!
+M11	n:0
+B12	s:Grand Total
+C12	n:603
+D12	n:59
+E12	n:10.396551724137931
+F12	n:19
+G12	n:1
+H12	n:1.1578557367084292E+52
+I12	n:58
+J12	n:6.0173423496937612
+K12	n:5.9652431669151644
+L12	n:36.208408953418036
+M12	n:35.58412604042806
+# onlyvalues	values=Sum:Amount,Count:Note
+range	B6:C7	B6:C7
+B6	s:Sum of Amount
+C6	s:Count of Note
+B7	n:28094.89
+C7	n:21
+# onlyvalue	values=Sum:Amount
+range	B6:B7	B6:B7
+B6	s:Sum of Amount
+B7	n:28094.89
+# onlyrows	rows=Region,Product
+range	B6:B34	B6:B34
+B6	s:Row Labels
+B7	s:East
+B8	s:10		1
+B9	s:apple		1
+B10	s:Coffee		1
+B11	s:Tea		1
+B12	s:Ünit		1
+B13	s:North
+B14	s:10		1
+B15	s:apple		1
+B16	s:Coffee		1
+B17	s:चिया		1
+B18	s:South
+B19	s:10		1
+B20	s:apple		1
+B21	s:Coffee		1
+B22	s:Tea		1
+B23	s:Ünit		1
+B24	s:चिया		1
+B25	s:West
+B26	s:10		1
+B27	s:apple		1
+B28	s:Coffee		1
+B29	s:Tea		1
+B30	s:Ünit		1
+B31	s:चिया		1
+B32	s:(blank)
+B33	s:चिया		1
+B34	s:Grand Total
+# onlycols	cols=Region,Product
+range	B6:AC8	B6:AC8
+B6	s:Column Labels
+B7	s:East
+G7	s:East Total
+H7	s:North
+L7	s:North Total
+M7	s:South
+S7	s:South Total
+T7	s:West
+Z7	s:West Total
+AA7	s:(blank)
+AB7	s:(blank) Total
+AC7	s:Grand Total
+B8	s:10
+C8	s:apple
+D8	s:Coffee
+E8	s:Tea
+F8	s:Ünit
+H8	s:10
+I8	s:apple
+J8	s:Coffee
+K8	s:चिया
+M8	s:10
+N8	s:apple
+O8	s:Coffee
+P8	s:Tea
+Q8	s:Ünit
+R8	s:चिया
+T8	s:10
+U8	s:apple
+V8	s:Coffee
+W8	s:Tea
+X8	s:Ünit
+Y8	s:चिया
+AA8	s:चिया
+# colsvalue	cols=Region	values=Sum:Amount
+range	B6:H8	B6:H8
+C6	s:Column Labels
+C7	s:East
+D7	s:North
+E7	s:South
+F7	s:West
+G7	s:(blank)
+H7	s:Grand Total
+B8	s:Sum of Amount
+C8	n:7009.4599999999991
+D8	n:6372.3600000000006
+E8	n:6957.670000000001
+F8	n:6877.99
+G8	n:877.41
+H8	n:28094.890000000003
+# colsvalues	cols=Region	values=Sum:Amount,Sum:Units
+range	B6:M9	B6:M9
+B6	s:Column Labels
+B7	s:East
+D7	s:North
+F7	s:South
+H7	s:West
+J7	s:(blank)
+L7	s:Total Sum of Amount
+M7	s:Total Sum of Units
+B8	s:Sum of Amount
+C8	s:Sum of Units
+D8	s:Sum of Amount
+E8	s:Sum of Units
+F8	s:Sum of Amount
+G8	s:Sum of Units
+H8	s:Sum of Amount
+I8	s:Sum of Units
+J8	s:Sum of Amount
+K8	s:Sum of Units
+B9	n:7009.4599999999991
+C9	n:177
+D9	n:6372.3600000000006
+E9	n:141
+F9	n:6957.670000000001
+G9	n:138
+H9	n:6877.99
+I9	n:134
+J9	n:877.41
+K9	n:13
+L9	n:28094.890000000003
+M9	n:603
+# twocols	rows=Product	cols=Region,Years	values=Sum:Amount	opts=mqy:Date
+range	B6:U15	B6:U15
+B6	s:Sum of Amount
+C6	s:Column Labels
+C7	s:East
+F7	s:East Total
+G7	s:North
+J7	s:North Total
+K7	s:South
+N7	s:South Total
+O7	s:West
+R7	s:West Total
+S7	s:(blank)
+T7	s:(blank) Total
+U7	s:Grand Total
+B8	s:Row Labels
+C8	s:2024
+D8	s:2025
+E8	s:2026
+G8	s:2024
+H8	s:2025
+I8	s:2026
+K8	s:2024
+L8	s:2025
+M8	s:2026
+O8	s:2024
+P8	s:2025
+Q8	s:2026
+S8	s:2026
+B9	s:10
+C9	n:1333.14
+D9	n:1172.59
+F9	n:2505.73
+G9	n:1423.76
+H9	n:172.8
+J9	n:1596.56
+K9	n:1705.21
+N9	n:1705.21
+P9	n:477.59
+Q9	n:957.14
+R9	n:1434.73
+U9	n:7242.2300000000005
+B10	s:apple
+C10	n:92.56
+E10	n:515.29
+F10	n:607.84999999999991
+G10	n:478.93
+H10	n:594.99
+I10	n:678.32
+J10	n:1752.2400000000002
+K10	n:1512.01
+L10	n:219.05
+N10	n:1731.06
+O10	n:484.98
+P10	n:488.25
+R10	n:973.23
+U10	n:5064.380000000001
+B11	s:Coffee
+C11	n:1065.46
+D11	n:170.52
+F11	n:1235.98
+G11	n:710.84
+H11	n:1532.67
+J11	n:2243.51
+K11	n:197.34
+N11	n:197.34
+O11	n:864.13
+P11	n:108.28
+Q11	n:646.89
+R11	n:1619.3
+U11	n:5296.13
+B12	s:Tea
+E12	n:1469.17
+F12	n:1469.17
+K12	n:163.26
+L12	n:1262.65
+N12	n:1425.91
+O12	n:926.55
+P12	n:852.54
+R12	n:1779.09
+U12	n:4674.17
+B13	s:Ünit
+C13	n:680.47
+D13	n:510.26
+F13	n:1190.73
+K13	n:205.35
+L13	n:209.21
+N13	n:414.56
+P13	n:36.44
+R13	n:36.44
+U13	n:1641.73
+B14	s:चिया
+I14	n:780.05
+J14	n:780.05
+K14	n:801.74
+L14	n:378.4
+M14	n:303.45
+N14	n:1483.59
+O14	n:1035.1999999999998
+R14	n:1035.1999999999998
+S14	n:877.41
+T14	n:877.41
+U14	n:4176.25
+B15	s:Grand Total
+C15	n:3171.63
+D15	n:1853.37
+E15	n:1984.46
+F15	n:7009.4599999999991
+G15	n:2613.53
+H15	n:2300.46
+I15	n:1458.37
+J15	n:6372.3600000000006
+K15	n:4584.9100000000008
+L15	n:2069.31
+M15	n:303.45
+N15	n:6957.670000000001
+O15	n:3310.8599999999997
+P15	n:1963.1
+Q15	n:1604.03
+R15	n:6877.99
+S15	n:877.41
+T15	n:877.41
+U15	n:28094.890000000003
+# twocolst	rows=Product	cols=Region,Years	values=Sum:Amount,Sum:Units	opts=mqy:Date,tabular
+range	B6:AN16	B6:AN16
+C6	s:Region
+D6	s:Years (Date)
+E6	s:Values
+C7	s:East
+I7	s:East Sum of Amount
+J7	s:East Sum of Units
+K7	s:North
+Q7	s:North Sum of Amount
+R7	s:North Sum of Units
+S7	s:South
+Y7	s:South Sum of Amount
+Z7	s:South Sum of Units
+AA7	s:West
+AG7	s:West Sum of Amount
+AH7	s:West Sum of Units
+AI7	s:(blank)
+AK7	s:(blank) Sum of Amount
+AL7	s:(blank) Sum of Units
+AM7	s:Total Sum of Amount
+AN7	s:Total Sum of Units
+C8	s:2024
+E8	s:2025
+G8	s:2026
+K8	s:2024
+M8	s:2025
+O8	s:2026
+S8	s:2024
+U8	s:2025
+W8	s:2026
+AA8	s:2024
+AC8	s:2025
+AE8	s:2026
+AI8	s:2026
+B9	s:Product
+C9	s:Sum of Amount
+D9	s:Sum of Units
+E9	s:Sum of Amount
+F9	s:Sum of Units
+G9	s:Sum of Amount
+H9	s:Sum of Units
+K9	s:Sum of Amount
+L9	s:Sum of Units
+M9	s:Sum of Amount
+N9	s:Sum of Units
+O9	s:Sum of Amount
+P9	s:Sum of Units
+S9	s:Sum of Amount
+T9	s:Sum of Units
+U9	s:Sum of Amount
+V9	s:Sum of Units
+W9	s:Sum of Amount
+X9	s:Sum of Units
+AA9	s:Sum of Amount
+AB9	s:Sum of Units
+AC9	s:Sum of Amount
+AD9	s:Sum of Units
+AE9	s:Sum of Amount
+AF9	s:Sum of Units
+AI9	s:Sum of Amount
+AJ9	s:Sum of Units
+B10	s:10
+C10	n:1333.14
+D10	n:29
+E10	n:1172.59
+F10	n:26
+I10	n:2505.73
+J10	n:55
+K10	n:1423.76
+L10	n:16
+M10	n:172.8
+N10	n:14
+Q10	n:1596.56
+R10	n:30
+S10	n:1705.21
+T10	n:11
+Y10	n:1705.21
+Z10	n:11
+AC10	n:477.59
+AD10	n:7
+AE10	n:957.14
+AF10	n:6
+AG10	n:1434.73
+AH10	n:13
+AM10	n:7242.2300000000005
+AN10	n:109
+B11	s:apple
+C11	n:92.56
+D11	n:14
+G11	n:515.29
+H11	n:18
+I11	n:607.84999999999991
+J11	n:32
+K11	n:478.93
+L11	n:12
+M11	n:594.99
+N11	n:19
+O11	n:678.32
+P11	n:19
+Q11	n:1752.2400000000002
+R11	n:50
+S11	n:1512.01
+T11	n:18
+U11	n:219.05
+V11	n:3
+Y11	n:1731.06
+Z11	n:21
+AA11	n:484.98
+AB11	n:18
+AC11	n:488.25
+AD11	n:20
+AG11	n:973.23
+AH11	n:38
+AM11	n:5064.380000000001
+AN11	n:141
+B12	s:Coffee
+C12	n:1065.46
+D12	n:48
+E12	n:170.52
+F12	n:10
+I12	n:1235.98
+J12	n:58
+K12	n:710.84
+L12	n:18
+M12	n:1532.67
+N12	n:31
+Q12	n:2243.51
+R12	n:49
+S12	n:197.34
+T12	n:1
+Y12	n:197.34
+Z12	n:1
+AA12	n:864.13
+AB12	n:0
+AC12	n:108.28
+AD12	n:8
+AE12	n:646.89
+AF12	n:17
+AG12	n:1619.3
+AH12	n:25
+AM12	n:5296.13
+AN12	n:133
+B13	s:Tea
+G13	n:1469.17
+H13	n:19
+I13	n:1469.17
+J13	n:19
+S13	n:163.26
+T13	n:19
+U13	n:1262.65
+V13	n:37
+Y13	n:1425.91
+Z13	n:56
+AA13	n:926.55
+AB13	n:18
+AC13	n:852.54
+AD13	n:1
+AG13	n:1779.09
+AH13	n:19
+AM13	n:4674.17
+AN13	n:94
+B14	s:Ünit
+C14	n:680.47
+D14	n:9
+E14	n:510.26
+F14	n:4
+I14	n:1190.73
+J14	n:13
+S14	n:205.35
+T14	n:12
+U14	n:209.21
+V14	n:3
+Y14	n:414.56
+Z14	n:15
+AC14	n:36.44
+AD14	n:18
+AG14	n:36.44
+AH14	n:18
+AM14	n:1641.73
+AN14	n:46
+B15	s:चिया
+O15	n:780.05
+P15	n:12
+Q15	n:780.05
+R15	n:12
+S15	n:801.74
+T15	n:6
+U15	n:378.4
+V15	n:15
+W15	n:303.45
+X15	n:13
+Y15	n:1483.59
+Z15	n:34
+AA15	n:1035.1999999999998
+AB15	n:21
+AG15	n:1035.1999999999998
+AH15	n:21
+AI15	n:877.41
+AJ15	n:13
+AK15	n:877.41
+AL15	n:13
+AM15	n:4176.25
+AN15	n:80
+B16	s:Grand Total
+C16	n:3171.63
+D16	n:100
+E16	n:1853.37
+F16	n:40
+G16	n:1984.46
+H16	n:37
+I16	n:7009.4599999999991
+J16	n:177
+K16	n:2613.53
+L16	n:46
+M16	n:2300.46
+N16	n:64
+O16	n:1458.37
+P16	n:31
+Q16	n:6372.3600000000006
+R16	n:141
+S16	n:4584.9100000000008
+T16	n:67
+U16	n:2069.31
+V16	n:58
+W16	n:303.45
+X16	n:13
+Y16	n:6957.670000000001
+Z16	n:138
+AA16	n:3310.8599999999997
+AB16	n:57
+AC16	n:1963.1
+AD16	n:54
+AE16	n:1604.03
+AF16	n:23
+AG16	n:6877.99
+AH16	n:134
+AI16	n:877.41
+AJ16	n:13
+AK16	n:877.41
+AL16	n:13
+AM16	n:28094.890000000003
+AN16	n:603
+# twocolso	rows=Product	cols=Region,Years	values=Sum:Amount	opts=mqy:Date,outline
+range	B6:U15	B6:U15
+B6	s:Sum of Amount
+C6	s:Region
+D6	s:Years (Date)
+C7	s:East
+F7	s:East Total
+G7	s:North
+J7	s:North Total
+K7	s:South
+N7	s:South Total
+O7	s:West
+R7	s:West Total
+S7	s:(blank)
+T7	s:(blank) Total
+U7	s:Grand Total
+B8	s:Product
+C8	s:2024
+D8	s:2025
+E8	s:2026
+G8	s:2024
+H8	s:2025
+I8	s:2026
+K8	s:2024
+L8	s:2025
+M8	s:2026
+O8	s:2024
+P8	s:2025
+Q8	s:2026
+S8	s:2026
+B9	s:10
+C9	n:1333.14
+D9	n:1172.59
+F9	n:2505.73
+G9	n:1423.76
+H9	n:172.8
+J9	n:1596.56
+K9	n:1705.21
+N9	n:1705.21
+P9	n:477.59
+Q9	n:957.14
+R9	n:1434.73
+U9	n:7242.2300000000005
+B10	s:apple
+C10	n:92.56
+E10	n:515.29
+F10	n:607.84999999999991
+G10	n:478.93
+H10	n:594.99
+I10	n:678.32
+J10	n:1752.2400000000002
+K10	n:1512.01
+L10	n:219.05
+N10	n:1731.06
+O10	n:484.98
+P10	n:488.25
+R10	n:973.23
+U10	n:5064.380000000001
+B11	s:Coffee
+C11	n:1065.46
+D11	n:170.52
+F11	n:1235.98
+G11	n:710.84
+H11	n:1532.67
+J11	n:2243.51
+K11	n:197.34
+N11	n:197.34
+O11	n:864.13
+P11	n:108.28
+Q11	n:646.89
+R11	n:1619.3
+U11	n:5296.13
+B12	s:Tea
+E12	n:1469.17
+F12	n:1469.17
+K12	n:163.26
+L12	n:1262.65
+N12	n:1425.91
+O12	n:926.55
+P12	n:852.54
+R12	n:1779.09
+U12	n:4674.17
+B13	s:Ünit
+C13	n:680.47
+D13	n:510.26
+F13	n:1190.73
+K13	n:205.35
+L13	n:209.21
+N13	n:414.56
+P13	n:36.44
+R13	n:36.44
+U13	n:1641.73
+B14	s:चिया
+I14	n:780.05
+J14	n:780.05
+K14	n:801.74
+L14	n:378.4
+M14	n:303.45
+N14	n:1483.59
+O14	n:1035.1999999999998
+R14	n:1035.1999999999998
+S14	n:877.41
+T14	n:877.41
+U14	n:4176.25
+B15	s:Grand Total
+C15	n:3171.63
+D15	n:1853.37
+E15	n:1984.46
+F15	n:7009.4599999999991
+G15	n:2613.53
+H15	n:2300.46
+I15	n:1458.37
+J15	n:6372.3600000000006
+K15	n:4584.9100000000008
+L15	n:2069.31
+M15	n:303.45
+N15	n:6957.670000000001
+O15	n:3310.8599999999997
+P15	n:1963.1
+Q15	n:1604.03
+R15	n:6877.99
+S15	n:877.41
+T15	n:877.41
+U15	n:28094.890000000003
+# nosub	rows=Region,Product	values=Sum:Amount	opts=nosub:Region,tabular
+range	B6:D29	B6:D29
+B6	s:Region
+C6	s:Product
+D6	s:Sum of Amount
+B7	s:East
+C7	s:10
+D7	n:2505.73
+C8	s:apple
+D8	n:607.84999999999991
+C9	s:Coffee
+D9	n:1235.98
+C10	s:Tea
+D10	n:1469.17
+C11	s:Ünit
+D11	n:1190.73
+B12	s:North
+C12	s:10
+D12	n:1596.56
+C13	s:apple
+D13	n:1752.2400000000002
+C14	s:Coffee
+D14	n:2243.51
+C15	s:चिया
+D15	n:780.05
+B16	s:South
+C16	s:10
+D16	n:1705.21
+C17	s:apple
+D17	n:1731.06
+C18	s:Coffee
+D18	n:197.34
+C19	s:Tea
+D19	n:1425.91
+C20	s:Ünit
+D20	n:414.56
+C21	s:चिया
+D21	n:1483.59
+B22	s:West
+C22	s:10
+D22	n:1434.73
+C23	s:apple
+D23	n:973.23000000000013
+C24	s:Coffee
+D24	n:1619.3
+C25	s:Tea
+D25	n:1779.09
+C26	s:Ünit
+D26	n:36.44
+C27	s:चिया
+D27	n:1035.1999999999998
+B28	s:(blank)
+C28	s:चिया
+D28	n:877.41
+B29	s:Grand Total
+D29	n:28094.89
+# nosubc	rows=Region,Product	values=Sum:Amount	opts=nosub:Region
+range	B6:C34	B6:C34
+B6	s:Row Labels
+C6	s:Sum of Amount
+B7	s:East
+B8	s:10		1
+C8	n:2505.73
+B9	s:apple		1
+C9	n:607.84999999999991
+B10	s:Coffee		1
+C10	n:1235.98
+B11	s:Tea		1
+C11	n:1469.17
+B12	s:Ünit		1
+C12	n:1190.73
+B13	s:North
+B14	s:10		1
+C14	n:1596.56
+B15	s:apple		1
+C15	n:1752.2400000000002
+B16	s:Coffee		1
+C16	n:2243.51
+B17	s:चिया		1
+C17	n:780.05
+B18	s:South
+B19	s:10		1
+C19	n:1705.21
+B20	s:apple		1
+C20	n:1731.06
+B21	s:Coffee		1
+C21	n:197.34
+B22	s:Tea		1
+C22	n:1425.91
+B23	s:Ünit		1
+C23	n:414.56
+B24	s:चिया		1
+C24	n:1483.59
+B25	s:West
+B26	s:10		1
+C26	n:1434.73
+B27	s:apple		1
+C27	n:973.23000000000013
+B28	s:Coffee		1
+C28	n:1619.3
+B29	s:Tea		1
+C29	n:1779.09
+B30	s:Ünit		1
+C30	n:36.44
+B31	s:चिया		1
+C31	n:1035.1999999999998
+B32	s:(blank)
+B33	s:चिया		1
+C33	n:877.41
+B34	s:Grand Total
+C34	n:28094.89
+# nosuboutline	rows=Region,Product,Note	values=Sum:Amount	opts=nosub:Region,outline
+range	B6:E74	B6:E74
+B6	s:Region
+C6	s:Product
+D6	s:Note
+E6	s:Sum of Amount
+B7	s:East
+C8	s:10
+E8	n:2505.73
+D9	s:(blank)
+E9	n:2505.73
+C10	s:apple
+E10	n:607.84999999999991
+D11	n:5
+E11	n:92.56
+D12	s:TRUE
+E12	n:515.29
+C13	s:Coffee
+E13	n:1235.98
+D14	s:x
+E14	n:170.52
+D15	s:(blank)
+E15	n:1065.46
+C16	s:Tea
+E16	n:1469.17
+D17	s:(blank)
+E17	n:1469.17
+C18	s:Ünit
+E18	n:1190.73
+D19	n:5
+E19	n:680.47
+D20	s:x
+E20	n:510.26
+B21	s:North
+C22	s:10
+E22	n:1596.5600000000002
+D23	s:x
+E23	n:666.1
+D24	s:TRUE
+E24	n:172.8
+D25	s:(blank)
+E25	n:757.66000000000008
+C26	s:apple
+E26	n:1752.24
+D27	s:x
+E27	n:678.32
+D28	s:TRUE
+E28	n:594.99
+D29	s:(blank)
+E29	n:478.93
+C30	s:Coffee
+E30	n:2243.51
+D31	s:(blank)
+E31	n:2243.51
+C32	s:चिया
+E32	n:780.05
+D33	s:(blank)
+E33	n:780.05
+B34	s:South
+C35	s:10
+E35	n:1705.21
+D36	s:TRUE
+E36	n:629.45
+D37	s:(blank)
+E37	n:1075.76
+C38	s:apple
+E38	n:1731.06
+D39	n:5
+E39	n:219.05
+D40	s:(blank)
+E40	n:1512.01
+C41	s:Coffee
+E41	n:197.34
+D42	s:(blank)
+E42	n:197.34
+C43	s:Tea
+E43	n:1425.9099999999999
+D44	s:x
+E44	n:832.37
+D45	s:(blank)
+E45	n:593.54
+C46	s:Ünit
+E46	n:414.56
+D47	s:(blank)
+E47	n:414.56
+C48	s:चिया
+E48	n:1483.59
+D49	n:5
+E49	n:378.4
+D50	s:TRUE
+E50	n:801.74
+D51	s:(blank)
+E51	n:303.45
+B52	s:West
+C53	s:10
+E53	n:1434.73
+D54	n:5
+E54	n:687.17
+D55	s:TRUE
+E55	n:269.97
+D56	s:(blank)
+E56	n:477.59
+C57	s:apple
+E57	n:973.23
+D58	n:5
+E58	n:114.7
+D59	s:TRUE
+E59	n:95.94
+D60	s:(blank)
+E60	n:762.59
+C61	s:Coffee
+E61	n:1619.3
+D62	s:x
+E62	n:108.28
+D63	s:(blank)
+E63	n:1511.02
+C64	s:Tea
+E64	n:1779.09
+D65	n:5
+E65	n:578.53
+D66	s:(blank)
+E66	n:1200.56
+C67	s:Ünit
+E67	n:36.44
+D68	s:x
+E68	n:36.44
+C69	s:चिया
+E69	n:1035.1999999999998
+D70	s:(blank)
+E70	n:1035.1999999999998
+B71	s:(blank)
+C72	s:चिया
+E72	n:877.41
+D73	s:(blank)
+E73	n:877.41
+B74	s:Grand Total
+E74	n:28094.890000000003
+# collapsed	rows=Region,Product	values=Sum:Amount	opts=collapse:Region:East
+range	B6:C29	B6:C29
+B6	s:Row Labels
+C6	s:Sum of Amount
+B7	s:East
+C7	n:7009.4599999999991
+B8	s:North
+C8	n:6372.3600000000006
+B9	s:10		1
+C9	n:1596.56
+B10	s:apple		1
+C10	n:1752.2400000000002
+B11	s:Coffee		1
+C11	n:2243.51
+B12	s:चिया		1
+C12	n:780.05
+B13	s:South
+C13	n:6957.670000000001
+B14	s:10		1
+C14	n:1705.21
+B15	s:apple		1
+C15	n:1731.06
+B16	s:Coffee		1
+C16	n:197.34
+B17	s:Tea		1
+C17	n:1425.91
+B18	s:Ünit		1
+C18	n:414.56
+B19	s:चिया		1
+C19	n:1483.59
+B20	s:West
+C20	n:6877.99
+B21	s:10		1
+C21	n:1434.73
+B22	s:apple		1
+C22	n:973.23000000000013
+B23	s:Coffee		1
+C23	n:1619.3
+B24	s:Tea		1
+C24	n:1779.09
+B25	s:Ünit		1
+C25	n:36.44
+B26	s:चिया		1
+C26	n:1035.1999999999998
+B27	s:(blank)
+C27	n:877.41
+B28	s:चिया		1
+C28	n:877.41
+B29	s:Grand Total
+C29	n:28094.89
+# collapsedt	rows=Region,Product	values=Sum:Amount	opts=collapse:Region:East,tabular
+range	B6:D29	B6:D29
+B6	s:Region
+C6	s:Product
+D6	s:Sum of Amount
+B7	s:East
+D7	n:7009.4599999999991
+B8	s:North
+C8	s:10
+D8	n:1596.56
+C9	s:apple
+D9	n:1752.2400000000002
+C10	s:Coffee
+D10	n:2243.51
+C11	s:चिया
+D11	n:780.05
+B12	s:North Total
+D12	n:6372.3600000000006
+B13	s:South
+C13	s:10
+D13	n:1705.21
+C14	s:apple
+D14	n:1731.06
+C15	s:Coffee
+D15	n:197.34
+C16	s:Tea
+D16	n:1425.91
+C17	s:Ünit
+D17	n:414.56
+C18	s:चिया
+D18	n:1483.59
+B19	s:South Total
+D19	n:6957.670000000001
+B20	s:West
+C20	s:10
+D20	n:1434.73
+C21	s:apple
+D21	n:973.23000000000013
+C22	s:Coffee
+D22	n:1619.3
+C23	s:Tea
+D23	n:1779.09
+C24	s:Ünit
+D24	n:36.44
+C25	s:चिया
+D25	n:1035.1999999999998
+B26	s:West Total
+D26	n:6877.99
+B27	s:(blank)
+C27	s:चिया
+D27	n:877.41
+B28	s:(blank) Total
+D28	n:877.41
+B29	s:Grand Total
+D29	n:28094.89
+# three	rows=Region,Note,Product	values=Sum:Amount
+range	B6:C68	B6:C68
+B6	s:Row Labels
+C6	s:Sum of Amount
+B7	s:East
+C7	n:7009.46
+B8	n:5		1
+C8	n:773.03
+B9	s:apple		2
+C9	n:92.56
+B10	s:Ünit		2
+C10	n:680.47
+B11	s:x		1
+C11	n:680.78
+B12	s:Coffee		2
+C12	n:170.52
+B13	s:Ünit		2
+C13	n:510.26
+B14	s:TRUE		1
+C14	n:515.29
+B15	s:apple		2
+C15	n:515.29
+B16	s:(blank)		1
+C16	n:5040.3600000000006
+B17	s:10		2
+C17	n:2505.73
+B18	s:Coffee		2
+C18	n:1065.46
+B19	s:Tea		2
+C19	n:1469.17
+B20	s:North
+C20	n:6372.36
+B21	s:x		1
+C21	n:1344.42
+B22	s:10		2
+C22	n:666.1
+B23	s:apple		2
+C23	n:678.32
+B24	s:TRUE		1
+C24	n:767.79
+B25	s:10		2
+C25	n:172.8
+B26	s:apple		2
+C26	n:594.99
+B27	s:(blank)		1
+C27	n:4260.1500000000005
+B28	s:10		2
+C28	n:757.66000000000008
+B29	s:apple		2
+C29	n:478.93
+B30	s:Coffee		2
+C30	n:2243.51
+B31	s:चिया		2
+C31	n:780.05
+B32	s:South
+C32	n:6957.670000000001
+B33	n:5		1
+C33	n:597.45
+B34	s:apple		2
+C34	n:219.05
+B35	s:चिया		2
+C35	n:378.4
+B36	s:x		1
+C36	n:832.37
+B37	s:Tea		2
+C37	n:832.37
+B38	s:TRUE		1
+C38	n:1431.19
+B39	s:10		2
+C39	n:629.45
+B40	s:चिया		2
+C40	n:801.74
+B41	s:(blank)		1
+C41	n:4096.66
+B42	s:10		2
+C42	n:1075.76
+B43	s:apple		2
+C43	n:1512.01
+B44	s:Coffee		2
+C44	n:197.34
+B45	s:Tea		2
+C45	n:593.54
+B46	s:Ünit		2
+C46	n:414.56
+B47	s:चिया		2
+C47	n:303.45
+B48	s:West
+C48	n:6877.9900000000007
+B49	n:5		1
+C49	n:1380.4
+B50	s:10		2
+C50	n:687.17
+B51	s:apple		2
+C51	n:114.7
+B52	s:Tea		2
+C52	n:578.53
+B53	s:x		1
+C53	n:144.72
+B54	s:Coffee		2
+C54	n:108.28
+B55	s:Ünit		2
+C55	n:36.44
+B56	s:TRUE		1
+C56	n:365.91
+B57	s:10		2
+C57	n:269.97
+B58	s:apple		2
+C58	n:95.94
+B59	s:(blank)		1
+C59	n:4986.9599999999991
+B60	s:10		2
+C60	n:477.59
+B61	s:apple		2
+C61	n:762.59
+B62	s:Coffee		2
+C62	n:1511.02
+B63	s:Tea		2
+C63	n:1200.56
+B64	s:चिया		2
+C64	n:1035.1999999999998
+B65	s:(blank)
+C65	n:877.41
+B66	s:(blank)		1
+C66	n:877.41
+B67	s:चिया		2
+C67	n:877.41
+B68	s:Grand Total
+C68	n:28094.89
+# threet	rows=Region,Note,Product	cols=Years	values=Sum:Amount	opts=mqy:Date,tabular
+range	B6:H69	B6:H69
+B6	s:Sum of Amount
+E6	s:Years (Date)
+B7	s:Region
+C7	s:Note
+D7	s:Product
+E7	s:2024
+F7	s:2025
+G7	s:2026
+H7	s:Grand Total
+B8	s:East
+C8	n:5
+D8	s:apple
+E8	n:92.56
+H8	n:92.56
+D9	s:Ünit
+E9	n:680.47
+H9	n:680.47
+C10	s:5 Total
+E10	n:773.03
+H10	n:773.03
+C11	s:x
+D11	s:Coffee
+F11	n:170.52
+H11	n:170.52
+D12	s:Ünit
+F12	n:510.26
+H12	n:510.26
+C13	s:x Total
+F13	n:680.78
+H13	n:680.78
+C14	s:TRUE
+D14	s:apple
+G14	n:515.29
+H14	n:515.29
+C15	s:TRUE Total
+G15	n:515.29
+H15	n:515.29
+C16	s:(blank)
+D16	s:10
+E16	n:1333.14
+F16	n:1172.59
+H16	n:2505.73
+D17	s:Coffee
+E17	n:1065.46
+H17	n:1065.46
+D18	s:Tea
+G18	n:1469.17
+H18	n:1469.17
+C19	s:(blank) Total
+E19	n:2398.6000000000004
+F19	n:1172.59
+G19	n:1469.17
+H19	n:5040.3600000000006
+B20	s:East Total
+E20	n:3171.63
+F20	n:1853.37
+G20	n:1984.46
+H20	n:7009.46
+B21	s:North
+C21	s:x
+D21	s:10
+E21	n:666.1
+H21	n:666.1
+D22	s:apple
+G22	n:678.32
+H22	n:678.32
+C23	s:x Total
+E23	n:666.1
+G23	n:678.32
+H23	n:1344.42
+C24	s:TRUE
+D24	s:10
+F24	n:172.8
+H24	n:172.8
+D25	s:apple
+F25	n:594.99
+H25	n:594.99
+C26	s:TRUE Total
+F26	n:767.79
+H26	n:767.79
+C27	s:(blank)
+D27	s:10
+E27	n:757.66000000000008
+H27	n:757.66000000000008
+D28	s:apple
+E28	n:478.93
+H28	n:478.93
+D29	s:Coffee
+E29	n:710.84
+F29	n:1532.67
+H29	n:2243.51
+D30	s:चिया
+G30	n:780.05
+H30	n:780.05
+C31	s:(blank) Total
+E31	n:1947.4300000000003
+F31	n:1532.67
+G31	n:780.05
+H31	n:4260.1500000000005
+B32	s:North Total
+E32	n:2613.53
+F32	n:2300.46
+G32	n:1458.37
+H32	n:6372.36
+B33	s:South
+C33	n:5
+D33	s:apple
+F33	n:219.05
+H33	n:219.05
+D34	s:चिया
+F34	n:378.4
+H34	n:378.4
+C35	s:5 Total
+F35	n:597.45
+H35	n:597.45
+C36	s:x
+D36	s:Tea
+F36	n:832.37
+H36	n:832.37
+C37	s:x Total
+F37	n:832.37
+H37	n:832.37
+C38	s:TRUE
+D38	s:10
+E38	n:629.45
+H38	n:629.45
+D39	s:चिया
+E39	n:801.74
+H39	n:801.74
+C40	s:TRUE Total
+E40	n:1431.19
+H40	n:1431.19
+C41	s:(blank)
+D41	s:10
+E41	n:1075.76
+H41	n:1075.76
+D42	s:apple
+E42	n:1512.01
+H42	n:1512.01
+D43	s:Coffee
+E43	n:197.34
+H43	n:197.34
+D44	s:Tea
+E44	n:163.26
+F44	n:430.28
+H44	n:593.54
+D45	s:Ünit
+E45	n:205.35
+F45	n:209.21
+H45	n:414.56
+D46	s:चिया
+G46	n:303.45
+H46	n:303.45
+C47	s:(blank) Total
+E47	n:3153.72
+F47	n:639.49
+G47	n:303.45
+H47	n:4096.66
+B48	s:South Total
+E48	n:4584.9100000000008
+F48	n:2069.31
+G48	n:303.45
+H48	n:6957.670000000001
+B49	s:West
+C49	n:5
+D49	s:10
+G49	n:687.17
+H49	n:687.17
+D50	s:apple
+F50	n:114.7
+H50	n:114.7
+D51	s:Tea
+E51	n:578.53
+H51	n:578.53
+C52	s:5 Total
+E52	n:578.53
+F52	n:114.7
+G52	n:687.17
+H52	n:1380.4
+C53	s:x
+D53	s:Coffee
+F53	n:108.28
+H53	n:108.28
+D54	s:Ünit
+F54	n:36.44
+H54	n:36.44
+C55	s:x Total
+F55	n:144.72
+H55	n:144.72
+C56	s:TRUE
+D56	s:10
+G56	n:269.97
+H56	n:269.97
+D57	s:apple
+F57	n:95.94
+H57	n:95.94
+C58	s:TRUE Total
+F58	n:95.94
+G58	n:269.97
+H58	n:365.91
+C59	s:(blank)
+D59	s:10
+F59	n:477.59
+H59	n:477.59
+D60	s:apple
+E60	n:484.98
+F60	n:277.61
+H60	n:762.59
+D61	s:Coffee
+E61	n:864.13
+G61	n:646.89
+H61	n:1511.02
+D62	s:Tea
+E62	n:348.02
+F62	n:852.54
+H62	n:1200.56
+D63	s:चिया
+E63	n:1035.1999999999998
+H63	n:1035.1999999999998
+C64	s:(blank) Total
+E64	n:2732.33
+F64	n:1607.74
+G64	n:646.89
+H64	n:4986.9599999999991
+B65	s:West Total
+E65	n:3310.8599999999997
+F65	n:1963.1
+G65	n:1604.03
+H65	n:6877.9900000000007
+B66	s:(blank)
+C66	s:(blank)
+D66	s:चिया
+G66	n:877.41
+H66	n:877.41
+C67	s:(blank) Total
+G67	n:877.41
+H67	n:877.41
+B68	s:(blank) Total
+G68	n:877.41
+H68	n:877.41
+B69	s:Grand Total
+E69	n:13680.93
+F69	n:8186.239999999998
+G69	n:6227.72
+H69	n:28094.89
+# valuesfirst	rows=Region	cols=Years	values=Sum:Amount,Sum:Units	opts=mqy:Date,valuesfirst
+range	B6:J14	B6:J14
+C6	s:Column Labels
+C7	s:Sum of Amount
+F7	s:Sum of Units
+I7	s:Total Sum of Amount
+J7	s:Total Sum of Units
+B8	s:Row Labels
+C8	s:2024
+D8	s:2025
+E8	s:2026
+F8	s:2024
+G8	s:2025
+H8	s:2026
+B9	s:East
+C9	n:3171.63
+D9	n:1853.37
+E9	n:1984.46
+F9	n:100
+G9	n:40
+H9	n:37
+I9	n:7009.46
+J9	n:177
+B10	s:North
+C10	n:2613.5299999999997
+D10	n:2300.46
+E10	n:1458.37
+F10	n:46
+G10	n:64
+H10	n:31
+I10	n:6372.36
+J10	n:141
+B11	s:South
+C11	n:4584.91
+D11	n:2069.31
+E11	n:303.45
+F11	n:67
+G11	n:58
+H11	n:13
+I11	n:6957.6699999999992
+J11	n:138
+B12	s:West
+C12	n:3310.8599999999997
+D12	n:1963.1
+E12	n:1604.03
+F12	n:57
+G12	n:54
+H12	n:23
+I12	n:6877.9899999999989
+J12	n:134
+B13	s:(blank)
+E13	n:877.41
+H13	n:13
+I13	n:877.41
+J13	n:13
+B14	s:Grand Total
+C14	n:13680.93
+D14	n:8186.24
+E14	n:6227.7199999999993
+F14	n:270
+G14	n:216
+H14	n:117
+I14	n:28094.889999999996
+J14	n:603
+# percentonrows	rows=Region	values=Sum:Amount:PercentOfColumn,Average:Units:PercentOfTotal
+range	B6:D12	B6:D12
+B6	s:Row Labels
+C6	s:Sum of Amount
+D6	s:Average of Units
+B7	s:East
+C7	n:0.24949234540516091	0.00%
+D7	n:1.1349917081260366	0.00%
+B8	s:North
+C8	n:0.22681562376645725	0.00%
+D8	n:1.2329262777023973	0.00%
+B9	s:South
+C9	n:0.24764894968444451	0.00%
+D9	n:0.82960199004975133	0.00%
+B10	s:West
+C10	n:0.24481284674899961	0.00%
+D10	n:0.85925925925925928	0.00%
+B11	s:(blank)
+C11	n:0.031230234394938019	0.00%
+D11	n:1.2504145936981759	0.00%
+B12	s:Grand Total
+C12	n:1	0.00%
+D12	n:1	0.00%
+# twovaluest	rows=Region	values=Sum:Amount,Sum:Units	opts=tabular
+range	B6:D12	B6:D12
+B6	s:Region
+C6	s:Sum of Amount
+D6	s:Sum of Units
+B7	s:East
+C7	n:7009.4599999999991
+D7	n:177
+B8	s:North
+C8	n:6372.3600000000006
+D8	n:141
+B9	s:South
+C9	n:6957.670000000001
+D9	n:138
+B10	s:West
+C10	n:6877.99
+D10	n:134
+B11	s:(blank)
+C11	n:877.41
+D11	n:13
+B12	s:Grand Total
+C12	n:28094.890000000003
+D12	n:603
+# twovalueso	rows=Region,Product	values=Sum:Amount,Sum:Units	opts=outline
+range	B6:E34	B6:E34
+B6	s:Region
+C6	s:Product
+D6	s:Sum of Amount
+E6	s:Sum of Units
+B7	s:East
+D7	n:7009.4599999999991
+E7	n:177
+C8	s:10
+D8	n:2505.73
+E8	n:55
+C9	s:apple
+D9	n:607.84999999999991
+E9	n:32
+C10	s:Coffee
+D10	n:1235.98
+E10	n:58
+C11	s:Tea
+D11	n:1469.17
+E11	n:19
+C12	s:Ünit
+D12	n:1190.73
+E12	n:13
+B13	s:North
+D13	n:6372.3600000000006
+E13	n:141
+C14	s:10
+D14	n:1596.56
+E14	n:30
+C15	s:apple
+D15	n:1752.2400000000002
+E15	n:50
+C16	s:Coffee
+D16	n:2243.51
+E16	n:49
+C17	s:चिया
+D17	n:780.05
+E17	n:12
+B18	s:South
+D18	n:6957.670000000001
+E18	n:138
+C19	s:10
+D19	n:1705.21
+E19	n:11
+C20	s:apple
+D20	n:1731.06
+E20	n:21
+C21	s:Coffee
+D21	n:197.34
+E21	n:1
+C22	s:Tea
+D22	n:1425.91
+E22	n:56
+C23	s:Ünit
+D23	n:414.56
+E23	n:15
+C24	s:चिया
+D24	n:1483.59
+E24	n:34
+B25	s:West
+D25	n:6877.99
+E25	n:134
+C26	s:10
+D26	n:1434.73
+E26	n:13
+C27	s:apple
+D27	n:973.23000000000013
+E27	n:38
+C28	s:Coffee
+D28	n:1619.3
+E28	n:25
+C29	s:Tea
+D29	n:1779.09
+E29	n:19
+C30	s:Ünit
+D30	n:36.44
+E30	n:18
+C31	s:चिया
+D31	n:1035.1999999999998
+E31	n:21
+B32	s:(blank)
+D32	n:877.41
+E32	n:13
+C33	s:चिया
+D33	n:877.41
+E33	n:13
+B34	s:Grand Total
+D34	n:28094.89
+E34	n:603
+# months2	rows=Years,Months	cols=Region	values=Sum:Units	opts=mqy:Date
+range	B6:H37	B6:H37
+B6	s:Sum of Units
+C6	s:Column Labels
+B7	s:Row Labels
+C7	s:East
+D7	s:North
+E7	s:South
+F7	s:West
+G7	s:(blank)
+H7	s:Grand Total
+B8	s:2024
+C8	n:100
+D8	n:46
+E8	n:67
+F8	n:57
+H8	n:270
+B9	s:Mar		1
+C9	n:13
+E9	n:13
+F9	n:18
+H9	n:44
+B10	s:Apr		1
+C10	n:14
+H10	n:14
+B11	s:May		1
+C11	n:14
+F11	n:18
+H11	n:32
+B12	s:Jun		1
+D12	n:4
+E12	n:35
+F12	n:4
+H12	n:43
+B13	s:Jul		1
+C13	n:29
+E13	n:16
+H13	n:45
+B14	s:Aug		1
+D14	n:18
+E14	n:2
+H14	n:20
+B15	s:Sep		1
+D15	n:12
+E15	n:1
+H15	n:13
+B16	s:Oct		1
+C16	n:21
+H16	n:21
+B17	s:Nov		1
+D17	n:12
+F17	n:17
+H17	n:29
+B18	s:Dec		1
+C18	n:9
+H18	n:9
+B19	s:2025
+C19	n:40
+D19	n:64
+E19	n:58
+F19	n:54
+H19	n:216
+B20	s:Jan		1
+D20	n:14
+E20	n:33
+F20	n:10
+H20	n:57
+B21	s:Feb		1
+C21	n:4
+F21	n:7
+H21	n:11
+B22	s:Mar		1
+F22	n:18
+H22	n:18
+B23	s:Apr		1
+D23	n:14
+E23	n:19
+H23	n:33
+B24	s:May		1
+D24	n:19
+H24	n:19
+B25	s:Jun		1
+E25	n:3
+H25	n:3
+B26	s:Jul		1
+C26	n:10
+F26	n:11
+H26	n:21
+B27	s:Aug		1
+F27	n:7
+H27	n:7
+B28	s:Sep		1
+C28	n:7
+F28	n:1
+H28	n:8
+B29	s:Oct		1
+D29	n:17
+E29	n:3
+H29	n:20
+B30	s:Dec		1
+C30	n:19
+H30	n:19
+B31	s:2026
+C31	n:37
+D31	n:31
+E31	n:13
+F31	n:23
+G31	n:13
+H31	n:117
+B32	s:Jan		1
+C32	n:18
+G32	n:13
+H32	n:31
+B33	s:Feb		1
+C33	n:10
+E33	n:13
+H33	n:23
+B34	s:Mar		1
+C34	n:9
+D34	n:19
+F34	n:17
+H34	n:45
+B35	s:Apr		1
+D35	n:12
+H35	n:12
+B36	s:Jun		1
+F36	n:6
+H36	n:6
+B37	s:Grand Total
+C37	n:177
+D37	n:141
+E37	n:138
+F37	n:134
+G37	n:13
+H37	n:603
+# monthsonly	rows=Months	values=Sum:Units	opts=mqy:Date
+range	B6:C19	B6:C19
+B6	s:Row Labels
+C6	s:Sum of Units
+B7	s:Jan
+C7	n:88
+B8	s:Feb
+C8	n:34
+B9	s:Mar
+C9	n:107
+B10	s:Apr
+C10	n:59
+B11	s:May
+C11	n:51
+B12	s:Jun
+C12	n:52
+B13	s:Jul
+C13	n:66
+B14	s:Aug
+C14	n:27
+B15	s:Sep
+C15	n:21
+B16	s:Oct
+C16	n:41
+B17	s:Nov
+C17	n:29
+B18	s:Dec
+C18	n:28
+B19	s:Grand Total
+C19	n:603
+# bounded2	rows=Code	values=Count:Region	opts=steps:Code:5:30:10
+range	B6:C12	B6:C12
+B6	s:Row Labels
+C6	s:Count of Region
+B7	s:<5
+C7	n:7
+B8	s:5-14
+C8	n:13
+B9	s:15-24
+C9	n:12
+B10	s:25-34
+C10	n:9
+B11	s:>35
+C11	n:18
+B12	s:Grand Total
+C12	n:59
+# halfstep	rows=Amount	values=Count:Region	opts=steps:Amount:::250
+range	B6:C12	B6:C12
+B6	s:Row Labels
+C6	s:Count of Region
+B7	s:(blank)
+C7	n:1
+B8	s:36.44-286.44
+C8	n:19
+B9	s:286.44-536.44
+C9	n:13
+B10	s:536.44-786.44
+C10	n:19
+B11	s:786.44-1036.44
+C11	n:7
+B12	s:Grand Total
+C12	n:59
+# halfstep2	rows=Amount	values=Count:Region	opts=steps:Amount:0:900:100
+range	B6:C17	B6:C17
+B6	s:Row Labels
+C6	s:Count of Region
+B7	s:<0 or (blank)
+C7	n:1
+B8	s:0-100
+C8	n:4
+B9	s:100-200
+C9	n:8
+B10	s:200-300
+C10	n:7
+B11	s:300-400
+C11	n:7
+B12	s:400-500
+C12	n:3
+B13	s:500-600
+C13	n:5
+B14	s:600-700
+C14	n:11
+B15	s:700-800
+C15	n:6
+B16	s:800-900
+C16	n:7
+B17	s:Grand Total
+C17	n:59
+# valuesfirstrows	rows=Region,Product	values=Sum:Amount,Sum:Units	opts=valuesonrows,valuesfirst
+range	B6:C64	B6:C64
+B6	s:Row Labels
+B7	s:Sum of Amount
+B8	s:East		1
+C8	n:7009.4599999999991
+B9	s:10		2
+C9	n:2505.73
+B10	s:apple		2
+C10	n:607.84999999999991
+B11	s:Coffee		2
+C11	n:1235.98
+B12	s:Tea		2
+C12	n:1469.17
+B13	s:Ünit		2
+C13	n:1190.73
+B14	s:North		1
+C14	n:6372.3600000000006
+B15	s:10		2
+C15	n:1596.56
+B16	s:apple		2
+C16	n:1752.2400000000002
+B17	s:Coffee		2
+C17	n:2243.51
+B18	s:चिया		2
+C18	n:780.05
+B19	s:South		1
+C19	n:6957.670000000001
+B20	s:10		2
+C20	n:1705.21
+B21	s:apple		2
+C21	n:1731.06
+B22	s:Coffee		2
+C22	n:197.34
+B23	s:Tea		2
+C23	n:1425.91
+B24	s:Ünit		2
+C24	n:414.56
+B25	s:चिया		2
+C25	n:1483.59
+B26	s:West		1
+C26	n:6877.99
+B27	s:10		2
+C27	n:1434.73
+B28	s:apple		2
+C28	n:973.23000000000013
+B29	s:Coffee		2
+C29	n:1619.3
+B30	s:Tea		2
+C30	n:1779.09
+B31	s:Ünit		2
+C31	n:36.44
+B32	s:चिया		2
+C32	n:1035.1999999999998
+B33	s:(blank)		1
+C33	n:877.41
+B34	s:चिया		2
+C34	n:877.41
+B35	s:Sum of Units
+B36	s:East		1
+C36	n:177
+B37	s:10		2
+C37	n:55
+B38	s:apple		2
+C38	n:32
+B39	s:Coffee		2
+C39	n:58
+B40	s:Tea		2
+C40	n:19
+B41	s:Ünit		2
+C41	n:13
+B42	s:North		1
+C42	n:141
+B43	s:10		2
+C43	n:30
+B44	s:apple		2
+C44	n:50
+B45	s:Coffee		2
+C45	n:49
+B46	s:चिया		2
+C46	n:12
+B47	s:South		1
+C47	n:138
+B48	s:10		2
+C48	n:11
+B49	s:apple		2
+C49	n:21
+B50	s:Coffee		2
+C50	n:1
+B51	s:Tea		2
+C51	n:56
+B52	s:Ünit		2
+C52	n:15
+B53	s:चिया		2
+C53	n:34
+B54	s:West		1
+C54	n:134
+B55	s:10		2
+C55	n:13
+B56	s:apple		2
+C56	n:38
+B57	s:Coffee		2
+C57	n:25
+B58	s:Tea		2
+C58	n:19
+B59	s:Ünit		2
+C59	n:18
+B60	s:चिया		2
+C60	n:21
+B61	s:(blank)		1
+C61	n:13
+B62	s:चिया		2
+C62	n:13
+B63	s:Total Sum of Amount
+C63	n:28094.89
+B64	s:Total Sum of Units
+C64	n:603
+# valuesmidrows	rows=Region,Product	values=Sum:Amount,Sum:Units	opts=valuesonrows,valuessecond
+range	B6:C77	B6:C77
+B6	s:Row Labels
+B7	s:East
+B8	s:Sum of Amount		1
+B9	s:10		2
+C9	n:2505.73
+B10	s:apple		2
+C10	n:607.84999999999991
+B11	s:Coffee		2
+C11	n:1235.98
+B12	s:Tea		2
+C12	n:1469.17
+B13	s:Ünit		2
+C13	n:1190.73
+B14	s:Sum of Units		1
+B15	s:10		2
+C15	n:55
+B16	s:apple		2
+C16	n:32
+B17	s:Coffee		2
+C17	n:58
+B18	s:Tea		2
+C18	n:19
+B19	s:Ünit		2
+C19	n:13
+B20	s:East Sum of Amount
+C20	n:7009.4599999999991
+B21	s:East Sum of Units
+C21	n:177
+B22	s:North
+B23	s:Sum of Amount		1
+B24	s:10		2
+C24	n:1596.56
+B25	s:apple		2
+C25	n:1752.2400000000002
+B26	s:Coffee		2
+C26	n:2243.51
+B27	s:चिया		2
+C27	n:780.05
+B28	s:Sum of Units		1
+B29	s:10		2
+C29	n:30
+B30	s:apple		2
+C30	n:50
+B31	s:Coffee		2
+C31	n:49
+B32	s:चिया		2
+C32	n:12
+B33	s:North Sum of Amount
+C33	n:6372.3600000000006
+B34	s:North Sum of Units
+C34	n:141
+B35	s:South
+B36	s:Sum of Amount		1
+B37	s:10		2
+C37	n:1705.21
+B38	s:apple		2
+C38	n:1731.06
+B39	s:Coffee		2
+C39	n:197.34
+B40	s:Tea		2
+C40	n:1425.91
+B41	s:Ünit		2
+C41	n:414.56
+B42	s:चिया		2
+C42	n:1483.59
+B43	s:Sum of Units		1
+B44	s:10		2
+C44	n:11
+B45	s:apple		2
+C45	n:21
+B46	s:Coffee		2
+C46	n:1
+B47	s:Tea		2
+C47	n:56
+B48	s:Ünit		2
+C48	n:15
+B49	s:चिया		2
+C49	n:34
+B50	s:South Sum of Amount
+C50	n:6957.670000000001
+B51	s:South Sum of Units
+C51	n:138
+B52	s:West
+B53	s:Sum of Amount		1
+B54	s:10		2
+C54	n:1434.73
+B55	s:apple		2
+C55	n:973.23000000000013
+B56	s:Coffee		2
+C56	n:1619.3
+B57	s:Tea		2
+C57	n:1779.09
+B58	s:Ünit		2
+C58	n:36.44
+B59	s:चिया		2
+C59	n:1035.1999999999998
+B60	s:Sum of Units		1
+B61	s:10		2
+C61	n:13
+B62	s:apple		2
+C62	n:38
+B63	s:Coffee		2
+C63	n:25
+B64	s:Tea		2
+C64	n:19
+B65	s:Ünit		2
+C65	n:18
+B66	s:चिया		2
+C66	n:21
+B67	s:West Sum of Amount
+C67	n:6877.99
+B68	s:West Sum of Units
+C68	n:134
+B69	s:(blank)
+B70	s:Sum of Amount		1
+B71	s:चिया		2
+C71	n:877.41
+B72	s:Sum of Units		1
+B73	s:चिया		2
+C73	n:13
+B74	s:(blank) Sum of Amount
+C74	n:877.41
+B75	s:(blank) Sum of Units
+C75	n:13
+B76	s:Total Sum of Amount
+C76	n:28094.89
+B77	s:Total Sum of Units
+C77	n:603
+# valuesmidrowst	rows=Region,Product	values=Sum:Amount,Sum:Units	opts=valuesonrows,valuessecond,tabular
+range	B6:E62	B6:E62
+B6	s:Region
+C6	s:Values
+D6	s:Product
+B7	s:East
+C7	s:Sum of Amount
+D7	s:10
+E7	n:2505.73
+D8	s:apple
+E8	n:607.84999999999991
+D9	s:Coffee
+E9	n:1235.98
+D10	s:Tea
+E10	n:1469.17
+D11	s:Ünit
+E11	n:1190.73
+C12	s:Sum of Units
+D12	s:10
+E12	n:55
+D13	s:apple
+E13	n:32
+D14	s:Coffee
+E14	n:58
+D15	s:Tea
+E15	n:19
+D16	s:Ünit
+E16	n:13
+B17	s:East Sum of Amount
+E17	n:7009.4599999999991
+B18	s:East Sum of Units
+E18	n:177
+B19	s:North
+C19	s:Sum of Amount
+D19	s:10
+E19	n:1596.56
+D20	s:apple
+E20	n:1752.2400000000002
+D21	s:Coffee
+E21	n:2243.51
+D22	s:चिया
+E22	n:780.05
+C23	s:Sum of Units
+D23	s:10
+E23	n:30
+D24	s:apple
+E24	n:50
+D25	s:Coffee
+E25	n:49
+D26	s:चिया
+E26	n:12
+B27	s:North Sum of Amount
+E27	n:6372.3600000000006
+B28	s:North Sum of Units
+E28	n:141
+B29	s:South
+C29	s:Sum of Amount
+D29	s:10
+E29	n:1705.21
+D30	s:apple
+E30	n:1731.06
+D31	s:Coffee
+E31	n:197.34
+D32	s:Tea
+E32	n:1425.91
+D33	s:Ünit
+E33	n:414.56
+D34	s:चिया
+E34	n:1483.59
+C35	s:Sum of Units
+D35	s:10
+E35	n:11
+D36	s:apple
+E36	n:21
+D37	s:Coffee
+E37	n:1
+D38	s:Tea
+E38	n:56
+D39	s:Ünit
+E39	n:15
+D40	s:चिया
+E40	n:34
+B41	s:South Sum of Amount
+E41	n:6957.670000000001
+B42	s:South Sum of Units
+E42	n:138
+B43	s:West
+C43	s:Sum of Amount
+D43	s:10
+E43	n:1434.73
+D44	s:apple
+E44	n:973.23000000000013
+D45	s:Coffee
+E45	n:1619.3
+D46	s:Tea
+E46	n:1779.09
+D47	s:Ünit
+E47	n:36.44
+D48	s:चिया
+E48	n:1035.1999999999998
+C49	s:Sum of Units
+D49	s:10
+E49	n:13
+D50	s:apple
+E50	n:38
+D51	s:Coffee
+E51	n:25
+D52	s:Tea
+E52	n:19
+D53	s:Ünit
+E53	n:18
+D54	s:चिया
+E54	n:21
+B55	s:West Sum of Amount
+E55	n:6877.99
+B56	s:West Sum of Units
+E56	n:134
+B57	s:(blank)
+C57	s:Sum of Amount
+D57	s:चिया
+E57	n:877.41
+C58	s:Sum of Units
+D58	s:चिया
+E58	n:13
+B59	s:(blank) Sum of Amount
+E59	n:877.41
+B60	s:(blank) Sum of Units
+E60	n:13
+B61	s:Total Sum of Amount
+E61	n:28094.89
+B62	s:Total Sum of Units
+E62	n:603
+# valuesfirstrowst	rows=Region,Product	values=Sum:Amount,Sum:Units	opts=valuesonrows,valuesfirst,tabular
+range	B6:E62	B6:E62
+B6	s:Values
+C6	s:Region
+D6	s:Product
+B7	s:Sum of Amount
+C7	s:East
+D7	s:10
+E7	n:2505.73
+D8	s:apple
+E8	n:607.84999999999991
+D9	s:Coffee
+E9	n:1235.98
+D10	s:Tea
+E10	n:1469.17
+D11	s:Ünit
+E11	n:1190.73
+C12	s:East Total
+E12	n:7009.4599999999991
+C13	s:North
+D13	s:10
+E13	n:1596.56
+D14	s:apple
+E14	n:1752.2400000000002
+D15	s:Coffee
+E15	n:2243.51
+D16	s:चिया
+E16	n:780.05
+C17	s:North Total
+E17	n:6372.3600000000006
+C18	s:South
+D18	s:10
+E18	n:1705.21
+D19	s:apple
+E19	n:1731.06
+D20	s:Coffee
+E20	n:197.34
+D21	s:Tea
+E21	n:1425.91
+D22	s:Ünit
+E22	n:414.56
+D23	s:चिया
+E23	n:1483.59
+C24	s:South Total
+E24	n:6957.670000000001
+C25	s:West
+D25	s:10
+E25	n:1434.73
+D26	s:apple
+E26	n:973.23000000000013
+D27	s:Coffee
+E27	n:1619.3
+D28	s:Tea
+E28	n:1779.09
+D29	s:Ünit
+E29	n:36.44
+D30	s:चिया
+E30	n:1035.1999999999998
+C31	s:West Total
+E31	n:6877.99
+C32	s:(blank)
+D32	s:चिया
+E32	n:877.41
+C33	s:(blank) Total
+E33	n:877.41
+B34	s:Sum of Units
+C34	s:East
+D34	s:10
+E34	n:55
+D35	s:apple
+E35	n:32
+D36	s:Coffee
+E36	n:58
+D37	s:Tea
+E37	n:19
+D38	s:Ünit
+E38	n:13
+C39	s:East Total
+E39	n:177
+C40	s:North
+D40	s:10
+E40	n:30
+D41	s:apple
+E41	n:50
+D42	s:Coffee
+E42	n:49
+D43	s:चिया
+E43	n:12
+C44	s:North Total
+E44	n:141
+C45	s:South
+D45	s:10
+E45	n:11
+D46	s:apple
+E46	n:21
+D47	s:Coffee
+E47	n:1
+D48	s:Tea
+E48	n:56
+D49	s:Ünit
+E49	n:15
+D50	s:चिया
+E50	n:34
+C51	s:South Total
+E51	n:138
+C52	s:West
+D52	s:10
+E52	n:13
+D53	s:apple
+E53	n:38
+D54	s:Coffee
+E54	n:25
+D55	s:Tea
+E55	n:19
+D56	s:Ünit
+E56	n:18
+D57	s:चिया
+E57	n:21
+C58	s:West Total
+E58	n:134
+C59	s:(blank)
+D59	s:चिया
+E59	n:13
+C60	s:(blank) Total
+E60	n:13
+B61	s:Total Sum of Amount
+E61	n:28094.89
+B62	s:Total Sum of Units
+E62	n:603
+# valuesmidcols	rows=Note	cols=Region,Product	values=Sum:Amount,Sum:Units	opts=valuessecond
+range	B6:BF14	B6:BF14
+C6	s:Column Labels
+C7	s:East
+M7	s:East Sum of Amount
+N7	s:East Sum of Units
+O7	s:North
+W7	s:North Sum of Amount
+X7	s:North Sum of Units
+Y7	s:South
+AK7	s:South Sum of Amount
+AL7	s:South Sum of Units
+AM7	s:West
+AY7	s:West Sum of Amount
+AZ7	s:West Sum of Units
+BA7	s:(blank)
+BC7	s:(blank) Sum of Amount
+BD7	s:(blank) Sum of Units
+BE7	s:Total Sum of Amount
+BF7	s:Total Sum of Units
+C8	s:Sum of Amount
+H8	s:Sum of Units
+O8	s:Sum of Amount
+S8	s:Sum of Units
+Y8	s:Sum of Amount
+AE8	s:Sum of Units
+AM8	s:Sum of Amount
+AS8	s:Sum of Units
+BA8	s:Sum of Amount
+BB8	s:Sum of Units
+B9	s:Row Labels
+C9	s:10
+D9	s:apple
+E9	s:Coffee
+F9	s:Tea
+G9	s:Ünit
+H9	s:10
+I9	s:apple
+J9	s:Coffee
+K9	s:Tea
+L9	s:Ünit
+O9	s:10
+P9	s:apple
+Q9	s:Coffee
+R9	s:चिया
+S9	s:10
+T9	s:apple
+U9	s:Coffee
+V9	s:चिया
+Y9	s:10
+Z9	s:apple
+AA9	s:Coffee
+AB9	s:Tea
+AC9	s:Ünit
+AD9	s:चिया
+AE9	s:10
+AF9	s:apple
+AG9	s:Coffee
+AH9	s:Tea
+AI9	s:Ünit
+AJ9	s:चिया
+AM9	s:10
+AN9	s:apple
+AO9	s:Coffee
+AP9	s:Tea
+AQ9	s:Ünit
+AR9	s:चिया
+AS9	s:10
+AT9	s:apple
+AU9	s:Coffee
+AV9	s:Tea
+AW9	s:Ünit
+AX9	s:चिया
+BA9	s:चिया
+BB9	s:चिया
+B10	n:5
+D10	n:92.56
+G10	n:680.47
+I10	n:14
+L10	n:9
+M10	n:773.03
+N10	n:23
+Z10	n:219.05
+AD10	n:378.4
+AF10	n:3
+AJ10	n:15
+AK10	n:597.45
+AL10	n:18
+AM10	n:687.17
+AN10	n:114.7
+AP10	n:578.53
+AS10	n:5
+AT10	n:11
+AV10	n:7
+AY10	n:1380.4
+AZ10	n:23
+BE10	n:2750.88
+BF10	n:64
+B11	s:x
+E11	n:170.52
+G11	n:510.26
+J11	n:10
+L11	n:4
+M11	n:680.78
+N11	n:14
+O11	n:666.1
+P11	n:678.32
+S11	n:2
+T11	n:19
+W11	n:1344.42
+X11	n:21
+AB11	n:832.37
+AH11	n:16
+AK11	n:832.37
+AL11	n:16
+AO11	n:108.28
+AQ11	n:36.44
+AU11	n:8
+AW11	n:18
+AY11	n:144.72
+AZ11	n:26
+BE11	n:3002.2900000000004
+BF11	n:77
+B12	s:TRUE
+D12	n:515.29
+I12	n:18
+M12	n:515.29
+N12	n:18
+O12	n:172.8
+P12	n:594.99
+S12	n:14
+T12	n:19
+W12	n:767.79
+X12	n:33
+Y12	n:629.45
+AD12	n:801.74
+AE12	n:1
+AJ12	n:6
+AK12	n:1431.19
+AL12	n:7
+AM12	n:269.97
+AN12	n:95.94
+AS12	n:1
+AT12	n:2
+AY12	n:365.91
+AZ12	n:3
+BE12	n:3080.18
+BF12	n:61
+B13	s:(blank)
+C13	n:2505.73
+E13	n:1065.46
+F13	n:1469.17
+H13	n:55
+J13	n:48
+K13	n:19
+M13	n:5040.3600000000006
+N13	n:122
+O13	n:757.66000000000008
+P13	n:478.93
+Q13	n:2243.51
+R13	n:780.05
+S13	n:14
+T13	n:12
+U13	n:49
+V13	n:12
+W13	n:4260.1500000000005
+X13	n:87
+Y13	n:1075.76
+Z13	n:1512.01
+AA13	n:197.34
+AB13	n:593.54
+AC13	n:414.56
+AD13	n:303.45
+AE13	n:10
+AF13	n:18
+AG13	n:1
+AH13	n:40
+AI13	n:15
+AJ13	n:13
+AK13	n:4096.66
+AL13	n:97
+AM13	n:477.59
+AN13	n:762.59
+AO13	n:1511.02
+AP13	n:1200.56
+AR13	n:1035.1999999999998
+AS13	n:7
+AT13	n:25
+AU13	n:17
+AV13	n:12
+AX13	n:21
+AY13	n:4986.9599999999991
+AZ13	n:82
+BA13	n:877.41
+BB13	n:13
+BC13	n:877.41
+BD13	n:13
+BE13	n:19261.54
+BF13	n:401
+B14	s:Grand Total
+C14	n:2505.73
+D14	n:607.84999999999991
+E14	n:1235.98
+F14	n:1469.17
+G14	n:1190.73
+H14	n:55
+I14	n:32
+J14	n:58
+K14	n:19
+L14	n:13
+M14	n:7009.4600000000009
+N14	n:177
+O14	n:1596.5600000000002
+P14	n:1752.24
+Q14	n:2243.51
+R14	n:780.05
+S14	n:30
+T14	n:50
+U14	n:49
+V14	n:12
+W14	n:6372.3600000000006
+X14	n:141
+Y14	n:1705.21
+Z14	n:1731.06
+AA14	n:197.34
+AB14	n:1425.9099999999999
+AC14	n:414.56
+AD14	n:1483.59
+AE14	n:11
+AF14	n:21
+AG14	n:1
+AH14	n:56
+AI14	n:15
+AJ14	n:34
+AK14	n:6957.67
+AL14	n:138
+AM14	n:1434.73
+AN14	n:973.23
+AO14	n:1619.3
+AP14	n:1779.09
+AQ14	n:36.44
+AR14	n:1035.1999999999998
+AS14	n:13
+AT14	n:38
+AU14	n:25
+AV14	n:19
+AW14	n:18
+AX14	n:21
+AY14	n:6877.99
+AZ14	n:134
+BA14	n:877.41
+BB14	n:13
+BC14	n:877.41
+BD14	n:13
+BE14	n:28094.89
+BF14	n:603
+# collapsedcols	rows=Note	cols=Region,Years	values=Sum:Amount	opts=mqy:Date,collapse:Region:East,collapse:Region:West
+range	B6:O13	B6:O13
+B6	s:Sum of Amount
+C6	s:Column Labels
+C7	s:East
+D7	s:North
+G7	s:North Total
+H7	s:South
+K7	s:South Total
+L7	s:West
+M7	s:(blank)
+N7	s:(blank) Total
+O7	s:Grand Total
+B8	s:Row Labels
+D8	s:2024
+E8	s:2025
+F8	s:2026
+H8	s:2024
+I8	s:2025
+J8	s:2026
+M8	s:2026
+B9	n:5
+C9	n:773.03
+I9	n:597.45
+K9	n:597.45
+L9	n:1380.4
+O9	n:2750.88
+B10	s:x
+C10	n:680.78
+D10	n:666.1
+F10	n:678.32
+G10	n:1344.42
+I10	n:832.37
+K10	n:832.37
+L10	n:144.72
+O10	n:3002.29
+B11	s:TRUE
+C11	n:515.29
+E11	n:767.79
+G11	n:767.79
+H11	n:1431.19
+K11	n:1431.19
+L11	n:365.91
+O11	n:3080.18
+B12	s:(blank)
+C12	n:5040.3600000000006
+D12	n:1947.43
+E12	n:1532.67
+F12	n:780.05
+G12	n:4260.1500000000005
+H12	n:3153.7200000000003
+I12	n:639.49
+J12	n:303.45
+K12	n:4096.66
+L12	n:4986.9599999999991
+M12	n:877.41
+N12	n:877.41
+O12	n:19261.539999999997
+B13	s:Grand Total
+C13	n:7009.4600000000009
+D13	n:2613.53
+E13	n:2300.46
+F13	n:1458.37
+G13	n:6372.3600000000006
+H13	n:4584.91
+I13	n:2069.3100000000004
+J13	n:303.45
+K13	n:6957.67
+L13	n:6877.99
+M13	n:877.41
+N13	n:877.41
+O13	n:28094.89
+# collapsedcols2	rows=Note	cols=Region,Years	values=Sum:Amount,Sum:Units	opts=mqy:Date,collapse:Region:East
+range	B6:AH14	B6:AH14
+C6	s:Column Labels
+C7	s:East
+E7	s:North
+K7	s:North Sum of Amount
+L7	s:North Sum of Units
+M7	s:South
+S7	s:South Sum of Amount
+T7	s:South Sum of Units
+U7	s:West
+AA7	s:West Sum of Amount
+AB7	s:West Sum of Units
+AC7	s:(blank)
+AE7	s:(blank) Sum of Amount
+AF7	s:(blank) Sum of Units
+AG7	s:Total Sum of Amount
+AH7	s:Total Sum of Units
+E8	s:2024
+G8	s:2025
+I8	s:2026
+M8	s:2024
+O8	s:2025
+Q8	s:2026
+U8	s:2024
+W8	s:2025
+Y8	s:2026
+AC8	s:2026
+B9	s:Row Labels
+C9	s:Sum of Amount
+D9	s:Sum of Units
+E9	s:Sum of Amount
+F9	s:Sum of Units
+G9	s:Sum of Amount
+H9	s:Sum of Units
+I9	s:Sum of Amount
+J9	s:Sum of Units
+M9	s:Sum of Amount
+N9	s:Sum of Units
+O9	s:Sum of Amount
+P9	s:Sum of Units
+Q9	s:Sum of Amount
+R9	s:Sum of Units
+U9	s:Sum of Amount
+V9	s:Sum of Units
+W9	s:Sum of Amount
+X9	s:Sum of Units
+Y9	s:Sum of Amount
+Z9	s:Sum of Units
+AC9	s:Sum of Amount
+AD9	s:Sum of Units
+B10	n:5
+C10	n:773.03
+D10	n:23
+O10	n:597.45
+P10	n:18
+S10	n:597.45
+T10	n:18
+U10	n:578.53
+V10	n:7
+W10	n:114.7
+X10	n:11
+Y10	n:687.17
+Z10	n:5
+AA10	n:1380.4
+AB10	n:23
+AG10	n:2750.88
+AH10	n:64
+B11	s:x
+C11	n:680.78
+D11	n:14
+E11	n:666.1
+F11	n:2
+I11	n:678.32
+J11	n:19
+K11	n:1344.42
+L11	n:21
+O11	n:832.37
+P11	n:16
+S11	n:832.37
+T11	n:16
+W11	n:144.72
+X11	n:26
+AA11	n:144.72
+AB11	n:26
+AG11	n:3002.29
+AH11	n:77
+B12	s:TRUE
+C12	n:515.29
+D12	n:18
+G12	n:767.79
+H12	n:33
+K12	n:767.79
+L12	n:33
+M12	n:1431.19
+N12	n:7
+S12	n:1431.19
+T12	n:7
+W12	n:95.94
+X12	n:2
+Y12	n:269.97
+Z12	n:1
+AA12	n:365.91
+AB12	n:3
+AG12	n:3080.1800000000003
+AH12	n:61
+B13	s:(blank)
+C13	n:5040.3600000000006
+D13	n:122
+E13	n:1947.43
+F13	n:44
+G13	n:1532.67
+H13	n:31
+I13	n:780.05
+J13	n:12
+K13	n:4260.1500000000005
+L13	n:87
+M13	n:3153.7200000000003
+N13	n:60
+O13	n:639.49
+P13	n:24
+Q13	n:303.45
+R13	n:13
+S13	n:4096.66
+T13	n:97
+U13	n:2732.33
+V13	n:50
+W13	n:1607.7399999999998
+X13	n:15
+Y13	n:646.89
+Z13	n:17
+AA13	n:4986.96
+AB13	n:82
+AC13	n:877.41
+AD13	n:13
+AE13	n:877.41
+AF13	n:13
+AG13	n:19261.539999999997
+AH13	n:401
+B14	s:Grand Total
+C14	n:7009.4600000000009
+D14	n:177
+E14	n:2613.53
+F14	n:46
+G14	n:2300.46
+H14	n:64
+I14	n:1458.37
+J14	n:31
+K14	n:6372.3600000000006
+L14	n:141
+M14	n:4584.91
+N14	n:67
+O14	n:2069.3100000000004
+P14	n:58
+Q14	n:303.45
+R14	n:13
+S14	n:6957.67
+T14	n:138
+U14	n:3310.8599999999997
+V14	n:57
+W14	n:1963.1
+X14	n:54
+Y14	n:1604.03
+Z14	n:23
+AA14	n:6877.99
+AB14	n:134
+AC14	n:877.41
+AD14	n:13
+AE14	n:877.41
+AF14	n:13
+AG14	n:28094.89
+AH14	n:603
+# collapsedonrows	rows=Region,Product	values=Sum:Amount,Sum:Units	opts=valuesonrows,collapse:Region:East
+range	B6:C74	B6:C74
+B6	s:Row Labels
+B7	s:East
+B8	s:Sum of Amount		2
+C8	n:7009.4599999999991
+B9	s:Sum of Units		2
+C9	n:177
+B10	s:North
+B11	s:10		1
+B12	s:Sum of Amount		2
+C12	n:1596.56
+B13	s:Sum of Units		2
+C13	n:30
+B14	s:apple		1
+B15	s:Sum of Amount		2
+C15	n:1752.2400000000002
+B16	s:Sum of Units		2
+C16	n:50
+B17	s:Coffee		1
+B18	s:Sum of Amount		2
+C18	n:2243.51
+B19	s:Sum of Units		2
+C19	n:49
+B20	s:चिया		1
+B21	s:Sum of Amount		2
+C21	n:780.05
+B22	s:Sum of Units		2
+C22	n:12
+B23	s:North Sum of Amount
+C23	n:6372.3600000000006
+B24	s:North Sum of Units
+C24	n:141
+B25	s:South
+B26	s:10		1
+B27	s:Sum of Amount		2
+C27	n:1705.21
+B28	s:Sum of Units		2
+C28	n:11
+B29	s:apple		1
+B30	s:Sum of Amount		2
+C30	n:1731.06
+B31	s:Sum of Units		2
+C31	n:21
+B32	s:Coffee		1
+B33	s:Sum of Amount		2
+C33	n:197.34
+B34	s:Sum of Units		2
+C34	n:1
+B35	s:Tea		1
+B36	s:Sum of Amount		2
+C36	n:1425.91
+B37	s:Sum of Units		2
+C37	n:56
+B38	s:Ünit		1
+B39	s:Sum of Amount		2
+C39	n:414.56
+B40	s:Sum of Units		2
+C40	n:15
+B41	s:चिया		1
+B42	s:Sum of Amount		2
+C42	n:1483.59
+B43	s:Sum of Units		2
+C43	n:34
+B44	s:South Sum of Amount
+C44	n:6957.670000000001
+B45	s:South Sum of Units
+C45	n:138
+B46	s:West
+B47	s:10		1
+B48	s:Sum of Amount		2
+C48	n:1434.73
+B49	s:Sum of Units		2
+C49	n:13
+B50	s:apple		1
+B51	s:Sum of Amount		2
+C51	n:973.23000000000013
+B52	s:Sum of Units		2
+C52	n:38
+B53	s:Coffee		1
+B54	s:Sum of Amount		2
+C54	n:1619.3
+B55	s:Sum of Units		2
+C55	n:25
+B56	s:Tea		1
+B57	s:Sum of Amount		2
+C57	n:1779.09
+B58	s:Sum of Units		2
+C58	n:19
+B59	s:Ünit		1
+B60	s:Sum of Amount		2
+C60	n:36.44
+B61	s:Sum of Units		2
+C61	n:18
+B62	s:चिया		1
+B63	s:Sum of Amount		2
+C63	n:1035.1999999999998
+B64	s:Sum of Units		2
+C64	n:21
+B65	s:West Sum of Amount
+C65	n:6877.99
+B66	s:West Sum of Units
+C66	n:134
+B67	s:(blank)
+B68	s:चिया		1
+B69	s:Sum of Amount		2
+C69	n:877.41
+B70	s:Sum of Units		2
+C70	n:13
+B71	s:(blank) Sum of Amount
+C71	n:877.41
+B72	s:(blank) Sum of Units
+C72	n:13
+B73	s:Total Sum of Amount
+C73	n:28094.89
+B74	s:Total Sum of Units
+C74	n:603
+# collapsedonrowst	rows=Region,Product	values=Sum:Amount,Sum:Units	opts=valuesonrows,tabular,collapse:Region:East
+range	B6:E52	B6:E52
+B6	s:Region
+C6	s:Product
+D6	s:Values
+B7	s:East
+D7	s:Sum of Amount
+E7	n:7009.4599999999991
+D8	s:Sum of Units
+E8	n:177
+B9	s:North
+C9	s:10
+D9	s:Sum of Amount
+E9	n:1596.56
+D10	s:Sum of Units
+E10	n:30
+C11	s:apple
+D11	s:Sum of Amount
+E11	n:1752.2400000000002
+D12	s:Sum of Units
+E12	n:50
+C13	s:Coffee
+D13	s:Sum of Amount
+E13	n:2243.51
+D14	s:Sum of Units
+E14	n:49
+C15	s:चिया
+D15	s:Sum of Amount
+E15	n:780.05
+D16	s:Sum of Units
+E16	n:12
+B17	s:North Sum of Amount
+E17	n:6372.3600000000006
+B18	s:North Sum of Units
+E18	n:141
+B19	s:South
+C19	s:10
+D19	s:Sum of Amount
+E19	n:1705.21
+D20	s:Sum of Units
+E20	n:11
+C21	s:apple
+D21	s:Sum of Amount
+E21	n:1731.06
+D22	s:Sum of Units
+E22	n:21
+C23	s:Coffee
+D23	s:Sum of Amount
+E23	n:197.34
+D24	s:Sum of Units
+E24	n:1
+C25	s:Tea
+D25	s:Sum of Amount
+E25	n:1425.91
+D26	s:Sum of Units
+E26	n:56
+C27	s:Ünit
+D27	s:Sum of Amount
+E27	n:414.56
+D28	s:Sum of Units
+E28	n:15
+C29	s:चिया
+D29	s:Sum of Amount
+E29	n:1483.59
+D30	s:Sum of Units
+E30	n:34
+B31	s:South Sum of Amount
+E31	n:6957.670000000001
+B32	s:South Sum of Units
+E32	n:138
+B33	s:West
+C33	s:10
+D33	s:Sum of Amount
+E33	n:1434.73
+D34	s:Sum of Units
+E34	n:13
+C35	s:apple
+D35	s:Sum of Amount
+E35	n:973.23000000000013
+D36	s:Sum of Units
+E36	n:38
+C37	s:Coffee
+D37	s:Sum of Amount
+E37	n:1619.3
+D38	s:Sum of Units
+E38	n:25
+C39	s:Tea
+D39	s:Sum of Amount
+E39	n:1779.09
+D40	s:Sum of Units
+E40	n:19
+C41	s:Ünit
+D41	s:Sum of Amount
+E41	n:36.44
+D42	s:Sum of Units
+E42	n:18
+C43	s:चिया
+D43	s:Sum of Amount
+E43	n:1035.1999999999998
+D44	s:Sum of Units
+E44	n:21
+B45	s:West Sum of Amount
+E45	n:6877.99
+B46	s:West Sum of Units
+E46	n:134
+B47	s:(blank)
+C47	s:चिया
+D47	s:Sum of Amount
+E47	n:877.41
+D48	s:Sum of Units
+E48	n:13
+B49	s:(blank) Sum of Amount
+E49	n:877.41
+B50	s:(blank) Sum of Units
+E50	n:13
+B51	s:Total Sum of Amount
+E51	n:28094.89
+B52	s:Total Sum of Units
+E52	n:603
+# nosubcols	rows=Note	cols=Region,Years	values=Sum:Amount	opts=mqy:Date,nosub:Region
+range	B6:P13	B6:P13
+B6	s:Sum of Amount
+C6	s:Column Labels
+C7	s:East
+F7	s:North
+I7	s:South
+L7	s:West
+O7	s:(blank)
+P7	s:Grand Total
+B8	s:Row Labels
+C8	s:2024
+D8	s:2025
+E8	s:2026
+F8	s:2024
+G8	s:2025
+H8	s:2026
+I8	s:2024
+J8	s:2025
+K8	s:2026
+L8	s:2024
+M8	s:2025
+N8	s:2026
+O8	s:2026
+B9	n:5
+C9	n:773.03
+J9	n:597.45
+L9	n:578.53
+M9	n:114.7
+N9	n:687.17
+P9	n:2750.88
+B10	s:x
+D10	n:680.78
+F10	n:666.1
+H10	n:678.32
+J10	n:832.37
+M10	n:144.72
+P10	n:3002.29
+B11	s:TRUE
+E11	n:515.29
+G11	n:767.79
+I11	n:1431.19
+M11	n:95.94
+N11	n:269.97
+P11	n:3080.1800000000003
+B12	s:(blank)
+C12	n:2398.6000000000004
+D12	n:1172.59
+E12	n:1469.17
+F12	n:1947.43
+G12	n:1532.67
+H12	n:780.05
+I12	n:3153.7200000000003
+J12	n:639.49
+K12	n:303.45
+L12	n:2732.33
+M12	n:1607.7399999999998
+N12	n:646.89
+O12	n:877.41
+P12	n:19261.539999999997
+B13	s:Grand Total
+C13	n:3171.63
+D13	n:1853.37
+E13	n:1984.46
+F13	n:2613.53
+G13	n:2300.46
+H13	n:1458.37
+I13	n:4584.91
+J13	n:2069.3100000000004
+K13	n:303.45
+L13	n:3310.8599999999997
+M13	n:1963.1
+N13	n:1604.03
+O13	n:877.41
+P13	n:28094.89
+# nosubonrows	rows=Region,Product	values=Sum:Amount,Sum:Units	opts=valuesonrows,nosub:Region
+range	B6:C79	B6:C79
+B6	s:Row Labels
+B7	s:East
+B8	s:10		1
+B9	s:Sum of Amount		2
+C9	n:2505.73
+B10	s:Sum of Units		2
+C10	n:55
+B11	s:apple		1
+B12	s:Sum of Amount		2
+C12	n:607.84999999999991
+B13	s:Sum of Units		2
+C13	n:32
+B14	s:Coffee		1
+B15	s:Sum of Amount		2
+C15	n:1235.98
+B16	s:Sum of Units		2
+C16	n:58
+B17	s:Tea		1
+B18	s:Sum of Amount		2
+C18	n:1469.17
+B19	s:Sum of Units		2
+C19	n:19
+B20	s:Ünit		1
+B21	s:Sum of Amount		2
+C21	n:1190.73
+B22	s:Sum of Units		2
+C22	n:13
+B23	s:North
+B24	s:10		1
+B25	s:Sum of Amount		2
+C25	n:1596.56
+B26	s:Sum of Units		2
+C26	n:30
+B27	s:apple		1
+B28	s:Sum of Amount		2
+C28	n:1752.2400000000002
+B29	s:Sum of Units		2
+C29	n:50
+B30	s:Coffee		1
+B31	s:Sum of Amount		2
+C31	n:2243.51
+B32	s:Sum of Units		2
+C32	n:49
+B33	s:चिया		1
+B34	s:Sum of Amount		2
+C34	n:780.05
+B35	s:Sum of Units		2
+C35	n:12
+B36	s:South
+B37	s:10		1
+B38	s:Sum of Amount		2
+C38	n:1705.21
+B39	s:Sum of Units		2
+C39	n:11
+B40	s:apple		1
+B41	s:Sum of Amount		2
+C41	n:1731.06
+B42	s:Sum of Units		2
+C42	n:21
+B43	s:Coffee		1
+B44	s:Sum of Amount		2
+C44	n:197.34
+B45	s:Sum of Units		2
+C45	n:1
+B46	s:Tea		1
+B47	s:Sum of Amount		2
+C47	n:1425.91
+B48	s:Sum of Units		2
+C48	n:56
+B49	s:Ünit		1
+B50	s:Sum of Amount		2
+C50	n:414.56
+B51	s:Sum of Units		2
+C51	n:15
+B52	s:चिया		1
+B53	s:Sum of Amount		2
+C53	n:1483.59
+B54	s:Sum of Units		2
+C54	n:34
+B55	s:West
+B56	s:10		1
+B57	s:Sum of Amount		2
+C57	n:1434.73
+B58	s:Sum of Units		2
+C58	n:13
+B59	s:apple		1
+B60	s:Sum of Amount		2
+C60	n:973.23000000000013
+B61	s:Sum of Units		2
+C61	n:38
+B62	s:Coffee		1
+B63	s:Sum of Amount		2
+C63	n:1619.3
+B64	s:Sum of Units		2
+C64	n:25
+B65	s:Tea		1
+B66	s:Sum of Amount		2
+C66	n:1779.09
+B67	s:Sum of Units		2
+C67	n:19
+B68	s:Ünit		1
+B69	s:Sum of Amount		2
+C69	n:36.44
+B70	s:Sum of Units		2
+C70	n:18
+B71	s:चिया		1
+B72	s:Sum of Amount		2
+C72	n:1035.1999999999998
+B73	s:Sum of Units		2
+C73	n:21
+B74	s:(blank)
+B75	s:चिया		1
+B76	s:Sum of Amount		2
+C76	n:877.41
+B77	s:Sum of Units		2
+C77	n:13
+B78	s:Total Sum of Amount
+C78	n:28094.89
+B79	s:Total Sum of Units
+C79	n:603
+# onlyrowst	rows=Region,Note	opts=tabular
+range	B6:C28	B6:C28
+B6	s:Region
+C6	s:Note
+B7	s:East
+C7	n:5
+C8	s:x
+C9	s:TRUE
+C10	s:(blank)
+B11	s:East Total
+B12	s:North
+C12	s:x
+C13	s:TRUE
+C14	s:(blank)
+B15	s:North Total
+B16	s:South
+C16	n:5
+C17	s:x
+C18	s:TRUE
+C19	s:(blank)
+B20	s:South Total
+B21	s:West
+C21	n:5
+C22	s:x
+C23	s:TRUE
+C24	s:(blank)
+B25	s:West Total
+B26	s:(blank)
+C26	s:(blank)
+B27	s:(blank) Total
+B28	s:Grand Total
+# rowscols	rows=Region	cols=Note
+range	B6:G13	B6:G13
+C6	s:Column Labels
+B7	s:Row Labels
+C7	n:5
+D7	s:x
+E7	s:TRUE
+F7	s:(blank)
+G7	s:Grand Total
+B8	s:East
+B9	s:North
+B10	s:South
+B11	s:West
+B12	s:(blank)
+B13	s:Grand Total
+# rowscolst	rows=Region	cols=Note	opts=tabular
+range	B6:G13	B6:G13
+C6	s:Note
+B7	s:Region
+C7	n:5
+D7	s:x
+E7	s:TRUE
+F7	s:(blank)
+G7	s:Grand Total
+B8	s:East
+B9	s:North
+B10	s:South
+B11	s:West
+B12	s:(blank)
+B13	s:Grand Total
+# onlycolvalt	cols=Region	values=Sum:Amount	opts=tabular
+range	B6:H8	B6:H8
+C6	s:Region
+C7	s:East
+D7	s:North
+E7	s:South
+F7	s:West
+G7	s:(blank)
+H7	s:Grand Total
+B8	s:Sum of Amount
+C8	n:7009.4599999999991
+D8	n:6372.3600000000006
+E8	n:6957.670000000001
+F8	n:6877.99
+G8	n:877.41
+H8	n:28094.890000000003
+# onlycolvalst	cols=Region	values=Sum:Amount,Sum:Units	opts=tabular
+range	B6:M9	B6:M9
+B6	s:Region
+C6	s:Values
+B7	s:East
+D7	s:North
+F7	s:South
+H7	s:West
+J7	s:(blank)
+L7	s:Total Sum of Amount
+M7	s:Total Sum of Units
+B8	s:Sum of Amount
+C8	s:Sum of Units
+D8	s:Sum of Amount
+E8	s:Sum of Units
+F8	s:Sum of Amount
+G8	s:Sum of Units
+H8	s:Sum of Amount
+I8	s:Sum of Units
+J8	s:Sum of Amount
+K8	s:Sum of Units
+B9	n:7009.4599999999991
+C9	n:177
+D9	n:6372.3600000000006
+E9	n:141
+F9	n:6957.670000000001
+G9	n:138
+H9	n:6877.99
+I9	n:134
+J9	n:877.41
+K9	n:13
+L9	n:28094.890000000003
+M9	n:603
+# onlyvaluesrows	values=Sum:Amount,Sum:Units	opts=valuesonrows
+range	B6:C8	B6:C8
+B6	s:Values
+B7	s:Sum of Amount
+C7	n:28094.89
+B8	s:Sum of Units
+C8	n:603
+# colsvaluesrows	cols=Region	values=Sum:Amount,Sum:Units	opts=valuesonrows
+range	B6:H9	B6:H9
+C6	s:Column Labels
+B7	s:Values
+C7	s:East
+D7	s:North
+E7	s:South
+F7	s:West
+G7	s:(blank)
+H7	s:Grand Total
+B8	s:Sum of Amount
+C8	n:7009.4599999999991
+D8	n:6372.3600000000006
+E8	n:6957.670000000001
+F8	n:6877.99
+G8	n:877.41
+H8	n:28094.890000000003
+B9	s:Sum of Units
+C9	n:177
+D9	n:141
+E9	n:138
+F9	n:134
+G9	n:13
+H9	n:603
+# textvalues	rows=Region	values=Sum:Note,Count:Note,Average:Note,Max:Note,Min:Note,Product:Note,CountNumbers:Note,StdDev:Note,Var:Note
+range	B6:K12	B6:K12
+B6	s:Row Labels
+C6	s:Sum of Note
+D6	s:Count of Note
+E6	s:Average of Note
+F6	s:Max of Note
+G6	s:Min of Note
+H6	s:Product of Note
+I6	s:CountNumbers of Note
+J6	s:StdDev of Note
+K6	s:Var of Note
+B7	s:East
+C7	n:10
+D7	n:5
+E7	n:5
+F7	n:5
+G7	n:5
+H7	n:25
+I7	n:2
+J7	n:0
+K7	n:0
+B8	s:North
+C8	n:0
+D8	n:4
+E8	e:#DIV/0!
+F8	n:0
+G8	n:0
+H8	n:0
+I8	n:0
+J8	e:#DIV/0!
+K8	e:#DIV/0!
+B9	s:South
+C9	n:10
+D9	n:5
+E9	n:5
+F9	n:5
+G9	n:5
+H9	n:25
+I9	n:2
+J9	n:0
+K9	n:0
+B10	s:West
+C10	n:15
+D10	n:7
+E10	n:5
+F10	n:5
+G10	n:5
+H10	n:125
+I10	n:3
+J10	n:0
+K10	n:0
+B11	s:(blank)
+B12	s:Grand Total
+C12	n:35
+D12	n:21
+E12	n:5
+F12	n:5
+G12	n:5
+H12	n:78125
+I12	n:7
+J12	n:0
+K12	n:0
+# textvalues2	rows=Product	cols=Region	values=Average:Units
+range	B6:H14	B6:H14
+B6	s:Average of Units
+C6	s:Column Labels
+B7	s:Row Labels
+C7	s:East
+D7	s:North
+E7	s:South
+F7	s:West
+G7	s:(blank)
+H7	s:Grand Total
+B8	s:10
+C8	n:11
+D8	n:7.5
+E8	n:3.6666666666666665
+F8	n:4.333333333333333
+H8	n:7.2666666666666666
+B9	s:apple
+C9	n:16
+D9	n:16.666666666666668
+E9	n:7
+F9	n:9.5
+H9	n:11.75
+B10	s:Coffee
+C10	n:14.5
+D10	n:16.333333333333332
+E10	n:1
+F10	n:12.5
+H10	n:13.3
+B11	s:Tea
+C11	n:9.5
+E11	n:14
+F11	n:6.333333333333333
+H11	n:10.444444444444445
+B12	s:Ünit
+C12	n:6.5
+E12	n:7.5
+F12	n:18
+H12	n:9.2
+B13	s:चिया
+D13	n:12
+E13	n:11.333333333333334
+F13	n:10.5
+G13	n:13
+H13	n:11.428571428571429
+B14	s:Grand Total
+C14	n:11.8
+D14	n:12.818181818181818
+E14	n:8.625
+F14	n:8.9333333333333336
+G14	n:13
+H14	n:10.396551724137931
+# sortcol	rows=Region	cols=Product	values=Sum:Amount	opts=desc:Region:0,desc:Product:0
+range	B6:I13	B6:I13
+B6	s:Sum of Amount
+C6	s:Column Labels
+B7	s:Row Labels
+C7	s:10
+D7	s:Coffee
+E7	s:apple
+F7	s:Tea
+G7	s:चिया
+H7	s:Ünit
+I7	s:Grand Total
+B8	s:East
+C8	n:2505.73
+D8	n:1235.98
+E8	n:607.84999999999991
+F8	n:1469.17
+H8	n:1190.73
+I8	n:7009.4599999999991
+B9	s:South
+C9	n:1705.21
+D9	n:197.34
+E9	n:1731.06
+F9	n:1425.91
+G9	n:1483.59
+H9	n:414.56
+I9	n:6957.670000000001
+B10	s:West
+C10	n:1434.73
+D10	n:1619.3
+E10	n:973.23000000000013
+F10	n:1779.09
+G10	n:1035.1999999999998
+H10	n:36.44
+I10	n:6877.99
+B11	s:North
+C11	n:1596.56
+D11	n:2243.51
+E11	n:1752.2400000000002
+G11	n:780.05
+I11	n:6372.3600000000006
+B12	s:(blank)
+G12	n:877.41
+I12	n:877.41
+B13	s:Grand Total
+C13	n:7242.23
+D13	n:5296.13
+E13	n:5064.38
+F13	n:4674.17
+G13	n:4176.25
+H13	n:1641.73
+I13	n:28094.890000000003
+# pctdiv	rows=Product	cols=Region	values=Sum:Note:PercentOfRow
+range	B6:H14	B6:H14
+B6	s:Sum of Note
+C6	s:Column Labels
+B7	s:Row Labels
+C7	s:East
+D7	s:North
+E7	s:South
+F7	s:West
+G7	s:(blank)
+H7	s:Grand Total
+B8	s:10
+C8	n:0	0.00%
+D8	n:0	0.00%
+E8	n:0	0.00%
+F8	n:1	0.00%
+G8	n:0	0.00%
+H8	n:1	0.00%
+B9	s:apple
+C9	n:0.33333333333333331	0.00%
+D9	n:0	0.00%
+E9	n:0.33333333333333331	0.00%
+F9	n:0.33333333333333331	0.00%
+G9	n:0	0.00%
+H9	n:1	0.00%
+B10	s:Coffee
+C10	e:#DIV/0!	0.00%
+D10	e:#DIV/0!	0.00%
+E10	e:#DIV/0!	0.00%
+F10	e:#DIV/0!	0.00%
+G10	e:#DIV/0!	0.00%
+H10	e:#DIV/0!	0.00%
+B11	s:Tea
+C11	n:0	0.00%
+D11	n:0	0.00%
+E11	n:0	0.00%
+F11	n:1	0.00%
+G11	n:0	0.00%
+H11	n:1	0.00%
+B12	s:Ünit
+C12	n:1	0.00%
+D12	n:0	0.00%
+E12	n:0	0.00%
+F12	n:0	0.00%
+G12	n:0	0.00%
+H12	n:1	0.00%
+B13	s:चिया
+C13	n:0	0.00%
+D13	n:0	0.00%
+E13	n:1	0.00%
+F13	n:0	0.00%
+G13	n:0	0.00%
+H13	n:1	0.00%
+B14	s:Grand Total
+C14	n:0.2857142857142857	0.00%
+D14	n:0	0.00%
+E14	n:0.2857142857142857	0.00%
+F14	n:0.42857142857142855	0.00%
+G14	n:0	0.00%
+H14	n:1	0.00%
+# hidetot	rows=Region,Product	values=Sum:Amount	opts=hide:Product:Tea,hide:Product:चिया
+range	B6:C26	B6:C26
+B6	s:Row Labels
+C6	s:Sum of Amount
+B7	s:East
+C7	n:5540.2899999999991
+B8	s:10		1
+C8	n:2505.73
+B9	s:apple		1
+C9	n:607.84999999999991
+B10	s:Coffee		1
+C10	n:1235.98
+B11	s:Ünit		1
+C11	n:1190.73
+B12	s:North
+C12	n:5592.31
+B13	s:10		1
+C13	n:1596.5600000000002
+B14	s:apple		1
+C14	n:1752.24
+B15	s:Coffee		1
+C15	n:2243.51
+B16	s:South
+C16	n:4048.17
+B17	s:10		1
+C17	n:1705.21
+B18	s:apple		1
+C18	n:1731.06
+B19	s:Coffee		1
+C19	n:197.34
+B20	s:Ünit		1
+C20	n:414.56
+B21	s:West
+C21	n:4063.7000000000003
+B22	s:10		1
+C22	n:1434.73
+B23	s:apple		1
+C23	n:973.23
+B24	s:Coffee		1
+C24	n:1619.3
+B25	s:Ünit		1
+C25	n:36.44
+B26	s:Grand Total
+C26	n:19244.469999999998
+# filter3	rows=Years	filters=Region,Product:Tea	values=Sum:Amount	opts=mqy:Date
+range	B6:C10	B3:C10
+B3	s:Product
+C3	s:Tea
+B4	s:Region
+C4	s:(All)
+B6	s:Row Labels
+C6	s:Sum of Amount
+B7	s:2024
+C7	n:1089.81
+B8	s:2025
+C8	n:2115.19
+B9	s:2026
+C9	n:1469.17
+B10	s:Grand Total
+C10	n:4674.17

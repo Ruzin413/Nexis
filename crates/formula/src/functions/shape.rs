@@ -4,6 +4,7 @@ use super::{Takes, find, takes};
 use crate::ast::{APPLY, ARRAY_CONSTANT, Expr, Reference, SPILL_RANGE};
 use crate::coerce::text_eq;
 use crate::eval::{CellSource, find_name, variable_name};
+use crate::tables::find_table;
 use crate::value::{Area, CellAddr};
 
 /// Most definitions gone through for the names in one formula.
@@ -23,7 +24,7 @@ pub fn is_array_formula(expr: &Expr) -> bool {
 /// Like [`is_array_formula`] for a formula in `cell`, with the defined names
 /// of `source`.
 pub fn is_array_formula_with_names(expr: &Expr, cell: CellAddr, source: &dyn CellSource) -> bool {
-    let names = Some((source, cell.sheet));
+    let names = Some((source, cell));
     Shape {
         names,
         ..Shape::default()
@@ -33,26 +34,12 @@ pub fn is_array_formula_with_names(expr: &Expr, cell: CellAddr, source: &dyn Cel
 
 #[derive(Default)]
 struct Shape<'a> {
-    names: Option<(&'a dyn CellSource, u32)>,
+    names: Option<(&'a dyn CellSource, CellAddr)>,
     /// Variables of LET, and whether they can be more than one value.
     variables: Vec<(&'a str, bool)>,
     looked_up: usize,
     /// Whether some part is calculated for each value of a range.
     repeats: bool,
-}
-
-fn area(e: &Expr) -> Option<Area> {
-    match e {
-        Expr::Ref(r) => {
-            let local = Reference {
-                sheet: None,
-                ..r.clone()
-            };
-            local.area(0, &|_| None)
-        }
-        Expr::Paren(x) => area(x),
-        _ => None,
-    }
 }
 
 /// True for a number other than 0 written in the formula.
@@ -61,6 +48,25 @@ fn picks_one(e: Option<&Expr>) -> bool {
 }
 
 impl<'a> Shape<'a> {
+    /// The cells of a plain reference; on which sheet does not matter.
+    fn area(&self, e: &Expr) -> Option<Area> {
+        match e {
+            Expr::Ref(r) => {
+                let local = Reference {
+                    sheet: None,
+                    ..r.clone()
+                };
+                local.area(0, &|_| None)
+            }
+            Expr::Table(r) => {
+                let (source, cell) = self.names?;
+                find_table(source, r, cell)?.resolve(r, cell).ok()
+            }
+            Expr::Paren(x) => self.area(x),
+            _ => None,
+        }
+    }
+
     fn whole(&mut self, e: &'a Expr) -> bool {
         self.many(e) || self.repeats
     }
@@ -68,7 +74,11 @@ impl<'a> Shape<'a> {
     /// Whether an expression can be more than one value.
     fn many(&mut self, e: &'a Expr) -> bool {
         match e {
-            Expr::Ref(_) => area(e).is_some_and(|a| a.count() > 1),
+            Expr::Ref(_) => self.area(e).is_some_and(|a| a.count() > 1),
+            Expr::Table(r) => match self.area(e) {
+                Some(a) => a.count() > 1,
+                None => !r.is_one_cell(),
+            },
             Expr::Range(a, b) => {
                 self.many(a);
                 self.many(b);
@@ -99,15 +109,15 @@ impl<'a> Shape<'a> {
         if let Some((_, many)) = self.variables.iter().rev().find(|v| text_eq(v.0, own)) {
             return *many;
         }
-        let Some((source, sheet)) = self.names else {
+        let Some((source, cell)) = self.names else {
             return true;
         };
         self.looked_up += 1;
         if self.looked_up > MAX_NAMES {
             return true;
         }
-        let Some(definition) = find_name(source, sheet, name) else {
-            return false;
+        let Some(definition) = find_name(source, cell.sheet, name) else {
+            return source.table(name).is_some_and(|t| t.data().count() > 1);
         };
         let variables = std::mem::take(&mut self.variables);
         // What a name calculates for each value stays inside it.
@@ -162,11 +172,13 @@ impl<'a> Shape<'a> {
             "INDEX" => match args.get(2) {
                 Some(col) => !picks_one(args.get(1)) || !picks_one(Some(col)),
                 None => {
-                    let one_line = area(&args[0]).is_some_and(|a| a.rows() == 1 || a.cols() == 1);
+                    let one_line = self
+                        .area(&args[0])
+                        .is_some_and(|a| a.rows() == 1 || a.cols() == 1);
                     !(one_line && picks_one(args.get(1)))
                 }
             },
-            "XLOOKUP" => match (area(&args[1]), area(&args[2])) {
+            "XLOOKUP" => match (self.area(&args[1]), self.area(&args[2])) {
                 (Some(keys), Some(results)) if keys.cols() == 1 => results.cols() > 1,
                 (Some(_), Some(results)) => results.rows() > 1,
                 _ => true,

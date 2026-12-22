@@ -47,7 +47,10 @@ pub struct Play<S: Shaper> {
     nav: Nav,
     playback: Playback,
     step: usize,
-    step_at: Instant,
+    /// When the step began; `None` when it is shown as it ends.
+    step_at: Option<Instant>,
+    /// The slide's own time runs from here, not from the step.
+    waits: bool,
     change: Option<Change>,
     /// Plays no movement at all.
     pub still: bool,
@@ -65,7 +68,8 @@ impl<S: Shaper> Play<S> {
             nav,
             playback: Playback::default(),
             step: 0,
-            step_at: now,
+            step_at: Some(now),
+            waits: true,
             change: None,
             still: false,
         };
@@ -99,7 +103,8 @@ impl<S: Shaper> Play<S> {
             None => Playback::default(),
         };
         self.step = if done { self.playback.clicks() } else { 0 };
-        self.step_at = now;
+        self.step_at = (!done).then_some(now);
+        self.waits = true;
         let transition = self
             .current()
             .and_then(|id| self.pres.slide(id)?.transition.as_ref());
@@ -125,7 +130,7 @@ impl<S: Shaper> Play<S> {
             long,
         });
         // The slide's own animations wait for it to be there.
-        self.step_at = now + long;
+        self.step_at = Some(now + long);
     }
 
     /// The change under way and how much of it is done, 0 to 1.
@@ -137,12 +142,12 @@ impl<S: Shaper> Play<S> {
 
     /// The slide shown, with its animations where they are.
     pub fn moment(&self, now: Instant) -> Option<Moment> {
-        let ms = if self.still {
-            LONG_AGO
-        } else {
-            now.saturating_duration_since(self.step_at)
+        let ms = match self.step_at {
+            Some(at) if !self.still => now
+                .saturating_duration_since(at)
                 .as_millis()
-                .min(u128::from(LONG_AGO)) as u32
+                .min(u128::from(LONG_AGO)) as u32,
+            _ => LONG_AGO,
         };
         Some(Moment {
             slide: self.current()?,
@@ -207,12 +212,13 @@ impl<S: Shaper> Play<S> {
     pub fn next(&mut self, now: Instant) -> Step {
         if self.change(now).is_some() {
             self.change = None;
-            self.step_at = now;
+            self.step_at = Some(now);
             return self.nav.here();
         }
         if self.step < self.playback.clicks() {
             self.step += 1;
-            self.step_at = now;
+            self.step_at = Some(now);
+            self.waits = false;
             return self.nav.here();
         }
         let from = self.current();
@@ -228,9 +234,9 @@ impl<S: Shaper> Play<S> {
     pub fn prev(&mut self, now: Instant) -> Step {
         if self.step > 0 {
             self.step -= 1;
-            // As it was when that step had ended.
-            self.step_at = now - Duration::from_millis(self.playback.length(self.step).into());
+            self.step_at = None;
             self.change = None;
+            self.waits = true;
             return self.nav.here();
         }
         let before = self.current();
@@ -306,11 +312,7 @@ impl<S: Shaper> Play<S> {
         let after = u64::from(t.after?);
         let step = u64::from(self.playback.length(self.step));
         let change = self.change.as_ref().map_or(Duration::ZERO, |c| c.long);
-        let wait = if self.step == 0 {
-            after.max(step)
-        } else {
-            step
-        };
+        let wait = if self.waits { after.max(step) } else { step };
         // A slide with no time at all still shows for a moment.
         Some(change + Duration::from_millis(wait.max(30)))
     }
@@ -392,7 +394,16 @@ mod tests {
             let parts = p.parts(m);
             parts.iter().map(|x| x.1.alpha).collect::<Vec<_>>()
         };
-        assert_eq!(shown(&mut p, t + ms(500)), [1.0]);
+        // What is under it and the box that goes later are there; of the
+        // box itself, between them, nothing is.
+        assert_eq!(shown(&mut p, t + ms(500)), [1.0, 1.0]);
+        let scene = p.scene(ids[1]).unwrap();
+        let m = p.moment(t + ms(500)).unwrap();
+        let there: Vec<_> = p.parts(m).into_iter().map(|x| x.0).collect();
+        let n = scene.parts.len();
+        let (waits, goes) = (scene.parts[n - 2].1.clone(), scene.parts[n - 1].1.clone());
+        assert!(!waits.is_empty());
+        assert_eq!(there, [0..waits.start, goes]);
         let t = t + ms(1000);
         assert_eq!(p.next(t), Step::Slide(1));
         assert_eq!(shown(&mut p, t + ms(125)), [1.0, 0.25, 0.75]);
@@ -436,9 +447,16 @@ mod tests {
         p.next(t);
         assert_eq!(p.goes_on_after(), Some(ms(900)));
         assert!(!p.moves_on_click());
-        p.next(t + ms(900));
+        let t = t + ms(900);
+        p.next(t);
         assert_eq!(p.moment(t).unwrap().slide, p.pres.slide_ids()[2]);
         assert_eq!(p.goes_on_after(), None);
+        // Back on the slide, there is its whole time to look at it.
+        p.prev(t);
+        assert_eq!(p.goes_on_after(), Some(ms(2000)));
+        p.prev(t);
+        assert_eq!(p.moment(t).unwrap().step, 0);
+        assert_eq!(p.goes_on_after(), Some(ms(2000)));
     }
 
     #[test]

@@ -13,6 +13,7 @@ use quick_xml::reader::Reader;
 
 use crate::Error;
 use crate::arrays::{self, Dynamic};
+use crate::formulas::{self, SheetFormulas};
 use crate::links::Links;
 use crate::parts::{self, Parts, RowDefault, RowPlan, RowShape};
 use crate::refs;
@@ -653,6 +654,7 @@ fn finish(
         }
         _ => None,
     };
+    let formula = formula.map(formulas::shown);
     let spill = p.formula_attrs.as_ref().and_then(|a| {
         let range = a
             .range
@@ -672,7 +674,6 @@ fn finish(
             formula,
             style: StyleId(style),
             spill,
-            ..Cell::default()
         },
         xf: p.xf,
         kind: p.kind,
@@ -773,11 +774,13 @@ pub(crate) struct Patched {
 
 /// Writes `model` over the worksheet `text`. Returns `None` when the sheet
 /// already says what the model says.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn patch(
     text: &str,
     ctx: &Context<'_>,
     model: &Sheet,
     links: &Links,
+    formulas: SheetFormulas<'_>,
     styles: &mut StyleWriter<'_>,
     strings: &mut StringWriter<'_>,
     dynamic: &mut Dynamic,
@@ -824,7 +827,9 @@ pub(crate) fn patch(
         || layout.col_styles != model.col_styles
         || old.hidden_cols != model.hidden_cols;
     let mut edits: Vec<(Range<usize>, String)> = Vec::new();
-    parts::patch(text, &layout, model, part, links, styles, &mut edits)?;
+    parts::patch(
+        text, &layout, model, part, links, formulas, styles, &mut edits,
+    )?;
     if !cells_changed && !rows_changed && !cols_changed && edits.is_empty() {
         return Ok(None);
     }
@@ -990,6 +995,7 @@ pub(crate) fn patch(
                             &target,
                             styles,
                             strings,
+                            formulas,
                             dynamic,
                             part,
                         )?;
@@ -1092,6 +1098,7 @@ fn write_cell(
     target: &Target<'_>,
     styles: &mut StyleWriter<'_>,
     strings: &mut StringWriter<'_>,
+    formulas: SheetFormulas<'_>,
     dynamic: &mut Dynamic,
     part: &str,
 ) -> Result<(), Error> {
@@ -1132,7 +1139,7 @@ fn write_cell(
                 });
                 formula_xml.push_str(&format!(
                     "<{p}f{array}>{}</{p}f>",
-                    xml::escape_text(&xml::encode_xstring(f))
+                    xml::escape_text(&xml::encode_xstring(&formulas.text(f, at)))
                 ));
             }
         }

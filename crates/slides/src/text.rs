@@ -352,6 +352,7 @@ pub fn lay_out<S: Shaper>(
                 }
                 Spacing::Points(n) => LineSpacing::Exact((n / 5).max(1)),
             },
+            tabs: Default::default(),
         };
         let width = if wrap { inner.w } else { 1.0e6 };
         let mut layout = ParaLayout::new(

@@ -8,6 +8,11 @@ use super::file::Placement;
 
 /// Pixels of a point at 100 %.
 pub const PX_PER_PT: f32 = 96.0 / 72.0;
+/// Pixels of a point at a zoom, exact enough for thousands of pages.
+pub fn px_per_pt(zoom: f32) -> f64 {
+    f64::from(zoom) * 96.0 / 72.0
+}
+
 /// Between pages, and around them.
 pub const GAP: f64 = 12.0;
 pub const MIN_ZOOM: f32 = 0.1;
@@ -74,7 +79,7 @@ impl Column {
     }
 
     pub fn top(&self, page: usize, zoom: f32) -> f64 {
-        let s = f64::from(zoom * PX_PER_PT);
+        let s = px_per_pt(zoom);
         self.before[page.min(self.len())] * s + GAP * (page as f64 + 1.0)
     }
 

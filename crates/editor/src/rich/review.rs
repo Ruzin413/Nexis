@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 use ed_model::doc::{
     Anchor, Block, BlockId, Change, ChangeKind, CharFormat, CommentId, CommentInfo, Container,
-    Inline, NoteId, NoteKind, OBJECT, ParaFormat, ParaProp, Pos, Revision,
+    FIELD_END, Inline, NoteId, NoteKind, OBJECT, ParaFormat, ParaProp, Pos, Revision,
 };
 use ed_model::doc_ops::DocOp;
 use ed_text::Shaper;
@@ -65,8 +65,11 @@ pub(crate) struct Reviewer {
 #[derive(Clone, Debug, PartialEq)]
 pub struct CommentCard {
     pub id: CommentId,
-    /// Where its text is, from the viewport's top.
+    /// Where its text starts, from the page's left edge and the viewport's
+    /// top, and the height of the line.
+    pub x: f32,
     pub y: f32,
+    pub height: f32,
     pub resolved: bool,
     /// The caret is in its text.
     pub active: bool,
@@ -90,6 +93,8 @@ pub(crate) struct Comments {
     pub marks: HashMap<BlockId, Vec<(Range<usize>, CommentId)>>,
     /// Threads in reading order and the paragraph they start in.
     pub threads: Vec<(CommentId, BlockId)>,
+    /// By the comment that starts the thread.
+    pub replies: HashMap<CommentId, Vec<CommentId>>,
     pub stale: bool,
 }
 
@@ -250,6 +255,16 @@ impl<S: Shaper> Core<S> {
             let all = inside.iter().filter_map(|(_, o)| o.anchor());
             all.filter(|a| of(*a)).count()
         };
+        // The two ends of a field go together or not at all.
+        let (mut open, mut whole_fields) = (Vec::new(), Vec::new());
+        for (at, o) in inside.iter().filter(|(_, o)| o.is_field_edge()) {
+            match o {
+                Inline::Opaque(o) if o.kind == FIELD_END => {
+                    whole_fields.extend(open.pop().into_iter().flat_map(|start| [start, *at]));
+                }
+                _ => open.push(*at),
+            }
+        }
         let mut stories = Vec::new();
         let mut ops = Vec::new();
         let mut end = range.end;
@@ -263,7 +278,7 @@ impl<S: Shaper> Core<S> {
                         stories.push(Container::Comment(id));
                     }
                 }
-                _ if o.is_marker() => {
+                _ if o.is_marker() || o.is_field_edge() && !whole_fields.contains(at) => {
                     let after = at + OBJECT.len_utf8();
                     if end > after {
                         ops.push(DocOp::DeleteText {
@@ -385,6 +400,7 @@ impl<S: Shaper> Core<S> {
         let renamed: Vec<BlockId> = self.note_refs.iter().filter(renamed).map(|r| r.1).collect();
         let same = |id: &NoteId| old.get(id) == self.note_labels.get(id);
         self.note_flows.retain(|id, _| same(id));
+        self.note_sizes.retain(|id, _| same(id));
         if matches!(self.story, Container::Note(id) if !same(&id)) {
             let shown: Vec<BlockId> = self.items.iter().map(|i| i.id).collect();
             shown.into_iter().for_each(|b| self.touch(b));
@@ -402,9 +418,18 @@ impl<S: Shaper> Core<S> {
         }
         self.comments.marks.clear();
         self.comments.threads.clear();
+        self.comments.replies.clear();
         if self.doc.comments().next().is_none() {
             return;
         }
+        let mut replies: HashMap<_, Vec<_>> = HashMap::new();
+        for id in self.doc.comments() {
+            let thread = self.doc.comment_thread(id);
+            if thread != id {
+                replies.entry(thread).or_default().push(id);
+            }
+        }
+        self.comments.replies = replies;
         for c in self.doc.comment_ranges() {
             let first = self.doc.comment_thread(c.id) == c.id;
             if !first || self.doc.story(c.start.block) != Some(Container::Body) {
@@ -559,6 +584,11 @@ impl<S: Shaper> DocEditor<S> {
         self.core.story == Container::Body
     }
 
+    /// The comment whose text the caret is in.
+    pub fn comment_here(&self) -> Option<CommentId> {
+        self.core.comment_at(self.core.sel.head)
+    }
+
     /// Comments on the selection, or on the word at the caret.
     pub fn add_comment(&mut self, text: &str) -> Option<CommentId> {
         if !self.can_comment() || text.trim().is_empty() {
@@ -639,25 +669,29 @@ impl<S: Shaper> DocEditor<S> {
         let height = core.view_height as f64;
         let near = core.in_body(|c| {
             let from = c.scroll_item;
-            let threads = c.comments.threads.clone();
+            let threads = &c.comments.threads;
+            let first = threads.partition_point(|t| c.item_of(t.1).is_some_and(|i| i < from));
             let mut out = Vec::new();
-            for (id, block) in threads {
+            for k in first.. {
+                let Some((id, block)) = c.comments.threads.get(k).copied() else {
+                    break;
+                };
                 let Some(i) = c.item_of(block) else { continue };
-                let y = c.item_top(i);
-                if i < from || y > top + height {
-                    continue;
+                if c.item_top(i) > top + height {
+                    break;
                 }
                 let marks = c.comments.marks.get(&block);
                 let mark = marks.and_then(|m| m.iter().find(|m| m.1 == id));
                 let at = mark.map_or(0, |m| m.0.start);
-                let (_, y, _) = c.caret(Pos::new(block, at), false);
+                let (x, y, h) = c.caret(Pos::new(block, at), false);
                 if y >= top - 40.0 && y < top + height {
-                    out.push((id, (y - top) as f32));
+                    out.push((id, x, (y - top) as f32, h));
                 }
             }
             out
         });
         let doc = &self.core.doc;
+        let replies = &self.core.comments.replies;
         let one = |id: CommentId| {
             let info = doc.comment(id).unwrap_or_default();
             CommentText {
@@ -668,13 +702,15 @@ impl<S: Shaper> DocEditor<S> {
             }
         };
         near.into_iter()
-            .map(|(id, y)| CommentCard {
+            .map(|(id, x, y, height)| CommentCard {
                 id,
+                x,
                 y,
+                height,
                 resolved: doc.comment(id).is_some_and(|c| c.resolved),
                 active: active == Some(id),
                 notes: std::iter::once(id)
-                    .chain(doc.comment_replies(id))
+                    .chain(replies.get(&id).into_iter().flatten().copied())
                     .map(one)
                     .collect(),
             })

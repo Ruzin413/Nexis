@@ -70,12 +70,6 @@ impl Field {
     pub(crate) fn args(&self) -> FieldArgs {
         FieldArgs::parse(&self.code)
     }
-
-    /// Whether a place is in the field.
-    pub(crate) fn holds(&self, at: Pos, order: &HashMap<BlockId, usize>) -> bool {
-        let key = |p: Pos| (order.get(&p.block).copied().unwrap_or(0), p.offset);
-        key(self.start) <= key(at) && key(at) <= key(self.end)
-    }
 }
 
 /// The parts of a field code.
@@ -306,7 +300,7 @@ impl Inline {
     pub(crate) fn bookmark_edge(&self) -> Option<BookmarkEdge> {
         match self {
             Inline::Opaque(o) => o.bookmark_edge(),
-            Inline::Image(_) => None,
+            _ => None,
         }
     }
 
@@ -317,7 +311,7 @@ impl Inline {
             Inline::Opaque(o) => {
                 o.kind == FIELD_END || (o.kind.starts_with("field") && !o.is_simple_field())
             }
-            Inline::Image(_) => false,
+            _ => false,
         }
     }
 }
@@ -506,6 +500,7 @@ impl RichText {
                     (OBJECT, Some(Inline::Opaque(o))) if o.anchor().is_none() => {
                         out.push_str(&o.text)
                     }
+                    (OBJECT, Some(Inline::Control(c))) if !c.placeholder => out.push_str(&c.text),
                     (OBJECT, _) => {}
                     (LINE_BREAK, _) => out.push(' '),
                     (PAGE_BREAK, _) => {}

@@ -266,7 +266,7 @@ pub fn draw_row(out: &mut [u8], row: &[u32], width: u32) {
         let end = run.get(1).copied().unwrap_or(width) as usize;
         let mut at = run[0] as usize;
         while at < end {
-            if at % 8 == 0 && at + 8 <= end {
+            if at.is_multiple_of(8) && at + 8 <= end {
                 out[at / 8] = 0xff;
                 at += 8;
             } else {

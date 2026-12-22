@@ -364,7 +364,7 @@ impl<S: Shaper> DocEditor<S> {
         }
         let (a, b) = self.core.ordered();
         self.history.end_merge();
-        let ops = self.replace_ops(a.block, &[a.offset..b.offset], with);
+        let ops = self.replace_ops(a.block, std::slice::from_ref(&(a.offset..b.offset)), with);
         let after = Pos::new(a.block, a.offset + clean_line(with).len());
         if self.run("Replace", None, Plan::at(ops, after)).is_err() {
             return false;
@@ -433,6 +433,7 @@ fn clean_line(text: &str) -> String {
 }
 
 #[cfg(test)]
+#[allow(clippy::single_range_in_vec_init)]
 mod tests {
     use ed_model::doc::{Block, CharProp, Container, Doc, ParaFormat, Paragraph};
     use ed_render::Item;

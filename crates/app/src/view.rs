@@ -11,15 +11,15 @@ use std::{
     time::{Duration, Instant},
 };
 
-use ed_editor::rich::{AcceptError, Clip, DocEditor, StyleChoice};
+use ed_editor::rich::{AcceptError, Brush, Clip, ColumnLine, DocEditor, FindOptions, StyleChoice};
 use ed_editor::{Edit, Editor, Motion};
-use ed_model::doc::{Align, BlockId, HeaderKind, Highlight, PageField, Pos};
+use ed_model::doc::{Align, BlockId, Highlight, Pos};
 use ed_model::history::History;
 use ed_model::suggest::Proposed;
 use ed_render::DisplayList;
 use ed_text::Shaper;
 use ed_ui::actions::{Bold, Copy, Cut, Italic, Paste, Redo, Undo};
-use ed_ui::{EditState, FormatCommand, FormatState, ParaAlign, StyleName, WordCommand};
+use ed_ui::{EditState, FormatCommand, FormatState, ParaAlign, StyleName};
 use gpui::{
     App, Bounds, ClipboardItem, ContentMask, Context, CursorStyle, Div, ElementId,
     ElementInputHandler, Entity, EntityInputHandler, FocusHandle, Focusable, GlobalElementId,
@@ -30,6 +30,10 @@ use gpui::{
 
 use crate::options::Options;
 use crate::paint::Painter;
+
+mod bar;
+mod commands;
+mod comments;
 
 pub const CONTEXT: &str = "Document";
 
@@ -158,6 +162,9 @@ pub fn key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("ctrl-y", Redo, Some(CONTEXT)),
         KeyBinding::new("ctrl-shift-z", Redo, Some(CONTEXT)),
     ]);
+    v.extend(commands::key_bindings());
+    v.extend(bar::key_bindings());
+    v.extend(comments::key_bindings());
     v
 }
 
@@ -253,6 +260,17 @@ struct ThumbDrag {
     offset: f64,
 }
 
+/// What is under the mouse, for its cursor.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum Under {
+    #[default]
+    Text,
+    /// A link, with Ctrl held down.
+    Link,
+    /// The line between two columns of a table.
+    ColumnLine,
+}
+
 pub struct DocumentView {
     focus: FocusHandle,
     doc: Doc,
@@ -272,12 +290,32 @@ pub struct DocumentView {
     viewport: (f32, f32),
     selecting: bool,
     thumb_drag: Option<ThumbDrag>,
+    under: Under,
+    column_drag: Option<ColumnLine>,
+    /// How much larger than life the page is shown.
+    zoom: f32,
+    /// How far a page wider than the view is moved to the left.
+    pan: f32,
+    /// Bring the caret into view sideways, too.
+    follow: bool,
+    bar: Option<bar::Bar>,
+    /// What was looked for last.
+    finding: (String, FindOptions),
+    painting: Option<commands::Painting>,
+    /// Taken with Ctrl+Shift+C.
+    copied_format: Option<Brush>,
+    notes: comments::Notes,
     timing: Timing,
     bench_left: Option<u32>,
 }
 
 impl DocumentView {
-    pub fn new(doc: Doc, options: Options, page: bool, cx: &mut Context<Self>) -> Self {
+    pub fn new(mut doc: Doc, options: Options, page: bool, cx: &mut Context<Self>) -> Self {
+        if let Doc::Word(e) = &mut doc {
+            // For tracked changes and comments.
+            let name = std::env::var("USERNAME").unwrap_or_default();
+            e.set_author(if name.is_empty() { "Author" } else { &name });
+        }
         Self {
             focus: cx.focus_handle(),
             doc,
@@ -292,6 +330,16 @@ impl DocumentView {
             viewport: (0.0, 0.0),
             selecting: false,
             thumb_drag: None,
+            under: Under::default(),
+            column_drag: None,
+            zoom: 1.0,
+            pan: 0.0,
+            follow: false,
+            bar: None,
+            finding: Default::default(),
+            painting: None,
+            copied_format: None,
+            notes: Default::default(),
             timing: Timing::default(),
         }
     }
@@ -322,6 +370,10 @@ impl DocumentView {
             Doc::Fixed(..) => {}
         }
         self.history = History::new();
+        self.bar = None;
+        self.painting = None;
+        self.notes = Default::default();
+        self.pan = 0.0;
         cx.notify();
     }
 
@@ -460,34 +512,12 @@ impl DocumentView {
         self.changed(window, cx);
     }
 
-    /// Carries out a command only the Word ribbon has.
-    pub fn word_command(
-        &mut self,
-        command: WordCommand,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.word_edit(window, cx, |e| match command {
-            WordCommand::Header => e.open_header(HeaderKind::Header),
-            WordCommand::Footer => e.open_header(HeaderKind::Footer),
-            WordCommand::CloseHeader => e.close_header(),
-            WordCommand::PageNumber => e.insert_page_field(PageField::Page),
-            WordCommand::PageCount => e.insert_page_field(PageField::PageCount),
-            WordCommand::PageBreak => e.page_break(),
-        });
-    }
-
     fn page_break(&mut self, _: &PageBreak, w: &mut Window, cx: &mut Context<Self>) {
         self.word_edit(w, cx, |e| e.page_break());
     }
 
-    /// Esc leaves a header or footer; elsewhere it is for others to use.
     fn close_header(&mut self, _: &CloseHeader, w: &mut Window, cx: &mut Context<Self>) {
-        if self.word().is_some_and(|e| e.header_open().is_some()) {
-            self.word_edit(w, cx, |e| e.close_header());
-        } else {
-            cx.propagate();
-        }
+        self.escape(w, cx);
     }
 
     fn editor(&mut self) -> Option<&mut Editor<AppShaper>> {
@@ -499,18 +529,20 @@ impl DocumentView {
 
     fn local(&self, p: gpui::Point<Pixels>) -> ed_render::Point {
         ed_render::Point {
-            x: (p.x - self.origin.x).as_f32(),
-            y: (p.y - self.origin.y).as_f32(),
+            x: (p.x - self.origin.x).as_f32() / self.zoom,
+            y: (p.y - self.origin.y).as_f32() / self.zoom,
         }
     }
 
     fn changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         window.notify_text_input_changed(&self.focus);
+        self.follow = true;
         cx.notify();
     }
 
     fn selection_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         window.notify_text_selection_changed(&self.focus);
+        self.follow = true;
         cx.notify();
     }
 
@@ -708,12 +740,42 @@ impl DocumentView {
         let Doc::Word(e) = &self.doc else {
             return None;
         };
-        Some(PageGeometry::new(
-            self.bounds,
-            e.page_width(),
-            e.scroll_offset(),
-            e.content_height(),
-        ))
+        let z = self.zoom;
+        let page = e.page_width() * z;
+        let (offset, content) = (e.scroll_offset(), e.content_height());
+        let (offset, content) = (offset * f64::from(z), content * f64::from(z));
+        let mut g = PageGeometry::new(self.bounds, page, offset, content);
+        let free = self.bounds.size.width.as_f32() - SCROLLBAR_WIDTH;
+        if self.notes.shown {
+            g.origin.x = self.bounds.origin.x + px(self.left_with_cards(free, page));
+        }
+        g.origin.x -= px(self.pan.min(self.most_pan()));
+        Some(g)
+    }
+
+    /// How far a page wider than the view can be moved.
+    fn most_pan(&self) -> f32 {
+        let page = self.word().map_or(0.0, |e| e.page_width()) * self.zoom;
+        let free = self.bounds.size.width.as_f32() - SCROLLBAR_WIDTH;
+        (page + 2.0 * PAGE_GAP - free).max(0.0)
+    }
+
+    /// Moves the page sideways until the caret is in view.
+    fn bring_caret(&mut self) {
+        let most = self.most_pan();
+        self.pan = self.pan.clamp(0.0, most);
+        if !std::mem::take(&mut self.follow) || most == 0.0 {
+            return;
+        }
+        let (z, bounds) = (self.zoom, self.bounds);
+        let Some(page) = self.page_geometry() else {
+            return;
+        };
+        let Some(e) = self.word_mut() else { return };
+        let x = (page.origin.x - bounds.origin.x).as_f32() + e.caret_box().x * z;
+        let right = bounds.size.width.as_f32() - SCROLLBAR_WIDTH - PAGE_GAP;
+        let off = (x - right).max(0.0) + (x - PAGE_GAP).min(0.0);
+        self.pan = (self.pan + off).clamp(0.0, most);
     }
 
     fn mouse_down(&mut self, ev: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -726,7 +788,7 @@ impl DocumentView {
                 let y = ev.position.y;
                 if y < thumb.origin.y || y > thumb.origin.y + thumb.size.height {
                     // Page up or down towards the click.
-                    let page = self.viewport.1 * 0.9;
+                    let page = self.viewport.1 * 0.9 / self.zoom;
                     e.scroll_by(if y < thumb.origin.y { -page } else { page });
                 }
                 self.thumb_drag = Some(ThumbDrag {
@@ -739,6 +801,22 @@ impl DocumentView {
         }
         let at = self.local(ev.position);
         if let Doc::Word(e) = &mut self.doc {
+            // Links are only opened this way, never by themselves.
+            if ev.modifiers.control {
+                if let Some(url) = e.link_under(at) {
+                    cx.open_url(&url);
+                    return;
+                }
+                if e.follow_link(at) {
+                    return self.selection_changed(window, cx);
+                }
+            }
+            if let Some(line) = e.column_line(at) {
+                self.column_drag = Some(line);
+                e.drag_column(line, at.x);
+                cx.notify();
+                return;
+            }
             if ev.click_count >= 2 && !ev.modifiers.shift {
                 e.double_click(at);
                 self.selecting = false;
@@ -761,9 +839,36 @@ impl DocumentView {
         self.selection_changed(window, cx);
     }
 
-    fn mouse_up(&mut self, _: &MouseUpEvent, _: &mut Window, _: &mut Context<Self>) {
+    fn mouse_up(&mut self, ev: &MouseUpEvent, w: &mut Window, cx: &mut Context<Self>) {
+        if let Some(line) = self.column_drag.take() {
+            let x = self.local(ev.position).x;
+            self.word_edit(w, cx, |e| {
+                e.move_column(line, x);
+            });
+        }
+        if self.painting.is_some() && self.thumb_drag.is_none() {
+            self.paint_selection(w, cx);
+        }
         self.selecting = false;
         self.thumb_drag = None;
+    }
+
+    /// Notes what is under the mouse while no button is down.
+    fn hover(&mut self, ev: &MouseMoveEvent, cx: &mut Context<Self>) {
+        let at = self.local(ev.position);
+        let Some(e) = self.word_mut() else { return };
+        let mut linked = || e.link_under(at).is_some() || e.link_place(at).is_some();
+        let under = if ev.modifiers.control && linked() {
+            Under::Link
+        } else if e.column_line(at).is_some() {
+            Under::ColumnLine
+        } else {
+            Under::Text
+        };
+        if self.under != under {
+            self.under = under;
+            cx.notify();
+        }
     }
 
     fn mouse_move(&mut self, ev: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -777,13 +882,29 @@ impl DocumentView {
                 && let Some(thumb) = g.thumb
             {
                 let track = (h - thumb.size.height.as_f32()).max(1.0) as f64;
-                let range = e.content_height() - h as f64;
-                let want =
-                    drag.offset + (ev.position.y.as_f32() - drag.mouse_y) as f64 * range / track;
+                let range = e.content_height() - (h / self.zoom) as f64;
+                let moved = (ev.position.y.as_f32() - drag.mouse_y) as f64;
+                let want = drag.offset + moved * range / track;
                 e.scroll_by((want - e.scroll_offset()) as f32);
                 cx.notify();
             }
             return;
+        }
+        if let Some(line) = self.column_drag {
+            let at = self.local(ev.position);
+            if let Some(e) = self.word_mut() {
+                if ev.pressed_button == Some(MouseButton::Left) {
+                    e.drag_column(line, at.x);
+                } else {
+                    e.end_drag();
+                    self.column_drag = None;
+                }
+                cx.notify();
+            }
+            return;
+        }
+        if ev.pressed_button.is_none() {
+            self.hover(ev, cx);
         }
         if !self.selecting || ev.pressed_button != Some(MouseButton::Left) {
             self.selecting = false;
@@ -802,9 +923,26 @@ impl DocumentView {
     fn scroll(&mut self, ev: &ScrollEvent, _: &mut Window, cx: &mut Context<Self>) {
         // One wheel line, about one line of text at the default sizes.
         let line = 22.0;
-        let dy = ev.delta.pixel_delta(px(line)).y.as_f32();
+        let delta = ev.delta.pixel_delta(px(line));
+        let (dx, dy) = (delta.x.as_f32(), delta.y.as_f32());
+        if self.word().is_some() && ev.modifiers.control {
+            let y = (ev.position.y - self.bounds.origin.y).as_f32();
+            // One notch of the wheel is a tenth.
+            let step = if dy > 0.0 { 0.1 } else { -0.1 };
+            if dy != 0.0 {
+                let zoom = ((self.zoom + step) * 10.0).round() / 10.0;
+                self.set_zoom(zoom, Some(y), cx);
+            }
+            return;
+        }
+        let most = self.most_pan();
         if let Doc::Word(e) = &mut self.doc {
-            e.scroll_by(-dy);
+            let (dx, dy) = match ev.modifiers.shift && dx == 0.0 {
+                true => (dy, 0.0),
+                false => (dx, dy),
+            };
+            self.pan = (self.pan - dx).clamp(0.0, most);
+            e.scroll_by(-dy / self.zoom);
             cx.notify();
         } else if let Some(e) = self.editor() {
             e.scroll_by(-dy);
@@ -820,9 +958,10 @@ impl DocumentView {
         let bench = self.bench_left.is_some();
         let resized = viewport != self.viewport;
         self.viewport = viewport;
+        let z = self.zoom;
         let mut list = match &mut self.doc {
             Doc::Word(e) => {
-                e.set_viewport(viewport.1);
+                e.set_viewport(viewport.1 / z);
                 e.set_cursor_visible(focused || bench);
                 if bench && self.timing.frame > 0 {
                     e.scroll_by(97.0);
@@ -841,6 +980,18 @@ impl DocumentView {
             }
             Doc::Fixed(_, list) => list.clone(),
         };
+        if z != 1.0 {
+            let scale = ed_render::Scale {
+                s: z,
+                dx: 0.0,
+                dy: 0.0,
+            };
+            for item in &mut list.items {
+                *item = scale.item(item);
+            }
+        }
+        self.find_cards();
+        self.bring_caret();
         if self.page && crate::dark::pages() {
             crate::dark::darken(&mut list);
         }
@@ -938,6 +1089,7 @@ impl Focusable for DocumentView {
 
 impl Render for DocumentView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let bar = self.render_bar(cx);
         let d = div()
             .key_context(CONTEXT)
             .track_focus(&self.focus)
@@ -976,7 +1128,26 @@ impl Render for DocumentView {
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::mouse_up))
             .on_mouse_move(cx.listener(Self::mouse_move))
             .on_scroll(cx.listener(Self::scroll));
-        on_motions(d, cx).child(DocumentElement { view: cx.entity() })
+        let d = Self::on_commands(d, cx);
+        let page = on_motions(d, cx).child(DocumentElement { view: cx.entity() });
+        if !self.page {
+            return page;
+        }
+        // The bar and the cards are beside the text, not in it: what is
+        // typed in their boxes must not reach the document's keys.
+        let page = div()
+            .relative()
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .child(page)
+            .child(comments::CommentLayer { view: cx.entity() });
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .children(bar)
+            .child(page)
     }
 }
 
@@ -1073,15 +1244,15 @@ impl EntityInputHandler for DocumentView {
         _: &mut Window,
         _: &mut Context<Self>,
     ) -> Option<Bounds<Pixels>> {
-        let origin = self.origin;
+        let (origin, z) = (self.origin, self.zoom);
         let r = match &mut self.doc {
             Doc::Word(e) => e.bounds_utf16(range)?,
             Doc::Editor(e) => e.bounds_utf16(range)?,
             Doc::Fixed(..) => return None,
         };
         Some(Bounds::new(
-            point(origin.x + px(r.x), origin.y + px(r.y)),
-            size(px(r.w), px(r.h)),
+            point(origin.x + px(r.x * z), origin.y + px(r.y * z)),
+            size(px(r.w * z), px(r.h * z)),
         ))
     }
 
@@ -1212,7 +1383,12 @@ impl Element for DocumentElement {
         cx: &mut App,
     ) {
         if let Some(page) = page {
-            window.set_cursor_style(CursorStyle::IBeam, page);
+            let cursor = match self.view.read(cx).under {
+                Under::Text => CursorStyle::IBeam,
+                Under::Link => CursorStyle::PointingHand,
+                Under::ColumnLine => CursorStyle::ResizeLeftRight,
+            };
+            window.set_cursor_style(cursor, page);
         }
         let focus = self.view.read(cx).focus.clone();
         window.handle_input(

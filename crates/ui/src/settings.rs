@@ -392,7 +392,10 @@ impl Settings {
                                         this.about.licences[range]
                                             .iter()
                                             .map(|line| {
-                                                div().text_size(px(12.)).child(line.clone())
+                                                div()
+                                                    .truncate()
+                                                    .text_size(px(12.))
+                                                    .child(line.clone())
                                             })
                                             .collect()
                                     }),

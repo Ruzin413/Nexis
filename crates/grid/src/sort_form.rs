@@ -66,6 +66,7 @@ impl Dialog for Sort {
                 label: if i == 0 { "Sort by" } else { "Then by" }.into(),
                 controls: vec![1 + 2 * i, 2 + 2 * i],
                 remove: (levels > 1).then_some(i),
+                buttons: Vec::new(),
             })
             .collect();
         rows.push(Row::new("The first row is a header", [0]));

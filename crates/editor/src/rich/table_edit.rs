@@ -415,8 +415,9 @@ impl<S: Shaper> Core<S> {
                 grid: new.grid.clone(),
             });
         }
-        for index in head..new.rows.len() - tail {
-            let row = new.rows[index].clone();
+        let changed = new.rows.len() - tail - head;
+        for (index, row) in new.rows.iter().enumerate().skip(head).take(changed) {
+            let row = row.clone();
             let blocks = take(&mut row.cells.iter().flat_map(|c| &c.blocks).copied());
             ops.push(DocOp::InsertRow {
                 table: id,
@@ -552,8 +553,8 @@ impl<S: Shaper> Core<S> {
                     Arc::from(with_property(Some(o), "", of, &[], "tblHeader", None))
                 }),
             };
-            for k in 0..model.cells.len() {
-                let mut cell = self.new_cell(&model.cells[k], &mut fresh);
+            for (k, cell) in model.cells.iter().enumerate() {
+                let mut cell = self.new_cell(cell, &mut fresh);
                 let rows = region(self.doc.table(rect.table)?, like, k).0;
                 if rows.start < at && at < rows.end {
                     cell.v_merge = Some(VMerge::Continue);
@@ -838,7 +839,7 @@ impl<S: Shaper> Core<S> {
                 let group = |j: usize| j * kept / height;
                 let begins = j == 0 || group(j) != group(j - 1);
                 let row = &mut t.rows[rect.rows.start + j];
-                for (c, s) in columns(row).into_iter().enumerate().map(|(k, s)| (k, s)) {
+                for (c, s) in columns(row).into_iter().enumerate() {
                     if ours(s) {
                         row.cells[c].v_merge = Some(match begins {
                             true => VMerge::Restart,
@@ -1089,7 +1090,7 @@ impl<S: Shaper> DocEditor<S> {
         let first = first.and_then(markup::root).and_then(|r| r.child("trPr"));
         Some(TableState {
             rows: t.rows.len(),
-            columns: column_count(t),
+            columns: t.grid.len().max(1),
             several: core.cell_rect(core.sel.anchor.block, head).is_some(),
             parts: Core::<S>::table_parts(t),
             design: TableDesign::ALL.into_iter().find(|d| Some(d.id()) == style),

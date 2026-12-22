@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, HashMap};
 
 use ed_model::sheet::{
     Border, BorderLine, Borders, Cell, CellRange, CellRef, CellValue, Compare, Condition, Criteria,
-    Filter, Frozen, HAlign, PartKind, Sheet, Style, StyleId, VAlign, Workbook,
+    DateGroup, Filter, Frozen, HAlign, PartKind, Sheet, Style, StyleId, VAlign, Workbook,
 };
 use ed_model::sheet_ops::{MAX_ROWS, SheetOp};
 use ed_opc::{Package, Relationship, resolve_target};
@@ -19,6 +19,7 @@ use crate::{SheetOrigins, open, save_new};
 const REL: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/";
 
 mod extras;
+mod pivots;
 
 fn at(name: &str) -> CellRef {
     crate::refs::parse_cell(name).unwrap()
@@ -1104,6 +1105,7 @@ fn styled() -> Workbook {
                     bottom: line(BorderLine::Thin, None),
                 },
                 h_align: HAlign::Right,
+                indent: 2,
                 ..base.clone()
             },
         ),
@@ -1159,6 +1161,8 @@ fn write_samples_for_external_check() {
     std::fs::write(dir.join("shaped.xlsx"), save_new(&shaped()).unwrap()).unwrap();
     let all = extras::everything();
     std::fs::write(dir.join("everything.xlsx"), save_new(&all).unwrap()).unwrap();
+    let newer = extras::newer_functions(&extras::NEWER);
+    std::fs::write(dir.join("prefixes.xlsx"), save_new(&newer).unwrap()).unwrap();
     let (mut wb, file) = open(&fixture()).unwrap();
     std::fs::write(dir.join("fixture.xlsx"), fixture()).unwrap();
     wb.sheets[0].cells.get_mut(&at("A1")).unwrap().value = CellValue::Number(99.0);
@@ -1290,6 +1294,7 @@ fn write_samples_for_external_check() {
     );
     s.col_widths.insert(0, 30.0);
     std::fs::write(dir.join("new.xlsx"), save_new(&new).unwrap()).unwrap();
+    pivots::samples(dir);
 }
 
 fn area(name: &str) -> CellRange {
@@ -1317,6 +1322,7 @@ fn shaped() -> Workbook {
     let values = Criteria::Values {
         shown: vec!["क & \"ख\"".into(), "7".into()],
         blanks: true,
+        dates: Vec::new(),
     };
     let condition = |op, value: &str| Condition {
         op,
@@ -1327,9 +1333,28 @@ fn shaped() -> Workbook {
         second: Some(condition(Compare::NotEqual, "*x*")),
         both: true,
     };
+    let group = |month, day| DateGroup {
+        year: 2026,
+        month,
+        day,
+    };
+    let dates = Criteria::Values {
+        shown: Vec::new(),
+        blanks: false,
+        dates: vec![
+            group(None, None),
+            group(Some(2), None),
+            group(Some(12), Some(22)),
+        ],
+    };
+    let top = Criteria::Top {
+        count: 12.5,
+        percent: true,
+        bottom: true,
+    };
     s.filter = Some(Box::new(Filter {
         range: area("A2:D20"),
-        columns: [(0, values), (2, custom)].into(),
+        columns: [(0, values), (1, dates), (2, custom), (3, top)].into(),
     }));
     wb
 }
@@ -1409,8 +1434,8 @@ fn rows_hidden_to_the_end_of_the_sheet_stay_small() {
 
 #[test]
 fn filters_this_program_does_not_know_keep_their_text() {
-    let top10 = "<top10 val=\"3\" filterVal=\"9\"/>";
-    let dates = "<filters><dateGroupItem year=\"2026\" dateTimeGrouping=\"year\"/></filters>";
+    let color = "<colorFilter dxfId=\"0\"/>";
+    let hours = "<filters><dateGroupItem year=\"2026\" month=\"2\" day=\"3\" hour=\"4\" dateTimeGrouping=\"hour\"/></filters>";
     let sheet = concat!(
         "<worksheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\">",
         "<sheetViews><sheetView tabSelected=\"1\" topLeftCell=\"A3\" workbookViewId=\"0\">",
@@ -1422,7 +1447,7 @@ fn filters_this_program_does_not_know_keep_their_text() {
         "<mergeCells count=\"3\"><mergeCell ref=\"A2:B3\"/><mergeCell ref=\"B3:C4\"/>",
         "<mergeCell ref=\"nonsense\"/></mergeCells></worksheet>"
     );
-    let sheet = sheet.replace("TOP", top10).replace("DATES", dates);
+    let sheet = sheet.replace("TOP", color).replace("DATES", hours);
     let bytes = with_part("/xl/worksheets/sheet1.xml", |_| sheet.clone());
     let (mut wb, file) = open(&bytes).unwrap();
     let s = &mut wb.sheets[0];
@@ -1431,19 +1456,42 @@ fn filters_this_program_does_not_know_keep_their_text() {
     assert_eq!(s.merges, [area("A2:B3")]);
     assert!(s.hidden_cols.contains(1) && s.col_widths.is_empty());
     let filter = s.filter.as_mut().unwrap();
-    assert_eq!(filter.columns[&0], Criteria::Other(top10.into()));
-    assert_eq!(filter.columns[&1], Criteria::Other(dates.into()));
+    assert_eq!(filter.columns[&0], Criteria::Other(color.into()));
+    assert_eq!(filter.columns[&1], Criteria::Other(hours.into()));
     filter.columns.insert(
         2,
         Criteria::Values {
             shown: vec!["a".into()],
             blanks: false,
+            dates: Vec::new(),
         },
     );
     let xml = sheet_xml(&file.save(&wb).unwrap());
-    for kept in [top10, dates, "<filter val=\"a\"/>", "A2:B3", "tabSelected"] {
+    for kept in [color, hours, "<filter val=\"a\"/>", "A2:B3", "tabSelected"] {
         assert!(xml.contains(kept), "{kept} in {xml}");
     }
+}
+
+#[test]
+fn filters_by_rank_and_time_are_read_as_excel_writes_them() {
+    let sheet = concat!(
+        "<worksheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\">",
+        "<sheetData><row r=\"1\"><c r=\"A1\"><v>1</v></c></row></sheetData>",
+        "<autoFilter ref=\"A1:C9\">",
+        "<filterColumn colId=\"0\"><top10 val=\"3\" filterVal=\"9\"/></filterColumn>",
+        "<filterColumn colId=\"1\"><dynamicFilter type=\"lastMonth\" val=\"1\" maxVal=\"2\"/>",
+        "</filterColumn></autoFilter></worksheet>"
+    );
+    let bytes = with_part("/xl/worksheets/sheet1.xml", |_| sheet.to_owned());
+    let (wb, _) = open(&bytes).unwrap();
+    let columns = &wb.sheets[0].filter.as_ref().unwrap().columns;
+    let top = Criteria::Top {
+        count: 3.0,
+        percent: false,
+        bottom: false,
+    };
+    assert_eq!(columns[&0], top);
+    assert_eq!(columns[&1], Criteria::Dynamic("lastMonth".into()));
 }
 
 /// Overwrites bytes of a part with `junk`; `None` if the package layer

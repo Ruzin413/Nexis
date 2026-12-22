@@ -2,7 +2,10 @@
 //!
 //! Every note is a flow of its own, laid out like a header. A line that
 //! refers to a footnote takes the note's height from the bottom of its
-//! page: see [`Pages::foot`].
+//! page: see [`Pages::foot`]. What does not fit there goes on at the bottom
+//! of the next pages: see [`Pages::note`].
+
+use std::sync::Arc;
 
 use ed_model::doc::{BlockId, Container, NoteId, NoteKind, Pos};
 use ed_model::doc_ops::DocOp;
@@ -13,35 +16,127 @@ use super::core::{Core, Geom};
 use super::edit::Plan;
 use super::pages::{Anchor, Editing, Flow, Part, Place};
 use super::paint::{Layers, SEPARATOR, fade};
-use super::para::Pages;
+use super::para::{Foot, NoteSpan, Pages};
 use super::{DocEditor, Selection};
 
 /// Above the first note, with the line that sets it apart.
 pub(crate) const NOTE_GAP: f64 = 14.0;
 const LINE_WIDTH: f32 = 192.0;
 
-/// A note's place on the page: absolute top, and height.
+/// An endnote's place: absolute top, and height.
 pub(crate) type Placed = (NoteId, f64, f64);
 
-/// The place of a box `h` tall at `y` with notes `foot` tall; `pages` then
-/// has them at the bottom of the page it went to.
-pub(crate) fn fit_with_notes(pages: &mut Pages, y: f64, h: f64, foot: f64) -> f64 {
-    if foot <= 0.0 {
-        return pages.fit(y, h);
-    }
-    let with = |p: usize| {
-        let held = if pages.foot.0 == p { pages.foot.1 } else { 0.0 };
-        let gap = if held > 0.0 { 0.0 } else { NOTE_GAP };
-        // Notes taller than that run off the page rather than push the text
-        // that refers to them away for good.
-        let most = (pages.height - pages.top - pages.bottom) * 0.6;
-        let foot = (p, (held + gap + foot).min(most.max(held)));
-        Pages { foot, ..*pages }
+/// Where the lines of a note end, from its top, when it is on one page.
+pub(crate) type NoteLines = Arc<[f32]>;
+
+/// A footnote where it is on the pages.
+#[derive(Clone)]
+pub(crate) struct NoteBox {
+    pub id: NoteId,
+    /// Absolute.
+    pub top: f64,
+    pub height: f64,
+    /// The pages it is laid out on.
+    pub part: Part,
+}
+
+/// The footnotes of one page.
+struct PageFoot {
+    page: usize,
+    /// What notes of the pages before it take.
+    before: Foot,
+    foot: Foot,
+    /// Referred to on this page, and their height on one page.
+    notes: Vec<(NoteId, f64)>,
+    /// How many of them end on this page.
+    whole: usize,
+}
+
+fn tall(notes: &[NoteLines]) -> f64 {
+    notes
+        .iter()
+        .map(|n| f64::from(n.last().copied().unwrap_or(0.0)))
+        .sum()
+}
+
+/// The height of the tallest line.
+fn tallest(notes: &[NoteLines]) -> f64 {
+    let line = |n: &NoteLines| {
+        let starts = std::iter::once(&0.0).chain(n.iter());
+        starts
+            .zip(n.iter())
+            .fold(0.0, |l, (a, b)| f32::max(l, b - a))
     };
-    let here = with(pages.page_of(y));
-    let at = here.fit(y, h);
-    let page = pages.page_of(at);
-    *pages = with(page);
+    notes.iter().map(line).fold(0.0, f32::max).into()
+}
+
+impl Pages {
+    /// The room taken on page `p` when `notes` are added to it under text
+    /// that ends at `below`; `None` when not even a line of them fits.
+    fn with_notes(&self, p: usize, below: f64, notes: &[NoteLines]) -> Option<Foot> {
+        let mut f = self.foot_on(p);
+        let all = tall(notes);
+        if f.over > 0.0 {
+            f.over += all;
+            f.open += notes.len();
+            return Some(f);
+        }
+        let gap = if f.held > 0.0 { 0.0 } else { NOTE_GAP };
+        let room = self.page_bottom(p) - f.held - gap - below;
+        if all <= room + 1e-6 {
+            f.held += gap + all;
+            return Some(f);
+        }
+        let (mut fits, mut whole, mut above) = (0.0, 0, 0.0);
+        for n in notes {
+            let ends = |y: &&f32| above + f64::from(**y) <= room;
+            let last = n.iter().take_while(ends).last();
+            fits = last.map_or(fits, |y| above + f64::from(*y));
+            whole += usize::from(last == n.last());
+            above += tall(std::slice::from_ref(n));
+        }
+        (fits > 0.0).then_some(Foot {
+            page: p,
+            held: f.held + gap + fits,
+            over: all - fits,
+            line: tallest(notes),
+            open: notes.len() - whole,
+        })
+    }
+}
+
+/// Puts `notes` on page `p` under text that ends at `below`, or on the pages
+/// after it if there is no room. Returns how many end on the page.
+pub(crate) fn hold(pages: &mut Pages, p: usize, below: f64, notes: &[NoteLines]) -> usize {
+    let before = pages.foot_on(p);
+    pages.foot = pages.with_notes(p, below, notes).unwrap_or(Foot {
+        over: tall(notes),
+        line: tallest(notes),
+        open: notes.len(),
+        ..before
+    });
+    match before.over > 0.0 {
+        true => 0,
+        false if pages.foot.over > 0.0 => notes.len() - pages.foot.open,
+        false => notes.len(),
+    }
+}
+
+/// The place of a box `h` tall at `y` that refers to `notes`; `pages` then
+/// has them at the bottom of the page it went to.
+pub(crate) fn fit_with_notes(pages: &mut Pages, y: f64, h: f64, notes: &[NoteLines]) -> f64 {
+    let at = pages.fit(y, h);
+    if notes.is_empty() {
+        return at;
+    }
+    let p = pages.page_of(at);
+    let next = pages.text_top(p + 1);
+    // Text and at least one line of its notes belong together.
+    let moves = pages.with_notes(p, at + h, notes).is_none()
+        && at > pages.text_top(p) + 1e-6
+        && pages.with_notes(p + 1, next + h, notes).is_some();
+    let (p, at) = if moves { (p + 1, next) } else { (p, at) };
+    hold(pages, p, at + h, notes);
     at
 }
 
@@ -79,39 +174,62 @@ impl<S: Shaper> Core<S> {
         r
     }
 
-    fn note_height(&mut self, id: NoteId, column: f32) -> f64 {
-        if let Some(f) = self.note_flows.get(&id)
-            && f.parts[0].sheet.column == column
+    /// The lines of a note in a column, as if it was on one page.
+    fn note_lines(&mut self, id: NoteId, column: f32) -> NoteLines {
+        if let Some((width, lines)) = self.note_sizes.get(&id)
+            && *width == column
         {
-            return f.heights.total();
+            return lines.clone();
         }
         let part = Part::endless(0.0, column);
-        self.in_note(id, &part, 0.0, |c| c.heights.total())
+        let lines: Vec<f32> = self.in_note(id, &part, 0.0, |c| {
+            let mut out = Vec::new();
+            for i in 0..c.items.len() {
+                let top = c.item_top(i) as f32;
+                let ends = match &c.items[i].geom {
+                    Some(Geom::Table(g)) => g.rows.iter().map(|r| r.top + r.height).collect(),
+                    Some(Geom::Para) => {
+                        let l = c.layouts.get(&c.items[i].id);
+                        let lines = l.map_or(&[][..], |l| &l.lines);
+                        lines.iter().map(|l| l.top + l.height).collect()
+                    }
+                    _ => Vec::new(),
+                };
+                out.extend(ends.into_iter().map(|y| top + y));
+            }
+            // The last has the space after the note.
+            out.pop();
+            out.push(c.heights.total() as f32);
+            out
+        });
+        let lines: NoteLines = lines.into();
+        self.note_sizes.insert(id, (column, lines.clone()));
+        lines
     }
 
-    /// The footnotes paragraph `id` refers to: where, and how tall they are.
-    pub(crate) fn feet(&mut self, id: BlockId, column: f32) -> Vec<(usize, f64)> {
+    /// The footnotes paragraph `id` refers to: where, and their lines.
+    pub(crate) fn feet(&mut self, id: BlockId, column: f32) -> Vec<(usize, NoteLines)> {
         let Some(p) = self.doc.paragraph(id) else {
             return Vec::new();
         };
-        if p.text.objects.is_empty() || self.note_refs.is_empty() {
+        if p.text.objects.is_empty() || self.note_refs.is_empty() || self.story != Container::Body {
             return Vec::new();
         }
         let notes = footnotes(p).collect::<Vec<_>>();
         notes
             .into_iter()
-            .map(|(at, id)| (at, self.note_height(id, column)))
+            .map(|(at, id)| (at, self.note_lines(id, column)))
             .collect()
     }
 
-    /// Lays out what is above the first visible line on its page, whose
-    /// notes may be in view.
+    /// Lays out what is above the first visible line on its page and the
+    /// one before, whose notes may be in view.
     pub(crate) fn settle_page(&mut self) {
         if !self.has_notes(NoteKind::Footnote) {
             return;
         }
         for _ in 0..2 {
-            let page = self.page_of(self.view_top());
+            let page = self.page_of(self.view_top()).saturating_sub(1);
             let first = self
                 .heights
                 .find((self.page_top(page) - self.base()).max(0.0));
@@ -120,68 +238,188 @@ impl<S: Shaper> Core<S> {
         }
     }
 
-    /// The footnotes at the bottom of `page`, from the body.
-    fn page_notes(&mut self, page: usize) -> Vec<NoteId> {
-        let (from, to) = (
-            self.page_top(page),
-            self.page_top(page) + { self.page_sheet(page).pages.height },
-        );
-        let first = self.heights.find((from - self.base()).max(0.0));
-        let mut out = Vec::new();
-        for i in first.saturating_sub(1)..self.items.len() {
+    /// The footnotes that page `page` of the body, which is in the fields,
+    /// refers to and has.
+    fn page_foot(&mut self, page: usize) -> PageFoot {
+        let mut pages = self.page_sheet(page).pages;
+        let from = pages.page_top(page);
+        let to = from + pages.height;
+        let at = from - self.base();
+        let start = match at >= self.heights.total() {
+            true => self.items.len(),
+            false => self.heights.find(at.max(0.0)),
+        };
+        if let Some(i) = start.checked_sub(1) {
+            self.ensure_item(i);
+            pages.foot = self.items[i].foot;
+        }
+        let mut before = None;
+        let mut notes = Vec::new();
+        let mut whole = 0;
+        for i in start..self.items.len() {
+            self.ensure_item(i);
             let top = self.item_top(i);
             if top >= to {
                 break;
             }
-            let id = self.items[i].id;
-            let mut add = |b: BlockId, line: &dyn Fn(usize) -> f64| {
-                let Some(p) = self.doc.paragraph(b).filter(|p| !p.text.objects.is_empty()) else {
-                    return;
-                };
-                for (at, note) in footnotes(p) {
-                    let y = line(at);
-                    if y >= from && y < to {
-                        out.push(note);
-                    }
+            for (ids, lines, p, below) in self.item_notes(i, top, &pages) {
+                if p > page {
+                    break;
                 }
-            };
-            match &self.items[i].geom {
-                Some(Geom::Para) => {
-                    if let Some(l) = self.layouts.get(&id) {
-                        add(id, &|at| top + l.lines[l.line_index(at, false)].top as f64);
-                    }
+                if p == page {
+                    before.get_or_insert_with(|| pages.foot_on(page));
                 }
-                Some(Geom::Table(g)) => {
-                    for b in self.table_paras(id) {
-                        let row = g.places.get(&b).map_or(0, |p| p.0);
-                        add(b, &|_| top + g.rows[row].top as f64);
-                    }
+                let done = hold(&mut pages, p, below, &lines);
+                if p == page {
+                    whole += done;
+                    let heights = lines.iter().map(|l| tall(std::slice::from_ref(l)));
+                    notes.extend(ids.into_iter().zip(heights));
                 }
-                _ => {}
             }
+        }
+        let foot = pages.foot_on(page);
+        PageFoot {
+            page,
+            before: before.unwrap_or(foot),
+            foot,
+            notes,
+            whole,
+        }
+    }
+
+    /// What of item `i` refers to footnotes: these, their lines, and the
+    /// page and the bottom of the text they are under.
+    fn item_notes(
+        &self,
+        i: usize,
+        top: f64,
+        pages: &Pages,
+    ) -> Vec<(Vec<NoteId>, Vec<NoteLines>, usize, f64)> {
+        let id = self.items[i].id;
+        let mut out: Vec<(Vec<NoteId>, Vec<NoteLines>, usize, f64)> = Vec::new();
+        let ids = |b: BlockId| self.doc.paragraph(b).into_iter().flat_map(footnotes);
+        match &self.items[i].geom {
+            Some(Geom::Para) => {
+                let Some(l) = self.layouts.get(&id).filter(|l| !l.feet.is_empty()) else {
+                    return out;
+                };
+                let mut last = None;
+                for ((at, note), (_, lines)) in ids(id).zip(&l.feet) {
+                    let k = l.line_index(at, false);
+                    if last != Some(k) {
+                        let y = top + l.lines[k].top as f64;
+                        let below = y + l.lines[k].height as f64;
+                        out.push((Vec::new(), Vec::new(), pages.page_of(y), below));
+                        last = Some(k);
+                    }
+                    if let Some(o) = out.last_mut() {
+                        o.0.push(note);
+                        o.1.push(lines.clone());
+                    }
+                }
+            }
+            Some(Geom::Table(g)) if !g.feet.is_empty() => {
+                let mut rows = vec![Vec::new(); g.rows.len()];
+                for b in self.table_paras(id) {
+                    if let Some(p) = g.places.get(&b) {
+                        rows[p.0].extend(ids(b).map(|n| n.1));
+                    }
+                }
+                for ((r, ids), lines) in rows.into_iter().enumerate().zip(&g.feet) {
+                    if !ids.is_empty() {
+                        let y = top + g.rows[r].top as f64;
+                        let below = y + g.rows[r].height as f64;
+                        let on = if g.rows[r].split { below - 1e-6 } else { y };
+                        out.push((ids, lines.clone(), pages.page_of(on), below));
+                    }
+                }
+            }
+            _ => {}
         }
         out
     }
 
-    /// The footnotes on `page` and where they are.
-    pub(crate) fn page_feet(&mut self, page: usize) -> Vec<Placed> {
+    /// The footnotes on `page`, those from the pages before it first.
+    pub(crate) fn page_feet(&mut self, page: usize) -> Vec<NoteBox> {
         if !self.has_notes(NoteKind::Footnote) {
             return Vec::new();
         }
+        self.in_body(|c| c.note_boxes(page))
+    }
+
+    fn note_boxes(&mut self, page: usize) -> Vec<NoteBox> {
+        let mut chain = vec![self.page_foot(page)];
+        // Back to where the notes start that go on here.
+        while chain[0].page > 0 && {
+            let first = &chain[0];
+            let goes_on = first.before.held > 0.0;
+            goes_on && (first.page == page || first.before.over > 0.0)
+        } {
+            chain.insert(0, self.page_foot(chain[0].page - 1));
+        }
+        let start = &chain[0];
+        if chain
+            .iter()
+            .all(|p| p.foot.held <= 0.0 && p.notes.is_empty())
+        {
+            return Vec::new();
+        }
+        let pages = self.page_sheet(start.page).pages;
+        let mut y = pages.page_bottom(start.page) - (start.foot.held - NOTE_GAP).max(0.0);
+        y += (start.before.held - NOTE_GAP).max(0.0);
+        let skipped = if start.page < page { start.whole } else { 0 };
+        y += start.notes[..skipped].iter().map(|n| n.1).sum::<f64>();
         let sheet = self.page_sheet(page);
-        self.in_body(|c| {
-            let notes = c.page_notes(page);
-            let mut out: Vec<Placed> = Vec::new();
-            let mut y = 0.0;
-            for id in notes {
-                let h = c.note_height(id, sheet.column);
-                out.push((id, y, h));
-                y += h;
+        let mut out = Vec::new();
+        let mut k = 0;
+        while k < chain.len() && chain[k].page <= page {
+            let (on, whole) = (chain[k].page, chain[k].whole);
+            let notes = chain[k].notes.clone();
+            for (n, (id, _)) in notes.into_iter().enumerate() {
+                if k == 0 && n < skipped {
+                    continue;
+                }
+                let mut last = k;
+                if n >= whole {
+                    // Up to the page where all that is left has room.
+                    last += 1;
+                    loop {
+                        if last == chain.len() {
+                            let next = self.page_foot(chain[last - 1].page + 1);
+                            chain.push(next);
+                        }
+                        if chain[last].before.over <= 0.0 {
+                            break;
+                        }
+                        last += 1;
+                    }
+                }
+                let last = &chain[last];
+                let mut part = Part::endless(sheet.left, sheet.column);
+                part.sheet.pages = Pages {
+                    foot: Foot::default(),
+                    note: Some(NoteSpan {
+                        first: pages.page_of(y - 1e-3).max(on),
+                        last: last.page,
+                        held: last.foot.held,
+                    }),
+                    ..self.page_sheet(page).pages
+                };
+                let height = self.in_note(id, &part, y, |c| c.heights.total());
+                out.push(NoteBox {
+                    id,
+                    top: y,
+                    height,
+                    part,
+                });
+                y += height;
             }
-            let top = sheet.pages.text_bottom(page) - y;
-            out.iter_mut().for_each(|n| n.1 += top);
-            out
-        })
+            k += 1;
+        }
+        let from = sheet.pages.page_top(page);
+        let to = from + sheet.pages.height;
+        out.retain(|n| n.top < to && n.top + n.height > from);
+        out
     }
 
     /// How endnotes are laid out: like the text at the end.
@@ -189,7 +427,7 @@ impl<S: Shaper> Core<S> {
         let parts = self.body_parts();
         let items = self.body.as_ref().map_or(&self.items, |b| &b.items);
         let mut part = parts[parts.len() - 1].clone();
-        part.sheet.pages.foot = items.last().map_or((0, 0.0), |i| i.foot);
+        part.sheet.pages.foot = items.last().map_or(Foot::default(), |i| i.foot);
         part
     }
 
@@ -228,47 +466,44 @@ impl<S: Shaper> Core<S> {
         if page >= self.pages_total() || self.header_space(y).is_some() {
             return None;
         }
+        if !self.has_notes(NoteKind::Footnote) {
+            return None;
+        }
+        let foot = self.in_body(|c| c.page_foot(page)).foot;
+        if y < self.page_sheet(page).pages.page_bottom(page) - foot.held {
+            return None;
+        }
         let feet = self.page_feet(page);
-        feet.iter().find(holds).map(|n| (n.0, page))
+        let holds = |n: &&NoteBox| n.top <= y && y < n.top + n.height;
+        feet.iter().find(holds).map(|n| (n.id, page))
     }
 
-    /// The page a note is on, and its top.
-    pub(crate) fn note_place(&mut self, id: NoteId) -> Option<(usize, f64)> {
+    /// The page a note starts on, its top, and the pages it is laid out on.
+    pub(crate) fn note_place(&mut self, id: NoteId) -> Option<(usize, f64, Part)> {
         if id.kind == NoteKind::Endnote {
             self.place_endnotes(self.endnotes.is_empty());
             let found = self.endnotes.iter().find(|n| n.0 == id)?;
-            return Some((self.page_of(found.1), found.1));
+            return Some((self.page_of(found.1), found.1, self.end_part()));
         }
         let block = self.note_refs.iter().find(|n| n.0 == id)?.1;
         let at = footnotes(self.doc.paragraph(block)?).find(|n| n.1 == id)?.0;
         let y = self.in_body(|c| c.caret(Pos::new(block, at), false).1);
         let page = self.page_of(y);
-        // In a table the notes are where the row starts.
-        [page, page.saturating_sub(1)].into_iter().find_map(|p| {
+        // In a table the notes are where the row ends.
+        [page, page + 1].into_iter().find_map(|p| {
             let feet = self.page_feet(p);
-            feet.iter().find(|n| n.0 == id).map(|n| (p, n.1))
+            let found = feet.into_iter().find(|n| n.id == id)?;
+            Some((self.page_of(found.top), found.top, found.part))
         })
-    }
-
-    /// The sheet the note being edited is on.
-    pub(crate) fn note_part(&self, id: NoteId, page: usize) -> Part {
-        match id.kind {
-            NoteKind::Footnote => {
-                let sheet = self.page_sheet(page);
-                Part::endless(sheet.left, sheet.column)
-            }
-            NoteKind::Endnote => self.end_part(),
-        }
     }
 
     pub(crate) fn enter_note(&mut self, id: NoteId) -> bool {
         self.sync();
         self.leave_header();
         self.settle();
-        let Some((page, top)) = self.note_place(id) else {
+        let Some((page, top, part)) = self.note_place(id) else {
             return false;
         };
-        let part = self.note_part(id, page);
         let mut flow = Flow::new(Container::Note(id), part.sheet.left, part.sheet.column);
         flow.parts = vec![part];
         flow.anchor = Anchor::Top(top);
@@ -285,36 +520,47 @@ impl<S: Shaper> Core<S> {
             return;
         }
         let bottom = view_top + self.view_height as f64;
+        let mut painted = Vec::new();
         for &p in pages {
             let feet = self.page_feet(p);
-            if let Some(first) = feet.first() {
-                self.paint_separator(p, first.1 - NOTE_GAP * 0.5 - view_top, out);
+            if feet.is_empty() {
+                continue;
             }
-            for (id, y, h) in feet {
-                if y < bottom && y + h > view_top {
-                    self.paint_note(id, p, y, view_top, out);
+            let here = self.in_body(|c| c.page_foot(p));
+            if here.foot.held > 0.0 {
+                let bottom = self.page_sheet(p).pages.page_bottom(p);
+                let y = bottom - here.foot.held + NOTE_GAP * 0.5 - view_top;
+                // A line across the text says that they go on.
+                self.paint_separator(p, y, here.before.held > 0.0, out);
+            }
+            for n in feet {
+                let seen = n.top < bottom && n.top + n.height > view_top;
+                if seen && !painted.contains(&n.id) {
+                    painted.push(n.id);
+                    self.paint_note(n.id, n.part, n.top, view_top, out);
                 }
             }
         }
         let ends = self.endnotes.clone();
         if let Some(first) = ends.first().filter(|n| n.1 - NOTE_GAP < bottom) {
             let page = self.page_of(first.1 - NOTE_GAP);
-            self.paint_separator(page, first.1 - NOTE_GAP * 0.5 - view_top, out);
+            self.paint_separator(page, first.1 - NOTE_GAP * 0.5 - view_top, false, out);
         }
         for (id, y, h) in ends {
             if y < bottom && y + h > view_top {
-                self.paint_note(id, self.page_of(y), y, view_top, out);
+                self.paint_note(id, self.end_part(), y, view_top, out);
             }
         }
     }
 
-    fn paint_separator(&self, page: usize, y: f64, out: &mut Layers) {
+    fn paint_separator(&self, page: usize, y: f64, across: bool, out: &mut Layers) {
         let sheet = self.page_sheet(page);
         let (x, y) = (sheet.left, y as f32);
+        let wide = if across { sheet.column } else { LINE_WIDTH };
         out.back.push(Item::Line {
             from: Point { x, y },
             to: Point {
-                x: x + LINE_WIDTH.min(sheet.column),
+                x: x + wide.min(sheet.column),
                 y,
             },
             width: 1.0,
@@ -322,12 +568,11 @@ impl<S: Shaper> Core<S> {
         });
     }
 
-    fn paint_note(&mut self, id: NoteId, page: usize, y: f64, view_top: f64, out: &mut Layers) {
+    fn paint_note(&mut self, id: NoteId, part: Part, y: f64, view_top: f64, out: &mut Layers) {
         if self.story == Container::Note(id) {
             return self.paint_flow(0, view_top, true, out);
         }
         let mut layers = Layers::default();
-        let part = self.note_part(id, page);
         self.in_note(id, &part, y, |c| {
             c.paint_flow(0, view_top, false, &mut layers)
         });

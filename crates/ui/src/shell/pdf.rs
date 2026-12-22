@@ -1,18 +1,41 @@
 //! The bar above a PDF file: pages, zoom, finding and the side panel.
 
+use std::path::PathBuf;
+
 use gpui::{
     AnyView, App, Context, Div, Entity, FocusHandle, Focusable, FontWeight, SharedString, Stateful,
     Window, div, prelude::*, px,
 };
 
-use super::{Click, Pane, Shell, ShellEvent, column, enable, group, labelled, tool_button};
+use super::{
+    Click, FileCommand, Pane, Shell, ShellEvent, column, enable, group, labelled, tool_button,
+};
 use crate::actions::Copy;
+use crate::controls::{field, muted, small_button};
 use crate::icons::icon;
-use crate::prompt::{Prompt, Submit};
+use crate::prompt::{Prompt, SelectAll, Submit, Submitted};
 use crate::theme::{self, rgb};
 
 /// The colour of the window while a PDF file is shown.
 pub const PDF: u32 = theme::PDF;
+
+/// A password on its way to a file; never printed.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Password(pub String);
+
+impl std::fmt::Debug for Password {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Password")
+    }
+}
+
+/// The question for the password of a file.
+struct Locked {
+    path: PathBuf,
+    /// The last answer was wrong.
+    again: bool,
+    field: Entity<Prompt>,
+}
 
 /// What the bar asks the PDF view to do.
 #[derive(Clone, Debug, PartialEq)]
@@ -73,6 +96,7 @@ pub(super) struct PdfPart {
     find: Entity<Prompt>,
     /// The text last sent to be found.
     sought: String,
+    locked: Option<Locked>,
 }
 
 impl PdfPart {
@@ -94,6 +118,7 @@ impl PdfPart {
             page,
             find,
             sought: String::new(),
+            locked: None,
         }
     }
 }
@@ -144,10 +169,12 @@ impl Shell {
         cx.notify();
     }
 
-    /// Puts the keyboard in the find box.
+    /// Puts the keyboard in the find box, ready to type over what is there.
     pub fn focus_pdf_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.tab = 1;
-        window.focus(&self.pdf.find.focus_handle(cx), cx);
+        let focus = self.pdf.find.focus_handle(cx);
+        window.focus(&focus, cx);
+        focus.dispatch_action(&SelectAll, window, cx);
         cx.notify();
     }
 
@@ -213,7 +240,19 @@ impl Shell {
                             cx.stop_propagation();
                         }))
                         .child("Page")
-                        .child(self.pdf_field(&self.pdf.page, 52., window, cx))
+                        .child(
+                            // The first click selects the number, so that
+                            // typing replaces it.
+                            self.pdf_field(&self.pdf.page, 52., window, cx)
+                                .capture_any_mouse_down(cx.listener(|this, _, window, cx| {
+                                    let focus = this.pdf.page.focus_handle(cx);
+                                    if !focus.is_focused(window) {
+                                        window.focus(&focus, cx);
+                                        focus.dispatch_action(&SelectAll, window, cx);
+                                        cx.stop_propagation();
+                                    }
+                                })),
+                        )
                         .child(format!("of {}", state.pages)),
                 )
                 .child(
@@ -387,6 +426,101 @@ impl Shell {
             .child(zoom)
             .child(copy)
             .child(find)
+    }
+
+    /// Asks for the password of a file; the answer is a
+    /// [`FileCommand::Unlock`].
+    pub fn ask_pdf_password(
+        &mut self,
+        path: PathBuf,
+        again: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let field = cx.new(|cx| Prompt::masked("Password", cx));
+        cx.subscribe(&field, |this, _, sent: &Submitted, cx| {
+            if let Some(locked) = this.pdf.locked.take() {
+                let password = Password(sent.0.clone());
+                let command = FileCommand::Unlock(locked.path, password);
+                cx.emit(ShellEvent::File(command));
+                cx.notify();
+            }
+        })
+        .detach();
+        window.focus(&field.focus_handle(cx), cx);
+        self.pdf.locked = Some(Locked { path, again, field });
+        cx.notify();
+    }
+
+    fn forget_pdf_password(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.pdf.locked = None;
+        self.focus_editor(window, cx);
+        cx.notify();
+    }
+
+    /// The card that asks for a password, over everything else.
+    pub(super) fn pdf_password(&self, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
+        let locked = self.pdf.locked.as_ref()?;
+        let name = locked.path.file_name().unwrap_or_default();
+        let name = name.to_string_lossy().into_owned();
+        let prompt = locked.field.clone();
+        let card = div()
+            .w(px(420.))
+            .p_5()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .rounded_lg()
+            .shadow_md()
+            .bg(rgb(theme::SURFACE))
+            .border_1()
+            .border_color(rgb(theme::BORDER))
+            .child(
+                div()
+                    .text_size(px(15.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(format!("{name} is protected with a password")),
+            )
+            .child(if locked.again {
+                div()
+                    .text_color(rgb(theme::BAD))
+                    .child("That password does not open the file. Try again.")
+            } else {
+                muted("Enter the password to open it. Nexis does not keep it.")
+            })
+            .child(div().flex().child(field(locked.field.clone())))
+            .child(
+                div()
+                    .flex()
+                    .justify_end()
+                    .gap_2()
+                    .child(small_button("pdf-unlock-cancel", "Cancel", false).on_click(
+                        cx.listener(|this, _, window, cx| this.forget_pdf_password(window, cx)),
+                    ))
+                    .child(
+                        small_button("pdf-unlock", "Open", true)
+                            .on_click(move |_, _, cx| prompt.update(cx, |p, cx| p.submit(cx))),
+                    ),
+            );
+        Some(
+            div()
+                .id("pdf-password")
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .bg(rgb(theme::SURFACE).alpha(0.7))
+                .occlude()
+                .on_key_down(cx.listener(|this, ev: &gpui::KeyDownEvent, window, cx| {
+                    if ev.keystroke.key == "escape" {
+                        this.forget_pdf_password(window, cx);
+                    }
+                }))
+                .child(card),
+        )
     }
 
     pub(super) fn pdf_area(&self) -> Stateful<Div> {

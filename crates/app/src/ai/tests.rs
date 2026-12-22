@@ -170,9 +170,12 @@ fn a_table_with_totals_is_suggested_accepted_and_undone() {
                 .into()
         )
     );
-    assert_eq!(
-        shown[3],
-        Entry::Note("Cost: $0.002 \u{b7} 540 tokens".into())
+    let Entry::Note(cost) = &shown[3] else {
+        panic!("{:?}", shown[3])
+    };
+    assert!(
+        cost.starts_with("Cost: $0.002 \u{b7} 540 tokens \u{b7} ") && cost.ends_with(" s"),
+        "{cost}"
     );
 
     // The grid shows the proposed cells, the total computed.
@@ -901,7 +904,7 @@ fn the_anthropic_format_makes_the_same_suggestions() {
     let Some(Entry::Note(note)) = entries(&convo).last().cloned() else {
         panic!()
     };
-    assert_eq!(note.as_ref(), "540 tokens");
+    assert!(note.starts_with("540 tokens \u{b7} "), "{note}");
 }
 
 #[test]
@@ -967,4 +970,182 @@ fn a_reopened_chat_knows_its_service_even_when_it_is_gone() {
         saved::reopen(&store, id).unwrap().used,
         Some(("openrouter".to_owned(), "openai/gpt-4o-mini".to_owned()))
     );
+}
+
+/// Everything the panel showed while one question ran, and the view after it.
+struct Watched {
+    /// The activity line after each event, without repeats.
+    activity: Vec<String>,
+    /// The thinking shown while it arrived.
+    thinking: Vec<String>,
+    end: Vec<Entry>,
+    /// The request bodies.
+    sent: Vec<serde_json::Value>,
+    saved: Option<Saved>,
+}
+
+use ed_ai_client::serde_json;
+
+fn watch(question: &str, change: impl FnOnce(&mut Config)) -> (Watched, Conversation) {
+    let server = fake::start(Duration::ZERO).unwrap();
+    let mut config = config(&server.base);
+    config.retry_pause = Duration::from_millis(20);
+    change(&mut config);
+    let book = Book::new();
+    let mut convo = Conversation::new(Kind::Excel);
+    let job = convo
+        .begin_sheet(question, false, &book, a1(), "AI")
+        .unwrap();
+    let run = runner::start(job, config, ApiKey::new(KEY));
+    let (mut activity, mut thinking) = (Vec::new(), Vec::new());
+    let saved = loop {
+        match run.events.recv_timeout(Duration::from_secs(20)).unwrap() {
+            RunEvent::Done(done) => break convo.finish(*done, &book, &Provider::openrouter()),
+            other => convo.on_event(other),
+        }
+        let view = convo.view(MODEL);
+        activity.extend(view.activity.map(|a| a.to_string()));
+        activity.dedup();
+        for e in view.entries {
+            if let Entry::Thinking {
+                text, now: true, ..
+            } = e
+            {
+                thinking.push(text.to_string());
+            }
+        }
+    };
+    let bodies = server.bodies.lock().unwrap();
+    let watched = Watched {
+        activity,
+        thinking,
+        end: entries(&convo),
+        sent: bodies
+            .iter()
+            .map(|b| serde_json::from_str(b).unwrap())
+            .collect(),
+        saved,
+    };
+    (watched, convo)
+}
+
+#[test]
+fn a_used_up_day_says_when_it_ends() {
+    let (got, convo) = watch("daily limit", |_| {});
+    let Some(Entry::Error(text)) = got.end.last() else {
+        panic!("{:?}", got.end)
+    };
+    let time = ed_store::local_time(1_797_984_000_000).unwrap().time;
+    assert!(
+        text.starts_with("Today's free OpenRouter requests are used up (429). They start again "),
+        "{text}"
+    );
+    assert!(
+        text.contains(&format!(" at {time}. Until then, ")),
+        "{text}"
+    );
+    assert!(text.contains("add 5 credits"), "{text}");
+    assert_eq!(got.sent.len(), 1);
+    assert_eq!(convo.retry_text().as_deref(), Some("daily limit"));
+}
+
+#[test]
+fn a_busy_service_is_asked_again_and_the_wait_is_shown() {
+    let (got, _) = watch("busy", |_| {});
+    assert!(got.saved.is_some());
+    let said = |part: &str| got.activity.iter().any(|a| a.contains(part));
+    assert!(
+        said("Too many requests for the moment. Trying again")
+            && said("(1 of 3)")
+            && said("(2 of 3)"),
+        "{:?}",
+        got.activity
+    );
+    // Each of the three requests was turned away twice.
+    assert_eq!(got.sent.len(), 9);
+}
+
+#[test]
+fn little_credit_shortens_the_answers_and_says_so_once() {
+    let (got, _) = watch("little credit", |_| {});
+    assert!(got.saved.is_some());
+    let notes = got
+        .end
+        .iter()
+        .filter(|e| matches!(e, Entry::Note(t) if t.starts_with("Little credit is left")));
+    assert_eq!(notes.count(), 1, "{:?}", got.end);
+
+    let (got, _) = watch("key limit", |_| {});
+    let Some(Entry::Error(text)) = got.end.last() else {
+        panic!("{:?}", got.end)
+    };
+    assert!(text.contains("its own spending limit (402)"), "{text}");
+}
+
+#[test]
+fn a_free_model_offers_the_switch_it_needs() {
+    let free = |c: &mut Config| c.model = "fake/quick:free".into();
+    let (got, convo) = watch("Table", free);
+    let Some(Entry::NeedsSharing(text)) = got.end.last() else {
+        panic!("{:?}", got.end)
+    };
+    assert!(text.contains("keep or learn from"), "{text}");
+    assert_eq!(convo.retry_text().as_deref(), Some("Table"));
+    let (got, _) = watch("Table", |c| {
+        free(c);
+        c.deny_data_collection = false;
+    });
+    assert!(got.saved.is_some());
+}
+
+#[test]
+fn thinking_shows_while_it_arrives_and_goes_back_with_the_tools() {
+    let (got, _) = watch("think about a table", |_| {});
+    let all = fake::THOUGHTS.concat();
+    assert_eq!(got.thinking[0], fake::THOUGHTS[0]);
+    assert!(got.thinking.contains(&all), "{:?}", got.thinking);
+    let kinds: Vec<_> = got
+        .end
+        .iter()
+        .map(|e| match e {
+            Entry::User(_) => "user",
+            Entry::Thinking { now: false, .. } => "thought",
+            Entry::Card(_) => "card",
+            Entry::Assistant(_) => "answer",
+            Entry::Note(_) => "note",
+            _ => "other",
+        })
+        .collect();
+    assert_eq!(
+        kinds,
+        [
+            "user", "thought", "thought", "card", "thought", "answer", "note"
+        ]
+    );
+    let messages = got.sent[1]["messages"].as_array().unwrap();
+    let calling = messages.iter().find(|m| m["role"] == "assistant").unwrap();
+    assert_eq!(calling["reasoning_details"][0]["text"], all);
+    assert_eq!(calling["reasoning_details"].as_array().unwrap().len(), 1);
+}
+
+#[test]
+fn an_answer_that_was_cut_off_says_so() {
+    let (got, mut convo) = watch("a long answer", |_| {});
+    let end = &got.end[got.end.len() - 3..];
+    assert!(
+        matches!(end, [Entry::Assistant(_), Entry::Note(_), Entry::CutOff(_)]),
+        "{end:?}"
+    );
+    // What the button sends goes on in the same chat.
+    let server = fake::start(Duration::ZERO).unwrap();
+    let go_on = super::convo::CONTINUE;
+    let (_, saved) = run_sheet(&mut convo, &Book::new(), go_on, false, &server.base);
+    assert!(saved.is_some());
+    assert!(server.bodies.lock().unwrap()[0].contains("on and on"));
+}
+
+#[test]
+fn markdown_arrives_whole() {
+    let (got, _) = watch("markdown", |_| {});
+    assert!(got.end.contains(&Entry::Assistant(fake::MARKDOWN.into())));
 }

@@ -5,8 +5,11 @@
 use std::collections::{BTreeMap, HashMap};
 
 use ed_model::sheet::{
-    Border, BorderLine, Borders, DEFAULT_FONT_NAME, DEFAULT_FONT_SIZE, HAlign, Look, Style, VAlign,
+    Border, BorderLine, Borders, DEFAULT_FONT_NAME, DEFAULT_FONT_SIZE, HAlign, Look, Style, Theme,
+    VAlign,
 };
+
+pub(crate) use ed_model::sheet::apply_tint;
 
 use crate::Error;
 use crate::xml::{self, Node};
@@ -144,6 +147,14 @@ impl Palette {
     }
 }
 
+impl Palette {
+    /// For the styles of tables. A file without a theme gets the usual one.
+    pub fn model_theme(&self) -> Theme {
+        let colors = self.theme.first_chunk::<10>();
+        colors.map_or_else(Theme::default, |c| Theme(*c))
+    }
+}
+
 /// Reads the theme's colour scheme.
 pub(crate) fn theme_colors(xml: &str, part: &str) -> Result<Vec<u32>, Error> {
     let root = xml::root(xml, part)?;
@@ -182,91 +193,6 @@ pub(crate) fn theme_colors(xml: &str, part: &str) -> Result<Vec<u32>, Error> {
         .iter()
         .map(|n| by_name.get(*n).copied().unwrap_or(0))
         .collect())
-}
-
-/// Excel's tint: a lightness change in HLS space. Excel works in whole
-/// numbers on a 0-240 scale (the Windows colour dialog's), and its results
-/// differ from floating-point HSL in the last bit, so this does the same.
-pub(crate) fn apply_tint(rgb: u32, tint: f64) -> u32 {
-    if tint == 0.0 || !tint.is_finite() {
-        return rgb;
-    }
-    let (h, l, s) = rgb_to_hls(rgb);
-    let lf = l as f64;
-    let l = if tint < 0.0 {
-        lf * (1.0 + tint)
-    } else {
-        lf * (1.0 - tint) + HLS_MAX as f64 * tint
-    };
-    hls_to_rgb(h, (l.floor() as i64).clamp(0, HLS_MAX), s)
-}
-
-const HLS_MAX: i64 = 240;
-const RGB_MAX: i64 = 255;
-
-fn rgb_to_hls(rgb: u32) -> (i64, i64, i64) {
-    let r = i64::from((rgb >> 16) & 0xFF);
-    let g = i64::from((rgb >> 8) & 0xFF);
-    let b = i64::from(rgb & 0xFF);
-    let max = r.max(g).max(b);
-    let min = r.min(g).min(b);
-    let l = ((max + min) * HLS_MAX + RGB_MAX) / (2 * RGB_MAX);
-    if max == min {
-        return (HLS_MAX * 2 / 3, l, 0);
-    }
-    let s = if l <= HLS_MAX / 2 {
-        ((max - min) * HLS_MAX + (max + min) / 2) / (max + min)
-    } else {
-        ((max - min) * HLS_MAX + (2 * RGB_MAX - max - min) / 2) / (2 * RGB_MAX - max - min)
-    };
-    let delta = |c: i64| ((max - c) * (HLS_MAX / 6) + (max - min) / 2) / (max - min);
-    let mut h = if r == max {
-        delta(b) - delta(g)
-    } else if g == max {
-        HLS_MAX / 3 + delta(r) - delta(b)
-    } else {
-        2 * HLS_MAX / 3 + delta(g) - delta(r)
-    };
-    if h < 0 {
-        h += HLS_MAX;
-    }
-    if h > HLS_MAX {
-        h -= HLS_MAX;
-    }
-    (h, l, s)
-}
-
-fn hls_to_rgb(h: i64, l: i64, s: i64) -> u32 {
-    let byte = |v: i64| v.clamp(0, 255) as u32;
-    if s == 0 {
-        let v = byte(l * RGB_MAX / HLS_MAX);
-        return (v << 16) | (v << 8) | v;
-    }
-    let m2 = if l <= HLS_MAX / 2 {
-        (l * (HLS_MAX + s) + HLS_MAX / 2) / HLS_MAX
-    } else {
-        l + s - (l * s + HLS_MAX / 2) / HLS_MAX
-    };
-    let m1 = 2 * l - m2;
-    let hue = |mut h: i64| {
-        if h < 0 {
-            h += HLS_MAX;
-        }
-        if h > HLS_MAX {
-            h -= HLS_MAX;
-        }
-        let n = if h < HLS_MAX / 6 {
-            m1 + ((m2 - m1) * h + HLS_MAX / 12) / (HLS_MAX / 6)
-        } else if h < HLS_MAX / 2 {
-            m2
-        } else if h < HLS_MAX * 2 / 3 {
-            m1 + ((m2 - m1) * (HLS_MAX * 2 / 3 - h) + HLS_MAX / 12) / (HLS_MAX / 6)
-        } else {
-            m1
-        };
-        byte((n * RGB_MAX + HLS_MAX / 2) / HLS_MAX)
-    };
-    (hue(h + HLS_MAX / 3) << 16) | (hue(h) << 8) | hue(h - HLS_MAX / 3)
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -329,18 +255,28 @@ const BORDER_LINES: &[(BorderLine, &str)] = &[
     (BorderLine::SlantDashDot, "slantDashDot"),
 ];
 
+/// What Excel allows.
+const MAX_INDENT: u32 = 250;
+
 /// Alignment as read. Values the model has no name for become the nearest
 /// one, and stay in the file until the user picks another.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 struct Alignment {
     h: HAlign,
+    /// 0 without a side to count from.
+    indent: u32,
     v: VAlign,
     wrap: bool,
 }
 
 impl Alignment {
     fn read(attrs: &[(String, String)]) -> Alignment {
+        let indent = xml::get(attrs, "indent").and_then(|n| n.parse().ok());
         Alignment {
+            indent: match xml::get(attrs, "horizontal") {
+                Some("left" | "right") => indent.unwrap_or(0).min(MAX_INDENT),
+                _ => 0,
+            },
             h: match xml::get(attrs, "horizontal") {
                 Some("left" | "fill") => HAlign::Left,
                 Some("center" | "centerContinuous") => HAlign::Center,
@@ -360,14 +296,18 @@ impl Alignment {
     fn of(style: &Style) -> Alignment {
         Alignment {
             h: style.h_align,
+            indent: match style.h_align {
+                HAlign::Left | HAlign::Right => style.indent.min(MAX_INDENT),
+                _ => 0,
+            },
             v: style.v_align,
             wrap: style.wrap,
         }
     }
 
     /// The attributes that turn `self` into `wanted`.
-    fn changes(self, wanted: Alignment) -> Vec<(&'static str, Option<&'static str>)> {
-        let mut out = Vec::new();
+    fn changes(self, wanted: Alignment) -> Vec<(&'static str, Option<String>)> {
+        let mut out: Vec<(&str, Option<&str>)> = Vec::new();
         if self.h != wanted.h {
             out.push((
                 "horizontal",
@@ -396,6 +336,15 @@ impl Alignment {
         }
         if self.wrap != wanted.wrap {
             out.push(("wrapText", wanted.wrap.then_some("1")));
+        }
+        let own = |v: Option<&str>| v.map(str::to_owned);
+        let mut out: Vec<_> = out.into_iter().map(|(k, v)| (k, own(v))).collect();
+        if self.indent != wanted.indent {
+            out.retain(|(k, _)| *k != "indent");
+            out.push((
+                "indent",
+                (wanted.indent > 0).then(|| wanted.indent.to_string()),
+            ));
         }
         out
     }
@@ -598,7 +547,7 @@ impl Styles {
         self.xfs.len()
     }
 
-    fn format_code(&self, id: u32) -> String {
+    pub fn format_code(&self, id: u32) -> String {
         if let Some((_, code)) = self.custom_formats.iter().find(|(i, _)| *i == id) {
             return code.clone();
         }
@@ -622,6 +571,7 @@ impl Styles {
             underline: font.underline,
             strike: font.strike,
             h_align: xf.alignment.h,
+            indent: xf.alignment.indent,
             v_align: xf.alignment.v,
             wrap: xf.alignment.wrap,
             borders: self.borders.get(xf.border).copied().unwrap_or_default(),
@@ -826,6 +776,8 @@ impl<'a> StyleWriter<'a> {
             changes.push(("applyBorder", Some("1".into())));
         }
         let alignment = Alignment::of(current).changes(Alignment::of(model));
+        let alignment: Vec<(&str, Option<&str>)> =
+            alignment.iter().map(|(k, v)| (*k, v.as_deref())).collect();
         if !alignment.is_empty() {
             changes.push(("applyAlignment", Some("1".into())));
         }
@@ -862,7 +814,7 @@ impl<'a> StyleWriter<'a> {
         })
     }
 
-    fn format_id(&mut self, code: &str) -> u32 {
+    pub fn format_id(&mut self, code: &str) -> u32 {
         if code.is_empty() || code.eq_ignore_ascii_case("general") {
             return 0;
         }

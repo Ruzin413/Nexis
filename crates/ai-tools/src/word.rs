@@ -17,10 +17,15 @@ use ed_model::suggest::{SuggestError, SuggestionId, Suggestions};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
+use crate::args::{Call, plain};
+use crate::cell_format::parse_color;
+use crate::content::SMALL_CHARS;
+use crate::prompt::FileView;
 use crate::rewrite::{
-    TextEdit, checked_text, format_for, fresh_ids, occurrences, replace_found, rewrite, short,
+    SHOWN_CHARS, TextEdit, apply_edits, checked_text, format_for, fresh_ids, occurrences,
+    replace_found, rewrite, short,
 };
-use crate::tools::{NoArgs, Proposal, object, parse_args, parse_color};
+use crate::tools::{NoArgs, Proposal, object};
 
 /// Most characters of text in one `read_blocks` answer.
 pub const MAX_READ_CHARS: usize = 20_000;
@@ -30,10 +35,17 @@ pub const MAX_READ_BLOCKS: usize = 200;
 pub const MAX_NEW_PARAGRAPHS: usize = 200;
 /// Most blocks one editing call names.
 pub const MAX_EDIT_BLOCKS: usize = 500;
+/// Most changes one call holds.
+pub const MAX_CHANGES: usize = 200;
 /// Most matches `find` returns.
 pub const MAX_MATCHES: usize = 50;
 /// Most characters of the user's selection sent with a request.
 const MAX_SELECTED_CHARS: usize = 4_000;
+/// A document with more blocks is not sent whole.
+const SMALL_BLOCKS: usize = 400;
+/// Blocks shown on each side of the selection of a longer document.
+const NEAR_BLOCKS: usize = 3;
+const MAX_NEAR_BLOCKS: usize = 30;
 const MAX_HEADINGS: usize = 200;
 const MAX_STYLES: usize = 60;
 const PREVIEW_CHARS: usize = 80;
@@ -93,33 +105,83 @@ impl<'a> WordTools<'a> {
 
     /// Runs one tool. Errors are messages for the model.
     pub fn call(&mut self, name: &str, arguments: &str) -> Result<Value, String> {
-        let args: Value = if arguments.trim().is_empty() {
-            json!({})
-        } else {
-            serde_json::from_str(arguments)
-                .map_err(|_| format!("The arguments for {name} were not valid JSON."))?
-        };
-        match name {
+        let call = Call::read(name, arguments, &WORD_TOOL_NAMES, word_definitions())?;
+        match call.name {
             "get_outline" => {
-                let _: NoArgs = parse_args(name, args)?;
+                let _: NoArgs = call.args()?;
                 Ok(self.outline(30))
             }
-            "read_blocks" => self.read_blocks(parse_args(name, args)?),
-            "find" => self.find(parse_args(name, args)?),
-            "replace_text" => self.replace_text(parse_args(name, args)?),
-            "insert_paragraphs" => self.insert_paragraphs(parse_args(name, args)?),
-            "delete_blocks" => self.delete_blocks(parse_args(name, args)?),
-            "set_paragraph_style" => self.set_style(parse_args(name, args)?),
-            "format_text" => self.format_text(parse_args(name, args)?),
-            _ => Err(format!(
-                "There is no tool named '{name}'. The tools are: {}.",
-                WORD_TOOL_NAMES.join(", ")
-            )),
+            "read_blocks" => self.read_blocks(call.args()?),
+            "find" => self.find(call.args()?),
+            "replace_text" => self.replace_text(call.args()?),
+            "insert_paragraphs" => self.insert_paragraphs(call.args()?),
+            "delete_blocks" => self.delete_blocks(call.args()?),
+            "set_paragraph_style" => self.set_styles(call.args()?),
+            "format_text" => self.format_texts(call.args()?),
+            _ => Err(call.unknown(&WORD_TOOL_NAMES)),
         }
     }
 
     // -----------------------------------------------------------------------
     // Reading
+
+    /// What the model is shown first: a small document whole, of a longer one
+    /// the outline and the blocks around the selection. And the selection.
+    pub(crate) fn first_view(&self, selected: Option<&WordSelection>) -> (FileView, Value) {
+        let place = |shown: bool| selected.map_or(Value::Null, |s| self.selection(s, shown));
+        if let Some(all) = self.whole() {
+            return (FileView::Whole(all), place(true));
+        }
+        let mut outline = self.outline(12);
+        let near = selected.and_then(|s| self.near(s));
+        let mut all_shown = false;
+        if let Some((blocks, all)) = near {
+            outline["blocks_near_selection"] = blocks;
+            all_shown = all;
+        }
+        (FileView::Outline(outline), place(all_shown))
+    }
+
+    /// Every block of a document that is small.
+    fn whole(&self) -> Option<Value> {
+        let doc = &self.scratch;
+        let all = doc.blocks_in_order();
+        if all.len() > SMALL_BLOCKS {
+            return None;
+        }
+        let mut chars = 0;
+        for p in all.iter().filter_map(|id| doc.paragraph(*id)) {
+            chars += p.text.text.chars().take(SMALL_CHARS + 1).count();
+            if chars > SMALL_CHARS {
+                return None;
+            }
+        }
+        let labels = doc.list_labels();
+        let mut left = MAX_READ_CHARS;
+        let block = |id: &BlockId| self.block_json(*id, &labels, &mut left, 0);
+        let blocks: Vec<Value> = doc.body().iter().map(block).collect();
+        Some(json!({"blocks": blocks, "paragraph_styles": self.style_names()}))
+    }
+
+    /// The blocks around the selection, and whether they hold all of it.
+    fn near(&self, s: &WordSelection) -> Option<(Value, bool)> {
+        let (_, list, first) = self.siblings(s.from.block).ok()?;
+        let last = list[first..].iter().position(|b| *b == s.to.block);
+        let end = first + last.unwrap_or(0) + 1;
+        let start = first.saturating_sub(NEAR_BLOCKS);
+        let shown = &list[start..list.len().min(end + NEAR_BLOCKS)];
+        let labels = self.scratch.list_labels();
+        let mut left = MAX_SELECTED_CHARS;
+        let mut blocks = Vec::new();
+        for id in shown.iter().take(MAX_NEAR_BLOCKS) {
+            if left == 0 {
+                break;
+            }
+            blocks.push(self.block_json(*id, &labels, &mut left, 0));
+        }
+        let all = last.is_some() && left > 0 && start + blocks.len() >= end;
+        Some((Value::Array(blocks), all))
+    }
 
     /// Headings, the first `start` blocks in short, the paragraph styles and
     /// counts.
@@ -147,13 +209,6 @@ impl<'a> WordTools<'a> {
             .take(start)
             .map(|id| self.preview(*id))
             .collect();
-        let styles: Vec<&str> = doc
-            .styles
-            .values()
-            .filter(|s| s.kind == StyleKind::Paragraph)
-            .take(MAX_STYLES)
-            .map(|s| s.name.as_str())
-            .collect();
         let mut out = Map::new();
         out.insert("blocks".into(), json!(doc.body().len()));
         out.insert("words".into(), json!(words));
@@ -162,13 +217,19 @@ impl<'a> WordTools<'a> {
             out.insert("more_headings".into(), json!(more_headings));
         }
         out.insert("first_blocks".into(), json!(first));
-        out.insert("paragraph_styles".into(), json!(styles));
+        out.insert("paragraph_styles".into(), json!(self.style_names()));
         if !self.proposals.is_empty() {
             let labels: Vec<&str> = self.proposals.iter().map(|p| p.label.as_str()).collect();
             out.insert("proposed_in_this_request".into(), json!(labels));
             out.insert("note".into(), json!("Proposals are shown as if accepted and marked as proposed; the user has not accepted them yet."));
         }
         Value::Object(out)
+    }
+
+    fn style_names(&self) -> Vec<&str> {
+        let styles = self.scratch.styles.values();
+        let styles = styles.filter(|s| s.kind == StyleKind::Paragraph);
+        styles.take(MAX_STYLES).map(|s| s.name.as_str()).collect()
     }
 
     fn preview(&self, id: BlockId) -> Value {
@@ -194,6 +255,11 @@ impl<'a> WordTools<'a> {
 
     /// The user's selection as data for the model.
     pub fn selection_json(&self, s: &WordSelection) -> Value {
+        self.selection(s, false)
+    }
+
+    /// Without its text when that is whole paragraphs which are `shown`.
+    fn selection(&self, s: &WordSelection, shown: bool) -> Value {
         let doc = &self.scratch;
         if s.from == s.to {
             return if doc.paragraph(s.from.block).is_some() {
@@ -239,11 +305,15 @@ impl<'a> WordTools<'a> {
         }
         let count = blocks.len();
         blocks.truncate(MAX_READ_BLOCKS);
-        let mut out = json!({"blocks": blocks, "text": text});
+        let mut out = json!({"blocks": blocks});
+        let end = doc.paragraph(s.to.block).map_or(0, |p| p.text.len());
+        if !shown || s.from.offset > 0 || s.to.offset < end {
+            out["text"] = json!(text);
+        }
         if count > MAX_READ_BLOCKS {
             out["more_blocks"] = json!(count - MAX_READ_BLOCKS);
         }
-        if left == 0 {
+        if left == 0 && !out["text"].is_null() {
             out["text_shortened"] = json!(true);
         }
         out
@@ -348,6 +418,15 @@ impl<'a> WordTools<'a> {
                         .map(|o| match o {
                             Inline::Image(i) => {
                                 json!({"picture": short(&i.description, PREVIEW_CHARS)})
+                            }
+                            Inline::Shape(s) => {
+                                json!({"shape": s.form, "text": short(&s.description, PREVIEW_CHARS)})
+                            }
+                            Inline::Control(c) => {
+                                json!({"object": "content control", "text": short(&c.text, PREVIEW_CHARS)})
+                            }
+                            Inline::Watermark(w) => {
+                                json!({"object": "watermark", "text": short(&w.text, PREVIEW_CHARS)})
                             }
                             Inline::Opaque(o) => {
                                 json!({"object": o.kind, "text": short(&o.text, PREVIEW_CHARS)})
@@ -495,34 +574,81 @@ impl<'a> WordTools<'a> {
         }
     }
 
-    fn replace_text(&mut self, args: ReplaceTextArgs) -> Result<Value, String> {
-        let new = checked_text(&args.text)?;
-        let (id, p) = self.paragraph(args.block)?;
-        let old = &p.text.text;
-        let edits = match &args.find {
-            Some(find) => replace_found(old, find, &new, args.all)?,
-            None => {
-                if old.chars().nth(MAX_READ_CHARS).is_some() {
-                    return Err("This paragraph is too long to replace whole. Use find to change some words in it.".into());
-                }
-                rewrite(old, &new)?
+    /// Runs `change` for each item of a list. What cannot be done is reported
+    /// beside what was proposed; if nothing can, the call failed.
+    fn each<T>(
+        &mut self,
+        list: Vec<T>,
+        mut change: impl FnMut(&mut Self, T) -> Result<Value, String>,
+    ) -> Result<Value, String> {
+        check_count(list.len(), MAX_CHANGES)?;
+        let mut done = Vec::new();
+        let mut failed = Vec::new();
+        for (i, item) in list.into_iter().enumerate() {
+            match change(self, item) {
+                Ok(v) => done.push(v),
+                Err(why) => failed.push((i + 1, why)),
             }
-        };
-        let breaks = |t: &str| t.matches('\n').count();
-        let found = args.find.as_deref().map_or(old.as_str(), |f| f);
-        if breaks(&new) > breaks(found) {
-            return Err("text is one paragraph and cannot hold new line breaks. Add paragraphs with insert_paragraphs.".into());
         }
-        if edits.is_empty() {
-            return Err("The paragraph already reads so. Nothing was proposed.".into());
+        listed(done, failed)
+    }
+
+    fn replace_text(&mut self, args: ReplaceTextArgs) -> Result<Value, String> {
+        check_count(args.changes.len(), MAX_CHANGES)?;
+        // Changes to the same paragraph are one suggestion.
+        let mut groups: Vec<(u64, Vec<(usize, TextChange)>)> = Vec::new();
+        for (i, change) in args.changes.into_iter().enumerate() {
+            match groups.iter_mut().find(|(block, _)| *block == change.block) {
+                Some((_, group)) => group.push((i + 1, change)),
+                None => groups.push((change.block, vec![(i + 1, change)])),
+            }
         }
-        let ops = text_ops(id, p, &edits);
-        let label = if old.trim().is_empty() {
+        let mut done = Vec::new();
+        let mut failed = Vec::new();
+        for (block, changes) in groups {
+            let first = changes[0].0;
+            match self.change_paragraph(block, changes, &mut failed) {
+                Ok(Some(v)) => done.push(v),
+                Ok(None) => {}
+                Err(why) => failed.push((first, why)),
+            }
+        }
+        failed.sort_by_key(|(i, _)| *i);
+        listed(done, failed)
+    }
+
+    /// Proposes the changes to one paragraph that can be made, and adds the
+    /// others to `failed`.
+    fn change_paragraph(
+        &mut self,
+        block: u64,
+        changes: Vec<(usize, TextChange)>,
+        failed: &mut Vec<(usize, String)>,
+    ) -> Result<Option<Value>, String> {
+        let (id, p) = self.paragraph(block)?;
+        let old = short(&p.text.text, 40);
+        let mut new = p.clone();
+        let mut ops = Vec::new();
+        for (i, change) in &changes {
+            match edits_for(&new, change) {
+                Ok(edits) => {
+                    ops.extend(text_ops(id, &new, &edits));
+                    new.text = apply_edits(&new.text, &edits);
+                }
+                Err(why) => failed.push((*i, why)),
+            }
+        }
+        if ops.is_empty() {
+            return Ok(None);
+        }
+        let label = if old.is_empty() {
             "Write text in an empty paragraph".to_owned()
         } else {
-            format!("Change text in \u{201c}{}\u{201d}", short(old, 40))
+            format!("Change text in \u{201c}{old}\u{201d}")
         };
-        self.propose(label, ops, vec![id], json!({"block": id.0}))
+        let now = short(&new.text.text, SHOWN_CHARS);
+        let details = json!({"block": id.0, "reads_now": now});
+        self.propose(label, ops, vec![id], details).map(Some)
     }
 
     /// The paragraph style with this name or id.
@@ -534,9 +660,11 @@ impl<'a> WordTools<'a> {
                 .values()
                 .filter(|s| s.kind == StyleKind::Paragraph)
         };
+        let loose = plain(wanted);
         styles()
             .find(|s| s.name.eq_ignore_ascii_case(wanted))
             .or_else(|| styles().find(|s| s.id.eq_ignore_ascii_case(wanted)))
+            .or_else(|| styles().find(|s| plain(&s.name) == loose))
             .map(|s| (s.id.clone(), s.name.clone()))
             .ok_or_else(|| {
                 let names: Vec<&str> = styles().take(MAX_STYLES).map(|s| s.name.as_str()).collect();
@@ -758,6 +886,10 @@ impl<'a> WordTools<'a> {
         self.propose(label, ops, Vec::new(), json!({}))
     }
 
+    fn set_styles(&mut self, args: StylesArgs) -> Result<Value, String> {
+        self.each(args.changes, Self::set_style)
+    }
+
     fn set_style(&mut self, args: StyleArgs) -> Result<Value, String> {
         let mut props = Vec::new();
         let mut what = Vec::new();
@@ -824,6 +956,10 @@ impl<'a> WordTools<'a> {
         }
     }
 
+    fn format_texts(&mut self, args: FormatTextsArgs) -> Result<Value, String> {
+        self.each(args.changes, Self::format_text)
+    }
+
     fn format_text(&mut self, args: FormatTextArgs) -> Result<Value, String> {
         let (props, what) = args.props()?;
         let ids = self.paragraph_ids(&args.blocks)?;
@@ -880,6 +1016,55 @@ fn proposed(id: SuggestionId, label: &str, details: Value) -> Value {
         out.extend(details);
     }
     out
+}
+
+/// The answer of a call with a list of changes: `done` as single changes
+/// answer, and what failed with its place in the list, from 1.
+pub(crate) fn listed(mut done: Vec<Value>, failed: Vec<(usize, String)>) -> Result<Value, String> {
+    let why = |(i, why): &(usize, String)| format!("Change {i}: {why}");
+    match (done.len(), failed.as_slice()) {
+        (0, [(_, only)]) => return Err(only.clone()),
+        (0, all) => return Err(all.iter().map(why).collect::<Vec<_>>().join("\n")),
+        (1, []) => return Ok(done.remove(0)),
+        _ => {}
+    }
+    let mut out = json!({});
+    for one in done.iter_mut().filter_map(Value::as_object_mut) {
+        // Said once for all.
+        if let Some(status) = one.remove("status") {
+            out["status"] = status;
+        }
+    }
+    out["suggestions"] = Value::Array(done);
+    if !failed.is_empty() {
+        out["not_done"] = failed.iter().map(why).collect();
+        out["note"] = json!("The other changes were proposed. Send only those not done again.");
+    }
+    Ok(out)
+}
+
+/// The edits one change makes to a paragraph; at least one.
+fn edits_for(p: &Paragraph, change: &TextChange) -> Result<Vec<TextEdit>, String> {
+    let new = checked_text(&change.text)?;
+    let old = &p.text.text;
+    let edits = match &change.find {
+        Some(find) => replace_found(old, find, &new, change.all)?,
+        None => {
+            if old.chars().nth(MAX_READ_CHARS).is_some() {
+                return Err("This paragraph is too long to replace whole. Use find to change some words in it.".into());
+            }
+            rewrite(old, &new)?
+        }
+    };
+    let breaks = |t: &str| t.matches('\n').count();
+    let found = change.find.as_deref().unwrap_or(old);
+    if breaks(&new) > breaks(found) {
+        return Err("text is one paragraph and cannot hold new line breaks. Add paragraphs with insert_paragraphs.".into());
+    }
+    if edits.is_empty() {
+        return Err("The paragraph already reads so. Nothing was proposed.".into());
+    }
+    Ok(edits)
 }
 
 /// The operations for `edits`, last first so earlier positions stay valid.
@@ -996,6 +1181,12 @@ pub(crate) struct FindTextArgs {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ReplaceTextArgs {
+    changes: Vec<TextChange>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TextChange {
     block: u64,
     text: String,
     find: Option<String>,
@@ -1038,6 +1229,18 @@ enum AlignArg {
     Center,
     Right,
     Justify,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StylesArgs {
+    changes: Vec<StyleArgs>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FormatTextsArgs {
+    changes: Vec<FormatTextArgs>,
 }
 
 #[derive(Deserialize)]
@@ -1200,9 +1403,9 @@ pub fn word_definitions() -> Vec<ToolDefinition> {
         ToolDefinition::function(
             "replace_text",
             format!(
-                "Change the text of one paragraph. Without find, text becomes the whole paragraph; with find, only those words are replaced. Words that stay the same keep their formatting.{edit}"
+                "Change the text of paragraphs: all changes in one call. Without find, text becomes the whole paragraph; with find, only those words are replaced. Words that stay the same keep their formatting.{edit}"
             ),
-            object(
+            changes(
                 json!({
                     "block": id("Id of the paragraph."),
                     "text": {"type": "string", "description": "The new text, on one line. Plain text, no Markdown."},
@@ -1215,7 +1418,7 @@ pub fn word_definitions() -> Vec<ToolDefinition> {
         ToolDefinition::function(
             "insert_paragraphs",
             format!(
-                "Insert new paragraphs after or before a block, or at the end of the document. Without a style they look like the text beside them. For lists use a list style such as List Bullet, if the document has one.{edit}"
+                "Insert new paragraphs, each with its style, after or before a block, or at the end of the document. All that go to one place in one call. Without a style they look like the text beside them. For lists use a list style such as List Bullet, if the document has one.{edit}"
             ),
             object(
                 json!({
@@ -1246,8 +1449,10 @@ pub fn word_definitions() -> Vec<ToolDefinition> {
         ),
         ToolDefinition::function(
             "set_paragraph_style",
-            format!("Give paragraphs a style, such as heading 1, an alignment, or both.{edit}"),
-            object(
+            format!(
+                "Give paragraphs a style, such as heading 1, an alignment, or both. One entry for each look, all in one call.{edit}"
+            ),
+            changes(
                 json!({
                     "blocks": ids,
                     "style": {"type": "string", "description": "Name of a paragraph style from the outline."},
@@ -1259,9 +1464,9 @@ pub fn word_definitions() -> Vec<ToolDefinition> {
         ToolDefinition::function(
             "format_text",
             format!(
-                "Format the characters of whole paragraphs, or only of some words in them. Prefer set_paragraph_style for headings.{edit}"
+                "Format the characters of whole paragraphs, or only of some words in them, all in one call. Prefer set_paragraph_style for headings.{edit}"
             ),
-            object(
+            changes(
                 json!({
                     "blocks": ids,
                     "find": {"type": "string", "description": "Format only these exact words, wherever they occur in the blocks. Default: all text."},
@@ -1278,4 +1483,15 @@ pub fn word_definitions() -> Vec<ToolDefinition> {
             ),
         ),
     ]
+}
+
+/// The schema of a call that takes a list of changes with these fields.
+pub(crate) fn changes(fields: Value, required: &[&str]) -> Value {
+    let list = json!({
+        "type": "array",
+        "minItems": 1,
+        "maxItems": MAX_CHANGES,
+        "items": object(fields, required),
+    });
+    object(json!({"changes": list}), &["changes"])
 }

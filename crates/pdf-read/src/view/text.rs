@@ -68,7 +68,8 @@ impl Drawer<'_> {
             Object::Array(items) => items.as_slice(),
             other => std::slice::from_ref(other),
         };
-        self.blended(|this| {
+        self.start_part();
+        let shown = self.blended(|this| {
             for item in items {
                 match item {
                     Object::String(bytes) => this.show(bytes, resources)?,
@@ -83,7 +84,9 @@ impl Drawer<'_> {
             }
             let text = std::mem::take(&mut this.pattern_text);
             this.fill_path(&text, false)
-        })
+        });
+        self.end_part();
+        shown
     }
 
     pub(super) fn advance(&mut self, shift: f64) {
@@ -122,6 +125,8 @@ impl Drawer<'_> {
             }
             if !visible || !matrix.iter().all(|v| v.is_finite()) {
                 // Only moves on.
+            } else if self.texts.is_some() {
+                self.add_to_part(&font, &shown, matrix)?;
             } else if let Some(type3) = &font.type3 {
                 self.draw_procedure(index, type3, shown.code, matrix, resources)?;
             } else if let Some(outline) = font.outline(&shown) {

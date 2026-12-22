@@ -13,6 +13,7 @@ use std::sync::Arc;
 
 use ed_model::doc::*;
 use ed_model::slides::*;
+use ed_model::slides::{Crop, Shape};
 
 use crate::props::{self, Ctx, attrs, emu, i32v, parts, set_children, toggle, u32v};
 use crate::text::{self, TextOut};

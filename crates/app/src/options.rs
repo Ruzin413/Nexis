@@ -36,8 +36,8 @@ pub struct Options {
     pub fixed: bool,
     /// `None` uses the default: 18 px in the bare window, 11 pt on the page.
     pub font_size: Option<f32>,
-    /// For testing: the AI talks to a local fake server, and the key and
-    /// settings live in memory only.
+    /// For testing: the AI talks to a local fake server (or uses a test
+    /// account), and the key and settings live in memory only.
     pub fake_ai: Option<FakeAi>,
     /// For testing with `--fake-ai`: send this request when the window opens.
     pub ask: Option<String>,
@@ -75,12 +75,15 @@ pub enum Crash {
     Start,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum FakeAi {
     /// A key is saved and a model chosen.
     Ready,
     /// No key and no model yet.
     Empty,
+    /// The real OpenRouter, with the key the system's credential store
+    /// holds under this account name. It is not saved as the user's own.
+    Account(String),
 }
 
 impl Default for Options {
@@ -121,7 +124,9 @@ The options below alone open the bare document window instead of the start page.
   --size=PX         font size in logical pixels (default 18)
 For testing the AI chat without a key or a network:
   --fake-ai[=empty] answer from a local fake server; key and settings stay in memory
-                    (=empty starts without a key or model)
+                    (=empty starts without a key or model; =account:NAME uses
+                    the real OpenRouter, which costs money, with the key saved
+                    in the Credential Manager under NAME)
   --ask=TEXT        with --fake-ai, send TEXT when the window opens
   --ai-settings     with --fake-ai, open the AI settings when the window opens
   --startup-times   print how long each step up to the first drawn window took
@@ -165,6 +170,9 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Options, String>
             }
             ("--fake-ai", None) => o.fake_ai = Some(FakeAi::Ready),
             ("--fake-ai", Some("empty")) => o.fake_ai = Some(FakeAi::Empty),
+            ("--fake-ai", Some(v)) if v.len() > 8 && v.starts_with("account:") => {
+                o.fake_ai = Some(FakeAi::Account(v["account:".len()..].to_owned()));
+            }
             ("--ask", Some(text)) if !text.trim().is_empty() => o.ask = Some(text.to_owned()),
             ("--ai-settings", None) => o.ai_settings = true,
             ("--data-dir", Some(dir)) if !dir.is_empty() => o.data_dir = Some(PathBuf::from(dir)),
@@ -311,6 +319,11 @@ mod tests {
         assert_eq!(p(&["--fake-ai"]).unwrap().start, Start::Home);
         assert!(p(&["--ask=hello"]).is_err());
         assert!(p(&["--fake-ai=other"]).is_err());
+        assert!(p(&["--fake-ai=account:"]).is_err());
+        assert_eq!(
+            p(&["--fake-ai=account:test-key"]).unwrap().fake_ai,
+            Some(FakeAi::Account("test-key".into()))
+        );
         let o = p(&["--excel", "--fake-ai", "--ai-settings"]).unwrap();
         assert!(o.ai_settings);
         assert_eq!(o.start, Start::Excel);

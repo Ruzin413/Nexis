@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 use ed_model::doc::*;
 use ed_model::history::Document;
 use ed_model::slide_ops::*;
+use ed_model::slides::Shape;
 use ed_model::slides::*;
 use ed_opc::{Package, Relationship};
 use proptest::prelude::*;

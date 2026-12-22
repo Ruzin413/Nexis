@@ -13,7 +13,7 @@ use crate::provider::{Listing, StreamUsage};
 
 /// Most entries read from one model list.
 pub(crate) const MAX_MODELS: usize = 5000;
-use crate::types::{FunctionCall, Message, ToolCall, ToolDefinition, Usage};
+use crate::types::{FunctionCall, Message, Thinking, ToolCall, ToolDefinition, Usage};
 
 #[derive(Serialize)]
 struct ChatRequest<'a> {
@@ -22,6 +22,8 @@ struct ChatRequest<'a> {
     #[serde(skip_serializing_if = "<[ToolDefinition]>::is_empty")]
     tools: &'a [ToolDefinition],
     stream: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    max_tokens: Option<u32>,
     /// OpenRouter's routing options; sent only where the service has them.
     #[serde(skip_serializing_if = "Option::is_none")]
     provider: Option<ProviderRouting>,
@@ -41,10 +43,12 @@ struct StreamOptions {
     include_usage: bool,
 }
 
+/// `max_tokens` limits the answer; without it the model's own limit counts.
 pub(crate) fn request_body(
     config: &Config,
     messages: &[Message],
     tools: &[ToolDefinition],
+    max_tokens: Option<u32>,
 ) -> Result<String, Error> {
     let provider = &config.provider;
     let request = ChatRequest {
@@ -52,6 +56,7 @@ pub(crate) fn request_body(
         messages,
         tools,
         stream: true,
+        max_tokens,
         provider: provider.privacy_routing.then_some(ProviderRouting {
             require_parameters: true,
             data_collection: if config.deny_data_collection {
@@ -107,6 +112,14 @@ struct StreamDelta {
     content: Option<String>,
     #[serde(default)]
     tool_calls: Option<Vec<ToolCallDelta>>,
+    // Read as any JSON: a service may use the name for something else, and
+    // the answer must not fail for it.
+    #[serde(default)]
+    reasoning: Option<Value>,
+    #[serde(default)]
+    reasoning_content: Option<Value>,
+    #[serde(default)]
+    reasoning_details: Option<Value>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -276,9 +289,41 @@ impl ToolCalls {
     }
 }
 
+/// Adds a block of thinking to those before it. Streamed blocks come in
+/// pieces: a text or summary piece goes on the block before it when both
+/// have the same type and index.
+fn add_reasoning_detail(blocks: &mut Vec<Value>, piece: Value) {
+    let field = match piece.get("type").and_then(Value::as_str) {
+        Some("reasoning.text") => "text",
+        Some("reasoning.summary") => "summary",
+        _ => return blocks.push(piece),
+    };
+    let continues = |last: &&mut Value| {
+        piece.get("index").is_some()
+            && last.get("type") == piece.get("type")
+            && last.get("index") == piece.get("index")
+    };
+    let last = blocks.last_mut().filter(continues);
+    let (Some(last), Some(new)) = (last.and_then(Value::as_object_mut), piece.as_object()) else {
+        return blocks.push(piece);
+    };
+    for (name, value) in new {
+        match (last.get_mut(name), value) {
+            (Some(Value::String(text)), Value::String(more)) if name == field => {
+                text.push_str(more);
+            }
+            (Some(Value::Null) | None, _) => {
+                last.insert(name.clone(), value.clone());
+            }
+            _ => {}
+        }
+    }
+}
+
 pub(crate) struct RoundState {
     round: u32,
     text: String,
+    thinking: Thinking,
     tool_calls: ToolCalls,
     usage: Usage,
     saw_event: bool,
@@ -291,11 +336,54 @@ impl RoundState {
         Self {
             round,
             text: String::new(),
+            thinking: Thinking::default(),
             tool_calls: ToolCalls::default(),
             usage: Usage::default(),
             saw_event: false,
             done: false,
             finish_reason: None,
+        }
+    }
+
+    /// Keeps a piece of thinking under each name it came with, and reports
+    /// it once.
+    fn think(
+        &mut self,
+        reasoning: Option<Value>,
+        content: Option<Value>,
+        details: Option<Value>,
+        on_event: &mut dyn FnMut(Event),
+    ) {
+        let text = |value: Option<Value>| match value {
+            Some(Value::String(text)) if !text.is_empty() => Some(text),
+            _ => None,
+        };
+        let (reasoning, content) = (text(reasoning), text(content));
+        for (kept, piece) in [
+            (&mut self.thinking.reasoning, &reasoning),
+            (&mut self.thinking.reasoning_content, &content),
+        ] {
+            if let Some(piece) = piece {
+                kept.get_or_insert_default().push_str(piece);
+            }
+        }
+        let details = match details {
+            Some(Value::Array(blocks)) => blocks,
+            _ => Vec::new(),
+        };
+        let shown = reasoning.or(content).or_else(|| {
+            let parts = details.iter().filter_map(|b| {
+                b.get("text")
+                    .or_else(|| b.get("summary"))
+                    .and_then(Value::as_str)
+            });
+            Some(parts.collect::<String>()).filter(|t| !t.is_empty())
+        });
+        for block in details {
+            add_reasoning_detail(&mut self.thinking.reasoning_details, block);
+        }
+        if let Some(shown) = shown {
+            on_event(Event::Thinking(shown));
         }
     }
 
@@ -328,6 +416,12 @@ impl RoundState {
         let Some(delta) = choice.delta.or(choice.message) else {
             return Ok(());
         };
+        self.think(
+            delta.reasoning,
+            delta.reasoning_content,
+            delta.reasoning_details,
+            on_event,
+        );
         if let Some(content) = delta.content
             && !content.is_empty()
         {
@@ -388,11 +482,14 @@ impl Stream for RoundState {
     fn finish(self: Box<Self>) -> Round {
         Round {
             text: self.text,
+            thinking: self.thinking,
+            cut_off: self.finish_reason.as_deref() == Some("length"),
             tool_calls: self.tool_calls.finish(self.round),
             usage: self.usage,
         }
     }
 }
+
 /// Reads a model list. Entries without an id are skipped, and every other
 /// field may be missing. Models the list says cannot chat are left out.
 pub(crate) fn parse_models(body: &[u8], listing: Listing) -> Result<Vec<ModelInfo>, Error> {

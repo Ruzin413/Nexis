@@ -3,7 +3,7 @@
 use std::ops::Range;
 
 use ed_model::doc::{
-    BlockId, CharFormat, CharProp, Link, OBJECT, ParaFormat, ParaProp, Pos, RichText,
+    BlockId, CharFormat, CharProp, Container, Link, OBJECT, ParaFormat, ParaProp, Pos, RichText,
 };
 use ed_model::doc_ops::DocOp;
 use ed_render::Point;
@@ -317,10 +317,36 @@ impl<S: Shaper> DocEditor<S> {
     /// The address of the link under a point, if it is one that may be
     /// opened. Opening it is up to the caller, on the user's click only.
     pub fn link_under(&mut self, at: Point) -> Option<String> {
+        link_address(&self.link_at_point(at)?.url?)
+    }
+
+    /// Goes to the place in the document that the link under a point leads
+    /// to, as from a table of contents to a heading.
+    pub fn follow_link(&mut self, at: Point) -> bool {
+        let place = self.link_place(at);
+        if let Some(p) = place {
+            self.close_header();
+            self.select_range(p, p);
+        }
+        place.is_some()
+    }
+
+    /// Where the link under a point leads to in the document.
+    pub fn link_place(&mut self, at: Point) -> Option<Pos> {
+        let link = self.link_at_point(at)?;
+        let name = match (link.url, link.anchor) {
+            (None, Some(name)) => name,
+            (Some(url), _) => url.strip_prefix('#')?.to_string(),
+            _ => return None,
+        };
+        let start = self.core.doc.bookmark(&name)?.start;
+        (self.core.doc.story(start.block) == Some(Container::Body)).then_some(start)
+    }
+
+    fn link_at_point(&mut self, at: Point) -> Option<Link> {
         let y = self.core.view_top() + at.y as f64;
         let (p, _) = self.core.hit(at.x, y);
         let (link, range) = self.core.link_at(p)?;
-        let url = link_address(&link.url?)?;
         // Beside the text of a line the nearest place in it is not under
         // the mouse.
         let (x0, y0, h) = self.core.caret(Pos::new(p.block, range.start), false);
@@ -328,7 +354,7 @@ impl<S: Shaper> DocEditor<S> {
         let beside = (y < y0 + h as f64 && at.x < x0) || (y >= y1 && at.x > x1);
         let (_, top, h) = self.core.caret(p, false);
         let off = y < top - h as f64 || y > top + 2.0 * h as f64;
-        (!beside && !off).then_some(url)
+        (!beside && !off).then_some(link)
     }
 
     // ---- Counting ----

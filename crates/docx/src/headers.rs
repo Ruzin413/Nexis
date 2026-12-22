@@ -404,7 +404,7 @@ impl DocxFile {
         Ok(())
     }
 
-    /// Writes the switch for even pages, and for each new notes part (its
+    /// Writes the switches for even pages and for the background, and for each new notes part (its
     /// settings element and note element) that it has separators.
     pub(crate) fn save_settings(
         &self,
@@ -413,12 +413,18 @@ impl DocxFile {
         notes: &[(&str, &str)],
     ) -> Result<(), Error> {
         let even = doc.page.even_and_odd;
-        if even == self.page.even_and_odd && notes.is_empty() {
+        // The switch stays when the background goes: it means nothing then.
+        let shows = doc.page.background.is_some() && self.page.background.is_none();
+        if even == self.page.even_and_odd && !shows && notes.is_empty() {
             return Ok(());
         }
         let ct = format!("{CT}settings+xml");
         let edit = |t: &str, w: &W, part: &str| -> Result<String, Error> {
             let mut edits = Vec::new();
+            if shows {
+                let on = format!("<{}/>", w.q("displayBackgroundShape"));
+                edits.push(("displayBackgroundShape", Edit::Element(on)));
+            }
             if even != self.page.even_and_odd {
                 edits.push((
                     "evenAndOddHeaders",
@@ -463,8 +469,49 @@ impl DocxFile {
     }
 }
 
-/// `w:evenAndOddHeaders` and the settings that come after it.
+/// `w:displayBackgroundShape` and the settings that come after it.
 const SETTINGS_ORDER: &[&str] = &[
+    "displayBackgroundShape",
+    "printPostScriptOverText",
+    "printFractionalCharacterWidth",
+    "printFormsData",
+    "embedTrueTypeFonts",
+    "embedSystemFonts",
+    "saveSubsetFonts",
+    "saveFormsData",
+    "mirrorMargins",
+    "alignBordersAndEdges",
+    "bordersDoNotSurroundHeader",
+    "bordersDoNotSurroundFooter",
+    "gutterAtTop",
+    "hideSpellingErrors",
+    "hideGrammaticalErrors",
+    "activeWritingStyle",
+    "proofState",
+    "formsDesign",
+    "attachedTemplate",
+    "linkStyles",
+    "stylePaneFormatFilter",
+    "stylePaneSortMethod",
+    "documentType",
+    "mailMerge",
+    "revisionView",
+    "trackRevisions",
+    "doNotTrackMoves",
+    "doNotTrackFormatting",
+    "documentProtection",
+    "autoFormatOverride",
+    "styleLockTheme",
+    "styleLockQFSet",
+    "defaultTabStop",
+    "autoHyphenation",
+    "consecutiveHyphenLimit",
+    "hyphenationZone",
+    "doNotHyphenateCaps",
+    "showEnvelope",
+    "summaryLength",
+    "clickAndTypeStyle",
+    "defaultTableStyle",
     "evenAndOddHeaders",
     "bookFoldRevPrinting",
     "bookFoldPrinting",
@@ -519,9 +566,18 @@ const SETTINGS_ORDER: &[&str] = &[
 
 /// Whether the settings give even pages their own headers.
 pub(crate) fn even_and_odd(text: &str, w: &W, part: &str) -> Result<bool, Error> {
+    switch(text, w, part, "evenAndOddHeaders")
+}
+
+/// Whether the colour of the paper is shown.
+pub(crate) fn shows_background(text: &str, w: &W, part: &str) -> Result<bool, Error> {
+    switch(text, w, part, "displayBackgroundShape")
+}
+
+fn switch(text: &str, w: &W, part: &str, name: &str) -> Result<bool, Error> {
     let root = xml::root(text, part)?;
     Ok(xml::children(text, &root, part)?
         .iter()
-        .find(|n| n.is(w.p(), "evenAndOddHeaders"))
+        .find(|n| n.is(w.p(), name))
         .is_some_and(|n| props::toggle(xml::attr(text, n, "val").as_deref())))
 }

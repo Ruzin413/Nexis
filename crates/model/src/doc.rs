@@ -22,17 +22,29 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
 mod builtin;
+mod control;
+mod drawing;
+mod lists;
+mod properties;
 mod refs;
 mod review;
 mod section;
 mod tables;
+mod theme;
+mod watermark;
 
+pub use control::*;
+pub use drawing::*;
+pub use lists::*;
+pub use properties::*;
 pub use refs::{BOOKMARK, Bookmark, FIELD_END, Field, Heading, is_bookmark_name};
 pub(crate) use refs::{BookmarkEdge, FieldArgs};
 pub(crate) use review::Segment;
 pub use review::*;
 pub use section::*;
 pub use tables::*;
+pub use theme::*;
+pub use watermark::*;
 
 /// Stands for an inline object in paragraph text.
 pub const OBJECT: char = '\u{FFFC}';
@@ -66,6 +78,8 @@ pub enum Container {
     Note(NoteId),
     /// A comment or a reply. Like a header it exists while it holds a block.
     Comment(CommentId),
+    /// The text of a shape. Like a header it exists while it holds a block.
+    Box(BoxId),
 }
 
 /// A section: the part of the body up to a section break.
@@ -168,8 +182,16 @@ pub enum DocError {
     BadSpan(u32),
     #[error("{0:?} is no bookmark, or no name for one")]
     BadBookmark(String),
+    #[error("paragraph {0:?} is in no list")]
+    NoList(BlockId),
+    #[error("there is no object at {0:?}")]
+    NoObject(Pos),
     #[error("there is no style {0:?}")]
     NoStyle(String),
+    #[error("{0:?} is no name for a style, or another has it")]
+    StyleName(String),
+    #[error("style {0:?} is Word's own and cannot be renamed or deleted")]
+    BuiltinStyle(String),
     #[error("style {0:?} is based on itself")]
     StyleCycle(String),
     #[error("style key {key:?} differs from its id {id:?}")]
@@ -434,6 +456,35 @@ pub enum CharProp {
     Inserted(Option<Arc<Revision>>),
     Deleted(Option<Arc<Revision>>),
     Change(Option<Arc<FormatChange>>),
+}
+
+impl CharProp {
+    /// The same property with the value it has in `f`.
+    pub(crate) fn of(&self, f: &CharFormat) -> CharProp {
+        use CharProp as P;
+        match self {
+            P::Style(_) => P::Style(f.style.clone()),
+            P::Bold(_) => P::Bold(f.bold),
+            P::BoldCs(_) => P::BoldCs(f.bold_cs),
+            P::Italic(_) => P::Italic(f.italic),
+            P::ItalicCs(_) => P::ItalicCs(f.italic_cs),
+            P::Underline(_) => P::Underline(f.underline.clone()),
+            P::Strike(_) => P::Strike(f.strike),
+            P::DoubleStrike(_) => P::DoubleStrike(f.double_strike),
+            P::Font(_) => P::Font(f.font.clone()),
+            P::FontEastAsia(_) => P::FontEastAsia(f.font_east_asia.clone()),
+            P::FontCs(_) => P::FontCs(f.font_cs.clone()),
+            P::Size(_) => P::Size(f.size),
+            P::SizeCs(_) => P::SizeCs(f.size_cs),
+            P::Color(_) => P::Color(f.color.clone()),
+            P::Highlight(_) => P::Highlight(f.highlight),
+            P::Vertical(_) => P::Vertical(f.vertical),
+            P::Link(_) => P::Link(f.link.clone()),
+            P::Inserted(_) => P::Inserted(f.inserted.clone()),
+            P::Deleted(_) => P::Deleted(f.deleted.clone()),
+            P::Change(_) => P::Change(f.change.clone()),
+        }
+    }
 }
 
 impl CharFormat {
@@ -709,19 +760,6 @@ impl ParaFormat {
 // ---------------------------------------------------------------------------
 // Inline content
 
-/// An inline picture. Its bytes are in [`Doc::media`].
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub struct Image {
-    /// Key into [`Doc::media`].
-    pub media: String,
-    pub width: Emu,
-    pub height: Emu,
-    /// Alternative text.
-    pub description: String,
-    /// The markup this image was read from.
-    pub origin: Option<Arc<str>>,
-}
-
 /// Content the model does not understand, kept whole. It can be deleted or
 /// moved but not edited.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -737,6 +775,11 @@ pub struct Opaque {
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Inline {
     Image(Image),
+    Shape(Shape),
+    /// A field of a form.
+    Control(Control),
+    /// Text behind the page; takes no room in the text.
+    Watermark(Watermark),
     Opaque(Opaque),
 }
 
@@ -789,7 +832,7 @@ impl Inline {
     pub fn page_field(&self) -> Option<PageField> {
         match self {
             Inline::Opaque(o) => o.page_field(),
-            Inline::Image(_) => None,
+            _ => None,
         }
     }
 }
@@ -1142,6 +1185,8 @@ pub struct Style {
     pub next: Option<String>,
     /// The default style of its kind.
     pub is_default: bool,
+    /// Offered in the gallery of styles (Word's `qFormat`).
+    pub in_gallery: bool,
     pub para: ParaFormat,
     pub chars: CharFormat,
     /// The markup this style was read from.
@@ -1157,6 +1202,7 @@ impl Style {
             based_on: None,
             next: None,
             is_default: false,
+            in_gallery: false,
             para: ParaFormat::default(),
             chars: CharFormat::default(),
             origin: None,
@@ -1169,82 +1215,6 @@ impl Style {
 pub struct Defaults {
     pub para: ParaFormat,
     pub chars: CharFormat,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub enum NumFormat {
-    Decimal,
-    /// 01, 02, ...
-    DecimalZero,
-    UpperRoman,
-    LowerRoman,
-    UpperLetter,
-    LowerLetter,
-    /// 1st, 2nd, ...
-    Ordinal,
-    /// Devanagari digits: १, २, ...
-    Devanagari,
-    Bullet,
-    None,
-    /// Any other Word format, by name; labelled as decimal.
-    Other(String),
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub struct Level {
-    pub start: u32,
-    pub format: NumFormat,
-    /// Label template: `%1` to `%9` stand for the counters of levels 1 to 9.
-    pub text: String,
-    /// Shows every counter in the label as a decimal number.
-    pub legal: bool,
-    /// After a paragraph at a level above this one restarts the counter;
-    /// `None` restarts after any higher level, `Some(0)` never restarts.
-    pub restart: Option<u8>,
-    pub para: ParaFormat,
-    pub chars: CharFormat,
-    /// The markup this level was read from.
-    pub origin: Option<Arc<str>>,
-}
-
-impl Level {
-    pub fn new(format: NumFormat, text: &str) -> Self {
-        Level {
-            start: 1,
-            format,
-            text: text.into(),
-            legal: false,
-            restart: None,
-            para: ParaFormat::default(),
-            chars: CharFormat::default(),
-            origin: None,
-        }
-    }
-}
-
-/// A list definition, shared by the list instances that use it.
-#[derive(Clone, Debug, PartialEq, Eq, Hash, Default)]
-pub struct AbstractNum {
-    /// Up to nine levels.
-    pub levels: Vec<Level>,
-    pub origin: Option<Arc<str>>,
-}
-
-/// A list instance. Instances of one definition share their counters
-/// unless they restart a level.
-#[derive(Clone, Debug, PartialEq, Eq, Hash, Default)]
-pub struct Num {
-    pub abstract_id: u32,
-    /// Level to start value: the instance restarts these levels where it is
-    /// first used.
-    pub start_overrides: BTreeMap<u8, u32>,
-    pub origin: Option<Arc<str>>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Hash, Default)]
-pub struct Numbering {
-    pub abstracts: BTreeMap<u32, AbstractNum>,
-    pub nums: BTreeMap<u32, Num>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -1269,6 +1239,11 @@ pub struct PageSetup {
     pub columns: Columns,
     /// The number of the section's first page; `None` counts on.
     pub first_number: Option<u32>,
+    pub borders: PageBorders,
+    /// The colour of the paper on the screen, 0xRRGGBB; Word prints it only
+    /// when asked to. This holds for the whole document: only the value in
+    /// [`Doc::page`] counts.
+    pub background: Option<u32>,
 }
 
 impl PageSetup {
@@ -1290,6 +1265,8 @@ impl PageSetup {
             start: SectionStart::NextPage,
             columns: Columns::equal(1, 708),
             first_number: None,
+            borders: PageBorders::default(),
+            background: None,
         }
     }
 
@@ -1303,87 +1280,14 @@ impl PageSetup {
                 .iter()
                 .all(|m| (0..=31680).contains(m))
             && self.columns.is_valid()
+            && self.borders.is_valid()
+            && self.background.is_none_or(|c| c <= 0xFF_FFFF)
     }
 }
 
 impl Default for PageSetup {
     fn default() -> Self {
         PageSetup::a4()
-    }
-}
-
-/// Fonts of one theme font group: Latin, East Asian, complex script, and
-/// per-script choices such as `Deva`.
-#[derive(Clone, Debug, PartialEq, Eq, Hash, Default)]
-pub struct ThemeFonts {
-    pub latin: String,
-    pub east_asia: String,
-    pub cs: String,
-    pub scripts: BTreeMap<String, String>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub struct Theme {
-    /// dk1, lt1, dk2, lt2, accent1-6, hlink, folHlink as 0xRRGGBB.
-    pub colors: [u32; 12],
-    pub major: ThemeFonts,
-    pub minor: ThemeFonts,
-}
-
-impl Default for Theme {
-    /// The Office 2013-2022 theme, with Carlito-compatible Calibri fonts.
-    fn default() -> Self {
-        let fonts = |latin: &str| ThemeFonts {
-            latin: latin.into(),
-            ..ThemeFonts::default()
-        };
-        Theme {
-            colors: [
-                0x000000, 0xFFFFFF, 0x44546A, 0xE7E6E6, 0x4472C4, 0xED7D31, 0xA5A5A5, 0xFFC000,
-                0x5B9BD5, 0x70AD47, 0x0563C1, 0x954F72,
-            ],
-            major: fonts("Calibri Light"),
-            minor: fonts("Calibri"),
-        }
-    }
-}
-
-impl Theme {
-    /// The face a theme font stands for.
-    pub fn font(&self, t: ThemeFont) -> &str {
-        use ThemeFont::*;
-        match t {
-            MajorAscii | MajorHAnsi => &self.major.latin,
-            MajorEastAsia => &self.major.east_asia,
-            MajorBidi => &self.major.cs,
-            MinorAscii | MinorHAnsi => &self.minor.latin,
-            MinorEastAsia => &self.minor.east_asia,
-            MinorBidi => &self.minor.cs,
-        }
-    }
-
-    /// 0xRRGGBB of a colour; automatic is black. Tint and shade change the
-    /// luminance in HSL, as Word and PowerPoint do.
-    pub fn color_rgb(&self, c: &Color) -> u32 {
-        match *c {
-            Color::Auto => 0,
-            Color::Rgb(v) => v,
-            Color::Theme { color, tint, shade } => {
-                let base = self.colors[color.slot()];
-                if tint.is_none() && shade.is_none() {
-                    return base;
-                }
-                let (h, s, mut l) = to_hsl(base);
-                if let Some(v) = shade {
-                    l *= f64::from(v) / 255.0;
-                }
-                if let Some(v) = tint {
-                    let t = f64::from(v) / 255.0;
-                    l = l * t + (1.0 - t);
-                }
-                from_hsl(h, s, l.clamp(0.0, 1.0))
-            }
-        }
     }
 }
 
@@ -1416,6 +1320,8 @@ pub struct Doc {
     /// The blocks of each note and comment; never an empty list.
     pub(crate) notes: BTreeMap<NoteId, Vec<BlockId>>,
     pub(crate) comments: BTreeMap<CommentId, Vec<BlockId>>,
+    /// The blocks of each text box; never an empty list.
+    pub(crate) boxes: BTreeMap<BoxId, Vec<BlockId>>,
     /// The sections that end before the last one, by the paragraph that
     /// ends them. An entry stays when its paragraph is deleted, so that undo
     /// brings the section back.
@@ -1434,6 +1340,8 @@ pub struct Doc {
     /// a new break starts with it.
     pub page_origin: Option<Arc<str>>,
     pub theme: Theme,
+    /// Title, author, comments and so on.
+    pub properties: Properties,
     /// Picture bytes by key.
     pub media: BTreeMap<String, Media>,
 }
@@ -1447,6 +1355,7 @@ impl PartialEq for Doc {
             && self.headers == other.headers
             && self.notes == other.notes
             && self.comments == other.comments
+            && self.boxes == other.boxes
             && self.breaks == other.breaks
             && self.stays == other.stays
             && self.defaults == other.defaults
@@ -1454,6 +1363,7 @@ impl PartialEq for Doc {
             && self.numbering == other.numbering
             && self.page == other.page
             && self.theme == other.theme
+            && self.properties == other.properties
             && self.media == other.media
     }
 }
@@ -1521,7 +1431,9 @@ impl Doc {
     /// Checks that blocks can go into `c`: the cell or section exists.
     pub(crate) fn check_container(&self, c: Container) -> Result<(), DocError> {
         match c {
-            Container::Body | Container::Note(_) | Container::Comment(_) => Ok(()),
+            Container::Body | Container::Note(_) | Container::Comment(_) | Container::Box(_) => {
+                Ok(())
+            }
             Container::Cell(cell) => self.cell(cell).map(|_| ()).ok_or(DocError::NoCell(cell)),
             Container::Header(place) => match place.section {
                 Section::EndedBy(b) if !self.breaks.contains_key(&b) => Err(DocError::NoSection(b)),
@@ -1580,6 +1492,7 @@ impl Doc {
             Container::Header(place) => self.headers.get(&place).map(Vec::as_slice),
             Container::Note(id) => self.notes.get(&id).map(Vec::as_slice),
             Container::Comment(id) => self.comments.get(&id).map(Vec::as_slice),
+            Container::Box(id) => self.boxes.get(&id).map(Vec::as_slice),
         }
     }
 
@@ -1591,6 +1504,7 @@ impl Doc {
             Container::Header(place) => Some(self.headers.entry(place).or_default()),
             Container::Note(id) => Some(self.notes.entry(id).or_default()),
             Container::Comment(id) => Some(self.comments.entry(id).or_default()),
+            Container::Box(id) => Some(self.boxes.entry(id).or_default()),
             Container::Cell(cell) => {
                 let table = *self.cells.get(&cell)?;
                 match &mut self.nodes.get_mut(&table)?.block {
@@ -1609,6 +1523,7 @@ impl Doc {
             Container::Header(place) => drop(self.headers.remove(&place)),
             Container::Note(id) => drop(self.notes.remove(&id)),
             Container::Comment(id) => drop(self.comments.remove(&id)),
+            Container::Box(id) => drop(self.boxes.remove(&id)),
             Container::Body | Container::Cell(_) => {}
         }
     }
@@ -1925,120 +1840,12 @@ impl Doc {
     }
 
     pub fn theme_font(&self, t: ThemeFont) -> &str {
-        use ThemeFont::*;
-        let (group, which) = match t {
-            MajorAscii | MajorHAnsi => (&self.theme.major, 0),
-            MajorEastAsia => (&self.theme.major, 1),
-            MajorBidi => (&self.theme.major, 2),
-            MinorAscii | MinorHAnsi => (&self.theme.minor, 0),
-            MinorEastAsia => (&self.theme.minor, 1),
-            MinorBidi => (&self.theme.minor, 2),
-        };
-        match which {
-            0 => &group.latin,
-            1 => &group.east_asia,
-            _ => &group.cs,
-        }
+        self.theme.font(t)
     }
 
     /// 0xRRGGBB of a colour; automatic is black.
     pub fn color_rgb(&self, c: &Color) -> u32 {
-        match *c {
-            Color::Auto => 0,
-            Color::Rgb(v) => v,
-            Color::Theme { color, tint, shade } => {
-                let base = self.theme.colors[color.slot()];
-                if tint.is_none() && shade.is_none() {
-                    return base;
-                }
-                // Word changes the luminance in HSL.
-                let (h, s, mut l) = to_hsl(base);
-                if let Some(v) = shade {
-                    l *= f64::from(v) / 255.0;
-                }
-                if let Some(v) = tint {
-                    let t = f64::from(v) / 255.0;
-                    l = l * t + (1.0 - t);
-                }
-                from_hsl(h, s, l.clamp(0.0, 1.0))
-            }
-        }
-    }
-
-    // -----------------------------------------------------------------------
-    // Lists
-
-    /// A level of a list instance, with the instance's overrides.
-    pub fn list_level(&self, num: u32, level: u8) -> Option<&Level> {
-        let n = self.numbering.nums.get(&num)?;
-        self.numbering
-            .abstracts
-            .get(&n.abstract_id)?
-            .levels
-            .get(usize::from(level))
-    }
-
-    /// The visible list label of every numbered paragraph, such as `2.` or
-    /// `•`, computed in one pass in reading order. The body and every
-    /// other story count on their own.
-    pub fn list_labels(&self) -> HashMap<BlockId, String> {
-        let mut out = HashMap::new();
-        for story in self.stories() {
-            self.label_story(story, &mut out);
-        }
-        out
-    }
-
-    fn label_story(&self, story: Container, out: &mut HashMap<BlockId, String>) {
-        let mut counters: HashMap<u32, [Option<u32>; 9]> = HashMap::new();
-        let mut seen_nums: std::collections::HashSet<u32> = Default::default();
-        for id in self.blocks_within(story) {
-            let Some(p) = self.paragraph(id) else {
-                continue;
-            };
-            let f = self.resolve_para(&p.format);
-            let (Some(num), level) = (f.list, f.list_level.unwrap_or(0)) else {
-                continue;
-            };
-            let Some(n) = self.numbering.nums.get(&num) else {
-                continue;
-            };
-            let Some(abs) = self.numbering.abstracts.get(&n.abstract_id) else {
-                continue;
-            };
-            let level = usize::from(level.min(8));
-            let Some(lvl) = abs.levels.get(level) else {
-                continue;
-            };
-            let c = counters.entry(n.abstract_id).or_insert([None; 9]);
-            if seen_nums.insert(num) {
-                for (&l, &start) in &n.start_overrides {
-                    if let Some(slot) = c.get_mut(usize::from(l)) {
-                        // One below the start, so the next use shows it.
-                        *slot = Some(start.wrapping_sub(1));
-                    }
-                }
-            }
-            c[level] = Some(match c[level] {
-                Some(v) => v.wrapping_add(1),
-                None => lvl.start,
-            });
-            for (deeper, slot) in c.iter_mut().enumerate().skip(level + 1) {
-                let restart = abs.levels.get(deeper).and_then(|l| l.restart);
-                // `restart` counts levels from 1: it restarts after a
-                // paragraph at that level or a higher one.
-                if restart.is_none_or(|r| r != 0 && level < usize::from(r)) {
-                    *slot = None;
-                }
-            }
-            let label = format_label(lvl, c, &abs.levels);
-            out.insert(id, label);
-        }
-    }
-
-    /// The visible list label of one paragraph, if it is in a list.
-    pub fn list_label(&self, id: BlockId) -> Option<String> {
-        self.list_labels().remove(&id)
+        self.theme.color_rgb(c)
     }
 }
 
@@ -2047,53 +1854,6 @@ fn check_level(level: Option<u8>) -> Result<(), DocError> {
         Some(l) if l > 8 => Err(DocError::BadLevel(l)),
         _ => Ok(()),
     }
-}
-
-/// Hue in degrees, saturation and lightness in 0..=1.
-pub(crate) fn to_hsl(rgb: u32) -> (f64, f64, f64) {
-    let c = |shift: u32| f64::from((rgb >> shift) & 0xFF) / 255.0;
-    let (r, g, b) = (c(16), c(8), c(0));
-    let max = r.max(g).max(b);
-    let min = r.min(g).min(b);
-    let l = (max + min) / 2.0;
-    let d = max - min;
-    if d == 0.0 {
-        return (0.0, 0.0, l);
-    }
-    let s = d / (1.0 - (2.0 * l - 1.0).abs());
-    let h = if max == r {
-        60.0 * ((g - b) / d).rem_euclid(6.0)
-    } else if max == g {
-        60.0 * ((b - r) / d + 2.0)
-    } else {
-        60.0 * ((r - g) / d + 4.0)
-    };
-    (h, s, l)
-}
-
-fn from_hsl(h: f64, s: f64, l: f64) -> u32 {
-    from_hsl_with(h, s, l, false)
-}
-
-/// RGB from HSL; Word truncates each channel, PowerPoint rounds.
-pub(crate) fn from_hsl_with(h: f64, s: f64, l: f64, round: bool) -> u32 {
-    let c = (1.0 - (2.0 * l - 1.0).abs()) * s;
-    let x = c * (1.0 - ((h / 60.0).rem_euclid(2.0) - 1.0).abs());
-    let m = l - c / 2.0;
-    let (r, g, b) = match (h / 60.0) as u32 {
-        0 => (c, x, 0.0),
-        1 => (x, c, 0.0),
-        2 => (0.0, c, x),
-        3 => (0.0, x, c),
-        4 => (x, 0.0, c),
-        _ => (c, 0.0, x),
-    };
-    let byte = |v: f64| {
-        let v = (v + m) * 255.0;
-        let v = if round { v.round() } else { (v + 1e-6).floor() };
-        v.clamp(0.0, 255.0) as u32
-    };
-    (byte(r) << 16) | (byte(g) << 8) | byte(b)
 }
 
 /// Character formatting as it shows.
@@ -2117,116 +1877,4 @@ pub struct EffectiveChar {
     pub highlight: Option<u32>,
     pub vertical: VerticalAlign,
     pub link: Option<Link>,
-}
-
-fn format_label(lvl: &Level, counters: &[Option<u32>; 9], levels: &[Level]) -> String {
-    if lvl.format == NumFormat::Bullet {
-        return lvl.text.chars().map(bullet_char).collect();
-    }
-    let mut out = String::new();
-    let mut chars = lvl.text.chars().peekable();
-    while let Some(c) = chars.next() {
-        if c == '%'
-            && let Some(d) = chars.peek().and_then(|d| d.to_digit(10))
-            && (1..=9).contains(&d)
-        {
-            chars.next();
-            let i = d as usize - 1;
-            let Some(level) = levels.get(i) else { continue };
-            let value = counters[i].unwrap_or(level.start);
-            let format = if lvl.legal && level.format != NumFormat::None {
-                &NumFormat::Decimal
-            } else {
-                &level.format
-            };
-            out.push_str(&format_number(value, format));
-        } else {
-            out.push(c);
-        }
-    }
-    out
-}
-
-/// Symbol-font bullets as the Unicode characters they draw.
-fn bullet_char(c: char) -> char {
-    match c {
-        '\u{F0B7}' => '•',
-        '\u{F0A7}' => '▪',
-        '\u{F0A8}' => '□',
-        '\u{F0D8}' => '➢',
-        '\u{F0FC}' => '✓',
-        '\u{F076}' => '❖',
-        '\u{F06E}' => '■',
-        '\u{F06F}' => '□',
-        c => c,
-    }
-}
-
-/// A counter value in a numbering format.
-pub fn format_number(n: u32, format: &NumFormat) -> String {
-    match format {
-        NumFormat::Decimal | NumFormat::Other(_) => n.to_string(),
-        NumFormat::DecimalZero if n < 10 => format!("0{n}"),
-        NumFormat::DecimalZero => n.to_string(),
-        NumFormat::UpperRoman => roman(n),
-        NumFormat::LowerRoman => roman(n).to_lowercase(),
-        NumFormat::UpperLetter => letters(n),
-        NumFormat::LowerLetter => letters(n).to_lowercase(),
-        NumFormat::Ordinal => {
-            let suffix = match (n % 10, n % 100) {
-                (_, 11..=13) => "th",
-                (1, _) => "st",
-                (2, _) => "nd",
-                (3, _) => "rd",
-                _ => "th",
-            };
-            format!("{n}{suffix}")
-        }
-        NumFormat::Devanagari => n
-            .to_string()
-            .chars()
-            .map(|d| char::from_u32(0x0966 + d.to_digit(10).unwrap_or(0)).unwrap_or(d))
-            .collect(),
-        NumFormat::Bullet | NumFormat::None => String::new(),
-    }
-}
-
-/// Word's Roman numerals; zero and values above 3999 show as decimals.
-fn roman(mut n: u32) -> String {
-    if n == 0 || n > 3999 {
-        return n.to_string();
-    }
-    const TABLE: [(u32, &str); 13] = [
-        (1000, "M"),
-        (900, "CM"),
-        (500, "D"),
-        (400, "CD"),
-        (100, "C"),
-        (90, "XC"),
-        (50, "L"),
-        (40, "XL"),
-        (10, "X"),
-        (9, "IX"),
-        (5, "V"),
-        (4, "IV"),
-        (1, "I"),
-    ];
-    let mut out = String::new();
-    for (v, s) in TABLE {
-        while n >= v {
-            out.push_str(s);
-            n -= v;
-        }
-    }
-    out
-}
-
-/// Word's letter numbering: A..Z, then AA..ZZ, AAA.. (the letter repeats).
-fn letters(n: u32) -> String {
-    if n == 0 {
-        return String::new();
-    }
-    let letter = char::from(b'A' + ((n - 1) % 26) as u8);
-    let times = ((n - 1) / 26 + 1).min(100) as usize;
-    std::iter::repeat_n(letter, times).collect()
 }

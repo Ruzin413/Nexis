@@ -4,12 +4,13 @@
 use std::ops::Range;
 
 use ed_model::sheet::{
-    CellRange, CellRef, Compare, Condition, Criteria, Filter, Frozen, Lines, Runs, Sheet,
-    usable_merges,
+    CellRange, CellRef, Compare, Condition, Criteria, DateGroup, Filter, Frozen, Lines, Runs,
+    Sheet, usable_merges,
 };
 use ed_model::sheet_ops::{MAX_COLS, MAX_ROW_HEIGHT, MAX_ROWS};
 
 use crate::Error;
+use crate::formulas::SheetFormulas;
 use crate::links::Links;
 use crate::refs;
 use crate::rules::{self, Rules};
@@ -229,7 +230,7 @@ fn read_frozen(text: &str, views: &Node, part: &str) -> Result<Frozen, Error> {
     })
 }
 
-fn read_filter(text: &str, node: &Node, part: &str) -> Result<Option<Filter>, Error> {
+pub(crate) fn read_filter(text: &str, node: &Node, part: &str) -> Result<Option<Filter>, Error> {
     let attrs = xml::tag_attrs(node.tag(text), part)?;
     let Some(range) = xml::get(&attrs, "ref").and_then(range) else {
         return Ok(None);
@@ -269,10 +270,33 @@ fn read_criteria(text: &str, node: &Node, part: &str) -> Result<Option<Criteria>
     }
     let val = |a: &[(String, String)]| xml::get(a, "val").unwrap_or("").to_owned();
     Ok(match node.local.as_str() {
-        "filters" if list.iter().all(|c| c.0 == "filter") => Some(Criteria::Values {
-            shown: list.iter().map(|c| val(&c.1)).collect(),
-            blanks: is_true(xml::get(&attrs, "blank")),
-        }),
+        "filters" => {
+            let (mut shown, mut dates) = (Vec::new(), Vec::new());
+            for (name, a) in &list {
+                match *name {
+                    "filter" => shown.push(val(a)),
+                    "dateGroupItem" => match read_date_group(a) {
+                        Some(d) => dates.push(d),
+                        None => return Ok(None),
+                    },
+                    _ => return Ok(None),
+                }
+            }
+            Some(Criteria::Values {
+                shown,
+                blanks: is_true(xml::get(&attrs, "blank")),
+                dates,
+            })
+        }
+        "top10" => {
+            let count = xml::get(&attrs, "val").and_then(|v| v.trim().parse::<f64>().ok());
+            count.filter(|c| c.is_finite()).map(|count| Criteria::Top {
+                count,
+                percent: is_true(xml::get(&attrs, "percent")),
+                bottom: xml::get(&attrs, "top").is_some_and(|v| !is_true(Some(v))),
+            })
+        }
+        "dynamicFilter" => xml::get(&attrs, "type").map(|t| Criteria::Dynamic(t.to_owned())),
         "customFilters" if (1..=2).contains(&list.len()) => {
             let mut conditions = list.iter().map(|(_, a)| Condition {
                 op: match xml::get(a, "operator") {
@@ -295,17 +319,60 @@ fn read_criteria(text: &str, node: &Node, part: &str) -> Result<Option<Criteria>
     })
 }
 
-fn filter_xml(p: &str, filter: &Filter) -> String {
+/// `None` for a group down to the hour or finer.
+fn read_date_group(attrs: &[(String, String)]) -> Option<DateGroup> {
+    let number = |name| xml::get(attrs, name).and_then(|v| v.trim().parse::<i32>().ok());
+    let part = |name| u8::try_from(number(name)?).ok();
+    let year = number("year")?;
+    let (month, day) = match xml::get(attrs, "dateTimeGrouping")? {
+        "year" => (None, None),
+        "month" => (Some(part("month")?), None),
+        "day" => (Some(part("month")?), Some(part("day")?)),
+        _ => return None,
+    };
+    Some(DateGroup { year, month, day })
+}
+
+pub(crate) fn filter_xml(p: &str, filter: &Filter) -> String {
     let mut out = format!("<{p}autoFilter ref=\"{}\">", range_name(&filter.range));
     for (id, criteria) in &filter.columns {
         out += &format!("<{p}filterColumn colId=\"{id}\">");
         match criteria {
-            Criteria::Values { shown, blanks } => {
+            Criteria::Values {
+                shown,
+                blanks,
+                dates,
+            } => {
                 out += &format!("<{p}filters{}>", if *blanks { " blank=\"1\"" } else { "" });
                 for v in shown {
                     out += &format!("<{p}filter val=\"{}\"/>", escape_attr(v));
                 }
+                for d in dates {
+                    out += &format!("<{p}dateGroupItem year=\"{}\"", d.year);
+                    let mut unit = "year";
+                    if let Some(month) = d.month {
+                        out += &format!(" month=\"{month}\"");
+                        unit = "month";
+                        if let Some(day) = d.day {
+                            out += &format!(" day=\"{day}\"");
+                            unit = "day";
+                        }
+                    }
+                    out += &format!(" dateTimeGrouping=\"{unit}\"/>");
+                }
                 out += &format!("</{p}filters>");
+            }
+            Criteria::Top {
+                count,
+                percent,
+                bottom,
+            } => {
+                let top = if *bottom { " top=\"0\"" } else { "" };
+                let percent = if *percent { " percent=\"1\"" } else { "" };
+                out += &format!("<{p}top10{top}{percent} val=\"{count}\"/>");
+            }
+            Criteria::Dynamic(name) => {
+                out += &format!("<{p}dynamicFilter type=\"{}\"/>", escape_attr(name));
             }
             Criteria::Custom {
                 first,
@@ -341,12 +408,14 @@ fn filter_xml(p: &str, filter: &Filter) -> String {
 }
 
 /// Edits that bring merges, panes and the filter to what `model` says.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn patch(
     text: &str,
     layout: &Layout,
     model: &Sheet,
     part: &str,
     links: &Links,
+    formulas: SheetFormulas<'_>,
     styles: &mut StyleWriter<'_>,
     edits: &mut Vec<(Range<usize>, String)>,
 ) -> Result<(), Error> {
@@ -370,12 +439,14 @@ pub(crate) fn patch(
         layout,
         old: &layout.parts.rules,
         model,
+        formulas,
         styles,
     };
     writer.write(&mut put)?;
     for (name, element) in &links.elements {
         let new = match element.as_str() {
             "" => String::new(),
+            e if e.starts_with('<') => e.to_owned(),
             e => format!("<{p}{e}/>"),
         };
         put(name, new);

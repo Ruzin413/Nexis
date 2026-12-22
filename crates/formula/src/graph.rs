@@ -28,6 +28,7 @@ use crate::functions::{
     sums_resized, uses_position,
 };
 use crate::order::{Step, calculation_order};
+use crate::tables::{TableInfo, TableRef, TableRows, find_table};
 use crate::value::{Area, CellAddr, ErrorKind, MAX_COLS, MAX_ROWS, Value};
 
 /// Most names one formula reaches through each other.
@@ -73,7 +74,12 @@ struct Node {
     asked: usize,
     named: usize,
     flags: Flags,
+    /// Tables it names, and whether only the row it is in.
+    tables: Box<[TableUse]>,
 }
+
+/// A table by number, and whether a formula uses only its own row of it.
+type TableUse = (u32, bool);
 
 /// What the functions a formula calls mean for recalculation.
 #[derive(Clone, Copy, Debug, Default)]
@@ -229,6 +235,14 @@ impl CellSource for Filled<'_> {
     fn defined_name(&self, sheet: Option<u32>, name: &str) -> Option<&Expr> {
         self.store.defined_name(sheet, name)
     }
+
+    fn table(&self, name: &str) -> Option<&TableInfo> {
+        self.store.table(name)
+    }
+
+    fn table_at(&self, cell: CellAddr) -> Option<&TableInfo> {
+        self.store.table_at(cell)
+    }
 }
 
 #[derive(Clone, Debug, Default)]
@@ -248,6 +262,10 @@ pub struct DependencyGraph {
     freed: Vec<Area>,
     /// Formulas never calculated whose effects are not known until then.
     pending: BTreeSet<CellAddr>,
+    /// Numbers for the names of tables, in lower case, and for names that
+    /// may become tables. Number 0 is a table left unnamed.
+    table_ids: HashMap<String, u32>,
+    by_table: HashMap<TableUse, BTreeSet<CellAddr>>,
 }
 
 impl Formulas for DependencyGraph {
@@ -281,9 +299,18 @@ struct Collector<'a> {
     /// Cells of which only the formula matters.
     asked: Vec<Area>,
     flags: Flags,
+    tables: Vec<(String, bool)>,
 }
 
 impl<'a> Collector<'a> {
+    fn use_table(&mut self, r: &TableRef) {
+        let own_row = r.rows == TableRows::ThisRow;
+        let table = self.names.and_then(|s| find_table(s, r, self.cell));
+        let name = table.map(|t| &t.name).or(r.table.as_ref());
+        let name = name.map(|n| n.to_lowercase()).unwrap_or_default();
+        self.tables.push((name, own_row));
+    }
+
     fn area(&self, e: &Expr) -> Option<Area> {
         match e {
             Expr::Ref(r) if self.in_name => {
@@ -294,6 +321,10 @@ impl<'a> Collector<'a> {
                 moved.area(self.cell.sheet, self.sheet_index)
             }
             Expr::Ref(r) => r.area(self.cell.sheet, self.sheet_index),
+            Expr::Table(r) => {
+                let table = find_table(self.names?, r, self.cell)?;
+                table.resolve(r, self.cell).ok()
+            }
             Expr::Paren(inner) => self.area(inner),
             _ => None,
         }
@@ -303,6 +334,8 @@ impl<'a> Collector<'a> {
         self.flags.names = true;
         let Some(source) = self.names else { return };
         let Some(definition) = find_name(source, self.cell.sheet, name) else {
+            self.areas.extend(source.table(name).map(|t| t.data()));
+            self.tables.push((name.to_lowercase(), false));
             return;
         };
         if self.seen.iter().any(|e| std::ptr::eq(*e, definition)) {
@@ -324,6 +357,11 @@ impl<'a> Collector<'a> {
                 self.areas.extend(area);
             }
             Expr::Name(n) => self.name(n),
+            Expr::Table(r) => {
+                let area = self.area(e);
+                self.areas.extend(area);
+                self.use_table(r);
+            }
             Expr::Paren(x) | Expr::Unary(_, x) | Expr::Percent(x) => self.collect(x),
             Expr::Binary { first, rest } => {
                 self.collect(first);
@@ -349,6 +387,9 @@ impl<'a> Collector<'a> {
                     self.name(name);
                 }
                 for (i, a) in args.iter().enumerate() {
+                    if let Expr::Table(r) = a {
+                        self.use_table(r);
+                    }
                     match self.area(a) {
                         Some(area) if asks_formula(name) => self.asked.push(area),
                         Some(_) if uses_position(name, i, args) => {}
@@ -408,7 +449,66 @@ impl DependencyGraph {
     /// [`DependencyGraph::recalculate`] as changed.
     pub fn names_changed(&mut self, source: &dyn CellSource) -> Vec<CellAddr> {
         let cells = self.with(|f| f.names);
-        for &cell in &cells {
+        self.relink(&cells, source);
+        cells
+    }
+
+    /// Follows one table anew after it was added (`old` is `None`), changed
+    /// or removed (`new` is `None`). Returns formulas to be passed to
+    /// [`DependencyGraph::recalculate`] as changed. A table that only grows
+    /// or shrinks by some rows leaves those alone that use their own row of
+    /// it, which can be one in every row.
+    pub fn table_changed(
+        &mut self,
+        old: Option<&TableInfo>,
+        new: Option<&TableInfo>,
+        source: &dyn CellSource,
+    ) -> Vec<CellAddr> {
+        let mut names: Vec<String> = [old, new]
+            .into_iter()
+            .flatten()
+            .map(|t| t.name.to_lowercase())
+            .collect();
+        names.push(String::new());
+        names.dedup();
+        // The rows that belong to only one of the two.
+        let rows = match (old, new) {
+            (Some(a), Some(b)) => {
+                let (x, y) = (a.data(), b.data());
+                let same = names.len() == 2
+                    && a.columns == b.columns
+                    && Area { last_row: 0, ..x } == Area { last_row: 0, ..y };
+                same.then(|| (x.last_row.min(y.last_row) + 1, x.last_row.max(y.last_row)))
+            }
+            _ => None,
+        };
+        let mut cells = BTreeSet::new();
+        for name in names {
+            let Some(&id) = self.table_ids.get(&name) else {
+                continue;
+            };
+            cells.extend(self.by_table.get(&(id, false)).into_iter().flatten());
+            let own_row = self.by_table.get(&(id, true)).into_iter().flatten();
+            let changed =
+                |c: &&CellAddr| rows.is_none_or(|(first, last)| (first..=last).contains(&c.row));
+            cells.extend(own_row.filter(changed));
+        }
+        let cells: Vec<CellAddr> = cells.into_iter().collect();
+        self.relink(&cells, source);
+        cells
+    }
+
+    fn table_id(&mut self, name: String) -> u32 {
+        if name.is_empty() {
+            self.table_ids.insert(name, 0);
+            return 0;
+        }
+        let next = self.table_ids.len() as u32 + 1;
+        *self.table_ids.entry(name).or_insert(next)
+    }
+
+    fn relink(&mut self, cells: &[CellAddr], source: &dyn CellSource) {
+        for &cell in cells {
             let Some(node) = self.nodes.get(&cell) else {
                 continue;
             };
@@ -418,7 +518,6 @@ impl DependencyGraph {
                 self.link_formula(cell, expr, &sheets, Some(source), dynamic);
             }
         }
-        cells
     }
 
     /// Formulas to pass to [`DependencyGraph::recalculate`] as changed after
@@ -455,14 +554,24 @@ impl DependencyGraph {
             areas: Vec::new(),
             asked: Vec::new(),
             flags: Flags::default(),
+            tables: Vec::new(),
         };
         collector.collect(&expr);
         let Collector {
             mut areas,
             asked: mut precedents,
             mut flags,
+            mut tables,
             ..
         } = collector;
+        tables.sort();
+        tables.dedup();
+        let tables = tables.into_iter().map(|(name, own_row)| {
+            let id = self.table_id(name);
+            self.by_table.entry((id, own_row)).or_default().insert(cell);
+            (id, own_row)
+        });
+        let tables = tables.collect();
         flags.dynamic = dynamic;
         flags.spills = dynamic && may_be_many(&expr);
         areas.sort();
@@ -488,6 +597,7 @@ impl DependencyGraph {
             named: precedents.len(),
             precedents,
             flags,
+            tables,
         };
         self.nodes.insert(cell, node);
     }
@@ -497,6 +607,11 @@ impl DependencyGraph {
         let node = self.nodes.remove(&cell)?;
         for a in &node.precedents {
             self.unlink(*a, cell);
+        }
+        for t in &node.tables {
+            if let Some(users) = self.by_table.get_mut(t) {
+                users.remove(&cell);
+            }
         }
         self.volatile.remove(&cell);
         self.spilling -= usize::from(node.flags.spills);

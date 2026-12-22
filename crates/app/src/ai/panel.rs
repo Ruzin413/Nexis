@@ -18,7 +18,7 @@ use ed_ui::settings::Section;
 use ed_ui::{Kind, Shell, ShellEvent};
 use gpui::{Context, Entity, Subscription, Task, WeakEntity, Window};
 
-use super::convo::Conversation;
+use super::convo::{CONTINUE, Conversation};
 use super::keys::KeyStore;
 use super::pdf::PdfPages;
 use super::runner::{self, RunEvent, RunHandle};
@@ -105,6 +105,8 @@ pub struct Assistant {
     sheet_path: Option<String>,
     /// The last chat about that file, offered while the chat is empty.
     offer: Option<ChatOffer>,
+    /// The seconds each running request shows.
+    clocks: [Option<u64>; 4],
     polling: bool,
     /// A model list started loading where no context was at hand.
     polling_needed: bool,
@@ -112,17 +114,28 @@ pub struct Assistant {
     _subscriptions: Vec<Subscription>,
 }
 
+/// The views the chat reads and edits.
+pub struct Views {
+    pub sheet: Entity<SheetView>,
+    pub document: Entity<DocumentView>,
+    pub deck: Entity<SlidesView>,
+    pub file: Entity<PdfView>,
+}
+
 impl Assistant {
     pub fn new(
         shell: &Entity<Shell>,
-        sheet: Entity<SheetView>,
-        document: Entity<DocumentView>,
-        deck: Entity<SlidesView>,
-        file: Entity<PdfView>,
+        views: Views,
         setup: Setup,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let Views {
+            sheet,
+            document,
+            deck,
+            file,
+        } = views;
         let chat = shell.read(cx).chat();
         let ai = shell.read(cx).settings().read(cx).ai();
         let kind = shell.read(cx).kind();
@@ -174,6 +187,7 @@ impl Assistant {
             slides_seen: 0,
             sheet_path: None,
             offer: None,
+            clocks: [None; 4],
             polling: false,
             polling_needed: false,
             _poll: None,
@@ -332,6 +346,13 @@ impl Assistant {
                     self.send(&text, true, window, cx);
                 }
             }
+            ChatEvent::Continue => self.send(CONTINUE, false, window, cx),
+            ChatEvent::AllowSharing => {
+                self.allow_sharing(true);
+                if let Some(text) = self.slot().convo.retry_text() {
+                    self.send(&text, true, window, cx);
+                }
+            }
             ChatEvent::Stop => {
                 let slot = self.slot();
                 if let Some(run) = &slot.run {
@@ -347,8 +368,11 @@ impl Assistant {
             ChatEvent::Switch(id) => {
                 if let Some(provider) = self.service(id) {
                     let model = settings::model_for(&self.setup.store, id);
+                    let waits = model
+                        .as_deref()
+                        .is_some_and(|m| self.needs_sharing(&provider, m));
                     self.use_service(provider, model);
-                    if self.ready().is_err() {
+                    if waits || self.ready().is_err() {
                         self.open_settings_for_send(window, cx);
                     }
                 }
@@ -545,8 +569,28 @@ impl Assistant {
                 }
             }
             ServiceEvent::CancelSignIn => self.sign_in = None,
+            ServiceEvent::AllowSharing(on) => {
+                self.allow_sharing(*on);
+                self.back_to_chat_if_ready(window, cx);
+            }
         }
         self.refresh(cx);
+    }
+
+    fn allow_sharing(&mut self, on: bool) {
+        if let Err(e) = settings::allow_sharing(&mut self.setup.store, on) {
+            self.setup.store_problem = Some(e);
+        }
+    }
+
+    /// Whether the model most likely answers only once services that keep
+    /// what is sent are allowed.
+    fn needs_sharing(&self, provider: &Provider, model: &str) -> bool {
+        let info = match self.lists.get(&provider.id) {
+            Some(ModelList::Loaded(list)) => list.iter().find(|m| m.id == model),
+            _ => None,
+        };
+        settings::needs_sharing(&self.setup.store, provider, model, info)
     }
 
     fn save_key(&mut self, id: &str, key: &ApiKey) {
@@ -858,7 +902,12 @@ impl Assistant {
     }
 
     fn back_to_chat_if_ready(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.notice.is_some() && self.ready().is_ok() {
+        // A model that needs another switch says so first.
+        let waits = self
+            .model
+            .as_deref()
+            .is_some_and(|m| self.needs_sharing(&self.provider, m));
+        if self.notice.is_some() && self.ready().is_ok() && !waits {
             self.notice = None;
             let _ = self
                 .shell
@@ -986,6 +1035,10 @@ impl Assistant {
         if finished {
             self.check_pages(cx);
         }
+        // Seconds that are shown.
+        let clocks = [&self.excel, &self.word, &self.slides, &self.pdf].map(|s| s.convo.clock());
+        changed |= clocks != self.clocks;
+        self.clocks = clocks;
         for list in self.lists.values_mut() {
             if let ModelList::Loading(rx) = list {
                 match rx.try_recv() {
@@ -1081,6 +1134,8 @@ impl Assistant {
             };
             (text.into(), url.into())
         });
+        let sharing = settings::sharing_allowed(&self.setup.store);
+        let selected = settings::model_for(&self.setup.store, &provider.id);
         ServiceDetail {
             id: provider.id.clone().into(),
             name: provider.name.clone().into(),
@@ -1096,8 +1151,12 @@ impl Assistant {
             link,
             test,
             models,
-            selected: settings::model_for(&self.setup.store, &provider.id).map(Into::into),
-            privacy: preset.privacy_sentence().into(),
+            sharing: preset.privacy_routing.then_some(sharing),
+            needs_sharing: selected
+                .as_deref()
+                .is_some_and(|m| self.needs_sharing(provider, m)),
+            selected: selected.map(Into::into),
+            privacy: preset.privacy_sentence_for(!sharing).into(),
         }
     }
 

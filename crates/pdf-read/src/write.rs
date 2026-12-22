@@ -3,7 +3,8 @@
 
 use std::io::Write;
 
-use crate::crypt::md5;
+use ed_pdf::crypt::md5;
+
 use crate::document::Document;
 use crate::object::{Dict, Object, Reference};
 use crate::xref::{self, Entry};
@@ -109,7 +110,7 @@ impl Table {
             let _ = writeln!(out, "{} {}", group[0].0, group.len());
             for (number, start, generation) in group {
                 let kind = if *number == 0 { 'f' } else { 'n' };
-                let _ = write!(out, "{start:010} {generation:05} {kind} \n");
+                let _ = writeln!(out, "{start:010} {generation:05} {kind} ");
             }
         }
         out.extend(b"trailer\n");

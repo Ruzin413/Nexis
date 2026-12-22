@@ -15,6 +15,9 @@ const MAX_KEPT: usize = 48 << 20;
 /// How long pages are searched before the window hears of the matches.
 const SLICE: Duration = Duration::from_millis(60);
 
+/// The matches on one page: its index and where in its text.
+pub type Found = (usize, Vec<Range<usize>>);
+
 /// Page texts made ready for finding.
 #[derive(Default)]
 struct Kept {
@@ -52,7 +55,7 @@ impl Finder {
         needle: &Folded,
         order: impl Fn(usize) -> usize,
         mut next: usize,
-    ) -> (Vec<(usize, Vec<Range<usize>>)>, usize) {
+    ) -> (Vec<Found>, usize) {
         let start = Instant::now();
         let mut found = Vec::new();
         while next < file.pages.len() && start.elapsed() < SLICE {
@@ -210,7 +213,7 @@ mod tests {
         search.start_at(3);
         assert_eq!(search.found(), Some((1, 2)));
         // Pages before are searched last.
-        search.add(1, vec![2..3]);
+        search.add(1, std::iter::once(2..3).collect());
         assert_eq!(search.found(), Some((2, 3)));
         search.step(true);
         assert_eq!(search.place(), Some((4, 5..6)));

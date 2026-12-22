@@ -2,6 +2,8 @@
 # file and to check that files written by ed-docx open without a repair.
 #
 #   powershell -File word_check.ps1 make  <folder>   # writes word.docx
+#   powershell -File word_check.ps1 shapes <folder>  # writes shapes.docx
+#   powershell -File word_check.ps1 forms <folder>   # writes forms.docx
 #   powershell -File word_check.ps1 check <folder>   # opens every *.docx there
 #                                                    # and lists what Word finds
 #
@@ -9,7 +11,7 @@
 # windows that were already open are never touched. Personal information is
 # removed from the saved file.
 param(
-    [Parameter(Mandatory = $true)][ValidateSet('make', 'check')][string]$Mode,
+    [Parameter(Mandatory = $true)][ValidateSet('make', 'shapes', 'forms', 'check')][string]$Mode,
     [Parameter(Mandatory = $true)][string]$Folder
 )
 $ErrorActionPreference = 'Stop'
@@ -75,6 +77,80 @@ try {
         $doc.Close([ref]0)
         Write-Output 'made word.docx'
     }
+    elseif ($Mode -eq 'shapes') {
+        $doc = $word.Documents.Add()
+        $doc.RemovePersonalInformation = $true
+        $doc.Content.InsertAfter('Text around the shapes, long enough for a line or two of it. ' * 6)
+        $at = $doc.Paragraphs.Item(1).Range
+        $box = $doc.Shapes.AddTextbox(1, 50, 60, 150, 60, $at)
+        $box.TextFrame.TextRange.Text = "in a box बाकस`rsecond"
+        $box.AlternativeText = 'a box'
+        $round = $doc.Shapes.AddShape(5, 250, 60, 120, 50, $at)
+        $round.TextFrame.TextRange.Text = 'round'
+        $round.Rotation = 30
+        $round.WrapFormat.Type = 3
+        $round.ZOrder(5)
+        $line = $doc.Shapes.AddLine(50, 200, 200, 150, $at)
+        $line.Line.Weight = 3
+        $line.Line.ForeColor.RGB = 255
+        [string]$png = Join-Path $Folder 'dot.png'
+        $pic = $doc.Shapes.AddPicture($png, $false, $true, 300, 150, 72, 72, $at)
+        $pic.WrapFormat.Type = 1
+        $pic.PictureFormat.CropLeft = 18
+        $pic.RelativeHorizontalPosition = 0
+        $pic.Left = -999995
+        [string]$out = Join-Path $Folder 'shapes.docx'
+        $doc.SaveAs2($out, 12)
+        $doc.Close([ref]0)
+        Write-Output 'made shapes.docx'
+    }
+    elseif ($Mode -eq 'forms') {
+        $doc = $word.Documents.Add()
+        # A text per paragraph; the control replaces or follows it.
+        foreach ($t in 'Name: ', 'Agreed: ', 'Colour: ', 'Size: ', 'Day: ', 'alone', 'done') { $doc.Content.InsertAfter($t); $doc.Content.InsertParagraphAfter() }
+        function End([int]$n) { $r = $doc.Paragraphs.Item($n).Range; return $doc.Range($r.End - 1, $r.End - 1) }
+        $c = $doc.ContentControls.Add(1, (End 1)); $c.Title = 'Full name'; $c.Tag = 'name'
+        $c = $doc.ContentControls.Add(8, (End 2)); $c.Checked = $true
+        $c = $doc.ContentControls.Add(4, (End 3)); $c.DropdownListEntries.Add('Red', 'r') | Out-Null; $c.DropdownListEntries.Add('Green', 'g') | Out-Null; $c.DropdownListEntries.Item(2).Select()
+        $c = $doc.ContentControls.Add(3, (End 4)); $c.DropdownListEntries.Add('Small', 's') | Out-Null; $c.Range.Text = 'huge'; $c.LockContentControl = $true
+        $c = $doc.ContentControls.Add(6, (End 5)); $c.DateDisplayFormat = 'd MMMM yyyy'; $c.Range.Text = '5 March 2024'
+        $last = $doc.ContentControls.Add(1, $doc.Paragraphs.Item(6).Range)
+        $s = $doc.Sections.Item(1)
+        for ($i = -4; $i -le -1; $i++) { $b = $s.Borders.Item($i); $b.LineStyle = 7; $b.LineWidth = 6; $b.Color = 255 }
+        $s.Borders.DistanceFrom = 1
+        $doc.Background.Fill.ForeColor.RGB = 0xCCFFFF
+        $doc.Background.Fill.Visible = -1
+        $doc.Background.Fill.Solid()
+        $h = $s.Headers.Item(1)
+        $m = $h.Shapes.AddTextEffect(0, 'DRAFT', 'Calibri', 1, 0, 0, 0, 0)
+        $m.Name = 'PowerPlusWaterMarkObject1'
+        $m.TextEffect.NormalizedHeight = 0
+        $m.Line.Visible = 0
+        $m.Fill.Visible = -1
+        $m.Fill.Solid()
+        $m.Fill.ForeColor.RGB = 0xC0C0C0
+        $m.Fill.Transparency = 0.5
+        $m.Rotation = 315
+        $m.LockAspectRatio = -1
+        $m.Height = 165
+        $m.Width = 412
+        $m.WrapFormat.Type = 3
+        $m.RelativeHorizontalPosition = 0
+        $m.RelativeVerticalPosition = 0
+        $m.Left = -999995
+        $m.Top = -999995
+        $props = $doc.BuiltInDocumentProperties
+        foreach ($p in @(('Title', 'Form'), ('Subject', 'A subject'), ('Author', 'A. Writer'), ('Keywords', 'one, two'), ('Comments', 'said & done'), ('Category', 'Forms'), ('Company', 'Nexis'), ('Manager', 'The boss'))) {
+            $item = [System.__ComObject].InvokeMember('Item', 'GetProperty', $null, $props, @($p[0]))
+            [System.__ComObject].InvokeMember('Value', 'SetProperty', $null, $item, @($p[1])) | Out-Null
+        }
+        # Last: Word does no more to a document while the selection is locked.
+        $last.LockContents = $true
+        [string]$out = Join-Path $Folder 'forms.docx'
+        $doc.SaveAs2($out, 12)
+        $doc.Close([ref]0)
+        Write-Output 'made forms.docx'
+    }
     else {
         foreach ($file in Get-ChildItem -Path $Folder -Filter '*.docx') {
             try {
@@ -96,6 +172,41 @@ try {
                     $cells = @($t.Range.Cells | ForEach-Object { '{0},{1}={2}' -f $_.RowIndex, $_.ColumnIndex, $_.Range.Text }) -join ' '
                     Write-Output ("     table {0}x{1}: {2}" -f $t.Rows.Count, $t.Columns.Count, $cells)
                 }
+                # In lists.docx the text of a paragraph is the label it must have.
+                if ($file.Name -like 'lists*') {
+                    $good = 0
+                    foreach ($x in $doc.ListParagraphs) {
+                        $label = $x.Range.ListFormat.ListString
+                        $said = $x.Range.Text.TrimEnd("`r")
+                        if ($label -ceq $said) { $good++ } else { Write-Output ("     label [{0}] is not [{1}]" -f $label, $said) }
+                    }
+                    Write-Output ("     {0} labels as expected" -f $good)
+                }
+                for ($i = 1; $i -le $doc.InlineShapes.Count; $i++) {
+                    $x = $doc.InlineShapes.Item($i)
+                    Write-Output ("     inline type={0} {1:0.#}x{2:0.#} alt=[{3}]" -f $x.Type, $x.Width, $x.Height, $x.AlternativeText)
+                }
+                $all = @($doc.Shapes) + @($doc.Sections.Item(1).Headers.Item(1).Shapes)
+                foreach ($x in $all) {
+                    $said = if ($x.Type -ne 13 -and $x.Type -ne 3 -and $x.TextFrame.HasText) { $x.TextFrame.TextRange.Text } else { '' }
+                    Write-Output ("     shape type={0} form={1} {2:0.#}x{3:0.#} at {4:0.#}/{5} {6:0.#}/{7} wrap={8} turn={9} fill={10}/{11:X6} line={12}/{13:0.##} alt=[{14}] text=[{15}]" -f $x.Type, $x.AutoShapeType, $x.Width, $x.Height, $x.Left, $x.RelativeHorizontalPosition, $x.Top, $x.RelativeVerticalPosition, $x.WrapFormat.Type, $x.Rotation, $x.Fill.Visible, $x.Fill.ForeColor.RGB, $x.Line.Visible, $x.Line.Weight, $x.AlternativeText, $said)
+                    if ($x.Type -eq 13) { Write-Output ("       crop left={0:0.#} top={1:0.#} right={2:0.#}" -f $x.PictureFormat.CropLeft, $x.PictureFormat.CropTop, $x.PictureFormat.CropRight) }
+                }
+                foreach ($p in 'Title', 'Subject', 'Author', 'Keywords', 'Comments', 'Category', 'Company', 'Manager', 'Last Author') {
+                    $item = [System.__ComObject].InvokeMember('Item', 'GetProperty', $null, $doc.BuiltInDocumentProperties, @($p))
+                    $v = [System.__ComObject].InvokeMember('Value', 'GetProperty', $null, $item, $null)
+                    if ($v) { Write-Output ("     property {0}: [{1}]" -f $p, $v) }
+                }
+                for ($i = 1; $i -le $doc.ContentControls.Count; $i++) {
+                    $x = $doc.ContentControls.Item($i)
+                    $more = if ($x.Type -eq 8) { ' checked=' + $x.Checked } elseif ($x.Type -eq 6) { ' format=' + $x.DateDisplayFormat } elseif ($x.Type -in 3, 4) { ' items=' + $x.DropdownListEntries.Count } else { '' }
+                    Write-Output ("     control type={0} title=[{1}] tag=[{2}] prompt={3} locked={4}/{5}{6} [{7}]" -f $x.Type, $x.Title, $x.Tag, $x.ShowingPlaceholderText, $x.LockContents, $x.LockContentControl, $more, $x.Range.Text)
+                }
+                foreach ($x in $doc.Sections) {
+                    $b = $x.Borders
+                    if ($b.Enable) { Write-Output ("     page border line={0} width={1} colour={2:X6} space={3} from={4} first={5} others={6}" -f $b.Item(-1).LineStyle, $b.Item(-1).LineWidth, $b.Item(-1).Color, $b.DistanceFromTop, $b.DistanceFrom, $b.EnableFirstPageInSection, $b.EnableOtherPagesInSection) }
+                }
+                if ($doc.Background.Fill.Visible) { Write-Output ("     background {0:X6}" -f $doc.Background.Fill.ForeColor.RGB) }
                 $doc.Bookmarks.ShowHidden = $true
                 for ($i = 1; $i -le $doc.Bookmarks.Count; $i++) { $b = $doc.Bookmarks.Item($i); Write-Output ("     bookmark {0}: [{1}]" -f $b.Name, $b.Range.Text) }
                 # What Word works out itself must be what the file says.

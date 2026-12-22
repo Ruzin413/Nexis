@@ -13,7 +13,7 @@ const FAR: f64 = 1e6;
 
 pub(super) enum Pattern {
     Shading {
-        shading: Shading,
+        shading: Box<Shading>,
         matrix: Matrix,
     },
     Tiling {
@@ -401,7 +401,7 @@ impl Drawer<'_> {
             let matrix = self.document.numbers_of(&get("Matrix"), 6);
             let matrix = matrix.and_then(|matrix| matrix.try_into().ok());
             return Ok(shading.map(|shading| Pattern::Shading {
-                shading,
+                shading: Box::new(shading),
                 matrix: matrix.unwrap_or(IDENTITY),
             }));
         }

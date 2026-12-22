@@ -14,21 +14,35 @@ Read `Plan.md` first. It is the source of truth for what we build and why.
   or variant to a public type, make the small changes other crates need for it
   (a match arm, `..Default::default()`) in the same step; that is the one edit
   allowed in them. New code that does not compile yet stays out of the module
-  tree (no `mod` line). Check with `cargo check -p <crates that use yours>`.
+  tree (no `mod` line). Check with `python tools/check.py build <crates that use
+  yours>`.
 - Run your tests as soon as they can build, not at the end.
 - Do not commit, push, stash, reset, checkout or switch branches.
 - Start no further agents.
 
 ## Building
 
-- The PC has 8 GB of RAM. Build and test only your own crate:
-  `cargo test -p ed-<crate>`. Never `--workspace`, never `--release`, never
-  `cargo clean`. Cargo may wait for another agent's build lock: let it wait.
-- If `cargo` is not found, use `~/.cargo/bin/cargo`
-  (`%USERPROFILE%\.cargo\bin\cargo.exe`).
+One queue builds and tests for everybody: it builds once for all who wait and
+runs each one's tests from that build. A build agent keeps it running.
+
+- Never call `cargo` yourself, except `cargo fmt -p ed-<crate>`. Another choice
+  of `-p` crates makes cargo compile GPUI again, which takes minutes and blocks
+  all others. Ask the queue instead:
+  - `python tools/check.py test ed-docx` builds and tests; several crates in one
+    go are fine; `-- refs::` picks tests by name, `--only names` a test program.
+  - `python tools/check.py build ed-docx` only compiles, tests included.
+  - `python tools/check.py clippy ed-docx`
+  - `python tools/check.py app` builds Nexis and prints the path of a copy to
+    start; `python tools/check.py example ed-ui preview` does it for an example.
+  - `python tools/check.py test ed-formula --only speed -- --include-ignored --nocapture`
+    measures while nothing else is running.
+  - `python tools/check.py status` shows the last result of every crate.
+- Collect your changes and ask once for a finished piece, not after every edit.
+  Run the question in the background and go on writing; the answer covers the
+  files as they are when the build starts, so leave them compiling.
+- If it says that the queue is not running, wait a minute and ask again.
 - Dependencies are limited to the ones in your crate's `Cargo.toml`.
-- Before you finish: `cargo fmt -p`, `cargo clippy -p ... --all-targets` without
-  warnings, and tests passing.
+- Before you finish: `cargo fmt -p`, clippy without warnings, tests passing.
 
 ## Code
 

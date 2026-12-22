@@ -1,6 +1,7 @@
 //! Tracked changes, comments and notes as the editor makes them.
 
 use ed_model::doc::{Block, Container, Doc, OBJECT, ParaFormat, Paragraph, Pos};
+use ed_model::history::Document;
 use ed_render::{Color, Item};
 use ed_text::FakeShaper;
 use proptest::prelude::*;
@@ -12,10 +13,16 @@ type Ed = DocEditor<FakeShaper>;
 
 fn with(texts: &[&str]) -> Ed {
     let mut doc = Doc::new();
+    let blank = doc.body()[0];
     for t in texts {
         let p = Paragraph::new(t, ParaFormat::default());
         doc.append(Container::Body, Block::Paragraph(p)).unwrap();
     }
+    let gone = DocOp::DeleteBlocks {
+        first: blank,
+        count: 1,
+    };
+    doc.apply(&gone).unwrap();
     let mut e = editor(doc);
     e.set_author("Asha");
     e
@@ -172,7 +179,6 @@ fn comments_take_no_room_and_follow_the_text() {
     let plain = e.display_list().items.len();
     choose(&mut e, (0, 4), (0, 7));
     let id = e.add_comment("Why two?").unwrap();
-    assert!(e.reply_to_comment(id, "Because."));
     let text = e
         .doc()
         .paragraph(e.doc().body()[0])
@@ -181,6 +187,8 @@ fn comments_take_no_room_and_follow_the_text() {
         .text
         .clone();
     assert_eq!(text, format!("one {OBJECT}two{OBJECT}{OBJECT} three"));
+    // An answer is anchored at the same words, with places of its own.
+    assert!(e.reply_to_comment(id, "Because."));
     let cards = e.comment_cards();
     assert_eq!(cards.len(), 1);
     let said: Vec<&str> = cards[0].notes.iter().map(|n| n.text.as_str()).collect();
@@ -193,7 +201,8 @@ fn comments_take_no_room_and_follow_the_text() {
     for _ in 0..13 {
         e.move_cursor(Motion::Right, false);
     }
-    assert_eq!(e.selection().head, at(&e, 0, text.len()));
+    let len = |e: &Ed| e.doc().paragraph(e.doc().body()[0]).unwrap().text.len();
+    assert_eq!(e.selection().head, at(&e, 0, len(&e)));
     // Found although there is a marker in the words.
     e.set_find("two three", FindOptions::default());
     assert_eq!(e.find_state().count, 1);
@@ -209,7 +218,8 @@ fn comments_take_no_room_and_follow_the_text() {
     assert!(e.set_comment_text(id, "Why?"));
     assert_eq!(e.comment_cards()[0].notes[0].text, "Why?");
     // Deleting all of the text deletes the comment, undo brings it back.
-    choose(&mut e, (0, 0), (0, text.len() + 5));
+    let end = len(&e);
+    choose(&mut e, (0, 0), (0, end));
     e.backspace();
     assert!(e.comment_cards().is_empty() && e.doc().comments().next().is_none());
     e.undo();
@@ -333,4 +343,18 @@ proptest! {
         while e.undo() {}
         prop_assert_eq!(e.doc(), &first);
     }
+}
+
+#[test]
+fn what_is_left_of_a_document_that_shrank_is_drawn() {
+    let mut e = with(&["", "one two three", "four", "", "six seven"]);
+    choose(&mut e, (3, 0), (0, 0));
+    e.backspace();
+    e.delete_forward();
+    e.lay_out_all();
+    e.delete_forward();
+    assert_eq!(show(&e), ["ix seven"]);
+    let list = e.display_list();
+    let text = |i: &&Item| matches!(i, Item::Glyphs { .. });
+    assert_eq!(list.items.iter().filter(text).count(), 1);
 }

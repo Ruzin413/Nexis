@@ -9,6 +9,7 @@ use ed_model::sheet::{
 };
 
 use crate::Error;
+use crate::formulas::{self, SheetFormulas};
 use crate::parts::{is_true, range, range_name};
 use crate::refs;
 use crate::sheet::Layout;
@@ -86,7 +87,7 @@ impl Reader<'_> {
     fn formula(&self, node: &Node) -> Result<String, Error> {
         let inner = self.children(node)?;
         let node = inner.iter().find(|n| n.local == "f").unwrap_or(node);
-        xml::element_text(self.text, node, self.part)
+        xml::element_text(self.text, node, self.part).map(formulas::shown)
     }
 
     pub fn read(&self, layout: &Layout) -> Result<Rules, Error> {
@@ -238,7 +239,7 @@ impl Reader<'_> {
             "num" => Stop::Number(value),
             "percent" => Stop::Percent(value),
             "percentile" => Stop::Percentile(value),
-            "formula" => Stop::Formula(value),
+            "formula" => Stop::Formula(formulas::shown(value)),
             _ => return Ok(None),
         }))
     }
@@ -482,6 +483,7 @@ pub(crate) struct Writer<'a, 'b, 's> {
     pub layout: &'a Layout,
     pub old: &'a Rules,
     pub model: &'a Sheet,
+    pub formulas: SheetFormulas<'a>,
     pub styles: &'b mut StyleWriter<'s>,
 }
 
@@ -565,7 +567,7 @@ impl Writer<'_, '_, '_> {
             }
             let element = self.rule_xml(rule, i + 1, id.as_deref());
             *main += &group(&p, &element, &place);
-            if let (Some(id), Some(half)) = (id, bar_half(&rule.kind)) {
+            if let (Some(id), Some(half)) = (id, bar_half(rule, self.formulas)) {
                 let rule = format!("<x14:cfRule type=\"dataBar\" id=\"{id}\">{half}</x14:cfRule>");
                 in_list += &extension_group(&rule, &place);
             }
@@ -585,7 +587,9 @@ impl Writer<'_, '_, '_> {
 
     fn rule_xml(&mut self, rule: &Rule, priority: usize, id: Option<&str>) -> String {
         let p = &self.layout.prefix.clone();
-        let cell = refs::cell_name(origin(&rule.ranges));
+        let at = origin(&rule.ranges);
+        let cell = refs::cell_name(at);
+        let spelled = self.formulas;
         let mut attrs = String::new();
         let mut formulas = Vec::new();
         let mut body = String::new();
@@ -601,7 +605,8 @@ impl Writer<'_, '_, '_> {
                 Stop::Percentile(v) => ("percentile", Some(v)),
                 Stop::Formula(v) => ("formula", Some(v)),
             };
-            let value = value.map_or(String::new(), |v| format!(" val=\"{}\"", escape_attr(v)));
+            let value = value.map(|v| spelled.text(v, at));
+            let value = value.map_or(String::new(), |v| format!(" val=\"{}\"", escape_attr(&v)));
             format!("<{p}cfvo type=\"{kind}\"{value}/>")
         };
         let kind = match &rule.kind {
@@ -721,7 +726,10 @@ impl Writer<'_, '_, '_> {
             attrs += " stopIfTrue=\"1\"";
         }
         for f in formulas {
-            body += &format!("<{p}formula>{}</{p}formula>", escape_text(&f));
+            body += &format!(
+                "<{p}formula>{}</{p}formula>",
+                escape_text(&spelled.text(&f, at))
+            );
         }
         if let Some(id) = id {
             body += &format!(
@@ -748,7 +756,7 @@ impl Writer<'_, '_, '_> {
             };
             let old = (0..used.len()).find(|&i| !used[i] && same(&self.old.validations[i]));
             let Some(at) = old else {
-                body += &validation_xml(p, v, &place);
+                body += &validation_xml(p, v, &place, self.formulas);
                 count += 1;
                 continue;
             };
@@ -867,8 +875,8 @@ fn extension_group(rule: &str, place: &str) -> String {
 
 /// How newer programs draw a data bar: over the whole width of the cell, in
 /// one colour, negative values the other way.
-fn bar_half(kind: &RuleKind) -> Option<String> {
-    let RuleKind::Bar { min, max, .. } = kind else {
+fn bar_half(rule: &Rule, spelled: SheetFormulas<'_>) -> Option<String> {
+    let RuleKind::Bar { min, max, .. } = &rule.kind else {
         return None;
     };
     let cfvo = |s: &Stop, auto: &str| {
@@ -881,11 +889,12 @@ fn bar_half(kind: &RuleKind) -> Option<String> {
             Stop::Percentile(v) => ("percentile", Some(v)),
             Stop::Formula(v) => ("formula", Some(v)),
         };
+        let value = value.map(|v| spelled.text(v, origin(&rule.ranges)));
         match value {
             None => format!("<x14:cfvo type=\"{kind}\"/>"),
             Some(v) => format!(
                 "<x14:cfvo type=\"{kind}\"><xm:f>{}</xm:f></x14:cfvo>",
-                escape_text(v)
+                escape_text(&v)
             ),
         }
     };
@@ -896,7 +905,7 @@ fn bar_half(kind: &RuleKind) -> Option<String> {
     ))
 }
 
-fn validation_xml(p: &str, v: &Validation, place: &str) -> String {
+fn validation_xml(p: &str, v: &Validation, place: &str, spelled: SheetFormulas<'_>) -> String {
     let mut attrs = String::new();
     let mut formulas: Vec<&str> = Vec::new();
     let mut bounds = |b: &'_ Bounds| {
@@ -970,7 +979,8 @@ fn validation_xml(p: &str, v: &Validation, place: &str) -> String {
     }
     out += ">";
     for (i, f) in formulas.iter().enumerate() {
-        out += &format!("<{p}formula{0}>{1}</{p}formula{0}>", i + 1, escape_text(f));
+        let f = spelled.text(f, origin(&v.ranges));
+        out += &format!("<{p}formula{0}>{1}</{p}formula{0}>", i + 1, escape_text(&f));
     }
     out + &format!("</{p}dataValidation>")
 }

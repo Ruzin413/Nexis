@@ -14,6 +14,7 @@ use crate::cache::{Cache, ColumnIndex};
 use crate::coerce::{compare, join_text, text_eq, to_bool, to_number, to_text};
 use crate::date::DateTime;
 use crate::functions;
+use crate::tables::{TableInfo, TableRef, find_table};
 use crate::value::{Area, CellAddr, ErrorKind, MAX_COLS, MAX_ROWS, Value};
 
 /// Read access to cell values, implemented by the caller.
@@ -53,6 +54,16 @@ pub trait CellSource {
     /// one sheet when `sheet` is given, otherwise of the workbook's names.
     /// References without `$` are relative to cell A1, as in files.
     fn defined_name(&self, _sheet: Option<u32>, _name: &str) -> Option<&Expr> {
+        None
+    }
+
+    /// Finds a table by name, ignoring case.
+    fn table(&self, _name: &str) -> Option<&TableInfo> {
+        None
+    }
+
+    /// The table a cell is in, for `[@Amount]` without the table's name.
+    fn table_at(&self, _cell: CellAddr) -> Option<&TableInfo> {
         None
     }
 
@@ -434,7 +445,27 @@ impl Eval<'_> {
                 ..*self
             }
             .eval(definition),
-            None => Operand::Value(Value::Error(ErrorKind::Name)),
+            None => match self.src.table(name) {
+                Some(t) => self.read(t.data()),
+                None => Operand::Value(Value::Error(ErrorKind::Name)),
+            },
+        }
+    }
+
+    fn table(&self, r: &TableRef) -> Operand {
+        let Some(t) = find_table(self.src, r, self.ctx.cell) else {
+            return Operand::Value(Value::Error(ErrorKind::Ref));
+        };
+        match t.resolve(r, self.ctx.cell) {
+            Ok(area) => self.read(area),
+            Err(k) => Operand::Value(Value::Error(k)),
+        }
+    }
+
+    fn read(&self, area: Area) -> Operand {
+        match self.report.then(|| self.found(area)) {
+            Some(Err(k)) => Operand::Value(Value::Error(k)),
+            _ => Operand::Ref(area),
         }
     }
 
@@ -449,6 +480,7 @@ impl Eval<'_> {
                 Ok(area) => return Operand::Ref(area),
                 Err(k) => Value::Error(k),
             },
+            Expr::Table(r) => return self.table(r),
             Expr::Paren(inner) | Expr::Unary(UnaryOp::Plus, inner) => return self.eval(inner),
             _ => return self.eval_nested(e),
         };

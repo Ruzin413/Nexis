@@ -4,7 +4,9 @@ use std::cell::RefCell;
 use std::sync::atomic::AtomicBool;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use ed_ai_client::{ApiKey, Config, Error, Message, ToolCall, ToolDefinition, ToolExecutor, Usage};
+use ed_ai_client::{
+    ApiKey, Config, Error, Message, Role, ToolCall, ToolDefinition, ToolExecutor, Usage,
+};
 use ed_formula::DateTime;
 use ed_model::doc::Doc;
 use ed_model::sheet::{CellRef, Workbook};
@@ -14,12 +16,15 @@ use ed_model::suggest::Suggestions;
 use crate::address::{Range, range_name};
 use crate::pdf::{PDF_SYSTEM_PROMPT, PdfRequest, PdfSource, PdfTools, pdf_definitions, place_json};
 use crate::prompt::{
-    SLIDES_SYSTEM_PROMPT, SYSTEM_PROMPT, WORD_SYSTEM_PROMPT, pdf_request_message, request_message,
-    slides_request_message, word_request_message,
+    SLIDES_SYSTEM_PROMPT, SYSTEM_PROMPT, WORD_SYSTEM_PROMPT, pdf_message, slides_message,
+    without_file, word_message, workbook_message,
 };
 use crate::slides::{SlideTools, slide_definitions};
 use crate::tools::{Proposal, Tools, definitions};
 use crate::word::{WordSelection, WordTools, word_definitions};
+
+/// Longest result of a tool, in bytes, that later requests still see.
+const MAX_OLD_RESULT: usize = 600;
 
 /// The cells the user has selected.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -74,6 +79,12 @@ pub enum SessionEvent {
     ToolCall(ToolCall),
     /// A suggestion was added to the list. It is not applied.
     Proposed(Proposal),
+    /// A piece of the model's thinking, which is not part of the answer.
+    Thinking(String),
+    /// The request was turned away for the moment and is sent again soon.
+    Retrying(ed_ai_client::Retrying),
+    /// Little credit is left: answers are at most this many tokens long.
+    LowCredit { max_tokens: u32 },
     /// Tokens and cost of one model response.
     Usage(Usage),
 }
@@ -84,6 +95,8 @@ pub struct SessionSummary {
     pub text: String,
     pub usage: Usage,
     pub tool_rounds: u32,
+    /// The answer reached its length limit and stops in the middle.
+    pub cut_off: bool,
     /// Suggestions made by this request, oldest first.
     pub proposed: Vec<Proposal>,
 }
@@ -179,25 +192,20 @@ impl Session {
         let selection = request
             .selection
             .filter(|s| s.sheet < workbook.sheets.len());
-        let selected = selection.map(|s| {
-            range_name(
-                &workbook,
-                &Range {
-                    sheet: s.sheet,
-                    first: s.first,
-                    last: s.last,
-                },
-            )
+        let selected = selection.map(|s| Range {
+            sheet: s.sheet,
+            first: s.first,
+            last: s.last,
         });
+        let name = selected.map(|s| range_name(&workbook, &s));
         let default_sheet = selection.map_or(0, |s| s.sheet);
         let now = request.now.unwrap_or_else(utc_now);
         let mut tools = Tools::new(workbook, suggestions, &self.author, default_sheet, now);
-        let outline = tools.outline(3);
-        self.messages.push(Message::user(request_message(
-            &outline,
-            selected.as_deref(),
+        self.ask(workbook_message(
+            &tools.first_view(selected.as_ref()),
+            name.as_deref(),
             &request.text,
-        )));
+        ));
 
         self.exchange(config, key, &definitions(), &mut tools, on_event, cancel)
     }
@@ -216,12 +224,8 @@ impl Session {
         cancel: &AtomicBool,
     ) -> Result<SessionSummary, Error> {
         let mut tools = WordTools::new(doc, suggestions, &self.author);
-        let selection = request.selection.as_ref().map(|s| tools.selection_json(s));
-        self.messages.push(Message::user(word_request_message(
-            &tools.outline(12),
-            &selection.unwrap_or_default(),
-            &request.text,
-        )));
+        let (file, selection) = tools.first_view(request.selection.as_ref());
+        self.ask(word_message(&file, &selection, &request.text));
         self.exchange(
             config,
             key,
@@ -246,11 +250,11 @@ impl Session {
         cancel: &AtomicBool,
     ) -> Result<SessionSummary, Error> {
         let mut tools = SlideTools::new(pres, suggestions, &self.author);
-        self.messages.push(Message::user(slides_request_message(
-            &tools.outline(),
+        self.ask(slides_message(
+            &tools.first_view(request.slide),
             &tools.place_json(request.slide, &request.shapes),
             &request.text,
-        )));
+        ));
         self.exchange(
             config,
             key,
@@ -273,11 +277,11 @@ impl Session {
         cancel: &AtomicBool,
     ) -> Result<SessionSummary, Error> {
         let mut tools = PdfTools::new(source);
-        self.messages.push(Message::user(pdf_request_message(
-            &tools.outline(),
+        self.ask(pdf_message(
+            &tools.first_view(request.page),
             &place_json(request),
             &request.text,
-        )));
+        ));
         self.exchange(
             config,
             key,
@@ -286,6 +290,29 @@ impl Session {
             on_event,
             cancel,
         )
+    }
+
+    /// Adds the message of a new request. What earlier ones showed and read
+    /// of the file is dropped: it may have changed since, and it would be
+    /// paid for again in every round.
+    fn ask(&mut self, message: String) {
+        for m in &mut self.messages {
+            let Some(content) = &mut m.content else {
+                continue;
+            };
+            match m.role {
+                Role::User => {
+                    if let Some(shorter) = without_file(content) {
+                        *content = shorter;
+                    }
+                }
+                Role::Tool if content.len() > MAX_OLD_RESULT => {
+                    *content = "Left out: this was read for an earlier request, and the file may have changed since. Read it again if you need it.".into();
+                }
+                _ => {}
+            }
+        }
+        self.messages.push(Message::user(message));
     }
 
     /// Sends the conversation and runs tools until the model answers.
@@ -307,6 +334,11 @@ impl Session {
             let event = match event {
                 ed_ai_client::Event::Text(text) => SessionEvent::Text(text),
                 ed_ai_client::Event::Usage(usage) => SessionEvent::Usage(usage),
+                ed_ai_client::Event::Thinking(text) => SessionEvent::Thinking(text),
+                ed_ai_client::Event::Retrying(retry) => SessionEvent::Retrying(retry),
+                ed_ai_client::Event::LowCredit { max_tokens } => {
+                    SessionEvent::LowCredit { max_tokens }
+                }
             };
             (events.borrow_mut())(event);
         };
@@ -323,6 +355,7 @@ impl Session {
             text: summary.text,
             usage: summary.usage,
             tool_rounds: summary.tool_rounds,
+            cut_off: summary.cut_off,
             proposed: tools.made().to_vec(),
         })
     }

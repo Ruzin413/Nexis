@@ -787,8 +787,7 @@ fn picture_doc() -> (Doc, BlockId, BlockId, BlockId) {
             // One inch by half an inch.
             width: 914_400,
             height: 457_200,
-            description: String::new(),
-            origin: None,
+            ..Default::default()
         }),
         CharFormat::default(),
     );

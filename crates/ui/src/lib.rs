@@ -6,17 +6,21 @@ pub mod chat;
 mod controls;
 pub mod home;
 pub mod icons;
+mod markdown;
 pub mod prompt;
 pub mod settings;
 pub mod shell;
 pub mod theme;
 
 pub use actions::{
-    BorderChoice, CellVAlign, EditState, FormatCommand, FormatState, MergeChoice, NewShape,
-    ParaAlign, SheetCommand, SheetFormat, SlideCommand, SlideState, StyleName, WordCommand,
+    BorderChoice, CellVAlign, ChartChoice, EditState, FormatCommand, FormatState, MergeChoice,
+    NewShape, ParaAlign, RuleChoice, SheetCommand, SheetFormat, SlideCommand, SlideState,
+    StyleName, WordCommand, WordState,
 };
 pub use icons::Icons;
-pub use shell::{FileCommand, Kind, PdfCommand, PdfFit, PdfSide, PdfState, Shell, ShellEvent};
+pub use shell::{
+    FileCommand, Kind, Password, PdfCommand, PdfFit, PdfSide, PdfState, Shell, ShellEvent,
+};
 
 /// Call once at startup, with `Icons` installed as the asset source.
 pub fn init(cx: &mut gpui::App) {

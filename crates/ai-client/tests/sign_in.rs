@@ -48,7 +48,7 @@ fn the_code_is_exchanged_for_a_key() {
     // Another page's guess does not end the login.
     assert!(browse(port, "/callback?code=stolen&state=guess").starts_with("HTTP/1.1 404"));
     let page = browse(port, &format!("/callback?code=one-time&state={state}"));
-    assert!(page.starts_with("HTTP/1.1 200 OK") && page.contains("signed in"));
+    assert!(page.starts_with("HTTP/1.1 200 OK") && page.contains("go back to Nexis"));
     assert!(!page.contains("one-time"));
     let key = waiting.join().unwrap().expect("a key");
     assert!(!key.is_empty());

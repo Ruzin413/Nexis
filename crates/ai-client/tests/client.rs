@@ -126,7 +126,7 @@ fn two_round_tool_conversation() {
         .iter()
         .filter_map(|event| match event {
             Event::Text(text) => Some(text.clone()),
-            Event::Usage(_) => None,
+            _ => None,
         })
         .collect();
     assert_eq!(
@@ -137,7 +137,7 @@ fn two_round_tool_conversation() {
         .iter()
         .filter_map(|event| match event {
             Event::Usage(usage) => Some(*usage),
-            Event::Text(_) => None,
+            _ => None,
         })
         .collect();
     assert_eq!(usage_events.len(), 2);
@@ -221,7 +221,7 @@ fn split_chunks_inside_utf8_with_comments() {
         .iter()
         .filter_map(|event| match event {
             Event::Text(piece) => Some(piece.as_str()),
-            Event::Usage(_) => None,
+            _ => None,
         })
         .collect();
     assert_eq!(combined, text);
@@ -794,19 +794,19 @@ fn quiet_run(
 
 #[test]
 fn cancel_while_waiting_for_the_network() {
-    // The server accepts the request and then says nothing for a long time.
-    let server = FakeServer::start(1, move |_index, _request, _stream| {
-        thread::sleep(std::time::Duration::from_secs(3));
-    });
+    // The server accepts the request, then says nothing for a long time. The
+    // cancel comes once the request is there: before, none would be sent.
     let cancel = Arc::new(AtomicBool::new(false));
     let setter = Arc::clone(&cancel);
-    thread::spawn(move || {
+    let (tell, cancelled_at) = std::sync::mpsc::channel();
+    let server = FakeServer::start(1, move |_index, _request, _stream| {
         thread::sleep(std::time::Duration::from_millis(200));
+        let _ = tell.send(std::time::Instant::now());
         setter.store(true, Ordering::SeqCst);
+        thread::sleep(std::time::Duration::from_secs(3));
     });
-    let started = std::time::Instant::now();
     let (result, messages) = quiet_run(&config_for(&server), &cancel);
-    let elapsed = started.elapsed();
+    let elapsed = cancelled_at.recv().unwrap().elapsed();
     assert_eq!(result.unwrap_err(), Error::Cancelled);
     assert!(
         elapsed < std::time::Duration::from_secs(1),

@@ -1,0 +1,54 @@
+# What real Excel made of formulas about the table Sales (B3:G8) of tables.rs:
+# cell, typed, shown, value, text in the file.
+J1	=SUM(Sales[Qty])	=SUM(Sales[Qty])	n:10	SUM(Sales[Qty])
+J2	=SUM(Sales)	=SUM(Sales)	n:11110	SUM(Sales[])
+J3	=SUM(Sales[])	=SUM(Sales)	n:11110	SUM(Sales[])
+J4	=Sales[@Qty]	=Sales[@Qty]	n:1	Sales[[#This Row],[Qty]]
+J5	=Sales[@[Unit Price]]	=Sales[@[Unit Price]]	n:20	Sales[[#This Row],[Unit Price]]
+J6	=Sales[[#This Row],[Qty]]	=Sales[@Qty]	n:3	Sales[[#This Row],[Qty]]
+J7	=SUM(Sales[@])	=SUM(Sales[@])	n:4444	SUM(Sales[#This Row])
+J8	=Sales[@Qty]	=Sales[@Qty]	#VALUE!	Sales[[#This Row],[Qty]]
+J9	=Sales[[#Totals],[Qty]]	=Sales[[#Totals],[Qty]]	n:10	Sales[[#Totals],[Qty]]
+J10	=Sales[[#Headers],[Unit Price]]	=Sales[[#Headers],[Unit Price]]	s:Unit Price	Sales[[#Headers],[Unit Price]]
+J11	=COUNTA(Sales[#Headers])	=COUNTA(Sales[#Headers])	n:6	COUNTA(Sales[#Headers])
+J12	=COUNTA(Sales[#All])	=COUNTA(Sales[#All])	n:29	COUNTA(Sales[#All])
+J13	=COUNTA(Sales[[#All],[Qty]])	=COUNTA(Sales[[#All],[Qty]])	n:6	COUNTA(Sales[[#All],[Qty]])
+J14	=COUNTA(Sales[[#Headers],[#Data]])	=COUNTA(Sales[[#Headers],[#Data]])	n:26	COUNTA(Sales[[#Headers],[#Data]])
+J15	=COUNTA(Sales[[#Data],[#Totals],[Qty]:[Unit Price]])	=COUNTA(Sales[[#Data],[#Totals],[Qty]:[Unit Price]])	n:10	COUNTA(Sales[[#Data],[#Totals],[Qty]:[Unit Price]])
+J16	=SUM(Sales[[Qty]:[Unit Price]])	=SUM(Sales[[Qty]:[Unit Price]])	n:110	SUM(Sales[[Qty]:[Unit Price]])
+J17	=SUM(Sales[Unit Price])	=SUM(Sales[Unit Price])	n:100	SUM(Sales[Unit Price])
+J18	=SUM(Sales[A'[b']'#''@c])	REJECTED		
+J19	=SUM(Sales[A'[b']'#'''@c])	=SUM(Sales[A'[b']'#'''@c])	n:1000	SUM(Sales[A'[b']'#''@c])
+J20	=SUM(Sales[रकम])	=SUM(Sales[रकम])	n:10000	SUM(Sales[रकम])
+J21	=SUM(sales[qty])	=SUM(Sales[Qty])	n:10	SUM(Sales[Qty])
+J22	=SUM(Sales[Missing])	REJECTED		
+J23	=SUM(Nope[Qty])	REJECTED		
+J24	=Sales[[#Headers],[#Totals]]	REJECTED		
+J25	=SUM(Sales[[#Data],[Qty]])	=SUM(Sales[[#Data],[Qty]])	n:10	SUM(Sales[[#Data],[Qty]])
+J26	=SUM(Sales[ [#Data] , [Qty] ])	=SUM(Sales[ [#Data], [Qty] ])	n:10	SUM(Sales[ [#Data], [Qty] ])
+J27	=COUNTA(Sales[[#Totals],[Qty]:[Unit Price]])	=COUNTA(Sales[[#Totals],[Qty]:[Unit Price]])	n:2	COUNTA(Sales[[#Totals],[Qty]:[Unit Price]])
+J28	=SUM(Sales[[Unit Price]:[Qty]])	=SUM(Sales[[Unit Price]:[Qty]])	n:110	SUM(Sales[[Unit Price]:[Qty]])
+J29	=Sales[#Totals]	=Sales[#Totals]	s:Total	Sales[#Totals]
+J30	=SUM(Sheet1!Sales[Qty])	=SUM(Sales[Qty])	n:10	SUM(Sales[Qty])
+J31	=SUM(Sales[Qty]:Sales[Unit Price])	=SUM(Sales[Qty]:Sales[Unit Price])	n:110	SUM(Sales[Qty]:Sales[Unit Price])
+J32	=SUM(Sales[Qty],1)	=SUM(Sales[Qty],1)	n:11	SUM(Sales[Qty],1)
+J33	=SUM(Sales[[#Headers],[#Data],[#Totals]])	REJECTED		
+J34	=@Sales[Qty]	=@Sales[Qty]	#VALUE!	Sales[Qty]
+L4	=@Sales[Qty]	=@Sales[Qty]	n:1	Sales[Qty]
+L5	=Sales[Qty]	=Sales[Qty]	n:1	Sales[Qty]
+G4	=[@Qty]*[@[Unit Price]]	=[@Qty]*[@[Unit Price]]	n:10	Sales[[#This Row],[Qty]]*Sales[[#This Row],[Unit Price]]
+G5	=Sales[@Qty]*Sales[@[Unit Price]]	=[@Qty]*[@[Unit Price]]	n:40	Sales[[#This Row],[Qty]]*Sales[[#This Row],[Unit Price]]
+G6	=SUM([Qty])	=SUM([Qty])	n:10	SUM(Sales[Qty])
+G7	=SUM(Sales[Qty])+[@Qty]	=SUM([Qty])+[@Qty]	n:14	SUM(Sales[Qty])+Sales[[#This Row],[Qty]]
+K4	=[@Qty]	REJECTED		
+K1	=SUM(Sales[@Qty])	=SUM(Sales[@Qty])	#VALUE!	SUM(Sales[[#This Row],[Qty]])
+K5	=SUM(Sales[@[Qty]:[Unit Price]])	=SUM(Sales[@[Qty]:[Unit Price]])	n:22	SUM(Sales[[#This Row],[Qty]:[Unit Price]])
+K6	=SUM(Sales[[#This Row],[Qty]:[Unit Price]])	=SUM(Sales[@[Qty]:[Unit Price]])	n:33	SUM(Sales[[#This Row],[Qty]:[Unit Price]])
+K7	=SUM(Sales[[#This Row],[#Totals],[Qty]])	REJECTED		
+K9	=INDEX(Sales[Item],MATCH(3,Sales[Qty],0))	=INDEX(Sales[Item],MATCH(3,Sales[Qty],0))	s:i3	INDEX(Sales[Item],MATCH(3,Sales[Qty],0))
+K10	=SUBTOTAL(109,Sales[Qty])	=SUBTOTAL(109,Sales[Qty])	n:10	SUBTOTAL(109,Sales[Qty])
+K11	=SUM(Sales[@A'[b']'#'''@c])	REJECTED		
+K12	=INDIRECT("Sales[[#Totals],[Qty]]")	=INDIRECT("Sales[[#Totals],[Qty]]")	n:10	INDIRECT("Sales[[#Totals],[Qty]]")
+K13	=SUM(INDIRECT("Sales[Qty]"))	=SUM(INDIRECT("Sales[Qty]"))	n:10	SUM(INDIRECT("Sales[Qty]"))
+K14	=ROWS(Sales)	=ROWS(Sales)	n:4	ROWS(Sales[])
+K15	=SUM(Sales[#Data])	=SUM(Sales[#Data])	n:11184	SUM(Sales[#Data])

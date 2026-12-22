@@ -182,8 +182,10 @@ fn a_glyph_keeps_a_quarter_of_a_pixel() {
         flip_v: false,
         items: vec![glyphs],
     };
+    // From 0.8 to 2.8.
     let rows = reds(&drawn_in(&[turned], area(5, 4)));
-    assert_eq!(rows[1][2], 255 - (255.0f32 * 0.2 + 0.5) as u8 - 153);
+    let middle: Vec<u8> = rows.iter().map(|row| row[2]).collect();
+    assert_eq!(middle, [204, 0, 51, 255]);
 }
 
 #[test]

@@ -215,11 +215,6 @@ fn decode(format: ImageFormat, bytes: Vec<u8>) -> Option<Arc<RenderImage>> {
 }
 
 impl Picture {
-    /// Reads an encoded picture.
-    pub fn decode(format: ImageFormat, bytes: Vec<u8>) -> Option<Picture> {
-        Self::from_image(&*decode(format, bytes)?)
-    }
-
     pub fn from_image(image: &RenderImage) -> Option<Picture> {
         let size = image.size(0);
         let (bgra, _) = image.as_bytes(0)?.as_chunks::<4>();
@@ -366,10 +361,11 @@ fn upright(rect: Rect, map: &Affine) -> Option<Rect> {
 
 /// The whole pixels an upright box is drawn on: at least one each way.
 fn snapped(r: Rect) -> Area {
-    let side = |from: f32, size: f32| {
+    let side = |from: f32, size: f32, across: f32| {
         let (from, size) = (from.clamp(-1e7, 1e7), size.clamp(0.0, 2e7));
-        if size < 1.5 {
-            // A thin line keeps its width wherever it lies.
+        // Cells that meet must share an edge; a rule keeps its width wherever
+        // it lies.
+        if size < 1.0 || size < 1.5 && across > size * 8.0 {
             return ((from + size / 2.0 - 0.5).round() as i32, 1);
         }
         let start = from.round() as i32;
@@ -378,7 +374,7 @@ fn snapped(r: Rect) -> Area {
             ((from + size).round() as i32 - start).max(1) as usize,
         )
     };
-    let ((left, width), (top, height)) = (side(r.x, r.w), side(r.y, r.h));
+    let ((left, width), (top, height)) = (side(r.x, r.w, r.h), side(r.y, r.h, r.w));
     Area {
         left,
         top,

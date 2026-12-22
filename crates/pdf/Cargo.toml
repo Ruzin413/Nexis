@@ -11,4 +11,6 @@ skrifa.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
+ed-pdf-read.workspace = true
+ed-text.workspace = true
 proptest.workspace = true

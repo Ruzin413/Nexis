@@ -13,10 +13,14 @@ use proptest::prelude::*;
 
 use crate::{blank, open, save_new};
 
+mod drawing;
+mod forms;
 mod headers;
+mod lists;
 mod refs;
 mod review;
 mod sections;
+mod styles;
 mod tables;
 
 const REL: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/";
@@ -213,6 +217,9 @@ fn kinds(p: &Paragraph) -> Vec<String> {
         .iter()
         .map(|o| match o {
             Inline::Image(_) => "image".to_string(),
+            Inline::Shape(_) => "shape".to_string(),
+            Inline::Control(_) => "control".to_string(),
+            Inline::Watermark(_) => "watermark".to_string(),
             Inline::Opaque(o) => o.kind.clone(),
         })
         .collect()
@@ -484,7 +491,16 @@ fn markup_before_a_deleted_block_survives() {
     assert!(!xml.contains(r#"w:name="cell""#));
     assert!(!xml.contains(">first<"));
     let (again, _) = open(&saved).unwrap();
-    assert_eq!(texts(&again), texts(&doc));
+    // The bookmark is now at the start of the paragraph that follows.
+    let shown = |d: &Doc| {
+        texts(d)
+            .iter()
+            .map(|t| t.replace(OBJECT, ""))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(shown(&again), shown(&doc));
+    let lists = again.bookmark("lists").unwrap();
+    assert_eq!(lists.start.block, find(&again, "nested"));
 }
 
 #[test]
@@ -714,7 +730,7 @@ fn new_document() -> Doc {
             width: 914_400,
             height: 914_400,
             description: "a dot".into(),
-            origin: None,
+            ..Image::default()
         }),
         CharFormat::default(),
     );
@@ -1277,6 +1293,21 @@ fn write_samples_for_external_check() {
     review::write_samples(dir);
     sections::write_samples(dir);
     tables::write_samples(dir);
+    let shapes = [
+        ("shapes-new.docx", save_new(&drawing::made_here()).unwrap()),
+        (
+            "shapes-chart.docx",
+            save_new(&drawing::with_chart()).unwrap(),
+        ),
+        ("shapes-edited.docx", drawing::edited()),
+        ("styles.docx", styles::made_here()),
+        ("forms.docx", save_new(&forms::made_here()).unwrap()),
+        ("forms-edited.docx", forms::edited()),
+        ("lists.docx", save_new(&lists::made_here()).unwrap()),
+    ];
+    for (name, bytes) in shapes {
+        std::fs::write(dir.join(name), bytes).unwrap();
+    }
     std::fs::write(dir.join("headers.docx"), headers::made()).unwrap();
     std::fs::write(dir.join("headers-fixture.docx"), headers::fixture()).unwrap();
     std::fs::write(dir.join("headers-edited.docx"), headers::edited()).unwrap();

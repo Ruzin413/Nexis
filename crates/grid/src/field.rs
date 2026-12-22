@@ -13,8 +13,8 @@ use gpui::{
 
 use crate::edit::LineEdit;
 use crate::view::{
-    Backspace, Copy, Cut, Delete, End, Enter, Escape, Home, JumpLeft, JumpRight, MoveDown,
-    MoveLeft, MoveRight, MoveUp, Paste, SelectAll, SelectEnd, SelectHome, SelectJumpLeft,
+    Backspace, Copy, CtrlEnter, Cut, Delete, End, Enter, Escape, Home, JumpLeft, JumpRight,
+    MoveDown, MoveLeft, MoveRight, MoveUp, Paste, SelectAll, SelectEnd, SelectHome, SelectJumpLeft,
     SelectJumpRight, SelectLeft, SelectRight, ShiftEnter, ShiftTab, Tab, theme,
 };
 
@@ -70,7 +70,7 @@ pub(crate) fn bind_keys(cx: &mut App) {
         "home" Home, "end" End, "shift-home" SelectHome, "shift-end" SelectEnd,
         "backspace" Backspace, "shift-backspace" Backspace, "delete" Delete,
         "ctrl-a" SelectAll, "ctrl-c" Copy, "ctrl-x" Cut, "ctrl-v" Paste,
-        "enter" Enter, "shift-enter" ShiftEnter, "escape" Escape,
+        "enter" Enter, "shift-enter" ShiftEnter, "ctrl-enter" CtrlEnter, "escape" Escape,
         "tab" Tab, "shift-tab" ShiftTab,
     ];
 }
@@ -90,22 +90,29 @@ impl Field {
         }
     }
 
-    /// Several lines: Enter starts a new one.
-    pub fn lines(text: &str, placeholder: impl Into<SharedString>, cx: &mut Context<Self>) -> Self {
+    /// Several lines of text, wrapped. Enter starts a new one.
+    pub fn with_lines(
+        text: &str,
+        placeholder: impl Into<SharedString>,
+        cx: &mut Context<Self>,
+    ) -> Self {
         Field {
             line: LineEdit::with_lines(text),
-            ..Self::new("", placeholder, cx)
+            ..Field::new("", placeholder, cx)
         }
+    }
+
+    pub fn has_lines(&self) -> bool {
+        self.line.multi
+    }
+
+    pub fn move_to_end(&mut self, cx: &mut Context<Self>) {
+        self.line.move_to(self.line.text.len());
+        cx.notify();
     }
 
     pub fn text(&self) -> &str {
         &self.line.text
-    }
-
-    pub fn set_text(&mut self, text: &str, cx: &mut Context<Self>) {
-        let all = 0..self.line.text.len();
-        self.line.replace(all, text);
-        cx.notify();
     }
 
     pub fn select_all(&mut self, cx: &mut Context<Self>) {
@@ -347,7 +354,10 @@ impl Render for Field {
                 d.min_h(px(90.)).max_h(px(220.)).overflow_y_scroll()
             })
             .line_height(px(20.))
-            .text_size(px(13.));
+            .text_size(px(13.))
+            .when(self.line.multi, |d| {
+                d.min_h(px(86.)).max_h(px(300.)).overflow_y_scroll()
+            });
         let d = on![d,
             MoveLeft => edit(|l| l.left(false, false)),
             MoveRight => edit(|l| l.right(false, false)),
@@ -366,6 +376,9 @@ impl Render for Field {
             SelectEnd => |this: &mut Self, cx| this.line_edge(true, true, cx),
             Enter => |this: &mut Self, cx| this.enter(false, cx),
             ShiftEnter => |this: &mut Self, cx| this.enter(true, cx),
+            CtrlEnter => |_: &mut Self, cx: &mut Context<Self>| {
+                cx.emit(FieldEvent::Enter { shift: false })
+            },
             Escape => |_: &mut Self, cx: &mut Context<Self>| cx.emit(FieldEvent::Escape),
             Tab => |_: &mut Self, cx: &mut Context<Self>| cx.emit(FieldEvent::Tab { back: false }),
             ShiftTab => |_: &mut Self, cx: &mut Context<Self>| cx.emit(FieldEvent::Tab { back: true }),

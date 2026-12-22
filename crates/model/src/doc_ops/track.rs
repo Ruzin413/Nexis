@@ -520,7 +520,7 @@ impl Doc {
         };
         let revision = Arc::new(by.clone());
         // Notes and the like must not be there twice: they get no link.
-        let whole = |at: &usize| !matches!(p.text.object_at(*at), Some(Inline::Opaque(_)));
+        let whole = |at: &usize| matches!(p.text.object_at(*at), None | Some(Inline::Image(_)));
         let mut spans: Vec<Span> = Vec::new();
         let mut twice: Vec<(usize, RichText)> = Vec::new();
         for (at, len, f, marker) in pieces(&p.text, s.from, s.to) {

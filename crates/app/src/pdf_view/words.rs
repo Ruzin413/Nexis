@@ -85,6 +85,8 @@ impl Words {
         for line in reading_order(&pieces) {
             words.push_line(&line, &pieces, &source);
         }
+        let end = words.lines.last().map_or(0, |line| line.text.end);
+        words.text.truncate(end);
         words
     }
 
@@ -363,7 +365,7 @@ fn pieces(page: &PageText, place: &Placement, source: &mut String) -> Vec<Piece>
 
 /// Some files give the vowel sign i as it is drawn, before its consonants.
 /// Unicode has it after them.
-fn in_order(piece: &mut Piece, source: &mut String) {
+fn in_order(piece: &mut Piece, source: &mut str) {
     const SIGN_I: &str = "\u{093F}";
     let consonant = |text: &str| {
         let c = text.chars().next();

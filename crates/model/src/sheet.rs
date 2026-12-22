@@ -4,20 +4,31 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 mod drawing;
+pub(crate) mod looks;
 mod names;
 mod parts;
+mod pivots;
 mod rules;
+mod tables;
 
 pub use drawing::{Anchor, ChartPart, Corner, DrawingKind, EMU_PER_POINT, SheetDrawing};
+pub use looks::{TableLook, TableLooks, Theme, apply_tint, style_names};
 pub use names::{DefinedName, Spill, name_problem};
 pub use parts::{
-    CellRange, Compare, Condition, Criteria, Filter, Frozen, Lines, PartKind, Run, Runs, SheetPart,
-    usable_merges,
+    CellRange, Compare, Condition, Criteria, DateGroup, Filter, Frozen, Lines, PartKind, Run, Runs,
+    SheetPart, usable_merges,
+};
+pub use pivots::{
+    CacheColumn, LineKind, Pivot, PivotAxis, PivotCache, PivotField, PivotForm, PivotGroup,
+    PivotLayout, PivotLine, PivotSort, PivotValue, ShowAs, Summary,
 };
 pub use rules::{
     Allowed, Bounds, Comment, Look, Message, Relation, Rule, RuleKind, Severity, Stop, TextTest,
     Validation, cut_ranges, origin,
 };
+
+pub(crate) use tables::free_name;
+pub use tables::{DEFAULT_TABLE_STYLE, Table, TableColumn, Total, escaped, same_name};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct CellRef {
@@ -67,6 +78,9 @@ pub struct Style {
     pub underline: bool,
     pub strike: bool,
     pub h_align: HAlign,
+    /// Steps of about three digits between the text and the side it is
+    /// aligned to. Counts only with [`HAlign::Left`] and [`HAlign::Right`].
+    pub indent: u32,
     pub v_align: VAlign,
     /// Breaks text into lines that fit the cell.
     pub wrap: bool,
@@ -156,6 +170,9 @@ pub struct Sheet {
     pub comments: BTreeMap<CellRef, Comment>,
     /// The one in front last.
     pub drawings: Vec<SheetDrawing>,
+    /// Apart from each other.
+    pub tables: Vec<Table>,
+    pub pivots: Vec<Pivot>,
 }
 
 impl Sheet {
@@ -171,6 +188,8 @@ impl Sheet {
             PartKind::Validations => SheetPart::Validations(self.validations.clone()),
             PartKind::Comments => SheetPart::Comments(self.comments.clone()),
             PartKind::Drawings => SheetPart::Drawings(self.drawings.clone()),
+            PartKind::Tables => SheetPart::Tables(self.tables.clone()),
+            PartKind::Pivots => SheetPart::Pivots(self.pivots.clone()),
         }
     }
 
@@ -188,6 +207,8 @@ impl Sheet {
             SheetPart::Validations(v) => SheetPart::Validations(replace(&mut self.validations, v)),
             SheetPart::Comments(v) => SheetPart::Comments(replace(&mut self.comments, v)),
             SheetPart::Drawings(v) => SheetPart::Drawings(replace(&mut self.drawings, v)),
+            SheetPart::Tables(v) => SheetPart::Tables(replace(&mut self.tables, v)),
+            SheetPart::Pivots(v) => SheetPart::Pivots(replace(&mut self.pivots, v)),
         }
     }
 
@@ -216,4 +237,6 @@ pub struct Workbook {
     /// Dates count from 1904 instead of 1900.
     pub date1904: bool,
     pub names: Vec<DefinedName>,
+    /// What the styles of tables take their colours from.
+    pub theme: Theme,
 }

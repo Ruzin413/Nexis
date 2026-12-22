@@ -20,6 +20,47 @@ pub struct Message {
     pub tool_calls: Vec<ToolCall>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tool_call_id: Option<String>,
+    /// The model's thinking as the service sent it. [`crate::run`] sends it
+    /// back unchanged where the service asks for it, and nowhere else.
+    #[serde(flatten)]
+    pub thinking: Thinking,
+}
+
+/// Thinking that belongs to an assistant message, under the names services
+/// use for it.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Thinking {
+    /// OpenRouter's blocks, in the order they came.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reasoning_details: Vec<serde_json::Value>,
+    /// OpenRouter's plain text, for models that send no blocks.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning: Option<String>,
+    /// DeepSeek's name for the plain text, which others took over.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning_content: Option<String>,
+    /// The address of the service it came from.
+    #[serde(skip)]
+    pub from: String,
+}
+
+impl Thinking {
+    pub fn is_empty(&self) -> bool {
+        self.reasoning_details.is_empty()
+            && self.reasoning.is_none()
+            && self.reasoning_content.is_none()
+    }
+
+    /// Drops what a new request to `service` must not carry: thinking from
+    /// another service, and OpenRouter's, which belongs to one round of tool
+    /// calls. DeepSeek refuses a conversation without its own.
+    pub(crate) fn for_new_request(&mut self, service: &str) {
+        self.reasoning_details = Vec::new();
+        self.reasoning = None;
+        if self.from != service {
+            self.reasoning_content = None;
+        }
+    }
 }
 
 impl Message {
@@ -41,6 +82,7 @@ impl Message {
             content,
             tool_calls,
             tool_call_id: None,
+            thinking: Thinking::default(),
         }
     }
 
@@ -50,6 +92,7 @@ impl Message {
             content: Some(content.into()),
             tool_calls: Vec::new(),
             tool_call_id: Some(tool_call_id.into()),
+            thinking: Thinking::default(),
         }
     }
 
@@ -59,6 +102,7 @@ impl Message {
             content: Some(content.into()),
             tool_calls: Vec::new(),
             tool_call_id: None,
+            thinking: Thinking::default(),
         }
     }
 }

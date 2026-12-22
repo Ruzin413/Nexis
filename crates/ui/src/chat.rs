@@ -3,13 +3,18 @@
 //! The panel only shows what the app gives it ([`ChatState`],
 //! [`HistoryRow`]) and reports what the user does as [`ChatEvent`]s; the conversation itself lives in the app.
 
+use std::collections::HashSet;
+use std::rc::Rc;
+
 use gpui::{
-    App, ClickEvent, Context, Div, Entity, EventEmitter, FocusHandle, Focusable, FontWeight,
-    ScrollHandle, SharedString, Stateful, Window, div, prelude::*, px,
+    AnyElement, App, ClickEvent, Context, Div, Entity, EventEmitter, FocusHandle, Focusable,
+    FollowMode, FontWeight, List, ListAlignment, ListState, SharedString, Stateful, Window, div,
+    list, prelude::*, px,
 };
 
 use crate::controls::{icon_button, muted, small_button};
 use crate::icons::icon;
+use crate::markdown::{self, Block};
 use crate::prompt::{Prompt, Submitted};
 use crate::theme::{self, rgb};
 
@@ -17,13 +22,26 @@ use crate::theme::{self, rgb};
 #[derive(Clone, Debug, PartialEq)]
 pub enum Entry {
     User(SharedString),
+    /// An answer, in Markdown.
     Assistant(SharedString),
+    /// What the model thought before it went on, folded away.
+    Thinking {
+        text: SharedString,
+        secs: u64,
+        /// It still thinks.
+        now: bool,
+    },
     /// A quiet line: cost, a shortened document, "Stopped."
     Note(SharedString),
     Error(SharedString),
     /// The model refused a request that offered it tools: it cannot edit
     /// files. Offers to choose another model.
     Refused(SharedString),
+    /// The model runs only with services that may keep what is sent, which
+    /// is off. Offers to allow it.
+    NeedsSharing(SharedString),
+    /// The answer reached its length limit. Offers to go on.
+    CutOff(SharedString),
     Card(Card),
 }
 
@@ -114,6 +132,11 @@ pub enum ChatEvent {
     Send(String),
     Stop,
     Retry,
+    /// Go on with an answer that was cut off.
+    Continue,
+    /// Allow services that may keep or learn from what is sent, and send
+    /// the failed request again.
+    AllowSharing,
     NewChat,
     Close,
     /// Show the AI part of the settings.
@@ -149,7 +172,13 @@ pub struct Chat {
     /// The AI can suggest changes to this document.
     can_edit: bool,
     suggestions: [&'static str; 3],
-    scroll: ScrollHandle,
+    /// The conversation as a list that lays out only what is on screen. Its
+    /// last item says what the running request does.
+    list: ListState,
+    /// The answers' blocks, by their place in the conversation.
+    read: Vec<Option<Rc<Vec<Block>>>>,
+    /// The thinking that is unfolded.
+    unfolded: HashSet<usize>,
 }
 
 impl EventEmitter<ChatEvent> for Chat {}
@@ -177,7 +206,13 @@ impl Chat {
             document: "".into(),
             can_edit: false,
             suggestions: [""; 3],
-            scroll: ScrollHandle::new(),
+            list: {
+                let list = ListState::new(1, ListAlignment::Top, px(300.));
+                list.set_follow_mode(FollowMode::Tail);
+                list
+            },
+            read: Vec::new(),
+            unfolded: HashSet::new(),
         }
     }
 
@@ -202,19 +237,48 @@ impl Chat {
         self.prompt.update(cx, |p, cx| p.set_text(text, cx));
     }
 
-    /// Follows new content when the conversation is scrolled to its end.
+    /// Shows `state`, following new content when the conversation is
+    /// scrolled to its end. Only what changed is read and laid out again.
     pub fn set_state(&mut self, state: ChatState, cx: &mut Context<Self>) {
-        if self.state != state {
-            let (offset, max) = (self.scroll.offset().y, self.scroll.max_offset().y);
-            let at_end = -offset >= max - px(48.);
-            let sent = state.entries.len() > self.state.entries.len()
-                && matches!(state.entries.last(), Some(Entry::User(_)));
-            if at_end || sent {
-                self.scroll.scroll_to_bottom();
-            }
-            self.state = state;
-            cx.notify();
+        if self.state == state {
+            return;
         }
+        let old = std::mem::replace(&mut self.state, state);
+        let (before, now) = (old.entries.len(), self.state.entries.len());
+        let last = now.saturating_sub(1);
+        // A shorter one is another conversation, or a request sent again.
+        self.unfolded.retain(|&i| i < now && before <= now);
+        self.read.resize(now, None);
+        for i in 0..now {
+            let same = old.entries.get(i) == Some(&self.state.entries[i]);
+            // An answer still arriving is read in another way.
+            let ended = i + 1 == before && old.running && !(i == last && self.state.running);
+            if same && !ended {
+                continue;
+            }
+            self.read[i] = match &self.state.entries[i] {
+                Entry::Assistant(text) => {
+                    let arriving = self.state.running && i == last;
+                    Some(Rc::new(markdown::parse(text, arriving)))
+                }
+                _ => None,
+            };
+            if i < before {
+                self.list.remeasure_items(i..i + 1);
+            }
+        }
+        match before.cmp(&now) {
+            std::cmp::Ordering::Less => self.list.splice(before..before, now - before),
+            std::cmp::Ordering::Greater => self.list.splice(now..before, 0),
+            std::cmp::Ordering::Equal => {}
+        }
+        // Buttons of the last entry and the line below it come and go.
+        self.list.remeasure_items(last..now + 1);
+        let sent = now > before && matches!(self.state.entries.last(), Some(Entry::User(_)));
+        if sent || now < before {
+            self.list.set_follow_mode(FollowMode::Tail);
+        }
+        cx.notify();
     }
 
     pub fn set_history(&mut self, rows: Vec<HistoryRow>, cx: &mut Context<Self>) {
@@ -299,7 +363,14 @@ impl Chat {
                     .bg(rgb(theme::SURFACE))
                     .child(text.clone()),
             ),
-            Entry::Assistant(text) => author("Nexis AI", "sparkles").child(text.clone()),
+            Entry::Assistant(text) => {
+                let answer = author("Nexis AI", "sparkles");
+                match self.read.get(index).and_then(Option::as_ref) {
+                    Some(blocks) => answer.child(markdown::draw(blocks, index)),
+                    None => answer.child(text.clone()),
+                }
+            }
+            Entry::Thinking { text, secs, now } => self.thinking(index, text, *secs, *now, cx),
             Entry::Note(text) => div()
                 .text_size(px(12.))
                 .text_color(rgb(theme::MUTED))
@@ -342,8 +413,98 @@ impl Chat {
                             .on_click(cx.listener(|this, _, _, cx| this.open_settings(cx))),
                     ),
                 ),
+            Entry::NeedsSharing(text) => {
+                let last = index + 1 == self.state.entries.len();
+                notice(text).when(last && !self.state.running, |d| {
+                    d.child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .gap_2()
+                            .child(
+                                small_button("allow-sharing", "Allow and try again", true)
+                                    .on_click(
+                                        cx.listener(|_, _, _, cx| cx.emit(ChatEvent::AllowSharing)),
+                                    ),
+                            )
+                            .child(
+                                small_button(("pick-model", index), "Choose another model", false)
+                                    .on_click(cx.listener(|this, _, _, cx| this.open_settings(cx))),
+                            ),
+                    )
+                })
+            }
+            Entry::CutOff(text) => {
+                let last = index + 1 == self.state.entries.len();
+                notice(text).when(last && !self.state.running, |d| {
+                    d.child(
+                        div().flex().child(
+                            small_button("continue", "Continue", true)
+                                .on_click(cx.listener(|_, _, _, cx| cx.emit(ChatEvent::Continue))),
+                        ),
+                    )
+                })
+            }
             Entry::Card(card) => self.card(card, cx),
         }
+    }
+
+    fn thinking(
+        &self,
+        index: usize,
+        text: &SharedString,
+        secs: u64,
+        now: bool,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let open = self.unfolded.contains(&index);
+        let title = if now {
+            format!("Thinking\u{2026} {secs} s")
+        } else {
+            format!("Thought for {secs} s")
+        };
+        div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .text_size(px(12.))
+            .text_color(rgb(theme::MUTED))
+            .child(
+                div()
+                    .id(("thinking", index))
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .cursor_pointer()
+                    .hover(|s| s.text_color(rgb(theme::TEXT)))
+                    .child(icon(
+                        if open {
+                            "chevron-down"
+                        } else {
+                            "chevron-right"
+                        },
+                        12.,
+                        theme::MUTED,
+                    ))
+                    .child(title)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if !this.unfolded.remove(&index) {
+                            this.unfolded.insert(index);
+                        }
+                        this.list.pause_following_tail();
+                        this.list.remeasure_items(index..index + 1);
+                        cx.notify();
+                    })),
+            )
+            .when(open, |d| {
+                d.child(
+                    div()
+                        .pl_2()
+                        .border_l_2()
+                        .border_color(rgb(theme::BORDER))
+                        .child(text.clone()),
+                )
+            })
     }
 
     fn card(&self, card: &Card, cx: &mut Context<Self>) -> Div {
@@ -473,11 +634,39 @@ impl Chat {
         )
     }
 
-    fn conversation(&self, cx: &mut Context<Self>) -> Stateful<Div> {
-        let state = &self.state;
+    fn empty(&self, cx: &mut Context<Self>) -> Stateful<Div> {
+        let offer = self.state.offer.clone().map(|offer| {
+            let id = offer.id;
+            div()
+                .id("chat-offer")
+                .flex()
+                .flex_col()
+                .gap_1()
+                .p_3()
+                .rounded_lg()
+                .border_1()
+                .border_color(rgb(theme::BORDER))
+                .bg(rgb(theme::SURFACE))
+                .cursor_pointer()
+                .hover(|s| s.border_color(rgb(theme::FOCUS)))
+                .on_click(cx.listener(move |_, _, _, cx| cx.emit(ChatEvent::OpenChat(id))))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(icon("history", 14., theme::FOCUS))
+                        .child("Continue your last chat about this file"),
+                )
+                .child(
+                    div()
+                        .text_size(px(12.))
+                        .text_color(rgb(theme::MUTED))
+                        .child(format!("{}  ·  {}", offer.title, offer.when)),
+                )
+        });
         div()
-            .id("messages")
-            .track_scroll(&self.scroll)
+            .id("no-messages")
             .flex_1()
             .min_h_0()
             .overflow_y_scroll()
@@ -486,60 +675,49 @@ impl Chat {
             .flex()
             .flex_col()
             .gap_4()
-            .when(state.entries.is_empty(), |d| {
-                d.children(state.offer.clone().map(|offer| {
-                    let id = offer.id;
-                    div()
-                        .id("chat-offer")
-                        .flex()
-                        .flex_col()
-                        .gap_1()
-                        .p_3()
-                        .rounded_lg()
-                        .border_1()
-                        .border_color(rgb(theme::BORDER))
-                        .bg(rgb(theme::SURFACE))
-                        .cursor_pointer()
-                        .hover(|s| s.border_color(rgb(theme::FOCUS)))
-                        .on_click(cx.listener(move |_, _, _, cx| cx.emit(ChatEvent::OpenChat(id))))
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap_2()
-                                .child(icon("history", 14., theme::FOCUS))
-                                .child("Continue your last chat about this file"),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(12.))
-                                .text_color(rgb(theme::MUTED))
-                                .child(format!("{}  ·  {}", offer.title, offer.when)),
-                        )
-                }))
-                .child(self.welcome(cx))
-            })
-            .children(
-                state
-                    .entries
-                    .iter()
-                    .enumerate()
-                    .map(|(i, e)| self.entry(i, e, cx))
-                    .collect::<Vec<_>>(),
+            .children(offer)
+            .child(self.welcome(cx))
+    }
+
+    fn conversation(&self, cx: &mut Context<Self>) -> List {
+        list(
+            self.list.clone(),
+            cx.processor(|this, i, _, cx| this.item(i, cx)),
+        )
+        .flex_1()
+        .min_h_0()
+        .py_3()
+    }
+
+    /// An entry, or below them what the running request does.
+    fn item(&mut self, i: usize, cx: &mut Context<Self>) -> AnyElement {
+        let space = div().px_4().pb_4();
+        if let Some(entry) = self.state.entries.get(i) {
+            return space.child(self.entry(i, entry, cx)).into_any_element();
+        }
+        // The thinking above says it already.
+        let thinks = matches!(
+            self.state.entries.last(),
+            Some(Entry::Thinking { now: true, .. })
+        );
+        if !self.state.running || (thinks && self.state.activity.is_none()) {
+            return div().into_any_element();
+        }
+        let activity = self.state.activity.clone().unwrap_or("Thinking".into());
+        space
+            .flex()
+            .items_center()
+            .gap_2()
+            .text_size(px(12.))
+            .text_color(rgb(theme::MUTED))
+            .child(icon("sparkles", 12., theme::FOCUS))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .child(format!("{activity}\u{2026}")),
             )
-            .when(state.running, |d| {
-                let activity = state.activity.clone().unwrap_or("Thinking".into());
-                d.child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .text_size(px(12.))
-                        .text_color(rgb(theme::MUTED))
-                        .child(icon("sparkles", 12., theme::FOCUS))
-                        .child(format!("{activity}\u{2026}")),
-                )
-            })
+            .into_any_element()
     }
 
     fn review_bar(&self, cx: &mut Context<Self>) -> Option<Div> {
@@ -793,6 +971,20 @@ impl Chat {
     }
 }
 
+/// A framed line about an answer, with room for buttons.
+fn notice(text: &SharedString) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .gap_2()
+        .p_2()
+        .rounded_md()
+        .border_1()
+        .border_color(rgb(theme::BORDER))
+        .bg(rgb(theme::SURFACE))
+        .child(text.clone())
+}
+
 fn author(name: &'static str, image: &str) -> Div {
     div().flex().flex_col().gap_1().child(
         div()
@@ -867,7 +1059,13 @@ impl Render for Chat {
             );
         match self.mode {
             Mode::Chat => panel
-                .child(self.conversation(cx))
+                .map(|d| {
+                    if self.state.entries.is_empty() && !self.state.running {
+                        d.child(self.empty(cx))
+                    } else {
+                        d.child(self.conversation(cx))
+                    }
+                })
                 .children(self.review_bar(cx))
                 .child(self.composer(window, cx)),
             Mode::History => panel.child(self.history_view(cx)),

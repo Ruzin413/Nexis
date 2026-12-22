@@ -1,8 +1,9 @@
 //! The standard security handler (PDF 32000-1, 7.6, and PDF 2.0): files that
 //! need a password, or that only ask readers to forbid something.
 
+use ed_pdf::crypt::{Aes, md5, password_hash, rc4};
+
 use crate::Error;
-use crate::crypt::{Aes, md5, rc4, sha256, sha384, sha512};
 use crate::object::{Dict, Object, Source, Stream};
 
 const PADDING: [u8; 32] = *b"\x28\xBF\x4E\x5E\x4E\x75\x8A\x41\x64\x00\x4E\x56\xFF\xFA\x01\x08\
@@ -95,36 +96,6 @@ impl Check<'_> {
     }
 }
 
-/// The hash of revisions 5 and 6 (algorithm 2.B).
-fn strong_hash(revision: i64, password: &[u8], salt: &[u8], user: &[u8]) -> Vec<u8> {
-    let mut hash = sha256(&[password, salt, user].concat());
-    if revision < 6 {
-        return hash;
-    }
-    let mut round = 0;
-    loop {
-        round += 1;
-        let block = [password, &hash, user].concat().repeat(64);
-        let start = hash[16..32].try_into().unwrap_or_default();
-        let Some(aes) = Aes::new(&hash[..16]) else {
-            return hash;
-        };
-        let coded = aes.encrypt(start, &block);
-        // The first 16 bytes as one number, divided by 3.
-        let kind = coded[..16].iter().map(|v| u32::from(*v)).sum::<u32>() % 3;
-        hash = match kind {
-            0 => sha256(&coded),
-            1 => sha384(&coded),
-            _ => sha512(&coded),
-        };
-        let last = coded.last().copied().unwrap_or(0);
-        if round >= 64 && i32::from(last) <= round - 32 {
-            hash.truncate(32);
-            return hash;
-        }
-    }
-}
-
 impl Security {
     /// `dict` is the `/Encrypt` dictionary without references, `id` the first
     /// part of the file identifier.
@@ -211,8 +182,8 @@ impl Security {
                     (owner, user, string("OE"), true),
                 ] {
                     let (hash, salts) = stored.split_at(32);
-                    if strong_hash(revision, password, &salts[..8], more) == hash {
-                        let key = strong_hash(revision, password, &salts[8..], more);
+                    if password_hash(revision, password, &salts[..8], more) == hash {
+                        let key = password_hash(revision, password, &salts[8..], more);
                         let aes = Aes::new(&key).ok_or(DAMAGED)?;
                         let coded = coded.and_then(|v| v.get(..32)).ok_or(DAMAGED)?;
                         return Ok(made(aes.decrypt([0; 16], coded), is_owner));

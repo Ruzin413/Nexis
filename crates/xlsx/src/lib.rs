@@ -13,14 +13,17 @@
 
 mod arrays;
 mod drawings;
+mod formulas;
 mod links;
 mod notes;
 mod parts;
+mod pivots;
 mod refs;
 mod rules;
 mod sheet;
 mod strings;
 mod styles;
+mod tables;
 mod workbook;
 mod xml;
 
@@ -35,12 +38,16 @@ use ed_opc::{Package, Relationship, resolve_target};
 use thiserror::Error;
 
 use crate::arrays::Dynamic;
+use crate::formulas::Formulas;
 use crate::links::Links;
+use crate::pivots::{FileCache, FilePivot};
 use crate::strings::{SharedStrings, StringWriter};
 use crate::styles::{Palette, StyleWriter, Styles};
+use crate::tables::FileTable;
 
 pub(crate) const REL_BASE: &str =
     "http://schemas.openxmlformats.org/officeDocument/2006/relationships/";
+pub(crate) const MAIN_NS: &str = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
 const MAIN_CT: &str = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml";
 const SHEET_CT: &str = "application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml";
 const STYLES_CT: &str = "application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml";
@@ -95,6 +102,8 @@ struct OriginalSheet {
     /// the model shows as an empty sheet and is never rewritten.
     part: Option<String>,
     filter: Option<CellRange>,
+    tables: Vec<FileTable>,
+    pivots: Vec<FilePivot>,
 }
 
 /// The file a workbook was read from, kept for saving.
@@ -110,6 +119,7 @@ pub struct XlsxFile {
     baseline_styles: Vec<Style>,
     date1904: bool,
     names: Vec<workbook::FileName>,
+    pivot_caches: Vec<FileCache>,
 }
 
 /// Reads a workbook.
@@ -165,6 +175,10 @@ pub fn open(bytes: &[u8]) -> Result<(Workbook, XlsxFile), Error> {
 
     let mut sheets = Vec::new();
     let mut model_sheets = Vec::new();
+    let mut sheet_tables = Vec::new();
+    let mut sheet_pivots = Vec::new();
+    let mut pivot_caches = Vec::new();
+    let format = |id| styles.format_code(id);
     for s in &info.sheets {
         let rel = rels
             .iter()
@@ -197,21 +211,36 @@ pub fn open(bytes: &[u8]) -> Result<(Workbook, XlsxFile), Error> {
             sheet.comments = notes::read(&package, name)?;
             sheet.drawings = drawings::read(&package, name)?;
         }
+        let list = part.as_deref().map(|name| tables::read(&package, name));
+        sheet_tables.push(list.transpose()?.unwrap_or_default());
+        let list = part
+            .as_deref()
+            .map(|name| pivots::read(&package, name, &mut pivot_caches, &format, info.date1904));
+        sheet_pivots.push(list.transpose()?.unwrap_or_default());
         let filter = sheet.filter.as_ref().map(|f| f.range);
         model_sheets.push(sheet);
         sheets.push(OriginalSheet {
             filter,
+            tables: Vec::new(),
+            pivots: Vec::new(),
             name: s.name.clone(),
             rel_id: s.rel_id.clone(),
             part,
         });
     }
-    let workbook = Workbook {
+    let mut workbook = Workbook {
         sheets: model_sheets,
         styles: baseline_styles.clone(),
         date1904: info.date1904,
         names: workbook::model_names(&info.names, info.sheets.len()),
+        theme: styles.palette.model_theme(),
     };
+    tables::place(&mut workbook, &mut sheet_tables);
+    pivots::place(&mut workbook, &mut sheet_pivots, &mut pivot_caches);
+    let parts = sheet_tables.into_iter().zip(sheet_pivots);
+    for (sheet, (tables, pivots)) in sheets.iter_mut().zip(parts) {
+        (sheet.tables, sheet.pivots) = (tables, pivots);
+    }
     workbook.check_limits()?;
     let file = XlsxFile {
         package,
@@ -224,6 +253,7 @@ pub fn open(bytes: &[u8]) -> Result<(Workbook, XlsxFile), Error> {
         baseline_styles,
         date1904: info.date1904,
         names: info.names,
+        pivot_caches,
     };
     Ok((workbook, file))
 }
@@ -270,6 +300,7 @@ impl XlsxFile {
             styles_part: Some("/xl/styles.xml".into()),
             date1904: false,
             names: Vec::new(),
+            pivot_caches: Vec::new(),
         })
     }
 
@@ -350,6 +381,7 @@ impl XlsxFile {
         let mut styles = StyleWriter::new(&self.styles, &self.baseline_styles, &workbook.styles)?;
         let mut strings = StringWriter::new(&self.strings);
         let mut links = Links::default();
+        let formulas = Formulas::new(workbook);
         let metadata = links::linked(&package, &self.workbook_part, "/sheetMetadata")?.map(|m| m.1);
         let mut dynamic = {
             let bytes = metadata.as_deref().and_then(|m| package.part(m));
@@ -359,6 +391,7 @@ impl XlsxFile {
         let wb_part = self.workbook_part.clone();
         let wb_dir = wb_part.rsplit_once('/').map_or("", |(d, _)| d).to_string();
         let mut entries = Vec::new();
+        let mut with_pivots: Vec<pivots::SheetPivots<'_>> = Vec::new();
         let mut next_sheet = 1;
 
         for (i, model) in workbook.sheets.iter().enumerate() {
@@ -368,6 +401,10 @@ impl XlsxFile {
                     links.elements.clear();
                     notes::write(&mut package, part, &model.comments, o + 1, &mut links)?;
                     drawings::write(&mut package, part, &model.drawings, &mut links)?;
+                    with_pivots.push((part.clone(), &self.sheets[o].pivots, &model.pivots));
+                    let old = &self.sheets[o].tables;
+                    let spelled = formulas.sheet(i);
+                    tables::write(&mut package, part, old, &model.tables, spelled, &mut links)?;
                     let bytes = package.part(part).ok_or(Error::Missing("worksheet part"))?;
                     let text = xml::utf8(bytes, part)?;
                     let ctx = self.context(part);
@@ -376,6 +413,7 @@ impl XlsxFile {
                         &ctx,
                         model,
                         &links,
+                        formulas.sheet(i),
                         &mut styles,
                         &mut strings,
                         &mut dynamic,
@@ -403,6 +441,9 @@ impl XlsxFile {
             links.elements.clear();
             notes::write(&mut package, &name, &model.comments, block, &mut links)?;
             drawings::write(&mut package, &name, &model.drawings, &mut links)?;
+            let spelled = formulas.sheet(i);
+            tables::write(&mut package, &name, &[], &model.tables, spelled, &mut links)?;
+            with_pivots.push((name.clone(), &[], &model.pivots));
             let ctx = self.context(&name);
             let template = sheet::TEMPLATE;
             if let Some(p) = sheet::patch(
@@ -410,6 +451,7 @@ impl XlsxFile {
                 &ctx,
                 model,
                 &links,
+                formulas.sheet(i),
                 &mut styles,
                 &mut strings,
                 &mut dynamic,
@@ -434,6 +476,14 @@ impl XlsxFile {
             });
         }
 
+        pivots::write(
+            &mut package,
+            &wb_part,
+            &self.pivot_caches,
+            &with_pivots,
+            &mut |code| styles.format_id(code),
+            workbook.date1904,
+        )?;
         if let Some(text) = dynamic.text.filter(|_| dynamic.used) {
             match &metadata {
                 Some(part) if package.part(part).is_some() => {
@@ -514,6 +564,7 @@ impl XlsxFile {
                 recalc,
                 date1904: date_changed.then_some(workbook.date1904),
                 names: &workbook.names,
+                formulas: &formulas,
                 file_names: &self.names,
                 filters,
             };

@@ -9,8 +9,9 @@ use crate::{Error, REL_BASE};
 /// What writing the parts of a sheet leaves to do elsewhere.
 #[derive(Debug, Default)]
 pub(crate) struct Links {
-    /// Elements of the worksheet that name its parts, to be replaced. An
-    /// empty text takes the element away.
+    /// Elements of the worksheet that name its parts, to be replaced: what
+    /// goes between `<` and `/>`, or the whole element. An empty text takes
+    /// it away.
     pub elements: Vec<(&'static str, String)>,
     /// Chart parts whose references are up to date.
     pub charts: Vec<String>,

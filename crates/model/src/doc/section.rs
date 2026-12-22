@@ -235,3 +235,101 @@ impl Doc {
         }
     }
 }
+
+/// The line of a page border.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
+pub enum BorderLine {
+    #[default]
+    Single,
+    Thick,
+    Double,
+    Triple,
+    Dotted,
+    Dashed,
+    DotDash,
+    DotDotDash,
+    Wave,
+    DoubleWave,
+    /// A thin line outside and a thick one inside.
+    ThinThick,
+    ThickThin,
+    /// One that the model does not know, such as a row of pictures. It is
+    /// kept in the file until its side is changed.
+    Other,
+}
+
+/// The border on one side of a page.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct PageBorder {
+    pub line: BorderLine,
+    /// In eighths of a point, 2 to 96.
+    pub width: u8,
+    /// Distance in points, at most 31, from the text or the page's edge.
+    pub space: u8,
+    /// 0xRRGGBB; `None` is the colour of text.
+    pub color: Option<u32>,
+    pub shadow: bool,
+}
+
+impl Default for PageBorder {
+    /// Word's plain box: half a point wide.
+    fn default() -> Self {
+        PageBorder {
+            line: BorderLine::Single,
+            width: 4,
+            space: 24,
+            color: None,
+            shadow: false,
+        }
+    }
+}
+
+/// Which pages of a section have its border.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
+pub enum BorderPages {
+    #[default]
+    All,
+    First,
+    AllButFirst,
+}
+
+/// The borders around the pages of a section.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
+pub struct PageBorders {
+    pub top: Option<PageBorder>,
+    pub left: Option<PageBorder>,
+    pub bottom: Option<PageBorder>,
+    pub right: Option<PageBorder>,
+    /// Distances count from the edge of the page, not from the text.
+    pub from_edge: bool,
+    pub pages: BorderPages,
+}
+
+impl PageBorders {
+    /// The same border on all sides, measured from the page's edge.
+    pub fn boxed(border: PageBorder) -> Self {
+        let side = Some(border);
+        PageBorders {
+            top: side,
+            left: side,
+            bottom: side,
+            right: side,
+            from_edge: true,
+            pages: BorderPages::All,
+        }
+    }
+
+    /// Top, left, bottom and right.
+    pub fn sides(&self) -> [Option<PageBorder>; 4] {
+        [self.top, self.left, self.bottom, self.right]
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.sides().iter().all(Option::is_none)
+    }
+
+    pub fn is_valid(&self) -> bool {
+        let good = |b: &PageBorder| (2..=96).contains(&b.width) && b.space <= 31;
+        self.sides().iter().flatten().all(good)
+    }
+}

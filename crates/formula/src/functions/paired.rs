@@ -1,13 +1,13 @@
 //! Statistics over pairs of numbers, FREQUENCY, and matrices.
 
 use super::{FnResult, num};
-use crate::array::{Array, View, common_size, for_each_position};
+use crate::array::{Array, MAX_ARRAY, View, common_size, for_each_position};
 use crate::ast::Expr;
 use crate::eval::{Eval, From};
 use crate::value::{ErrorKind, Value};
 
-/// Largest matrix MDETERM, MINVERSE and MMULT take, in rows or columns.
-const MAX_ORDER: u32 = 500;
+/// Largest matrix MDETERM and MINVERSE take, in rows and columns.
+const MAX_ORDER: usize = 500;
 
 /// Calls `f` with every pair of numbers at the same place in two ranges of
 /// the same size; pairs with anything else are left out.
@@ -210,10 +210,11 @@ pub fn frequency(ev: &Eval, args: &[Expr]) -> FnResult {
 fn matrix(ev: &Eval, e: &Expr) -> Result<Vec<Vec<f64>>, ErrorKind> {
     let v = View::new(ev, e)?;
     let (rows, cols) = v.size();
-    if rows > MAX_ORDER || cols > MAX_ORDER {
-        return Err(ErrorKind::Value);
+    let count = u64::from(rows) * u64::from(cols);
+    if count > MAX_ARRAY {
+        return Err(ErrorKind::Num);
     }
-    ev.charge(u64::from(rows) * u64::from(cols))?;
+    ev.charge(count)?;
     let cell = |r, c| match v.get(ev, r, c) {
         Value::Number(n) => Ok(n),
         Value::Error(k) => Err(k),
@@ -242,8 +243,11 @@ pub fn mmult(ev: &Eval, args: &[Expr]) -> FnResult {
     let product: Vec<Vec<f64>> = a
         .iter()
         .map(|row| {
-            let cell = |c: usize| row.iter().zip(&b).map(|(x, other)| x * other[c]).sum();
-            (0..cols).map(cell).collect()
+            let mut sums = vec![0.0; cols];
+            for (x, other) in row.iter().zip(&b) {
+                sums.iter_mut().zip(other).for_each(|(s, y)| *s += x * y);
+            }
+            sums
         })
         .collect();
     from_matrix(ev, &product)
@@ -292,7 +296,7 @@ fn eliminate(m: &mut [Vec<f64>], other: &mut [Vec<f64>]) -> f64 {
 
 fn square(ev: &Eval, e: &Expr) -> Result<Vec<Vec<f64>>, ErrorKind> {
     let m = matrix(ev, e)?;
-    if m.len() != m[0].len() {
+    if m.len() != m[0].len() || m.len() > MAX_ORDER {
         return Err(ErrorKind::Value);
     }
     ev.charge((m.len() * m.len() * m.len()) as u64)?;

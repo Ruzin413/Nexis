@@ -393,9 +393,20 @@ impl Provider {
         }
     }
 
-    /// One plain sentence on where document text goes.
+    /// One plain sentence on where document text goes, with
+    /// [`crate::Config::deny_data_collection`] on.
     pub fn privacy_sentence(&self) -> String {
-        if self.privacy_routing {
+        self.privacy_sentence_for(true)
+    }
+
+    /// The same, saying what `deny_data_collection` changes.
+    pub fn privacy_sentence_for(&self, deny_data_collection: bool) -> String {
+        if self.privacy_routing && !deny_data_collection {
+            format!(
+                "Document text is sent to {} and the chosen model's provider, which may keep it or learn from it.",
+                self.name
+            )
+        } else if self.privacy_routing {
             format!(
                 "Document text is sent to {} and the chosen model's provider; providers that may train on it are excluded.",
                 self.name
@@ -553,6 +564,8 @@ mod tests {
             assert_eq!(p.reports_cost, p.id == "openrouter", "{}", p.id);
             let sentence = p.privacy_sentence();
             assert_eq!(sentence.contains("excluded"), p.id == "openrouter");
+            let shared = p.privacy_sentence_for(false);
+            assert_eq!(shared.contains("may keep it"), p.id == "openrouter");
             assert_eq!(
                 sentence.contains("stays on this PC"),
                 p.id == "ollama" || p.id == "lmstudio"

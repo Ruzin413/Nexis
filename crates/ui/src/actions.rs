@@ -83,6 +83,177 @@ pub enum WordCommand {
     PageNumber,
     PageCount,
     PageBreak,
+    /// Opens the bar over the page that finds text.
+    Find,
+    Replace,
+    /// Opens the bar that edits the link at the caret.
+    Link,
+    /// Takes the format of the selection for the next text selected.
+    FormatPainter,
+    InsertTable {
+        rows: usize,
+        columns: usize,
+    },
+    Table(WordTable),
+    ToggleTracking,
+    /// The change at the caret or the changes in the selection.
+    Accept,
+    Reject,
+    AcceptAll,
+    RejectAll,
+    NextChange,
+    PreviousChange,
+    NewComment,
+    NextComment,
+    PreviousComment,
+    /// The comment the caret is in.
+    DeleteComment,
+    Footnote,
+    Endnote,
+    /// Puts a table of contents at the caret.
+    Contents,
+    /// Works out again what contents tables and references show.
+    UpdateFields,
+    /// Twips, upright; `whole` for the whole document instead of the
+    /// caret's section.
+    Paper {
+        size: (i32, i32),
+        whole: bool,
+    },
+    Landscape {
+        on: bool,
+        whole: bool,
+    },
+    /// Top, bottom, left and right in twips.
+    Margins {
+        sides: [i32; 4],
+        whole: bool,
+    },
+    Section(SectionBreak),
+    WordCount,
+    /// Percent.
+    Zoom(u16),
+}
+
+/// How the section after a break starts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SectionBreak {
+    NextPage,
+    Continuous,
+    EvenPage,
+    OddPage,
+}
+
+/// Commands of the Word ribbon's Table tab.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WordTable {
+    RowAbove,
+    RowBelow,
+    ColumnLeft,
+    ColumnRight,
+    DeleteRows,
+    DeleteColumns,
+    DeleteTable,
+    Merge,
+    /// One of each takes a merged cell apart.
+    Split {
+        columns: usize,
+        rows: usize,
+    },
+    /// 0xRRGGBB, or `None` for no fill.
+    Fill(Option<u32>),
+    VAlign(CellVAlign),
+    Lines(CellLines),
+    EvenColumns,
+    /// Place in [`TABLE_DESIGNS`].
+    Design(usize),
+    /// Place in [`TABLE_PARTS`].
+    Part(usize),
+    /// The first row again on every page.
+    RepeatHeader,
+}
+
+/// Which lines of the selected cells.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CellLines {
+    None,
+    All,
+    Outside,
+    Inside,
+    Top,
+    Bottom,
+    Left,
+    Right,
+}
+
+/// Designs of Word tables with the colours of their first row and bands,
+/// in the order of the editor's.
+pub const TABLE_DESIGNS: [(&str, u32, u32); 7] = [
+    ("Table Grid", 0xFFFFFF, 0xFFFFFF),
+    ("Grid Table Light", 0xF2F2F2, 0xFFFFFF),
+    ("Plain Table", 0xFFFFFF, 0xF2F2F2),
+    ("Dark header", 0x000000, 0xCCCCCC),
+    ("Blue header", 0x4472C4, 0xD9E2F3),
+    ("Orange header", 0xED7D31, 0xFBE4D5),
+    ("Green header", 0x70AD47, 0xE2EFD9),
+];
+/// Parts of a table that a design can set apart, in the editor's order.
+pub const TABLE_PARTS: [&str; 5] = [
+    "Header Row",
+    "Total Row",
+    "Banded Rows",
+    "First Column",
+    "Last Column",
+];
+
+/// The table the caret is in.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct WordTableState {
+    /// More than one cell is selected.
+    pub several: bool,
+    /// Which of [`TABLE_PARTS`] show.
+    pub parts: [bool; 5],
+    /// Place in [`TABLE_DESIGNS`].
+    pub design: Option<usize>,
+    pub repeats: bool,
+}
+
+/// What the Word ribbon shows as chosen beside [`FormatState`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WordState {
+    pub table: Option<WordTableState>,
+    pub can_insert_table: bool,
+    pub tracking: bool,
+    pub can_comment: bool,
+    /// The caret is in commented text.
+    pub in_comment: bool,
+    pub can_note: bool,
+    /// The format painter holds a format.
+    pub painting: bool,
+    /// Twips, upright.
+    pub paper: (i32, i32),
+    pub landscape: bool,
+    pub margins: [i32; 4],
+    /// Percent.
+    pub zoom: u16,
+}
+
+impl Default for WordState {
+    fn default() -> Self {
+        WordState {
+            table: None,
+            can_insert_table: true,
+            tracking: false,
+            can_comment: true,
+            in_comment: false,
+            can_note: true,
+            painting: false,
+            paper: (0, 0),
+            landscape: false,
+            margins: [0; 4],
+            zoom: 100,
+        }
+    }
 }
 
 /// Where text sits in the height of a cell.
@@ -150,6 +321,56 @@ pub enum SheetCommand {
     ReapplyFilter,
     Find,
     Replace,
+    /// Opens the dialog for a new conditional format.
+    NewRule(RuleChoice),
+    /// Colours the cells from the lowest to the highest value, 0xRRGGBB.
+    ColorScale(&'static [u32]),
+    /// 0xRRGGBB
+    DataBars(u32),
+    /// A set by its name in the file format.
+    IconSet(&'static str),
+    ManageRules,
+    ClearRules {
+        whole_sheet: bool,
+    },
+    /// Opens the list of defined names.
+    Names,
+    /// Makes a chart of the selected cells.
+    InsertChart(ChartChoice),
+    /// Opens the dialog that says what the selected cells take.
+    Validation,
+    /// Opens the note of the active cell, or a new one.
+    EditNote,
+    DeleteNotes,
+    NextNote {
+        back: bool,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ChartChoice {
+    Column,
+    Bar,
+    Line,
+    Pie,
+    Scatter,
+}
+
+/// What a new conditional format looks at.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RuleChoice {
+    Greater,
+    Less,
+    Between,
+    Equal,
+    Text,
+    Dates,
+    Duplicates,
+    Top,
+    Bottom,
+    AboveAverage,
+    BelowAverage,
+    Formula,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

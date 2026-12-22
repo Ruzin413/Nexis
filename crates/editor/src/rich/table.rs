@@ -10,8 +10,8 @@ use ed_render::{Color, Item as Paint, Point, Rect};
 use ed_text::Shaper;
 
 use super::core::{Core, Geom, OPAQUE_HEIGHT};
-use super::look::{self, Edge, Place, TableLook, VAlign};
-use super::notes::fit_with_notes;
+use super::look::{self, CellLook, Edge, Place, TableLook, VAlign};
+use super::notes::{NoteLines, fit_with_notes, hold};
 use super::paint::{Key, Layers, SELECTION};
 use super::para::Pages;
 use super::runs::{self, twips};
@@ -35,6 +35,8 @@ pub(crate) struct CellGeom {
     pub paras: Vec<(BlockId, f32)>,
     /// Blocks shown as boxes (nested tables, opaque blocks): top, height.
     pub boxes: Vec<(f32, f32, String)>,
+    /// Height of the content with its margins.
+    pub tall: f32,
 }
 
 #[derive(Clone, Debug)]
@@ -61,8 +63,8 @@ pub(crate) struct TableGeom {
     pub grid: Vec<f32>,
     /// Height of the rows repeated on every page.
     pub header: f32,
-    /// Height of the footnotes each row refers to; empty without any.
-    pub feet: Vec<f64>,
+    /// The footnotes each row refers to; empty without any.
+    pub feet: Vec<Vec<NoteLines>>,
 }
 
 impl TableGeom {
@@ -118,6 +120,35 @@ fn lowered(pages: Pages, by: f32) -> Pages {
         even_margins: pages.even_margins.map(lower),
         ..pages
     }
+}
+
+/// Height of row `r` from its own cells and the rule set for it.
+fn row_height(cells: &[CellGeom], r: usize, rule: Option<(f32, bool)>) -> f32 {
+    let own = cells.iter().filter(|c| c.owner == r && c.rows == 1);
+    let height = own.map(|c| c.tall).fold(8.0, f32::max);
+    match rule {
+        Some((h, true)) => h.max(1.0),
+        Some((h, false)) => height.max(h),
+        None => height,
+    }
+}
+
+/// Moves the content of a cell just filled to where it is aligned.
+fn align_cell(rows: &mut [RowGeom], r: usize, c: usize, align: VAlign) {
+    let cell = &rows[r].cells[c];
+    if align == VAlign::Top {
+        return;
+    }
+    let have: f32 = rows[r..r + cell.rows].iter().map(|r| r.height).sum();
+    let free = (have - cell.tall).max(0.0);
+    let down = if align == VAlign::Middle {
+        free / 2.0
+    } else {
+        free
+    };
+    let cell = &mut rows[r].cells[c];
+    cell.paras.iter_mut().for_each(|p| p.1 += down);
+    cell.boxes.iter_mut().for_each(|b| b.0 += down);
 }
 
 /// Column widths in pixels for a table in a column `width` wide.
@@ -183,10 +214,8 @@ impl<S: Shaper> Core<S> {
         // For every grid column the row its merged cell began in.
         let mut open: Vec<usize> = vec![usize::MAX; cols];
         let mut rows: Vec<RowGeom> = Vec::with_capacity(t.rows.len());
-        let mut heights: Vec<Vec<f32>> = Vec::with_capacity(t.rows.len());
         for (r, row) in t.rows.iter().enumerate() {
             let mut cells = Vec::with_capacity(row.cells.len());
-            let mut tall = Vec::with_capacity(row.cells.len());
             let mut reach = r;
             for ((c, start), cell_look) in
                 row.cells.iter().zip(look::columns(row)).zip(&look.cells[r])
@@ -212,6 +241,7 @@ impl<S: Shaper> Core<S> {
                     rows: 1,
                     paras: Vec::new(),
                     boxes: Vec::new(),
+                    tall: 0.0,
                 };
                 if owner != r {
                     if let Some(first) = rows[owner]
@@ -222,35 +252,9 @@ impl<S: Shaper> Core<S> {
                         first.rows = r + 1 - owner;
                     }
                     cells.push(cell);
-                    tall.push(0.0);
                     continue;
                 }
-                let pad = cell_look.pad;
-                let inner = (cell.w - pad[1] - pad[3]).max(4.0);
-                let under = &look.under[cell_look.under];
-                let mut y = pad[0];
-                for b in &c.blocks {
-                    if self.doc.paragraph(*b).is_some() {
-                        self.ensure_para(*b, inner, shown, Some(under));
-                        let l = self.layouts.get_mut(b).expect("laid out above");
-                        let h = if l.flowed_at.is_some_and(|f| f.1 == Pages::ENDLESS) {
-                            l.height
-                        } else {
-                            l.flow(0.0, &Pages::ENDLESS)
-                        };
-                        cell.paras.push((*b, y));
-                        y += h;
-                    } else {
-                        let label = match self.doc.block(*b) {
-                            Some(Block::Table(_)) => "table".to_string(),
-                            Some(Block::Opaque(o)) => runs::opaque_label(&o.kind, &o.text),
-                            _ => String::new(),
-                        };
-                        cell.boxes.push((y, OPAQUE_HEIGHT, label));
-                        y += OPAQUE_HEIGHT;
-                    }
-                }
-                tall.push(y + pad[2]);
+                self.fill_cell(&mut cell, &c.blocks, &look, cell_look, shown);
                 cells.push(cell);
             }
             rows.push(RowGeom {
@@ -260,23 +264,11 @@ impl<S: Shaper> Core<S> {
                 reach,
                 split: false,
             });
-            heights.push(tall);
         }
         // What a merged cell needs beyond its rows goes to its last row.
-        let mut extra = vec![0.0f32; rows.len()];
         for r in 0..rows.len() {
-            let mut height = extra[r].max(8.0);
-            for (c, h) in rows[r].cells.iter().zip(&heights[r]) {
-                if c.owner == r && c.rows == 1 {
-                    height = height.max(*h);
-                }
-            }
-            match look.rows[r].height {
-                Some((h, true)) => height = h.max(1.0),
-                Some((h, false)) => height = height.max(h),
-                None => {}
-            }
-            rows[r].height = height;
+            let mut extra = 0.0f32;
+            rows[r].height = row_height(&rows[r].cells, r, look.rows[r].height);
             // Every row above has its height by now, so this one knows what
             // is left for cells that end here.
             for k in 0..rows[r].cells.len() {
@@ -290,27 +282,17 @@ impl<S: Shaper> Core<S> {
                     continue;
                 }
                 let have: f32 = rows[owner..=r].iter().map(|r| r.height).sum();
-                extra[r] = extra[r].max(heights[owner][o] - have);
+                extra = extra.max(rows[owner].cells[o].tall - have);
             }
-            rows[r].height += extra[r].max(0.0);
+            rows[r].height += extra;
         }
         let mut places = HashMap::new();
         for r in 0..rows.len() {
             for c in 0..rows[r].cells.len() {
-                let cell = &rows[r].cells[c];
-                let have: f32 = rows[r..r + cell.rows].iter().map(|r| r.height).sum();
-                let free = (have - heights[r][c]).max(0.0);
-                let down = match look.cells[r][c].v_align {
-                    VAlign::Top => 0.0,
-                    VAlign::Middle => free / 2.0,
-                    VAlign::Bottom => free,
-                };
-                let cell = &mut rows[r].cells[c];
-                for (p, (b, y)) in cell.paras.iter_mut().enumerate() {
-                    *y += down;
+                align_cell(&mut rows, r, c, look.cells[r][c].v_align);
+                for (p, (b, _)) in rows[r].cells[c].paras.iter().enumerate() {
                     places.insert(*b, (r, c, p));
                 }
-                cell.boxes.iter_mut().for_each(|b| b.0 += down);
             }
         }
         let header = rows[..look.headers].iter().map(|r| r.height).sum();
@@ -327,9 +309,139 @@ impl<S: Shaper> Core<S> {
         self.items[i].width = width;
     }
 
-    /// Places the rows on pages and returns the table's height.
-    /// The height of the footnotes every row of a table refers to.
-    pub(crate) fn row_feet(&mut self, i: usize, column: f32) -> Vec<f64> {
+    /// Lays out the blocks of a cell below each other, from the row's top.
+    fn fill_cell(
+        &mut self,
+        cell: &mut CellGeom,
+        blocks: &[BlockId],
+        look: &TableLook,
+        cell_look: &CellLook,
+        shown: (usize, usize),
+    ) {
+        let pad = cell_look.pad;
+        let inner = (cell.w - pad[1] - pad[3]).max(4.0);
+        let under = &look.under[cell_look.under];
+        cell.paras.clear();
+        cell.boxes.clear();
+        let mut y = pad[0];
+        for b in blocks {
+            if self.doc.paragraph(*b).is_some() {
+                self.ensure_para(*b, inner, shown, Some(under));
+                let l = self.layouts.get_mut(b).expect("laid out above");
+                let h = if l.flowed_at.is_some_and(|f| f.1 == Pages::ENDLESS) {
+                    l.height
+                } else {
+                    l.flow(0.0, &Pages::ENDLESS)
+                };
+                cell.paras.push((*b, y));
+                y += h;
+            } else {
+                let label = match self.doc.block(*b) {
+                    Some(Block::Table(_)) => "table".to_string(),
+                    Some(Block::Opaque(o)) => runs::opaque_label(&o.kind, &o.text),
+                    _ => String::new(),
+                };
+                cell.boxes.push((y, OPAQUE_HEIGHT, label));
+                y += OPAQUE_HEIGHT;
+            }
+        }
+        cell.tall = y + pad[2];
+    }
+
+    /// Lays out again the rows of table item `i` that hold `edited`. When it
+    /// returns false the whole table must be laid out.
+    pub(crate) fn layout_rows_of(
+        &mut self,
+        i: usize,
+        edited: &[BlockId],
+        shown: (usize, usize),
+    ) -> bool {
+        let Some(Geom::Table(g)) = &self.items[i].geom else {
+            return false;
+        };
+        let rows = edited.iter().map(|b| g.places.get(b).map(|p| p.0));
+        let Some(mut rows) = rows.collect::<Option<Vec<usize>>>() else {
+            return false;
+        };
+        rows.sort_unstable();
+        rows.dedup();
+        self.layout_rows(i, rows, shown)
+    }
+
+    /// The same for the given rows, which are whole afterwards.
+    pub(crate) fn layout_rows(
+        &mut self,
+        i: usize,
+        rows: Vec<usize>,
+        shown: (usize, usize),
+    ) -> bool {
+        if rows.is_empty() {
+            return true;
+        }
+        let Some(Geom::Table(mut g)) = self.items[i].geom.take() else {
+            return false;
+        };
+        let id = self.items[i].id;
+        let mut moved = false;
+        for r in rows {
+            match self.layout_row(&mut g, id, r, shown) {
+                Some(m) => moved |= m,
+                None => return false,
+            }
+        }
+        if moved {
+            let headers = &g.rows[..g.look.headers];
+            g.header = headers.iter().map(|r| r.height).sum();
+            self.items[i].flowed_at = None;
+        }
+        self.items[i].geom = Some(Geom::Table(g));
+        true
+    }
+
+    /// Lays out row `r` again and says whether its height is another. `None`
+    /// when more than the row changes.
+    fn layout_row(
+        &mut self,
+        g: &mut TableGeom,
+        table: BlockId,
+        r: usize,
+        shown: (usize, usize),
+    ) -> Option<bool> {
+        let look = g.look.clone();
+        let mut merged = false;
+        let mut same = true;
+        for (c, cell) in g.rows[r].cells.iter_mut().enumerate() {
+            merged |= cell.rows > 1 || cell.owner != r;
+            if cell.owner != r {
+                continue;
+            }
+            let row = self.doc.table(table)?.rows.get(r)?;
+            let blocks = row.cells.get(c)?.blocks.clone();
+            let before: Vec<BlockId> = cell.paras.iter().map(|p| p.0).collect();
+            let tall = cell.tall;
+            self.fill_cell(cell, &blocks, &look, &look.cells[r][c], shown);
+            if !cell.paras.iter().map(|p| p.0).eq(before) {
+                return None;
+            }
+            same &= cell.tall == tall;
+        }
+        let row = &mut g.rows[r];
+        let height = match (merged, same) {
+            (true, false) => return None,
+            (true, true) => row.height,
+            _ => row_height(&row.cells, r, look.rows[r].height),
+        };
+        let moved = row.split || row.height != height;
+        row.height = height;
+        row.split = false;
+        for c in 0..g.rows[r].cells.len() {
+            align_cell(&mut g.rows, r, c, look.cells[r][c].v_align);
+        }
+        Some(moved)
+    }
+
+    /// The footnotes every row of a table refers to.
+    pub(crate) fn row_feet(&mut self, i: usize, column: f32) -> Vec<Vec<NoteLines>> {
         if self.note_refs.is_empty() {
             return Vec::new();
         }
@@ -337,18 +449,24 @@ impl<S: Shaper> Core<S> {
             return Vec::new();
         };
         let rows = g.rows.len();
-        let places: Vec<(BlockId, usize)> = g.places.iter().map(|(b, p)| (*b, p.0)).collect();
+        let blocks = self.note_refs.iter().map(|r| r.1);
+        let mut places: Vec<_> = blocks
+            .filter_map(|b| Some((*g.places.get(&b)?, b)))
+            .collect();
+        places.sort_unstable();
+        places.dedup();
         let mut out = Vec::new();
-        for (b, r) in places {
-            let tall: f64 = self.feet(b, column).iter().map(|f| f.1).sum();
-            if tall > 0.0 {
-                out.resize(rows, 0.0);
-                out[r] += tall;
+        for ((r, ..), b) in places {
+            let feet = self.feet(b, column);
+            if !feet.is_empty() {
+                out.resize(rows, Vec::new());
+                out[r].extend(feet.into_iter().map(|f| f.1));
             }
         }
         out
     }
 
+    /// Places the rows on pages and returns the table's height.
     pub(crate) fn flow_table(&mut self, i: usize, y: f64, pages: Pages) -> f32 {
         let Some(Geom::Table(mut g)) = self.items[i].geom.take() else {
             return 1.0;
@@ -361,16 +479,13 @@ impl<S: Shaper> Core<S> {
         let mut held = pages;
         let mut cur = y;
         for r in 0..g.rows.len() {
-            let foot = g.feet.get(r).copied().unwrap_or(0.0);
+            let notes = g.feet.get(r).cloned().unwrap_or_default();
             let below = if r < g.look.headers { 0.0 } else { g.header };
-            if foot > 0.0 {
-                let mut pages = lowered(held, below);
-                fit_with_notes(&mut pages, cur, g.rows[r].height as f64, foot);
-                held.foot = pages.foot;
-            }
             let pages = &lowered(held, below);
             let height = g.rows[r].height as f64;
-            let fitted = pages.fit(cur, height);
+            let mut with = *pages;
+            let fitted = fit_with_notes(&mut with, cur, height, &notes);
+            let crosses = pages.fit(cur, height) > cur;
             let merged = g.rows[r].cells.iter().any(|c| c.rows > 1 || c.owner != r);
             let too_tall = {
                 let p = pages.page_of(fitted);
@@ -379,7 +494,7 @@ impl<S: Shaper> Core<S> {
             let may_split = !merged
                 && r >= g.look.headers
                 && g.look.rows[r].height.is_none_or(|h| !h.1)
-                && (too_tall || fitted > cur && !g.look.rows[r].whole);
+                && (too_tall || crosses && !g.look.rows[r].whole);
             let top = if may_split && self.starts_fit(&g, r, cur, pages) {
                 // The rest of the row goes on to the next page.
                 let tall = self.split_row(&mut g, r, cur, pages);
@@ -392,8 +507,15 @@ impl<S: Shaper> Core<S> {
                 g.rows[r].split = true;
                 fitted
             } else {
+                held.foot = with.foot;
                 fitted
             };
+            if g.rows[r].split && !notes.is_empty() {
+                // Where the row ends.
+                let end = top + g.rows[r].height as f64;
+                let page = held.page_of(end - 1e-6);
+                hold(&mut held, page, end, &notes);
+            }
             g.rows[r].top = (top - y) as f32;
             cur = top + g.rows[r].height as f64;
         }

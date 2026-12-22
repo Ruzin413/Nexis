@@ -1,4 +1,4 @@
-//! Compares pages with what Windows.Data.Pdf draws. `PDF_FOLDER` names a
+//! Compares pages with what Windows.Data.Pdf draws. `NX_PDF_FOLDER` names a
 //! folder with PDF files; the pictures go there too. Run with
 //! `--ignored --nocapture`.
 
@@ -85,10 +85,10 @@ fn difference(a: &Canvas, b: &Canvas) -> (f32, f32, Canvas) {
 #[test]
 #[ignore = "needs files and Windows.Data.Pdf"]
 fn pages_look_as_in_windows() {
-    let Ok(folder) = std::env::var("PDF_FOLDER").map(PathBuf::from) else {
+    let Ok(folder) = std::env::var("NX_PDF_FOLDER").map(PathBuf::from) else {
         return;
     };
-    let scale: f64 = std::env::var("PDF_SCALE").map_or(1.0, |scale| scale.parse().unwrap());
+    let scale: f64 = std::env::var("NX_PDF_SCALE").map_or(1.0, |scale| scale.parse().unwrap());
     let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/support/windows.ps1");
     let output = std::process::Command::new("powershell")
         .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"])
@@ -105,7 +105,7 @@ fn pages_look_as_in_windows() {
         .filter(|path| path.extension().is_some_and(|extension| extension == "pdf"))
         .collect();
     files.sort();
-    let only = std::env::var("PDF_ONLY").unwrap_or_default();
+    let only = std::env::var("NX_PDF_ONLY").unwrap_or_default();
     for path in files {
         let name = path.file_stem().unwrap().to_string_lossy().into_owned();
         if !name.contains(&only) {

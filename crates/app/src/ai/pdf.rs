@@ -58,7 +58,7 @@ mod tests {
             base_url: server.base.clone(),
             ..Provider::openrouter()
         };
-        let file = Arc::new(PdfFile::open(made(5, "Pay the total of 42")).unwrap());
+        let file = Arc::new(PdfFile::open(made(5, "Pay the total of 42"), "").unwrap());
         let mut convo = Conversation::new(Kind::Pdf);
         let request = PdfRequest {
             text: "What is to be paid?".into(),

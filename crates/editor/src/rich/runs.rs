@@ -285,7 +285,7 @@ pub(crate) fn build<S: Shaper>(
                         };
                         words(&number.to_string())
                     }
-                    Some(o) if o.is_marker() => (
+                    Some(o) if o.is_marker() || o.is_field_edge() => (
                         ObjectBox {
                             width: 0.0,
                             ascent: 0.0,
@@ -316,7 +316,14 @@ pub(crate) fn build<S: Shaper>(
                             ObjectKind::Opaque(label),
                         )
                     }
-                    None => (
+                    Some(Inline::Control(c)) => {
+                        words(if c.text.is_empty() { " " } else { &c.text })
+                    }
+                    Some(Inline::Shape(s)) => (
+                        image_box(s.width, s.height, max_width),
+                        ObjectKind::Opaque(opaque_label("shape", &s.description)),
+                    ),
+                    Some(Inline::Watermark(_)) | None => (
                         ObjectBox {
                             width: latin.size * 0.5,
                             ascent: latin.size * 0.8,

@@ -16,19 +16,27 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use ed_ai_client::{ToolCall, ToolDefinition, ToolExecutor};
-use ed_formula::{DateTime, column_name, number_to_text, parse_column};
+use ed_formula::date::serial_from_ymd;
+use ed_formula::{DateTime, column_name, number_to_text, parse_column, parse_number};
 use ed_model::history::Document;
-use ed_model::sheet::{Cell, CellRef, CellValue, Sheet, Style, StyleId, Workbook};
+use ed_model::sheet::{Cell, CellRef, CellValue, Sheet, StyleId, Workbook};
 use ed_model::sheet_ops::{Axis, MAX_COLS, MAX_ROWS, SheetError, SheetOp};
 use ed_model::suggest::{SuggestError, SuggestionId, Suggestions};
 use serde::Deserialize;
-use serde::de::DeserializeOwned;
 use serde_json::{Map, Value, json};
 
 use crate::address::{
-    Range, area_name, cell_name, parse_cell, parse_range, quote_sheet, range_name, sheet_arg,
+    Range, area_name, cell_name, parse_cell, parse_place, parse_range, quote_sheet, range_name,
+    sheet_arg,
 };
+use crate::args::Call;
+use crate::cell_format::{
+    FormatArgs, StyleChange, Styler, WidthArgs, format_schema, style_json, width_ops, widths_json,
+    widths_schema,
+};
+use crate::content::{around_json, workbook_json};
 use crate::formula::{Source, check_formula, rewrite_formula};
+use crate::prompt::FileView;
 
 /// Most cells one `set_cells` call may set.
 pub const MAX_SET_CELLS: usize = 2_000;
@@ -45,7 +53,6 @@ const MAX_SINGLE_CELL_CHARS: usize = 20_000;
 const OUTLINE_TEXT_CHARS: usize = 60;
 const OUTLINE_COLS: u32 = 30;
 const OUTLINE_SHEETS: usize = 100;
-const MAX_NUMBER_FORMAT: usize = 255;
 
 const NOT_ACCEPTED: &str = "Proposed only: the user has not accepted it yet, and the workbook is unchanged until they do. Later tools in this request see it, marked as proposed.";
 
@@ -190,37 +197,42 @@ impl<'a> Tools<'a> {
 
     /// Runs one tool. Errors are messages for the model.
     pub fn call(&mut self, name: &str, arguments: &str) -> Result<Value, String> {
-        let args: Value = if arguments.trim().is_empty() {
-            json!({})
-        } else {
-            serde_json::from_str(arguments)
-                .map_err(|_| format!("The arguments for {name} were not valid JSON."))?
-        };
-        match name {
+        let call = Call::read(name, arguments, &TOOL_NAMES, definitions())?;
+        match call.name {
             "get_outline" => {
-                let _: NoArgs = parse_args(name, args)?;
+                let _: NoArgs = call.args()?;
                 Ok(self.outline(5))
             }
-            "read_range" => self.read_range(parse_args(name, args)?),
-            "find" => self.find(parse_args(name, args)?),
-            "set_cells" => self.set_cells(parse_args(name, args)?),
-            "clear_range" => self.clear_range(parse_args(name, args)?),
-            "format_range" => self.format_range(parse_args(name, args)?),
-            "insert_rows" => self.rows(parse_args(name, args)?, true),
-            "delete_rows" => self.rows(parse_args(name, args)?, false),
-            "insert_columns" => self.columns(parse_args(name, args)?, true),
-            "delete_columns" => self.columns(parse_args(name, args)?, false),
-            "add_sheet" => self.add_sheet(parse_args(name, args)?),
-            "rename_sheet" => self.rename_sheet(parse_args(name, args)?),
-            _ => Err(format!(
-                "There is no tool named '{name}'. The tools are: {}.",
-                TOOL_NAMES.join(", ")
-            )),
+            "read_range" => self.read_range(call.args()?),
+            "find" => self.find(call.args()?),
+            "set_cells" => self.set_cells(call.args()?),
+            "clear_range" => self.clear_range(call.args()?),
+            "format_range" => self.format_range(call.args()?),
+            "insert_rows" => self.rows(call.args()?, true),
+            "delete_rows" => self.rows(call.args()?, false),
+            "insert_columns" => self.columns(call.args()?, true),
+            "delete_columns" => self.columns(call.args()?, false),
+            "add_sheet" => self.add_sheet(call.args()?),
+            "rename_sheet" => self.rename_sheet(call.args()?),
+            _ => Err(call.unknown(&TOOL_NAMES)),
         }
     }
 
     // -----------------------------------------------------------------------
     // Reading
+
+    /// What the model is shown first: a small workbook whole, of a larger one
+    /// the outline and the cells around the selection.
+    pub(crate) fn first_view(&self, selected: Option<&Range>) -> FileView {
+        if let Some(all) = workbook_json(&self.scratch, self.default_sheet) {
+            return FileView::Whole(all);
+        }
+        let mut outline = self.outline(3);
+        if let Some(near) = selected.and_then(|s| around_json(&self.scratch, s)) {
+            outline["cells_near_selection"] = near;
+        }
+        FileView::Outline(outline)
+    }
 
     /// Sheets with used ranges, header rows, a few sample rows and counts.
     pub fn outline(&self, sample_rows: usize) -> Value {
@@ -324,7 +336,7 @@ impl<'a> Tools<'a> {
 
     fn read_range(&self, args: ReadRangeArgs) -> Result<Value, String> {
         let wb = &self.scratch;
-        let range = parse_range(&args.range, wb, self.default_sheet)?;
+        let range = parse_place(&args.range, wb, self.default_sheet)?;
         let sheet = &wb.sheets[range.sheet];
         let mut out = Map::new();
         out.insert("range".into(), json!(range_name(wb, &range)));
@@ -438,7 +450,8 @@ impl<'a> Tools<'a> {
             }
         }
         if content == Content::Both
-            && let Some(format) = self.style_json(cell.style)
+            && let Some(format) =
+                (self.scratch.styles.get(cell.style.0 as usize)).and_then(style_json)
         {
             out.insert("format".into(), format);
         }
@@ -446,27 +459,6 @@ impl<'a> Tools<'a> {
             out.insert("proposed".into(), json!(true));
         }
         Value::Object(out)
-    }
-
-    fn style_json(&self, id: StyleId) -> Option<Value> {
-        let style = self.scratch.styles.get(id.0 as usize)?;
-        let mut out = Map::new();
-        if !style.number_format.is_empty() && style.number_format != "General" {
-            out.insert("number_format".into(), json!(style.number_format));
-        }
-        if style.bold {
-            out.insert("bold".into(), json!(true));
-        }
-        if style.italic {
-            out.insert("italic".into(), json!(true));
-        }
-        if let Some(c) = style.font_color {
-            out.insert("font_color".into(), json!(format!("#{c:06X}")));
-        }
-        if let Some(c) = style.fill_color {
-            out.insert("fill_color".into(), json!(format!("#{c:06X}")));
-        }
-        (!out.is_empty()).then_some(Value::Object(out))
     }
 
     fn find(&self, args: FindArgs) -> Result<Value, String> {
@@ -586,6 +578,9 @@ impl<'a> Tools<'a> {
         let mut ops = Vec::new();
         let mut formulas = Vec::new();
         let mut overwritten = Vec::new();
+        let mut values = Vec::new();
+        let mut looks_like_number = Vec::new();
+        let mut dates = Vec::new();
         let (mut last_row, mut last_col) = (start.first.row, start.first.col);
         for (r, row) in args.rows.iter().enumerate() {
             for (c, input) in row.iter().enumerate() {
@@ -593,13 +588,30 @@ impl<'a> Tools<'a> {
                     "The block runs past the last row or column of the sheet.".to_owned()
                 })?;
                 let place = || format!("Cell {}: ", cell_name(at));
-                let Some(input) = read_input(input).map_err(|e| place() + &e)? else {
+                let Some(input) = read_input(input, wb.date1904).map_err(|e| place() + &e)? else {
                     continue;
                 };
                 let old = wb.sheets[sheet].cells.get(&at);
-                let style = old.map_or(StyleId::default(), |c| c.style);
+                let style = wb.sheets[sheet].style_at(at);
+                let input = match (input, wb.styles.get(style.0 as usize)) {
+                    // Text stays text where the cell is formatted for it.
+                    (Input::Date(_, serial), Some(look)) if look.number_format != "@" => {
+                        if matches!(look.number_format.as_str(), "" | "General") {
+                            dates.push(at);
+                        }
+                        Input::Value(CellValue::Number(serial))
+                    }
+                    (Input::Date(text, _), _) => Input::Value(CellValue::Text(text)),
+                    (other, _) => other,
+                };
+                if let Input::Value(CellValue::Text(t)) = &input
+                    && like_a_number(t)
+                {
+                    looks_like_number.push(cell_name(at));
+                }
                 let cell = match input {
-                    Input::Clear if style == StyleId::default() => None,
+                    Input::Date(..) => continue,
+                    Input::Clear if old.is_none() || style == StyleId::default() => None,
                     Input::Clear => Some(Cell {
                         style,
                         ..Cell::default()
@@ -627,7 +639,8 @@ impl<'a> Tools<'a> {
                     }
                 };
                 let value = cell.as_ref().map_or(CellValue::Empty, |c| c.value.clone());
-                source.set(sheet, at, value);
+                source.set(sheet, at, value.clone());
+                values.push((at, value));
                 if let Some(old) = old.filter(|old| has_content(old))
                     && cell.as_ref() != Some(old)
                 {
@@ -647,6 +660,25 @@ impl<'a> Tools<'a> {
         if ops.is_empty() {
             return Err("Nothing to set: rows held no values.".to_owned());
         }
+        let cells = ops.len();
+        if !args.formats.is_empty() || !dates.is_empty() {
+            let mut styler = Styler::new(wb)?;
+            let date = StyleChange::number_format("yyyy-mm-dd");
+            for at in dates {
+                let cell = Range {
+                    sheet,
+                    first: at,
+                    last: at,
+                };
+                styler.format(cell, &date)?;
+            }
+            for format in &args.formats {
+                let range = parse_range(&format.range, wb, sheet)?;
+                styler.format(range, &StyleChange::from_args(format)?)?;
+            }
+            ops.extend(styler.finish().0);
+        }
+        let widths = width_ops(wb, sheet, &args.column_widths, &values)?;
         let block = Range {
             sheet,
             first: start.first,
@@ -655,10 +687,20 @@ impl<'a> Tools<'a> {
                 col: last_col,
             },
         };
-        let cells = ops.len();
         let label = format!("Set {}", range_name(&self.scratch, &block));
-        let id = self.propose(label.clone(), ops)?;
         let mut details = json!({"cells": cells});
+        if !widths.is_empty() {
+            details["column_widths"] = widths_json(&widths);
+            ops.extend(widths);
+        }
+        let id = self.propose(label.clone(), ops)?;
+        if !looks_like_number.is_empty() {
+            looks_like_number.truncate(20);
+            details["kept_as_text"] = json!(format!(
+                "{} hold text that looks like a number or date, so formulas do not count it. If it should count, set it again as a JSON number, or a date as YYYY-MM-DD.",
+                looks_like_number.join(", ")
+            ));
+        }
         if !formulas.is_empty() {
             details["formulas"] = Value::Array(formulas);
         }
@@ -705,80 +747,43 @@ impl<'a> Tools<'a> {
         ))
     }
 
-    fn format_range(&mut self, args: FormatArgs) -> Result<Value, String> {
+    fn format_range(&mut self, args: FormatRangesArgs) -> Result<Value, String> {
         let wb = &self.scratch;
-        let mut range = parse_range(&args.range, wb, self.default_sheet)?;
-        let change = StyleChange::from_args(&args)?;
-        // Whole rows or columns are limited to the part in use.
-        let whole_cols = range.first.row == 0 && range.last.row == MAX_ROWS - 1;
-        let whole_rows = range.first.col == 0 && range.last.col == MAX_COLS - 1;
-        if whole_cols || whole_rows {
-            let extent = used_extent(&wb.sheets[range.sheet])
-                .ok_or("The sheet is empty; give an explicit range such as A1:D1.")?;
-            if whole_cols {
-                range.last.row = extent.1.row;
-            }
-            if whole_rows {
-                range.last.col = extent.1.col;
-            }
+        if args.formats.is_empty() && args.column_widths.is_empty() {
+            return Err("formats is empty. Give at least one range with its format.".to_owned());
         }
-        if range.cell_count() > MAX_EDIT_CELLS {
-            return Err(format!(
-                "The range has {} cells; one call may format at most {MAX_EDIT_CELLS}. Use a smaller range.",
-                range.cell_count()
-            ));
+        let mut styler = Styler::new(wb)?;
+        let mut names = Vec::new();
+        let mut looks = Vec::new();
+        for format in &args.formats {
+            let change = StyleChange::from_args(format)?;
+            let range = parse_range(&format.range, wb, self.default_sheet)?;
+            let range = styler.format(range, &change)?;
+            let name = range_name(wb, &range);
+            looks.push(json!({"range": name, "format": change.describe()}));
+            names.push(name);
         }
-        let cells = &wb.sheets[range.sheet].cells;
-        let mut styles: Vec<Style> = wb.styles.clone();
-        if styles.is_empty() {
-            // Style 0 would have to be added while cells already use it, and
-            // the model cannot undo that.
-            return Err(
-                "This workbook has no style table, so formatting cannot be proposed.".to_owned(),
-            );
-        }
-        let mut ops = Vec::new();
-        let mut set = Vec::new();
-        for row in range.first.row..=range.last.row {
-            for col in range.first.col..=range.last.col {
-                let at = CellRef { row, col };
-                let old = cells.get(&at).map_or(StyleId::default(), |c| c.style);
-                let base = styles.get(old.0 as usize).cloned().unwrap_or_default();
-                let new = change.apply(base);
-                let id = match styles.iter().position(|s| *s == new) {
-                    Some(i) => i,
-                    None => {
-                        styles.push(new.clone());
-                        ops.push(SheetOp::AddStyle(new));
-                        styles.len() - 1
-                    }
-                };
-                let id = StyleId(u32::try_from(id).map_err(|_| "Too many styles.")?);
-                if id != old {
-                    set.push(SheetOp::SetStyle {
-                        sheet: range.sheet,
-                        at,
-                        style: id,
-                    });
-                }
-            }
-        }
-        let name = range_name(wb, &range);
-        if set.is_empty() {
+        let (mut ops, cells) = styler.finish();
+        let widths = width_ops(wb, self.default_sheet, &args.column_widths, &[])?;
+        if ops.is_empty() && widths.is_empty() {
             return Ok(json!({
                 "proposed": "nothing",
-                "note": format!("{name} already has this formatting, so no suggestion was made."),
+                "note": "Everything already looks so, so no suggestion was made.",
             }));
         }
-        let cells_changed = set.len();
-        ops.extend(set);
-        let label = format!("Format {name}");
+        let label = match names.as_slice() {
+            [] => "Set column widths".to_owned(),
+            [one] => format!("Format {one}"),
+            [one, two] => format!("Format {one} and {two}"),
+            [one, ..] => format!("Format {one} and {} more ranges", names.len() - 1),
+        };
+        let mut details = json!({"cells": cells, "formats": looks});
+        if !widths.is_empty() {
+            details["column_widths"] = widths_json(&widths);
+            ops.extend(widths);
+        }
         let id = self.propose(label.clone(), ops)?;
-        Ok(self.proposed(
-            id,
-            &label,
-            json!({"cells": cells_changed, "format": change.describe()}),
-        ))
+        Ok(self.proposed(id, &label, details))
     }
 
     fn rows(&mut self, args: RowsArgs, insert: bool) -> Result<Value, String> {
@@ -958,7 +963,7 @@ pub(crate) fn used_extent(sheet: &Sheet) -> Option<(CellRef, CellRef)> {
         })
 }
 
-fn clip(range: &Range, (first, last): (CellRef, CellRef)) -> Option<Range> {
+pub(crate) fn clip(range: &Range, (first, last): (CellRef, CellRef)) -> Option<Range> {
     let clipped = Range {
         first: CellRef {
             row: range.first.row.max(first.row),
@@ -975,7 +980,10 @@ fn clip(range: &Range, (first, last): (CellRef, CellRef)) -> Option<Range> {
 }
 
 /// Cells of `sheet` inside `range`, row by row.
-fn cells_in<'s>(sheet: &'s Sheet, range: &Range) -> impl Iterator<Item = (CellRef, &'s Cell)> {
+pub(crate) fn cells_in<'s>(
+    sheet: &'s Sheet,
+    range: &Range,
+) -> impl Iterator<Item = (CellRef, &'s Cell)> {
     let range = *range;
     let from = CellRef {
         row: range.first.row,
@@ -1021,11 +1029,13 @@ fn shorten(text: &str, max_chars: usize) -> String {
 enum Input {
     Clear,
     Value(CellValue),
+    /// The text of a date, and its day number.
+    Date(String, f64),
     Formula(String),
 }
 
 /// `None` leaves the cell as it is.
-fn read_input(value: &Value) -> Result<Option<Input>, String> {
+fn read_input(value: &Value, date1904: bool) -> Result<Option<Input>, String> {
     Ok(Some(match value {
         Value::Null => return Ok(None),
         Value::Bool(b) => Input::Value(CellValue::Bool(*b)),
@@ -1037,7 +1047,14 @@ fn read_input(value: &Value) -> Result<Option<Input>, String> {
         Value::String(text) => match (text.strip_prefix('='), text.strip_prefix('\'')) {
             (Some(_), _) => Input::Formula(text.clone()),
             (None, Some(rest)) => Input::Value(CellValue::Text(rest.to_owned())),
-            (None, None) => Input::Value(CellValue::Text(text.clone())),
+            (None, None) => match (iso_date(text, date1904), text.parse::<f64>()) {
+                (Some(serial), _) => Input::Date(text.clone(), serial),
+                // A number in quotes, if it would show the same digits.
+                (_, Ok(n)) if n.is_finite() && text.len() <= 11 && number_to_text(n) == *text => {
+                    Input::Value(CellValue::Number(n))
+                }
+                _ => Input::Value(CellValue::Text(text.clone())),
+            },
         },
         _ => {
             return Err(
@@ -1046,6 +1063,28 @@ fn read_input(value: &Value) -> Result<Option<Input>, String> {
             );
         }
     }))
+}
+
+/// The day number of `2026-12-16`; `None` for anything else.
+pub(crate) fn iso_date(text: &str, date1904: bool) -> Option<f64> {
+    let form = |(i, b): (usize, u8)| match i {
+        4 | 7 => b == b'-',
+        _ => b.is_ascii_digit(),
+    };
+    if text.len() != 10 || !text.bytes().enumerate().all(form) {
+        return None;
+    }
+    let part = |r: std::ops::Range<usize>| text[r].parse::<u32>().ok();
+    let (y, m, d) = (part(0..4)?, part(5..7)?, part(8..10)?);
+    serial_from_ymd(i64::from(y), m, d, date1904).map(|n| n as f64)
+}
+
+/// Text such as `1,200`, `4.50`, `50%` or `12/16/2026`, which counts for
+/// nothing in a formula. Codes such as `0042` are meant as text.
+fn like_a_number(text: &str) -> bool {
+    let code = text.len() > 1 && text.starts_with('0') && text.bytes().all(|b| b.is_ascii_digit());
+    let short = text.len() <= 24 && text.contains(|c: char| c.is_ascii_digit());
+    short && !code && parse_number(text, false).is_some()
 }
 
 enum Query {
@@ -1087,111 +1126,8 @@ impl Query {
     }
 }
 
-struct StyleChange {
-    number_format: Option<String>,
-    bold: Option<bool>,
-    italic: Option<bool>,
-    font_color: Option<Option<u32>>,
-    fill_color: Option<Option<u32>>,
-}
-
-impl StyleChange {
-    fn from_args(args: &FormatArgs) -> Result<Self, String> {
-        let number_format = match &args.number_format {
-            Some(f) if f.chars().count() > MAX_NUMBER_FORMAT => {
-                return Err("number_format is too long.".to_owned());
-            }
-            Some(f) if f.trim().eq_ignore_ascii_case("general") => Some(String::new()),
-            other => other.clone(),
-        };
-        let change = Self {
-            number_format,
-            bold: args.bold,
-            italic: args.italic,
-            font_color: args.font_color.as_deref().map(parse_color).transpose()?,
-            fill_color: args.fill_color.as_deref().map(parse_color).transpose()?,
-        };
-        if change.number_format.is_none()
-            && change.bold.is_none()
-            && change.italic.is_none()
-            && change.font_color.is_none()
-            && change.fill_color.is_none()
-        {
-            return Err(
-                "Give at least one of number_format, bold, italic, font_color or fill_color."
-                    .to_owned(),
-            );
-        }
-        Ok(change)
-    }
-
-    fn apply(&self, mut style: Style) -> Style {
-        if let Some(f) = &self.number_format {
-            style.number_format.clone_from(f);
-        }
-        if let Some(b) = self.bold {
-            style.bold = b;
-        }
-        if let Some(i) = self.italic {
-            style.italic = i;
-        }
-        if let Some(c) = self.font_color {
-            style.font_color = c;
-        }
-        if let Some(c) = self.fill_color {
-            style.fill_color = c;
-        }
-        style
-    }
-
-    fn describe(&self) -> Value {
-        let color = |c: Option<u32>| c.map_or_else(|| "none".to_owned(), |c| format!("#{c:06X}"));
-        let mut out = Map::new();
-        if let Some(f) = &self.number_format {
-            let f = if f.is_empty() { "General" } else { f };
-            out.insert("number_format".into(), json!(f));
-        }
-        if let Some(b) = self.bold {
-            out.insert("bold".into(), json!(b));
-        }
-        if let Some(i) = self.italic {
-            out.insert("italic".into(), json!(i));
-        }
-        if let Some(c) = self.font_color {
-            out.insert("font_color".into(), json!(color(c)));
-        }
-        if let Some(c) = self.fill_color {
-            out.insert("fill_color".into(), json!(color(c)));
-        }
-        Value::Object(out)
-    }
-}
-
-/// `#RRGGBB`, or `none` to remove the colour.
-pub(crate) fn parse_color(text: &str) -> Result<Option<u32>, String> {
-    let text = text.trim();
-    if text.eq_ignore_ascii_case("none") {
-        return Ok(None);
-    }
-    let hex = text.strip_prefix('#').unwrap_or(text);
-    if hex.len() == 6 && hex.bytes().all(|b| b.is_ascii_hexdigit()) {
-        u32::from_str_radix(hex, 16)
-            .map(Some)
-            .map_err(|e| e.to_string())
-    } else {
-        Err(format!(
-            "'{text}' is not a colour. Use #RRGGBB, such as #FF0000 for red, or none."
-        ))
-    }
-}
-
 // ---------------------------------------------------------------------------
 // Arguments and schemas
-
-pub(crate) fn parse_args<T: DeserializeOwned>(tool: &str, args: Value) -> Result<T, String> {
-    let args = if args.is_null() { json!({}) } else { args };
-    serde_json::from_value(args).map_err(|e| format!("Bad arguments for {tool}: {e}."))
-}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -1231,6 +1167,10 @@ struct FindArgs {
 struct SetCellsArgs {
     start: String,
     rows: Vec<Vec<Value>>,
+    #[serde(default)]
+    formats: Vec<FormatArgs>,
+    #[serde(default)]
+    column_widths: Vec<WidthArgs>,
 }
 
 #[derive(Deserialize)]
@@ -1241,18 +1181,10 @@ struct RangeArgs {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct FormatArgs {
-    range: String,
+struct FormatRangesArgs {
+    formats: Vec<FormatArgs>,
     #[serde(default)]
-    number_format: Option<String>,
-    #[serde(default)]
-    bold: Option<bool>,
-    #[serde(default)]
-    italic: Option<bool>,
-    #[serde(default)]
-    font_color: Option<String>,
-    #[serde(default)]
-    fill_color: Option<String>,
+    column_widths: Vec<WidthArgs>,
 }
 
 #[derive(Deserialize)]
@@ -1314,17 +1246,6 @@ pub(crate) fn object(properties: Value, required: &[&str]) -> Value {
     })
 }
 
-trait MinProperties {
-    fn with_min_properties(self, n: usize) -> Self;
-}
-
-impl MinProperties for Value {
-    fn with_min_properties(mut self, n: usize) -> Self {
-        self["minProperties"] = json!(n);
-        self
-    }
-}
-
 const ADDRESS: &str = "A1-style address, optionally with a sheet name: B2, A1:C10, C:D, 3:5, Sheet1!A1:B4, 'My Sheet'!B2. Without a sheet name, the active sheet.";
 
 /// The tool definitions sent with every request.
@@ -1333,6 +1254,7 @@ pub fn definitions() -> Vec<ToolDefinition> {
     let sheet = json!({"type": "string", "description": "Sheet name. Default: the active sheet."});
     let count = json!({"type": "integer", "minimum": 1, "maximum": MAX_BAND, "description": "How many. Default 1."});
     let edit = " Only proposes the change: the user reviews it and accepts or rejects it.";
+    let formats = json!({"type": "array", "items": format_schema(range.clone())});
     vec![
         ToolDefinition::function(
             "get_outline",
@@ -1341,7 +1263,9 @@ pub fn definitions() -> Vec<ToolDefinition> {
         ),
         ToolDefinition::function(
             "read_range",
-            format!("Read the non-empty cells of a range, row by row. Returns at most {MAX_READ_CELLS} cells and says how to read the rest."),
+            format!(
+                "Read the non-empty cells of a range, row by row. Returns at most {MAX_READ_CELLS} cells and says how to read the rest."
+            ),
             object(
                 json!({
                     "range": range,
@@ -1352,7 +1276,9 @@ pub fn definitions() -> Vec<ToolDefinition> {
         ),
         ToolDefinition::function(
             "find",
-            format!("Find cells whose text, number or formula matches. Returns at most {MAX_FIND_RESULTS} matches."),
+            format!(
+                "Find cells whose text, number or formula matches. Returns at most {MAX_FIND_RESULTS} matches."
+            ),
             object(
                 json!({
                     "query": {"type": ["string", "number"], "description": "Text to look for, or a number to match exactly."},
@@ -1365,15 +1291,19 @@ pub fn definitions() -> Vec<ToolDefinition> {
         ),
         ToolDefinition::function(
             "set_cells",
-            format!("Set a block of cells, row by row, from a start cell. At most {MAX_SET_CELLS} cells per call.{edit}"),
+            format!(
+                "Set a block of cells, row by row, from a start cell, and with it the formats and column widths it needs. At most {MAX_SET_CELLS} cells per call.{edit}"
+            ),
             object(
                 json!({
                     "start": {"type": "string", "description": "Top-left cell, such as B2 or Budget!A1."},
                     "rows": {
                         "type": "array",
-                        "description": "Rows of values. Numbers as JSON numbers; text as strings; formulas as strings starting with =, such as =SUM(B2:B9); true or false; null leaves a cell as it is; \"\" empties it. Start text with ' to keep a leading =.",
+                        "description": "Rows of values. Numbers as JSON numbers; text as strings; formulas as strings starting with =, such as =SUM(B2:B9); true or false; null leaves a cell as it is; \"\" empties it. A date as YYYY-MM-DD becomes a real date. Start text with ' to keep it as text.",
                         "items": {"type": "array", "items": {"type": ["string", "number", "boolean", "null"]}},
                     },
+                    "formats": formats,
+                    "column_widths": widths_schema(),
                 }),
                 &["start", "rows"],
             ),
@@ -1385,23 +1315,19 @@ pub fn definitions() -> Vec<ToolDefinition> {
         ),
         ToolDefinition::function(
             "format_range",
-            format!("Set number format, bold, italic or colours of a range. Give only what should change.{edit}"),
+            format!(
+                "Format ranges: number format, font, colours, alignment, wrapping, borders and column widths. Give only what should change, and all ranges in one call.{edit}"
+            ),
             object(
-                json!({
-                    "range": range,
-                    "number_format": {"type": "string", "description": "Excel number format, such as 0.00, #,##0, 0%, yyyy-mm-dd, or General."},
-                    "bold": {"type": "boolean"},
-                    "italic": {"type": "boolean"},
-                    "font_color": {"type": "string", "description": "#RRGGBB, or none to remove."},
-                    "fill_color": {"type": "string", "description": "#RRGGBB, or none to remove."},
-                }),
-                &["range"],
-            )
-            .with_min_properties(2),
+                json!({"formats": formats, "column_widths": widths_schema()}),
+                &["formats"],
+            ),
         ),
         ToolDefinition::function(
             "insert_rows",
-            format!("Insert empty rows before a row; rows below move down and formulas adjust.{edit}"),
+            format!(
+                "Insert empty rows before a row; rows below move down and formulas adjust.{edit}"
+            ),
             object(
                 json!({"sheet": sheet, "row": {"type": "integer", "minimum": 1, "description": "Row number the new rows start at."}, "count": count}),
                 &["row"],
@@ -1417,7 +1343,9 @@ pub fn definitions() -> Vec<ToolDefinition> {
         ),
         ToolDefinition::function(
             "insert_columns",
-            format!("Insert empty columns before a column; columns to the right move right and formulas adjust.{edit}"),
+            format!(
+                "Insert empty columns before a column; columns to the right move right and formulas adjust.{edit}"
+            ),
             object(
                 json!({"sheet": sheet, "column": {"type": "string", "description": "Column letters the new columns start at, such as C."}, "count": count}),
                 &["column"],

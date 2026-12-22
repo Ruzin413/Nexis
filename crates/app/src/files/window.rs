@@ -12,7 +12,7 @@ use ed_store::{DocId, Store};
 use ed_ui::home::RecoveryRow;
 use ed_ui::settings::{About, Preferences, SettingsEvent};
 use ed_ui::theme;
-use ed_ui::{FileCommand, Kind, Shell, ShellEvent};
+use ed_ui::{FileCommand, Kind, Password, Shell, ShellEvent};
 use gpui::{
     AsyncWindowContext, Context, Entity, PathPromptOptions, PromptLevel, Subscription, Task,
     WeakEntity, Window,
@@ -32,7 +32,7 @@ use crate::ai::saved::{ago, now_ms};
 use crate::deck::SlidesView;
 use crate::pdf_export;
 use crate::pdf_view::PdfView;
-use crate::pdf_view::file::PdfFile;
+use crate::pdf_view::file::{PdfFile, Refused};
 use crate::preferences;
 use crate::view::DocumentView;
 
@@ -330,13 +330,8 @@ impl Files {
             let doc = e.doc();
             self.word.path().is_none()
                 && !e.is_modified()
-                && doc.body().len() == 1
                 && doc.defaults != blank.defaults
-                && {
-                    let mut same = doc.clone();
-                    same.defaults = blank.defaults.clone();
-                    same == blank
-                }
+                && preferences::is_blank(doc)
         });
         if untouched {
             // Not `install_word`: a chat that has begun goes on.
@@ -619,7 +614,7 @@ impl Files {
     fn install_pdf(&mut self, file: Option<(PdfFile, PathBuf)>, cx: &mut Context<Self>) {
         self.pdf_path = file.as_ref().map(|(_, path)| path.clone());
         self.pdf.update(cx, |view, cx| match file {
-            Some((file, path)) => view.show(file, path, cx),
+            Some((file, _)) => view.show(file, cx),
             None => view.close(cx),
         });
         self.assistant.update(cx, |a, cx| a.pdf_replaced(cx));
@@ -750,7 +745,8 @@ async fn run(this: &WeakEntity<Files>, command: FileCommand, cx: &mut AsyncWindo
     let _ = match command {
         FileCommand::New(kind) => new(this, kind, cx).await,
         FileCommand::Open => open(this, cx).await,
-        FileCommand::OpenPath(path) => open_path(this, path, cx).await,
+        FileCommand::OpenPath(path) => open_path(this, path, None, cx).await,
+        FileCommand::Unlock(path, password) => open_path(this, path, Some(password), cx).await,
         FileCommand::Save => save_command(this, false, cx).await,
         FileCommand::SaveAs => save_command(this, true, cx).await,
         FileCommand::SavePdf => save_pdf(this, cx).await,
@@ -895,7 +891,7 @@ async fn open(this: &WeakEntity<Files>, cx: &mut AsyncWindowContext) -> Option<(
             return Some(());
         }
     };
-    open_path(this, path, cx).await
+    open_path(this, path, None, cx).await
 }
 
 fn file_name(path: &Path) -> String {
@@ -910,6 +906,8 @@ enum Read {
     Word(Box<(ed_model::doc::Doc, WordFile)>),
     Slides(Box<(ed_model::slides::Presentation, SlidesFile)>),
     Pdf(Box<PdfFile>),
+    /// A PDF file that needs a password.
+    Locked,
 }
 
 /// Reads a workbook or document off the window's thread, then shows it once
@@ -918,6 +916,7 @@ enum Read {
 async fn open_path(
     this: &WeakEntity<Files>,
     path: PathBuf,
+    password: Option<Password>,
     cx: &mut AsyncWindowContext,
 ) -> Option<()> {
     let name = file_name(&path);
@@ -970,6 +969,7 @@ async fn open_path(
     })
     .ok()?;
     let reading = path.clone();
+    let again = password.is_some();
     let read = cx
         .background_executor()
         .spawn(async move {
@@ -991,13 +991,28 @@ async fn open_path(
                     let (pres, link) = slides_file::read_pptx(&bytes).map_err(|e| (false, e))?;
                     Read::Slides(Box::new((pres, link.opened(reading, stamp))))
                 }
-                Kind::Pdf => Read::Pdf(Box::new(PdfFile::open(bytes).map_err(|e| (false, e))?)),
+                Kind::Pdf => {
+                    let password = password.map(|p| p.0).unwrap_or_default();
+                    match PdfFile::open(bytes, &password) {
+                        Ok(file) => Read::Pdf(Box::new(file)),
+                        Err(Refused::Locked) => Read::Locked,
+                        Err(Refused::Failed(why)) => return Err((false, why)),
+                    }
+                }
             };
             Ok::<_, (bool, String)>(read)
         })
         .await;
     this.update(cx, |this, cx| this.busy(None, cx)).ok()?;
     let read = match read {
+        Ok(Read::Locked) => {
+            return this
+                .update_in(cx, |this, window, cx| {
+                    this.shell
+                        .update(cx, |s, cx| s.ask_pdf_password(path, again, window, cx))
+                })
+                .ok();
+        }
         Ok(read) => read,
         Err((true, _)) => {
             let answer = ask(
@@ -1039,6 +1054,7 @@ async fn open_path(
             Read::Word(read) => this.install_word(read.0, read.1, false, cx),
             Read::Slides(read) => this.install_slides(read.0, read.1, false, cx),
             Read::Pdf(file) => this.install_pdf(Some((*file, path.clone())), cx),
+            Read::Locked => {}
         }
         this.touch_recent(&path);
         this.refresh_lists(cx);
@@ -1480,7 +1496,7 @@ async fn restore(this: &WeakEntity<Files>, id: usize, cx: &mut AsyncWindowContex
                 Kind::Presentation => {
                     slides_file::read_pptx(&bytes).map(|r| Read::Slides(Box::new(r)))
                 }
-                Kind::Pdf => PdfFile::open(bytes).map(|r| Read::Pdf(Box::new(r))),
+                Kind::Pdf => Err("PDF files have no recovery copies.".into()),
             }
         })
         .await;
@@ -1529,10 +1545,7 @@ async fn restore(this: &WeakEntity<Files>, id: usize, cx: &mut AsyncWindowContex
                 }
                 this.install_slides(pres, link, true, cx);
             }
-            Read::Pdf(file) => {
-                let path = left.path.clone().unwrap_or_default();
-                this.install_pdf(Some((*file, path)), cx);
-            }
+            Read::Pdf(_) | Read::Locked => {}
         }
         // Our own copy first, then the old one goes: a crash in between
         // leaves two copies, never none.

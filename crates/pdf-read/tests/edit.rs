@@ -390,7 +390,14 @@ fn annotations_are_added_changed_and_removed() {
     // The underline is 2 wide at a tenth of the height.
     assert_eq!(pixel(&again, 0, 120, 77), 0x0000ff);
     assert_eq!(pixel(&again, 0, 120, 70), 0x00ff00);
-    assert_eq!(pixel(&again, 0, 180, 13), 0x333333);
+    // The paper of the note, and its first line of text, which covers 0.8 of
+    // the pixel: 0.8 * 0x33, and 0.2 * 0xff more of blue. The painter counts
+    // coverage in steps of a fifth.
+    assert_eq!(pixel(&again, 0, 180, 22), 0x0000ff);
+    let line = pixel(&again, 0, 180, 15);
+    for (shift, expected) in [(16, 41), (8, 41), (0, 92)] {
+        assert!((line >> shift & 255).abs_diff(expected) <= 51, "{line:06x}");
+    }
 
     let mut again = again;
     again.set_annotation_color(mark, [1.0, 0.0, 0.0]).unwrap();
@@ -833,6 +840,136 @@ fn renderers_follow_changes() {
         renderer.to_page(0, 2.0, [200.0, 0.0]).unwrap(),
         [0.0, 100.0]
     ));
+}
+
+/// Writes changed files to `NX_PDF_FOLDER`, where the test in `compare.rs` shows
+/// them to Windows. `NX_PDF_SOURCE` names a file of several pages to change too.
+#[test]
+#[ignore = "writes files for another reader"]
+fn samples_for_other_readers() {
+    let Ok(folder) = std::env::var("NX_PDF_FOLDER").map(std::path::PathBuf::from) else {
+        return;
+    };
+    let write = |name: &str, document: &Document| {
+        std::fs::write(folder.join(name), document.save()).unwrap();
+    };
+    let mark = |document: &mut Document, page| {
+        let style = Style {
+            text: "नेपाल".into(),
+            ..Style::default()
+        };
+        let blue = Style {
+            color: [0.0, 0.0, 1.0],
+            opacity: 0.5,
+            ..Style::default()
+        };
+        let lines = [rect(10.0, 40.0, 50.0, 60.0), rect(10.0, 70.0, 90.0, 80.0)];
+        document
+            .add_mark(page, Mark::Highlight, &lines, &style)
+            .unwrap();
+        document
+            .add_mark(page, Mark::StrikeOut, &lines, &blue)
+            .unwrap();
+        let ink = [vec![[100.0, 80.0], [140.0, 60.0], [150.0, 90.0]]];
+        document.add_ink(page, &ink, 6.0, &blue).unwrap();
+        document.add_note(page, [170.0, 90.0], &style).unwrap();
+        let line = [rect(100.0, 20.0, 140.0, 48.0)];
+        document
+            .add_mark(page, Mark::Underline, &line, &blue)
+            .unwrap();
+    };
+
+    let mut document = Document::open(green()).unwrap();
+    mark(&mut document, 0);
+    write("marks.pdf", &document);
+
+    let mut document = Document::open(form()).unwrap();
+    let id = |document: &Document, name| field(document, name).id;
+    for (name, text) in [("person.name", "Zoë (A)"), ("comb", "ABC")] {
+        let id = id(&document, name);
+        document.set_field_text(id, text, &nothing).unwrap();
+    }
+    for (name, widget) in [("agree", 0), ("color", 1)] {
+        let id = id(&document, name);
+        document.set_field_checked(id, widget, true).unwrap();
+    }
+    for (name, chosen) in [("city", &[1][..]), ("list", &[1, 3])] {
+        let id = id(&document, name);
+        document.set_field_choice(id, chosen, &nothing).unwrap();
+    }
+    write("form.pdf", &document);
+    let filled = document;
+
+    // Boxes without looks of their own, and text as outlines.
+    let data = pdf(
+        &[
+            "<</Type/Catalog/Pages 2 0 R/AcroForm<</Fields[4 0 R 5 0 R 6 0 R]>>>>",
+            "<</Type/Pages/Kids[3 0 R]/Count 1>>",
+            "<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 100]/Annots[4 0 R 5 0 R 7 0 R 8 0 R]>>",
+            "<</T(a)/FT/Tx/Ff 4096/Subtype/Widget/Rect[5 5 95 95]/F 4\
+              /MK<</BC[0 0 1]/BG[1 1 0.8]>>>>",
+            "<</T(b)/FT/Btn/Subtype/Widget/Rect[100 60 130 90]/F 4/MK<</BC[0]>>>>",
+            "<</T(c)/FT/Btn/Ff 32768/Kids[7 0 R 8 0 R]>>",
+            "<</Parent 6 0 R/Subtype/Widget/Rect[100 10 130 40]/F 4/MK<</BC[0]>>>>",
+            "<</Parent 6 0 R/Subtype/Widget/Rect[150 10 180 40]/F 4/MK<</BC[0]>>>>",
+        ],
+        "/Root 1 0 R",
+    );
+    let mut document = Document::open(data).unwrap();
+    let shape = |text: &str| {
+        let width = text.chars().count() as f32 * 0.5;
+        let corner = |x, y| Point { x, y };
+        Some(ShapedLine {
+            width: width.into(),
+            path: vec![
+                PathCmd::MoveTo(corner(0.0, 0.0)),
+                PathCmd::QuadTo(corner(width / 2.0, -1.4), corner(width, 0.0)),
+                PathCmd::Close,
+            ],
+        })
+    };
+    document
+        .set_field_text(4, "नेपाल नेपाल नेपाल नेपाल", &shape)
+        .unwrap();
+    document.set_field_checked(5, 0, true).unwrap();
+    document.set_field_checked(6, 1, true).unwrap();
+    write("looks.pdf", &document);
+
+    let mut document = Document::open(four_pages()).unwrap();
+    document.move_page(0, 2).unwrap();
+    document.rotate_page(1, 90).unwrap();
+    document.delete_page(3).unwrap();
+    document.insert_blank_page(1, 100.0, 50.0).unwrap();
+    document.insert_pages(4, &filled, &[0, 0]).unwrap();
+    write("pages.pdf", &document);
+
+    let mut data = four_pages();
+    let end = data.windows(4).position(|part| part == b"xref").unwrap();
+    data.truncate(end);
+    let mut document = Document::open(data).unwrap();
+    mark(&mut document, 1);
+    write("rebuilt.pdf", &document);
+
+    // These open with "user-pw".
+    for name in ["rc4-40", "rc4-128", "aes-128", "aes-256-r5", "aes-256"] {
+        let data = std::fs::read(format!("tests/data/{name}.pdf")).unwrap();
+        let limits = Limits::default();
+        let mut document = Document::open_protected(data, limits, "user-pw").unwrap();
+        mark(&mut document, 0);
+        write(&format!("{name}.pdf"), &document);
+    }
+
+    if let Ok(source) = std::env::var("NX_PDF_SOURCE") {
+        let mut document = Document::open(std::fs::read(source).unwrap()).unwrap();
+        mark(&mut document, 0);
+        document.rotate_page(0, 90).unwrap();
+        document.insert_pages(1, &filled, &[0]).unwrap();
+        write("source.pdf", &document);
+        let mut document = Document::open(form()).unwrap();
+        let other = Document::open(std::fs::read(folder.join("source.pdf")).unwrap()).unwrap();
+        document.insert_pages(0, &other, &[0]).unwrap();
+        write("merged.pdf", &document);
+    }
 }
 
 /// Does everything there is to do; only panics and endless loops are wrong.

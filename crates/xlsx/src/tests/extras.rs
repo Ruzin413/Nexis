@@ -574,7 +574,7 @@ fn edits_to_the_extras_of_an_excel_file_are_written() {
     wb.sheets[1].drawings.clear();
     wb.names.retain(|n| n.name != "Rate");
     let sort = wb.sheets[1].cells.get_mut(&at("E1")).unwrap();
-    sort.formula = Some("_xlfn.SEQUENCE(1,2)".into());
+    sort.formula = Some("SEQUENCE(1,2)".into());
     sort.spill = Some(Arc::new(Spill {
         rows: 1,
         cols: 2,
@@ -594,4 +594,123 @@ fn edits_to_the_extras_of_an_excel_file_are_written() {
             || !left.contains_key("/xl/drawings/drawing2.xml")
     );
     assert!(left.contains_key("/xl/charts/style1.xml"));
+}
+
+pub(super) const NEWER: [&str; 5] = [
+    "SORT(A1:A3)",
+    "VSTACK(A1:A3,9)",
+    "MAP(A1:A3,LAMBDA(x,x*2))",
+    "SUM(C1#)",
+    "SUM(A1:A3)",
+];
+
+/// All formulas but the last two fill other cells.
+pub(super) fn newer_functions(formulas: &[&str; 5]) -> Workbook {
+    let mut wb = Workbook {
+        sheets: vec![Sheet {
+            name: "Data".into(),
+            ..Sheet::default()
+        }],
+        styles: vec![Style::default()],
+        ..Workbook::default()
+    };
+    let sheet = &mut wb.sheets[0];
+    for (row, n) in [3.0, 1.0, 2.0].into_iter().enumerate() {
+        let cell = Cell {
+            value: CellValue::Number(n),
+            ..Cell::default()
+        };
+        sheet.cells.insert(
+            CellRef {
+                row: row as u32,
+                col: 0,
+            },
+            cell,
+        );
+    }
+    for (i, shown) in formulas.iter().enumerate() {
+        let cell = Cell {
+            value: CellValue::Number(0.0),
+            formula: Some((*shown).into()),
+            spill: (i < 3).then(|| {
+                Arc::new(Spill {
+                    rows: 1,
+                    cols: 1,
+                    values: Vec::new(),
+                })
+            }),
+            ..Cell::default()
+        };
+        sheet.cells.insert(
+            CellRef {
+                row: 0,
+                col: 2 + 2 * i as u32,
+            },
+            cell,
+        );
+    }
+    sheet.rules = vec![Rule {
+        ranges: vec![area("A1:A3")],
+        kind: RuleKind::Formula("XOR(A1>1,A1>2)".into()),
+        look: Look {
+            fill_color: Some(0xFFFF00),
+            ..Look::default()
+        },
+        stop: false,
+    }];
+    wb.names = vec![DefinedName {
+        name: "Twice".into(),
+        sheet: None,
+        formula: "LAMBDA(x,x*2)".into(),
+        hidden: false,
+    }];
+    wb
+}
+
+/// The file texts are the ones Excel writes (see
+/// `crates/formula/tests/excel/file_text.tsv`).
+#[test]
+fn newer_functions_have_their_prefix_only_in_the_file() {
+    let in_file = [
+        "_xlfn._xlws.SORT(A1:A3)",
+        "_xlfn.VSTACK(A1:A3,9)",
+        "_xlfn.MAP(A1:A3,_xlfn.LAMBDA(_xlpm.x,_xlpm.x*2))",
+        "SUM(_xlfn.ANCHORARRAY(C1))",
+        "SUM(A1:A3)",
+    ];
+    let wb = newer_functions(&NEWER);
+    let bytes = save_new(&wb).unwrap();
+    let text = part_text(&bytes, "/xl/worksheets/sheet1.xml");
+    for file in in_file {
+        assert!(text.contains(&format!(">{file}</f>")), "{file} in {text}");
+    }
+    assert!(
+        text.contains(">_xlfn.XOR(A1&gt;1,A1&gt;2)</formula>"),
+        "{text}"
+    );
+    let text = part_text(&bytes, "/xl/workbook.xml");
+    assert!(text.contains(">_xlfn.LAMBDA(_xlpm.x,_xlpm.x*2)<"), "{text}");
+
+    let (again, _) = open(&bytes).unwrap();
+    for (i, shown) in NEWER.iter().enumerate() {
+        let cell = &again.sheets[0].cells[&CellRef {
+            row: 0,
+            col: 2 + 2 * i as u32,
+        }];
+        assert_eq!(cell.formula.as_deref(), Some(*shown));
+    }
+    assert_eq!(again.sheets[0].rules, wb.sheets[0].rules);
+    assert_eq!(again.names, wb.names);
+}
+
+#[test]
+fn functions_nobody_knows_yet_keep_their_prefix() {
+    let shown = |t: &str| crate::formulas::shown(t.to_owned());
+    assert_eq!(shown("_xlfn.IMAGINE(A1)"), "_xlfn.IMAGINE(A1)");
+    assert_eq!(
+        shown("_xlfn.CONCAT(A1,\"_xlfn.\")"),
+        "CONCAT(A1,\"_xlfn.\")"
+    );
+    assert_eq!(shown("_xlfn.SINGLE(A1:A3)*A1:A3"), "@A1:A3*A1:A3");
+    assert_eq!(shown("_xlfn.(broken"), "_xlfn.(broken");
 }

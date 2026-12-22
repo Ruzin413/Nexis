@@ -1,6 +1,6 @@
 //! Merged cells, row heights, hidden rows and columns, and frozen panes.
 
-use ed_model::sheet::{Cell, CellRef, CellValue, Frozen, HAlign, SheetPart, Style, usable_merges};
+use ed_model::sheet::{Cell, CellRef, Frozen, HAlign, SheetPart, Style, usable_merges};
 use ed_model::sheet_ops::{Axis, SheetOp};
 
 use crate::book::{Book, BookError, empty_cell, rewrite_formula, style_id};
@@ -304,7 +304,7 @@ impl Book {
 
     /// True when nothing but blanks is in `r`.
     pub fn is_blank(&self, sheet: usize, r: Rect) -> bool {
-        self.cells_in(sheet, r)
-            .all(|(_, c)| c.value == CellValue::Empty && c.formula.is_none())
+        !self.cells_in(sheet, r).any(|(_, c)| has_content(c))
+            && self.arrays_in(sheet, r).next().is_none()
     }
 }

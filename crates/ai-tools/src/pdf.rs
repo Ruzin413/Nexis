@@ -7,14 +7,19 @@ use ed_ai_client::{ToolCall, ToolDefinition, ToolExecutor};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+use crate::args::Call;
+use crate::content::SMALL_CHARS;
+use crate::prompt::FileView;
 use crate::rewrite::short;
-use crate::tools::{NoArgs, object, parse_args};
+use crate::tools::{NoArgs, object};
 
 /// Most characters of text in one `read_pages` answer.
 pub const MAX_READ_CHARS: usize = 24_000;
 /// Most matches in one `find` answer.
 pub const MAX_FOUND: usize = 40;
 const MAX_OUTLINE: usize = 300;
+/// A file with more pages is not sent whole.
+const SMALL_PAGES: usize = 20;
 const TITLE_CHARS: usize = 120;
 /// Characters of a found line that are shown.
 const LINE_CHARS: usize = 240;
@@ -24,7 +29,7 @@ pub const PDF_TOOL_NAMES: [&str; 3] = ["get_outline", "read_pages", "find"];
 
 /// Sent first in every conversation about a PDF file.
 pub const PDF_SYSTEM_PROMPT: &str = "\
-You help the user understand a PDF file open in an office editor. You can only read it: use the tools to read its pages and to find text. You are given its size, its bookmarks and the page shown, not its text: read the pages you need before you answer.
+You help the user understand a PDF file open in an office editor. You can only read it: use the tools to read its pages and to find text. A short file is given complete with the request: do not read it again. Of a longer one you get its size, its bookmarks and the page shown: read the pages you need before you answer, several in one call.
 
 Base your answers on the pages you read, and name the page after each fact you take from them, like this: (page 12). Page numbers count from 1 in the file, which may differ from numbers printed on the pages. If the file does not say what the user asks, say so. To summarize a long file, read all of it in parts.
 
@@ -83,23 +88,15 @@ impl<'a> PdfTools<'a> {
 
     /// Runs one tool. Errors are messages for the model.
     pub fn call(&self, name: &str, arguments: &str) -> Result<Value, String> {
-        let args: Value = if arguments.trim().is_empty() {
-            json!({})
-        } else {
-            serde_json::from_str(arguments)
-                .map_err(|_| format!("The arguments for {name} were not valid JSON."))?
-        };
-        match name {
+        let call = Call::read(name, arguments, &PDF_TOOL_NAMES, pdf_definitions())?;
+        match call.name {
             "get_outline" => {
-                let _: NoArgs = parse_args(name, args)?;
+                let _: NoArgs = call.args()?;
                 Ok(self.outline())
             }
-            "read_pages" => self.read(parse_args(name, args)?),
-            "find" => self.find(parse_args(name, args)?),
-            _ => Err(format!(
-                "There is no tool named '{name}'. The tools are: {}.",
-                PDF_TOOL_NAMES.join(", ")
-            )),
+            "read_pages" => self.read(call.args()?),
+            "find" => self.find(call.args()?),
+            _ => Err(call.unknown(&PDF_TOOL_NAMES)),
         }
     }
 
@@ -122,6 +119,40 @@ impl<'a> PdfTools<'a> {
             out["bookmarks_left_out"] = json!(all.len() - MAX_OUTLINE);
         }
         out
+    }
+
+    /// What the model is shown first: the text of a short file, of a longer
+    /// one the outline and the page shown.
+    pub(crate) fn first_view(&self, page: usize) -> FileView {
+        let count = self.source.page_count();
+        let text = |i: usize| json!({"page": i + 1, "text": self.source.page_text(i)});
+        let mut outline = self.outline();
+        if count <= SMALL_PAGES {
+            let mut left = SMALL_CHARS;
+            let mut pages = Vec::new();
+            for i in 0..count {
+                let page = text(i);
+                let chars = page["text"].as_str().map_or(0, |t| t.chars().count());
+                if chars > left {
+                    break;
+                }
+                left -= chars;
+                pages.push(page);
+            }
+            if pages.len() == count {
+                outline["pages"] = Value::Array(pages);
+                return FileView::Whole(outline);
+            }
+        }
+        if page < count {
+            let mut shown = text(page);
+            let all = shown["text"].as_str().unwrap_or_default();
+            if let Some((cut, _)) = all.char_indices().nth(SMALL_CHARS) {
+                shown = json!({"page": page + 1, "text": &all[..cut], "shortened": true});
+            }
+            outline["page_shown"] = shown;
+        }
+        FileView::Outline(outline)
     }
 
     fn read(&self, args: ReadArgs) -> Result<Value, String> {

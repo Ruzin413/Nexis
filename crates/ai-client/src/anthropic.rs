@@ -15,7 +15,7 @@ use crate::config::Config;
 use crate::error::Error;
 use crate::openai;
 use crate::provider::Listing;
-use crate::types::{FunctionCall, Message, Role, ToolCall, ToolDefinition, Usage};
+use crate::types::{FunctionCall, Message, Role, Thinking, ToolCall, ToolDefinition, Usage};
 
 pub(crate) fn request_body(
     config: &Config,
@@ -317,6 +317,10 @@ impl Stream for Answer {
         };
         self.saw_event = true;
         self.stopped = true;
+        self.stop_reason = message
+            .get("stop_reason")
+            .and_then(Value::as_str)
+            .map(str::to_owned);
         self.usage(message.get("usage"));
         for block in content {
             match block.get("type").and_then(Value::as_str) {
@@ -377,6 +381,9 @@ impl Stream for Answer {
             .collect();
         Round {
             text: self.text,
+            // Thinking is not asked for, so none comes.
+            thinking: Thinking::default(),
+            cut_off: self.stop_reason.as_deref() == Some("max_tokens"),
             tool_calls,
             usage: Usage {
                 prompt_tokens: self.input_tokens,

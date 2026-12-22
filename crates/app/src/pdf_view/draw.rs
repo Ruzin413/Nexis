@@ -175,10 +175,6 @@ impl Drawer {
             complete,
         })
     }
-
-    pub fn document(&self) -> &Arc<Document> {
-        self.renderer.document()
-    }
 }
 
 #[cfg(test)]

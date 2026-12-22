@@ -23,6 +23,10 @@ struct Face {
     index: u32,
     bold: bool,
     italic: bool,
+    /// 400 is regular, 900 black.
+    weight: usize,
+    /// 5 is normal, less is narrower.
+    width: usize,
 }
 
 type Faces = HashMap<String, Vec<Face>>;
@@ -98,14 +102,17 @@ fn faces_in(path: &Path) -> Option<Vec<(String, Face)>> {
         let tables = read(start + 12, count * 16)?;
         let mut table = |tag: &[u8]| {
             let entry = tables
-                .chunks_exact(16)
+                .as_chunks::<16>()
+                .0
+                .iter()
                 .find(|entry| entry.starts_with(tag))?;
             read(u32_at(entry, 8)?, u32_at(entry, 12)?)
         };
         let Some(names) = table(b"name") else {
             continue;
         };
-        let style = table(b"OS/2").and_then(|os2| u16_at(&os2, 62)).unwrap_or(0);
+        let os2 = table(b"OS/2").unwrap_or_default();
+        let style = u16_at(&os2, 62).unwrap_or(0);
         let mut families = families(&names);
         families.sort();
         families.dedup();
@@ -115,6 +122,8 @@ fn faces_in(path: &Path) -> Option<Vec<(String, Face)>> {
                 index: index as u32,
                 bold: style & 0x20 != 0,
                 italic: style & 0x201 != 0,
+                weight: u16_at(&os2, 4).unwrap_or(400),
+                width: u16_at(&os2, 6).unwrap_or(5),
             };
             found.push((family, face));
         }
@@ -128,7 +137,7 @@ fn families(table: &[u8]) -> Vec<String> {
         let count = u16_at(table, 2)?;
         let texts = u16_at(table, 4)?;
         let mut out = Vec::new();
-        for record in table.get(6..)?.chunks_exact(12).take(count) {
+        for record in table.get(6..)?.as_chunks::<12>().0.iter().take(count) {
             let part = |i: usize| u16_at(record, i * 2).unwrap_or(0);
             // Windows, Unicode.
             if part(0) != 3 || part(1) > 1 || !matches!(part(3), 1 | 4 | 6 | 16) {
@@ -148,8 +157,12 @@ fn families(table: &[u8]) -> Vec<String> {
 
 /// The face nearest to the style asked for.
 fn nearest(faces: &[Face], request: &FontRequest) -> Option<Face> {
+    let weight = if request.bold { 700 } else { 400 };
     let off = |face: &&Face| {
-        2 * u8::from(face.bold != request.bold) + u8::from(face.italic != request.italic)
+        let style =
+            2 * u8::from(face.bold != request.bold) + u8::from(face.italic != request.italic);
+        // Arial Narrow and Arial Black call themselves Arial too.
+        (face.width.abs_diff(5), style, face.weight.abs_diff(weight))
     };
     faces.iter().min_by_key(off).cloned()
 }
@@ -296,8 +309,12 @@ mod tests {
             0
         };
         let count = u16_at(&file.data, start + 4).unwrap();
-        let tables = file.data[start + 12..].chunks_exact(16).take(count);
-        let entry = tables.into_iter().find(|t| t.starts_with(b"name")).unwrap();
+        let tables = file.data[start + 12..]
+            .as_chunks::<16>()
+            .0
+            .iter()
+            .take(count);
+        let entry = tables.clone().find(|t| t.starts_with(b"name")).unwrap();
         let (at, length) = (u32_at(entry, 8).unwrap(), u32_at(entry, 12).unwrap());
         families(&file.data[at..at + length])
     }

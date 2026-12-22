@@ -1202,8 +1202,12 @@ dependencies = [
 name = "ed-grid"
 version = "0.0.1"
 dependencies = [
+ "ed-chart",
  "ed-formula",
  "ed-model",
+ "ed-render",
+ "ed-text",
+ "ed-xlsx",
  "gpui",
  "gpui_platform",
  "proptest",
@@ -1232,7 +1236,9 @@ dependencies = [
 name = "ed-pdf"
 version = "0.0.1"
 dependencies = [
+ "ed-pdf-read",
  "ed-render",
+ "ed-text",
  "miniz_oxide 0.9.1",
  "proptest",
  "skrifa 0.50.0",
@@ -1248,6 +1254,21 @@ dependencies = [
  "miniz_oxide 0.9.1",
  "proptest",
  "skrifa 0.50.0",
+ "thiserror",
+]
+
+[[package]]
+name = "ed-pdf-word"
+version = "0.0.1"
+dependencies = [
+ "ed-docx",
+ "ed-model",
+ "ed-pdf",
+ "ed-pdf-read",
+ "ed-render",
+ "ed-text",
+ "miniz_oxide 0.9.1",
+ "proptest",
  "thiserror",
 ]
 
@@ -1315,6 +1336,7 @@ dependencies = [
 name = "ed-xlsx"
 version = "0.0.1"
 dependencies = [
+ "ed-formula",
  "ed-model",
  "ed-opc",
  "proptest",

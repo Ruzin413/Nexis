@@ -3,11 +3,13 @@
 use std::collections::HashMap;
 
 use ed_formula::{
-    CellAddr, CellSource, DateTime, ErrorKind, EvalContext, Expr, ParseError, StructuralChange,
-    Value, apply_structural_change, delete_sheet, evaluate, is_supported, parse, rename_sheet,
+    Area, CellAddr, CellSource, DateTime, ErrorKind, EvalContext, Expr, ParseError,
+    StructuralChange, TableInfo, Value, apply_structural_change, delete_sheet, delete_table,
+    delete_table_columns, evaluate, evaluate_array, is_array_formula_with_names, is_supported,
+    parse, rename_sheet, rename_table, rename_table_column, shift_relative,
 };
-use ed_model::sheet::{CellRef, CellValue, Workbook};
-use ed_model::sheet_ops::{Axis, StructureChange};
+use ed_model::sheet::{CellRef, CellValue, Table, Workbook, same_name};
+use ed_model::sheet_ops::{Axis, StructureChange, TableChange};
 
 use crate::address::{find_sheet, sheet_list};
 
@@ -17,42 +19,179 @@ pub fn check_formula(text: &str, workbook: &Workbook) -> Result<String, String> 
     let expr = parse(text).map_err(|ParseError { message, position }| {
         format!("The formula {text} could not be read: {message} at byte {position}.")
     })?;
-    check_expr(&expr, text, workbook)?;
+    let mut check = Check {
+        text,
+        workbook,
+        variables: Vec::new(),
+    };
+    check.expr(&expr)?;
     Ok(expr.to_string())
 }
 
-fn check_expr(expr: &Expr, text: &str, workbook: &Workbook) -> Result<(), String> {
-    match expr {
-        Expr::Number(_) | Expr::Text(_) | Expr::Bool(_) | Expr::Error(_) | Expr::Missing => Ok(()),
-        Expr::Ref(reference) => match &reference.sheet {
-            Some(name) if find_sheet(workbook, name).is_none() => Err(format!(
-                "The formula {text} refers to sheet '{name}', which does not exist. The sheets are: {}.",
-                sheet_list(workbook)
-            )),
-            _ => Ok(()),
+/// A table as the formula engine knows it.
+fn table_info(sheet: usize, t: &Table) -> TableInfo {
+    TableInfo {
+        name: t.name.clone(),
+        area: Area {
+            sheet: sheet as u32,
+            first_row: t.range.top,
+            first_col: t.range.left,
+            last_row: t.range.bottom,
+            last_col: t.range.right,
         },
-        Expr::Name(name) => Err(format!(
-            "The formula {text} uses the name {name}, which is not defined. Use cell references such as B2:B9, and put text in double quotes."
-        )),
-        Expr::Paren(inner) | Expr::Unary(_, inner) | Expr::Percent(inner) => {
-            check_expr(inner, text, workbook)
-        }
-        Expr::Binary { first, rest } => {
-            check_expr(first, text, workbook)?;
-            rest.iter()
-                .try_for_each(|(_, e)| check_expr(e, text, workbook))
-        }
-        Expr::Range(a, b) => {
-            check_expr(a, text, workbook)?;
-            check_expr(b, text, workbook)
-        }
-        Expr::Call { name, args } => {
-            if !is_supported(name) {
-                return Err(format!(
-                    "The formula {text} uses the function {name}, which this spreadsheet does not support."
-                ));
+        header: t.header,
+        totals: t.totals,
+        columns: t.columns.iter().map(|c| c.name.clone()).collect(),
+    }
+}
+
+struct Check<'a> {
+    text: &'a str,
+    workbook: &'a Workbook,
+    /// The variables of LET and LAMBDA known at the place that is checked.
+    variables: Vec<&'a str>,
+}
+
+impl<'a> Check<'a> {
+    fn expr(&mut self, expr: &'a Expr) -> Result<(), String> {
+        let text = self.text;
+        match expr {
+            Expr::Number(_) | Expr::Text(_) | Expr::Bool(_) | Expr::Error(_) | Expr::Missing => {
+                Ok(())
             }
-            args.iter().try_for_each(|e| check_expr(e, text, workbook))
+            Expr::Ref(reference) => match &reference.sheet {
+                Some(name) => self.sheet(name).map(|_| ()),
+                None => Ok(()),
+            },
+            Expr::Name(name) if self.is_known(name)? => Ok(()),
+            Expr::Name(name) => Err(format!(
+                "The formula {text} uses the name {name}, which is not defined. {}Use cell references such as B2:B9, and put text in double quotes.",
+                self.names()
+            )),
+            Expr::Table(r) => {
+                let Some(name) = &r.table else {
+                    return Err(format!(
+                        "The formula {text} leaves out the name of the table in {expr}. Write it in front, as in Sales[@Amount]."
+                    ));
+                };
+                let Some((_, table)) = self.workbook.table(name) else {
+                    return Err(format!(
+                        "The formula {text} uses the table {name}, which does not exist. {}",
+                        self.names()
+                    ));
+                };
+                let columns = r
+                    .columns
+                    .iter()
+                    .flat_map(|c| [Some(&c.first), c.last.as_ref()]);
+                for name in columns.flatten() {
+                    if !table.columns.iter().any(|c| same_name(&c.name, name)) {
+                        let all: Vec<&str> =
+                            table.columns.iter().map(|c| c.name.as_str()).collect();
+                        return Err(format!(
+                            "The formula {text} uses the column {name}, which the table {} does not have. Its columns are: {}.",
+                            table.name,
+                            all.join(", ")
+                        ));
+                    }
+                }
+                Ok(())
+            }
+            Expr::Paren(inner) | Expr::Unary(_, inner) | Expr::Percent(inner) => self.expr(inner),
+            Expr::Binary { first, rest } => {
+                self.expr(first)?;
+                rest.iter().try_for_each(|(_, e)| self.expr(e))
+            }
+            Expr::Range(a, b) => {
+                self.expr(a)?;
+                self.expr(b)
+            }
+            Expr::Call { name, args } => {
+                if !is_supported(name) && !self.is_known(name)? {
+                    return Err(format!(
+                        "The formula {text} uses the function {name}, which this spreadsheet does not support."
+                    ));
+                }
+                let outside = self.variables.len();
+                match name.as_str() {
+                    "LET" => {
+                        let (pairs, result) = args.as_chunks::<2>();
+                        for [name, value] in pairs {
+                            self.expr(value)?;
+                            self.declare(name)?;
+                        }
+                        result.iter().try_for_each(|e| self.expr(e))?;
+                    }
+                    "LAMBDA" => {
+                        if let Some((body, names)) = args.split_last() {
+                            names.iter().try_for_each(|n| self.declare(n))?;
+                            self.expr(body)?;
+                        }
+                    }
+                    _ => args.iter().try_for_each(|e| self.expr(e))?,
+                }
+                self.variables.truncate(outside);
+                Ok(())
+            }
+        }
+    }
+
+    fn declare(&mut self, name: &'a Expr) -> Result<(), String> {
+        match name {
+            Expr::Name(name) if !name.contains('!') => {
+                self.variables.push(name);
+                Ok(())
+            }
+            _ => Err(format!(
+                "In the formula {}, LET and LAMBDA need a name in place of {name}. A name cannot look like a cell address.",
+                self.text
+            )),
+        }
+    }
+
+    fn sheet(&self, name: &str) -> Result<usize, String> {
+        find_sheet(self.workbook, name).ok_or_else(|| {
+            format!(
+                "The formula {} refers to sheet '{name}', which does not exist. The sheets are: {}.",
+                self.text,
+                sheet_list(self.workbook)
+            )
+        })
+    }
+
+    /// Whether a name is a variable of the formula or defined in the workbook.
+    fn is_known(&self, name: &str) -> Result<bool, String> {
+        let same = |other: &str| other.to_lowercase() == name.to_lowercase();
+        if self.variables.iter().any(|v| same(v)) {
+            return Ok(true);
+        }
+        let (sheet, name) = match name.rsplit_once('!') {
+            Some((sheet, name)) => {
+                let plain = sheet.strip_prefix('\'').and_then(|s| s.strip_suffix('\''));
+                let sheet = plain.map_or(sheet.to_owned(), |s| s.replace("''", "'"));
+                (Some(self.sheet(&sheet)?), name)
+            }
+            None => (None, name),
+        };
+        if sheet.is_none() && self.workbook.table(name).is_some() {
+            return Ok(true);
+        }
+        let lower = name.to_lowercase();
+        Ok(self.workbook.names.iter().any(|n| {
+            // A name of another sheet needs that sheet in front.
+            (n.sheet.is_none() || sheet.is_none() || n.sheet == sheet)
+                && n.name.to_lowercase() == lower
+        }))
+    }
+
+    fn names(&self) -> String {
+        let names = self.workbook.names.iter().filter(|n| !n.hidden);
+        let tables = self.workbook.tables().map(|(_, t)| &t.name);
+        let names = names.map(|n| &n.name).chain(tables);
+        let names: Vec<&str> = names.take(30).map(String::as_str).collect();
+        match names.as_slice() {
+            [] => String::new(),
+            names => format!("The defined names and tables are: {}. ", names.join(", ")),
         }
     }
 }
@@ -84,6 +223,9 @@ pub(crate) struct Source<'a> {
     workbook: &'a Workbook,
     overlay: HashMap<(usize, CellRef), CellValue>,
     extents: Vec<(u32, u32)>,
+    /// The defined names by sheet and name in lower case.
+    names: HashMap<(Option<u32>, String), Expr>,
+    tables: Vec<TableInfo>,
 }
 
 impl<'a> Source<'a> {
@@ -97,10 +239,16 @@ impl<'a> Source<'a> {
                 })
             })
             .collect();
+        let names = workbook.names.iter().filter_map(|n| {
+            let key = (n.sheet.map(|s| s as u32), n.name.to_lowercase());
+            Some((key, parse(&n.formula).ok()?))
+        });
         Self {
             workbook,
             overlay: HashMap::new(),
             extents,
+            names: names.collect(),
+            tables: workbook.tables().map(|(i, t)| table_info(i, t)).collect(),
         }
     }
 
@@ -122,7 +270,13 @@ impl<'a> Source<'a> {
             now,
             date1904: self.workbook.date1904,
         };
-        to_cell_value(evaluate(&expr, self, &ctx))
+        let value = if is_array_formula_with_names(&expr, ctx.cell, self) {
+            let array = evaluate_array(&expr, self, &ctx);
+            array.get(0, 0).cloned().unwrap_or_default()
+        } else {
+            evaluate(&expr, self, &ctx)
+        };
+        to_cell_value(value)
     }
 }
 
@@ -150,12 +304,45 @@ impl CellSource for Source<'_> {
     fn used_extent(&self, sheet: u32) -> (u32, u32) {
         self.extents.get(sheet as usize).copied().unwrap_or((0, 0))
     }
+
+    fn defined_name(&self, sheet: Option<u32>, name: &str) -> Option<&Expr> {
+        self.names.get(&(sheet, name.to_lowercase()))
+    }
+
+    fn table(&self, name: &str) -> Option<&TableInfo> {
+        self.tables.iter().find(|t| same_name(&t.name, name))
+    }
+
+    fn table_at(&self, cell: CellAddr) -> Option<&TableInfo> {
+        self.tables.iter().find(|t| t.area.contains(cell))
+    }
+}
+
+/// Follows tables and columns that were renamed or removed.
+fn follow_tables(expr: &mut Expr, changes: &[TableChange]) {
+    for change in changes {
+        match change {
+            TableChange::Renamed { old, new } => rename_table(expr, old, new),
+            TableChange::Removed { name } => delete_table(expr, name),
+            TableChange::ColumnRenamed { table, old, new } => {
+                rename_table_column(expr, table, old, new);
+            }
+            TableChange::ColumnRemoved { table, name } => {
+                delete_table_columns(expr, table, std::slice::from_ref(name));
+            }
+        }
+    }
 }
 
 /// Rewrites formula text after rows, columns or sheets change, for
 /// [`ed_model::sheet_ops::SheetOp::rewriting`]. Formulas that do not parse,
 /// or whose references are unaffected, are left as they are.
 pub fn rewrite_formula(formula: &str, host: &str, change: &StructureChange<'_>) -> Option<String> {
+    if let StructureChange::Tables(changes) = change
+        && !TableChange::any_in(changes, formula)
+    {
+        return None;
+    }
     let before = parse(formula).ok()?;
     let mut expr = before.clone();
     match *change {
@@ -185,13 +372,15 @@ pub fn rewrite_formula(formula: &str, host: &str, change: &StructureChange<'_>) 
         }
         StructureChange::SheetRenamed { old, new } => rename_sheet(&mut expr, old, new),
         StructureChange::SheetRemoved { name } => delete_sheet(&mut expr, name),
+        StructureChange::Tables(changes) => follow_tables(&mut expr, changes),
+        StructureChange::Copied { rows, cols } => shift_relative(&mut expr, rows, cols),
     }
     (expr != before).then(|| expr.to_string())
 }
 
 #[cfg(test)]
 mod tests {
-    use ed_model::sheet::{Cell, Sheet};
+    use ed_model::sheet::{Cell, DefinedName, Sheet, TableColumn};
 
     use super::*;
 
@@ -240,6 +429,97 @@ mod tests {
         assert!(name.contains("Total"), "{name}");
         let syntax = check_formula("=SUM(B1:B3", &wb).unwrap_err();
         assert!(syntax.contains("could not be read"), "{syntax}");
+    }
+
+    fn column(id: u32, name: &str) -> TableColumn {
+        TableColumn {
+            id,
+            name: name.to_owned(),
+            ..TableColumn::default()
+        }
+    }
+
+    #[test]
+    fn names_and_variables_are_allowed() {
+        let mut wb = workbook();
+        wb.names = vec![
+            DefinedName {
+                name: "Rate".to_owned(),
+                formula: "Data!$B$1".to_owned(),
+                ..DefinedName::default()
+            },
+            DefinedName {
+                name: "कर".to_owned(),
+                sheet: Some(0),
+                formula: "LAMBDA(x,x*10)".to_owned(),
+                ..DefinedName::default()
+            },
+        ];
+        wb.sheets[0].tables = vec![Table {
+            id: 1,
+            name: "Sales".to_owned(),
+            range: ed_model::sheet::CellRange {
+                top: 0,
+                left: 0,
+                bottom: 2,
+                right: 1,
+            },
+            header: true,
+            columns: vec![column(1, "Region"), column(2, "Amount")],
+            ..Table::default()
+        }];
+        for good in [
+            "=RATE*2",
+            "=Data!Rate+1",
+            "=कर(3)",
+            "=LET(x,B1,y,x+1,x*y)",
+            "=MAP(B1:B3,LAMBDA(v,LET(w,v*2,w+Rate)))",
+            "=LET(f,LAMBDA(a,a+1),f(B1))",
+            "=SUM(FILTER(B1:B3,B1:B3>2))",
+            "=XIRR(B1:B3,B1:B3)",
+            "=SUM(B1#)+@B1:B3",
+            "=SUM({1,2;3,4})",
+            "=SUM(sales[amount])+ROWS(Sales)",
+            "=Sales[@Amount]*2",
+        ] {
+            assert!(
+                check_formula(good, &wb).is_ok(),
+                "{:?}",
+                check_formula(good, &wb)
+            );
+        }
+        for (bad, why) in [
+            ("=LET(x,y,x)", "y"),
+            ("=LET(x,1,x)+x", "name x"),
+            ("=LET(A1,2,A1)", "cell address"),
+            ("=Total(3)", "TOTAL"),
+            ("=Totals", "Rate, कर"),
+            ("=Other!Rate", "Other"),
+            ("=SUM(Sales[Nope])", "Region, Amount"),
+            ("=SUM(Nope[Amount])", "the table Nope"),
+            ("=[@Amount]", "Sales[@Amount]"),
+        ] {
+            let error = check_formula(bad, &wb).unwrap_err();
+            assert!(error.contains(why), "{bad}: {error}");
+        }
+        let at = CellRef { row: 5, col: 5 };
+        let source = Source::new(&wb);
+        assert_eq!(
+            source.evaluate("Rate*2", 0, at, NOW),
+            CellValue::Number(4.0)
+        );
+        assert_eq!(
+            source.evaluate("कर(3)", 0, at, NOW),
+            CellValue::Number(30.0)
+        );
+        assert_eq!(
+            source.evaluate("SUM(B1:B3*2)", 0, at, NOW),
+            CellValue::Number(20.0)
+        );
+        assert_eq!(
+            source.evaluate("SUM(Sales[Amount])", 0, at, NOW),
+            source.evaluate("SUM(B2:B3)", 0, at, NOW)
+        );
     }
 
     #[test]

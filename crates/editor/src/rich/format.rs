@@ -422,7 +422,7 @@ impl<S: Shaper> Core<S> {
                 id: abs_id,
                 def: Some(AbstractNum {
                     levels,
-                    origin: None,
+                    ..AbstractNum::default()
                 }),
             },
             DocOp::SetNum {
@@ -596,7 +596,7 @@ impl<S: Shaper> Core<S> {
         let paste_text = |r: &RichText, doc: &ed_model::doc::Doc| -> RichText {
             let ok = r.objects.iter().all(|o| match o {
                 ed_model::doc::Inline::Image(i) => doc.media.contains_key(&i.media),
-                ed_model::doc::Inline::Opaque(_) => true,
+                _ => true,
             });
             if ok {
                 let mut r = r.clone();

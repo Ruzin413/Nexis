@@ -65,6 +65,22 @@
 //! # Ok::<(), ParseError>(())
 //! ```
 //!
+//! # Tables
+//!
+//! The [`CellSource`] gives the tables as [`TableInfo`] by name and by cell.
+//!
+//! - **A formula that is typed** goes through [`bind_tables`], which writes
+//!   the name of the table into `[@Amount]` and refuses unknown tables and
+//!   columns. The formula bar leaves the name out again with
+//!   [`hide_own_table`] for cells of the same table.
+//! - **After a change of a table** (its size, name or columns) call
+//!   [`DependencyGraph::table_changed`] and recalculate what it returns.
+//!   Formulas are rewritten with [`rename_table`], [`rename_table_column`],
+//!   [`delete_table_columns`], [`delete_table`] and, when the table becomes
+//!   plain cells, [`table_to_cells`].
+//! - **Filling a formula sideways** moves its columns with
+//!   [`shift_table_columns`]; copying it does not.
+//!
 //! # Formulas in files
 //!
 //! [`to_file_formula`] gives the text an .xlsx file needs, with the prefixes
@@ -85,6 +101,7 @@ mod lexer;
 mod order;
 mod parser;
 mod rewrite;
+mod tables;
 mod value;
 
 pub use array::Array;
@@ -101,5 +118,10 @@ pub use graph::{CellStore, DependencyGraph, RecalcOptions, RecalcReport};
 pub use parser::{MAX_ARGS, MAX_DEPTH, MAX_FORMULA_LEN, ParseError, parse};
 pub use rewrite::{
     StructuralChange, apply_structural_change, delete_sheet, rename_sheet, shift_relative,
+};
+pub use tables::{
+    TableColumns, TableError, TableInfo, TableRef, TableRows, bind_tables, delete_table,
+    delete_table_columns, hide_own_table, rename_table, rename_table_column, shift_table_columns,
+    table_to_cells,
 };
 pub use value::{Area, CellAddr, ErrorKind, MAX_COLS, MAX_ROWS, Value, column_name, parse_column};

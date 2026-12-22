@@ -508,6 +508,29 @@ mod tests {
     }
 
     #[test]
+    fn tables_notes_and_changes_are_on_the_pdf_pages() {
+        use ed_model::doc::NoteKind;
+        let mut editor = DocEditor::new(TextShaper::bundled().unwrap(), ed_docx::blank());
+        editor.type_text("Before the table");
+        assert!(editor.insert_table(60, 3));
+        editor.type_text("अन्तिम cell");
+        let note: Vec<String> = (0..90).map(|i| format!("Note line {i}")).collect();
+        editor.add_note(NoteKind::Footnote).unwrap();
+        editor.type_text(&note.join("\n"));
+        editor.close_header();
+        editor.set_tracking(true);
+        editor.type_text("tracked");
+        let doc = editor.doc().clone();
+        let mut editor = DocEditor::new(TextShaper::bundled().unwrap(), doc.clone());
+        editor.lay_out_all();
+        let pages = editor.page_list().len();
+        assert!(pages >= 3);
+        let pdf = word(doc, "table").unwrap();
+        sample("table.pdf", &pdf);
+        assert_eq!(count(&pdf, PAGE), pages);
+    }
+
+    #[test]
     fn hidden_slides_are_left_out() {
         let (mut pres, _) = read_pptx(&data("pptx/tests/data/powerpoint.pptx")).unwrap();
         let shown = |p: &Presentation| {

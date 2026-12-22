@@ -238,7 +238,7 @@ fn write_comments(
 ) -> Result<(), Error> {
     if model.is_empty() {
         if let Some(old) = old {
-            links::unlink(package, sheet, &[old.link.clone()])?;
+            links::unlink(package, sheet, std::slice::from_ref(&old.link))?;
         }
         return Ok(());
     }

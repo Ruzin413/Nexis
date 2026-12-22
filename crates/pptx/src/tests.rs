@@ -5,6 +5,7 @@
 
 use ed_model::doc::*;
 use ed_model::slides::*;
+use ed_model::slides::{Crop, Shape};
 
 use crate::open;
 

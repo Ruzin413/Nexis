@@ -1,0 +1,61 @@
+Region	Product	Date	Units	Amount	Code	Note
+West	apple	d:45683	n:2	n:95.94	n:34	b:TRUE
+North	10	d:45448	n:2	n:666.10	n:13	x
+East	apple	d:45390	n:14	n:92.56	n:15	n:5
+South	Tea	d:45444	n:19	n:163.26	n:14	
+East	10	d:45997	n:19	n:520.93	n:3	
+East	10	d:45578	n:5	n:380.59	n:26	
+East	10	d:45499	n:10	n:735.34	n:11	
+West	चिया	d:45457	n:4	n:718.93	n:4	
+East	10	d:45929	n:7	n:651.66	n:34	
+North	apple	d:45789	n:19	n:594.99	n:23	b:TRUE
+West	Coffee	d:45658	n:8	n:108.28	n:36	x
+South	चिया	d:45659	n:15	n:378.40	n:38	n:5
+East	10	d:45426	n:14	n:217.21	n:21	
+South	apple	d:45507	n:2	n:876.84	n:4	
+North	चिया	d:46134	n:12	n:780.05	n:31	
+South	Tea	d:45945	n:3	n:354.81	n:30	
+East	Tea	d:46065	n:10	n:849.20	n:36	
+	चिया	d:46049	n:13	n:877.41	n:22	
+South	चिया	d:45375	n:6	n:801.74	n:7	b:TRUE
+East	Coffee	d:45857	n:10	n:170.52	n:15	x
+South	apple	d:45759	n:3	n:219.05	n:28	n:5
+North	Coffee	d:45763	n:14	n:722.18	n:17	
+South	चिया	d:46075	n:13	n:303.45	n:9	
+West	Coffee	d:45436	s:none	n:864.13	n:14	
+South	10	d:45364	n:6	n:345.38	n:18	
+West	apple	d:45356	n:18	n:484.98	n:39	
+North	Coffee	d:45931	n:17	n:810.49	n:41	
+East	apple	d:46044	n:18	n:515.29	n:25	b:TRUE
+South	Tea	d:45760	n:16	n:832.37	n:25	x
+West	Tea	d:45415	n:7	n:578.53	n:10	n:5
+North	10	d:45464	n:2	n:135.19	n:0	
+West	10	d:45932		n:477.59	n:39	
+East	Coffee	d:45378	n:13	n:195.70	n:40	
+North	10	d:45610	n:12	n:622.47	n:7	
+South	apple	d:45470	n:16	n:635.17	n:19	
+West	Tea	d:45439	n:11	n:348.02	n:30	
+West	10	d:46200	n:1	n:269.97	n:33	b:TRUE
+West	Ünit	d:45722	n:18	n:36.44	n:33	x
+East	Ünit	d:45657	n:9	n:680.47	n:23	n:5
+North	Coffee	d:45523	n:18	n:710.84	n:32	
+West	10	d:45689	n:7		n:25	
+West	Coffee	d:46109	n:17	n:646.89	n:22	
+East	Tea	d:46100	n:9	n:619.97	n:16	
+North	apple	d:45550	n:12	n:478.93	n:5	
+East	Coffee	d:45577	n:16	n:258.82	n:21	
+South	10	d:45561	n:1	n:629.45	n:41	b:TRUE
+East	Ünit	d:45704	n:4	n:510.26	n:12	x
+West	apple	d:45841	n:11	n:114.70	n:25	n:5
+South	Ünit	d:45826	n:3	n:209.21	n:10	
+East	Coffee	d:45482	n:19	n:610.94	n:41	
+South	Ünit	d:45501	n:12	n:205.35	n:35	
+West	Tea	d:45913	n:1	n:852.54	n:6	
+West	apple	d:45891	n:7	n:277.61	n:1	
+West	चिया	d:45609	n:17	n:316.27	n:37	
+North	10	d:45685	n:14	n:172.80	n:3	b:TRUE
+North	apple	d:46109	n:19	n:678.32	n:26	x
+West	10	d:46198	n:5	n:687.17	n:32	n:5
+South	Coffee	d:45371	n:1	n:197.34	n:11	
+South	10	d:45496	n:4	n:730.38	n:3	
+South	Tea	d:45685	n:18	n:75.47	n:15	

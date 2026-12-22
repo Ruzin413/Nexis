@@ -1,5 +1,7 @@
 //! Random tool calls never panic and never change the user's workbook.
 
+use std::collections::HashMap;
+
 use ed_ai_tools::{TOOL_NAMES, Tools};
 use ed_formula::DateTime;
 use ed_model::history::History;
@@ -64,7 +66,9 @@ fn workbook() -> Workbook {
     }
 }
 
-const KEYS: [&str; 20] = [
+const KEYS: [&str; 22] = [
+    "formats",
+    "column_widths",
     "range",
     "start",
     "rows",
@@ -145,18 +149,29 @@ fn keys_of(name: &str) -> (&'static [&'static str], &'static [&'static str]) {
     match name {
         "read_range" => (&["range"], &["content"]),
         "find" => (&["query"], &["sheet", "match_case", "whole_cell"]),
-        "set_cells" => (&["start", "rows"], &[]),
+        "set_cells" => (&["start", "rows"], &["formats", "column_widths"]),
         "clear_range" => (&["range"], &[]),
-        "format_range" => (
+        "format_range" => (&["formats"], &["column_widths"]),
+        "one format" => (
             &["range"],
             &[
                 "number_format",
                 "bold",
                 "italic",
+                "underline",
+                "font",
+                "size",
                 "font_color",
                 "fill_color",
+                "align",
+                "vertical",
+                "wrap",
+                "borders",
+                "border_line",
+                "border_color",
             ],
         ),
+        "one width" => (&["columns", "width"], &[]),
         "insert_rows" | "delete_rows" => (&["row"], &["sheet", "count"]),
         "insert_columns" | "delete_columns" => (&["column"], &["sheet", "count"]),
         "add_sheet" => (&["name"], &["position"]),
@@ -203,9 +218,19 @@ fn value_for(key: &str) -> BoxedStrategy<Value> {
         "column" => pick(&["A", "B", "C", "XFD", "$B"]),
         "name" | "new_name" => pick(&["New", "बजेट", "Sales", "x/y", "", "Summary", "'q'"]),
         "content" => pick(&["values", "formulas", "both"]),
-        "font_color" | "fill_color" => pick(&["#FF0000", "none", "00ff00", "red"]),
+        "align" => pick(&["left", "center", "right", "justify", "general", "middle"]),
+        "vertical" => pick(&["top", "center", "bottom"]),
+        "borders" => pick(&["all", "outside", "top", "bottom", "none"]),
+        "border_line" => pick(&["thin", "medium", "thick", "double"]),
+        "font" => pick(&["Calibri", "Kokila", ""]),
+        "size" => (0i64..500).prop_map(|n| json!(n)).boxed(),
+        "columns" => pick(&["A", "B:D", "XFD", "D:B", "Sales!C", "5"]),
+        "width" => prop_oneof![(0i64..300).prop_map(|n| json!(n)), Just(json!("auto"))].boxed(),
+        "formats" => list_of("one format"),
+        "column_widths" => list_of("one width"),
+        "font_color" | "fill_color" | "border_color" => pick(&["#FF0000", "none", "00ff00", "red"]),
         "number_format" => pick(&["0.00", "General", "#,##0", "yyyy-mm-dd"]),
-        "bold" | "italic" | "match_case" | "whole_cell" => {
+        "bold" | "italic" | "underline" | "wrap" | "match_case" | "whole_cell" => {
             any::<bool>().prop_map(Value::Bool).boxed()
         }
         "row" | "count" | "position" => (0i64..30).prop_map(|n| json!(n)).boxed(),
@@ -215,6 +240,17 @@ fn value_for(key: &str) -> BoxedStrategy<Value> {
         _ => leaf().boxed(),
     };
     prop_oneof![6 => fitting, 1 => leaf(), 1 => value()].boxed()
+}
+
+/// One to three objects with the keys of `name`.
+fn list_of(name: &'static str) -> BoxedStrategy<Value> {
+    let (required, optional) = keys_of(name);
+    let one = prop::sample::subsequence(optional.to_vec(), 0..=optional.len())
+        .prop_flat_map(move |chosen| fields(required.iter().copied().chain(chosen).collect()))
+        .prop_map(|pairs| pairs.into_iter().collect::<HashMap<_, _>>());
+    prop::collection::vec(one, 1..4)
+        .prop_map(|all| json!(all))
+        .boxed()
 }
 
 fn fields(keys: Vec<&'static str>) -> impl Strategy<Value = Vec<(&'static str, Value)>> {

@@ -5,3 +5,4 @@
 # It is recommended to check this file in to source control so that
 # everyone who runs the test benefits from these saved cases.
 cc 0f4f89150b138990ddbd169b732fc147707438fb66a9c821c5e7863d459a507a # shrinks to edits = [(0, (0, 0), (24, 0), false), (5, (34, 0), (0, 0), true)]
+cc d397e73c956f4fbbc378b929f2b8bc5c128b954e1dd13700113f8cdcd78a60c9 # shrinks to edits = [(0, (5, 0), (13, 0), true), (10, (18, 15), (0, 0), true), (2, (10, 0), (0, 0), false), (5, (6, 0), (16, 0), true), (6, (0, 0), (0, 0), false)]

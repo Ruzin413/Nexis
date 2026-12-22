@@ -19,7 +19,6 @@ mod words;
 
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
-use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -166,8 +165,6 @@ struct Job {
 struct Open {
     /// Tells late answers for an earlier file apart.
     id: usize,
-    path: PathBuf,
-    name: String,
     file: Arc<PdfFile>,
     column: Column,
     drawer: Arc<Mutex<Drawer>>,
@@ -235,9 +232,8 @@ impl Focusable for PdfView {
 }
 
 impl Open {
-    fn new(file: PdfFile, path: PathBuf, id: usize) -> Self {
+    fn new(file: PdfFile, id: usize) -> Self {
         let file = Arc::new(file);
-        let name = path.file_name().map(|n| n.to_string_lossy().into_owned());
         // A long outline starts with its chapters only.
         let folded = if file.outline.len() > 60 {
             (0..file.outline.len()).collect()
@@ -247,8 +243,6 @@ impl Open {
         let drawer = Drawer::new(file.document.clone());
         Open {
             id,
-            path,
-            name: name.unwrap_or_default(),
             column: Column::new(&file.pages),
             drawer: Arc::new(Mutex::new(drawer)),
             file,
@@ -292,7 +286,7 @@ impl Open {
         Spot {
             page,
             x: ((at.x - area.origin.x).as_f32() - left) / self.px(),
-            y: ((y - self.column.top(page, self.zoom)) / f64::from(self.px())) as f32,
+            y: ((y - self.column.top(page, self.zoom)) / layout::px_per_pt(self.zoom)) as f32,
         }
     }
 
@@ -300,7 +294,7 @@ impl Open {
     fn hold(&mut self, area: &Bounds<Pixels>, spot: Spot, at: ScreenPoint<Pixels>) {
         let top = self.column.top(spot.page, self.zoom);
         let down = f64::from((at.y - area.origin.y).as_f32());
-        self.y = top + f64::from(spot.y) * f64::from(self.px()) - down;
+        self.y = top + f64::from(spot.y) * layout::px_per_pt(self.zoom) - down;
         let left = self
             .column
             .left(spot.page, self.zoom, area.size.width.as_f32(), 0.0);
@@ -446,13 +440,21 @@ impl Open {
         let wide = area.size.width.as_f32();
         let left = self.column.left(page, self.zoom, wide, self.x);
         let tile = draw::TILE as f64;
-        let span = |from: f64, to: f64, count: usize| {
+        let span = |from: f64, to: f64, length: usize, count: usize| {
+            if to <= 0.0 || from * f64::from(dense) >= length as f64 {
+                return 0..0;
+            }
             let first = (from * f64::from(dense) / tile).floor().max(0.0) as usize;
             let last = (to * f64::from(dense) / tile).ceil().max(0.0) as usize;
             first.min(count)..last.min(count)
         };
-        let rows = span(from - top, to - top, grid.rows());
-        let columns = span(f64::from(-left), f64::from(wide - left), grid.columns());
+        let rows = span(from - top, to - top, grid.height, grid.rows());
+        let columns = span(
+            f64::from(-left),
+            f64::from(wide - left),
+            grid.width,
+            grid.columns(),
+        );
         (!rows.is_empty() && !columns.is_empty()).then_some((grid, columns, rows))
     }
 
@@ -493,10 +495,10 @@ impl PdfView {
     }
 
     /// Shows a file in place of the one before.
-    pub fn show(&mut self, file: PdfFile, path: PathBuf, cx: &mut Context<Self>) {
+    pub fn show(&mut self, file: PdfFile, cx: &mut Context<Self>) {
         self.close(cx);
         self.opened += 1;
-        self.open = Some(Open::new(file, path, self.opened));
+        self.open = Some(Open::new(file, self.opened));
         self.side = self
             .side
             .filter(|side| *side == PdfSide::Pages || self.has_outline());
@@ -521,15 +523,6 @@ impl PdfView {
         self.drag = None;
         self.hover = Hover::Nothing;
         cx.notify();
-    }
-
-    pub fn path(&self) -> Option<&Path> {
-        self.open.as_ref().map(|open| open.path.as_path())
-    }
-
-    /// The file's name; empty when none is open.
-    pub fn name(&self) -> &str {
-        self.open.as_ref().map_or("", |open| &open.name)
     }
 
     pub fn file(&self) -> Option<Arc<PdfFile>> {
@@ -647,7 +640,9 @@ impl PdfView {
     }
 
     fn jump(&mut self, page: usize, y: Option<f32>) {
+        self.hover = Hover::Nothing;
         if let Some(open) = &mut self.open {
+            open.aim = None;
             open.jump(&self.area, page, y);
         }
     }
@@ -674,6 +669,7 @@ impl PdfView {
         if let Some(open) = &mut self.open {
             let from = open.goal.unwrap_or(open.y);
             let goal = (from + down).clamp(0.0, open.max_y(&self.area));
+            open.aim = None;
             open.up = down < 0.0;
             open.pinned = None;
             if glide && !cx.reduce_motion() {

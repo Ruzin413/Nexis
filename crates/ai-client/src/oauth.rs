@@ -128,11 +128,11 @@ impl SignIn {
             None => ("404 Not Found", "Nothing is here."),
             Some(Ok(_)) => (
                 "200 OK",
-                "Nexis is signed in to OpenRouter. You can close this page and go back to Nexis.",
+                "Nexis has your answer. Close this page and go back to Nexis to see whether the sign-in worked.",
             ),
             Some(Err(_)) => (
                 "200 OK",
-                "Nexis was not signed in. You can close this page.",
+                "You did not agree, so Nexis was not signed in. You can close this page.",
             ),
         };
         let page = format!("{PAGE}<p>{text}</p>");

@@ -136,12 +136,12 @@ impl Places {
                 waiting.extend(kids);
             }
             if let Object::Array(names) = get(document, &node, "Names") {
-                for pair in names.chunks_exact(2) {
+                for [name, target] in names.as_chunks().0 {
                     if self.names.len() >= MAX_NAMES {
                         return;
                     }
-                    if let Ok(Object::String(name)) = document.resolve(&pair[0]) {
-                        self.names.entry(name).or_insert_with(|| pair[1].clone());
+                    if let Ok(Object::String(name)) = document.resolve(name) {
+                        self.names.entry(name).or_insert_with(|| target.clone());
                     }
                 }
             }
@@ -309,7 +309,7 @@ trailer<</Root 1 0 R>>
 
     #[test]
     fn the_outline_leads_to_pages_and_ends_despite_circles() {
-        let file = PdfFile::open(FILE.to_vec()).unwrap();
+        let file = PdfFile::open(FILE.to_vec(), "").unwrap();
         let titles = file.outline.iter().map(|e| (e.title.as_str(), e.level));
         let titles: Vec<_> = titles.collect();
         assert_eq!(
@@ -328,7 +328,7 @@ trailer<</Root 1 0 R>>
 
     #[test]
     fn links_lead_into_the_file_or_to_the_web_only() {
-        let file = PdfFile::open(FILE.to_vec()).unwrap();
+        let file = PdfFile::open(FILE.to_vec(), "").unwrap();
         let links = file.places.links(&file.document, 0, &file.pages);
         assert_eq!(links.len(), 2);
         assert_eq!(

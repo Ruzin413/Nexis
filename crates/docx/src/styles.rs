@@ -77,6 +77,7 @@ fn read_style(text: &str, w: &W, part: &str) -> Result<Style, Error> {
             "name" => s.name = val().unwrap_or_default(),
             "basedOn" => s.based_on = val(),
             "next" => s.next = val(),
+            "qFormat" => s.in_gallery = props::toggle(val().as_deref()),
             "pPr" => {
                 s.para = props::read_ppr(k.text(text), w, part)?;
                 s.para.origin = Some(Arc::from(k.text(text)));
@@ -160,6 +161,13 @@ pub(crate) fn write_style(s: &Style, w: &W, doc: &Doc) -> Result<String, Error> 
     if s.next != was.next {
         edits.push(("next", val(&s.next)));
     }
+    if s.in_gallery != was.in_gallery {
+        let edit = match s.in_gallery {
+            true => Edit::Element(format!("<{}/>", w.q("qFormat"))),
+            false => Edit::Remove,
+        };
+        edits.push(("qFormat", edit));
+    }
     if s.para != was.para {
         edits.push(("pPr", prop_edit(props::write_ppr(&s.para, w, &[])?)));
     }
@@ -171,11 +179,16 @@ pub(crate) fn write_style(s: &Style, w: &W, doc: &Doc) -> Result<String, Error> 
         return Ok(text);
     }
     let root = xml::root(&text, "style")?;
+    let custom = match base {
+        Some(b) => xml::attr(b, &xml::root(b, "style")?, "customStyle").is_some(),
+        None => !s.is_default && doc.builtin_style(&s.name).is_none(),
+    };
     let tag = xml::set_attrs(
         root.tag(&text),
         &[
             (w.q("type"), Some(kind_name(s.kind).to_string())),
             (w.q("default"), s.is_default.then(|| "1".to_string())),
+            (w.q("customStyle"), custom.then(|| "1".to_string())),
             (w.q("styleId"), Some(s.id.clone())),
         ],
         "style",

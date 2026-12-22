@@ -917,7 +917,7 @@ impl Doc {
             let style = (own || i > 0).then(|| format.style.clone());
             Some((style, text.text[..end].to_string(), anchor))
         });
-        if ops.is_empty() && now.eq(was.iter().cloned()) {
+        if now.eq(was.iter().cloned()) {
             return None;
         }
 

@@ -1,8 +1,10 @@
 //! Copy, cut and paste: tab-separated text for other programs, and cells
 //! with formulas whose relative references shift, as in Excel.
 
+use std::collections::HashMap;
+
 use ed_formula::{number_to_text, parse, shift_relative};
-use ed_model::sheet::{Cell, CellRef, CellValue};
+use ed_model::sheet::{Cell, CellRef, CellValue, Comment, SheetPart};
 use ed_model::sheet_ops::{MAX_COLS, MAX_ROWS, SheetOp};
 
 use crate::book::{Book, BookError};
@@ -19,6 +21,8 @@ pub struct Clip {
     pub rect: Rect,
     /// Cells by offset from the rectangle's top-left corner.
     pub cells: Vec<(u32, u32, Cell)>,
+    /// Notes on the cells, by the same offsets.
+    pub notes: Vec<(u32, u32, Comment)>,
     /// What went on the system clipboard; a paste of other text is a paste
     /// from another program.
     pub text: String,
@@ -45,10 +49,13 @@ impl Clip {
 /// separated, one line per row, as Excel puts it on the clipboard. Rows the
 /// filter hides are not copied.
 pub fn copy(book: &Book, sheet: usize, rect: Rect, cut: bool) -> Clip {
-    let last_row = book
-        .sheet(sheet)
-        .and_then(|s| s.cells.last_key_value())
-        .map_or(rect.top, |(p, _)| p.row.max(rect.top));
+    let own = book.sheet(sheet).and_then(|s| s.cells.last_key_value());
+    let filled = book.arrays_in(sheet, rect).map(|a| a.bottom).max();
+    let last_row = own
+        .map(|(p, _)| p.row)
+        .max(filled)
+        .unwrap_or(0)
+        .max(rect.top);
     let rows: Vec<u32> = (rect.top..=rect.bottom.min(last_row))
         .filter(|row| !book.left_out_row(sheet, rect, *row))
         .collect();
@@ -58,14 +65,42 @@ pub fn copy(book: &Book, sheet: usize, rect: Rect, cut: bool) -> Clip {
         Some(rows) => rows.binary_search(&row).ok().map(|i| i as u32),
         None => Some(row - rect.top),
     };
-    let cells: Vec<(u32, u32, Cell)> = book
-        .cells_in(sheet, rect)
-        .filter_map(|(p, c)| Some((offset(p.row)?, p.col - rect.left, c.clone())))
+    // An array copied with its formula fills its cells again by itself; a
+    // part of it without the formula is copied as values.
+    let mut values: HashMap<CellRef, Cell> = HashMap::new();
+    for at in book.filled_in(sheet, rect) {
+        let formula = book.array_at(sheet, at).map(|(anchor, _)| anchor);
+        if formula.is_some_and(|f| rect.contains(f) && offset(f.row).is_some()) {
+            continue;
+        }
+        if let Some(c) = book.cell_shown(sheet, at) {
+            values.insert(at, c.into_owned());
+        }
+    }
+    let own = book.cells_in(sheet, rect);
+    let own: Vec<_> = own.filter(|(p, _)| !values.contains_key(p)).collect();
+    let own = own.into_iter().map(|(p, c)| (*p, c.clone()));
+    let cells: Vec<(u32, u32, Cell)> = own
+        .chain(values)
+        .filter_map(|(p, c)| Some((offset(p.row)?, p.col - rect.left, c)))
+        .collect();
+    let notes = book.sheet(sheet).into_iter().flat_map(|s| &s.comments);
+    let notes = notes
+        .filter(|(at, _)| rect.contains(**at))
+        .filter_map(|(at, n)| Some((offset(at.row)?, at.col - rect.left, n.clone())))
         .collect();
     let mut lines = Vec::new();
     // Only rows and columns up to the last cell with content are written.
-    let used_rows = cells.iter().map(|c| c.0 + 1).max().unwrap_or(1);
-    let used_cols = cells.iter().map(|c| c.1 + 1).max().unwrap_or(1);
+    let filled = book.arrays_in(sheet, rect).collect::<Vec<_>>();
+    let filled_rows = filled.iter().map(|a| match &rows {
+        Some(rows) => rows.partition_point(|r| *r <= a.bottom) as u32,
+        None => a.bottom - rect.top + 1,
+    });
+    let used_rows = cells.iter().map(|c| c.0 + 1).chain(filled_rows).max();
+    let used_rows = used_rows.unwrap_or(1);
+    let filled_cols = filled.iter().map(|a| a.right - rect.left + 1);
+    let used_cols = cells.iter().map(|c| c.1 + 1).chain(filled_cols).max();
+    let used_cols = used_cols.unwrap_or(1);
     for r in 0..used_rows.min(rect.rows()) {
         let mut row = Vec::new();
         for c in 0..used_cols.min(rect.cols()) {
@@ -81,6 +116,7 @@ pub fn copy(book: &Book, sheet: usize, rect: Rect, cut: bool) -> Clip {
         sheet,
         rect,
         cells,
+        notes,
         text: to_tsv(&lines),
         cut,
         rows,
@@ -90,12 +126,15 @@ pub fn copy(book: &Book, sheet: usize, rect: Rect, cut: bool) -> Clip {
 /// A cell's text as it reads, without a width to fit.
 pub(crate) fn cell_text(book: &Book, sheet: usize, at: CellRef) -> String {
     let shown = book.shown(sheet, at);
-    match (shown.text, &book.cell(sheet, at).map(|c| &c.value)) {
+    let number = |n| general_number(n, 11).unwrap_or_else(|| number_to_text(n));
+    match (shown.text, shown.general) {
         (Some(t), _) => t,
-        (None, Some(CellValue::Number(n))) => {
-            general_number(*n, 11).unwrap_or_else(|| number_to_text(*n))
-        }
-        _ => String::new(),
+        (None, Some(n)) => number(n),
+        // A date before 1900 fills its cell with #.
+        (None, None) => match *book.value_at(sheet, at) {
+            CellValue::Number(n) => number(n),
+            _ => String::new(),
+        },
     }
 }
 
@@ -267,9 +306,65 @@ impl Book {
             }
             row = row.saturating_add(rows);
         }
+        ops.extend(self.pasted_notes(sheet, clip, area));
         let label = if clip.cut { "Move" } else { "Paste" };
         self.apply(label, &ops)?;
         Ok(area)
+    }
+
+    /// The operations that bring the notes of `clip` to `area`, in place of
+    /// those there.
+    fn pasted_notes(&self, sheet: usize, clip: &Clip, area: Rect) -> Vec<SheetOp> {
+        let mut out = Vec::new();
+        let Some(s) = self.sheet(sheet) else {
+            return out;
+        };
+        let mut notes = s.comments.clone();
+        if clip.cut {
+            let here = clip.sheet == sheet;
+            let there = (!here).then(|| self.sheet(clip.sheet)).flatten();
+            let mut there = there.map(|s| s.comments.clone());
+            let from = match &mut there {
+                Some(there) => Some(there),
+                None if here => Some(&mut notes),
+                None => None,
+            };
+            if let Some(from) = from {
+                let before = from.len();
+                for (r, c, _) in &clip.notes {
+                    from.remove(&CellRef {
+                        row: clip.source_row(*r),
+                        col: clip.rect.left + c,
+                    });
+                }
+                if !here && from.len() != before {
+                    let part = SheetPart::Comments(std::mem::take(from));
+                    out.push(SheetOp::SetPart {
+                        sheet: clip.sheet,
+                        part,
+                    });
+                }
+            }
+        }
+        notes.retain(|at, _| !area.contains(*at));
+        for (r, c, note) in &clip.notes {
+            for top in (area.top..=area.bottom).step_by(clip.height() as usize) {
+                for left in (area.left..=area.right).step_by(clip.rect.cols() as usize) {
+                    let at = CellRef {
+                        row: top.saturating_add(*r),
+                        col: left.saturating_add(*c),
+                    };
+                    if area.contains(at) {
+                        notes.insert(at, note.clone());
+                    }
+                }
+            }
+        }
+        if notes != s.comments {
+            let part = SheetPart::Comments(notes);
+            out.push(SheetOp::SetPart { sheet, part });
+        }
+        out
     }
 
     /// Pastes text from another program: tab-separated fields, each read

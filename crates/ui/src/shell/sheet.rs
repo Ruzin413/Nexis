@@ -4,7 +4,8 @@ use gpui::{Context, Div, Stateful, div, prelude::*, px};
 
 use super::{Menu, Shell, big, column, enable, group, icon, labelled, tool_button};
 use crate::actions::{
-    AutoSum, BorderChoice, CellVAlign, FormatCommand, MergeChoice, ParaAlign, Percent, SheetCommand,
+    AutoSum, BorderChoice, CellVAlign, ChartChoice, FormatCommand, MergeChoice, ParaAlign, Percent,
+    RuleChoice, SheetCommand,
 };
 use crate::theme::{self, rgb};
 
@@ -18,6 +19,8 @@ pub(super) enum SheetMenu {
     Freeze,
     Sort,
     FillCells,
+    Rules,
+    Scales,
 }
 
 /// Fill colours offered for cells.
@@ -106,6 +109,70 @@ const SORTS: [(SheetCommand, &str); 7] = [
     (SheetCommand::ClearFilter, "Take the filter away"),
 ];
 
+const RULES: [(SheetCommand, &str); 15] = [
+    (SheetCommand::NewRule(RuleChoice::Greater), "Greater than…"),
+    (SheetCommand::NewRule(RuleChoice::Less), "Less than…"),
+    (SheetCommand::NewRule(RuleChoice::Between), "Between…"),
+    (SheetCommand::NewRule(RuleChoice::Equal), "Equal to…"),
+    (
+        SheetCommand::NewRule(RuleChoice::Text),
+        "Text that contains…",
+    ),
+    (SheetCommand::NewRule(RuleChoice::Dates), "A date…"),
+    (
+        SheetCommand::NewRule(RuleChoice::Duplicates),
+        "Duplicate values…",
+    ),
+    (SheetCommand::NewRule(RuleChoice::Top), "Top 10…"),
+    (SheetCommand::NewRule(RuleChoice::Bottom), "Bottom 10…"),
+    (
+        SheetCommand::NewRule(RuleChoice::AboveAverage),
+        "Above the average…",
+    ),
+    (
+        SheetCommand::NewRule(RuleChoice::BelowAverage),
+        "Below the average…",
+    ),
+    (SheetCommand::NewRule(RuleChoice::Formula), "By a formula…"),
+    (SheetCommand::ManageRules, "All rules of this sheet…"),
+    (
+        SheetCommand::ClearRules { whole_sheet: false },
+        "Clear from these cells",
+    ),
+    (
+        SheetCommand::ClearRules { whole_sheet: true },
+        "Clear from the whole sheet",
+    ),
+];
+
+const RED: u32 = 0xf8696b;
+const YELLOW: u32 = 0xffeb84;
+const GREEN: u32 = 0x63be7b;
+const SCALES: [(SheetCommand, &str); 13] = [
+    (SheetCommand::DataBars(0x638ec6), "Blue data bars"),
+    (SheetCommand::DataBars(0x63c384), "Green data bars"),
+    (SheetCommand::DataBars(0xffb628), "Orange data bars"),
+    (
+        SheetCommand::ColorScale(&[RED, YELLOW, GREEN]),
+        "Red to yellow to green",
+    ),
+    (
+        SheetCommand::ColorScale(&[GREEN, YELLOW, RED]),
+        "Green to yellow to red",
+    ),
+    (SheetCommand::ColorScale(&[0xffffff, RED]), "White to red"),
+    (
+        SheetCommand::ColorScale(&[0xffffff, GREEN]),
+        "White to green",
+    ),
+    (SheetCommand::IconSet("3Arrows"), "Arrows"),
+    (SheetCommand::IconSet("3TrafficLights1"), "Traffic lights"),
+    (SheetCommand::IconSet("3Symbols"), "Check, mark and cross"),
+    (SheetCommand::IconSet("3Flags"), "Flags"),
+    (SheetCommand::IconSet("5Rating"), "Ratings"),
+    (SheetCommand::IconSet("5Quarters"), "Quarters"),
+];
+
 const FILLS: [(SheetCommand, &str); 2] = [
     (SheetCommand::FillDown, "Fill down (Ctrl+D)"),
     (SheetCommand::FillRight, "Fill right (Ctrl+R)"),
@@ -171,6 +238,8 @@ impl Shell {
             SheetMenu::Freeze => plain(&FREEZES),
             SheetMenu::Sort => plain(&SORTS),
             SheetMenu::FillCells => plain(&FILLS),
+            SheetMenu::Rules => plain(&RULES),
+            SheetMenu::Scales => plain(&SCALES),
             SheetMenu::Fill => CELL_FILLS
                 .iter()
                 .enumerate()
@@ -281,6 +350,19 @@ impl Shell {
                     .child(self.sheet_menu("freeze", "snowflake", "Freeze", SheetMenu::Freeze, cx)),
             ))
             .child(group(
+                "Conditional formatting",
+                column()
+                    .gap_0p5()
+                    .child(self.sheet_menu("rules", "list-checks", "Rules", SheetMenu::Rules, cx))
+                    .child(self.sheet_menu(
+                        "scales",
+                        "paint-bucket",
+                        "Bars, colours, icons",
+                        SheetMenu::Scales,
+                        cx,
+                    )),
+            ))
+            .child(group(
                 "Editing",
                 column()
                     .gap_0p5()
@@ -299,15 +381,39 @@ impl Shell {
                         cx,
                     )),
             ))
+            .child(group(
+                "Find",
+                column()
+                    .gap_0p5()
+                    .child(self.sheet_button("find", "search", "Find", SheetCommand::Find, cx))
+                    .child(self.sheet_button(
+                        "replace",
+                        "type",
+                        "Replace",
+                        SheetCommand::Replace,
+                        cx,
+                    )),
+            ))
     }
 
     /// The tabs after Home.
     pub(super) fn sheet_ribbon(&self, bar: Div, tab: usize, cx: &mut Context<Self>) -> Div {
         match super::TABS.get(tab) {
-            Some(&"Layout") => bar.child(group(
-                "Functions",
-                big("sum-big", "sigma", "AutoSum", self.send(AutoSum, |_| true)),
-            )),
+            Some(&"Insert") => bar.child(group("Charts", self.chart_buttons(cx))),
+            Some(&"Layout") => bar
+                .child(group(
+                    "Functions",
+                    big("sum-big", "sigma", "AutoSum", self.send(AutoSum, |_| true)),
+                ))
+                .child(group(
+                    "Names",
+                    big(
+                        "names",
+                        "tag",
+                        "Names",
+                        Some(self.sheet_command(SheetCommand::Names, cx)),
+                    ),
+                )),
             Some(&"Review") => self.sheet_data_ribbon(bar, cx),
             Some(&"View") => bar.child(group(
                 "Window",
@@ -324,6 +430,24 @@ impl Shell {
                 .text_color(rgb(theme::MUTED))
                 .child("Nothing here yet."),
         }
+    }
+
+    fn chart_buttons(&self, cx: &mut Context<Self>) -> Div {
+        use ChartChoice as C;
+        let kinds = [
+            ("chart-new-column", "chart-column", "Column", C::Column),
+            ("chart-new-bar", "chart-bar", "Bar", C::Bar),
+            ("chart-new-line", "chart-line", "Line", C::Line),
+            ("chart-new-pie", "chart-pie", "Pie", C::Pie),
+            ("chart-new-scatter", "circle", "Scatter", C::Scatter),
+        ];
+        div()
+            .flex()
+            .gap_1()
+            .children(kinds.map(|(id, icon, label, kind)| {
+                let command = SheetCommand::InsertChart(kind);
+                big(id, icon, label, Some(self.sheet_command(command, cx)))
+            }))
     }
 
     /// A button that sends one command.
@@ -394,7 +518,44 @@ impl Shell {
                         cx,
                     )),
             );
+        let notes = div()
+            .flex()
+            .gap_1()
+            .child(big(
+                "note",
+                "message-square-plus",
+                "Note",
+                Some(self.sheet_command(C::EditNote, cx)),
+            ))
+            .child(
+                column()
+                    .gap_0p5()
+                    .child(self.sheet_button(
+                        "note-next",
+                        "message-square",
+                        "Next note",
+                        C::NextNote { back: false },
+                        cx,
+                    ))
+                    .child(self.sheet_button(
+                        "note-delete",
+                        "trash-2",
+                        "Delete note",
+                        C::DeleteNotes,
+                        cx,
+                    )),
+            );
         bar.child(group("Sort", sort))
             .child(group("Filter", filter))
+            .child(group(
+                "Entries",
+                big(
+                    "validation",
+                    "list-checks",
+                    "Allow only",
+                    Some(self.sheet_command(C::Validation, cx)),
+                ),
+            ))
+            .child(group("Notes", notes))
     }
 }

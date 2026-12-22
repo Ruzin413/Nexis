@@ -458,6 +458,7 @@ fn write_parts_for_powerpoint() {
     let picture = pres.media.values().next().unwrap().bytes.to_vec();
     let mut e = SlideEditor::new(FakeShaper, pres);
     let blank = e.layouts().into_iter().find(|l| l.1 == "Blank").unwrap().0;
+    e.go_to(3);
 
     e.add_slide(blank).unwrap();
     let boxes = [

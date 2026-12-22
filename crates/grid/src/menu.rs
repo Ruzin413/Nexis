@@ -14,6 +14,7 @@ pub(crate) enum ContextMenu {
     Cells,
     Rows,
     Cols,
+    Drawing,
 }
 
 type Command = fn(&mut SheetView, &mut Context<SheetView>);
@@ -28,9 +29,18 @@ const EDIT: [Item; 4] = [
     None,
 ];
 
-fn items(menu: ContextMenu, merged: bool) -> Vec<Item> {
+fn items(menu: ContextMenu, merged: bool, note: bool) -> Vec<Item> {
     let mut out = EDIT.to_vec();
     let rest: &[Item] = match menu {
+        ContextMenu::Drawing => {
+            return vec![
+                Some(("Type, title and legend…", |v, cx| v.open_chart(cx))),
+                Some(("Bring to the front", |v, cx| v.order_drawing(true, cx))),
+                Some(("Send to the back", |v, cx| v.order_drawing(false, cx))),
+                None,
+                Some(("Delete", |v, cx| v.delete_drawing(cx))),
+            ];
+        }
         ContextMenu::Rows => &[
             Some(("Insert rows above", |v, cx| v.insert_rows(cx))),
             Some(("Delete rows", |v, cx| v.delete_rows(cx))),
@@ -72,6 +82,13 @@ fn items(menu: ContextMenu, merged: bool) -> Vec<Item> {
     out.extend(rest);
     if menu == ContextMenu::Cells {
         out.push(None);
+        match note {
+            false => out.push(Some(("New note…", |v, cx| v.edit_note(cx)))),
+            true => {
+                out.push(Some(("Edit the note…", |v, cx| v.edit_note(cx))));
+                out.push(Some(("Delete the note", |v, cx| v.delete_notes(cx))));
+            }
+        }
         out.push(Some(match merged {
             true => (
                 "Unmerge cells",
@@ -119,6 +136,10 @@ impl SheetView {
                 self.sel.select_rect(Rect::whole_sheet());
                 ContextMenu::Cells
             }
+            Hit::Drawing(index, _) => {
+                self.drawings.picked = Some(index);
+                ContextMenu::Drawing
+            }
             Hit::Outside | Hit::Button(_) => return,
         };
         self.close_panels();
@@ -133,7 +154,7 @@ impl SheetView {
             .merges_in(self.sheet, self.rect())
             .next()
             .is_some();
-        let rows = items(menu, merged)
+        let rows = items(menu, merged, self.has_note())
             .into_iter()
             .enumerate()
             .map(|(i, item)| {

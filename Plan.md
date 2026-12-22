@@ -207,7 +207,7 @@ not.
    undo stack as human edits.
 3. Send structure, not whole files: outline plus selection for documents;
    headers, sample rows and formulas for sheets; text with page coordinates
-   for PDFs.
+   for PDFs. A small file goes along whole, which saves a round of 2-5 s.
 4. The provider is swappable and keys stay in the native process.
 
 ### AI connection
@@ -226,15 +226,24 @@ Built 2026-12-16 in `ai-client`, `ai-tools` and `app/src/ai`.
 - Models: when a service does not say whether a model can use tools, the app
   says so, and offers another model if a tool request is refused.
 - Privacy: OpenRouter requests exclude providers that may train on the data
-  (`data_collection: "deny"`). Other services get the text under their own
-  terms; local ones keep it on the PC. Settings state which applies.
+  (`data_collection: "deny"`) unless the user allows them, which most free
+  models need. Other services get the text under their own terms; local ones
+  keep it on the PC. Settings state which applies.
+- Busy services (429, 502, 503) are asked again up to three times, with a
+  visible countdown. With little credit left the answer's length is limited
+  instead of failing. Daily limits say when they end.
 - Keys: one per service in the operating system's credential store, tied to
   its host and never sent to another. https only, except localhost. No
   redirects. Never in files, logs or the app's database.
 - Requests run off the UI thread and can be stopped. Cost is shown only when
   the service reports it.
 - The editors work fully without a key or a network connection.
-- Later: OpenRouter sign-in (OAuth) instead of a typed key.
+- OpenRouter also has a sign-in (OAuth) in place of a typed key.
+- Real models: `crates/ai-tools/examples/live.rs` gives them everyday tasks,
+  accepts what they suggest and checks the file. Cheap models must do these
+  right: DeepSeek V4.1 Flash 1214 and Muse Ember 1.1 do (2026-12-22, about
+  $0.0005 and 3-12 s per request); a small free Nemotron needed more
+  forgiving tools.
 
 ## 7. Build order
 

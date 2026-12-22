@@ -199,7 +199,10 @@ pub fn indirect(ev: &Eval, args: &[Expr]) -> FnResult {
     let known = match &expr {
         Expr::Ref(_) => true,
         Expr::Call { args, .. } => expr.is_spill_range() && matches!(args[0], Expr::Ref(_)),
-        Expr::Name(n) => find_name(ev.src, ev.ctx.cell.sheet, n).is_some(),
+        Expr::Name(n) => {
+            find_name(ev.src, ev.ctx.cell.sheet, n).is_some() || ev.src.table(n).is_some()
+        }
+        Expr::Table(r) => r.table.is_some(),
         _ => false,
     };
     if !known {

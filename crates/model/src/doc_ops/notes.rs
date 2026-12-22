@@ -77,7 +77,7 @@ impl Doc {
 
     /// `text` as paragraphs, one per line, in the paragraph style `style`
     /// if the document has it.
-    fn note_blocks(&mut self, text: &str, style: &str, chars: &CharFormat) -> Fragment {
+    pub(super) fn note_blocks(&mut self, text: &str, style: &str, chars: &CharFormat) -> Fragment {
         let format = ParaFormat {
             style: self.styles.contains_key(style).then(|| style.into()),
             ..ParaFormat::default()

@@ -8,7 +8,7 @@ fn place() -> Placement {
         2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>endobj\n\
         3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 600 800]>>endobj\n\
         trailer<</Root 1 0 R>>\n";
-    super::super::file::PdfFile::open(file.to_vec())
+    super::super::file::PdfFile::open(file.to_vec(), "")
         .unwrap()
         .pages[0]
 }
@@ -48,7 +48,7 @@ fn text_is_read_from_top_to_bottom_whatever_was_drawn_first() {
         run(105.0, 100.0, 10.0, "goes on"),
         run(50.0, 114.0, 10.0, "second"),
     ]);
-    assert_eq!(w.text, "First line goes on\nsecond\nfooter\n");
+    assert_eq!(w.text, "First line goes on\nsecond\nfooter");
 }
 
 #[test]
@@ -98,7 +98,7 @@ fn a_table_is_read_row_by_row() {
     }
     assert_eq!(
         words(runs).text,
-        "Rice\t120\nLentils\t95\nOil\t310\nSalt\t20\n"
+        "Rice\t120\nLentils\t95\nOil\t310\nSalt\t20"
     );
 }
 
@@ -108,12 +108,12 @@ fn a_gap_without_a_space_glyph_is_a_space() {
         run(50.0, 100.0, 10.0, "two"),
         run(68.0, 100.0, 10.0, "words"),
     ]);
-    assert_eq!(w.text, "two words\n");
+    assert_eq!(w.text, "two words");
     let w = words(vec![
         run(50.0, 100.0, 10.0, "wo"),
         run(60.0, 100.0, 10.0, "rd"),
     ]);
-    assert_eq!(w.text, "word\n");
+    assert_eq!(w.text, "word");
 }
 
 #[test]
@@ -153,9 +153,9 @@ fn devanagari_is_selected_by_cluster() {
 
 #[test]
 fn a_vowel_sign_drawn_first_moves_behind_its_consonants() {
-    assert_eq!(words(vec![run(50.0, 100.0, 10.0, "िकताब")]).text, "किताब\n");
-    assert_eq!(words(vec![run(50.0, 100.0, 10.0, "िस्थत")]).text, "स्थित\n");
-    assert_eq!(words(vec![run(50.0, 100.0, 10.0, "किताब")]).text, "किताब\n");
+    assert_eq!(words(vec![run(50.0, 100.0, 10.0, "िकताब")]).text, "किताब");
+    assert_eq!(words(vec![run(50.0, 100.0, 10.0, "िस्थत")]).text, "स्थित");
+    assert_eq!(words(vec![run(50.0, 100.0, 10.0, "किताब")]).text, "किताब");
 }
 
 #[test]

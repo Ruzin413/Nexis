@@ -4,8 +4,9 @@
 
 use crate::ast::{Expr, SINGLE, SPILL_RANGE};
 use crate::coerce::text_eq;
-use crate::eval::variable_name;
+use crate::eval::{find_name, variable_name};
 use crate::functions::{base_name, is_array_formula_with_names, takes_one_value};
+use crate::tables::TableRows;
 use crate::value::CellAddr;
 use crate::{CellSource, is_supported};
 
@@ -179,6 +180,8 @@ pub struct FileFormula {
 pub fn to_file_formula(expr: &Expr, cell: CellAddr, source: &dyn CellSource) -> FileFormula {
     let array = is_array_formula_with_names(expr, cell, source);
     let mut writer = Writer {
+        cell,
+        source,
         array,
         variables: Vec::new(),
     };
@@ -194,6 +197,12 @@ pub fn to_file_formula(expr: &Expr, cell: CellAddr, source: &dyn CellSource) -> 
 pub fn without_file_prefixes(expr: &mut Expr) {
     match expr {
         Expr::Name(n) => shorten(n),
+        // Excel shows a whole table by its name alone.
+        Expr::Table(r) if r.rows == TableRows::Data && r.columns.is_none() => {
+            if let Some(name) = r.table.take() {
+                *expr = Expr::Name(name);
+            }
+        }
         Expr::Call { name, .. } if name != SPILL_RANGE && name != SINGLE => shorten(name),
         _ => {}
     }
@@ -207,7 +216,7 @@ fn shorten(name: &mut String) {
     }
 }
 
-fn for_each_part(expr: &mut Expr, f: &mut dyn FnMut(&mut Expr)) {
+pub(crate) fn for_each_part(expr: &mut Expr, f: &mut dyn FnMut(&mut Expr)) {
     match expr {
         Expr::Paren(x) | Expr::Unary(_, x) | Expr::Percent(x) => f(x),
         Expr::Binary { first, rest } => {
@@ -223,13 +232,15 @@ fn for_each_part(expr: &mut Expr, f: &mut dyn FnMut(&mut Expr)) {
     }
 }
 
-struct Writer {
+struct Writer<'a> {
+    cell: CellAddr,
+    source: &'a dyn CellSource,
     array: bool,
     /// The variables known at the place that is being written.
     variables: Vec<String>,
 }
 
-impl Writer {
+impl Writer<'_> {
     fn is_variable(&self, name: &str) -> bool {
         self.variables.iter().any(|v| text_eq(v, name))
     }
@@ -241,7 +252,20 @@ impl Writer {
             Expr::Name(n) => {
                 if self.is_variable(variable_name(n)) {
                     *n = variable(n);
+                } else if let Some(t) = self.source.table(n)
+                    && find_name(self.source, self.cell.sheet, n).is_none()
+                {
+                    *n = format!("{}[]", t.name);
                 }
+            }
+            Expr::Table(r) => {
+                if r.table.is_none() {
+                    let own = self.source.table_at(self.cell);
+                    r.table = own.map(|t| t.name.clone());
+                }
+                let mut text = String::new();
+                let _ = r.write(&mut text, true);
+                *e = Expr::Name(text);
             }
             Expr::Paren(x) => self.write(x, one),
             Expr::Range(a, b) => {

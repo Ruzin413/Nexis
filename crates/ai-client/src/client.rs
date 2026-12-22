@@ -13,17 +13,17 @@ use std::io::Read;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::config::{Config, check_endpoint};
-use crate::error::{Error, map_status, redact};
+use crate::error::{Error, Refusal, map_status, redact};
 use crate::key::ApiKey;
 use crate::provider::{Format, KeyHeader, KeyNeed, Listing};
 use crate::sse::SseParser;
-use crate::types::{Message, ToolCall, ToolDefinition, ToolExecutor, Usage};
+use crate::types::{Message, Thinking, ToolCall, ToolDefinition, ToolExecutor, Usage};
 use crate::{anthropic, openai};
 
 const MAX_ERROR_BODY: usize = 64 * 1024;
@@ -36,14 +36,38 @@ const POLL: Duration = Duration::from_millis(25);
 const CHANNEL_DEPTH: usize = 64;
 /// Pages of a paged model list read at most.
 const MAX_MODEL_PAGES: usize = 20;
+/// Limits that end later than this are told instead of waited for.
+const LONGEST_PAUSE: Duration = Duration::from_secs(60);
+/// With credit for fewer tokens of answer, a request is not sent again.
+const SHORTEST_ANSWER: u64 = 1000;
 
 /// Something that happened while streaming a response.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Event {
     /// A piece of assistant text, in order.
     Text(String),
+    /// A piece of the model's thinking, in order. It comes before the text
+    /// and is not part of the answer.
+    Thinking(String),
+    /// The request was turned away for the moment and is sent again after a
+    /// pause. Thinking shown for it so far no longer counts.
+    Retrying(Retrying),
+    /// Little credit is left, so the answer may be at most this many tokens
+    /// long. Comes once in a run.
+    LowCredit { max_tokens: u32 },
     /// Usage and cost reported for one request.
     Usage(Usage),
+}
+
+/// A pause before a request is sent again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Retrying {
+    pub wait: Duration,
+    /// 1 for the first time the request is sent again.
+    pub attempt: u32,
+    pub of: u32,
+    /// The status it was turned away with: 429, or 502, 503 or 529.
+    pub status: u16,
 }
 
 /// Result of one `run` call.
@@ -55,6 +79,8 @@ pub struct RunSummary {
     pub usage: Usage,
     /// Number of rounds that executed tool calls.
     pub tool_rounds: u32,
+    /// The answer reached its length limit and stops in the middle.
+    pub cut_off: bool,
 }
 
 /// A model in a service's list. Every field but the id is optional, because
@@ -130,7 +156,13 @@ fn build_agent(config: &Config) -> ureq::Agent {
 /// `messages`, so the caller can continue the conversation. When the run
 /// stops early (round limit or cancel between tools) each tool call that did
 /// not run still gets a result saying why, so `messages` stays valid. A
-/// request that fails or is cancelled adds nothing. No request is retried.
+/// request that fails or is cancelled adds nothing.
+///
+/// A request that is turned away before any words arrived is sent again by
+/// itself, up to [`Config::retries`] times: after a limit that ends within a
+/// minute, and while the model is briefly unavailable. With too little
+/// credit for the longest answer it is sent again once, asking for a shorter
+/// one.
 #[allow(clippy::too_many_arguments)]
 pub fn run(
     config: &Config,
@@ -156,29 +188,25 @@ pub fn run(
     let agent = build_agent(config);
     let mut total_usage = Usage::default();
     let mut tool_rounds: u32 = 0;
+    let mut answer_limit = None;
+    for message in messages.iter_mut() {
+        message.thinking.for_new_request(&config.provider.base_url);
+    }
 
     loop {
         if cancel.load(Ordering::Relaxed) {
             return Err(Error::Cancelled);
         }
 
-        let (body, stream): (String, Box<dyn Stream>) = match config.provider.format {
-            Format::OpenAi => (
-                openai::request_body(config, messages, tools)?,
-                Box::new(openai::RoundState::new(tool_rounds)),
-            ),
-            Format::Anthropic => (
-                anthropic::request_body(config, messages, tools)?,
-                Box::new(anthropic::Answer::new(tool_rounds)),
-            ),
-        };
-        let round = chat(
+        let round = ask(
             &agent,
             config,
             &url,
             &headers,
-            body,
-            stream,
+            messages,
+            tools,
+            tool_rounds,
+            &mut answer_limit,
             key.expose_secret(),
             on_event,
             cancel,
@@ -198,16 +226,17 @@ pub fn run(
         } else {
             Some(round.text.clone())
         };
-        messages.push(Message::assistant_with_tool_calls(
-            content,
-            round.tool_calls.clone(),
-        ));
+        messages.push(Message {
+            thinking: thinking_to_return(round.thinking, config),
+            ..Message::assistant_with_tool_calls(content, round.tool_calls.clone())
+        });
 
         if round.tool_calls.is_empty() {
             return Ok(RunSummary {
                 text: round.text,
                 usage: total_usage,
                 tool_rounds,
+                cut_off: round.cut_off,
             });
         }
 
@@ -232,9 +261,120 @@ pub fn run(
                 );
                 return Err(Error::Cancelled);
             }
-            let result = run_tool_call(call, executor);
+            let result = run_tool_call(call, executor, round.cut_off);
             messages.push(Message::tool(&call.id, result));
         }
+    }
+}
+
+/// The thinking that goes back with the message, under the names this
+/// service takes. Others refuse fields they do not know.
+fn thinking_to_return(mut thinking: Thinking, config: &Config) -> Thinking {
+    if config.provider.privacy_routing {
+        // The blocks hold the plain text too.
+        if !thinking.reasoning_details.is_empty() {
+            thinking.reasoning = None;
+        }
+        thinking.reasoning_content = None;
+    } else {
+        thinking.reasoning_details = Vec::new();
+        thinking.reasoning = None;
+    }
+    thinking.from = config.provider.base_url.clone();
+    thinking
+}
+
+/// Sends one request, again if it is turned away for the moment.
+/// `answer_limit` is kept for the requests after it.
+#[allow(clippy::too_many_arguments)]
+fn ask(
+    agent: &ureq::Agent,
+    config: &Config,
+    url: &str,
+    headers: &Headers,
+    messages: &[Message],
+    tools: &[ToolDefinition],
+    tool_rounds: u32,
+    answer_limit: &mut Option<u32>,
+    key: &str,
+    on_event: &mut dyn FnMut(Event),
+    cancel: &AtomicBool,
+) -> Result<Round, Error> {
+    let mut attempt = 0;
+    let mut shortened = false;
+    loop {
+        let (body, stream): (String, Box<dyn Stream>) = match config.provider.format {
+            Format::OpenAi => (
+                openai::request_body(config, messages, tools, *answer_limit)?,
+                Box::new(openai::RoundState::new(tool_rounds)),
+            ),
+            Format::Anthropic => (
+                anthropic::request_body(config, messages, tools)?,
+                Box::new(anthropic::Answer::new(tool_rounds)),
+            ),
+        };
+        let mut words = false;
+        let mut watch = |event: Event| {
+            words |= matches!(event, Event::Text(_));
+            on_event(event);
+        };
+        let sent = chat(
+            agent, config, url, headers, body, stream, key, &mut watch, cancel,
+        );
+        let failure = match sent {
+            Ok(round) => return Ok(round),
+            Err(failure) => failure,
+        };
+        if words {
+            return Err(failure.error);
+        }
+        if let Error::LowCredit { affordable, .. } = failure.error
+            && affordable >= SHORTEST_ANSWER
+            && !shortened
+        {
+            shortened = true;
+            // A little below, because the price of the question is a guess.
+            let limit = u32::try_from(affordable - affordable / 20).unwrap_or(u32::MAX);
+            if answer_limit.is_none() {
+                on_event(Event::LowCredit { max_tokens: limit });
+            }
+            *answer_limit = Some(limit);
+            continue;
+        }
+        let (status, wait) = match failure.error {
+            Error::RateLimited { retry_after } => (429, retry_after),
+            Error::ModelUnavailable { status } => (status, failure.retry_after),
+            error => return Err(error),
+        };
+        let wait = match wait {
+            Some(seconds) => Duration::from_secs(seconds.max(1)),
+            None => config.retry_pause * 2u32.saturating_pow(attempt),
+        };
+        if attempt >= config.retries || wait > LONGEST_PAUSE {
+            return Err(failure.error);
+        }
+        attempt += 1;
+        on_event(Event::Retrying(Retrying {
+            wait,
+            attempt,
+            of: config.retries,
+            status,
+        }));
+        pause(wait, cancel)?;
+    }
+}
+
+fn pause(wait: Duration, cancel: &AtomicBool) -> Result<(), Error> {
+    let until = Instant::now() + wait;
+    loop {
+        if cancel.load(Ordering::Relaxed) {
+            return Err(Error::Cancelled);
+        }
+        let left = until.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Ok(());
+        }
+        std::thread::sleep(left.min(POLL));
     }
 }
 
@@ -310,12 +450,18 @@ pub(crate) fn request_headers(config: &Config, key: &ApiKey) -> Result<Headers, 
     Ok(headers)
 }
 
-fn run_tool_call(call: &ToolCall, executor: &mut dyn ToolExecutor) -> String {
+fn run_tool_call(call: &ToolCall, executor: &mut dyn ToolExecutor, cut_off: bool) -> String {
     let error = |message: String| serde_json::json!({ "error": message }).to_string();
     if call.function.name.trim().is_empty() {
         return error("The tool call had no tool name.".to_owned());
     }
     if serde_json::from_str::<Value>(&call.function.arguments).is_err() {
+        if cut_off {
+            return error(format!(
+                "Not run: your answer reached its length limit, so the arguments for tool '{}' are not complete. Do it in smaller steps.",
+                call.function.name
+            ));
+        }
         return error(format!(
             "The arguments for tool '{}' were not valid JSON. Send valid JSON arguments.",
             call.function.name
@@ -331,14 +477,19 @@ fn run_tool_call(call: &ToolCall, executor: &mut dyn ToolExecutor) -> String {
 // The request thread
 
 enum Wire {
-    Head {
-        status: u16,
-        retry_after: Option<u64>,
-        json: bool,
-    },
+    Head(Head),
     Bytes(Vec<u8>),
     End,
     Failed(Error),
+}
+
+struct Head {
+    status: u16,
+    /// Seconds.
+    retry_after: Option<u64>,
+    /// `X-RateLimit-Reset`, in Unix milliseconds.
+    resets_at: Option<u64>,
+    json: bool,
 }
 
 enum Method {
@@ -392,6 +543,10 @@ fn request_thread(
     stop: Arc<AtomicBool>,
     tx: SyncSender<Wire>,
 ) {
+    // Cancelled before anything was sent.
+    if stop.load(Ordering::Relaxed) {
+        return;
+    }
     let result = match method {
         Method::Get => {
             let mut request = agent.get(&url).header("Accept", "application/json");
@@ -420,12 +575,13 @@ fn request_thread(
     };
     let headers = response.headers();
     let header = |name: &str| headers.get(name).and_then(|value| value.to_str().ok());
-    let head = Wire::Head {
+    let head = Wire::Head(Head {
         status: response.status().as_u16(),
         retry_after: header("retry-after").and_then(|value| value.trim().parse().ok()),
+        resets_at: header("x-ratelimit-reset").and_then(unix_ms),
         json: header("content-type")
             .is_some_and(|value| value.trim_start().starts_with("application/json")),
-    };
+    });
     if tx.send(head).is_err() {
         return;
     }
@@ -468,17 +624,9 @@ impl Connection {
         }
     }
 
-    fn head(
-        &self,
-        cancel: Option<&AtomicBool>,
-        idle: Duration,
-    ) -> Result<(u16, Option<u64>, bool), Error> {
+    fn head(&self, cancel: Option<&AtomicBool>, idle: Duration) -> Result<Head, Error> {
         match self.next(cancel, idle)? {
-            Wire::Head {
-                status,
-                retry_after,
-                json,
-            } => Ok((status, retry_after, json)),
+            Wire::Head(head) => Ok(head),
             _ => Err(Error::ConnectionLost),
         }
     }
@@ -517,18 +665,55 @@ fn status_error(
     connection: &Connection,
     cancel: Option<&AtomicBool>,
     idle: Duration,
-    status: u16,
-    retry_after: Option<u64>,
+    head: &Head,
     key: &str,
 ) -> Error {
+    let status = head.status;
     if (300..400).contains(&status) {
         return Error::Redirected { status };
     }
     let body = connection
         .body(cancel, idle, MAX_ERROR_BODY, true)
         .unwrap_or_default();
-    let message = extract_error_message(&String::from_utf8_lossy(&body));
-    map_status(status, retry_after, &message, key)
+    let text = String::from_utf8_lossy(&body);
+    let json: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
+    let metadata = json.pointer("/error/metadata");
+    let refusal = Refusal {
+        status,
+        message: &extract_error_message(&json, &text),
+        retry_after: head.retry_after,
+        resets_at: head.resets_at.or_else(|| metadata.and_then(reset_in)),
+        limit_source: metadata.map_or("", limit_source),
+    };
+    map_status(&refusal, now_ms(), key)
+}
+
+fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as u64)
+}
+
+/// A time in Unix milliseconds. Some services write other things in the same
+/// header, such as seconds from now; those are not read.
+fn unix_ms(text: &str) -> Option<u64> {
+    text.trim().parse().ok().filter(|&n| n > 1_000_000_000_000)
+}
+
+/// OpenRouter repeats the rate limit headers in an error's metadata.
+fn reset_in(metadata: &Value) -> Option<u64> {
+    let headers = metadata.get("headers")?.as_object()?;
+    let (_, value) = headers
+        .iter()
+        .find(|(name, _)| name.eq_ignore_ascii_case("x-ratelimit-reset"))?;
+    value.as_u64().or_else(|| unix_ms(value.as_str()?))
+}
+
+fn limit_source(metadata: &Value) -> &str {
+    metadata
+        .get("limit_source")
+        .and_then(Value::as_str)
+        .unwrap_or("")
 }
 
 // ---------------------------------------------------------------------------
@@ -537,8 +722,27 @@ fn status_error(
 /// One model response: its text, the tools it asked for, and usage.
 pub(crate) struct Round {
     pub text: String,
+    pub thinking: Thinking,
+    /// It reached the length limit.
+    pub cut_off: bool,
     pub tool_calls: Vec<ToolCall>,
     pub usage: Usage,
+}
+
+/// A request that failed.
+struct Failure {
+    error: Error,
+    /// Seconds to wait, for errors that have no place for them.
+    retry_after: Option<u64>,
+}
+
+impl From<Error> for Failure {
+    fn from(error: Error) -> Self {
+        Self {
+            error,
+            retry_after: None,
+        }
+    }
 }
 
 /// Reads one streamed answer in a service's format.
@@ -574,21 +778,17 @@ fn chat(
     key: &str,
     on_event: &mut dyn FnMut(Event),
     cancel: &AtomicBool,
-) -> Result<Round, Error> {
+) -> Result<Round, Failure> {
     let idle = config.idle_timeout;
     let connection = start_request(agent, url, headers, Method::Post(body))?;
-    let (status, retry_after, json) = connection.head(Some(cancel), idle)?;
-    if status != 200 {
-        return Err(status_error(
-            &connection,
-            Some(cancel),
-            idle,
-            status,
-            retry_after,
-            key,
-        ));
+    let head = connection.head(Some(cancel), idle)?;
+    if head.status != 200 {
+        return Err(Failure {
+            error: status_error(&connection, Some(cancel), idle, &head, key),
+            retry_after: head.retry_after,
+        });
     }
-    if json {
+    if head.json {
         // A server that ignored `stream`, or an error sent with status 200.
         let body = connection.body(Some(cancel), idle, MAX_JSON_BODY, false)?;
         state.whole_response(&body, key, on_event)?;
@@ -603,11 +803,11 @@ fn chat(
         let bytes = match connection.next(Some(cancel), idle)? {
             Wire::Bytes(bytes) => bytes,
             Wire::End => break,
-            _ => return Err(Error::ConnectionLost),
+            _ => return Err(Error::ConnectionLost.into()),
         };
         received += bytes.len();
         if received > MAX_STREAM_BYTES {
-            return Err(Error::TooLarge);
+            return Err(Error::TooLarge.into());
         }
         if !state.saw_event() && start.len() < MAX_ERROR_BODY {
             let room = MAX_ERROR_BODY - start.len();
@@ -615,7 +815,7 @@ fn chat(
         }
         for data in parser.push(&bytes) {
             if cancel.load(Ordering::Relaxed) {
-                return Err(Error::Cancelled);
+                return Err(Error::Cancelled.into());
             }
             state.event(&data, key, on_event)?;
         }
@@ -631,15 +831,16 @@ fn chat(
 
     if !state.saw_event() {
         if let Some(error) = error_from_json_body(&start, key) {
-            return Err(error);
+            return Err(error.into());
         }
         return Err(Error::InvalidResponse {
             message: "The server returned an empty response.".to_owned(),
-        });
+        }
+        .into());
     }
     if !parser.is_done() && !state.complete() {
         // The connection closed in the middle of the answer.
-        return Err(Error::ConnectionLost);
+        return Err(Error::ConnectionLost.into());
     }
     Ok(state.finish())
 }
@@ -654,6 +855,8 @@ pub(crate) struct ApiError {
     kind: Option<String>,
     #[serde(default)]
     message: Option<String>,
+    #[serde(default)]
+    metadata: Option<Value>,
 }
 
 fn de_opt_u16<'de, D>(deserializer: D) -> Result<Option<u16>, D::Error>
@@ -691,7 +894,17 @@ pub(crate) fn map_api_error(error: ApiError, key: &str) -> Error {
         .code
         .or_else(|| error.kind.as_deref().and_then(status_of_kind))
     {
-        Some(code) => map_status(code, None, &message, key),
+        Some(status) => {
+            let metadata = error.metadata.as_ref();
+            let refusal = Refusal {
+                status,
+                message: &message,
+                retry_after: None,
+                resets_at: metadata.and_then(reset_in),
+                limit_source: metadata.map_or("", limit_source),
+            };
+            map_status(&refusal, now_ms(), key)
+        }
         None => {
             let message = if message.trim().is_empty() {
                 "the model provider stopped responding.".to_owned()
@@ -709,16 +922,15 @@ fn error_from_json_body(raw: &[u8], key: &str) -> Option<Error> {
     Some(map_api_error(error, key))
 }
 
-fn extract_error_message(body: &str) -> String {
-    if let Ok(value) = serde_json::from_str::<Value>(body) {
-        for pointer in ["/error/message", "/message", "/detail"] {
-            if let Some(message) = value
-                .pointer(pointer)
-                .and_then(Value::as_str)
-                .filter(|message| !message.trim().is_empty())
-            {
-                return message.to_owned();
-            }
+/// The words in an error body; `json` is the same body, if it is JSON.
+fn extract_error_message(json: &Value, body: &str) -> String {
+    for pointer in ["/error/message", "/message", "/detail"] {
+        if let Some(message) = json
+            .pointer(pointer)
+            .and_then(Value::as_str)
+            .filter(|message| !message.trim().is_empty())
+        {
+            return message.to_owned();
         }
     }
     let trimmed = body.trim();
@@ -798,16 +1010,9 @@ fn get_json(
 ) -> Result<Vec<u8>, Error> {
     let idle = config.idle_timeout;
     let connection = start_request(agent, url, headers, Method::Get)?;
-    let (status, retry_after, _) = connection.head(None, idle)?;
-    if status != 200 {
-        return Err(status_error(
-            &connection,
-            None,
-            idle,
-            status,
-            retry_after,
-            key,
-        ));
+    let head = connection.head(None, idle)?;
+    if head.status != 200 {
+        return Err(status_error(&connection, None, idle, &head, key));
     }
     connection.body(None, idle, MAX_JSON_BODY, false)
 }
@@ -827,16 +1032,9 @@ pub(crate) fn post_json(
         &Headers::new(),
         Method::Post(body),
     )?;
-    let (status, retry_after, _) = connection.head(Some(cancel), idle)?;
-    if status != 200 {
-        return Err(status_error(
-            &connection,
-            Some(cancel),
-            idle,
-            status,
-            retry_after,
-            "",
-        ));
+    let head = connection.head(Some(cancel), idle)?;
+    if head.status != 200 {
+        return Err(status_error(&connection, Some(cancel), idle, &head, ""));
     }
     connection.body(Some(cancel), idle, MAX_JSON_BODY, false)
 }
@@ -944,6 +1142,7 @@ mod tests {
             code: None,
             kind: Some(kind.into()),
             message: Some("x".into()),
+            metadata: None,
         };
         assert_eq!(
             map_api_error(error("overloaded_error"), ""),

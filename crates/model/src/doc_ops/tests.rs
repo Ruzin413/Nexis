@@ -6,9 +6,13 @@ use super::*;
 use crate::history::History;
 use crate::suggest::{SuggestError, Suggestions};
 
+mod drawing;
+mod forms;
+mod lists;
 mod refs;
 mod review;
 mod sections;
+mod styles;
 mod tables;
 
 fn bold() -> CharFormat {
@@ -24,7 +28,7 @@ fn image(media: &str) -> Inline {
         width: 914_400,
         height: 457_200,
         description: "a picture".into(),
-        origin: None,
+        ..Image::default()
     })
 }
 
@@ -80,7 +84,7 @@ fn sample() -> Doc {
         0,
         AbstractNum {
             levels,
-            origin: None,
+            ..AbstractNum::default()
         },
     );
     doc.numbering.nums.insert(
@@ -608,7 +612,7 @@ fn list_labels_count_like_word() {
         5,
         AbstractNum {
             levels,
-            origin: None,
+            ..AbstractNum::default()
         },
     );
     doc.numbering.nums.insert(
@@ -624,7 +628,7 @@ fn list_labels_count_like_word() {
         Num {
             abstract_id: 5,
             start_overrides: [(0, 10)].into(),
-            origin: None,
+            ..Num::default()
         },
     );
     let mut bullet = Level::new(NumFormat::Bullet, "\u{F0B7}");
@@ -633,7 +637,7 @@ fn list_labels_count_like_word() {
         6,
         AbstractNum {
             levels: vec![bullet],
-            origin: None,
+            ..AbstractNum::default()
         },
     );
     doc.numbering.nums.insert(
@@ -928,6 +932,7 @@ fn containers(doc: &Doc) -> Vec<Container> {
         Container::Comment(CommentId(2)),
         note(NoteKind::Footnote, 1),
         note(NoteKind::Endnote, 1),
+        Container::Box(BoxId(1)),
     ];
     for section in doc.sections() {
         for kind in [HeaderKind::Header, HeaderKind::Footer] {
@@ -1174,7 +1179,7 @@ fn concrete(doc: &mut Doc, a: &Action) -> Option<DocOp> {
                 def: Some(Num {
                     abstract_id: 0,
                     start_overrides: [(0, k as u32)].into(),
-                    origin: None,
+                    ..Num::default()
                 }),
             },
             1 => DocOp::SetAbstractNum {
@@ -1224,7 +1229,8 @@ proptest! {
     /// leave the document untouched.
     #[test]
     fn undo_all_and_redo_all(actions in proptest::collection::vec(action(), 1..40)) {
-        let (original, _) = with_headers();
+        let (mut original, _) = with_headers();
+        original.append(Container::Box(BoxId(1)), para("boxed")).unwrap();
         let mut doc = original.clone();
         let mut done = Vec::new();
         let mut inverses = Vec::new();

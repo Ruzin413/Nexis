@@ -21,8 +21,9 @@ use crate::theme::{self, rgb};
 mod pdf;
 mod sheet;
 mod slides;
+mod word;
 
-pub use pdf::{PDF, PdfCommand, PdfFit, PdfSide, PdfState};
+pub use pdf::{PDF, Password, PdfCommand, PdfFit, PdfSide, PdfState};
 use sheet::SheetMenu;
 pub use sheet::{CELL_FILLS, NUMBER_FORMATS};
 
@@ -87,6 +88,7 @@ enum Menu {
     Spacing,
     Sheet(SheetMenu),
     PdfZoom,
+    Word(word::WordMenu),
 }
 
 /// Fonts offered in the Word ribbon.
@@ -139,6 +141,8 @@ pub enum FileCommand {
     Open,
     /// Open this file: from the recent list, a drop or the command line.
     OpenPath(PathBuf),
+    /// Open this protected PDF file.
+    Unlock(PathBuf, Password),
     RemoveRecent(PathBuf),
     Save,
     SaveAs,
@@ -216,6 +220,7 @@ pub struct Shell {
     /// The PDF view and its bar.
     pdf: pdf::PdfPart,
     slide_ribbon: slides::Ribbon,
+    word_ribbon: word::Ribbon,
 }
 
 impl Shell {
@@ -269,6 +274,7 @@ impl Shell {
             layouts: Vec::new(),
             pdf: pdf::PdfPart::new(cx),
             slide_ribbon: Default::default(),
+            word_ribbon: Default::default(),
         };
         match kind {
             Some(kind) => shell.set_kind(kind, cx),
@@ -807,7 +813,11 @@ impl Shell {
             (Kind::Excel, "Review") => "Data",
             _ => name,
         };
-        TABS.iter().map(|n| name(n)).enumerate().collect()
+        let mut tabs: Vec<_> = TABS.iter().map(|n| name(n)).enumerate().collect();
+        if self.kind == Kind::Word {
+            tabs.extend(self.word_table_tab());
+        }
+        tabs
     }
 
     fn tabs(&self, cx: &mut Context<Self>) -> Div {
@@ -965,6 +975,7 @@ impl Shell {
                 Menu::Slides(m) => self.slide_menu_entries(m, cx),
                 Menu::Sheet(menu) => self.sheet_entries(menu, cx),
                 Menu::PdfZoom => self.pdf_zooms(cx),
+                Menu::Word(m) => self.word_entries(m, cx),
             };
         let list = div()
             .id("ribbon-menu")
@@ -1177,63 +1188,6 @@ impl Shell {
         )
     }
 
-    fn word_insert_ribbon(&self, bar: Div, cx: &mut Context<Self>) -> Div {
-        let send = |command: WordCommand, cx: &mut Context<Self>| -> Option<Click> {
-            Some(Box::new(cx.listener(move |_, _, _, cx| {
-                cx.emit(ShellEvent::Word(command));
-            })))
-        };
-        bar.child(group(
-            "Pages",
-            big(
-                "page-break",
-                "file-text",
-                "Page Break",
-                send(WordCommand::PageBreak, cx),
-            ),
-        ))
-        .child(group(
-            "Header & Footer",
-            div()
-                .flex()
-                .gap_1()
-                .child(big(
-                    "header",
-                    "align-top",
-                    "Header",
-                    send(WordCommand::Header, cx),
-                ))
-                .child(big(
-                    "footer",
-                    "align-bottom",
-                    "Footer",
-                    send(WordCommand::Footer, cx),
-                ))
-                .child(
-                    column()
-                        .gap_0p5()
-                        .child(labelled(
-                            "page-number",
-                            "list-ordered",
-                            "Page Number",
-                            send(WordCommand::PageNumber, cx),
-                        ))
-                        .child(labelled(
-                            "page-count",
-                            "copy",
-                            "Number of Pages",
-                            send(WordCommand::PageCount, cx),
-                        ))
-                        .child(labelled(
-                            "close-header",
-                            "check",
-                            "Back to Text",
-                            send(WordCommand::CloseHeader, cx),
-                        )),
-                ),
-        ))
-    }
-
     fn word_styles_group(&self, cx: &mut Context<Self>) -> Div {
         let current = self.format.style.clone().unwrap_or_default().to_lowercase();
         let card = |this: &Self,
@@ -1307,8 +1261,8 @@ impl Shell {
         if self.kind == Kind::Excel && self.tab > 1 {
             return self.sheet_ribbon(bar, self.tab, cx);
         }
-        if self.kind == Kind::Word && self.tab == 2 {
-            return self.word_insert_ribbon(bar, cx);
+        if self.kind == Kind::Word && self.tab > 1 {
+            return self.word_ribbon(bar, cx);
         }
         if self.tab != 1 {
             return bar
@@ -1350,7 +1304,7 @@ impl Shell {
                 .child(self.word_font_group(cx))
                 .child(self.word_paragraph_group(cx))
                 .child(self.word_styles_group(cx))
-                .child(group("Editing", labelled("find", "search", "Find", None))),
+                .child(self.word_editing_group(cx)),
             Kind::Excel => self.sheet_home_ribbon(bar, cx),
             // It has a bar of its own.
             Kind::Pdf => bar,
@@ -1567,6 +1521,7 @@ impl Shell {
             )
             .child(match self.kind {
                 Kind::Pdf => pdf::percent(self.pdf.state.zoom),
+                Kind::Word => format!("{}%", self.word_ribbon.zoom()),
                 _ => "100%".into(),
             })
     }
@@ -1784,6 +1739,7 @@ impl Render for Shell {
                         .child(text),
                 )
         });
+        let busy = busy.or_else(|| self.pdf_password(cx));
         let notice = self.notice_bar(cx);
         if self.settings_open.is_some() {
             return root

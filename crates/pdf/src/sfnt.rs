@@ -3,7 +3,8 @@
 //! The program is rebuilt from the font's table directory: one font out of a
 //! collection, only the tables a PDF reader uses, and, when the licence
 //! allows it, with the outlines of unused glyphs left empty. Glyph numbers
-//! never change, so `/CIDToGIDMap /Identity`, `hmtx` and `/W` stay valid.
+//! never change, so `/CIDToGIDMap /Identity`, `hmtx` and `/W` stay valid. New
+//! glyphs made of others may come after them.
 
 use std::collections::BTreeSet;
 use std::ops::Range;
@@ -17,7 +18,18 @@ const KEPT: [&[u8; 4]; 14] = [
     b"maxp", b"name", b"post", b"prep",
 ];
 
+/// Kept tables that only matter when glyphs are chosen by character or name.
+const UNNEEDED: [&[u8; 4]; 5] = [b"OS/2", b"cmap", b"gasp", b"name", b"post"];
+
 const REQUIRED: [&[u8; 4]; 6] = [b"glyf", b"head", b"hhea", b"hmtx", b"loca", b"maxp"];
+
+/// A new glyph made of others.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct Combined {
+    /// Glyphs with their places, in font units.
+    pub parts: Vec<(u16, i16, i16)>,
+    pub width: u16,
+}
 
 pub(crate) struct FontProgram {
     data: Vec<u8>,
@@ -144,6 +156,11 @@ impl FontProgram {
             .collect()
     }
 
+    /// The font file as it was given.
+    pub(crate) fn bytes(&self) -> &[u8] {
+        &self.data
+    }
+
     fn outline(&self, gid: usize) -> &[u8] {
         match self.glyphs.get(gid) {
             Some(range) => &self.table(b"glyf")[range.clone()],
@@ -154,14 +171,26 @@ impl FontProgram {
     /// The program with only `used` glyphs (plus `.notdef` and the parts of
     /// composite glyphs) keeping their outlines. When the licence forbids
     /// subsetting, or `loca` cannot be trusted, every table is kept as it is.
-    pub(crate) fn build(&self, used: &BTreeSet<u16>) -> Vec<u8> {
+    ///
+    /// With `small` the tables go that readers do not need when glyphs are
+    /// chosen by number, and so do the widths of unused glyphs. `combined`
+    /// come after the last glyph; it must be empty when the licence forbids
+    /// subsetting.
+    pub(crate) fn build(
+        &self,
+        used: &BTreeSet<u16>,
+        combined: &[Combined],
+        small: bool,
+    ) -> Vec<u8> {
+        let small = small && self.may_subset;
         let mut tables: Vec<([u8; 4], Vec<u8>)> = self
             .tables
             .iter()
+            .filter(|(tag, _)| !small || !UNNEEDED.contains(&tag))
             .map(|(tag, range)| (*tag, self.data[range.clone()].to_vec()))
             .collect();
         if self.may_subset {
-            let (glyf, loca, long_offsets) = self.subset_outlines(used);
+            let (glyf, loca, long_offsets) = self.subset_outlines(used, combined);
             for (tag, bytes) in &mut tables {
                 match &*tag {
                     b"glyf" => *bytes = glyf.clone(),
@@ -173,6 +202,53 @@ impl FontProgram {
                 }
             }
         }
+        if !combined.is_empty() {
+            let metrics = self.metrics(combined);
+            let count = (metrics.len() / 4) as u16;
+            let most_parts = combined.iter().map(|glyph| glyph.parts.len()).max();
+            let most_parts = most_parts.unwrap_or(1) as u16;
+            for (tag, bytes) in &mut tables {
+                match &*tag {
+                    b"hmtx" => *bytes = metrics.clone(),
+                    b"hhea" => put_u16(bytes, 34, count),
+                    b"maxp" => {
+                        let old = self.table(b"maxp");
+                        let old = |at: usize| read_u16(old, at).unwrap_or(0);
+                        put_u16(bytes, 4, count);
+                        // Points and contours of composite glyphs, then how
+                        // many parts and levels they have.
+                        put_u16(bytes, 10, old(6).max(old(10)).saturating_mul(most_parts));
+                        put_u16(bytes, 12, old(8).max(old(12)).saturating_mul(most_parts));
+                        put_u16(bytes, 28, old(28).max(most_parts));
+                        put_u16(bytes, 30, old(30).saturating_add(1));
+                    }
+                    // Without names, which the new glyphs do not have.
+                    b"post" => {
+                        bytes.truncate(32);
+                        put_u16(bytes, 0, 3);
+                        put_u16(bytes, 2, 0);
+                    }
+                    _ => {}
+                }
+            }
+        }
+        if small {
+            let keep = self.closure(used);
+            let counted = if combined.is_empty() {
+                self.counted_widths()
+            } else {
+                self.glyph_count
+            };
+            for (tag, bytes) in &mut tables {
+                if tag == b"hmtx" {
+                    // The last counted width holds for all glyphs after it.
+                    let widths = bytes.chunks_mut(4).take(counted.saturating_sub(1));
+                    for (_, width) in keep.iter().zip(widths).filter(|(keep, _)| !**keep) {
+                        width.fill(0);
+                    }
+                }
+            }
+        }
         for (tag, bytes) in &mut tables {
             if tag == b"head" {
                 bytes[8..12].fill(0);
@@ -181,8 +257,87 @@ impl FontProgram {
         assemble(self.version, &tables)
     }
 
+    /// How many glyphs have a width in `hmtx`; those after them have the last.
+    fn counted_widths(&self) -> usize {
+        read_u16(self.table(b"hhea"), 34).map_or(0, usize::from)
+    }
+
+    /// `hmtx` with a width for every glyph and the new ones.
+    fn metrics(&self, combined: &[Combined]) -> Vec<u8> {
+        let table = self.table(b"hmtx");
+        let counted = self.counted_widths();
+        let mut out = Vec::with_capacity((self.glyph_count + combined.len()) * 4);
+        for gid in 0..self.glyph_count {
+            let width = read_u16(table, gid.min(counted.saturating_sub(1)) * 4).unwrap_or(0);
+            let bearing = if gid < counted {
+                gid * 4 + 2
+            } else {
+                counted * 4 + (gid - counted) * 2
+            };
+            out.extend(width.to_be_bytes());
+            out.extend(read_u16(table, bearing).unwrap_or(0).to_be_bytes());
+        }
+        for glyph in combined {
+            let left = self.bounds(glyph).map_or(0, |bounds| bounds[0]);
+            out.extend(glyph.width.to_be_bytes());
+            out.extend(left.to_be_bytes());
+        }
+        out
+    }
+
+    /// The box around the parts of a new glyph: left, bottom, right, top.
+    fn bounds(&self, glyph: &Combined) -> Option<[i16; 4]> {
+        let boxes = glyph.parts.iter().filter_map(|&(gid, x, y)| {
+            let outline = self.outline(gid.into());
+            let side = |index: usize, offset: i16| {
+                let value = read_u16(outline, 2 + index * 2).ok()? as i16;
+                Some(value.saturating_add(offset))
+            };
+            Some([side(0, x)?, side(1, y)?, side(2, x)?, side(3, y)?])
+        });
+        boxes.reduce(|a, b| {
+            [
+                a[0].min(b[0]),
+                a[1].min(b[1]),
+                a[2].max(b[2]),
+                a[3].max(b[3]),
+            ]
+        })
+    }
+
+    /// The outline of a new glyph: a composite one.
+    fn composite(&self, glyph: &Combined) -> Vec<u8> {
+        const WORDS_AND_OFFSETS: u16 = 0x0003;
+        const MORE: u16 = 0x0020;
+        const OVERLAPPING: u16 = 0x0400;
+        let Some(bounds) = self.bounds(glyph) else {
+            return Vec::new();
+        };
+        let mut out = (-1i16).to_be_bytes().to_vec();
+        out.extend(bounds.iter().flat_map(|side| side.to_be_bytes()));
+        let parts = glyph.parts.iter();
+        let parts: Vec<_> = parts
+            .filter(|part| !self.outline(part.0.into()).is_empty())
+            .collect();
+        for (index, (gid, x, y)) in parts.iter().enumerate() {
+            let mut flags = WORDS_AND_OFFSETS | OVERLAPPING;
+            if index + 1 < parts.len() {
+                flags |= MORE;
+            }
+            out.extend(flags.to_be_bytes());
+            out.extend(gid.to_be_bytes());
+            out.extend(x.to_be_bytes());
+            out.extend(y.to_be_bytes());
+        }
+        out
+    }
+
     /// New `glyf` and `loca` tables and whether `loca` uses long offsets.
-    fn subset_outlines(&self, used: &BTreeSet<u16>) -> (Vec<u8>, Vec<u8>, bool) {
+    fn subset_outlines(
+        &self,
+        used: &BTreeSet<u16>,
+        combined: &[Combined],
+    ) -> (Vec<u8>, Vec<u8>, bool) {
         let keep = self.closure(used);
         let mut glyf = Vec::new();
         let mut offsets = Vec::with_capacity(self.glyph_count + 1);
@@ -195,6 +350,10 @@ impl FontProgram {
                     glyf.push(0);
                 }
             }
+        }
+        for glyph in combined {
+            offsets.push(glyf.len());
+            glyf.extend(self.composite(glyph));
         }
         offsets.push(glyf.len());
         // A short loca addresses at most 128 KiB.
@@ -255,6 +414,12 @@ fn components(outline: &[u8]) -> Vec<usize> {
         }
     }
     found
+}
+
+fn put_u16(bytes: &mut [u8], at: usize, value: u16) {
+    if let Some(place) = bytes.get_mut(at..at + 2) {
+        place.copy_from_slice(&value.to_be_bytes());
+    }
 }
 
 /// Writes a table directory and the tables, each padded to four bytes, with

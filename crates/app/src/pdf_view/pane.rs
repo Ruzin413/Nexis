@@ -102,6 +102,7 @@ impl PdfView {
             return;
         };
         open.goal = None;
+        open.aim = None;
         open.pinned = None;
         if down {
             let room = (bar.track.size.height - bar.thumb.size.height).as_f32();

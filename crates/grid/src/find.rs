@@ -9,7 +9,7 @@ use crate::book::{Book, BookError, put_entry};
 use crate::clip::cell_text;
 use crate::entry::{Entry, edit_text, parse_entry};
 use crate::format::is_general;
-use crate::nav::Rect;
+use crate::nav::{Rect, has_content};
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Query {
@@ -120,7 +120,14 @@ impl Finder {
 impl Book {
     /// What Find looks at: the text itself, or a formula or value as the
     /// formula bar shows it.
-    pub(crate) fn matches(&self, sheet: usize, at: CellRef, c: &Cell, f: &Finder) -> bool {
+    pub(crate) fn matches(&self, sheet: usize, at: CellRef, f: &Finder) -> bool {
+        match self.cell(sheet, at) {
+            Some(c) if has_content(c) => self.matches_cell(sheet, at, c, f),
+            _ => self.has_value(sheet, at) && f.found_in(&cell_text(self, sheet, at)),
+        }
+    }
+
+    fn matches_cell(&self, sheet: usize, at: CellRef, c: &Cell, f: &Finder) -> bool {
         match (&c.formula, &c.value) {
             (None, CellValue::Empty) => false,
             (None, CellValue::Text(t)) => f.found_in(t),
@@ -144,9 +151,15 @@ impl Book {
         let s = self.sheet(sheet)?;
         let hit = |(at, c): (&CellRef, &Cell)| {
             let shows = !s.hidden_rows.contains(at.row) && !s.hidden_cols.contains(at.col);
-            (shows && self.matches(sheet, *at, c, &f)).then_some(*at)
+            (shows && self.matches_cell(sheet, *at, c, &f)).then_some(*at)
         };
-        if back {
+        // Cells that arrays fill, in the order the search reaches them.
+        let filled = self.filled_in(sheet, Rect::whole_sheet()).into_iter();
+        let filled = filled.filter(|at| {
+            let shows = !s.hidden_rows.contains(at.row) && !s.hidden_cols.contains(at.col);
+            shows && self.matches(sheet, *at, &f)
+        });
+        let own = if back {
             let mut before = s
                 .cells
                 .range(..from)
@@ -160,6 +173,11 @@ impl Book {
             };
             let mut after = s.cells.range(after..).chain(s.cells.range(..after));
             after.find_map(hit)
+        };
+        let all = own.into_iter().chain(filled);
+        match back {
+            true => all.min_by_key(|at| (*at >= from, std::cmp::Reverse(*at))),
+            false => all.min_by_key(|at| (*at <= from, *at)),
         }
     }
 
@@ -188,10 +206,15 @@ impl Book {
         };
         let area = area.unwrap_or(Rect::whole_sheet());
         debug_assert!(area.right < MAX_COLS);
-        self.cells_in(sheet, area)
-            .filter(|(at, c)| self.matches(sheet, **at, c, &f))
-            .map(|(at, _)| *at)
-            .collect()
+        let own = self.cells_in(sheet, area);
+        let own = own.filter(|(at, c)| self.matches_cell(sheet, **at, c, &f));
+        let mut found: Vec<CellRef> = own.map(|(at, _)| *at).collect();
+        let filled = self.filled_in(sheet, area);
+        if !filled.is_empty() {
+            found.extend(filled.iter().filter(|at| self.matches(sheet, **at, &f)));
+            found.sort();
+        }
+        found
     }
 
     /// Replaces every match in `area` or in the whole sheet, as one undo

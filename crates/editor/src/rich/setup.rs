@@ -62,6 +62,22 @@ impl<S: Shaper> DocEditor<S> {
         *doc.section_page(self.caret_section()).unwrap_or(&doc.page)
     }
 
+    /// As [`Self::page_setup`] without looking through the text, for a
+    /// ribbon that is brought up to date at every key.
+    pub fn page_here(&self) -> PageSetup {
+        let core = &self.core;
+        let doc = &core.doc;
+        if core.story != Container::Body {
+            return self.page_setup();
+        }
+        let part = core.item_of(core.sel.head.block).and_then(|i| {
+            let k = core.parts.partition_point(|p| p.end <= i);
+            core.parts.get(k)
+        });
+        let page = part.and_then(|p| doc.section_page(p.section));
+        *page.unwrap_or(&doc.page)
+    }
+
     /// Changes the page setup as one undo step. Returns false, changing
     /// nothing, when the result is not a page.
     pub fn change_page_setup(

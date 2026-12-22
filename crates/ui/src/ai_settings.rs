@@ -92,6 +92,11 @@ pub struct ServiceDetail {
     pub selected: Option<SharedString>,
     /// Where document text goes with this service, in one sentence.
     pub privacy: SharedString,
+    /// Whether services that may keep or learn from what is sent are
+    /// allowed; `None` where there is no such choice.
+    pub sharing: Option<bool>,
+    /// The chosen model most likely needs that, and it is off.
+    pub needs_sharing: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -143,6 +148,9 @@ pub enum ServiceEvent {
     /// Get a key by signing in with the browser.
     SignIn(String),
     CancelSignIn,
+    /// Allow OpenRouter to use services that may keep or learn from what is
+    /// sent, or stop allowing it.
+    AllowSharing(bool),
     ChooseModel {
         service: String,
         model: String,
@@ -607,6 +615,45 @@ impl AiSettings {
         })
     }
 
+    /// The switch for services that may keep what is sent, and why the
+    /// chosen model needs it.
+    fn sharing(&self, open: &ServiceDetail, cx: &mut Context<Self>) -> Option<Div> {
+        let on = open.sharing?;
+        let switch = check(
+            "allow-sharing",
+            "Allow services that may keep or learn from what you send (most free models need this)",
+            on,
+        )
+        .on_click(cx.listener(move |_, _, _, cx| cx.emit(ServiceEvent::AllowSharing(!on))));
+        let needed = open.needs_sharing.then(|| {
+            let name = open.selected.clone().unwrap_or_default();
+            let row = self.models().iter().find(|m| m.id == name);
+            let name = row.map_or(name, |m| m.name.clone());
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .p_2()
+                .rounded_md()
+                .bg(rgb(theme::WARN))
+                .child(div().flex_1().min_w_0().child(format!(
+                    "{name} is free, and most free models answer only when their service may keep or learn from what you send. That is off."
+                )))
+                .child(
+                    small_button("allow-sharing-now", "Allow it", true)
+                        .on_click(cx.listener(|_, _, _, cx| cx.emit(ServiceEvent::AllowSharing(true)))),
+                )
+        });
+        Some(
+            div()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .child(div().flex().child(switch))
+                .children(needed),
+        )
+    }
+
     fn model_list(&self, open: &ServiceDetail, cx: &mut Context<Self>) -> Div {
         let column = div().flex().flex_col().gap_2().flex_1().min_h(px(260.));
         let typed = self.search.read(cx).text().trim().to_owned();
@@ -792,6 +839,7 @@ impl AiSettings {
             .child(test)
             .child(label("Model"))
             .child(search_field(self.search.clone()))
+            .children(self.sharing(open, cx))
             .child(self.model_list(open, cx))
     }
 

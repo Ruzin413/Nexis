@@ -1,10 +1,11 @@
 //! Tables: commands, layout, breaking across pages and saving.
 
-use ed_model::doc::{Table, VMerge};
+use ed_model::doc::{NoteKind, Table, VMerge};
 use ed_render::Color;
 use ed_text::FakeShaper;
 use proptest::prelude::*;
 
+use super::core::Geom;
 use super::header_tests::{doc, editor, has, printed};
 use super::*;
 
@@ -337,6 +338,69 @@ fn changed_tables_are_saved_and_read_back() {
     assert_eq!(fills(&mut again), fills(&mut e));
     assert!(fills(&mut e).iter().any(|f| f.0 == 0x00FF00));
     assert!(again.doc().styles.contains_key("GridTable4-Accent6"));
+}
+
+/// Where everything in the tables is.
+fn places(e: &mut Ed) -> Vec<String> {
+    e.lay_out_all();
+    let mut out = Vec::new();
+    for item in &e.core.items {
+        if let Some(Geom::Table(g)) = &item.geom {
+            for r in &g.rows {
+                let cells: Vec<_> = r.cells.iter().map(|c| (&c.paras, &c.boxes)).collect();
+                out.push(format!("{} {} {} {cells:?}", r.top, r.height, r.split));
+            }
+        }
+        out.push(format!("{} {}", item.words, item.len16));
+    }
+    out
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(48))]
+    /// Typing looks only at the row typed in; everything must be where a
+    /// new layout of the whole document puts it.
+    #[test]
+    fn edited_rows_are_where_a_new_layout_puts_them(
+        edits in proptest::collection::vec((0..8u8, 0..200usize, 1..400usize), 1..12),
+        merged in any::<bool>(),
+    ) {
+        let mut e = with_table(12, 3);
+        if merged {
+            choose(&mut e, (2, 1), (4, 1));
+            e.merge_cells();
+        }
+        choose(&mut e, (5, 0), (8, 1));
+        e.set_cell_align(VAlign::Middle);
+        places(&mut e);
+        for (kind, cell, n) in edits {
+            let id = e.doc().body().iter().copied().find(|b| e.doc().table(*b).is_some()).unwrap();
+            let paras = e.core.table_paras(id);
+            let at = Pos::new(paras[cell % paras.len()], 0);
+            e.select_range(at, at);
+            match kind {
+                0 => e.type_text("x"),
+                1 | 2 => e.type_text(&"शब्द word ".repeat(n)),
+                3 => {
+                    let len = e.doc().paragraph(at.block).unwrap().text.len();
+                    e.select_range(at, Pos::new(at.block, len));
+                    e.type_text("y");
+                }
+                4 => e.newline(),
+                5 => { if e.add_note(NoteKind::Footnote).is_some() { e.type_text("note"); } }
+                6 => { e.undo(); }
+                _ => {
+                    let len = e.doc().paragraph(at.block).unwrap().text.len();
+                    e.select_range(at, Pos::new(at.block, len));
+                    e.toggle_bold();
+                }
+            }
+            e.close_header();
+            e.display_list();
+            let mut new = editor(e.doc().clone());
+            prop_assert_eq!(places(&mut e), places(&mut new));
+        }
+    }
 }
 
 #[derive(Clone, Debug)]

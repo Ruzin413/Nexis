@@ -190,6 +190,9 @@ mod tests {
                         match o {
                             Inline::Opaque(o) => v.push(format!("{}:{}", o.kind, o.raw.len())),
                             Inline::Image(i) => v.push(format!("image:{}", i.media)),
+                            Inline::Shape(s) => v.push(format!("shape:{}", s.form)),
+                            Inline::Control(c) => v.push(format!("control:{}", c.text)),
+                            Inline::Watermark(w) => v.push(format!("watermark:{}", w.text)),
                         }
                     }
                 }

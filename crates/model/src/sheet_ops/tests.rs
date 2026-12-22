@@ -990,3 +990,6 @@ proptest! {
         prop_assert!(!h.can_redo());
     }
 }
+
+mod pivots;
+mod tables;

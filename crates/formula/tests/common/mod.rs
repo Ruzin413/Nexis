@@ -4,7 +4,7 @@ use std::collections::HashMap;
 
 use ed_formula::{
     Array, CellAddr, CellSource, CellStore, DateTime, DependencyGraph, EvalContext, Expr,
-    RecalcOptions, RecalcReport, RefTarget, Value, evaluate, evaluate_array, parse,
+    RecalcOptions, RecalcReport, RefTarget, TableInfo, Value, evaluate, evaluate_array, parse,
 };
 
 pub const NOW: DateTime = DateTime {
@@ -26,6 +26,7 @@ pub struct Store {
     pub filtered_rows: Vec<u32>,
     /// Cells no formula may spill into.
     pub merged: Vec<CellAddr>,
+    pub tables: Vec<TableInfo>,
 }
 
 impl CellSource for Store {
@@ -57,6 +58,15 @@ impl CellSource for Store {
 
     fn blocks_spill(&self, addr: CellAddr) -> bool {
         self.merged.contains(&addr)
+    }
+
+    fn table(&self, name: &str) -> Option<&TableInfo> {
+        let name = name.to_lowercase();
+        self.tables.iter().find(|t| t.name.to_lowercase() == name)
+    }
+
+    fn table_at(&self, cell: CellAddr) -> Option<&TableInfo> {
+        self.tables.iter().find(|t| t.area.contains(cell))
     }
 }
 

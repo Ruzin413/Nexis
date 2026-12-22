@@ -166,6 +166,56 @@ fn main() {
                     }
                     "far" => v.select(Rect::spanning(at("XFB1048570"), at("XFD1048576")), cx),
                     "tab" => v.rename_sheet(0, cx),
+                    "days" => v.update_book(cx, |b| {
+                        let days = [
+                            "Day",
+                            "12/22/2026",
+                            "12/3/2026",
+                            "11/30/2026",
+                            "1/5/2025",
+                            "12/22/2026",
+                            "11/2/2026",
+                        ];
+                        for (i, day) in days.iter().enumerate() {
+                            let _ = b.enter(0, at(&format!("G{}", i + 4)), day);
+                        }
+                    }),
+                    "rules" => {
+                        v.select(Rect::spanning(at("B5"), at("B10")), cx);
+                        v.add_bars(0x638ec6, cx);
+                        v.select(Rect::spanning(at("C5"), at("C10")), cx);
+                        v.add_icons("3TrafficLights1", cx);
+                        v.select(Rect::spanning(at("D5"), at("D10")), cx);
+                        v.add_scale(&[0xf8696b, 0xffeb84, 0x63be7b], cx);
+                    }
+                    "manage" => v.open_rules(cx),
+                    "spill" => {
+                        v.update_book(cx, |b| {
+                            let _ = b.enter(0, at("H4"), "=SORT(A5:A10)");
+                        });
+                        v.select(Rect::cell(at("H6")), cx);
+                    }
+                    "list" => {
+                        v.update_book(cx, |b| {
+                            let v = ed_model::sheet::Validation {
+                                kind: ed_model::sheet::Allowed::List("$A$5:$A$10".into()),
+                                dropdown: true,
+                                checks: true,
+                                prompt: Some(ed_model::sheet::Message {
+                                    title: "Item".into(),
+                                    text: "Choose one from the table".into(),
+                                }),
+                                ..Default::default()
+                            };
+                            let _ = b.set_validation(0, Rect::cell(at("H5")), Some(v));
+                        });
+                        v.select(Rect::cell(at("H5")), cx);
+                    }
+                    "note" => v.update_book(cx, |b| {
+                        let _ = b.set_note(0, at("B6"), "Dashain shopping\nदशैँको किनमेल", "Sita");
+                    }),
+                    "validate" => v.open_validation(cx),
+                    "names" => v.open_name(cx),
                     "table" => v.select(Rect::cell(at("A5")), cx),
                     "filter" => v.toggle_filter(cx),
                     "sort" => v.open_sort(cx),

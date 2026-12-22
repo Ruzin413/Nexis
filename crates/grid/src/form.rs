@@ -63,6 +63,8 @@ pub(crate) struct Row {
     pub controls: Vec<usize>,
     /// Pressing the row's cross sends this to [`Dialog::press`].
     pub remove: Option<usize>,
+    /// Buttons after the controls: a name, and what [`Dialog::press`] gets.
+    pub buttons: Vec<(&'static str, usize)>,
 }
 
 impl Row {
@@ -71,6 +73,7 @@ impl Row {
             label: label.into(),
             controls: controls.into(),
             remove: None,
+            buttons: Vec::new(),
         }
     }
 }
@@ -155,6 +158,12 @@ impl SheetView {
         Control::Text(cx.new(|cx| Field::new(text, hint, cx)))
     }
 
+    /// A box for several lines of text.
+    pub(crate) fn new_text(&self, text: &str, hint: &str, cx: &mut Context<Self>) -> Control {
+        let hint = hint.to_owned();
+        Control::Text(cx.new(|cx| Field::with_lines(text, hint, cx)))
+    }
+
     /// Opens a dialog with the caret in its first box.
     pub(crate) fn open_form(
         &mut self,
@@ -173,7 +182,10 @@ impl SheetView {
         let first = form.fields().next();
         self.focus_next = Some(match &first {
             Some(f) => {
-                f.update(cx, |f, cx| f.select_all(cx));
+                f.update(cx, |f, cx| match f.has_lines() {
+                    true => f.move_to_end(cx),
+                    false => f.select_all(cx),
+                });
                 f.focus_handle(cx)
             }
             None => self.focus.clone(),
@@ -246,8 +258,11 @@ impl SheetView {
         if f(self, &mut form, cx) {
             return self.close_form(cx);
         }
-        form.watch(cx);
-        self.form = Some(form);
+        // Unless it opened another one.
+        if self.form.is_none() {
+            form.watch(cx);
+            self.form = Some(form);
+        }
         cx.notify();
     }
 
@@ -347,6 +362,17 @@ impl SheetView {
                 .child("✕")
                 .on_click(cx.listener(move |v, _, _, cx| v.press_extra(which, cx)))
         });
+        let buttons = row.buttons.iter().map(|&(name, which)| {
+            div()
+                .id(("form-button", which))
+                .px_1()
+                .text_color(rgb(theme::EXCEL))
+                .cursor_pointer()
+                .hover(|s| s.opacity(0.7))
+                .child(name)
+                .on_click(cx.listener(move |v, _, _, cx| v.press_extra(which, cx)))
+        });
+        let buttons: Vec<_> = buttons.collect();
         let controls: Vec<AnyElement> = row
             .controls
             .iter()
@@ -361,15 +387,16 @@ impl SheetView {
             .items_center()
             .gap_2()
             .when(!check && !row.label.is_empty(), |d| {
-                d.child(
-                    div()
-                        .w(px(110.))
-                        .flex_none()
-                        .text_color(rgb(theme::HEADER_TEXT))
-                        .child(row.label.clone()),
-                )
+                let label = div()
+                    .text_color(rgb(theme::HEADER_TEXT))
+                    .child(row.label.clone());
+                d.child(match row.controls.is_empty() {
+                    true => label.flex_1().min_w_0(),
+                    false => label.w(px(110.)).flex_none(),
+                })
             })
             .children(controls)
+            .children(buttons)
             .children(remove)
             .into_any_element()
     }
@@ -485,6 +512,8 @@ impl SheetView {
         self.menu = None;
         self.form = None;
         self.filter_menu = None;
+        self.list = None;
+        self.name_box = None;
     }
 
     /// Moves the focus where the last command asked for.

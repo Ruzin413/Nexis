@@ -16,7 +16,7 @@ use super::find::Find;
 use super::look::{TableLook, Under};
 use super::notes::Placed;
 use super::pages::{Anchor, Editing, Flow, Part};
-use super::para::{Geometry, Pages, ParaLayout};
+use super::para::{Foot, Geometry, Pages, ParaLayout};
 use super::review::{Comments, NoteLabels, Reviewer};
 use super::runs::{self, FontCache, Shown};
 use super::table::TableGeom;
@@ -48,15 +48,17 @@ pub(crate) struct Item {
     pub geom: Option<Geom>,
     /// Top it was last placed at, and [`Core::sheets_rev`] then. While both
     /// hold there is nothing to do for the item.
-    pub placed: Option<(f64, u64, (usize, f64))>,
+    pub placed: Option<(f64, u64, Foot)>,
     /// [`Pages::foot`] after the item.
-    pub foot: (usize, f64),
+    pub foot: Foot,
     /// Where tables and opaque blocks were last placed.
     pub flowed_at: Option<(f64, Pages)>,
     /// Page number and page count its page fields show, if it has any.
     pub shown: Option<(usize, usize)>,
     /// Column width a table was laid out in.
     pub width: f32,
+    /// Paragraphs of a table whose text changed since `geom` was made.
+    pub edited: Vec<BlockId>,
 }
 
 pub struct Core<S: Shaper> {
@@ -72,6 +74,8 @@ pub struct Core<S: Shaper> {
     pub(crate) dirty: bool,
     /// Tables whose cells may hold other paragraphs than `owner` says.
     pub(crate) stale_tables: Vec<BlockId>,
+    /// What [`Core::measure`] found for the paragraphs of tables.
+    cell_sizes: HashMap<BlockId, (usize, usize)>,
     pub(crate) items: Vec<Item>,
     /// Every block that has a place, top blocks and table cell paragraphs,
     /// to the item they are in and about where that is: see
@@ -113,6 +117,8 @@ pub struct Core<S: Shaper> {
     pub(crate) notes_changed: bool,
     /// Notes laid out, but not the one being edited.
     pub(crate) note_flows: HashMap<NoteId, Flow>,
+    /// The width notes were measured at, and their lines.
+    pub(crate) note_sizes: HashMap<NoteId, (f32, super::notes::NoteLines)>,
     pub(crate) endnotes: Vec<Placed>,
     /// Height of the endnotes, below the last item.
     pub(crate) tail: f64,
@@ -153,6 +159,7 @@ impl<S: Shaper> Core<S> {
             shown: None,
             dirty: false,
             stale_tables: Vec::new(),
+            cell_sizes: HashMap::new(),
             items: Vec::new(),
             owner: HashMap::new(),
             drift: 0,
@@ -186,6 +193,7 @@ impl<S: Shaper> Core<S> {
             note_refs: Vec::new(),
             notes_changed: false,
             note_flows: HashMap::new(),
+            note_sizes: HashMap::new(),
             endnotes: Vec::new(),
             tail: 0.0,
             guide: None,
@@ -222,6 +230,7 @@ impl<S: Shaper> Core<S> {
         };
         self.note_labels.clear();
         self.note_flows.clear();
+        self.note_sizes.clear();
         self.endnotes.clear();
         self.tail = 0.0;
         self.notes_changed = false;
@@ -273,7 +282,7 @@ impl<S: Shaper> Core<S> {
 
     // ---- Items ----
 
-    fn new_item(&self, id: BlockId) -> Item {
+    fn new_item(&mut self, id: BlockId) -> Item {
         let (words, len16) = self.measure(id);
         Item {
             id,
@@ -281,27 +290,27 @@ impl<S: Shaper> Core<S> {
             len16,
             geom: None,
             placed: None,
-            foot: (0, 0.0),
+            foot: Foot::default(),
             flowed_at: None,
             shown: None,
             width: 0.0,
+            edited: Vec::new(),
         }
     }
 
     /// Words and UTF-16 length (each paragraph + 1) of a body block.
-    fn measure(&self, id: BlockId) -> (usize, usize) {
+    fn measure(&mut self, id: BlockId) -> (usize, usize) {
         match self.doc.block(id) {
-            Some(Block::Paragraph(p)) => (
-                count_words(&p.text.text),
-                p.text.text.encode_utf16().count() + 1,
-            ),
+            Some(Block::Paragraph(p)) => size_of(p),
             Some(Block::Table(_)) => {
                 let mut words = 0;
                 let mut len = 0;
                 for b in self.table_paras(id) {
                     if let Some(p) = self.doc.paragraph(b) {
-                        words += count_words(&p.text.text);
-                        len += p.text.text.encode_utf16().count() + 1;
+                        let size = size_of(p);
+                        words += size.0;
+                        len += size.1;
+                        self.cell_sizes.insert(b, size);
                     }
                 }
                 (words, len.max(1))
@@ -354,7 +363,8 @@ impl<S: Shaper> Core<S> {
         }
         let n = self.items.len();
         let is = |i: usize| self.items.get(i).is_some_and(|it| it.id == item);
-        (0..=n)
+        // The hint may be beyond the end by now.
+        (0..=n.max(hint))
             .find_map(|d| {
                 let below = hint.checked_sub(d).filter(|i| is(*i));
                 below.or_else(|| hint.checked_add(d).filter(|i| is(*i)))
@@ -498,6 +508,31 @@ impl<S: Shaper> Core<S> {
                 }))
     }
 
+    /// The text or format of paragraph `block` changed, nothing around it.
+    /// In a table only its row is looked at again.
+    fn touch_text(&mut self, block: BlockId) {
+        let known = self.cell_sizes.get(&block).copied();
+        let place = self.item_of(block).filter(|i| self.items[*i].id != block);
+        let (Some(old), Some(i), Some(p)) = (known, place, self.doc.paragraph(block)) else {
+            return self.touch(block);
+        };
+        let new = size_of(p);
+        self.cell_sizes.insert(block, new);
+        self.layouts.remove(&block);
+        if let Some(find) = &mut self.find {
+            find.stale.push(block);
+        }
+        self.words = self.words + new.0 - old.0;
+        let item = &mut self.items[i];
+        item.words = item.words + new.0 - old.0;
+        item.len16 = item.len16 + new.1 - old.1;
+        item.placed = None;
+        if !item.edited.contains(&block) {
+            item.edited.push(block);
+        }
+        self.units.set(i, item.len16 as i64);
+    }
+
     /// The content of the item holding `block` changed.
     pub(crate) fn touch(&mut self, block: BlockId) {
         self.layouts.remove(&block);
@@ -518,6 +553,7 @@ impl<S: Shaper> Core<S> {
         item.words = words;
         item.len16 = len16;
         item.geom = None;
+        item.edited.clear();
         item.placed = None;
         item.flowed_at = None;
         self.units.set(i, len16 as i64);
@@ -565,6 +601,7 @@ impl<S: Shaper> Core<S> {
         }
         self.header_heights.clear();
         self.note_flows.clear();
+        self.note_sizes.clear();
         self.headers_changed = true;
         self.labels = self.compute_labels();
     }
@@ -599,6 +636,7 @@ impl<S: Shaper> Core<S> {
         }
         if let Some(Container::Note(id)) = story {
             self.note_flows.remove(&id);
+            self.note_sizes.remove(&id);
             let at = self.note_refs.iter().find(|r| r.0 == id).map(|r| r.1);
             self.in_body(|c| {
                 if let Some(i) = at.and_then(|b| c.item_of(b)) {
@@ -611,7 +649,7 @@ impl<S: Shaper> Core<S> {
     fn update(&mut self, op: &DocOp, inverse: &DocOp) {
         match op {
             DocOp::InsertText { at, text } => {
-                self.touch(at.block);
+                self.touch_text(at.block);
                 let n = text.len();
                 self.map_positions(|p| {
                     if p.block == at.block && p.offset > at.offset {
@@ -622,7 +660,7 @@ impl<S: Shaper> Core<S> {
                 });
             }
             DocOp::DeleteText { at, len } => {
-                self.touch(at.block);
+                self.touch_text(at.block);
                 let (s, e) = (at.offset, at.offset + len);
                 self.map_positions(|p| {
                     if p.block != at.block || p.offset <= s {
@@ -634,14 +672,14 @@ impl<S: Shaper> Core<S> {
                     }
                 });
             }
-            DocOp::FormatText { at, .. } | DocOp::SetSpans { at, .. } => self.touch(at.block),
+            DocOp::FormatText { at, .. } | DocOp::SetSpans { at, .. } => self.touch_text(at.block),
             DocOp::FormatParagraph { block, .. } | DocOp::SetParaFormat { block, .. } => {
                 if let DocOp::FormatParagraph { props, .. } = op {
                     let end = |p: &ParaProp| matches!(p, ParaProp::Section(_));
                     self.headers_changed |= props.iter().any(end);
                 }
                 self.labels_changed |= self.in_list(*block);
-                self.touch(*block);
+                self.touch_text(*block);
             }
             DocOp::Split { at, new_id, .. } => {
                 self.touch(at.block);
@@ -721,10 +759,11 @@ impl<S: Shaper> Core<S> {
             }
             DocOp::SetStyle { .. }
             | DocOp::SetDefaults(_)
+            | DocOp::SetTheme(_)
             | DocOp::SetAbstractNum { .. }
             | DocOp::SetNum { .. } => self.touch_all(),
             DocOp::SetPage(_) => self.headers_changed = true,
-            DocOp::SetMedia { .. } => {}
+            DocOp::SetMedia { .. } | DocOp::SetProperties(_) => {}
         }
     }
 
@@ -1098,7 +1137,9 @@ impl<S: Shaper> Core<S> {
     /// Lays out and places item `i` at its current position if needed.
     pub(crate) fn ensure_item(&mut self, i: usize) {
         let y = self.item_top(i);
-        let foot = i.checked_sub(1).map_or((0, 0.0), |i| self.items[i].foot);
+        let foot = i
+            .checked_sub(1)
+            .map_or(Foot::default(), |i| self.items[i].foot);
         if self.items[i].placed == Some((y, self.sheets_rev, foot)) {
             return;
         }
@@ -1109,11 +1150,11 @@ impl<S: Shaper> Core<S> {
         }
     }
 
-    fn place_item(&mut self, i: usize, y: f64, foot: (usize, f64)) {
+    fn place_item(&mut self, i: usize, y: f64, foot: Foot) {
         let part = self.part_index(i);
         let sheet = self.parts[part].sheet;
         let mut pages = sheet.pages;
-        if foot.1 > 0.0 {
+        if foot != Foot::default() {
             pages.foot = foot;
         }
         let id = self.items[i].id;
@@ -1135,6 +1176,8 @@ impl<S: Shaper> Core<S> {
         if self.items[i].geom.is_none() {
             let fields = self.item_paras(id).iter().any(|b| self.has_page_field(*b));
             self.items[i].shown = fields.then_some(shown);
+        } else if self.items[i].edited.iter().any(|b| self.has_page_field(*b)) {
+            self.items[i].shown = Some(shown);
         }
         let height = match self.doc.block(id) {
             Some(Block::Paragraph(_)) => {
@@ -1151,7 +1194,11 @@ impl<S: Shaper> Core<S> {
                 height
             }
             Some(Block::Table(_)) => {
-                if self.items[i].geom.is_none() || self.items[i].width != sheet.column {
+                let edited = std::mem::take(&mut self.items[i].edited);
+                if self.items[i].geom.is_none()
+                    || self.items[i].width != sheet.column
+                    || !self.layout_rows_of(i, &edited, shown)
+                {
                     self.layout_table(i, sheet.column, shown);
                 }
                 let feet = self.row_feet(i, sheet.column);
@@ -1162,8 +1209,13 @@ impl<S: Shaper> Core<S> {
                     return;
                 }
                 // Rows broken for another place are whole again first.
-                let split = |g: &TableGeom| g.rows.iter().any(|r| r.split);
-                if matches!(&self.items[i].geom, Some(Geom::Table(g)) if split(g)) {
+                let split = match &self.items[i].geom {
+                    Some(Geom::Table(g)) => {
+                        (0..g.rows.len()).filter(|r| g.rows[*r].split).collect()
+                    }
+                    _ => Vec::new(),
+                };
+                if !self.layout_rows(i, split, shown) {
                     self.layout_table(i, sheet.column, shown);
                 }
                 if let Some(Geom::Table(g)) = &mut self.items[i].geom {
@@ -1544,4 +1596,10 @@ impl<S: Shaper> Document for Core<S> {
             }
         }
     }
+}
+
+/// Words and UTF-16 length, with its end, of a paragraph.
+fn size_of(p: &ed_model::doc::Paragraph) -> (usize, usize) {
+    let text = &p.text.text;
+    (count_words(text), text.encode_utf16().count() + 1)
 }

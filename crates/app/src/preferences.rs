@@ -88,6 +88,15 @@ pub fn blank_word(p: &Preferences) -> Doc {
     doc
 }
 
+/// Whether nothing was put in this new document, whatever its font.
+pub fn is_blank(doc: &Doc) -> bool {
+    doc.body().len() == 1 && {
+        let mut blank = ed_docx::blank();
+        blank.defaults = doc.defaults.clone();
+        blank == *doc
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -129,6 +138,23 @@ mod tests {
                 ..Preferences::default()
             }
         );
+    }
+
+    #[test]
+    fn only_a_document_without_content_is_blank() {
+        use ed_model::doc::Pos;
+        use ed_model::doc_ops::DocOp;
+        use ed_model::history::Document;
+        let mut doc = blank_word(&Preferences {
+            font: "Arial".into(),
+            size: 14.0,
+            ..Preferences::default()
+        });
+        assert!(is_blank(&doc));
+        let start = Pos::new(doc.body()[0], 0);
+        doc.apply(&DocOp::insert_text(start, "नमस्ते", Default::default()))
+            .unwrap();
+        assert!(!is_blank(&doc));
     }
 
     #[test]

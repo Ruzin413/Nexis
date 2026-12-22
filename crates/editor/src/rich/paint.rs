@@ -3,7 +3,7 @@
 
 use std::ops::Range;
 
-use ed_model::doc::{Block, BlockId, HeaderKind, Pos};
+use ed_model::doc::{Block, BlockId, HeaderKind, Pos, TabLeader};
 use ed_render::{Color, DisplayList, Item, Point, Rect};
 use ed_text::Shaper;
 
@@ -170,6 +170,37 @@ impl<S: Shaper> Core<S> {
 
     /// Paints the visible part of the flow in the fields from item `i` on;
     /// `active` is whether the selection is in it.
+    /// Fills a tab from `x0` to `x1`.
+    fn paint_leader(
+        &self,
+        leader: TabLeader,
+        (x0, x1): (f32, f32),
+        baseline: f32,
+        size: f32,
+        color: Color,
+        out: &mut Layers,
+    ) {
+        let thin = (size / 14.0).max(1.0);
+        let mut rect = |x: f32, y: f32, w: f32, h: f32| {
+            let rect = Rect { x, y, w, h };
+            out.text.push(Item::Rect { rect, color });
+        };
+        // The dots of lines under each other are under each other.
+        let (step, wide, y) = match leader {
+            TabLeader::None => return,
+            TabLeader::Underscore => return rect(x0, baseline + thin, x1 - x0, thin),
+            TabLeader::Heavy => return rect(x0, baseline + thin, x1 - x0, 2.0 * thin),
+            TabLeader::Dot => (size * 0.25, thin, baseline - thin),
+            TabLeader::MiddleDot => (size * 0.25, thin, baseline - size * 0.3),
+            TabLeader::Hyphen => (size * 0.33, size * 0.2, baseline - size * 0.25),
+        };
+        let mut n = (x0 / step).ceil() + 1.0;
+        while (n + 1.0) * step < x1 {
+            rect(n * step, y, wide, thin);
+            n += 1.0;
+        }
+    }
+
     pub(crate) fn paint_flow(&mut self, mut i: usize, top: f64, active: bool, out: &mut Layers) {
         let vh = self.view_height as f64;
         let sel = self.ordered();
@@ -360,6 +391,15 @@ impl<S: Shaper> Core<S> {
             let mut changed = reshaped || (last && mark.is_some());
             if last && let Some((color, deleted)) = mark {
                 self.paint_mark(x(line.end), baseline, l.mark_size(), color, deleted, out);
+            }
+            for &(at, leader) in &l.leaders {
+                if line.start <= at && at < line.end {
+                    let run = l.shaped.runs.iter().find(|r| r.text.contains(&at));
+                    let paint = run.and_then(|r| l.paints.get(r.style));
+                    let color = rgb(paint.map_or(0, |p| p.color));
+                    let size = run.map_or(l.mark_size(), |r| r.size);
+                    self.paint_leader(leader, (x(at), x(at + 1)), baseline, size, color, out);
+                }
             }
             // Highlight, decorations and objects, run by run.
             for r in &l.shaped.runs {

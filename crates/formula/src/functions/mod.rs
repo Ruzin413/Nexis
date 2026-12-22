@@ -536,6 +536,7 @@ fn may_return_many(name: &str) -> bool {
 pub(crate) fn may_be_many(e: &Expr) -> bool {
     match e {
         Expr::Ref(r) => !matches!(r.target, RefTarget::Cell(_) | RefTarget::Invalid),
+        Expr::Table(r) => !r.is_one_cell(),
         Expr::Name(_) | Expr::Range(..) => true,
         Expr::Paren(x) | Expr::Unary(_, x) | Expr::Percent(x) => may_be_many(x),
         Expr::Binary { first, rest } => {

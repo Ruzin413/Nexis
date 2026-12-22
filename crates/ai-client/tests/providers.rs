@@ -16,6 +16,7 @@ fn preset_at(id: &str, server: &FakeServer) -> Config {
     Config {
         connect_timeout: std::time::Duration::from_secs(2),
         idle_timeout: std::time::Duration::from_secs(5),
+        retries: 0,
         ..Config::for_provider(
             Provider {
                 base_url: server.base(),

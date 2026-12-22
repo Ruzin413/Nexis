@@ -1,5 +1,7 @@
 //! The window chrome on its own, with made-up settings:
 //! `cargo run -p ed-ui --example preview [word|excel] [dark] [general|editing|saving|ai|about]`
+//! `chat` shows a made-up conversation, `failed` ones that ended early, and
+//! `long` one of 4,000 entries whose last answer goes on arriving.
 
 #![windows_subsystem = "windows"]
 
@@ -7,6 +9,7 @@ use ed_ui::ai_settings::{
     KeyState, ModelRow, Models, ServiceDetail, ServiceRow, ServiceState, SettingsState,
     SignInState, TestState,
 };
+use ed_ui::chat::{ChatState, Entry};
 use ed_ui::settings::{About, Preferences, Section};
 use ed_ui::theme::{self, Look};
 use ed_ui::{Icons, Kind, Shell};
@@ -49,12 +52,115 @@ fn ai() -> SettingsState {
             link: Some(("Get a key".into(), "https://openrouter.ai/keys".into())),
             test: TestState::Passed("Connected to OpenRouter. 500 models.".into()),
             models: Models::Loaded(models),
-            selected: Some("maker/model-1".into()),
+            selected: Some("maker/model-7".into()),
             privacy: "Document text goes to OpenRouter and the model's maker.".into(),
+            sharing: Some(false),
+            needs_sharing: true,
             ..Default::default()
         }),
         problem: None,
     }
+}
+
+const ANSWER: &str = "## Sales this year
+
+The **total** is *much* higher, see `=SUM(B2:B4)`:
+
+- **North** grew by 12 %
+- South fell
+  - only in *June*, when ~~both~~ one shop was closed for the whole month
+- यो नेपाली **अनुच्छेद** हो
+
+1. Check the figures
+2. Send the report
+
+| Region | 2025 | 2026 |
+|:--|--:|--:|
+| North | 1,200 | 1,344 |
+| दक्षिण | 900 | 850 |
+
+```
+=IF(A1>0, \"up\", \"down\")
+```
+
+> Figures are not final.
+
+Read [the guide](https://example.com/guide), not [this](http://example.com).";
+
+fn conversation(kind: &str) -> ChatState {
+    let thought = |now| Entry::Thinking {
+        text: "The user wants a summary.\nFirst I look at what is there.".into(),
+        secs: 12,
+        now,
+    };
+    let round = [
+        Entry::User("Sum up the sales".into()),
+        thought(false),
+        Entry::Assistant(ANSWER.into()),
+        Entry::Note("Cost: $0.0012 \u{b7} 1,234 tokens \u{b7} 8 s".into()),
+    ];
+    let mut state = ChatState {
+        model: "OpenRouter \u{b7} Maker: Model 1".into(),
+        ..Default::default()
+    };
+    match kind {
+        "failed" => {
+            state.entries = vec![
+                Entry::User("Write everything".into()),
+                Entry::CutOff("The answer stops here because it reached the longest one the model may give.".into()),
+                Entry::User("Again".into()),
+                Entry::Error("Today's free OpenRouter requests are used up (429). They start again tomorrow at 05:45.".into()),
+                Entry::NeedsSharing("OpenRouter found no service for this model that promises not to keep or learn from what you send. Most free models need that to be allowed.".into()),
+            ];
+        }
+        "long" => {
+            state.entries = round.iter().cycle().take(4000).cloned().collect();
+            state.entries.push(Entry::Assistant("".into()));
+            state.running = true;
+        }
+        _ => {
+            state.entries = round.to_vec();
+            state
+                .entries
+                .extend([Entry::User("And now?".into()), thought(true)]);
+            state.running = true;
+        }
+    }
+    state
+}
+
+/// Lets the last answer of a long chat grow by a piece every 50 ms and
+/// prints how long the panel took to take each one in.
+fn keep_answering(chat: gpui::Entity<ed_ui::chat::Chat>, cx: &mut App) {
+    cx.spawn(async move |cx| {
+        let mut state = conversation("long");
+        let mut took = Vec::new();
+        for i in 0..400 {
+            let piece = ANSWER.repeat(i / 40 + 1);
+            let mut end = (i % 40 + 1) * ANSWER.len() / 40 + i / 40 * ANSWER.len();
+            while !piece.is_char_boundary(end) {
+                end -= 1;
+            }
+            state.entries.pop();
+            state
+                .entries
+                .push(Entry::Assistant(piece[..end].to_owned().into()));
+            let next = state.clone();
+            let began = std::time::Instant::now();
+            chat.update(cx, |chat, cx| chat.set_state(next, cx));
+            took.push(began.elapsed());
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(50))
+                .await;
+        }
+        took.sort();
+        eprintln!(
+            "4,000 entries, one piece: median {:?}, slowest {:?}",
+            took[took.len() / 2],
+            took[took.len() - 1]
+        );
+    })
+    .detach();
 }
 
 fn main() {
@@ -65,6 +171,7 @@ fn main() {
         _ if has("excel") => Some(Kind::Excel),
         _ => None,
     };
+    let chat = ["chat", "failed", "long"].into_iter().find(|k| has(k));
     let look = if has("dark") { Look::Dark } else { Look::Light };
     theme::set_look(look, WindowAppearance::Light);
     let part = [
@@ -113,6 +220,13 @@ fn main() {
                     );
                     s.ai().update(cx, |s, cx| s.set_state(ai(), cx));
                 });
+                if let Some(kind) = chat {
+                    let panel = shell.read(cx).chat();
+                    panel.update(cx, |c, cx| c.set_state(conversation(kind), cx));
+                    if kind == "long" {
+                        keep_answering(panel, cx);
+                    }
+                }
                 if let Some(part) = part {
                     shell.update(cx, |s, cx| s.open_settings(part, window, cx));
                 }

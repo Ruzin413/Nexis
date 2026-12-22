@@ -6,14 +6,26 @@
 //! formula crate on every formula, and the inverse operation carries the old
 //! text in [`Formulas::Set`], so undo restores it exactly.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use crate::history::Document;
 use crate::sheet::{
-    Anchor, Cell, CellRange, CellRef, Corner, DefinedName, DrawingKind, PartKind, Sheet, SheetPart,
-    Style, StyleId, Workbook, usable_merges,
+    Anchor, Cell, CellRange, CellRef, Corner, DefinedName, DrawingKind, PartKind, Pivot, Sheet,
+    SheetPart, Style, StyleId, Table, Workbook, usable_merges,
 };
 use crate::suggest::Inspect;
+
+mod pivots;
+mod tables;
+
+pub use pivots::{
+    PivotUpdate, ShowFn, new_pivot, refresh_all, refresh_pivot, remove_pivot, update_pivot,
+};
+pub use tables::{
+    Refusal, TableChange, TableEdit, add_table_row, change_table, create_table, delete_rows,
+    edit_cells, free_table_name, inserted_rows, rename_table, resize_table, set_total, show_totals,
+    table_to_range,
+};
 
 /// A cell with its position.
 pub type Entry = (CellRef, Cell);
@@ -76,6 +88,13 @@ pub enum StructureChange<'a> {
     },
     SheetRemoved {
         name: &'a str,
+    },
+    /// Tables or their columns were renamed or removed, one after another.
+    Tables(&'a [TableChange]),
+    /// The formula goes into a cell so many rows and columns further on.
+    Copied {
+        rows: i64,
+        cols: i64,
     },
 }
 
@@ -169,6 +188,13 @@ pub enum SheetOp {
     SetPart {
         sheet: usize,
         part: SheetPart,
+    },
+    /// Replaces the tables of a sheet. Formulas follow those that are renamed
+    /// or gone, and their columns, told apart by their ids.
+    ChangeTables {
+        sheet: usize,
+        tables: Vec<Table>,
+        formulas: Formulas,
     },
     /// Puts the cells of `range` in another order of rows, as sorting does:
     /// row `i` of the range gets what row `from[i]` had, counted from its
@@ -283,6 +309,7 @@ impl SheetOp {
             SheetOp::Insert { formulas, .. }
             | SheetOp::Delete { formulas, .. }
             | SheetOp::RemoveSheet { formulas, .. }
+            | SheetOp::ChangeTables { formulas, .. }
             | SheetOp::RenameSheet { formulas, .. } => *formulas = Formulas::Rewrite(f),
             _ => {}
         }
@@ -320,6 +347,12 @@ pub enum SheetError {
     DuplicateSheetName(String),
     #[error("the name {0:?} is there twice or belongs to no sheet")]
     BadName(String),
+    #[error("the table {0} needs its header row and one row of data")]
+    TableRows(String),
+    #[error("a table named {0:?} already exists")]
+    DuplicateTable(String),
+    #[error("this would change a part of the pivot table {0}")]
+    PivotCut(String),
     #[error("cell {at:?} on sheet {sheet} has no formula to set")]
     NoFormula { sheet: usize, at: CellRef },
 }
@@ -562,6 +595,18 @@ fn rewrite_parts(sheet: &mut Sheet, f: &mut dyn FnMut(&str) -> Option<String>) -
             old.push(sheet.set_part(SheetPart::Validations(list)));
         }
     }
+    if !sheet.tables.is_empty() {
+        let mut list = sheet.tables.clone();
+        if change(list.iter_mut().flat_map(|t| t.formulas_mut()).collect()) {
+            old.push(sheet.set_part(SheetPart::Tables(list)));
+        }
+    }
+    if !sheet.pivots.is_empty() {
+        let mut list = sheet.pivots.clone();
+        if change(list.iter_mut().map(|p| &mut p.source).collect()) {
+            old.push(sheet.set_part(SheetPart::Pivots(list)));
+        }
+    }
     if !sheet.drawings.is_empty() {
         let mut list = sheet.drawings.clone();
         let refs = list.iter_mut().flat_map(|d| match &mut d.kind {
@@ -662,6 +707,14 @@ fn shift_parts(sheet: &mut Sheet, axis: Axis, at: u32, count: u32, insert: bool)
     }
     let merges = sheet.merges.iter().filter_map(range).collect();
     sheet.merges = usable_merges(merges);
+    sheet.pivots.retain_mut(|p| match range(&p.range) {
+        Some(r) => {
+            p.range = r;
+            true
+        }
+        None => false,
+    });
+    tables::shift_tables(sheet, axis, at, count, insert);
 }
 
 /// [`shift_parts`], then sets `parts`. Returns the old ones that changed.
@@ -713,6 +766,8 @@ fn check_part(part: &SheetPart) -> Result<(), SheetError> {
             Anchor::Cell { from, .. } => check_cell(from.cell).is_ok(),
             Anchor::Sheet { .. } => true,
         }),
+        SheetPart::Tables(list) => tables::tables_fit(list),
+        SheetPart::Pivots(list) => list.iter().all(Pivot::is_valid),
     };
     if ok {
         Ok(())
@@ -725,6 +780,23 @@ fn check_parts(sheet: &Sheet) -> Result<(), SheetError> {
     PartKind::ALL
         .into_iter()
         .try_for_each(|k| check_part(&sheet.part(k)))
+}
+
+/// Fails if the cells from `at` to before `end` go, or new ones come before
+/// `at`, inside a pivot table that stays.
+fn check_pivots(sheet: &Sheet, axis: Axis, at: u32, end: u32) -> Result<(), SheetError> {
+    for p in &sheet.pivots {
+        let r = p.full_range();
+        let (first, last) = match axis {
+            Axis::Rows => (r.top, r.bottom),
+            Axis::Cols => (r.left, r.right),
+        };
+        let apart = end <= first || at > last;
+        if !apart && !(at <= first && end > last) {
+            return Err(SheetError::PivotCut(p.name.clone()));
+        }
+    }
+    Ok(())
 }
 
 fn has_content_from(sheet: &Sheet, axis: Axis, from: u32) -> bool {
@@ -760,6 +832,9 @@ impl Workbook {
             }
             self.check_band_styles(sheet)?;
             check_parts(sheet)?;
+        }
+        for (i, sheet) in self.sheets.iter().enumerate() {
+            self.check_table_names(Some(i), &sheet.tables)?;
         }
         self.check_names(&self.names)
     }
@@ -1088,6 +1163,7 @@ impl Workbook {
         if has_content_from(&self.sheets[sheet], axis, axis.limit() - count) {
             return Err(SheetError::PushedOff);
         }
+        check_pivots(&self.sheets[sheet], axis, at, at)?;
         let in_band = |p: CellRef| (at..end).contains(&axis.of(p));
         for (p, c) in cells {
             check_cell(*p)?;
@@ -1123,6 +1199,9 @@ impl Workbook {
         let pushed_off = shift_styles(target, axis, at, count, true);
         band_styles(target, axis).extend(styles.iter().copied());
         let old_parts = change_parts(target, axis, at, count, true, parts);
+        if axis == Axis::Cols {
+            tables::fill_headers(target, at, count);
+        }
         let name = target.name.clone();
         let change = StructureChange::Inserted {
             sheet: &name,
@@ -1164,6 +1243,8 @@ impl Workbook {
         self.check_sheet(sheet)?;
         check_band(axis, at, count)?;
         parts.iter().try_for_each(check_part)?;
+        tables::check_delete(&self.sheets[sheet], axis, at, count)?;
+        check_pivots(&self.sheets[sheet], axis, at, at + count)?;
         for &(index, style) in styles {
             if !(axis.limit() - count..axis.limit()).contains(&index) {
                 return Err(SheetError::ContentOutsideRange);
@@ -1189,14 +1270,24 @@ impl Workbook {
             at,
             count,
         };
-        let mut old = self.update_formulas(formulas, change, |_, _| false);
+        let texts = self.update_formulas(formulas, change, |_, _| false);
+        let own = &self.sheets[sheet];
+        let changes = old_parts.iter().find_map(|p| match p {
+            SheetPart::Tables(old) => Some(tables::table_changes(old, &own.tables)),
+            _ => None,
+        });
+        let more = self.follow(formulas, change, sheet, &old_parts);
+        let (mut old, mut undo) =
+            self.follow_tables(formulas, &changes.unwrap_or_default(), sheet, &old_parts);
+        // What changed last is restored first.
+        old.extend(texts);
+        undo.extend(more);
         for f in &mut old {
             let v = axis.of(f.at);
             if f.sheet == sheet && v >= at {
                 f.at = axis.with(f.at, v + count);
             }
         }
-        let more = self.follow(formulas, change, sheet, &old_parts);
         let inverse = SheetOp::Insert {
             sheet,
             axis,
@@ -1208,12 +1299,15 @@ impl Workbook {
             parts: old_parts,
             formulas: Formulas::Set(old),
         };
-        Ok(with_more(inverse, more))
+        Ok(with_more(inverse, undo))
     }
 
     fn set_part(&mut self, sheet: usize, part: &SheetPart) -> Result<SheetOp, SheetError> {
         self.check_sheet(sheet)?;
         check_part(part)?;
+        if let SheetPart::Tables(list) = part {
+            self.check_table_names(Some(sheet), list)?;
+        }
         let part = self.sheets[sheet].set_part(part.clone());
         Ok(SheetOp::SetPart { sheet, part })
     }
@@ -1315,6 +1409,7 @@ impl Workbook {
         }
         self.check_band_styles(sheet)?;
         check_parts(sheet)?;
+        self.check_table_names(None, &sheet.tables)?;
         self.check_formula_targets(formulas, |s, p| match s {
             s if s < index => Some((s, p)),
             s if s > index => Some((s - 1, p)),
@@ -1351,9 +1446,13 @@ impl Workbook {
         let change = StructureChange::SheetRemoved {
             name: &removed.name,
         };
-        let mut old = self.update_formulas(formulas, change, |_, _| false);
+        let texts = self.update_formulas(formulas, change, |_, _| false);
         // `usize::MAX`: the sheet itself is put back as it was.
-        let mut more = self.follow(formulas, change, usize::MAX, &[]);
+        let follow = self.follow(formulas, change, usize::MAX, &[]);
+        let changes = tables::table_changes(&removed.tables, &[]);
+        let (mut old, mut more) = self.follow_tables(formulas, &changes, usize::MAX, &[]);
+        old.extend(texts);
+        more.extend(follow);
         for op in &mut more {
             if let SheetOp::SetPart { sheet, .. } = op
                 && *sheet >= index
@@ -1475,6 +1574,11 @@ impl Document for Workbook {
                 formulas,
             } => self.delete(*sheet, *axis, *at, *count, styles, parts, formulas),
             SheetOp::SetPart { sheet, part } => self.set_part(*sheet, part),
+            SheetOp::ChangeTables {
+                sheet,
+                tables,
+                formulas,
+            } => self.change_tables(*sheet, tables, formulas),
             SheetOp::Reorder {
                 sheet,
                 range,
@@ -1615,6 +1719,10 @@ impl Inspect for Workbook {
             }
             SheetOp::SetPart { sheet, ref part } => {
                 let kind = part.kind();
+                vec![T::SheetName(sheet), T::Part { sheet, kind }]
+            }
+            SheetOp::ChangeTables { sheet, .. } => {
+                let kind = PartKind::Tables;
                 vec![T::SheetName(sheet), T::Part { sheet, kind }]
             }
             SheetOp::Reorder { sheet, range, .. } => {

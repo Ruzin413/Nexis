@@ -71,6 +71,11 @@ fn run(doc: &mut Doc, ops: Vec<DocOp>) {
     }
 }
 
+fn text_at(doc: &Doc, block: BlockId, text: &str) -> Pos {
+    let p = doc.paragraph(block).unwrap();
+    Pos::new(block, p.text.text.find(text).unwrap())
+}
+
 fn shown(doc: &Doc) -> Vec<String> {
     texts(doc).iter().map(|t| t.replace(OBJECT, "")).collect()
 }
@@ -111,7 +116,7 @@ fn reads_a_table_of_contents_and_references() {
     assert_eq!(names, ["_Toc200000001", "whole", "_Toc200000002", "_Ref7"]);
     let whole = doc.bookmark("whole").unwrap();
     assert_eq!(whole.start.block, find(&doc, "one"));
-    assert_eq!(whole.end.block, find(&doc, "दोस्रो"));
+    assert_eq!(whole.end.block, doc.headings()[1].block);
     assert_eq!(whole.end.offset, 0, "in front of the paragraph after it");
     let codes: Vec<_> = doc
         .fields()
@@ -150,16 +155,13 @@ fn reads_a_table_of_contents_and_references() {
 #[test]
 fn an_updated_table_of_contents_stays_in_its_control() {
     let (mut doc, file) = open(&sample()).unwrap();
-    let h = find(&doc, "दोस्रो");
-    let toc_line = h;
     let headings = doc.headings();
     assert_eq!(headings.len(), 2);
     let h = headings[1].block;
-    assert_ne!(h, toc_line);
-    let end = doc.paragraph(h).unwrap().text.len();
+    let at = text_at(&doc, h, "रो");
     let new = doc.new_block_id();
     let ops = vec![DocOp::Split {
-        at: Pos::new(h, end - "रो".len()),
+        at,
         new_id: new,
         format: None,
     }];
@@ -329,16 +331,141 @@ fn a_new_document_with_fields_reads_back() {
     assert_eq!(f.indent_left, Some(220));
 }
 
+/// The page number of a place in a document where every page starts with a
+/// break: a section break to the next page or a page break.
+fn page_by_breaks(doc: &Doc) -> impl Fn(Pos) -> Option<String> + use<> {
+    let mut starts = Vec::new();
+    let mut page = 1;
+    for id in doc.body() {
+        let text = doc.paragraph(*id).map_or("", |p| p.text.text.as_str());
+        starts.push((Pos::new(*id, 0), page));
+        for (at, _) in text.match_indices(PAGE_BREAK) {
+            page += 1;
+            starts.push((Pos::new(*id, at + 1), page));
+        }
+        if doc.section_break(*id).is_some() {
+            page = doc.page.first_number.unwrap_or(page + 1);
+        }
+    }
+    move |pos: Pos| {
+        let here = starts.iter().filter(|(p, _)| p.block == pos.block);
+        let last = here.take_while(|(p, _)| p.offset <= pos.offset).last();
+        last.map(|(_, page)| page.to_string())
+    }
+}
+
+/// A document of 40 pages: a table of contents and a table of figures, then
+/// chapters of two or one page, each with a caption and references to the
+/// chapters around it. With `first` the pages after the tables count from
+/// there, without it they go on.
+fn long(first: Option<u32>) -> Doc {
+    let mut doc = blank();
+    let front = doc.body()[0];
+    let none = |_: Pos| None;
+    let (_, ops) = doc
+        .insert_section_break(Pos::new(front, 0), SectionStart::NextPage)
+        .unwrap();
+    run(&mut doc, ops);
+    let page = PageSetup {
+        first_number: first,
+        ..doc.page
+    };
+    run(&mut doc, vec![DocOp::SetPage(page)]);
+    for n in 1..=2 {
+        let name = format!("heading {n}");
+        assert!(doc.style_named(&name).is_some());
+    }
+    let mut chapters = Vec::new();
+    let mut captions = Vec::new();
+    let add = |doc: &mut Doc, text: &str, style: Option<&str>| {
+        let format = ParaFormat {
+            style: style.map(str::to_string),
+            ..ParaFormat::default()
+        };
+        let p = Block::Paragraph(Paragraph::new(text, format));
+        doc.append(Container::Body, p).unwrap()
+    };
+    for n in 1..=26 {
+        let title = format!("Chapter {n} अध्याय");
+        chapters.push(add(&mut doc, &title, Some("Heading1")));
+        let mut last = add(&mut doc, "Some words of the chapter.", None);
+        if n % 2 == 0 {
+            add(&mut doc, &PAGE_BREAK.to_string(), None);
+            chapters.push(add(&mut doc, &format!("Part {n}"), Some("Heading2")));
+            last = add(&mut doc, "On its second page.", None);
+        }
+        let format = NumFormat::Decimal;
+        let (id, ops) = doc
+            .insert_caption(last, true, "Figure", &format, ": picture")
+            .unwrap();
+        run(&mut doc, ops);
+        captions.push(id);
+        if n < 26 {
+            add(&mut doc, &PAGE_BREAK.to_string(), None);
+        }
+    }
+    for (i, caption) in captions.iter().enumerate() {
+        let targets = [
+            RefTarget::Paragraph(chapters[(i * 7 + 20) % chapters.len()]),
+            RefTarget::Caption(captions[(i * 5 + 11) % captions.len()]),
+        ];
+        for target in targets {
+            let len = doc.paragraph(*caption).unwrap().text.len();
+            let at = Pos::new(*caption, len);
+            let words = DocOp::insert_text(at, ", see page ", CharFormat::default());
+            run(&mut doc, vec![words]);
+            let at = Pos::new(*caption, len + ", see page ".len());
+            let ops = doc
+                .insert_cross_reference(at, &target, RefShows::Page, &none)
+                .unwrap();
+            run(&mut doc, ops);
+        }
+    }
+    // One page for the tables: the pages after it go on from 2.
+    let codes = match first {
+        Some(_) => vec![Doc::figures_code("Figure"), Doc::toc_code(1..=2)],
+        None => vec![Doc::toc_code(1..=1)],
+    };
+    for code in codes {
+        let (_, ops) = doc
+            .insert_toc(None, Some("Contents"), &code, &none)
+            .unwrap();
+        run(&mut doc, ops);
+    }
+    let pages = page_by_breaks(&doc);
+    let ops = doc.update_fields(&pages);
+    run(&mut doc, ops);
+    doc
+}
+
+#[test]
+fn page_numbers_run_over_many_pages() {
+    for (first, chapter_26) in [(Some(1), "38"), (None, "39")] {
+        let doc = long(first);
+        // 13 chapters of one page and 12 of two are before the last.
+        let line = format!("Chapter 26 अध्याय\t{chapter_26}");
+        assert!(shown(&doc).contains(&line), "{line}");
+        // Another update finds nothing to do.
+        let pages = page_by_breaks(&doc);
+        assert!(doc.update_fields(&pages).is_empty());
+        let (again, _) = open(&save_new(&doc).unwrap()).unwrap();
+        assert_eq!(shown(&again), shown(&doc));
+    }
+}
+
 pub(super) fn write_samples(dir: &std::path::Path) {
     let write = |name: &str, bytes: Vec<u8>| std::fs::write(dir.join(name), bytes).unwrap();
     write("refs.docx", save_new(&made()).unwrap());
+    write("long.docx", save_new(&long(Some(1))).unwrap());
+    write("long-on.docx", save_new(&long(None)).unwrap());
     let (mut doc, file) = open(&sample()).unwrap();
     let h = doc.headings()[1].block;
     let new = doc.new_block_id();
+    let at = text_at(&doc, h, "रो");
     run(
         &mut doc,
         vec![DocOp::Split {
-            at: Pos::new(h, 3),
+            at,
             new_id: new,
             format: None,
         }],

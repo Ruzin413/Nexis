@@ -2,10 +2,12 @@
 //! Offsets are byte offsets into the paragraph; x is from the left edge of
 //! the column the paragraph sits in, y from the paragraph's top.
 
-use ed_model::doc::{Align, LineSpacing, OBJECT, ParaFormat};
+use std::sync::Arc;
+
+use ed_model::doc::{Align, LineSpacing, OBJECT, ParaFormat, TabAlign, TabLeader, TabStop, Twips};
 use ed_text::{Glyph, RunStyle, ShapedText, Shaper, StyledRun};
 
-use super::notes::fit_with_notes;
+use super::notes::{NOTE_GAP, NoteLines, fit_with_notes};
 use super::runs::{ObjectKind, Paint, twips};
 
 const EPS: f32 = 1e-3;
@@ -29,8 +31,35 @@ pub struct Pages {
     pub even_margins: Option<(f64, f64)>,
     /// A page's number less its index.
     pub numbers: i64,
-    /// A page and the room taken at the bottom of its text, by footnotes.
-    pub foot: (usize, f64),
+    /// The footnotes of the last page that has some.
+    pub foot: Foot,
+    /// Set for the text of a footnote that goes on over pages.
+    pub note: Option<NoteSpan>,
+}
+
+/// The room footnotes take at the bottom of a page's text, and what of them
+/// goes on on the pages after it.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Foot {
+    pub page: usize,
+    /// With the gap above them.
+    pub held: f64,
+    /// Height of what is still to come on the next pages. A little more than
+    /// that when it takes several: pages end between two lines.
+    pub over: f64,
+    /// Their tallest line.
+    pub line: f64,
+    /// How many of them do not end on this page.
+    pub open: usize,
+}
+
+/// The pages a footnote is on: it fills the room for notes at their bottom.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct NoteSpan {
+    pub first: usize,
+    pub last: usize,
+    /// [`Foot::held`] of the last page.
+    pub held: f64,
 }
 
 impl Pages {
@@ -45,7 +74,14 @@ impl Pages {
         first_margins: None,
         even_margins: None,
         numbers: 1,
-        foot: (0, 0.0),
+        foot: Foot {
+            page: 0,
+            held: 0.0,
+            over: 0.0,
+            line: 0.0,
+            open: 0,
+        },
+        note: None,
     };
 
     pub fn stride(&self) -> f64 {
@@ -59,7 +95,9 @@ impl Pages {
     fn margins(&self, p: usize) -> (f64, f64) {
         self.first_margins
             .filter(|_| p == self.first)
-            .or(self.even_margins.filter(|_| self.number(p) % 2 == 0))
+            .or(self
+                .even_margins
+                .filter(|_| self.number(p).is_multiple_of(2)))
             .unwrap_or((self.top, self.bottom))
     }
 
@@ -84,12 +122,58 @@ impl Pages {
     }
 
     pub fn text_top(&self, p: usize) -> f64 {
-        self.page_top(p) + self.margins(p).0
+        match self.note {
+            None => self.page_top(p) + self.margins(p).0,
+            // Where it starts is known.
+            Some(n) if p <= n.first => self.page_top(p),
+            Some(n) => {
+                let held = match p == n.last {
+                    true => n.held - NOTE_GAP,
+                    false => self.most_foot(p),
+                };
+                self.page_bottom(p) - held
+            }
+        }
+    }
+
+    /// The bottom margin.
+    pub(crate) fn page_bottom(&self, p: usize) -> f64 {
+        self.page_top(p) + self.height - self.margins(p).1
     }
 
     pub fn text_bottom(&self, p: usize) -> f64 {
-        let foot = if self.foot.0 == p { self.foot.1 } else { 0.0 };
-        self.page_top(p) + self.height - self.margins(p).1 - foot
+        // Sums of line heights are not exact.
+        let slack = if self.note.is_some() { 0.5 } else { 0.0 };
+        self.page_bottom(p) - self.foot_on(p).held + slack
+    }
+
+    /// The most of a page's text that notes from the pages before it take.
+    fn most_foot(&self, p: usize) -> f64 {
+        // Not less for the header rows of a table.
+        (self.height - self.margins(p).1) * 0.45
+    }
+
+    /// The footnotes of page `p` as far as they are known.
+    pub(crate) fn foot_on(&self, p: usize) -> Foot {
+        let mut f = self.foot;
+        while f.page < p && f.over > 0.0 && self.height.is_finite() {
+            f.page += 1;
+            let most = self.most_foot(f.page);
+            if f.over <= most {
+                f.held = f.over + NOTE_GAP;
+                f.over = 0.0;
+            } else {
+                f.held = most + NOTE_GAP;
+                f.over -= most - f.line.min(most * 0.5);
+            }
+        }
+        if f.page == p {
+            return f;
+        }
+        Foot {
+            page: p,
+            ..Foot::default()
+        }
     }
 
     /// Where a box `h` tall starting at `y` goes: `y`, unless it would
@@ -160,6 +244,8 @@ pub struct Geometry {
     pub before: f32,
     pub after: f32,
     pub spacing: LineSpacing,
+    /// From left to right; after the last there is one every half inch.
+    pub tabs: Arc<[TabStop]>,
 }
 
 impl Geometry {
@@ -172,6 +258,29 @@ impl Geometry {
             before: twips(f.space_before.unwrap_or(0).max(0)),
             after: twips(f.space_after.unwrap_or(0).max(0)),
             spacing: f.line_spacing.unwrap_or(LineSpacing::Auto(240)),
+            tabs: f.tabs.clone().unwrap_or_default(),
+        }
+    }
+
+    /// The next stop after `x`, from the column's left edge.
+    fn next_tab(&self, x: f32) -> TabStop {
+        let after = |at: Twips| twips(at) > x + 0.5;
+        let own = self
+            .tabs
+            .iter()
+            .find(|t| after(t.pos) && !matches!(t.align, TabAlign::Bar | TabAlign::Clear));
+        // Under a first line that starts further left.
+        let hang = (self.left * 15.0).round() as Twips;
+        let next = ((x + 1.0) / TAB_STOP).floor() * TAB_STOP + TAB_STOP;
+        let plain = |pos| TabStop {
+            pos,
+            ..TabStop::default()
+        };
+        match own {
+            Some(t) if after(hang) && hang < t.pos => plain(hang),
+            Some(t) => *t,
+            None if after(hang) && twips(hang) < next => plain(hang),
+            None => plain((next * 15.0).round() as Twips),
         }
     }
 }
@@ -186,6 +295,8 @@ pub struct ParaLayout {
     breaks: Vec<usize>,
     /// Offsets right after a line break or page break.
     forced: Vec<usize>,
+    /// Tabs filled with dots and the like.
+    pub(crate) leaders: Vec<(usize, TabLeader)>,
     /// Extents of the paragraph mark, for empty lines.
     mark: (f32, f32),
     pub label: Option<Label>,
@@ -195,10 +306,10 @@ pub struct ParaLayout {
     /// Where it was last placed, absolute, and on which pages.
     pub flowed_at: Option<(f64, Pages)>,
     pub height: f32,
-    /// Offsets that refer to footnotes, and how tall those are.
-    pub(crate) feet: Vec<(usize, f64)>,
+    /// Offsets that refer to footnotes, and the lines of those.
+    pub(crate) feet: Vec<(usize, NoteLines)>,
     /// [`Pages::foot`] after the paragraph.
-    pub(crate) foot: (usize, f64),
+    pub(crate) foot: Foot,
 }
 
 fn is_control(text: &str) -> bool {
@@ -245,7 +356,6 @@ impl ParaLayout {
             style: mark.0,
             paint: mark.1.clone(),
         });
-        expand_tabs(text, &mut shaped);
         // Offsets right after a marker.
         let markers: Vec<usize> = runs
             .iter()
@@ -317,6 +427,7 @@ impl ParaLayout {
             stops,
             breaks,
             forced,
+            leaders: Vec::new(),
             mark: mark_extents,
             label,
             geometry,
@@ -325,7 +436,7 @@ impl ParaLayout {
             flowed_at: None,
             height: 0.0,
             feet: Vec::new(),
-            foot: (0, 0.0),
+            foot: Foot::default(),
         };
         layout.wrap(text, width);
         layout
@@ -359,6 +470,8 @@ impl ParaLayout {
     pub fn wrap(&mut self, text: &str, width: f32) {
         self.wrap_width = width;
         self.flowed_at = None;
+        self.leaders.clear();
+        let tabs = text.contains('\t');
         let g = self.geometry.clone();
         let len = text.len();
         let mut ranges: Vec<(usize, usize)> = Vec::new();
@@ -372,6 +485,9 @@ impl ParaLayout {
                 g.left
             };
             let avail = (width - left - g.right).max(1.0);
+            if tabs {
+                self.set_tabs(text, s, left, left + avail);
+            }
             while bi < self.breaks.len() && self.breaks[bi] <= s {
                 bi += 1;
             }
@@ -425,6 +541,66 @@ impl ParaLayout {
             .collect();
     }
 
+    /// Makes the tabs of the line from `s` on, `left` from the column's edge,
+    /// as wide as the way to the next stop, and moves what follows. The line
+    /// ends before `right`.
+    fn set_tabs(&mut self, text: &str, s: usize, left: f32, right: f32) {
+        let clusters = &mut self.shaped.clusters;
+        let from = clusters.partition_point(|c| c.text.start < s);
+        let Some(x0) = clusters.get(from).map(|c| c.x) else {
+            return;
+        };
+        let char_of = |c: &ed_text::Cluster| text.get(c.text.clone());
+        let ends = |c: &ed_text::Cluster| matches!(char_of(c), Some("\t" | "\n" | "\u{C}"));
+        let mut shift = 0.0_f32;
+        let mut glyph = 0;
+        for i in from..clusters.len() {
+            clusters[i].x += shift;
+            let c = &clusters[i];
+            let x = left + c.x - x0;
+            let over = x > right;
+            if over && shift == 0.0 {
+                return;
+            }
+            glyph = c.glyphs.start.max(glyph);
+            let end = c.glyphs.end.min(self.shaped.glyphs.len());
+            for g in self.shaped.glyphs.get_mut(glyph..end).unwrap_or_default() {
+                g.x += shift;
+            }
+            glyph = glyph.max(end);
+            if over || char_of(c) != Some("\t") {
+                continue;
+            }
+            let stop = self.geometry.next_tab(x);
+            let rest = &clusters[i + 1..];
+            let upto = |n: usize| -> f32 { rest[..n].iter().map(|c| c.advance).sum() };
+            let all = || rest.iter().position(ends).unwrap_or(rest.len());
+            // What has to be left of the stop.
+            let before = match stop.align {
+                TabAlign::Right => upto(all()),
+                TabAlign::Center => upto(all()) / 2.0,
+                TabAlign::Decimal => {
+                    let n = all();
+                    let point = rest[..n].iter().position(|c| char_of(c) == Some("."));
+                    upto(point.unwrap_or(n))
+                }
+                _ => 0.0,
+            };
+            let at = match stop.align {
+                TabAlign::Left => twips(stop.pos),
+                // Made for a wider page.
+                _ => twips(stop.pos).min(right),
+            };
+            let want = (at - before - x).max(2.0);
+            if stop.leader != TabLeader::None {
+                self.leaders.push((c.text.start, stop.leader));
+            }
+            shift += want - c.advance;
+            clusters[i].advance = want;
+        }
+        self.shaped.width += shift;
+    }
+
     fn make_line(
         &self,
         text: &str,
@@ -451,10 +627,13 @@ impl ParaLayout {
             Align::Justify | Align::Distribute => {
                 let stretch = matches!(g.align, Align::Distribute) || (!last && !ends_forced);
                 if stretch {
-                    spaces = text[start..visible_end]
+                    // What is before a tab stays at its place.
+                    let tab = text[start..visible_end].rfind('\t').map_or(0, |i| i + 1);
+                    let from = start + tab;
+                    spaces = text[from..visible_end]
                         .char_indices()
                         .filter(|(_, c)| *c == ' ')
-                        .map(|(i, _)| start + i)
+                        .map(|(i, _)| from + i)
                         .collect();
                     if !spaces.is_empty() {
                         extra = free / spaces.len() as f32;
@@ -559,9 +738,14 @@ impl ParaLayout {
         for k in 0..self.lines.len() {
             let line = &self.lines[k];
             let h = line.height as f64;
-            let here = |(at, _): &&(usize, f64)| line.start <= *at && *at < line.end;
-            let foot = self.feet.iter().filter(here).map(|f| f.1).sum();
-            cur = fit_with_notes(&mut pages, cur, h, foot);
+            cur = match self.feet.is_empty() {
+                true => pages.fit(cur, h),
+                false => {
+                    let here = |f: &&(usize, NoteLines)| line.start <= f.0 && f.0 < line.end;
+                    let notes = self.feet.iter().filter(here).map(|f| f.1.clone());
+                    fit_with_notes(&mut pages, cur, h, &notes.collect::<Vec<_>>())
+                }
+            };
             self.lines[k].top = (cur - y) as f32;
             cur += h;
             if self.lines[k].page_break && k + 1 < self.lines.len() {
@@ -709,36 +893,6 @@ impl ParaLayout {
         } else {
             line.end
         }
-    }
-}
-
-/// Widens each tab to the next default tab stop, from the paragraph's
-/// start, and moves what follows.
-fn expand_tabs(text: &str, shaped: &mut ShapedText) {
-    let mut shift = 0.0f32;
-    let mut glyph_shift: Vec<(usize, f32)> = Vec::new();
-    for c in &mut shaped.clusters {
-        c.x += shift;
-        if text.get(c.text.clone()) == Some("\t") {
-            let stop = ((c.x + 1.0) / TAB_STOP).floor() * TAB_STOP + TAB_STOP;
-            let want = (stop - c.x).max(2.0);
-            shift += want - c.advance;
-            c.advance = want;
-            glyph_shift.push((c.glyphs.end, shift));
-        }
-    }
-    if glyph_shift.is_empty() {
-        return;
-    }
-    shaped.width += shift;
-    let mut k = 0;
-    let mut cur = 0.0;
-    for (i, g) in shaped.glyphs.iter_mut().enumerate() {
-        while k < glyph_shift.len() && glyph_shift[k].0 <= i {
-            cur = glyph_shift[k].1;
-            k += 1;
-        }
-        g.x += cur;
     }
 }
 

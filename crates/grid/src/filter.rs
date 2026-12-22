@@ -1,15 +1,18 @@
 //! Filtering rows by the values of their columns.
 
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 
 use ed_formula::parse_number;
 use ed_model::sheet::{
-    Cell, CellRef, CellValue, Compare, Condition, Criteria, Filter, Lines, SheetPart,
+    CellRef, CellValue, Compare, Condition, Criteria, DateGroup, Filter, Lines, SheetPart, StyleId,
 };
 use ed_model::sheet_ops::SheetOp;
 
 use crate::book::{Book, BookError};
 use crate::clip::cell_text;
+use crate::dates::{Period, day_of};
+use crate::format::{Kind, kind};
 use crate::nav::Rect;
 use crate::sort::compare_values;
 
@@ -19,6 +22,16 @@ pub struct Choice {
     /// Empty for blank cells.
     pub shown: String,
     pub count: usize,
+    pub number: bool,
+    /// The day, for dates. The times of a day are one choice.
+    pub date: Option<DateGroup>,
+}
+
+/// How many rows below the header show, of how many there are.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Records {
+    pub shown: u32,
+    pub all: u32,
 }
 
 /// A condition ready to be asked of many cells.
@@ -83,12 +96,11 @@ impl Test {
             .is_some_and(|start| start >= at && fits(last, start))
     }
 
-    fn holds(&self, cell: Option<&Cell>, shown: &str) -> bool {
-        let value = cell.map_or(&CellValue::Empty, |c| &c.value);
+    fn holds(&self, value: &CellValue, shown: &dyn Fn() -> String) -> bool {
         let equal = || match (self.number, value) {
             (Some(n), CellValue::Number(v)) => n == *v,
-            _ if self.text.trim().is_empty() => shown.is_empty(),
-            _ => self.matches(shown),
+            _ if self.text.trim().is_empty() => shown().is_empty(),
+            _ => self.matches(&shown()),
         };
         let order = || match (self.number, value) {
             (Some(n), CellValue::Number(v)) => v.partial_cmp(&n),
@@ -107,36 +119,160 @@ impl Test {
 }
 
 enum Keep {
-    Values(HashSet<String>, bool),
+    Values(HashSet<String>, bool, HashSet<DateGroup>),
     Tests(Test, Option<Test>, bool),
+    /// Numbers on this side of a limit.
+    Numbers(Compare, f64),
+    Period(Period, bool),
+    /// No row at all: the largest of no numbers.
+    Nothing,
     /// Not known here: rows it hid stay hidden.
     Other,
 }
 
 impl Keep {
-    fn new(c: &Criteria) -> Keep {
+    /// `numbers` gives those of the whole column.
+    fn new(c: &Criteria, book: &Book, numbers: impl FnOnce() -> Vec<f64>) -> Keep {
         match c {
-            Criteria::Values { shown, blanks } => {
-                Keep::Values(shown.iter().map(|s| s.to_lowercase()).collect(), *blanks)
+            Criteria::Values {
+                shown,
+                blanks,
+                dates,
+            } => {
+                let texts = shown.iter().map(|s| s.to_lowercase()).collect();
+                Keep::Values(texts, *blanks, dates.iter().copied().collect())
             }
             Criteria::Custom {
                 first,
                 second,
                 both,
             } => Keep::Tests(Test::new(first), second.as_ref().map(Test::new), *both),
+            Criteria::Top {
+                count,
+                percent,
+                bottom,
+            } => {
+                let mut all = numbers();
+                let last = match percent {
+                    true => all.len() as f64 * count / 100.0,
+                    false => *count,
+                };
+                if all.is_empty() {
+                    return Keep::Nothing;
+                }
+                let at = (last.max(1.0) as usize).min(all.len()) - 1;
+                let (_, limit, _) = all.select_nth_unstable_by(at, |a, b| match bottom {
+                    true => a.total_cmp(b),
+                    false => b.total_cmp(a),
+                });
+                let side = match bottom {
+                    true => Compare::LessOrEqual,
+                    false => Compare::GreaterOrEqual,
+                };
+                Keep::Numbers(side, *limit)
+            }
+            Criteria::Dynamic(name) => {
+                let side = match name.as_str() {
+                    "aboveAverage" => Compare::Greater,
+                    "belowAverage" => Compare::Less,
+                    name => {
+                        let date1904 = book.workbook().date1904;
+                        return match Period::new(name, book.today(), date1904) {
+                            Some(p) => Keep::Period(p, date1904),
+                            None => Keep::Other,
+                        };
+                    }
+                };
+                let all = numbers();
+                match all.is_empty() {
+                    true => Keep::Nothing,
+                    false => Keep::Numbers(side, all.iter().sum::<f64>() / all.len() as f64),
+                }
+            }
             Criteria::Other(_) => Keep::Other,
         }
     }
 
-    fn keeps(&self, cell: Option<&Cell>, shown: &str, hidden: bool) -> bool {
+    /// `day` is asked for cells that show dates.
+    fn keeps(
+        &self,
+        value: &CellValue,
+        shown: &dyn Fn() -> String,
+        day: impl FnOnce() -> Option<DateGroup>,
+        hidden: bool,
+    ) -> bool {
         match self {
-            Keep::Values(_, blanks) if shown.is_empty() => *blanks,
-            Keep::Values(set, _) => set.contains(&shown.to_lowercase()),
-            Keep::Tests(first, None, _) => first.holds(cell, shown),
-            Keep::Tests(a, Some(b), true) => a.holds(cell, shown) && b.holds(cell, shown),
-            Keep::Tests(a, Some(b), false) => a.holds(cell, shown) || b.holds(cell, shown),
+            Keep::Values(texts, blanks, dates) => {
+                if !dates.is_empty()
+                    && let Some(d) = day()
+                    && [
+                        d,
+                        DateGroup { day: None, ..d },
+                        DateGroup {
+                            day: None,
+                            month: None,
+                            ..d
+                        },
+                    ]
+                    .iter()
+                    .any(|d| dates.contains(d))
+                {
+                    return true;
+                }
+                let shown = shown();
+                match shown.is_empty() {
+                    true => *blanks,
+                    false => texts.contains(&shown.to_lowercase()),
+                }
+            }
+            Keep::Tests(first, None, _) => first.holds(value, shown),
+            Keep::Tests(a, Some(b), true) => a.holds(value, shown) && b.holds(value, shown),
+            Keep::Tests(a, Some(b), false) => a.holds(value, shown) || b.holds(value, shown),
+            Keep::Numbers(side, limit) => match value {
+                CellValue::Number(n) => match side {
+                    Compare::Greater => n > limit,
+                    Compare::GreaterOrEqual => n >= limit,
+                    Compare::Less => n < limit,
+                    _ => n <= limit,
+                },
+                _ => false,
+            },
+            Keep::Period(p, date1904) => match value {
+                CellValue::Number(n) => p.contains(*n, *date1904),
+                _ => false,
+            },
+            Keep::Nothing => false,
             Keep::Other => !hidden,
         }
+    }
+}
+
+/// Finds the days of cells, looking at each style once.
+struct Days<'a> {
+    book: &'a Book,
+    sheet: usize,
+    seen: RefCell<HashMap<StyleId, bool>>,
+}
+
+impl<'a> Days<'a> {
+    fn new(book: &'a Book, sheet: usize) -> Self {
+        Days {
+            book,
+            sheet,
+            seen: RefCell::default(),
+        }
+    }
+
+    fn day(&self, at: CellRef, value: &CellValue) -> Option<DateGroup> {
+        let CellValue::Number(n) = value else {
+            return None;
+        };
+        let id = self.book.sheet(self.sheet)?.style_at(at);
+        let is_date = *self.seen.borrow_mut().entry(id).or_insert_with(|| {
+            let code = &self.book.cell_style(self.sheet, at).number_format;
+            matches!(kind(code), Kind::Date { date: true, .. })
+        });
+        is_date.then(|| day_of(*n, self.book.workbook().date1904))?
     }
 }
 
@@ -192,9 +328,12 @@ impl Book {
         }
         let shown = cell_text(self, sheet, at);
         let blanks = shown.is_empty();
+        let day = Days::new(self, sheet).day(at, &self.value_at(sheet, at));
+        let text = !blanks && day.is_none();
         let criteria = Criteria::Values {
-            shown: if blanks { Vec::new() } else { vec![shown] },
+            shown: text.then_some(shown).into_iter().collect(),
             blanks,
+            dates: day.into_iter().collect(),
         };
         f.columns.insert(at.col - f.range.left, criteria);
         self.replace_filter(sheet, "Filter", Some(f))
@@ -253,8 +392,20 @@ impl Book {
             .columns
             .iter()
             .filter(|(c, _)| Some(**c) != but)
-            .map(|(c, k)| (f.range.left + c, Keep::new(k)))
+            .map(|(c, k)| {
+                let col = f.range.left + c;
+                let numbers = || {
+                    (f.range.top + 1..=f.range.bottom)
+                        .filter_map(|row| match *self.value_at(sheet, CellRef { row, col }) {
+                            CellValue::Number(n) => Some(n),
+                            _ => None,
+                        })
+                        .collect()
+                };
+                (col, Keep::new(k, self, numbers))
+            })
             .collect();
+        let days = Days::new(self, sheet);
         let was_hidden = self.sheet(sheet).map(|s| &s.hidden_rows);
         let mut out = Lines::default();
         let (first, last) = (f.range.top + 1, f.range.bottom);
@@ -265,7 +416,9 @@ impl Book {
             let was = was_hidden.is_some_and(|h| h.contains(row));
             let keep = conditions.iter().all(|(col, keep)| {
                 let at = CellRef { row, col: *col };
-                keep.keeps(self.cell(sheet, at), &cell_text(self, sheet, at), was)
+                let value = self.value_at(sheet, at);
+                let shown = || cell_text(self, sheet, at);
+                keep.keeps(&value, &shown, || days.day(at, &value), was)
             });
             if !keep || hidden.contains(row) {
                 out.push(row, row, ());
@@ -284,7 +437,9 @@ impl Book {
             return Vec::new();
         };
         let left_out = self.left_out(sheet, f, &Lines::default(), Some(column));
-        let mut found: HashMap<String, (usize, CellValue, String)> = HashMap::new();
+        let days = Days::new(self, sheet);
+        type Key = Result<DateGroup, String>;
+        let mut found: HashMap<Key, (CellValue, Choice)> = HashMap::new();
         let last = self.filled_down(sheet, f.range.into()).bottom;
         for row in f.range.top + 1..=last {
             if left_out.contains(row) {
@@ -294,22 +449,54 @@ impl Book {
                 row,
                 col: f.range.left + column,
             };
+            let value = self.value_at(sheet, at);
+            let date = days.day(at, &value);
+            // Every time of a day is the day itself.
+            let known = date.and_then(|d| found.get_mut(&Ok(d)));
+            if let Some((_, choice)) = known {
+                choice.count += 1;
+                continue;
+            }
             let shown = cell_text(self, sheet, at);
-            let entry = found.entry(shown.to_lowercase()).or_insert_with(|| {
-                let value = self.cell(sheet, at).map(|c| c.value.clone());
-                (0, value.unwrap_or_default(), shown)
+            let key = date.ok_or_else(|| shown.to_lowercase());
+            let number = matches!(*value, CellValue::Number(_));
+            let (_, choice) = found.entry(key).or_insert_with(|| {
+                let choice = Choice {
+                    shown,
+                    count: 0,
+                    number,
+                    date,
+                };
+                (value.into_owned(), choice)
             });
-            entry.0 += 1;
+            choice.count += 1;
         }
         let mut list: Vec<_> = found.into_values().collect();
-        list.sort_by(|a, b| {
-            let blank = a.2.is_empty().cmp(&b.2.is_empty());
+        list.sort_by(|(a, x), (b, y)| {
+            let blank = x.shown.is_empty().cmp(&y.shown.is_empty());
             blank
-                .then_with(|| compare_values(&a.1, &b.1))
-                .then_with(|| a.2.cmp(&b.2))
+                .then_with(|| compare_values(a, b))
+                .then_with(|| x.shown.cmp(&y.shown))
         });
-        list.into_iter()
-            .map(|(count, _, shown)| Choice { shown, count })
-            .collect()
+        list.into_iter().map(|(_, choice)| choice).collect()
+    }
+
+    /// How many rows the filter shows; `None` while it leaves nothing out.
+    pub fn records(&self, sheet: usize) -> Option<Records> {
+        let s = self.sheet(sheet)?;
+        let f = s.filter.as_ref().filter(|f| !f.columns.is_empty())?;
+        let (first, last) = (f.range.top + 1, f.range.bottom);
+        let runs = s.hidden_rows.runs();
+        let from = runs.partition_point(|r| r.last < first);
+        let hidden: u32 = runs[from..]
+            .iter()
+            .take_while(|r| r.first <= last)
+            .map(|r| r.last.min(last) - r.first.max(first) + 1)
+            .sum();
+        let all = f.range.bottom - f.range.top;
+        Some(Records {
+            shown: all - hidden,
+            all,
+        })
     }
 }

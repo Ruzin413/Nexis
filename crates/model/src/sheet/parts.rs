@@ -3,11 +3,11 @@
 
 use std::collections::BTreeMap;
 
-use super::{CellRef, Comment, Rule, SheetDrawing, Validation};
+use super::{CellRef, Comment, Pivot, Rule, SheetDrawing, Table, Validation};
 use crate::sheet_ops::{MAX_COLS, MAX_ROWS};
 
 /// A rectangle of cells, bounds inclusive.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Default)]
 pub struct CellRange {
     pub top: u32,
     pub left: u32,
@@ -200,16 +200,40 @@ pub struct Filter {
 /// Which cells of a column a filter keeps.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Criteria {
-    /// Cells that show one of these texts, ignoring case.
-    Values { shown: Vec<String>, blanks: bool },
+    /// Cells that show one of these texts, ignoring case, and those with a
+    /// date in one of `dates`.
+    Values {
+        shown: Vec<String>,
+        blanks: bool,
+        dates: Vec<DateGroup>,
+    },
     Custom {
         first: Condition,
         second: Option<Condition>,
         /// Both conditions must hold, instead of one.
         both: bool,
     },
+    /// The largest numbers of the column, or the smallest.
+    Top {
+        count: f64,
+        /// `count` is a percentage of the numbers.
+        percent: bool,
+        bottom: bool,
+    },
+    /// What a name of the file format stands for: `aboveAverage`,
+    /// `lastMonth`, `Q2`.
+    Dynamic(String),
     /// A kind this program does not evaluate, as the file writes it.
     Other(String),
+}
+
+/// A year, a month of it or a day.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct DateGroup {
+    pub year: i32,
+    pub month: Option<u8>,
+    /// Only with a month.
+    pub day: Option<u8>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -269,6 +293,8 @@ pub enum SheetPart {
     Validations(Vec<Validation>),
     Comments(BTreeMap<CellRef, Comment>),
     Drawings(Vec<SheetDrawing>),
+    Tables(Vec<Table>),
+    Pivots(Vec<Pivot>),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -283,10 +309,12 @@ pub enum PartKind {
     Validations,
     Comments,
     Drawings,
+    Tables,
+    Pivots,
 }
 
 impl PartKind {
-    pub const ALL: [PartKind; 10] = [
+    pub const ALL: [PartKind; 12] = [
         PartKind::Merges,
         PartKind::RowHeights,
         PartKind::HiddenRows,
@@ -297,6 +325,8 @@ impl PartKind {
         PartKind::Validations,
         PartKind::Comments,
         PartKind::Drawings,
+        PartKind::Tables,
+        PartKind::Pivots,
     ];
 }
 
@@ -313,6 +343,8 @@ impl SheetPart {
             SheetPart::Validations(_) => PartKind::Validations,
             SheetPart::Comments(_) => PartKind::Comments,
             SheetPart::Drawings(_) => PartKind::Drawings,
+            SheetPart::Tables(_) => PartKind::Tables,
+            SheetPart::Pivots(_) => PartKind::Pivots,
         }
     }
 }

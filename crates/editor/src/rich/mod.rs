@@ -11,6 +11,7 @@
 //! put text in another paragraph: operations carry the ids they make.
 //! Every change is one [`History`] step that also restores the selection.
 
+mod contents;
 mod core;
 mod edit;
 mod find;
@@ -19,6 +20,8 @@ mod format;
 mod header_tests;
 mod look;
 mod markup;
+#[cfg(test)]
+mod note_tests;
 mod notes;
 mod pages;
 mod paint;
@@ -30,6 +33,8 @@ mod runs;
 mod setup;
 #[cfg(test)]
 mod speed_tests;
+#[cfg(test)]
+mod tab_tests;
 mod table;
 mod table_design;
 mod table_edit;
@@ -232,6 +237,8 @@ impl<S: Shaper> DocEditor<S> {
         if r.is_ok() {
             self.changes += 1;
         }
+        self.core.sync();
+        self.core.repair_positions();
         self.core.goal_x = None;
         self.core.upstream = false;
         self.core.reveal();
@@ -243,7 +250,12 @@ impl<S: Shaper> DocEditor<S> {
     pub fn apply_ops(&mut self, label: &str, ops: Vec<DocOp>) -> Result<(), DocError> {
         let after = self.core.sel;
         self.history.end_merge();
-        let r = self.run(label, None, Plan::new(ops, after));
+        // The selection follows the text around it.
+        let plan = Plan {
+            then: ops,
+            ..Plan::new(Vec::new(), after)
+        };
+        let r = self.run(label, None, plan);
         self.history.end_merge();
         r
     }
@@ -736,6 +748,13 @@ impl<S: Shaper> DocEditor<S> {
     /// viewport's top.
     pub fn display_list(&mut self) -> DisplayList {
         self.core.display_list()
+    }
+
+    /// The box of a caret at the selection's head: x from the page's left
+    /// edge, y from the viewport's top.
+    pub fn caret_box(&mut self) -> Rect {
+        let (x, y, h) = self.core.caret(self.core.sel.head, self.core.upstream);
+        Rect::new(x, (y - self.core.view_top()) as f32, 1.0, h)
     }
 
     /// The page holding the caret and the number of pages, both from 1.

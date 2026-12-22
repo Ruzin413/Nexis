@@ -12,9 +12,13 @@ use crate::doc::*;
 use crate::history::Document;
 use crate::suggest::Inspect;
 
+mod drawing;
+mod forms;
+mod lists;
 mod notes;
 mod refs;
 mod sections;
+mod styles;
 mod track;
 mod track_table;
 
@@ -121,6 +125,11 @@ pub enum DocOp {
         style: Option<Style>,
     },
     SetDefaults(Defaults),
+    /// Another theme: its colours and fonts change wherever styles and text
+    /// refer to them.
+    SetTheme(Box<Theme>),
+    /// Title, author, comments and so on.
+    SetProperties(Box<Properties>),
     SetAbstractNum {
         id: u32,
         def: Option<AbstractNum>,
@@ -256,6 +265,14 @@ impl Document for Doc {
                     &mut self.defaults,
                     d.clone(),
                 )))
+            }
+            DocOp::SetTheme(t) => {
+                let old = std::mem::replace(&mut self.theme, (**t).clone());
+                Ok(DocOp::SetTheme(Box::new(old)))
+            }
+            DocOp::SetProperties(p) => {
+                let old = std::mem::replace(&mut self.properties, (**p).clone());
+                Ok(DocOp::SetProperties(Box::new(old)))
             }
             DocOp::SetAbstractNum { id, def } => {
                 if def.is_none() && self.numbering.nums.values().any(|n| n.abstract_id == *id) {
@@ -973,6 +990,8 @@ pub enum DocTarget {
     First(Container),
     Style(String),
     Defaults,
+    Theme,
+    Properties,
     AbstractNum(u32),
     Num(u32),
     Page,
@@ -988,9 +1007,11 @@ pub enum DocValue {
     First(Option<BlockId>),
     Style(Option<Box<Style>>),
     Defaults(Box<Defaults>),
+    Theme(Box<Theme>),
+    Properties(Box<Properties>),
     AbstractNum(Option<AbstractNum>),
     Num(Option<Num>),
-    Page(PageSetup),
+    Page(Box<PageSetup>),
     Media(Option<Media>),
     Section(Option<Box<SectionBreak>>),
 }
@@ -1105,6 +1126,8 @@ impl Inspect for Doc {
             }
             DocOp::SetStyle { id, .. } => vec![T::Style(id.clone())],
             DocOp::SetDefaults(_) => vec![T::Defaults],
+            DocOp::SetTheme(_) => vec![T::Theme],
+            DocOp::SetProperties(_) => vec![T::Properties],
             DocOp::SetAbstractNum { id, .. } => vec![T::AbstractNum(*id)],
             DocOp::SetNum { id, .. } => vec![T::Num(*id)],
             DocOp::SetPage(_) => vec![T::Page],
@@ -1126,11 +1149,13 @@ impl Inspect for Doc {
             }
             DocTarget::Style(id) => DocValue::Style(self.styles.get(id).cloned().map(Box::new)),
             DocTarget::Defaults => DocValue::Defaults(Box::new(self.defaults.clone())),
+            DocTarget::Theme => DocValue::Theme(Box::new(self.theme.clone())),
+            DocTarget::Properties => DocValue::Properties(Box::new(self.properties.clone())),
             DocTarget::AbstractNum(id) => {
                 DocValue::AbstractNum(self.numbering.abstracts.get(id).cloned())
             }
             DocTarget::Num(id) => DocValue::Num(self.numbering.nums.get(id).cloned()),
-            DocTarget::Page => DocValue::Page(self.page),
+            DocTarget::Page => DocValue::Page(Box::new(self.page)),
             DocTarget::Media(k) => DocValue::Media(self.media.get(k).cloned()),
             DocTarget::Section(b) => {
                 DocValue::Section(self.section_break(*b).cloned().map(Box::new))

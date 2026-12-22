@@ -2,6 +2,7 @@
 
 mod annotations;
 mod paint;
+mod parts;
 mod pictures;
 mod text;
 
@@ -16,6 +17,7 @@ use ed_render::{Blend, DisplayList, FontId, Glyph, Item, Layer, PathCmd};
 use crate::canvas::{self, Canvas, Stop, Stroke, TOLERANCE};
 use crate::color::ColorSpace;
 use crate::document::{Document, Page, Rect};
+use crate::font::Shown;
 use crate::function::Function;
 use crate::glyphs::{DrawFont, FontRequest, FontSource, Outline, Type3};
 use crate::image::{Bitmap, Loaded, Loader, Picture, Unsupported};
@@ -30,6 +32,8 @@ use crate::text::inline_data;
 use crate::{Error, filter, xref};
 
 use paint::{KnownMask, Pattern, PatternPaint, SoftMask};
+use parts::Marked;
+pub use parts::{PageParts, TextPart};
 
 /// How deep forms, patterns and Type 3 glyphs may lie in one another.
 const MAX_DEPTH: usize = 12;
@@ -165,6 +169,16 @@ impl Renderer {
     /// Draws the page at `index`, counted from 0. `scale` is the size of a
     /// PDF unit (1/72 inch) in pixels.
     pub fn page(&mut self, index: usize, scale: f64) -> Result<PageView, Error> {
+        self.draw(index, scale, None)
+    }
+
+    /// Draws a page. With `texts` its text goes there instead.
+    fn draw(
+        &mut self,
+        index: usize,
+        scale: f64,
+        texts: Option<&mut Vec<TextPart>>,
+    ) -> Result<PageView, Error> {
         let document = self.document.clone();
         let page = document.page(index)?;
         let content = document.page_content(&page)?;
@@ -183,6 +197,7 @@ impl Renderer {
             point: [0.0; 2],
             pending_clip: None,
             marked: Vec::new(),
+            texts: texts.is_some().then(Vec::new),
             unsupported: BTreeSet::new(),
             glyphs: 0,
             used_fonts: BTreeSet::new(),
@@ -210,6 +225,9 @@ impl Renderer {
         let mut truncated = drawer.run(&content, &resources).is_err();
         truncated |= drawer.draw_annotations(&page, base).is_err();
         drawer.drop_unused_pictures();
+        if let (Some(to), Some(found)) = (texts, drawer.texts.take()) {
+            *to = found;
+        }
         let requests = drawer.used_fonts.iter();
         let requests = requests.filter_map(|&font| drawer.renderer.fonts[font].request.clone());
         Ok(PageView {
@@ -430,8 +448,9 @@ struct Drawer<'a> {
     point: [f64; 2],
     /// The rule of a clip that takes effect after the next painting operator.
     pending_clip: Option<bool>,
-    /// For each open marked content, whether its layer is off.
-    marked: Vec<bool>,
+    marked: Vec<Marked>,
+    /// The text, when it is not to be drawn.
+    texts: Option<Vec<TextPart>>,
     unsupported: BTreeSet<&'static str>,
     glyphs: usize,
     used_fonts: BTreeSet<usize>,
@@ -613,11 +632,11 @@ impl Drawer<'_> {
             b"T*" => self.move_line(0.0, -self.state.leading),
 
             b"BMC" | b"BDC" => {
-                let hidden = word == b"BDC" && self.is_hidden(operands, resources);
                 if self.marked.len() >= MAX_SAVED_STATES {
                     return Err(Stop);
                 }
-                self.marked.push(hidden);
+                let marked = self.marked(word, operands, resources);
+                self.marked.push(marked);
             }
             b"EMC" => {
                 self.marked.pop();
@@ -849,7 +868,7 @@ impl Drawer<'_> {
     }
 
     fn is_off_now(&self) -> bool {
-        self.marked.contains(&true) || self.state.clip.is_empty()
+        self.marked.iter().any(|marked| marked.hidden) || self.state.clip.is_empty()
     }
 
     fn draw_object(
