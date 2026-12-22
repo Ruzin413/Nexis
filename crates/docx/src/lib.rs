@@ -11,10 +11,12 @@
 //!   elements), its section break, and every object it holds, each written
 //!   back from its original markup. Nothing it contains is dropped except
 //!   `w:proofErr` and `w:lastRenderedPageBreak`, which Word rebuilds.
+//! - Headers and footers are parts of their own, written the same way.
 //! - Styles and numbering are patched one definition at a time.
 //!
 //! See `read.rs` for what becomes an opaque object or block.
 
+mod headers;
 mod numbering;
 mod props;
 mod read;
@@ -62,23 +64,41 @@ pub enum Error {
     Missing(&'static str),
 }
 
+/// A part whose blocks are in the model, as it was read.
+#[derive(Clone, Debug)]
+pub(crate) struct Source {
+    pub part: String,
+    pub xml: String,
+    pub w: W,
+    /// The root's start tag.
+    pub root: Range<usize>,
+    /// Prefix bound to the relationships namespace on the root, if any.
+    pub r: Option<String>,
+    /// Where the blocks start and end (the final `w:sectPr` of a body and
+    /// anything after it are not content).
+    pub content: Range<usize>,
+    /// Markup after the last block.
+    pub trailing: Range<usize>,
+    pub origins: Origins,
+}
+
+impl Source {
+    pub fn root_tag(&self) -> &str {
+        &self.xml[self.root.clone()]
+    }
+}
+
 /// The file a document was read from, kept for saving.
 #[derive(Clone, Debug)]
 pub struct DocxFile {
     package: Package,
-    main_part: String,
-    /// The text of the main part as read.
-    xml: String,
-    w: W,
-    /// Where the body's content starts and ends (the final `w:sectPr` and
-    /// anything after it are not content).
-    body: Range<usize>,
+    main: Source,
     /// The body's final `w:sectPr` up to `</w:body>`.
     tail: Range<usize>,
     sect_pr: Option<Range<usize>>,
-    /// Markup after the last block of the body.
-    trailing: Range<usize>,
-    origins: Origins,
+    headers: headers::Headers,
+    /// The name of the settings part.
+    settings: Option<String>,
     styles: Option<(String, Defaults, BTreeMap<String, Style>)>,
     numbering: Option<(String, Numbering)>,
     page: PageSetup,
@@ -105,6 +125,11 @@ fn w_prefix(text: &str, part: &str) -> Result<W, Error> {
         .or_else(|| xml::prefix_for(tag, W_STRICT_NS))
         .unwrap_or_else(|| root.prefix.clone());
     Ok(W(p))
+}
+
+/// The prefix of the relationships namespace on a root's start tag.
+pub(crate) fn r_prefix(tag: &str) -> Option<String> {
+    xml::prefix_for(tag, REL_NS).filter(|p| !p.is_empty())
 }
 
 fn read_package(package: Package, main_part: String) -> Result<(Doc, DocxFile), Error> {
@@ -160,26 +185,42 @@ fn read_package(package: Package, main_part: String) -> Result<(Doc, DocxFile), 
         Some(i) => nodes[..i].to_vec(),
         None => nodes,
     };
-    let page = match &sect_pr {
+    let mut page = match &sect_pr {
         Some(r) => read::read_page(&text[r.clone()], &w, &main_part)?,
         None => PageSetup::a4(),
     };
+    let settings = target_of("/settings");
+    if let Some(part) = &settings
+        && let Ok(t) = part_text(part)
+        && let Ok(w) = w_prefix(t, part)
+    {
+        page.even_and_odd = headers::even_and_odd(t, &w, part).unwrap_or(false);
+    }
     doc.page = page;
     let mut reader = read::Reader::new(&text, w.clone(), &main_part, &rels, &package, &mut doc);
     let trailing = reader.container(Container::Body, &content, body.tag_end, content_end)?;
     let origins = std::mem::take(&mut reader.origins);
-    let file = DocxFile {
-        main_part: main_part.clone(),
+    let main = Source {
+        part: main_part,
         w,
-        body: body.tag_end..content_end,
-        tail: content_end..body.inner_end,
-        sect_pr,
+        root: root.start..root.tag_end,
+        r: r_prefix(root.tag(&text)),
+        content: body.tag_end..content_end,
         trailing,
         origins,
+        xml: text,
+    };
+    let sect = sect_pr.clone().map(|r| &main.xml[r]);
+    let headers = headers::read(&package, &main, &rels, sect, &mut doc);
+    let file = DocxFile {
+        tail: content_end..body.inner_end,
+        sect_pr,
+        main,
+        headers,
+        settings,
         styles,
         numbering,
         page,
-        xml: text,
         package,
     };
     Ok((doc, file))
@@ -202,11 +243,16 @@ impl DocxFile {
     /// Writes `doc` back into the file it was read from.
     pub fn save(&self, doc: &Doc) -> Result<Vec<u8>, Error> {
         let mut package = self.package.clone();
-        let mut writer = write::Writer::new(self, doc, &mut package)?;
-        if !writer.body_unchanged() {
-            let text = writer.document()?;
-            replace(&mut package, &self.main_part, MAIN_CT, text)?;
+        let saved = self.save_headers(doc, &mut package)?;
+        let mut writer = write::Writer::new(self, &self.main, Container::Body, doc, &mut package)?;
+        writer.next_drawing = saved.next_drawing;
+        writer.refs = saved.refs.clone();
+        if !writer.unchanged_part() {
+            let text = writer.text()?;
+            replace(&mut package, &self.main.part, MAIN_CT, text)?;
         }
+        self.drop_unused(&saved, &mut package)?;
+        self.save_settings(doc, &mut package)?;
         self.save_styles(doc, &mut package)?;
         self.save_numbering(doc, &mut package)?;
         Ok(package.save()?)
@@ -270,12 +316,12 @@ impl DocxFile {
         rel: &str,
         text: String,
     ) -> Result<(), Error> {
-        let dir = self.main_part.rsplit_once('/').map_or("", |(d, _)| d);
+        let dir = self.main.part.rsplit_once('/').map_or("", |(d, _)| d);
         let name = format!("{dir}/{file}");
         package.set_part(&name, content_type, text)?;
-        let id = package.unused_relationship_id(Some(&self.main_part))?;
+        let id = package.unused_relationship_id(Some(&self.main.part))?;
         package.add_relationship(
-            Some(&self.main_part),
+            Some(&self.main.part),
             Relationship {
                 id,
                 rel_type: format!("{REL_BASE}{rel}"),

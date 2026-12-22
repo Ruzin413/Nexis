@@ -13,6 +13,8 @@ use proptest::prelude::*;
 
 use crate::{blank, open, save_new};
 
+mod headers;
+
 const REL: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/";
 const CT: &str = "application/vnd.openxmlformats-officedocument.wordprocessingml.";
 
@@ -219,7 +221,7 @@ fn reads_text_formatting_and_objects() {
             "Report".to_string(),
             "Plain नमस्ते संसार\ta&b<c>\n 😀 suptrimmed".into(),
             format!("{o}site and back{o}{o} pic {o}{o}{o}end{o}"),
-            format!("Page {o}3{o} of {o}{o}{o}{o}{o}"),
+            format!("Page {o} of {o}{o}{o}{o}{o}"),
             "first".into(),
             "nested".into(),
             "second".into(),
@@ -271,9 +273,8 @@ fn reads_text_formatting_and_objects() {
     assert_eq!(
         kinds(fields),
         [
-            "field PAGE",
-            "field end",
-            "field",
+            "page number",
+            "page count",
             "tracked insertion",
             "tracked deletion",
             "content control",
@@ -289,7 +290,7 @@ fn reads_text_formatting_and_objects() {
             _ => "",
         })
         .collect();
-    assert_eq!(shown, ["", "", "9", " new", "", " Sita", "x=1"]);
+    assert_eq!(shown, ["3", "9", " new", "", " Sita", "x=1"]);
 
     // Formatting: direct, theme, complex script.
     let mixed = find(&doc, "Plain");
@@ -948,7 +949,7 @@ fn data_file(name: &str) -> Vec<u8> {
 /// Overwrites bytes of a part with `junk`; `None` if the package layer
 /// itself refuses the result.
 fn corrupt_part(name: &str, offset: usize, junk: &[u8]) -> Option<Vec<u8>> {
-    let bytes = fixture();
+    let bytes = headers::fixture();
     let mut p = Package::open(&bytes).unwrap();
     let mut data = p.part(name).unwrap().to_vec();
     let start = offset % data.len();
@@ -963,6 +964,10 @@ fn corrupt_part(name: &str, offset: usize, junk: &[u8]) -> Option<Vec<u8>> {
 }
 
 const PARTS: &[&str] = &[
+    "/word/header1.xml",
+    "/word/header2.xml",
+    "/word/footer1.xml",
+    "/word/settings.xml",
     "/word/document.xml",
     "/word/styles.xml",
     "/word/numbering.xml",
@@ -974,13 +979,33 @@ const PARTS: &[&str] = &[
 
 /// Edits every kind of block a little, through the model.
 fn touch_all(doc: &mut Doc) {
-    for id in paragraphs(doc) {
+    let headers = doc.headers();
+    let mut ids = paragraphs(doc);
+    for h in &headers {
+        ids.extend(doc.blocks_within(Container::Header(*h)));
+    }
+    for id in ids {
         let _ = doc.apply(&DocOp::insert_text(
             Pos::new(id, 0),
             "x",
             CharFormat::default(),
         ));
     }
+    if let Some(h) = headers.first() {
+        for op in doc.remove_header(*h) {
+            doc.apply(&op).unwrap();
+        }
+    }
+    for pages in [HeaderPages::First, HeaderPages::Even] {
+        let h = HeaderPlace::new(Section::Last, HeaderKind::Header, pages);
+        headers::set(doc, h, &["new नयाँ"]);
+    }
+    let on = PageSetup {
+        first_page: !doc.page.first_page,
+        even_and_odd: !doc.page.even_and_odd,
+        ..doc.page
+    };
+    let _ = doc.apply(&DocOp::SetPage(on));
 }
 
 proptest! {
@@ -1035,6 +1060,10 @@ proptest! {
             let stops: Vec<usize> = t.char_indices().map(|(i, _)| i).chain([t.len()]).collect();
             let at = stops[o % stops.len()];
             let end = stops[(o + 3) % stops.len()].max(at);
+            if *kind == 2 && t[at..end].chars().all(|c| c == OBJECT) {
+                // Objects are written from their own markup.
+                continue;
+            }
             let op = match kind {
                 0 => DocOp::insert_text(Pos::new(id, at), if *flag { "नयाँ" } else { "new " }, CharFormat::default()),
                 1 => DocOp::DeleteText { at: Pos::new(id, at), len: end - at },
@@ -1063,7 +1092,7 @@ proptest! {
         let original_xml = document();
         for (id, b) in ids.iter().zip(&before) {
             if doc.paragraph(*id).unwrap() == b {
-                let p = file.origins.blocks[id].range.clone();
+                let p = file.main.origins.blocks[id].range.clone();
                 prop_assert!(xml.contains(&original_xml[p]));
             }
         }
@@ -1097,7 +1126,7 @@ fn a_file_saved_by_word_reads() {
             "Word file शीर्षक".to_string(),
             "Plain bold नेपाली and more".into(),
             "a link".into(),
-            format!("Page {o}1{o}"),
+            format!("Page {o}"),
             format!("with a note{o}"),
             format!("{o}commented text{o}{o}"),
             "bullet one".into(),
@@ -1223,6 +1252,10 @@ fn write_samples_for_external_check() {
     })
     .unwrap();
     std::fs::write(dir.join("edited-fixture.docx"), file.save(&doc).unwrap()).unwrap();
+
+    std::fs::write(dir.join("headers.docx"), headers::made()).unwrap();
+    std::fs::write(dir.join("headers-fixture.docx"), headers::fixture()).unwrap();
+    std::fs::write(dir.join("headers-edited.docx"), headers::edited()).unwrap();
 
     for name in ["python-docx.docx", "word.docx"] {
         let (mut doc, file) = open(&data_file(name)).unwrap();

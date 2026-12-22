@@ -10,7 +10,9 @@
 //! - Tracked insertions and moves-to show their text; deletions and
 //!   moves-from show nothing. Comment anchors, bookmarks and permission
 //!   ranges are invisible objects; a comment reference is an object.
-//! - A complex field's code (from `begin` to `separate`) and its `end` are
+//! - A PAGE or NUMPAGES field, simple or complex, is one object (see
+//!   [`PageField`]) showing the number that was last saved.
+//! - Any other complex field's code (from `begin` to `separate`) and its `end` are
 //!   invisible objects; its result is ordinary text. A simple field is one
 //!   object showing its result.
 //! - Footnote and endnote references are objects showing their number.
@@ -19,6 +21,9 @@
 //! - Body-level content controls, custom XML and anything else unknown are
 //!   opaque blocks; bookmark and comment anchors between blocks stay with
 //!   the block that follows them.
+//! - In headers and footers a body-level content control around paragraphs
+//!   and tables, which is how Word inserts page numbers, is read through:
+//!   its blocks are ordinary blocks and its tags are markup between them.
 //! - Tables whose rows hold anything but cells, or that nest deeper than 32,
 //!   are opaque blocks.
 //! - Spelling-state markers (`w:proofErr`) and `w:lastRenderedPageBreak`
@@ -52,6 +57,14 @@ pub(crate) struct OrigBlock {
     pub extra: Vec<(String, String)>,
 }
 
+impl OrigBlock {
+    /// The `w:sectPr` of a paragraph that ends a section.
+    pub fn section(&self) -> Option<&str> {
+        let s = self.extra.iter().find(|(k, _)| k == "sectPr")?;
+        Some(&s.1)
+    }
+}
+
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Origins {
     pub blocks: HashMap<BlockId, OrigBlock>,
@@ -59,6 +72,9 @@ pub(crate) struct Origins {
     pub cell_trailing: HashMap<CellId, Range<usize>>,
     /// The blocks of each container as read.
     pub containers: HashMap<Container, Vec<BlockId>>,
+    /// Start and end tags of content controls that were read through, in
+    /// the markup between blocks.
+    pub wrappers: Vec<Range<usize>>,
 }
 
 /// An open complex field whose code is being collected.
@@ -174,6 +190,17 @@ impl<'a> Reader<'a> {
     ) -> Result<Range<usize>, Error> {
         let mut lead = start;
         let mut ids = Vec::new();
+        let flat = match parent {
+            Container::Header(_) => self.read_through(nodes, 0)?,
+            _ => None,
+        };
+        let nodes = match &flat {
+            Some((nodes, wrappers)) => {
+                self.origins.wrappers.extend(wrappers.iter().cloned());
+                nodes
+            }
+            None => nodes,
+        };
         for n in nodes {
             if n.prefix == self.w.p() && MARKUP.contains(&n.local.as_str()) {
                 continue;
@@ -196,6 +223,68 @@ impl<'a> Reader<'a> {
         }
         self.origins.containers.insert(parent, ids);
         Ok(lead..end.max(lead))
+    }
+
+    /// `nodes` with content controls replaced by the blocks in them, and
+    /// the ranges of their tags; `None` if there is no such control.
+    #[allow(clippy::type_complexity)]
+    fn read_through(
+        &self,
+        nodes: &[Node],
+        depth: usize,
+    ) -> Result<Option<(Vec<Node>, Vec<Range<usize>>)>, Error> {
+        let w = self.w.p();
+        if depth >= MAX_TABLE_DEPTH || !nodes.iter().any(|n| n.is(w, "sdt")) {
+            return Ok(None);
+        }
+        let mut out = Vec::new();
+        let mut wrappers = Vec::new();
+        for n in nodes {
+            if let Some((inner, tags)) = self.control(n, depth)? {
+                out.extend(inner);
+                wrappers.extend(tags);
+            } else {
+                out.push(n.clone());
+            }
+        }
+        Ok((!wrappers.is_empty()).then_some((out, wrappers)))
+    }
+
+    /// The blocks in a content control and the ranges of its tags, if it
+    /// holds nothing but blocks the model knows. A control bound to other
+    /// data or showing a placeholder stays whole: Word would undo an edit.
+    #[allow(clippy::type_complexity)]
+    fn control(
+        &self,
+        n: &Node,
+        depth: usize,
+    ) -> Result<Option<(Vec<Node>, Vec<Range<usize>>)>, Error> {
+        let w = self.w.p();
+        if !n.is(w, "sdt") {
+            return Ok(None);
+        }
+        let kids = xml::children(self.xml, n, self.part)?;
+        if let Some(pr) = kids.iter().find(|k| k.is(w, "sdtPr")) {
+            let held = xml::children(self.xml, pr, self.part)?;
+            if held
+                .iter()
+                .any(|k| k.local == "dataBinding" || k.local == "showingPlcHdr")
+            {
+                return Ok(None);
+            }
+        }
+        let Some(content) = kids.iter().find(|k| k.is(w, "sdtContent")) else {
+            return Ok(None);
+        };
+        let mut blocks = xml::children(self.xml, content, self.part)?;
+        let mut tags = vec![n.start..content.tag_end, content.inner_end..n.end];
+        if let Some((inner, more)) = self.read_through(&blocks, depth + 1)? {
+            blocks = inner;
+            tags.extend(more);
+        }
+        let block = |b: &Node| b.is(w, "p") || b.is(w, "tbl");
+        let known = |b: &Node| block(b) || (b.prefix == w && MARKUP.contains(&b.local.as_str()));
+        Ok((blocks.iter().any(block) && blocks.iter().all(known)).then_some((blocks, tags)))
     }
 
     fn add(
@@ -273,7 +362,17 @@ impl<'a> Reader<'a> {
         let mut format = ParaFormat::default();
         let mut extra = Vec::new();
         let mut pieces = Vec::new();
-        for &c in &tree.nodes[p].children {
+        let kids = &tree.nodes[p].children;
+        let mut next = 0;
+        while let Some(&c) = kids.get(next) {
+            if self.code.is_none()
+                && let Some((field, count)) = self.complex_page_field(&tree, &kids[next..])?
+            {
+                pieces.push(field);
+                next += count;
+                continue;
+            }
+            next += 1;
             let node = &tree.nodes[c];
             if node.is(self.w.p(), "pPr") {
                 let (f, e) = self.ppr(&tree, c)?;
@@ -354,6 +453,25 @@ impl<'a> Reader<'a> {
                 None => pieces.push(object("hyperlink", self.display_text(tree, i))),
             },
             "proofErr" => {}
+            "fldSimple"
+                if let Some(field) = xml::attr(xml, n, "instr").and_then(|s| page_field(&s))
+                    && !n.children.is_empty()
+                    && tree
+                        .children(i)
+                        .all(|c| c.is(self.w.p(), "r") && !c.children.is_empty()) =>
+            {
+                let format = self.run_format(tree, field_format_run(tree, &n.children, &self.w))?;
+                let shown = self.display_text(tree, i);
+                let format = CharFormat {
+                    link: link.cloned(),
+                    ..format
+                };
+                pieces.push(Piece::Object(
+                    field.with_markup(shown, raw),
+                    Some(format),
+                    None,
+                ));
+            }
             "del" | "moveFrom" => pieces.push(object(kind_of(&n.local), String::new())),
             local if MARKUP.contains(&local) => pieces.push(object(kind_of(local), String::new())),
             local => pieces.push(object(kind_of(local), self.display_text(tree, i))),
@@ -516,6 +634,94 @@ impl<'a> Reader<'a> {
         Ok(s.replace("\r\n", " ").replace(['\r', '\n'], " "))
     }
 
+    /// The formatting of a run, without a link.
+    fn run_format(&self, tree: &Tree, i: usize) -> Result<CharFormat, Error> {
+        let (xml, w) = (self.xml, &self.w);
+        let rpr = tree.child(i, w.p(), "rPr").map(|r| tree.nodes[r].text(xml));
+        let mut format = match rpr {
+            Some(r) => props::read_rpr(r, w, self.part)?,
+            None => CharFormat::default(),
+        };
+        let start_tag = xml::open_tag(tree.nodes[i].tag(xml));
+        format.origin = Some(Arc::from(
+            format!("{start_tag}{}</{}>", rpr.unwrap_or(""), w.q("r")).as_str(),
+        ));
+        Ok(format)
+    }
+
+    /// A complex PAGE or NUMPAGES field that starts with the first of
+    /// `kids` and is made of whole runs: the object, and how many of `kids`
+    /// it takes.
+    fn complex_page_field(
+        &self,
+        tree: &Tree,
+        kids: &[usize],
+    ) -> Result<Option<(Piece, usize)>, Error> {
+        #[derive(PartialEq)]
+        enum At {
+            Start,
+            Code,
+            Result,
+            End,
+        }
+        let (xml, w) = (self.xml, self.w.p());
+        let mut at = At::Start;
+        let mut instr = String::new();
+        let mut shown = String::new();
+        for (k, &i) in kids.iter().enumerate() {
+            let n = &tree.nodes[i];
+            if at != At::Start && n.is(w, "proofErr") {
+                continue;
+            }
+            if !n.is(w, "r") {
+                return Ok(None);
+            }
+            for c in tree.children(i) {
+                if c.prefix != w {
+                    return Ok(None);
+                }
+                let mark = match c.local.as_str() {
+                    "fldChar" => xml::attr(xml, c, "fldCharType"),
+                    _ => None,
+                };
+                at = match (at, c.local.as_str(), mark.as_deref()) {
+                    (at, "rPr" | "lastRenderedPageBreak", _) => at,
+                    (At::Start, _, Some("begin")) => At::Code,
+                    (At::Code, "instrText", _) => {
+                        instr.push_str(&xml::text_in(xml, c.inner(), self.part)?);
+                        At::Code
+                    }
+                    (At::Code, _, Some("separate")) => At::Result,
+                    (At::Result, "t", _) => {
+                        shown.push_str(&self.t_text(c)?);
+                        At::Result
+                    }
+                    (At::Code | At::Result, _, Some("end")) => At::End,
+                    _ => return Ok(None),
+                };
+            }
+            match at {
+                At::Start => return Ok(None),
+                At::End => {
+                    let Some(field) = page_field(&instr) else {
+                        return Ok(None);
+                    };
+                    let runs: Vec<usize> = kids[..=k]
+                        .iter()
+                        .copied()
+                        .filter(|i| tree.nodes[*i].is(w, "r"))
+                        .collect();
+                    let format = self.run_format(tree, field_format_run(tree, &runs, &self.w))?;
+                    let raw = &xml[tree.nodes[kids[0]].start..n.end];
+                    let object = field.with_markup(shown, raw);
+                    return Ok(Some((Piece::Object(object, Some(format), None), k + 1)));
+                }
+                _ => {}
+            }
+        }
+        Ok(None)
+    }
+
     /// A run of a complex field: collects the code from `begin` to
     /// `separate` (or `end`) into one invisible object.
     fn field_run(&mut self, tree: &Tree, i: usize, pieces: &mut Vec<Piece>) -> Result<(), Error> {
@@ -550,15 +756,7 @@ impl<'a> Reader<'a> {
                 _ => stray = true,
             }
         }
-        let rpr = tree.child(i, w.p(), "rPr").map(|r| tree.nodes[r].text(xml));
-        let mut format = match rpr {
-            Some(r) => props::read_rpr(r, &w, self.part)?,
-            None => CharFormat::default(),
-        };
-        let start_tag = xml::open_tag(n.tag(xml));
-        format.origin = Some(Arc::from(
-            format!("{start_tag}{}</{}>", rpr.unwrap_or(""), w.q("r")).as_str(),
-        ));
+        let format = self.run_format(tree, i)?;
         let raw = n.text(xml);
         match &mut self.code {
             Some(code) => {
@@ -780,6 +978,24 @@ impl<'a> Reader<'a> {
     }
 }
 
+/// The page field a field code stands for.
+fn page_field(instr: &str) -> Option<PageField> {
+    let word = instr.split_whitespace().next()?;
+    if word.eq_ignore_ascii_case("PAGE") {
+        Some(PageField::Page)
+    } else if word.eq_ignore_ascii_case("NUMPAGES") {
+        Some(PageField::PageCount)
+    } else {
+        None
+    }
+}
+
+/// Which of a field's runs gives its result the look: the first with text.
+pub(crate) fn field_format_run(tree: &Tree, runs: &[usize], w: &W) -> usize {
+    let shows = |i: &&usize| tree.child(**i, w.p(), "t").is_some();
+    *runs.iter().find(shows).unwrap_or(&runs[0])
+}
+
 /// The key under which a part's bytes are kept in [`Doc::media`].
 pub(crate) fn media_key(part: &str) -> String {
     part.to_string()
@@ -894,6 +1110,7 @@ pub(crate) fn read_page(sect: &str, w: &W, part: &str) -> Result<PageSetup, Erro
                 page.footer = get("footer").unwrap_or(page.footer);
                 page.gutter = get("gutter").unwrap_or(page.gutter);
             }
+            "titlePg" => page.first_page = props::toggle(xml::get(&attrs, "val")),
             _ => {}
         }
     }

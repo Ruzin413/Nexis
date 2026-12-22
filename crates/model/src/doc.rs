@@ -40,11 +40,58 @@ pub struct BlockId(pub u64);
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct CellId(pub u64);
 
-/// Where blocks live: the body or a table cell.
+/// Where blocks live: the body, a table cell, or a header or footer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Container {
     Body,
     Cell(CellId),
+    /// A header or footer. It exists while it holds a block: inserting the
+    /// first block creates it and removing the last one removes it.
+    Header(HeaderPlace),
+}
+
+/// A section: the part of the body up to a section break.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Section {
+    /// Ends with this paragraph, which holds the section break.
+    EndedBy(BlockId),
+    /// The section that runs to the end of the body.
+    Last,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum HeaderKind {
+    Header,
+    Footer,
+}
+
+/// The pages of a section that a header or footer is for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum HeaderPages {
+    /// Every page that `First` and `Even` are not used for.
+    Default,
+    /// The section's first page, when [`PageSetup::first_page`] is on.
+    First,
+    /// Even pages, when [`PageSetup::even_and_odd`] is on.
+    Even,
+}
+
+/// Names one header or footer of a document.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct HeaderPlace {
+    pub section: Section,
+    pub kind: HeaderKind,
+    pub pages: HeaderPages,
+}
+
+impl HeaderPlace {
+    pub fn new(section: Section, kind: HeaderKind, pages: HeaderPages) -> Self {
+        HeaderPlace {
+            section,
+            kind,
+            pages,
+        }
+    }
 }
 
 /// A place in a paragraph: a byte offset into its text, on a character
@@ -71,6 +118,8 @@ pub enum DocError {
     NotTable(BlockId),
     #[error("there is no cell {0:?}")]
     NoCell(CellId),
+    #[error("block {0:?} does not end a section")]
+    NoSection(BlockId),
     #[error("offset {offset} is not on a character boundary of {block:?} or past its end")]
     BadOffset { block: BlockId, offset: usize },
     #[error("text contains {0:?}, which a document cannot hold")]
@@ -535,6 +584,60 @@ pub enum Inline {
     Opaque(Opaque),
 }
 
+/// A field whose value depends on the page it is on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum PageField {
+    /// The number of the page (Word's PAGE).
+    Page,
+    /// The number of pages in the document (NUMPAGES).
+    PageCount,
+}
+
+impl PageField {
+    /// [`Opaque::kind`] of an object that is this field.
+    pub fn kind(self) -> &'static str {
+        match self {
+            PageField::Page => "page number",
+            PageField::PageCount => "page count",
+        }
+    }
+
+    /// A new field, for putting into text. It has no markup yet: a writer
+    /// makes it from the kind and the format of the run it is in.
+    pub fn inline(self) -> Inline {
+        self.with_markup(String::new(), "")
+    }
+
+    /// A field read from a file: the value it showed and its whole markup.
+    pub fn with_markup(self, shown: String, raw: &str) -> Inline {
+        Inline::Opaque(Opaque {
+            kind: self.kind().to_string(),
+            text: shown,
+            raw: Arc::from(raw),
+        })
+    }
+}
+
+impl Opaque {
+    /// The page field this object is, if it is one. Its `text` is only the
+    /// value that was last saved.
+    pub fn page_field(&self) -> Option<PageField> {
+        [PageField::Page, PageField::PageCount]
+            .into_iter()
+            .find(|f| f.kind() == self.kind)
+    }
+}
+
+impl Inline {
+    /// See [`Opaque::page_field`].
+    pub fn page_field(&self) -> Option<PageField> {
+        match self {
+            Inline::Opaque(o) => o.page_field(),
+            Inline::Image(_) => None,
+        }
+    }
+}
+
 /// A formatting run: `len` bytes of text with one format.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Span {
@@ -997,6 +1100,11 @@ pub struct PageSetup {
     pub header: Twips,
     pub footer: Twips,
     pub gutter: Twips,
+    /// The section's first page has its own header and footer.
+    pub first_page: bool,
+    /// Even pages have their own headers and footers. This holds for the
+    /// whole document: only the value in [`Doc::page`] counts.
+    pub even_and_odd: bool,
 }
 
 impl PageSetup {
@@ -1013,6 +1121,8 @@ impl PageSetup {
             header: 708,
             footer: 708,
             gutter: 0,
+            first_page: false,
+            even_and_odd: false,
         }
     }
 
@@ -1133,11 +1243,18 @@ pub struct Doc {
     pub(crate) body: Vec<BlockId>,
     /// The table each cell belongs to.
     pub(crate) cells: HashMap<CellId, BlockId>,
+    /// The blocks of each header and footer; never an empty list.
+    pub(crate) headers: BTreeMap<HeaderPlace, Vec<BlockId>>,
+    /// Page setup of the sections that end before the last one, by the
+    /// paragraph that ends them. An entry stays when its paragraph is
+    /// deleted, so that undo brings the section back.
+    breaks: BTreeMap<BlockId, PageSetup>,
     next_id: u64,
     pub defaults: Defaults,
     /// By style id.
     pub styles: BTreeMap<String, Style>,
     pub numbering: Numbering,
+    /// Page setup of the last section.
     pub page: PageSetup,
     pub theme: Theme,
     /// Picture bytes by key.
@@ -1150,6 +1267,8 @@ impl PartialEq for Doc {
         self.nodes == other.nodes
             && self.body == other.body
             && self.cells == other.cells
+            && self.headers == other.headers
+            && self.breaks == other.breaks
             && self.defaults == other.defaults
             && self.styles == other.styles
             && self.numbering == other.numbering
@@ -1188,10 +1307,7 @@ impl Doc {
     /// cells must be empty and have unused ids; fill them afterwards with
     /// `append(Container::Cell(..), ..)`.
     pub fn append(&mut self, parent: Container, block: Block) -> Result<BlockId, DocError> {
-        self.children(parent).ok_or(DocError::NoCell(match parent {
-            Container::Cell(c) => c,
-            Container::Body => CellId(0),
-        }))?;
+        self.check_container(parent)?;
         self.check_block(&block)?;
         if let Block::Table(t) = &block {
             let mut seen = std::collections::HashSet::new();
@@ -1214,6 +1330,30 @@ impl Doc {
         self.nodes.insert(id, Node { parent, block });
         self.children_mut(parent).expect("checked above").push(id);
         Ok(id)
+    }
+
+    /// Checks that blocks can go into `c`: the cell or section exists.
+    pub(crate) fn check_container(&self, c: Container) -> Result<(), DocError> {
+        match c {
+            Container::Body => Ok(()),
+            Container::Cell(cell) => self.cell(cell).map(|_| ()).ok_or(DocError::NoCell(cell)),
+            Container::Header(place) => match place.section {
+                Section::EndedBy(b) if !self.breaks.contains_key(&b) => Err(DocError::NoSection(b)),
+                _ => Ok(()),
+            },
+        }
+    }
+
+    /// Makes `block`, a paragraph, end a section with this page setup. For
+    /// building a document, like [`Doc::append`].
+    pub fn add_section_break(&mut self, block: BlockId, page: PageSetup) -> Result<(), DocError> {
+        match self.block(block) {
+            None => return Err(DocError::NoBlock(block)),
+            Some(Block::Paragraph(_)) => {}
+            Some(_) => return Err(DocError::NotParagraph(block)),
+        }
+        self.breaks.insert(block, page);
+        Ok(())
     }
 
     /// Checks one block on its own: paragraph invariants, cell spans,
@@ -1249,17 +1389,22 @@ impl Doc {
         &self.body
     }
 
-    /// The blocks of the body or a cell, in order.
+    /// The blocks of a container, in order; `None` if there is no such cell,
+    /// header or footer.
     pub fn children(&self, c: Container) -> Option<&[BlockId]> {
         match c {
             Container::Body => Some(&self.body),
             Container::Cell(cell) => Some(&self.cell(cell)?.blocks),
+            Container::Header(place) => self.headers.get(&place).map(Vec::as_slice),
         }
     }
 
+    /// A header or footer that does not exist yet starts empty here; the
+    /// caller has to put a block into it or call `drop_empty_header`.
     pub(crate) fn children_mut(&mut self, c: Container) -> Option<&mut Vec<BlockId>> {
         match c {
             Container::Body => Some(&mut self.body),
+            Container::Header(place) => Some(self.headers.entry(place).or_default()),
             Container::Cell(cell) => {
                 let table = *self.cells.get(&cell)?;
                 match &mut self.nodes.get_mut(&table)?.block {
@@ -1267,6 +1412,14 @@ impl Doc {
                     _ => None,
                 }
             }
+        }
+    }
+
+    pub(crate) fn drop_empty_header(&mut self, c: Container) {
+        if let Container::Header(place) = c
+            && self.headers.get(&place).is_some_and(Vec::is_empty)
+        {
+            self.headers.remove(&place);
         }
     }
 
@@ -1313,10 +1466,22 @@ impl Doc {
         self.children(parent)?.iter().position(|b| *b == id)
     }
 
-    /// Every block in reading order, tables before their cells' blocks.
+    /// Every block of the body in reading order, tables before their cells'
+    /// blocks. Headers and footers are not in it; see [`Doc::blocks_within`].
     pub fn blocks_in_order(&self) -> Vec<BlockId> {
-        let mut out = Vec::with_capacity(self.nodes.len());
-        let mut stack: Vec<BlockId> = self.body.iter().rev().copied().collect();
+        self.blocks_within(Container::Body)
+    }
+
+    /// Every block in a container in reading order, nested ones included.
+    pub fn blocks_within(&self, c: Container) -> Vec<BlockId> {
+        let mut out = Vec::new();
+        let mut stack: Vec<BlockId> = self
+            .children(c)
+            .unwrap_or_default()
+            .iter()
+            .rev()
+            .copied()
+            .collect();
         while let Some(id) = stack.pop() {
             out.push(id);
             if let Some(Block::Table(t)) = self.block(id) {
@@ -1328,9 +1493,87 @@ impl Doc {
         out
     }
 
+    /// The body, header or footer a block is in, through any tables.
+    pub fn story(&self, id: BlockId) -> Option<Container> {
+        let mut c = self.parent(id)?;
+        while let Container::Cell(cell) = c {
+            c = self.parent(self.cell_table(cell)?)?;
+        }
+        Some(c)
+    }
+
+    // -----------------------------------------------------------------------
+    // Sections, headers and footers
+
+    /// The sections of the body in order; there is always a last one.
+    pub fn sections(&self) -> Vec<Section> {
+        let mut out = Vec::new();
+        if !self.breaks.is_empty() {
+            let ends = self.body.iter().filter(|b| self.breaks.contains_key(*b));
+            out.extend(ends.map(|b| Section::EndedBy(*b)));
+        }
+        out.push(Section::Last);
+        out
+    }
+
+    /// The page setup of a section.
+    pub fn section_page(&self, section: Section) -> Option<&PageSetup> {
+        match section {
+            Section::Last => Some(&self.page),
+            Section::EndedBy(b) => self.breaks.get(&b),
+        }
+    }
+
+    /// The headers and footers that sections of the body define themselves.
+    pub fn headers(&self) -> Vec<HeaderPlace> {
+        let sections = self.sections();
+        self.headers
+            .keys()
+            .filter(|p| sections.contains(&p.section))
+            .copied()
+            .collect()
+    }
+
+    /// The header or footer a section uses for `pages`: its own, or that of
+    /// the nearest section before it that has one.
+    pub fn header_for(
+        &self,
+        section: Section,
+        kind: HeaderKind,
+        pages: HeaderPages,
+    ) -> Option<HeaderPlace> {
+        let sections = self.sections();
+        let at = sections.iter().position(|s| *s == section)?;
+        sections[..=at]
+            .iter()
+            .rev()
+            .map(|s| HeaderPlace::new(*s, kind, pages))
+            .find(|p| self.headers.contains_key(p))
+    }
+
+    /// The header or footer to show on a page: `number` is the page's
+    /// number and `first` whether it is the first page of `section`.
+    /// `None` leaves the space empty.
+    pub fn header_on_page(
+        &self,
+        section: Section,
+        kind: HeaderKind,
+        first: bool,
+        number: u32,
+    ) -> Option<HeaderPlace> {
+        let pages = if first && self.section_page(section)?.first_page {
+            HeaderPages::First
+        } else if self.page.even_and_odd && number.is_multiple_of(2) {
+            HeaderPages::Even
+        } else {
+            HeaderPages::Default
+        };
+        self.header_for(section, kind, pages)
+    }
+
     /// The paragraph that follows `id` in reading order, inside tables too.
     pub fn next_paragraph(&self, id: BlockId) -> Option<BlockId> {
-        let order = self.blocks_in_order();
+        let order = self.blocks_within(self.story(id)?);
         let at = order.iter().position(|b| *b == id)?;
         order[at + 1..]
             .iter()
@@ -1540,12 +1783,21 @@ impl Doc {
     }
 
     /// The visible list label of every numbered paragraph, such as `2.` or
-    /// `•`, computed in one pass in reading order.
+    /// `•`, computed in one pass in reading order. The body and every header
+    /// and footer count on their own.
     pub fn list_labels(&self) -> HashMap<BlockId, String> {
+        let mut out = HashMap::new();
+        self.label_story(Container::Body, &mut out);
+        for place in self.headers.keys() {
+            self.label_story(Container::Header(*place), &mut out);
+        }
+        out
+    }
+
+    fn label_story(&self, story: Container, out: &mut HashMap<BlockId, String>) {
         let mut counters: HashMap<u32, [Option<u32>; 9]> = HashMap::new();
         let mut seen_nums: std::collections::HashSet<u32> = Default::default();
-        let mut out = HashMap::new();
-        for id in self.blocks_in_order() {
+        for id in self.blocks_within(story) {
             let Some(p) = self.paragraph(id) else {
                 continue;
             };
@@ -1587,7 +1839,6 @@ impl Doc {
             let label = format_label(lvl, c, &abs.levels);
             out.insert(id, label);
         }
-        out
     }
 
     /// The visible list label of one paragraph, if it is in a list.

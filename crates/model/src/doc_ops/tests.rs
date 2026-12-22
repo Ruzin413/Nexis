@@ -131,6 +131,178 @@ fn sample() -> Doc {
     doc
 }
 
+/// The sample with a section break after its first paragraph, a header with
+/// a page number in the first section and a footer in the last. Returns the
+/// first section too.
+fn with_headers() -> (Doc, Section) {
+    let mut doc = sample();
+    let end = doc.body()[0];
+    doc.add_section_break(end, PageSetup::a4()).unwrap();
+    let first = Section::EndedBy(end);
+    let mut text = RichText::plain("पृष्ठ ", CharFormat::default());
+    text.push_object(PageField::Page.inline(), bold());
+    let header = Block::Paragraph(Paragraph {
+        text,
+        format: ParaFormat::default(),
+    });
+    doc.append(place(first, HeaderPages::Default), header)
+        .unwrap();
+    let footer = HeaderPlace::new(Section::Last, HeaderKind::Footer, HeaderPages::Default);
+    doc.append(Container::Header(footer), para("Footer"))
+        .unwrap();
+    (doc, first)
+}
+
+fn place(section: Section, pages: HeaderPages) -> Container {
+    Container::Header(HeaderPlace::new(section, HeaderKind::Header, pages))
+}
+
+fn fragment(doc: &mut Doc, texts: &[&str]) -> Fragment {
+    let mut f = Fragment::default();
+    for t in texts {
+        let id = doc.new_block_id();
+        f.top.push(id);
+        f.blocks.push((id, para(t)));
+    }
+    f
+}
+
+#[test]
+fn headers_are_set_replaced_and_removed_with_exact_undo() {
+    let mut doc = sample();
+    let original = doc.clone();
+    let at = HeaderPlace::new(Section::Last, HeaderKind::Header, HeaderPages::Default);
+    assert_eq!(doc.children(Container::Header(at)), None);
+    assert!(doc.remove_header(at).is_empty());
+    let mut undo = Vec::new();
+    for texts in [&["Report", "प्रतिवेदन"][..], &["नयाँ"]] {
+        let f = fragment(&mut doc, texts);
+        for op in doc.set_header(at, f) {
+            undo.push(doc.apply(&op).unwrap());
+        }
+        let ids = doc.children(Container::Header(at)).unwrap().to_vec();
+        let now: Vec<&str> = ids.iter().map(|b| text_of(&doc, *b)).collect();
+        assert_eq!(now, texts);
+        assert_eq!(doc.story(ids[0]), Some(Container::Header(at)));
+    }
+    assert_eq!(doc.blocks_in_order(), original.blocks_in_order());
+    for op in doc.remove_header(at) {
+        undo.push(doc.apply(&op).unwrap());
+    }
+    assert_eq!(doc.children(Container::Header(at)), None);
+    assert!(doc.headers().is_empty());
+    assert_eq!(doc, original);
+    for op in undo.iter().rev() {
+        doc.apply(op).unwrap();
+    }
+    assert_eq!(doc, original);
+
+    // A section needs a break.
+    let body = doc.body()[0];
+    let f = fragment(&mut doc, &["x"]);
+    let op = DocOp::InsertBlocks {
+        parent: place(Section::EndedBy(body), HeaderPages::Default),
+        after: None,
+        blocks: f,
+    };
+    assert_eq!(doc.apply(&op), Err(DocError::NoSection(body)));
+}
+
+#[test]
+fn sections_inherit_headers_and_pick_them_by_page() {
+    use HeaderPages::{Default, Even, First};
+    let (mut doc, first) = with_headers();
+    let last = Section::Last;
+    let header = HeaderKind::Header;
+    let own = HeaderPlace::new(first, header, Default);
+    assert_eq!(doc.sections(), [first, last]);
+    assert_eq!(doc.header_for(last, header, Default), Some(own));
+    assert_eq!(doc.header_for(first, HeaderKind::Footer, Default), None);
+    // Not switched on: first and even pages use the default header.
+    assert_eq!(doc.header_on_page(last, header, true, 2), Some(own));
+    doc.apply(&DocOp::SetPage(PageSetup {
+        first_page: true,
+        even_and_odd: true,
+        ..doc.page
+    }))
+    .unwrap();
+    assert_eq!(doc.header_on_page(last, header, true, 3), None);
+    assert_eq!(doc.header_on_page(last, header, false, 4), None);
+    assert_eq!(doc.header_on_page(last, header, false, 5), Some(own));
+    // The switch for the first page is the section's own.
+    assert_eq!(doc.header_on_page(first, header, true, 1), Some(own));
+    doc.append(place(last, First), para("f")).unwrap();
+    doc.append(place(first, Even), para("e")).unwrap();
+    let on = |first, n| doc.header_on_page(last, header, first, n).map(|p| p.pages);
+    assert_eq!([on(true, 2), on(false, 2)], [Some(First), Some(Even)]);
+
+    // Without its break the section is gone, and its header with it; undo
+    // brings both back.
+    let Section::EndedBy(end) = first else {
+        unreachable!()
+    };
+    let before = doc.clone();
+    let undo = doc
+        .apply(&DocOp::DeleteBlocks {
+            first: end,
+            count: 1,
+        })
+        .unwrap();
+    assert_eq!(doc.sections(), [last]);
+    assert_eq!(doc.header_for(last, header, Default), None);
+    doc.apply(&undo).unwrap();
+    assert_eq!(doc, before);
+}
+
+#[test]
+fn header_text_is_edited_like_body_text() {
+    let (mut doc, first) = with_headers();
+    let id = doc.children(place(first, HeaderPages::Default)).unwrap()[0];
+    let text = &doc.paragraph(id).unwrap().text;
+    let field = text.object_at("पृष्ठ ".len()).unwrap();
+    assert_eq!(field.page_field(), Some(PageField::Page));
+    assert_eq!(opaque("x").page_field(), None);
+    let before = doc.clone();
+    let end = Pos::new(id, text.len());
+    let undo: Vec<DocOp> = doc
+        .format_range(Pos::new(id, 0), end, &[CharProp::Italic(Some(true))])
+        .unwrap()
+        .iter()
+        .map(|op| doc.apply(op).unwrap())
+        .collect();
+    assert!(doc.char_format(Pos::new(id, 0)).unwrap().italic);
+    for op in undo.iter().rev() {
+        doc.apply(op).unwrap();
+    }
+    assert_eq!(doc, before);
+    // A selection cannot run from a header into the body.
+    let body = Pos::new(doc.body()[0], 0);
+    assert!(doc.format_range(Pos::new(id, 0), body, &[]).is_err());
+}
+
+#[test]
+fn a_suggested_header_conflicts_with_one_added_meanwhile() {
+    let mut doc = sample();
+    let at = place(Section::Last, HeaderPages::Default);
+    let f = fragment(&mut doc, &["one"]);
+    let add = |blocks| DocOp::InsertBlocks {
+        parent: at,
+        after: None,
+        blocks,
+    };
+    let seen: Vec<_> = doc
+        .targets(&add(f.clone()))
+        .iter()
+        .map(|t| doc.read(t))
+        .collect();
+    assert_eq!(seen, [DocValue::First(None)]);
+    let targets = doc.targets(&add(f));
+    let g = fragment(&mut doc, &["two"]);
+    doc.apply(&add(g)).unwrap();
+    let now: Vec<_> = targets.iter().map(|t| doc.read(t)).collect();
+    assert_ne!(now, seen);
+}
+
 #[test]
 fn deleting_text_carries_its_objects_and_undo_restores_them() {
     let mut doc = sample();
@@ -714,8 +886,17 @@ fn action() -> impl Strategy<Value = Action> {
 
 const SNIPPETS: [&str; 6] = ["a", "क्ष", "😀 ", "\t", "\n", "नमस्ते world"];
 
+/// Every block, headers and footers after the body.
+fn all_blocks(doc: &Doc) -> Vec<BlockId> {
+    let mut v = doc.blocks_in_order();
+    for place in doc.headers() {
+        v.extend(doc.blocks_within(Container::Header(place)));
+    }
+    v
+}
+
 fn paragraphs(doc: &Doc) -> Vec<BlockId> {
-    doc.blocks_in_order()
+    all_blocks(doc)
         .into_iter()
         .filter(|b| doc.paragraph(*b).is_some())
         .collect()
@@ -729,7 +910,14 @@ fn boundary(doc: &Doc, id: BlockId, k: usize) -> usize {
 
 fn containers(doc: &Doc) -> Vec<Container> {
     let mut v = vec![Container::Body];
-    for id in doc.blocks_in_order() {
+    for section in doc.sections() {
+        for kind in [HeaderKind::Header, HeaderKind::Footer] {
+            for pages in [HeaderPages::Default, HeaderPages::First, HeaderPages::Even] {
+                v.push(Container::Header(HeaderPlace::new(section, kind, pages)));
+            }
+        }
+    }
+    for id in all_blocks(doc) {
         if let Some(t) = doc.table(id) {
             v.extend(
                 t.rows
@@ -743,7 +931,7 @@ fn containers(doc: &Doc) -> Vec<Container> {
 }
 
 fn tables(doc: &Doc) -> Vec<BlockId> {
-    doc.blocks_in_order()
+    all_blocks(doc)
         .into_iter()
         .filter(|b| doc.table(*b).is_some())
         .collect()
@@ -819,7 +1007,7 @@ fn concrete(doc: &mut Doc, a: &Action) -> Option<DocOp> {
         Action::InsertBlock(c, k) => {
             let cs = containers(doc);
             let parent = cs[c % cs.len()];
-            let kids = doc.children(parent).unwrap();
+            let kids = doc.children(parent).unwrap_or_default();
             let after = (k % (kids.len() + 1)).checked_sub(1).map(|i| kids[i]);
             let id = doc.new_block_id();
             if k % 3 == 0 {
@@ -864,7 +1052,7 @@ fn concrete(doc: &mut Doc, a: &Action) -> Option<DocOp> {
             let all = doc.blocks_in_order();
             let cs = containers(doc);
             let parent = cs[c % cs.len()];
-            let kids = doc.children(parent).unwrap();
+            let kids = doc.children(parent).unwrap_or_default();
             let after = (k % (kids.len() + 1)).checked_sub(1).map(|i| kids[i]);
             DocOp::MoveBlocks {
                 first: *all.get(b % all.len().max(1))?,
@@ -966,6 +1154,8 @@ fn concrete(doc: &mut Doc, a: &Action) -> Option<DocOp> {
         },
         Action::Page(w) => DocOp::SetPage(PageSetup {
             width: i32::from(w),
+            first_page: w % 2 == 0,
+            even_and_odd: w % 3 == 0,
             ..PageSetup::a4()
         }),
         Action::Media(remove) => DocOp::SetMedia {
@@ -986,7 +1176,7 @@ proptest! {
     /// leave the document untouched.
     #[test]
     fn undo_all_and_redo_all(actions in proptest::collection::vec(action(), 1..40)) {
-        let original = sample();
+        let (original, _) = with_headers();
         let mut doc = original.clone();
         let mut done = Vec::new();
         let mut inverses = Vec::new();

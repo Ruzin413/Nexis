@@ -1,15 +1,16 @@
-//! Writes `word/document.xml` from the model, copying every unchanged block
-//! from the original text.
+//! Writes `word/document.xml`, headers and footers from the model, copying
+//! every unchanged block from the original text.
 
 use std::collections::{HashMap, HashSet};
 
 use ed_model::doc::*;
 use ed_opc::{Package, Relationship, resolve_target};
 
+use crate::headers::{Refs, references};
 use crate::props::{self, Edit, W};
-use crate::read::{read_grid, read_page, read_tcpr};
+use crate::read::{field_format_run, read_grid, read_page, read_tcpr};
 use crate::xml;
-use crate::{DocxFile, Error, REL_BASE, REL_NS};
+use crate::{DocxFile, Error, REL_BASE, REL_NS, Source};
 
 const TCPR_ORDER: &[&str] = &[
     "cnfStyle",
@@ -63,40 +64,56 @@ const PIC_NS: &str = "http://schemas.openxmlformats.org/drawingml/2006/picture";
 
 pub(crate) struct Writer<'a> {
     file: &'a DocxFile,
+    /// The part being written, as it was read.
+    source: &'a Source,
+    /// What the part holds: the body, or a header or footer.
+    story: Container,
     doc: &'a Doc,
     package: &'a mut Package,
     w: W,
     rels: Vec<Relationship>,
     /// Prefix bound to the relationships namespace on the root, if any.
     r: Option<String>,
-    next_drawing: u64,
+    pub next_drawing: u64,
     media_rels: HashMap<String, String>,
+    /// Header and footer references to change.
+    pub refs: Refs,
 }
 
 impl<'a> Writer<'a> {
-    pub fn new(file: &'a DocxFile, doc: &'a Doc, package: &'a mut Package) -> Result<Self, Error> {
-        let rels = package.relationships(Some(&file.main_part))?;
-        let root = xml::root(&file.xml, &file.main_part)?;
-        let r = xml::prefix_for(root.tag(&file.xml), REL_NS).filter(|p| !p.is_empty());
+    pub fn new(
+        file: &'a DocxFile,
+        source: &'a Source,
+        story: Container,
+        doc: &'a Doc,
+        package: &'a mut Package,
+    ) -> Result<Self, Error> {
+        let rels = package.relationships(Some(&source.part))?;
         Ok(Writer {
-            w: file.w.clone(),
+            w: source.w.clone(),
+            r: source.r.clone(),
             file,
+            source,
+            story,
             doc,
             package,
             rels,
-            r,
-            next_drawing: max_drawing_id(&file.xml) + 1,
+            next_drawing: 1,
             media_rels: HashMap::new(),
+            refs: Refs::new(),
         })
     }
 
     fn x(&self) -> &'a str {
-        &self.file.xml
+        &self.source.xml
     }
 
     /// Whether a block and everything in it is as read.
     fn unchanged(&self, id: BlockId) -> bool {
-        let Some(o) = self.file.origins.blocks.get(&id) else {
+        if self.refs.contains_key(&Section::EndedBy(id)) {
+            return false;
+        }
+        let Some(o) = self.source.origins.blocks.get(&id) else {
             return false;
         };
         match (self.doc.block(id), &o.snapshot) {
@@ -114,19 +131,31 @@ impl<'a> Writer<'a> {
         }
     }
 
-    pub fn body_unchanged(&self) -> bool {
-        let orig = self.file.origins.containers.get(&Container::Body);
-        orig.map_or(&[][..], Vec::as_slice) == self.doc.body()
-            && self.doc.page == self.file.page
-            && self.doc.body().iter().all(|id| self.unchanged(*id))
+    pub fn unchanged_part(&self) -> bool {
+        let orig = self.source.origins.containers.get(&self.story);
+        let now = self.doc.children(self.story).unwrap_or_default();
+        orig.map_or(&[][..], Vec::as_slice) == now
+            && self.refs.is_empty()
+            && (self.story != Container::Body || !self.page_changed())
+            && now.iter().all(|id| self.unchanged(*id))
     }
 
-    /// The new text of the main part.
-    pub fn document(&mut self) -> Result<String, Error> {
+    /// Whether the last section's properties differ; the switch for even
+    /// pages is not one of them.
+    fn page_changed(&self) -> bool {
+        let was = PageSetup {
+            even_and_odd: self.doc.page.even_and_odd,
+            ..self.file.page
+        };
+        self.doc.page != was
+    }
+
+    /// The new text of the part.
+    pub fn text(&mut self) -> Result<String, Error> {
         let x = self.x();
-        let f = self.file;
+        let content = self.source.content.clone();
         let mut out = String::with_capacity(x.len() + 1024);
-        let open = &x[..f.body.start];
+        let open = &x[..content.start];
         let empty_body = open.ends_with("/>");
         match open.strip_suffix("/>") {
             Some(o) => {
@@ -135,37 +164,142 @@ impl<'a> Writer<'a> {
             }
             None => out.push_str(open),
         }
-        let trailing = &x[f.trailing.clone()];
-        let body: Vec<BlockId> = self.doc.body().to_vec();
-        self.container(Container::Body, &body, trailing, &mut out)?;
-        let page_changed = self.doc.page != f.page;
-        match &f.sect_pr {
-            Some(r) => {
-                let sect = &x[r.clone()];
-                if page_changed {
-                    out.push_str(&self.sect_pr(Some(sect))?);
-                } else {
-                    out.push_str(sect);
-                }
-                out.push_str(&x[r.end..f.tail.end]);
+        let trailing = &x[self.source.trailing.clone()];
+        let blocks = self.doc.children(self.story).unwrap_or_default();
+        self.container(self.story, blocks, trailing, &mut out)?;
+        let mut end = content.end;
+        if self.story == Container::Body {
+            let f = self.file;
+            let changed = self.page_changed() || self.refs.contains_key(&Section::Last);
+            let sect = f.sect_pr.as_ref().map(|r| &x[r.clone()]);
+            if changed {
+                out.push_str(&self.section(Section::Last, sect, &self.doc.page)?);
+            } else {
+                out.push_str(sect.unwrap_or(""));
             }
-            None => {
-                if page_changed {
-                    out.push_str(&self.sect_pr(None)?);
-                }
-                out.push_str(&x[f.tail.clone()]);
-            }
+            let after = f.sect_pr.as_ref().map_or(f.tail.start, |r| r.end);
+            out.push_str(&x[after..f.tail.end]);
+            end = f.tail.end;
+        } else {
+            self.end_with_paragraph(blocks, &mut out);
         }
         if empty_body {
-            out.push_str(&format!("</{}>", self.w.q("body")));
+            let tag = &open[open.rfind('<').unwrap_or(0)..];
+            out.push_str(&format!("</{}>", xml::tag_name(tag)));
         }
-        out.push_str(&x[f.tail.end..]);
-        Ok(out)
+        out.push_str(&x[end..]);
+        self.with_namespaces(out)
     }
 
-    fn sect_pr(&self, base: Option<&str>) -> Result<String, Error> {
+    /// Declares on the root the namespaces that markup copied from another
+    /// part uses and this part does not know.
+    fn with_namespaces(&self, text: String) -> Result<String, Error> {
+        let tag = self.source.root_tag();
+        let has = xml::tag_attrs(tag, &self.source.part)?;
+        let mut add: Vec<(String, Option<String>)> = Vec::new();
+        for s in self.file.sources() {
+            for (k, v) in xml::tag_attrs(s.root_tag(), &s.part)? {
+                let Some(p) = k.strip_prefix("xmlns:") else {
+                    continue;
+                };
+                if !has.iter().any(|(h, _)| *h == k)
+                    && !add.iter().any(|(a, _)| *a == k)
+                    && (text.contains(&format!("<{p}:")) || text.contains(&format!(" {p}:")))
+                {
+                    add.push((k, Some(v)));
+                }
+            }
+        }
+        if add.is_empty() {
+            return Ok(text);
+        }
+        let new = xml::set_attrs(tag, &add, &self.source.part)?;
+        // The root's tag is where it was, unless it was an empty element.
+        let root = self.source.root.clone();
+        let end = if tag.ends_with("/>") {
+            xml::root(&text, &self.source.part)?.tag_end
+        } else {
+            root.end
+        };
+        Ok(xml::splice(
+            &text,
+            vec![(root.start..end, xml::open_tag(&new))],
+        ))
+    }
+
+    /// Word wants every cell, header and footer to end with a paragraph.
+    fn end_with_paragraph(&self, blocks: &[BlockId], out: &mut String) {
+        let last = blocks.last().and_then(|b| self.doc.block(*b));
+        if matches!(last, None | Some(Block::Table(_))) {
+            out.push_str(&format!("<{}/>", self.w.q("p")));
+        }
+    }
+
+    /// The `w:sectPr` of a section: `base` with the page setup and the
+    /// header and footer references brought up to date.
+    fn section(
+        &self,
+        section: Section,
+        base: Option<&str>,
+        page: &PageSetup,
+    ) -> Result<String, Error> {
         let w = &self.w;
-        let p = &self.doc.page;
+        let sect = self.sect_pr(base, page)?;
+        let Some(changes) = self.refs.get(&section) else {
+            return Ok(sect);
+        };
+        let have = references(&sect, w)?;
+        let mut edits = Vec::new();
+        let mut new = String::new();
+        for (kind, pages, id) in changes {
+            let mut id = id.as_deref();
+            for r in have.iter().filter(|r| r.kind == *kind && r.pages == *pages) {
+                let text = match id.take() {
+                    Some(id) => {
+                        let attr = (r.id.0.clone(), Some(id.to_string()));
+                        xml::set_attrs(r.node.tag(&sect), &[attr], "sectPr")?
+                    }
+                    None => String::new(),
+                };
+                let end = if text.is_empty() {
+                    r.node.end
+                } else {
+                    r.node.tag_end
+                };
+                edits.push((r.node.start..end, text));
+            }
+            if let Some(id) = id {
+                let name = match kind {
+                    HeaderKind::Header => "headerReference",
+                    HeaderKind::Footer => "footerReference",
+                };
+                let pages = match pages {
+                    HeaderPages::Default => "default",
+                    HeaderPages::First => "first",
+                    HeaderPages::Even => "even",
+                };
+                let (r, decl) = self.r_attr();
+                new.push_str(&format!(
+                    "<{} {}=\"{pages}\"{decl} {r}:id=\"{}\"/>",
+                    w.q(name),
+                    w.q("type"),
+                    xml::escape_attr(id)
+                ));
+            }
+        }
+        let root = xml::root(&sect, "sectPr")?;
+        if root.empty {
+            let tag = root.tag(&sect);
+            let name = xml::tag_name(tag);
+            return Ok(format!("{}{new}</{name}>", xml::open_tag(tag)));
+        }
+        edits.push((root.tag_end..root.tag_end, new));
+        edits.sort_by_key(|(r, _)| (r.start, r.end));
+        Ok(xml::splice(&sect, edits))
+    }
+
+    fn sect_pr(&self, base: Option<&str>, p: &PageSetup) -> Result<String, Error> {
+        let w = &self.w;
         let was = match base {
             Some(b) => read_page(b, w, "sectPr")?,
             None => PageSetup::a4(),
@@ -199,12 +333,22 @@ impl<'a> Writer<'a> {
         if !margins.is_empty() {
             edits.push(("pgMar", Edit::Attrs(margins, false)));
         }
+        if p.first_page != was.first_page {
+            let edit = if p.first_page {
+                Edit::Element(format!("<{}/>", w.q("titlePg")))
+            } else {
+                Edit::Remove
+            };
+            edits.push(("titlePg", edit));
+        }
         props::patch(base, &w.q("sectPr"), w, SECT_ORDER, edits, "sectPr")
     }
 
     /// Writes the blocks of a container. Markup that stood in front of a
     /// deleted block goes in front of the next surviving block, or at the
-    /// end, so bookmarks and comment anchors are never lost.
+    /// end, so bookmarks and comment anchors are never lost. The tags of a
+    /// content control that was read through are left out when a block it
+    /// came with is gone or the order changed, since they might not match.
     fn container(
         &mut self,
         c: Container,
@@ -213,16 +357,40 @@ impl<'a> Writer<'a> {
         out: &mut String,
     ) -> Result<(), Error> {
         let x = self.x();
-        let origins = &self.file.origins;
+        let origins = &self.source.origins;
         let present: HashSet<BlockId> = ids.iter().copied().collect();
+        let cut = !origins.wrappers.is_empty()
+            && c == self.story
+            && origins.containers.get(&c).is_some_and(|orig| {
+                let kept = ids.iter().filter(|id| origins.blocks.contains_key(id));
+                !kept.eq(orig.iter())
+            });
+        let markup = |r: std::ops::Range<usize>| -> String {
+            let mut s = String::new();
+            let mut at = r.start;
+            if cut {
+                let mut tags: Vec<_> = origins
+                    .wrappers
+                    .iter()
+                    .filter(|t| r.start <= t.start && t.end <= r.end)
+                    .collect();
+                tags.sort_by_key(|t| t.start);
+                for t in tags {
+                    s.push_str(&x[at..t.start.max(at)]);
+                    at = t.end.max(at);
+                }
+            }
+            s.push_str(&x[at..r.end]);
+            s
+        };
         let mut before: HashMap<BlockId, String> = HashMap::new();
         let mut at_end = String::new();
         if let Some(orig) = origins.containers.get(&c) {
             for (k, id) in orig.iter().enumerate() {
-                if self.doc.block(*id).is_some() {
+                if self.doc.story(*id) == Some(self.story) {
                     continue;
                 }
-                let lead = &x[origins.blocks[id].leading.clone()];
+                let lead = &markup(origins.blocks[id].leading.clone());
                 if lead.trim().is_empty() {
                     continue;
                 }
@@ -238,7 +406,7 @@ impl<'a> Writer<'a> {
             }
             let o = origins.blocks.get(id);
             if let Some(o) = o {
-                out.push_str(&x[o.leading.clone()]);
+                out.push_str(&markup(o.leading.clone()));
             }
             match o {
                 Some(o) if self.unchanged(*id) => out.push_str(&x[o.range.clone()]),
@@ -246,7 +414,11 @@ impl<'a> Writer<'a> {
             }
         }
         out.push_str(&at_end);
-        out.push_str(trailing);
+        if cut {
+            out.push_str(&markup(self.source.trailing.clone()));
+        } else {
+            out.push_str(trailing);
+        }
         Ok(())
     }
 
@@ -256,7 +428,7 @@ impl<'a> Writer<'a> {
             Some(Block::Paragraph(p)) => self.paragraph(id, p, out),
             Some(Block::Table(t)) => self.table(t, out),
             Some(Block::Opaque(o)) => {
-                out.push_str(&o.raw);
+                out.push_str(&self.kept(&o.raw)?);
                 Ok(())
             }
             None => Ok(()),
@@ -266,7 +438,7 @@ impl<'a> Writer<'a> {
     fn paragraph(&mut self, id: BlockId, p: &Paragraph, out: &mut String) -> Result<(), Error> {
         let w = self.w.clone();
         let o = self
-            .file
+            .source
             .origins
             .blocks
             .get(&id)
@@ -275,8 +447,16 @@ impl<'a> Writer<'a> {
             Some(o) => out.push_str(&o.start_tag),
             None => out.push_str(&format!("<{}>", w.q("p"))),
         }
-        let extra = o.map_or(&[][..], |o| o.extra.as_slice());
-        out.push_str(&props::write_ppr(&p.format, &w, extra)?);
+        let mut extra = o.map_or(Vec::new(), |o| o.extra.clone());
+        let section = Section::EndedBy(id);
+        if self.doc.parent(id) == Some(Container::Body)
+            && let Some(page) = self.doc.section_page(section)
+        {
+            let sect = self.section(section, o.and_then(|o| o.section()), page)?;
+            extra.retain(|(k, _)| k != "sectPr");
+            extra.push(("sectPr".into(), sect));
+        }
+        out.push_str(&props::write_ppr(&p.format, &w, &extra)?);
         self.runs(&p.text, out)?;
         out.push_str(&format!("</{}>", w.q("p")));
         Ok(())
@@ -302,7 +482,12 @@ impl<'a> Writer<'a> {
             for (k, piece) in s.split(OBJECT).enumerate() {
                 if k > 0 {
                     match text.objects.get(object) {
-                        Some(Inline::Opaque(o)) => out.push_str(&o.raw),
+                        Some(Inline::Opaque(o)) => match o.page_field() {
+                            Some(field) => {
+                                out.push_str(&self.page_field(field, o, &span.format)?);
+                            }
+                            None => out.push_str(&self.kept(&o.raw)?),
+                        },
                         Some(Inline::Image(i)) => self.image(i, &span.format, out)?,
                         None => {}
                     }
@@ -317,6 +502,138 @@ impl<'a> Writer<'a> {
             out.push_str(&format!("</{}>", self.w.q("hyperlink")));
         }
         Ok(())
+    }
+
+    /// A PAGE or NUMPAGES field: its own markup, in the format it has now,
+    /// or a new complex field.
+    fn page_field(&self, field: PageField, o: &Opaque, f: &CharFormat) -> Result<String, Error> {
+        let w = &self.w;
+        let raw = &*o.raw;
+        let rpr = props::write_rpr(f, w, self.doc)?;
+        if raw.is_empty() {
+            let code = match field {
+                PageField::Page => "PAGE",
+                PageField::PageCount => "NUMPAGES",
+            };
+            let shown = if o.text.is_empty() { "1" } else { &o.text };
+            let mark =
+                |kind: &str| format!("<{} {}=\"{kind}\"/>", w.q("fldChar"), w.q("fldCharType"));
+            let (i, t) = (w.q("instrText"), w.q("t"));
+            let run = props::run_tag(f, w);
+            let parts = [
+                mark("begin"),
+                format!("<{i} xml:space=\"preserve\"> {code} </{i}>"),
+                mark("separate"),
+                format!("<{t}>{}</{t}>", xml::escape_text(shown)),
+                mark("end"),
+            ];
+            return Ok(parts
+                .iter()
+                .map(|p| format!("{run}{rpr}{p}</{}>", w.q("r")))
+                .collect());
+        }
+        let Ok(tree) = xml::Tree::parse(raw, 0..raw.len(), "field") else {
+            return Ok(raw.to_string());
+        };
+        let runs: Vec<usize> = (0..tree.nodes.len())
+            .filter(|i| tree.nodes[*i].is(w.p(), "r"))
+            .collect();
+        if runs.is_empty() {
+            return Ok(raw.to_string());
+        }
+        let old = tree.child(field_format_run(&tree, &runs, w), w.p(), "rPr");
+        let was = match old {
+            Some(r) => props::read_rpr(tree.nodes[r].text(raw), w, "field")?,
+            None => CharFormat::default(),
+        };
+        let now = CharFormat {
+            link: None,
+            origin: None,
+            ..f.clone()
+        };
+        if was == now {
+            return Ok(raw.to_string());
+        }
+        let edits = runs
+            .iter()
+            .map(|i| {
+                let at = tree.nodes[*i].tag_end;
+                let range = tree
+                    .child(*i, w.p(), "rPr")
+                    .map_or(at..at, |r| tree.nodes[r].range());
+                (range, rpr.clone())
+            })
+            .collect();
+        Ok(xml::splice(raw, edits))
+    }
+
+    /// Markup kept from the file. If it came from another part, the
+    /// relationships it uses are added to this one.
+    fn kept(&mut self, raw: &str) -> Result<String, Error> {
+        let file = self.file;
+        let pattern = |s: &Source| s.r.as_ref().map(|r| format!(" {r}:"));
+        let linked = |s: &Source| pattern(s).is_some_and(|p| raw.contains(&p));
+        if !file.sources().any(linked) || holds_markup(self.source, raw) {
+            return Ok(raw.to_string());
+        }
+        for from in file.sources() {
+            let Some(pattern) = pattern(from) else {
+                continue;
+            };
+            if !raw.contains(&pattern) || !holds_markup(from, raw) {
+                continue;
+            }
+            let rels = self.package.relationships(Some(&from.part))?;
+            let mut out = String::new();
+            let mut rest = raw;
+            while let Some(i) = rest.find(&pattern) {
+                let (before, attr) = rest.split_at(i + pattern.len());
+                out.push_str(before);
+                rest = attr;
+                let name = attr
+                    .find(|c: char| !c.is_ascii_alphanumeric())
+                    .unwrap_or(attr.len());
+                let Some(value) = attr[name..].strip_prefix("=\"") else {
+                    continue;
+                };
+                let Some((id, after)) = value.split_once('"') else {
+                    continue;
+                };
+                if let Some(rel) = rels.iter().find(|r| r.id == id) {
+                    let new = self.copy_rel(from, rel)?;
+                    out.push_str(&format!("{}=\"{new}\"", &attr[..name]));
+                    rest = &rest[rest.len() - after.len()..];
+                }
+            }
+            out.push_str(rest);
+            return Ok(out);
+        }
+        Ok(raw.to_string())
+    }
+
+    /// The id under which this part has a relationship of another part.
+    fn copy_rel(&mut self, from: &Source, rel: &Relationship) -> Result<String, Error> {
+        let target = if rel.external {
+            rel.target.clone()
+        } else {
+            resolve_target(Some(&from.part), &rel.target)?
+        };
+        let same = self.rels.iter().find(|r| {
+            r.external == rel.external && r.rel_type == rel.rel_type && r.target == target
+        });
+        if let Some(r) = same {
+            return Ok(r.id.clone());
+        }
+        let part = Some(self.source.part.as_str());
+        let id = self.package.unused_relationship_id(part)?;
+        let new = Relationship {
+            id: id.clone(),
+            target,
+            ..rel.clone()
+        };
+        self.package.add_relationship(part, new.clone())?;
+        self.rels.push(new);
+        Ok(id)
     }
 
     fn text_run(&self, s: &str, f: &CharFormat, out: &mut String) -> Result<(), Error> {
@@ -386,7 +703,7 @@ impl<'a> Writer<'a> {
     }
 
     fn add_rel(&mut self, rel_type: &str, target: &str, external: bool) -> Result<String, Error> {
-        let part = self.file.main_part.clone();
+        let part = self.source.part.clone();
         let id = self.package.unused_relationship_id(Some(&part))?;
         let rel = Relationship {
             id: id.clone(),
@@ -413,7 +730,7 @@ impl<'a> Writer<'a> {
     /// The part an image relationship id points at.
     fn rel_part(&self, id: &str) -> Option<String> {
         let r = self.rels.iter().find(|r| r.id == id && !r.external)?;
-        resolve_target(Some(&self.file.main_part), &r.target).ok()
+        resolve_target(Some(&self.source.part), &r.target).ok()
     }
 
     /// The relationship id for a picture, adding the part when needed.
@@ -430,7 +747,7 @@ impl<'a> Writer<'a> {
             key.to_string()
         } else {
             let ext = extension(&media.content_type);
-            let dir = self.file.main_part.rsplit_once('/').map_or("", |(d, _)| d);
+            let dir = self.source.part.rsplit_once('/').map_or("", |(d, _)| d);
             let name = (1..)
                 .map(|n| format!("{dir}/media/image{n}.{ext}"))
                 .find(|n| self.package.part(n).is_none())
@@ -442,7 +759,7 @@ impl<'a> Writer<'a> {
         let existing = self.rels.iter().find(|r| {
             !r.external
                 && r.rel_type.ends_with("/image")
-                && resolve_target(Some(&self.file.main_part), &r.target)
+                && resolve_target(Some(&self.source.part), &r.target)
                     .ok()
                     .as_deref()
                     == Some(part.as_str())
@@ -450,7 +767,7 @@ impl<'a> Writer<'a> {
         let id = match existing {
             Some(r) => r.id.clone(),
             None => {
-                let dir = self.file.main_part.rsplit_once('/').map_or("", |(d, _)| d);
+                let dir = self.source.part.rsplit_once('/').map_or("", |(d, _)| d);
                 let target = part
                     .strip_prefix(dir)
                     .and_then(|t| t.strip_prefix('/'))
@@ -707,24 +1024,33 @@ impl<'a> Writer<'a> {
             out.push_str(&tcpr);
         }
         let trailing = self
-            .file
+            .source
             .origins
             .cell_trailing
             .get(&cell.id)
             .map_or("", |r| &self.x()[r.clone()]);
         self.container(Container::Cell(cell.id), &cell.blocks, trailing, out)?;
-        // Word wants every cell to end with a paragraph.
-        let last = cell.blocks.last().and_then(|b| self.doc.block(*b));
-        if matches!(last, None | Some(Block::Table(_))) {
-            out.push_str(&format!("<{}/>", w.q("p")));
-        }
+        self.end_with_paragraph(&cell.blocks, out);
         out.push_str(&format!("</{}>", w.q("tc")));
         Ok(())
     }
 }
 
+/// Whether `raw` was read from this part as an opaque block or object.
+fn holds_markup(source: &Source, raw: &str) -> bool {
+    source.origins.blocks.values().any(|o| match &o.snapshot {
+        Block::Opaque(o) => &*o.raw == raw,
+        Block::Paragraph(p) => p
+            .text
+            .objects
+            .iter()
+            .any(|i| matches!(i, Inline::Opaque(o) if &*o.raw == raw)),
+        Block::Table(_) => false,
+    })
+}
+
 /// The highest `wp:docPr` id in a document, so new pictures get unique ids.
-fn max_drawing_id(xml: &str) -> u64 {
+pub(crate) fn max_drawing_id(xml: &str) -> u64 {
     let mut max = 0;
     for (i, _) in xml.match_indices("docPr ") {
         let rest = &xml[i..];

@@ -6,3 +6,4 @@
 # everyone who runs the test benefits from these saved cases.
 cc df16538598370e1d074378ac2c1453df79517d3c4d355c59c5cd9b06c0fd1a8d # shrinks to edits = [(2, 0, 2, true)], restyle = false
 cc 98c9f77b985e0f203451cbc5b8d83eb047ec764e43b984d6ce02b2ecaac2357c # shrinks to edits = [(2, 11, 2, true)], restyle = false
+cc fed423621617127600c9ffab1251fc08fa33b53d0cfc910005b90661b54eedcd # shrinks to edits = [(3, 27, 2, false)], restyle = false

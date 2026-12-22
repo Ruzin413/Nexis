@@ -61,13 +61,15 @@ pub enum DocOp {
     Join {
         first: BlockId,
     },
-    /// Inserts blocks into `parent` after `after`, or first.
+    /// Inserts blocks into `parent` after `after`, or first. Inserting into
+    /// a header or footer that does not exist creates it.
     InsertBlocks {
         parent: Container,
         after: Option<BlockId>,
         blocks: Fragment,
     },
-    /// Removes `count` neighbouring blocks starting with `first`.
+    /// Removes `count` neighbouring blocks starting with `first`. A header
+    /// or footer that loses its last block is removed.
     DeleteBlocks {
         first: BlockId,
         count: usize,
@@ -149,6 +151,34 @@ impl DocOp {
                 blocks: vec![(id, Block::Paragraph(paragraph))],
             },
         }
+    }
+}
+
+impl Doc {
+    /// Operations that give a section this header or footer in place of the
+    /// one it has. Apply them as one transaction.
+    pub fn set_header(&self, place: HeaderPlace, blocks: Fragment) -> Vec<DocOp> {
+        let mut ops = self.remove_header(place);
+        ops.push(DocOp::InsertBlocks {
+            parent: Container::Header(place),
+            after: None,
+            blocks,
+        });
+        ops
+    }
+
+    /// Operations that remove a header or footer; the section then uses that
+    /// of the section before it. None if there is nothing to remove.
+    pub fn remove_header(&self, place: HeaderPlace) -> Vec<DocOp> {
+        let blocks = self.children(Container::Header(place)).unwrap_or_default();
+        blocks
+            .first()
+            .map(|first| DocOp::DeleteBlocks {
+                first: *first,
+                count: blocks.len(),
+            })
+            .into_iter()
+            .collect()
     }
 }
 
@@ -542,10 +572,8 @@ impl Doc {
 
     /// Index after which to insert: 0 for `None`, else after `after`.
     fn insert_index(&self, parent: Container, after: Option<BlockId>) -> Result<usize, DocError> {
-        let children = self.children(parent).ok_or(match parent {
-            Container::Cell(c) => DocError::NoCell(c),
-            Container::Body => DocError::BadFragment("no body"),
-        })?;
+        self.check_container(parent)?;
+        let children = self.children(parent).unwrap_or_default();
         match after {
             None => Ok(0),
             Some(a) => children
@@ -599,6 +627,7 @@ impl Doc {
         let children = self.children_mut(parent).expect("checked above");
         let after = range.start.checked_sub(1).map(|i| children[i]);
         let top: Vec<BlockId> = children.drain(range).collect();
+        self.drop_empty_header(parent);
         let mut blocks = Vec::new();
         for id in &top {
             self.detach(*id, &mut blocks);
@@ -644,6 +673,7 @@ impl Doc {
         for id in &moved {
             self.nodes.get_mut(id).expect("moved blocks exist").parent = to;
         }
+        self.drop_empty_header(from);
         Ok(DocOp::MoveBlocks {
             first,
             count,
@@ -818,7 +848,8 @@ impl Doc {
     }
 
     /// Operations that set character properties on the text between two
-    /// positions, in reading order across paragraphs and tables.
+    /// positions, in reading order across paragraphs and tables. Both must
+    /// be in the body, or in the same header or footer.
     pub fn format_range(
         &self,
         start: Pos,
@@ -858,15 +889,18 @@ impl Doc {
     ) -> Result<Vec<DocOp>, DocError> {
         self.check_pos(start)?;
         self.check_pos(end)?;
+        let story = self
+            .story(start.block)
+            .ok_or(DocError::NoBlock(start.block))?;
         let order: Vec<BlockId> = self
-            .blocks_in_order()
+            .blocks_within(story)
             .into_iter()
             .filter(|b| self.paragraph(*b).is_some())
             .collect();
         let a = order.iter().position(|b| *b == start.block);
         let b = order.iter().position(|b| *b == end.block);
         let (Some(a), Some(b)) = (a, b) else {
-            return Err(DocError::NoBlock(start.block));
+            return Err(DocError::NotInContainer(end.block));
         };
         let (a, b, start, end) = if (a, start.offset) <= (b, end.offset) {
             (a, b, start, end)
