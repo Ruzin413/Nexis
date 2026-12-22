@@ -13,7 +13,15 @@ fn mark(kind: &str) -> String {
 fn field(code: &str, result: &str) -> String {
     let code = format!(r#"<w:r><w:instrText xml:space="preserve"> {code} </w:instrText></w:r>"#);
     let result = format!("<w:r><w:t>{result}</w:t></w:r>");
-    [&mark("begin"), &code, &mark("separate"), &result, &mark("end")].map(|s| s.as_str()).concat()
+    [
+        &mark("begin"),
+        &code,
+        &mark("separate"),
+        &result,
+        &mark("end"),
+    ]
+    .map(|s| s.as_str())
+    .concat()
 }
 
 fn heading(level: u8, id: u8, text: &str) -> String {
@@ -68,7 +76,11 @@ fn shown(doc: &Doc) -> Vec<String> {
 }
 
 /// Text, bookmarks and fields.
-type State = (Vec<String>, Vec<(String, usize, usize)>, Vec<(String, usize, usize)>);
+type State = (
+    Vec<String>,
+    Vec<(String, usize, usize)>,
+    Vec<(String, usize, usize)>,
+);
 
 fn state(doc: &Doc) -> State {
     let order = paragraphs(doc);
@@ -101,7 +113,11 @@ fn reads_a_table_of_contents_and_references() {
     assert_eq!(whole.start.block, find(&doc, "one"));
     assert_eq!(whole.end.block, find(&doc, "दोस्रो"));
     assert_eq!(whole.end.offset, 0, "in front of the paragraph after it");
-    let codes: Vec<_> = doc.fields().into_iter().map(|f| (f.code, f.simple)).collect();
+    let codes: Vec<_> = doc
+        .fields()
+        .into_iter()
+        .map(|f| (f.code, f.simple))
+        .collect();
     let code = |c: &str, simple| (c.to_string(), simple);
     assert_eq!(
         codes,
@@ -115,7 +131,10 @@ fn reads_a_table_of_contents_and_references() {
     );
     let first = doc.paragraph(find(&doc, "First")).unwrap();
     let tab = first.format.tabs.as_deref().unwrap()[0];
-    assert_eq!((tab.pos, tab.align, tab.leader), (9016, TabAlign::Right, TabLeader::Dot));
+    assert_eq!(
+        (tab.pos, tab.align, tab.leader),
+        (9016, TabAlign::Right, TabLeader::Dot)
+    );
 
     // The caption is Figure 1 now; the table of contents is as it should be.
     let ops = doc.update_fields(&|_| None);
@@ -139,7 +158,11 @@ fn an_updated_table_of_contents_stays_in_its_control() {
     assert_ne!(h, toc_line);
     let end = doc.paragraph(h).unwrap().text.len();
     let new = doc.new_block_id();
-    let ops = vec![DocOp::Split { at: Pos::new(h, end - "रो".len()), new_id: new, format: None }];
+    let ops = vec![DocOp::Split {
+        at: Pos::new(h, end - "रो".len()),
+        new_id: new,
+        format: None,
+    }];
     run(&mut doc, ops);
     let ops = doc.update_fields(&|p| Some(if p.block == new { "12" } else { "3" }.into()));
     run(&mut doc, ops);
@@ -150,7 +173,10 @@ fn an_updated_table_of_contents_stays_in_its_control() {
     let xml = saves(&file, &doc);
     let control = &xml[xml.find(TOC_START).unwrap()..xml.find("</w:sdtContent>").unwrap()];
     assert_eq!(control.matches("PAGEREF").count(), 3);
-    assert_eq!(control.matches("<w:p>").count() + control.matches("<w:p ").count(), 5);
+    assert_eq!(
+        control.matches("<w:p>").count() + control.matches("<w:p ").count(),
+        5
+    );
 
     // Without the blocks in it the control goes.
     let first = doc.body()[0];
@@ -159,7 +185,12 @@ fn an_updated_table_of_contents_stays_in_its_control() {
     // Blocks that moved out of it take it apart.
     let (mut doc, file) = open(&sample()).unwrap();
     let (first, last) = (doc.body()[0], *doc.body().last().unwrap());
-    let op = DocOp::MoveBlocks { first, count: 1, parent: Container::Body, after: Some(last) };
+    let op = DocOp::MoveBlocks {
+        first,
+        count: 1,
+        parent: Container::Body,
+        after: Some(last),
+    };
     run(&mut doc, vec![op]);
     assert!(!saves(&file, &doc).contains("sdt"));
 }
@@ -169,13 +200,25 @@ fn markers_between_blocks_are_written_once() {
     let (mut doc, file) = open(&sample()).unwrap();
     let whole = |xml: &str| {
         let count = |s: &str| xml.matches(s).count();
-        (count(r#"w:name="whole""#), count(r#"<w:bookmarkEnd w:id="8"/>"#))
+        (
+            count(r#"w:name="whole""#),
+            count(r#"<w:bookmarkEnd w:id="8"/>"#),
+        )
     };
     // The paragraph with the start goes: the marker stays.
     let one = find(&doc, "one");
     let before = doc.clone();
-    run(&mut doc, vec![DocOp::DeleteBlocks { first: one, count: 1 }]);
-    assert_eq!(whole(&part_text(&file.save(&doc).unwrap(), "/word/document.xml")), (1, 1));
+    run(
+        &mut doc,
+        vec![DocOp::DeleteBlocks {
+            first: one,
+            count: 1,
+        }],
+    );
+    assert_eq!(
+        whole(&part_text(&file.save(&doc).unwrap(), "/word/document.xml")),
+        (1, 1)
+    );
     // It is joined with another: the marker is in there.
     let mut doc = before.clone();
     let h = doc.headings()[0].block;
@@ -207,7 +250,10 @@ fn made() -> Doc {
         };
         let id = doc.new_block_id();
         let p = Paragraph::new(text, format);
-        run(&mut doc, vec![DocOp::insert_paragraph(Container::Body, Some(after), id, p)]);
+        run(
+            &mut doc,
+            vec![DocOp::insert_paragraph(Container::Body, Some(after), id, p)],
+        );
         ids.push(id);
         after = id;
     }
@@ -231,9 +277,14 @@ fn made() -> Doc {
     for (target, shows) in refs {
         let end = doc.paragraph(ids[1]).unwrap().text.len();
         let at = Pos::new(ids[1], end);
-        run(&mut doc, vec![DocOp::insert_text(at, " / ", CharFormat::default())]);
+        run(
+            &mut doc,
+            vec![DocOp::insert_text(at, " / ", CharFormat::default())],
+        );
         let at = Pos::new(ids[1], end + 3);
-        let ops = doc.insert_cross_reference(at, &target, shows, &none).unwrap();
+        let ops = doc
+            .insert_cross_reference(at, &target, shows, &none)
+            .unwrap();
         run(&mut doc, ops);
     }
     let len = doc.paragraph(ids[3]).unwrap().text.len();
@@ -241,7 +292,9 @@ fn made() -> Doc {
     let ops = doc.insert_bookmark("मेरो_नाम", a, b).unwrap();
     run(&mut doc, ops);
     for code in [Doc::figures_code("Figure"), Doc::toc_code(1..=3)] {
-        let (_, ops) = doc.insert_toc(Some(first), Some("Contents"), &code, &none).unwrap();
+        let (_, ops) = doc
+            .insert_toc(Some(first), Some("Contents"), &code, &none)
+            .unwrap();
         run(&mut doc, ops);
     }
     doc
@@ -266,7 +319,10 @@ fn a_new_document_with_fields_reads_back() {
             "",
         ]
     );
-    assert!(shown(&doc).contains(&"The figure is  / Figure 2 / चित्र २ / Details & \"more\" / 1".to_string()));
+    assert!(
+        shown(&doc)
+            .contains(&"The figure is  / Figure 2 / चित्र २ / Details & \"more\" / 1".to_string())
+    );
     let line = again.paragraph(again.body()[3]).unwrap();
     let f = again.resolve_para(&line.format);
     assert_eq!(f.tabs.as_deref().unwrap().len(), 1);
@@ -279,7 +335,14 @@ pub(super) fn write_samples(dir: &std::path::Path) {
     let (mut doc, file) = open(&sample()).unwrap();
     let h = doc.headings()[1].block;
     let new = doc.new_block_id();
-    run(&mut doc, vec![DocOp::Split { at: Pos::new(h, 3), new_id: new, format: None }]);
+    run(
+        &mut doc,
+        vec![DocOp::Split {
+            at: Pos::new(h, 3),
+            new_id: new,
+            format: None,
+        }],
+    );
     let ops = doc.update_fields(&|_| Some("1".into()));
     run(&mut doc, ops);
     write("refs-edited.docx", file.save(&doc).unwrap());

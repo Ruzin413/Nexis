@@ -11,7 +11,8 @@ use ed_opc::{Package, Relationship, resolve_target};
 use crate::headers::{Refs, references};
 use crate::props::{self, Edit, W};
 use crate::read::{
-    OrigBlock, Wrapper, field_format_run, id_of, read_grid, read_page, read_tcpr, section_start_name,
+    OrigBlock, Wrapper, field_format_run, id_of, read_grid, read_page, read_tcpr,
+    section_start_name,
 };
 use crate::xml;
 use crate::{DocxFile, Error, REL_BASE, REL_NS, Source};

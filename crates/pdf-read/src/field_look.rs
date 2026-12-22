@@ -166,7 +166,11 @@ fn parse_wanted(text: &[u8]) -> Wanted {
                     (b"Tf", [.., Object::Name(name), size]) => {
                         wanted.font = String::from_utf8_lossy(name).into_owned();
                         let size = size.as_number().unwrap_or(0.0).abs();
-                        wanted.size = if size.is_finite() { size.min(1000.0) } else { 0.0 };
+                        wanted.size = if size.is_finite() {
+                            size.min(1000.0)
+                        } else {
+                            0.0
+                        };
                     }
                     (b"g" | b"rg" | b"k", values) => {
                         let values: Vec<f64> =

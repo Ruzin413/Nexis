@@ -5,8 +5,8 @@ mod support;
 use std::sync::Arc;
 
 use ed_pdf_read::{
-    AnnotationKind, Dict, Document, Error, Field, FieldKind, Limits, Mark, Object, PageView, Picture, Rect,
-    Renderer, ShapedLine, Style,
+    AnnotationKind, Dict, Document, Error, Field, FieldKind, Limits, Mark, Object, PageView,
+    Picture, Rect, Renderer, ShapedLine, Style,
 };
 use ed_render::{PathCmd, Point};
 use proptest::prelude::*;
@@ -31,7 +31,9 @@ fn reopen(document: &Document, original: &[u8]) -> Document {
 }
 
 fn view(document: &Document, page: usize) -> PageView {
-    let view = Renderer::new(Arc::new(document.clone())).page(page, 1.0).unwrap();
+    let view = Renderer::new(Arc::new(document.clone()))
+        .page(page, 1.0)
+        .unwrap();
     assert!(!view.truncated);
     view
 }
@@ -44,7 +46,9 @@ fn pixel(document: &Document, page: usize, x: usize, y: usize) -> u32 {
         panic!("not painted");
     };
     let at = (y * width as usize + x) * 4;
-    pixels[at..at + 3].iter().fold(0, |all, v| all << 8 | u32::from(*v))
+    pixels[at..at + 3]
+        .iter()
+        .fold(0, |all, v| all << 8 | u32::from(*v))
 }
 
 /// Four pages with the words "Page 1" to "Page 4" in a tree of two levels.
@@ -195,7 +199,11 @@ fn files_without_a_cross_reference_table_are_saved_whole() {
     let mut document = Document::open(data.clone()).unwrap();
     document.delete_page(1).unwrap();
     let again = reopen(&document, &data);
-    let expected = [page("1", 300.0, 0), page("3", 200.0, 90), page("4", 200.0, 0)];
+    let expected = [
+        page("1", 300.0, 0),
+        page("3", 200.0, 90),
+        page("4", 200.0, 0),
+    ];
     assert_eq!(order(&again), expected);
 }
 
@@ -304,7 +312,10 @@ fn protected_files_stay_protected() {
         assert_eq!(again.annotations(0).unwrap()[0].text, "A secret remark");
         assert_eq!(order(&again)[0].0, "Hidden words");
         // The look of the note was encrypted and is read again.
-        assert_ne!(view(&again, 0).list.items.len(), view(&open(data, "user-pw").unwrap(), 0).list.items.len());
+        assert_ne!(
+            view(&again, 0).list.items.len(),
+            view(&open(data, "user-pw").unwrap(), 0).list.items.len()
+        );
     }
 }
 
@@ -333,7 +344,9 @@ fn annotations_are_added_changed_and_removed() {
         text: "Look (here)".into(),
     };
     let lines = [rect(10.0, 40.0, 50.0, 60.0), rect(10.0, 70.0, 90.0, 80.0)];
-    let mark = document.add_mark(0, Mark::Highlight, &lines, &style).unwrap();
+    let mark = document
+        .add_mark(0, Mark::Highlight, &lines, &style)
+        .unwrap();
     let blue = Style {
         color: [0.0, 0.0, 1.0],
         ..Style::default()
@@ -384,7 +397,10 @@ fn annotations_are_added_changed_and_removed() {
     assert_eq!(pixel(&again, 0, 20, 45), 0xff0000);
     again.remove_annotation(0, mark).unwrap();
     assert_eq!(pixel(&again, 0, 20, 45), 0xffffff);
-    assert_eq!(again.remove_annotation(0, mark), Err(Error::NoSuchAnnotation));
+    assert_eq!(
+        again.remove_annotation(0, mark),
+        Err(Error::NoSuchAnnotation)
+    );
     assert_eq!(again.annotations(0).unwrap().len(), 3);
     let error = document.add_ink(0, &[], 1.0, &blue);
     assert_eq!(error, Err(Error::EmptyAnnotation));
@@ -567,13 +583,20 @@ fn fields_are_filled() {
     assert_eq!(field(&again, "person.name").values, ["Zoë (A)"]);
     assert_eq!(field(&again, "city").values, ["Pokhara"]);
     assert_eq!(field(&again, "list").values, ["six", "seven"]);
-    assert_eq!(dict(&again, city).get("V"), Some(&Object::String(b"pkr".to_vec())));
+    assert_eq!(
+        dict(&again, city).get("V"),
+        Some(&Object::String(b"pkr".to_vec()))
+    );
     let ja = Object::Name(b"Ja".to_vec());
     assert_eq!(dict(&again, agree).get("V"), Some(&ja));
     assert_eq!(dict(&again, agree).get("AS"), Some(&ja));
     let b = Object::Name(b"b".to_vec());
     assert_eq!(dict(&again, color).get("V"), Some(&b));
-    let checked: Vec<bool> = field(&again, "color").widgets.iter().map(|w| w.checked).collect();
+    let checked: Vec<bool> = field(&again, "color")
+        .widgets
+        .iter()
+        .map(|w| w.checked)
+        .collect();
     assert_eq!(checked, [false, true]);
     assert_eq!(pixel(&again, 0, 15, 85), 0x00ff00);
     assert_eq!(pixel(&again, 0, 35, 85), 0xff0000);
@@ -587,7 +610,10 @@ fn fields_are_filled() {
     // field is 20 high, so the baseline is at 10 - 3.5.
     let text = look(&again, name);
     assert!(text.contains("1.0000 0.0000 0.0000 rg"), "{text}");
-    assert!(text.contains("BT /Helv 10.000 Tf 2.000 6.500 Td <5A6FEB20284129> Tj ET"), "{text}");
+    assert!(
+        text.contains("BT /Helv 10.000 Tf 2.000 6.500 Td <5A6FEB20284129> Tj ET"),
+        "{text}"
+    );
     // Cells of 10, the letters (0.667 wide both) in their middle; the size
     // is the height without a border, 20, divided by 1.35.
     let text = look(&again, comb);
@@ -595,10 +621,16 @@ fn fields_are_filled() {
     let size = (size / (2.0 * 0.667)).min(20.0 / 1.35);
     let x = 5.0 - 0.667 * size / 2.0;
     assert!(text.contains(&format!("Tf {x:.3} ")), "{text}");
-    assert!(text.contains("<41> Tj") && text.contains("<42> Tj"), "{text}");
+    assert!(
+        text.contains("<41> Tj") && text.contains("<42> Tj"),
+        "{text}"
+    );
     // Five rows of 10 fit; the list is scrolled to its end.
     let text = look(&again, list);
-    assert!(!text.contains("<74776F>") && text.contains("<7468726565>"), "{text}");
+    assert!(
+        !text.contains("<74776F>") && text.contains("<7468726565>"),
+        "{text}"
+    );
     assert_eq!(text.matches("re f Q").count(), 2);
     let items = view(&again, 0).list.items;
     assert!(items.len() > view(&Document::open(data).unwrap(), 0).list.items.len());
@@ -619,7 +651,10 @@ fn fields_are_filled() {
     ] {
         assert!(matches!(result, Err(Error::WrongValue(_))), "{result:?}");
     }
-    assert_eq!(document.set_field_text(2, "x", &nothing), Err(Error::NoSuchField));
+    assert_eq!(
+        document.set_field_text(2, "x", &nothing),
+        Err(Error::NoSuchField)
+    );
 }
 
 #[test]
@@ -654,7 +689,10 @@ fn devanagari_is_written_as_outlines() {
     // Without a shaper other programs have to draw the field.
     document.set_field_text(id, "नेपाल", &nothing).unwrap();
     assert_eq!(dict(&document, id).get("AP"), None);
-    assert_eq!(dict(&document, 4).get("NeedAppearances"), Some(&Object::Bool(true)));
+    assert_eq!(
+        dict(&document, 4).get("NeedAppearances"),
+        Some(&Object::Bool(true))
+    );
     assert_eq!(field(&document, "person.name").values, ["नेपाल"]);
 }
 
@@ -681,7 +719,10 @@ fn long_text_is_broken_into_lines() {
     assert_eq!(lines, [12, 3, 12, 2], "{look}");
     // To the right: three letters end at 102.
     let x = 102.0 - 3.0 * 8.33;
-    assert!(look.contains(&format!("{x:.3} 75.500 Td <6D6D6D>")), "{look}");
+    assert!(
+        look.contains(&format!("{x:.3} 75.500 Td <6D6D6D>")),
+        "{look}"
+    );
 }
 
 #[test]
@@ -696,7 +737,9 @@ fn forms_are_merged() {
     let copy = field(&document, "person_2.name");
     assert_eq!(copy.values, ["first"]);
     assert_eq!(copy.widgets[0].page, Some(1));
-    document.set_field_text(copy.id, "second", &nothing).unwrap();
+    document
+        .set_field_text(copy.id, "second", &nothing)
+        .unwrap();
     let again = reopen(&document, &data);
     assert_eq!(again.fields().len(), 12);
     assert_eq!(field(&again, "person.name").values, ["first"]);
@@ -745,7 +788,10 @@ fn signatures_are_recognised() {
     let found = document.signatures();
     assert_eq!(found.len(), 1);
     assert_eq!((&*found[0].field, &*found[0].signer), ("sign", "Sita"));
-    assert_eq!((&*found[0].reason, &*found[0].date), ("I agree", "D:20260101"));
+    assert_eq!(
+        (&*found[0].reason, &*found[0].date),
+        ("I agree", "D:20260101")
+    );
     assert!(found[0].covers_file);
     assert_eq!(found[0].allows, Some(2));
     // Something came after it.
@@ -770,15 +816,23 @@ fn renderers_follow_changes() {
     let mut renderer = Renderer::new(Arc::new(document.clone()));
     let before = renderer.page(0, 2.0).unwrap().list.items.len();
     document.rotate_page(0, 90).unwrap();
-    document.add_note(0, [0.0, 100.0], &Style::default()).unwrap();
+    document
+        .add_note(0, [0.0, 100.0], &Style::default())
+        .unwrap();
     renderer.set_document(Arc::new(document));
     let view = renderer.page(0, 2.0).unwrap();
     assert_eq!((view.width, view.height), (200.0, 400.0));
     assert!(view.list.items.len() > before);
     // The top left corner of the page is now at the top right.
     let near = |a: [f64; 2], b: [f64; 2]| (0..2).all(|i| (a[i] - b[i]).abs() < 1e-9);
-    assert!(near(renderer.to_view(0, 2.0, [0.0, 100.0]).unwrap(), [200.0, 0.0]));
-    assert!(near(renderer.to_page(0, 2.0, [200.0, 0.0]).unwrap(), [0.0, 100.0]));
+    assert!(near(
+        renderer.to_view(0, 2.0, [0.0, 100.0]).unwrap(),
+        [200.0, 0.0]
+    ));
+    assert!(near(
+        renderer.to_page(0, 2.0, [200.0, 0.0]).unwrap(),
+        [0.0, 100.0]
+    ));
 }
 
 /// Does everything there is to do; only panics and endless loops are wrong.

@@ -247,9 +247,7 @@ impl Opaque {
         let tag = first_tag(&self.raw);
         let id = attribute(tag, "id")?.parse().ok()?;
         match local_name(tag.strip_prefix('<').unwrap_or(tag)) {
-            "start" | "bookmarkStart" => {
-                Some(BookmarkEdge::Start(id, attribute(tag, "name")?))
-            }
+            "start" | "bookmarkStart" => Some(BookmarkEdge::Start(id, attribute(tag, "name")?)),
             "end" | "bookmarkEnd" => Some(BookmarkEdge::End(id)),
             _ => None,
         }
@@ -448,7 +446,10 @@ impl Doc {
         let chain = self.style_chain(style);
         // The built-in headings have their level by name.
         let by_name = |s: &Style| Some(s.heading()? - 1);
-        chain.iter().rev().find_map(|s| s.para.outline.or(by_name(s)))
+        chain
+            .iter()
+            .rev()
+            .find_map(|s| s.para.outline.or(by_name(s)))
     }
 
     /// The headings of the body in reading order, for a navigation pane.

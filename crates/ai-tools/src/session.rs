@@ -14,8 +14,7 @@ use ed_model::suggest::Suggestions;
 use crate::address::{Range, range_name};
 use crate::pdf::{PDF_SYSTEM_PROMPT, PdfRequest, PdfSource, PdfTools, pdf_definitions, place_json};
 use crate::prompt::{
-    pdf_request_message,
-    SLIDES_SYSTEM_PROMPT, SYSTEM_PROMPT, WORD_SYSTEM_PROMPT, request_message,
+    SLIDES_SYSTEM_PROMPT, SYSTEM_PROMPT, WORD_SYSTEM_PROMPT, pdf_request_message, request_message,
     slides_request_message, word_request_message,
 };
 use crate::slides::{SlideTools, slide_definitions};

@@ -147,9 +147,7 @@ impl<'a> Bits<'a> {
             while next > 0 && i64::from(above[next - 1]) > at {
                 next -= 1;
             }
-            while next < above.len()
-                && (i64::from(above[next]) <= at || (next % 2 == 1) != black)
-            {
+            while next < above.len() && (i64::from(above[next]) <= at || (next % 2 == 1) != black) {
                 next += 1;
             }
             let place = |index: usize| above.get(index).copied().unwrap_or(width);
@@ -308,9 +306,10 @@ mod tests {
             let codes: Vec<&str> = codes.split(' ').chain(LONG.split(' ')).collect();
             assert_eq!(codes.len(), 64 + 27 + 13);
             for (i, a) in codes.iter().enumerate() {
-                let clash = codes.iter().skip(i + 1).find(|b| {
-                    a.starts_with(*b) || b.starts_with(a)
-                });
+                let clash = codes
+                    .iter()
+                    .skip(i + 1)
+                    .find(|b| a.starts_with(*b) || b.starts_with(a));
                 assert_eq!(clash, None, "{a}");
             }
         }

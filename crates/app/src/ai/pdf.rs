@@ -46,8 +46,8 @@ mod tests {
     use ed_ui::Kind;
 
     use super::super::convo::Conversation;
-    use super::super::runner::{self, RunEvent};
     use super::super::fake;
+    use super::super::runner::{self, RunEvent};
     use super::*;
     use crate::pdf_view::made;
 
@@ -84,11 +84,22 @@ mod tests {
             ["Reading pages 1 to 3", "Searching for \u{201c}the\u{201d}"]
         );
         assert_eq!(Conversation::kind_of(&saved.messages), Kind::Pdf);
-        let texts: Vec<&str> = saved.messages.iter().filter_map(|m| m.content.as_deref()).collect();
+        let texts: Vec<&str> = saved
+            .messages
+            .iter()
+            .filter_map(|m| m.content.as_deref())
+            .collect();
         assert!(texts[1].contains("\"page\":4") && texts[1].contains("the total"));
         let read = r#"{"page":2,"text":"Pay the total of 42"}"#;
         assert!(texts.iter().any(|t| t.contains(read)), "{texts:?}");
-        assert_eq!(texts.last(), Some(&"This is what the first pages say (page 1)."));
-        assert!(convo.begin_word("x", false, &Default::default(), None, "AI").is_err());
+        assert_eq!(
+            texts.last(),
+            Some(&"This is what the first pages say (page 1).")
+        );
+        assert!(
+            convo
+                .begin_word("x", false, &Default::default(), None, "AI")
+                .is_err()
+        );
     }
 }

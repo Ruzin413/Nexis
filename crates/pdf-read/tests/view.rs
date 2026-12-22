@@ -243,8 +243,16 @@ fn color_spaces() {
     let view = view(page(&content, "", spaces, &more));
     let found = colors(&view.list.items);
     let expected = [
-        0x333333ff, 0x0000ffff, PRINTED_BLACK, 0x000000ff, 0xffff00ff, PRINTED_CYAN, 0x00ff00ff,
-        PRINTED_RED, 0xffffffff, 0x800000ff,
+        0x333333ff,
+        0x0000ffff,
+        PRINTED_BLACK,
+        0x000000ff,
+        0xffff00ff,
+        PRINTED_CYAN,
+        0x00ff00ff,
+        PRINTED_RED,
+        0xffffffff,
+        0x800000ff,
     ];
     assert_eq!(found.len(), expected.len());
     let same = found.iter().zip(expected).all(|(a, b)| is_near(*a, b));
@@ -824,11 +832,18 @@ fn jpeg_files() {
 }
 
 /// The page of 100 x 100 as pixels, and the unsupported parts.
-fn painted(content: &str, resources: &str, objects: &[&str]) -> impl Fn(usize, usize) -> [u8; 3] + use<> {
+fn painted(
+    content: &str,
+    resources: &str,
+    objects: &[&str],
+) -> impl Fn(usize, usize) -> [u8; 3] + use<> {
     let document = Document::open(page(content, "", resources, objects)).unwrap();
     let mut renderer = Renderer::new(Arc::new(document));
     let view = renderer.page(0, 1.0).unwrap();
-    assert_eq!((view.unsupported.as_slice(), view.truncated), (&[][..], false));
+    assert_eq!(
+        (view.unsupported.as_slice(), view.truncated),
+        (&[][..], false)
+    );
     let Picture::Rgba { width, pixels, .. } = renderer.paint(&view) else {
         panic!("no pixels");
     };
@@ -879,10 +894,7 @@ fn gradients() {
 
 #[test]
 fn shadings_by_points() {
-    let function = stream(
-        "/FunctionType 4/Domain[0 1 0 1]/Range[0 1 0 1 0 1]",
-        "{0}",
-    );
+    let function = stream("/FunctionType 4/Domain[0 1 0 1]/Range[0 1 0 1 0 1]", "{0}");
     // Two triangles; the second one takes an edge of the first.
     let mesh = stream(
         "/ShadingType 4/ColorSpace/DeviceRGB/BitsPerCoordinate 8/BitsPerComponent 8\
@@ -925,7 +937,10 @@ fn tiling_patterns() {
     assert_eq!(row, expected);
     assert_eq!((at(2, 49), at(2, 50)), ([255, 0, 0], white));
     // One tile, in the colour given with the pattern.
-    assert_eq!((at(9, 90), at(10, 90), at(29, 90)), (white, [0, 0, 255], [0, 0, 255]));
+    assert_eq!(
+        (at(9, 90), at(10, 90), at(29, 90)),
+        (white, [0, 0, 255], [0, 0, 255])
+    );
     assert_eq!((at(30, 90), at(20, 79)), (white, white));
 }
 
@@ -942,7 +957,11 @@ fn soft_masks_and_blend_modes() {
         "0 g 0 0 60 100 re f 40 0 60 100 re f",
     );
     let objects: &[&str] = &[&half, &group];
-    let at = painted("/S gs 1 0 0 rg 0 0 100 50 re f /N gs 0 50 100 50 re f", resources, objects);
+    let at = painted(
+        "/S gs 1 0 0 rg 0 0 100 50 re f /N gs 0 50 100 50 re f",
+        resources,
+        objects,
+    );
     assert_color(at(25, 75), [255, 0, 0]);
     assert_color(at(60, 75), [255, 127, 127]);
     assert_color(at(90, 75), [255, 255, 255]);

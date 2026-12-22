@@ -215,8 +215,7 @@ impl Drawer<'_> {
         };
         self.decoded = left;
         let key = self.new_key();
-        self.pictures
-            .insert(key.clone(), pictures::picture(bitmap));
+        self.pictures.insert(key.clone(), pictures::picture(bitmap));
         Ok(Some(Item::Image {
             rect: canvas::ed_rect(rect),
             media: key,

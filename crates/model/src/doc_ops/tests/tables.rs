@@ -258,7 +258,9 @@ fn table_formatting_goes_back() {
         ..CellTrack::default()
     }));
     let blocks = t.rows[0].cells.iter().flat_map(|c| &c.blocks);
-    let blocks: Vec<_> = blocks.map(|b| (*b, doc.block(*b).unwrap().clone())).collect();
+    let blocks: Vec<_> = blocks
+        .map(|b| (*b, doc.block(*b).unwrap().clone()))
+        .collect();
     let ops = vec![
         DocOp::DeleteBlocks {
             first: table,
@@ -310,7 +312,10 @@ fn a_tracked_link_replaces_its_text() {
     let object = OBJECT.to_string();
     let text = text_of(&doc, id).to_string();
     assert_eq!(text, format!("see नेपाल nowनेपाल now{object}"));
-    assert_eq!(kinds(&doc), [Kind::Deleted, Kind::Inserted, Kind::Formatted]);
+    assert_eq!(
+        kinds(&doc),
+        [Kind::Deleted, Kind::Inserted, Kind::Formatted]
+    );
     let yes = settled(&doc, doc.settle_all_changes(true));
     let text = &yes.paragraph(id).unwrap().text;
     assert_eq!(text.text, format!("see नेपाल now{object}"));

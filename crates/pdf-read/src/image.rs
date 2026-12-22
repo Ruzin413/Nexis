@@ -7,9 +7,9 @@ use crate::color::ColorSpace;
 use crate::document::Document;
 use crate::filter::{Decoded, ImageFormat};
 use crate::jpeg::{self, Jpeg};
-use crate::{fax, jbig2};
 use crate::object::{Dict, Object};
 use crate::resources::Resources;
+use crate::{fax, jbig2};
 
 const MAX_SIDE: i64 = 1 << 20;
 const MAX_SOURCE_PIXELS: usize = 1 << 28;

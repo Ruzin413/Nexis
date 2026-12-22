@@ -10,10 +10,10 @@ use ed_model::slides::{LinkTarget, MoveDirection, Presentation, SlideId};
 use ed_render::{DisplayList, Point, Rect, Scale};
 use ed_slides::safe_url;
 use gpui::{
-    AnyElement, AnyWindowHandle, App, AppContext, Bounds, ContentMask, Context, CursorStyle,
-    DisplayId, Div, Element, ElementId, Entity, FocusHandle, Focusable, GlobalElementId,
-    InspectorElementId, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, Pixels,
-    SharedString, Stateful, Style, Task, Window, WindowBounds, WindowOptions, div, point,
+    AnyElement, AnyWindowHandle, App, AppContext, AsyncApp, Bounds, ContentMask, Context,
+    CursorStyle, DisplayId, Div, Element, ElementId, Entity, FocusHandle, Focusable,
+    GlobalElementId, InspectorElementId, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent,
+    Pixels, SharedString, Stateful, Style, Task, Window, WindowBounds, WindowOptions, div, point,
     prelude::*, px, relative, rgb, size,
 };
 
@@ -34,6 +34,8 @@ pub struct Show {
     play: Play<AppShaper>,
     begun: Instant,
     windows: Vec<AnyWindowHandle>,
+    /// A window still on its way when the show ends is not kept.
+    ended: bool,
     /// Goes on by itself; replaced on every step.
     _timer: Option<Task<()>>,
     /// A plain screen instead of the slide.
@@ -50,6 +52,7 @@ pub fn open(pres: Presentation, from: usize, presenter: bool, shaper: AppShaper,
         play,
         begun: Instant::now(),
         windows: Vec::new(),
+        ended: false,
         _timer: None,
         blank: None,
     });
@@ -62,22 +65,26 @@ pub fn open(pres: Presentation, from: usize, presenter: bool, shaper: AppShaper,
         .map(screen)
         .find(|s| own.is_some_and(|own| own.0 != s.0));
     let own = own.unwrap_or_else(|| (None, Bounds::centered(None, size(px(1280.), px(720.)), cx)));
-    match other.filter(|_| presenter) {
+    cx.spawn(async move |cx| match other.filter(|_| presenter) {
         Some(other) => {
-            open_window(&show, other, false, cx);
+            open_window(&show, other, false, cx).await;
             // Last, so that it has the keys.
-            open_window(&show, own, true, cx);
+            open_window(&show, own, true, cx).await;
         }
-        None => open_window(&show, own, false, cx),
-    }
+        None => open_window(&show, own, false, cx).await,
+    })
+    .detach();
 }
 
-fn open_window(
+async fn open_window(
     show: &Entity<Show>,
     (display_id, bounds): (Option<DisplayId>, Bounds<Pixels>),
     presenter: bool,
-    cx: &mut App,
+    cx: &mut AsyncApp,
 ) {
+    if show.read_with(cx, |s, _| s.ended) {
+        return;
+    }
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Fullscreen(bounds)),
         titlebar: None,
@@ -109,8 +116,16 @@ fn open_window(
         window.activate_window();
         view
     });
-    match opened {
-        Ok(handle) => show.update(cx, |s, _| s.windows.push(handle.into())),
+    match opened.await {
+        Ok(handle) => {
+            let ended = show.update(cx, |s, _| {
+                s.windows.push(handle.into());
+                s.ended
+            });
+            if ended {
+                cx.update(|cx| end(show, cx));
+            }
+        }
         Err(e) => eprintln!("the slide show could not be opened: {e}"),
     }
 }
@@ -119,6 +134,7 @@ fn open_window(
 fn end(show: &Entity<Show>, cx: &mut App) {
     let windows = show.update(cx, |s, _| {
         s._timer = None;
+        s.ended = true;
         std::mem::take(&mut s.windows)
     });
     cx.defer(move |cx| {
@@ -349,7 +365,7 @@ impl ShowWindow {
             return screen.children(self.slide(moment, (0.0, 0.0), all, cx));
         };
         let left = from.map(|id| self.show.update(cx, |s, _| s.play.left(id)));
-        let mut old = |shift, cx: &mut Context<Self>| match left {
+        let old = |shift, cx: &mut Context<Self>| match left {
             Some(m) => self.slide(m, shift, all, cx),
             None => Vec::new(),
         };
@@ -735,14 +751,6 @@ impl Element for SlidePart {
                 painter.paint(list, bounds.origin, shaper, media, window, cx);
             });
         });
-    }
-}
-
-impl IntoElement for SlidePart {
-    type Element = Self;
-
-    fn into_element(self) -> Self {
-        self
     }
 }
 

@@ -10,6 +10,12 @@ Read `Plan.md` first. It is the source of truth for what we build and why.
 - Public types already in `render`, `text`, `editor` and `model` are contracts
   other agents code against. Add to them if you own the crate; do not rename or
   change what exists.
+- Keep the tree compiling: everybody builds on your crate. When you add a field
+  or variant to a public type, make the small changes other crates need for it
+  (a match arm, `..Default::default()`) in the same step; that is the one edit
+  allowed in them. New code that does not compile yet stays out of the module
+  tree (no `mod` line). Check with `cargo check -p <crates that use yours>`.
+- Run your tests as soon as they can build, not at the end.
 - Do not commit, push, stash, reset, checkout or switch branches.
 - Start no further agents.
 

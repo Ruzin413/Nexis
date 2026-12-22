@@ -214,7 +214,14 @@ fn compare_with_windows() {
             );
             let mut out = b"BM".to_vec();
             let size = ours.len() as u32 + 54;
-            for v in [size, 0, 54, 40, grid.width as u32, (grid.height as u32).wrapping_neg()] {
+            for v in [
+                size,
+                0,
+                54,
+                40,
+                grid.width as u32,
+                (grid.height as u32).wrapping_neg(),
+            ] {
                 out.extend(v.to_le_bytes());
             }
             out.extend([1, 0, 32, 0]);

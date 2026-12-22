@@ -8,9 +8,7 @@ type Kind = ChangeKind;
 const WHO: &str = r#"w:author="Sita" w:date="2026-01-02T03:04:00Z""#;
 
 fn cell(props: &str, text: &str) -> String {
-    format!(
-        r#"<w:tc><w:tcPr>{props}</w:tcPr><w:p><w:r><w:t>{text}</w:t></w:r></w:p></w:tc>"#
-    )
+    format!(r#"<w:tc><w:tcPr>{props}</w:tcPr><w:p><w:r><w:t>{text}</w:t></w:r></w:p></w:tc>"#)
 }
 
 /// The document part of a file around `body`.
@@ -74,14 +72,10 @@ fn state(doc: &Doc) -> Vec<String> {
                     out.push(format!("row {:?}", old(r.change())));
                     for c in &r.cells {
                         let t = c.tracked.as_deref().cloned().unwrap_or_default();
-                        let text: String = [
-                            &t.row_inserted,
-                            &t.row_deleted,
-                            &t.inserted,
-                            &t.deleted,
-                        ]
-                        .map(who)
-                        .join(" ");
+                        let text: String =
+                            [&t.row_inserted, &t.row_deleted, &t.inserted, &t.deleted]
+                                .map(who)
+                                .join(" ");
                         let old = old(c.change(TableLevel::Cell));
                         out.push(format!("cell {} {:?} {text} {old:?}", c.span, c.v_merge));
                     }
@@ -251,8 +245,7 @@ fn made() -> Doc {
     let ops = doc.tracked_delete_rows(id, 2..3, &by("Sita")).unwrap();
     run(&mut doc, ops);
     let column = new_row(&mut doc, &["c1", "c2", "c3", "c4"]);
-    let ops =
-        doc.tracked_insert_column(id, 2, 1500, column.row.cells, column.blocks, &by("Gita"));
+    let ops = doc.tracked_insert_column(id, 2, 1500, column.row.cells, column.blocks, &by("Gita"));
     run(&mut doc, ops);
     let link = Link {
         url: Some("https://example.com/".into()),

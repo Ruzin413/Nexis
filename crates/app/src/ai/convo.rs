@@ -3,7 +3,8 @@
 
 use ed_ai_client::{Error, Message, Provider, Role, Usage};
 use ed_ai_tools::{
-    PdfRequest, Request, Selection, Session, SlidesRequest, WordRequest, WordSelection, request_text,
+    PdfRequest, Request, Selection, Session, SlidesRequest, WordRequest, WordSelection,
+    request_text,
 };
 use ed_grid::Book;
 use ed_model::doc::Doc;

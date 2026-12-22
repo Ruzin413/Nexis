@@ -60,8 +60,11 @@ fn swap(color: Color) -> Color {
             keep
         }
     });
-    let [r, g, b] =
-        rgb.map(|v| ((wanted + (v - bright) * keep) * 255.0).round().clamp(0.0, 255.0) as u8);
+    let [r, g, b] = rgb.map(|v| {
+        ((wanted + (v - bright) * keep) * 255.0)
+            .round()
+            .clamp(0.0, 255.0) as u8
+    });
     Color(u32::from_be_bytes([r, g, b, alpha]))
 }
 
@@ -112,7 +115,13 @@ mod tests {
         let Item::Rotated { items, .. } = &list.items[1] else {
             panic!("still turned");
         };
-        assert!(matches!(items[0], Item::Rect { color: Color(0x1e1e1eff), .. }));
+        assert!(matches!(
+            items[0],
+            Item::Rect {
+                color: Color(0x1e1e1eff),
+                ..
+            }
+        ));
     }
 
     #[test]

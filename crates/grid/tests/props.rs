@@ -89,7 +89,9 @@ fn start() -> Book {
             },
         ],
         styles: vec![Style::default()],
-        date1904: false, ..Workbook::default() };
+        date1904: false,
+        ..Workbook::default()
+    };
     let mut b = Book::with_clock(wb, clock);
     for (r, c, t) in [
         (0, 0, "1"),

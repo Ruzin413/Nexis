@@ -6,7 +6,10 @@ const FILES: [(&str, &[u8]); 5] = [
     ("RC4, 40 bits", include_bytes!("data/rc4-40.pdf")),
     ("RC4, 128 bits", include_bytes!("data/rc4-128.pdf")),
     ("AES, 128 bits", include_bytes!("data/aes-128.pdf")),
-    ("AES, 256 bits, first form", include_bytes!("data/aes-256-r5.pdf")),
+    (
+        "AES, 256 bits, first form",
+        include_bytes!("data/aes-256-r5.pdf"),
+    ),
     ("AES, 256 bits", include_bytes!("data/aes-256.pdf")),
 ];
 
@@ -24,10 +27,12 @@ fn words(document: &Document) -> String {
 #[test]
 fn passwords_open_files() {
     for (name, data) in FILES {
-        let open = |password| {
-            Document::open_protected(data.to_vec(), Limits::default(), password)
-        };
-        assert_eq!(Document::open(data.to_vec()).err(), Some(Error::Encrypted), "{name}");
+        let open = |password| Document::open_protected(data.to_vec(), Limits::default(), password);
+        assert_eq!(
+            Document::open(data.to_vec()).err(),
+            Some(Error::Encrypted),
+            "{name}"
+        );
         assert_eq!(open("USER-PW").err(), Some(Error::Encrypted), "{name}");
         for password in ["user-pw", "owner-pw"] {
             let document = open(password).unwrap_or_else(|error| panic!("{name}: {error}"));

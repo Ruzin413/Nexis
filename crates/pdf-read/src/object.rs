@@ -148,10 +148,7 @@ pub(crate) enum Source {
     #[default]
     File,
     /// In the file, encrypted for the object with this number.
-    Protected {
-        number: u32,
-        generation: u32,
-    },
+    Protected { number: u32, generation: u32 },
     /// In memory, until the document is saved.
     Memory(Arc<Vec<u8>>),
 }

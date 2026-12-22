@@ -90,7 +90,10 @@ fn levels(s: &str) -> Range<u8> {
 impl TocKind {
     /// `None` for a table made in a way we do not know.
     fn parse(args: &FieldArgs) -> Option<Self> {
-        if ['a', 'b', 'd', 'f', 'l', 's'].iter().any(|c| args.switch(*c).is_some()) {
+        if ['a', 'b', 'd', 'f', 'l', 's']
+            .iter()
+            .any(|c| args.switch(*c).is_some())
+        {
             return None;
         }
         let mut styles = Vec::new();
@@ -147,8 +150,14 @@ fn field_text(code: &str, result: &str, format: &CharFormat) -> RichText {
 
 /// The `SEQ` identifier for a caption label.
 fn sequence_name(label: &str) -> String {
-    let name = label.trim().replace(|c: char| c.is_whitespace() || c == '"' || c == '\\', "_");
-    if name.is_empty() { "Figure".into() } else { name }
+    let name = label
+        .trim()
+        .replace(|c: char| c.is_whitespace() || c == '"' || c == '\\', "_");
+    if name.is_empty() {
+        "Figure".into()
+    } else {
+        name
+    }
 }
 
 impl Doc {
@@ -309,11 +318,17 @@ impl Doc {
             RefShows::Number => ("REF", Some(values.number(start.block))),
             RefShows::Page => ("PAGEREF", pages(start)),
         };
-        let switches = if shows == RefShows::Number { " \\r" } else { "" };
+        let switches = if shows == RefShows::Number {
+            " \\r"
+        } else {
+            ""
+        };
         let code = format!("{code} {name}{switches} \\h");
         // Markers at the target may stand before `at`.
         let new = [start, end].into_iter().filter(|_| !ops.is_empty());
-        let shift = new.filter(|p| p.block == at.block && p.offset <= at.offset).count();
+        let shift = new
+            .filter(|p| p.block == at.block && p.offset <= at.offset)
+            .count();
         let format = self.anchor_format(at);
         ops.push(DocOp::InsertText {
             at: Pos::new(at.block, at.offset + shift * MARK),
@@ -374,7 +389,8 @@ impl Doc {
         for (f, kind) in tables {
             let entries = self.toc_entries(&kind, &fields, &mut bookmarks, &mut names, &values);
             if let Some(new) = self.rebuild_toc(f, &kind, &entries, &fields, pages, &mut new_ids) {
-                let inside = |p: Pos| order.key(f.start) < order.key(p) && order.key(p) < order.key(f.end);
+                let inside =
+                    |p: Pos| order.key(f.start) < order.key(p) && order.key(p) < order.key(f.end);
                 edits.retain(|(e, _)| !inside(e.start));
                 ops.push((f.start, new));
             }
@@ -488,11 +504,17 @@ impl Doc {
         let numbers = self.sequences(&fields);
         let earlier = fields.iter().enumerate().rev().find(|(_, f)| {
             let args = f.args();
-            let same = args.words.first().is_some_and(|w| w.eq_ignore_ascii_case(&name));
+            let same = args
+                .words
+                .first()
+                .is_some_and(|w| w.eq_ignore_ascii_case(&name));
             args.name == "SEQ" && same && order.key(f.start) < here
         });
         let n = earlier.and_then(|(i, _)| numbers.get(&i)).copied();
-        let number = format_number(n.unwrap_or(0).saturating_add(1), &number_format(&FieldArgs::parse(&code)));
+        let number = format_number(
+            n.unwrap_or(0).saturating_add(1),
+            &number_format(&FieldArgs::parse(&code)),
+        );
 
         let mut ops = Vec::new();
         let style = self.need_style("caption", &mut ops);
@@ -556,7 +578,11 @@ impl Doc {
 
     /// The code for a table of contents of headings of these levels.
     pub fn toc_code(levels: std::ops::RangeInclusive<u8>) -> String {
-        format!("TOC \\o \"{}-{}\" \\h \\z \\u", levels.start(), levels.end())
+        format!(
+            "TOC \\o \"{}-{}\" \\h \\z \\u",
+            levels.start(),
+            levels.end()
+        )
     }
 
     /// The code for a table of the captions with a label.
@@ -607,7 +633,8 @@ impl Doc {
             out.push(Paragraph { text: line, format });
         }
         let mut last = Paragraph::default();
-        last.text.push_object(Inline::field_end(), CharFormat::default());
+        last.text
+            .push_object(Inline::field_end(), CharFormat::default());
         out.push(last);
         let mut blocks = Fragment::default();
         for p in out {
@@ -643,17 +670,27 @@ impl Doc {
             let mut seen = HashSet::new();
             for f in fields {
                 let args = f.args();
-                let same = args.words.first().is_some_and(|w| w.eq_ignore_ascii_case(label));
+                let same = args
+                    .words
+                    .first()
+                    .is_some_and(|w| w.eq_ignore_ascii_case(label));
                 if args.name == "SEQ" && same && seen.insert(f.start.block) {
                     let len = self.paragraph(f.start.block).map_or(0, |p| p.text.len());
                     let all = (Pos::new(f.start.block, 0), Pos::new(f.start.block, len));
-                    found.push((f.start.block, 1, values.text(all.0, all.1).unwrap_or_default()));
+                    found.push((
+                        f.start.block,
+                        1,
+                        values.text(all.0, all.1).unwrap_or_default(),
+                    ));
                 }
             }
         } else {
             let by_name = |style: Option<&Style>| {
                 let name = style?.name.to_lowercase();
-                kind.styles.iter().find(|(n, _)| *n == name).map(|(_, l)| *l)
+                kind.styles
+                    .iter()
+                    .find(|(n, _)| *n == name)
+                    .map(|(_, l)| *l)
             };
             let mut headings: HashMap<BlockId, Heading> =
                 self.headings().into_iter().map(|h| (h.block, h)).collect();
@@ -662,7 +699,10 @@ impl Doc {
                 true => self.blocks_in_order(),
                 false => {
                     let order = self.blocks_in_order();
-                    order.into_iter().filter(|b| headings.contains_key(b)).collect()
+                    order
+                        .into_iter()
+                        .filter(|b| headings.contains_key(b))
+                        .collect()
                 }
             };
             for b in blocks {
@@ -787,7 +827,11 @@ impl Doc {
                     let page = pages(Pos::new(e.block, 0));
                     let page = page.or_else(|| old.get(&e.anchor).cloned());
                     let code = format!("PAGEREF {} \\h", e.anchor);
-                    text.append(field_text(&code, &page.unwrap_or_else(|| "1".into()), &plain));
+                    text.append(field_text(
+                        &code,
+                        &page.unwrap_or_else(|| "1".into()),
+                        &plain,
+                    ));
                 }
                 let format = ParaFormat {
                     style,
@@ -838,7 +882,9 @@ impl Doc {
             if i > 0 && first + i == last && from == to {
                 break;
             }
-            let page = numbers.get(b).and_then(|l| l.iter().find(|p| p.start.offset >= from));
+            let page = numbers
+                .get(b)
+                .and_then(|l| l.iter().find(|p| p.start.offset >= from));
             let page = page.filter(|p| p.end.block == *b && p.end.offset <= to);
             let target = page.and_then(|p| p.target());
             let text = match page {
@@ -855,7 +901,14 @@ impl Doc {
             was.push(Some((style, text, target)));
         }
         let mut ops = Vec::new();
-        let lines = self.toc_lines(kind, entries, &old_pages, Some(f.start.block), pages, &mut ops);
+        let lines = self.toc_lines(
+            kind,
+            entries,
+            &old_pages,
+            Some(f.start.block),
+            pages,
+            &mut ops,
+        );
         let own = matches!(was.first(), Some(Some((Some(_), _, _))));
         let now = lines.iter().enumerate().map(|(i, (format, text))| {
             let end = text.objects_at().next().map_or(text.len(), |(at, _)| at);
@@ -931,7 +984,9 @@ impl Doc {
         for (format, text) in lines {
             let id = new_id();
             blocks.top.push(id);
-            blocks.blocks.push((id, Block::Paragraph(Paragraph { text, format })));
+            blocks
+                .blocks
+                .push((id, Block::Paragraph(Paragraph { text, format })));
         }
         if !blocks.top.is_empty() {
             ops.push(DocOp::InsertBlocks {
@@ -1056,7 +1111,11 @@ impl<'a> Values<'a> {
     fn page(&self, f: &Field) -> Option<String> {
         let (start, _) = self.target(f)?;
         // Another switch asks for more than the number.
-        let plain = f.args().switches.iter().all(|(c, _)| *c == 'h' || *c == '*');
+        let plain = f
+            .args()
+            .switches
+            .iter()
+            .all(|(c, _)| *c == 'h' || *c == '*');
         plain.then(|| (self.pages)(start)).flatten()
     }
 

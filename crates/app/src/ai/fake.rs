@@ -99,9 +99,16 @@ fn answer(
             let query = query.split(' ').next().unwrap_or_default();
             let mut pairs = query.split('&').filter_map(|p| p.split_once('='));
             let found = pairs.find(|(n, _)| *n == name).map(|(_, v)| v);
-            found.unwrap_or_default().replace("%3A", ":").replace("%2F", "/")
+            found
+                .unwrap_or_default()
+                .replace("%3A", ":")
+                .replace("%2F", "/")
         };
-        let back = format!("{}?code=fake-code&state={}", value("callback_url"), value("state"));
+        let back = format!(
+            "{}?code=fake-code&state={}",
+            value("callback_url"),
+            value("state")
+        );
         let head = "Content-Length: 0\r\nConnection: close\r\n\r\n";
         return write!(stream, "HTTP/1.1 302 Found\r\nLocation: {back}\r\n{head}");
     }

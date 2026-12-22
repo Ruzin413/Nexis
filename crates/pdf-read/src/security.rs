@@ -248,8 +248,7 @@ impl Security {
                 out
             }
             Method::Aes128 | Method::Aes256 => {
-                let (Some((start, data)), Some(aes)) =
-                    (data.split_first_chunk(), Aes::new(&key))
+                let (Some((start, data)), Some(aes)) = (data.split_first_chunk(), Aes::new(&key))
                 else {
                     return Vec::new();
                 };

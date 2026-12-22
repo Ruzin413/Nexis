@@ -309,11 +309,7 @@ impl<'a> Reader<'a> {
     /// holds nothing but blocks the model knows. A control that is locked,
     /// bound to other data or showing a placeholder stays whole.
     #[allow(clippy::type_complexity)]
-    fn control(
-        &self,
-        n: &Node,
-        depth: usize,
-    ) -> Result<Option<(Vec<Node>, Vec<Wrapper>)>, Error> {
+    fn control(&self, n: &Node, depth: usize) -> Result<Option<(Vec<Node>, Vec<Wrapper>)>, Error> {
         let w = self.w.p();
         if !n.is(w, "sdt") {
             return Ok(None);
@@ -1121,10 +1117,7 @@ impl<'a> Reader<'a> {
                 revision: self.revision(k.tag(origin), false)?,
                 before: xml::splice(
                     origin,
-                    vec![(
-                        pr.range(),
-                        old.map_or("", |o| o.text(origin)).to_string(),
-                    )],
+                    vec![(pr.range(), old.map_or("", |o| o.text(origin)).to_string())],
                 ),
             });
         }
@@ -1506,8 +1499,7 @@ pub(crate) fn read_page(sect: &str, w: &W, part: &str) -> Result<PageSetup, Erro
                 let gap = get("space").unwrap_or(720);
                 let mut columns = Columns::custom(&own).unwrap_or(Columns::equal(count, gap));
                 columns.gap = gap;
-                columns.separator =
-                    xml::get(&attrs, "sep").is_some_and(|v| props::toggle(Some(v)));
+                columns.separator = xml::get(&attrs, "sep").is_some_and(|v| props::toggle(Some(v)));
                 if columns.is_valid() {
                     page.columns = columns;
                 }

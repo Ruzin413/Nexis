@@ -110,7 +110,10 @@ impl Document {
         let kids = self.lookup(&node, "Kids").ok()?;
         // A page may be listed more than once.
         let same = |node: &PageNode| node.object.as_reference() == object.as_reference();
-        let before = self.pages()[..index].iter().filter(|node| same(node)).count();
+        let before = self.pages()[..index]
+            .iter()
+            .filter(|node| same(node))
+            .count();
         let kids = kids.as_array()?.iter().enumerate();
         let mut found = kids.filter(|(_, kid)| *kid == object);
         found.nth(before).map(|(place, _)| (parent, place))
@@ -257,13 +260,25 @@ impl Document {
         if index > self.pages().len() {
             return Err(Error::NoSuchPage(index));
         }
-        let side = |v: f64| if v.is_finite() { v.clamp(3.0, 14_400.0) } else { 612.0 };
+        let side = |v: f64| {
+            if v.is_finite() {
+                v.clamp(3.0, 14_400.0)
+            } else {
+                612.0
+            }
+        };
         let mut dict = Dict::default();
         dict.set("Type", Object::name("Page"));
-        dict.set("MediaBox", Object::numbers(&[0.0, 0.0, side(width), side(height)]));
+        dict.set(
+            "MediaBox",
+            Object::numbers(&[0.0, 0.0, side(width), side(height)]),
+        );
         dict.set("Resources", Object::Dict(Dict::default()));
         // Not those of the pages around it.
-        dict.set("CropBox", dict.get("MediaBox").cloned().unwrap_or(Object::Null));
+        dict.set(
+            "CropBox",
+            dict.get("MediaBox").cloned().unwrap_or(Object::Null),
+        );
         dict.set("Rotate", Object::Int(0));
         let number = self.new_number();
         self.replace(number, Object::Dict(dict));
@@ -465,7 +480,9 @@ impl<'a> Import<'a> {
                 Object::reference(new)
             }
             Object::Array(items) => {
-                let items = items.iter().map(|item| self.value(document, item, depth + 1));
+                let items = items
+                    .iter()
+                    .map(|item| self.value(document, item, depth + 1));
                 Object::Array(items.collect())
             }
             Object::Dict(dict) => Object::Dict(self.dict(document, dict, depth)),

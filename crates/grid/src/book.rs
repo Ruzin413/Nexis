@@ -101,6 +101,8 @@ enum Touch {
     /// Rows were hidden or shown, which SUBTOTAL looks at.
     HiddenRows,
     Merges,
+    /// Defined names, which any formula may use.
+    Names,
     Sheets,
     Other,
 }
@@ -145,6 +147,14 @@ impl Document for Tracked {
 
     fn apply(&mut self, op: &SheetOp) -> Result<SheetOp, SheetError> {
         let inverse = self.wb.apply(op)?;
+        self.note(op);
+        Ok(inverse)
+    }
+}
+
+impl Tracked {
+    /// Logs what an applied operation touched.
+    fn note(&mut self, op: &SheetOp) {
         match *op {
             SheetOp::AddSheet { index, .. } => self.sheet_moves.push(SheetMove::Added(index)),
             SheetOp::RemoveSheet { index, .. } => self.sheet_moves.push(SheetMove::Removed(index)),
@@ -152,6 +162,8 @@ impl Document for Tracked {
             _ => {}
         }
         self.log.push(match *op {
+            SheetOp::Batch(ref ops) => return ops.iter().for_each(|op| self.note(op)),
+            SheetOp::SetNames(_) => Touch::Names,
             SheetOp::SetCell { sheet, at, .. } => Touch::Cell(sheet, at),
             SheetOp::Reorder { sheet, range, .. } => Touch::Order(sheet, range),
             SheetOp::SetPart { ref part, .. } => match part.kind() {
@@ -176,7 +188,6 @@ impl Document for Tracked {
             | SheetOp::SetColWidth { .. }
             | SheetOp::SetBandStyle { .. } => Touch::Other,
         });
-        Ok(inverse)
     }
 }
 
@@ -408,7 +419,9 @@ impl Book {
                 ..Sheet::default()
             }],
             styles: vec![Style::default()],
-            date1904: false, ..Workbook::default() })
+            date1904: false,
+            ..Workbook::default()
+        })
     }
 
     /// Takes a workbook, for example one read from a file, and calculates
@@ -1191,6 +1204,7 @@ impl Book {
                     self.reorder_nodes(sheet, range);
                     all = true;
                 }
+                Touch::Names => all = true,
                 Touch::HiddenRows => changed.extend(self.graph.formula_cells().filter(|a| {
                     let at = CellRef {
                         row: a.row,
@@ -1466,7 +1480,9 @@ pub(crate) fn put_entry(
         Entry::Formula(f) => Some(Cell {
             value: CellValue::Empty,
             formula: Some(f),
-            style: style_ref, ..Cell::default() }),
+            style: style_ref,
+            ..Cell::default()
+        }),
         Entry::Value { value, format } => {
             let style = match format {
                 Some(code) if is_general(&current.number_format) => style_id(
@@ -1481,7 +1497,9 @@ pub(crate) fn put_entry(
             Some(Cell {
                 value,
                 formula: None,
-                style, ..Cell::default() })
+                style,
+                ..Cell::default()
+            })
         }
     };
     tx.apply(&SheetOp::SetCell { sheet, at, cell })?;

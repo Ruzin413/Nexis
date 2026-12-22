@@ -310,7 +310,7 @@ trailer<</Root 1 0 R>>
     #[test]
     fn the_outline_leads_to_pages_and_ends_despite_circles() {
         let file = PdfFile::open(FILE.to_vec()).unwrap();
-        let titles: Vec<_> = file.outline.iter().map(|e| (e.title.as_str(), e.level));
+        let titles = file.outline.iter().map(|e| (e.title.as_str(), e.level));
         let titles: Vec<_> = titles.collect();
         assert_eq!(
             titles,

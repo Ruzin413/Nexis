@@ -6,9 +6,9 @@ use std::sync::Arc;
 use ed_ui::theme::{self, rgb};
 use gpui::{
     App, Bounds, ContentMask, Context, Corners, CursorStyle, DispatchPhase, Element, ElementId,
-    Entity, GlobalElementId, Hitbox, HitboxBehavior, InspectorElementId, IntoElement, LayoutId,
-    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, RenderImage,
-    ScrollDelta, ScrollEvent, Style, Window, fill, point, prelude::*, px, relative, rgba, size,
+    Entity, GlobalElementId, Hitbox, HitboxBehavior, InspectorElementId, LayoutId, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, RenderImage, ScrollDelta,
+    ScrollEvent, Style, Window, fill, point, px, relative, rgba, size,
 };
 
 use super::draw::TILE;
@@ -298,14 +298,6 @@ pub(super) struct Laid {
     bars: [Option<Bar>; 2],
     hitbox: Hitbox,
     more: bool,
-}
-
-impl IntoElement for Pages {
-    type Element = Self;
-
-    fn into_element(self) -> Self {
-        self
-    }
 }
 
 impl Element for Pages {

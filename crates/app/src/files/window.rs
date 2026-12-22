@@ -152,54 +152,53 @@ impl Files {
             Err(_) => Default::default(),
         };
         let settings = shell.read(cx).settings();
-        let subscriptions =
-            vec![
-                cx.subscribe_in(&settings, window, |this, _, event, window, cx| {
-                    this.on_settings(event, window, cx)
-                }),
-                cx.observe_window_appearance(window, |this, window, cx| {
-                    this.apply_look(window, cx)
-                }),
-                cx.subscribe_in(&shell, window, |this, _, event: &ShellEvent, window, cx| {
-                    match event {
-                        ShellEvent::KindChanged(_) => this.update_title(window, cx),
-                        ShellEvent::File(command) => this.command(command.clone(), window, cx),
-                        _ => {}
+        let subscriptions = vec![
+            cx.subscribe_in(&settings, window, |this, _, event, window, cx| {
+                this.on_settings(event, window, cx)
+            }),
+            cx.observe_window_appearance(window, |this, window, cx| this.apply_look(window, cx)),
+            cx.subscribe_in(
+                &shell,
+                window,
+                |this, _, event: &ShellEvent, window, cx| match event {
+                    ShellEvent::KindChanged(_) => this.update_title(window, cx),
+                    ShellEvent::File(command) => this.command(command.clone(), window, cx),
+                    _ => {}
+                },
+            ),
+            cx.subscribe_in(&sheet, window, |this, _, event: &SheetEvent, window, cx| {
+                if *event == SheetEvent::Changed {
+                    if this.sheet.read(cx).book().is_modified() {
+                        this.sheet_copies.timer.changed(now_ms());
                     }
-                }),
-                cx.subscribe_in(&sheet, window, |this, _, event: &SheetEvent, window, cx| {
-                    if *event == SheetEvent::Changed {
-                        if this.sheet.read(cx).book().is_modified() {
-                            this.sheet_copies.timer.changed(now_ms());
-                        }
-                        this.update_title(window, cx);
+                    this.update_title(window, cx);
+                }
+            }),
+            cx.observe_in(&document, window, |this, document, window, cx| {
+                let (changes, modified) = document
+                    .read(cx)
+                    .word()
+                    .map_or((0, false), |e| (e.changes(), e.is_modified()));
+                if changes != this.word_changes {
+                    this.word_changes = changes;
+                    if modified {
+                        this.word_copies.timer.changed(now_ms());
                     }
-                }),
-                cx.observe_in(&document, window, |this, document, window, cx| {
-                    let (changes, modified) = document
-                        .read(cx)
-                        .word()
-                        .map_or((0, false), |e| (e.changes(), e.is_modified()));
-                    if changes != this.word_changes {
-                        this.word_changes = changes;
-                        if modified {
-                            this.word_copies.timer.changed(now_ms());
-                        }
-                        this.update_title(window, cx);
+                    this.update_title(window, cx);
+                }
+            }),
+            cx.observe_in(&slides, window, |this, slides, window, cx| {
+                let e = slides.read(cx).editor();
+                let (changes, modified) = (e.changes(), e.is_modified());
+                if changes != this.slides_changes {
+                    this.slides_changes = changes;
+                    if modified {
+                        this.slides_copies.timer.changed(now_ms());
                     }
-                }),
-                cx.observe_in(&slides, window, |this, slides, window, cx| {
-                    let e = slides.read(cx).editor();
-                    let (changes, modified) = (e.changes(), e.is_modified());
-                    if changes != this.slides_changes {
-                        this.slides_changes = changes;
-                        if modified {
-                            this.slides_copies.timer.changed(now_ms());
-                        }
-                        this.update_title(window, cx);
-                    }
-                }),
-            ];
+                    this.update_title(window, cx);
+                }
+            }),
+        ];
         let tick = cx.spawn(async move |this: WeakEntity<Files>, cx| {
             loop {
                 cx.background_executor().timer(TICK).await;
@@ -282,12 +281,7 @@ impl Files {
         }
     }
 
-    fn on_settings(
-        &mut self,
-        event: &SettingsEvent,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn on_settings(&mut self, event: &SettingsEvent, window: &mut Window, cx: &mut Context<Self>) {
         match event {
             SettingsEvent::Changed(prefs) => self.set_preferences(prefs.clone(), window, cx),
             SettingsEvent::PickFolder => cx
@@ -997,9 +991,7 @@ async fn open_path(
                     let (pres, link) = slides_file::read_pptx(&bytes).map_err(|e| (false, e))?;
                     Read::Slides(Box::new((pres, link.opened(reading, stamp))))
                 }
-                Kind::Pdf => {
-                    Read::Pdf(Box::new(PdfFile::open(bytes).map_err(|e| (false, e))?))
-                }
+                Kind::Pdf => Read::Pdf(Box::new(PdfFile::open(bytes).map_err(|e| (false, e))?)),
             };
             Ok::<_, (bool, String)>(read)
         })
@@ -1093,7 +1085,7 @@ async fn save_command(
 /// Saves the PDF file shown under another name as well.
 async fn copy_pdf(this: &WeakEntity<Files>, cx: &mut AsyncWindowContext) -> Option<()> {
     let from = this.update(cx, |this, _| this.pdf_path.clone()).ok()??;
-    let target = ask_path(Kind::Pdf, Some(&from), cx).await?;
+    let target = ask_path(this, Kind::Pdf, Some(&from), cx).await?;
     if target == from {
         return Some(());
     }

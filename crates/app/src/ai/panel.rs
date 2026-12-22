@@ -372,11 +372,11 @@ impl Assistant {
             ChatEvent::DeleteChat(id) => {
                 if self.setup.store.delete_chat(*id).is_ok() {
                     for slot in [
-                &mut self.excel,
-                &mut self.word,
-                &mut self.slides,
-                &mut self.pdf,
-            ] {
+                        &mut self.excel,
+                        &mut self.word,
+                        &mut self.slides,
+                        &mut self.pdf,
+                    ] {
                         if slot.convo.chat_id == Some(*id) {
                             *slot = Slot::new(slot.convo.kind);
                         }
@@ -763,9 +763,9 @@ impl Assistant {
         self.open = Some(self.provider.id.clone());
         self.load_models(&self.provider.id.clone(), false);
         self.refresh(cx);
-        let _ = self.shell.update(cx, |shell, cx| {
-            shell.open_settings(Section::Ai, window, cx)
-        });
+        let _ = self
+            .shell
+            .update(cx, |shell, cx| shell.open_settings(Section::Ai, window, cx));
     }
 
     fn send(&mut self, text: &str, retry: bool, window: &mut Window, cx: &mut Context<Self>) {

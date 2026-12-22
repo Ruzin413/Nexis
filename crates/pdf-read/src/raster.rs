@@ -98,10 +98,7 @@ impl Surface {
         let Some((x0, y0, width, height)) = area.and_then(|area| self.window(&area)) else {
             return;
         };
-        let (left, top) = (
-            f64::from(self.x) + x0 as f64,
-            f64::from(self.y) + y0 as f64,
-        );
+        let (left, top) = (f64::from(self.x) + x0 as f64, f64::from(self.y) + y0 as f64);
         let moved = shape.iter().map(|polygon| {
             let points = polygon.iter().map(|p| [p[0] - left, p[1] - top]);
             points.collect()

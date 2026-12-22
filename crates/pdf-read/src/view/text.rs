@@ -256,7 +256,11 @@ impl Drawer<'_> {
         Ok(())
     }
 
-    pub(super) fn load_procedure(&mut self, type3: &Type3, code: u32) -> Result<Option<Form>, Stop> {
+    pub(super) fn load_procedure(
+        &mut self,
+        type3: &Type3,
+        code: u32,
+    ) -> Result<Option<Form>, Stop> {
         let Some(Object::Stream(stream)) = type3
             .procedures
             .get(&code)

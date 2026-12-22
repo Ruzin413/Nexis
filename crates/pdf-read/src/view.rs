@@ -468,11 +468,7 @@ fn numbers<const N: usize>(operands: &[Object]) -> Option<[f64; N]> {
 }
 
 impl Drawer<'_> {
-    fn run(
-        &mut self,
-        content: &[u8],
-        resources: &Rc<PageResources>,
-    ) -> Result<(), Stop> {
+    fn run(&mut self, content: &[u8], resources: &Rc<PageResources>) -> Result<(), Stop> {
         let mut parser = Parser::new(content, 0);
         let mut operands: Vec<Object> = Vec::new();
         loop {
@@ -1014,7 +1010,9 @@ impl Drawer<'_> {
             _ => None,
         };
         let of_group = |key| {
-            let value = group.as_dict().map(|group| self.document.lookup(group, key));
+            let value = group
+                .as_dict()
+                .map(|group| self.document.lookup(group, key));
             value.and_then(Result::ok).unwrap_or(Object::Null)
         };
         let is_group = of_group("S").is_name("Transparency");

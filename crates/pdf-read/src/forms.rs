@@ -99,7 +99,9 @@ pub(crate) struct Choice {
 impl Document {
     /// The dictionary of the form, empty if there is none.
     pub(crate) fn form_dict(&self) -> Dict {
-        let form = self.catalog().and_then(|root| self.lookup(&root, "AcroForm"));
+        let form = self
+            .catalog()
+            .and_then(|root| self.lookup(&root, "AcroForm"));
         match form {
             Ok(Object::Dict(form)) => form,
             _ => Dict::default(),
@@ -489,7 +491,11 @@ impl Document {
             let state = match self.on_state(&dict) {
                 Some(state) => state,
                 None => {
-                    let state = if is_radio { index.to_string() } else { "Yes".to_owned() };
+                    let state = if is_radio {
+                        index.to_string()
+                    } else {
+                        "Yes".to_owned()
+                    };
                     let mut looks = Dict::default();
                     for name in [&*state, "Off"] {
                         dict.set("AS", Object::name(name));
@@ -670,7 +676,9 @@ impl Document {
         let their_fonts = dict_in(other, &dict_in(other, &theirs, "DR"), "Font");
         for (name, font) in &their_fonts.entries {
             if fonts.get_bytes(name).is_none() {
-                fonts.entries.push((name.clone(), import.value(self, font, 0)));
+                fonts
+                    .entries
+                    .push((name.clone(), import.value(self, font, 0)));
             }
         }
         resources.set("Font", Object::Dict(fonts));

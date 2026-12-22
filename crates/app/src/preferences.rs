@@ -67,9 +67,9 @@ pub fn save(store: &mut Store, p: &Preferences) -> Result<(), String> {
         "copy_secs": p.copy_secs,
         "folder": p.folder.as_ref().map(|f| f.to_string_lossy()),
     });
-    store
-        .set_setting(KEY, &value)
-        .map_err(|e| format!("The settings could not be saved, so they last until Nexis closes: {e}"))
+    store.set_setting(KEY, &value).map_err(|e| {
+        format!("The settings could not be saved, so they last until Nexis closes: {e}")
+    })
 }
 
 /// A new Word document in the font and size chosen. Devanagari text keeps

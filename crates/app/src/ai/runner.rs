@@ -6,12 +6,12 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::thread;
 
+use super::pdf::PdfPages;
 use ed_ai_client::{ApiKey, Config, Error, ModelInfo, Usage, list_models};
 use ed_ai_tools::{
-    Proposal, Request, Session, SessionEvent, SessionSummary, SlidesRequest, WordRequest,
-    PdfRequest, describe_call, describe_pdf_call, describe_slides_call, describe_word_call,
+    PdfRequest, Proposal, Request, Session, SessionEvent, SessionSummary, SlidesRequest,
+    WordRequest, describe_call, describe_pdf_call, describe_slides_call, describe_word_call,
 };
-use super::pdf::PdfPages;
 use ed_model::doc::Doc;
 use ed_model::sheet::Workbook;
 use ed_model::slides::Presentation;

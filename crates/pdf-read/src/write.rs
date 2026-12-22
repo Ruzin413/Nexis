@@ -258,7 +258,10 @@ mod tests {
         dict.set("A#/ b", Object::Name(b"\xff(x)".to_vec()));
         dict.set("S", Object::String(b"a(b\\c) ".to_vec()));
         dict.set("T", Object::String(vec![0xfe, 0xff, 9, 0]));
-        dict.set("N", Object::Array(vec![Object::Real(-0.25), Object::Int(-7), Object::Null]));
+        dict.set(
+            "N",
+            Object::Array(vec![Object::Real(-0.25), Object::Int(-7), Object::Null]),
+        );
         let mut out = Vec::new();
         write_object(&mut out, &Object::Dict(dict.clone()));
         assert_eq!(Parser::new(&out, 0).object(), Ok(Object::Dict(dict)));

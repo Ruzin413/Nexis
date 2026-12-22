@@ -214,7 +214,10 @@ impl Doc {
             }
             // Neighbouring rows by one author are one change.
             for (kind, which) in [
-                (ChangeKind::RowInserted, Row::inserted as fn(&Row) -> Option<&Arc<Revision>>),
+                (
+                    ChangeKind::RowInserted,
+                    Row::inserted as fn(&Row) -> Option<&Arc<Revision>>,
+                ),
                 (ChangeKind::RowDeleted, Row::deleted),
             ] {
                 let mut open: Option<(&Arc<Revision>, Vec<BlockId>)> = None;

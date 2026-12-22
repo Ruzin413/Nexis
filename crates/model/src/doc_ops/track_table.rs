@@ -404,7 +404,12 @@ impl TablePlan {
         let mut columns = Vec::new();
         if t.is_simple() && self.old.is_none() {
             let kept = |r: &&(Fate, Vec<Fate>, Row)| r.0 != Fate::Remove;
-            let goes = |c: usize| self.rows.iter().filter(kept).all(|r| r.1[c] == Fate::Remove);
+            let goes = |c: usize| {
+                self.rows
+                    .iter()
+                    .filter(kept)
+                    .all(|r| r.1[c] == Fate::Remove)
+            };
             columns = (0..t.grid.len()).filter(|c| goes(*c)).collect();
             let single = self.rows.iter().filter(kept).any(|r| {
                 let mut f = r.1.iter().enumerate();
@@ -421,10 +426,18 @@ impl TablePlan {
                     Fate::Remove if columns.contains(&c) => {}
                     Fate::Remove => {
                         row.cells.remove(c);
-                        *fate = if *fate == Fate::Keep { Fate::Change } else { *fate };
+                        *fate = if *fate == Fate::Keep {
+                            Fate::Change
+                        } else {
+                            *fate
+                        };
                     }
                     Fate::Change => {
-                        *fate = if *fate == Fate::Keep { Fate::Change } else { *fate };
+                        *fate = if *fate == Fate::Keep {
+                            Fate::Change
+                        } else {
+                            *fate
+                        };
                     }
                 }
             }

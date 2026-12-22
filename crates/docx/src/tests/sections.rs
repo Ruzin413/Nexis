@@ -84,10 +84,7 @@ fn reads_how_sections_start_and_their_columns() {
         ]
     );
     assert_eq!(pages[0].columns, Columns::equal(1, 708));
-    assert_eq!(
-        (pages[1].columns.count, pages[1].columns.gap),
-        (2, 500)
-    );
+    assert_eq!((pages[1].columns.count, pages[1].columns.gap), (2, 500));
     assert!(pages[1].columns.separator && !pages[2].columns.separator);
     assert_eq!(pages[1].first_number, Some(7));
     let own = pages[2].columns.own().unwrap();

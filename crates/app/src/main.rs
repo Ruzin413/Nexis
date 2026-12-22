@@ -33,8 +33,8 @@ use ai::keys::{MemoryKeys, SystemKeys};
 use ai::panel::{Assistant, Setup};
 use deck::SlidesView;
 use files::window::Files;
-use pdf_view::{PdfEvent, PdfView};
 use options::{Crash, FakeAi, Options, Start};
+use pdf_view::{PdfEvent, PdfView};
 use sheet::SheetPane;
 use view::{AppShaper, Doc, DocumentView};
 

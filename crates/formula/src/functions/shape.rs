@@ -154,9 +154,8 @@ impl<'a> Shape<'a> {
         match name {
             "FILTER" | "SORT" | "SORTBY" | "UNIQUE" | "SEQUENCE" | "RANDARRAY" | "TRANSPOSE"
             | "VSTACK" | "HSTACK" | "TAKE" | "DROP" | "TEXTSPLIT" | "FREQUENCY" | "MMULT"
-            | "MINVERSE" | "INDIRECT" | "SWITCH" | "IFS" => true,
+            | "MINVERSE" | "INDIRECT" | "SWITCH" | "IFS" | "CELL" => true,
             "ROW" | "COLUMN" | "ISFORMULA" | "FORMULATEXT" => given(0),
-            "CELL" => given(1),
             "AGGREGATE" => matches!(args[0], Expr::Number(n) if n >= 14.0) && given(3),
             "OFFSET" => given(0) || args.len() > 3,
             "INDEX" if !given(0) => false,

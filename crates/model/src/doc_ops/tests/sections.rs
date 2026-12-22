@@ -60,7 +60,12 @@ fn shown(doc: &Doc) -> Vec<(String, String, SectionStart, u8)> {
     out
 }
 
-fn row(text: &str, header: &str, start: SectionStart, columns: u8) -> (String, String, SectionStart, u8) {
+fn row(
+    text: &str,
+    header: &str,
+    start: SectionStart,
+    columns: u8,
+) -> (String, String, SectionStart, u8) {
     (text.into(), header.into(), start, columns)
 }
 
@@ -159,7 +164,12 @@ fn a_break_stays_at_the_end_of_its_section() {
         }],
     );
     assert_eq!(doc.sections(), [Section::EndedBy(new_id), Section::Last]);
-    let texts = |doc: &Doc| shown(doc).into_iter().map(|s| (s.0, s.1)).collect::<Vec<_>>();
+    let texts = |doc: &Doc| {
+        shown(doc)
+            .into_iter()
+            .map(|s| (s.0, s.1))
+            .collect::<Vec<_>>()
+    };
     let pair = |a: &str, b: &str| (a.to_string(), b.to_string());
     assert_eq!(texts(&doc), [pair("one|tw|o", "H"), pair("three", "H")]);
     // Backspace joins it again, also with the paragraph before.
@@ -190,7 +200,10 @@ fn columns_share_the_text_width() {
     assert_eq!(page.text_width(), 9026);
     let three = Columns::equal(3, 720).layout(9026);
     assert_eq!(three.iter().map(|c| c.width).collect::<Vec<_>>(), [2528; 3]);
-    assert_eq!(three.iter().map(|c| c.gap).collect::<Vec<_>>(), [720, 720, 0]);
+    assert_eq!(
+        three.iter().map(|c| c.gap).collect::<Vec<_>>(),
+        [720, 720, 0]
+    );
     let own = [
         Column {
             width: 2500,
@@ -208,7 +221,11 @@ fn columns_share_the_text_width() {
     assert_eq!(Columns::equal(40, 720).layout(9026)[0].width, 1);
 
     let mut doc = Doc::new();
-    for columns in [Columns::equal(0, 720), Columns::equal(46, 0), Columns::equal(2, -1)] {
+    for columns in [
+        Columns::equal(0, 720),
+        Columns::equal(46, 0),
+        Columns::equal(2, -1),
+    ] {
         let op = DocOp::SetPage(PageSetup { columns, ..page });
         assert_eq!(doc.apply(&op), Err(DocError::BadPage));
     }
@@ -236,5 +253,8 @@ fn breaks_are_for_the_body_and_conflict_like_other_edits() {
         props: vec![ParaProp::Section(None)],
     };
     assert_eq!(doc.targets(&op), [DocTarget::Section(first)]);
-    assert_eq!(doc.read(&DocTarget::Section(first)), DocValue::Section(None));
+    assert_eq!(
+        doc.read(&DocTarget::Section(first)),
+        DocValue::Section(None)
+    );
 }

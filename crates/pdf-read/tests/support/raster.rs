@@ -22,7 +22,9 @@ impl From<Picture> for Canvas {
         Self {
             width: width as usize,
             height: height as usize,
-            pixels: pixels.map(|&[r, g, b, _]| [r, g, b].map(f32::from)).collect(),
+            pixels: pixels
+                .map(|&[r, g, b, _]| [r, g, b].map(f32::from))
+                .collect(),
         }
     }
 }
@@ -36,7 +38,11 @@ pub fn write_png(path: &std::path::Path, parts: &[&Canvas]) {
         rows.push(0);
         for part in parts {
             for x in 0..part.width {
-                let pixel = part.pixels.get(y * part.width + x).copied().unwrap_or_default();
+                let pixel = part
+                    .pixels
+                    .get(y * part.width + x)
+                    .copied()
+                    .unwrap_or_default();
                 rows.extend(pixel.map(|v| v.round() as u8));
             }
             rows.extend([255, 0, 255].repeat(4));
@@ -60,7 +66,10 @@ pub fn write_png(path: &std::path::Path, parts: &[&Canvas]) {
     head.extend((height as u32).to_be_bytes());
     head.extend([8, 2, 0, 0, 0]);
     chunk(b"IHDR", &head);
-    chunk(b"IDAT", &miniz_oxide::deflate::compress_to_vec_zlib(&rows, 6));
+    chunk(
+        b"IDAT",
+        &miniz_oxide::deflate::compress_to_vec_zlib(&rows, 6),
+    );
     chunk(b"IEND", &[]);
     std::fs::write(path, out).unwrap();
 }

@@ -45,7 +45,9 @@ mod tests {
 
     #[test]
     fn prompts_name_their_page() {
-        use ed_ai_tools::{PDF_SYSTEM_PROMPT, SLIDES_SYSTEM_PROMPT, SYSTEM_PROMPT, WORD_SYSTEM_PROMPT};
+        use ed_ai_tools::{
+            PDF_SYSTEM_PROMPT, SLIDES_SYSTEM_PROMPT, SYSTEM_PROMPT, WORD_SYSTEM_PROMPT,
+        };
         assert_eq!(kind_of_prompt(SYSTEM_PROMPT), Kind::Excel);
         assert_eq!(kind_of_prompt(WORD_SYSTEM_PROMPT), Kind::Word);
         assert_eq!(kind_of_prompt(SLIDES_SYSTEM_PROMPT), Kind::Presentation);

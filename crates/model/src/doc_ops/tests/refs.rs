@@ -67,7 +67,10 @@ fn field_codes_are_taken_apart() {
     ];
     assert_eq!(a.switches, want);
     let a = FieldArgs::parse(r#"hyperlink "a \"b\" \\ c" "#);
-    assert_eq!((a.name.as_str(), &a.words[..]), ("HYPERLINK", &["a \"b\" \\ c".to_string()][..]));
+    assert_eq!(
+        (a.name.as_str(), &a.words[..]),
+        ("HYPERLINK", &["a \"b\" \\ c".to_string()][..])
+    );
     assert_eq!(FieldArgs::parse("  \\"), FieldArgs::default());
 }
 
@@ -77,7 +80,9 @@ fn bookmarks_are_put_moved_and_removed() {
     let original = doc.clone();
     let at = |o| Pos::new(ids[0], o);
     let name = "नेपाल_1";
-    let ops = doc.insert_bookmark(name, at(4), at(4 + "नेपाल".len())).unwrap();
+    let ops = doc
+        .insert_bookmark(name, at(4), at(4 + "नेपाल".len()))
+        .unwrap();
     run(&mut doc, ops);
     let covered = |doc: &Doc, name: &str| {
         let b = doc.bookmark(name).unwrap();
@@ -86,7 +91,9 @@ fn bookmarks_are_put_moved_and_removed() {
     };
     assert_eq!(covered(&doc, name), "नेपाल");
     // The same name again, over two paragraphs, then inside the old one.
-    let ops = doc.insert_bookmark("Second", at(0), Pos::new(ids[1], 2)).unwrap();
+    let ops = doc
+        .insert_bookmark("Second", at(0), Pos::new(ids[1], 2))
+        .unwrap();
     run(&mut doc, ops);
     let all: Vec<_> = doc.bookmarks().into_iter().map(|b| b.name).collect();
     assert_eq!(all, ["Second", name]);
@@ -108,23 +115,38 @@ fn bookmarks_are_put_moved_and_removed() {
 
 #[test]
 fn captions_number_themselves_and_references_follow() {
-    let (mut doc, ids) = body(&[("Normal", "first"), ("Normal", "second"), ("Normal", "see ")]);
+    let (mut doc, ids) = body(&[
+        ("Normal", "first"),
+        ("Normal", "second"),
+        ("Normal", "see "),
+    ]);
     let decimal = NumFormat::Decimal;
-    let (b, ops) = doc.insert_caption(ids[1], true, "Figure", &decimal, ": later").unwrap();
+    let (b, ops) = doc
+        .insert_caption(ids[1], true, "Figure", &decimal, ": later")
+        .unwrap();
     run(&mut doc, ops);
     assert_eq!(text_of(&doc, b).replace(OBJECT, ""), "Figure 1: later");
     let style = doc.paragraph(b).unwrap().format.style.clone().unwrap();
     assert_eq!(doc.styles[&style].name, "caption");
     let end = Pos::new(ids[2], 4);
     let target = RefTarget::Caption(b);
-    let ops = doc.insert_cross_reference(end, &target, RefShows::Text, NONE).unwrap();
+    let ops = doc
+        .insert_cross_reference(end, &target, RefShows::Text, NONE)
+        .unwrap();
     run(&mut doc, ops);
     assert_eq!(shown(&doc).last().unwrap(), "see Figure 1");
     // Another caption before it, and a page reference to the whole one.
-    let (a, ops) = doc.insert_caption(ids[0], true, "Figure", &decimal, "").unwrap();
+    let (a, ops) = doc
+        .insert_caption(ids[0], true, "Figure", &decimal, "")
+        .unwrap();
     run(&mut doc, ops);
     let ops = doc
-        .insert_cross_reference(Pos::new(ids[2], 0), &RefTarget::Paragraph(b), RefShows::Page, NONE)
+        .insert_cross_reference(
+            Pos::new(ids[2], 0),
+            &RefTarget::Paragraph(b),
+            RefShows::Page,
+            NONE,
+        )
         .unwrap();
     run(&mut doc, ops);
     let pages = page_of(&doc);
@@ -132,9 +154,18 @@ fn captions_number_themselves_and_references_follow() {
     run(&mut doc, ops);
     assert_eq!(
         shown(&doc),
-        ["first", "Figure 1", "second", "Figure 2: later", "4see Figure 2"]
+        [
+            "first",
+            "Figure 1",
+            "second",
+            "Figure 2: later",
+            "4see Figure 2"
+        ]
     );
-    assert!(doc.update_fields(&pages).is_empty(), "nothing is left to do");
+    assert!(
+        doc.update_fields(&pages).is_empty(),
+        "nothing is left to do"
+    );
     // One bookmark serves both references to the same thing.
     let count = doc.bookmarks().len();
     let ops = doc.insert_cross_reference(Pos::new(ids[0], 0), &target, RefShows::Text, NONE);
@@ -147,7 +178,12 @@ fn captions_number_themselves_and_references_follow() {
     run(&mut doc, ops);
     assert_eq!(
         shown(&doc),
-        ["Figure 1first", "second", "Figure 1: later", "4see Figure 1"]
+        [
+            "Figure 1first",
+            "second",
+            "Figure 1: later",
+            "4see Figure 1"
+        ]
     );
     // Labels and digits of other kinds count on their own.
     let hindi = NumFormat::Devanagari;
@@ -200,7 +236,12 @@ fn cross_references_to_numbers() {
         }],
     );
     let ops = doc
-        .insert_cross_reference(Pos::new(ids[1], 3), &RefTarget::Paragraph(ids[0]), RefShows::Number, NONE)
+        .insert_cross_reference(
+            Pos::new(ids[1], 3),
+            &RefTarget::Paragraph(ids[0]),
+            RefShows::Number,
+            NONE,
+        )
         .unwrap();
     run(&mut doc, ops);
     assert_eq!(shown(&doc)[1], "see1");
@@ -209,7 +250,12 @@ fn cross_references_to_numbers() {
     assert_eq!(f.target().as_deref(), Some("_Ref100000001"));
     // A target in the same paragraph, before the reference.
     let ops = doc
-        .insert_cross_reference(Pos::new(ids[0], 4), &RefTarget::Paragraph(ids[0]), RefShows::Text, NONE)
+        .insert_cross_reference(
+            Pos::new(ids[0], 4),
+            &RefTarget::Paragraph(ids[0]),
+            RefShows::Text,
+            NONE,
+        )
         .unwrap();
     assert_eq!(ops.len(), 1, "the bookmark is there");
 }
@@ -227,19 +273,32 @@ fn report() -> (Doc, Vec<BlockId>) {
 #[test]
 fn a_table_of_contents_is_built_and_kept_up() {
     let (mut doc, ids) = report();
-    let levels: Vec<_> = doc.headings().into_iter().map(|h| (h.level, h.text)).collect();
+    let levels: Vec<_> = doc
+        .headings()
+        .into_iter()
+        .map(|h| (h.level, h.text))
+        .collect();
     let h = |l, t: &str| (l, t.to_string());
     assert_eq!(levels, [h(1, "परिचय"), h(2, "Second level"), h(1, "End")]);
     let pages = page_of(&doc);
     let code = Doc::toc_code(1..=3);
     assert_eq!(code, r#"TOC \o "1-3" \h \z \u"#);
-    let (first, ops) = doc.insert_toc(Some(ids[0]), Some("Contents"), &code, &pages).unwrap();
+    let (first, ops) = doc
+        .insert_toc(Some(ids[0]), Some("Contents"), &code, &pages)
+        .unwrap();
     run(&mut doc, ops);
     assert_eq!(doc.body()[1], first);
     let lines = shown(&doc);
     assert_eq!(
         lines[..6],
-        ["intro", "Contents", "परिचय\t2", "Second level\t4", "End\t5", ""]
+        [
+            "intro",
+            "Contents",
+            "परिचय\t2",
+            "Second level\t4",
+            "End\t5",
+            ""
+        ]
     );
     let p = doc.paragraph(doc.body()[3]).unwrap();
     let f = doc.resolve_para(&p.format);
@@ -247,7 +306,10 @@ fn a_table_of_contents_is_built_and_kept_up() {
     assert_eq!(f.indent_left, Some(220));
     let tab = f.tabs.unwrap()[0];
     let width = doc.page.text_width();
-    assert_eq!((tab.pos, tab.align, tab.leader), (width, TabAlign::Right, TabLeader::Dot));
+    assert_eq!(
+        (tab.pos, tab.align, tab.leader),
+        (width, TabAlign::Right, TabLeader::Dot)
+    );
     let link = p.text.format_at(0).unwrap().link.clone().unwrap();
     let target = doc.bookmark(&link.anchor.unwrap()).unwrap();
     assert_eq!(target.start.block, ids[3]);
@@ -269,7 +331,10 @@ fn a_table_of_contents_is_built_and_kept_up() {
         &mut doc,
         vec![
             DocOp::insert_text(Pos::new(ids[1], 3), "¹", CharFormat::default()),
-            DocOp::DeleteBlocks { first: ids[3], count: 1 },
+            DocOp::DeleteBlocks {
+                first: ids[3],
+                count: 1,
+            },
             DocOp::insert_paragraph(Container::Body, Some(ids[4]), new, p),
         ],
     );
@@ -277,15 +342,35 @@ fn a_table_of_contents_is_built_and_kept_up() {
     run(&mut doc, ops);
     assert_eq!(
         shown(&doc),
-        ["intro", "Contents", "¹परिचय\t7", "End\t10", "New one\t1", "", "¹परिचय", "text", "End", "New\none"]
+        [
+            "intro",
+            "Contents",
+            "¹परिचय\t7",
+            "End\t10",
+            "New one\t1",
+            "",
+            "¹परिचय",
+            "text",
+            "End",
+            "New\none"
+        ]
     );
     assert_eq!(doc.tables_of_contents().len(), 1);
     // No heading is left.
     let body = doc.body().to_vec();
-    run(&mut doc, vec![
-        DocOp::DeleteBlocks { first: body[6], count: 1 },
-        DocOp::DeleteBlocks { first: body[8], count: 2 },
-    ]);
+    run(
+        &mut doc,
+        vec![
+            DocOp::DeleteBlocks {
+                first: body[6],
+                count: 1,
+            },
+            DocOp::DeleteBlocks {
+                first: body[8],
+                count: 2,
+            },
+        ],
+    );
     let ops = doc.update_fields(NONE);
     run(&mut doc, ops);
     let nothing = "No table of contents entries found.";
@@ -303,14 +388,21 @@ fn a_table_of_contents_inside_text_and_a_table_of_figures() {
     }
     // The field starts and ends in one paragraph, between other text.
     let at = Pos::new(ids[0], 2);
-    let ops = doc.insert_field(at, &Doc::figures_code("Table"), "").unwrap();
+    let ops = doc
+        .insert_field(at, &Doc::figures_code("Table"), "")
+        .unwrap();
     run(&mut doc, ops);
     let ops = doc.update_fields(NONE);
     run(&mut doc, ops);
     let lines = shown(&doc);
     assert_eq!(
         lines[..4],
-        ["inTable 1 of something\t1", "Table 2 of something\t1", "tro", "परिचय"]
+        [
+            "inTable 1 of something\t1",
+            "Table 2 of something\t1",
+            "tro",
+            "परिचय"
+        ]
     );
     assert!(doc.update_fields(NONE).is_empty());
     // Numbered headings show their number.
@@ -318,8 +410,16 @@ fn a_table_of_contents_inside_text_and_a_table_of_figures() {
     std::mem::swap(&mut doc.numbering, &mut lists.numbering);
     let mut h1 = doc.styles["Heading1"].clone();
     h1.para.list = Some(1);
-    run(&mut doc, vec![DocOp::SetStyle { id: "Heading1".into(), style: Some(h1) }]);
-    let (first, ops) = doc.insert_toc(None, None, &Doc::toc_code(1..=1), NONE).unwrap();
+    run(
+        &mut doc,
+        vec![DocOp::SetStyle {
+            id: "Heading1".into(),
+            style: Some(h1),
+        }],
+    );
+    let (first, ops) = doc
+        .insert_toc(None, None, &Doc::toc_code(1..=1), NONE)
+        .unwrap();
     run(&mut doc, ops);
     assert_eq!(doc.body()[0], first);
     assert_eq!(shown(&doc)[..3], ["1.\tपरिचय\t1", "2.\tEnd\t1", ""]);
@@ -348,7 +448,9 @@ fn fields_in_a_long_document_are_updated_fast() {
         start.elapsed()
     };
     let start = std::time::Instant::now();
-    let (_, ops) = doc.insert_toc(None, None, &Doc::toc_code(1..=3), &pages).unwrap();
+    let (_, ops) = doc
+        .insert_toc(None, None, &Doc::toc_code(1..=3), &pages)
+        .unwrap();
     for op in &ops {
         doc.apply(op).unwrap();
     }

@@ -244,7 +244,11 @@ impl Document {
         width: f64,
         style: &Style,
     ) -> Result<u32, Error> {
-        let width = if width.is_finite() { width.max(0.1) } else { 1.0 };
+        let width = if width.is_finite() {
+            width.max(0.1)
+        } else {
+            1.0
+        };
         let lines: Vec<&Vec<Point>> = lines.iter().filter(|line| !line.is_empty()).collect();
         let points = lines.iter().flat_map(|line| line.iter().copied());
         let rect = around(points, width / 2.0 + 1.0).ok_or(Error::EmptyAnnotation)?;
@@ -277,12 +281,19 @@ impl Document {
         dict.set("Subtype", Object::name(subtype));
         dict.set("Rect", Object::numbers(&sides));
         dict.set("P", Object::reference(page_number));
-        dict.set("C", Object::numbers(&style.color.map(|v| v.clamp(0.0, 1.0))));
+        dict.set(
+            "C",
+            Object::numbers(&style.color.map(|v| v.clamp(0.0, 1.0))),
+        );
         if style.opacity < 1.0 {
             dict.set("CA", Object::Real(style.opacity.clamp(0.0, 1.0)));
         }
         // Notes keep their size and stay upright.
-        let flags = if subtype == "Text" { PRINT | 8 | 16 } else { PRINT };
+        let flags = if subtype == "Text" {
+            PRINT | 8 | 16
+        } else {
+            PRINT
+        };
         dict.set("F", Object::Int(flags));
         let now = date();
         dict.set("CreationDate", now.clone());
@@ -293,7 +304,9 @@ impl Document {
         dict.set("Contents", text_object(&style.text));
         self.set_appearance(&mut dict);
         let object = self.add(Object::Dict(dict));
-        let id = object.as_reference().map_or(0, |reference| reference.number);
+        let id = object
+            .as_reference()
+            .map_or(0, |reference| reference.number);
         self.change_annotations(page, |list| list.push(object))?;
         Ok(id)
     }
@@ -422,7 +435,9 @@ impl Document {
                 width.as_number()
             });
             let border = get("Border");
-            let border = border.as_array().and_then(|border| border.get(2)?.as_number());
+            let border = border
+                .as_array()
+                .and_then(|border| border.get(2)?.as_number());
             width.or(border).unwrap_or(1.0).clamp(0.0, 1000.0)
         };
         let mut out = String::new();
@@ -473,7 +488,11 @@ impl Document {
                     let first = points.first()?;
                     let _ = write!(out, "{:.3} {:.3} m ", first[0], first[1]);
                     // A single point becomes a dot.
-                    let rest = if points.len() > 1 { &points[1..] } else { points };
+                    let rest = if points.len() > 1 {
+                        &points[1..]
+                    } else {
+                        points
+                    };
                     for [x, y] in rest {
                         let _ = writeln!(out, "{x:.3} {y:.3} l");
                     }

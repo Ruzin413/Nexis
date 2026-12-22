@@ -498,7 +498,9 @@ impl Generic {
             bit == 0 || places[bit - 1] != (x + 1, y)
         };
         let new: Vec<usize> = (0..places.len()).filter(|bit| is_new(*bit)).collect();
-        let kept = new.iter().fold((1 << places.len()) - 1, |kept, bit| kept & !(1 << bit));
+        let kept = new
+            .iter()
+            .fold((1 << places.len()) - 1, |kept, bit| kept & !(1 << bit));
         let mut same = false;
         for y in 0..height {
             if self.typical {
@@ -626,7 +628,10 @@ impl Refinement<'_> {
                 if typical {
                     let middle = reference(0, 0);
                     let around = (-1..=1).flat_map(|dy| (-1..=1).map(move |dx| (dx, dy)));
-                    if around.into_iter().all(|(dx, dy)| reference(dx, dy) == middle) {
+                    if around
+                        .into_iter()
+                        .all(|(dx, dy)| reference(dx, dy) == middle)
+                    {
                         out.pixels[index] = middle;
                         continue;
                     }
@@ -1105,12 +1110,13 @@ impl Decoder {
         let moved = moved_reference(reader, template)?;
         let (width, height) = (region.width, region.height);
         self.budget.spend(width, height)?;
-        let referred = header.refers.iter().find_map(|number| {
-            match self.segments.get(number) {
+        let referred = header
+            .refers
+            .iter()
+            .find_map(|number| match self.segments.get(number) {
                 Some(Segment::Region(bitmap)) => Some(bitmap),
                 _ => None,
-            }
-        });
+            });
         // Without another region it changes what is on the page.
         let (reference, dx, dy) = match referred {
             Some(bitmap) => (bitmap, 0, 0),
@@ -1166,16 +1172,18 @@ impl Decoder {
         let mut start = || Some(i64::from(reader.u32()? as i32));
         let (x0, y0) = (start()?, start()?);
         let (dx, dy) = (i64::from(reader.bits(16)?), i64::from(reader.bits(16)?));
-        let patterns = header.refers.iter().find_map(|number| {
-            match self.segments.get(number) {
+        let patterns = header
+            .refers
+            .iter()
+            .find_map(|number| match self.segments.get(number) {
                 Some(Segment::Patterns(patterns)) => Some(patterns),
                 _ => None,
-            }
-        })?;
+            })?;
         let first = patterns.first()?;
         let planes = bits_for(patterns.len());
         self.budget.spend(region.width, region.height)?;
-        self.budget.spend(width, height.checked_mul(planes as usize + 1)?)?;
+        self.budget
+            .spend(width, height.checked_mul(planes as usize + 1)?)?;
         let place = |column: usize, row: usize| {
             let (column, row) = (column as i64, row as i64);
             (
@@ -1313,7 +1321,8 @@ impl Decoder {
             combine: Combine::new(flags >> 7 & 3),
             black: flags >> 9 & 1 == 1,
             // Five bits with a sign.
-            offset: i64::from((flags >> 10 & 31) as i32) - if flags >> 14 & 1 == 1 { 32 } else { 0 },
+            offset: i64::from((flags >> 10 & 31) as i32)
+                - if flags >> 14 & 1 == 1 { 32 } else { 0 },
             refine,
             template,
             moved: &moved,
@@ -1366,12 +1375,14 @@ impl Decoder {
             return None;
         }
 
-        let used = header.refers.iter().rev().find_map(|number| {
-            match self.segments.get(number) {
+        let used = header
+            .refers
+            .iter()
+            .rev()
+            .find_map(|number| match self.segments.get(number) {
                 Some(Segment::Symbols(_, Some(kept))) => Some(kept.clone()),
                 _ => None,
-            }
-        });
+            });
         let mut kept = used.filter(|_| flags & 0x100 != 0).unwrap_or(Kept {
             generic: Generic::contexts(template),
             refinement: Refinement::contexts(refine_template),
@@ -1494,10 +1505,7 @@ impl Decoder {
         if out.len() != exported {
             return None;
         }
-        Some(Segment::Symbols(
-            out,
-            (flags & 0x200 != 0).then_some(kept),
-        ))
+        Some(Segment::Symbols(out, (flags & 0x200 != 0).then_some(kept)))
     }
 
     /// A symbol made of others.
@@ -1658,7 +1666,10 @@ mod tests {
             let sum: f64 = lengths.map(|length| 0.5f64.powi(length as i32)).sum();
             assert_eq!(sum, 1.0, "B.{}", index + 1);
             // And the ranges follow one another.
-            for pair in lines.windows(2).filter(|pair| pair[0].2 != -256 && pair[0].2 != -255) {
+            for pair in lines
+                .windows(2)
+                .filter(|pair| pair[0].2 != -256 && pair[0].2 != -255)
+            {
                 assert_eq!(pair[0].2 + (1 << pair[0].1), pair[1].2, "B.{}", index + 1);
             }
         }
@@ -1793,12 +1804,20 @@ mod tests {
                 }
             }
             if wrong > 0 || (page.width, page.height) != (width, height) {
-                failed.push(format!("{name}: {}x{}, {wrong} wrong", page.width, page.height));
+                failed.push(format!(
+                    "{name}: {}x{}, {wrong} wrong",
+                    page.width, page.height
+                ));
             }
         }
         failed.sort();
         println!("{count} files");
         assert!(count > 100);
-        assert!(failed.is_empty(), "{} failed:\n{}", failed.len(), failed.join("\n"));
+        assert!(
+            failed.is_empty(),
+            "{} failed:\n{}",
+            failed.len(),
+            failed.join("\n")
+        );
     }
 }

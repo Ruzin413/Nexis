@@ -252,13 +252,7 @@ impl Shading {
     }
 
     /// The shading as pixels. `matrix` takes it to those of the picture.
-    pub fn pixels(
-        &self,
-        matrix: Matrix,
-        width: usize,
-        height: usize,
-        work: &mut usize,
-    ) -> Bitmap {
+    pub fn pixels(&self, matrix: Matrix, width: usize, height: usize, work: &mut usize) -> Bitmap {
         let mut pixels = vec![0; width * height * 4];
         let bytes = |rgb: [f64; 3]| {
             let [r, g, b] = rgb.map(|v| (v * 255.0 + 0.5) as u8);
