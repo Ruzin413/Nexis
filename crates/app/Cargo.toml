@@ -21,6 +21,7 @@ ed-ui.workspace = true
 ed-xlsx.workspace = true
 ed-docx.workspace = true
 ed-pptx.workspace = true
+ed-pdf.workspace = true
 ed-slides.workspace = true
 gpui.workspace = true
 gpui_platform.workspace = true

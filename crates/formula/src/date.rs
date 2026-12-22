@@ -83,7 +83,7 @@ pub(crate) fn days_in_month(y: i64, m: u32, date1904: bool) -> u32 {
 }
 
 /// Serial of the first day of a month; may be negative or past the end.
-fn month_start(y: i64, m: u32, date1904: bool) -> i64 {
+pub(crate) fn month_start(y: i64, m: u32, date1904: bool) -> i64 {
     if date1904 {
         days_from_civil(y, m, 1) - days_from_civil(1904, 1, 1)
     } else {
@@ -176,6 +176,11 @@ pub(crate) fn add_months(
         return None;
     }
     let dim = days_in_month(y, m, date1904);
-    let day = if end_of_month { dim } else { d.min(dim) };
+    let day = match end_of_month {
+        // EOMONTH does not count the fictitious day.
+        true if (y, m) == (1900, 2) => 28,
+        true => dim,
+        false => d.min(dim),
+    };
     in_range(month_start(y, m, date1904) + i64::from(day) - 1, date1904)
 }

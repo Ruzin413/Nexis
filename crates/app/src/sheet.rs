@@ -1,8 +1,12 @@
 //! Connects the spreadsheet view to the window's buttons and status bar.
 
 use ed_grid::format::general_number;
-use ed_grid::{Book, SelectionInfo, SheetView};
+use ed_grid::{Book, BorderEdges, SelectionInfo, SheetView};
+use ed_model::sheet::{Border, BorderLine, DEFAULT_FONT_SIZE, HAlign, Style, VAlign};
 use ed_ui::actions::{AutoSum, Bold, Copy, Cut, EditState, Italic, Paste, Percent, Redo, Undo};
+use ed_ui::{
+    BorderChoice, CellVAlign, FormatCommand, FormatState, ParaAlign, SheetCommand, SheetFormat,
+};
 use gpui::{App, Context, Entity, FocusHandle, Focusable, Window, div, prelude::*};
 
 /// The sheet, answering the commands the ribbon and title strip send.
@@ -12,6 +16,7 @@ pub struct SheetPane {
 
 impl SheetPane {
     pub fn new(cx: &mut Context<Self>) -> Self {
+        add_bundled_fonts(cx);
         let sheet = cx.new(|cx| SheetView::new(Book::new(), cx));
         cx.observe(&sheet, |_, _, cx| cx.notify()).detach();
         Self { sheet }
@@ -31,8 +36,168 @@ impl SheetPane {
         }
     }
 
+    /// The active cell's formatting, for the ribbon.
+    pub fn format_state(&self, cx: &App) -> SheetFormat {
+        ribbon_format(&self.sheet.read(cx).selection_info().style)
+    }
+
+    /// Formatting from the buttons the three ribbons share.
+    pub fn format(&mut self, command: FormatCommand, cx: &mut Context<Self>) {
+        let sheet = self.sheet.clone();
+        sheet.update(cx, |s, cx| {
+            let now = s.selection_info().style;
+            // Without a size of its own a cell has the workbook's.
+            let normal = s.book().default_font().1;
+            match command {
+                FormatCommand::Bold => s.toggle_bold(cx),
+                FormatCommand::Italic => s.toggle_italic(cx),
+                FormatCommand::Underline => {
+                    s.format_selection("Underline", |c| c.underline = !now.underline, cx)
+                }
+                FormatCommand::Strike => {
+                    s.format_selection("Strikethrough", |c| c.strike = !now.strike, cx)
+                }
+                FormatCommand::Align(align) => {
+                    let align = match align {
+                        ParaAlign::Left => HAlign::Left,
+                        ParaAlign::Center => HAlign::Center,
+                        ParaAlign::Right => HAlign::Right,
+                        ParaAlign::Justify => HAlign::Justify,
+                    };
+                    // Pressed again, the content decides, as in Excel.
+                    let on = now.h_align == align;
+                    let align = if on { HAlign::General } else { align };
+                    s.format_selection("Alignment", |c| c.h_align = align, cx)
+                }
+                FormatCommand::Size(size) => {
+                    s.format_selection("Font size", |c| c.font_size = Some(size.into()), cx)
+                }
+                FormatCommand::Grow(up) => s.format_selection(
+                    "Font size",
+                    |c| c.font_size = Some(step_size(c.font_size.unwrap_or(normal), up)),
+                    cx,
+                ),
+                FormatCommand::Font(name) => {
+                    s.format_selection("Font", |c| c.font_name = Some(name.clone()), cx)
+                }
+                FormatCommand::Color(color) => {
+                    s.format_selection("Font colour", |c| c.font_color = color, cx)
+                }
+                FormatCommand::Highlight(_)
+                | FormatCommand::Bullets
+                | FormatCommand::Numbers
+                | FormatCommand::Indent(_)
+                | FormatCommand::Style(_)
+                | FormatCommand::LineSpacing(_)
+                | FormatCommand::ParaSpacing(..) => {}
+            }
+        });
+    }
+
+    /// Commands only the spreadsheet ribbon has.
+    pub fn command(&mut self, command: SheetCommand, cx: &mut Context<Self>) {
+        let sheet = self.sheet.clone();
+        sheet.update(cx, |s, cx| match command {
+            SheetCommand::VAlign(v) => {
+                let v = match v {
+                    CellVAlign::Top => VAlign::Top,
+                    CellVAlign::Middle => VAlign::Center,
+                    CellVAlign::Bottom => VAlign::Bottom,
+                };
+                s.format_selection("Alignment", |c| c.v_align = v, cx)
+            }
+            SheetCommand::Wrap => {
+                let wrap = !s.selection_info().style.wrap;
+                s.format_selection("Wrap text", |c| c.wrap = wrap, cx)
+            }
+            SheetCommand::Fill(color) => {
+                s.format_selection("Fill colour", |c| c.fill_color = color, cx)
+            }
+            SheetCommand::Borders(choice) => {
+                let (edges, line) = border_choice(choice);
+                s.set_borders(edges, line, cx)
+            }
+        });
+    }
+
     pub fn status(&self, cx: &App) -> String {
         status_text(&self.sheet.read(cx).selection_info())
+    }
+}
+
+/// Fonts the app brings that are not installed.
+fn add_bundled_fonts(cx: &App) {
+    let text = cx.text_system();
+    let have = text.all_font_names();
+    let missing = ed_text::BUNDLED
+        .iter()
+        .filter(|f| !f.slanted && !have.iter().any(|n| n == f.family))
+        .map(|f| std::borrow::Cow::Borrowed(f.data))
+        .collect();
+    if let Err(e) = text.add_fonts(missing) {
+        eprintln!("the bundled fonts cannot be used in the spreadsheet: {e}");
+    }
+}
+
+fn ribbon_format(style: &Style) -> SheetFormat {
+    let align = match style.h_align {
+        HAlign::General => None,
+        HAlign::Left => Some(ParaAlign::Left),
+        HAlign::Center => Some(ParaAlign::Center),
+        HAlign::Right => Some(ParaAlign::Right),
+        HAlign::Justify => Some(ParaAlign::Justify),
+    };
+    SheetFormat {
+        text: FormatState {
+            bold: style.bold,
+            italic: style.italic,
+            underline: style.underline,
+            strike: style.strike,
+            size: Some(style.font_size.unwrap_or(DEFAULT_FONT_SIZE) as f32),
+            font: style.font_name.clone(),
+            color: style.font_color,
+            ..FormatState::default()
+        },
+        align,
+        v_align: match style.v_align {
+            VAlign::Top => CellVAlign::Top,
+            VAlign::Center => CellVAlign::Middle,
+            VAlign::Bottom => CellVAlign::Bottom,
+        },
+        wrap: style.wrap,
+        fill: style.fill_color,
+    }
+}
+
+/// The next size up or down in the ribbon's list; off its ends, one point
+/// down to 1, or no further up.
+fn step_size(size: f64, up: bool) -> f64 {
+    let mut sizes = ed_ui::shell::SIZES.iter().map(|s| f64::from(*s));
+    if up {
+        sizes.find(|s| *s > size).unwrap_or(size)
+    } else {
+        sizes
+            .rev()
+            .find(|s| *s < size)
+            .unwrap_or((size - 1.0).max(1.0))
+    }
+}
+
+fn border_choice(choice: BorderChoice) -> (BorderEdges, Option<Border>) {
+    let thin = Some(Border::default());
+    let thick = Some(Border {
+        line: BorderLine::Thick,
+        color: None,
+    });
+    match choice {
+        BorderChoice::None => (BorderEdges::All, None),
+        BorderChoice::All => (BorderEdges::All, thin),
+        BorderChoice::Outside => (BorderEdges::Outside, thin),
+        BorderChoice::ThickOutside => (BorderEdges::Outside, thick),
+        BorderChoice::Top => (BorderEdges::Top, thin),
+        BorderChoice::Bottom => (BorderEdges::Bottom, thin),
+        BorderChoice::Left => (BorderEdges::Left, thin),
+        BorderChoice::Right => (BorderEdges::Right, thin),
     }
 }
 
@@ -95,6 +260,37 @@ mod tests {
     use ed_model::sheet::CellRef;
 
     #[test]
+    fn sizes_step_through_the_list() {
+        assert_eq!(step_size(11.0, true), 12.0);
+        assert_eq!(step_size(12.0, false), 11.0);
+        assert_eq!(step_size(13.0, true), 14.0);
+        assert_eq!(step_size(96.0, true), 96.0);
+        assert_eq!(step_size(120.0, false), 96.0);
+        assert_eq!(step_size(8.0, false), 7.0);
+        assert_eq!(step_size(1.0, false), 1.0);
+    }
+
+    #[test]
+    fn the_ribbon_shows_the_cell_format() {
+        let state = ribbon_format(&Style {
+            underline: true,
+            font_name: Some("Kalimati".into()),
+            font_size: Some(14.0),
+            h_align: HAlign::Right,
+            v_align: VAlign::Center,
+            fill_color: Some(0xFFFF00),
+            ..Style::default()
+        });
+        assert!(state.text.underline && !state.text.bold && !state.wrap);
+        assert_eq!(state.text.font.as_deref(), Some("Kalimati"));
+        assert_eq!(state.text.size, Some(14.0));
+        assert_eq!(state.align, Some(ParaAlign::Right));
+        assert_eq!(state.v_align, CellVAlign::Middle);
+        assert_eq!(state.fill, Some(0xFFFF00));
+        assert_eq!(ribbon_format(&Style::default()).align, None);
+    }
+
+    #[test]
     fn status_shows_totals_only_for_ranges() {
         let at = |row, col| CellRef { row, col };
         let mut book = Book::new();
@@ -111,6 +307,7 @@ mod tests {
             bold: false,
             italic: false,
             number_format: String::new(),
+            style: Style::default(),
             editing: false,
             can_undo: false,
             can_redo: false,

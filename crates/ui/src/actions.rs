@@ -72,6 +72,51 @@ pub struct FormatState {
     pub color: Option<u32>,
 }
 
+/// Where text sits in the height of a cell.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum CellVAlign {
+    Top,
+    Middle,
+    #[default]
+    Bottom,
+}
+
+/// The entries of the spreadsheet ribbon's border list.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BorderChoice {
+    None,
+    All,
+    Outside,
+    ThickOutside,
+    Top,
+    Bottom,
+    Left,
+    Right,
+}
+
+/// Commands only the spreadsheet ribbon has. What it shares with the other
+/// ribbons is sent as [`FormatCommand`].
+#[derive(Clone, Debug, PartialEq)]
+pub enum SheetCommand {
+    VAlign(CellVAlign),
+    Wrap,
+    /// 0xRRGGBB, or `None` for no fill.
+    Fill(Option<u32>),
+    Borders(BorderChoice),
+}
+
+/// Formatting of the spreadsheet's active cell, for the ribbon.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SheetFormat {
+    pub text: FormatState,
+    /// `None` when the content decides.
+    pub align: Option<ParaAlign>,
+    pub v_align: CellVAlign,
+    pub wrap: bool,
+    /// 0xRRGGBB; `None` for no fill.
+    pub fill: Option<u32>,
+}
+
 // File commands, answered by the shell wherever the focus is.
 gpui::actions!(file, [Open, Save, SaveAs]);
 

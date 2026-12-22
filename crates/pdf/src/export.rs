@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 
-use ed_render::{Color, DisplayList, FontId, Item};
+use ed_render::{Affine, Color, DisplayList, FontId, Item, PathCmd, Point, Rect};
 use skrifa::raw::TableProvider;
 use skrifa::raw::types::NameId;
 use skrifa::{Font, GlyphId};
@@ -11,16 +11,21 @@ use skrifa::{Font, GlyphId};
 use crate::Error;
 use crate::file::PdfFile;
 use crate::object::{Object, Stream, format_real_places};
+use crate::picture::Picture;
 use crate::sfnt::FontProgram;
 
 /// The longest text a ToUnicode `bfchar` entry may hold: 512 bytes of
 /// UTF-16BE. Longer text goes into `/ActualText` instead.
 const MAX_CMAP_UNITS: usize = 256;
 
+/// Drawn where a picture is missing, as on screen.
+const MISSING_PICTURE: Color = Color(0xD8D8_D8FF);
+
 /// Source text for a group of glyphs in a display list.
 ///
 /// `glyphs` is a range into the glyphs of the page's display list, counted in
-/// display-list order; only [`Item::Glyphs`] contributes glyphs.
+/// display-list order; only [`Item::Glyphs`] contributes glyphs, those inside
+/// an [`Item::Rotated`] included.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TextSpan {
     pub glyphs: Range<usize>,
@@ -49,6 +54,8 @@ struct FontEntry {
     italic_angle: f64,
     flags: i64,
     resource: String,
+    /// How far the glyphs lean right per unit of height.
+    slant: f64,
     used_glyphs: BTreeSet<u16>,
     to_unicode: BTreeMap<u16, String>,
     /// For text without a span: the character each glyph draws by the font's
@@ -142,6 +149,7 @@ impl FontEntry {
             italic_angle,
             flags,
             resource,
+            slant: 0.0,
             used_glyphs: BTreeSet::new(),
             to_unicode: BTreeMap::new(),
             cmap_text,
@@ -155,12 +163,14 @@ struct Page {
     content: Vec<u8>,
     fonts: BTreeSet<FontId>,
     alphas: BTreeSet<u8>,
+    pictures: BTreeSet<String>,
 }
 
 /// PDF exporter collecting registered fonts, pages and a document title.
 #[derive(Default)]
 pub struct PdfExport {
     fonts: BTreeMap<FontId, FontEntry>,
+    pictures: BTreeMap<String, Picture>,
     pages: Vec<Page>,
     title: Option<String>,
     next_font_number: u32,
@@ -182,6 +192,24 @@ impl PdfExport {
         self.next_font_number = number;
         self.fonts.insert(id, entry);
         Ok(())
+    }
+
+    /// Registers an upright TrueType font whose glyphs are drawn leaning
+    /// right by `slant` per unit of height: an italic for a family without
+    /// one.
+    pub fn add_slanted_font(&mut self, id: FontId, data: &[u8], slant: f32) -> Result<(), Error> {
+        let slant = finite(slant, "slant")?;
+        self.add_font(id, data)?;
+        if let Some(entry) = self.fonts.get_mut(&id) {
+            entry.slant = slant;
+        }
+        Ok(())
+    }
+
+    /// Registers the picture that image items name `media`. A picture that
+    /// was not registered is drawn as a grey box.
+    pub fn add_picture(&mut self, media: impl Into<String>, picture: Picture) {
+        self.pictures.insert(media.into(), picture);
     }
 
     pub fn set_title(&mut self, title: impl Into<String>) {
@@ -209,14 +237,7 @@ impl PdfExport {
             return Err(Error::InvalidScale);
         }
 
-        let glyph_total: usize = display_list
-            .items
-            .iter()
-            .map(|item| match item {
-                Item::Glyphs { glyphs, .. } => glyphs.len(),
-                _ => 0,
-            })
-            .sum();
+        let glyph_total: usize = display_list.items.iter().map(glyph_count).sum();
         for span in text_spans {
             if span.glyphs.start > span.glyphs.end || span.glyphs.end > glyph_total {
                 return Err(Error::InvalidTextSpan(
@@ -255,210 +276,33 @@ impl PdfExport {
             }
         }
 
-        let mut content = Vec::new();
-        let mut used_fonts = BTreeSet::new();
-        let mut used_alphas = BTreeSet::new();
-        let mut local_glyphs: BTreeMap<FontId, BTreeSet<u16>> = BTreeMap::new();
-        let mut local_unicode: BTreeMap<FontId, BTreeMap<u16, String>> = BTreeMap::new();
-
-        let mut flat = 0usize;
-        for item in &display_list.items {
-            match item {
-                // Pictures, outlines and turned items are not exported yet;
-                // the Word page makes none of the last two.
-                Item::Image { .. }
-                | Item::ClippedImage { .. }
-                | Item::Path { .. }
-                | Item::Rotated { .. } => {}
-                Item::Rect { rect, color } => {
-                    let x = finite(rect.x, "rectangle x")?;
-                    let y = finite(rect.y, "rectangle y")?;
-                    let w = finite(rect.w, "rectangle width")?;
-                    let h = finite(rect.h, "rectangle height")?;
-                    if w < 0.0 || h < 0.0 {
-                        return Err(Error::InvalidGeometry("rectangle size is negative"));
-                    }
-                    content.extend_from_slice(b"q\n");
-                    write_color(&mut content, *color, "rg", &mut used_alphas)?;
-                    content.extend_from_slice(
-                        format!(
-                            "{} {} {} {} re\nf\nQ\n",
-                            num(x * scale)?,
-                            num(height - (y + h) * scale)?,
-                            num(w * scale)?,
-                            num(h * scale)?
-                        )
-                        .as_bytes(),
-                    );
-                }
-                Item::Line {
-                    from,
-                    to,
-                    width,
-                    color,
-                } => {
-                    let x1 = finite(from.x, "line start x")?;
-                    let y1 = finite(from.y, "line start y")?;
-                    let x2 = finite(to.x, "line end x")?;
-                    let y2 = finite(to.y, "line end y")?;
-                    let line_width = finite(*width, "line width")?;
-                    if line_width < 0.0 {
-                        return Err(Error::InvalidGeometry("line width is negative"));
-                    }
-                    content.extend_from_slice(b"q\n");
-                    write_color(&mut content, *color, "RG", &mut used_alphas)?;
-                    content.extend_from_slice(
-                        format!(
-                            "{} w\n{} {} m\n{} {} l\nS\nQ\n",
-                            num(line_width * scale)?,
-                            num(x1 * scale)?,
-                            num(height - y1 * scale)?,
-                            num(x2 * scale)?,
-                            num(height - y2 * scale)?
-                        )
-                        .as_bytes(),
-                    );
-                }
-                Item::Glyphs {
-                    origin,
-                    size,
-                    color,
-                    glyphs,
-                } => {
-                    let origin_x = finite(origin.x, "glyph origin x")?;
-                    let origin_y = finite(origin.y, "glyph origin y")?;
-                    let font_size = finite(*size, "glyph size")?;
-                    if font_size <= 0.0 {
-                        return Err(Error::InvalidGeometry("glyph size must be positive"));
-                    }
-                    let style = TextStyle {
-                        color: *color,
-                        size_pt: font_size * scale,
-                    };
-                    let mut run_font: Option<FontId> = None;
-                    let mut run: Vec<RunGlyph> = Vec::new();
-
-                    for glyph in glyphs {
-                        if let Some(span) = multi_starts.get(&flat) {
-                            flush_run(
-                                &mut content,
-                                &self.fonts,
-                                &mut run_font,
-                                &mut run,
-                                style,
-                                &mut used_alphas,
-                            )?;
-                            content.extend_from_slice(b"/Span << /ActualText ");
-                            content.extend_from_slice(actual_text_hex(&span.text).as_bytes());
-                            content.extend_from_slice(b" >> BDC\n");
-                        }
-
-                        let glyph_x = finite(glyph.x, "glyph x")?;
-                        let glyph_y = finite(glyph.y, "glyph y")?;
-                        let Some(entry) = self.fonts.get(&glyph.font) else {
-                            return Err(Error::UnknownFont(glyph.font));
-                        };
-                        if glyph.id > 0xFFFF || glyph.id >= entry.glyph_count {
-                            return Err(Error::GlyphOutOfRange {
-                                gid: glyph.id,
-                                count: entry.glyph_count.min(0x1_0000),
-                            });
-                        }
-                        let gid = glyph.id as u16;
-                        used_fonts.insert(glyph.font);
-                        local_glyphs.entry(glyph.font).or_default().insert(gid);
-
-                        // ToUnicode holds one text per glyph for the whole
-                        // file. The first text a glyph is seen with goes
-                        // there; a different or overlong one later is kept
-                        // with /ActualText around that glyph alone.
-                        let page_map = local_unicode.entry(glyph.font).or_default();
-                        let mapped = page_map
-                            .get(&gid)
-                            .or_else(|| entry.to_unicode.get(&gid))
-                            .cloned();
-                        let mut own_text = None;
-                        if let Some(&text) = single_text.get(&flat) {
-                            let fits = text.encode_utf16().count() <= MAX_CMAP_UNITS;
-                            match mapped {
-                                None if fits => {
-                                    page_map.insert(gid, text.to_string());
-                                }
-                                Some(known) if known == text => {}
-                                _ => own_text = Some(text),
-                            }
-                        } else if mapped.is_none()
-                            && !silent.contains(&flat)
-                            && let Some(&ch) = entry.cmap_text.get(&gid)
-                        {
-                            page_map.insert(gid, ch.to_string());
-                        }
-
-                        if let Some(text) = own_text {
-                            flush_run(
-                                &mut content,
-                                &self.fonts,
-                                &mut run_font,
-                                &mut run,
-                                style,
-                                &mut used_alphas,
-                            )?;
-                            content.extend_from_slice(b"/Span << /ActualText ");
-                            content.extend_from_slice(actual_text_hex(text).as_bytes());
-                            content.extend_from_slice(b" >> BDC\n");
-                        }
-
-                        if run_font != Some(glyph.font) {
-                            flush_run(
-                                &mut content,
-                                &self.fonts,
-                                &mut run_font,
-                                &mut run,
-                                style,
-                                &mut used_alphas,
-                            )?;
-                            run_font = Some(glyph.font);
-                        }
-                        run.push(RunGlyph {
-                            gid,
-                            x: (origin_x + glyph_x) * scale,
-                            y: height - (origin_y + glyph_y) * scale,
-                        });
-                        if own_text.is_some() {
-                            flush_run(
-                                &mut content,
-                                &self.fonts,
-                                &mut run_font,
-                                &mut run,
-                                style,
-                                &mut used_alphas,
-                            )?;
-                            content.extend_from_slice(b"EMC\n");
-                        }
-                        flat += 1;
-                        if multi_ends.contains_key(&flat) {
-                            flush_run(
-                                &mut content,
-                                &self.fonts,
-                                &mut run_font,
-                                &mut run,
-                                style,
-                                &mut used_alphas,
-                            )?;
-                            content.extend_from_slice(b"EMC\n");
-                        }
-                    }
-                    flush_run(
-                        &mut content,
-                        &self.fonts,
-                        &mut run_font,
-                        &mut run,
-                        style,
-                        &mut used_alphas,
-                    )?;
-                }
-            }
-        }
+        let mut writer = PageWriter {
+            fonts: &self.fonts,
+            pictures: &self.pictures,
+            scale,
+            height,
+            multi_starts,
+            multi_ends,
+            single_text,
+            silent,
+            content: Vec::new(),
+            used_fonts: BTreeSet::new(),
+            used_alphas: BTreeSet::new(),
+            used_pictures: BTreeSet::new(),
+            local_glyphs: BTreeMap::new(),
+            local_unicode: BTreeMap::new(),
+            flat: 0,
+        };
+        writer.items(&display_list.items)?;
+        let PageWriter {
+            content,
+            used_fonts,
+            used_alphas,
+            used_pictures,
+            local_glyphs,
+            local_unicode,
+            ..
+        } = writer;
 
         for (font_id, glyphs) in local_glyphs {
             if let Some(entry) = self.fonts.get_mut(&font_id) {
@@ -479,6 +323,7 @@ impl PdfExport {
             content,
             fonts: used_fonts,
             alphas: used_alphas,
+            pictures: used_pictures,
         });
         Ok(())
     }
@@ -505,6 +350,14 @@ impl PdfExport {
                 ("CA".to_string(), Object::Real(value)),
             ]);
             gs_refs.insert(alpha, file.add_object(dict));
+        }
+
+        let used: BTreeSet<&String> = self.pages.iter().flat_map(|p| &p.pictures).collect();
+        let mut picture_refs: BTreeMap<&String, (usize, u32)> = BTreeMap::new();
+        for (number, (media, picture)) in self.pictures.iter().enumerate() {
+            if used.contains(media) {
+                picture_refs.insert(media, (number, picture.embed(&mut file)));
+            }
         }
 
         let pages_ref = file.add_object(Object::Null);
@@ -537,6 +390,15 @@ impl PdfExport {
                     gs_dict.push((format!("GS{alpha}"), Object::Reference(gs_ref)));
                 }
                 resources.push(("ExtGState".to_string(), Object::Dict(gs_dict)));
+            }
+            let images: Vec<(String, Object)> = page
+                .pictures
+                .iter()
+                .filter_map(|media| picture_refs.get(media))
+                .map(|(number, at)| (format!("Im{number}"), Object::Reference(*at)))
+                .collect();
+            if !images.is_empty() {
+                resources.push(("XObject".to_string(), Object::Dict(images)));
             }
             let page_dict = Object::Dict(vec![
                 ("Type".to_string(), Object::Name("Page".to_string())),
@@ -582,6 +444,400 @@ impl PdfExport {
     }
 }
 
+/// Glyphs an item holds, at any depth.
+fn glyph_count(item: &Item) -> usize {
+    match item {
+        Item::Glyphs { glyphs, .. } => glyphs.len(),
+        Item::Rotated { items, .. } => items.iter().map(glyph_count).sum(),
+        _ => 0,
+    }
+}
+
+/// Writes one page's content stream.
+struct PageWriter<'a> {
+    fonts: &'a BTreeMap<FontId, FontEntry>,
+    pictures: &'a BTreeMap<String, Picture>,
+    scale: f64,
+    height: f64,
+    multi_starts: BTreeMap<usize, &'a TextSpan>,
+    multi_ends: BTreeMap<usize, &'a TextSpan>,
+    single_text: BTreeMap<usize, &'a str>,
+    /// Glyphs the caller said carry no text at all.
+    silent: BTreeSet<usize>,
+    content: Vec<u8>,
+    used_fonts: BTreeSet<FontId>,
+    used_alphas: BTreeSet<u8>,
+    used_pictures: BTreeSet<String>,
+    local_glyphs: BTreeMap<FontId, BTreeSet<u16>>,
+    local_unicode: BTreeMap<FontId, BTreeMap<u16, String>>,
+    /// Glyphs written so far.
+    flat: usize,
+}
+
+impl PageWriter<'_> {
+    fn items(&mut self, items: &[Item]) -> Result<(), Error> {
+        let (scale, height) = (self.scale, self.height);
+        for item in items {
+            match item {
+                Item::Image { rect, media } => self.image(*rect, None, media)?,
+                Item::ClippedImage { clip, image, media } => {
+                    self.image(*image, Some(*clip), media)?
+                }
+                Item::Path {
+                    cmds,
+                    color,
+                    stroke,
+                } => self.path(cmds, *color, *stroke)?,
+                Item::Rotated {
+                    center,
+                    degrees,
+                    flip_h,
+                    flip_v,
+                    items,
+                } => {
+                    let turn = Affine::rotation(*center, *degrees, *flip_h, *flip_v);
+                    for value in turn.0 {
+                        finite(value, "rotation")?;
+                    }
+                    // The same map with the page's y axis pointing up.
+                    let [a, b, c, d, e, f] = turn.0.map(f64::from);
+                    let (s, h) = (scale, height);
+                    self.content.extend_from_slice(
+                        format!(
+                            "q\n{} {} {} {} {} {} cm\n",
+                            format_real_places(a, 7)?,
+                            format_real_places(-b, 7)?,
+                            format_real_places(-c, 7)?,
+                            format_real_places(d, 7)?,
+                            num(c * h + s * e)?,
+                            num(h - d * h - s * f)?
+                        )
+                        .as_bytes(),
+                    );
+                    self.items(items)?;
+                    self.content.extend_from_slice(b"Q\n");
+                }
+                Item::Rect { rect, color } => {
+                    let x = finite(rect.x, "rectangle x")?;
+                    let y = finite(rect.y, "rectangle y")?;
+                    let w = finite(rect.w, "rectangle width")?;
+                    let h = finite(rect.h, "rectangle height")?;
+                    if w < 0.0 || h < 0.0 {
+                        return Err(Error::InvalidGeometry("rectangle size is negative"));
+                    }
+                    self.content.extend_from_slice(b"q\n");
+                    write_color(&mut self.content, *color, "rg", &mut self.used_alphas)?;
+                    self.content.extend_from_slice(
+                        format!(
+                            "{} {} {} {} re\nf\nQ\n",
+                            num(x * scale)?,
+                            num(height - (y + h) * scale)?,
+                            num(w * scale)?,
+                            num(h * scale)?
+                        )
+                        .as_bytes(),
+                    );
+                }
+                Item::Line {
+                    from,
+                    to,
+                    width,
+                    color,
+                } => {
+                    let x1 = finite(from.x, "line start x")?;
+                    let y1 = finite(from.y, "line start y")?;
+                    let x2 = finite(to.x, "line end x")?;
+                    let y2 = finite(to.y, "line end y")?;
+                    let line_width = finite(*width, "line width")?;
+                    if line_width < 0.0 {
+                        return Err(Error::InvalidGeometry("line width is negative"));
+                    }
+                    self.content.extend_from_slice(b"q\n");
+                    write_color(&mut self.content, *color, "RG", &mut self.used_alphas)?;
+                    self.content.extend_from_slice(
+                        format!(
+                            "{} w\n{} {} m\n{} {} l\nS\nQ\n",
+                            num(line_width * scale)?,
+                            num(x1 * scale)?,
+                            num(height - y1 * scale)?,
+                            num(x2 * scale)?,
+                            num(height - y2 * scale)?
+                        )
+                        .as_bytes(),
+                    );
+                }
+                Item::Glyphs {
+                    origin,
+                    size,
+                    color,
+                    glyphs,
+                } => {
+                    let origin_x = finite(origin.x, "glyph origin x")?;
+                    let origin_y = finite(origin.y, "glyph origin y")?;
+                    let font_size = finite(*size, "glyph size")?;
+                    if font_size <= 0.0 {
+                        return Err(Error::InvalidGeometry("glyph size must be positive"));
+                    }
+                    let style = TextStyle {
+                        color: *color,
+                        size_pt: font_size * scale,
+                    };
+                    let mut run_font: Option<FontId> = None;
+                    let mut run: Vec<RunGlyph> = Vec::new();
+
+                    for glyph in glyphs {
+                        if let Some(span) = self.multi_starts.get(&self.flat) {
+                            flush_run(
+                                &mut self.content,
+                                self.fonts,
+                                &mut run_font,
+                                &mut run,
+                                style,
+                                &mut self.used_alphas,
+                            )?;
+                            self.content.extend_from_slice(b"/Span << /ActualText ");
+                            self.content
+                                .extend_from_slice(actual_text_hex(&span.text).as_bytes());
+                            self.content.extend_from_slice(b" >> BDC\n");
+                        }
+
+                        let glyph_x = finite(glyph.x, "glyph x")?;
+                        let glyph_y = finite(glyph.y, "glyph y")?;
+                        let Some(entry) = self.fonts.get(&glyph.font) else {
+                            return Err(Error::UnknownFont(glyph.font));
+                        };
+                        if glyph.id > 0xFFFF || glyph.id >= entry.glyph_count {
+                            return Err(Error::GlyphOutOfRange {
+                                gid: glyph.id,
+                                count: entry.glyph_count.min(0x1_0000),
+                            });
+                        }
+                        let gid = glyph.id as u16;
+                        self.used_fonts.insert(glyph.font);
+                        self.local_glyphs.entry(glyph.font).or_default().insert(gid);
+
+                        // ToUnicode holds one text per glyph for the whole
+                        // file. The first text a glyph is seen with goes
+                        // there; a different or overlong one later is kept
+                        // with /ActualText around that glyph alone.
+                        let page_map = self.local_unicode.entry(glyph.font).or_default();
+                        let mapped = page_map
+                            .get(&gid)
+                            .or_else(|| entry.to_unicode.get(&gid))
+                            .cloned();
+                        let mut own_text = None;
+                        if let Some(&text) = self.single_text.get(&self.flat) {
+                            let fits = text.encode_utf16().count() <= MAX_CMAP_UNITS;
+                            match mapped {
+                                None if fits => {
+                                    page_map.insert(gid, text.to_string());
+                                }
+                                Some(known) if known == text => {}
+                                _ => own_text = Some(text),
+                            }
+                        } else if mapped.is_none()
+                            && !self.silent.contains(&self.flat)
+                            && let Some(&ch) = entry.cmap_text.get(&gid)
+                        {
+                            page_map.insert(gid, ch.to_string());
+                        }
+
+                        if let Some(text) = own_text {
+                            flush_run(
+                                &mut self.content,
+                                self.fonts,
+                                &mut run_font,
+                                &mut run,
+                                style,
+                                &mut self.used_alphas,
+                            )?;
+                            self.content.extend_from_slice(b"/Span << /ActualText ");
+                            self.content
+                                .extend_from_slice(actual_text_hex(text).as_bytes());
+                            self.content.extend_from_slice(b" >> BDC\n");
+                        }
+
+                        if run_font != Some(glyph.font) {
+                            flush_run(
+                                &mut self.content,
+                                self.fonts,
+                                &mut run_font,
+                                &mut run,
+                                style,
+                                &mut self.used_alphas,
+                            )?;
+                            run_font = Some(glyph.font);
+                        }
+                        run.push(RunGlyph {
+                            gid,
+                            x: (origin_x + glyph_x) * scale,
+                            y: height - (origin_y + glyph_y) * scale,
+                        });
+                        if own_text.is_some() {
+                            flush_run(
+                                &mut self.content,
+                                self.fonts,
+                                &mut run_font,
+                                &mut run,
+                                style,
+                                &mut self.used_alphas,
+                            )?;
+                            self.content.extend_from_slice(b"EMC\n");
+                        }
+                        self.flat += 1;
+                        if self.multi_ends.contains_key(&self.flat) {
+                            flush_run(
+                                &mut self.content,
+                                self.fonts,
+                                &mut run_font,
+                                &mut run,
+                                style,
+                                &mut self.used_alphas,
+                            )?;
+                            self.content.extend_from_slice(b"EMC\n");
+                        }
+                    }
+                    flush_run(
+                        &mut self.content,
+                        self.fonts,
+                        &mut run_font,
+                        &mut run,
+                        style,
+                        &mut self.used_alphas,
+                    )?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// `x y w h` of a rectangle on the page, in points, y up.
+    fn rect(&self, r: Rect) -> Result<[String; 4], Error> {
+        let (s, x, y) = (self.scale, finite(r.x, "x")?, finite(r.y, "y")?);
+        let (w, h) = (finite(r.w, "width")?, finite(r.h, "height")?);
+        if w < 0.0 || h < 0.0 {
+            return Err(Error::InvalidGeometry("rectangle size is negative"));
+        }
+        Ok([
+            num(x * s)?,
+            num(self.height - (y + h) * s)?,
+            num(w * s)?,
+            num(h * s)?,
+        ])
+    }
+
+    fn image(&mut self, rect: Rect, clip: Option<Rect>, media: &str) -> Result<(), Error> {
+        let shown = self.rect(clip.unwrap_or(rect))?.join(" ");
+        let [x, y, w, h] = self.rect(rect)?;
+        self.content.extend_from_slice(b"q\n");
+        let pictures = self.pictures;
+        match pictures.keys().position(|k| k == media) {
+            Some(number) => {
+                if clip.is_some() {
+                    self.content
+                        .extend_from_slice(format!("{shown} re\nW n\n").as_bytes());
+                }
+                self.content.extend_from_slice(
+                    format!("{w} 0 0 {h} {x} {y} cm\n/Im{number} Do\n").as_bytes(),
+                );
+                self.used_pictures.insert(media.to_string());
+            }
+            None => {
+                write_color(
+                    &mut self.content,
+                    MISSING_PICTURE,
+                    "rg",
+                    &mut self.used_alphas,
+                )?;
+                self.content
+                    .extend_from_slice(format!("{shown} re\nf\n").as_bytes());
+            }
+        }
+        self.content.extend_from_slice(b"Q\n");
+        Ok(())
+    }
+
+    fn path(&mut self, cmds: &[PathCmd], color: Color, stroke: Option<f32>) -> Result<(), Error> {
+        let (s, page) = (self.scale, self.height);
+        let at = |p: Point| -> Result<[f64; 2], Error> {
+            Ok([
+                finite(p.x, "path x")? * s,
+                page - finite(p.y, "path y")? * s,
+            ])
+        };
+        let mut out = String::new();
+        // The current point; without one only a move is allowed.
+        let mut pen: Option<[f64; 2]> = None;
+        let mut start = [0.0; 2];
+        for cmd in cmds {
+            let to = match *cmd {
+                PathCmd::MoveTo(p)
+                | PathCmd::LineTo(p)
+                | PathCmd::QuadTo(_, p)
+                | PathCmd::CubicTo(_, _, p) => at(p)?,
+                PathCmd::Close => {
+                    if pen.is_some() {
+                        out.push_str("h\n");
+                        pen = Some(start);
+                    }
+                    continue;
+                }
+            };
+            let end = format!("{} {}", num(to[0])?, num(to[1])?);
+            match (*cmd, pen) {
+                (PathCmd::MoveTo(_), _) | (_, None) => {
+                    out.push_str(&format!("{end} m\n"));
+                    start = to;
+                }
+                (PathCmd::QuadTo(c, _), Some(from)) => {
+                    // The cubic with the same shape.
+                    let c = at(c)?;
+                    let toward = |p: [f64; 2]| -> Result<String, Error> {
+                        Ok(format!(
+                            "{} {}",
+                            num(p[0] + (c[0] - p[0]) * 2.0 / 3.0)?,
+                            num(p[1] + (c[1] - p[1]) * 2.0 / 3.0)?
+                        ))
+                    };
+                    out.push_str(&format!("{} {} {end} c\n", toward(from)?, toward(to)?));
+                }
+                (PathCmd::CubicTo(a, b, _), Some(_)) => {
+                    let (a, b) = (at(a)?, at(b)?);
+                    out.push_str(&format!(
+                        "{} {} {} {} {end} c\n",
+                        num(a[0])?,
+                        num(a[1])?,
+                        num(b[0])?,
+                        num(b[1])?
+                    ));
+                }
+                _ => out.push_str(&format!("{end} l\n")),
+            }
+            pen = Some(to);
+        }
+        if out.is_empty() {
+            return Ok(());
+        }
+        self.content.extend_from_slice(b"q\n");
+        let (color_op, paint) = if let Some(width) = stroke {
+            let width = finite(width, "path width")?;
+            if width < 0.0 {
+                return Err(Error::InvalidGeometry("path width is negative"));
+            }
+            self.content
+                .extend_from_slice(format!("{} w\n", num(width * s)?).as_bytes());
+            ("RG", "S")
+        } else {
+            ("rg", "f")
+        };
+        write_color(&mut self.content, color, color_op, &mut self.used_alphas)?;
+        self.content.extend_from_slice(out.as_bytes());
+        self.content
+            .extend_from_slice(format!("{paint}\nQ\n").as_bytes());
+        Ok(())
+    }
+}
+
 struct RunGlyph {
     gid: u16,
     x: f64,
@@ -616,16 +872,35 @@ fn flush_run(
     content.extend_from_slice(b"BT\n");
     content
         .extend_from_slice(format!("/{} {} Tf\n", entry.resource, num(style.size_pt)?).as_bytes());
-    for glyph in run.drain(..) {
+    // A slanted font leans right in the text matrix.
+    let slant = num(entry.slant)?;
+    // Glyphs on one baseline are shown together, moved by the difference to
+    // where their widths alone would put them: readers take a piece of text
+    // shown on its own for a word on its own.
+    let glyphs = std::mem::take(run);
+    for line in glyphs.chunk_by(|a, b| a.y == b.y) {
+        let first = &line[0];
         content.extend_from_slice(
-            format!(
-                "1 0 0 1 {} {} Tm\n<{:04X}> Tj\n",
-                num(glyph.x)?,
-                num(glyph.y)?,
-                glyph.gid
-            )
-            .as_bytes(),
+            format!("1 0 {slant} 1 {} {} Tm\n", num(first.x)?, num(first.y)?).as_bytes(),
         );
+        if line.len() == 1 {
+            content.extend_from_slice(format!("<{:04X}> Tj\n", first.gid).as_bytes());
+            continue;
+        }
+        content.push(b'[');
+        let mut pen = first.x;
+        for glyph in line {
+            // In thousandths of the size, to the left.
+            let back = ((pen - glyph.x) * 1000.0 / style.size_pt).round();
+            if back != 0.0 {
+                content.extend_from_slice(num(back)?.as_bytes());
+                pen -= back * style.size_pt / 1000.0;
+            }
+            content.extend_from_slice(format!("<{:04X}>", glyph.gid).as_bytes());
+            let width = glyph_width(&entry.font, entry.units_per_em, glyph.gid);
+            pen += width as f64 * style.size_pt / 1000.0;
+        }
+        content.extend_from_slice(b"] TJ\n");
     }
     content.extend_from_slice(b"ET\nQ\n");
     Ok(())

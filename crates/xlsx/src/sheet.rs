@@ -5,7 +5,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ops::Range;
 
-use ed_model::sheet::{Cell, CellRef, CellValue, Sheet};
+use ed_model::sheet::{Cell, CellRef, CellValue, Sheet, StyleId};
 use ed_model::sheet_ops::MAX_COLS;
 use quick_xml::XmlVersion;
 use quick_xml::events::{BytesStart, Event};
@@ -28,6 +28,10 @@ pub(crate) const TEMPLATE: &str = concat!(
 );
 
 /// What the reader needs from the rest of the workbook.
+/// The width Excel writes for a column of the default width, padding
+/// included, when the sheet does not say otherwise.
+const DEFAULT_WIDTH: f64 = 9.140625;
+
 pub(crate) struct Context<'a> {
     pub strings: &'a SharedStrings,
     pub xf_count: usize,
@@ -79,6 +83,8 @@ pub(crate) struct CellInfo {
 #[derive(Clone, Debug)]
 pub(crate) struct RowInfo {
     pub r: u32,
+    /// The row's own format, when it has one.
+    pub style: Option<u32>,
     pub tag: Range<usize>,
     pub span: Range<usize>,
 }
@@ -97,6 +103,9 @@ pub(crate) struct Layout {
     pub cols: Option<Range<usize>>,
     pub dimension: Option<Range<usize>>,
     pub widths: BTreeMap<u32, f64>,
+    /// Formats of whole columns, but for the default one.
+    pub col_styles: BTreeMap<u32, StyleId>,
+    default_width: Option<f64>,
     cols_info: Vec<ColInfo>,
     prefix: String,
 }
@@ -138,7 +147,7 @@ pub(crate) fn scan(
     let mut reader = Reader::from_str(text);
     let mut in_data = false;
     let mut in_cols = false;
-    let mut row: Option<(u32, usize, Range<usize>)> = None;
+    let mut row: Option<(u32, usize, Range<usize>, Option<u32>)> = None;
     let mut last_row: Option<u32> = None;
     let mut next_col = 0u32;
     let mut cell: Option<Pending> = None;
@@ -216,6 +225,11 @@ pub(crate) fn scan(
                         }
                     }
                     "dimension" if !in_data => layout.dimension = Some(before..after),
+                    "sheetFormatPr" if !in_data => {
+                        layout.default_width = attr(e, "defaultColWidth", part)?
+                            .and_then(|v| v.trim().parse().ok())
+                            .filter(|w: &f64| w.is_finite() && *w > 0.0);
+                    }
                     "cols" if !in_data => {
                         if empty {
                             layout.cols = Some(before..after);
@@ -226,7 +240,7 @@ pub(crate) fn scan(
                     }
                     "col" if in_cols => {
                         let attrs = xml::attrs(e, part)?;
-                        read_col(&attrs, &mut layout);
+                        read_col(&attrs, ctx, &mut layout);
                     }
                     "row" if in_data => {
                         let r = match attr(e, "r", part)? {
@@ -239,16 +253,24 @@ pub(crate) fn scan(
                                 r + 1
                             )));
                         }
+                        let custom = attr(e, "customFormat", part)?;
+                        let style = match custom.as_deref() {
+                            Some("1" | "true") => attr(e, "s", part)?
+                                .and_then(|v| v.trim().parse().ok())
+                                .filter(|s| (*s as usize) < ctx.xf_count.max(1)),
+                            _ => None,
+                        };
                         last_row = Some(r);
                         next_col = 0;
                         if empty {
                             on_row(RowInfo {
                                 r,
+                                style,
                                 tag: before..after,
                                 span: before..after,
                             });
                         } else {
-                            row = Some((r, before, before..after));
+                            row = Some((r, before, before..after, style));
                         }
                     }
                     "c" if in_data => {
@@ -329,9 +351,10 @@ pub(crate) fn scan(
                         }
                     }
                     "row" if in_data => {
-                        if let Some((r, start, tag)) = row.take() {
+                        if let Some((r, start, tag, style)) = row.take() {
                             on_row(RowInfo {
                                 r,
+                                style,
                                 tag,
                                 span: start..after,
                             });
@@ -446,7 +469,7 @@ fn formula_attrs(
     Ok((t, si, has_ref))
 }
 
-fn read_col(attrs: &[(String, String)], layout: &mut Layout) {
+fn read_col(attrs: &[(String, String)], ctx: &Context<'_>, layout: &mut Layout) {
     let num = |n| xml::get(attrs, n).and_then(|v| v.trim().parse::<u32>().ok());
     let (Some(min), Some(max)) = (num("min"), num("max")) else {
         return;
@@ -455,10 +478,20 @@ fn read_col(attrs: &[(String, String)], layout: &mut Layout) {
         return;
     }
     let max = max.min(MAX_COLS);
-    if let Some(w) = xml::get(attrs, "width").and_then(|w| w.trim().parse::<f64>().ok()) {
+    let custom = matches!(xml::get(attrs, "customWidth"), Some("1" | "true"));
+    let default = layout.default_width.unwrap_or(DEFAULT_WIDTH);
+    if let Some(w) = xml::get(attrs, "width")
+        .and_then(|w| w.trim().parse::<f64>().ok())
+        .filter(|w| custom || *w != default)
+    {
         for c in min - 1..max {
             layout.widths.insert(c, w);
         }
+    }
+    if let Some(id) = num("style").filter(|s| *s > 0 && (*s as usize) < ctx.xf_count.max(1)) {
+        layout
+            .col_styles
+            .extend((min - 1..max).map(|c| (c, StyleId(id))));
     }
     let rest = attrs
         .iter()
@@ -606,10 +639,15 @@ pub(crate) fn iso_to_serial(s: &str, date1904: bool) -> Option<f64> {
 /// Reads a worksheet into a model sheet.
 pub(crate) fn read(text: &str, ctx: &Context<'_>, name: String) -> Result<Sheet, Error> {
     let mut cells = BTreeMap::new();
+    let mut row_styles = BTreeMap::new();
     let layout = scan(
         text,
         ctx,
-        |_| {},
+        |r| {
+            if let Some(s) = r.style {
+                row_styles.insert(r.r, StyleId(s));
+            }
+        },
         |info| {
             cells.insert(info.at, info.cell);
             Ok(())
@@ -619,6 +657,8 @@ pub(crate) fn read(text: &str, ctx: &Context<'_>, name: String) -> Result<Sheet,
         name,
         cells,
         col_widths: layout.widths,
+        col_styles: layout.col_styles,
+        row_styles,
     })
 }
 
@@ -667,13 +707,20 @@ pub(crate) fn patch(
     }) || infos
         .iter()
         .any(|i| content(&i.cell) && !model.cells.contains_key(&i.at));
-    let widths_changed = layout.widths != model.col_widths;
-    if !cells_changed && !widths_changed {
+    let mut row_formats: BTreeMap<u32, StyleId> = BTreeMap::new();
+    for r in &rows {
+        if let Some(s) = r.style {
+            row_formats.insert(r.r, StyleId(s));
+        }
+    }
+    let rows_changed = row_formats != model.row_styles;
+    let cols_changed = layout.widths != model.col_widths || layout.col_styles != model.col_styles;
+    if !cells_changed && !rows_changed && !cols_changed {
         return Ok(None);
     }
 
     let mut edits: Vec<(Range<usize>, String)> = Vec::new();
-    if cells_changed {
+    if cells_changed || rows_changed {
         let Some((data_tag, data_span, data_empty)) = layout.sheet_data.clone() else {
             return Err(xml_error(part, "the sheet has no <sheetData>"));
         };
@@ -700,6 +747,7 @@ pub(crate) fn patch(
         }
         let mut row_numbers: BTreeSet<u32> = row_tags.keys().copied().collect();
         row_numbers.extend(model.cells.keys().map(|at| at.row));
+        row_numbers.extend(model.row_styles.keys());
         // Cells as written in each row element, to spot duplicates.
         let mut written_per_row: HashMap<u32, usize> = HashMap::new();
         for info in &infos {
@@ -725,7 +773,10 @@ pub(crate) fn patch(
             let tags = row_tags.get(&r);
             let single = tags.is_some_and(|t| t.len() == 1)
                 && written_per_row.get(&r).copied().unwrap_or(0) == originals.len();
+            let format = model.row_styles.get(&r).copied();
+            let old_format = row_formats.get(&r).copied();
             let unchanged = single
+                && format == old_format
                 && originals.len() == mine.len()
                 && originals
                     .iter()
@@ -735,10 +786,35 @@ pub(crate) fn patch(
                 out.push_str(&text[t[0].span.clone()]);
                 continue;
             }
-            let row_tag = match tags {
-                Some(t) => xml::set_attrs(&text[t[0].tag.clone()], &[("spans", None)], part)?,
-                None => format!("<{p}row r=\"{}\">", r + 1),
-            };
+            let mut changes = vec![("spans", None)];
+            // A height Excel fitted no longer fits; without it Excel fits the
+            // row again. A height the user set stays.
+            let restyled = format != old_format
+                || mine.iter().any(|(at, c)| {
+                    let old = base.get(at).map(|&i| infos[i].cell.style);
+                    old.unwrap_or_default() != c.style
+                });
+            if restyled && let Some(t) = tags {
+                let attrs = xml::tag_attrs(&text[t[0].tag.clone()], part)?;
+                if !matches!(xml::get(&attrs, "customHeight"), Some("1" | "true")) {
+                    changes.push(("ht", None));
+                }
+            }
+            let format_id;
+            if format != old_format {
+                match format {
+                    Some(style) => {
+                        let original = old_format.map(|s| s.0 as usize);
+                        format_id = styles.xf_for(style.0 as usize, original)?.to_string();
+                        changes.push(("s", Some(format_id.as_str())));
+                        changes.push(("customFormat", Some("1")));
+                    }
+                    None => changes.extend([("s", None), ("customFormat", None)]),
+                }
+            }
+            let bare = format!("<{p}row r=\"{}\">", r + 1);
+            let row_tag = tags.map_or(bare.as_str(), |t| &text[t[0].tag.clone()]);
+            let row_tag = xml::set_attrs(row_tag, &changes, part)?;
             let mut cells_xml = String::new();
             let mut by_col: BTreeMap<u32, (Option<&CellInfo>, Option<&Cell>)> = BTreeMap::new();
             for o in &originals {
@@ -768,7 +844,7 @@ pub(crate) fn patch(
             }
             let row_tag = row_tag.trim_end_matches("/>").trim_end_matches('>');
             if cells_xml.is_empty() {
-                if tags.is_some() {
+                if tags.is_some() || format.is_some() {
                     out.push_str(row_tag);
                     out.push_str("/>");
                 }
@@ -791,8 +867,8 @@ pub(crate) fn patch(
             edits.push((dim, tag));
         }
     }
-    if widths_changed {
-        let cols = cols_xml(&layout, model);
+    if cols_changed {
+        let cols = cols_xml(&layout, model, styles)?;
         match layout.cols.clone() {
             Some(range) => edits.push((range, cols)),
             None => {
@@ -940,9 +1016,9 @@ fn write_cell(
     Ok(())
 }
 
-/// The `<cols>` element for the model's widths, keeping each column's other
-/// attributes (style, hidden, outline level).
-fn cols_xml(layout: &Layout, model: &Sheet) -> String {
+/// The `<cols>` element for the model's widths and column formats, keeping
+/// each column's other attributes (hidden, outline level).
+fn cols_xml(layout: &Layout, model: &Sheet, styles: &mut StyleWriter<'_>) -> Result<String, Error> {
     type State = (Vec<(String, String)>, Option<f64>);
     let mut columns: BTreeMap<u32, State> = BTreeMap::new();
     for info in &layout.cols_info {
@@ -958,6 +1034,7 @@ fn cols_xml(layout: &Layout, model: &Sheet) -> String {
     }
     let mut keys: BTreeSet<u32> = columns.keys().copied().collect();
     keys.extend(model.col_widths.keys().copied());
+    keys.extend(model.col_styles.keys().copied());
     let mut list: Vec<(u32, State)> = Vec::new();
     for c in keys {
         let (mut other, _) = columns.remove(&c).unwrap_or_default();
@@ -968,6 +1045,15 @@ fn cols_xml(layout: &Layout, model: &Sheet) -> String {
                 other.push(("customWidth".into(), "1".into()));
             }
         }
+        let format = model.col_styles.get(&c).copied();
+        let old_format = layout.col_styles.get(&c).copied();
+        if format != old_format {
+            other.retain(|(k, _)| k != "style");
+            if let Some(style) = format {
+                let id = styles.xf_for(style.0 as usize, old_format.map(|s| s.0 as usize))?;
+                other.push(("style".into(), id.to_string()));
+            }
+        }
         if width.is_none() && other.is_empty() {
             continue;
         }
@@ -975,7 +1061,7 @@ fn cols_xml(layout: &Layout, model: &Sheet) -> String {
     }
     let p = &layout.prefix;
     if list.is_empty() {
-        return String::new();
+        return Ok(String::new());
     }
     let mut out = format!("<{p}cols>");
     let mut i = 0;
@@ -990,9 +1076,9 @@ fn cols_xml(layout: &Layout, model: &Sheet) -> String {
             start + 1,
             list[j].0 + 1
         ));
-        if let Some(w) = state.1 {
-            out.push_str(&format!(" width=\"{}\"", xml::number(w)));
-        }
+        // Excel hides a column whose element has no width.
+        let width = state.1.or(layout.default_width).unwrap_or(DEFAULT_WIDTH);
+        out.push_str(&format!(" width=\"{}\"", xml::number(width)));
         for (k, v) in &state.0 {
             out.push_str(&format!(" {k}=\"{}\"", xml::escape_attr(v)));
         }
@@ -1000,5 +1086,5 @@ fn cols_xml(layout: &Layout, model: &Sheet) -> String {
         i = j + 1;
     }
     out.push_str(&format!("</{p}cols>"));
-    out
+    Ok(out)
 }

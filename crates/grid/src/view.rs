@@ -3,7 +3,7 @@
 
 use std::ops::Range;
 
-use ed_model::sheet::CellRef;
+use ed_model::sheet::{Border, CellRef, Style};
 use ed_model::sheet_ops::{Axis, MAX_COLS, MAX_ROWS};
 use gpui::{
     App, ClipboardItem, Context, EntityInputHandler, EventEmitter, FocusHandle, Focusable,
@@ -11,12 +11,12 @@ use gpui::{
     UTF16Selection, Window, actions, div, prelude::*, px, rgb,
 };
 
-use crate::book::{Book, BookError, Stats};
+use crate::book::{Book, BookError, BorderEdges, Stats};
 use crate::clip::{Clip, copy};
 use crate::edit::LineEdit;
 use crate::entry::EntryError;
 use crate::nav::{Dir, Rect, Selection, last_cell};
-use crate::paint::{BarElement, GridElement, Layout, TabEditElement};
+use crate::paint::{BarElement, GridElement, Layout, RowHeights, TabEditElement};
 
 pub const CONTEXT: &str = "SheetView";
 
@@ -134,6 +134,8 @@ pub struct SelectionInfo {
     pub bold: bool,
     pub italic: bool,
     pub number_format: String,
+    /// The active cell's style, with its font and size spelled out.
+    pub style: Style,
     pub editing: bool,
     pub can_undo: bool,
     pub can_redo: bool,
@@ -219,6 +221,11 @@ pub struct SheetView {
     pub(crate) bar_line: Option<(ShapedLine, Point<Pixels>)>,
     notified: (usize, Selection),
     pub(crate) pending: Vec<PendingCell>,
+    /// Names of the installed fonts, lower case, once a frame needed them.
+    pub(crate) fonts: std::cell::OnceCell<std::collections::HashSet<String>>,
+    pub(crate) heights: RowHeights,
+    /// A row to scroll to in the next frame, which knows the row heights.
+    pub(crate) reveal: Option<u32>,
 }
 
 impl EventEmitter<SheetEvent> for SheetView {}
@@ -251,6 +258,9 @@ impl SheetView {
             bar_line: None,
             notified: (0, Selection::default()),
             pending: Vec::new(),
+            fonts: Default::default(),
+            heights: RowHeights::default(),
+            reveal: None,
         }
     }
 
@@ -271,6 +281,7 @@ impl SheetView {
     /// cells belong to the old book and are dropped.
     pub fn set_book(&mut self, book: Book, cx: &mut Context<Self>) {
         self.places = vec![Place::default(); book.sheet_count()];
+        self.reveal = None;
         self.book = book;
         self.sheet = 0;
         self.sel = Selection::default();
@@ -324,6 +335,14 @@ impl SheetView {
             bold: style.bold,
             italic: style.italic,
             number_format: style.number_format.clone(),
+            style: {
+                let (font, size) = self.book.font_of(style);
+                Style {
+                    font_name: Some(font.to_owned()),
+                    font_size: Some(size),
+                    ..style.clone()
+                }
+            },
             editing: self.edit.is_some(),
             can_undo: self.book.can_undo(),
             can_redo: self.book.can_redo(),
@@ -439,6 +458,27 @@ impl SheetView {
         self.format(cx, "Number format", move |s| s.number_format = code.clone());
     }
 
+    /// Changes the style of the selected cells, as one undo step.
+    pub fn format_selection(
+        &mut self,
+        label: &str,
+        change: impl Fn(&mut Style),
+        cx: &mut Context<Self>,
+    ) {
+        self.format(cx, label, change);
+    }
+
+    /// Draws or removes borders of the selection; see
+    /// [`Book::set_borders`].
+    pub fn set_borders(
+        &mut self,
+        edges: BorderEdges,
+        line: Option<Border>,
+        cx: &mut Context<Self>,
+    ) {
+        self.formatting(cx, |book, sheet, r| book.set_borders(sheet, r, edges, line));
+    }
+
     /// AutoSum: one cell gets a proposed SUM to confirm with Enter; a range
     /// gets totals.
     pub fn auto_sum(&mut self, cx: &mut Context<Self>) {
@@ -510,6 +550,7 @@ impl SheetView {
             return;
         }
         self.save_place();
+        self.reveal = None;
         self.sheet = sheet;
         let p = self.places.get(sheet).copied().unwrap_or_default();
         self.sel = p.sel;
@@ -570,6 +611,7 @@ impl SheetView {
         {
             self.edit = None;
         }
+        self.heights = RowHeights::default();
         cx.emit(SheetEvent::Changed);
         cx.notify();
     }
@@ -584,19 +626,19 @@ impl SheetView {
         cx.notify();
     }
 
-    fn format(
+    fn format(&mut self, cx: &mut Context<Self>, label: &str, f: impl Fn(&mut Style)) {
+        self.formatting(cx, |book, sheet, r| book.format_range(sheet, r, label, f));
+    }
+
+    fn formatting(
         &mut self,
         cx: &mut Context<Self>,
-        label: &str,
-        f: impl Fn(&mut ed_model::sheet::Style),
+        f: impl FnOnce(&mut Book, usize, Rect) -> Result<(), BookError>,
     ) {
         if !self.finish_edit(cx) {
             return;
         }
-        if let Err(e) = self
-            .book
-            .format_range(self.sheet, self.sel.rect(), label, f)
-        {
+        if let Err(e) = f(&mut self.book, self.sheet, self.sel.rect()) {
             self.message = Some(short_message(&e));
         }
         self.after_book_change(cx);
@@ -727,12 +769,10 @@ impl SheetView {
 
     /// Scrolls so that `at` is on screen.
     pub(crate) fn scroll_to(&mut self, at: CellRef) {
-        let rows = self.rows_on_screen();
         if at.row < self.top {
             self.top = at.row;
-        } else if at.row >= self.top + rows {
-            self.top = at.row + 1 - rows;
         }
+        self.reveal = Some(at.row);
         if at.col < self.left {
             self.left = at.col;
             return;
@@ -1226,8 +1266,9 @@ impl SheetView {
             let shown = self.book.shown(self.sheet, at);
             let style = self.book.cell_style(self.sheet, at);
             if let Some(text) = shown.text.filter(|t| !t.is_empty()) {
-                let line =
-                    crate::paint::shape_cell(window, &text, style.bold, style.italic, theme::TEXT);
+                let line = self
+                    .cell_font(window, style)
+                    .shape(window, &text, theme::TEXT);
                 widest = widest.max(f32::from(line.width));
             }
         }

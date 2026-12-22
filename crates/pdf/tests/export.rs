@@ -5,8 +5,8 @@ mod support;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use ed_pdf::{Error, PdfExport, TextSpan};
-use ed_render::{Color, DisplayList, FontId, Glyph, Item, Point, Rect};
+use ed_pdf::{Error, PdfExport, Picture, TextSpan};
+use ed_render::{Color, DisplayList, FontId, Glyph, Item, PathCmd, Point, Rect};
 use proptest::prelude::*;
 use skrifa::{Font, GlyphId};
 use support::{
@@ -623,6 +623,210 @@ fn writes_sample_pdf_with_english_and_devanagari() {
     assert!(out.exists());
 }
 
+/// One 100 by 100 point page holding `items`, a pixel being a point.
+fn page_of(export: &mut PdfExport, items: Vec<Item>) -> CheckedPdf {
+    let list = DisplayList { items };
+    export.add_page(100.0, 100.0, 1.0, &list, &[]).unwrap();
+    check_pdf(&export.finish().unwrap())
+}
+
+#[test]
+fn paths_become_path_operators() {
+    let p = Point::new;
+    let cmds = vec![
+        PathCmd::MoveTo(p(0.0, 0.0)),
+        PathCmd::LineTo(p(10.0, 0.0)),
+        PathCmd::QuadTo(p(13.0, 3.0), p(10.0, 6.0)),
+        PathCmd::CubicTo(p(1.0, 2.0), p(3.0, 4.0), p(5.0, 6.0)),
+        PathCmd::Close,
+    ];
+    let shape = "0 100 m\n10 100 l\n12 98 12 96 10 94 c\n1 98 3 96 5 94 c\nh\n";
+    let path = |stroke| Item::Path {
+        cmds: cmds.clone(),
+        color: Color(0xFF00_00FF),
+        stroke,
+    };
+    let content = content_stream(&page_of(
+        &mut PdfExport::new(),
+        vec![path(None), path(Some(2.0))],
+    ));
+    assert_eq!(
+        content,
+        format!("q\n1 0 0 rg\n{shape}f\nQ\nq\n2 w\n1 0 0 RG\n{shape}S\nQ\n")
+    );
+}
+
+#[test]
+fn turned_items_get_a_matrix() {
+    // A quarter turn clockwise about (50, 20) from the top left, which is
+    // (50, 80) in the page's own space.
+    let items = vec![Item::Rotated {
+        center: Point::new(50.0, 20.0),
+        degrees: 90.0,
+        flip_h: false,
+        flip_v: false,
+        items: vec![Item::Rect {
+            rect: Rect::new(50.0, 10.0, 10.0, 10.0),
+            color: Color(0x0000_00FF),
+        }],
+    }];
+    let content = content_stream(&page_of(&mut PdfExport::new(), items));
+    // (x, y) goes to (50 + (y - 80), 80 - (x - 50)).
+    assert_eq!(
+        content,
+        "q\n0 -1 1 0 -30 130 cm\nq\n0 0 0 rg\n50 80 10 10 re\nf\nQ\nQ\n"
+    );
+}
+
+#[test]
+fn text_inside_turned_items_counts_for_spans() {
+    let data = load_font("Carlito-Regular.ttf");
+    let run = |ch: char| Item::Glyphs {
+        origin: Point::new(0.0, 0.0),
+        size: 10.0,
+        color: Color(0xFF),
+        glyphs: vec![glyph(FontId(0), gid(&data, ch), 0.0, 0.0)],
+    };
+    let list = DisplayList {
+        items: vec![
+            Item::Rotated {
+                center: Point::new(0.0, 0.0),
+                degrees: 10.0,
+                flip_h: true,
+                flip_v: false,
+                items: vec![run('A')],
+            },
+            run('B'),
+        ],
+    };
+    let mut export = PdfExport::new();
+    export.add_font(FontId(0), &data).unwrap();
+    let spans = [TextSpan::new(0..1, "x"), TextSpan::new(1..2, "y")];
+    export.add_page(100.0, 100.0, 1.0, &list, &spans).unwrap();
+    let pdf = check_pdf(&export.finish().unwrap());
+    let type0 = support::body_text(find_type0(&pdf));
+    let map = pdf.inflated_text(extract_ref(&type0, "/ToUnicode ").unwrap().0);
+    assert!(map.contains(&format!("<{:04X}> <0078>", gid(&data, 'A'))));
+    assert!(map.contains(&format!("<{:04X}> <0079>", gid(&data, 'B'))));
+}
+
+#[test]
+fn slanted_fonts_lean_in_the_text_matrix() {
+    let data = load_font("Carlito-Regular.ttf");
+    let mut export = PdfExport::new();
+    export.add_slanted_font(FontId(0), &data, 0.25).unwrap();
+    let items = vec![Item::Glyphs {
+        origin: Point::new(10.0, 40.0),
+        size: 12.0,
+        color: Color(0xFF),
+        glyphs: vec![glyph(FontId(0), gid(&data, 'A'), 0.0, 0.0)],
+    }];
+    let content = content_stream(&page_of(&mut export, items));
+    assert!(content.contains("1 0 0.25 1 10 60 Tm"), "{content}");
+}
+
+#[test]
+fn glyphs_on_a_baseline_are_one_text_object() {
+    let data = load_font("Carlito-Regular.ttf");
+    let a = gid(&data, 'A');
+    let font = Font::new(data.clone(), 0).unwrap();
+    let width = font
+        .glyph_metrics()
+        .h_advance_exact(GlyphId::new(a))
+        .to_f64();
+    let em = f64::from(font.metrics().units_per_em);
+    let mut export = PdfExport::new();
+    export.add_font(FontId(0), &data).unwrap();
+    // At size 10 a hundredth of the size is a tenth of a point.
+    let advance = (width / em * 10.0) as f32;
+    let items = vec![Item::Glyphs {
+        origin: Point::new(10.0, 40.0),
+        size: 10.0,
+        color: Color(0xFF),
+        glyphs: vec![
+            glyph(FontId(0), a, 0.0, 0.0),
+            glyph(FontId(0), a, advance, 0.0),
+            glyph(FontId(0), a, 2.0 * advance + 1.0, 0.0),
+            glyph(FontId(0), a, 0.0, -2.0),
+        ],
+    }];
+    let content = content_stream(&page_of(&mut export, items));
+    let (start, shown) = (content.find('[').unwrap(), content.find("] TJ").unwrap());
+    let gaps: Vec<f64> = content[start + 1..shown]
+        .split(&format!("<{a:04X}>"))
+        .map(|n| n.parse().unwrap_or(0.0))
+        .collect();
+    assert_eq!(gaps[..2], [0.0, 0.0]);
+    assert!((gaps[2] + 100.0).abs() <= 1.0, "{content}");
+    assert!(content.contains(&format!("1 0 0 1 10 62 Tm\n<{a:04X}> Tj")));
+}
+
+#[test]
+fn pictures_are_embedded_once_with_their_alpha() {
+    let mut export = PdfExport::new();
+    let pixels = [255, 0, 0, b'A', 0, 255, 0, b'B'];
+    export.add_picture("a", Picture::rgba(2, 1, &pixels).unwrap());
+    export.add_picture("unused", Picture::rgba(2, 1, &pixels).unwrap());
+    let image = |media: &str| Item::Image {
+        rect: Rect::new(10.0, 10.0, 20.0, 30.0),
+        media: media.into(),
+    };
+    let items = vec![
+        image("a"),
+        Item::ClippedImage {
+            clip: Rect::new(10.0, 10.0, 5.0, 5.0),
+            image: Rect::new(0.0, 0.0, 40.0, 40.0),
+            media: "a".into(),
+        },
+        image("missing"),
+    ];
+    let pdf = page_of(&mut export, items);
+    assert_eq!(
+        content_stream(&pdf),
+        "q\n20 0 0 30 10 60 cm\n/Im0 Do\nQ\n\
+         q\n10 85 5 5 re\nW n\n40 0 0 40 0 60 cm\n/Im0 Do\nQ\n\
+         q\n0.8471 0.8471 0.8471 rg\n10 60 20 30 re\nf\nQ\n"
+    );
+    // The picture and its mask, nothing for the unused one.
+    assert_eq!(pdf.objects_with_text("/Subtype /Image").len(), 2);
+    let masked = pdf.objects_with_text("/SMask ");
+    assert_eq!(masked.len(), 1);
+    let text = support::body_text(masked[0]);
+    let mask = extract_ref(&text, "/SMask ").unwrap().0;
+    assert_eq!(pdf.inflated_text(mask), "AB");
+}
+
+#[test]
+fn jpegs_are_stored_as_they_are() {
+    let jpeg = |marker: u8, components: u8| {
+        let mut b = vec![0xFF, 0xD8, 0xFF, 0xE0, 0, 4, 1, 2, 0xFF, 0xFF, marker];
+        b.extend_from_slice(&[0, 8, 8, 0, 5, 0, 7, components, 0xFF, 0xD9]);
+        b
+    };
+    let mut export = PdfExport::new();
+    let bytes = jpeg(0xC2, 3);
+    export.add_picture("j", Picture::jpeg(&bytes).unwrap());
+    let list = DisplayList {
+        items: vec![Item::Image {
+            rect: Rect::new(0.0, 0.0, 7.0, 5.0),
+            media: "j".into(),
+        }],
+    };
+    export.add_page(10.0, 10.0, 1.0, &list, &[]).unwrap();
+    let file = export.finish().unwrap();
+    assert!(support::find(&file, &bytes).is_some());
+    let head = b"/Filter /DCTDecode";
+    assert!(support::find(&file, head).is_some());
+    assert!(support::find(&file, b"/Width 7 /Height 5 ").is_some());
+    // CMYK, lossless, cut short, not a JPEG.
+    assert_eq!(Picture::jpeg(&jpeg(0xC0, 4)), None);
+    assert_eq!(Picture::jpeg(&jpeg(0xC3, 3)), None);
+    assert_eq!(Picture::jpeg(&bytes[..14]), None);
+    assert_eq!(Picture::jpeg(b"\x89PNG"), None);
+    assert_eq!(Picture::rgba(2, 2, &[0; 15]), None);
+    assert_eq!(Picture::rgba(0, 0, &[]), None);
+}
+
 fn glyph_item_strategy() -> impl Strategy<Value = Item> {
     (
         -100.0f32..800.0,
@@ -675,6 +879,16 @@ fn item_strategy() -> impl Strategy<Value = Item> {
 
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(48))]
+
+    #[test]
+    fn random_bytes_never_break_the_jpeg_reader(
+        tail in proptest::collection::vec(any::<u8>(), 0..200)
+    ) {
+        let _ = Picture::jpeg(&tail);
+        let mut bytes = vec![0xFF, 0xD8, 0xFF];
+        bytes.extend(tail);
+        let _ = Picture::jpeg(&bytes);
+    }
 
     #[test]
     fn random_display_lists_produce_valid_pdfs(items in prop::collection::vec(item_strategy(), 0..6)) {

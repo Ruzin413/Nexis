@@ -7,6 +7,7 @@ mod deck;
 mod files;
 mod options;
 mod paint;
+mod pdf_export;
 mod raster;
 mod sheet;
 mod show;
@@ -299,6 +300,7 @@ fn run_shell(doc: Doc, options: Options) {
                     shell.set_sheet(sheet.clone().into(), cx);
                     shell.set_sheet_focus(sheet_focus);
                     shell.set_sheet_state(sheet_state, cx);
+                    shell.set_sheet_format(sheet.read(cx).format_state(cx), cx);
                     shell.set_slides(slides.clone().into(), cx);
                     shell.set_slides_focus(slides_focus);
                     let s = slides.read(cx);
@@ -315,8 +317,10 @@ fn run_shell(doc: Doc, options: Options) {
                 cx.observe(&sheet, move |sheet, cx| {
                     let pane = sheet.read(cx);
                     let (state, status) = (pane.edit_state(cx), pane.status(cx));
+                    let format = pane.format_state(cx);
                     weak.update(cx, |shell, cx| {
                         shell.set_sheet_state(state, cx);
+                        shell.set_sheet_format(format, cx);
                         shell.set_sheet_status(status, cx);
                     })
                     .ok();
@@ -362,6 +366,11 @@ fn run_shell(doc: Doc, options: Options) {
                 .detach();
                 let target = document.clone();
                 let deck = slides.clone();
+                let cells = sheet.clone();
+                cx.subscribe(&shell, move |_, command: &ed_ui::SheetCommand, cx| {
+                    sheet.update(cx, |s, cx| s.command(command.clone(), cx));
+                })
+                .detach();
                 window
                     .subscribe(
                         &shell,
@@ -374,6 +383,10 @@ fn run_shell(doc: Doc, options: Options) {
                                 && shell.read(cx).kind() == Kind::Presentation
                             {
                                 deck.update(cx, |d, cx| d.format(command.clone(), window, cx));
+                            } else if let ed_ui::ShellEvent::Format(command) = event
+                                && shell.read(cx).kind() == Kind::Excel
+                            {
+                                cells.update(cx, |c, cx| c.format(command.clone(), cx));
                             } else if let ed_ui::ShellEvent::Format(command) = event {
                                 target.update(cx, |d, cx| d.format(command.clone(), window, cx));
                                 let focus = target.read(cx).focus_handle(cx);

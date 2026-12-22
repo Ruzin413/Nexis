@@ -9,8 +9,9 @@ use gpui::{
 };
 
 use crate::actions::{
-    AutoSum, Bold, Copy, Cut, EditState, FormatCommand, FormatState, Italic, NewShape, Open,
-    ParaAlign, Paste, Percent, Redo, Save, SaveAs, SlideCommand, StyleName, Undo,
+    AutoSum, BorderChoice, CellVAlign, Copy, Cut, EditState, FormatCommand, FormatState, NewShape,
+    Open, ParaAlign, Paste, Percent, Redo, Save, SaveAs, SheetCommand, SheetFormat, SlideCommand,
+    StyleName, Undo,
 };
 use crate::chat::{Chat, ChatEvent};
 use crate::home::{Home, HomeEvent, RecentRow, RecoveryRow, Start, recent_list};
@@ -36,7 +37,7 @@ pub enum ShellEvent {
     /// A file command for the app to carry out. The shell changes nothing
     /// itself: the app may first ask about unsaved work.
     File(FileCommand),
-    /// Formatting for the Word page or the presentation, from the ribbon.
+    /// Formatting for what is shown, from the ribbon.
     Format(FormatCommand),
     /// A command of the presentation ribbon.
     Slides(SlideCommand),
@@ -68,7 +69,35 @@ enum Menu {
     Color,
     Highlight,
     Spacing,
+    CellFill,
+    Borders,
 }
+
+/// Fill colours offered for cells.
+pub const CELL_FILLS: [(Option<u32>, &str); 11] = [
+    (None, "No fill"),
+    (Some(0xFFFF00), "Yellow"),
+    (Some(0xFFF2CC), "Light yellow"),
+    (Some(0xFCE4D6), "Light orange"),
+    (Some(0xE2EFDA), "Light green"),
+    (Some(0xDDEBF7), "Light blue"),
+    (Some(0xD9D9D9), "Light grey"),
+    (Some(0xFFC000), "Orange"),
+    (Some(0x92D050), "Green"),
+    (Some(0x00B0F0), "Blue"),
+    (Some(0xFF0000), "Red"),
+];
+
+const BORDERS: [(BorderChoice, &str); 8] = [
+    (BorderChoice::Bottom, "Bottom border"),
+    (BorderChoice::Top, "Top border"),
+    (BorderChoice::Left, "Left border"),
+    (BorderChoice::Right, "Right border"),
+    (BorderChoice::None, "No border"),
+    (BorderChoice::All, "All borders"),
+    (BorderChoice::Outside, "Outside borders"),
+    (BorderChoice::ThickOutside, "Thick outside borders"),
+];
 
 /// Fonts offered in the Word ribbon.
 pub const FONTS: [&str; 6] = [
@@ -123,6 +152,8 @@ pub enum FileCommand {
     RemoveRecent(PathBuf),
     Save,
     SaveAs,
+    /// Write the document or the slides to a PDF file.
+    SavePdf,
     /// Close what is open and show the start page.
     Home,
     /// Restore the recovered work with this id.
@@ -175,6 +206,8 @@ pub struct Shell {
     notice: Option<SharedString>,
     /// Formatting at the Word page's caret.
     format: FormatState,
+    /// Formatting of the spreadsheet's active cell.
+    sheet_format: SheetFormat,
     /// The ribbon's open drop-down list.
     menu: Option<Menu>,
     /// The Word document's name and whether it has unsaved changes.
@@ -218,6 +251,7 @@ impl Shell {
             busy: None,
             notice: None,
             format: FormatState::default(),
+            sheet_format: SheetFormat::default(),
             menu: None,
             document_title: "Document1".into(),
             document_modified: false,
@@ -490,6 +524,22 @@ impl Shell {
         }
     }
 
+    /// Formatting of the active cell, for the ribbon.
+    pub fn set_sheet_format(&mut self, format: SheetFormat, cx: &mut Context<Self>) {
+        if self.sheet_format != format {
+            self.sheet_format = format;
+            cx.notify();
+        }
+    }
+
+    /// The formatting the ribbon now shows.
+    fn text_format(&self) -> &FormatState {
+        match self.kind {
+            Kind::Excel => &self.sheet_format.text,
+            Kind::Word | Kind::Presentation => &self.format,
+        }
+    }
+
     pub fn set_sheet_status(&mut self, status: String, cx: &mut Context<Self>) {
         if self.sheet.status.as_ref() != Some(&status) {
             self.sheet.status = Some(status);
@@ -726,6 +776,14 @@ impl Shell {
         }))
     }
 
+    fn sheet_command(&self, command: SheetCommand, cx: &mut Context<Self>) -> Click {
+        Box::new(cx.listener(move |this, _, _, cx| {
+            this.menu = None;
+            cx.emit(command.clone());
+            cx.notify();
+        }))
+    }
+
     fn toggle_menu(&self, menu: Menu, cx: &mut Context<Self>) -> Click {
         Box::new(cx.listener(move |this, _, _, cx| {
             this.menu = if this.menu == Some(menu) {
@@ -769,7 +827,7 @@ impl Shell {
                 rgb(theme::HOVER),
             )
         };
-        let f = &self.format;
+        let f = self.text_format();
         let entries: Vec<Stateful<Div>> =
             match menu {
                 Menu::Font => FONTS
@@ -834,6 +892,7 @@ impl Shell {
                     .map(|(i, (label, command))| entry(i, label, false, command, None))
                     .collect(),
                 Menu::Layout | Menu::Fill | Menu::Outline => self.slide_entries(menu, cx),
+                Menu::CellFill | Menu::Borders => self.sheet_entries(menu, cx),
             };
         let list = div()
             .id("ribbon-menu")
@@ -909,9 +968,92 @@ impl Shell {
             .children(self.menu_list(menu, cx))
     }
 
+    fn sheet_entries(&self, menu: Menu, cx: &mut Context<Self>) -> Vec<Stateful<Div>> {
+        let entry = |id: usize, chosen: bool, swatch: Option<Option<u32>>, label: &'static str| {
+            div()
+                .id(("sheet-menu-entry", id))
+                .flex()
+                .items_center()
+                .gap_2()
+                .px_2()
+                .py_0p5()
+                .rounded_sm()
+                .when(chosen, |d| d.bg(rgb(theme::HOVER)))
+                .children(swatch.map(|c| {
+                    div()
+                        .size(px(14.))
+                        .border_1()
+                        .border_color(rgb(theme::BORDER))
+                        .bg(rgb(c.unwrap_or(theme::SURFACE)))
+                }))
+                .child(label)
+        };
+        let list: Vec<(Stateful<Div>, SheetCommand)> = match menu {
+            Menu::CellFill => CELL_FILLS
+                .iter()
+                .enumerate()
+                .map(|(i, (c, name))| {
+                    let chosen = self.sheet_format.fill == *c;
+                    (entry(i, chosen, Some(*c), name), SheetCommand::Fill(*c))
+                })
+                .collect(),
+            Menu::Borders => BORDERS
+                .iter()
+                .enumerate()
+                .map(|(i, (b, name))| (entry(i, false, None, name), SheetCommand::Borders(*b)))
+                .collect(),
+            _ => Vec::new(),
+        };
+        list.into_iter()
+            .map(|(row, command)| {
+                let click = self.sheet_command(command, cx);
+                enable(row, Some(click), rgb(theme::HOVER))
+            })
+            .collect()
+    }
+
+    fn sheet_alignment_group(&self, cx: &mut Context<Self>) -> Div {
+        let f = self.sheet_format.clone();
+        let vertical = |id, name, v: CellVAlign, cx: &mut Context<Self>| {
+            let click = self.sheet_command(SheetCommand::VAlign(v), cx);
+            tool_button(id, name, Some(click)).when(f.v_align == v, |d| d.bg(rgb(theme::PRESSED)))
+        };
+        let align = |id, name, a: ParaAlign, cx: &mut Context<Self>| {
+            self.format_button(id, name, f.align == Some(a), FormatCommand::Align(a), cx)
+        };
+        let wrap = self.sheet_command(SheetCommand::Wrap, cx);
+        group(
+            "Alignment",
+            column()
+                .gap_1()
+                .child(
+                    div()
+                        .flex()
+                        .gap_0p5()
+                        .child(vertical("top", "align-top", CellVAlign::Top, cx))
+                        .child(vertical("middle", "align-middle", CellVAlign::Middle, cx))
+                        .child(vertical("bottom", "align-bottom", CellVAlign::Bottom, cx))
+                        .child(
+                            tool_button("wrap", "wrap-text", Some(wrap))
+                                .when(f.wrap, |d| d.bg(rgb(theme::PRESSED))),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .gap_0p5()
+                        .child(align("left", "align-left", ParaAlign::Left, cx))
+                        .child(align("center", "align-center", ParaAlign::Center, cx))
+                        .child(align("right", "align-right", ParaAlign::Right, cx)),
+                ),
+        )
+    }
+
+    /// The font group of all three ribbons.
     fn word_font_group(&self, cx: &mut Context<Self>) -> Div {
         use FormatCommand as F;
-        let f = self.format.clone();
+        let f = self.text_format().clone();
+        let excel = self.kind == Kind::Excel;
         group(
             "Font",
             column()
@@ -965,7 +1107,18 @@ impl Shell {
                             F::Strike,
                             cx,
                         ))
-                        .child(self.menu_button("highlight", "highlighter", Menu::Highlight, cx))
+                        .when(excel, |d| {
+                            d.child(self.menu_button("borders", "borders", Menu::Borders, cx))
+                                .child(self.menu_button("fill", "paint-bucket", Menu::CellFill, cx))
+                        })
+                        .when(!excel, |d| {
+                            d.child(self.menu_button(
+                                "highlight",
+                                "highlighter",
+                                Menu::Highlight,
+                                cx,
+                            ))
+                        })
                         .child(self.menu_button("color", "font-color", Menu::Color, cx)),
                 ),
         )
@@ -1141,11 +1294,8 @@ impl Shell {
                 .child(self.word_styles_group(cx))
                 .child(group("Editing", labelled("find", "search", "Find", None))),
             Kind::Excel => bar
-                .child(font_group(
-                    self.send(Bold, |_| true),
-                    self.send(Italic, |_| true),
-                ))
-                .child(group("Alignment", alignment()))
+                .child(self.word_font_group(cx))
+                .child(self.sheet_alignment_group(cx))
                 .child(group(
                     "Number",
                     column()
@@ -1383,6 +1533,8 @@ impl Shell {
 }
 
 impl EventEmitter<ShellEvent> for Shell {}
+/// The commands only the spreadsheet ribbon has.
+impl EventEmitter<SheetCommand> for Shell {}
 
 impl Focusable for Shell {
     fn focus_handle(&self, _: &gpui::App) -> FocusHandle {
@@ -1466,6 +1618,12 @@ impl Shell {
                 "save",
                 "Save as",
                 can_save.then(|| self.file(FileCommand::SaveAs, cx)),
+            ))
+            .child(item(
+                "file-save-pdf",
+                "file-text",
+                "Save as PDF",
+                (self.kind != Kind::Excel).then(|| self.file(FileCommand::SavePdf, cx)),
             ));
         let note: Option<Div> = None;
         div().flex().flex_1().min_h_0().child(menu).child(
@@ -1616,41 +1774,6 @@ fn column() -> Div {
     div().flex().flex_col()
 }
 
-fn font_group(bold: Option<Click>, italic: Option<Click>) -> Div {
-    group(
-        "Font",
-        column()
-            .gap_1()
-            .child(
-                div()
-                    .flex()
-                    .gap_1()
-                    .child(field("Carlito", 118.))
-                    .child(field("11", 48.)),
-            )
-            .child(
-                div()
-                    .flex()
-                    .gap_0p5()
-                    .child(tool_button("bold", "bold", bold))
-                    .child(tool_button("italic", "italic", italic))
-                    .child(tool("underline", "underline"))
-                    .child(tool("strike", "strikethrough"))
-                    .child(tool("highlight", "highlighter"))
-                    .child(tool("color", "type")),
-            ),
-    )
-}
-
-fn alignment() -> Div {
-    div()
-        .flex()
-        .gap_0p5()
-        .child(tool("left", "align-left"))
-        .child(tool("center", "align-center"))
-        .child(tool("right", "align-right"))
-}
-
 fn group(label: &'static str, content: impl IntoElement) -> Div {
     column()
         .flex_none()
@@ -1684,11 +1807,6 @@ fn enable(button: Stateful<Div>, click: Option<Click>, hover: impl Into<Hsla>) -
 
 fn button(id: &'static str, click: Option<Click>) -> Stateful<Div> {
     enable(div().id(id).rounded_md(), click, rgb(theme::HOVER))
-}
-
-/// A formatting tool that does nothing yet.
-fn tool(id: &'static str, name: &str) -> Stateful<Div> {
-    tool_button(id, name, None)
 }
 
 fn tool_button(id: &'static str, name: &str, click: Option<Click>) -> Stateful<Div> {

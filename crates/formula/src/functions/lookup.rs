@@ -1,4 +1,4 @@
-//! VLOOKUP, HLOOKUP, XLOOKUP, INDEX and MATCH.
+//! VLOOKUP, HLOOKUP, XLOOKUP, XMATCH, INDEX, MATCH and CHOOSE.
 
 use std::cmp::Ordering;
 
@@ -85,8 +85,10 @@ fn has_wildcards(s: &str) -> bool {
 }
 
 /// Exact lookup equality: same type, text ignoring case, optional wildcards.
+/// Only XLOOKUP and XMATCH pass a blank needle, which finds a blank cell.
 fn lookup_eq(needle: &Value, cell: &Value, wildcards: bool) -> bool {
     match (needle, cell) {
+        (Value::Blank, Value::Blank) => true,
         (Value::Number(a), Value::Number(b)) => num_cmp(*a, *b).is_eq(),
         (Value::Text(a), Value::Text(b)) if wildcards && has_wildcards(a) => {
             wildcard_match(&wildcard_pattern(a), &folded(b))
@@ -115,6 +117,14 @@ fn needle(ev: &Eval, e: &Expr) -> Result<Value, ErrorKind> {
     }
 }
 
+/// The needle of MATCH, VLOOKUP and HLOOKUP, where a blank cell means 0.
+fn needle_or_zero(ev: &Eval, e: &Expr) -> Result<Value, ErrorKind> {
+    Ok(match needle(ev, e)? {
+        Value::Blank => Value::Number(0.0),
+        v => v,
+    })
+}
+
 /// Index of the match among `n` cells. A sorted search stops at the first
 /// cell of the needle's type that is past it.
 fn search(n: u32, cell: &dyn Fn(u32) -> Value, needle: &Value, mode: Mode) -> Option<u32> {
@@ -136,10 +146,14 @@ fn search(n: u32, cell: &dyn Fn(u32) -> Value, needle: &Value, mode: Mode) -> Op
                 } else {
                     Ordering::Less
                 };
-                if compare(&v, needle) == past {
+                let order = compare(&v, needle);
+                if order == past {
                     break;
                 }
                 best = Some(i);
+                if order.is_eq() && mode == Mode::SortedDesc {
+                    break;
+                }
             }
         }
     }
@@ -147,7 +161,7 @@ fn search(n: u32, cell: &dyn Fn(u32) -> Value, needle: &Value, mode: Mode) -> Op
 }
 
 fn table_lookup(ev: &Eval, args: &[Expr], vertical: bool) -> FnResult {
-    let needle = needle(ev, &args[0])?;
+    let needle = needle_or_zero(ev, &args[0])?;
     let grid = Grid::new(ev, &args[1])?;
     let index = ev.number(&args[2])?.trunc();
     let width = if vertical { grid.cols() } else { grid.rows() };
@@ -186,7 +200,7 @@ pub fn hlookup(ev: &Eval, args: &[Expr]) -> FnResult {
 }
 
 pub fn match_(ev: &Eval, args: &[Expr]) -> FnResult {
-    let needle = needle(ev, &args[0])?;
+    let needle = needle_or_zero(ev, &args[0])?;
     let grid = Grid::new(ev, &args[1])?;
     let kind = ev.opt_number(args.get(2), 1.0)?;
     let mode = if kind > 0.0 {
@@ -217,6 +231,7 @@ pub fn index(ev: &Eval, args: &[Expr]) -> FnResult {
     let first = ev.number(&args[1])?.trunc();
     let (row, col) = match args.get(2) {
         None if grid.rows() == 1 && grid.cols() > 1 => (1.0, first),
+        None if grid.cols() > 1 => return Err(ErrorKind::Ref),
         None => (first, 0.0),
         Some(e) => (first, ev.number(e)?.trunc()),
     };
@@ -230,54 +245,50 @@ pub fn index(ev: &Eval, args: &[Expr]) -> FnResult {
     Ok(grid.slice(pick(row), pick(col)))
 }
 
-pub fn xlookup(ev: &Eval, args: &[Expr]) -> FnResult {
-    let needle = needle(ev, &args[0])?;
-    let keys = Grid::new(ev, &args[1])?;
-    let results = Grid::new(ev, &args[2])?;
+/// The search shared by XLOOKUP and XMATCH. The binary search modes look at
+/// every cell too, which finds the same match in sorted data.
+fn xfind(
+    ev: &Eval,
+    needle: &Value,
+    keys: &Grid,
+    match_mode: Option<&Expr>,
+    search_mode: Option<&Expr>,
+) -> Result<Option<u32>, ErrorKind> {
     let vertical = keys.cols() == 1;
     if !vertical && keys.rows() != 1 {
         return Err(ErrorKind::Value);
     }
-    let length = if vertical { keys.rows() } else { keys.cols() };
-    if length
-        != if vertical {
-            results.rows()
-        } else {
-            results.cols()
-        }
-    {
-        return Err(ErrorKind::Value);
-    }
-    let match_mode = ev.opt_number(args.get(4), 0.0)?.trunc();
-    let search_mode = ev.opt_number(args.get(5), 1.0)?.trunc();
+    let match_mode = ev.opt_number(match_mode, 0.0)?.trunc();
+    let search_mode = ev.opt_number(search_mode, 1.0)?.trunc();
     if ![-1.0, 0.0, 1.0, 2.0].contains(&match_mode)
         || ![-2.0, -1.0, 1.0, 2.0].contains(&search_mode)
+        || (match_mode == 2.0 && search_mode.abs() == 2.0)
     {
         return Err(ErrorKind::Value);
     }
     let (rows, cols) = keys.extent(ev);
-    let scanned = if vertical { rows } else { cols };
-    let key = |i: u32| {
-        if vertical {
+    let (scanned, length) = if vertical {
+        (rows, keys.rows())
+    } else {
+        (cols, keys.cols())
+    };
+    let backwards = search_mode < 0.0;
+    let blank_tail = *needle == Value::Blank && scanned < length;
+    if blank_tail && backwards {
+        return Ok(Some(length - 1));
+    }
+    let mut best: Option<(u32, Value)> = None;
+    for n in 0..scanned {
+        let i = if backwards { scanned - 1 - n } else { n };
+        let v = if vertical {
             keys.get(ev, i, 0)
         } else {
             keys.get(ev, 0, i)
+        };
+        if lookup_eq(needle, &v, match_mode == 2.0) {
+            return Ok(Some(i));
         }
-    };
-    let order: Box<dyn Iterator<Item = u32>> = if search_mode > 0.0 {
-        Box::new(0..scanned)
-    } else {
-        Box::new((0..scanned).rev())
-    };
-    let mut best: Option<(u32, Value)> = None;
-    let mut found = None;
-    for i in order {
-        let v = key(i);
-        if lookup_eq(&needle, &v, match_mode == 2.0) {
-            found = Some(i);
-            break;
-        }
-        if match_mode == 0.0 || match_mode == 2.0 || !same_type(&v, &needle) {
+        if match_mode == 0.0 || match_mode == 2.0 || !same_type(&v, needle) {
             continue;
         }
         let wanted = if match_mode < 0.0 {
@@ -285,7 +296,7 @@ pub fn xlookup(ev: &Eval, args: &[Expr]) -> FnResult {
         } else {
             Ordering::Greater
         };
-        if compare(&v, &needle) != wanted {
+        if compare(&v, needle) != wanted {
             continue;
         }
         let better = best
@@ -295,15 +306,46 @@ pub fn xlookup(ev: &Eval, args: &[Expr]) -> FnResult {
             best = Some((i, v));
         }
     }
-    match found.or(best.map(|(i, _)| i)) {
-        Some(i) => Ok(if vertical {
-            results.slice(Some(i), None)
-        } else {
-            results.slice(None, Some(i))
-        }),
+    if blank_tail {
+        return Ok(Some(scanned));
+    }
+    Ok(best.map(|(i, _)| i))
+}
+
+pub fn xlookup(ev: &Eval, args: &[Expr]) -> FnResult {
+    let needle = needle(ev, &args[0])?;
+    let keys = Grid::new(ev, &args[1])?;
+    let results = Grid::new(ev, &args[2])?;
+    let vertical = keys.cols() == 1;
+    let same_length = if vertical {
+        keys.rows() == results.rows()
+    } else {
+        keys.cols() == results.cols()
+    };
+    if !same_length {
+        return Err(ErrorKind::Value);
+    }
+    match xfind(ev, &needle, &keys, args.get(4), args.get(5))? {
+        Some(i) if vertical => Ok(results.slice(Some(i), None)),
+        Some(i) => Ok(results.slice(None, Some(i))),
         None => match args.get(3) {
             Some(e) if *e != Expr::Missing => branch(ev, e),
             _ => Err(ErrorKind::NA),
         },
     }
+}
+
+pub fn xmatch(ev: &Eval, args: &[Expr]) -> FnResult {
+    let needle = needle(ev, &args[0])?;
+    let keys = Grid::new(ev, &args[1])?;
+    let found = xfind(ev, &needle, &keys, args.get(2), args.get(3))?;
+    num(f64::from(found.ok_or(ErrorKind::NA)? + 1))
+}
+
+pub fn choose(ev: &Eval, args: &[Expr]) -> FnResult {
+    let i = ev.number(&args[0])?.trunc();
+    if i < 1.0 || i >= args.len() as f64 {
+        return Err(ErrorKind::Value);
+    }
+    branch(ev, &args[i as usize])
 }

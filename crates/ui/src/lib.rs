@@ -9,7 +9,8 @@ pub mod shell;
 pub mod theme;
 
 pub use actions::{
-    EditState, FormatCommand, FormatState, NewShape, ParaAlign, SlideCommand, StyleName,
+    BorderChoice, CellVAlign, EditState, FormatCommand, FormatState, NewShape, ParaAlign,
+    SheetCommand, SheetFormat, SlideCommand, StyleName,
 };
 pub use icons::Icons;
 pub use shell::{FileCommand, Kind, Shell, ShellEvent};

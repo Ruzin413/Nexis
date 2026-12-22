@@ -4,6 +4,7 @@
 //! where one value is expected is reduced by implicit intersection with the
 //! formula's row or column, as Excel's `@` operator does.
 
+use crate::array::{Array, for_each_position};
 use crate::ast::{BinaryOp, Expr, Reference, UnaryOp};
 use crate::coerce::{check_text, compare, to_bool, to_number, to_text};
 use crate::date::DateTime;
@@ -23,6 +24,11 @@ pub trait CellSource {
     fn used_extent(&self, _sheet: u32) -> (u32, u32) {
         (MAX_ROWS, MAX_COLS)
     }
+
+    /// True if the row is hidden: SUBTOTAL 101 to 111 leave it out.
+    fn row_hidden(&self, _sheet: u32, _row: u32) -> bool {
+        false
+    }
 }
 
 /// Where a formula sits and the settings it is evaluated with.
@@ -39,7 +45,23 @@ pub struct EvalContext {
 
 /// Evaluates a formula to the value its cell shows.
 pub fn evaluate(expr: &Expr, source: &dyn CellSource, ctx: &EvalContext) -> Value {
-    let ev = Eval { src: source, ctx };
+    evaluate_cell(expr, source, ctx, &|_| false)
+}
+
+/// Like [`evaluate`], given which cells hold a formula with SUBTOTAL.
+pub(crate) fn evaluate_cell(
+    expr: &Expr,
+    source: &dyn CellSource,
+    ctx: &EvalContext,
+    is_subtotal: &dyn Fn(CellAddr) -> bool,
+) -> Value {
+    let ev = Eval {
+        src: source,
+        ctx,
+        is_subtotal,
+        array: false,
+        slots: &[],
+    };
     match ev.value(expr) {
         Value::Blank => Value::Number(0.0),
         v => v,
@@ -87,12 +109,35 @@ pub(crate) fn power(a: f64, b: f64) -> Result<f64, ErrorKind> {
     }
 }
 
+#[derive(Clone, Copy)]
 pub(crate) struct Eval<'a> {
     pub src: &'a dyn CellSource,
     pub ctx: &'a EvalContext,
+    /// Cells SUBTOTAL skips because they are subtotals themselves.
+    pub is_subtotal: &'a dyn Fn(CellAddr) -> bool,
+    /// Inside SUMPRODUCT, where operators work on whole ranges.
+    pub array: bool,
+    /// Values standing in for [`Eval::placeholder`] arguments.
+    pub slots: &'a [Operand],
 }
 
+/// Starts the name of a placeholder; no name in a formula can hold it.
+const PLACEHOLDER: char = '\0';
+
+/// Most times a repeated blank result is handed to a function.
+const MAX_REPEATS: u64 = 1 << 22;
+
 impl Eval<'_> {
+    /// An argument that evaluates to `slots[i]`.
+    pub fn placeholder(i: usize) -> Expr {
+        Expr::Name(format!("{PLACEHOLDER}{i}"))
+    }
+
+    fn slot(&self, name: &str) -> Option<Operand> {
+        let i: usize = name.strip_prefix(PLACEHOLDER)?.parse().ok()?;
+        self.slots.get(i).cloned()
+    }
+
     pub fn date1904(&self) -> bool {
         self.ctx.date1904
     }
@@ -109,7 +154,10 @@ impl Eval<'_> {
             Expr::Bool(b) => Value::Bool(*b),
             Expr::Error(k) => Value::Error(*k),
             Expr::Missing => Value::Blank,
-            Expr::Name(_) => Value::Error(ErrorKind::Name),
+            Expr::Name(name) => match self.slot(name) {
+                Some(op) => return op,
+                None => Value::Error(ErrorKind::Name),
+            },
             Expr::Ref(r) => match self.resolve(r) {
                 Ok(area) => return Operand::Ref(area),
                 Err(k) => Value::Error(k),
@@ -151,7 +199,7 @@ impl Eval<'_> {
         Operand::Value(v)
     }
 
-    fn binary(&self, op: BinaryOp, l: Value, r: Value) -> Value {
+    pub fn binary(&self, op: BinaryOp, l: Value, r: Value) -> Value {
         if let Value::Error(k) = l {
             return Value::Error(k);
         }
@@ -299,6 +347,23 @@ impl Eval<'_> {
         f: &mut dyn FnMut(Value, bool) -> Result<(), ErrorKind>,
     ) -> Result<(), ErrorKind> {
         for a in args {
+            if self.array {
+                match Array::new(self, a)? {
+                    Array::One(v) => f(v, false)?,
+                    Array::Area(area) => self.for_each_cell(&area, &mut |v| f(v, true))?,
+                    array => {
+                        let array = [array];
+                        for_each_position(self, &array, &mut |r, c, times| {
+                            if times > MAX_REPEATS {
+                                return Err(ErrorKind::Num);
+                            }
+                            let v = array[0].get(self, r, c);
+                            (0..times).try_for_each(|_| f(v.clone(), true))
+                        })?;
+                    }
+                }
+                continue;
+            }
             match self.eval(a) {
                 Operand::Value(v) => f(v, false)?,
                 Operand::Ref(area) => self.for_each_cell(&area, &mut |v| f(v, true))?,

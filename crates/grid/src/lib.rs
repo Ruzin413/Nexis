@@ -12,7 +12,9 @@ pub mod nav;
 mod paint;
 pub mod view;
 
-pub use book::{AcceptError, Book, BookError, Changed, SheetMove, Stats, rewrite_formula};
+pub use book::{
+    AcceptError, Book, BookError, BorderEdges, Changed, SheetMove, Stats, rewrite_formula,
+};
 pub use clip::Clip;
 pub use entry::{Entry, EntryError, parse_entry};
 pub use format::{Align, Shown};

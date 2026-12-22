@@ -1,4 +1,4 @@
-//! SUMIF, SUMIFS, COUNTIF, COUNTIFS and AVERAGEIF.
+//! SUMIF, COUNTIF, AVERAGEIF, SUMIFS, COUNTIFS, AVERAGEIFS, MAXIFS and MINIFS.
 
 use std::cmp::Ordering;
 
@@ -20,7 +20,8 @@ enum Op {
 }
 
 enum Target {
-    /// `""` matches blanks and empty text; `"="` (strict) only blanks.
+    /// `""` matches blanks and empty text; `"="` and `"<>"` (strict) take
+    /// only blanks as empty.
     Empty {
         strict: bool,
     },
@@ -57,7 +58,7 @@ impl Criterion {
                 .unwrap_or((Op::Eq, s.as_str()));
                 let target = if rest.is_empty() && matches!(op, Op::Eq | Op::Ne) {
                     Target::Empty {
-                        strict: rest.len() < s.len() && op == Op::Eq,
+                        strict: rest.len() < s.len(),
                     }
                 } else if let Some(n) = parse_number(rest, date1904) {
                     Target::Number(n)
@@ -187,23 +188,33 @@ fn criteria_pairs(ev: &Eval, args: &[Expr]) -> Result<Vec<(Area, Criterion)>, Er
     Ok(out)
 }
 
-/// Sum and count of the numbers in `values` where the tests hold.
+/// Calls `f` with each number in `values` where the tests hold.
+fn numbers_where(
+    ev: &Eval,
+    tests: &[(Area, Criterion)],
+    values: &Area,
+    f: &mut dyn FnMut(f64),
+) -> Result<(), ErrorKind> {
+    scan(ev, tests, Some(values), &mut |r, c| {
+        match ev.cell(values.at(r, c)) {
+            Value::Number(n) => f(n),
+            Value::Error(k) => return Err(k),
+            _ => {}
+        }
+        Ok(())
+    })?;
+    Ok(())
+}
+
 fn sum_where(
     ev: &Eval,
     tests: &[(Area, Criterion)],
     values: &Area,
 ) -> Result<(f64, u64), ErrorKind> {
     let (mut sum, mut count) = (0.0, 0);
-    scan(ev, tests, Some(values), &mut |r, c| {
-        match ev.cell(values.at(r, c)) {
-            Value::Number(n) => {
-                sum += n;
-                count += 1;
-            }
-            Value::Error(k) => return Err(k),
-            _ => {}
-        }
-        Ok(())
+    numbers_where(ev, tests, values, &mut |n| {
+        sum += n;
+        count += 1;
     })?;
     Ok((sum, count))
 }
@@ -223,22 +234,54 @@ pub fn sumif(ev: &Eval, args: &[Expr]) -> FnResult {
     num(sum_where(ev, &tests, &values)?.0)
 }
 
-pub fn averageif(ev: &Eval, args: &[Expr]) -> FnResult {
-    let (tests, values) = single_test(ev, args)?;
-    let (sum, count) = sum_where(ev, &tests, &values)?;
+fn average_where(ev: &Eval, tests: &[(Area, Criterion)], values: &Area) -> FnResult {
+    let (sum, count) = sum_where(ev, tests, values)?;
     if count == 0 {
         return Err(ErrorKind::Div0);
     }
     num(sum / count as f64)
 }
 
-pub fn sumifs(ev: &Eval, args: &[Expr]) -> FnResult {
+pub fn averageif(ev: &Eval, args: &[Expr]) -> FnResult {
+    let (tests, values) = single_test(ev, args)?;
+    average_where(ev, &tests, &values)
+}
+
+/// The arguments of SUMIFS and its kin: values, then ranges with criteria.
+fn many_tests(ev: &Eval, args: &[Expr]) -> Result<(Vec<(Area, Criterion)>, Area), ErrorKind> {
     let values = area_arg(ev, &args[0])?;
     let tests = criteria_pairs(ev, &args[1..])?;
     if (values.rows(), values.cols()) != (tests[0].0.rows(), tests[0].0.cols()) {
         return Err(ErrorKind::Value);
     }
+    Ok((tests, values))
+}
+
+pub fn sumifs(ev: &Eval, args: &[Expr]) -> FnResult {
+    let (tests, values) = many_tests(ev, args)?;
     num(sum_where(ev, &tests, &values)?.0)
+}
+
+pub fn averageifs(ev: &Eval, args: &[Expr]) -> FnResult {
+    let (tests, values) = many_tests(ev, args)?;
+    average_where(ev, &tests, &values)
+}
+
+fn extreme(ev: &Eval, args: &[Expr], pick: fn(f64, f64) -> f64) -> FnResult {
+    let (tests, values) = many_tests(ev, args)?;
+    let mut best = None;
+    numbers_where(ev, &tests, &values, &mut |n| {
+        best = Some(best.map_or(n, |b| pick(b, n)));
+    })?;
+    num(best.unwrap_or(0.0))
+}
+
+pub fn maxifs(ev: &Eval, args: &[Expr]) -> FnResult {
+    extreme(ev, args, f64::max)
+}
+
+pub fn minifs(ev: &Eval, args: &[Expr]) -> FnResult {
+    extreme(ev, args, f64::min)
 }
 
 pub fn countif(ev: &Eval, args: &[Expr]) -> FnResult {

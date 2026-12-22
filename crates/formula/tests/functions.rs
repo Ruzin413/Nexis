@@ -475,3 +475,42 @@ fn information() {
     assert_eq!(b.eval("=ISERROR(A4)"), Value::Bool(true));
     assert_eq!(b.eval("=ISERROR(A2)"), Value::Bool(false));
 }
+
+#[test]
+fn subtotal_leaves_out_hidden_rows_from_101_on() {
+    let mut b = Book::new();
+    b.column("A1", &nums(&[120.0, 10.0, 150.0, 23.0]));
+    b.store.hidden_rows = vec![1];
+    assert_eq!(b.eval("=SUBTOTAL(9,A1:A4)"), n(303.0));
+    assert_eq!(b.eval("=SUBTOTAL(109,A1:A4)"), n(293.0));
+    assert_eq!(b.eval("=SUBTOTAL(102,A1:A4)"), n(3.0));
+}
+
+#[test]
+fn sumproduct_evaluates_if_for_each_cell() {
+    let mut b = Book::new();
+    b.column("A1", &texts(&["x", "y", "x"]));
+    b.column("B1", &nums(&[1.0, 10.0, 100.0]));
+    assert_eq!(b.eval("=SUMPRODUCT(IF(A1:A3=\"x\",B1:B3,0))"), n(101.0));
+    assert_eq!(b.eval("=SUMPRODUCT(IF(A1:A3=\"x\",B1:B3))"), n(101.0));
+}
+
+/// A small file must not be able to keep the program busy for minutes.
+#[test]
+fn hostile_formulas_end_soon() {
+    let mut b = Book::new();
+    b.set("A1", 1.0).set("A1048576", 1.0);
+    b.set("XFD1", 1.0);
+    let start = std::time::Instant::now();
+    assert_eq!(
+        b.eval("=SUMPRODUCT(1/COUNTIF(A:A,A:A))"),
+        err(ErrorKind::Num)
+    );
+    assert_eq!(b.eval("=SUMPRODUCT(A:A*1:1)"), err(ErrorKind::Num));
+    assert_eq!(
+        b.eval("=SEARCH(REPT(\"a*\",9000)&\"b\",REPT(\"a\",32767))"),
+        err(ErrorKind::Value)
+    );
+    assert_eq!(b.eval("=WORKDAY(1,-1E+300)"), err(ErrorKind::Num));
+    assert!(start.elapsed().as_secs() < 20);
+}

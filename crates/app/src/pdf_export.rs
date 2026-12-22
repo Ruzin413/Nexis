@@ -1,0 +1,625 @@
+//! Makes a PDF of a Word document or a presentation. Everything is laid out
+//! anew by the code that draws the screen, so what is open stays untouched
+//! and this can run away from the window's thread.
+
+use std::cell::RefCell;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::ops::Range;
+use std::sync::Arc;
+
+use ed_editor::rich::DocEditor;
+use ed_model::doc::{Doc, Media, OBJECT};
+use ed_model::slides::Presentation;
+use ed_pdf::{PdfExport, Picture, TextSpan};
+use ed_render::{Color, DisplayList, FontId, Item, PathCmd, Rect, Scale};
+use ed_slides::Renderer;
+use ed_text::{BUNDLED, FontMatch, SYNTHETIC_SLANT, ShapedText, Shaper, StyledRun, TextShaper};
+
+use crate::paint::image_format;
+
+/// A pixel is 1/96 inch, a PDF point 1/72.
+const POINTS: f32 = 0.75;
+
+/// The document as a PDF, each page at its own size.
+pub fn word(doc: Doc, title: &str) -> Result<Vec<u8>, String> {
+    let texts = RefCell::default();
+    let mut out = Pages::new(title)?;
+    let media = doc.media.clone();
+    let mut editor = DocEditor::new(Recorder::new(&texts)?, doc);
+    editor.set_cursor_visible(false);
+    // Lays out the whole document, so that no position is an estimate.
+    editor.set_viewport(1e9);
+    editor.scroll_by(0.0);
+    let mut from = 0.0;
+    loop {
+        // The next page is less than a gap away.
+        let (list, top) = view(&mut editor, from, 400.0);
+        let Some(sheet) = sheets(&list).find(|s| top + f64::from(s.y) >= from - 0.5) else {
+            break;
+        };
+        let page_top = top + f64::from(sheet.y);
+        let (list, top) = view(&mut editor, page_top, sheet.h);
+        let page = sheets(&list)
+            .find(|s| (top + f64::from(s.y) - page_top).abs() < 1.0)
+            .ok_or("a page could not be laid out")?;
+        out.add(page, page_items(list, page), &media, &texts.borrow())?;
+        from = page_top + f64::from(sheet.h);
+    }
+    out.finish()
+}
+
+/// The presentation as a PDF, one page per slide that is not hidden.
+pub fn slides(pres: &Presentation, title: &str) -> Result<Vec<u8>, String> {
+    let texts = RefCell::default();
+    let mut out = Pages::new(title)?;
+    let mut renderer = Renderer::new(Recorder::new(&texts)?);
+    for &id in pres.slide_ids() {
+        if pres.slide(id).is_none_or(|s| s.hidden) {
+            continue;
+        }
+        let Some(scene) = renderer.scene(pres, id) else {
+            continue;
+        };
+        let page = Rect::new(0.0, 0.0, scene.width, scene.height);
+        out.add(page, scene.items.clone(), &pres.media, &texts.borrow())?;
+    }
+    if out.count == 0 {
+        return Err("Every slide is hidden, so there is nothing to put in a PDF.".into());
+    }
+    out.finish()
+}
+
+/// What `editor` shows `height` pixels from `y` on, and where that starts.
+fn view<S: Shaper>(editor: &mut DocEditor<S>, y: f64, height: f32) -> (DisplayList, f64) {
+    editor.set_viewport(height);
+    editor.scroll_by((y - editor.scroll_offset()) as f32);
+    let list = editor.display_list();
+    (list, editor.scroll_offset())
+}
+
+/// The sheets of paper in the editor's display list: white, on a rectangle
+/// one pixel larger all round, which is their edge.
+fn sheets(list: &DisplayList) -> impl Iterator<Item = Rect> + '_ {
+    (1..list.items.len()).filter_map(|i| sheet_at(&list.items, i))
+}
+
+fn sheet_at(items: &[Item], i: usize) -> Option<Rect> {
+    let (Item::Rect { rect: edge, .. }, Item::Rect { rect, color }) =
+        (items.get(i.checked_sub(1)?)?, items.get(i)?)
+    else {
+        return None;
+    };
+    let near = |a: f32, b: f32| (a - b).abs() < 0.01;
+    let is = *color == Color(0xFFFF_FFFF)
+        && near(edge.x, rect.x - 1.0)
+        && near(edge.y, rect.y - 1.0)
+        && near(edge.w, rect.w + 2.0)
+        && near(edge.h, rect.h + 2.0);
+    is.then_some(*rect)
+}
+
+/// What lies on `page`, without the paper itself.
+fn page_items(list: DisplayList, page: Rect) -> Vec<Item> {
+    let paper: BTreeSet<usize> = (1..list.items.len())
+        .filter(|&i| sheet_at(&list.items, i).is_some())
+        .flat_map(|i| [i - 1, i])
+        .collect();
+    let on_page = |top: f32, bottom: f32| bottom >= page.y && top <= page.y + page.h;
+    list.items
+        .into_iter()
+        .enumerate()
+        .filter(|(i, item)| {
+            !paper.contains(i)
+                && match item {
+                    Item::Rect { rect: r, .. }
+                    | Item::Image { rect: r, .. }
+                    | Item::ClippedImage { clip: r, .. } => on_page(r.y, r.y + r.h),
+                    Item::Line { from, to, .. } => on_page(from.y.min(to.y), from.y.max(to.y)),
+                    Item::Glyphs { origin, .. } => on_page(origin.y, origin.y),
+                    Item::Rotated { center, .. } => on_page(center.y, center.y),
+                    Item::Path { cmds, .. } => {
+                        let ys = cmds.iter().filter_map(|c| match c {
+                            PathCmd::MoveTo(p)
+                            | PathCmd::LineTo(p)
+                            | PathCmd::QuadTo(_, p)
+                            | PathCmd::CubicTo(_, _, p) => Some(p.y),
+                            PathCmd::Close => None,
+                        });
+                        let (top, bottom) =
+                            ys.fold((f32::MAX, f32::MIN), |(a, b), y| (a.min(y), b.max(y)));
+                        on_page(top, bottom)
+                    }
+                }
+        })
+        .map(|(_, item)| item)
+        .collect()
+}
+
+/// The PDF being put together.
+struct Pages {
+    export: PdfExport,
+    /// Media looked at already, whether or not it could be shown.
+    pictures: BTreeSet<String>,
+    count: usize,
+}
+
+impl Pages {
+    fn new(title: &str) -> Result<Pages, String> {
+        let mut export = PdfExport::new();
+        export.set_title(title);
+        for (i, face) in BUNDLED.iter().enumerate() {
+            let slant = if face.slanted { SYNTHETIC_SLANT } else { 0.0 };
+            export
+                .add_slanted_font(FontId(i as u32), face.data, slant)
+                .map_err(|e| e.to_string())?;
+        }
+        Ok(Pages {
+            export,
+            pictures: BTreeSet::new(),
+            count: 0,
+        })
+    }
+
+    fn add(
+        &mut self,
+        page: Rect,
+        items: Vec<Item>,
+        media: &BTreeMap<String, Media>,
+        texts: &Texts,
+    ) -> Result<(), String> {
+        let mut spans = Vec::new();
+        let items = plain(items, texts, &mut 0, &mut spans);
+        self.add_pictures(&items, media);
+        let to_page = Scale {
+            s: 1.0,
+            dx: -page.x,
+            dy: -page.y,
+        };
+        let list = DisplayList {
+            items: to_page.items(&items),
+        };
+        self.export
+            .add_page(page.w * POINTS, page.h * POINTS, POINTS, &list, &spans)
+            .map_err(|e| e.to_string())?;
+        self.count += 1;
+        Ok(())
+    }
+
+    fn add_pictures(&mut self, items: &[Item], media: &BTreeMap<String, Media>) {
+        for item in items {
+            match item {
+                Item::Image { media: key, .. } | Item::ClippedImage { media: key, .. } => {
+                    if self.pictures.insert(key.clone())
+                        && let Some(picture) = media.get(key).and_then(picture)
+                    {
+                        self.export.add_picture(key.clone(), picture);
+                    }
+                }
+                Item::Rotated { items, .. } => self.add_pictures(items, media),
+                _ => {}
+            }
+        }
+    }
+
+    fn finish(self) -> Result<Vec<u8>, String> {
+        self.export.finish().map_err(|e| e.to_string())
+    }
+}
+
+/// A JPEG as it is, anything else decoded as for the screen.
+fn picture(media: &Media) -> Option<Picture> {
+    let format = image_format(&media.content_type)?;
+    if let Some(jpeg) = Picture::jpeg(&media.bytes) {
+        return Some(jpeg);
+    }
+    let image = gpui::Image::from_bytes(format, media.bytes.to_vec())
+        .to_image_data(gpui::SvgRenderer::new(Arc::new(())))
+        .ok()?;
+    let size = image.size(0);
+    let mut pixels = image.as_bytes(0)?.to_vec();
+    // GPUI keeps blue first.
+    let (all, _) = pixels.as_chunks_mut::<4>();
+    all.iter_mut().for_each(|p| p.swap(0, 2));
+    Picture::rgba(
+        u32::try_from(size.width.0).ok()?,
+        u32::try_from(size.height.0).ok()?,
+        &pixels,
+    )
+}
+
+// ---- The text behind the glyphs ----
+
+/// Set on the first glyph of a cluster by [`Recorder`].
+const FIRST: u32 = 1 << 31;
+const GLYPH: u32 = 0xFFFF;
+const MOST_TEXTS: usize = 0x7FFF;
+
+/// The different cluster texts seen, by the number in a glyph's bits 16 to
+/// 30, counted from 1. 0 is a glyph whose text was not kept.
+#[derive(Default)]
+struct Texts {
+    texts: Vec<String>,
+    numbers: HashMap<String, u32>,
+}
+
+impl Texts {
+    fn number(&mut self, text: &str) -> u32 {
+        if let Some(&n) = self.numbers.get(text) {
+            return n;
+        }
+        if self.texts.len() >= MOST_TEXTS {
+            return 0;
+        }
+        self.texts.push(text.to_owned());
+        let n = self.texts.len() as u32;
+        self.numbers.insert(text.to_owned(), n);
+        n
+    }
+
+    fn text(&self, id: u32) -> Option<&str> {
+        let n = (id & !FIRST) >> 16;
+        self.texts.get((n as usize).checked_sub(1)?).map(|t| &**t)
+    }
+}
+
+/// Shapes text and notes in the upper half of each glyph id, which TrueType
+/// leaves free, which text the glyph stands for. A display list then says
+/// what its glyphs mean; [`plain`] takes the notes off again.
+struct Recorder<'a> {
+    shaper: TextShaper,
+    texts: &'a RefCell<Texts>,
+}
+
+impl<'a> Recorder<'a> {
+    fn new(texts: &'a RefCell<Texts>) -> Result<Self, String> {
+        let shaper = TextShaper::bundled().map_err(|e| e.to_string())?;
+        Ok(Recorder { shaper, texts })
+    }
+
+    fn noted(&self, text: &str, mut shaped: ShapedText) -> ShapedText {
+        let mut texts = self.texts.borrow_mut();
+        let mut clusters = shaped.clusters.iter().peekable();
+        while let Some(c) = clusters.next() {
+            // A ligature is the first cluster's; the others it covers have
+            // no glyphs, and their text belongs to it too.
+            let mut end = c.text.end;
+            while let Some(rest) = clusters.next_if(|r| r.glyphs.is_empty()) {
+                end = rest.text.end;
+            }
+            let n = texts.number(text.get(c.text.start..end).unwrap_or_default());
+            let glyphs = shaped.glyphs.get_mut(c.glyphs.clone()).unwrap_or_default();
+            for (i, g) in glyphs.iter_mut().enumerate() {
+                g.id = (g.id & GLYPH) | (n << 16) | if i == 0 { FIRST } else { 0 };
+            }
+        }
+        shaped
+    }
+}
+
+impl Shaper for Recorder<'_> {
+    fn shape(&self, text: &str, size: f32) -> ShapedText {
+        self.noted(text, self.shaper.shape(text, size))
+    }
+    fn graphemes(&self, text: &str) -> Vec<usize> {
+        self.shaper.graphemes(text)
+    }
+    fn line_breaks(&self, text: &str) -> Vec<usize> {
+        self.shaper.line_breaks(text)
+    }
+    fn word_at(&self, text: &str, at: usize) -> Range<usize> {
+        self.shaper.word_at(text, at)
+    }
+    fn outline(&self, font: FontId, glyph: u32, size: f32) -> Vec<PathCmd> {
+        self.shaper.outline(font, glyph & GLYPH, size)
+    }
+    fn shape_runs(&self, text: &str, runs: &[StyledRun]) -> ShapedText {
+        self.noted(text, self.shaper.shape_runs(text, runs))
+    }
+    fn match_font(&self, name: &str) -> FontMatch {
+        self.shaper.match_font(name)
+    }
+}
+
+/// `items` with real glyph ids, and in `spans` the text of the glyphs, which
+/// are counted from `at` on. Leaves out what has no size to draw.
+fn plain(items: Vec<Item>, texts: &Texts, at: &mut usize, spans: &mut Vec<TextSpan>) -> Vec<Item> {
+    let mut out = Vec::with_capacity(items.len());
+    for mut item in labels_first(items) {
+        match &mut item {
+            Item::Rect { rect, .. }
+            | Item::Image { rect, .. }
+            | Item::ClippedImage { clip: rect, .. }
+                if !(rect.w > 0.0 && rect.h > 0.0) =>
+            {
+                continue;
+            }
+            Item::Glyphs { size, .. } if size.is_nan() || *size <= 0.0 => continue,
+            Item::Glyphs { glyphs, .. } => {
+                let mut open: Option<TextSpan> = None;
+                for g in glyphs.iter_mut() {
+                    let text = texts.text(g.id);
+                    if g.id & FIRST == 0
+                        && let Some(span) = &mut open
+                    {
+                        span.glyphs.end += 1;
+                    } else {
+                        spans.extend(open.take());
+                        // The rest of a cluster whose start is elsewhere
+                        // adds no text of its own.
+                        open = text.map(|t| {
+                            let t = if g.id & FIRST == 0 { "" } else { t };
+                            TextSpan::new(*at..*at + 1, readable(t))
+                        });
+                    }
+                    g.id &= GLYPH;
+                    *at += 1;
+                }
+                spans.extend(open);
+            }
+            Item::Rotated { items, .. } => {
+                *items = plain(std::mem::take(items), texts, at, spans);
+            }
+            _ => {}
+        }
+        out.push(item);
+    }
+    out
+}
+
+/// Tabs and breaks as spaces, without other control characters and the
+/// marks that stand for objects.
+fn readable(text: &str) -> String {
+    text.chars()
+        .filter(|&c| c != OBJECT && (!c.is_control() || c.is_whitespace()))
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect()
+}
+
+/// Puts a list label, which is drawn after its line, before it: some readers
+/// take text in the order it is drawn.
+fn labels_first(items: Vec<Item>) -> Vec<Item> {
+    let place = |item: &Item| match item {
+        Item::Glyphs { origin, glyphs, .. } => Some((origin.y, origin.x + glyphs.first()?.x)),
+        _ => None,
+    };
+    let mut out: Vec<Item> = Vec::with_capacity(items.len());
+    for item in items {
+        let mut to = out.len();
+        if let Some((y, x)) = place(&item) {
+            while to > 0
+                && let Some((other_y, other_x)) = place(&out[to - 1])
+                && other_y == y
+                && other_x > x
+            {
+                to -= 1;
+            }
+        }
+        out.insert(to, item);
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+    use std::path::PathBuf;
+
+    use ed_model::history::Document;
+    use ed_model::slide_ops::SlideOp;
+
+    use super::*;
+    use crate::files::{slides_file::read_pptx, word_file::read_docx};
+
+    fn data(path: &str) -> Vec<u8> {
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..");
+        fs::read(root.join(path)).unwrap()
+    }
+
+    fn count(pdf: &[u8], what: &[u8]) -> usize {
+        pdf.windows(what.len()).filter(|w| *w == what).count()
+    }
+
+    const PAGE: &[u8] = b"/Type /Page ";
+
+    /// Writes a file to look at when `NEXIS_PDF_SAMPLES` names a folder.
+    fn sample(name: &str, pdf: &[u8]) {
+        if let Some(dir) = std::env::var_os("NEXIS_PDF_SAMPLES") {
+            fs::write(PathBuf::from(dir).join(name), pdf).unwrap();
+        }
+    }
+
+    /// 2 by 1 pixels: red, then blue. A row holds blue first.
+    fn bmp() -> Media {
+        let mut bytes = b"BM\x3e\0\0\0\0\0\0\0\x36\0\0\0\x28\0\0\0\x02\0\0\0\x01\0\0\0".to_vec();
+        bytes.extend_from_slice(b"\x01\0\x18\0\0\0\0\0\x08\0\0\0");
+        bytes.extend_from_slice(&[0; 16]);
+        bytes.extend_from_slice(&[0, 0, 255, 255, 0, 0, 0, 0]);
+        Media {
+            content_type: "image/bmp".into(),
+            bytes: bytes.into(),
+        }
+    }
+
+    /// The text of what is drawn, as the PDF gets it.
+    fn spans(text: &str) -> Vec<(Range<usize>, String)> {
+        let texts = RefCell::default();
+        let shaped = Recorder::new(&texts).unwrap().shape(text, 16.0);
+        let items = vec![Item::Glyphs {
+            origin: ed_render::Point::new(0.0, 0.0),
+            size: 16.0,
+            color: Color(0xFF),
+            glyphs: shaped.glyphs.clone(),
+        }];
+        let mut spans = Vec::new();
+        let items = plain(items, &texts.borrow(), &mut 0, &mut spans);
+        let real = TextShaper::bundled().unwrap().shape(text, 16.0).glyphs;
+        assert!(matches!(&items[0], Item::Glyphs { glyphs, .. } if *glyphs == real));
+        spans.into_iter().map(|s| (s.glyphs, s.text)).collect()
+    }
+
+    #[test]
+    fn glyphs_keep_their_text_in_english_and_devanagari() {
+        for text in [
+            "Office files, page 2",
+            "नमस्ते क्षेत्र हिन्दी किताब",
+            "aa\u{0915}\u{0915}",
+        ] {
+            let spans = spans(text);
+            let joined: String = spans.iter().map(|s| s.1.as_str()).collect();
+            assert_eq!(joined, text);
+            assert!(spans.windows(2).all(|w| w[0].0.end == w[1].0.start));
+        }
+        // The vowel sign is drawn before its consonant but read after it.
+        let ki = spans("कि");
+        assert_eq!(ki, vec![(0..2, "कि".to_string())]);
+        // One glyph, three letters.
+        assert!(spans("office").contains(&(1..2, "ffi".to_string())));
+    }
+
+    #[test]
+    fn turned_items_keep_pictures_and_text() {
+        let texts = RefCell::default();
+        let shaper = Recorder::new(&texts).unwrap();
+        let mut style = ed_text::RunStyle::new(24.0);
+        style.italic = true;
+        let text = "office नेपाली";
+        let run = StyledRun {
+            len: text.len(),
+            style,
+        };
+        let media = BTreeMap::from([("dots".to_string(), bmp())]);
+        let inside = vec![
+            Item::Rect {
+                rect: Rect::new(100.0, 100.0, 200.0, 60.0),
+                color: Color(0x00AA_0080),
+            },
+            Item::Glyphs {
+                origin: ed_render::Point::new(110.0, 140.0),
+                size: 24.0,
+                color: Color(0xFF),
+                glyphs: shaper.shape_runs(text, &[run]).glyphs,
+            },
+            Item::ClippedImage {
+                clip: Rect::new(110.0, 180.0, 60.0, 30.0),
+                image: Rect::new(80.0, 180.0, 120.0, 60.0),
+                media: "dots".into(),
+            },
+        ];
+        let turned = |degrees| Item::Rotated {
+            center: ed_render::Point::new(200.0, 130.0),
+            degrees,
+            flip_h: false,
+            flip_v: false,
+            items: inside.clone(),
+        };
+        let mut out = Pages::new("turned").unwrap();
+        let page = Rect::new(0.0, 0.0, 400.0, 300.0);
+        for degrees in [0.0, 30.0] {
+            let items = vec![turned(degrees)];
+            out.add(page, items, &media, &texts.borrow()).unwrap();
+        }
+        let pdf = out.finish().unwrap();
+        sample("turned.pdf", &pdf);
+        assert_eq!(count(&pdf, b"/Subtype /Image"), 1);
+        assert_eq!(count(&pdf, b"/FontFile2"), 2);
+    }
+
+    #[test]
+    fn labels_come_before_their_line() {
+        let run = |x: f32, y: f32, id: u32| Item::Glyphs {
+            origin: ed_render::Point::new(x, y),
+            size: 10.0,
+            color: Color(0xFF),
+            glyphs: vec![ed_render::Glyph {
+                font: FontId(0),
+                id,
+                x: 0.0,
+                y: 0.0,
+            }],
+        };
+        let sorted = labels_first(vec![
+            run(5.0, 10.0, 1),
+            run(20.0, 20.0, 2),
+            run(40.0, 20.0, 3),
+            run(10.0, 20.0, 4),
+            run(20.0, 30.0, 5),
+        ]);
+        let ids: Vec<u32> = sorted
+            .iter()
+            .filter_map(|i| match i {
+                Item::Glyphs { glyphs, .. } => Some(glyphs[0].id),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(ids, [1, 4, 2, 3, 5]);
+    }
+
+    #[test]
+    fn a_word_document_gets_a_pdf_page_per_page() {
+        let (doc, _) = read_docx(&data("docx/tests/data/word.docx")).unwrap();
+        let mut editor = DocEditor::new(TextShaper::bundled().unwrap(), doc.clone());
+        editor.set_viewport(1e9);
+        editor.scroll_by(0.0);
+        let pdf = word(doc, "word").unwrap();
+        sample("word.pdf", &pdf);
+        assert!(pdf.starts_with(b"%PDF-1."));
+        assert_eq!(count(&pdf, PAGE), editor.page_info().1);
+    }
+
+    #[test]
+    fn a_long_document_loses_no_page_and_no_line() {
+        let line = "Line of text, नेपाली पाठ र अङ्कहरू.";
+        let text: Vec<String> = (0..400).map(|i| format!("{i} {line}")).collect();
+        let mut editor = DocEditor::new(TextShaper::bundled().unwrap(), Doc::new());
+        editor.insert_text(&text.join("\n"), "Paste");
+        let doc = editor.doc().clone();
+        // A new one, at the top: only what is below the view is laid out.
+        let mut editor = DocEditor::new(TextShaper::bundled().unwrap(), doc.clone());
+        editor.set_viewport(1e9);
+        editor.scroll_by(0.0);
+        let pages = editor.page_info().1;
+        assert!(pages > 5);
+        let pdf = word(doc, "long").unwrap();
+        sample("long.pdf", &pdf);
+        assert_eq!(count(&pdf, PAGE), pages);
+    }
+
+    #[test]
+    fn hidden_slides_are_left_out() {
+        let (mut pres, _) = read_pptx(&data("pptx/tests/data/powerpoint.pptx")).unwrap();
+        let shown = |p: &Presentation| {
+            let ids = p.slide_ids();
+            ids.iter()
+                .filter(|id| !p.slide(**id).unwrap().hidden)
+                .count()
+        };
+        let all = slides(&pres, "all").unwrap();
+        sample("slides.pdf", &all);
+        assert_eq!(count(&all, PAGE), shown(&pres));
+        let ids: Vec<_> = pres.slide_ids().to_vec();
+        for (k, &slide) in ids.iter().enumerate() {
+            let hidden = k > 0;
+            pres.apply(&SlideOp::SetHidden { slide, hidden }).unwrap();
+        }
+        assert_eq!(count(&slides(&pres, "one").unwrap(), PAGE), 1);
+        let slide = ids[0];
+        let hidden = true;
+        pres.apply(&SlideOp::SetHidden { slide, hidden }).unwrap();
+        assert!(slides(&pres, "none").is_err());
+    }
+
+    #[test]
+    fn pictures_that_are_not_jpegs_are_decoded() {
+        let bmp = bmp().bytes;
+        let media = |kind: &str, bytes: &[u8]| Media {
+            content_type: kind.into(),
+            bytes: bytes.into(),
+        };
+        assert_eq!(
+            picture(&media("image/bmp", &bmp)),
+            Picture::rgba(2, 1, &[255, 0, 0, 255, 0, 0, 255, 255])
+        );
+        assert_eq!(picture(&media("image/png", b"junk")), None);
+        assert_eq!(picture(&media("image/x-emf", &bmp)), None);
+    }
+}

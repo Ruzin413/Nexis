@@ -77,7 +77,7 @@ pub fn number_to_text(x: f64) -> String {
 }
 
 /// Rounds to 15 significant digits, the precision Excel shows and compares at.
-fn round15(x: f64) -> f64 {
+pub(crate) fn round15(x: f64) -> f64 {
     format!("{x:.14e}").parse().unwrap_or(x)
 }
 

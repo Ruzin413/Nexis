@@ -1,10 +1,12 @@
 //! `styles.xml`: cell formats read into [`Style`], and written back as a
-//! patch that keeps what the model does not know (borders, alignment, font
-//! names and sizes, protection).
+//! patch that keeps what the model does not know (theme fonts, gradients,
+//! diagonal borders, text rotation, protection).
 
 use std::collections::{BTreeMap, HashMap};
 
-use ed_model::sheet::Style;
+use ed_model::sheet::{
+    Border, BorderLine, Borders, DEFAULT_FONT_NAME, DEFAULT_FONT_SIZE, HAlign, Style, VAlign,
+};
 
 use crate::Error;
 use crate::xml::{self, Node};
@@ -265,11 +267,136 @@ fn hls_to_rgb(h: i64, l: i64, s: i64) -> u32 {
     (hue(h + HLS_MAX / 3) << 16) | (hue(h) << 8) | hue(h - HLS_MAX / 3)
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 struct Font {
     bold: bool,
     italic: bool,
+    underline: bool,
+    strike: bool,
     color: Option<u32>,
+    name: Option<String>,
+    size: Option<f64>,
+}
+
+impl Font {
+    fn of(style: &Style) -> Font {
+        Font {
+            bold: style.bold,
+            italic: style.italic,
+            underline: style.underline,
+            strike: style.strike,
+            color: style.font_color,
+            name: style.font_name.clone(),
+            size: style.font_size,
+        }
+    }
+}
+
+/// Schema order of the children of `<font>`.
+const FONT_ORDER: &[&str] = &[
+    "b",
+    "i",
+    "strike",
+    "condense",
+    "extend",
+    "outline",
+    "shadow",
+    "u",
+    "vertAlign",
+    "sz",
+    "color",
+    "name",
+    "family",
+    "charset",
+    "scheme",
+];
+
+const BORDER_LINES: &[(BorderLine, &str)] = &[
+    (BorderLine::Thin, "thin"),
+    (BorderLine::Medium, "medium"),
+    (BorderLine::Thick, "thick"),
+    (BorderLine::Double, "double"),
+    (BorderLine::Hair, "hair"),
+    (BorderLine::Dotted, "dotted"),
+    (BorderLine::Dashed, "dashed"),
+    (BorderLine::MediumDashed, "mediumDashed"),
+    (BorderLine::DashDot, "dashDot"),
+    (BorderLine::MediumDashDot, "mediumDashDot"),
+    (BorderLine::DashDotDot, "dashDotDot"),
+    (BorderLine::MediumDashDotDot, "mediumDashDotDot"),
+    (BorderLine::SlantDashDot, "slantDashDot"),
+];
+
+/// Alignment as read. Values the model has no name for become the nearest
+/// one, and stay in the file until the user picks another.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Alignment {
+    h: HAlign,
+    v: VAlign,
+    wrap: bool,
+}
+
+impl Alignment {
+    fn read(attrs: &[(String, String)]) -> Alignment {
+        Alignment {
+            h: match xml::get(attrs, "horizontal") {
+                Some("left" | "fill") => HAlign::Left,
+                Some("center" | "centerContinuous") => HAlign::Center,
+                Some("right") => HAlign::Right,
+                Some("justify" | "distributed") => HAlign::Justify,
+                _ => HAlign::General,
+            },
+            v: match xml::get(attrs, "vertical") {
+                Some("top" | "justify") => VAlign::Top,
+                Some("center" | "distributed") => VAlign::Center,
+                _ => VAlign::Bottom,
+            },
+            wrap: matches!(xml::get(attrs, "wrapText"), Some("1" | "true")),
+        }
+    }
+
+    fn of(style: &Style) -> Alignment {
+        Alignment {
+            h: style.h_align,
+            v: style.v_align,
+            wrap: style.wrap,
+        }
+    }
+
+    /// The attributes that turn `self` into `wanted`.
+    fn changes(self, wanted: Alignment) -> Vec<(&'static str, Option<&'static str>)> {
+        let mut out = Vec::new();
+        if self.h != wanted.h {
+            out.push((
+                "horizontal",
+                match wanted.h {
+                    HAlign::General => None,
+                    HAlign::Left => Some("left"),
+                    HAlign::Center => Some("center"),
+                    HAlign::Right => Some("right"),
+                    HAlign::Justify => Some("justify"),
+                },
+            ));
+            // An indent only goes with the sides.
+            if !matches!(wanted.h, HAlign::Left | HAlign::Right) {
+                out.push(("indent", None));
+            }
+        }
+        if self.v != wanted.v {
+            out.push((
+                "vertical",
+                match wanted.v {
+                    VAlign::Top => Some("top"),
+                    VAlign::Center => Some("center"),
+                    VAlign::Bottom => None,
+                },
+            ));
+        }
+        if self.wrap != wanted.wrap {
+            out.push(("wrapText", wanted.wrap.then_some("1")));
+        }
+        out
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -277,6 +404,8 @@ struct Xf {
     num_fmt: u32,
     font: usize,
     fill: usize,
+    border: usize,
+    alignment: Alignment,
 }
 
 /// What was read from `styles.xml`.
@@ -289,6 +418,7 @@ pub(crate) struct Styles {
     fills: Vec<Option<u32>>,
     /// Whether each fill is `patternType="none"`.
     fill_none: Vec<bool>,
+    borders: Vec<Borders>,
     xfs: Vec<Xf>,
 }
 
@@ -304,6 +434,7 @@ impl Styles {
             fonts: Vec::new(),
             fills: Vec::new(),
             fill_none: Vec::new(),
+            borders: Vec::new(),
             xfs: Vec::new(),
         };
         let mut palette = palette.clone();
@@ -339,17 +470,25 @@ impl Styles {
                 }
                 "fonts" => {
                     for f in xml::children(text, s, PART)? {
-                        let mut font = Font {
-                            bold: false,
-                            italic: false,
-                            color: None,
-                        };
+                        let mut font = Font::default();
                         for c in xml::children(text, &f, PART)? {
                             let attrs = xml::tag_attrs(c.tag(text), PART)?;
                             match c.local.as_str() {
                                 "b" => font.bold = flag(&attrs),
                                 "i" => font.italic = flag(&attrs),
+                                "u" => font.underline = xml::get(&attrs, "val") != Some("none"),
+                                "strike" => font.strike = flag(&attrs),
                                 "color" => font.color = palette.color(&attrs),
+                                "name" => {
+                                    font.name = xml::get(&attrs, "val")
+                                        .filter(|n| !n.is_empty())
+                                        .map(str::to_string);
+                                }
+                                "sz" => {
+                                    font.size = xml::get(&attrs, "val")
+                                        .and_then(|v| v.trim().parse::<f64>().ok())
+                                        .filter(|v| (1.0..=409.0).contains(v));
+                                }
                                 _ => {}
                             }
                         }
@@ -380,8 +519,38 @@ impl Styles {
                         styles.fill_none.push(none);
                     }
                 }
+                "borders" => {
+                    for b in xml::children(text, s, PART)? {
+                        let mut borders = Borders::default();
+                        for side in xml::children(text, &b, PART)? {
+                            let attrs = xml::tag_attrs(side.tag(text), PART)?;
+                            let line = xml::get(&attrs, "style").and_then(|v| {
+                                BORDER_LINES.iter().find(|(_, n)| *n == v).map(|(l, _)| *l)
+                            });
+                            let Some(line) = line else { continue };
+                            let mut color = None;
+                            for c in xml::children(text, &side, PART)? {
+                                if c.local == "color" {
+                                    let attrs = xml::tag_attrs(c.tag(text), PART)?;
+                                    color = palette.color(&attrs);
+                                }
+                            }
+                            if let Some(slot) = side_of(&mut borders, &side.local) {
+                                *slot = Some(Border { line, color });
+                            }
+                        }
+                        styles.borders.push(borders);
+                    }
+                }
                 "cellXfs" => {
                     for x in xml::children(text, s, PART)? {
+                        let mut alignment = Alignment::default();
+                        for c in xml::children(text, &x, PART)? {
+                            if c.local == "alignment" {
+                                let attrs = xml::tag_attrs(c.tag(text), PART)?;
+                                alignment = Alignment::read(&attrs);
+                            }
+                        }
                         let attrs = xml::tag_attrs(x.tag(text), PART)?;
                         let num = |name| {
                             xml::get(&attrs, name)
@@ -392,6 +561,8 @@ impl Styles {
                             num_fmt: num("numFmtId"),
                             font: num("fontId") as usize,
                             fill: num("fillId") as usize,
+                            border: num("borderId") as usize,
+                            alignment,
                         });
                     }
                 }
@@ -424,14 +595,36 @@ impl Styles {
     }
 
     fn style_of(&self, xf: &Xf) -> Style {
-        let font = self.fonts.get(xf.font);
+        let font = self.fonts.get(xf.font).cloned().unwrap_or_default();
         Style {
             number_format: self.format_code(xf.num_fmt),
-            bold: font.is_some_and(|f| f.bold),
-            italic: font.is_some_and(|f| f.italic),
-            font_color: font.and_then(|f| f.color),
+            bold: font.bold,
+            italic: font.italic,
+            font_color: font.color,
             fill_color: self.fills.get(xf.fill).copied().flatten(),
+            font_name: font.name,
+            font_size: font.size,
+            underline: font.underline,
+            strike: font.strike,
+            h_align: xf.alignment.h,
+            v_align: xf.alignment.v,
+            wrap: xf.alignment.wrap,
+            borders: self.borders.get(xf.border).copied().unwrap_or_default(),
         }
+    }
+
+    /// `style` with the default font spelled out where it names none.
+    fn resolved(&self, style: &Style) -> Style {
+        let normal = self.xfs.first().and_then(|x| self.fonts.get(x.font));
+        let mut style = style.clone();
+        if style.font_name.is_none() {
+            let name = normal.and_then(|f| f.name.clone());
+            style.font_name = Some(name.unwrap_or_else(|| DEFAULT_FONT_NAME.to_string()));
+        }
+        if style.font_size.is_none() {
+            style.font_size = normal.and_then(|f| f.size).or(Some(DEFAULT_FONT_SIZE));
+        }
+        style
     }
 
     /// One [`Style`] per cell format, so a cell's `s` is its `StyleId`.
@@ -447,16 +640,26 @@ impl Styles {
     }
 }
 
+fn side_of<'a>(borders: &'a mut Borders, name: &str) -> Option<&'a mut Option<Border>> {
+    match name {
+        "left" | "start" => Some(&mut borders.left),
+        "right" | "end" => Some(&mut borders.right),
+        "top" => Some(&mut borders.top),
+        "bottom" => Some(&mut borders.bottom),
+        _ => None,
+    }
+}
+
 /// Whether two styles look the same; an empty number format is General.
 pub(crate) fn same_style(a: &Style, b: &Style) -> bool {
     let general = |s: &str| s.is_empty() || s.eq_ignore_ascii_case("general");
     let formats = a.number_format == b.number_format
         || (general(&a.number_format) && general(&b.number_format));
     formats
-        && a.bold == b.bold
-        && a.italic == b.italic
-        && a.font_color == b.font_color
+        && Font::of(a) == Font::of(b)
         && a.fill_color == b.fill_color
+        && Alignment::of(a) == Alignment::of(b)
+        && a.borders == b.borders
 }
 
 /// Builds the new `styles.xml` from the cell formats the sheets ask for.
@@ -468,14 +671,18 @@ pub(crate) struct StyleWriter<'a> {
     new_formats: Vec<(u32, String)>,
     new_fonts: Vec<String>,
     new_fills: Vec<String>,
+    new_borders: Vec<String>,
     new_xfs: Vec<String>,
     replaced_xfs: BTreeMap<usize, String>,
     derived: HashMap<(usize, usize), u32>,
-    fonts_made: HashMap<(usize, bool, bool, Option<u32>), usize>,
+    /// By the font derived from and the wanted font's debug text.
+    fonts_made: HashMap<(usize, String), usize>,
     fills_made: HashMap<Option<u32>, usize>,
+    borders_made: HashMap<(usize, Borders), usize>,
     /// The `<xf>` elements of `cellXfs`, as written.
     xf_text: Vec<String>,
     font_nodes: Vec<Node>,
+    border_nodes: Vec<Node>,
     prefix: String,
 }
 
@@ -486,6 +693,7 @@ impl<'a> StyleWriter<'a> {
         let sections = xml::children(text, &root, PART)?;
         let mut xf_text = Vec::new();
         let mut font_nodes = Vec::new();
+        let mut border_nodes = Vec::new();
         for s in &sections {
             match s.local.as_str() {
                 "cellXfs" => {
@@ -494,6 +702,7 @@ impl<'a> StyleWriter<'a> {
                     }
                 }
                 "fonts" => font_nodes = xml::children(text, s, PART)?,
+                "borders" => border_nodes = xml::children(text, s, PART)?,
                 _ => {}
             }
         }
@@ -510,13 +719,16 @@ impl<'a> StyleWriter<'a> {
             new_formats: Vec::new(),
             new_fonts: Vec::new(),
             new_fills: Vec::new(),
+            new_borders: Vec::new(),
             new_xfs: Vec::new(),
             replaced_xfs: BTreeMap::new(),
             derived: HashMap::new(),
             fonts_made: HashMap::new(),
             fills_made: HashMap::new(),
+            borders_made: HashMap::new(),
             xf_text,
             font_nodes,
+            border_nodes,
             prefix: root.prefix.clone(),
         };
         for i in 0..writer.changed.len() {
@@ -542,7 +754,8 @@ impl<'a> StyleWriter<'a> {
         let Some(model) = self.model.get(style) else {
             return Ok(0);
         };
-        if base < n && same_style(model, &self.styles.style_of(&self.styles.xfs[base])) {
+        let current = |s: &Styles| s.resolved(&s.style_of(&s.xfs[base]));
+        if base < n && same_style(&self.styles.resolved(model), &current(self.styles)) {
             return Ok(base as u32);
         }
         if let Some(id) = self.derived.get(&(base, style)) {
@@ -566,8 +779,11 @@ impl<'a> StyleWriter<'a> {
             num_fmt: 0,
             font: 0,
             fill: 0,
+            border: 0,
+            alignment: Alignment::default(),
         });
-        let current = self.styles.style_of(&xf);
+        let current = &self.styles.resolved(&self.styles.style_of(&xf));
+        let model = &self.styles.resolved(model);
         let mut changes: Vec<(&str, Option<String>)> = Vec::new();
         let general = |s: &str| s.is_empty() || s.eq_ignore_ascii_case("general");
         let same_format = current.number_format == model.number_format
@@ -577,11 +793,8 @@ impl<'a> StyleWriter<'a> {
             changes.push(("numFmtId", Some(id.to_string())));
             changes.push(("applyNumberFormat", Some("1".into())));
         }
-        if current.bold != model.bold
-            || current.italic != model.italic
-            || current.font_color != model.font_color
-        {
-            let id = self.font_id(xf.font, model)?;
+        if Font::of(current) != Font::of(model) {
+            let id = self.font_id(xf.font, Font::of(current), Font::of(model))?;
             changes.push(("fontId", Some(id.to_string())));
             changes.push(("applyFont", Some("1".into())));
         }
@@ -590,16 +803,18 @@ impl<'a> StyleWriter<'a> {
             changes.push(("fillId", Some(id.to_string())));
             changes.push(("applyFill", Some("1".into())));
         }
-        let Some(original) = self.xf_text.get(base) else {
-            let mut tag = format!("<{p}xf numFmtId=\"0\" fontId=\"0\" fillId=\"0\" borderId=\"0\"");
-            for (k, v) in &changes {
-                if let Some(v) = v {
-                    tag.push_str(&format!(" {k}=\"{v}\""));
-                }
-            }
-            tag.push_str("/>");
-            return Ok(tag);
-        };
+        if current.borders != model.borders {
+            let id = self.border_id(xf.border, model.borders)?;
+            changes.push(("borderId", Some(id.to_string())));
+            changes.push(("applyBorder", Some("1".into())));
+        }
+        let alignment = Alignment::of(current).changes(Alignment::of(model));
+        if !alignment.is_empty() {
+            changes.push(("applyAlignment", Some("1".into())));
+        }
+        let blank =
+            format!("<{p}xf numFmtId=\"0\" fontId=\"0\" fillId=\"0\" borderId=\"0\" xfId=\"0\"/>");
+        let original = self.xf_text.get(base).unwrap_or(&blank);
         if changes.is_empty() {
             return Ok(original.clone());
         }
@@ -607,7 +822,27 @@ impl<'a> StyleWriter<'a> {
         let refs: Vec<(&str, Option<&str>)> =
             changes.iter().map(|(k, v)| (*k, v.as_deref())).collect();
         let tag = xml::set_attrs(node.tag(original), &refs, PART)?;
-        Ok(format!("{tag}{}", &original[node.tag_end..]))
+        if alignment.is_empty() {
+            return Ok(format!("{tag}{}", &original[node.tag_end..]));
+        }
+        let mut body = String::new();
+        let children = xml::children(original, &node, PART)?;
+        let old = children.iter().find(|c| c.local == "alignment");
+        let bare = format!("<{p}alignment/>");
+        let element = xml::set_attrs(old.map_or(&bare, |c| c.tag(original)), &alignment, PART)?;
+        if !xml::tag_attrs(&element, PART)?.is_empty() {
+            body.push_str(element.trim_end_matches("/>").trim_end_matches('>'));
+            body.push_str("/>");
+        }
+        for c in children.iter().filter(|c| c.local != "alignment") {
+            body.push_str(&original[c.range()]);
+        }
+        let open = tag.trim_end_matches("/>").trim_end_matches('>');
+        Ok(if body.is_empty() {
+            format!("{open}/>")
+        } else {
+            format!("{open}>{body}</{p}xf>")
+        })
     }
 
     fn format_id(&mut self, code: &str) -> u32 {
@@ -630,59 +865,128 @@ impl<'a> StyleWriter<'a> {
         id
     }
 
-    fn font_id(&mut self, base: usize, model: &Style) -> Result<usize, Error> {
-        let key = (base, model.bold, model.italic, model.font_color);
+    /// Font `base`, which reads as `current`, with what differs in `wanted`.
+    fn font_id(&mut self, base: usize, current: Font, wanted: Font) -> Result<usize, Error> {
+        let key = (base, format!("{wanted:?}"));
         if let Some(id) = self.fonts_made.get(&key) {
             return Ok(*id);
         }
-        let wanted = Font {
-            bold: model.bold,
-            italic: model.italic,
-            color: model.font_color,
-        };
         let p = &self.prefix;
         let text = self.styles.xml.as_str();
-        // An unchanged colour keeps its element, theme and tint included.
-        let keep_color = self
-            .styles
-            .fonts
-            .get(base)
-            .is_some_and(|f| f.color == wanted.color);
-        let mut children = Vec::new();
+        // Only what changed is replaced: a theme colour with its tint, a
+        // double underline or the theme font stay otherwise.
+        let mut replaced: Vec<&str> = Vec::new();
+        let mut children: Vec<(String, String)> = Vec::new();
+        let mut put = |local: &str, attr: String| {
+            children.push((local.to_string(), format!("<{p}{local}{attr}/>")));
+        };
+        for (name, was, on) in [
+            ("b", current.bold, wanted.bold),
+            ("i", current.italic, wanted.italic),
+            ("strike", current.strike, wanted.strike),
+            ("u", current.underline, wanted.underline),
+        ] {
+            if was != on {
+                replaced.push(name);
+                if on {
+                    put(name, String::new());
+                }
+            }
+        }
+        if current.color != wanted.color {
+            replaced.push("color");
+            if let Some(c) = wanted.color {
+                put("color", format!(" rgb=\"FF{c:06X}\""));
+            }
+        }
+        if current.size != wanted.size {
+            replaced.push("sz");
+            if let Some(size) = wanted.size {
+                put("sz", format!(" val=\"{}\"", xml::number(size)));
+            }
+        }
+        if current.name != wanted.name {
+            replaced.extend(["name", "family", "charset", "scheme"]);
+            if let Some(name) = &wanted.name {
+                put("name", format!(" val=\"{}\"", xml::escape_attr(name)));
+            }
+        }
         if let Some(node) = self.font_nodes.get(base) {
             for c in xml::children(text, node, PART)? {
-                let ours =
-                    matches!(c.local.as_str(), "b" | "i") || (c.local == "color" && !keep_color);
-                if !ours {
+                if !replaced.contains(&c.local.as_str()) {
                     children.push((c.local.clone(), text[c.range()].to_string()));
                 }
             }
         }
-        let mut body = String::new();
-        if wanted.bold {
-            body.push_str(&format!("<{p}b/>"));
-        }
-        if wanted.italic {
-            body.push_str(&format!("<{p}i/>"));
-        }
-        let color = wanted
-            .color
-            .filter(|_| !keep_color)
-            .map(|c| format!("<{p}color rgb=\"FF{c:06X}\"/>"));
-        let mut placed = false;
-        for (local, child) in &children {
-            if !placed && matches!(local.as_str(), "name" | "family" | "charset" | "scheme") {
-                body.push_str(color.as_deref().unwrap_or(""));
-                placed = true;
-            }
-            body.push_str(child);
-        }
-        if !placed {
-            body.push_str(color.as_deref().unwrap_or(""));
-        }
+        children.sort_by_key(|(local, _)| {
+            FONT_ORDER
+                .iter()
+                .position(|n| n == local)
+                .unwrap_or(FONT_ORDER.len())
+        });
+        let body: String = children.into_iter().map(|(_, xml)| xml).collect();
         let id = self.styles.fonts.len() + self.new_fonts.len();
         self.new_fonts.push(format!("<{p}font>{body}</{p}font>"));
         self.fonts_made.insert(key, id);
+        Ok(id)
+    }
+
+    /// Border `base` with the sides that differ in `wanted`; its diagonal
+    /// and other lines stay.
+    fn border_id(&mut self, base: usize, wanted: Borders) -> Result<usize, Error> {
+        if let Some(id) = self.borders_made.get(&(base, wanted)) {
+            return Ok(*id);
+        }
+        let p = &self.prefix;
+        let text = self.styles.xml.as_str();
+        let mut current = self.styles.borders.get(base).copied().unwrap_or_default();
+        let node = self.border_nodes.get(base);
+        let children = match node {
+            Some(n) => xml::children(text, n, PART)?,
+            None => Vec::new(),
+        };
+        let mut wanted_sides = wanted;
+        let mut body = String::new();
+        for (name, alias) in [
+            ("left", "start"),
+            ("right", "end"),
+            ("top", ""),
+            ("bottom", ""),
+        ] {
+            let was = side_of(&mut current, name).and_then(|b| *b);
+            let now = side_of(&mut wanted_sides, name).and_then(|b| *b);
+            let old = children
+                .iter()
+                .find(|c| c.local == name || c.local == alias);
+            match (old, now) {
+                (Some(c), _) if was == now => body.push_str(&text[c.range()]),
+                (_, None) => body.push_str(&format!("<{p}{name}/>")),
+                (_, Some(b)) => {
+                    let line = BORDER_LINES
+                        .iter()
+                        .find(|(l, _)| *l == b.line)
+                        .map_or("thin", |(_, n)| n);
+                    let color = match b.color {
+                        Some(c) => format!("rgb=\"FF{c:06X}\""),
+                        None => "auto=\"1\"".to_string(),
+                    };
+                    body.push_str(&format!(
+                        "<{p}{name} style=\"{line}\"><{p}color {color}/></{p}{name}>"
+                    ));
+                }
+            }
+        }
+        for c in children
+            .iter()
+            .filter(|c| side_of(&mut current, &c.local).is_none())
+        {
+            body.push_str(&text[c.range()]);
+        }
+        let tag = node.map_or(format!("<{p}border>"), |n| n.tag(text).to_string());
+        let open = tag.trim_end_matches("/>").trim_end_matches('>');
+        let id = self.styles.borders.len() + self.new_borders.len();
+        self.new_borders.push(format!("{open}>{body}</{p}border>"));
+        self.borders_made.insert((base, wanted), id);
         Ok(id)
     }
 
@@ -714,6 +1018,7 @@ impl<'a> StyleWriter<'a> {
         if self.new_formats.is_empty()
             && self.new_fonts.is_empty()
             && self.new_fills.is_empty()
+            && self.new_borders.is_empty()
             && self.new_xfs.is_empty()
             && self.replaced_xfs.is_empty()
         {
@@ -735,7 +1040,7 @@ impl<'a> StyleWriter<'a> {
             })
             .collect();
         let xf_total = self.styles.xfs.len() + self.new_xfs.len();
-        let plans: [(&str, &[String], usize); 4] = [
+        let plans: [(&str, &[String], usize); 5] = [
             (
                 "numFmts",
                 &formats,
@@ -750,6 +1055,11 @@ impl<'a> StyleWriter<'a> {
                 "fills",
                 &self.new_fills,
                 self.styles.fills.len() + self.new_fills.len(),
+            ),
+            (
+                "borders",
+                &self.new_borders,
+                self.styles.borders.len() + self.new_borders.len(),
             ),
             ("cellXfs", &self.new_xfs, xf_total),
         ];

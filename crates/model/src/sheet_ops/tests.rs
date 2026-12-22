@@ -316,6 +316,7 @@ fn insert_with_content() {
         count: 1,
         cells: vec![(at(0, 1), num(7.0))],
         widths: vec![(1, 9.0)],
+        styles: vec![],
         formulas: Formulas::default(),
     };
     let inverse = wb.apply(&op).unwrap();
@@ -334,6 +335,7 @@ fn insert_with_content() {
         count: 1,
         cells: vec![(at(2, 0), num(7.0))],
         widths: vec![],
+        styles: vec![],
         formulas: Formulas::default(),
     };
     assert_eq!(
@@ -416,6 +418,7 @@ fn formula_set_list_must_name_formula_cells() {
         axis: Axis::Rows,
         at: 0,
         count: 1,
+        styles: vec![],
         formulas: set(0, at(0, 0)),
     };
     assert_eq!(
@@ -431,6 +434,7 @@ fn formula_set_list_must_name_formula_cells() {
         axis: Axis::Rows,
         at: 0,
         count: 1,
+        styles: vec![],
         formulas: set(0, at(3, 0)),
     };
     wb.apply(&op).unwrap();
@@ -544,6 +548,10 @@ fn op_strategy() -> impl Strategy<Value = SheetOp> {
         1 => Just(SheetOp::AddStyle(Style { italic: true, ..Style::default() })),
         1 => Just(SheetOp::RemoveLastStyle),
         1 => (sheet.clone(), col, width).prop_map(|(sheet, col, width)| SheetOp::SetColWidth { sheet, col, width }),
+        2 => (band.clone(), prop::option::of(0u32..3)).prop_map(|((sheet, axis, i, _, end), s)| {
+            let index = if end { axis.limit() - 1 - i % 5 } else { i };
+            SheetOp::SetBandStyle { sheet, axis, index, style: s.map(StyleId) }
+        }),
         2 => band.clone().prop_map(|(s, axis, at, n, rw)| {
             let op = SheetOp::insert(s, axis, at, n);
             if rw { op.rewriting(shift_refs) } else { op }
@@ -560,6 +568,38 @@ fn op_strategy() -> impl Strategy<Value = SheetOp> {
         1 => (sheet.clone(), name).prop_map(|(i, n)| SheetOp::rename_sheet(i, n).rewriting(shift_refs)),
         1 => (sheet.clone(), sheet).prop_map(|(from, to)| SheetOp::MoveSheet { from, to }),
     ]
+}
+
+#[test]
+fn band_styles_move_with_their_rows_and_come_back() {
+    let mut wb = workbook();
+    let set = |index, style| SheetOp::SetBandStyle {
+        sheet: 0,
+        axis: Axis::Cols,
+        index,
+        style: Some(StyleId(style)),
+    };
+    for (index, style) in [(2, 1), (5, 1), (MAX_COLS - 1, 1)] {
+        wb.apply(&set(index, style)).unwrap();
+    }
+    let cols = |wb: &Workbook| -> Vec<u32> { wb.sheets[0].col_styles.keys().copied().collect() };
+    // Style 1 is used by columns, so it cannot go.
+    assert!(wb.apply(&SheetOp::RemoveLastStyle).is_err());
+    assert_eq!(wb.sheets[0].style_at(at(900, 5)), StyleId(1));
+    assert_eq!(wb.sheets[0].style_at(at(900, 6)), StyleId(0));
+
+    let before = wb.clone();
+    let undo = wb.apply(&SheetOp::insert(0, Axis::Cols, 3, 2)).unwrap();
+    assert_eq!(cols(&wb), [2, 7]);
+    wb.apply(&undo).unwrap();
+    assert_eq!(wb, before);
+    let undo = wb.apply(&SheetOp::delete(0, Axis::Cols, 1, 2)).unwrap();
+    assert_eq!(cols(&wb), [3, MAX_COLS - 3]);
+    wb.apply(&undo).unwrap();
+    assert_eq!(wb, before);
+
+    assert!(wb.apply(&set(MAX_COLS, 1)).is_err());
+    assert!(wb.apply(&set(0, 9)).is_err());
 }
 
 proptest! {

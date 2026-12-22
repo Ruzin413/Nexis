@@ -1,7 +1,7 @@
 mod common;
 
 use common::*;
-use ed_formula::{CellAddr, column_name, parse};
+use ed_formula::{CellAddr, ErrorKind, column_name, parse};
 use proptest::prelude::*;
 
 fn check_parsed(text: &str) {
@@ -227,5 +227,94 @@ proptest! {
         full.recalc_all();
 
         prop_assert_eq!(snapshot(&incremental), snapshot(&full));
+    }
+}
+
+/// Every function with a name of its own, and the most arguments to try.
+const NAMES: &str = "XLOOKUP XMATCH INDEX MATCH HLOOKUP VLOOKUP CHOOSE IFS SWITCH IFNA COUNTIFS \
+    SUMIFS AVERAGEIFS MAXIFS MINIFS SUMPRODUCT SUBTOTAL TEXTJOIN CONCATENATE SUBSTITUTE REPLACE \
+    FIND SEARCH PROPER TEXT VALUE EXACT REPT CHAR CODE UNICHAR UNICODE LEFT RIGHT MID EDATE \
+    EOMONTH NETWORKDAYS WORKDAY WEEKDAY WEEKNUM DATEDIF YEARFRAC HOUR MINUTE SECOND TIME DATE \
+    ROUND ROUNDUP ROUNDDOWN MROUND CEILING FLOOR MEDIAN MODE STDEV STDEV.P VAR VAR.P LARGE SMALL \
+    RANK RANK.AVG PERCENTILE PERCENTILE.EXC QUARTILE QUARTILE.EXC PMT PV FV NPER RATE NPV IRR";
+
+fn argument() -> impl Strategy<Value = String> {
+    prop_oneof![
+        (-40i32..400).prop_map(|n| n.to_string()),
+        prop::sample::select(vec![
+            "",
+            "0",
+            "0.1",
+            "-0.5",
+            "1E+300",
+            "-1E+300",
+            "1E-300",
+            "2958465",
+            "2958466",
+            "32767",
+            "TRUE",
+            "A1:A9",
+            "B1:C9",
+            "A:B",
+            "2:3",
+            "C3",
+            "Z9",
+            "1/0",
+            "\"\"",
+            "\"yd\"",
+            "\"md\"",
+            "\"नमस्ते😀\"",
+            "\"*\"",
+            "\">1\"",
+            "\"2/29/2024\"",
+            "(A1:A9=1)*B1:B9",
+            "LEN(A1:B9)",
+            "REPT(\"ab\",16383)",
+        ])
+        .prop_map(str::to_string),
+    ]
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(4000))]
+
+    #[test]
+    fn functions_never_panic(
+        name in prop::sample::select(NAMES.split_whitespace().collect::<Vec<_>>()),
+        args in prop::collection::vec(argument(), 1..7),
+        date1904 in any::<bool>(),
+        inside in any::<bool>(),
+    ) {
+        let mut b = Book::new();
+        b.store.date1904 = date1904;
+        b.column("A1", &[n(1.0), n(-7.5), t("क्षि"), n(1e300), t("3"), true.into(), t("")]);
+        b.column("B1", &[n(45000.0), n(0.25), n(-1e300), err(ErrorKind::NA), n(2.0)]);
+        b.column("C1", &[n(-100.0), n(30.0), n(40.0), n(50.0), n(0.0)]);
+        prop_assert!(ed_formula::is_supported(name));
+        let call = format!("{name}({})", args.join(","));
+        let v = b.eval(&if inside { format!("=SUMPRODUCT({call})") } else { format!("={call}") });
+        if let ed_formula::Value::Number(x) = v {
+            prop_assert!(x.is_finite());
+        }
+        if let ed_formula::Value::Text(s) = v {
+            prop_assert!(s.encode_utf16().count() <= 32_767);
+        }
+    }
+
+    #[test]
+    fn number_formats_never_panic(
+        format in prop_oneof![
+            "[0#?.,%/ 1-9E+;@_*-]{0,20}",
+            "[ymdhse:/. ,0AMP\\[\\]]{0,20}",
+            "(\\[[<>=]{1,2}-?[0-9]{1,3}\\])?[0#?/.,]{0,9};(\\[<0\\])?[0#अ\\\\]{0,9};?.{0,9}",
+            ".{0,40}",
+        ],
+        x in prop_oneof![any::<f64>(), -5000.0..60000.0f64, Just(2958465.99999999), Just(0.0)],
+        date1904 in any::<bool>(),
+    ) {
+        let mut b = Book::new();
+        b.store.date1904 = date1904;
+        b.set("A1", x).set("A2", format);
+        b.eval("=TEXT(A1,A2)");
     }
 }

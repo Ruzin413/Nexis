@@ -126,8 +126,16 @@ pub enum SheetOp {
         col: u32,
         width: Option<f64>,
     },
+    /// Formats a whole row or column, for the cells that do not exist.
+    SetBandStyle {
+        sheet: usize,
+        axis: Axis,
+        index: u32,
+        style: Option<StyleId>,
+    },
     /// Shifts rows or columns from `at` on by `count` and fills the gap with
-    /// `cells` (at their final positions) and, for columns, `widths`.
+    /// `cells` (at their final positions), row or column `styles` and, for
+    /// columns, `widths`.
     Insert {
         sheet: usize,
         axis: Axis,
@@ -135,13 +143,16 @@ pub enum SheetOp {
         count: u32,
         cells: Vec<(CellRef, Cell)>,
         widths: Vec<(u32, f64)>,
+        styles: Vec<(u32, StyleId)>,
         formulas: Formulas,
     },
+    /// `styles` go to the last `count` rows or columns, which become free.
     Delete {
         sheet: usize,
         axis: Axis,
         at: u32,
         count: u32,
+        styles: Vec<(u32, StyleId)>,
         formulas: Formulas,
     },
     /// `formulas` are set after the sheet is added, on other sheets.
@@ -184,7 +195,7 @@ impl SheetOp {
     }
 
     pub fn insert(sheet: usize, axis: Axis, at: u32, count: u32) -> Self {
-        let (cells, widths, formulas) = Default::default();
+        let (cells, widths, styles, formulas) = Default::default();
         SheetOp::Insert {
             sheet,
             axis,
@@ -192,6 +203,7 @@ impl SheetOp {
             count,
             cells,
             widths,
+            styles,
             formulas,
         }
     }
@@ -202,6 +214,7 @@ impl SheetOp {
             axis,
             at,
             count,
+            styles: Vec::new(),
             formulas: Formulas::default(),
         }
     }
@@ -373,6 +386,36 @@ fn shift(
     (removed, removed_widths)
 }
 
+fn band_styles(sheet: &mut Sheet, axis: Axis) -> &mut BTreeMap<u32, StyleId> {
+    match axis {
+        Axis::Rows => &mut sheet.row_styles,
+        Axis::Cols => &mut sheet.col_styles,
+    }
+}
+
+/// [`shift`] for the formats of whole rows or columns. Inserting returns
+/// those pushed off the end of the sheet, at their old places.
+fn shift_styles(
+    sheet: &mut Sheet,
+    axis: Axis,
+    at: u32,
+    count: u32,
+    insert: bool,
+) -> Vec<(u32, StyleId)> {
+    let styles = band_styles(sheet, axis);
+    let mut removed = Vec::new();
+    for (i, style) in styles.split_off(&at) {
+        if insert && i + count < axis.limit() {
+            styles.insert(i + count, style);
+        } else if insert || i < at + count {
+            removed.push((i, style));
+        } else {
+            styles.insert(i - count, style);
+        }
+    }
+    removed
+}
+
 fn has_content_from(sheet: &Sheet, axis: Axis, from: u32) -> bool {
     match axis {
         Axis::Rows => sheet
@@ -403,6 +446,20 @@ impl Workbook {
             for (&col, &width) in &sheet.col_widths {
                 check_col(col)?;
                 check_width(width)?;
+            }
+            self.check_band_styles(sheet)?;
+        }
+        Ok(())
+    }
+
+    fn check_band_styles(&self, sheet: &Sheet) -> Result<(), SheetError> {
+        for (axis, styles) in [
+            (Axis::Rows, &sheet.row_styles),
+            (Axis::Cols, &sheet.col_styles),
+        ] {
+            for (&at, &style) in styles {
+                check_band(axis, at, 1)?;
+                self.check_style(style)?;
             }
         }
         Ok(())
@@ -582,7 +639,10 @@ impl Workbook {
             .ok_or(SheetError::NoStyle(0))?;
         let id = StyleId(last as u32);
         // Style 0 is the default, which a workbook without styles also has.
-        let in_use = |s: &Sheet| s.cells.values().any(|c| c.style == id);
+        let in_use = |s: &Sheet| {
+            let mut bands = s.row_styles.values().chain(s.col_styles.values());
+            bands.any(|b| *b == id) || s.cells.values().any(|c| c.style == id)
+        };
         if last > 0 && self.sheets.iter().any(in_use) {
             return Err(SheetError::StyleInUse(id.0));
         }
@@ -613,6 +673,31 @@ impl Workbook {
         })
     }
 
+    fn set_band_style(
+        &mut self,
+        sheet: usize,
+        axis: Axis,
+        index: u32,
+        style: Option<StyleId>,
+    ) -> Result<SheetOp, SheetError> {
+        self.check_sheet(sheet)?;
+        check_band(axis, index, 1)?;
+        if let Some(s) = style {
+            self.check_style(s)?;
+        }
+        let styles = band_styles(&mut self.sheets[sheet], axis);
+        let old = match style {
+            Some(s) => styles.insert(index, s),
+            None => styles.remove(&index),
+        };
+        Ok(SheetOp::SetBandStyle {
+            sheet,
+            axis,
+            index,
+            style: old,
+        })
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn insert(
         &mut self,
@@ -622,6 +707,7 @@ impl Workbook {
         count: u32,
         cells: &[(CellRef, Cell)],
         widths: &[(u32, f64)],
+        styles: &[(u32, StyleId)],
         formulas: &Formulas,
     ) -> Result<SheetOp, SheetError> {
         self.check_sheet(sheet)?;
@@ -643,6 +729,12 @@ impl Workbook {
             }
             check_width(width)?;
         }
+        for &(index, style) in styles {
+            if !(at..end).contains(&index) {
+                return Err(SheetError::ContentOutsideRange);
+            }
+            self.check_style(style)?;
+        }
         if let Formulas::Set(list) = formulas {
             self.check_formula_targets(list, |s, p| match axis.of(p) {
                 v if s != sheet || v < at => Some((s, p)),
@@ -655,6 +747,8 @@ impl Workbook {
         shift(target, axis, at, count, true);
         target.cells.extend(cells.iter().cloned());
         target.col_widths.extend(widths.iter().copied());
+        let pushed_off = shift_styles(target, axis, at, count, true);
+        band_styles(target, axis).extend(styles.iter().copied());
         let name = target.name.clone();
         let change = StructureChange::Inserted {
             sheet: &name,
@@ -674,6 +768,7 @@ impl Workbook {
             axis,
             at,
             count,
+            styles: pushed_off,
             formulas: Formulas::Set(old),
         })
     }
@@ -684,10 +779,17 @@ impl Workbook {
         axis: Axis,
         at: u32,
         count: u32,
+        styles: &[(u32, StyleId)],
         formulas: &Formulas,
     ) -> Result<SheetOp, SheetError> {
         self.check_sheet(sheet)?;
         check_band(axis, at, count)?;
+        for &(index, style) in styles {
+            if !(axis.limit() - count..axis.limit()).contains(&index) {
+                return Err(SheetError::ContentOutsideRange);
+            }
+            self.check_style(style)?;
+        }
         if let Formulas::Set(list) = formulas {
             self.check_formula_targets(list, |s, p| match axis.of(p) {
                 v if s != sheet || v < at => Some((s, p)),
@@ -697,6 +799,8 @@ impl Workbook {
 
         let target = &mut self.sheets[sheet];
         let (cells, widths) = shift(target, axis, at, count, false);
+        let removed_styles = shift_styles(target, axis, at, count, false);
+        band_styles(target, axis).extend(styles.iter().copied());
         let name = target.name.clone();
         let change = StructureChange::Deleted {
             sheet: &name,
@@ -718,6 +822,7 @@ impl Workbook {
             count,
             cells,
             widths,
+            styles: removed_styles,
             formulas: Formulas::Set(old),
         })
     }
@@ -741,6 +846,7 @@ impl Workbook {
             check_col(col)?;
             check_width(width)?;
         }
+        self.check_band_styles(sheet)?;
         self.check_formula_targets(formulas, |s, p| match s {
             s if s < index => Some((s, p)),
             s if s > index => Some((s - 1, p)),
@@ -835,6 +941,12 @@ impl Document for Workbook {
             }
             SheetOp::RemoveLastStyle => self.remove_last_style(),
             SheetOp::SetColWidth { sheet, col, width } => self.set_col_width(*sheet, *col, *width),
+            SheetOp::SetBandStyle {
+                sheet,
+                axis,
+                index,
+                style,
+            } => self.set_band_style(*sheet, *axis, *index, *style),
             SheetOp::Insert {
                 sheet,
                 axis,
@@ -842,15 +954,17 @@ impl Document for Workbook {
                 count,
                 cells,
                 widths,
+                styles,
                 formulas,
-            } => self.insert(*sheet, *axis, *at, *count, cells, widths, formulas),
+            } => self.insert(*sheet, *axis, *at, *count, cells, widths, styles, formulas),
             SheetOp::Delete {
                 sheet,
                 axis,
                 at,
                 count,
+                styles,
                 formulas,
-            } => self.delete(*sheet, *axis, *at, *count, formulas),
+            } => self.delete(*sheet, *axis, *at, *count, styles, formulas),
             SheetOp::AddSheet {
                 index,
                 sheet,
@@ -882,6 +996,12 @@ pub enum SheetTarget {
         sheet: usize,
         col: u32,
     },
+    /// The format of a whole row or column.
+    BandStyle {
+        sheet: usize,
+        axis: Axis,
+        index: u32,
+    },
     /// Rows or columns `at..at + count`.
     Band {
         sheet: usize,
@@ -905,6 +1025,7 @@ pub enum SheetValue {
         widths: Vec<(u32, f64)>,
     },
     Style(Option<Style>),
+    BandStyle(Option<StyleId>),
 }
 
 impl Inspect for Workbook {
@@ -928,6 +1049,9 @@ impl Inspect for Workbook {
             SheetOp::SetColWidth { sheet, col, .. } => {
                 vec![T::SheetName(sheet), T::ColWidth { sheet, col }]
             }
+            SheetOp::SetBandStyle {
+                sheet, axis, index, ..
+            } => vec![T::SheetName(sheet), T::BandStyle { sheet, axis, index }],
             SheetOp::Insert {
                 sheet,
                 axis,
@@ -972,6 +1096,17 @@ impl Inspect for Workbook {
             SheetTarget::ColWidth { sheet: i, col } => {
                 SheetValue::Width(sheet(i).and_then(|s| s.col_widths.get(&col)).copied())
             }
+            SheetTarget::BandStyle {
+                sheet: i,
+                axis,
+                index,
+            } => SheetValue::BandStyle(sheet(i).and_then(|s| {
+                let styles = match axis {
+                    Axis::Rows => &s.row_styles,
+                    Axis::Cols => &s.col_styles,
+                };
+                styles.get(&index).copied()
+            })),
             SheetTarget::Band {
                 sheet: i,
                 axis,
@@ -1013,6 +1148,8 @@ impl Inspect for Workbook {
             (SheetValue::Sheet(Some(a)), SheetValue::Sheet(Some(b))) => {
                 a.name == b.name
                     && a.col_widths == b.col_widths
+                    && a.col_styles == b.col_styles
+                    && a.row_styles == b.row_styles
                     && cells(a.cells.iter(), b.cells.iter())
             }
             (

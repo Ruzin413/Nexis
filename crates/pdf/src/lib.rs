@@ -7,10 +7,12 @@
 pub mod export;
 pub mod file;
 pub mod object;
+mod picture;
 mod sfnt;
 
 pub use export::{PdfExport, TextSpan};
 pub use object::Object;
+pub use picture::Picture;
 
 /// Everything that can go wrong while building a PDF.
 #[derive(Debug, PartialEq, thiserror::Error)]

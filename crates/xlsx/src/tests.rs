@@ -4,7 +4,10 @@
 
 use std::collections::{BTreeMap, HashMap};
 
-use ed_model::sheet::{Cell, CellRef, CellValue, Sheet, Style, StyleId, Workbook};
+use ed_model::sheet::{
+    Border, BorderLine, Borders, Cell, CellRef, CellValue, HAlign, Sheet, Style, StyleId, VAlign,
+    Workbook,
+};
 use ed_model::sheet_ops::SheetOp;
 use ed_opc::{Package, Relationship, resolve_target};
 use proptest::prelude::*;
@@ -200,6 +203,16 @@ fn assert_same_look(a: &Workbook, b: &Workbook) {
     for (x, y) in a.sheets.iter().zip(&b.sheets) {
         assert_eq!(x.name, y.name);
         assert_eq!(x.col_widths, y.col_widths);
+        for (x, y) in [
+            (&x.col_styles, &y.col_styles),
+            (&x.row_styles, &y.row_styles),
+        ] {
+            assert!(x.keys().eq(y.keys()), "{x:?} vs {y:?}");
+            for (c, d) in x.values().zip(y.values()) {
+                let (s, t) = (&a.styles[c.0 as usize], &b.styles[d.0 as usize]);
+                assert!(crate::styles::same_style(s, t), "{s:?} vs {t:?}");
+            }
+        }
         assert_eq!(x.cells.len(), y.cells.len(), "{}", x.name);
         for ((p, c), (q, d)) in x.cells.iter().zip(&y.cells) {
             assert_eq!((p, &c.value, &c.formula), (q, &d.value, &d.formula));
@@ -300,6 +313,7 @@ fn reads_styles_with_theme_and_indexed_colours() {
             // Accent 1, lighter 40%, as Excel shows it.
             font_color: Some(0x8EA9DB),
             fill_color: None,
+            ..wb.styles[1].clone()
         }
     );
     assert_eq!(wb.styles[2].number_format, "mm-dd-yy");
@@ -444,12 +458,12 @@ fn a_style_edit_keeps_borders_and_alignment() {
     );
     let styles = part_text(&saved, "/xl/styles.xml");
     assert!(
-        styles.contains(r#"<xf numFmtId="164" fontId="3" fillId="4" borderId="1" xfId="0" applyNumberFormat="1" applyFont="1" applyBorder="1" applyAlignment="1" applyFill="1"><alignment horizontal="center" wrapText="1"/></xf><xf numFmtId="164" fontId="4" fillId="4" borderId="0" xfId="0" applyNumberFormat="1" applyFont="1" applyFill="1"/></cellXfs>"#),
+        styles.contains(r#"<xf numFmtId="164" fontId="3" fillId="4" borderId="1" xfId="0" applyNumberFormat="1" applyFont="1" applyBorder="1" applyAlignment="1" applyFill="1"><alignment horizontal="center" wrapText="1"/></xf><xf numFmtId="164" fontId="4" fillId="4" borderId="2" xfId="0" applyNumberFormat="1" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="center" wrapText="1"/></xf></cellXfs>"#),
         "{styles}"
     );
     // The new font keeps the size and name of the one it came from.
     assert!(styles.contains(r#"<font><b/><i/><sz val="14"/><color theme="4" tint="0.39997558519241921"/><name val="Calibri"/></font>"#), "{styles}");
-    // C1 had no border, so it gets its own format derived from format 0.
+    // C1 had another format, so it gets one of its own derived from that.
     assert!(styles.contains("<cellXfs count=\"7\">"));
     let sheet = part_text(&saved, "/xl/worksheets/sheet1.xml");
     assert!(
@@ -659,6 +673,7 @@ fn a_new_workbook_opens_with_what_was_written() {
                 italic: true,
                 font_color: Some(0x112233),
                 fill_color: Some(0xFFEE00),
+                ..Style::default()
             },
             Style {
                 number_format: "#,##0.0 \"km\"".into(),
@@ -730,10 +745,126 @@ fn a_new_workbook_opens_with_what_was_written() {
     // Style 0 reads back with its format spelled out.
     assert_eq!(again.styles[0].number_format, "General");
     again.styles[0].number_format.clear();
+    // The default font reads back by name.
+    for style in &mut again.styles {
+        assert_eq!(style.font_name.take().as_deref(), Some("Calibri"));
+        assert_eq!(style.font_size.take(), Some(11.0));
+    }
     assert_eq!(again, wb);
     let sheet = part_text(&bytes, "/xl/worksheets/sheet1.xml");
     assert!(sheet.contains(r#"<cols><col min="1" max="2" width="12.5" customWidth="1"/><col min="6" max="6" width="3" customWidth="1"/></cols><sheetData>"#), "{sheet}");
     assert!(sheet.contains(r#"<dimension ref="A1:XFD1048576"/>"#));
+}
+
+/// A copy of the fixture with one part's text changed.
+fn with_part(name: &str, change: impl Fn(&str) -> String) -> Vec<u8> {
+    let bytes = fixture();
+    let mut p = Package::open(&bytes).unwrap();
+    let ct = p.content_type(name).unwrap().to_string();
+    let text = change(&part_text(&bytes, name));
+    p.set_part(name, &ct, text.as_bytes()).unwrap();
+    p.save().unwrap()
+}
+
+#[test]
+fn restyling_keeps_what_the_model_does_not_know() {
+    let original = with_part("/xl/styles.xml", |s| {
+        let s = s.replace(
+            r#"<alignment horizontal="center" wrapText="1"/>"#,
+            r#"<alignment horizontal="centerContinuous" vertical="top" wrapText="1" textRotation="45"/><protection locked="0"/>"#,
+        );
+        s.replace(
+            r#"<border><left style="thin">"#,
+            r#"<border diagonalUp="1"><left style="thin">"#,
+        )
+        .replace(
+            r#"<bottom style="thin"/><diagonal/>"#,
+            r#"<bottom style="thin"/><diagonal style="hair"/>"#,
+        )
+    });
+    let (mut wb, file) = open(&original).unwrap();
+    assert_eq!(parts(&file.save(&wb).unwrap()), parts(&original));
+    let old = wb.styles[1].clone();
+    assert_eq!((old.h_align, old.v_align), (HAlign::Center, VAlign::Top));
+    assert!(old.wrap && old.bold && !old.underline);
+    assert_eq!(old.font_name.as_deref(), Some("Calibri"));
+    assert_eq!(old.font_size, Some(14.0));
+    assert_eq!(old.borders.right, Some(Border::default()));
+
+    let new = Style {
+        font_name: Some("Kalimati & Co".into()),
+        font_size: Some(10.5),
+        underline: true,
+        strike: true,
+        v_align: VAlign::Center,
+        wrap: false,
+        borders: Borders {
+            top: Some(Border {
+                line: BorderLine::Double,
+                color: Some(0x123456),
+            }),
+            bottom: None,
+            ..old.borders
+        },
+        ..old
+    };
+    wb.styles.push(new.clone());
+    wb.sheets[0].cells.get_mut(&at("A1")).unwrap().style = StyleId(5);
+    let saved = file.save(&wb).unwrap();
+    let styles = part_text(&saved, "/xl/styles.xml");
+    for expected in [
+        r#"<font><b/><strike/><u/><sz val="10.5"/><color theme="4" tint="0.39997558519241921"/><name val="Kalimati &amp; Co"/></font>"#,
+        r#"<alignment horizontal="centerContinuous" vertical="center" textRotation="45"/><protection locked="0"/>"#,
+        r#"<border diagonalUp="1"><left style="thin"><color auto="1"/></left><right style="thin"/><top style="double"><color rgb="FF123456"/></top><bottom/><diagonal style="hair"/></border>"#,
+    ] {
+        assert!(styles.contains(expected), "{expected}\n{styles}");
+    }
+    let (again, _) = open(&saved).unwrap();
+    assert_same_look(&again, &wb);
+    assert_consistent(&saved);
+}
+
+#[test]
+fn row_and_column_formats_are_written_and_read() {
+    let original = with_part("/xl/worksheets/sheet2.xml", |_| {
+        concat!(
+            r#"<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">"#,
+            r#"<cols><col min="2" max="3" width="20" style="1" customWidth="1"/></cols><sheetData>"#,
+            r#"<row r="1" ht="15"><c r="A1"><v>1</v></c></row>"#,
+            r#"<row r="2" ht="40" customHeight="1"><c r="A2"><v>2</v></c></row>"#,
+            r#"<row r="3" s="2" customFormat="1" ht="15"/><row r="4" s="2"/></sheetData></worksheet>"#
+        )
+        .to_string()
+    });
+    let (mut wb, file) = open(&original).unwrap();
+    assert_eq!(parts(&file.save(&wb).unwrap()), parts(&original));
+    let i = wb.sheets.iter().position(|s| !s.row_styles.is_empty());
+    let s = &mut wb.sheets[i.unwrap()];
+    assert_eq!(s.col_styles, [(1, StyleId(1)), (2, StyleId(1))].into());
+    assert_eq!(s.row_styles, [(2, StyleId(2))].into());
+
+    s.col_styles.insert(2, StyleId(3));
+    s.col_styles.insert(9, StyleId(3));
+    s.row_styles.remove(&2);
+    s.row_styles.insert(6, StyleId(3));
+    for cell in ["A1", "A2"] {
+        s.cells.get_mut(&at(cell)).unwrap().style = StyleId(3);
+    }
+    let saved = file.save(&wb).unwrap();
+    let xml = part_text(&saved, "/xl/worksheets/sheet2.xml");
+    // The cells get a new format, 5, derived from their own.
+    // Excel fits A1's row again; the height the user set stays.
+    for expected in [
+        r#"<row r="1"><c r="A1" s="5">"#,
+        r#"<row r="2" ht="40" customHeight="1"><c r="A2" s="5">"#,
+        r#"<row r="3"/><row r="4" s="2"/><row r="7" s="3" customFormat="1"/>"#,
+        r#"<col min="2" max="2" width="20" style="1" customWidth="1"/>"#,
+        r#"<col min="10" max="10" width="9.140625" style="3"/>"#,
+    ] {
+        assert!(xml.contains(expected), "{expected}\n{xml}");
+    }
+    let (again, _) = open(&saved).unwrap();
+    assert_same_look(&again, &wb);
 }
 
 #[test]
@@ -908,12 +1039,114 @@ fn reads_100_000_cells() {
 
 /// Writes sample files for the openpyxl comparison in
 /// `tests/check_with_openpyxl.py` when `ED_XLSX_SAMPLES` names a folder.
+/// Every cell property once, for looking at in Excel.
+fn styled() -> Workbook {
+    let line = |line, color| Some(Border { line, color });
+    let base = Style::default();
+    let cells = [
+        (
+            "B2",
+            "Arial 20",
+            Style {
+                font_name: Some("Arial".into()),
+                font_size: Some(20.0),
+                ..base.clone()
+            },
+        ),
+        (
+            "B3",
+            "Underlined and struck",
+            Style {
+                underline: true,
+                strike: true,
+                font_color: Some(0xC00000),
+                fill_color: Some(0xFFFF00),
+                ..base.clone()
+            },
+        ),
+        (
+            "B4",
+            "Wrapped text that needs several lines in this narrow column",
+            Style {
+                wrap: true,
+                h_align: HAlign::Center,
+                v_align: VAlign::Center,
+                ..base.clone()
+            },
+        ),
+        (
+            "B5",
+            "नमस्ते, यो लामो पाठ धेरै लाइनमा बस्छ र दायाँ मिल्छ",
+            Style {
+                wrap: true,
+                h_align: HAlign::Right,
+                v_align: VAlign::Top,
+                font_size: Some(14.0),
+                ..base.clone()
+            },
+        ),
+        (
+            "B7",
+            "Borders",
+            Style {
+                borders: Borders {
+                    left: line(BorderLine::Double, None),
+                    right: line(BorderLine::Dashed, Some(0x0070C0)),
+                    top: line(BorderLine::Thick, Some(0xFF0000)),
+                    bottom: line(BorderLine::Thin, None),
+                },
+                h_align: HAlign::Right,
+                ..base.clone()
+            },
+        ),
+        (
+            "D4",
+            "Top",
+            Style {
+                v_align: VAlign::Top,
+                font_name: Some("No Such Font".into()),
+                ..base.clone()
+            },
+        ),
+    ];
+    let mut wb = Workbook {
+        sheets: vec![Sheet {
+            name: "Styles".into(),
+            ..Sheet::default()
+        }],
+        styles: vec![base.clone()],
+        date1904: false,
+    };
+    for (name, value, style) in cells {
+        let id = StyleId(wb.styles.len() as u32);
+        wb.styles.push(style);
+        let cell = Cell {
+            value: text(value),
+            style: id,
+            ..Cell::default()
+        };
+        wb.sheets[0].cells.insert(at(name), cell);
+    }
+    let id = StyleId(wb.styles.len() as u32);
+    wb.styles.push(Style {
+        bold: true,
+        fill_color: Some(0xDDEBF7),
+        ..base
+    });
+    let s = &mut wb.sheets[0];
+    s.col_widths.insert(1, 20.0);
+    s.col_styles.insert(5, id);
+    s.row_styles.insert(9, id);
+    wb
+}
+
 #[test]
 fn write_samples_for_external_check() {
     let Ok(dir) = std::env::var("ED_XLSX_SAMPLES") else {
         return;
     };
     let dir = std::path::Path::new(&dir);
+    std::fs::write(dir.join("styled.xlsx"), save_new(&styled()).unwrap()).unwrap();
     let (mut wb, file) = open(&fixture()).unwrap();
     std::fs::write(dir.join("fixture.xlsx"), fixture()).unwrap();
     wb.sheets[0].cells.get_mut(&at("A1")).unwrap().value = CellValue::Number(99.0);

@@ -5,7 +5,9 @@ use crate::Error;
 const HEX: &[u8; 16] = b"0123456789ABCDEF";
 
 /// A PDF object. Streams hold uncompressed bytes and are written with
-/// `/Filter /FlateDecode` and a `/Length` that matches the compressed data.
+/// `/Filter /FlateDecode` and a `/Length` that matches the compressed data,
+/// unless their dictionary names a `/Filter` the bytes are already encoded
+/// with.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Object {
     Null,
@@ -77,10 +79,17 @@ pub fn write_object(object: &Object, out: &mut Vec<u8>) -> Result<(), Error> {
         }
         Object::Dict(entries) => write_dict(entries, out)?,
         Object::Stream(stream) => {
-            let compressed = miniz_oxide::deflate::compress_to_vec_zlib(&stream.data, 6);
+            let encoded = stream.dict.iter().any(|(key, _)| key == "Filter");
+            let compressed = if encoded {
+                stream.data.clone()
+            } else {
+                miniz_oxide::deflate::compress_to_vec_zlib(&stream.data, 6)
+            };
             out.extend_from_slice(b"<< /Length ");
             out.extend_from_slice(compressed.len().to_string().as_bytes());
-            out.extend_from_slice(b" /Filter /FlateDecode");
+            if !encoded {
+                out.extend_from_slice(b" /Filter /FlateDecode");
+            }
             for (key, value) in &stream.dict {
                 out.push(b' ');
                 write_name(key, out);

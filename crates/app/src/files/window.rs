@@ -28,6 +28,7 @@ use super::word_file::{self, WordFile};
 use crate::ai::panel::Assistant;
 use crate::ai::saved::{ago, now_ms};
 use crate::deck::SlidesView;
+use crate::pdf_export;
 use crate::view::DocumentView;
 
 /// The name of a workbook that was never saved.
@@ -135,7 +136,7 @@ impl Files {
                     match event {
                         ShellEvent::KindChanged(_) => this.update_title(window, cx),
                         ShellEvent::File(command) => this.command(command.clone(), window, cx),
-                        ShellEvent::Format(_) | ShellEvent::Slides(_) => {}
+                        _ => {}
                     }
                 }),
                 cx.subscribe_in(&sheet, window, |this, _, event: &SheetEvent, window, cx| {
@@ -599,6 +600,7 @@ async fn run(this: &WeakEntity<Files>, command: FileCommand, cx: &mut AsyncWindo
         FileCommand::OpenPath(path) => open_path(this, path, cx).await,
         FileCommand::Save => save_command(this, false, cx).await,
         FileCommand::SaveAs => save_command(this, true, cx).await,
+        FileCommand::SavePdf => save_pdf(this, cx).await,
         FileCommand::Home => home(this, cx).await,
         FileCommand::Restore(id) => restore(this, id, cx).await,
         FileCommand::DiscardRecovery(id) => discard(this, id, cx).await,
@@ -1019,6 +1021,107 @@ async fn save(
     }
 }
 
+/// Writes the document or the slides to a PDF file. What is open keeps its
+/// own file, name and unsaved state.
+async fn save_pdf(this: &WeakEntity<Files>, cx: &mut AsyncWindowContext) -> Option<()> {
+    let (home, kind, current, name) = this
+        .update(cx, |this, cx| {
+            let shell = this.shell.read(cx);
+            let (home, kind) = (shell.is_home(), shell.kind());
+            let current = this.path(kind).map(Path::to_path_buf);
+            (home, kind, current, this.name(kind))
+        })
+        .ok()?;
+    if home || kind == Kind::Excel {
+        return Some(());
+    }
+    let suggested = pdf_name(&name);
+    let title = suggested
+        .strip_suffix(".pdf")
+        .unwrap_or(&suggested)
+        .to_owned();
+    let mut target = ask_path_as("pdf", current.as_deref(), &suggested, cx).await?;
+    this.update(cx, |this, cx| {
+        this.busy(Some("Making the PDF\u{2026}".into()), cx)
+    })
+    .ok()?;
+    let made = match kind {
+        Kind::Presentation => {
+            let pres = this
+                .update(cx, |this, cx| {
+                    this.slides.read(cx).editor().presentation().clone()
+                })
+                .ok()?;
+            cx.background_executor()
+                .spawn(async move { pdf_export::slides(&pres, &title) })
+                .await
+        }
+        _ => {
+            let doc = this
+                .update(cx, |this, cx| {
+                    this.document.read(cx).word().map(|e| e.doc().clone())
+                })
+                .ok()?;
+            cx.background_executor()
+                .spawn(async move {
+                    let doc = doc.ok_or("There is no document.")?;
+                    pdf_export::word(doc, &title)
+                })
+                .await
+        }
+    };
+    this.update(cx, |this, cx| this.busy(None, cx)).ok()?;
+    let bytes = match made {
+        Ok(bytes) => Arc::new(bytes),
+        Err(e) => {
+            tell(cx, PromptLevel::Critical, "The PDF was not made", &e).await;
+            return Some(());
+        }
+    };
+    loop {
+        let (path, data) = (target.clone(), bytes.clone());
+        let written = cx
+            .background_executor()
+            .spawn(async move { disk::replace_safely(&path, &data, &mut RealIo) })
+            .await;
+        let Err(e) = written else {
+            return Some(());
+        };
+        let reason = match e {
+            WriteError::InUse => {
+                "The file is open in another program. Close it there, or use another name.".into()
+            }
+            e => e.to_string(),
+        };
+        let answer = ask(
+            cx,
+            PromptLevel::Warning,
+            &format!("{} was not saved", file_name(&target)),
+            &reason,
+            &["Save as", "Cancel"],
+        )
+        .await;
+        if answer != Some(0) {
+            return Some(());
+        }
+        target = ask_path_as("pdf", Some(&target), &file_name(&target), cx).await?;
+    }
+}
+
+/// `Report.pdf` for `Report.docx`; a name without an Office ending keeps
+/// all of it.
+fn pdf_name(name: &str) -> String {
+    let stem = [Kind::Word, Kind::Presentation, Kind::Excel]
+        .into_iter()
+        .find_map(|kind| {
+            let at = name.len().checked_sub(ext(kind).len() + 1)?;
+            let (stem, end) = name.split_at_checked(at)?;
+            let end = end.strip_prefix('.')?;
+            (!stem.is_empty() && end.eq_ignore_ascii_case(ext(kind))).then_some(stem)
+        });
+    format!("{}.pdf", stem.unwrap_or(name))
+}
+
 /// Asks where to save, suggesting the current file's folder and name.
 /// `None` when the user cancels.
 async fn ask_path(
@@ -1026,14 +1129,25 @@ async fn ask_path(
     current: Option<&Path>,
     cx: &mut AsyncWindowContext,
 ) -> Option<PathBuf> {
+    let suggested = current.map_or_else(|| format!("{}.{}", untitled(kind), ext(kind)), file_name);
+    ask_path_as(ext(kind), current, &suggested, cx).await
+}
+
+/// Asks for the name of a file ending in `ext`, suggesting `suggested` in
+/// the folder of `current`. `None` when the user cancels.
+async fn ask_path_as(
+    ext: &str,
+    current: Option<&Path>,
+    suggested: &str,
+    cx: &mut AsyncWindowContext,
+) -> Option<PathBuf> {
     let dir = current
         .and_then(Path::parent)
         .map(Path::to_path_buf)
         .or_else(|| std::env::var_os("USERPROFILE").map(|h| PathBuf::from(h).join("Documents")))
         .unwrap_or_default();
-    let suggested = current.map_or_else(|| format!("{}.{}", untitled(kind), ext(kind)), file_name);
     let picked = cx
-        .update(|_, cx| cx.prompt_for_new_path(&dir, Some(&suggested)))
+        .update(|_, cx| cx.prompt_for_new_path(&dir, Some(suggested)))
         .ok()?
         .await
         .ok()?;
@@ -1051,7 +1165,7 @@ async fn ask_path(
             return None;
         }
     };
-    let path = disk::with_ext(chosen.clone(), ext(kind));
+    let path = disk::with_ext(chosen.clone(), ext);
     // The dialog asked about the name typed, not the one with the extension
     // added.
     if path != chosen && path.exists() {
@@ -1200,4 +1314,18 @@ async fn discard(this: &WeakEntity<Files>, id: usize, cx: &mut AsyncWindowContex
         this.refresh_lists(cx);
     })
     .ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::pdf_name;
+
+    #[test]
+    fn a_pdf_is_named_after_its_document() {
+        assert_eq!(pdf_name("Report.docx"), "Report.pdf");
+        assert_eq!(pdf_name("नेपाली v1.2.PPTX"), "नेपाली v1.2.pdf");
+        assert_eq!(pdf_name("Document1"), "Document1.pdf");
+        assert_eq!(pdf_name("v1.2"), "v1.2.pdf");
+        assert_eq!(pdf_name("नमस्ते"), "नमस्ते.pdf");
+    }
 }

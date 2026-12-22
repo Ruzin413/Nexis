@@ -21,6 +21,8 @@ pub struct Store {
     pub sheets: Vec<String>,
     pub cells: HashMap<CellAddr, Value>,
     pub date1904: bool,
+    /// Zero-based rows hidden on every sheet.
+    pub hidden_rows: Vec<u32>,
 }
 
 impl CellSource for Store {
@@ -40,6 +42,10 @@ impl CellSource for Store {
             .keys()
             .filter(|a| a.sheet == sheet)
             .fold((0, 0), |(r, c), a| (r.max(a.row + 1), c.max(a.col + 1)))
+    }
+
+    fn row_hidden(&self, _sheet: u32, row: u32) -> bool {
+        self.hidden_rows.contains(&row)
     }
 }
 

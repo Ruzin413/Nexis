@@ -3,9 +3,9 @@
 
 use ed_formula::{CellAddr, DateTime};
 use ed_grid::nav::Rect;
-use ed_grid::{Book, BookError};
-use ed_model::sheet::{CellRef, CellValue};
-use ed_model::sheet_ops::Axis;
+use ed_grid::{Book, BookError, BorderEdges};
+use ed_model::sheet::{Border, CellRef, CellValue};
+use ed_model::sheet_ops::{Axis, MAX_COLS, MAX_ROWS};
 
 fn at(name: &str) -> CellRef {
     let letters: String = name.chars().take_while(char::is_ascii_alphabetic).collect();
@@ -290,4 +290,94 @@ fn a_book_marked_unsaved_stays_modified_until_saved() {
     assert!(b.is_modified());
     b.mark_saved();
     assert!(!b.is_modified());
+}
+
+#[test]
+fn whole_columns_are_formatted_without_creating_cells() {
+    let mut b = book();
+    put(&mut b, "B2", "5");
+    let col = Rect::spanning(
+        at("B1"),
+        CellRef {
+            row: MAX_ROWS - 1,
+            col: 1,
+        },
+    );
+    b.format_range(0, col, "Bold", |s| s.bold = true).unwrap();
+    b.format_range(0, col, "Size", |s| s.font_size = Some(20.0))
+        .unwrap();
+    assert_eq!(b.sheet(0).unwrap().cells.len(), 1);
+    for cell in ["B2", "B900000"] {
+        let s = b.cell_style(0, at(cell));
+        assert!(s.bold && s.font_size == Some(20.0), "{cell}");
+    }
+    assert!(!b.cell_style(0, at("C2")).bold);
+    // A new cell takes the column's format, and clearing it leaves nothing.
+    put(&mut b, "B7", "x");
+    assert!(b.cell_style(0, at("B7")).bold);
+    b.clear(0, Rect::cell(at("B7"))).unwrap();
+    assert!(b.cell(0, at("B7")).is_none());
+
+    // A row crossing the column keeps the column's properties there.
+    let row = Rect::spanning(
+        at("A4"),
+        CellRef {
+            row: 3,
+            col: MAX_COLS - 1,
+        },
+    );
+    b.format_range(0, row, "Italic", |s| s.italic = true)
+        .unwrap();
+    let cross = b.cell_style(0, at("B4"));
+    assert!(cross.bold && cross.italic);
+    let beside = b.cell_style(0, at("ZZ4"));
+    assert!(!beside.bold && beside.italic);
+    // And a column crossing the row keeps the row's.
+    let col_d = Rect {
+        left: 3,
+        right: 3,
+        ..col
+    };
+    b.format_range(0, col_d, "Wrap", |s| s.wrap = true).unwrap();
+    let cross = b.cell_style(0, at("D4"));
+    assert!(cross.italic && cross.wrap);
+    assert!(b.sheet(0).unwrap().cells.len() < 5);
+
+    let before = b.workbook().clone();
+    b.format_range(0, Rect::whole_sheet(), "Font", |s| {
+        s.font_name = Some("Arial".into())
+    })
+    .unwrap();
+    for cell in ["A1", "B2", "B4", "D4", "ZZ4", "XFD1048576"] {
+        assert_eq!(b.font_of(b.cell_style(0, at(cell))).0, "Arial", "{cell}");
+    }
+    assert!(b.cell_style(0, at("B4")).bold && b.cell_style(0, at("ZZ4")).italic);
+    // Still possible to insert, and each step undoes whole.
+    b.insert(0, Axis::Cols, 1, 1).unwrap();
+    assert!(b.cell_style(0, at("C2")).bold);
+    assert!(b.undo());
+    assert!(b.undo());
+    assert_eq!(b.workbook(), &before);
+}
+
+#[test]
+fn borders_go_on_the_edges_asked_for() {
+    let mut b = book();
+    let thin = Some(Border::default());
+    let r = Rect::spanning(at("B2"), at("C3"));
+    b.set_borders(0, r, BorderEdges::Outside, thin).unwrap();
+    let edges = |b: &Book, cell: &str| {
+        let e = b.cell_style(0, at(cell)).borders;
+        [e.left, e.right, e.top, e.bottom].map(|e| e.is_some())
+    };
+    assert_eq!(edges(&b, "B2"), [true, false, true, false]);
+    assert_eq!(edges(&b, "C3"), [false, true, false, true]);
+    // Removing the borders of D2 also takes the line it shares with C2.
+    b.set_borders(0, Rect::cell(at("D2")), BorderEdges::All, None)
+        .unwrap();
+    assert_eq!(edges(&b, "C2"), [false, false, true, false]);
+    assert!(b.cell(0, at("D2")).is_none_or(|c| c.style.0 == 0));
+    b.undo();
+    b.undo();
+    assert!(b.sheet(0).unwrap().cells.is_empty());
 }

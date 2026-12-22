@@ -10,7 +10,7 @@ use std::collections::HashMap;
 
 use crate::ast::Expr;
 use crate::date::DateTime;
-use crate::eval::{CellSource, EvalContext, evaluate};
+use crate::eval::{CellSource, EvalContext, evaluate_cell};
 use crate::functions::is_volatile;
 use crate::value::{Area, CellAddr, Value};
 
@@ -52,7 +52,15 @@ struct Span {
 struct Node {
     expr: Expr,
     precedents: Vec<Area>,
+    flags: Flags,
+}
+
+/// What the functions a formula calls mean for recalculation.
+#[derive(Clone, Copy, Debug, Default)]
+struct Flags {
     volatile: bool,
+    /// Calls SUBTOTAL, so other subtotals leave the cell out.
+    subtotal: bool,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -76,22 +84,22 @@ fn collect(
     sheet: u32,
     sheet_index: &dyn Fn(&str) -> Option<u32>,
     out: &mut Vec<Area>,
-    volatile: &mut bool,
+    flags: &mut Flags,
 ) {
     match e {
         Expr::Ref(r) => out.extend(r.area(sheet, sheet_index)),
         Expr::Paren(x) | Expr::Unary(_, x) | Expr::Percent(x) => {
-            collect(x, sheet, sheet_index, out, volatile)
+            collect(x, sheet, sheet_index, out, flags)
         }
         Expr::Binary { first, rest } => {
-            collect(first, sheet, sheet_index, out, volatile);
+            collect(first, sheet, sheet_index, out, flags);
             for (_, x) in rest {
-                collect(x, sheet, sheet_index, out, volatile);
+                collect(x, sheet, sheet_index, out, flags);
             }
         }
         Expr::Range(a, b) => {
-            collect(a, sheet, sheet_index, out, volatile);
-            collect(b, sheet, sheet_index, out, volatile);
+            collect(a, sheet, sheet_index, out, flags);
+            collect(b, sheet, sheet_index, out, flags);
             if let (Some(x), Some(y)) = (
                 static_area(a, sheet, sheet_index),
                 static_area(b, sheet, sheet_index),
@@ -107,9 +115,10 @@ fn collect(
             }
         }
         Expr::Call { name, args } => {
-            *volatile |= is_volatile(name);
+            flags.volatile |= is_volatile(name);
+            flags.subtotal |= name.eq_ignore_ascii_case("SUBTOTAL");
             for a in args {
-                collect(a, sheet, sheet_index, out, volatile);
+                collect(a, sheet, sheet_index, out, flags);
             }
         }
         _ => {}
@@ -131,14 +140,8 @@ impl DependencyGraph {
     ) {
         self.remove_formula(cell);
         let mut precedents = Vec::new();
-        let mut volatile = false;
-        collect(
-            &expr,
-            cell.sheet,
-            sheet_index,
-            &mut precedents,
-            &mut volatile,
-        );
+        let mut flags = Flags::default();
+        collect(&expr, cell.sheet, sheet_index, &mut precedents, &mut flags);
         precedents.sort();
         precedents.dedup();
         for a in &precedents {
@@ -149,7 +152,7 @@ impl DependencyGraph {
             Node {
                 expr,
                 precedents,
-                volatile,
+                flags,
             },
         );
     }
@@ -283,7 +286,7 @@ impl DependencyGraph {
             }
         }
         for (c, n) in &self.nodes {
-            if n.volatile {
+            if n.flags.volatile {
                 dirty.add(*c);
             }
         }
@@ -341,7 +344,9 @@ impl DependencyGraph {
                 now: options.now,
                 date1904: options.date1904,
             };
-            let value = evaluate(&node.expr, &*store, &ctx);
+            let value = evaluate_cell(&node.expr, &*store, &ctx, &|c| {
+                self.nodes.get(&c).is_some_and(|n| n.flags.subtotal)
+            });
             store.set_value(cell, value);
             report.evaluated.push(cell);
         }

@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 9fa627ff22c3be5ff37ebd10ae4e64e774b57ad787e016e0a310459156abcae0 # shrinks to kind = Bar { horizontal: false, grouping: Standard, gap: 0.0, overlap: -100.0 }, rows = [], xs = None, x = Axis { id: "x", kind: Category, deleted: false, title: None, min: None, max: None, major_unit: None, log_base: None, reversed: false, format: None, format_linked: false, major_gridlines: Some(Shape { fill: Auto, line: Auto, line_width: None }), major_ticks: Outside, labels: NextToAxis, crosses: Auto, between: None, label_skip: None, shape: Shape { fill: Auto, line: Auto, line_width: None }, style: TextStyle { size: None, bold: None, italic: None, color: None, font: None, angle: None } }, y = Axis { id: "y", kind: Value, deleted: false, title: None, min: None, max: None, major_unit: None, log_base: None, reversed: false, format: None, format_linked: false, major_gridlines: Some(Shape { fill: Auto, line: Auto, line_width: None }), major_ticks: Outside, labels: NextToAxis, crosses: At(NaN), between: None, label_skip: None, shape: Shape { fill: Auto, line: Auto, line_width: None }, style: TextStyle { size: None, bold: None, italic: None, color: None, font: None, angle: None } }, (w, h) = (476.32813, 420.2823), labels = false

@@ -1142,6 +1142,7 @@ dependencies = [
  "ed-grid",
  "ed-model",
  "ed-opc",
+ "ed-pdf",
  "ed-pptx",
  "ed-render",
  "ed-slides",

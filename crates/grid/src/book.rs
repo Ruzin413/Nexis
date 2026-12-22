@@ -9,9 +9,12 @@ use ed_formula::{
     StructuralChange, Value, apply_structural_change, delete_sheet, parse, rename_sheet,
 };
 use ed_model::history::{Document, History, Transaction};
-use ed_model::sheet::{Cell, CellRef, CellValue, Sheet, Style, StyleId, Workbook};
+use ed_model::sheet::{
+    Border, Borders, Cell, CellRef, CellValue, DEFAULT_FONT_NAME, DEFAULT_FONT_SIZE, HAlign, Sheet,
+    Style, StyleId, VAlign, Workbook,
+};
 use ed_model::sheet_ops::{
-    Axis, MAX_COLS, SheetError, SheetOp, SheetTarget, SheetValue, StructureChange,
+    Axis, MAX_COLS, MAX_ROWS, SheetError, SheetOp, SheetTarget, SheetValue, StructureChange,
 };
 use ed_model::suggest::{Inspect, Proposed};
 
@@ -150,9 +153,10 @@ impl Document for Tracked {
             | SheetOp::RemoveSheet { .. }
             | SheetOp::RenameSheet { .. }
             | SheetOp::MoveSheet { .. } => Touch::Sheets,
-            SheetOp::AddStyle(_) | SheetOp::RemoveLastStyle | SheetOp::SetColWidth { .. } => {
-                Touch::Other
-            }
+            SheetOp::AddStyle(_)
+            | SheetOp::RemoveLastStyle
+            | SheetOp::SetColWidth { .. }
+            | SheetOp::SetBandStyle { .. } => Touch::Other,
         });
         Ok(inverse)
     }
@@ -316,7 +320,40 @@ static DEFAULT_STYLE: Style = Style {
     italic: false,
     font_color: None,
     fill_color: None,
+    font_name: None,
+    font_size: None,
+    underline: false,
+    strike: false,
+    h_align: HAlign::General,
+    v_align: VAlign::Bottom,
+    wrap: false,
+    borders: Borders {
+        left: None,
+        right: None,
+        top: None,
+        bottom: None,
+    },
 };
+
+/// Most cells formatting creates in a range that is not made of whole rows
+/// or columns; in larger ones only existing cells are formatted.
+const MAX_FORMAT_CELLS: u64 = 200_000;
+
+/// Which borders to set on a range.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BorderEdges {
+    /// Every edge of every cell.
+    All,
+    /// Around the range.
+    Outside,
+    Top,
+    Bottom,
+    Left,
+    Right,
+}
+
+/// A part of a range and what formatting does to its cells.
+type Restyle<'a> = (Rect, &'a dyn Fn(&mut Style));
 
 /// A workbook in a history, with the formula engine attached. Every change
 /// goes through operations, so it can be undone, and formula results are
@@ -411,8 +448,26 @@ impl Book {
     }
 
     pub fn cell_style(&self, sheet: usize, at: CellRef) -> &Style {
-        self.cell(sheet, at)
-            .map_or(&DEFAULT_STYLE, |c| self.style(c.style))
+        let id = self.sheet(sheet).map(|s| s.style_at(at));
+        self.style(id.unwrap_or_default())
+    }
+
+    /// The font of cells whose style names none, and its size in points.
+    pub fn default_font(&self) -> (&str, f64) {
+        let normal = self.style(StyleId(0));
+        (
+            normal.font_name.as_deref().unwrap_or(DEFAULT_FONT_NAME),
+            normal.font_size.unwrap_or(DEFAULT_FONT_SIZE),
+        )
+    }
+
+    /// The font and size in points that `style` stands for.
+    pub fn font_of<'a>(&'a self, style: &'a Style) -> (&'a str, f64) {
+        let (name, size) = self.default_font();
+        (
+            style.font_name.as_deref().unwrap_or(name),
+            style.font_size.unwrap_or(size),
+        )
     }
 
     /// The value as the cell shows it.
@@ -619,17 +674,14 @@ impl Book {
     /// Clears values and formulas in a rectangle, keeping formatting, as
     /// the Delete key does.
     pub fn clear(&mut self, sheet: usize, r: Rect) -> Result<(), BookError> {
-        let targets: Vec<(CellRef, Cell)> = self
+        let targets: Vec<(CellRef, StyleId)> = self
             .cells_in(sheet, r)
             .filter(|(_, c)| has_content(c))
-            .map(|(p, c)| (*p, c.clone()))
+            .map(|(p, c)| (*p, c.style))
             .collect();
         self.transact("Clear", |tx| {
-            for (at, c) in targets {
-                let cell = (c.style != StyleId(0)).then_some(Cell {
-                    style: c.style,
-                    ..Cell::default()
-                });
+            for (at, style) in targets {
+                let cell = empty_cell(&tx.doc().wb, sheet, at, style);
                 tx.apply(&SheetOp::SetCell { sheet, at, cell })?;
             }
             Ok(())
@@ -662,7 +714,21 @@ impl Book {
             Axis::Rows => "Insert rows",
             Axis::Cols => "Insert columns",
         };
-        let op = SheetOp::insert(sheet, axis, at, count).rewriting(rewrite_formula);
+        let mut op = SheetOp::insert(sheet, axis, at, count).rewriting(rewrite_formula);
+        // New rows and columns look like the one before them, as in Excel.
+        let before = at.checked_sub(1).and_then(|i| {
+            let s = self.sheet(sheet)?;
+            match axis {
+                Axis::Rows => s.row_styles.get(&i),
+                Axis::Cols => s.col_styles.get(&i),
+            }
+            .copied()
+        });
+        if let (Some(style), SheetOp::Insert { styles, .. }) = (before, &mut op)
+            && count <= axis.limit() - at.min(axis.limit())
+        {
+            styles.extend((at..at + count).map(|i| (i, style)));
+        }
         self.apply(label, &[op])
     }
 
@@ -719,8 +785,9 @@ impl Book {
         )
     }
 
-    /// Changes the style of the cells in `r`. Small ranges are styled cell
-    /// by cell; large ones (whole rows or columns) only where cells exist.
+    /// Changes the style of the cells in `r`, as one undo step. Whole rows
+    /// and columns get a format of their own, which new cells take, so only
+    /// cells that differ from it exist.
     pub fn format_range(
         &mut self,
         sheet: usize,
@@ -728,48 +795,109 @@ impl Book {
         label: &str,
         change: impl Fn(&mut Style),
     ) -> Result<(), BookError> {
-        const EVERY_CELL_LIMIT: u64 = 20_000;
-        let positions: Vec<CellRef> =
-            if u64::from(r.rows()) * u64::from(r.cols()) <= EVERY_CELL_LIMIT {
-                (r.top..=r.bottom)
-                    .flat_map(|row| (r.left..=r.right).map(move |col| CellRef { row, col }))
-                    .collect()
-            } else {
-                self.cells_in(sheet, r).map(|(p, _)| *p).collect()
-            };
-        let current: Vec<(CellRef, StyleId)> = positions
-            .iter()
-            .map(|&p| (p, self.cell(sheet, p).map_or(StyleId(0), |c| c.style)))
-            .collect();
+        self.format_parts(sheet, label, &[(r, &change)])
+    }
+
+    fn format_parts(
+        &mut self,
+        sheet: usize,
+        label: &str,
+        parts: &[Restyle<'_>],
+    ) -> Result<(), BookError> {
         self.transact(label, |tx| {
-            let mut made: BTreeMap<u32, StyleId> = BTreeMap::new();
-            for (at, old) in current {
-                let id = match made.get(&old.0) {
-                    Some(id) => *id,
-                    None => {
-                        let mut style = tx
-                            .doc()
-                            .wb
-                            .styles
-                            .get(old.0 as usize)
-                            .cloned()
-                            .unwrap_or_default();
-                        change(&mut style);
-                        let id = style_id(tx, &style)?;
-                        made.insert(old.0, id);
-                        id
-                    }
-                };
-                if id != old {
-                    tx.apply(&SheetOp::SetStyle {
-                        sheet,
-                        at,
-                        style: id,
-                    })?;
-                }
+            for (r, change) in parts {
+                restyle(tx, sheet, *r, change)?;
             }
             Ok(())
         })
+    }
+
+    /// Draws `line` on the given edges of `r`; `None` removes it there, also
+    /// from the cells next to `r` that share the edge.
+    pub fn set_borders(
+        &mut self,
+        sheet: usize,
+        r: Rect,
+        edges: BorderEdges,
+        line: Option<Border>,
+    ) -> Result<(), BookError> {
+        let all = move |s: &mut Style| {
+            s.borders = Borders {
+                left: line,
+                right: line,
+                top: line,
+                bottom: line,
+            }
+        };
+        let left = move |s: &mut Style| s.borders.left = line;
+        let right = move |s: &mut Style| s.borders.right = line;
+        let top = move |s: &mut Style| s.borders.top = line;
+        let bottom = move |s: &mut Style| s.borders.bottom = line;
+        let on = |e| edges == e || edges == BorderEdges::Outside;
+        let mut parts: Vec<Restyle<'_>> = Vec::new();
+        if edges == BorderEdges::All {
+            parts.push((r, &all));
+        }
+        if on(BorderEdges::Top) {
+            parts.push((Rect { bottom: r.top, ..r }, &top));
+        }
+        if on(BorderEdges::Bottom) {
+            parts.push((Rect { top: r.bottom, ..r }, &bottom));
+        }
+        if on(BorderEdges::Left) {
+            parts.push((Rect { right: r.left, ..r }, &left));
+        }
+        if on(BorderEdges::Right) {
+            parts.push((Rect { left: r.right, ..r }, &right));
+        }
+        if line.is_none() {
+            let on = |e| on(e) || edges == BorderEdges::All;
+            if on(BorderEdges::Top) && r.top > 0 {
+                let row = r.top - 1;
+                parts.push((
+                    Rect {
+                        top: row,
+                        bottom: row,
+                        ..r
+                    },
+                    &bottom,
+                ));
+            }
+            if on(BorderEdges::Bottom) && r.bottom + 1 < MAX_ROWS {
+                let row = r.bottom + 1;
+                parts.push((
+                    Rect {
+                        top: row,
+                        bottom: row,
+                        ..r
+                    },
+                    &top,
+                ));
+            }
+            if on(BorderEdges::Left) && r.left > 0 {
+                let col = r.left - 1;
+                parts.push((
+                    Rect {
+                        left: col,
+                        right: col,
+                        ..r
+                    },
+                    &right,
+                ));
+            }
+            if on(BorderEdges::Right) && r.right + 1 < MAX_COLS {
+                let col = r.right + 1;
+                parts.push((
+                    Rect {
+                        left: col,
+                        right: col,
+                        ..r
+                    },
+                    &left,
+                ));
+            }
+        }
+        self.format_parts(sheet, "Borders", &parts)
     }
 
     /// Count, sum and average of a rectangle, for the status bar.
@@ -1012,6 +1140,128 @@ fn style_id(tx: &mut Transaction<'_, Tracked>, style: &Style) -> Result<StyleId,
     Ok(StyleId(id))
 }
 
+/// What stays of a cell without its content: nothing, unless its format is
+/// not the one of its row or column.
+fn empty_cell(wb: &Workbook, sheet: usize, at: CellRef, style: StyleId) -> Option<Cell> {
+    let band = wb.sheets.get(sheet).map(|s| s.band_style(at));
+    (style != band.unwrap_or_default()).then_some(Cell {
+        style,
+        ..Cell::default()
+    })
+}
+
+/// Applies `change` to every style in `r`.
+fn restyle(
+    tx: &mut Transaction<'_, Tracked>,
+    sheet: usize,
+    r: Rect,
+    change: &dyn Fn(&mut Style),
+) -> Result<(), BookError> {
+    let wb = &tx.doc().wb;
+    let s = wb.sheets.get(sheet).ok_or(SheetError::NoSheet(sheet))?;
+    let mut cells: Vec<(CellRef, StyleId)> = Vec::new();
+    let mut bands: Vec<(Axis, u32, StyleId)> = Vec::new();
+    let small = u64::from(r.rows()) * u64::from(r.cols()) <= MAX_FORMAT_CELLS;
+    if r.full_cols() || r.full_rows() || !small {
+        let existing = s.cells.range(
+            CellRef { row: r.top, col: 0 }..=CellRef {
+                row: r.bottom,
+                col: MAX_COLS,
+            },
+        );
+        cells.extend(
+            existing
+                .filter(|(p, _)| r.contains(**p))
+                .map(|(p, c)| (*p, c.style)),
+        );
+    } else {
+        for row in r.top..=r.bottom {
+            for col in r.left..=r.right {
+                let at = CellRef { row, col };
+                cells.push((at, s.style_at(at)));
+            }
+        }
+    }
+    if r.full_cols() {
+        for col in r.left..=r.right {
+            let old = s.col_styles.get(&col).copied().unwrap_or_default();
+            bands.push((Axis::Cols, col, old));
+        }
+        for (&row, &old) in &s.row_styles {
+            if r.full_rows() {
+                bands.push((Axis::Rows, row, old));
+                continue;
+            }
+            // Where a formatted row crosses, the row's format shows.
+            cells.extend(
+                (r.left..=r.right)
+                    .map(|col| CellRef { row, col })
+                    .filter(|at| !s.cells.contains_key(at))
+                    .map(|at| (at, old)),
+            );
+        }
+    } else if r.full_rows() {
+        // The row takes the format most of its columns have; cells hold the
+        // ones that differ.
+        let every_column = s.col_styles.len() == MAX_COLS as usize;
+        let base = s
+            .col_styles
+            .last_key_value()
+            .filter(|_| every_column)
+            .map_or(StyleId(0), |(_, id)| *id);
+        for row in r.top..=r.bottom {
+            if let Some(old) = s.row_styles.get(&row) {
+                bands.push((Axis::Rows, row, *old));
+                continue;
+            }
+            bands.push((Axis::Rows, row, base));
+            cells.extend(
+                s.col_styles
+                    .iter()
+                    .filter(|(_, id)| **id != base)
+                    .map(|(&col, &id)| (CellRef { row, col }, id))
+                    .filter(|(at, _)| !s.cells.contains_key(at)),
+            );
+        }
+    }
+
+    let mut made: BTreeMap<u32, StyleId> = BTreeMap::new();
+    let mut changed = |tx: &mut Transaction<'_, Tracked>, old: StyleId| {
+        if let Some(id) = made.get(&old.0) {
+            return Ok::<_, SheetError>(*id);
+        }
+        let current = tx.doc().wb.styles.get(old.0 as usize).cloned();
+        let current = current.unwrap_or_default();
+        let mut style = current.clone();
+        change(&mut style);
+        let id = if style == current {
+            old
+        } else {
+            style_id(tx, &style)?
+        };
+        made.insert(old.0, id);
+        Ok(id)
+    };
+    for (at, old) in cells {
+        let style = changed(tx, old)?;
+        if style != old {
+            tx.apply(&SheetOp::SetStyle { sheet, at, style })?;
+        }
+    }
+    for (axis, index, old) in bands {
+        let id = changed(tx, old)?;
+        if id != old || (axis == Axis::Rows && id != StyleId(0)) {
+            tx.apply(&SheetOp::SetBandStyle {
+                sheet,
+                axis,
+                index,
+                style: Some(id),
+            })?;
+        }
+    }
+    Ok(())
+}
+
 /// Writes an entry into a cell, keeping its style and adding the number
 /// format the entry implies when the cell has none.
 fn put_entry(
@@ -1025,19 +1275,14 @@ fn put_entry(
         .sheets
         .get(sheet)
         .ok_or(SheetError::NoSheet(sheet))?
-        .cells
-        .get(&at)
-        .map_or(StyleId(0), |c| c.style);
+        .style_at(at);
     let current = wb
         .styles
         .get(style_ref.0 as usize)
         .cloned()
         .unwrap_or_default();
     let cell = match entry {
-        Entry::Clear => (style_ref != StyleId(0)).then_some(Cell {
-            style: style_ref,
-            ..Cell::default()
-        }),
+        Entry::Clear => empty_cell(wb, sheet, at, style_ref),
         Entry::Formula(f) => Some(Cell {
             value: CellValue::Empty,
             formula: Some(f),

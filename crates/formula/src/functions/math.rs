@@ -1,7 +1,9 @@
 use super::{FnResult, num};
+use crate::array::{Array, for_each_position};
 use crate::ast::Expr;
+use crate::coerce::round15;
 use crate::eval::Eval;
-use crate::value::ErrorKind;
+use crate::value::{ErrorKind, Value};
 
 pub fn sum(ev: &Eval, args: &[Expr]) -> FnResult {
     num(ev.numbers(args)?.iter().sum())
@@ -14,6 +16,31 @@ pub fn product(ev: &Eval, args: &[Expr]) -> FnResult {
     } else {
         v.iter().product()
     })
+}
+
+pub fn sumproduct(ev: &Eval, args: &[Expr]) -> FnResult {
+    let ev = &Eval { array: true, ..*ev };
+    let arrays = args
+        .iter()
+        .map(|a| Array::new(ev, a))
+        .collect::<Result<Vec<_>, _>>()?;
+    if arrays.iter().any(|a| a.shape() != arrays[0].shape()) {
+        return Err(ErrorKind::Value);
+    }
+    let mut sum = 0.0;
+    for_each_position(ev, &arrays, &mut |r, c, times| {
+        let mut product = times as f64;
+        for a in &arrays {
+            product *= match a.get(ev, r, c) {
+                Value::Number(n) => n,
+                Value::Error(k) => return Err(k),
+                _ => 0.0,
+            };
+        }
+        sum += product;
+        Ok(())
+    })?;
+    num(sum)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -123,4 +150,46 @@ pub fn sign(ev: &Eval, args: &[Expr]) -> FnResult {
     } else {
         0.0
     })
+}
+
+pub fn mround(ev: &Eval, args: &[Expr]) -> FnResult {
+    let x = ev.number(&args[0])?;
+    let multiple = ev.number(&args[1])?;
+    if x == 0.0 || multiple == 0.0 {
+        return num(0.0);
+    }
+    if (x < 0.0) != (multiple < 0.0) {
+        return Err(ErrorKind::Num);
+    }
+    num((x / multiple).round() * multiple)
+}
+
+/// Rounds `x / step` on its 15-digit form, so 4.2 is 6 steps of 0.7 although
+/// the division gives 6.000000000000001.
+fn whole_steps(x: f64, step: f64, round: fn(f64) -> f64) -> FnResult {
+    if x > 0.0 && step < 0.0 {
+        return Err(ErrorKind::Num);
+    }
+    num(round(round15(x / step)) * step + 0.0)
+}
+
+pub fn ceiling(ev: &Eval, args: &[Expr]) -> FnResult {
+    let x = ev.number(&args[0])?;
+    let step = ev.number(&args[1])?;
+    if x == 0.0 || step == 0.0 {
+        return num(0.0);
+    }
+    whole_steps(x, step, f64::ceil)
+}
+
+pub fn floor(ev: &Eval, args: &[Expr]) -> FnResult {
+    let x = ev.number(&args[0])?;
+    let step = ev.number(&args[1])?;
+    if x == 0.0 {
+        return num(0.0);
+    }
+    if step == 0.0 {
+        return Err(ErrorKind::Div0);
+    }
+    whole_steps(x, step, f64::floor)
 }

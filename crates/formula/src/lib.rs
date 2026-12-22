@@ -1,10 +1,11 @@
 //! Excel-compatible formula engine: tokenizer and parser, evaluator with
-//! about 70 functions, dependency graph with incremental recalculation, and
+//! about 120 functions, dependency graph with incremental recalculation, and
 //! reference rewriting. See Plan.md, section 4.
 //!
 //! The crate has no dependency on the workbook model. Callers supply cell
 //! values through [`CellSource`] and receive results through [`CellStore`].
 
+mod array;
 mod ast;
 mod coerce;
 pub mod date;
