@@ -18,6 +18,7 @@ use ed_text::Shaper;
 
 use super::core::Core;
 use super::edit::Plan;
+use super::home::{SortBy, sorted};
 use super::look::{VAlign, column_count, columns};
 use super::markup::{self, with_property};
 use super::table_design::{TableDesign, TablePart, prefix};
@@ -649,6 +650,34 @@ impl<S: Shaper> Core<S> {
         Some(Plan::at(ops, after))
     }
 
+    fn plan_sort_rows(&mut self, by: SortBy, falling: bool) -> Option<Plan> {
+        let rect = self.chosen_cells()?;
+        let head = self.sel.head;
+        let at = self.rect_of(rect.table, head.block)?.cols.start;
+        let mut t = self.doc.table(rect.table)?.clone();
+        let rows = match rect.rows.len() {
+            0 | 1 => 1..t.rows.len(),
+            _ => rect.rows,
+        };
+        // Cells that go over several rows hold these together.
+        let merged = |r: &Row| r.cells.iter().any(|c| c.v_merge.is_some());
+        if rows.len() < 2 || t.rows[rows.clone()].iter().any(merged) {
+            return None;
+        }
+        let text = |r: &Row| -> String {
+            let k = columns(r).iter().rposition(|c| *c <= at);
+            let blocks = k.map_or(&[][..], |k| &r.cells[k].blocks);
+            let texts: Vec<&str> = blocks.iter().map(|b| self.para_text(*b)).collect();
+            texts.join(" ")
+        };
+        let texts: Vec<String> = t.rows[rows.clone()].iter().map(text).collect();
+        let texts: Vec<&str> = texts.iter().map(String::as_str).collect();
+        let old = t.rows[rows.clone()].to_vec();
+        let order = sorted(&texts, by, falling).into_iter();
+        t.rows.splice(rows, order.map(|i| old[i].clone()));
+        Some(Plan::at(self.swap_table(rect.table, t, Vec::new()), head))
+    }
+
     fn plan_delete_rows(&mut self) -> Option<Plan> {
         let rect = self.chosen_cells()?;
         let mut t = self.doc.table(rect.table)?.clone();
@@ -1112,6 +1141,13 @@ impl<S: Shaper> DocEditor<S> {
     pub fn insert_columns(&mut self, right: bool) -> bool {
         let plan = self.core.plan_insert_columns(right);
         self.table_step("Insert columns", plan)
+    }
+
+    /// Sorts the selected rows, or all below the first, by the column with
+    /// the caret.
+    pub(super) fn sort_rows(&mut self, by: SortBy, falling: bool) -> bool {
+        let plan = self.core.plan_sort_rows(by, falling);
+        self.table_step("Sort", plan)
     }
 
     pub fn delete_rows(&mut self) -> bool {

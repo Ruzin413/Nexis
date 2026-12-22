@@ -388,7 +388,7 @@ impl Painter {
         for item in items {
             match item {
                 Item::Gradient { .. } | Item::Picture { .. } => {
-                    self.paint_drawn(item, origin, shaper, media, window, cx);
+                    self.paint_drawn(item, origin, shaper, media, window);
                 }
                 Item::Layer(Layer {
                     clip: None,
@@ -396,7 +396,7 @@ impl Painter {
                     blend: Blend::Normal,
                     items,
                 }) => self.items(items, origin, shaper, media, window, cx),
-                Item::Layer(_) => self.paint_drawn(item, origin, shaper, media, window, cx),
+                Item::Layer(_) => self.paint_drawn(item, origin, shaper, media, window),
                 Item::Rect { rect, color } => {
                     window.paint_quad(fill(bounds(origin, *rect), rgba(color.0)));
                 }
@@ -462,7 +462,7 @@ impl Painter {
                     items,
                 } => {
                     if items.iter().any(needs_canvas) {
-                        self.paint_drawn(item, origin, shaper, media, window, cx);
+                        self.paint_drawn(item, origin, shaper, media, window);
                         continue;
                     }
                     let turn = Affine::rotation(*center, *degrees, *flip_h, *flip_v);
@@ -503,7 +503,6 @@ impl Painter {
         shaper: &S,
         media: Option<&BTreeMap<String, Media>>,
         window: &mut Window,
-        cx: &mut App,
     ) {
         let Some(b) = item.bounds() else { return };
         // Only what can be seen, and twice as much, counts as its size.

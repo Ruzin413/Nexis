@@ -68,7 +68,7 @@ pub fn bend(
         }
         return out;
     }
-    let pairs: Vec<&[Rail]> = rails.chunks_exact(2).collect();
+    let pairs = rails.as_chunks::<2>().0;
     // How far the letters of all lines reach over and under the baseline.
     let reach = |of: fn(&TextLine, Rect) -> f32| {
         let all = lines.iter().flat_map(|l| ink(l).map(move |r| of(l, r)));

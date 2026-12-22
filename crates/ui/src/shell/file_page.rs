@@ -83,6 +83,10 @@ impl Shell {
         cx.notify();
     }
 
+    pub fn shows_print(&self) -> bool {
+        self.tab == 0 && self.home.is_none() && self.file_part.page == Page::Print
+    }
+
     /// Opens the page about the file.
     pub fn show_info(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.close_drops(window, cx);

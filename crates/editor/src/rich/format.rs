@@ -3,7 +3,7 @@
 
 use ed_model::doc::{
     Align, Block, BlockId, CharFormat, CharProp, Color, FontRef, Highlight, LineSpacing,
-    ParaFormat, ParaProp, Paragraph, Pos, RichText, Style, StyleKind, Underline,
+    ParaFormat, ParaProp, Paragraph, Pos, RichText, Style, StyleKind, Underline, VerticalAlign,
 };
 use ed_model::doc_ops::DocOp;
 use ed_text::Shaper;
@@ -28,6 +28,8 @@ pub struct CharState {
     /// 0xRRGGBB; `None` for automatic.
     pub color: Option<u32>,
     pub highlight: Option<u32>,
+    /// Above the line (superscript) or below it (subscript).
+    pub raised: Option<bool>,
 }
 
 /// Paragraph formatting at the caret, for the ribbon.
@@ -231,6 +233,12 @@ impl<S: Shaper> Core<S> {
             highlight: effs[0]
                 .highlight
                 .filter(|_| same(&|e| format!("{:?}", e.highlight)).is_some()),
+            raised: match effs[0].vertical {
+                VerticalAlign::Superscript => Some(true),
+                VerticalAlign::Subscript => Some(false),
+                VerticalAlign::Baseline => None,
+            }
+            .filter(|_| all(&|e| e.vertical == effs[0].vertical)),
         }
     }
 

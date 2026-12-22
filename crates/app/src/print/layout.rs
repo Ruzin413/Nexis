@@ -130,7 +130,10 @@ pub struct Side {
 /// Reads "2-5, 8", counted from 1, into places counted from 0. The order
 /// typed is kept, and "8-5" counts down.
 pub fn pages_typed(text: &str, count: usize) -> Result<Vec<usize>, String> {
-    let hint = || format!("Type pages between 1 and {count}, such as 2-5, 8.");
+    let hint = || match count {
+        1 => "There is only page 1.".to_owned(),
+        _ => format!("Type pages between 1 and {count}, such as 2-5, 8."),
+    };
     let number = |t: &str| -> Result<Option<usize>, String> {
         match t.trim().is_empty() {
             true => Ok(None),

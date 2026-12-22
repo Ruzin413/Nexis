@@ -211,7 +211,9 @@ fn article(
         "is", "are", "and", "or", "in", "on", "as", "at", "of", "if", "it", "to", "was", "i", "a",
         "with",
     ];
-    if NOT_A_NOUN.contains(&follows.to_lowercase().as_str())
+    // Frankfurt an der Oder.
+    if crate::check::is_foreign_part(follows)
+        || NOT_A_NOUN.contains(&follows.to_lowercase().as_str())
         || follows.chars().count() < 2
         || english(language).verdict(follows) == Verdict::Unknown
     {
@@ -305,14 +307,15 @@ fn space_before_mark(found: &mut Found, text: &str, word: &Word, language: Langu
 }
 
 /// Abbreviations with a full stop that do not end a sentence.
-const SHORT: [&str; 86] = [
-    "mr", "mrs", "ms", "dr", "prof", "rev", "hon", "st", "sr", "jr", "vs", "etc", "eg", "ie", "cf",
-    "al", "no", "nos", "vol", "fig", "figs", "pp", "ed", "eds", "ch", "sec", "art", "dept", "inc",
-    "ltd", "co", "corp", "pvt", "bros", "rs", "nrs", "govt", "approx", "est", "min", "max", "avg",
-    "tel", "ext", "ref", "gen", "col", "lt", "sgt", "capt", "maj", "gov", "sen", "rep", "pres",
-    "jan", "feb", "mar", "apr", "jun", "jul", "aug", "sep", "sept", "oct", "nov", "dec", "mon",
-    "tue", "wed", "thu", "fri", "sat", "sun", "ave", "blvd", "rd", "ph", "viz", "ca", "op", "cit",
-    "incl", "excl", "misc", "temp",
+const SHORT: [&str; 96] = [
+    "oz", "lb", "lbs", "ft", "hr", "hrs", "km", "kg", "cm", "mm", "mr", "mrs", "ms", "dr", "prof",
+    "rev", "hon", "st", "sr", "jr", "vs", "etc", "eg", "ie", "cf", "al", "no", "nos", "vol", "fig",
+    "figs", "pp", "ed", "eds", "ch", "sec", "art", "dept", "inc", "ltd", "co", "corp", "pvt",
+    "bros", "rs", "nrs", "govt", "approx", "est", "min", "max", "avg", "tel", "ext", "ref", "gen",
+    "col", "lt", "sgt", "capt", "maj", "gov", "sen", "rep", "pres", "jan", "feb", "mar", "apr",
+    "jun", "jul", "aug", "sep", "sept", "oct", "nov", "dec", "mon", "tue", "wed", "thu", "fri",
+    "sat", "sun", "ave", "blvd", "rd", "ph", "viz", "ca", "op", "cit", "incl", "excl", "misc",
+    "temp",
 ];
 
 /// Whether the full stop after this word may belong to an abbreviation.

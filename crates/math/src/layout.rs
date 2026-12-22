@@ -115,6 +115,7 @@ pub fn layout(row: &Row, settings: &Settings) -> Layout {
     let s = Style {
         level: u8::from(!settings.display),
         cramped: false,
+        inline: !settings.display,
     };
     let made = match settings.width {
         Some(width) => l.broken(row, s, width),
@@ -129,6 +130,9 @@ struct Style {
     level: u8,
     /// Whether something is above it, so that raised parts stay lower.
     cramped: bool,
+    /// Whether the equation stands in a line of text. There fractions are
+    /// small; elsewhere they keep the size of the letters, as in Word.
+    inline: bool,
 }
 
 impl Style {
@@ -141,17 +145,19 @@ impl Style {
 
     fn script(self) -> Style {
         Style {
-            level: (self.level + 2).clamp(2, 3),
-            cramped: self.cramped,
+            level: if self.level < 2 { 2 } else { 3 },
+            ..self
         }
     }
 
     /// In a fraction.
     fn part(self) -> Style {
-        Style {
-            level: (self.level + 1).min(3),
-            cramped: self.cramped,
-        }
+        let level = match self.level {
+            0 => 1,
+            1 if !self.inline => 1,
+            n => (n + 1).min(3),
+        };
+        Style { level, ..self }
     }
 
     fn cell(self) -> Style {
@@ -282,12 +288,18 @@ struct Layouter<'a> {
 impl Layouter<'_> {
     fn em(&self, s: Style) -> f32 {
         let c = &self.font.constants;
-        self.size
-            * match s.level {
-                0 | 1 => 1.0,
-                2 => c.script_scale,
-                _ => c.script_script_scale,
-            }
+        let scale = match s.level {
+            0 | 1 => return self.size,
+            2 => c.script_scale,
+            _ => c.script_script_scale,
+        };
+        // Word has sizes of whole and half points.
+        let size = self.size * scale;
+        if size >= 4.0 {
+            (size * 2.0).floor() / 2.0
+        } else {
+            size
+        }
     }
 
     fn c(&self, s: Style, c: C) -> f32 {
@@ -511,6 +523,9 @@ impl Layouter<'_> {
                     },
                 ));
                 out.push(std::mem::take(&mut piece));
+                // The space before a sign is there on every line, also where
+                // nothing stands before the mark.
+                last = last.or(Some(Class::Usual));
                 continue;
             }
             let (left, right) = (made.left(), made.right());
@@ -636,6 +651,10 @@ impl Layouter<'_> {
                 before = None;
                 continue;
             };
+            let glyph = match s.level {
+                0 | 1 => glyph,
+                n => self.font.small(glyph, usize::from(n) - 2),
+            };
             let made = self.glyph(glyph, em);
             let is_digit = |c: Option<char>| c.is_some_and(|c| c.is_ascii_digit());
             let class = match c {
@@ -716,14 +735,12 @@ impl Layouter<'_> {
         }
     }
 
-    fn sign(&self, c: char, em: f32) -> Option<Made> {
-        Some(self.glyph(self.font.glyph(c)?, em))
-    }
-
     /// A sum or the like for a line of its own, around the axis.
     fn large(&self, glyph: u32, s: Style) -> Made {
         let em = self.em(s);
-        let least = self.font.constants.display_operator_min_height.max(1.0);
+        // Cambria Math asks for so little that an integral would stay small;
+        // Word takes the next larger one.
+        let least = self.font.constants.display_operator_min_height.max(1.36);
         let forms = self
             .font
             .taller(glyph)
@@ -754,7 +771,12 @@ impl Layouter<'_> {
         };
         let usual = self.glyph(glyph, em);
         if usual.height() >= height {
-            return usual;
+            let is_bracket = matches!(class(c), Class::Open | Class::Close);
+            return if is_bracket {
+                self.centred(usual, s)
+            } else {
+                usual
+            };
         }
         let Some(forms) = self.font.taller(glyph) else {
             return usual;
@@ -865,11 +887,18 @@ impl Layouter<'_> {
         match kind {
             Kind::Text(_) | Kind::Unknown(_) => Made::default(),
             Kind::Fraction { line, num, den } => {
+                // The line stands out beyond one that is right above or below.
+                let is_fraction = |r: &Row| matches!(r.as_slice(), [n] if matches!(n.kind, Kind::Fraction { .. }));
+                let edge = if is_fraction(num) || is_fraction(den) {
+                    0.1 * em
+                } else {
+                    0.0
+                };
                 let is_linear = matches!(line, FractionLine::Linear);
                 let inner = if is_linear { s } else { s.part() };
                 let num = self.slot(i, 0, num, inner);
                 let den = self.slot(i, 1, den, if is_linear { s } else { inner.cramped() });
-                self.fraction(*line, num, den, s)
+                self.fraction(*line, num, den, edge, s)
             }
             Kind::Script { base, sub, sup } => {
                 let base = self.slot(i, 0, base, s);
@@ -902,7 +931,7 @@ impl Layouter<'_> {
             Kind::Root { degree, body } => {
                 let small = Style {
                     level: 3,
-                    cramped: true,
+                    ..s.cramped()
                 };
                 let degree = degree.as_ref().map(|d| self.slot(i, 0, d, small));
                 let body = self.slot(i, usize::from(degree.is_some()), body, s.cramped());
@@ -927,12 +956,23 @@ impl Layouter<'_> {
                 let above = sup.as_ref().map(|r| self.slot(i, slot, r, s.script()));
                 let slot = slot + usize::from(above.is_some());
                 let body = self.slot(i, slot, body, s);
-                let sign = if *limits && s.level == 0 {
-                    self.limits(sign, below, above, s)
-                } else {
-                    self.scripts(sign, below, above, s)
+                if *limits && s.level == 0 || below.is_none() && above.is_none() {
+                    let sign = self.limits(sign, below, above, s);
+                    return self.beside(sign, body, s);
+                }
+                // The width of an integral has its slant in it already: the
+                // lower limit goes back by it. What follows comes right after
+                // the limits, as in Word.
+                let mut sign = sign;
+                sign.width -= sign.italic;
+                let sign = self.scripts(sign, below, above, s);
+                let right = body.right();
+                let mut out = Made {
+                    width: sign.width - self.c(s, C::SpaceAfterScript),
+                    ..sign
                 };
-                self.beside(sign, body, s)
+                append(&mut out, body);
+                out.with(Class::Large, right)
             }
             Kind::Fenced {
                 open,
@@ -1072,7 +1112,7 @@ impl Layouter<'_> {
         out.with(Class::Large, right)
     }
 
-    fn fraction(&mut self, line: FractionLine, num: Made, den: Made, s: Style) -> Made {
+    fn fraction(&self, line: FractionLine, num: Made, den: Made, edge: f32, s: Style) -> Made {
         let em = self.em(s);
         let axis = self.c(s, C::Axis);
         let is_display = s.level == 0;
@@ -1082,9 +1122,10 @@ impl Layouter<'_> {
                 let is_skewed = line == FractionLine::Skewed;
                 let (mut up, mut down) = (0.0, 0.0);
                 if is_skewed {
-                    let gap = self.c(s, C::SkewedGapY) / 2.0;
-                    up = (axis + gap - 0.3 * em + num.descent).max(0.0);
-                    down = (den.ascent - axis + gap - 0.3 * em).max(0.0);
+                    // The upper part stands on the axis, the lower one hangs
+                    // from it.
+                    up = axis + num.descent + 0.05 * em;
+                    down = (den.ascent - axis).max(0.0);
                 }
                 let above = (num.ascent + up).max(den.ascent - down) - axis;
                 let below = (den.descent + down).max(num.descent - up) + axis;
@@ -1094,13 +1135,14 @@ impl Layouter<'_> {
                     descent: slash.descent.max(below - axis),
                     ..Made::default()
                 };
+                let closer = if is_skewed { 0.08 * em } else { 0.0 };
                 let mut x = 0.0;
                 for (made, y) in [(num, -up), (slash, 0.0), (den, down)] {
                     let w = made.width + made.italic;
                     out.put(x, y, made);
-                    x += w;
+                    x += w - closer;
                 }
-                out.width = x;
+                out.width = x + closer;
                 out
             }
             FractionLine::Bar | FractionLine::None => {
@@ -1120,20 +1162,19 @@ impl Layouter<'_> {
                     let more = (pick(C::StackGapDisplay, C::StackGap) - gap).max(0.0) / 2.0;
                     (up, down) = (a + more, b + more);
                 }
-                let w = (num.width + num.italic).max(den.width + den.italic);
-                let edge = 0.1 * em;
+                let w = (num.width + num.italic).max(den.width + den.italic) + 2.0 * edge;
                 let mut out = Made {
-                    width: w + 2.0 * edge,
+                    width: w,
                     ascent: up + num.ascent,
                     descent: down + den.descent,
                     ..Made::default()
                 };
                 if line == FractionLine::Bar {
-                    out.rule(Rect::new(edge, -axis - rule / 2.0, w, rule), self.format);
+                    out.rule(Rect::new(0.0, -axis - rule / 2.0, w, rule), self.format);
                 }
-                out.put(edge + (w - num.width) / 2.0, -up, num);
-                out.put(edge + (w - den.width) / 2.0, down, den);
-                out
+                out.put((w - num.width) / 2.0, -up, num);
+                out.put((w - den.width) / 2.0, down, den);
+                out.with(Class::Inner, Class::Inner)
             }
         }
     }
@@ -1147,7 +1188,7 @@ impl Layouter<'_> {
         s: Style,
     ) -> (f32, f32) {
         let (mut down, mut up) = (0.0f32, 0.0f32);
-        let is_letter = base.single.is_some() && base.height() < 1.2 * self.em(s);
+        let is_letter = base.height() < 1.2 * self.em(s);
         if let Some(sub) = sub {
             down = self
                 .c(s, C::SubDown)
@@ -1323,13 +1364,20 @@ impl Layouter<'_> {
         let axis = self.c(s, C::Axis);
         let above = items.iter().map(|m| m.ascent).fold(0.0, f32::max) - axis;
         let below = items.iter().map(|m| m.descent).fold(0.0, f32::max) + axis;
-        // It may stay a little smaller than what is in it.
+        // It may stay a little smaller than what is in it, as in Word.
         let height = if grows {
-            2.0 * above.max(below) * 0.92
+            2.0 * above.max(below) * 0.88
         } else {
             0.0
         };
         let [open, separator, close] = signs.map(|c| c.map(|c| self.tall(c, height, s)));
+        // Grown brackets stand off a little from letters, others do not.
+        let usual = |c: Option<char>| c.and_then(|c| self.font.glyph(c));
+        let is_grown = |made: &Option<Made>, c| {
+            made.as_ref()
+                .is_some_and(|m| m.single != usual(c) && !m.parts.is_empty())
+        };
+        let is_grown = is_grown(&open, signs[0]) || is_grown(&close, signs[2]);
         let mut out = open.unwrap_or_default();
         out.single = None;
         out.accent = None;
@@ -1357,16 +1405,13 @@ impl Layouter<'_> {
         if let Some(close) = close {
             append(&mut out, close);
         }
-        let left = if signs[0].is_some() {
-            Class::Open
-        } else {
-            Class::Usual
+        let class = |c: Option<char>, class| match c {
+            Some(_) if is_grown => Class::Inner,
+            Some(_) => class,
+            None => Class::Usual,
         };
-        let right = if signs[2].is_some() {
-            Class::Close
-        } else {
-            Class::Usual
-        };
+        let left = class(signs[0], Class::Open);
+        let right = class(signs[2], Class::Close);
         out.with(left, right)
     }
 

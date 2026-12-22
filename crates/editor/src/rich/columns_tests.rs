@@ -162,11 +162,21 @@ fn the_arrow_keys_go_from_column_to_column() {
     // Both ends of the column are in view.
     e.set_viewport(1300.0);
     e.core.reveal();
-    let from = e.caret_box();
+    // On the page, however far it is scrolled.
+    let place = |e: &mut Ed| {
+        (
+            e.caret_box().x,
+            e.scroll_offset() + f64::from(e.caret_box().y),
+        )
+    };
+    let from = place(&mut e);
     e.move_cursor(Motion::Down, false);
     assert_eq!(e.selection().head, Pos::new(body[one], 4));
-    let to = e.caret_box();
-    assert!(to.x > from.x + 300.0 && to.y < from.y - 500.0);
+    let to = place(&mut e);
+    assert!(
+        to.0 > from.0 + 300.0 && to.1 < from.1 - 500.0,
+        "{from:?} {to:?}"
+    );
 }
 
 #[test]

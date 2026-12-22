@@ -13,6 +13,7 @@ mod slides_insert;
 mod slides_review;
 mod slides_sections;
 mod word_header;
+mod word_home;
 mod word_layout;
 mod word_object;
 mod word_refs;
@@ -34,6 +35,7 @@ pub use slides_insert::{InsertCommand, SlideInsertState};
 pub use slides_review::{SlideReviewCommand, SlideReviewPane, SlideReviewState};
 pub use slides_sections::{SectionCommand, SlideLayoutPicture, SlidePageCommand, SlidePageState};
 pub use word_header::{HeaderCommand, HeaderPages, HeaderState, NUMBER_LOOKS, NumberPlace};
+pub use word_home::{HomeCommand, HomeState, TextCase, TextUnderline};
 pub use word_layout::{
     ColumnKind, LayoutCommand, LayoutDialog, LayoutState, LineCount, ParaSpace, SectionBreak,
 };
@@ -140,6 +142,7 @@ pub enum WordCommand {
     PageNumber,
     PageCount,
     HeaderFooter(HeaderCommand),
+    Home(HomeCommand),
     PageBreak,
     /// Opens the bar that edits the link at the caret.
     Link,
@@ -165,6 +168,9 @@ pub enum ViewCommand {
     Fit(PageFit),
     /// Shows or hides the list of headings.
     Navigation,
+    Ruler,
+    /// Lines on the pages to put objects at.
+    Grid,
 }
 
 /// What fills the window.
@@ -317,6 +323,7 @@ pub struct WordTableState {
 /// What the Word ribbon shows as chosen beside [`FormatState`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct WordState {
+    pub home: HomeState,
     pub table: Option<WordTableState>,
     pub can_insert_table: bool,
     pub tracking: bool,
@@ -346,6 +353,8 @@ pub struct WordState {
     pub style_pane: bool,
     /// The list of headings is open.
     pub navigation: bool,
+    pub ruler: bool,
+    pub grid: bool,
     /// Places in the catalog's theme colours and fonts.
     pub colors: Option<usize>,
     pub fonts: Option<usize>,
@@ -383,6 +392,7 @@ pub struct WordStyle {
 impl Default for WordState {
     fn default() -> Self {
         WordState {
+            home: HomeState::default(),
             table: None,
             can_insert_table: true,
             tracking: false,
@@ -403,6 +413,8 @@ impl Default for WordState {
             style: None,
             style_pane: false,
             navigation: false,
+            ruler: false,
+            grid: false,
             colors: None,
             fonts: None,
             object: None,
@@ -592,7 +604,7 @@ pub struct SheetFormat {
 }
 
 // File commands, answered by the shell wherever the focus is.
-gpui::actions!(file, [Open, Save, SaveAs]);
+gpui::actions!(file, [Open, Save, SaveAs, Print]);
 
 /// Keys for the file commands. Call once at startup.
 gpui::actions!(
@@ -612,6 +624,7 @@ pub fn bind_file_keys(cx: &mut gpui::App) {
         KeyBinding::new("ctrl-s", Save, None),
         KeyBinding::new("ctrl-shift-s", SaveAs, None),
         KeyBinding::new("f12", SaveAs, None),
+        KeyBinding::new("ctrl-p", Print, None),
         KeyBinding::new("ctrl-f1", FoldRibbon, None),
         KeyBinding::new("f6", OtherPane, None),
     ]);

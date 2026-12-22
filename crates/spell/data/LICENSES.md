@@ -37,7 +37,7 @@ notices go with it. The files are made by `examples/build_data.rs`.
   reduced to their stems and put together with those of the texts.
 - **Open English WordNet 2024**, https://en-word.net, by the Open English
   WordNet Team, derived from Princeton WordNet. We take synonyms, similar and
-  broader words and opposites; explanations are cut to 90 letters without
+  broader words and opposites; explanations are cut to 70 letters without
   their examples; rare words are left out.
 - **TeX patterns**, https://github.com/hyphenation/tex-hyphen, unchanged.
 

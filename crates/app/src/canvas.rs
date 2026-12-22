@@ -184,6 +184,11 @@ impl Canvas {
         }
     }
 
+    /// Paints another canvas over this one, where they overlap.
+    pub fn paint(&mut self, top: &Canvas) {
+        self.compose(top, 1.0, Blend::Normal);
+    }
+
     /// The pixels as GPUI shows them.
     pub fn image(&self) -> Option<Arc<RenderImage>> {
         let header = format!(

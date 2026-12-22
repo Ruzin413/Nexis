@@ -204,7 +204,7 @@ impl Pen<'_> {
         let baseline = y + (h - shaped.ascent - shaped.descent) / 2.0 + shaped.ascent;
         let em = (size * PIXEL * self.scale) as f32;
         let color = self.color(ink.color);
-        let mut line = |at: f32, items: &mut Vec<Item>| {
+        let line = |at: f32, items: &mut Vec<Item>| {
             items.push(Item::Rect {
                 rect: Area::new(x, baseline + at * em, shaped.width, (em * 0.06).max(0.4)),
                 color,
@@ -318,7 +318,7 @@ impl Pen<'_> {
             underline: false,
             strike: false,
         };
-        let mut label = |pen: &mut Self, text: String, f: Frame| {
+        let label = |pen: &mut Self, text: String, f: Frame| {
             let shaped = pen.shape(&text, style);
             let x = f.x + (f.w - f64::from(shaped.width) / PIXEL) / 2.0;
             pen.text(shaped, x, f.y, f.h, points * PER_POINT, ink);

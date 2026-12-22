@@ -46,14 +46,13 @@ pub fn synonyms(word: &str, language: Language) -> Vec<Meaning> {
     }
     let word = word.trim().replace('\u{2019}', "'");
     let small = word.to_lowercase();
-    let Some((base, ids)) = DATA.find(&small) else {
-        return Vec::new();
-    };
+    let found = DATA.find(&small);
+    let bases: Vec<&str> = found.iter().map(|(base, _)| *base).collect();
     let first = case_of(&word) == Case::First;
     let words = |list: &str| -> Vec<String> {
         let mut ranked: Vec<(u8, &str)> = list
             .split('|')
-            .filter(|other| !other.is_empty() && *other != base)
+            .filter(|other| !other.is_empty() && !bases.contains(other))
             // Spelled as in the other country.
             .filter_map(|other| Some((rank(other, language)?, other)))
             .collect();
@@ -83,7 +82,9 @@ pub fn synonyms(word: &str, language: Language) -> Vec<Meaning> {
             && meaning.opposites.is_empty();
         (!empty).then_some(meaning)
     };
-    ids.split(',')
+    found
+        .iter()
+        .flat_map(|(_, ids)| ids.split(','))
         .filter_map(|id| meaning(id.parse().ok()?))
         .collect()
 }
@@ -126,15 +127,20 @@ impl Data {
         self.text[start..].lines().next()
     }
 
-    /// The word itself or its base form, and the numbers of its meanings.
-    fn find(&self, word: &str) -> Option<(&str, &str)> {
-        if let Some(found) = self.look_up(word) {
-            // An irregular form: `ran` stands there with `=run`.
-            return match found.1.strip_prefix('=') {
-                Some(base) => self.look_up(base),
-                None => Some(found),
-            };
+    /// The word itself and its base form, with the numbers of their meanings.
+    fn find(&self, word: &str) -> Vec<(&str, &str)> {
+        let own = self.look_up(word);
+        // An irregular form: `ran` stands there with `=run`.
+        if let Some(base) = own.and_then(|(_, ids)| ids.strip_prefix('=')) {
+            return self.look_up(base).into_iter().collect();
         }
+        // `stopped` is an adjective as well as a form of `stop`.
+        let form = own.is_none() || word.ends_with("ed") || word.ends_with("ing");
+        let base = form.then(|| self.base_form(word)).flatten();
+        own.into_iter().chain(base).collect()
+    }
+
+    fn base_form(&self, word: &str) -> Option<(&str, &str)> {
         const ENDINGS: [(&str, &str); 14] = [
             ("ies", "y"),
             ("es", ""),

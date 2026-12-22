@@ -215,10 +215,6 @@ impl<'a> Sizes<'a> {
         })
     }
 
-    pub fn row(&mut self, row: u32) -> u32 {
-        self.rows(row..=row).first().map_or(0, |r| r.1)
-    }
-
     /// The rows of a stretch that are not hidden.
     pub fn rows(&mut self, rows: RangeInclusive<u32>) -> Vec<Line> {
         let sheet = self.sheet;
@@ -581,7 +577,7 @@ impl Book {
             .collect();
         let room = room(page);
         let divided = |scale: f64, by_hand: bool| -> Vec<PageArea> {
-            let breaks = |axis| Some(page.breaks(axis)).filter(|_| by_hand);
+            let breaks = |axis| by_hand.then_some(page.breaks(axis));
             let areas = measured.iter().map(|m| {
                 let (above, side) = match page.headings {
                     true => sizes.headings(m.range.bottom),

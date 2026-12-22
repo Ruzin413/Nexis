@@ -153,20 +153,24 @@ pub struct MathFont {
     kerns: HashMap<(u32, Corner), Kern>,
     vertical: HashMap<u32, Construction>,
     horizontal: HashMap<u32, Construction>,
+    /// The forms of glyphs for scripts, and for scripts of scripts.
+    small: HashMap<u32, [u32; 2]>,
     metrics: Mutex<HashMap<u32, Metrics>>,
 }
 
 impl MathFont {
     /// Font `index` of a file; Cambria Math is number 1 of `cambria.ttc`.
     pub fn new(data: Arc<[u8]>, index: u32) -> Result<MathFont, FontError> {
-        let table = FontRef::from_index(&data, index).map_err(|_| FontError)?;
-        let table = table.table_data(Tag::new(b"MATH"));
+        let file = FontRef::from_index(&data, index).map_err(|_| FontError)?;
+        let table = file.table_data(Tag::new(b"MATH"));
+        let small = file.table_data(Tag::new(b"GSUB"));
         let font = Font::new(data.to_vec(), index).ok_or(FontError)?;
         if font.num_glyphs() == 0 {
             return Err(FontError);
         }
         let em = f32::from(font.units_per_em().max(1));
         let read = table.map(|t| Table(t.as_bytes(), em).read());
+        let small = small.map(|t| Table(t.as_bytes(), em).small_forms());
         let mut out = MathFont {
             scaler: ScalerFont::force_unhinted(font.clone(), None),
             font,
@@ -179,6 +183,7 @@ impl MathFont {
             kerns: HashMap::new(),
             vertical: HashMap::new(),
             horizontal: HashMap::new(),
+            small: small.unwrap_or_default(),
             metrics: Mutex::default(),
         };
         if let Some(Some(read)) = read {
@@ -196,6 +201,12 @@ impl MathFont {
 
     pub fn glyph(&self, c: char) -> Option<u32> {
         self.font.charmap().map_unicode(c).map(|g| g.to_u32())
+    }
+
+    /// The form of a glyph for scripts (0) or for scripts of scripts (1),
+    /// which is a little wider and stronger.
+    pub fn small(&self, glyph: u32, depth: usize) -> u32 {
+        self.small.get(&glyph).map_or(glyph, |g| g[depth.min(1)])
     }
 
     pub fn metrics(&self, glyph: u32) -> Metrics {
@@ -396,6 +407,82 @@ impl<'a> Table<'a> {
             vertical: forms(2, false),
             horizontal: forms(4, true),
         })
+    }
+
+    /// The feature `ssty` of a table GSUB.
+    fn small_forms(&self) -> HashMap<u32, [u32; 2]> {
+        let mut out = HashMap::new();
+        let (Some(features), Some(lookups)) = (self.follow(6), self.follow(8)) else {
+            return out;
+        };
+        let mut wanted: Vec<u16> = Vec::new();
+        for i in 0..usize::from(features.u16(0)).min(features.0.len() / 6) {
+            let at = 2 + 6 * i;
+            if features.0.get(at..at + 4) != Some(b"ssty") {
+                continue;
+            }
+            if let Some(feature) = features.follow(at + 4) {
+                let count = usize::from(feature.u16(2)).min(feature.0.len() / 2);
+                wanted.extend((0..count).map(|j| feature.u16(4 + 2 * j)));
+            }
+        }
+        wanted.sort_unstable();
+        wanted.dedup();
+        for index in wanted {
+            let Some(lookup) = lookups.follow(2 + 2 * usize::from(index)) else {
+                continue;
+            };
+            if index >= lookups.u16(0) {
+                continue;
+            }
+            // Far more parts than any font has.
+            for i in 0..usize::from(lookup.u16(4)).min(100) {
+                if let Some(part) = lookup.follow(6 + 2 * i) {
+                    part.small_part(lookup.u16(0), &mut out);
+                }
+            }
+        }
+        out
+    }
+
+    fn small_part(&self, kind: u16, out: &mut HashMap<u32, [u32; 2]>) {
+        if kind == 7 {
+            // Leads to a part that is further away.
+            let at = (usize::from(self.u16(4)) << 16) | usize::from(self.u16(6));
+            if let Some(rest) = self.0.get(at..)
+                && self.u16(2) != 7
+            {
+                Table(rest, self.1).small_part(self.u16(2), out);
+            }
+            return;
+        }
+        let Some(glyphs) = self.follow(2).map(|t| t.coverage()) else {
+            return;
+        };
+        for (i, glyph) in glyphs.into_iter().enumerate() {
+            let is_in = i < usize::from(self.u16(4));
+            let forms = match (kind, self.u16(0)) {
+                (1, 1) => {
+                    let g = u32::from((glyph as u16).wrapping_add(self.u16(4)));
+                    [g, g]
+                }
+                (1, 2) if is_in => [u32::from(self.u16(6 + 2 * i)); 2],
+                (3, 1) if is_in => {
+                    let Some(set) = self.follow(6 + 2 * i) else {
+                        continue;
+                    };
+                    match set.u16(0) {
+                        0 => continue,
+                        1 => [u32::from(set.u16(2)); 2],
+                        _ => [u32::from(set.u16(2)), u32::from(set.u16(4))],
+                    }
+                }
+                _ => continue,
+            };
+            if !forms.contains(&0) {
+                out.insert(glyph, forms);
+            }
+        }
     }
 
     /// The glyphs of a coverage table in the order of their places.

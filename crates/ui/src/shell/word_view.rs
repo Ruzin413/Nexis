@@ -2,7 +2,7 @@
 
 use super::Shell;
 use super::ribbon::{Button, Choices, Entry, Group};
-use crate::actions::{PageFit, ViewCommand as V, WordCommand as C, WordState};
+use crate::actions::{HomeCommand, PageFit, ViewCommand as V, WordCommand as C, WordState};
 
 const ZOOMS: [u16; 9] = [50, 75, 90, 100, 125, 150, 200, 300, 500];
 
@@ -29,6 +29,28 @@ fn show(s: WordState) -> Group {
             .on(s.navigation)
             .help("The headings beside the page. A click goes to one, and dragging one moves its whole chapter.")
             .does(C::View(V::Navigation)),
+    )
+    .item(
+        Button::new("ruler", "ruler", "Ruler")
+            .letters("R")
+            .on(s.ruler)
+            .help("Drag margins, indents and tab stops above the page. A click on it sets a tab stop.")
+            .does(C::View(V::Ruler)),
+    )
+    .item(
+        Button::new("gridlines", "gridlines", "Gridlines")
+            .letters("G")
+            .on(s.grid)
+            .help("Lines half a centimeter apart, to put pictures and shapes at. They are not printed.")
+            .does(C::View(V::Grid)),
+    )
+    .item(
+        Button::new("symbols-shown", "pilcrow", "Marks")
+            .letters("M")
+            .keys("Ctrl+Shift+8")
+            .on(s.home.symbols)
+            .help("Spaces, tabs, breaks and the ends of paragraphs. They are not printed.")
+            .does(C::Home(HomeCommand::Symbols)),
     )
 }
 

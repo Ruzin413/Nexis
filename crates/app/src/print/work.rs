@@ -156,7 +156,7 @@ fn print(
     watch: &Watch,
 ) -> Result<(), String> {
     let first = sides.first().ok_or("There is nothing to print.")?;
-    let run = || -> Result<(), ed_print::Error> {
+    let mut run = || -> Result<(), ed_print::Error> {
         let mut job = ed_print::Job::start(settings, &first.sheet)?;
         for _ in 0..times.max(1) {
             for side in sides {

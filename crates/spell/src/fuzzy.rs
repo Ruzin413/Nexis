@@ -30,6 +30,10 @@ struct Search<'a, C> {
     typed: &'a [u8],
     costs: &'a C,
     limit: u8,
+    /// For each typed letter, what it costs that the word has another one.
+    replaced: Vec<[u8; 128]>,
+    /// For each typed letter, what it costs when it is one too many.
+    extra: Row,
     rows: Vec<Row>,
     word: Vec<u8>,
     found: Vec<Match>,
@@ -42,15 +46,29 @@ pub fn search<C: Costs>(dawg: &Dawg, typed: &[u8], costs: &C, limit: u8) -> Vec<
     }
     let mut first = [u8::MAX; WIDTH];
     first[0] = 0;
+    let mut extra = [0; WIDTH];
     for j in 1..=typed.len() {
         let before = if j > 1 { typed[j - 2] } else { 0 };
-        first[j] = first[j - 1].saturating_add(costs.extra(before, typed[j - 1]));
+        extra[j] = costs.extra(before, typed[j - 1]);
+        first[j] = first[j - 1].saturating_add(extra[j]);
     }
+    let replaced = |&typed: &u8| {
+        let cost = |label: u8| {
+            if label == typed {
+                0
+            } else {
+                costs.replaced(typed, label)
+            }
+        };
+        std::array::from_fn(|label| cost(label as u8))
+    };
     let mut search = Search {
         dawg,
         typed,
         costs,
         limit,
+        replaced: typed.iter().map(replaced).collect(),
+        extra,
         rows: vec![first],
         word: Vec::with_capacity(LONGEST),
         found: Vec::new(),
@@ -100,18 +118,11 @@ impl<C: Costs> Search<'_, C> {
         row[0] = above[0].saturating_add(missing);
         let mut least = row[0];
         for j in 1..=self.typed.len() {
-            let typed = self.typed[j - 1];
-            let typed_before = if j > 1 { self.typed[j - 2] } else { 0 };
-            let replaced = if typed == label {
-                0
-            } else {
-                self.costs.replaced(typed, label)
-            };
-            let mut cost = above[j - 1].saturating_add(replaced);
+            let mut cost = above[j - 1].saturating_add(self.replaced[j - 1][label as usize]);
             cost = cost.min(above[j].saturating_add(missing));
-            cost = cost.min(row[j - 1].saturating_add(self.costs.extra(typed_before, typed)));
-            if depth > 0 && j > 1 && typed == before && typed_before == label && typed != label {
-                let swapped = self.costs.swapped(typed_before, typed);
+            cost = cost.min(row[j - 1].saturating_add(self.extra[j]));
+            if depth > 0 && j > 1 && self.typed[j - 1] == before && self.typed[j - 2] == label {
+                let swapped = self.costs.swapped(label, before);
                 cost = cost.min(done[depth - 1][j - 2].saturating_add(swapped));
             }
             row[j] = cost;

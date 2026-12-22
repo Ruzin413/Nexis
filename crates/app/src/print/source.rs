@@ -101,7 +101,7 @@ enum Inner {
     },
     Slides {
         pres: Box<Presentation>,
-        renderer: Renderer<TextShaper>,
+        renderer: Box<Renderer<TextShaper>>,
         ids: Vec<SlideId>,
     },
     Sheets {
@@ -181,7 +181,7 @@ impl Pages {
             Source::Slides(pres) => {
                 let shown = |id: &&SlideId| pres.slide(**id).is_some_and(|s| !s.hidden);
                 let ids: Vec<SlideId> = pres.slide_ids().iter().filter(shown).copied().collect();
-                let mut renderer = Renderer::new(shaper()?);
+                let mut renderer = Box::new(Renderer::new(shaper()?));
                 let first = ids.first().and_then(|id| renderer.scene(&pres, *id));
                 let size = first.map_or((720.0, 540.0), |s| (s.width * POINTS, s.height * POINTS));
                 sizes = vec![size; ids.len()];

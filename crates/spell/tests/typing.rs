@@ -27,11 +27,20 @@ fn slips_and_capitals() {
         ("PCs and IDs and CDs ", "PCs and IDs and CDs "),
         ("tHE end ", "The end "),
         ("it works! really? yes. ok ", "It works! Really? Yes. Ok "),
-        ("See Dr. smith at approx. five, e.g. today ", "See Dr. smith at approx. five, e.g. today "),
+        (
+            "See Dr. smith at approx. five, e.g. today ",
+            "See Dr. smith at approx. five, e.g. today ",
+        ),
         ("Wait... then ", "Wait… then "),
-        ("On monday in january i went ", "On Monday in January I went "),
+        (
+            "On monday in january i went ",
+            "On Monday in January I went ",
+        ),
         ("It may march on ", "It may march on "),
-        ("He lives in kathmandu, nepal. ", "He lives in Kathmandu, Nepal. "),
+        (
+            "He lives in kathmandu, nepal. ",
+            "He lives in Kathmandu, Nepal. ",
+        ),
         ("I dont know ", "I don't know "),
         ("An iPhone and eBay ", "An iPhone and eBay "),
         ("The host nexis.com is up ", "The host nexis.com is up "),
@@ -48,7 +57,7 @@ fn signs() {
         ("It's 'fine' ", "It’s ‘fine’ "),
         ("(\"a\") ", "(“a”) "),
         ("A 6\" nail, 5'10\" tall ", "A 6\" nail, 5'10\" tall "),
-        ("“in 1999\" ", "“in 1999” "),
+        ("Born “in 1999\" ", "Born “in 1999” "),
         ("Yes--no matter ", "Yes—no matter "),
         ("Yes - no matter ", "Yes – no matter "),
         ("5 - 3 is 2 ", "5 - 3 is 2 "),
@@ -68,11 +77,25 @@ fn signs() {
 fn ordinals_are_raised() {
     let rules = AutoCorrect::new();
     let raised = |text: &str| {
-        let found = rules.correct(text, ' ', RunLanguage::Auto).filter(|f| f.rule == Rule::Ordinals);
+        let found = rules
+            .correct(text, ' ', RunLanguage::Auto)
+            .filter(|f| f.rule == Rule::Ordinals);
         found.map(|f| f.text[f.superscript.unwrap()].to_owned())
     };
-    for text in ["The 1st", "The 2nd", "The 3rd", "The 4th", "The 11th", "The 112th", "The 21st"] {
-        assert_eq!(raised(text).as_deref(), Some(&text[text.len() - 2..]), "{text}");
+    for text in [
+        "The 1st",
+        "The 2nd",
+        "The 3rd",
+        "The 4th",
+        "The 11th",
+        "The 112th",
+        "The 21st",
+    ] {
+        assert_eq!(
+            raised(text).as_deref(),
+            Some(&text[text.len() - 2..]),
+            "{text}"
+        );
     }
     for text in ["The 11st", "The 2th", "The 1ST", "The st", "The 5"] {
         assert_eq!(raised(text), None, "{text}");
@@ -103,7 +126,10 @@ fn the_user_decides() {
     let mut rules = AutoCorrect::new();
     rules.add_pair("omw", "on my way");
     rules.add_pair("(y)", "👍");
-    assert_eq!(type_with(&rules, "omw home, OMW (y) "), "On my way home, ON MY WAY 👍 ");
+    assert_eq!(
+        type_with(&rules, "omw home, OMW (y) "),
+        "On my way home, ON MY WAY 👍 "
+    );
     rules.never("teh");
     assert_eq!(type_with(&rules, "A teh b "), "A teh b ");
     rules.remove_never("teh");

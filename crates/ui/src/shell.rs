@@ -1228,19 +1228,6 @@ impl Shell {
         }
         let mut home = vec![self.clipboard_group()];
         match self.kind {
-            Kind::Word => home.extend([
-                Group::old("font-group", "Font", "type", |s, cx| s.word_font_group(cx))
-                    .last_to_fold(),
-                Group::old("paragraph", "Paragraph", "align-left", |s, cx| {
-                    s.word_paragraph_group(cx)
-                }),
-                Group::old("styles", "Styles", "pen-line", |s, cx| {
-                    s.word_styles_group(cx)
-                }),
-                Group::old("editing", "Editing", "search", |s, cx| {
-                    s.word_editing_group(cx)
-                }),
-            ]),
             Kind::Presentation => home.extend([
                 self.slide_page_group(),
                 Group::old("font-group", "Font", "type", |s, cx| s.word_font_group(cx))
@@ -1257,7 +1244,7 @@ impl Shell {
                 }),
                 self.show_group(),
             ]),
-            Kind::Excel | Kind::Pdf => return None,
+            Kind::Word | Kind::Excel | Kind::Pdf => return None,
         }
         Some(home)
     }
@@ -1593,6 +1580,11 @@ impl Render for Shell {
             .on_action(
                 cx.listener(|_, _: &SaveAs, _, cx| cx.emit(ShellEvent::File(FileCommand::SaveAs))),
             )
+            .on_action(cx.listener(|this, _: &crate::actions::Print, window, cx| {
+                if !this.is_home() && !this.shows_print() {
+                    this.show_print(window, cx);
+                }
+            }))
             .on_action(cx.listener(|this, _: &OtherPane, window, cx| this.other_pane(window, cx)))
             .on_action(cx.listener(|this, _: &OpenSettings, window, cx| {
                 this.open_settings(Section::General, window, cx)

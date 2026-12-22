@@ -125,5 +125,83 @@ fn dump() {
         }
         out += &format!("b {} {} {}\n", l.width, l.ascent, l.descent);
     }
-    std::fs::write(path + ".out", out).unwrap();
+    std::fs::write(path.clone() + ".out", out).unwrap();
+    // The markup of all, to be opened in Word.
+    let look = r#"<w:rPr><w:rFonts w:ascii="Cambria Math" w:hAnsi="Cambria Math"/></w:rPr>"#;
+    let structures = STRUCTURES.iter().flat_map(|g| g.items);
+    let ready = EQUATIONS.iter().chain(structures).map(|r| r.linear);
+    let markup: Vec<String> = text
+        .lines()
+        .chain(ready)
+        .map(|linear| write(&from_linear(linear), look))
+        .collect();
+    std::fs::write(path + ".omml", markup.join("\n")).unwrap();
+}
+
+/// `data/places.txt` has the glyphs of equations in a PDF that Word made:
+/// letter, place from the left, place from the first baseline, size.
+#[test]
+fn glyphs_stand_where_word_has_them() {
+    let Some(font) = cambria() else {
+        return;
+    };
+    for line in include_str!("data/places.txt").lines() {
+        let (linear, places) = line.split_once('\t').unwrap();
+        let l = laid(&font, &from_linear(linear), true);
+        let ours: Vec<[f32; 3]> = l
+            .runs
+            .iter()
+            .flat_map(|r| {
+                let at = |g: &ed_render::Glyph| [r.origin.x + g.x, r.origin.y, r.size];
+                r.glyphs.iter().map(at)
+            })
+            .collect();
+        let word: Vec<(&str, [f32; 3])> = places
+            .split(' ')
+            .map(|p| {
+                let mut parts = p.split(':');
+                let letter = parts.next().unwrap();
+                (
+                    letter,
+                    [(); 3].map(|_| parts.next().unwrap().parse().unwrap()),
+                )
+            })
+            .collect();
+        assert_eq!(ours.len(), word.len(), "{linear}");
+        let left = ours.iter().map(|g| g[0]).fold(f32::MAX, f32::min);
+        // Word's first glyph is one on the baseline or, before a fraction, not:
+        // the shift that suits it is one of ours.
+        let far = |up: f32| {
+            let miss = word.iter().map(|(letter, w)| {
+                let d = ours.iter().map(|g| {
+                    let size = if (g[2] - w[2]).abs() > 0.1 { 9.0 } else { 0.0 };
+                    (g[0] - left - w[0]).abs() + (g[1] - up - w[1]).abs() + size
+                });
+                (d.fold(f32::MAX, f32::min), *letter)
+            });
+            miss.max_by(|a, b| a.0.total_cmp(&b.0)).unwrap()
+        };
+        let best = ours.iter().map(|g| far(g[1]));
+        let (miss, letter) = best.min_by(|a, b| a.0.total_cmp(&b.0)).unwrap();
+        // A root and a bracket stand up to 0.6 higher.
+        assert!(miss < 0.7, "{linear}: {letter} is {miss} off");
+    }
+}
+
+#[test]
+fn signs_after_a_mark_stand_below_each_other() {
+    let Some(font) = cambria() else {
+        return;
+    };
+    let l = laid(&font, &from_linear("█(a&=b+c@&=d)"), true);
+    let equal = font.glyph('=').unwrap();
+    let at: Vec<f32> = l
+        .runs
+        .iter()
+        .flat_map(|r| r.glyphs.iter().map(|g| (g.id, r.origin.x + g.x)))
+        .filter(|g| g.0 == equal)
+        .map(|g| g.1)
+        .collect();
+    assert_eq!(at.len(), 2);
+    assert!((at[0] - at[1]).abs() < 0.01, "{at:?}");
 }

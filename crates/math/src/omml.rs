@@ -292,6 +292,11 @@ fn is_math(e: &Element) -> bool {
     e.tag.starts_with("m:") || e.children.iter().any(|c| NAMES.contains(&c.name))
 }
 
+/// Whether XML cannot have it.
+fn is_forbidden(c: char) -> bool {
+    matches!(c, '\0'..='\u{8}' | '\u{B}' | '\u{C}' | '\u{E}'..='\u{1F}' | '\u{FFFE}' | '\u{FFFF}')
+}
+
 fn escaped(out: &mut String, text: &str) {
     for c in text.chars() {
         match c {
@@ -299,8 +304,9 @@ fn escaped(out: &mut String, text: &str) {
             '<' => out.push_str("&lt;"),
             '>' => out.push_str("&gt;"),
             '"' => out.push_str("&quot;"),
-            // Not allowed in XML.
-            '\0'..='\u{8}' | '\u{B}' | '\u{C}' | '\u{E}'..='\u{1F}' | '\u{FFFE}' | '\u{FFFF}' => {}
+            // It would be read as an end of line.
+            '\r' => out.push_str("&#13;"),
+            c if is_forbidden(c) => {}
             c => out.push(c),
         }
     }
@@ -341,6 +347,9 @@ fn write_node(out: &mut String, n: &Node, other: &str) {
     };
     match &n.kind {
         Kind::Text(t) => {
+            if t.text.chars().all(is_forbidden) {
+                return;
+            }
             out.push_str("<m:r>");
             let look = t.look;
             if look != Look::default() {
