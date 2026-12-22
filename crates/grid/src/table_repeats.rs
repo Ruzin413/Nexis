@@ -22,7 +22,7 @@ pub struct Alike {
 }
 
 /// Two hashes of a row: that both are the same by chance does not happen.
-fn mark(book: &Book, sheet: usize, row: u32, alike: &Alike) -> Option<[u64; 2]> {
+pub(crate) fn mark(book: &Book, sheet: usize, row: u32, alike: &Alike) -> Option<[u64; 2]> {
     let mut hashers = [DefaultHasher::new(), DefaultHasher::new()];
     1u8.hash(&mut hashers[1]);
     let mut any = false;
@@ -388,7 +388,8 @@ mod tests {
     #[test]
     fn hidden_and_empty_rows_stay() {
         let (mut b, r) = book("a\n\na\n\na\nb\n");
-        b.set_hidden(0, crate::nav::Axis::Rows, 2, 2, true).unwrap();
+        b.set_hidden(0, ed_model::sheet_ops::Axis::Rows, 2, 2, true)
+            .unwrap();
         assert_eq!(b.repeats(0, r, &all(&[0])), [4]);
         b.remove_rows_of(0, r, &[4]).unwrap();
         assert_eq!(texts(&b, r), ["a", "", "a", "", "b", ""]);

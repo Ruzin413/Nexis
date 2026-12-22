@@ -13,6 +13,7 @@ use quick_xml::reader::Reader;
 
 use crate::Error;
 use crate::arrays::{self, Dynamic};
+use crate::cell_links::RawLink;
 use crate::formulas::{self, SheetFormulas};
 use crate::links::Links;
 use crate::parts::{self, Parts, RowDefault, RowPlan, RowShape};
@@ -294,6 +295,7 @@ pub(crate) fn scan(
                         let defaults = RowShape {
                             height: layout.row_default.height,
                             hidden: layout.row_default.hidden,
+                            ..RowShape::default()
                         };
                         // Plain rows matter only among special unlisted ones.
                         if info.shape != RowShape::default() || defaults != RowShape::default() {
@@ -410,6 +412,8 @@ pub(crate) fn scan(
         return Err(xml_error(part, "the sheet ends inside its data"));
     }
     parts::read(text, &mut layout, ctx)?;
+    listed.sort_by_key(|r| r.0);
+    crate::outline::rows(&listed, &mut layout.parts.outline.rows);
     let (heights, hidden) = parts::rows(listed, layout.row_default);
     layout.parts.heights = heights;
     layout.parts.hidden_rows = hidden;
@@ -427,6 +431,7 @@ fn read_row(
     let mut r = last_row.map_or(0, |r| r + 1);
     let (mut style, mut height) = (None, None);
     let (mut custom_style, mut custom_height, mut hidden) = (false, false, false);
+    let (mut level, mut folded) = (0, false);
     for a in e.attributes() {
         let a = a.map_err(|e| xml_error(part, e))?;
         let name = a.key.local_name();
@@ -439,6 +444,8 @@ fn read_row(
             "ht" => height = parts::height(v),
             "customHeight" => custom_height = parts::is_true(Some(v)),
             "hidden" => hidden = parts::is_true(Some(v)),
+            "outlineLevel" => level = crate::outline::level(Some(v)),
+            "collapsed" => folded = parts::is_true(Some(v)),
             _ => {}
         }
     }
@@ -454,6 +461,8 @@ fn read_row(
         shape: RowShape {
             height: height.filter(|_| custom_height),
             hidden,
+            level,
+            folded,
         },
         span: tag.clone(),
         tag,
@@ -560,6 +569,10 @@ fn read_col(attrs: &[(String, String)], ctx: &Context<'_>, layout: &mut Layout) 
     if hidden {
         layout.parts.hidden_cols.set(min - 1, max - 1, Some(()));
     }
+    let level = crate::outline::level(xml::get(attrs, "outlineLevel"));
+    let folded = parts::is_true(xml::get(attrs, "collapsed"));
+    let cols = &mut layout.parts.outline.cols;
+    crate::outline::add(cols, min - 1, max - 1, level, folded);
     if let Some(w) = xml::get(attrs, "width")
         .and_then(|w| w.trim().parse::<f64>().ok())
         .filter(|w| custom || *w != default)
@@ -728,7 +741,11 @@ pub(crate) fn iso_to_serial(s: &str, date1904: bool) -> Option<f64> {
 }
 
 /// Reads a worksheet into a model sheet.
-pub(crate) fn read(text: &str, ctx: &Context<'_>, name: String) -> Result<Sheet, Error> {
+pub(crate) fn read(
+    text: &str,
+    ctx: &Context<'_>,
+    name: String,
+) -> Result<(Sheet, Vec<RawLink>), Error> {
     let mut cells = BTreeMap::new();
     let mut row_styles = BTreeMap::new();
     let layout = scan(
@@ -754,6 +771,7 @@ pub(crate) fn read(text: &str, ctx: &Context<'_>, name: String) -> Result<Sheet,
         row_heights: layout.parts.heights,
         hidden_rows: layout.parts.hidden_rows,
         hidden_cols: layout.parts.hidden_cols,
+        outline: layout.parts.outline,
         merges: layout.parts.merges,
         frozen: layout.parts.frozen,
         filter: layout.parts.filter,
@@ -762,10 +780,12 @@ pub(crate) fn read(text: &str, ctx: &Context<'_>, name: String) -> Result<Sheet,
         tab: layout.parts.tab,
         rules,
         validations,
+        sparks: layout.parts.sparks,
+        protection: layout.parts.protection,
         ..Sheet::default()
     };
     arrays::absorb(&mut sheet);
-    Ok(sheet)
+    Ok((sheet, layout.parts.links))
 }
 
 /// What a patch did.
@@ -824,11 +844,15 @@ pub(crate) fn patch(
         }
     }
     let old = &layout.parts;
-    let shapes_changed = old.heights != model.row_heights || old.hidden_rows != model.hidden_rows;
+    let (was, now) = (&old.outline, &model.outline);
+    let shapes_changed = old.heights != model.row_heights
+        || old.hidden_rows != model.hidden_rows
+        || (&was.rows.levels, &was.rows.folded) != (&now.rows.levels, &now.rows.folded);
     let rows_changed = row_formats != model.row_styles || shapes_changed;
     let cols_changed = layout.widths != model.col_widths
         || layout.col_styles != model.col_styles
-        || old.hidden_cols != model.hidden_cols;
+        || old.hidden_cols != model.hidden_cols
+        || (&was.cols.levels, &was.cols.folded) != (&now.cols.levels, &now.cols.folded);
     let mut edits: Vec<(Range<usize>, String)> = Vec::new();
     parts::patch(
         text, &layout, model, part, links, formulas, styles, &mut edits,
@@ -844,8 +868,9 @@ pub(crate) fn patch(
         },
     };
     let new_default = plan.default != layout.row_default;
-    if new_default {
-        plan.put_format_pr(text, &layout, part, &mut edits)?;
+    let depth = (now.rows.depth(), now.cols.depth());
+    if new_default || depth != (was.rows.depth(), was.cols.depth()) {
+        plan.put_format_pr(text, &layout, depth, part, &mut edits)?;
     }
 
     if cells_changed || rows_changed {
@@ -909,6 +934,8 @@ pub(crate) fn patch(
             let shape = RowShape {
                 height: model.row_heights.get(r),
                 hidden: model.hidden_rows.contains(r),
+                level: now.rows.level(r),
+                folded: now.rows.folded.contains(r),
             };
             let old_shape = tags.map(|t| t[0].shape);
             let unchanged = single
@@ -925,6 +952,10 @@ pub(crate) fn patch(
                 continue;
             }
             let mut changes = vec![("spans", None)];
+            let groups = crate::outline::attrs(shape.level, shape.folded);
+            if old_shape.is_none_or(|o| (o.level, o.folded) != (shape.level, shape.folded)) {
+                changes.extend(groups.iter().map(|(k, v)| (*k, v.as_deref())));
+            }
             let points;
             if shape != old_shape.unwrap_or_default() || new_default || tags.is_none() {
                 changes.push(("hidden", shape.hidden.then_some("1")));
@@ -1239,6 +1270,13 @@ fn cols_xml(layout: &Layout, model: &Sheet, styles: &mut StyleWriter<'_>) -> Res
     for r in model.hidden_cols.runs() {
         keys.extend(r.first..=r.last);
     }
+    let (was, now) = (&layout.parts.outline.cols, &model.outline.cols);
+    for r in now.levels.runs() {
+        keys.extend(r.first..=r.last);
+    }
+    for r in now.folded.runs() {
+        keys.extend(r.first..=r.last);
+    }
     let mut list: Vec<(u32, State)> = Vec::new();
     for c in keys {
         let (mut other, _) = columns.remove(&c).unwrap_or_default();
@@ -1254,6 +1292,13 @@ fn cols_xml(layout: &Layout, model: &Sheet, styles: &mut StyleWriter<'_>) -> Res
             other.retain(|(k, _)| k != "hidden");
             if hidden {
                 other.push(("hidden".into(), "1".into()));
+            }
+        }
+        let group = (now.level(c), now.folded.contains(c));
+        if group != (was.level(c), was.folded.contains(c)) {
+            for (name, value) in crate::outline::attrs(group.0, group.1) {
+                other.retain(|(k, _)| k != name);
+                other.extend(value.map(|v| (name.to_owned(), v)));
             }
         }
         let format = model.col_styles.get(&c).copied();

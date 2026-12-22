@@ -27,7 +27,7 @@ pub(super) fn pieces(e: &mut Ed) -> Vec<Piece> {
     for (p, page) in e.page_list().iter().enumerate() {
         for item in e.print_page(page).items {
             if let Item::Glyphs { origin, glyphs, .. } = item {
-                let text = glyphs.iter().filter_map(|g| char::from_u32(g.id.into()));
+                let text = glyphs.iter().filter_map(|g| char::from_u32(g.id));
                 let text: String = text.collect();
                 out.push((p, origin.x.round() as i32, origin.y.round() as i32, text));
             }
@@ -297,7 +297,7 @@ fn scrolling_through_columns_shows_everything() {
         let mut now = Vec::new();
         for item in &list.items {
             if let Item::Glyphs { glyphs, origin, .. } = item {
-                let text = glyphs.iter().filter_map(|g| char::from_u32(g.id.into()));
+                let text = glyphs.iter().filter_map(|g| char::from_u32(g.id));
                 let text: String = text.collect();
                 assert!(origin.x < 794.0);
                 now.push(text);

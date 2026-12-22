@@ -51,6 +51,8 @@ fn sample(ids: &[ShapeId]) -> Vec<Animation> {
     use AnimationKind as K;
     use AnimationStart as S;
     let make = |shape: usize, effect, kind, start, duration, delay| Animation {
+        repeat: 1000,
+        back: false,
         shape: ids[shape],
         effect,
         kind,

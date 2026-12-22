@@ -127,6 +127,11 @@ impl Reader {
                 _ => {}
             }
         }
+        // A 3-D plot without a depth axis names a third one, "0", anyway.
+        let known = |id: &String| out.axes.iter().any(|a| a.id == *id);
+        for p in &mut out.plots {
+            p.axes.retain(known);
+        }
     }
 
     fn plot(&mut self, n: &Node) -> Plot {

@@ -5,18 +5,27 @@ use std::sync::Arc;
 
 mod drawing;
 pub mod header;
+mod links;
 pub(crate) mod looks;
 mod names;
+mod outline;
 mod page_setup;
 mod parts;
 mod pivots;
+mod protection;
 mod rules;
+mod sparks;
 mod tab;
 mod tables;
 
-pub use drawing::{Anchor, ChartPart, Corner, DrawingKind, EMU_PER_POINT, SheetDrawing};
+pub use drawing::{
+    Anchor, ChartPart, Corner, DrawingKind, DrawingLink, EMU_PER_POINT, LinkedTo, ShapePart,
+    SheetDrawing,
+};
+pub use links::{CellLink, MAX_LINK, MAX_LINK_TIP};
 pub use looks::{TableLook, TableLooks, Theme, apply_tint, style_names};
 pub use names::{DefinedName, Spill, name_problem};
+pub use outline::{LineGroup, MAX_LEVEL, Outline, OutlineAxis};
 pub use page_setup::{
     Fit, HeaderFooter, HeaderPicture, HeaderTexts, MAX_BREAKS, MAX_HEADER, MAX_MARGIN,
     MAX_PRINT_SCALE, MAX_ZOOM, MIN_PRINT_SCALE, MIN_ZOOM, Margins, PRINT_AREA, PRINT_TITLES,
@@ -30,11 +39,16 @@ pub use pivots::{
     CacheColumn, LineKind, Pivot, PivotAxis, PivotCache, PivotField, PivotForm, PivotGroup,
     PivotLayout, PivotLine, PivotSort, PivotValue, ShowAs, Summary,
 };
+pub use protection::{BookProtection, EditRange, Password, Permission, SheetProtection};
 pub use rules::{
-    Allowed, Bounds, Comment, Look, Message, Relation, Rule, RuleKind, Severity, Stop, TextTest,
+    Allowed, Bounds, Comment, Look, Message, Relation, Rule, RuleKind, Severity, Stop, TextTest, Thread,
     Validation, cut_ranges, origin,
 };
 
+pub use sparks::{
+    MAX_SPARK_WEIGHT, Spark, SparkBlanks, SparkColors, SparkEnd, SparkGroup, SparkKind, SparkMarks,
+    sparks_fit,
+};
 pub use tab::{SheetState, SheetTab};
 pub(crate) use tables::free_name;
 pub use tables::{DEFAULT_TABLE_STYLE, Table, TableColumn, Total, escaped, same_name};
@@ -94,6 +108,10 @@ pub struct Style {
     /// Breaks text into lines that fit the cell.
     pub wrap: bool,
     pub borders: Borders,
+    /// Can be changed while the sheet is protected.
+    pub unlocked: bool,
+    /// Its formula is not shown while the sheet is protected.
+    pub formula_hidden: bool,
 }
 
 /// The font of a workbook whose style 0 names none.
@@ -182,9 +200,14 @@ pub struct Sheet {
     /// Apart from each other.
     pub tables: Vec<Table>,
     pub pivots: Vec<Pivot>,
+    /// Groups of rows and columns.
+    pub outline: Outline,
     pub page: PageSetup,
     pub screen: Screen,
     pub tab: SheetTab,
+    pub links: Vec<CellLink>,
+    pub sparks: Vec<SparkGroup>,
+    pub protection: SheetProtection,
 }
 
 impl Sheet {
@@ -202,9 +225,13 @@ impl Sheet {
             PartKind::Drawings => SheetPart::Drawings(self.drawings.clone()),
             PartKind::Tables => SheetPart::Tables(self.tables.clone()),
             PartKind::Pivots => SheetPart::Pivots(self.pivots.clone()),
+            PartKind::Outline => SheetPart::Outline(Box::new(self.outline.clone())),
             PartKind::PageSetup => SheetPart::PageSetup(Box::new(self.page.clone())),
             PartKind::Screen => SheetPart::Screen(self.screen.clone()),
             PartKind::Tab => SheetPart::Tab(self.tab),
+            PartKind::Links => SheetPart::Links(self.links.clone()),
+            PartKind::Sparks => SheetPart::Sparks(self.sparks.clone()),
+            PartKind::Protection => SheetPart::Protection(Box::new(self.protection.clone())),
         }
     }
 
@@ -224,9 +251,15 @@ impl Sheet {
             SheetPart::Drawings(v) => SheetPart::Drawings(replace(&mut self.drawings, v)),
             SheetPart::Tables(v) => SheetPart::Tables(replace(&mut self.tables, v)),
             SheetPart::Pivots(v) => SheetPart::Pivots(replace(&mut self.pivots, v)),
+            SheetPart::Outline(v) => SheetPart::Outline(Box::new(replace(&mut self.outline, *v))),
             SheetPart::PageSetup(v) => SheetPart::PageSetup(Box::new(replace(&mut self.page, *v))),
             SheetPart::Screen(v) => SheetPart::Screen(replace(&mut self.screen, v)),
             SheetPart::Tab(v) => SheetPart::Tab(replace(&mut self.tab, v)),
+            SheetPart::Links(v) => SheetPart::Links(replace(&mut self.links, v)),
+            SheetPart::Sparks(v) => SheetPart::Sparks(replace(&mut self.sparks, v)),
+            SheetPart::Protection(v) => {
+                SheetPart::Protection(Box::new(replace(&mut self.protection, *v)))
+            }
         }
     }
 
@@ -259,4 +292,5 @@ pub struct Workbook {
     pub names: Vec<DefinedName>,
     /// What the styles of tables take their colours from.
     pub theme: Theme,
+    pub protection: BookProtection,
 }

@@ -64,14 +64,21 @@ impl Doc {
         let object = self.check_pos(at)?.text.object_at(at.offset);
         let object = object.ok_or(DocError::NoObject(at))?;
         let mut ops = vec![DocOp::DeleteText { at, len: MARK }];
-        if let Inline::Shape(Shape { text: Some(id), .. }) = object {
-            let blocks = self.children(Container::Box(*id)).unwrap_or_default();
-            ops.extend(blocks.first().map(|first| DocOp::DeleteBlocks {
-                first: *first,
-                count: blocks.len(),
-            }));
+        if let Inline::Shape(s) = object {
+            for id in s.boxes() {
+                ops.extend(self.empty_box(id));
+            }
         }
         Ok(ops)
+    }
+
+    /// Takes the text of a shape out.
+    pub fn empty_box(&self, id: BoxId) -> Option<DocOp> {
+        let blocks = self.children(Container::Box(id))?;
+        Some(DocOp::DeleteBlocks {
+            first: *blocks.first()?,
+            count: blocks.len(),
+        })
     }
 
     /// A copy of the text of a shape in a container of its own, for a shape
@@ -120,8 +127,10 @@ impl Doc {
                     .into_iter()
                     .flat_map(|p| p.text.objects_at());
                 for (at, o) in objects {
-                    if let Inline::Shape(Shape { text: Some(id), .. }) = o {
-                        out.entry(*id).or_insert(Pos::new(b, at));
+                    if let Inline::Shape(s) = o {
+                        for id in s.boxes() {
+                            out.entry(id).or_insert(Pos::new(b, at));
+                        }
                     }
                 }
             }

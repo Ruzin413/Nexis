@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use ed_model::doc::{
     Align, Block, Color, Container, Crop, DocError, FromX, FromY, Image, Inline, Media, Place,
-    Placement, Pos, ShapeFill, ShapeLine, Wrap,
+    Placement, Pos, Shape, ShapeFill, ShapeLine, Wrap,
 };
 use ed_model::doc_ops::DocOp;
 use ed_text::Shaper;
@@ -14,7 +14,7 @@ use ed_text::Shaper;
 use super::DocEditor;
 use super::core::Core;
 use super::objects::extent;
-use super::objects_edit::set_placement;
+use super::objects_edit::{is_line, set_placement};
 use crate::frame::emu as units;
 use crate::picture::{picture_size, picture_type};
 
@@ -235,47 +235,58 @@ impl<S: Shaper> DocEditor<S> {
         self.drop_object("Move")
     }
 
+    /// Changes the selected shape, or every shape in the selected group.
+    pub(super) fn change_shapes(&mut self, label: &'static str, f: impl Fn(&mut Shape)) -> bool {
+        self.change_object(label, |o| {
+            let Inline::Shape(s) = o else {
+                return;
+            };
+            if s.group.is_none() {
+                return f(s);
+            }
+            s.each_part_mut(&mut |o| match o {
+                Inline::Shape(s) if s.group.is_none() => f(s),
+                _ => {}
+            });
+        })
+    }
+
     /// The fill of the selected shape; `None` for none.
     pub fn fill_object(&mut self, color: Option<Color>) -> bool {
-        self.change_object("Shape fill", |o| {
-            if let Inline::Shape(s) = o {
-                s.fill = color.map_or(ShapeFill::None, ShapeFill::Solid);
+        self.change_shapes("Shape fill", |s| {
+            if !is_line(s) {
+                s.fill = color.clone().map_or(ShapeFill::None, ShapeFill::Solid);
             }
         })
     }
 
     /// The outline of the selected shape: a colour, `None` for no outline.
     pub fn outline_object(&mut self, color: Option<Color>) -> bool {
-        self.change_object("Shape outline", |o| {
-            if let Inline::Shape(s) = o {
-                let was = s.line.take();
-                s.line = color.map(|color| ShapeLine {
-                    color,
-                    ..was.unwrap_or(ShapeLine {
-                        width: 12_700,
-                        ..ShapeLine::default()
-                    })
-                });
-            }
+        self.change_shapes("Shape outline", |s| {
+            let was = s.line.take();
+            s.line = color.clone().map(|color| ShapeLine {
+                color,
+                ..was.unwrap_or(ShapeLine {
+                    width: 12_700,
+                    ..ShapeLine::default()
+                })
+            });
         })
     }
 
     /// How thick the outline of the selected shape is.
     pub fn outline_width(&mut self, width: i64) -> bool {
-        self.change_object("Outline weight", |o| {
-            if let Inline::Shape(s) = o {
-                s.line.get_or_insert_default().width = width;
-            }
+        self.change_shapes("Outline weight", |s| {
+            s.line.get_or_insert_default().width = width;
         })
     }
 
     /// Another form for the selected shape, with everything else as it is.
     pub fn reshape_object(&mut self, form: &str) -> bool {
-        self.change_object("Change shape", |o| {
-            if let Inline::Shape(s) = o {
-                s.form = form.to_string();
-                s.origin = None;
-            }
+        self.change_shapes("Change shape", |s| {
+            s.form = form.to_string();
+            s.adjusts.clear();
+            s.custom = None;
         })
     }
 

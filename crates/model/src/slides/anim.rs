@@ -65,7 +65,15 @@ pub struct Animation {
     pub duration: u32,
     /// Milliseconds to wait before it starts.
     pub delay: u32,
+    /// How often it plays, in thousandths; [`FOREVER`] until the slide
+    /// goes on.
+    pub repeat: u32,
+    /// Every time it goes back again.
+    pub back: bool,
 }
+
+/// An [`Animation::repeat`] without an end.
+pub const FOREVER: u32 = u32::MAX;
 
 impl Animation {
     pub fn new(shape: ShapeId, effect: AnimationEffect, kind: AnimationKind) -> Self {
@@ -81,12 +89,26 @@ impl Animation {
             start: AnimationStart::OnClick,
             duration,
             delay: 0,
+            repeat: 1000,
+            back: false,
         }
+    }
+
+    /// Milliseconds it takes with all its repeats. One without an end lets
+    /// the next begin after its first time.
+    pub fn length(&self) -> u32 {
+        let run = u64::from(self.duration) * if self.back { 2 } else { 1 };
+        let times = match self.repeat {
+            FOREVER => 1000,
+            n => u64::from(n),
+        };
+        (run * times / 1000).min(86_400_000) as u32
     }
 
     pub(crate) fn check(&self) -> Result<(), SlideError> {
         // An hour.
-        if self.duration > 3_600_000 || self.delay > 3_600_000 {
+        let endless = self.repeat != FOREVER && self.repeat > 100_000_000;
+        if self.duration > 3_600_000 || self.delay > 3_600_000 || endless {
             return Err(SlideError::BadIndex(self.duration as usize));
         }
         Ok(())
@@ -124,7 +146,7 @@ impl Slide {
                 AnimationStart::AfterPrevious => start = end,
             }
             let from = start.saturating_add(a.delay);
-            let to = from.saturating_add(a.duration);
+            let to = from.saturating_add(a.length());
             end = end.max(to);
             if let Some(step) = steps.last_mut() {
                 step.push(Timed { index, from, to });

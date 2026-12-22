@@ -8,7 +8,7 @@
 use ed_shapes::{Adjust, Dash};
 
 use super::*;
-use crate::slides::{Gradient, LineEnds, Shadow};
+use crate::slides::{CustomForm, Gradient, LineEnds, Shadow, Warp};
 
 /// The text in a shape.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -17,7 +17,7 @@ pub struct BoxId(pub u32);
 /// The content type of a chart part, as [`Media::content_type`].
 pub const CHART_TYPE: &str = "application/vnd.openxmlformats-officedocument.drawingml.chart+xml";
 
-/// [`Shape::form`] of a shape with an outline of its own.
+/// [`Shape::form`] of a shape with an outline of its own, [`Shape::custom`].
 pub const CUSTOM_FORM: &str = "custom";
 
 /// How much of a picture is cut off at each side, in 1/1000 percent of its
@@ -210,8 +210,9 @@ impl Default for ShapeLine {
 pub struct Shape {
     /// DrawingML's name of the form: `rect`, `roundRect`, `ellipse`,
     /// `line`, `rightArrow` and so on. [`CUSTOM_FORM`] for an outline of its
-    /// own, which stays in the file.
+    /// own.
     pub form: String,
+    pub custom: Option<CustomForm>,
     /// Where its yellow handles are; those not stated are the form's own.
     pub adjusts: Vec<Adjust>,
     pub width: Emu,
@@ -235,6 +236,8 @@ pub struct Shape {
     pub insets: [Emu; 4],
     /// Where the text is in a shape that is higher: start, center or end.
     pub text_place: Place,
+    /// The text is stretched and bent into this form.
+    pub warp: Option<Warp>,
     pub shadow: Option<Shadow>,
     /// What it is called in the list of objects.
     pub name: String,
@@ -245,6 +248,97 @@ pub struct Shape {
     /// Not shown and not printed.
     pub hidden: bool,
     pub origin: Option<Arc<str>>,
+    /// For a group: what it holds. Its own fill, line and text are not used.
+    pub group: Option<ShapeGroup>,
+}
+
+/// Objects that are moved, turned and made larger together.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Default)]
+pub struct ShapeGroup {
+    /// The left, top, width and height that the places of its parts are
+    /// stated for: it is stretched to the size of the group.
+    pub space: [Emu; 4],
+    /// From the back to the front.
+    pub parts: Vec<GroupPart>,
+}
+
+/// A picture, chart, shape or group in a group. It has no placement and no
+/// origin of its own.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct GroupPart {
+    pub x: Emu,
+    pub y: Emu,
+    pub object: Inline,
+}
+
+impl ShapeGroup {
+    /// The left, top, width and height of a part when the group is `width`
+    /// by `height`, from its left top corner.
+    pub fn place(&self, part: &GroupPart, width: f64, height: f64) -> [f64; 4] {
+        let [x, y, w, h] = self.space.map(|v| v as f64);
+        let (sx, sy) = (width / w.max(1.0), height / h.max(1.0));
+        let ([pw, ph], turn) = part.object.size_and_turn();
+        let (pw, ph) = (pw as f64, ph as f64);
+        let (cx, cy) = (part.x as f64 + pw / 2.0, part.y as f64 + ph / 2.0);
+        // One that lies on its side becomes higher when the group gets
+        // wider.
+        let side = (turn.rem_euclid(HALF_TURN) - HALF_TURN / 2).abs() < HALF_TURN / 4;
+        let (w, h) = match side {
+            true => (pw * sy, ph * sx),
+            false => (pw * sx, ph * sy),
+        };
+        [(cx - x) * sx - w / 2.0, (cy - y) * sy - h / 2.0, w, h]
+    }
+}
+
+/// 180 degrees.
+const HALF_TURN: i32 = 10_800_000;
+
+impl Shape {
+    /// The containers of all text in it: its own, or those of its parts.
+    pub fn boxes(&self) -> Vec<BoxId> {
+        let mut out = Vec::from_iter(self.text);
+        self.each_part(&mut |o| {
+            if let Inline::Shape(s) = o {
+                out.extend(s.text);
+            }
+        });
+        out
+    }
+
+    /// Calls `f` for everything in a group and in the groups in it.
+    pub fn each_part(&self, f: &mut dyn FnMut(&Inline)) {
+        for part in self.group.iter().flat_map(|g| &g.parts) {
+            f(&part.object);
+            if let Inline::Shape(s) = &part.object {
+                s.each_part(f);
+            }
+        }
+    }
+
+    /// The same, to change it.
+    pub fn each_part_mut(&mut self, f: &mut dyn FnMut(&mut Inline)) {
+        for part in self.group.iter_mut().flat_map(|g| &mut g.parts) {
+            f(&mut part.object);
+            if let Inline::Shape(s) = &mut part.object {
+                s.each_part_mut(f);
+            }
+        }
+    }
+
+    /// The shape with this text: itself or one in it.
+    pub fn with_text(&self, id: BoxId) -> Option<&Shape> {
+        if self.text == Some(id) {
+            return Some(self);
+        }
+        let parts = self.group.iter().flat_map(|g| &g.parts);
+        parts
+            .filter_map(|p| match &p.object {
+                Inline::Shape(s) => s.with_text(id),
+                _ => None,
+            })
+            .next()
+    }
 }
 
 impl Default for Shape {
@@ -252,6 +346,7 @@ impl Default for Shape {
     fn default() -> Self {
         Shape {
             form: "rect".into(),
+            custom: None,
             adjusts: Vec::new(),
             width: 1_800_000,
             height: 900_000,
@@ -266,14 +361,25 @@ impl Default for Shape {
             grow: false,
             insets: [91_440, 45_720, 91_440, 45_720],
             text_place: Place::Start,
+            warp: None,
             shadow: None,
             name: String::new(),
             description: String::new(),
             decorative: false,
             hidden: false,
             origin: None,
+            group: None,
         }
     }
+}
+
+/// The content type of a workbook.
+pub const BOOK_TYPE: &str = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
+
+/// Where [`Doc::media`] has the workbook with the numbers of the chart `key`,
+/// if it has one that Nexis can open.
+pub fn workbook_key(key: &str) -> String {
+    format!("{key}#workbook")
 }
 
 impl Media {
@@ -289,6 +395,15 @@ impl Inline {
             Inline::Image(i) => i.placement,
             Inline::Shape(s) => s.placement,
             Inline::Control(_) | Inline::Watermark(_) | Inline::Opaque(_) => None,
+        }
+    }
+
+    /// Width and height, and how it is turned, in 1/60000 of a degree.
+    pub fn size_and_turn(&self) -> ([Emu; 2], i32) {
+        match self {
+            Inline::Image(i) => ([i.width, i.height], i.rotation),
+            Inline::Shape(s) => ([s.width, s.height], s.rotation),
+            _ => ([0; 2], 0),
         }
     }
 

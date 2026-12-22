@@ -115,6 +115,15 @@ fn styles_are_made_changed_named_and_deleted() {
 }
 
 #[test]
+fn a_style_stays_in_the_gallery_when_it_is_used() {
+    let mut e = with("Some text");
+    assert!(e.use_style("Heading2"));
+    let used = &e.doc().styles["Heading2"];
+    assert!(used.in_gallery);
+    assert!(look(&e, "Heading 2").unwrap().in_gallery);
+}
+
+#[test]
 fn the_gallery_begins_as_in_word() {
     let e = with("");
     let names: Vec<String> = e

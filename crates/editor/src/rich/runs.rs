@@ -60,6 +60,7 @@ pub struct Paint {
     pub highlight: Option<u32>,
     /// Baseline shift upwards, for superscript and subscript.
     pub raise: f32,
+    pub look: Option<std::sync::Arc<ed_model::slides::LetterLook>>,
     pub object: Option<ObjectKind>,
     pub changed: Option<Changed>,
 }
@@ -260,7 +261,7 @@ pub(crate) fn build<S: Shaper>(
             let paint = Paint {
                 object: Some(ObjectKind::Marker),
                 highlight: None,
-                ..latin_paint
+                ..latin_paint.clone()
             };
             push(end - at, style, paint);
             object += text[at..end].matches(OBJECT).count();
@@ -486,6 +487,7 @@ pub fn style_of<S: Shaper>(
             size *= 0.65;
         }
     }
+    raise += half_points(eff.raise.unsigned_abs().min(3276)) * eff.raise.signum() as f32;
     let family = fonts.get(shaper, name).family;
     let (underline, double_underline) = match &eff.underline {
         Underline::None => (false, false),
@@ -518,6 +520,7 @@ pub fn style_of<S: Shaper>(
             double_strike: eff.double_strike,
             highlight: eff.highlight,
             raise,
+            look: eff.look.clone(),
             object: None,
             changed: None,
         },

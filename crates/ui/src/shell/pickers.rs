@@ -23,7 +23,10 @@ use gpui::{Context, EventEmitter, ManagedView, SharedString, Window, prelude::*}
 
 use super::Shell;
 use super::ribbon::{Act, DropView, Opens};
+use crate::actions::FancyPicture;
 use crate::color_picker::{self, ColorPicker, Colors};
+use crate::diagram_picker::{self, DiagramPicker};
+use crate::fancy_picker::{self, FancyPicker, Tile};
 use crate::fonts::{self, FontPicker};
 use crate::shape_picker::{IconPick, IconPicker, Pick, ShapePicker};
 use crate::symbols::{self, SymbolPicker};
@@ -164,6 +167,59 @@ pub fn icons(act: impl Fn(&'static str) -> Act + 'static) -> Opens {
         |picked: &IconPick| Said::Choose(picked.0),
         move |said| match said {
             Said::Choose(name) => Some(act(name)),
+            _ => None,
+        },
+    )
+}
+
+/// The diagrams.
+pub fn diagrams(act: impl Fn(ed_shapes::Diagram) -> Act + 'static) -> Opens {
+    opens(
+        |_, _, cx| DiagramPicker::new(cx),
+        |picked: &diagram_picker::Chosen| Said::Choose(picked.0),
+        move |said| match said {
+            Said::Choose(kind) => Some(act(kind)),
+            _ => None,
+        },
+    )
+}
+
+/// The looks of Fancy Text, by their index in the list.
+pub fn fancy_styles(
+    styles: impl Fn(&Shell) -> Rc<Vec<FancyPicture>> + 'static,
+    act: impl Fn(usize) -> Act + 'static,
+) -> Opens {
+    opens(
+        move |shell, _, cx| {
+            let tiles = styles(shell).iter().map(Tile::style).collect();
+            FancyPicker::new(tiles, None, None, cx)
+        },
+        |picked: &fancy_picker::Chosen| Said::Choose(picked.0),
+        move |said| match said {
+            Said::Choose(Some(i)) => Some(act(i)),
+            _ => None,
+        },
+    )
+}
+
+/// The forms text can be bent into, by their names in the file, and the one
+/// it has now; `None` for straight text.
+pub fn bends(
+    now: impl Fn(&Shell) -> Option<&'static str> + 'static,
+    act: impl Fn(Option<&'static str>) -> Act + 'static,
+) -> Opens {
+    let names: Vec<&'static str> = fancy_picker::form_names();
+    opens(
+        move |shell, _, cx| {
+            let form = now(shell);
+            let all = fancy_picker::forms();
+            let now = all.iter().position(|(n, _)| Some(*n) == form);
+            let tiles = all.into_iter().map(|t| t.1).collect();
+            FancyPicker::new(tiles, Some("Straight"), now, cx)
+        },
+        |picked: &fancy_picker::Chosen| Said::Choose(picked.0),
+        move |said| match said {
+            Said::Choose(i) => Some(act(i.and_then(|i| names.get(i).copied()))),
             _ => None,
         },
     )

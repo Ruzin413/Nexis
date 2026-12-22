@@ -160,7 +160,7 @@ impl Book {
     }
 
     /// The cells a chart's formula names: one or more ranges, or a name.
-    fn chart_areas(&self, sheet: usize, formula: &str) -> Option<Vec<Area>> {
+    pub(crate) fn chart_areas(&self, sheet: usize, formula: &str) -> Option<Vec<Area>> {
         let sheet = sheet as u32;
         let inner = formula.trim().strip_prefix('(');
         let inner = inner.and_then(|f| f.strip_suffix(')'));
@@ -216,13 +216,13 @@ impl Book {
         }
     }
 
-    /// The number format of the first cells with one.
+    /// The number format of the first cell.
     fn chart_format(&self, a: &Area) -> Option<String> {
-        let cells = self.cells_in(a.sheet as usize, area_rect(a)).take(8);
-        cells
-            .map(|(_, c)| &self.style(c.style).number_format)
-            .find(|code| kind(code) != Kind::General)
-            .cloned()
+        // As in Excel the first cell says it, even if it is empty.
+        let (at, c) = self.cells_in(a.sheet as usize, area_rect(a)).next()?;
+        let code = &self.style(c.style).number_format;
+        let first = (at.row, at.col) == (a.first_row, a.first_col);
+        (first && kind(code) != Kind::General).then(|| code.clone())
     }
 
     /// Adds a chart of the cells in `r` and gives its place among the
@@ -241,12 +241,7 @@ impl Book {
             .map(|i| format!("Chart {i}"))
             .find(|n| !taken(n))
             .unwrap_or_default();
-        list.push(SheetDrawing {
-            name,
-            anchor,
-            kind: DrawingKind::Chart(part),
-            source: None,
-        });
+        list.push(SheetDrawing::new(name, anchor, DrawingKind::Chart(part)));
         let index = list.len() - 1;
         let done = self.set_part("Insert chart", sheet, SheetPart::Drawings(list));
         done.map_err(|e| e.to_string())?;

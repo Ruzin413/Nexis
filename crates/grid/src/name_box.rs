@@ -22,7 +22,12 @@ pub(crate) struct NameBox {
     _watch: Subscription,
 }
 
-fn area_of(a: Area) -> (usize, Rect) {
+/// Whether people get to see the name: not those files keep for themselves.
+pub(crate) fn shows(n: &DefinedName) -> bool {
+    !n.hidden && !n.name.starts_with("_xlnm.")
+}
+
+pub(crate) fn area_of(a: Area) -> (usize, Rect) {
     let r = Rect {
         top: a.first_row,
         left: a.first_col,
@@ -48,7 +53,7 @@ impl Book {
 
     /// The name of exactly these cells, if they have one.
     pub fn name_of(&self, sheet: usize, r: Rect) -> Option<&str> {
-        let seen = |n: &&DefinedName| !n.hidden && n.sheet.is_none_or(|s| s == sheet);
+        let seen = |n: &&DefinedName| shows(n) && n.sheet.is_none_or(|s| s == sheet);
         let mut names = self.names().iter().filter(seen);
         let found = names.find(|n| self.named_area(sheet, n) == Some((sheet, r)));
         found.map(|n| n.name.as_str())
@@ -74,6 +79,26 @@ impl Book {
             return None;
         };
         r.area(sheet as u32, &|n| self.sheet_named(n)).map(area_of)
+    }
+
+    /// The same for several areas of one sheet, such as `A1:A9,C1:C9`. They
+    /// come without cells in common.
+    pub fn areas_named(&self, sheet: usize, text: &str) -> Option<(usize, Vec<Rect>)> {
+        if let Some((sheet, r)) = self.cells_named(sheet, text) {
+            return Some((sheet, vec![r]));
+        }
+        let mut areas = Vec::new();
+        let mut on = None;
+        for part in text.split(',') {
+            let (at, r) = self.cells_named(on.unwrap_or(sheet), part)?;
+            if on.is_some_and(|s| s != at) {
+                return None;
+            }
+            on = Some(at);
+            crate::ranges::cut(&mut areas, r);
+            areas.push(r);
+        }
+        Some((on?, areas))
     }
 
     /// Gives cells a name for the whole workbook, or says why it cannot be.
@@ -136,7 +161,7 @@ const SHOWN: usize = 12;
 
 impl Names {
     fn shown(&self) -> impl Iterator<Item = (usize, &DefinedName)> {
-        self.list.iter().enumerate().filter(|(_, n)| !n.hidden)
+        self.list.iter().enumerate().filter(|(_, n)| shows(n))
     }
 }
 
@@ -380,8 +405,13 @@ impl SheetView {
         if typed.is_empty() {
             return;
         }
-        match self.book.cells_named(self.sheet, &typed) {
-            Some((sheet, r)) => self.go_to(sheet, r, cx),
+        match self.book.areas_named(self.sheet, &typed) {
+            Some((sheet, areas)) => {
+                if sheet != self.sheet {
+                    self.set_sheet(sheet, cx);
+                }
+                self.select_ranges(areas, cx);
+            }
             None => {
                 let r = self.rect();
                 self.message = self.book.define_name(&typed, self.sheet, r).err();

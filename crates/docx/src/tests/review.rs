@@ -985,3 +985,61 @@ proptest! {
         prop_assert_eq!(difference(&twice, &doc), None);
     }
 }
+
+#[test]
+fn notes_are_numbered_as_word_says() {
+    // Made and saved by Word.
+    let bytes = data_file("note-numbers.docx");
+    let (doc, file) = open(&bytes).unwrap();
+    let expected = NoteSetup {
+        footnotes: NoteNumbers {
+            format: NumFormat::UpperRoman,
+            start: 1,
+            restart: NoteRestart::Section,
+        },
+        endnotes: NoteNumbers {
+            format: NumFormat::Decimal,
+            start: 3,
+            restart: NoteRestart::Never,
+        },
+    };
+    assert_eq!(doc.note_numbers, expected);
+    assert_eq!(doc.note_refs(NoteKind::Footnote)[0].label, "I");
+    assert_eq!(doc.note_refs(NoteKind::Endnote)[0].label, "3");
+    assert!(changed_parts(&bytes, &file.save(&doc).unwrap()).is_empty());
+
+    let mut d = doc.clone();
+    let mut new = expected;
+    new.footnotes.format = NumFormat::Devanagari;
+    new.footnotes.restart = NoteRestart::Never;
+    new.endnotes.start = 1;
+    let op = DocOp::SetNoteNumbers(Box::new(new.clone()));
+    apply(&mut d, vec![op]);
+    let saved = file.save(&d).unwrap();
+    let numbers = r#"<w:numFmt w:val="hindiNumbers"/><w:numRestart w:val="continuous"/>"#;
+    let end = r#"<w:endnotePr><w:numFmt w:val="decimal"/><w:numStart w:val="1"/>"#;
+    let main = part_text(&saved, "/word/document.xml");
+    let section = format!("<w:footnotePr>{numbers}</w:footnotePr>{end}</w:endnotePr><w:pgSz");
+    // In both sections.
+    assert_eq!(main.matches(&section).count(), 2, "{main}");
+    let settings = part_text(&saved, "/word/settings.xml");
+    let all = format!(r#"<w:footnotePr>{numbers}<w:footnote w:id="-1"/>"#);
+    assert!(
+        settings.contains(&all) && settings.contains(end),
+        "{settings}"
+    );
+    assert_eq!(open(&saved).unwrap().0.note_numbers, new);
+}
+
+#[test]
+fn a_new_document_says_how_notes_are_numbered() {
+    let mut doc = made();
+    doc.note_numbers.endnotes.format = NumFormat::UpperLetter;
+    let bytes = saves_and_reads_back(&DocxFile::new().unwrap(), &doc);
+    let settings = part_text(&bytes, "/word/settings.xml");
+    let end = r#"<w:endnotePr><w:numFmt w:val="upperLetter"/><w:endnote w:id="-1"/>"#;
+    assert!(settings.contains(end), "{settings}");
+    let again = open(&bytes).unwrap().0;
+    assert_eq!(again.note_numbers, doc.note_numbers);
+    assert_eq!(again.note_refs(NoteKind::Endnote)[0].label, "A");
+}

@@ -18,6 +18,8 @@ use gpui::{
     Subscription, Task, Window, actions, div, prelude::*, px as gpx, rgb,
 };
 
+use crate::view::spell_dialogs::open_options;
+
 use super::bar::button;
 use super::{Geometry, Press, SlidesView, emu};
 
@@ -177,6 +179,8 @@ impl SlidesView {
     pub(super) fn review_state(&self) -> SlideReviewState {
         SlideReviewState {
             pane: self.review.pane,
+            spelling: self.spelling_open(),
+            language: self.can_say_language(),
             comments: self.editor.has_comments(),
             chosen: self.chosen_comment().is_some(),
         }
@@ -200,6 +204,9 @@ impl SlidesView {
                 self.write_remark(What::New, "", w, cx);
             }
             SlideReviewCommand::NewComment => {}
+            SlideReviewCommand::Spelling => self.check_spelling(w, cx),
+            SlideReviewCommand::Proofing => open_options(0, w, cx),
+            SlideReviewCommand::Language => self.ask_language(w, cx),
             SlideReviewCommand::DeleteComment => {
                 if let Some(id) = self.chosen_comment().map(Comment::id) {
                     let r = self.editor.delete_comment(id);

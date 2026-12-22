@@ -2,7 +2,6 @@
 //! narrower. The two numbers are measured in Word, to a tenth of a percent.
 
 use ed_model::doc::Align;
-use ed_text::Shaper;
 
 use super::para::{EPS, ParaLayout, visible};
 

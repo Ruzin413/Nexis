@@ -32,7 +32,7 @@ enum Target {
     Text(String, Vec<Pat>),
 }
 
-struct Criterion {
+pub(super) struct Criterion {
     /// The argument it was made from, if it can be compared.
     key: Option<Key>,
     op: Op,
@@ -86,6 +86,19 @@ impl Criterion {
         }
     }
 
+    /// A condition as it stands in a criteria range, where text finds all
+    /// that begins with it.
+    pub(super) fn in_cell(v: &Value, date1904: bool) -> Self {
+        let mut c = Criterion::new(v, date1904);
+        let signs = ['=', '<', '>'];
+        if let (Target::Text(_, pattern), Value::Text(t)) = (&mut c.target, v)
+            && !t.starts_with(signs)
+        {
+            pattern.push(Pat::Many);
+        }
+        c
+    }
+
     /// What to look up in an index of the cells to find those that match.
     fn keys(&self) -> Option<Vec<Key>> {
         if self.op != Op::Eq {
@@ -105,7 +118,7 @@ impl Criterion {
         }
     }
 
-    fn matches(&self, cell: &Value) -> bool {
+    pub(super) fn matches(&self, cell: &Value) -> bool {
         let ord: Option<Ordering> = match (&self.target, cell) {
             (Target::Empty { strict }, _) => {
                 let empty = match cell {

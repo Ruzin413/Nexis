@@ -1,5 +1,6 @@
 //! The main window: title strip, ribbon, document area, status bar, chat.
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 
 use gpui::{
@@ -9,9 +10,8 @@ use gpui::{
 };
 
 use crate::actions::{
-    CompareWith, Copy, Cut, EditState, FoldRibbon, FormatCommand, FormatState, NewShape, Open,
-    OtherPane, ParaAlign, Paste, Redo, Save, SaveAs, SheetCommand, SheetFormat, SlideCommand, Undo,
-    WordCommand,
+    CompareWith, Copy, Cut, EditState, FoldRibbon, FormatCommand, FormatState, Open, OtherPane,
+    Paste, Redo, Save, SaveAs, SheetCommand, SheetFormat, SlideCommand, Undo, WordCommand,
 };
 use crate::chat::{Chat, ChatEvent};
 use crate::dialog::{self, Layer};
@@ -23,12 +23,14 @@ use crate::theme::{self, rgb};
 use ribbon::{Act, Button, Group, Tab};
 
 pub mod file_page;
+mod home_slides;
 pub mod number;
 mod pdf;
 pub mod pickers;
 pub mod ribbon;
 mod sheet;
 mod sheet_data;
+mod sheet_data_pivots;
 mod sheet_data_tables;
 mod sheet_formulas;
 mod sheet_home;
@@ -46,6 +48,7 @@ mod slides_sections;
 mod slides_show;
 mod slides_transitions;
 mod slides_view;
+mod slides_view_master;
 mod word;
 mod word_design;
 mod word_header;
@@ -53,6 +56,7 @@ mod word_home;
 mod word_insert;
 mod word_layout;
 mod word_objects;
+mod word_objects_cover;
 mod word_refs;
 mod word_review;
 mod word_table;
@@ -60,6 +64,7 @@ mod word_view;
 
 pub use pdf::{PDF, Password, PdfCommand, PdfFit, PdfSide, PdfState};
 pub use sheet::{CELL_FILLS, NUMBER_FORMATS};
+pub use sheet_data_pivots::{PivotCommand, PivotPiece, PivotShape, SheetPivot};
 pub use sheet_data_tables::{
     SheetTable, StyleTile, StyleTiles, TILE_COLS, TILE_ROWS, TableCommand, TablePart, TileCell,
 };
@@ -118,13 +123,6 @@ pub const SHAPE_COLORS: [(Option<u32>, &str); 10] = [
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Menu {
     Slides(slides::SlideMenu),
-    Fill,
-    Outline,
-    Font,
-    Size,
-    Color,
-    Highlight,
-    Spacing,
     PdfZoom,
     Word(word::WordMenu),
 }
@@ -206,6 +204,8 @@ pub enum FileCommand {
     },
     /// Ask for a file, and make a new one with the same content.
     NewFrom,
+    /// A new file from one of [`Shell::set_templates`].
+    NewTemplate(usize),
     ShowInFolder(PathBuf),
 }
 
@@ -256,6 +256,8 @@ pub struct Shell {
     busy: Option<SharedString>,
     /// A message at the top of the window until dismissed.
     notice: Option<SharedString>,
+    /// What there is to say about the file of one kind, shown with it only.
+    file_notices: HashMap<Kind, SharedString>,
     /// Formatting at the Word page's caret.
     format: FormatState,
     /// Formatting of the spreadsheet's active cell.
@@ -323,6 +325,7 @@ impl Shell {
             recoveries: Vec::new(),
             busy: None,
             notice: None,
+            file_notices: HashMap::new(),
             format: FormatState::default(),
             sheet_format: SheetFormat::default(),
             menu: None,
@@ -532,6 +535,21 @@ impl Shell {
     /// or removes it.
     pub fn set_busy(&mut self, busy: Option<SharedString>, cx: &mut Context<Self>) {
         self.busy = busy;
+        cx.notify();
+    }
+
+    /// Says something about the file of this kind, until another one is
+    /// opened: it is not shown over the others.
+    pub fn set_file_notice(
+        &mut self,
+        kind: Kind,
+        notice: Option<SharedString>,
+        cx: &mut Context<Self>,
+    ) {
+        match notice {
+            Some(notice) => self.file_notices.insert(kind, notice),
+            None => self.file_notices.remove(&kind),
+        };
         cx.notify();
     }
 
@@ -890,7 +908,7 @@ impl Shell {
     /// The ribbon's tabs in the order shown, each with its number.
     fn tab_names(&self) -> Vec<(usize, &'static str)> {
         if self.kind == Kind::Presentation {
-            return slides::tabs();
+            return slides::tabs(self.slide_ribbon.state.view.master.is_some());
         }
         if self.kind == Kind::Pdf {
             return vec![(0, TABS[0]), (1, TABS[1])];
@@ -920,6 +938,8 @@ impl Shell {
             .flex_none()
             .px_2()
             .bg(rgb(theme::RIBBON))
+            // The page keeps the keyboard.
+            .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
             .children(self.ribbon_tabs().into_iter().map(|tab| {
                 let active = tab.id == self.tab && (!self.ribbon.folded || self.ribbon.peek);
                 let id = tab.id;
@@ -949,14 +969,6 @@ impl Shell {
             }))
     }
 
-    fn format(&self, command: FormatCommand, cx: &mut Context<Self>) -> Click {
-        Box::new(cx.listener(move |this, _, _, cx| {
-            this.menu = None;
-            cx.emit(ShellEvent::Format(command.clone()));
-            cx.notify();
-        }))
-    }
-
     fn sheet_command(&self, command: SheetCommand, cx: &mut Context<Self>) -> Click {
         Box::new(cx.listener(move |this, _, _, cx| {
             this.menu = None;
@@ -981,102 +993,11 @@ impl Shell {
         if self.menu != Some(menu) {
             return None;
         }
-        let mut entry = |id: usize,
-                         label: String,
-                         chosen: bool,
-                         command: FormatCommand,
-                         swatch: Option<Option<u32>>| {
-            enable(
-                div()
-                    .id(("menu-entry", id))
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .px_2()
-                    .py_0p5()
-                    .rounded_sm()
-                    .when(chosen, |d| d.bg(rgb(theme::HOVER)))
-                    .children(swatch.map(|c| {
-                        div()
-                            .size(px(14.))
-                            .border_1()
-                            .border_color(rgb(theme::BORDER))
-                            .bg(rgb(c.unwrap_or(theme::SURFACE)))
-                    }))
-                    .child(label),
-                Some(self.format(command, cx)),
-                rgb(theme::HOVER),
-            )
+        let entries: Vec<Stateful<Div>> = match menu {
+            Menu::Slides(m) => self.slide_menu_entries(m, cx),
+            Menu::PdfZoom => self.pdf_zooms(cx),
+            Menu::Word(m) => self.word_entries(m, cx),
         };
-        let f = self.text_format();
-        let entries: Vec<Stateful<Div>> =
-            match menu {
-                Menu::Font => FONTS
-                    .iter()
-                    .enumerate()
-                    .map(|(i, name)| {
-                        entry(
-                            i,
-                            name.to_string(),
-                            f.font.as_deref() == Some(*name),
-                            FormatCommand::Font(name.to_string()),
-                            None,
-                        )
-                    })
-                    .collect(),
-                Menu::Size => SIZES
-                    .iter()
-                    .enumerate()
-                    .map(|(i, s)| {
-                        entry(
-                            i,
-                            size_label(*s),
-                            f.size == Some(*s),
-                            FormatCommand::Size(*s),
-                            None,
-                        )
-                    })
-                    .collect(),
-                Menu::Color => COLORS
-                    .iter()
-                    .enumerate()
-                    .map(|(i, (c, name))| {
-                        entry(
-                            i,
-                            name.to_string(),
-                            f.color == *c,
-                            FormatCommand::Color(*c),
-                            Some(*c),
-                        )
-                    })
-                    .collect(),
-                Menu::Highlight => HIGHLIGHTS
-                    .iter()
-                    .enumerate()
-                    .map(|(i, (c, name))| {
-                        entry(
-                            i,
-                            name.to_string(),
-                            false,
-                            FormatCommand::Highlight(*c),
-                            Some(*c),
-                        )
-                    })
-                    .collect(),
-                Menu::Spacing => SPACINGS
-                    .iter()
-                    .map(|l| (format!("Line spacing {l}"), FormatCommand::LineSpacing(*l)))
-                    .chain(PARA_SPACINGS.iter().map(|(label, b, a)| {
-                        (label.to_string(), FormatCommand::ParaSpacing(*b, *a))
-                    }))
-                    .enumerate()
-                    .map(|(i, (label, command))| entry(i, label, false, command, None))
-                    .collect(),
-                Menu::Fill | Menu::Outline => self.slide_entries(menu, cx),
-                Menu::Slides(m) => self.slide_menu_entries(m, cx),
-                Menu::PdfZoom => self.pdf_zooms(cx),
-                Menu::Word(m) => self.word_entries(m, cx),
-            };
         let list = div()
             .id("ribbon-menu")
             .occlude()
@@ -1131,89 +1052,6 @@ impl Shell {
             .children(self.menu_list(menu, cx))
     }
 
-    /// A formatting button that shows whether its format is on.
-    fn format_button(
-        &self,
-        id: &'static str,
-        name: &str,
-        on: bool,
-        command: FormatCommand,
-        cx: &mut Context<Self>,
-    ) -> Stateful<Div> {
-        tool_button(id, name, Some(self.format(command, cx)))
-            .when(on, |d| d.bg(rgb(theme::PRESSED)))
-    }
-
-    /// A button with a drop-down list beside it.
-    fn menu_button(&self, id: &'static str, name: &str, menu: Menu, cx: &mut Context<Self>) -> Div {
-        column()
-            .child(tool_button(id, name, Some(self.toggle_menu(menu, cx))))
-            .children(self.menu_list(menu, cx))
-    }
-
-    /// The font group of all three ribbons.
-    fn word_font_group(&self, cx: &mut Context<Self>) -> Div {
-        use FormatCommand as F;
-        let f = self.text_format().clone();
-        group(
-            "Font",
-            column()
-                .gap_1()
-                .child(
-                    div()
-                        .flex()
-                        .gap_1()
-                        .child(self.picker(
-                            "font",
-                            f.font.clone().unwrap_or_default(),
-                            130.,
-                            Menu::Font,
-                            cx,
-                        ))
-                        .child(self.picker(
-                            "size",
-                            f.size.map(size_label).unwrap_or_default(),
-                            52.,
-                            Menu::Size,
-                            cx,
-                        ))
-                        .child(tool_button(
-                            "grow",
-                            "font-grow",
-                            Some(self.format(F::Grow(true), cx)),
-                        ))
-                        .child(tool_button(
-                            "shrink",
-                            "font-shrink",
-                            Some(self.format(F::Grow(false), cx)),
-                        )),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .gap_0p5()
-                        .child(self.format_button("bold", "bold", f.bold, F::Bold, cx))
-                        .child(self.format_button("italic", "italic", f.italic, F::Italic, cx))
-                        .child(self.format_button(
-                            "underline",
-                            "underline",
-                            f.underline,
-                            F::Underline,
-                            cx,
-                        ))
-                        .child(self.format_button(
-                            "strike",
-                            "strikethrough",
-                            f.strike,
-                            F::Strike,
-                            cx,
-                        ))
-                        .child(self.menu_button("highlight", "highlighter", Menu::Highlight, cx))
-                        .child(self.menu_button("color", "font-color", Menu::Color, cx)),
-                ),
-        )
-    }
-
     /// The groups of the tab shown, if its owner gives them as such.
     fn tab_groups(&self, cx: &mut Context<Self>) -> Option<Vec<Group>> {
         let groups = match self.kind {
@@ -1228,22 +1066,11 @@ impl Shell {
         }
         let mut home = vec![self.clipboard_group()];
         match self.kind {
-            Kind::Presentation => home.extend([
-                self.slide_page_group(),
-                Group::old("font-group", "Font", "type", |s, cx| s.word_font_group(cx))
-                    .last_to_fold(),
-                Group::old("paragraph", "Paragraph", "align-left", |s, cx| {
-                    s.slides_paragraph_group(cx)
-                }),
-                Group::old("drawing", "Drawing", "square", |s, cx| s.drawing_group(cx)),
-                Group::old("arrange", "Arrange", "bring-to-front", |s, cx| {
-                    s.arrange_group(cx)
-                }),
-                Group::old("editing", "Editing", "search", |s, cx| {
-                    s.slide_editing_group(cx)
-                }),
-                self.show_group(),
-            ]),
+            Kind::Presentation => {
+                home.push(self.slide_page_group());
+                home.extend(self.slide_home_groups());
+                home.push(self.show_group());
+            }
             Kind::Word | Kind::Excel | Kind::Pdf => return None,
         }
         Some(home)
@@ -1504,7 +1331,7 @@ impl Shell {
                 Kind::Pdf => pdf::percent(self.pdf.state.zoom),
                 Kind::Word => format!("{}%", self.word_ribbon.zoom()),
                 Kind::Excel => format!("{}%", self.sheet_format.view.zoom),
-                _ => "100%".into(),
+                Kind::Presentation => format!("{}%", self.slide_ribbon.state.view.zoom.max(1)),
             })
     }
 }
@@ -1522,7 +1349,10 @@ impl Focusable for Shell {
 impl Shell {
     /// The File tab: new, open, save and recent files.
     fn notice_bar(&self, cx: &mut Context<Self>) -> Option<Div> {
-        let notice = self.notice.clone()?;
+        // On the start page and in the settings no file is seen.
+        let file = self.home.is_none() && self.settings_open.is_none();
+        let about = file.then(|| self.file_notices.get(&self.kind)).flatten();
+        let notice = self.notice.as_ref().or(about)?.clone();
         Some(
             div()
                 .flex()
@@ -1542,7 +1372,12 @@ impl Shell {
                         .rounded_md()
                         .cursor_pointer()
                         .hover(|s| s.bg(rgb(theme::WARN_BORDER)))
-                        .on_click(cx.listener(|this, _, _, cx| this.set_notice(None, cx)))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            if this.notice.take().is_none() {
+                                this.file_notices.remove(&this.kind);
+                            }
+                            cx.notify();
+                        }))
                         .child(icon("x", 14., theme::TEXT)),
                 ),
         )
@@ -1703,6 +1538,7 @@ fn ribbon_bar() -> Div {
         .border_b_1()
         .border_color(rgb(theme::BORDER))
         .overflow_hidden()
+        .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
 }
 
 fn group(label: &'static str, content: impl IntoElement) -> Div {
@@ -1789,164 +1625,6 @@ impl Shell {
             cx.emit(ShellEvent::Slides(command.clone()));
             cx.notify();
         }))
-    }
-
-    /// Entries of the Fill and Outline lists.
-    fn slide_entries(&self, menu: Menu, cx: &mut Context<Self>) -> Vec<Stateful<Div>> {
-        let entry = |this: &Self,
-                     id: usize,
-                     label: String,
-                     command: SlideCommand,
-                     swatch: Option<Option<u32>>,
-                     cx: &mut Context<Self>| {
-            enable(
-                div()
-                    .id(("slide-menu-entry", id))
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .px_2()
-                    .py_0p5()
-                    .rounded_sm()
-                    .children(swatch.map(|c| {
-                        div()
-                            .size(px(14.))
-                            .border_1()
-                            .border_color(rgb(theme::BORDER))
-                            .bg(rgb(c.unwrap_or(theme::SURFACE)))
-                    }))
-                    .child(label),
-                Some(this.slide(command, cx)),
-                rgb(theme::HOVER),
-            )
-        };
-        match menu {
-            Menu::Fill | Menu::Outline => SHAPE_COLORS
-                .iter()
-                .enumerate()
-                .map(|(i, (c, name))| {
-                    let command = if menu == Menu::Fill {
-                        SlideCommand::Fill(*c)
-                    } else {
-                        SlideCommand::Outline(*c)
-                    };
-                    entry(self, i, name.to_string(), command, Some(*c), cx)
-                })
-                .collect(),
-            _ => Vec::new(),
-        }
-    }
-
-    fn slides_paragraph_group(&self, cx: &mut Context<Self>) -> Div {
-        use FormatCommand as F;
-        let f = self.format.clone();
-        let align = |this: &Self, id, name, a: ParaAlign, cx: &mut Context<Self>| {
-            this.format_button(id, name, f.align == a, F::Align(a), cx)
-        };
-        group(
-            "Paragraph",
-            column()
-                .gap_1()
-                .child(
-                    div()
-                        .flex()
-                        .gap_0p5()
-                        .child(self.format_button("bullets", "list", f.bullets, F::Bullets, cx))
-                        .child(self.format_button(
-                            "numbers",
-                            "list-ordered",
-                            f.numbers,
-                            F::Numbers,
-                            cx,
-                        ))
-                        .child(tool_button(
-                            "outdent",
-                            "indent-less",
-                            Some(self.format(F::Indent(false), cx)),
-                        ))
-                        .child(tool_button(
-                            "indent",
-                            "indent-more",
-                            Some(self.format(F::Indent(true), cx)),
-                        )),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .gap_0p5()
-                        .child(align(self, "left", "align-left", ParaAlign::Left, cx))
-                        .child(align(self, "center", "align-center", ParaAlign::Center, cx))
-                        .child(align(self, "right", "align-right", ParaAlign::Right, cx))
-                        .child(align(
-                            self,
-                            "justify",
-                            "align-justify",
-                            ParaAlign::Justify,
-                            cx,
-                        )),
-                ),
-        )
-    }
-
-    fn drawing_group(&self, cx: &mut Context<Self>) -> Div {
-        let insert = |this: &Self, id, name, shape: NewShape, cx: &mut Context<Self>| {
-            tool_button(id, name, Some(this.slide(SlideCommand::Insert(shape), cx)))
-        };
-        group(
-            "Drawing",
-            column()
-                .gap_1()
-                .child(
-                    div()
-                        .flex()
-                        .gap_0p5()
-                        .child(insert(self, "insert-text", "type", NewShape::TextBox, cx))
-                        .child(insert(
-                            self,
-                            "insert-rect",
-                            "rectangle-horizontal",
-                            NewShape::Rect,
-                            cx,
-                        ))
-                        .child(insert(
-                            self,
-                            "insert-round",
-                            "rectangle-rounded",
-                            NewShape::RoundRect,
-                            cx,
-                        ))
-                        .child(insert(
-                            self,
-                            "insert-ellipse",
-                            "circle",
-                            NewShape::Ellipse,
-                            cx,
-                        ))
-                        .child(insert(self, "insert-line", "minus", NewShape::Line, cx))
-                        .child(tool_button(
-                            "insert-picture",
-                            "image",
-                            Some(self.slide(SlideCommand::Picture, cx)),
-                        )),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .gap_0p5()
-                        .child(self.menu_button("fill", "paint-bucket", Menu::Fill, cx))
-                        .child(self.menu_button("outline", "pen-line", Menu::Outline, cx))
-                        .child(tool_button(
-                            "to-front",
-                            "bring-to-front",
-                            Some(self.slide(SlideCommand::BringToFront, cx)),
-                        ))
-                        .child(tool_button(
-                            "to-back",
-                            "send-to-back",
-                            Some(self.slide(SlideCommand::SendToBack, cx)),
-                        )),
-                ),
-        )
     }
 
     fn slides_area(&self) -> Stateful<Div> {

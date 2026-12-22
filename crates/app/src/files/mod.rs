@@ -10,6 +10,7 @@ pub mod recent;
 pub mod recovery;
 pub mod sheet_file;
 pub mod slides_file;
+mod templates;
 pub mod window;
 pub mod word_file;
 

@@ -3,7 +3,7 @@
 
 use std::ops::Range;
 
-use ed_model::doc::{BlockId, Container, Heading, Pos};
+use ed_model::doc::{BlockId, Container, Heading, Pos, Style};
 use ed_model::doc_ops::DocOp;
 use ed_text::Shaper;
 
@@ -137,7 +137,10 @@ impl<S: Shaper> DocEditor<S> {
                     let id = style.id.clone();
                     ops.push(DocOp::SetStyle {
                         id: id.clone(),
-                        style: Some(style),
+                        style: Some(Style {
+                            in_gallery: true,
+                            ..style
+                        }),
                     });
                     id
                 }

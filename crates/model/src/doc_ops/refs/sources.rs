@@ -2,7 +2,6 @@
 //! (`BIBLIOGRAPHY`), written as APA (7th edition), MLA (9th) or Chicago
 //! (17th, author and date).
 
-use super::refs::FieldLines;
 use super::*;
 
 /// Text with the parts in italics between `*`, which no source keeps.
@@ -666,6 +665,17 @@ impl Doc {
             code.push_str(&format!(" \\p \"{}\"", pages.trim()));
         }
         code + " \\l 1033"
+    }
+
+    /// The tags of the sources that the code of a citation names, and the
+    /// pages.
+    pub fn cited_by(code: &str) -> (Vec<String>, String) {
+        let args = FieldArgs::parse(code);
+        let of = |c: char| args.switches.iter().filter(move |s| s.0 == c);
+        let mut tags: Vec<String> = args.words.iter().take(1).cloned().collect();
+        tags.extend(of('m').map(|s| s.1.clone()));
+        let pages = of('p').next_back().map(|s| s.1.clone());
+        (tags, pages.unwrap_or_default())
     }
 
     /// The sources that the text cites, by tag in lower case.

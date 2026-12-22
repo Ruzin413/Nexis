@@ -1,17 +1,41 @@
 //! What `word/settings.xml` says about the layout of the whole document.
 
-use ed_model::doc::Hyphenation;
+use ed_model::doc::{Hyphenation, NoteSetup};
 
-use crate::Error;
 use crate::props::{self, Edit, W};
-use crate::xml;
+use crate::xml::{self, Node};
+use crate::{Error, note_numbers};
 
-/// Hyphenation, and whether the spaces between two paragraphs are added up.
-pub(crate) fn read(text: &str, w: &W, part: &str) -> Result<(Hyphenation, bool), Error> {
+/// The name of the setting that says which Word a file is laid out for.
+const MODE: &str = "compatibilityMode";
+
+/// What the settings say about the layout.
+#[derive(Default)]
+pub(crate) struct Layout {
+    pub hyphenation: Hyphenation,
+    pub note_numbers: NoteSetup,
+    /// The spaces between two paragraphs are added up.
+    pub adds_spacing: bool,
+    pub compat_mode: Option<u8>,
+}
+
+/// The `w:compatSetting` with the version of Word.
+fn mode<'a>(text: &str, kids: &'a [Node], w: &W) -> Option<&'a Node> {
+    let named = |k: &&Node| xml::attr(text, k, "name").as_deref() == Some(MODE);
+    kids.iter()
+        .filter(|k| k.is(w.p(), "compatSetting"))
+        .find(named)
+}
+
+pub(crate) fn read(text: &str, w: &W, part: &str) -> Result<Layout, Error> {
+    let mut compat_mode = None;
     let mut h = Hyphenation::default();
     let mut adds_spacing = false;
     let root = xml::root(text, part)?;
-    for k in xml::children(text, &root, part)? {
+    let kids = xml::children(text, &root, part)?;
+    let mut note_numbers = NoteSetup::default();
+    note_numbers::read(text, &kids, w, &mut note_numbers, part)?;
+    for k in kids {
         if k.prefix != w.p() {
             continue;
         }
@@ -23,7 +47,11 @@ pub(crate) fn read(text: &str, w: &W, part: &str) -> Result<(Hyphenation, bool),
             "consecutiveHyphenLimit" => h.limit = props::uint(val).unwrap_or(0),
             "doNotHyphenateCaps" => h.caps = !props::toggle(val),
             "compat" => {
-                adds_spacing = xml::children(text, &k, part)?
+                let kids = xml::children(text, &k, part)?;
+                compat_mode = mode(text, &kids, w)
+                    .and_then(|k| props::uint(xml::attr(text, k, "val").as_deref()))
+                    .and_then(|v| u8::try_from(v).ok());
+                adds_spacing = kids
                     .iter()
                     .find(|c| c.is(w.p(), "doNotUseHTMLParagraphAutoSpacing"))
                     .is_some_and(|c| props::toggle(xml::attr(text, c, "val").as_deref()));
@@ -38,7 +66,44 @@ pub(crate) fn read(text: &str, w: &W, part: &str) -> Result<(Hyphenation, bool),
             ..Hyphenation::default()
         };
     }
-    Ok((h, adds_spacing))
+    Ok(Layout {
+        hyphenation: h,
+        note_numbers,
+        adds_spacing,
+        compat_mode,
+    })
+}
+
+/// The edit that makes `settings` ask for the layout of Word `version`.
+pub(crate) fn set_mode(
+    settings: &str,
+    kids: &[Node],
+    version: u8,
+    w: &W,
+    part: &str,
+) -> Result<(&'static str, Edit), Error> {
+    let old = kids.iter().find(|k| k.is(w.p(), "compat"));
+    let old = old.map_or(format!("<{}/>", w.q("compat")), |k| k.text(settings).into());
+    let root = xml::root(&old, part)?;
+    let inner = xml::children(&old, &root, part)?;
+    let new = if let Some(k) = mode(&old, &inner, w) {
+        let version = vec![(w.q("val"), Some(version.to_string()))];
+        let tag = xml::set_attrs(k.tag(&old), &version, part)?;
+        xml::splice(&old, vec![(k.start..k.tag_end, tag)])
+    } else {
+        let one = format!(
+            "<{} {}=\"{MODE}\" {}=\"http://schemas.microsoft.com/office/word\" {}=\"{version}\"/>",
+            w.q("compatSetting"),
+            w.q("name"),
+            w.q("uri"),
+            w.q("val"),
+        );
+        match root.empty {
+            true => format!("{}{one}</{}>", xml::open_tag(&old), w.q("compat")),
+            false => xml::splice(&old, vec![(root.inner_end..root.inner_end, one)]),
+        }
+    };
+    Ok(("compat", Edit::Element(new)))
 }
 
 /// The edits of the settings that turn `was` into `now`.

@@ -36,13 +36,8 @@ fn compare_group() -> Group {
 impl Shell {
     pub(super) fn word_review_groups(&self) -> Vec<Group> {
         vec![
-            Group::new("proofing", "Proofing", "file-text").item(
-                Button::new("count", "file-text", "Word Count")
-                    .big()
-                    .letters("W")
-                    .help("Pages, words, letters and lines.")
-                    .does(C::Review(R::WordCount)),
-            ),
+            self.proofing_group(),
+            self.speech_group(),
             self.access_group(),
             self.comments_group(),
             self.tracking_group(),
@@ -50,6 +45,58 @@ impl Shell {
             compare_group(),
             self.protect_group(),
         ]
+    }
+
+    fn proofing_group(&self) -> Group {
+        let spelling = Button::new("spelling", "spell-check", "Spelling & Grammar")
+            .big()
+            .keys("F7")
+            .letters("S")
+            .on(self.word_ribbon.state.review.spelling)
+            .help("Go from one mistake to the next, in English and Nepali.")
+            .does(C::Review(R::Spelling))
+            .drop(|_, _| {
+                Choices::new([
+                    Entry::new("Check the document").does(C::Review(R::Spelling)),
+                    Entry::new("Rules, corrections and dictionary...")
+                        .icon("settings")
+                        .does(C::Review(R::Proofing)),
+                ])
+            });
+        let thesaurus = Button::new("thesaurus", "book-text", "Thesaurus")
+            .keys("Shift+F7")
+            .letters("E")
+            .help("Other words for the one at the caret.")
+            .does(C::Review(R::Thesaurus));
+        let language = Button::new("language", "languages", "Language")
+            .letters("U")
+            .help("Say which language the selected text is in, or that it is not to be checked.")
+            .does(C::Review(R::Language));
+        let count = Button::new("count", "file-text", "Word Count")
+            .letters("W")
+            .help("Pages, words, letters and lines.")
+            .does(C::Review(R::WordCount));
+        Group::new("proofing", "Proofing", "spell-check")
+            .item(spelling)
+            .rows([
+                vec![Small::Button(thesaurus)],
+                vec![Small::Button(language)],
+                vec![Small::Button(count)],
+            ])
+    }
+
+    fn speech_group(&self) -> Group {
+        Group::new("speech", "Speech", "volume-2").item(
+            Button::new("read-aloud", "volume-2", "Read Aloud")
+                .big()
+                .keys("Ctrl+Alt+Space")
+                .letters("R")
+                .on(self.word_ribbon.state.review.reading)
+                .help(
+                    "Listen to the text from the caret on. Each word is marked while it is spoken.",
+                )
+                .does(C::Review(R::ReadAloud)),
+        )
     }
 
     fn access_group(&self) -> Group {

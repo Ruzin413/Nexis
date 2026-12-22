@@ -20,6 +20,9 @@ pub(super) fn run(pane: &mut SheetPane, command: FormulaCommand, cx: &mut Contex
         C::TraceDependents => s.trace(false, cx),
         C::RemoveArrows => s.remove_arrows(cx),
         C::ShowFormulas => s.toggle_formulas(cx),
+        C::CheckErrors => s.check_errors(cx),
+        C::Evaluate => s.evaluate_formula(cx),
+        C::Watch => s.toggle_watches(cx),
         C::CalculateByHand(by_hand) => s.calculate_by_hand(by_hand, cx),
         C::CalculateNow => s.calculate(false, cx),
         C::CalculateSheet => s.calculate_sheet(cx),
@@ -32,6 +35,7 @@ pub(super) fn state(sheet: &SheetView) -> FormulasState {
     FormulasState {
         shows_formulas: now.shows_formulas,
         arrows: now.arrows,
+        watches: now.watches,
         by_hand: now.by_hand,
         stale: now.stale,
         names: now.names.into_iter().map(Into::into).collect(),

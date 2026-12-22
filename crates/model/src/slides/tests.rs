@@ -229,6 +229,7 @@ pub(crate) fn sample() -> Sample {
                 left: 10_000,
                 ..Crop::default()
             },
+            clip: None,
         }),
     );
     pic.transform = Some(Transform::new(5_000_000, 0, 1_000_000, 1_000_000));

@@ -284,6 +284,63 @@ impl Default for PageBorder {
     }
 }
 
+/// One side of a paragraph's borders, where something is said about it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum BorderSide {
+    /// No line, though the style has one.
+    None,
+    /// `space` is the distance from the text.
+    Line(PageBorder),
+}
+
+/// Lines around a paragraph. Neighbours with the same borders and indents
+/// are in one box, with `between` between them. `None`: as the style says.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
+pub struct ParaBorders {
+    pub top: Option<BorderSide>,
+    pub left: Option<BorderSide>,
+    pub bottom: Option<BorderSide>,
+    pub right: Option<BorderSide>,
+    pub between: Option<BorderSide>,
+}
+
+impl ParaBorders {
+    /// The same line on all four sides, or none on any.
+    pub fn boxed(side: BorderSide) -> Self {
+        let side = Some(side);
+        ParaBorders {
+            top: side,
+            left: side,
+            bottom: side,
+            right: side,
+            between: None,
+        }
+    }
+
+    /// Top, left, bottom, right and between.
+    pub fn sides(&self) -> [Option<BorderSide>; 5] {
+        [self.top, self.left, self.bottom, self.right, self.between]
+    }
+
+    /// The lines that show, in the same order.
+    pub fn lines(&self) -> [Option<PageBorder>; 5] {
+        self.sides().map(|side| match side {
+            Some(BorderSide::Line(line)) => Some(line),
+            _ => None,
+        })
+    }
+
+    pub fn overlay(&self, over: &ParaBorders) -> ParaBorders {
+        ParaBorders {
+            top: over.top.or(self.top),
+            left: over.left.or(self.left),
+            bottom: over.bottom.or(self.bottom),
+            right: over.right.or(self.right),
+            between: over.between.or(self.between),
+        }
+    }
+}
+
 /// Which pages of a section have its border.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
 pub enum BorderPages {

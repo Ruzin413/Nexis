@@ -65,7 +65,7 @@ impl Shell {
                 "book-more",
                 "More Functions",
                 "Q",
-                &["Statistical", "Information"],
+                &["Statistical", "Engineering", "Information", "Database"],
             ),
         ];
         let group = Group::new("functions", "Function Library", "sigma")
@@ -180,6 +180,26 @@ impl Shell {
                     .help("Show the formulas in the cells in place of their results.")
                     .on(now.shows_formulas)
                     .does(does(FormulaCommand::ShowFormulas)),
+            )
+            .item(
+                Button::new("check-errors", "check-errors", "Error Checking")
+                    .letters("K")
+                    .help("Say in plain words what is wrong in this cell or the next one with an error, and offer to repair it.")
+                    .does(does(FormulaCommand::CheckErrors)),
+            )
+            .item(
+                Button::new("evaluate-formula", "steps", "Evaluate Formula")
+                    .letters("V")
+                    .help("Show step by step how this cell comes to its result.")
+                    .does(does(FormulaCommand::Evaluate)),
+            )
+            .item(
+                Button::new("watch-window", "watch-cells", "Watch Window")
+                    .big()
+                    .letters("W")
+                    .help("Keep the selected cells and their values in sight wherever you work.")
+                    .on(now.watches)
+                    .does(does(FormulaCommand::Watch)),
             )
     }
 

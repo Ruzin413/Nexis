@@ -12,8 +12,8 @@ use ed_formula::{
 };
 use ed_model::history::Transaction;
 use ed_model::sheet::{
-    Cell, CellRange, CellRef, CellValue, Pivot, Style, Table, TableLook, TableLooks, Theme, Total,
-    Workbook,
+    Cell, CellRange, CellRef, CellValue, Pivot, Style, StyleId, Table, TableLook, TableLooks,
+    Theme, Total, Workbook,
 };
 use ed_model::sheet_ops::{
     SheetOp, TableEdit, add_table_row, change_table, create_table, edit_cells, rename_table,
@@ -330,7 +330,10 @@ impl Book {
         };
         let mut style = own.clone();
         style.bold |= look.bold;
-        style.font_color = style.font_color.or(look.font);
+        // The colour all cells begin with is not one somebody chose.
+        let normal = self.style(StyleId(0)).font_color;
+        let chosen = style.font_color.filter(|c| Some(*c) != normal);
+        style.font_color = chosen.or(look.font).or(normal);
         style.fill_color = style.fill_color.or(look.fill);
         let (b, l) = (&mut style.borders, look.borders);
         b.left = b.left.or(l.left);

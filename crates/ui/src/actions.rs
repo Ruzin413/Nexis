@@ -8,10 +8,14 @@ mod sheet_page;
 mod sheet_paste;
 mod sheet_tabs;
 mod sheet_view;
+mod slides_changes;
 mod slides_chart;
+mod slides_design;
+mod slides_effects;
 mod slides_insert;
 mod slides_review;
 mod slides_sections;
+mod slides_view;
 mod word_header;
 mod word_home;
 mod word_layout;
@@ -29,11 +33,19 @@ pub use sheet_paste::SheetPasteCommand;
 pub use sheet_tabs::{SheetTabCommand, SheetTabState};
 pub use sheet_view::{SheetViewCommand, SheetViewState};
 
-use crate::shell::{SheetTable, StyleTiles, TableCommand as SheetTableCommand};
+use crate::shell::{
+    PivotCommand, SheetPivot, SheetTable, StyleTiles, TableCommand as SheetTableCommand,
+};
+pub use slides_changes::{OfferedChange, SlideChangeCommand, SlideChangeState};
 pub use slides_chart::SlideChartCommand;
-pub use slides_insert::{InsertCommand, SlideInsertState};
+pub use slides_design::{SLIDE_SIZES, SlideDesignCommand, SlideDesignState};
+pub use slides_effects::{OfferedEffect, SlideEffectCommand, SlideEffectState};
+pub use slides_insert::{FancyPicture, InsertCommand, SlideFancyState, SlideInsertState};
 pub use slides_review::{SlideReviewCommand, SlideReviewPane, SlideReviewState};
 pub use slides_sections::{SectionCommand, SlideLayoutPicture, SlidePageCommand, SlidePageState};
+pub use slides_view::{
+    MasterCommand, PlaceKind, SlideMasterState, SlideViewCommand, SlideViewState,
+};
 pub use word_header::{HeaderCommand, HeaderPages, HeaderState, NUMBER_LOOKS, NumberPlace};
 pub use word_home::{HomeCommand, HomeState, TextCase, TextUnderline};
 pub use word_layout::{
@@ -42,7 +54,7 @@ pub use word_layout::{
 pub use word_object::{
     ObjectAlign, ObjectKind, ObjectOrder, ObjectWrap, WordObjectCommand, WordObjectState,
 };
-pub use word_refs::RefsCommand;
+pub use word_refs::{PROPERTIES, QuickParts, RefsCommand};
 pub use word_review::{CompareWith, Restrict, ReviewCommand, ReviewState, ShowMarkup};
 
 gpui::actions!(
@@ -360,12 +372,20 @@ pub struct WordState {
     pub fonts: Option<usize>,
     /// The selected picture, shape or text box.
     pub object: Option<WordObjectState>,
+    /// The document has a cover page.
+    pub cover: bool,
+    /// The paragraph can have a large first letter.
+    pub can_drop_cap: bool,
+    /// It has one: whether that is in the margin.
+    pub drop_cap: Option<bool>,
 }
 
 /// What the Word ribbon offers beside its fixed commands.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct WordCatalog {
     pub styles: Vec<WordStyle>,
+    /// The looks of Fancy Text.
+    pub fancy: std::rc::Rc<Vec<FancyPicture>>,
     /// Name and colours: two dark and light pairs, six accents, two for
     /// links.
     pub colors: Vec<(SharedString, [u32; 12])>,
@@ -418,6 +438,9 @@ impl Default for WordState {
             colors: None,
             fonts: None,
             object: None,
+            cover: false,
+            can_drop_cap: false,
+            drop_cap: None,
         }
     }
 }
@@ -527,6 +550,8 @@ pub enum SheetCommand {
     Data(DataCommand),
     /// Tables: Format as Table, and the Table tab.
     Table(SheetTableCommand),
+    /// Pivot tables, and their tab.
+    Pivot(PivotCommand),
 }
 
 /// For the chosen object on the sheet.
@@ -601,6 +626,11 @@ pub struct SheetFormat {
     pub page: PageState,
     /// The pictures of the table styles.
     pub table_styles: StyleTiles,
+    /// The pivot table of the active cell, and the pictures of its styles.
+    pub pivot: Option<SheetPivot>,
+    pub pivot_styles: StyleTiles,
+    /// The file has pivot tables.
+    pub has_pivots: bool,
 }
 
 // File commands, answered by the shell wherever the focus is.
@@ -760,7 +790,12 @@ pub struct SlideState {
     pub animation: Option<(EffectStart, u32)>,
     pub review: SlideReviewState,
     pub insert: SlideInsertState,
+    pub fancy: SlideFancyState,
     pub pages: SlidePageState,
+    pub view: SlideViewState,
+    pub design: SlideDesignState,
+    pub change: SlideChangeState,
+    pub effect: SlideEffectState,
 }
 
 /// Commands of the presentation ribbon.
@@ -818,6 +853,14 @@ pub enum SlideCommand {
     NewSlide(usize),
     /// The layout and the sections of slides.
     Page(SlidePageCommand),
+    /// How the slides are shown.
+    View(SlideViewCommand),
+    /// The size of the slides and the variant of the theme.
+    Design(SlideDesignCommand),
+    /// The slide's transition.
+    Change(SlideChangeCommand),
+    /// The animations of the selected shapes.
+    Effect(SlideEffectCommand),
     Duplicate,
     Delete,
     /// Hide the current slide from the slide show, or show it again.

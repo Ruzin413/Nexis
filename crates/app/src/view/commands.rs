@@ -34,6 +34,11 @@ actions!(
         EditBookmark,
         InsertDate,
         MarkEntry,
+        CheckSpelling,
+        ReadAloud,
+        SavePart,
+        Thesaurus,
+        OpenMenu,
         CopyFormat,
         PasteFormat,
         CellTab,
@@ -69,6 +74,11 @@ pub fn key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("ctrl-shift-f5", EditBookmark, c),
         KeyBinding::new("alt-shift-d", InsertDate, c),
         KeyBinding::new("alt-shift-x", MarkEntry, c),
+        KeyBinding::new("f7", CheckSpelling, c),
+        KeyBinding::new("ctrl-alt-space", ReadAloud, c),
+        KeyBinding::new("alt-f3", SavePart, c),
+        KeyBinding::new("shift-f7", Thesaurus, c),
+        KeyBinding::new("shift-f10", OpenMenu, c),
         KeyBinding::new("ctrl-shift-c", CopyFormat, c),
         KeyBinding::new("ctrl-shift-v", PasteFormat, c),
         KeyBinding::new("ctrl-tab", CellTab, c),
@@ -297,6 +307,9 @@ impl DocumentView {
             colors: place(COLOR_SETS.iter().map(|s| s.0), &e.theme().color_name),
             fonts: place(FONT_SETS.iter().map(|s| s.0), &e.theme().font_name),
             object: self.object_state(),
+            cover: e.has_cover(),
+            can_drop_cap: e.can_drop_cap(),
+            drop_cap: e.drop_cap().map(|c| c.in_margin),
             layout: layout::state(e, &page),
             header: headers::state(e),
             home: home::state(e),
@@ -348,9 +361,12 @@ impl DocumentView {
     /// Esc puts the painter down, leaves a header or a note, and closes the
     /// bar, one after the other; elsewhere it is for others to use.
     pub(super) fn escape(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.close_menu(w, cx) {
+            return;
+        }
         let inside =
             |e: &DocEditor<AppShaper>| e.header_open().is_some() || e.note_open().is_some();
-        if self.object_escape(cx) {
+        if self.escape_reading(w, cx) || self.object_escape(cx) {
             // It was for a picture or shape.
         } else if self.painting.take().is_some() {
             cx.notify();
@@ -369,6 +385,7 @@ impl DocumentView {
     }
 
     pub(super) fn on_commands(div: gpui::Div, cx: &mut Context<Self>) -> gpui::Div {
+        let div = div.on_action(cx.listener(|v, _: &OpenMenu, w, cx| v.menu_at_caret(w, cx)));
         macro_rules! commands {
             ($($action:ident => $command:expr,)*) => {
                 div $(.on_action(cx.listener(|v, _: &$action, w, cx| {
@@ -391,6 +408,10 @@ impl DocumentView {
             EditBookmark => C::Refs(RefsCommand::Bookmark),
             InsertDate => C::Refs(RefsCommand::DateTime),
             MarkEntry => C::Refs(RefsCommand::MarkEntry),
+            CheckSpelling => C::Review(ReviewCommand::Spelling),
+            ReadAloud => C::Review(ReviewCommand::ReadAloud),
+            SavePart => C::Refs(RefsCommand::SavePart),
+            Thesaurus => C::Review(ReviewCommand::Thesaurus),
         )
         .on_action(cx.listener(|v, _: &EditLink, w, cx| {
             v.word_command(WordCommand::Link, w, cx);

@@ -24,7 +24,11 @@ actions!(
         NamesFromSelection,
         CalculateNow,
         CalculateSheet,
-        CalculateAll
+        CalculateAll,
+        RefreshPivot,
+        RefreshPivots,
+        GroupCells,
+        UngroupCells
     ]
 );
 
@@ -40,6 +44,10 @@ pub(crate) fn bind_keys(cx: &mut gpui::App, context: &str) {
         Key::new("f9", CalculateNow, on),
         Key::new("shift-f9", CalculateSheet, on),
         Key::new("ctrl-alt-f9", CalculateAll, on),
+        Key::new("alt-f5", RefreshPivot, on),
+        Key::new("ctrl-alt-f5", RefreshPivots, on),
+        Key::new("alt-shift-right", GroupCells, on),
+        Key::new("alt-shift-left", UngroupCells, on),
     ]);
 }
 
@@ -55,6 +63,7 @@ pub(crate) struct Stale {
 pub struct FormulaState {
     pub shows_formulas: bool,
     pub arrows: bool,
+    pub watches: bool,
     pub by_hand: bool,
     /// Something changed since the last calculation by hand.
     pub stale: bool,
@@ -253,12 +262,13 @@ impl Dialog for FromLabels {
 impl SheetView {
     pub fn formula_state(&self) -> FormulaState {
         let seen = |n: &&ed_model::sheet::DefinedName| {
-            !n.hidden && n.sheet.is_none_or(|s| s == self.sheet)
+            crate::name_box::shows(n) && n.sheet.is_none_or(|s| s == self.sheet)
         };
         let names = self.book.names().iter().filter(seen);
         FormulaState {
             shows_formulas: self.formulas_show(),
             arrows: self.has_arrows(),
+            watches: self.shows_watches(),
             by_hand: self.book.calculates_by_hand(),
             stale: self.book.is_stale(),
             names: names.take(200).map(|n| n.name.clone()).collect(),
@@ -402,7 +412,11 @@ impl SheetView {
         let e = on::<NamesFromSelection, _>(e, |v, cx| v.open_names_from_labels(cx), cx);
         let e = on::<CalculateNow, _>(e, |v, cx| v.calculate(false, cx), cx);
         let e = on::<CalculateSheet, _>(e, |v, cx| v.calculate_sheet(cx), cx);
-        on::<CalculateAll, _>(e, |v, cx| v.calculate(true, cx), cx)
+        let e = on::<CalculateAll, _>(e, |v, cx| v.calculate(true, cx), cx);
+        let e = on::<RefreshPivot, _>(e, |v, cx| v.refresh_pivot(cx), cx);
+        let e = on::<RefreshPivots, _>(e, |v, cx| v.refresh_all_pivots(cx), cx);
+        let e = on::<GroupCells, _>(e, |v, cx| v.group_lines(true, cx), cx);
+        on::<UngroupCells, _>(e, |v, cx| v.group_lines(false, cx), cx)
     }
 }
 

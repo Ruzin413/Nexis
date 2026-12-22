@@ -19,7 +19,7 @@ const NOTES: u64 = 5;
 /// to 6, link and followed link.
 pub const COLOR_THEMES: [(&str, [u32; 12]); 6] = [
     (
-        "Office",
+        "Standard",
         [
             0x000000, 0xFFFFFF, 0x44546A, 0xE7E6E6, 0x4472C4, 0xED7D31, 0xA5A5A5, 0xFFC000,
             0x5B9BD5, 0x70AD47, 0x0563C1, 0x954F72,
@@ -84,7 +84,7 @@ pub struct Built {
 
 impl<S: Shaper> SlideEditor<S> {
     /// Applies `ops` as one undo step with the selection kept.
-    fn change(&mut self, label: &str, ops: Vec<SlideOp>) -> Result<(), SlideError> {
+    pub(crate) fn change(&mut self, label: &str, ops: Vec<SlideOp>) -> Result<(), SlideError> {
         self.history.end_merge();
         let r = self.edit(label, None, ops, |_, v| v.clone());
         self.history.end_merge();
@@ -292,7 +292,11 @@ impl<S: Shaper> SlideEditor<S> {
         self.change("Background", ops)
     }
 
-    fn change_theme(&mut self, label: &str, change: impl Fn(&mut Theme)) -> Result<(), SlideError> {
+    pub(crate) fn change_theme(
+        &mut self,
+        label: &str,
+        change: impl Fn(&mut Theme),
+    ) -> Result<(), SlideError> {
         let mut ops = Vec::new();
         for (id, m) in &self.deck.pres.masters {
             let mut theme = m.theme.clone();
@@ -312,7 +316,9 @@ impl<S: Shaper> SlideEditor<S> {
         let Some((t, _)) = pres.colors(slide) else {
             return Built::default();
         };
-        let colors = COLOR_THEMES.iter().position(|c| c.1 == t.colors);
+        let colors = COLOR_THEMES
+            .iter()
+            .position(|c| c.1[4..10] == t.colors[4..10]);
         let fonts = (FONT_THEMES.iter())
             .position(|f| (f.1, f.2) == (t.major.latin.as_str(), t.minor.latin.as_str()));
         let same = |x: &(usize, usize)| (Some(x.0), Some(x.1)) == (colors, fonts);

@@ -158,14 +158,28 @@ impl Pivot {
     /// Whether a row or column begins a group that can be folded or opened,
     /// and if it is folded now.
     pub fn folds(&self, spot: PivotSpot) -> Option<bool> {
-        let (axis, line, level) = match spot {
-            PivotSpot::Row { line, level } => (true, self.layout.rows.get(line)?, level),
-            PivotSpot::Column { line, level } => (false, self.layout.cols.get(line)?, level),
+        let (rows, i, level) = match spot {
+            PivotSpot::Row { line, level } => (true, line, level),
+            PivotSpot::Column { line, level } => (false, line, level),
             _ => return None,
         };
-        let axis = self.shown_axis(axis);
+        let lines = match rows {
+            true => &self.layout.rows,
+            false => &self.layout.cols,
+        };
+        let (axis, line) = (self.shown_axis(rows), lines.get(i)?);
         let inner = fields(axis.get(level + 1..)?).next().is_some();
-        let own = line.level as usize == level || line.kind == LineKind::Item;
+        // Where groups have no line of their own, the first line in them has
+        // their label.
+        let own = match rows && self.form != PivotForm::Tabular {
+            true => line.level as usize == level,
+            false => {
+                let depth = fields(axis.get(..=level)?).count();
+                let before = i.checked_sub(1).and_then(|i| lines.get(i));
+                let same = |b: &PivotLine| b.items.get(..depth) == line.items.get(..depth);
+                line.items.len() >= depth && !before.is_some_and(same)
+            }
+        };
         let kind = matches!(line.kind, LineKind::Group | LineKind::Item);
         if !inner || !own || !kind {
             return None;

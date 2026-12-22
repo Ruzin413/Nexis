@@ -515,6 +515,7 @@ fn concrete(p: &mut Presentation, a: &Action, layouts: &[LayoutId]) -> Option<Sl
                                 "/ppt/media/image1.png".into()
                             },
                             crop: Crop::default(),
+                            clip: None,
                         }),
                     );
                     s.transform = Some(t);
@@ -641,8 +642,38 @@ fn concrete(p: &mut Presentation, a: &Action, layouts: &[LayoutId]) -> Option<Sl
                     };
                     p.add_comment(slide, c).ok()?
                 }
+                12 if v % 3 == 0 => {
+                    let to = SlideSize {
+                        width: 9_144_000,
+                        height: 6_858_000 + i64::from(v) * 1000,
+                    };
+                    p.resize_op(to, v > 40).ok()?
+                }
                 12 => SlideOp::SetNoTitleFooters(v > 40),
                 6 | 7 => p.ungroup_shape(slide, shape).ok()?,
+                8 => {
+                    let all: Vec<LayoutId> = p.layouts.keys().copied().collect();
+                    let layout = all[k % all.len()];
+                    SlideOp::SetLayout { slide, layout }
+                }
+                9 => {
+                    let mut deck = p.master_deck();
+                    let page = deck.slide_ids()[j % deck.slide_ids().len()];
+                    let op = match v % 5 {
+                        0 => deck.duplicate_slide(page).ok()?,
+                        1 => SlideOp::DeleteSlide { id: page },
+                        2 => deck.move_slide_op(page, k % 3).ok()?,
+                        _ => SlideOp::fill_background(page, detail),
+                    };
+                    deck.apply(&op).ok()?;
+                    p.take_master_deck(&deck)?
+                }
+                10 => {
+                    let n = p.slide_ids().len();
+                    let first = usize::from(v) % (n + 1);
+                    let all = vec![Section::new("पहिलो", first), Section::new("B", n - first)];
+                    SlideOp::SetSections(if v > 40 { all } else { Vec::new() })
+                }
                 _ => {
                     let all: Vec<ShapeId> = p.slide(slide)?.shapes.iter().map(|s| s.id).collect();
                     let other = all[usize::from(v) % all.len()];

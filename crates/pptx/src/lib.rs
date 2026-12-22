@@ -24,6 +24,7 @@ mod actions;
 mod anim;
 mod charts;
 mod comments;
+pub mod effects;
 mod form;
 mod headers;
 mod look;
@@ -31,9 +32,13 @@ mod masters;
 mod notes;
 mod props;
 mod read;
+mod resize;
 mod shapes;
+mod show;
+mod single;
 mod template;
 mod text;
+mod transitions;
 mod write;
 mod xml;
 
@@ -56,6 +61,7 @@ use ed_model::slides::{LayoutId, Presentation, SlideId};
 use ed_opc::{Package, resolve_target};
 use thiserror::Error;
 
+pub use single::{SingleLink, read_single, write_single};
 pub use template::{blank, save_new};
 
 pub(crate) const REL_BASE: &str =

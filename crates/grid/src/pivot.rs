@@ -5,7 +5,7 @@ use ed_model::sheet::{
     Cell, CellRange, CellRef, CellValue, Pivot, Sheet, SheetPart, Style, same_name,
 };
 use ed_model::sheet_ops::{
-    PivotUpdate, SheetOp, ShowFn, create_table, new_pivot, refresh_all, refresh_pivot,
+    MAX_COLS, PivotUpdate, SheetOp, ShowFn, create_table, new_pivot, refresh_all, refresh_pivot,
     remove_pivot, update_pivot,
 };
 
@@ -73,10 +73,10 @@ fn widths(s: &Sheet, sheet: usize, r: CellRange, date1904: bool, styles: &[Style
         let (format, indent) = style.map_or(("", 0), |s| (s.number_format.as_str(), s.indent));
         let text = shown(&cell.value, format, date1904);
         // The buttons of the names stand beside the text.
-        let extra = if matches!(cell.value, CellValue::Text(_)) {
-            3.5
-        } else {
-            1.5
+        let extra = match cell.value {
+            CellValue::Text(_) if at.row == r.top => 5.0,
+            CellValue::Text(_) => 3.5,
+            _ => 1.5,
         };
         let width = letters(&text) + extra + f64::from(indent);
         let most = needed.entry(at.col).or_insert(0.0);
@@ -127,6 +127,23 @@ impl Book {
         let (r, _) = self.table_guess(sheet, sel);
         let name = self.sheet(sheet).map_or("", |s| s.name.as_str());
         address(name, r)
+    }
+
+    /// An empty place beside a list, for a pivot table on the same sheet.
+    pub fn place_beside(&self, sheet: usize, list: Rect) -> CellRef {
+        let near = Rect {
+            left: list.right + 2,
+            right: list.right + 9,
+            ..list
+        };
+        let col = match self.is_blank(sheet, near) {
+            true => near.left,
+            false => self.extent(sheet).1 + 1,
+        };
+        CellRef {
+            row: list.top,
+            col: col.min(MAX_COLS - 1),
+        }
     }
 
     /// Cells with their sheet, as the source of a pivot table is written.

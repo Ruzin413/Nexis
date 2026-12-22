@@ -31,11 +31,16 @@ all versions are in git's store; nothing is ever committed.
   python tools/check.py present                      compiles the files as they are now, without older
                                                      versions, and lists every error by owner; goes first,
                                                      once in three minutes
+  python tools/check.py stop                         the integration stop: compiles the files as they are
+                                                     now, and from that one tree builds the app and runs all
+                                                     tests, doc tests, clippy and the test that presses
+                                                     every button; goes before all other questions
   python tools/check.py watch                        waits for changes, then "all"
   python tools/check.py status                       the last result of every crate
   python tools/check.py clean [--remove]             lists versions of our crates that no build used
                                                      for an hour; --remove deletes them. The queue does
-                                                     so by itself when less than 12 GB are free
+                                                     so by itself when less than 12 GB are free, and
+                                                     builds nothing below 8
   python tools/check.py serve                        the queue itself; target/checks/keep.cmd runs it, and
                                                      again when it ends. Write 0 into target/checks/beat
                                                      to load a changed check.py
@@ -77,6 +82,8 @@ WIDEST = "ed-app"
 JOBS = "4"
 TESTS_AT_ONCE = 4
 TEST_LIMIT, MEASURE_LIMIT = 180, 900
+# Presses every button of the app. Takes long and wants the PC for itself, so only by name or in a "stop".
+WALK = "walk::"
 DEBUG = ROOT / "target" / "debug"
 BELOW_NORMAL = getattr(subprocess, "BELOW_NORMAL_PRIORITY_CLASS", 0)
 
@@ -113,6 +120,11 @@ def alive():
         return False
 
 
+def walks(name):
+    """Whether somebody asks for the test that presses every button, by this part of its name."""
+    return "walk" in name or "every_button" in name
+
+
 def ask(kind, crates, only=(), args=(), **more):
     """Puts a question in the queue and gives its id."""
     QUEUE.mkdir(parents=True, exist_ok=True)
@@ -131,7 +143,7 @@ def wait_for(ident):
             answer = json.loads(path.read_text(encoding="utf-8"))
             path.unlink(missing_ok=True)
             return answer
-        if alive():
+        if alive() or at_work():
             seen = time.time()
         elif time.time() - seen > 120:  # Longer than a restart takes.
             (QUEUE / f"{ident}.json").unlink(missing_ok=True)
@@ -178,6 +190,8 @@ def client(argv):
         return full()
     if kind == "watch":
         return watch()
+    if kind == "stop":
+        return integration_stop()
     if kind == "app":
         waiting = [ask("app", names, mine=mine)]
     elif kind == "present":
@@ -187,7 +201,7 @@ def client(argv):
     elif kind == "example" and len(rest) == 2:
         waiting = [ask("example", names[:1], rest[1:], mine=mine)]
     elif kind in ("test", "build", "clippy") and names:
-        measure = kind == "test" and any("ignored" in a or a == "--nocapture" for a in args)
+        measure = kind == "test" and any("ignored" in a or a == "--nocapture" or walks(a) for a in args)
         waiting = [ask("measure" if measure else kind, names, only, args, mine=mine)]
     else:
         print(__doc__)
@@ -276,6 +290,40 @@ def full():
     print("\n".join(notes))
     write(FULL, json.dumps(dict(tree="", code=1, at=time.strftime("%d. %H:%M"))))
     return 1
+
+
+def integration_stop():
+    """One tree for everything: the present files, or the newest that compile."""
+    looked = wait_for(ask("present", [], stop=True))
+    print(looked["text"], flush=True)
+    tree = looked["data"].get("tree")
+    if looked["code"]:
+        base = load(BASE, {})
+        tree = base["tree"]
+        print(f"so it goes on with the last files that compiled, of {base['when']}", flush=True)
+    write(CHECKED, json.dumps(dict(tree=tree)))  # The queue need not do it once more by itself.
+    asked = [
+        ask("app", [], tree=tree, stop=True),
+        ask("test", ["all"], tree=tree, stop=True),
+        ask("measure", ["ed-app"], args=[WALK], tree=tree, stop=True),
+        ask("doc", ["all"], tree=tree, stop=True),
+        ask("clippy", ["all"], tree=tree, stop=True),
+    ]
+    code = 0
+    for name, ident in zip(("app", "test", "walk", "doc", "clippy"), asked):
+        answer = wait_for(ident)
+        write(HOME / f"stop-{name}.txt", answer["text"])
+        code |= answer["code"]
+        lines = answer["text"].splitlines()
+        shown = [l for l in lines if re.search(r"^  FAILED|start this copy|^doc tests|stopped after|ended with code|pressed in", l)]
+        if counts := answer["data"].get("counts"):
+            passed, failed, ignored = (sum(c[i] for c in counts.values()) for i in range(3))
+            shown.insert(0, f"{passed} passed, {failed} failed, {ignored} ignored")
+        if name == "clippy":
+            shown = [f"{sum(l.startswith(w) for l in lines)} {w}s" for w in ("error", "warning")]
+        print("\n".join([lines[0], *(f"  {l.strip()}" for l in shown[:60])]), flush=True)
+    print(f"tree {tree}; all of it in target/checks/stop-*.txt")
+    return code
 
 
 def watch():
@@ -644,9 +692,9 @@ class Question:
         verdict = "FAILED" if failed else "ok"
         head = f"{asked['kind']} {names}: {verdict} (waited {waited:.0f} s, took {took:.0f} s)"
         text = "\n".join([head, *self.notes.values(), text]).replace(str(TREE), str(ROOT))
-        if asked.get("auto"):
+        if asked.get("auto") or asked.get("stop") and asked["kind"] == "test":
             tested(text)
-        else:
+        if not asked.get("auto"):
             write(DONE / f"{asked['id']}.json", json.dumps(dict(code=int(failed), text=text, data=self.data)))
         with (HOME / "answers.txt").open("a", encoding="utf-8") as kept:
             kept.write(f"=== {time.strftime('%H:%M:%S')} {clip(text, 1500)}\n")
@@ -704,7 +752,7 @@ def run_program(crates, unit, exe, args, env, limit):
         out, _ = p.communicate(timeout=limit)
         ended = ""
     except subprocess.TimeoutExpired:
-        p.kill()
+        kill(p)
         out, _ = p.communicate()
         ended = f"stopped after {limit} s"
     path = OUT / f"{crate}-{name}.txt"
@@ -1367,14 +1415,17 @@ def run_tests(active, crates, left):
                 continue
             q.todo.discard(unit)
             kind, args, env = q.asked["kind"], q.asked["args"], q.asked["env"]
+            if unit[0] == WIDEST and unit[1] == "bin" and kind == "test" and not any(map(walks, args)):
+                args = [*args, "--skip", WALK]
             if kind == "build":
                 q.result(unit, "", False, (0, 0, 0, []))
             elif kind == "measure":
                 later.append((q, unit, exe))
             else:
                 key = (unit, tuple(args), tuple(sorted(env.items())))
+                limit = MEASURE_LIMIT if any(map(walks, args)) else TEST_LIMIT
                 if key not in shared:
-                    shared[key] = POOL.submit(run_program, crates, unit, exe, args, env, TEST_LIMIT)
+                    shared[key] = POOL.submit(run_program, crates, unit, exe, args, env, limit)
                     RUNNING.add(shared[key])
                 shared[key].add_done_callback(lambda f, q=q, unit=unit: tell(q, unit, f))
 
@@ -1548,7 +1599,9 @@ def look_at(batch, tree):
         text = f"{text or clip(build.stderr, 3000)}\nNot built (these, or what they need): {' '.join(waiting)}"
     write(ERRORS, f"{time.strftime('%H:%M:%S')} {text}\n".replace(str(TREE), str(ROOT)))
     for asked in batch:
-        Question(asked).answer(text, not build.success)
+        q = Question(asked)
+        q.data["tree"] = tree
+        q.answer(text, not build.success)
 
 
 def do_doc(batch):
@@ -1603,7 +1656,7 @@ def step_aside(program):
 APP_WORDS = ["-p", "ed-store", "--bin", "nexis", "--test", "store"]
 OLD_COPIES = ("nexis-user-*.exe", "nexis.running-*.exe", "nexis-inuse-*.exe", "ed-app*.exe", "*.running")
 HOUR = 3600
-ENOUGH, TOO_LITTLE = 12e9, 3e9
+ENOUGH, TOO_LITTLE = 12e9, 8e9
 
 
 def free():
@@ -1626,9 +1679,10 @@ def newest_file(folder):
 def unused():
     """What only our own crates need and no build used for an hour, the oldest first: (time, folder)."""
     now, used, old, spans = time.time(), load(USED, {}), [], []
+    most = HOUR if free() > TOO_LITTLE + 1.5e9 else HOUR / 4
     for path in (DEBUG / "build").glob("ed-*/*"):
         last = max(used.get(f"{path.parent.name}/{path.name}", 0), path.stat().st_mtime, newest_file(path))
-        if now - last > HOUR:
+        if now - last > most:
             old.append((last, path))
         else:
             # The incremental folder of this version was written while it was compiled.
@@ -1637,7 +1691,7 @@ def unused():
                 spans.append((began.stat().st_mtime - 60, newest_file(path) + 60))
     for path in (DEBUG / "incremental").iterdir():
         last = path.stat().st_mtime
-        if now - last > HOUR and not any(a <= last <= b for a, b in spans):
+        if now - last > most and not any(a <= last <= b for a, b in spans):
             old.append((last, path))
     return sorted(old)
 
@@ -1693,12 +1747,13 @@ def keep():
         print("The queue is already running.")
         return 1
     BEAT.unlink(missing_ok=True)
-    began = time.time()
+    began, quiet = time.time(), 0
     p = subprocess.Popen([sys.executable, "-u", __file__, "work"], cwd=ROOT)
     while p.poll() is None:
         time.sleep(2)
         # One that was told to end still finishes its build, and says so with BUSY.
-        if time.time() - began > 120 and not alive() and not at_work():
+        quiet = 0 if alive() or at_work() else quiet + 1
+        if time.time() - began > 120 and quiet > 10:
             print(time.strftime("%H:%M:%S"), "The queue hung and is started again.", flush=True)
             kill(p)
             break
@@ -1717,8 +1772,8 @@ def serve():
     def beat():
         while True:
             try:
-                # Without a sign for a quarter of an hour it does not say that it lives, and is replaced.
-                lives = not busy.is_set() or time.time() - SIGN[0] < 900
+                # Without a sign for longer than any test may take it does not say that it lives, and is replaced.
+                lives = not busy.is_set() or time.time() - SIGN[0] < MEASURE_LIMIT + 300
                 if BEAT.read_text() != me:
                     replaced.set()
                 elif lives:
@@ -1760,9 +1815,10 @@ def serve():
         now = time.time()
         # Tests asked for by name are quick: before the others, unless one has waited for five minutes.
         waits = lambda w: now - int(w[1]["id"].split("-")[0]) / 1e9
-        waiting.sort(key=lambda w: (waits(w) < 300, not named(w[1])))
+        waiting.sort(key=lambda w: (not w[1].get("stop"), waits(w) < 300, not named(w[1])))
         # Every two minutes the present files are compiled as they are, if any has changed.
-        if not hold and now - looked > LOOK_EVERY:
+        stopping = waiting and waiting[0][1].get("stop")
+        if not hold and not stopping and now - looked > LOOK_EVERY:
             try:
                 if (tree := snapshot()) != tried:
                     SIGN[0] = now
@@ -1773,10 +1829,13 @@ def serve():
             except Exception:
                 print(traceback.format_exc(), flush=True)
             looked = time.time()
+            if not RUNNING:  # Or it would seem to hang when nobody asks for long.
+                busy.clear()
+                BUSY.unlink(missing_ok=True)
             continue
         # All tests of the base, when it is new and nobody waits, or it is long ago.
         base, ago = load(BASE, {}).get("tree"), now - checked
-        if not hold and base and base != load(CHECKED, {}).get("tree") and ago > (TEST_EVERY if waiting else TEST_IDLE):
+        if not hold and not stopping and base and base != load(CHECKED, {}).get("tree") and ago > (TEST_EVERY if waiting else TEST_IDLE):
             checked = now
             write(CHECKED, json.dumps(dict(tree=base)))
             ask("test", ["all"], tree=base, auto=True)

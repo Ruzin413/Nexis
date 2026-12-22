@@ -31,19 +31,18 @@ const EDIT: [Item; 4] = [
     None,
 ];
 
-fn items(menu: ContextMenu, merged: bool, note: bool, filter: bool, more: Vec<Item>) -> Vec<Item> {
+#[derive(Clone, Copy)]
+struct On {
+    merged: bool,
+    note: bool,
+    filter: bool,
+    link: bool,
+}
+
+fn items(menu: ContextMenu, on: On, more: Vec<Item>) -> Vec<Item> {
     let mut out = EDIT.to_vec();
     let rest: &[Item] = match menu {
-        ContextMenu::Tab => return more,
-        ContextMenu::Drawing => {
-            return vec![
-                Some(("Change the chart…", |v, cx| v.open_chart(cx))),
-                Some(("Bring to the front", |v, cx| v.order_drawing(true, cx))),
-                Some(("Send to the back", |v, cx| v.order_drawing(false, cx))),
-                None,
-                Some(("Delete", |v, cx| v.delete_drawing(cx))),
-            ];
-        }
+        ContextMenu::Tab | ContextMenu::Drawing => return more,
         ContextMenu::Rows => &[
             Some(("Insert rows above", |v, cx| v.insert_rows(cx))),
             Some(("Delete rows", |v, cx| v.delete_rows(cx))),
@@ -83,19 +82,27 @@ fn items(menu: ContextMenu, merged: bool, note: bool, filter: bool, more: Vec<It
     };
     out.extend(rest);
     if menu == ContextMenu::Cells {
-        if filter {
+        if on.filter {
             out.push(Some(("Take the filter away", |v, cx| v.remove_filter(cx))));
         }
         out.extend(more);
         out.push(None);
-        match note {
+        match on.link {
+            false => out.push(Some(("Link…", |v, cx| v.ask_link(cx)))),
+            true => {
+                out.push(Some(("Open the link", |v, cx| v.open_link(cx))));
+                out.push(Some(("Edit the link…", |v, cx| v.ask_link(cx))));
+                out.push(Some(("Remove the link", |v, cx| v.remove_link(cx))));
+            }
+        }
+        match on.note {
             false => out.push(Some(("New note…", |v, cx| v.edit_note(cx)))),
             true => {
                 out.push(Some(("Edit the note…", |v, cx| v.edit_note(cx))));
                 out.push(Some(("Delete the note", |v, cx| v.delete_notes(cx))));
             }
         }
-        out.push(Some(match merged {
+        out.push(Some(match on.merged {
             true => (
                 "Unmerge cells",
                 |v: &mut SheetView, cx: &mut Context<SheetView>| v.unmerge(cx),
@@ -145,7 +152,9 @@ impl SheetView {
                 ContextMenu::Cells
             }
             Hit::Drawing(index, _) => {
-                self.drawings.picked = Some(index);
+                if !self.is_chosen(index) {
+                    self.choose(vec![index]);
+                }
                 ContextMenu::Drawing
             }
             Hit::Outside | Hit::Button(_) => return,
@@ -169,10 +178,21 @@ impl SheetView {
                 let others = self.book.workbook().others_shown(self.sheet);
                 crate::tabs::menu_items(others, !self.book.hidden_sheets().is_empty())
             }
-            _ => self.table_items(),
+            ContextMenu::Drawing => self.object_items(),
+            _ => {
+                let mut more = self.table_items();
+                more.extend(self.pivot_items());
+                more
+            }
         };
         let colors = (menu == ContextMenu::Tab).then(|| self.render_tab_colors(cx));
-        let rows = items(menu, merged, self.has_note(), filter, more)
+        let on = On {
+            merged,
+            note: self.has_note(),
+            filter,
+            link: self.link().is_some(),
+        };
+        let rows = items(menu, on, more)
             .into_iter()
             .enumerate()
             .map(|(i, item)| {
@@ -224,6 +244,9 @@ impl SheetView {
 
     /// Sorts the table around the selection by the active cell's column.
     pub fn sort_by_active(&mut self, descending: bool, cx: &mut Context<Self>) {
+        if self.active_pivot().is_some() {
+            return self.sort_pivot(descending, cx);
+        }
         let col = self.sel.active.col;
         self.formatting(cx, |book, sheet, r| {
             let (table, header) = book.table_at(sheet, r);
@@ -234,6 +257,9 @@ impl SheetView {
     /// Shows only the rows of the table with the active cell's value in its
     /// column, on top of what is filtered already.
     pub fn filter_by_active(&mut self, cx: &mut Context<Self>) {
+        if self.active_pivot().is_some() {
+            return self.keep_pivot_item(cx);
+        }
         let at = self.sel.active;
         self.formatting(cx, |book, sheet, _| book.filter_by_cell(sheet, at));
     }
@@ -248,7 +274,9 @@ impl SheetView {
         let at = self.sel.active;
         self.formatting(cx, |book, sheet, _| match book.filter_for(sheet, at) {
             FilterOf::Table(id) => book.set_table_filter(sheet, id, false),
-            FilterOf::Sheet if book.filter(sheet).is_some() => book.set_filter(sheet, None),
+            FilterOf::Sheet if book.filter(sheet).is_some() || book.advanced(sheet).is_some() => {
+                book.set_filter(sheet, None)
+            }
             FilterOf::Sheet => Ok(()),
         });
     }

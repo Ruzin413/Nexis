@@ -46,7 +46,11 @@ pub(crate) struct Field {
     /// How far a long single line is scrolled to the left.
     shift: Pixels,
     dragging: bool,
+    /// For a password: shows a dot for every letter.
+    secret: bool,
 }
+
+const DOT: &str = "•";
 
 impl EventEmitter<FieldEvent> for Field {}
 
@@ -87,6 +91,15 @@ impl Field {
             line_height: px(20.),
             shift: px(0.),
             dragging: false,
+            secret: false,
+        }
+    }
+
+    /// One line of text that others are not to read.
+    pub fn secret(placeholder: impl Into<SharedString>, cx: &mut Context<Self>) -> Self {
+        Field {
+            secret: true,
+            ..Field::new("", placeholder, cx)
         }
     }
 
@@ -137,6 +150,10 @@ impl Field {
 
     /// Position relative to the text's top left corner.
     fn position(&self, at: usize) -> Point<Pixels> {
+        let at = match self.secret {
+            true => self.line.text[..at].chars().count() * DOT.len(),
+            false => at,
+        };
         let (mut start, mut y) = (0, px(0.));
         for line in &self.lines {
             if at <= start + line.len() {
@@ -165,6 +182,11 @@ impl Field {
             if local.y < y + height {
                 let p = point(local.x.max(px(0.)), local.y - y);
                 let (Ok(i) | Err(i)) = line.closest_index_for_position(p, self.line_height);
+                if self.secret {
+                    let mut letters = self.line.text.char_indices();
+                    let at = letters.nth(i / DOT.len()).map(|(at, _)| at);
+                    return at.unwrap_or(self.line.text.len());
+                }
                 return start + i;
             }
             start += line.len() + 1;
@@ -204,7 +226,7 @@ impl Field {
     }
 
     fn copy(&self, cx: &mut Context<Self>) {
-        if !self.line.sel.is_empty() {
+        if !self.line.sel.is_empty() && !self.secret {
             let text = self.line.selected().to_owned();
             cx.write_to_clipboard(ClipboardItem::new_string(text));
         }
@@ -214,6 +236,7 @@ impl Field {
         let empty = self.line.text.is_empty();
         let text: SharedString = match empty {
             true => self.placeholder.clone(),
+            false if self.secret => DOT.repeat(self.line.text.chars().count()).into(),
             false => self.line.text.clone().into(),
         };
         let run = |len: usize, marked: bool| TextRun {
@@ -231,7 +254,8 @@ impl Field {
             }),
             strikethrough: None,
         };
-        let marked = self.line.marked.clone().filter(|_| !empty).unwrap_or(0..0);
+        let marked = self.line.marked.clone();
+        let marked = marked.filter(|_| !empty && !self.secret).unwrap_or(0..0);
         let runs = [
             run(marked.start, false),
             run(marked.len(), true),

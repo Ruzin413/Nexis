@@ -190,6 +190,7 @@ fn pictures_keep_their_proportions() {
         ShapeKind::Picture(Picture {
             media: "/ppt/media/image1.png".into(),
             crop: Crop::default(),
+            clip: None,
         }),
     );
     pic.transform = Some(Transform::new(0, 0, 200, 100));

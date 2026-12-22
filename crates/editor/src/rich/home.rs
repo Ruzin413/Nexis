@@ -58,7 +58,7 @@ fn by_text(a: &str, b: &str) -> Ordering {
 
 /// The places of `texts` in the order asked for. What has nothing to sort
 /// by is at the end in both directions.
-pub(super) fn sorted(texts: &[&str], by: SortBy, falling: bool) -> Vec<usize> {
+fn sorted(texts: &[&str], by: SortBy, falling: bool) -> Vec<usize> {
     let turn = |o: Ordering| if falling { o.reverse() } else { o };
     let mut out: Vec<usize> = (0..texts.len()).collect();
     match by {
@@ -99,6 +99,7 @@ fn plain_text() -> Vec<CharProp> {
         P::Vertical(None),
         P::Kern(None),
         P::Ligatures(None),
+        P::Look(None),
     ]
 }
 
@@ -124,6 +125,8 @@ fn plain_paragraph() -> Vec<ParaProp> {
         P::Contextual(None),
         P::NoLineNumbers(None),
         P::NoHyphens(None),
+        P::Borders(None),
+        P::Shading(None),
     ]
 }
 
@@ -203,29 +206,15 @@ impl<S: Shaper> DocEditor<S> {
         let _ = self.apply_ops("Clear formatting", ops);
     }
 
-    fn can_sort_in_cell(&self) -> bool {
-        let (a, b) = self.core.ordered();
-        a.block != b.block && self.core.doc.parent(a.block) == self.core.doc.parent(b.block)
-    }
-
     /// Whether [`Self::sort`] is for what is selected.
     pub fn can_sort(&self) -> bool {
         // Asked for every frame, so the ones between are not looked at.
         let (a, b) = self.core.ordered();
-        if self.core.table_of(b.block).is_some() {
-            return true;
-        }
         a.block != b.block && self.core.doc.parent(a.block) == self.core.doc.parent(b.block)
     }
 
-    /// Puts the selected paragraphs in order. In a table these are its rows,
-    /// by the column with the caret: the selected ones, or all below the
-    /// first, which has the names of the columns.
+    /// Puts the selected paragraphs in order.
     pub fn sort(&mut self, by: SortBy, falling: bool) -> bool {
-        let several_in_cell = self.can_sort_in_cell();
-        if !several_in_cell && self.core.table_of(self.core.sel.head.block).is_some() {
-            return self.sort_rows(by, falling);
-        }
         let Some(all) = self.core.sortable() else {
             return false;
         };
@@ -260,7 +249,6 @@ impl<S: Shaper> DocEditor<S> {
 #[cfg(test)]
 mod tests {
     use ed_model::doc::Align;
-    use ed_model::history::Document;
     use ed_text::FakeShaper;
 
     use super::*;
@@ -309,35 +297,6 @@ mod tests {
         assert!(e.sort(SortBy::Number, true));
         let sorted = ["Top", "banana 10", "Apple 9", "कमल १", "", "cherry", "End"];
         assert_eq!(lines(&e), sorted);
-    }
-
-    #[test]
-    fn rows_of_a_table_are_sorted_by_the_column_of_the_caret() {
-        let mut e = with("");
-        assert!(e.insert_table(4, 2));
-        for (i, t) in ["Name", "Age", "Sita", "30", "Asha", "४", "Bir", "121"]
-            .iter()
-            .enumerate()
-        {
-            if i > 0 {
-                e.type_text("\t");
-            }
-            e.type_text(t);
-        }
-        let texts = |e: &Ed| -> Vec<String> {
-            let doc = e.doc();
-            let all = doc.blocks_in_order().into_iter();
-            let text = |b| Some(doc.paragraph(b)?.text.text.clone());
-            all.filter_map(text).filter(|t| !t.is_empty()).collect()
-        };
-        let before = texts(&e);
-        assert!(e.can_sort());
-        // The caret is in the second column.
-        assert!(e.sort(SortBy::Number, false));
-        let wanted = ["Name", "Age", "Asha", "४", "Sita", "30", "Bir", "121"];
-        assert_eq!(texts(&e), wanted);
-        e.undo();
-        assert_eq!(texts(&e), before);
     }
 
     #[test]

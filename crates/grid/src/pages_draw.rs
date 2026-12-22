@@ -374,6 +374,7 @@ impl Pen<'_> {
         }
         if !self.sheet.page.draft {
             self.borders(pane, &merges);
+            self.sparklines(pane, &merges);
         }
         self.texts(pane, &merges);
         if !self.sheet.page.draft {
@@ -489,6 +490,34 @@ impl Pen<'_> {
             if let Some((f, c)) = open {
                 self.rect(f, c);
             }
+        }
+    }
+
+    fn sparklines(&mut self, pane: &Pane, merges: &[(Rect, Frame)]) {
+        let book = self.book;
+        if book.sparks(self.index).is_empty() {
+            return;
+        }
+        let cells = pane.rows.iter().flat_map(|&(row, y, h)| {
+            let cols = pane.cols.iter();
+            cols.map(move |&(col, x, w)| (CellRef { row, col }, Frame { x, y, w, h }))
+        });
+        let alone = |at: CellRef| !merges.iter().any(|m| m.0.contains(at));
+        let cells = cells.filter(|c| alone(c.0));
+        let merged = merges.iter().map(|m| (m.0.top_left(), m.1));
+        for (at, f) in cells.chain(merged) {
+            let area = f.area();
+            let zoom = self.scale as f32;
+            let list = book.sparkline(self.index, at, area.w, area.h, zoom);
+            let Some(list) = list else { continue };
+            let place = Scale {
+                s: 1.0,
+                dx: area.x,
+                dy: area.y,
+            };
+            let from = self.items.len();
+            self.items.extend(place.items(&list.items));
+            self.cut(from, f);
         }
     }
 
@@ -849,6 +878,9 @@ impl Pen<'_> {
         let clip = pane.clip();
         let cells = pane.cells();
         for (i, d) in sheet.drawings.iter().enumerate() {
+            if d.hidden {
+                continue;
+            }
             let zero = CellRef { row: 0, col: 0 };
             let (from, size) = match d.anchor {
                 Anchor::Cells { from, .. } => (from, None),
@@ -895,7 +927,12 @@ impl Pen<'_> {
                 _ => continue,
             };
             let f = Frame { x, y, w, h };
-            if w < 1.0 || h < 1.0 || !clip.meets(&f) {
+            // A line may have no height.
+            let least = match d.kind {
+                DrawingKind::Shape(_) => w.max(h),
+                _ => w.min(h),
+            };
+            if least < 1.0 || !clip.meets(&f) {
                 continue;
             }
             let start = self.items.len();
@@ -911,6 +948,21 @@ impl Pen<'_> {
         let sheet = self.sheet;
         match &sheet.drawings[i].kind {
             DrawingKind::Other => {}
+            DrawingKind::Shape(_) => {
+                let s = self.scale as f32;
+                let theme = &self.book.object_theme();
+                let size = (area.w / s, area.h / s);
+                let (list, media) =
+                    crate::objects::print(&sheet.drawings[i], theme, size, self.shaper);
+                let place = Scale {
+                    s,
+                    dx: area.x,
+                    dy: area.y,
+                };
+                self.items.extend(place.items(&list.items));
+                self.media
+                    .extend(media.into_iter().map(|(key, m)| (key, m.bytes)));
+            }
             DrawingKind::Picture(bytes) => self.picture(
                 format!("sheet {} picture {i}", self.index),
                 bytes.clone(),

@@ -16,11 +16,13 @@ use gpui::{
     linear_color_stop, linear_gradient, point, px, quad, relative, rgb, rgba, size,
 };
 
-use crate::chart_view::{Edge, Face, Placed, SharedPainter};
+use crate::chart_view::{Face, SharedPainter};
 use crate::edit::LineEdit;
 use crate::filter::FilterColumn;
 use crate::format::{Align, general_number};
 use crate::nav::{Dir, Rect, has_content};
+use crate::objects::MediaMap;
+use crate::objects_view::Placed;
 use crate::pages_view::PageEdge;
 use crate::ranges::lines;
 use crate::rules::with_look;
@@ -43,6 +45,8 @@ pub(crate) struct Layout {
     /// 0 when the headings do not show, like `header_w`.
     pub header_h: f32,
     pub header_w: f32,
+    /// The part of `header_w` and `header_h` with the groups of lines.
+    pub gutter: (f32, f32),
     /// Column, x from the left of the element, width.
     pub cols: Vec<(u32, f32, f32)>,
     /// Row, y from the top of the element, height.
@@ -211,6 +215,7 @@ impl Layout {
                     bounds: self.bounds,
                     header_h: self.header_h,
                     header_w: self.header_w,
+                    gutter: self.gutter,
                     full_rows: self.full_rows,
                     split: self.split,
                 };
@@ -230,6 +235,21 @@ pub(crate) enum Draw {
     /// A chart with its corner at the point.
     List(
         std::rc::Rc<ed_render::DisplayList>,
+        SharedPainter,
+        Point<Pixels>,
+        Bounds<Pixels>,
+    ),
+    /// An object with its corner at the point, and its pictures.
+    Shape(
+        std::rc::Rc<ed_render::DisplayList>,
+        SharedPainter,
+        std::rc::Rc<MediaMap>,
+        Point<Pixels>,
+        Bounds<Pixels>,
+    ),
+    /// A sparkline with the corner of its cell at the point.
+    Spark(
+        std::sync::Arc<ed_render::DisplayList>,
         SharedPainter,
         Point<Pixels>,
         Bounds<Pixels>,
@@ -586,7 +606,7 @@ impl SheetView {
         w: f32,
         zoom: f32,
     ) -> Option<(Cow<'_, str>, f32)> {
-        let width = w - (2.0 * PAD + indent_px(style)) * zoom;
+        let width = w - (2.0 * PAD + indent_px(style) + self.box_room(at)) * zoom;
         if !(style.wrap || style.h_align == HAlign::Justify) || width <= 0.0 {
             return None;
         }
@@ -704,7 +724,11 @@ impl SheetView {
         let (w, h) = (f32::from(bounds.size.width), f32::from(bounds.size.height));
         let frozen = self.frozen();
         let headings = self.screen().is_none_or(|s| s.headings);
-        let header_h = if headings { HEADER_H } else { 0.0 };
+        let gutter = match headings {
+            true => self.outline_room(),
+            false => (0.0, 0.0),
+        };
+        let header_h = if headings { HEADER_H + gutter.1 } else { 0.0 };
         let mut rows = Vec::new();
         let mut y = header_h;
         let mut row = self.next_row(0);
@@ -739,7 +763,7 @@ impl SheetView {
         let full = rows[fixed_rows..].iter().filter(|r| r.1 + r.2 <= h).count();
         let digits = rows.last().map_or(1, |r| r.0 + 1).to_string().len() as f32;
         let header_w = match headings {
-            true => (digits * 7.0 + 14.0).max(32.0),
+            true => (digits * 7.0 + 14.0).max(32.0) + gutter.0,
             false => 0.0,
         };
 
@@ -778,6 +802,7 @@ impl SheetView {
             bounds,
             header_h,
             header_w,
+            gutter,
             cols,
             rows,
             full_rows: full.max(1) as u32,
@@ -911,14 +936,21 @@ impl SheetView {
         self.draw_arrows(&l, &mut d);
         self.draw_buttons(&l, &mut d);
         self.headers(&l, window, &mut d);
+        self.draw_groups(&l, window, &mut d);
         self.cell_editor(&l, window, &mut d);
+        self.draw_pen(&l, &mut d);
         self.layout = Some(l);
         d
     }
 
     fn draw_drawings(&mut self, placed: &[Placed], d: &mut Vec<Draw>) {
         for p in placed {
-            let b = self.shown_area(p);
+            let shown = self.shown(p);
+            if self.is_object(p.index, &shown) {
+                self.draw_object(&shown, d);
+                continue;
+            }
+            let b = shown.area;
             let (w, h) = (f32::from(b.size.width), f32::from(b.size.height));
             match self.face(p.index, w, h) {
                 None => continue,
@@ -940,26 +972,7 @@ impl SheetView {
             }
         }
         // The handles stay in sight when another drawing covers the picked one.
-        for p in placed {
-            if self.drawings.picked != Some(p.index) {
-                continue;
-            }
-            let mut mark = |b: Bounds<Pixels>, round: Pixels, inside: Hsla| {
-                let frame = quad(
-                    b,
-                    round,
-                    inside,
-                    px(1.),
-                    color(theme::EXCEL),
-                    BorderStyle::Solid,
-                );
-                d.push(Draw::Quad(frame, p.clip));
-            };
-            mark(self.shown_area(p), px(0.), gpui::transparent_black());
-            for b in self.handles_of(p) {
-                mark(b, px(4.), color(theme::SURFACE));
-            }
-        }
+        self.draw_handles(placed, d);
     }
 
     fn pane_frame(&self, l: &Pane, window: &Window, d: &mut Vec<Draw>) {
@@ -1011,6 +1024,7 @@ impl SheetView {
             }
         }
         self.data_bars(l, d);
+        self.sparklines(l, d);
         self.note_corners(l, d);
 
         self.found_cells(l, d);
@@ -1140,9 +1154,11 @@ impl SheetView {
             }
         }
         self.table_corners(l, &mut out);
+        self.pivot_buttons(l, &mut out);
         self.trace_buttons(l, &mut out);
         // What lies under a chart can be neither seen nor clicked.
         out.retain(|(_, b)| self.drawing_at(b.center()).is_none());
+        self.group_buttons(l, &mut out);
         out
     }
 
@@ -1171,6 +1187,9 @@ impl SheetView {
                     triangle(d, b, color(theme::HEADER_TEXT), clip);
                 }
                 Button::Trace(_) => self.draw_trace_button(b, d, clip),
+                Button::Pivot(at) => self.draw_pivot_button(at, b, d, clip),
+                // With the margin they are in.
+                Button::Group { .. } | Button::Level { .. } => {}
                 Button::Table(_) => {
                     let (low, right) = (b.bottom() - px(2.), b.right() - px(2.));
                     let c = color(theme::EXCEL);
@@ -1237,6 +1256,36 @@ impl SheetView {
                 let Area { x, y, w, h } = m.area;
                 mark(l.abs(x, y, w - 1.0, h - 1.0));
             }
+        }
+    }
+
+    fn sparklines(&self, l: &Pane, d: &mut Vec<Draw>) {
+        let Some(painter) = &self.drawings.painter else {
+            return;
+        };
+        if self.book.sparks(self.sheet).is_empty() {
+            return;
+        }
+        let zoom = self.zoom();
+        let mut put = |at: CellRef, x: f32, y: f32, w: f32, h: f32| {
+            let list = self.book.sparkline(self.sheet, at, w - 1.0, h - 1.0, zoom);
+            if let Some(list) = list {
+                let b = l.abs(x, y, w - 1.0, h - 1.0);
+                let clip = b.intersect(&l.clip);
+                d.push(Draw::Spark(list, painter.clone(), b.origin, clip));
+            }
+        };
+        for &(row, y, h) in &l.rows {
+            for &(col, x, w) in &l.cols {
+                let at = CellRef { row, col };
+                if !l.covered.contains_key(&at) {
+                    put(at, x, y, w, h);
+                }
+            }
+        }
+        for m in &l.merges {
+            let Area { x, y, w, h } = m.area;
+            put(m.r.top_left(), x, y, w, h);
         }
     }
 
@@ -1530,7 +1579,7 @@ impl SheetView {
             HAlign::Right => Align::Right,
         };
         // An indent keeps its side free, like a wider margin.
-        let indent = indent_px(style) * zoom;
+        let indent = (indent_px(style) + self.box_room(at)) * zoom;
         let w = w - indent;
         let x = match align {
             Align::Right => x,
@@ -1713,7 +1762,7 @@ impl SheetView {
             let tx = x + ((w - f32::from(line.width)) / 2.0).max(PAD);
             d.push(Draw::Text(
                 Box::new(line),
-                l.bounds.origin + point(px(tx), px(1.0)),
+                l.bounds.origin + point(px(tx), px(l.gutter.1 + 1.0)),
                 b,
             ));
         }
@@ -1768,7 +1817,7 @@ impl SheetView {
                 HEADER_SIZE,
                 color(tc),
             );
-            let tx = (l.header_w - f32::from(line.width)) / 2.0;
+            let tx = (l.header_w + l.gutter.0 - f32::from(line.width)) / 2.0;
             d.push(Draw::Text(
                 Box::new(line),
                 l.bounds.origin + point(px(tx), px(y + h - ROW_H)),
@@ -1866,13 +1915,13 @@ impl SheetView {
                 self.bar_line = Some((shaped, o));
             }
             _ => {
-                let mut text = self.book.edit_text(self.sheet, self.sel.active);
+                let mut text = self.book.shown_text(self.sheet, self.sel.active);
                 let mut ink = theme::TEXT;
                 // A cell that an array fills shows the array's formula.
                 if text.is_empty()
                     && let Some((from, _)) = self.book.array_at(self.sheet, self.sel.active)
                 {
-                    text = self.book.edit_text(self.sheet, from);
+                    text = self.book.shown_text(self.sheet, from);
                     ink = theme::MUTED;
                 }
                 let shaped = shape(window, &text, f, 14.0, color(ink));
@@ -1935,6 +1984,16 @@ fn paint_draws(draws: &[Draw], window: &mut Window, cx: &mut App) {
                     painter.borrow_mut().paint(list, *origin, w, cx);
                 })
             }
+            Draw::Spark(list, painter, origin, clip) => {
+                window.with_content_mask(Some(ContentMask { bounds: *clip }), |w| {
+                    painter.borrow_mut().paint(list, *origin, w, cx);
+                })
+            }
+            Draw::Shape(list, painter, media, origin, clip) => {
+                window.with_content_mask(Some(ContentMask { bounds: *clip }), |w| {
+                    painter.borrow_mut().paint_with(list, media, *origin, w, cx);
+                })
+            }
             Draw::Picture(image, b, clip) => {
                 window.with_content_mask(Some(ContentMask { bounds: *clip }), |w| {
                     let _ = w.paint_image(*b, *b, Corners::default(), image.clone(), 0, false);
@@ -1994,8 +2053,8 @@ pub(crate) struct GridElement {
     /// Row borders in the header.
     pub row_borders: Vec<Hitbox>,
     pub buttons: Vec<(Button, Hitbox)>,
-    /// Charts and pictures, then the handles of the selected one.
-    pub drawings: Vec<(Edge, Hitbox)>,
+    /// Objects, then the handles of the selected ones.
+    pub drawings: Vec<(CursorStyle, Hitbox)>,
     /// Ends of pages in Page Break Preview.
     pub page_edges: Vec<(PageEdge, Hitbox)>,
 }
@@ -2082,8 +2141,14 @@ impl Element for GridElement {
         if matches!(self.view.read(cx).drag, Drag::Fill(_)) {
             window.set_cursor_style(CursorStyle::Crosshair, hitbox);
         }
-        for (edge, b) in &self.drawings {
-            window.set_cursor_style(edge.cursor(), b);
+        let v = self.view.read(cx);
+        if v.hovered
+            .is_some_and(|at| v.book.link_at(v.sheet, at).is_some())
+        {
+            window.set_cursor_style(CursorStyle::PointingHand, hitbox);
+        }
+        for (style, b) in &self.drawings {
+            window.set_cursor_style(*style, b);
         }
         for (edge, b) in &self.page_edges {
             window.set_cursor_style(edge.cursor(), b);
@@ -2092,7 +2157,12 @@ impl Element for GridElement {
             let style = match button {
                 Button::Fill => CursorStyle::Crosshair,
                 Button::Table(_) => CursorStyle::ResizeUpLeftDownRight,
-                Button::Filter(_) | Button::List | Button::Trace(_) => CursorStyle::PointingHand,
+                Button::Filter(_)
+                | Button::List
+                | Button::Trace(_)
+                | Button::Pivot(_)
+                | Button::Group { .. }
+                | Button::Level { .. } => CursorStyle::PointingHand,
             };
             window.set_cursor_style(style, b);
         }
@@ -2113,7 +2183,10 @@ impl Element for GridElement {
             }
             if view.read(cx).drag != Drag::None {
                 let pressed = e.pressed_button == Some(MouseButton::Left);
-                view.update(cx, |v, cx| v.mouse_move(e.position, pressed, cx));
+                view.update(cx, |v, cx| {
+                    v.set_keys(e.modifiers);
+                    v.mouse_move(e.position, pressed, cx);
+                });
             } else {
                 let on = hb.is_hovered(window).then_some(e.position);
                 view.update(cx, |v, cx| v.hover(on, cx));
@@ -2122,7 +2195,10 @@ impl Element for GridElement {
         let view = self.view.clone();
         window.on_mouse_event(move |e: &MouseUpEvent, phase, _, cx| {
             if phase == DispatchPhase::Bubble && view.read(cx).drag != Drag::None {
-                view.update(cx, |v, cx| v.mouse_up(e.modifiers.control, cx));
+                view.update(cx, |v, cx| {
+                    v.set_keys(e.modifiers);
+                    v.mouse_up(e.modifiers.control, cx);
+                });
             }
         });
         let view = self.view.clone();

@@ -1,21 +1,24 @@
 //! Charts and pictures over the cells: where they are, drawing them, and
 //! moving and sizing them with the mouse.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::rc::Rc;
 use std::sync::Arc;
 
 use ed_chart::{Chart, Options};
+use ed_editor::frame::Handle;
+use ed_model::doc::Media;
 use ed_model::sheet::{Anchor, CellRef, Corner, DrawingKind, SheetDrawing};
 use ed_model::sheet_ops::{MAX_COLS, MAX_ROWS};
 use ed_render::{DisplayList, Scale};
 use ed_text::Shaper;
 use gpui::{
-    App, Bounds, Context, CursorStyle, Image, ImageFormat, Pixels, Point, RenderImage, Window,
-    point, px, size,
+    App, Bounds, Context, Image, ImageFormat, Pixels, Point, RenderImage, Window, point, px, size,
 };
 
 use crate::format::format_number;
+use crate::objects::on_side;
+use crate::objects_view::{Objects, Placed, exchange};
 use crate::paint::{Layout, Pane, zoomed};
 use crate::view::{Drag, SheetView, short_message};
 
@@ -29,6 +32,18 @@ pub trait ListPainter {
         window: &mut Window,
         cx: &mut App,
     );
+
+    /// The same for a list with pictures.
+    fn paint_with(
+        &mut self,
+        list: &DisplayList,
+        _media: &BTreeMap<String, Media>,
+        origin: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        self.paint(list, origin, window, cx);
+    }
 }
 
 pub(crate) type SharedPainter = Rc<std::cell::RefCell<dyn ListPainter>>;
@@ -38,8 +53,6 @@ const EMU_PER_PX: f32 = 9525.0;
 const NEW_SIZE: (f32, f32) = (480.0, 288.0);
 /// Smallest side a drawing can be dragged to.
 const MIN_SIDE: f32 = 16.0;
-/// Half the side of a handle.
-const HANDLE: f32 = 4.0;
 
 /// Which sides a drag moves: -1 the left or top one, 1 the right or bottom
 /// one. (0, 0) moves the whole drawing.
@@ -50,54 +63,20 @@ pub(crate) struct Edge {
 }
 
 impl Edge {
-    const ALL: [Edge; 8] = {
-        const fn e(x: i8, y: i8) -> Edge {
-            Edge { x, y }
-        }
-        [
-            e(-1, -1),
-            e(1, -1),
-            e(-1, 1),
-            e(1, 1),
-            e(0, -1),
-            e(0, 1),
-            e(-1, 0),
-            e(1, 0),
-        ]
-    };
-
-    pub fn cursor(self) -> CursorStyle {
-        match (self.x, self.y) {
-            (0, 0) => CursorStyle::PointingHand,
-            (0, _) => CursorStyle::ResizeUpDown,
-            (_, 0) => CursorStyle::ResizeLeftRight,
-            (x, y) if x == y => CursorStyle::ResizeUpLeftDownRight,
-            _ => CursorStyle::ResizeUpRightDownLeft,
-        }
-    }
-}
-
-/// A drawing on screen: where it is in the window, off screen parts
-/// included, and the part of the grid that shows it.
-#[derive(Clone, Debug)]
-pub(crate) struct Placed {
-    pub index: usize,
-    pub area: Bounds<Pixels>,
-    pub clip: Bounds<Pixels>,
-    pane: usize,
-}
-
-impl Placed {
-    fn handles(&self) -> impl Iterator<Item = (Edge, Bounds<Pixels>)> + use<> {
-        let (c, half) = (self.area.center(), self.area.size / 2.0);
-        Edge::ALL.into_iter().map(move |e| {
-            let at = c + point(half.width * f32::from(e.x), half.height * f32::from(e.y));
-            let corner = at - point(px(HANDLE), px(HANDLE));
-            (
-                e,
-                Bounds::new(corner, size(px(HANDLE * 2.0), px(HANDLE * 2.0))),
-            )
-        })
+    /// The sides that a handle moves.
+    pub fn of(handle: Handle) -> Edge {
+        let (x, y) = match handle {
+            Handle::NW => (-1, -1),
+            Handle::N => (0, -1),
+            Handle::NE => (1, -1),
+            Handle::E => (1, 0),
+            Handle::SE => (1, 1),
+            Handle::S => (0, 1),
+            Handle::SW => (-1, 1),
+            Handle::W => (-1, 0),
+            Handle::Rotate | Handle::Start | Handle::End => (0, 0),
+        };
+        Edge { x, y }
     }
 }
 
@@ -120,6 +99,7 @@ pub(crate) struct Drawings {
     /// A chart as the open dialog would change it.
     pub preview: Option<(usize, Arc<Chart>)>,
     charts: HashMap<(usize, usize), Drawn>,
+    pub objects: Objects,
     /// Decoded pictures by the address and length of their file.
     pictures: HashMap<(usize, usize), Option<Arc<RenderImage>>>,
 }
@@ -127,8 +107,11 @@ pub(crate) struct Drawings {
 impl Drawings {
     /// Forgets the drawings of the workbook before.
     pub fn clear(&mut self) {
+        let mut objects = Objects::default();
+        objects.copied = self.objects.copied.take();
         *self = Drawings {
             painter: self.painter.take(),
+            objects,
             ..Drawings::default()
         };
     }
@@ -168,7 +151,7 @@ pub(crate) fn picture_format(bytes: &[u8]) -> Option<ImageFormat> {
 }
 
 /// `area` after its sides in `edge` moved by `by`.
-fn dragged(area: Bounds<Pixels>, edge: Edge, by: Point<Pixels>) -> Bounds<Pixels> {
+pub(crate) fn dragged(area: Bounds<Pixels>, edge: Edge, by: Point<Pixels>) -> Bounds<Pixels> {
     if edge == (Edge { x: 0, y: 0 }) {
         return Bounds::new(area.origin + by, area.size);
     }
@@ -196,7 +179,7 @@ fn pixels(emu: i64) -> f32 {
 
 /// From a line's place, `offset` further, back to the line it falls in and
 /// the rest. `size` gives each line's size; the first line shown is `from`.
-fn line_at(offset: f32, from: u32, count: u32, size: impl Fn(u32) -> f32) -> (u32, f32) {
+pub(crate) fn line_at(offset: f32, from: u32, count: u32, size: impl Fn(u32) -> f32) -> (u32, f32) {
     let (mut line, mut rest) = (from, offset);
     while rest < 0.0 {
         if line == 0 {
@@ -321,79 +304,71 @@ impl SheetView {
             l.bounds.origin + point(px(x), px(y)),
             size(px(w.max(0.0)), px(h.max(0.0))),
         );
-        // Hidden rows or columns can leave nothing of it.
-        (w >= 1.0 && h >= 1.0).then_some(area)
+        Some(area)
     }
 
     /// The drawings one pane shows, from back to front.
     pub(crate) fn place_drawings(&mut self, pane: usize, l: &Pane, window: &Window) -> Vec<Placed> {
-        let anchors: Vec<Anchor> = self
-            .book
-            .drawings(self.sheet)
-            .iter()
-            .map(|d| d.anchor)
-            .collect();
+        let count = self.book.drawings(self.sheet).len();
         let mut out = Vec::new();
-        for (index, anchor) in anchors.iter().enumerate() {
-            let Some(area) = self.place(l, anchor, window) else {
+        for index in 0..count {
+            let d = &self.book.drawings(self.sheet)[index];
+            let upright = matches!(d.kind, DrawingKind::Chart(_));
+            if d.hidden || d.kind == DrawingKind::Other {
+                continue;
+            }
+            let anchor = d.anchor;
+            let Some(area) = self.place(l, &anchor, window) else {
                 continue;
             };
-            let on_screen = |b: Bounds<Pixels>| b.intersects(&l.clip);
-            if on_screen(area) || self.is_dragged(index) {
-                out.push(Placed {
-                    index,
-                    area,
-                    clip: l.clip,
-                    pane,
-                });
+            let dragged = matches!(self.drag, Drag::Object { .. }) && self.is_chosen(index);
+            // Turned, it reaches further than its anchor; how far is only
+            // looked up for those near the window.
+            let around = area.dilate(area.size.width.max(area.size.height) / 2.0);
+            if !dragged && !around.intersects(&l.clip) {
+                continue;
+            }
+            let (rotation, flip_h, flip_v, line) = self.turned(index);
+            let thin = area.size.width < px(1.) || area.size.height < px(1.);
+            let gone = area.size.width < px(1.) && area.size.height < px(1.);
+            // Hidden rows or columns can leave nothing of it.
+            if gone || thin && (!line || self.is_in_hidden(&anchor)) {
+                continue;
+            }
+            let area = if on_side(rotation) {
+                exchange(area)
+            } else {
+                area
+            };
+            let p = Placed {
+                index,
+                area,
+                rotation,
+                flip_h,
+                flip_v,
+                line,
+                upright,
+                clip: l.clip,
+                pane,
+            };
+            if dragged || p.bounds().intersects(&l.clip) {
+                out.push(p);
             }
         }
         out
     }
 
-    fn is_dragged(&self, index: usize) -> bool {
-        matches!(self.drag, Drag::Drawing { index: i, .. } if i == index)
-    }
-
-    /// Where a drawing shows while it is dragged.
-    pub(crate) fn shown_area(&self, p: &Placed) -> Bounds<Pixels> {
-        match self.drag {
-            Drag::Drawing {
-                index, edge, by, ..
-            } if index == p.index => dragged(p.area, edge, by),
-            _ => p.area,
-        }
-    }
-
-    pub(crate) fn handles_of(&self, p: &Placed) -> Vec<Bounds<Pixels>> {
-        let shown = Placed {
-            area: self.shown_area(p),
-            ..p.clone()
-        };
-        shown.handles().map(|(_, b)| b).collect()
-    }
-
-    /// Where the mouse takes hold of a drawing: all of it, then the handles
-    /// of the selected one.
-    pub(crate) fn drawing_grips(&self) -> Vec<(Edge, Bounds<Pixels>)> {
-        let whole = Edge { x: 0, y: 0 };
-        let mut out = Vec::new();
-        for p in &self.drawings.placed {
-            out.push((whole, p.area.intersect(&p.clip)));
-        }
-        for p in &self.drawings.placed {
-            if self.drawings.picked == Some(p.index) {
-                out.extend(p.handles().map(|(e, b)| (e, b.intersect(&p.clip))));
-            }
-        }
-        out
+    /// The first cell of an anchor does not show.
+    fn is_in_hidden(&self, a: &Anchor) -> bool {
+        let at = crate::objects_edit::corner_of(a).cell;
+        self.known_row_px(at.row) <= 0.0 || self.col_px(at.col) <= 0.0
     }
 
     /// What to draw for a drawing that is this large on the screen.
     pub(crate) fn face(&mut self, index: usize, w: f32, h: f32) -> Option<Face> {
         let sheet = self.sheet;
         match &self.book.drawings(sheet).get(index)?.kind {
-            DrawingKind::Other => None,
+            DrawingKind::Other | DrawingKind::Shape(_) => None,
             DrawingKind::Picture(bytes) => {
                 let key = (bytes.as_ptr() as usize, bytes.len());
                 let image = self.drawings.pictures.get(&key).cloned().flatten();
@@ -471,34 +446,13 @@ impl SheetView {
         }
     }
 
-    /// The drawing at `pos` and the sides a drag from there moves.
-    pub(crate) fn drawing_at(&self, pos: Point<Pixels>) -> Option<(usize, Edge)> {
-        let on = |p: &&Placed| p.clip.contains(&pos);
-        if let Some(picked) = self.drawings.picked {
-            let same = self.drawings.placed.iter().filter(|p| p.index == picked);
-            for p in same.filter(on) {
-                let reach = |b: Bounds<Pixels>| b.dilate(px(2.0)).contains(&pos);
-                if let Some((edge, _)) = p.handles().find(|(_, b)| reach(*b)) {
-                    return Some((picked, edge));
-                }
-            }
-        }
-        let drawn = |i: usize| {
-            let d = self.book.drawings(self.sheet).get(i);
-            d.is_some_and(|d| d.kind != DrawingKind::Other)
-        };
-        let mut hit = self.drawings.placed.iter().rev().filter(on);
-        hit.find(|p| p.area.contains(&pos) && drawn(p.index))
-            .map(|p| (p.index, Edge { x: 0, y: 0 }))
-    }
-
     /// The height of a row on the screen, without measuring one that was
     /// never shown.
     fn known_row_h(&self, row: u32) -> f32 {
         zoomed(self.known_row_px(row), self.zoom())
     }
 
-    fn known_row_px(&self, row: u32) -> f32 {
+    pub(crate) fn known_row_px(&self, row: u32) -> f32 {
         let Some(s) = self.book.sheet(self.sheet) else {
             return crate::view::ROW_H;
         };
@@ -525,7 +479,12 @@ impl SheetView {
     }
 
     /// The anchor that puts a drawing at `area` of a pane.
-    fn anchor_at(&self, l: &Layout, old: &Anchor, area: Bounds<Pixels>) -> Option<Anchor> {
+    pub(crate) fn anchor_at(
+        &self,
+        l: &Layout,
+        old: &Anchor,
+        area: Bounds<Pixels>,
+    ) -> Option<Anchor> {
         let local = area.origin - l.bounds.origin;
         let (x, y) = (f32::from(local.x), f32::from(local.y));
         let (w, h) = (f32::from(area.size.width), f32::from(area.size.height));
@@ -565,36 +524,12 @@ impl SheetView {
         })
     }
 
-    /// Ends a drag of a drawing: it stays where it was dropped.
-    pub(crate) fn drop_drawing(
+    pub(crate) fn change_drawings(
         &mut self,
-        index: usize,
-        edge: Edge,
-        by: Point<Pixels>,
+        label: &str,
+        list: Vec<SheetDrawing>,
         cx: &mut Context<Self>,
     ) {
-        if by == Point::default() {
-            return self.done(cx);
-        }
-        let list = self.book.drawings(self.sheet);
-        let placed = self.drawings.placed.iter().find(|p| p.index == index);
-        let anchor = placed.zip(self.layout.as_ref()).and_then(|(p, l)| {
-            let (pane, _) = l.split_up().into_iter().nth(p.pane)?;
-            self.anchor_at(&pane, &list.get(index)?.anchor, dragged(p.area, edge, by))
-        });
-        if let Some(anchor) = anchor {
-            let mut list = list.to_vec();
-            list[index].anchor = anchor;
-            let label = match edge {
-                Edge { x: 0, y: 0 } => "Move",
-                _ => "Resize",
-            };
-            self.change_drawings(label, list, cx);
-        }
-        self.done(cx);
-    }
-
-    fn change_drawings(&mut self, label: &str, list: Vec<SheetDrawing>, cx: &mut Context<Self>) {
         let result = self.book.set_drawings(label, self.sheet, list);
         self.message = result.err().map(|e| short_message(&e));
         self.after_book_change(cx);
@@ -606,31 +541,14 @@ impl SheetView {
         self.drawings.picked.is_some_and(|i| i < all)
     }
 
-    /// Deletes the selected chart or picture.
-    pub fn delete_drawing(&mut self, cx: &mut Context<Self>) {
-        let mut list = self.book.drawings(self.sheet).to_vec();
-        if let Some(i) = self.drawings.picked.take()
-            && i < list.len()
-        {
-            list.remove(i);
-            self.change_drawings("Delete chart", list, cx);
-        }
-        self.done(cx);
-    }
-
     /// Puts the selected chart or picture over or behind the others.
     pub fn order_drawing(&mut self, front: bool, cx: &mut Context<Self>) {
-        let mut list = self.book.drawings(self.sheet).to_vec();
-        if let Some(i) = self.drawings.picked
-            && i < list.len()
-        {
-            let d = list.remove(i);
-            let to = if front { list.len() } else { 0 };
-            list.insert(to, d);
-            self.drawings.picked = Some(to);
-            self.change_drawings("Order", list, cx);
-        }
-        self.done(cx);
+        use crate::objects_edit::ObjectOrder;
+        let how = match front {
+            true => ObjectOrder::ToFront,
+            false => ObjectOrder::ToBack,
+        };
+        self.order_objects(how, cx);
     }
 
     /// Makes a chart of the selected cells in the middle of the window.
@@ -666,7 +584,7 @@ impl SheetView {
             Ok(index) => {
                 self.message = None;
                 self.after_book_change(cx);
-                self.drawings.picked = Some(index);
+                self.choose(vec![index]);
             }
             Err(e) => self.message = Some(e),
         }

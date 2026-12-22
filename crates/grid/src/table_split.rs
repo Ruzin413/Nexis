@@ -352,8 +352,10 @@ impl SheetView {
         }
         let r = self.rect();
         let mut cells = Rect { right: r.left, ..r };
-        let mut lines = self.book.texts_in(self.sheet, cells);
-        let lines: Vec<String> = lines.by_ref().take(LOOKED_AT).map(|(_, t)| t).collect();
+        let lines: Vec<String> = {
+            let all = self.book.texts_in(self.sheet, cells);
+            all.take(LOOKED_AT).map(|(_, t)| t).collect()
+        };
         if lines.is_empty() {
             self.message = Some("Select cells with text first".into());
             return self.done(cx);

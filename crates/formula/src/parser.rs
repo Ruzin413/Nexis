@@ -1,12 +1,12 @@
 //! Recursive-descent parser with Excel's operator precedence.
 //!
-//! From tightest to loosest: `:`, unary `-` and `+`, `%`, `^`, `*` and `/`,
+//! From tightest to loosest: `:`, a space between references, unary `-` and `+`, `%`, `^`, `*` and `/`,
 //! `+` and `-`, `&`, comparisons. All binary operators are left-associative,
 //! so `-2^2` is 4 and `2^3^2` is 64.
 
 use crate::ast::{
-    APPLY, ARRAY_CONSTANT, BinaryOp, CellRef, Expr, LineRef, RefTarget, Reference, SINGLE,
-    SPILL_RANGE, UnaryOp, normalize_area, normalize_lines, write_sheet_prefix,
+    APPLY, ARRAY_CONSTANT, BinaryOp, CellRef, Expr, INTERSECTION, LineRef, RefTarget, Reference,
+    SINGLE, SPILL_RANGE, UnaryOp, normalize_area, normalize_lines, write_sheet_prefix,
 };
 use crate::lexer::{Tok, tokenize};
 use crate::tables::TableRef;
@@ -235,13 +235,40 @@ impl Parser {
         let op = match self.peek(0) {
             Tok::Op(BinaryOp::Sub) => UnaryOp::Minus,
             Tok::Op(BinaryOp::Add) => UnaryOp::Plus,
-            _ => return self.range(),
+            _ => return self.crossing(),
         };
         self.pos += 1;
         self.enter()?;
         let e = self.unary()?;
         self.depth -= 1;
         Ok(Expr::Unary(op, Box::new(e)))
+    }
+
+    /// References with only spaces between them.
+    fn crossing(&mut self) -> PResult<Expr> {
+        let mut e = self.range()?;
+        let mut extra = 0;
+        while matches!(
+            self.peek(0),
+            Tok::Word(_) | Tok::Sheet(_) | Tok::Brackets(_) | Tok::Error(_)
+        ) && can_be_reference(&e)
+        {
+            extra += 1;
+            if self.depth + extra > MAX_DEPTH {
+                return self.error("formula is nested too deeply");
+            }
+            let start = self.pos;
+            let other = self.range()?;
+            if !can_be_reference(&other) {
+                self.pos = start;
+                return self.error("unexpected text after formula");
+            }
+            e = Expr::Call {
+                name: INTERSECTION.to_string(),
+                args: vec![e, other],
+            };
+        }
+        Ok(e)
     }
 
     fn range(&mut self) -> PResult<Expr> {

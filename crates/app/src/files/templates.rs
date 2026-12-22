@@ -180,9 +180,18 @@ const TEMPLATES: [Template; 10] = [
                 "Our idea",
                 "[In one sentence]\n[How it works]\n[What is new about it]",
             ),
-            ("Plan", "[First step, date]\n[Second step, date]\n[Finished, date]"),
-            ("Costs", "[What is needed]\n[How much, and when]\n[What it brings]"),
-            ("What we ask for", "[The decision you need today]\n[Contact]"),
+            (
+                "Plan",
+                "[First step, date]\n[Second step, date]\n[Finished, date]",
+            ),
+            (
+                "Costs",
+                "[What is needed]\n[How much, and when]\n[What it brings]",
+            ),
+            (
+                "What we ask for",
+                "[The decision you need today]\n[Contact]",
+            ),
         ]),
     },
     Template {
@@ -190,7 +199,10 @@ const TEMPLATES: [Template; 10] = [
         note: "Aims, content and exercises",
         what: What::Slides(&[
             ("[Subject of the lesson]", "[Class], [teacher]"),
-            ("Aims", "[What everybody can do after this lesson]\n[What is needed for it]"),
+            (
+                "Aims",
+                "[What everybody can do after this lesson]\n[What is needed for it]",
+            ),
             ("[First part]", "[Main point]\n[Example]"),
             ("[Second part]", "[Main point]\n[Example]"),
             ("Exercises", "[Exercise 1]\n[Exercise 2]\n[Homework]"),
@@ -300,7 +312,12 @@ fn table(e: &mut DocEditor<AppShaper>, rows: &[&str]) {
     let places: Vec<Vec<_>> = t
         .rows
         .iter()
-        .map(|r| r.cells.iter().filter_map(|c| c.blocks.first().copied()).collect())
+        .map(|r| {
+            r.cells
+                .iter()
+                .filter_map(|c| c.blocks.first().copied())
+                .collect()
+        })
         .collect();
     for (places, row) in places.iter().zip(rows) {
         for (block, text) in places.iter().zip(row.split('|')) {
@@ -360,8 +377,15 @@ fn sheet(table: &Table) -> Result<Book, String> {
         s.font_color = Some(0xFFFFFF);
         s.fill_color = Some(HEAD);
     })?;
-    for &col in table.money {
-        style(table.head, col, table.head, col, &|s| s.h_align = HAlign::Right)?;
+    let first = table.rows.get(table.head as usize + 1);
+    let numbers = (0..)
+        .zip(first.unwrap_or(&"").split('|'))
+        .filter(|(_, text)| text.parse::<f64>().is_ok())
+        .map(|(col, _)| col);
+    for col in table.money.iter().copied().chain(numbers) {
+        style(table.head, col, table.head, col, &|s| {
+            s.h_align = HAlign::Right
+        })?;
     }
     if table.total {
         style(bottom, 0, bottom, right, &|s| {
@@ -388,12 +412,17 @@ fn slides(all: &[(&str, &str)], shaper: AppShaper) -> Result<Presentation, Strin
         let places: Vec<_> = shapes
             .into_iter()
             .flatten()
-            .filter_map(|s| Some((s.id, s.placeholder.as_ref()?.kind)))
+            .filter_map(|s| {
+                let kind = &s.placeholder.as_ref()?.kind;
+                let title = matches!(
+                    kind,
+                    PlaceholderKind::Title | PlaceholderKind::CenteredTitle
+                );
+                Some((s.id, title))
+            })
             .collect();
-        let is_title =
-            |k| matches!(k, PlaceholderKind::Title | PlaceholderKind::CenteredTitle);
         for (what, titled) in [(title, true), (text, false)] {
-            let place = places.iter().find(|(_, kind)| is_title(*kind) == titled);
+            let place = places.iter().find(|(_, title)| *title == titled);
             let Some((shape, _)) = place else { continue };
             e.edit_text_at(TextPos {
                 loc: TextLoc {
@@ -415,6 +444,9 @@ mod tests {
     use ed_model::sheet::CellValue;
 
     use super::*;
+    use crate::files::sheet_file::{SheetFile, read_xlsx};
+    use crate::files::slides_file::read_pptx;
+    use crate::files::word_file::{WordFile, read_docx};
 
     fn made(name: &str) -> Made {
         let number = TEMPLATES.iter().position(|t| t.name == name).unwrap();
@@ -431,6 +463,43 @@ mod tests {
             );
         }
         assert!(make(TEMPLATES.len(), ed_docx::blank(), crate::shaper).is_err());
+    }
+
+    /// With `NEXIS_TEMPLATES` set to a folder the files stay there, to be
+    /// opened with `tools/office.py`.
+    #[test]
+    fn every_template_can_be_saved_and_opened() {
+        let folder = std::env::var_os("NEXIS_TEMPLATES").map(std::path::PathBuf::from);
+        for (i, t) in TEMPLATES.iter().enumerate() {
+            let made = make(i, ed_docx::blank(), crate::shaper).unwrap();
+            let (bytes, kind) = match made {
+                Made::Word(doc) => {
+                    let bytes = WordFile::new().snapshot(&doc).encode().unwrap();
+                    let read = read_docx(&bytes).unwrap().0;
+                    assert_eq!(read.body().len(), doc.body().len(), "{}", t.name);
+                    (bytes, "docx")
+                }
+                Made::Sheet(book) => {
+                    let file = SheetFile::new(&book);
+                    let bytes = file.snapshot(&book).unwrap().encode().unwrap();
+                    let read = read_xlsx(&bytes).unwrap().0;
+                    let at = CellRef { row: 0, col: 0 };
+                    let title = |b: &Book| b.cell(0, at).map(|c| c.value.clone());
+                    assert_eq!(title(&read), title(&book), "{}", t.name);
+                    (bytes, "xlsx")
+                }
+                Made::Slides(pres) => {
+                    let (_, file) = super::super::slides_file::blank();
+                    let bytes = file.snapshot(&pres).encode().unwrap();
+                    let read = read_pptx(&bytes).unwrap().0;
+                    assert_eq!(read.slide_ids().len(), pres.slide_ids().len());
+                    (bytes, "pptx")
+                }
+            };
+            if let Some(folder) = &folder {
+                std::fs::write(folder.join(format!("{i}.{kind}")), bytes).unwrap();
+            }
+        }
     }
 
     #[test]

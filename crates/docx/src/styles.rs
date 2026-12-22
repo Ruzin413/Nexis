@@ -169,7 +169,7 @@ pub(crate) fn write_style(s: &Style, w: &W, doc: &Doc) -> Result<String, Error> 
         edits.push(("qFormat", edit));
     }
     if s.para != was.para {
-        edits.push(("pPr", prop_edit(props::write_ppr(&s.para, w, &[])?)));
+        edits.push(("pPr", prop_edit(props::write_ppr(&s.para, w, doc, &[])?)));
     }
     if s.chars != was.chars {
         edits.push(("rPr", prop_edit(props::write_rpr(&s.chars, w, doc)?)));
@@ -198,7 +198,7 @@ pub(crate) fn write_style(s: &Style, w: &W, doc: &Doc) -> Result<String, Error> 
 
 fn write_defaults(d: &Defaults, w: &W, doc: &Doc) -> Result<String, Error> {
     let rpr = props::write_rpr(&d.chars, w, doc)?;
-    let ppr = props::write_ppr(&d.para, w, &[])?;
+    let ppr = props::write_ppr(&d.para, w, doc, &[])?;
     let wrap = |name: &str, inner: String| {
         if inner.is_empty() {
             format!("<{}/>", w.q(name))

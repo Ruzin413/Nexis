@@ -318,11 +318,7 @@ fn animations_play_step_by_step() {
     assert_eq!(play.clicks(), 2);
     assert_eq!([0, 1, 2].map(|s| play.length(s)), [0, 1500, 0]);
     let shown = |step, ms, id: usize| play.at(step, ms)[&ids[id]];
-    let whole = Some(Shown {
-        alpha: 1.0,
-        dx: 0.0,
-        dy: 0.0,
-    });
+    let whole = Some(Shown::default());
     // The slide comes up without the first two.
     assert_eq!([0, 1, 2].map(|i| shown(0, 0, i)), [None, None, whole]);
     // Half through the fade; the other waits for it.

@@ -23,6 +23,8 @@ use crate::options::GlyphMode;
 use crate::pictures::Pictures;
 use crate::raster;
 
+mod still;
+
 /// Horizontal glyph positions are kept to a quarter of a device pixel.
 const SUBPIXEL_STEPS: f32 = 4.0;
 /// Bytes of drawn gradients, turned pictures and layers kept.

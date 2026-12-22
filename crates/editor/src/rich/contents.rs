@@ -120,6 +120,10 @@ impl<S: Shaper> DocEditor<S> {
     /// Works out again what contents tables, captions and references show.
     pub fn update_fields(&mut self) {
         self.history.end_merge();
+        let sources = self.core.doc.update_sources();
+        self.refresh_step("Update fields", sources);
+        let info = self.core.doc.update_properties();
+        self.refresh_step("Update fields", info);
         self.refresh_fields("Update fields");
         self.history.end_merge();
     }

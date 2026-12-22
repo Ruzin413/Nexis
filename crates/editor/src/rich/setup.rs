@@ -187,14 +187,14 @@ impl<S: Shaper> DocEditor<S> {
         let ends = |i: usize| core.doc.section_break(core.items[i].id).is_some();
         // The selection may end at the start of the paragraph after it.
         let end = match b.offset {
-            0 if j > i => Some(b).filter(|_| !ends(j - 1)),
+            0 if j > i => (!ends(j - 1)).then_some(b),
             _ if b.offset < len => Some(b),
             _ if ends(j) || j + 1 == core.items.len() => None,
             _ => Some(b),
         };
         let first = a.offset == 0 && (i == 0 || ends(i - 1));
         let mut start = a;
-        for (at, begins) in [(end, false), (Some(a).filter(|_| !first), true)] {
+        for (at, begins) in [(end, false), ((!first).then_some(a), true)] {
             let Some(at) = at else { continue };
             let made = self
                 .core

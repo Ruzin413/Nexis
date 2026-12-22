@@ -570,6 +570,7 @@ fn new_slides_and_shapes_are_written() {
                 top: 5_000,
                 ..Crop::default()
             },
+            clip: None,
         }),
     );
     picture.transform = Some(Transform::new(5_000_000, 100, 400_000, 400_000));

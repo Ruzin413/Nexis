@@ -4,8 +4,10 @@
 
 use gpui::{Context, Div, SharedString, Stateful, div, prelude::*, px};
 
-use super::{Menu, SHAPE_COLORS, Shell, column, enable, group, icon, labelled};
-use crate::actions::{EffectStart, ShapeAlign, Side, SlideCommand, SlideState, TableCommand};
+use super::home_slides::GRADIENTS;
+use super::slides_view_master::MASTER_TAB;
+use super::{SHAPE_COLORS, Shell, enable};
+use crate::actions::{EffectStart, Side, SlideCommand, SlideState, TableCommand};
 use crate::theme::{self, rgb};
 
 /// Places of the tabs in the ribbon; those only presentations have come after
@@ -32,7 +34,14 @@ const TABS: [(usize, &str); 9] = [
 ];
 
 /// The tabs that can do something.
-pub(super) fn tabs() -> Vec<(usize, &'static str)> {
+pub(super) fn tabs(master: bool) -> Vec<(usize, &'static str)> {
+    if master {
+        // What the others do is not for masters and layouts.
+        let shown = |t: &(usize, &str)| [0, 1, INSERT_TAB, VIEW_TAB].contains(&t.0);
+        let mut all: Vec<_> = TABS.into_iter().filter(shown).collect();
+        all.insert(1, (MASTER_TAB, "Slide Master"));
+        return all;
+    }
     let shown = |t: &(usize, &str)| t.0 != REVIEW_TAB || super::slides_review::READY;
     TABS.into_iter().filter(shown).collect()
 }
@@ -43,6 +52,8 @@ pub(super) struct Ribbon {
     pub(super) state: SlideState,
     /// Rows and columns under the mouse in the Table list.
     table: (usize, usize),
+    /// The tab to go back to from the Slide Master view.
+    pub(super) before_master: usize,
 }
 
 const TABLE_ROWS: usize = 8;
@@ -58,30 +69,9 @@ pub(super) const WAITS: [u32; 7] = [1, 2, 3, 5, 10, 20, 60];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum SlideMenu {
-    Gradient,
-    Line,
-    Shadow,
-    Arrange,
     Table,
     TableEdit,
 }
-
-const GRADIENTS: [(u32, u32, &str); 6] = [
-    (0x9DC3E6, 0x1F4E79, "Blue"),
-    (0xF8CBAD, 0xC55A11, "Orange"),
-    (0xC5E0B4, 0x385723, "Green"),
-    (0xFFE699, 0xBF9000, "Gold"),
-    (0xD9C3E8, 0x5B2C83, "Purple"),
-    (0xF2F2F2, 0x7F7F7F, "Gray"),
-];
-const WIDTHS: [f32; 6] = [0.5, 1.0, 1.5, 2.25, 3.0, 6.0];
-const DASHES: [(&str, &str); 5] = [
-    ("solid", "Solid"),
-    ("sysDot", "Dots"),
-    ("dash", "Dashes"),
-    ("lgDash", "Long dashes"),
-    ("dashDot", "Dash and dot"),
-];
 
 pub(super) type Entry = (SharedString, SlideCommand, Option<Option<u32>>);
 
@@ -120,47 +110,6 @@ pub(super) fn seconds(ms: u32) -> String {
 fn entries(menu: SlideMenu) -> Vec<Entry> {
     use SlideCommand as C;
     match menu {
-        SlideMenu::Gradient => GRADIENTS
-            .iter()
-            .map(|(a, b, name)| ((*name).into(), C::Gradient(*a, *b), Some(Some(*b))))
-            .chain([("Picture from a file...".into(), C::FillPicture, None)])
-            .collect(),
-        SlideMenu::Line => WIDTHS
-            .iter()
-            .map(|w| (format!("{w} pt").into(), C::OutlineWidth(*w), None))
-            .chain(
-                DASHES
-                    .iter()
-                    .map(|(d, name)| ((*name).into(), C::OutlineDash(d), None)),
-            )
-            .collect(),
-        SlideMenu::Shadow => vec![
-            ("No shadow".into(), C::Shadow(false), None),
-            ("Shadow".into(), C::Shadow(true), None),
-        ],
-        SlideMenu::Arrange => {
-            let align = |name: &'static str, a| (name.into(), C::AlignShapes(a), None);
-            vec![
-                ("Group (Ctrl+G)".into(), C::Group, None),
-                ("Ungroup (Ctrl+Shift+G)".into(), C::Ungroup, None),
-                align("Align left", ShapeAlign::Left),
-                align("Align center", ShapeAlign::Center),
-                align("Align right", ShapeAlign::Right),
-                align("Align top", ShapeAlign::Top),
-                align("Align middle", ShapeAlign::Middle),
-                align("Align bottom", ShapeAlign::Bottom),
-                (
-                    "Distribute horizontally".into(),
-                    C::Distribute { across: true },
-                    None,
-                ),
-                (
-                    "Distribute vertically".into(),
-                    C::Distribute { across: false },
-                    None,
-                ),
-            ]
-        }
         // Drawn as a grid of its own.
         SlideMenu::Table => Vec::new(),
         SlideMenu::TableEdit => {
@@ -195,6 +144,7 @@ impl Shell {
             INSERT_TAB => Some(self.slide_insert_groups()),
             REVIEW_TAB => Some(self.slide_review_groups()),
             VIEW_TAB => Some(self.slide_view_groups()),
+            MASTER_TAB => Some(self.slide_master_groups()),
             DESIGN_TAB => Some(self.slide_design_groups()),
             TRANSITIONS_TAB => Some(self.slide_transition_groups()),
             ANIMATIONS_TAB => Some(self.slide_animation_groups()),
@@ -206,7 +156,9 @@ impl Shell {
     /// What is chosen in the presentation, for its ribbon.
     pub fn set_slide_state(&mut self, state: SlideState, cx: &mut Context<Self>) {
         if self.slide_ribbon.state != state {
+            let master = self.slide_ribbon.state.view.master.is_some();
             self.slide_ribbon.state = state;
+            self.follow_master_view(master);
             cx.notify();
         }
     }
@@ -283,90 +235,6 @@ impl Shell {
                 )
             })
             .collect()
-    }
-
-    /// A labelled button that opens a list.
-    pub(super) fn slide_menu(
-        &self,
-        id: &'static str,
-        name: &str,
-        label: impl Into<SharedString>,
-        menu: SlideMenu,
-        cx: &mut Context<Self>,
-    ) -> Div {
-        self.slide_menu_if(true, id, name, label, menu, cx)
-    }
-
-    /// The same, greyed out unless `can`.
-    pub(super) fn slide_menu_if(
-        &self,
-        can: bool,
-        id: &'static str,
-        name: &str,
-        label: impl Into<SharedString>,
-        menu: SlideMenu,
-        cx: &mut Context<Self>,
-    ) -> Div {
-        let menu = Menu::Slides(menu);
-        let open = can.then(|| self.toggle_menu(menu, cx));
-        column()
-            .child(labelled(id, name, "", open).child(label.into()).child(icon(
-                "chevron-down",
-                12.,
-                theme::MUTED,
-            )))
-            .children(can.then(|| self.menu_list(menu, cx)).flatten())
-    }
-
-    /// A labelled button for a command, shown pressed when `on`.
-    pub(super) fn slide_button(
-        &self,
-        id: &'static str,
-        name: &str,
-        label: &'static str,
-        (can, on): (bool, bool),
-        command: SlideCommand,
-        cx: &mut Context<Self>,
-    ) -> Stateful<Div> {
-        labelled(id, name, label, can.then(|| self.slide(command, cx)))
-            .when(on, |d| d.bg(rgb(theme::PRESSED)))
-    }
-
-    /// Find, replace and the format painter, on Home.
-    pub(super) fn slide_editing_group(&self, cx: &mut Context<Self>) -> Div {
-        use SlideCommand as C;
-        let s = &self.slide_ribbon.state;
-        let find = self.slide_button("find", "search", "Find", (true, false), C::Find, cx);
-        let paint = C::FormatPainter;
-        group(
-            "Editing",
-            column().gap_0p5().child(find).child(self.slide_button(
-                "format-painter",
-                "paintbrush",
-                "Format Painter",
-                (s.shape_selected || s.painting, s.painting),
-                paint,
-                cx,
-            )),
-        )
-    }
-
-    pub(super) fn arrange_group(&self, cx: &mut Context<Self>) -> Div {
-        let left = column()
-            .gap_0p5()
-            .child(self.slide_menu("arrange", "align-middle", "Arrange", SlideMenu::Arrange, cx))
-            .child(self.slide_menu("shape-line", "pen-line", "Line", SlideMenu::Line, cx));
-        let right = column()
-            .gap_0p5()
-            .child(self.slide_menu(
-                "gradient",
-                "paint-bucket",
-                "Gradient",
-                SlideMenu::Gradient,
-                cx,
-            ))
-            .child(self.slide_menu("shadow", "square", "Shadow", SlideMenu::Shadow, cx));
-        group("Shapes", div().flex().gap_1().child(left).child(right))
     }
 }
 

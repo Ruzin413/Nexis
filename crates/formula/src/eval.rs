@@ -25,6 +25,11 @@ pub trait CellSource {
     /// Finds a sheet by name, ignoring case.
     fn sheet_index(&self, name: &str) -> Option<u32>;
 
+    /// How many sheets there are, for SHEETS.
+    fn sheet_count(&self) -> Option<u32> {
+        None
+    }
+
     /// Rows and columns past which every cell of the sheet is blank. Lets
     /// functions stop scanning a whole column early.
     fn used_extent(&self, _sheet: u32) -> (u32, u32) {
@@ -232,7 +237,7 @@ pub(crate) trait Formulas {
     }
 }
 
-struct NoFormulas;
+pub(crate) struct NoFormulas;
 impl Formulas for NoFormulas {}
 
 impl<'a> State<'a> {

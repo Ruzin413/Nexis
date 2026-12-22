@@ -134,6 +134,8 @@ pub struct Core<S: Shaper> {
     pub(crate) labels_changed: bool,
     pub(crate) find: Option<Find>,
     pub(crate) word_marks: WordMarks,
+    /// The word that is read aloud.
+    pub(crate) spoken: Option<(BlockId, std::ops::Range<usize>)>,
     /// Spaces, tabs and ends of paragraphs are drawn.
     pub(crate) symbols: bool,
     /// Lines to put objects at are drawn on the pages.
@@ -228,6 +230,7 @@ impl<S: Shaper> Core<S> {
             labels_changed: false,
             find: None,
             word_marks: WordMarks::default(),
+            spoken: None,
             symbols: false,
             grid: false,
             counting: false,
@@ -836,6 +839,7 @@ impl<S: Shaper> Core<S> {
             DocOp::SetAbstractNum { .. } | DocOp::SetNum { .. } => self.touch_all(),
             DocOp::SetPage(_) => self.headers_changed = true,
             DocOp::SetHyphenation(_) => self.touch_all(),
+            DocOp::SetNoteNumbers(_) | DocOp::SetSources { .. } => {}
             DocOp::SetMedia { .. } | DocOp::SetProperties(_) => {}
         }
     }
@@ -1429,7 +1433,7 @@ impl<S: Shaper> Core<S> {
         let left = self.sheet(i).left;
         let top = self.item_top(i);
         if self.items[i].id == id {
-            return (left, top);
+            return (left + self.cap_shift(id), top);
         }
         match &self.items[i].geom {
             Some(Geom::Table(g)) => {
@@ -1481,6 +1485,10 @@ impl<S: Shaper> Core<S> {
         self.ensure_item(i);
         let top = self.item_top(i);
         let left = self.sheet(i).left;
+        if let Some(cap) = self.cap_under(x, y, i) {
+            let (left, top) = self.origin(cap);
+            return self.hit_para(cap, x - left, (y - top) as f32);
+        }
         let id = self.items[i].id;
         match self.doc.block(id) {
             Some(Block::Paragraph(_)) => self.hit_para(id, x - left, (y - top) as f32),

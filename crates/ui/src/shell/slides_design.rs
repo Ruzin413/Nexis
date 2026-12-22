@@ -6,7 +6,7 @@ use super::Shell;
 use super::ribbon::{Button, Choices, Entry, Group};
 use super::slides::background;
 use super::slides_gallery::{PICTURE, Tile, frame, gallery};
-use crate::actions::{FONT_THEMES, SlideCommand as C};
+use crate::actions::{FONT_THEMES, SLIDE_SIZES, SlideCommand as C, SlideDesignCommand as D};
 use crate::theme::rgb;
 
 /// The background, a letter in the text's color, and the accents.
@@ -48,6 +48,38 @@ fn themes(shell: &Shell) -> Vec<Tile> {
         .collect()
 }
 
+const VARIANTS: [&str; 4] = ["Variant 1", "Variant 2", "Variant 3", "Variant 4"];
+
+fn variants(shell: &Shell) -> Vec<Tile> {
+    let s = &shell.slide_ribbon.state.design;
+    let font = "Segoe UI";
+    let all = s.variants.iter().flatten().enumerate();
+    all.map(|(i, colors)| {
+        let colors = *colors;
+        let look = move || picture(colors, font);
+        let mut tile = Tile::new(VARIANTS[i], look, C::Design(D::Variant(i)));
+        tile.on = s.variant == Some(i);
+        tile.help = "The same theme on a lighter or darker background.";
+        tile
+    })
+    .collect()
+}
+
+fn sizes(shell: &Shell) -> Choices {
+    let now = shell.slide_ribbon.state.design.size;
+    let known = SLIDE_SIZES.iter().map(|(name, numbers, size)| {
+        Entry::new(*name)
+            .help(*numbers)
+            .on(*size == now)
+            .does(C::Design(D::Size(size.0, size.1)))
+    });
+    let own = !SLIDE_SIZES.iter().any(|s| s.2 == now);
+    let ask = Entry::new("Custom Size…")
+        .on(own)
+        .does(C::Design(D::AskSize));
+    Choices::new(known.chain([Entry::line(), ask]))
+}
+
 fn backgrounds(all: bool) -> Choices {
     let entries = background(all).into_iter();
     Choices::new(entries.map(|(name, command, color)| {
@@ -68,6 +100,21 @@ impl Shell {
             Button::new("theme-list", "paintbrush", "All Themes")
                 .letters("H")
                 .help("Colors and fonts that go together, for all slides."),
+        );
+        let variants = gallery(
+            Group::new("variants", "Variants", "variants"),
+            "variant",
+            variants,
+            Button::new("variant-list", "variants", "All Variants")
+                .letters("V")
+                .help("The theme on lighter and darker backgrounds."),
+        );
+        let size = Group::new("slide-size", "Customize", "page-size").item(
+            Button::new("slide-size", "page-size", "Slide Size")
+                .big()
+                .letters("S")
+                .help("How wide and high all slides are. What is on them follows.")
+                .drop(|shell, _| sizes(shell)),
         );
         let parts = Group::new("theme-parts", "Parts of the Theme", "type")
             .item(
@@ -112,6 +159,9 @@ impl Shell {
                     .help("A color, two colors or a picture behind every slide.")
                     .drop(|_, _| backgrounds(true)),
             );
-        vec![themes, parts, back]
+        if self.slide_ribbon.state.view.master.is_some() {
+            return vec![themes, variants, parts, back];
+        }
+        vec![themes, variants, parts, size, back]
     }
 }

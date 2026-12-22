@@ -1894,8 +1894,9 @@ fn push_button(name: SharedString, main: bool, on: bool) -> Div {
 
 impl Render for Form {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let room = window.viewport_size();
-        let width = px(self.width).min(room.width - px(24.));
+        // Windows gives a window that was never shown a size far below zero.
+        let room = window.viewport_size().map(|side| side.max(px(0.)));
+        let width = px(self.width).min(room.width - px(24.)).max(px(0.));
         // It never leaves the window: its title can always be reached.
         let left = (room.width - width) / 2.;
         let top = px(96.).min(room.height / 8.);

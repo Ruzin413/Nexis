@@ -4,7 +4,8 @@
 
 use ed_model::doc::*;
 
-use crate::Error;
+use crate::{Error, effects};
+use crate::read::{BORDER_LINES, border_line_name, hex_color};
 use crate::xml::{self, Node};
 
 /// The WordprocessingML prefix of a part, without the colon; empty for the
@@ -13,6 +14,10 @@ use crate::xml::{self, Node};
 pub(crate) struct W(pub String);
 
 impl W {
+    pub fn new(prefix: &str) -> Self {
+        W(prefix.to_string())
+    }
+
     /// A qualified element or attribute name.
     pub fn q(&self, local: &str) -> String {
         if self.0.is_empty() {
@@ -417,7 +422,12 @@ pub(crate) fn read_rpr(element: &str, w: &W, part: &str) -> Result<CharFormat, E
             "sz" => f.size = uint(val),
             "szCs" => f.size_cs = uint(val),
             "kern" => f.kern = uint(val),
-            "ligatures" => f.ligatures = val.map(|v| v != "none"),
+            "position" => f.raise = int(val),
+            "lang" => {
+                f.language = val.map(str::to_string);
+                f.language_cs = xml::get(&attrs, "bidi").map(str::to_string);
+            }
+            "noProof" => f.no_proof = Some(toggle(val)),
             "highlight" => f.highlight = val.and_then(|v| lookup(HIGHLIGHTS, v)),
             "u" => f.underline = val.map(underline),
             "vertAlign" => {
@@ -431,7 +441,25 @@ pub(crate) fn read_rpr(element: &str, w: &W, part: &str) -> Result<CharFormat, E
             _ => {}
         }
     }
+    if nodes.iter().any(|n| n.prefix != w.p()) {
+        f.look = effects::read(element, &nodes, part)?;
+        f.ligatures = effects::ligatures(element, &nodes);
+    }
     Ok(f)
+}
+
+/// The large first letter that a `w:framePr` makes, if it is one.
+fn drop_cap(kind: Option<&str>, lines: u32, gap: Twips) -> Option<DropCap> {
+    let in_margin = match kind? {
+        "drop" => false,
+        "margin" => true,
+        _ => return None,
+    };
+    Some(DropCap {
+        in_margin,
+        lines: lines.clamp(1, 10) as u8,
+        gap: gap.clamp(0, 31_680),
+    })
 }
 
 /// Reads `w:pPr`. The origin is not set.
@@ -480,8 +508,33 @@ pub(crate) fn read_ppr(element: &str, w: &W, part: &str) -> Result<ParaFormat, E
             "widowControl" => f.widow_control = Some(toggle(get("val"))),
             "contextualSpacing" => f.contextual = Some(toggle(get("val"))),
             "suppressLineNumbers" => f.no_line_numbers = Some(toggle(get("val"))),
+            "framePr" => {
+                f.drop_cap = drop_cap(
+                    get("dropCap"),
+                    uint(get("lines")).unwrap_or(1),
+                    int(get("hSpace")).unwrap_or(0),
+                )
+            }
             "suppressAutoHyphens" => f.no_hyphens = Some(toggle(get("val"))),
             "outlineLvl" => f.outline = uint(get("val")).map(|l| l.min(9) as u8),
+            "pBdr" => {
+                let mut b = ParaBorders::default();
+                for c in xml::children(element, &n, part)? {
+                    let side = match c.local.as_str() {
+                        _ if c.prefix != w.p() => continue,
+                        "top" => &mut b.top,
+                        "left" | "start" => &mut b.left,
+                        "bottom" => &mut b.bottom,
+                        "right" | "end" => &mut b.right,
+                        "between" => &mut b.between,
+                        _ => continue,
+                    };
+                    let line = read_border(&xml::tag_attrs(c.tag(element), part)?);
+                    *side = Some(line.map_or(BorderSide::None, BorderSide::Line));
+                }
+                f.borders = Some(b.into());
+            }
+            "shd" => f.shading = read_shading(&attrs),
             "tabs" => {
                 let mut tabs = Vec::new();
                 for c in xml::children(element, &n, part)? {
@@ -504,6 +557,55 @@ pub(crate) fn read_ppr(element: &str, w: &W, part: &str) -> Result<ParaFormat, E
         }
     }
     Ok(f)
+}
+
+/// What `w:shd` looks like; patterns become the colour they look like from
+/// afar. `None` if it says nothing.
+fn read_shading(attrs: &[(String, String)]) -> Option<Color> {
+    let get = |k: &str| xml::get(attrs, k);
+    let color = |rgb: &str, theme: &str, tint: &str, shade: &str| {
+        if let Some(color) = get(theme).and_then(theme_color) {
+            return Some(Color::Theme {
+                color,
+                tint: hex_byte(get(tint)),
+                shade: hex_byte(get(shade)),
+            });
+        }
+        match get(rgb)? {
+            "auto" => Some(Color::Auto),
+            v => hex_color(v).map(Color::Rgb),
+        }
+    };
+    let back = color("fill", "themeFill", "themeFillTint", "themeFillShade");
+    let front = || color("color", "themeColor", "themeTint", "themeShade");
+    let part = match get("val")? {
+        "clear" => return back,
+        "nil" => return Some(Color::Auto),
+        "solid" => {
+            return Some(
+                front()
+                    .filter(|c| *c != Color::Auto)
+                    .unwrap_or(Color::Rgb(0)),
+            );
+        }
+        name => match name.strip_prefix("pct") {
+            Some(n) => uint(Some(n))?.min(100),
+            None if name.starts_with("thin") => 25,
+            None => 50,
+        },
+    };
+    let rgb = |color: Option<Color>, attr: &str, auto: u32| match color {
+        // The file says next to a theme colour what it looks like.
+        Some(Color::Theme { .. }) => get(attr).and_then(hex_color).unwrap_or(auto),
+        Some(Color::Rgb(c)) => c,
+        _ => auto,
+    };
+    let (front, back) = (rgb(front(), "color", 0), rgb(back, "fill", 0xFF_FFFF));
+    let mixed = [16, 8, 0].map(|shift| {
+        let of = |c: u32| c >> shift & 0xFF;
+        ((of(front) * part + of(back) * (100 - part) + 50) / 100) << shift
+    });
+    Some(Color::Rgb(mixed.into_iter().sum()))
 }
 
 const TAB_ALIGNS: &[(&str, TabAlign)] = &[
@@ -553,6 +655,43 @@ fn opt_val<T: ToString>(w: &W, v: Option<T>) -> Edit {
         None => Edit::Remove,
         Some(v) => val(w, v),
     }
+}
+
+/// The sides of `w:pBdr` in the order of the schema.
+const PARA_SIDES: [&str; 6] = ["top", "left", "bottom", "right", "between", "bar"];
+
+/// The line that the attributes of one side of a border describe.
+pub(crate) fn read_border(attrs: &[(String, String)]) -> Option<PageBorder> {
+    let get = |k: &str| xml::get(attrs, k);
+    let name = get("val").filter(|v| !matches!(*v, "nil" | "none"))?;
+    let line = BORDER_LINES.iter().find(|(l, _)| *l == name);
+    let number = |a: &str| uint(get(a)).unwrap_or(0);
+    Some(PageBorder {
+        line: line.map_or(BorderLine::Other, |(_, l)| *l),
+        width: number("sz").clamp(2, 96) as u8,
+        space: number("space").min(31) as u8,
+        color: get("color").and_then(hex_color),
+        shadow: get("shadow").is_some_and(|v| toggle(Some(v))),
+    })
+}
+
+pub(crate) fn border_tag(side: &str, b: &PageBorder, w: &W) -> String {
+    let color = b.color.map_or("auto".to_string(), |c| format!("{c:06X}"));
+    let shadow = match b.shadow {
+        true => format!(" {}=\"1\"", w.q("shadow")),
+        false => String::new(),
+    };
+    format!(
+        "<{} {}=\"{}\" {}=\"{}\" {}=\"{}\" {}=\"{color}\"{shadow}/>",
+        w.q(side),
+        w.q("val"),
+        border_line_name(b.line),
+        w.q("sz"),
+        b.width,
+        w.q("space"),
+        b.space,
+        w.q("color"),
+    )
 }
 
 /// The `w:rPr` inside a run origin, or the origin itself.
@@ -627,6 +766,7 @@ pub(crate) fn write_rpr(f: &CharFormat, w: &W, doc: &Doc) -> Result<String, Erro
         ("iCs", f.italic_cs, was.italic_cs),
         ("strike", f.strike, was.strike),
         ("dstrike", f.double_strike, was.double_strike),
+        ("noProof", f.no_proof, was.no_proof),
     ] {
         if now != then {
             edits.push((local, toggle_edit(w, local, now)));
@@ -665,8 +805,21 @@ pub(crate) fn write_rpr(f: &CharFormat, w: &W, doc: &Doc) -> Result<String, Erro
     if f.size_cs != was.size_cs {
         edits.push(("szCs", opt_val(w, f.size_cs)));
     }
+    if f.raise != was.raise {
+        edits.push(("position", opt_val(w, f.raise)));
+    }
     if f.kern != was.kern {
         edits.push(("kern", opt_val(w, f.kern)));
+    }
+    let mut lang = Vec::new();
+    if f.language != was.language {
+        lang.push((w.q("val"), f.language.clone()));
+    }
+    if f.language_cs != was.language_cs {
+        lang.push((w.q("bidi"), f.language_cs.clone()));
+    }
+    if !lang.is_empty() {
+        edits.push(("lang", Edit::Attrs(lang, true)));
     }
     if f.highlight != was.highlight {
         edits.push((
@@ -685,10 +838,15 @@ pub(crate) fn write_rpr(f: &CharFormat, w: &W, doc: &Doc) -> Result<String, Erro
         });
         edits.push(("vertAlign", opt_val(w, v)));
     }
-    if base.is_none() && edits.is_empty() {
+    let effects = effects::differ(base.as_deref(), f, &was);
+    if base.is_none() && edits.is_empty() && !effects {
         return Ok(String::new());
     }
-    patch(base.as_deref(), &w.q("rPr"), w, RPR_ORDER, edits, "rPr")
+    let new = patch(base.as_deref(), &w.q("rPr"), w, RPR_ORDER, edits, "rPr")?;
+    match effects {
+        true => effects::write(&new, w, f, &was),
+        false => Ok(new),
+    }
 }
 
 /// `w:pPr` for `f`, built on the markup it was read from, with `extra`
@@ -697,6 +855,7 @@ pub(crate) fn write_rpr(f: &CharFormat, w: &W, doc: &Doc) -> Result<String, Erro
 pub(crate) fn write_ppr(
     f: &ParaFormat,
     w: &W,
+    doc: &Doc,
     extra: &[(String, String)],
 ) -> Result<String, Error> {
     let base = f.origin.as_deref();
@@ -813,15 +972,105 @@ pub(crate) fn write_ppr(
     for (local, now, then) in [
         ("keepNext", f.keep_next, was.keep_next),
         ("keepLines", f.keep_lines, was.keep_lines),
-        ("pageBreakBefore", f.page_break_before, was.page_break_before),
+        (
+            "pageBreakBefore",
+            f.page_break_before,
+            was.page_break_before,
+        ),
         ("widowControl", f.widow_control, was.widow_control),
         ("contextualSpacing", f.contextual, was.contextual),
-        ("suppressLineNumbers", f.no_line_numbers, was.no_line_numbers),
+        (
+            "suppressLineNumbers",
+            f.no_line_numbers,
+            was.no_line_numbers,
+        ),
         ("suppressAutoHyphens", f.no_hyphens, was.no_hyphens),
     ] {
         if now != then {
             edits.push((local, toggle_edit(w, local, now)));
         }
+    }
+    if f.drop_cap != was.drop_cap {
+        let edit = match &f.drop_cap {
+            None => Edit::Remove,
+            Some(d) => {
+                let attrs = [
+                    ("dropCap", if d.in_margin { "margin" } else { "drop" }.to_string()),
+                    ("lines", d.lines.to_string()),
+                    ("hSpace", d.gap.to_string()),
+                    ("wrap", "around".to_string()),
+                    ("vAnchor", "text".to_string()),
+                    ("hAnchor", if d.in_margin { "page" } else { "text" }.to_string()),
+                ];
+                let attrs = attrs.iter().filter(|a| a.0 != "hSpace" || d.gap != 0);
+                let attrs = attrs.map(|(k, v)| format!(" {}=\"{v}\"", w.q(k)));
+                let attrs: String = attrs.collect();
+                Edit::Element(format!("<{}{attrs}/>", w.q("framePr")))
+            }
+        };
+        edits.push(("framePr", edit));
+    }
+    if f.borders != was.borders {
+        let now = f.borders.as_deref().copied().unwrap_or_default();
+        let was = was.borders.as_deref().copied().unwrap_or_default();
+        let old = match base {
+            Some(b) => prop_children(b, "pPr")?
+                .into_iter()
+                .find(|n| n.is(w.p(), "pBdr"))
+                .map(|n| n.text(b).to_string()),
+            None => None,
+        };
+        let mut sides = Vec::new();
+        for (i, side) in PARA_SIDES.into_iter().take(5).enumerate() {
+            let now = now.sides()[i];
+            if now != was.sides()[i] {
+                let edit = match now {
+                    None => Edit::Remove,
+                    Some(BorderSide::None) => {
+                        Edit::Element(format!("<{} {}=\"nil\"/>", w.q(side), w.q("val")))
+                    }
+                    Some(BorderSide::Line(line)) => Edit::Element(border_tag(side, &line, w)),
+                };
+                sides.push((side, edit));
+            }
+        }
+        let new = patch(old.as_deref(), &w.q("pBdr"), w, &PARA_SIDES, sides, "pPr")?;
+        let edit = match is_bare(&new) {
+            true => Edit::Remove,
+            false => Edit::Element(new),
+        };
+        edits.push(("pBdr", edit));
+    }
+    if f.shading != was.shading {
+        let edit = f.shading.as_ref().map_or(Edit::Remove, |c| {
+            let rgb = match c {
+                Color::Auto => "auto".into(),
+                _ => format!("{:06X}", doc.color_rgb(c)),
+            };
+            let theme = match c {
+                Color::Theme { color, tint, shade } => {
+                    let part = |name: &str, v: &Option<u8>| {
+                        v.map_or(String::new(), |v| format!(" {}=\"{v:02X}\"", w.q(name)))
+                    };
+                    format!(
+                        " {}=\"{}\"{}{}",
+                        w.q("themeFill"),
+                        name_of(THEME_COLORS, *color),
+                        part("themeFillTint", tint),
+                        part("themeFillShade", shade),
+                    )
+                }
+                _ => String::new(),
+            };
+            Edit::Element(format!(
+                "<{} {}=\"clear\" {}=\"auto\" {}=\"{rgb}\"{theme}/>",
+                w.q("shd"),
+                w.q("val"),
+                w.q("color"),
+                w.q("fill"),
+            ))
+        });
+        edits.push(("shd", edit));
     }
     for (local, markup) in extra {
         edits.push((local.as_str(), Edit::Element(markup.clone())));

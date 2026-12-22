@@ -51,8 +51,16 @@ mod note_tests;
 mod notes;
 mod objects;
 mod objects_arrange;
+mod objects_caps;
+mod objects_charts;
+mod objects_covers;
+mod objects_diagrams;
 mod objects_edit;
+mod objects_fancy;
 mod objects_form;
+#[cfg(test)]
+mod objects_group_tests;
+mod objects_page;
 mod objects_paint;
 #[cfg(test)]
 mod objects_tests;
@@ -62,6 +70,8 @@ mod paint;
 mod para;
 mod paragraph;
 mod refs;
+mod refs_parts;
+mod refs_sources;
 mod review;
 mod review_access;
 #[cfg(test)]
@@ -75,6 +85,8 @@ mod runs;
 mod setup;
 #[cfg(test)]
 mod speed_tests;
+mod spell;
+mod spell_aloud;
 #[cfg(test)]
 mod style_tests;
 mod styles;
@@ -116,6 +128,8 @@ pub use hyphens::Divide;
 pub use lists::{BULLETS, Counting, ListChoice, ListState, MULTILEVELS, NUMBERINGS};
 pub use look::VAlign;
 pub use objects_arrange::{Order, Side};
+pub use objects_covers::{Cover, CoverText};
+pub use objects_diagrams::{DocDiagram, MOST_ENTRIES};
 pub use objects_edit::{Drag, ObjectSort, ObjectState};
 pub use pages::PageBox;
 pub use paragraph::ParaLook;
@@ -125,6 +139,7 @@ pub use review_access::{AccessFinding, AccessKind};
 pub use review_list::{ReviewEntry, ReviewWhat};
 pub use ruler::{Ruler, RulerMark};
 pub use setup::SetupScope;
+pub use spell::{ProofText, UNCHECKED};
 pub use styles::StyleLook;
 pub use table_design::{TableDesign, TablePart};
 pub use table_edit::{BorderPen, CellBorders, ColumnLine, TableState};

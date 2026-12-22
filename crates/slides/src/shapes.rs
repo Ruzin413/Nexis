@@ -458,6 +458,7 @@ impl<S: Shaper> SlideEditor<S> {
             ShapeKind::Picture(Picture {
                 media: key,
                 crop: Default::default(),
+                clip: None,
             }),
         );
         shape.description = name.to_string();

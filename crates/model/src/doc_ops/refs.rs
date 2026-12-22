@@ -15,14 +15,20 @@ use super::DocOp;
 
 mod dates;
 mod index;
+mod info;
+mod sources;
 
 pub use dates::{ENGLISH_DATES, NEPALI_DATES, date_code, format_moment};
 pub use index::IndexMark;
+pub use info::PROPERTY_FIELDS;
 
 const MARK: usize = OBJECT.len_utf8();
 
 /// The number to show for the page that a place is on.
 pub type PageLabels<'a> = &'a dyn Fn(Pos) -> Option<String>;
+
+/// The paragraphs a field shows as its result.
+type FieldLines = Vec<(ParaFormat, RichText)>;
 
 /// What a cross-reference points to.
 #[derive(Clone, Debug, PartialEq, Eq)]

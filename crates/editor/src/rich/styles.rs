@@ -66,7 +66,7 @@ const UNSEEN: [&str; 8] = [
 ];
 
 /// The character formatting that a paragraph style replaces.
-fn char_props(f: &CharFormat) -> [CharProp; 16] {
+fn char_props(f: &CharFormat) -> [CharProp; 18] {
     use CharProp as P;
     [
         P::Bold(f.bold),
@@ -83,8 +83,10 @@ fn char_props(f: &CharFormat) -> [CharProp; 16] {
         P::SizeCs(f.size_cs),
         P::Color(f.color.clone()),
         P::Vertical(f.vertical),
+        P::Raise(f.raise),
         P::Kern(f.kern),
         P::Ligatures(f.ligatures),
+        P::Look(f.look.clone()),
     ]
 }
 
@@ -110,6 +112,8 @@ fn own_para_props(f: &ParaFormat) -> Vec<ParaProp> {
         (f.contextual.is_some(), P::Contextual(None)),
         (f.no_line_numbers.is_some(), P::NoLineNumbers(None)),
         (f.no_hyphens.is_some(), P::NoHyphens(None)),
+        (f.borders.is_some(), P::Borders(None)),
+        (f.shading.is_some(), P::Shading(None)),
     ];
     all.into_iter().filter(|p| p.0).map(|p| p.1).collect()
 }
@@ -118,7 +122,7 @@ fn own_para_props(f: &ParaFormat) -> Vec<ParaProp> {
 /// has, as Word does when it gets a style.
 fn common_props(p: &Paragraph) -> Vec<CharProp> {
     let plain = char_props(&CharFormat::default());
-    let mut lens = [0; 14];
+    let mut lens = [0; 18];
     for s in &p.text.spans {
         for ((len, own), none) in lens.iter_mut().zip(char_props(&s.format)).zip(&plain) {
             if own != *none {
@@ -264,7 +268,12 @@ impl<S: Shaper> DocEditor<S> {
             return Some(Vec::new());
         }
         let mut found = OFFERED.iter().filter_map(|n| doc.builtin_style(n));
-        let style = found.find(|s| s.id == id)?;
+        // Once it is in the document, only this keeps it in the ribbon, here
+        // and in Word.
+        let style = Style {
+            in_gallery: true,
+            ..found.find(|s| s.id == id)?
+        };
         Some(vec![DocOp::SetStyle {
             id: id.into(),
             style: Some(style),

@@ -24,8 +24,8 @@ mod track;
 mod track_table;
 
 pub use refs::{
-    ENGLISH_DATES, IndexMark, NEPALI_DATES, PageLabels, RefShows, RefTarget, date_code,
-    format_moment,
+    ENGLISH_DATES, IndexMark, NEPALI_DATES, PROPERTY_FIELDS, PageLabels, RefShows, RefTarget,
+    date_code, format_moment,
 };
 
 /// A row with the content of its cells.
@@ -144,6 +144,11 @@ pub enum DocOp {
     },
     SetPage(PageSetup),
     SetHyphenation(Hyphenation),
+    SetNoteNumbers(Box<NoteSetup>),
+    SetSources {
+        sources: Vec<Source>,
+        style: CiteStyle,
+    },
     SetMedia {
         key: String,
         media: Option<Media>,
@@ -319,6 +324,17 @@ impl Document for Doc {
                 let old = std::mem::replace(&mut self.hyphenation, *h);
                 Ok(DocOp::SetHyphenation(old))
             }
+            DocOp::SetNoteNumbers(n) => {
+                if !n.footnotes.is_valid() || !n.endnotes.is_valid() {
+                    return Err(DocError::BadPage);
+                }
+                let old = std::mem::replace(&mut self.note_numbers, (**n).clone());
+                Ok(DocOp::SetNoteNumbers(Box::new(old)))
+            }
+            DocOp::SetSources { sources, style } => Ok(DocOp::SetSources {
+                sources: std::mem::replace(&mut self.sources, sources.clone()),
+                style: std::mem::replace(&mut self.cite_style, *style),
+            }),
             DocOp::SetMedia { key, media } => {
                 if media.is_none() && self.media_in_use(key) {
                     return Err(DocError::MediaInUse(key.clone()));
@@ -1008,6 +1024,8 @@ pub enum DocTarget {
     Num(u32),
     Page,
     Hyphenation,
+    NoteNumbers,
+    Sources,
     Media(String),
     /// The section break a paragraph ends with.
     Section(BlockId),
@@ -1026,6 +1044,8 @@ pub enum DocValue {
     Num(Option<Num>),
     Page(Box<PageSetup>),
     Hyphenation(Hyphenation),
+    NoteNumbers(Box<NoteSetup>),
+    Sources(Vec<Source>, CiteStyle),
     Media(Option<Media>),
     Section(Option<Box<SectionBreak>>),
 }
@@ -1146,6 +1166,8 @@ impl Inspect for Doc {
             DocOp::SetNum { id, .. } => vec![T::Num(*id)],
             DocOp::SetPage(_) => vec![T::Page],
             DocOp::SetHyphenation(_) => vec![T::Hyphenation],
+            DocOp::SetNoteNumbers(_) => vec![T::NoteNumbers],
+            DocOp::SetSources { .. } => vec![T::Sources],
             DocOp::SetMedia { key, .. } => vec![T::Media(key.clone())],
         }
     }
@@ -1172,6 +1194,8 @@ impl Inspect for Doc {
             DocTarget::Num(id) => DocValue::Num(self.numbering.nums.get(id).cloned()),
             DocTarget::Page => DocValue::Page(Box::new(self.page)),
             DocTarget::Hyphenation => DocValue::Hyphenation(self.hyphenation),
+            DocTarget::NoteNumbers => DocValue::NoteNumbers(Box::new(self.note_numbers.clone())),
+            DocTarget::Sources => DocValue::Sources(self.sources.clone(), self.cite_style),
             DocTarget::Media(k) => DocValue::Media(self.media.get(k).cloned()),
             DocTarget::Section(b) => {
                 DocValue::Section(self.section_break(*b).cloned().map(Box::new))

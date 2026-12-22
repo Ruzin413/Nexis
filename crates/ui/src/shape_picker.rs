@@ -114,7 +114,11 @@ fn drawn(pick: Pick) -> Drawn {
     out
 }
 
-fn path(b: PathBuilder, cmds: &[PathCmd], at: gpui::Point<Pixels>) -> Option<gpui::Path> {
+pub(crate) fn path(
+    b: PathBuilder,
+    cmds: &[PathCmd],
+    at: gpui::Point<Pixels>,
+) -> Option<gpui::Path> {
     let mut b = b;
     let to = |p: ed_render::Point| point(at.x + px(p.x), at.y + px(p.y));
     for c in cmds {

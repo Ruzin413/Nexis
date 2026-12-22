@@ -540,7 +540,9 @@ impl Look<'_> {
     /// The text put into a cell in which something was typed.
     fn typed_over(&self, cell: Place, text: &str) -> Option<Fix> {
         let there = self.book.cell(cell.0, cell.1)?;
-        let plain = parse_number(text).is_none() && !text.starts_with(['=', '\'', '+', '-']);
+        let date1904 = self.book.workbook().date1904;
+        let plain =
+            parse_number(text, date1904).is_none() && !text.starts_with(['=', '\'', '+', '-']);
         (there.formula.is_none() && plain).then(|| Fix {
             cell,
             text: text.to_owned(),
@@ -717,7 +719,7 @@ impl Book {
         let digits = t.chars().filter(char::is_ascii_digit).count();
         let code = digits > 15 || (t.starts_with('0') && t.len() > 1 && !t.starts_with("0."));
         let format = &self.style(c.style).number_format;
-        if digits == 0 || code || format == "@" || parse_number(t).is_none() {
+        if digits == 0 || code || format == "@" || parse_number(t, false).is_none() {
             return None;
         }
         new(

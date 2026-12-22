@@ -108,6 +108,20 @@ fn implicit_intersection() {
 }
 
 #[test]
+fn a_space_gives_the_cells_in_common() {
+    let mut b = Book::with_sheets(&["Sheet1", "My Sheet"]);
+    b.column("B1", &[n(1.0), n(2.0), n(3.0), n(4.0)]);
+    b.set("C3", 30.0);
+    assert_eq!(b.eval("=B1:B4 A3:C3"), n(3.0));
+    assert_eq!(b.eval("=SUM(B2:C9 A3:C4)*2"), n(74.0));
+    assert_eq!(b.eval("=SUM(B:B  A2:C3 B3:D9)"), n(3.0));
+    assert_eq!(b.eval("=-B1:B4 B2^2"), n(4.0));
+    assert_eq!(b.eval("=B1:B4 C3"), err(ErrorKind::Null));
+    assert_eq!(b.eval("=B1:B4 'My Sheet'!B1"), err(ErrorKind::Null));
+    assert_eq!(b.eval("=B1 nothing"), err(ErrorKind::Name));
+}
+
+#[test]
 fn sheet_references() {
     let mut b = Book::with_sheets(&["Sheet1", "My Sheet"]);
     b.set("'My Sheet'!B2", 7.0);

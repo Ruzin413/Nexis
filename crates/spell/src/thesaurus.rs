@@ -39,7 +39,8 @@ pub struct Meaning {
 
 /// The meanings of a word, the commonest first. `ran` and `houses` are looked
 /// up as `run` and `house`. Empty when there is nothing, and for Nepali, which
-/// has no free thesaurus. The first call reads the data: some milliseconds.
+/// has no free thesaurus. The first call unpacks the data, which can take a tenth
+/// of a second: make it in the background.
 pub fn synonyms(word: &str, language: Language) -> Vec<Meaning> {
     if !language.is_english() {
         return Vec::new();

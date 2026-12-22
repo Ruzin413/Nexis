@@ -94,10 +94,14 @@ impl Fit {
                     if *v == 0.0 && terms.len() > 1 {
                         continue;
                     }
-                    if out.is_empty() {
-                        out = short(*v);
-                    } else {
-                        out += &plus(*v);
+                    let first = out.is_empty();
+                    out += &match first {
+                        true => short(*v),
+                        false => plus(*v),
+                    };
+                    // One x is x.
+                    if n > 0 && short(v.abs()) == "1" {
+                        out.pop();
                     }
                     if n > 0 {
                         out.push('x');
@@ -121,10 +125,14 @@ pub(crate) fn short(v: f64) -> String {
         return "0".into();
     }
     let e = v.abs().log10().floor();
-    if !(-5.0..10.0).contains(&e) {
+    if !(-4.0..10.0).contains(&e) {
         let text = format!("{v:.4E}");
         let (m, e) = text.split_once('E').unwrap_or((&text, "0"));
-        return format!("{}E{e}", trimmed(m));
+        let (sign, e) = match e.strip_prefix('-') {
+            Some(e) => ('-', e),
+            None => ('+', e),
+        };
+        return format!("{}E{sign}{e:0>2}", trimmed(m));
     }
     let text = format!("{v:.*}", (4.0 - e).max(0.0) as usize);
     trimmed(&text).to_string()
@@ -270,6 +278,8 @@ mod tests {
         };
         let cubic = made(&|x| x * x * x - 4.0 * x * x + 0.5);
         assert_eq!(fit(TrendKind::Polynomial(3), &cubic), "y = x³ - 4x² + 0.5");
+        let falls = made(&|x| 11.0 - x);
+        assert_eq!(fit(TrendKind::Linear, &falls), "y = -x + 11");
         let e = made(&|x| 2.0 * (0.5 * x).exp());
         assert_eq!(fit(TrendKind::Exponential, &e), "y = 2e^(0.5x)");
         let l = made(&|x| 3.0 * x.ln() - 1.0);
@@ -297,10 +307,10 @@ mod tests {
     fn numbers_are_short() {
         for (v, text) in [
             (1234.5678, "1234.6"),
-            (0.000012345, "1.2345E-5"),
+            (0.000012345, "1.2345E-05"),
             (0.5, "0.5"),
             (-20.0, "-20"),
-            (3e12, "3E12"),
+            (3e12, "3E+12"),
         ] {
             assert_eq!(short(v), text);
         }

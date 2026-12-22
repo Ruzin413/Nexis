@@ -181,19 +181,27 @@ pub(crate) struct MarkerInk {
     pub line: Option<Color>,
 }
 
+impl Chart {
+    /// What the title says: its own text, or what stands for it.
+    pub fn title_shown(&self) -> Option<String> {
+        if let Some(own) = &self.title.as_ref()?.text {
+            return Some(own.text.clone());
+        }
+        let mut all = self.plots.iter().flat_map(|p| &p.series);
+        Some(
+            match (all.next().and_then(|s| s.name.as_ref()), all.next()) {
+                (Some(name), None) => name.text.clone(),
+                _ => "Chart Title".into(),
+            },
+        )
+    }
+}
+
 impl<S: Shaper + ?Sized> Ctx<'_, S> {
     fn title(&mut self, free: &mut Rect) {
         let chart = self.chart;
-        let Some(title) = &chart.title else { return };
-        let text = match &title.text {
-            Some(t) => t.text.clone(),
-            None => {
-                let mut all = chart.plots.iter().flat_map(|p| &p.series);
-                match (all.next().and_then(|s| s.name.as_ref()), all.next()) {
-                    (Some(name), None) => name.text.clone(),
-                    _ => "Chart Title".into(),
-                }
-            }
+        let (Some(title), Some(text)) = (&chart.title, chart.title_shown()) else {
+            return;
         };
         if text.trim().is_empty() {
             return;

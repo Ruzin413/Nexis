@@ -5,6 +5,7 @@ mod data;
 mod formulas;
 mod page_layout;
 mod paste;
+mod pivots;
 mod screen;
 mod tables;
 mod tabs;
@@ -86,6 +87,7 @@ pub(crate) fn answer(
 pub struct SheetPane {
     sheet: Entity<SheetView>,
     tiles: tables::Tiles,
+    pivot_tiles: pivots::Tiles,
 }
 
 impl SheetPane {
@@ -104,6 +106,7 @@ impl SheetPane {
         Self {
             sheet,
             tiles: tables::Tiles::default(),
+            pivot_tiles: pivots::Tiles::default(),
         }
     }
 
@@ -125,6 +128,8 @@ impl SheetPane {
     pub fn format_state(&self, cx: &App) -> SheetFormat {
         let sheet = self.sheet.read(cx);
         let table = tables::state(sheet);
+        let pivot = pivots::state(sheet);
+        let sheets = &sheet.book().workbook().sheets;
         SheetFormat {
             object: sheet.has_drawing(),
             page: page_layout::state(sheet),
@@ -137,6 +142,9 @@ impl SheetPane {
             note: sheet.has_note(),
             table_styles: self.tiles.of(sheet, table.as_ref()),
             table,
+            pivot_styles: self.pivot_tiles.of(sheet, pivot.as_ref()),
+            pivot,
+            has_pivots: sheets.iter().any(|s| !s.pivots.is_empty()),
             ..ribbon_format(&sheet.selection_info().style)
         }
     }
@@ -219,6 +227,7 @@ impl SheetPane {
             SheetCommand::Formula(c) => return formulas::run(self, c, cx),
             SheetCommand::Data(c) => return data::run(self, c, cx),
             SheetCommand::Table(c) => return tables::run(self, c, cx),
+            SheetCommand::Pivot(c) => return pivots::run(self, c, cx),
             command => command,
         };
         let sheet = self.sheet.clone();
@@ -292,7 +301,8 @@ impl SheetPane {
             | SheetCommand::Page(_)
             | SheetCommand::Formula(_)
             | SheetCommand::Data(_)
-            | SheetCommand::Table(_) => {}
+            | SheetCommand::Table(_)
+            | SheetCommand::Pivot(_) => {}
         });
     }
 

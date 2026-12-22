@@ -90,6 +90,16 @@ pub enum ReviewCommand {
     ToggleComments,
     /// Shows or hides the list of all changes and comments.
     Pane,
+    /// Goes from one spelling or grammar mistake to the next.
+    Spelling,
+    /// Other words for the one at the caret.
+    Thesaurus,
+    /// Reads the text from the caret on, or stops.
+    ReadAloud,
+    /// Asks which language the selected text is in.
+    Language,
+    /// Asks what is checked and corrected while typing.
+    Proofing,
     /// Shows or hides what makes the document hard to use for some people.
     Access,
     /// Asks for a password and allows only this; `None` ends it.
@@ -106,8 +116,12 @@ pub struct ReviewState {
     /// Some people's changes do not show.
     pub without: bool,
     pub pane: bool,
+    pub spelling: bool,
+    pub reading: bool,
     /// The list of problems with accessibility is open.
     pub access: bool,
+    /// How sources are written: APA, MLA or Chicago.
+    pub cite_style: usize,
     /// The protection in force.
     pub protected: Option<Restrict>,
 }
@@ -121,7 +135,10 @@ impl Default for ReviewState {
             comments: true,
             without: false,
             pane: false,
+            spelling: false,
+            reading: false,
             access: false,
+            cite_style: 0,
             protected: None,
         }
     }

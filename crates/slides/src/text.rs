@@ -138,6 +138,7 @@ fn shape_defaults() -> BodyProps {
         autofit: Some(Autofit::None),
         rotation: Some(0),
         vertical: Some("horz".into()),
+        warp: None,
     }
 }
 

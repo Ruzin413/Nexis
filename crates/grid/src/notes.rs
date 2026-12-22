@@ -209,16 +209,19 @@ impl SheetView {
 
     /// The mouse is at `pos`, or not on the cells.
     pub(crate) fn hover(&mut self, pos: Option<Point<Pixels>>, cx: &mut Context<Self>) {
-        let notes = self.book.sheet(self.sheet).map(|s| &s.comments);
-        let on = match (pos, notes) {
-            (Some(pos), Some(notes)) if !notes.is_empty() => match self.hit(pos) {
-                Hit::Cell(at) => {
-                    let merged = self.book.merge_at(self.sheet, at);
-                    let at = merged.map_or(at, |m| m.top_left());
-                    notes.contains_key(&at).then_some(at)
+        let sheet = self.book.sheet(self.sheet);
+        let on = match (pos, sheet) {
+            (Some(pos), Some(s)) if !s.comments.is_empty() || !s.links.is_empty() => {
+                match self.hit(pos) {
+                    Hit::Cell(at) => {
+                        let merged = self.book.merge_at(self.sheet, at);
+                        let at = merged.map_or(at, |m| m.top_left());
+                        let linked = || self.book.link_at(self.sheet, at).is_some();
+                        (s.comments.contains_key(&at) || linked()).then_some(at)
+                    }
+                    _ => None,
                 }
-                _ => None,
-            },
+            }
             _ => None,
         };
         if on != self.hovered {
@@ -233,8 +236,12 @@ impl SheetView {
             return None;
         }
         let at = self.hovered?;
-        let note = self.book.note_at(self.sheet, at)?;
         let b = self.shown_bounds(self.layout.as_ref()?, at)?;
+        let Some(note) = self.book.note_at(self.sheet, at) else {
+            let (title, text) = self.link_card(at)?;
+            let pos = b.bottom_left() + point(px(0.), px(4.));
+            return Some(card(pos, title, text));
+        };
         // Excel starts a new note with the name of who writes it.
         let named = note.text.starts_with(&note.author);
         let title = match named {

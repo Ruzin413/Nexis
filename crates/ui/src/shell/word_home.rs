@@ -12,6 +12,7 @@ use crate::actions::{
     MULTILEVELS, NUMBERINGS, ParaAlign, Paste, TextCase, TextUnderline, WordCommand as C, WordList,
     WordStyle,
 };
+use crate::readable::readable;
 use crate::theme::{self, rgb};
 
 const CASES: [(TextCase, &str); 5] = [
@@ -50,7 +51,8 @@ fn looking_like(s: &WordStyle, most: f32) -> Div {
         .text_ellipsis()
         .font_family(s.font.clone())
         .text_size(px((s.size * 1.1).clamp(11., most)))
-        .text_color(rgb(s.color.unwrap_or(theme::TEXT)))
+        // Also where the mouse is.
+        .text_color(readable(s.color.unwrap_or(theme::TEXT), theme::HOVER))
         .when(s.bold, |d| d.font_weight(FontWeight::BOLD))
         .when(s.italic, |d| d.italic())
         .when(s.underline, |d| d.underline())
@@ -388,7 +390,7 @@ impl Shell {
                         .into(),
                     Button::new("sort", "arrow-down-a-z", "Sort")
                         .letters("SO")
-                        .help("Puts the selected paragraphs in order. In a table: its rows, by the column with the caret.")
+                        .help("Puts the selected paragraphs in order. Select at least two.")
                         .enabled(state.home.can_sort)
                         .drop(|_, _| {
                             choices(SORTS.map(|(name, numbers, falling)| {

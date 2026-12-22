@@ -20,17 +20,23 @@
 mod control;
 mod docprops;
 mod drawing;
+mod effects;
+mod group;
 mod headers;
+mod note_numbers;
 mod numbering;
+mod outline;
 mod props;
 mod protect;
 mod read;
 mod settings;
+mod sources;
 mod stories;
 mod styles;
 mod template;
 mod theme;
 mod watermark;
+mod workbook;
 mod write;
 mod xml;
 
@@ -42,7 +48,8 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use ed_model::doc::{
-    Container, Defaults, Doc, Hyphenation, Numbering, PageSetup, Properties, Style, Theme,
+    Container, Defaults, Doc, Hyphenation, NoteSetup, Numbering, PageSetup, Properties, Style,
+    Theme,
 };
 use ed_opc::{Package, Relationship, resolve_target};
 use thiserror::Error;
@@ -123,6 +130,9 @@ pub struct DocxFile {
     theme: (Option<String>, Theme),
     page: PageSetup,
     hyphenation: Hyphenation,
+    note_numbers: NoteSetup,
+    cited: sources::Sources,
+    compat_mode: Option<u8>,
     protect: protect::Protect,
     properties: Properties,
     /// The `w:background` in front of the body.
@@ -235,7 +245,18 @@ fn read_package(package: Package, main_part: String) -> Result<(Doc, DocxFile), 
         && let Ok(w) = w_prefix(t, part)
     {
         page.even_and_odd = headers::even_and_odd(t, &w, part).unwrap_or(false);
-        (doc.hyphenation, doc.adds_spacing) = settings::read(t, &w, part).unwrap_or_default();
+        let layout = settings::read(t, &w, part).unwrap_or_default();
+        doc.hyphenation = layout.hyphenation;
+        doc.note_numbers = layout.note_numbers;
+        doc.adds_spacing = layout.adds_spacing;
+        doc.compat_mode = layout.compat_mode;
+    }
+    // What the last section says goes before the settings.
+    if let Some(r) = sect_pr.clone() {
+        let sect = &text[r];
+        let root = xml::root(sect, &main_part)?;
+        let kids = xml::children(sect, &root, &main_part)?;
+        note_numbers::read(sect, &kids, &w, &mut doc.note_numbers, &main_part)?;
     }
     let mut protect = protect::Protect::default();
     if let Some(part) = &settings
@@ -258,7 +279,9 @@ fn read_package(package: Package, main_part: String) -> Result<(Doc, DocxFile), 
     doc.page = page;
     doc.properties = docprops::read(&package)?;
     let properties = doc.properties.clone();
-    let hyphenation = doc.hyphenation;
+    let (hyphenation, compat_mode) = (doc.hyphenation, doc.compat_mode);
+    let note_numbers = doc.note_numbers.clone();
+    let cited = sources::read(&package, &rels, &main_part, &mut doc);
     doc.page_origin = sect_pr.clone().map(|r| Arc::from(&text[r]));
     let mut reader = read::Reader::new(&text, w.clone(), &main_part, &rels, &package, &mut doc);
     let trailing = reader.container(Container::Body, &content, body.tag_end, content_end)?;
@@ -290,6 +313,9 @@ fn read_package(package: Package, main_part: String) -> Result<(Doc, DocxFile), 
         theme,
         page,
         hyphenation,
+        note_numbers,
+        cited,
+        compat_mode,
         protect,
         properties,
         background,
@@ -338,6 +364,7 @@ impl DocxFile {
             text = Some(self.with_background(old, doc.page.background)?);
         }
         if let Some(text) = text {
+            workbook::drop_unnamed(&mut package, &self.main.part, &text)?;
             replace(&mut package, &self.main.part, MAIN_CT, text)?;
         }
         self.drop_unused(&saved, &mut package)?;
@@ -346,6 +373,7 @@ impl DocxFile {
         self.save_styles(doc, &mut package)?;
         self.save_numbering(doc, &mut package)?;
         docprops::save(&mut package, &self.properties, &doc.properties)?;
+        self.save_sources(doc, &mut package)?;
         Ok(package.save()?)
     }
 

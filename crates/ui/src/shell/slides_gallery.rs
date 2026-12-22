@@ -139,7 +139,7 @@ fn tile(
         .on_click(shell.slide(t.command, cx))
 }
 
-fn list(tiles: Vec<Tile>) -> Choices {
+pub(super) fn list(tiles: Vec<Tile>) -> Choices {
     let mut entries = Vec::new();
     for t in tiles {
         entries.extend(t.heading.map(Entry::heading));

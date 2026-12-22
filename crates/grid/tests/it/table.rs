@@ -230,7 +230,8 @@ fn rows_and_columns_come_and_go() {
     );
     b.delete(0, Axis::Rows, 1, 2).unwrap();
     assert_eq!(covers(&b), "A1:D3");
-    assert_eq!(val(&b, "G1"), "");
+    // 60 and 120 are left.
+    assert_eq!(val(&b, "G1"), "180");
     assert_eq!(val(&b, "D2"), "60");
     b.undo();
     assert_eq!(val(&b, "G1"), "205");

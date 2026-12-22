@@ -25,6 +25,10 @@ fn char_props() -> Vec<CharProp> {
         Vertical(None),
         Kern(None),
         Ligatures(None),
+        Look(None),
+        Language(None),
+        LanguageCs(None),
+        NoProof(None),
     ]
 }
 
@@ -50,6 +54,9 @@ fn para_props() -> Vec<ParaProp> {
         Contextual(None),
         NoLineNumbers(None),
         NoHyphens(None),
+        DropCap(None),
+        Borders(None),
+        Shading(None),
     ]
 }
 

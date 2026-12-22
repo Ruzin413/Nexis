@@ -110,7 +110,7 @@ pub(crate) fn reachable(package: &Package, start: Vec<String>) -> HashSet<String
 pub(crate) fn unlink(package: &mut Package, source: &str, ids: &[String]) -> Result<(), Error> {
     let mut candidates = Vec::new();
     for id in ids {
-        candidates.extend(by_id(package, source, id)?);
+        candidates.extend(by_id(package, source, id).ok().flatten());
         package.remove_relationship(Some(source), id)?;
     }
     if candidates.is_empty() {

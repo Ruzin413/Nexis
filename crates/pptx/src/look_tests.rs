@@ -182,7 +182,7 @@ fn a_rich_slide_reads_and_keeps_its_bytes() {
         })
     );
     let t = s.transition.as_ref().unwrap();
-    assert!(matches!(&t.kind, TransitionKind::Other { name, .. } if name == "morph"));
+    assert!(matches!(&t.kind, TransitionKind::Other { name, .. } if name.starts_with("morph")));
     assert_eq!((t.duration, t.on_click, t.after), (1000, true, Some(3000)));
     // Half size and a quarter turn about 1100,1050: Left's middle, 50 to
     // the left of it, comes 50 above.

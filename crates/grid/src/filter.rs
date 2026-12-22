@@ -409,6 +409,9 @@ impl Book {
 
     /// Filters again after cells changed, new rows below included.
     pub fn reapply_filter(&mut self, sheet: usize) -> Result<(), BookError> {
+        if let Some(a) = self.advanced(sheet) {
+            return self.filter_by_cells(sheet, &a, "Reapply filter");
+        }
         let all = self.sheet(sheet).into_iter().flat_map(filters);
         let again = all.map(|(of, f)| (of, Some(f.clone()))).collect();
         self.replace_filters(sheet, "Reapply filter", again)
@@ -442,6 +445,12 @@ impl Book {
         let mut tables = s.tables.clone();
         // The rows of the old filters show again, whatever comes next.
         let mut shown = Vec::new();
+        // One by conditions in cells ends with any change to the filters.
+        let list = self.advanced_list(sheet);
+        if let Some(r) = list {
+            hidden.set(r.top, r.bottom, None);
+            shown.push(r.into());
+        }
         for (of, new) in new {
             if let Some(old) = self.filter_of(sheet, of) {
                 hidden.set(old.range.top, old.range.bottom, None);
@@ -487,6 +496,10 @@ impl Book {
         };
         put(SheetPart::Filter(filter.map(Box::new)));
         put(SheetPart::HiddenRows(hidden));
+        if list.is_some() {
+            let names = crate::table_criteria::without_list(self.names(), sheet);
+            ops.push(SheetOp::SetNames(names));
+        }
         Ok(self.apply(label, &ops)?)
     }
 
@@ -592,22 +605,25 @@ impl Book {
 
     /// How many rows the filter shows; `None` while it leaves nothing out.
     pub fn records(&self, sheet: usize) -> Option<Records> {
-        let (_, f) = active(self.sheet(sheet)?).next()?;
-        self.records_of(sheet, f)
+        match active(self.sheet(sheet)?).next() {
+            Some((_, f)) => self.records_in(sheet, f.range.into()),
+            None => self.advanced_records(sheet),
+        }
     }
 
     /// The same for the filter that `at` is in, or else any.
     pub(crate) fn records_at(&self, sheet: usize, at: CellRef) -> Option<Records> {
         let mut all = active(self.sheet(sheet)?);
         match all.find(|(_, f)| f.range.contains(at)) {
-            Some((_, f)) => self.records_of(sheet, f),
+            Some((_, f)) => self.records_in(sheet, f.range.into()),
             None => self.records(sheet),
         }
     }
 
-    fn records_of(&self, sheet: usize, f: &Filter) -> Option<Records> {
+    /// The same for a list with its headings.
+    pub(crate) fn records_in(&self, sheet: usize, list: Rect) -> Option<Records> {
         let s = self.sheet(sheet)?;
-        let (first, last) = (f.range.top + 1, f.range.bottom);
+        let (first, last) = (list.top + 1, list.bottom);
         let runs = s.hidden_rows.runs();
         let from = runs.partition_point(|r| r.last < first);
         let hidden: u32 = runs[from..]
@@ -615,7 +631,7 @@ impl Book {
             .take_while(|r| r.first <= last)
             .map(|r| r.last.min(last) - r.first.max(first) + 1)
             .sum();
-        let all = f.range.bottom - f.range.top;
+        let all = list.bottom - list.top;
         Some(Records {
             shown: all - hidden,
             all,

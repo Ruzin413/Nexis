@@ -248,7 +248,7 @@ fn a_chart_changes_its_type_title_and_legend() {
             ..
         }
     ));
-    assert!(c.title.is_none());
+    assert_eq!(c.title_shown().as_deref(), Some("Chart Title"));
 }
 
 #[test]

@@ -276,6 +276,67 @@ fn a_later_object_moves_the_text_above_it() {
     );
 }
 
+/// The object stays where it was before the text above made room for it and
+/// pushed its paragraph down.
+#[test]
+fn objects_that_reach_up_stay_while_their_text_moves() {
+    let l = T.repeat(4);
+    let mut d = paper(&[&l, &l, &l]);
+    put(&mut d, 1, 0, form(6.0, 2.5, 5.0, -1.2, Wrap::Square));
+    put(&mut d, 2, 0, form(3.0, 2.5, 1.0, -1.0, Wrap::Square));
+    let both = [[213.7, 132.9, 383.8, 203.8], [100.3, 262.6, 185.3, 333.4]];
+    let rows: &[Want] = &[
+        (85.2, &[(72.0, 516.2)]),
+        (99.7, &[(72.0, 521.7)]),
+        (114.3, &[(72.0, 507.5)]),
+        (128.7, &[(72.0, 512.4)]),
+        (143.2, &[(72.0, 196.1), (392.8, 501.9)]),
+        (157.7, &[(72.0, 197.8), (392.8, 514.0)]),
+        (172.2, &[(72.0, 147.6)]),
+        (194.7, &[(72.0, 192.7), (392.8, 495.9)]),
+        (209.2, &[(72.0, 204.3), (392.8, 518.5)]),
+        (223.6, &[(72.0, 516.5)]),
+        (238.1, &[(72.0, 506.7)]),
+        (252.6, &[(72.0, 499.9)]),
+        (267.2, &[(194.3, 509.8)]),
+        (281.6, &[(194.3, 415.5)]),
+        (304.1, &[(72.0, 88.7), (194.3, 492.5)]),
+        (318.6, &[(194.3, 504.3)]),
+        (333.0, &[(194.3, 509.8)]),
+        (347.6, &[(72.0, 521.6)]),
+    ];
+    check(d.clone(), both[0], rows);
+    let near = |a: &[f32; 4], b: &[f32; 4]| a.iter().zip(b).all(|(a, b)| (a - b).abs() < 0.75);
+    let mut e = real(d);
+    let first = seen(&mut e);
+    assert!(near(&first[0].1[1], &both[1]), "{:?}", first[0].1);
+
+    // The same after typing above and taking it back.
+    let top = Pos::new(e.doc().body()[0], 0);
+    e.select_range(top, top);
+    e.type_text("Some more words that fill a line and one more word for the next. ");
+    e.type_text("Some more words that fill a line and one more word for the next. ");
+    seen(&mut e);
+    while e.undo() {}
+    assert_eq!(format!("{:?}", seen(&mut e)), format!("{first:?}"));
+
+    // Dragged, it lies where it was let go.
+    e.select_object(Pos::new(e.doc().body()[1], 0));
+    e.display_list();
+    let was = e.object_state().unwrap().frame;
+    assert!(e.grab_object());
+    e.drag_object(Drag::Move { dx: 8.0, dy: -12.0 });
+    e.display_list();
+    assert!(e.drop_object("Move"));
+    e.display_list();
+    let now = e.object_state().unwrap().frame;
+    let by = (now.x - was.x, now.y - was.y);
+    assert!(
+        (by.0 - 8.0).abs() < 0.2 && (by.1 + 12.0).abs() < 0.2,
+        "{by:?}"
+    );
+}
+
 #[test]
 fn text_follows_an_outline() {
     let mut d = paper(&[&T.repeat(4)]);

@@ -26,7 +26,7 @@ const LVL_ORDER: &[&str] = &[
     "rPr",
 ];
 
-fn num_format(name: &str, custom: Option<&str>) -> NumFormat {
+pub(crate) fn num_format(name: &str, custom: Option<&str>) -> NumFormat {
     match name {
         "decimal" => NumFormat::Decimal,
         "decimalZero" => NumFormat::DecimalZero,
@@ -48,7 +48,7 @@ fn num_format(name: &str, custom: Option<&str>) -> NumFormat {
     }
 }
 
-fn format_name(f: &NumFormat) -> &str {
+pub(crate) fn format_name(f: &NumFormat) -> &str {
     match f {
         NumFormat::Decimal => "decimal",
         NumFormat::DecimalZero => "decimalZero",
@@ -281,7 +281,7 @@ fn write_level(l: &Level, index: usize, w: &W, doc: &Doc) -> Result<String, Erro
         edits.push(("lvlJc", val(name.into())));
     }
     if l.para != was.para {
-        let p = props::write_ppr(&l.para, w, &[])?;
+        let p = props::write_ppr(&l.para, w, doc, &[])?;
         edits.push((
             "pPr",
             if p.is_empty() {

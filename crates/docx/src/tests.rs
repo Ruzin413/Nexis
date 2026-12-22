@@ -13,14 +13,18 @@ use proptest::prelude::*;
 
 use crate::{blank, open, save_new};
 
+mod borders;
 mod drawing;
+mod fancy;
 mod forms;
+mod groups;
 mod headers;
 mod lists;
 mod protect;
 mod refs;
 mod review;
 mod sections;
+mod sources;
 mod styles;
 mod tables;
 

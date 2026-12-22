@@ -1,9 +1,11 @@
 //! The presentation's Insert tab.
 
-use super::ribbon::{Button, Choices, Entry, Group, OldMenu, Opens};
+use super::ribbon::{Act, Button, Choices, Entry, Group, OldMenu, Opens};
 use super::slides::SlideMenu;
-use super::{Menu, Shell, pickers};
+use super::{Menu, Shell, ShellEvent, pickers};
 use crate::actions::{InsertCommand, NewShape, SlideChartCommand as Chart, SlideCommand};
+use crate::color_picker::{Colors, Picked};
+use crate::colors::Paint;
 
 /// A list made before there was [`super::ribbon`].
 fn old(menu: SlideMenu) -> Opens {
@@ -112,6 +114,30 @@ impl Shell {
                     .enabled(s.insert.chart)
                     .does(C::Chart(Chart::Numbers)),
             );
+        let diagrams = Group::new("diagrams", "Diagrams", "network")
+            .item(
+                Button::new("diagram", "network", "Diagram")
+                    .big()
+                    .letters("M")
+                    .help("Steps, cycles, trees and more, drawn from a list you type.")
+                    .opens(pickers::diagrams(|kind| C::Place(I::Diagram(kind)).into())),
+            )
+            .item(
+                Button::new("text-to-diagram", "refresh", "Text to Diagram")
+                    .letters("MT")
+                    .help("Draw the text of the selected shape as a diagram in its place.")
+                    .enabled(s.insert.diagram_text)
+                    .opens(pickers::diagrams(|kind| {
+                        C::Place(I::TextToDiagram(kind)).into()
+                    })),
+            )
+            .item(
+                Button::new("diagram-list", "list-tree", "Edit Diagram")
+                    .letters("ML")
+                    .help("The list the selected diagram is drawn from, its kind and its colors.")
+                    .enabled(s.insert.diagram)
+                    .does(C::Place(I::DiagramList)),
+            );
         let links = Group::new("links", "Links", "external-link")
             .item(
                 Button::new("link", "external-link", "Link")
@@ -146,6 +172,56 @@ impl Shell {
                     .does(C::Insert(NewShape::TextBox)),
             )
             .item(
+                Button::new("fancy-text", "sparkles", "Fancy Text")
+                    .big()
+                    .letters("W")
+                    .help("Letters with a gradient, a line or a shadow, for new or selected text.")
+                    .opens(pickers::fancy_styles(
+                        |shell| shell.slide_ribbon.state.fancy.styles.clone(),
+                        |i| C::Place(I::Fancy(i)).into(),
+                    )),
+            )
+            .item(
+                Button::new("bend-text", "rainbow", "Bend Text")
+                    .letters("B")
+                    .help("Bend the text of the selected shape into an arch, a circle, a wave...")
+                    .enabled(s.fancy.bends)
+                    .on(s.fancy.form.is_some())
+                    .opens(pickers::bends(
+                        |shell| shell.slide_ribbon.state.fancy.form,
+                        |form| C::Place(I::Bend(form)).into(),
+                    )),
+            )
+            .item(
+                Button::new("letter-line", "pen-line", "Text Outline")
+                    .letters("TO")
+                    .help("A line around the letters of the selected text.")
+                    .enabled(s.fancy.text)
+                    .color(s.fancy.line)
+                    .opens(pickers::colors(
+                        |shell| {
+                            let now = shell.slide_ribbon.state.fancy.line;
+                            let now = now.map_or(Paint::Clear, Paint::Rgb);
+                            Colors::new(shell.slide_colors(), now).clear("No outline")
+                        },
+                        |picked| match picked {
+                            Picked::Choose(paint) => Some(Act::run(move |shell, _, cx| {
+                                let line = paint.rgb(&shell.slide_colors());
+                                cx.emit(ShellEvent::Slides(C::Place(I::LetterLine(line))));
+                            })),
+                            _ => None,
+                        },
+                    )),
+            )
+            .item(
+                Button::new("letter-shadow", "copy", "Text Shadow")
+                    .letters("TS")
+                    .help("A soft shadow behind the letters of the selected text.")
+                    .enabled(s.fancy.text)
+                    .on(s.fancy.shadow)
+                    .does(C::Place(I::LetterShadow(!s.fancy.shadow))),
+            )
+            .item(
                 Button::new("header-footer", "panel-bottom", "Header & Footer")
                     .big()
                     .letters("H")
@@ -171,6 +247,8 @@ impl Shell {
                     .enabled(s.editing)
                     .opens(pickers::symbols(|text| C::Place(I::Symbol(text)).into())),
             );
-        vec![tables, pictures, shapes, charts, links, comments, text]
+        vec![
+            tables, pictures, shapes, charts, diagrams, links, comments, text,
+        ]
     }
 }

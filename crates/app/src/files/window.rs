@@ -269,6 +269,9 @@ impl Files {
             s.set_preferences(this.prefs.clone(), cx);
             s.set_about(about(), cx);
         });
+        this.shell.update(cx, |s, cx| {
+            s.set_templates(super::templates::rows(), cx);
+        });
         this.apply_look(window, cx);
         this.renew_blank_word(cx);
         this.refresh_lists(cx);
@@ -610,6 +613,8 @@ impl Files {
         cx: &mut Context<Self>,
     ) {
         self.drop_copy(Kind::Word);
+        self.shell
+            .update(cx, |s, cx| s.set_file_notice(Kind::Word, None, cx));
         self.word = link;
         self.document.update(cx, |d, cx| {
             d.set_document(doc, cx);
@@ -662,14 +667,15 @@ impl Files {
             .into_iter()
             .filter(|f| !f.eq_ignore_ascii_case("Calibri"))
             .collect();
-        if !fonts.is_empty() {
-            let text = format!(
+        let text = (!fonts.is_empty()).then(|| {
+            format!(
                 "This document uses fonts Nexis does not have, shown with similar ones: {}. Lines may break differently than in Word.",
                 fonts.join(", ")
-            );
-            self.shell
-                .update(cx, |s, cx| s.set_notice(Some(text.into()), cx));
-        }
+            )
+        });
+        self.shell.update(cx, |s, cx| {
+            s.set_file_notice(Kind::Word, text.map(Into::into), cx)
+        });
     }
 
     fn path_text(&self) -> Option<String> {
@@ -792,6 +798,7 @@ async fn run(this: &WeakEntity<Files>, command: FileCommand, cx: &mut AsyncWindo
             .ok(),
         FileCommand::OpenVersion { id, copy } => info::open_version(this, id, copy, cx).await,
         FileCommand::NewFrom => info::new_from(this, cx).await,
+        FileCommand::NewTemplate(number) => info::new_template(this, number, cx).await,
         FileCommand::ShowInFolder(path) => cx.update(|_, cx| cx.reveal_path(&path)).ok(),
         FileCommand::ShowPrint => this.update(cx, |this, cx| this.show_print(cx)).ok(),
         FileCommand::RemoveRecent(_) => Some(()),

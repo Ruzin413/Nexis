@@ -47,6 +47,35 @@ fn fits(slot: &PlaceholderKind, s: &Shape) -> bool {
     }
 }
 
+/// Pairs of `a` things with `b` places that keep the order of both and are
+/// worth the most together; `None` is a pair that cannot be.
+fn in_order(
+    a: usize,
+    b: usize,
+    worth: impl Fn(usize, usize) -> Option<u32>,
+) -> Vec<(usize, usize)> {
+    // The best for what is left from `i` and `n` on.
+    let mut best = vec![vec![0; b + 1]; a + 1];
+    for i in (0..a).rev() {
+        for n in (0..b).rev() {
+            let pair = worth(i, n).map_or(0, |w| w + best[i + 1][n + 1]);
+            best[i][n] = pair.max(best[i + 1][n]).max(best[i][n + 1]);
+        }
+    }
+    let (mut i, mut n, mut pairs) = (0, 0, Vec::new());
+    while i < a && n < b {
+        if worth(i, n).is_some_and(|w| w + best[i + 1][n + 1] == best[i][n]) {
+            pairs.push((i, n));
+            (i, n) = (i + 1, n + 1);
+        } else if best[i][n + 1] == best[i][n] {
+            n += 1;
+        } else {
+            i += 1;
+        }
+    }
+    pairs
+}
+
 /// The largest place of this shape's proportions in the middle of `slot`.
 fn fitted(old: &Transform, slot: &Transform) -> Transform {
     let (w, h) = (old.width.max(1) as f64, old.height.max(1) as f64);
@@ -173,29 +202,59 @@ impl Presentation {
             .collect();
         order.sort_by_key(|i| shapes[*i].placeholder.as_ref().map(|p| p.index));
         let mut taken: Vec<Option<usize>> = vec![None; slots.len()];
-        type Test = fn(&Slot, &Shape) -> bool;
-        let itself: Test = |slot, s| s.placeholder.as_ref() == Some(&slot.placeholder);
-        let alike: Test =
-            |slot, s| s.placeholder.as_ref().map(|p| &p.kind) == Some(&slot.placeholder.kind);
-        let any: Test = |slot, s| fits(&slot.placeholder.kind, s);
+        let itself = |slot: &Slot, s: &Shape| s.placeholder.as_ref() == Some(&slot.placeholder);
+        let empty: Vec<usize> = order
+            .iter()
+            .copied()
+            .filter(|i| is_empty(&shapes[*i]))
+            .collect();
+        let full: Vec<usize> = order
+            .iter()
+            .copied()
+            .filter(|i| !is_empty(&shapes[*i]))
+            .collect();
+        let claim =
+            |taken: &mut [Option<usize>], who: &[usize], test: &dyn Fn(&Slot, &Shape) -> bool| {
+                for &i in who {
+                    let free = |n: &usize| taken[*n].is_none() && test(&slots[*n], &shapes[i]);
+                    let place = (0..slots.len()).find(free);
+                    if let Some(n) = place.filter(|_| !taken.contains(&Some(i))) {
+                        taken[n] = Some(i);
+                    }
+                }
+            };
         // In another layout, equal numbers mean nothing.
-        let mut passes = match same_layout {
-            true => vec![(itself, false)],
-            false => Vec::new(),
-        };
-        passes.extend([(alike, false), (any, false), (itself, true)]);
-        for (test, empty) in passes {
-            for &i in &order {
-                if taken.contains(&Some(i)) || is_empty(&shapes[i]) != empty {
-                    continue;
-                }
-                let free =
-                    (0..slots.len()).find(|n| taken[*n].is_none() && test(&slots[*n], &shapes[i]));
-                if let Some(n) = free {
-                    taken[n] = Some(i);
-                }
-            }
+        if same_layout {
+            claim(&mut taken, &full, &itself);
         }
+        // Titles, dates and numbers know their place by their kind.
+        claim(&mut taken, &full, &|slot, s| {
+            slot.placeholder.kind.master_kind() != PlaceholderKind::Body
+                && fits(&slot.placeholder.kind, s)
+        });
+        let body = |k: &PlaceholderKind| k.master_kind() == PlaceholderKind::Body;
+        let content: Vec<usize> = full
+            .iter()
+            .copied()
+            .filter(|i| !taken.contains(&Some(*i)))
+            .filter(|i| {
+                shapes[*i]
+                    .placeholder
+                    .as_ref()
+                    .is_some_and(|p| body(&p.kind))
+            })
+            .collect();
+        let free: Vec<usize> = (0..slots.len())
+            .filter(|n| taken[*n].is_none() && body(&slots[*n].placeholder.kind))
+            .collect();
+        for (i, n) in in_order(content.len(), free.len(), |i, n| {
+            let (s, slot) = (&shapes[content[i]], &slots[free[n]].placeholder.kind);
+            let alike = s.placeholder.as_ref().is_some_and(|p| p.kind == *slot);
+            fits(slot, s).then_some(100 + u32::from(alike))
+        }) {
+            taken[free[n]] = Some(content[i]);
+        }
+        claim(&mut taken, &empty, &itself);
         let used: Vec<u32> = slots.iter().map(|s| s.placeholder.index).collect();
         let mut next = shapes
             .iter()

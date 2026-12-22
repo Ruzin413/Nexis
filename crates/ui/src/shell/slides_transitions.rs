@@ -1,106 +1,52 @@
 //! The Transitions tab.
 
+use gpui::{img, prelude::*};
+
 use super::Shell;
 use super::ribbon::{Button, Choices, Entry, Field, Group, Small};
-use super::slides::{SIDES, TIMES, WAITS, seconds};
-use super::slides_gallery::{Tile, boxes, gallery};
-use crate::actions::{Side, SlideCommand as C, SlideTransition as T};
-use crate::theme;
+use super::slides::{TIMES, WAITS, seconds};
+use super::slides_gallery::{Tile, boxes, frame, gallery};
+use crate::actions::{SlideChangeCommand as D, SlideCommand as C};
 
-const OLD: u32 = theme::BORDER;
-const NEW: u32 = theme::POWERPOINT;
-
-/// Half of a picture for the slide that comes from `side`, the other half
-/// for the one that goes, and `gap` between them.
-fn halves(side: Side, gap: f32) -> [([f32; 4], u32); 2] {
-    let half = 0.5 - gap / 2.;
-    let far = 0.5 + gap / 2.;
-    let (left, right) = ([0., 0., half, 1.], [far, 0., half, 1.]);
-    let (top, bottom) = ([0., 0., 1., half], [0., far, 1., half]);
-    let (new, old) = match side {
-        Side::Left => (left, right),
-        Side::Right => (right, left),
-        Side::Top => (top, bottom),
-        Side::Bottom => (bottom, top),
-    };
-    [(new, NEW), (old, OLD)]
-}
-
-/// The kinds; those with a direction come from the one chosen last.
+/// None at all, and every one offered.
 fn kinds(shell: &Shell) -> Vec<Tile> {
-    let now = shell.slide_ribbon.state.transition;
-    let (push, wipe) = (
-        match now {
-            T::Push(side) => side,
-            _ => Side::Bottom,
-        },
-        match now {
-            T::Wipe(side) => side,
-            _ => Side::Right,
-        },
-    );
-    let tile = |name: &'static str, help, kind: T, picture: Vec<([f32; 4], u32)>| {
-        let mut t = Tile::new(name, move || boxes(&picture), C::Transition(kind));
-        (t.on, t.help) = (now == kind, help);
+    let state = shell.slide_ribbon.state.change;
+    let mut none = Tile::new("None", || boxes(&[]), C::Change(D::None));
+    (none.on, none.help) = (!state.any, "The next slide is just there.");
+    let mut group = "";
+    let tiles = state.offered.iter().enumerate().map(|(i, o)| {
+        let picture = o.picture.clone();
+        let look = move || {
+            let image = picture.clone().map(|p| img(p).size_full());
+            frame().children(image).into_any_element()
+        };
+        let mut t = Tile::new(o.name, look, C::Change(D::Kind(i)));
+        (t.on, t.help) = (state.at.is_some_and(|at| at.0 == i), o.help);
+        t.heading = (o.group != group).then_some(o.group);
+        group = o.group;
         t
-    };
-    let whole = [0., 0., 1., 1.];
-    // Blends from one to the other in steps.
-    let fade = (0..8).map(|i| {
-        let left = i as f32 / 8.;
-        ([left, 0., (8 - i) as f32 / 40., 1.], OLD)
     });
-    vec![
-        tile("None", "The next slide is just there.", T::None, vec![]),
-        tile(
-            "Fade",
-            "The slide appears slowly over the one before.",
-            T::Fade,
-            [(whole, NEW)].into_iter().chain(fade).collect(),
-        ),
-        tile(
-            "Through Black",
-            "The screen gets black in between.",
-            T::FadeThroughBlack,
-            vec![
-                ([0., 0., 0.34, 1.], OLD),
-                ([0.34, 0., 0.32, 1.], theme::TEXT),
-                ([0.66, 0., 0.34, 1.], NEW),
-            ],
-        ),
-        tile(
-            "Push",
-            "The slide pushes the one before off the screen.",
-            T::Push(push),
-            halves(push, 0.1).to_vec(),
-        ),
-        tile(
-            "Wipe",
-            "The slide is uncovered from one side to the other.",
-            T::Wipe(wipe),
-            halves(wipe, 0.).to_vec(),
-        ),
-    ]
+    std::iter::once(none).chain(tiles).collect()
 }
 
-/// Where the slide comes from, for the kinds that can choose.
-fn directions(shell: &Shell) -> Choices {
-    let now = shell.slide_ribbon.state.transition;
-    let with = |side| match now {
-        T::Push(_) => T::Push(side),
-        _ => T::Wipe(side),
-    };
-    Choices::new(SIDES.iter().map(|(side, name)| {
-        Entry::new(format!("From the {name}"))
-            .on(now == with(*side))
-            .does(C::Transition(with(*side)))
-    }))
+/// The ways the slide's transition can go.
+fn options(shell: &Shell) -> Choices {
+    let state = shell.slide_ribbon.state.change;
+    let names = state.at.map(|(i, now)| (&state.offered[i].options, now));
+    let entries = names.into_iter().flat_map(|(names, now)| {
+        names
+            .iter()
+            .enumerate()
+            .map(move |(i, name)| Entry::new(*name).on(i == now).does(C::Change(D::Option(i))))
+    });
+    Choices::new(entries)
 }
 
 impl Shell {
     pub(super) fn slide_transition_groups(&self) -> Vec<Group> {
         let s = &self.slide_ribbon.state;
-        let any = s.transition != T::None;
+        let any = s.change.any;
+        let several = |(i, _): (usize, usize)| s.change.offered[i].options.len() > 1;
         let kinds = gallery(
             Group::new("transitions", "Transition to This Slide", "presentation"),
             "transition",
@@ -113,9 +59,17 @@ impl Shell {
             Button::new("transition-from", "arrow-right", "Effect Options")
                 .big()
                 .letters("O")
-                .help("The side the slide comes from.")
-                .enabled(matches!(s.transition, T::Push(_) | T::Wipe(_)))
-                .drop(|shell, _| directions(shell)),
+                .help("Where this transition comes from, its shape or how it goes.")
+                .enabled(s.change.at.is_some_and(several))
+                .drop(|shell, _| options(shell)),
+        )
+        .item(
+            Button::new("transition-preview", "play", "Preview")
+                .big()
+                .letters("P")
+                .help("Shows the transition once on the slide.")
+                .enabled(any)
+                .does(C::Change(D::Preview)),
         );
         let after = match s.after {
             Some(ms) => seconds(ms),

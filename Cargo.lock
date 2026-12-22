@@ -1209,9 +1209,13 @@ name = "ed-grid"
 version = "0.0.1"
 dependencies = [
  "ed-chart",
+ "ed-editor",
  "ed-formula",
  "ed-model",
+ "ed-pptx",
  "ed-render",
+ "ed-shapes",
+ "ed-slides",
  "ed-text",
  "ed-xlsx",
  "gpui",

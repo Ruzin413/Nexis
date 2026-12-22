@@ -185,6 +185,11 @@ fn functions_over_ranges() {
     check_typed(include_str!("../excel/functions3.tsv"));
 }
 
+#[test]
+fn rarer_functions() {
+    check(include_str!("../excel/functions4.tsv"));
+}
+
 /// What binary search finds in data out of order.
 #[test]
 fn sorted_searches() {

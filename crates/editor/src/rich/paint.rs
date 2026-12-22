@@ -17,7 +17,6 @@ pub(crate) const SELECTION: Color = Color(0xB4D5FEFF);
 /// Behind every match of a search.
 pub(crate) const FOUND: Color = Color(0xFFE38AFF);
 pub(super) const CURSOR: Color = Color(0x000000FF);
-const PAGE: Color = Color(0xFFFFFFFF);
 const GRID: Color = Color(0xD5DEEAFF);
 const PAGE_EDGE: Color = Color(0xC8C8C8FF);
 const OPAQUE_FILL: Color = Color(0xE4E4E4FF);
@@ -146,7 +145,7 @@ impl<S: Shaper> Core<S> {
                 });
                 paper.push(Item::Rect {
                     rect: paper_rect,
-                    color: PAGE,
+                    color: self.paper_color(),
                 });
                 if self.grid {
                     let text = Rect::new(
@@ -158,6 +157,8 @@ impl<S: Shaper> Core<S> {
                     grid(text, &mut paper);
                 }
             }
+            self.paint_watermark(p, paper_rect, &mut paper);
+            self.paint_page_borders(p, paper_rect, &mut paper);
         }
         let editing = self.editing;
         let start = self.scroll_item;
@@ -290,8 +291,11 @@ impl<S: Shaper> Core<S> {
     /// `active` is whether the selection is in it.
     pub(crate) fn paint_flow(&mut self, mut i: usize, top: f64, active: bool, out: &mut Layers) {
         let (_, bottom) = self.seen(top);
+        i = self.before_caps(i);
         let sel = self.ordered();
-        let sel = (active && !self.printing && sel.0 != sel.1).then_some(sel);
+        // A selected object has a frame instead.
+        let shows = active && !self.printing && sel.0 != sel.1 && self.chosen_object().is_none();
+        let sel = shows.then_some(sel);
         let sel_keys = sel.map(|(a, b)| (self.key(a), self.key(b)));
         while i < self.items.len() && self.item_top(i) < bottom {
             self.ensure_item(i);
@@ -300,7 +304,7 @@ impl<S: Shaper> Core<S> {
             let id = self.items[i].id;
             match self.doc.block(id) {
                 Some(Block::Paragraph(_)) => {
-                    let x = sheet.left;
+                    let x = sheet.left + self.cap_shift(id);
                     self.paint_para(id, x, item_top, top, sel, sel_keys, active, out);
                 }
                 Some(Block::Table(_)) => self.paint_table(i, top, sel, active, out),
@@ -442,6 +446,8 @@ impl<S: Shaper> Core<S> {
             .filter(|_| active && !self.printing)
             .and_then(|f| f.hits.get(&id))
             .map_or(&[][..], Vec::as_slice);
+        let spoken = self.spoken.as_ref().filter(|s| s.0 == id && !self.printing);
+        let found = found.iter().chain(spoken.map(|s| &s.1));
         let with_comments = !self.printing && self.markup.comments;
         let comments = self.comments.marks.get(&id).filter(|_| with_comments);
         let comments = comments.map_or(&[][..], Vec::as_slice);
@@ -623,7 +629,7 @@ impl<S: Shaper> Core<S> {
                     out,
                 );
             }
-            for h in found {
+            for h in found.clone() {
                 let (a, b) = (h.start.max(line.start), h.end.min(line.end));
                 if a < b {
                     out.back.push(Item::Rect {
@@ -649,10 +655,15 @@ impl<S: Shaper> Core<S> {
                 }
             }
             for g in &line.glyphs {
-                let color = l.paints.get(g.paint).map_or(0, |p| {
-                    let author = p.changed.and_then(Changed::color);
-                    author.unwrap_or(p.color)
-                });
+                let paint = l.paints.get(g.paint);
+                let author = paint.and_then(|p| p.changed).and_then(Changed::color);
+                let color = author.or(paint.map(|p| p.color)).unwrap_or(0);
+                if let Some(e) = paint.and_then(|p| p.look.as_ref()) {
+                    let ink = (color, author.is_some());
+                    let origin = Point { x: ox, y: baseline };
+                    self.paint_looks(e, origin, g, ink, &mut out.text);
+                    continue;
+                }
                 out.text.push(Item::Glyphs {
                     origin: Point { x: ox, y: baseline },
                     size: g.size,

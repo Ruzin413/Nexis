@@ -16,9 +16,13 @@ mod arrange;
 mod comments;
 mod headers;
 mod masters;
+mod pages;
 mod sections;
+mod size;
 
 pub use arrange::*;
+pub use pages::{LayoutPage, MasterPage, MasterPages};
+pub use size::{Rescale, Resized};
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum SlideOp {
@@ -174,6 +178,12 @@ pub enum SlideOp {
         shape: ShapeId,
         crop: Crop,
     },
+    /// Another picture in the same place, or another clip behind it.
+    SetPicture {
+        slide: SlideId,
+        shape: ShapeId,
+        picture: Box<Picture>,
+    },
     /// Every animation of the slide, in order.
     SetAnimations {
         slide: SlideId,
@@ -223,6 +233,8 @@ pub enum SlideOp {
     },
     /// Whether title slides go without date, footer and number.
     SetNoTitleFooters(bool),
+    /// Another slide size; see [`Presentation::resize_op`].
+    Resize(Box<Resized>),
     /// The slide's layout and nothing else; see
     /// [`Presentation::layout_ops`].
     SetLayout {
@@ -232,6 +244,11 @@ pub enum SlideOp {
     /// Every section, in order. Together they hold all slides, or there are
     /// none.
     SetSections(Vec<Section>),
+    /// Changes masters and layouts, adds layouts and takes them away; see
+    /// [`Presentation::take_master_deck`].
+    SetPages(Box<MasterPages>),
+    /// How the presentation is shown, with its custom shows.
+    SetShow(Box<ShowSettings>),
 }
 
 impl SlideOp {
@@ -462,6 +479,33 @@ impl Document for Presentation {
                     slide: *slide,
                     shape: *shape,
                     crop: std::mem::replace(&mut p.crop, *crop),
+                })
+            }
+            SlideOp::SetPicture {
+                slide,
+                shape,
+                picture,
+            } => {
+                let c = &picture.crop;
+                let sides = [(c.left, c.right), (c.top, c.bottom)];
+                if sides.iter().any(|(a, b)| a.saturating_add(*b) >= 100_000)
+                    || picture.clip.as_ref().is_some_and(|c| !c.check())
+                {
+                    return Err(SlideError::NotEditable(*shape));
+                }
+                let clip = picture.clip.as_deref().and_then(Clip::media);
+                for key in [Some(picture.media.as_str()), clip].into_iter().flatten() {
+                    if !self.media.contains_key(key) {
+                        return Err(SlideError::NoMedia(key.into()));
+                    }
+                }
+                let ShapeKind::Picture(p) = &mut self.shape_mut(*slide, *shape)?.kind else {
+                    return Err(SlideError::NotEditable(*shape));
+                };
+                Ok(SlideOp::SetPicture {
+                    slide: *slide,
+                    shape: *shape,
+                    picture: Box::new(std::mem::replace(p, (**picture).clone())),
                 })
             }
             SlideOp::ReplaceShapes {
@@ -729,6 +773,13 @@ impl Document for Presentation {
                     slide: *slide,
                     layout: std::mem::replace(&mut s.layout, *layout),
                 })
+            }
+            SlideOp::Resize(to) => self.resize(to),
+            SlideOp::SetPages(to) => self.set_pages(to),
+            SlideOp::SetShow(to) => {
+                to.check()?;
+                let old = std::mem::replace(&mut self.show, (**to).clone());
+                Ok(SlideOp::SetShow(Box::new(old)))
             }
             SlideOp::SetNoTitleFooters(on) => Ok(SlideOp::SetNoTitleFooters(std::mem::replace(
                 &mut self.no_title_footers,
@@ -1092,8 +1143,21 @@ impl Inspect for Presentation {
                 }
                 v
             }
-            SlideOp::MoveSlide { .. } | SlideOp::SetNoTitleFooters(_) | SlideOp::SetSections(_) => {
-                vec![T::Order]
+            SlideOp::MoveSlide { .. }
+            | SlideOp::SetNoTitleFooters(_)
+            | SlideOp::SetShow(_)
+            | SlideOp::SetSections(_) => vec![T::Order],
+            SlideOp::SetPages(_) => {
+                let slides = self.order.iter().map(|id| T::Slide(*id));
+                std::iter::once(T::Order).chain(slides).collect()
+            }
+            SlideOp::Resize(to) => {
+                let mut v = vec![T::Order];
+                for (id, shapes) in &to.slides {
+                    v.push(T::Slide(*id));
+                    v.extend(shapes.iter().map(|s| T::Shape(*id, s.id)));
+                }
+                v
             }
             SlideOp::SetBackground { slide, .. }
             | SlideOp::SetBackgroundDetail { slide, .. }
@@ -1127,6 +1191,7 @@ impl Inspect for Presentation {
             | SlideOp::SetFillDetail { slide, shape, .. }
             | SlideOp::SetShadow { slide, shape, .. }
             | SlideOp::SetCrop { slide, shape, .. }
+            | SlideOp::SetPicture { slide, shape, .. }
             | SlideOp::SetLink { slide, shape, .. }
             | SlideOp::SetForm { slide, shape, .. }
             | SlideOp::SetDescription { slide, shape, .. }

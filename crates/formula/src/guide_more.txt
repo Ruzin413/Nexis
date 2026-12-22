@@ -1,0 +1,156 @@
+# The rarer functions, written as in guide.txt.
+NETWORKDAYS.INTL|Date|Working days between two dates, with the weekend you say.|आफूले तोकेको बिदासहित काम गर्ने दिन।|business workdays weekend friday saturday count काम बिदा शनिबार|start_date:The first day|end_date:The last day|[weekend]:Which days are free: 1 Saturday and Sunday, 7 Friday and Saturday, 17 only Saturday; or "0000010" from Monday on|[holidays]:Cells with days off
+WORKDAY.INTL|Date|The date so many working days later, with the weekend you say.|आफूले तोकेको बिदासहित यति कार्यदिनपछिको मिति।|business due deadline weekend saturday काम बिदा शनिबार|start_date:The date to begin with|days:How many working days; below zero for earlier|[weekend]:Which days are free: 1 Saturday and Sunday, 7 Friday and Saturday, 17 only Saturday; or "0000010" from Monday on|[holidays]:Cells with days off
+CHOOSECOLS|Lookup|Some columns of a range, in the order you say.|दायराका छानिएका स्तम्भ।|select pick columns reorder स्तम्भ|array:The range|col_num1:The number of a column; -1 is the last|[col_num2]:More columns|...
+CHOOSEROWS|Lookup|Some rows of a range, in the order you say.|दायराका छानिएका पंक्ति।|select pick rows reorder पंक्ति|array:The range|row_num1:The number of a row; -1 is the last|[row_num2]:More rows|...
+TOCOL|Lookup|All cells of a range below each other in one column.|सबै कोष एउटै स्तम्भमा।|flatten stack unpivot one column स्तम्भ|array:The range|[ignore]:What to leave out: 1 blanks, 2 errors, 3 both|[scan_by_column]:TRUE goes down each column first
+TOROW|Lookup|All cells of a range beside each other in one row.|सबै कोष एउटै पंक्तिमा।|flatten stack one row पंक्ति|array:The range|[ignore]:What to leave out: 1 blanks, 2 errors, 3 both|[scan_by_column]:TRUE goes down each column first
+WRAPROWS|Lookup|Breaks a long list into rows of so many cells.|लामो सूचीलाई पंक्तिहरूमा टुक्र्याउँछ।|reshape split list rows पंक्ति|vector:The list|wrap_count:How many cells in a row|[pad_with]:What to put where the list ends early
+WRAPCOLS|Lookup|Breaks a long list into columns of so many cells.|लामो सूचीलाई स्तम्भहरूमा टुक्र्याउँछ।|reshape split list columns स्तम्भ|vector:The list|wrap_count:How many cells in a column|[pad_with]:What to put where the list ends early
+EXPAND|Lookup|Makes a range larger and fills the new cells.|दायरालाई ठूलो बनाउँछ।|pad enlarge resize|array:The range|rows:How many rows it shall have|[columns]:How many columns it shall have|[pad_with]:What to put into the new cells
+SHEET|Information|The number of a sheet, counted from the left.|पानाको क्रम संख्या।|tab number index पाना|[value]:A cell of the sheet, or its name; this sheet when left out
+SHEETS|Information|How many sheets this workbook has.|यो फाइलमा कति पाना छन्।|tabs count number पाना|[reference]:Cells whose sheets to count; the whole workbook when left out
+VALUETOTEXT|Text|What a cell shows, as text.|कोषको मान पाठको रूपमा।|convert string|value:The cell|[format]:1 puts text into quotes
+ARRAYTOTEXT|Text|All values of a range in one text.|दायराका सबै मान एउटै पाठमा।|join list convert string|array:The range|[format]:1 writes it as a formula would, with quotes and braces
+ENCODEURL|Text|Writes text so that it can stand in a web address.|पाठलाई वेब ठेगानामा मिल्ने बनाउँछ।|link percent internet वेब|text:The text
+LEFTB|Text|The first bytes of a text; the same as LEFT here.|पाठका सुरुका अक्षर।|begin bytes|text:The text|[num_bytes]:How many; 1 when left out
+RIGHTB|Text|The last bytes of a text; the same as RIGHT here.|पाठका अन्तिमका अक्षर।|end bytes|text:The text|[num_bytes]:How many; 1 when left out
+MIDB|Text|Bytes from the middle of a text; the same as MID here.|पाठका बीचका अक्षर।|middle bytes|text:The text|start_num:Where to begin; 1 is the first|num_bytes:How many
+LENB|Text|How many bytes a text has; the same as LEN here.|पाठको लम्बाइ।|length bytes|text:The text
+FINDB|Text|Where a text begins in another; the same as FIND here.|पाठ कहाँ छ।|position bytes|find_text:What to look for|within_text:The text to look in|[start_num]:Where to begin
+SEARCHB|Text|Where a text begins in another; the same as SEARCH here.|पाठ कहाँ छ।|position bytes|find_text:What to look for|within_text:The text to look in|[start_num]:Where to begin
+REPLACEB|Text|Replaces bytes of a text; the same as REPLACE here.|पाठको भाग फेर्छ।|change bytes|old_text:The text|start_num:Where to begin|num_bytes:How many to take out|new_text:What to put there
+DSUM|Database|Adds up a column of a list in the rows that meet written conditions.|सर्त मिल्ने पंक्तिको जम्मा।|total list criteria जोड सर्त|database:The list with its headings|field:The heading of the column in quotes, or its number|criteria:Cells with headings and, below them, the conditions
+DCOUNT|Database|Counts the numbers of a column in the rows that meet written conditions.|सर्त मिल्ने पंक्तिका संख्या गन्छ।|count list criteria गन्ने सर्त|database:The list with its headings|field:The heading of the column in quotes, or its number|criteria:Cells with headings and, below them, the conditions
+DCOUNTA|Database|Counts the filled cells of a column in the rows that meet written conditions.|सर्त मिल्ने पंक्तिका भरिएका कोष गन्छ।|count list criteria filled गन्ने सर्त|database:The list with its headings|field:The heading of the column in quotes, or its number|criteria:Cells with headings and, below them, the conditions
+DAVERAGE|Database|The average of a column in the rows that meet written conditions.|सर्त मिल्ने पंक्तिको औसत।|mean list criteria औसत सर्त|database:The list with its headings|field:The heading of the column in quotes, or its number|criteria:Cells with headings and, below them, the conditions
+DGET|Database|The one value of a column in the only row that meets written conditions.|सर्त मिल्ने एउटै पंक्तिको मान।|find single record list criteria सर्त|database:The list with its headings|field:The heading of the column in quotes, or its number|criteria:Cells with headings and, below them, the conditions
+DMAX|Database|The largest number of a column in the rows that meet written conditions.|सर्त मिल्ने पंक्तिको सबैभन्दा ठूलो।|maximum list criteria ठूलो सर्त|database:The list with its headings|field:The heading of the column in quotes, or its number|criteria:Cells with headings and, below them, the conditions
+DMIN|Database|The smallest number of a column in the rows that meet written conditions.|सर्त मिल्ने पंक्तिको सबैभन्दा सानो।|minimum list criteria सानो सर्त|database:The list with its headings|field:The heading of the column in quotes, or its number|criteria:Cells with headings and, below them, the conditions
+DPRODUCT|Database|Multiplies a column in the rows that meet written conditions.|सर्त मिल्ने पंक्तिको गुणनफल।|multiply list criteria गुणन सर्त|database:The list with its headings|field:The heading of the column in quotes, or its number|criteria:Cells with headings and, below them, the conditions
+DSTDEV|Database|The standard deviation of a column, for a sample, in the rows that meet written conditions.|सर्त मिल्ने पंक्तिको मानक विचलन।|spread list criteria विचलन सर्त|database:The list with its headings|field:The heading of the column in quotes, or its number|criteria:Cells with headings and, below them, the conditions
+DSTDEVP|Database|The standard deviation of a column, for all there are, in the rows that meet written conditions.|सर्त मिल्ने पंक्तिको मानक विचलन।|spread list criteria विचलन सर्त|database:The list with its headings|field:The heading of the column in quotes, or its number|criteria:Cells with headings and, below them, the conditions
+DVAR|Database|The variance of a column, for a sample, in the rows that meet written conditions.|सर्त मिल्ने पंक्तिको प्रसरण।|spread list criteria प्रसरण सर्त|database:The list with its headings|field:The heading of the column in quotes, or its number|criteria:Cells with headings and, below them, the conditions
+DVARP|Database|The variance of a column, for all there are, in the rows that meet written conditions.|सर्त मिल्ने पंक्तिको प्रसरण।|spread list criteria प्रसरण सर्त|database:The list with its headings|field:The heading of the column in quotes, or its number|criteria:Cells with headings and, below them, the conditions
+SEC|Math|The secant of an angle.|कोणको सेकेन्ट।|angle trigonometry कोण|number:The angle in radians
+CSC|Math|The cosecant of an angle.|कोणको कोसेकेन्ट।|angle trigonometry कोण|number:The angle in radians
+COT|Math|The cotangent of an angle.|कोणको कोट्यान्जेन्ट।|angle trigonometry कोण|number:The angle in radians
+SECH|Math|The hyperbolic secant of a number.|हाइपरबोलिक सेकेन्ट।|hyperbolic|number:The number
+CSCH|Math|The hyperbolic cosecant of a number.|हाइपरबोलिक कोसेकेन्ट।|hyperbolic|number:The number
+COTH|Math|The hyperbolic cotangent of a number.|हाइपरबोलिक कोट्यान्जेन्ट।|hyperbolic|number:The number
+ACOT|Math|The angle that has this cotangent.|यो कोट्यान्जेन्ट भएको कोण।|inverse angle कोण|number:The cotangent
+ACOTH|Math|The number that has this hyperbolic cotangent.|हाइपरबोलिक कोट्यान्जेन्टको उल्टो।|inverse hyperbolic|number:A number above 1 or below -1
+ASINH|Math|The number that has this hyperbolic sine.|हाइपरबोलिक साइनको उल्टो।|inverse hyperbolic|number:The number
+ACOSH|Math|The number that has this hyperbolic cosine.|हाइपरबोलिक कोसाइनको उल्टो।|inverse hyperbolic|number:A number from 1 on
+ATANH|Math|The number that has this hyperbolic tangent.|हाइपरबोलिक ट्यान्जेन्टको उल्टो।|inverse hyperbolic|number:A number between -1 and 1
+SQRTPI|Math|The square root of a number times pi.|पाईले गुणन गरेको वर्गमूल।|root pi वर्गमूल|number:The number
+FACTDOUBLE|Math|Multiplies every second number down to 1 or 2.|एक छोडेर अर्को संख्याको गुणनफल।|factorial double|number:The number to begin with
+MULTINOMIAL|Math|In how many ways things can be divided into groups of these sizes.|समूहमा बाँड्ने तरिकाको संख्या।|combinations groups|number1:The size of a group|[number2]:More groups|...
+SERIESSUM|Math|Adds up a power series.|घात शृङ्खलाको जम्मा।|power series polynomial घात|x:The number to raise|n:The first power|m:How much the power grows each time|coefficients:What to multiply each power with
+MUNIT|Math|The unit matrix: 1 along the diagonal and 0 elsewhere.|एकाइ म्याट्रिक्स।|identity matrix|dimension:How many rows and columns
+CEILING.PRECISE|Math|Rounds up to a multiple, also below zero.|माथिको गुणजमा मिलाउँछ।|multiple up|number:The number|[significance]:The step; 1 when left out
+ISO.CEILING|Math|Rounds up to a multiple, also below zero.|माथिको गुणजमा मिलाउँछ।|multiple up|number:The number|[significance]:The step; 1 when left out
+FLOOR.PRECISE|Math|Rounds down to a multiple, also below zero.|तलको गुणजमा मिलाउँछ।|multiple down|number:The number|[significance]:The step; 1 when left out
+BITAND|Engineering|The bits that both numbers have.|दुवै संख्यामा भएका बिट।|binary bits and|number1:A whole number from 0 on|number2:The other number
+BITOR|Engineering|The bits that one or both numbers have.|कुनै एकमा भएका बिट।|binary bits or|number1:A whole number from 0 on|number2:The other number
+BITXOR|Engineering|The bits that only one of the numbers has.|एउटामा मात्र भएका बिट।|binary bits xor|number1:A whole number from 0 on|number2:The other number
+BITLSHIFT|Engineering|Moves the bits of a number to the left.|बिटलाई बायाँ सार्छ।|binary shift|number:A whole number from 0 on|shift_amount:How many places
+BITRSHIFT|Engineering|Moves the bits of a number to the right.|बिटलाई दायाँ सार्छ।|binary shift|number:A whole number from 0 on|shift_amount:How many places
+DELTA|Engineering|1 when two numbers are equal, otherwise 0.|दुई संख्या बराबर भए १।|equal same बराबर|number1:A number|[number2]:The other one; 0 when left out
+GESTEP|Engineering|1 when a number reaches a step, otherwise 0.|संख्या तोकिएको मानमा पुगे १।|greater threshold|number:The number|[step]:What it has to reach; 0 when left out
+BIN2DEC|Engineering|Reads a binary number.|बाइनरी संख्यालाई दशमलवमा।|binary decimal convert बाइनरी|number:The binary number, up to 10 digits
+BIN2HEX|Engineering|Writes a binary number with hexadecimal digits.|बाइनरीलाई हेक्साडेसिमलमा।|binary hexadecimal convert|number:The binary number, up to 10 digits|[places]:How many digits to write at least
+BIN2OCT|Engineering|Writes a binary number with octal digits.|बाइनरीलाई अक्टलमा।|binary octal convert|number:The binary number, up to 10 digits|[places]:How many digits to write at least
+DEC2BIN|Engineering|Writes a number with binary digits.|संख्यालाई बाइनरीमा।|decimal binary convert बाइनरी|number:A whole number from -512 to 511|[places]:How many digits to write at least
+DEC2HEX|Engineering|Writes a number with hexadecimal digits.|संख्यालाई हेक्साडेसिमलमा।|decimal hexadecimal convert|number:A whole number|[places]:How many digits to write at least
+DEC2OCT|Engineering|Writes a number with octal digits.|संख्यालाई अक्टलमा।|decimal octal convert|number:A whole number|[places]:How many digits to write at least
+HEX2BIN|Engineering|Writes a hexadecimal number with binary digits.|हेक्साडेसिमललाई बाइनरीमा।|hexadecimal binary convert|number:The hexadecimal number|[places]:How many digits to write at least
+HEX2DEC|Engineering|Reads a hexadecimal number.|हेक्साडेसिमललाई दशमलवमा।|hexadecimal decimal convert|number:The hexadecimal number, up to 10 digits
+HEX2OCT|Engineering|Writes a hexadecimal number with octal digits.|हेक्साडेसिमललाई अक्टलमा।|hexadecimal octal convert|number:The hexadecimal number|[places]:How many digits to write at least
+OCT2BIN|Engineering|Writes an octal number with binary digits.|अक्टललाई बाइनरीमा।|octal binary convert|number:The octal number|[places]:How many digits to write at least
+OCT2DEC|Engineering|Reads an octal number.|अक्टललाई दशमलवमा।|octal decimal convert|number:The octal number, up to 10 digits
+OCT2HEX|Engineering|Writes an octal number with hexadecimal digits.|अक्टललाई हेक्साडेसिमलमा।|octal hexadecimal convert|number:The octal number|[places]:How many digits to write at least
+ERF|Engineering|The error function up to a number, or between two.|त्रुटि फलन।|error function|lower_limit:Where to begin; the end when the other is left out|[upper_limit]:Where to end
+ERF.PRECISE|Engineering|The error function from 0 to a number.|त्रुटि फलन।|error function|x:Where to end
+ERFC|Engineering|What the error function lacks to 1.|पूरक त्रुटि फलन।|error function complement|x:Where to begin
+ERFC.PRECISE|Engineering|What the error function lacks to 1.|पूरक त्रुटि फलन।|error function complement|x:Where to begin
+MIRR|Financial|The rate a series of payments earns, when borrowing and saving have their own rates.|ऋण र बचतको ब्याज फरक हुँदाको प्रतिफल दर।|return investment cash flow प्रतिफल|values:The payments; paid out is below zero|finance_rate:The rate paid for borrowed money|reinvest_rate:The rate earned on what comes in
+RRI|Financial|The rate at which a sum grows into another.|रकम बढ्ने वार्षिक दर।|growth cagr interest वृद्धि|nper:How many periods|pv:The sum now|fv:The sum at the end
+PDURATION|Financial|How long a sum takes to grow into another.|रकम बढ्न लाग्ने समय।|time periods growth समय|rate:The rate for each period|pv:The sum now|fv:The sum wanted
+FVSCHEDULE|Financial|What a sum grows to when the rate changes.|दर फेरिँदै जाँदा रकम कति हुन्छ।|future variable interest ब्याज|principal:The sum now|schedule:Cells with the rates, one after the other
+ISPMT|Financial|The interest of one period when the loan is paid back in equal parts.|बराबर साँवा तिर्दा एक अवधिको ब्याज।|loan interest ब्याज|rate:The rate for each period|per:The period, counted from 0|nper:How many periods|pv:The loan
+DOLLARDE|Financial|A price with a fraction, such as 1.02 for 1 and 2/16, as a decimal number.|भिन्नमा लेखिएको मूल्य दशमलवमा।|price fraction stock|fractional_dollar:The price with its fraction after the point|fraction:The parts a whole has, such as 16
+DOLLARFR|Financial|A decimal price written with a fraction, such as 1.02 for 1 and 2/16.|दशमलव मूल्य भिन्नमा।|price fraction stock|decimal_dollar:The price|fraction:The parts a whole has, such as 16
+VDB|Financial|What a thing loses in value between two times, more at first.|दुई समयबीचको ह्रास।|depreciation declining ह्रास|cost:The price|salvage:What it is worth at the end|life:How many periods it is used|start_period:The time to begin with|end_period:The time to end with|[factor]:How fast it goes; 2 when left out|[no_switch]:TRUE never changes to even amounts
+SKEW|Statistical|How much numbers lean to one side of their average, for a sample.|संख्या एकातिर ढल्केको मात्रा।|skewness distribution|number1:Numbers, or cells that have them|[number2]:More numbers or cells|...
+SKEW.P|Statistical|How much numbers lean to one side of their average, when these are all of them.|संख्या एकातिर ढल्केको मात्रा।|skewness distribution|number1:Numbers, or cells that have them|[number2]:More numbers or cells|...
+KURT|Statistical|How much numbers have peaks and far ends, against a normal distribution.|वितरणको चुच्चोपन।|kurtosis peak distribution|number1:Numbers, or cells that have them|[number2]:More numbers or cells|...
+MODE.MULT|Statistical|All numbers that appear most often, below each other.|सबैभन्दा धेरै पटक आएका सबै संख्या।|most frequent common|number1:Numbers, or cells that have them|[number2]:More numbers or cells|...
+STDEVPA|Statistical|The standard deviation of all there are, where text counts as 0 and TRUE as 1.|पाठसहित सम्पूर्णको मानक विचलन।|spread text|value1:Values, or cells that have them|[value2]:More values or cells|...
+VARPA|Statistical|The variance of all there are, where text counts as 0 and TRUE as 1.|पाठसहित सम्पूर्णको प्रसरण।|spread text|value1:Values, or cells that have them|[value2]:More values or cells|...
+PERMUTATIONA|Statistical|In how many orders things can be chosen when each can come again.|दोहोरिन मिल्ने क्रमको संख्या।|permutations repeat|number:How many things there are|number_chosen:How many are chosen
+FISHER|Statistical|The Fisher transformation of a correlation.|फिशर रूपान्तरण।|correlation|x:A number between -1 and 1
+FISHERINV|Statistical|The correlation of a Fisher transformation.|फिशर रूपान्तरणको उल्टो।|correlation|y:The transformed number
+GAMMA|Statistical|The gamma function: factorials for all numbers.|गामा फलन।|factorial|number:The number; not 0 and no whole number below
+GAMMALN|Statistical|The natural logarithm of the gamma function.|गामा फलनको लघुगणक।|logarithm factorial|x:A number above zero
+GAMMALN.PRECISE|Statistical|The natural logarithm of the gamma function.|गामा फलनको लघुगणक।|logarithm factorial|x:A number above zero
+GAUSS|Statistical|The share of the standard normal distribution between 0 and a number.|शून्यदेखि संख्यासम्मको सामान्य वितरण।|bell curve probability z|z:The number
+PHI|Statistical|The height of the standard normal curve at a number.|सामान्य वितरणको उचाइ।|bell curve density|x:The number
+BINOM.DIST|Statistical|The chance of so many hits in a number of tries.|यति प्रयासमा यति सफलताको सम्भावना।|probability success trials सम्भावना|number_s:How many hits|trials:How many tries|probability_s:The chance of a hit in one try|cumulative:TRUE for so many or fewer, FALSE for exactly so many
+BINOMDIST|=BINOM.DIST
+BINOM.DIST.RANGE|Statistical|The chance that the hits lie between two numbers.|सफलता दुई संख्याबीच हुने सम्भावना।|probability success trials सम्भावना|trials:How many tries|probability_s:The chance of a hit in one try|number_s:The fewest hits|[number_s2]:The most hits
+BINOM.INV|Statistical|The fewest hits that reach this share of all cases.|तोकिएको सम्भावनामा पुग्ने न्यूनतम सफलता।|probability success trials|trials:How many tries|probability_s:The chance of a hit in one try|alpha:The share, between 0 and 1
+CRITBINOM|=BINOM.INV
+NEGBINOM.DIST|Statistical|The chance of so many misses before a number of hits.|सफलताअघि यति असफलताको सम्भावना।|probability failures success|number_f:How many misses|number_s:How many hits|probability_s:The chance of a hit in one try|cumulative:TRUE for so many or fewer, FALSE for exactly so many
+NEGBINOMDIST|Statistical|The chance of exactly so many misses before a number of hits.|सफलताअघि यति असफलताको सम्भावना।|probability failures success|number_f:How many misses|number_s:How many hits|probability_s:The chance of a hit in one try
+HYPGEOM.DIST|Statistical|The chance of so many hits when drawing without putting back.|फिर्ता नराखी छान्दा सफलताको सम्भावना।|probability sample draw|sample_s:How many hits in the sample|number_sample:How large the sample is|population_s:How many hits there are in all|number_pop:How many things there are in all|cumulative:TRUE for so many or fewer, FALSE for exactly so many
+HYPGEOMDIST|Statistical|The chance of exactly so many hits when drawing without putting back.|फिर्ता नराखी छान्दा सफलताको सम्भावना।|probability sample draw|sample_s:How many hits in the sample|number_sample:How large the sample is|population_s:How many hits there are in all|number_pop:How many things there are in all
+POISSON.DIST|Statistical|The chance of so many events when the average is known.|औसत थाहा हुँदा यति घटनाको सम्भावना।|probability events rate सम्भावना|x:How many events|mean:How many there are on average|cumulative:TRUE for so many or fewer, FALSE for exactly so many
+POISSON|=POISSON.DIST
+EXPON.DIST|Statistical|The distribution of the time until the next event.|अर्को घटनासम्मको समयको वितरण।|exponential probability waiting|x:The time|lambda:How many events in one unit of time|cumulative:TRUE for the share up to x, FALSE for the height of the curve
+EXPONDIST|=EXPON.DIST
+WEIBULL.DIST|Statistical|The Weibull distribution, for how long things last.|वेइबुल वितरण।|probability lifetime failure|x:The number|alpha:The shape|beta:The scale|cumulative:TRUE for the share up to x, FALSE for the height of the curve
+WEIBULL|=WEIBULL.DIST
+GAMMA.DIST|Statistical|The gamma distribution at a number.|गामा वितरण।|probability|x:The number|alpha:The shape|beta:The scale|cumulative:TRUE for the share up to x, FALSE for the height of the curve
+GAMMADIST|=GAMMA.DIST
+GAMMA.INV|Statistical|The number up to which this share of a gamma distribution lies.|गामा वितरणको उल्टो।|probability inverse|probability:The share, between 0 and 1|alpha:The shape|beta:The scale
+GAMMAINV|=GAMMA.INV
+BETA.DIST|Statistical|The beta distribution at a number.|बिटा वितरण।|probability|x:The number|alpha:The first shape|beta:The second shape|cumulative:TRUE for the share up to x, FALSE for the height of the curve|[A]:The lowest number; 0 when left out|[B]:The highest number; 1 when left out
+BETADIST|Statistical|The share of the beta distribution up to a number.|बिटा वितरण।|probability|x:The number|alpha:The first shape|beta:The second shape|[A]:The lowest number; 0 when left out|[B]:The highest number; 1 when left out
+BETA.INV|Statistical|The number up to which this share of a beta distribution lies.|बिटा वितरणको उल्टो।|probability inverse|probability:The share, between 0 and 1|alpha:The first shape|beta:The second shape|[A]:The lowest number; 0 when left out|[B]:The highest number; 1 when left out
+BETAINV|=BETA.INV
+LOGNORM.DIST|Statistical|The distribution of a number whose logarithm is normally distributed.|लघुगणक सामान्य वितरण।|lognormal probability|x:A number above zero|mean:The average of the logarithms|standard_dev:Their standard deviation|cumulative:TRUE for the share up to x, FALSE for the height of the curve
+LOGNORMDIST|Statistical|The share of a lognormal distribution up to a number.|लघुगणक सामान्य वितरण।|lognormal probability|x:A number above zero|mean:The average of the logarithms|standard_dev:Their standard deviation
+LOGNORM.INV|Statistical|The number up to which this share of a lognormal distribution lies.|लघुगणक सामान्य वितरणको उल्टो।|lognormal probability inverse|probability:The share, between 0 and 1|mean:The average of the logarithms|standard_dev:Their standard deviation
+LOGINV|=LOGNORM.INV
+CHISQ.DIST|Statistical|The chi-squared distribution at a number.|काई-वर्ग वितरण।|chi square probability|x:The number|deg_freedom:The degrees of freedom|cumulative:TRUE for the share up to x, FALSE for the height of the curve
+CHISQ.DIST.RT|Statistical|The share of the chi-squared distribution above a number.|काई-वर्ग वितरणको दायाँ भाग।|chi square probability|x:The number|deg_freedom:The degrees of freedom
+CHIDIST|=CHISQ.DIST.RT
+CHISQ.INV|Statistical|The number up to which this share of the chi-squared distribution lies.|काई-वर्ग वितरणको उल्टो।|chi square inverse|probability:The share, between 0 and 1|deg_freedom:The degrees of freedom
+CHISQ.INV.RT|Statistical|The number above which this share of the chi-squared distribution lies.|काई-वर्ग वितरणको उल्टो।|chi square inverse|probability:The share, between 0 and 1|deg_freedom:The degrees of freedom
+CHIINV|=CHISQ.INV.RT
+CHISQ.TEST|Statistical|How likely counts differ this much from what was expected only by chance.|गणना संयोगले मात्र फरक परेको सम्भावना।|chi square test independence|actual_range:The counts|expected_range:What was expected, in as many cells
+CHITEST|=CHISQ.TEST
+T.DIST|Statistical|The share of Student's distribution up to a number.|टी-वितरण।|student probability|x:The number|deg_freedom:The degrees of freedom|cumulative:TRUE for the share up to x, FALSE for the height of the curve
+T.DIST.RT|Statistical|The share of Student's distribution above a number.|टी-वितरणको दायाँ भाग।|student probability|x:The number|deg_freedom:The degrees of freedom
+T.DIST.2T|Statistical|The share of Student's distribution at both far ends.|टी-वितरणका दुवै छेउ।|student probability|x:A number from 0 on|deg_freedom:The degrees of freedom
+TDIST|Statistical|The share of Student's distribution at one or both far ends.|टी-वितरणका छेउ।|student probability|x:A number from 0 on|deg_freedom:The degrees of freedom|tails:1 for one end, 2 for both
+T.INV|Statistical|The number up to which this share of Student's distribution lies.|टी-वितरणको उल्टो।|student inverse|probability:The share, between 0 and 1|deg_freedom:The degrees of freedom
+T.INV.2T|Statistical|The number beyond which this share of Student's distribution lies at both ends.|टी-वितरणका दुवै छेउको उल्टो।|student inverse|probability:The share, between 0 and 1|deg_freedom:The degrees of freedom
+TINV|=T.INV.2T
+T.TEST|Statistical|How likely two averages differ this much only by chance.|दुई औसत संयोगले मात्र फरक परेको सम्भावना।|student test compare averages|array1:The first numbers|array2:The second numbers|tails:1 when only one direction counts, 2 for both|type:1 for pairs, 2 for equal spread, 3 for unequal spread
+TTEST|=T.TEST
+F.DIST|Statistical|The F distribution at a number.|एफ-वितरण।|probability variance|x:The number|deg_freedom1:The degrees of freedom above the line|deg_freedom2:Those below the line|cumulative:TRUE for the share up to x, FALSE for the height of the curve
+F.DIST.RT|Statistical|The share of the F distribution above a number.|एफ-वितरणको दायाँ भाग।|probability variance|x:The number|deg_freedom1:The degrees of freedom above the line|deg_freedom2:Those below the line
+FDIST|=F.DIST.RT
+F.INV|Statistical|The number up to which this share of the F distribution lies.|एफ-वितरणको उल्टो।|variance inverse|probability:The share, between 0 and 1|deg_freedom1:The degrees of freedom above the line|deg_freedom2:Those below the line
+F.INV.RT|Statistical|The number above which this share of the F distribution lies.|एफ-वितरणको उल्टो।|variance inverse|probability:The share, between 0 and 1|deg_freedom1:The degrees of freedom above the line|deg_freedom2:Those below the line
+FINV|=F.INV.RT
+F.TEST|Statistical|How likely two lists spread differently only by chance.|दुई सूचीको फैलावट संयोगले मात्र फरक परेको सम्भावना।|variance test compare|array1:The first numbers|array2:The second numbers
+FTEST|=F.TEST
+Z.TEST|Statistical|How likely an average is above that of the numbers only by chance.|औसत संयोगले मात्र फरक परेको सम्भावना।|test average|array:The numbers|x:The average to test|[sigma]:The known standard deviation
+ZTEST|=Z.TEST
+CONFIDENCE.NORM|Statistical|How far the true average can be from that of a sample.|साँचो औसत कति टाढा हुन सक्छ।|interval margin error average|alpha:The risk to be wrong, such as 0.05|standard_dev:The standard deviation|size:How large the sample is
+CONFIDENCE|=CONFIDENCE.NORM
+CONFIDENCE.T|Statistical|How far the true average can be from that of a small sample.|सानो नमुनामा साँचो औसत कति टाढा हुन सक्छ।|interval margin error average student|alpha:The risk to be wrong, such as 0.05|standard_dev:The standard deviation of the sample|size:How large the sample is
+PROB|Statistical|The chance that a number lies between two limits.|संख्या दुई सीमाबीच पर्ने सम्भावना।|probability between सम्भावना|x_range:The numbers|prob_range:The chance of each, 1 in all|lower_limit:The lowest number that counts|[upper_limit]:The highest number that counts

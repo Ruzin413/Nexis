@@ -13,7 +13,7 @@ fn serial(ev: &Eval, e: &Expr) -> Result<i64, ErrorKind> {
     whole_serial(ev.number(e)?)
 }
 
-fn whole_serial(s: f64) -> Result<i64, ErrorKind> {
+pub(super) fn whole_serial(s: f64) -> Result<i64, ErrorKind> {
     if s < 0.0 || s >= 1e8 {
         return Err(ErrorKind::Num);
     }
@@ -29,7 +29,7 @@ fn strict_number(ev: &Eval, v: &Value) -> Result<f64, ErrorKind> {
     }
 }
 
-fn strict_serial(ev: &Eval, e: &Expr) -> Result<i64, ErrorKind> {
+pub(super) fn strict_serial(ev: &Eval, e: &Expr) -> Result<i64, ErrorKind> {
     let s = whole_serial(strict_number(ev, &ev.value(e))?)?;
     if s > max_serial(ev.date1904()) {
         return Err(ErrorKind::Num);

@@ -163,6 +163,12 @@ impl<S: Shaper> SlideEditor<S> {
         done
     }
 
+    /// After the presentation was changed from outside.
+    pub(crate) fn touched(&mut self) {
+        self.changes += 1;
+        self.repair_view();
+    }
+
     pub fn is_modified(&self) -> bool {
         self.history.is_modified()
     }
@@ -508,6 +514,7 @@ impl<S: Shaper> SlideEditor<S> {
     /// The slide at `index` laid out.
     pub fn scene(&mut self, index: usize) -> Option<Rc<SlideScene>> {
         let id = *self.deck.pres.slide_ids().get(index)?;
+        self.renderer.straight = self.straight();
         self.renderer.scene(&self.deck.pres, id)
     }
 
@@ -524,6 +531,7 @@ impl<S: Shaper> SlideEditor<S> {
             return DisplayList::default();
         };
         let hide = self.editing_text().map(|l| l.shape);
+        self.renderer.straight = self.straight();
         self.renderer
             .display_list(&self.deck.pres, id, scale, origin, editing, hide)
     }

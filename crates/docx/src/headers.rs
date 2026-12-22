@@ -17,7 +17,7 @@ use crate::props::{self, Edit, W};
 use crate::read::{self, Reader};
 use crate::write::{Shared, Writer, max_drawing_id, unchanged, unchanged_story};
 use crate::xml::{self, Node};
-use crate::{DocxFile, Error, REL_BASE, Source, r_prefix, replace, w_prefix};
+use crate::{DocxFile, Error, REL_BASE, Source, note_numbers, r_prefix, replace, w_prefix};
 
 const CT: &str = "application/vnd.openxmlformats-officedocument.wordprocessingml.";
 
@@ -410,13 +410,18 @@ impl DocxFile {
         &self,
         doc: &Doc,
         package: &mut Package,
-        notes: &[(&str, &str)],
+        notes: &[(&'static str, &'static str)],
     ) -> Result<(), Error> {
         let even = doc.page.even_and_odd;
         // The switch stays when the background goes: it means nothing then.
         let shows = doc.page.background.is_some() && self.page.background.is_none();
         let hyphens = doc.hyphenation != self.hyphenation;
-        if even == self.page.even_and_odd && !shows && !hyphens && notes.is_empty() && self.protect.same(doc) {
+        let numbers = doc.note_numbers != self.note_numbers;
+        let mode = doc
+            .compat_mode
+            .filter(|_| doc.compat_mode != self.compat_mode);
+        let same = !shows && !hyphens && mode.is_none() && notes.is_empty() && !numbers;
+        if even == self.page.even_and_odd && same && self.protect.same(doc) {
             return Ok(());
         }
         let ct = format!("{CT}settings+xml");
@@ -438,17 +443,17 @@ impl DocxFile {
             }
             let root = xml::root(t, part)?;
             let kids = xml::children(t, &root, part)?;
-            for (pr, note) in notes {
-                if !kids.iter().any(|k| k.is(w.p(), pr)) {
-                    let (n, id, pr_name) = (w.q(note), w.q("id"), w.q(pr));
-                    edits.push((
-                        *pr,
-                        Edit::Element(format!(
-                            "<{pr_name}><{n} {id}=\"-1\"/><{n} {id}=\"0\"/></{pr_name}>"
-                        )),
-                    ));
-                }
+            if let Some(version) = mode {
+                edits.push(crate::settings::set_mode(t, &kids, version, w, part)?);
             }
+            let separators = |(pr, note): &(&'static str, &str)| {
+                let (n, id, pr_name) = (w.q(note), w.q("id"), w.q(pr));
+                let text = format!("<{pr_name}><{n} {id}=\"-1\"/><{n} {id}=\"0\"/></{pr_name}>");
+                (*pr, text)
+            };
+            let new: Vec<_> = notes.iter().map(separators).collect();
+            let change = (&doc.note_numbers, &self.note_numbers);
+            edits.extend(note_numbers::edits(t, &kids, change, &new, w, part)?);
             let name = w.q("settings");
             let new = props::patch(Some(root.text(t)), &name, w, SETTINGS_ORDER, edits, part)?;
             Ok(xml::splice(t, vec![(root.range(), new)]))

@@ -231,6 +231,19 @@ impl CellSource for Seen<'_> {
         self.book.source().sheet_index(name)
     }
 
+    fn sheet_count(&self) -> Option<u32> {
+        self.book.source().sheet_count()
+    }
+
+    fn formula_text(&self, at: CellAddr) -> Option<String> {
+        let place = CellRef {
+            row: at.row,
+            col: at.col,
+        };
+        let cell = self.book.cell(at.sheet as usize, place)?;
+        cell.formula.as_ref().map(|f| format!("={f}"))
+    }
+
     fn used_extent(&self, sheet: u32) -> (u32, u32) {
         self.book.extent(sheet as usize)
     }

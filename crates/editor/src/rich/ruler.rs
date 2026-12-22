@@ -252,6 +252,10 @@ mod tests {
     #[test]
     fn tabs_are_set_moved_and_removed_also_those_of_the_style() {
         let mut e = with("a\tb");
+        let own = |e: &Ed| {
+            let b = e.doc().body()[0];
+            e.doc().paragraph(b).unwrap().format.tabs.is_some()
+        };
         e.change_tabs(None, Some(stop(3000)));
         e.change_tabs(None, Some(stop(1000)));
         assert_eq!(places(&mut e), [1000, 3000]);
@@ -264,11 +268,16 @@ mod tests {
             "",
             vec![DocOp::SetStyle {
                 id: "Listing".into(),
-                style: Some(style.into()),
+                style: Some(style),
             }],
         )
         .unwrap();
         assert!(e.use_style("Listing"));
+        // As in Word, a style takes the place of the paragraph's own stops.
+        assert_eq!(places(&mut e), [500, 700]);
+        assert!(!own(&e));
+        e.change_tabs(None, Some(stop(1000)));
+        e.change_tabs(None, Some(stop(2000)));
         assert_eq!(places(&mut e), [500, 700, 1000, 2000]);
         assert!(e.change_tabs(Some(500), None));
         assert_eq!(places(&mut e), [700, 1000, 2000]);
@@ -276,8 +285,7 @@ mod tests {
         assert!(e.change_tabs(None, Some(stop(500))));
         assert!(e.change_tabs(Some(1000), None));
         assert!(e.change_tabs(Some(2000), None));
-        let b = e.doc().body()[0];
-        assert_eq!(e.doc().paragraph(b).unwrap().format.tabs, None);
+        assert!(!own(&e));
         assert_eq!(places(&mut e), [500, 700]);
     }
 

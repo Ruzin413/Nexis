@@ -19,7 +19,7 @@ use ed_text::{ObjectBox, Shaper};
 
 use super::core::{Core, Geom};
 use super::notes::NoteLines;
-use super::objects_form::{outlines, text_area};
+use super::objects_form::{shape_outlines, text_area};
 use super::objects_wrap::{Sides, Zone, outline};
 use super::pages::{Anchor, Flow, Sheet};
 use super::para::{Pages, ParaLayout};
@@ -73,6 +73,12 @@ pub(crate) struct Floats {
     /// object with it, further down each time it makes room. That text does
     /// not go around them.
     restless: HashSet<BlockId>,
+    /// Where the objects of items that reach up into the text above are: as
+    /// Word does it, they are placed as if that text did not make room, and
+    /// stay there when it does and pushes their paragraph down.
+    held: HashMap<BlockId, Vec<Float>>,
+    /// An object that takes no room, while a place for it is looked for.
+    pub aside: Option<Pos>,
     /// Text before the item placed last has to go around other objects.
     changed: bool,
     pulling: bool,
@@ -80,8 +86,43 @@ pub(crate) struct Floats {
     pub paper: Option<(usize, Sheet)>,
 }
 
+impl Float {
+    /// The large first letter that paragraph `id` is; `y` is from the top of
+    /// its item. No object is at its place in the text.
+    pub fn cap(
+        id: BlockId,
+        page: usize,
+        (x, y, w, h): (f32, f64, f32, f32),
+        zone: Option<Zone>,
+    ) -> Self {
+        Float {
+            at: Pos::new(id, usize::MAX),
+            page,
+            x,
+            y,
+            w,
+            h,
+            wrap: Wrap::Square,
+            order: 0,
+            zone,
+            follows: true,
+        }
+    }
+}
+
 impl Floats {
-    fn is_empty(&self) -> bool {
+    /// Whether an object or a cap is anchored in item `id`.
+    pub fn has_anchor(&self, id: BlockId) -> bool {
+        self.anchors.contains(&id)
+    }
+
+    /// The cap that item `id` is, where it was laid out.
+    pub fn cap(&self, id: BlockId) -> Option<&Float> {
+        let first = self.homes.get(&id)?.floats.first()?;
+        (first.at.offset == usize::MAX).then_some(first)
+    }
+
+    pub fn is_empty(&self) -> bool {
         self.anchors.is_empty() && self.homes.is_empty()
     }
 
@@ -97,7 +138,7 @@ impl Floats {
         home.floats
     }
 
-    fn set(&mut self, id: BlockId, top: f64, floats: Vec<Float>) {
+    pub fn set(&mut self, id: BlockId, top: f64, floats: Vec<Float>) {
         let old = self.remove(id);
         let rooms =
             |v: &[Float]| -> Vec<Zone> { v.iter().filter_map(|f| f.zone.clone()).collect() };
@@ -128,6 +169,7 @@ impl Floats {
     pub fn after_op(&mut self) {
         self.bumped.clear();
         self.restless.clear();
+        self.held.clear();
     }
 }
 
@@ -169,10 +211,14 @@ pub(crate) struct Objects {
     /// The colour of plain text in the box being laid out.
     pub ink: Option<u32>,
     /// Where the shapes with text were seen last.
-    shapes: BTreeMap<BoxId, Pos>,
+    pub shapes: BTreeMap<BoxId, Pos>,
     pub charts: ed_chart::Cache,
+    /// The chart that a row of changes made, which it may write over.
+    pub own_chart: Option<(u64, String)>,
     /// The objects in view, the lowest first.
     pub seen: Vec<super::objects_paint::Seen>,
+    /// The boxes with text in them, turned as their text is.
+    pub seen_boxes: Vec<(BoxId, super::objects_paint::Seen)>,
 }
 
 /// Width and height of a picture or shape in pixels, turned clockwise by
@@ -274,7 +320,10 @@ fn wrap_outline(object: &Inline, frame: Rect) -> Option<Vec<Point>> {
         let Inline::Shape(s) = object else {
             return None;
         };
-        let parts = outlines(&s.form, &s.adjusts, frame);
+        if s.group.is_some() {
+            return None;
+        }
+        let parts = shape_outlines(s, frame);
         points = parts.iter().flat_map(|p| flatten(&p.cmds)).collect();
     }
     let center = Point::new(frame.x + frame.w / 2.0, frame.y + frame.h / 2.0);
@@ -299,15 +348,18 @@ struct Spot {
 }
 
 fn along(place: Place, (start, length): Span, size: f64, even: bool) -> f64 {
-    let end = start + length - size;
-    match place {
-        Place::At(e) => start + f64::from(emu(e)),
-        Place::Start => start,
-        Place::Center => start + (length - size) / 2.0,
+    let end = length - size;
+    let way = match place {
+        Place::At(e) => f64::from(emu(e)),
+        Place::Start => 0.0,
+        Place::Center => end / 2.0,
         Place::End => end,
-        Place::Inside => [start, end][usize::from(even)],
-        Place::Outside => [end, start][usize::from(even)],
-    }
+        Place::Inside => [0.0, end][usize::from(even)],
+        Place::Outside => [end, 0.0][usize::from(even)],
+    };
+    // Word counts in twentieths of a point and cuts the rest off; a word
+    // more or less may fit beside the object.
+    start + (way * 15.0 + 1e-3).floor() / 15.0
 }
 
 impl Spot {
@@ -450,7 +502,10 @@ impl<S: Shaper> Core<S> {
     pub(crate) fn note_floats(&mut self, id: BlockId) {
         let floats = |b: &BlockId| {
             let p = self.doc.paragraph(*b);
-            p.is_some_and(|p| p.text.objects.iter().any(|o| o.placement().is_some()))
+            p.is_some_and(|p| {
+                p.format.drop_cap.is_some()
+                    || p.text.objects.iter().any(|o| o.placement().is_some())
+            })
         };
         if self.item_paras(id).iter().any(floats) {
             self.floats.anchors.insert(id);
@@ -523,6 +578,9 @@ impl<S: Shaper> Core<S> {
         pages: &Pages,
         feet: Vec<(usize, NoteLines)>,
     ) -> Option<f32> {
+        if let Some(height) = self.flow_cap(i, y, pages, &feet) {
+            return Some(height);
+        }
         let id = self.items[i].id;
         let sheet = Sheet {
             pages: *pages,
@@ -548,6 +606,9 @@ impl<S: Shaper> Core<S> {
             false => Vec::new(),
         };
         let mut found = Vec::new();
+        if tried {
+            self.floats.held.remove(&id);
+        }
         if !own.is_empty() && self.paper_of(y, &sheet).is_some() {
             let mut from = None;
             loop {
@@ -556,7 +617,10 @@ impl<S: Shaper> Core<S> {
                     .lines
                     .first()
                     .is_some_and(|l| y + f64::from(l.top) <= pages.text_top(first) + 0.01);
-                let (floats, lifted) = self.place_floats(&own, &l, &text, y, from, &sheet);
+                let (floats, lifted) = match self.floats.held.get(&id) {
+                    Some(held) => (held.clone(), held.iter().any(|f| f.page > first)),
+                    None => self.place_floats(&own, &l, &text, y, from, &sheet),
+                };
                 let next = |zones: &mut Vec<Zone>| {
                     zones.truncate(shared);
                     Some(pages.text_top(first + 1))
@@ -640,8 +704,12 @@ impl<S: Shaper> Core<S> {
                 continue;
             };
             let size = self.object_size(&object);
-            let (float, lifted) = spot.place(*at, &object, &p, size);
-            above |= lifted;
+            let (mut float, lifted) = spot.place(*at, &object, &p, size);
+            if self.floats.aside == Some(*at) {
+                float.zone = None;
+            } else {
+                above |= lifted;
+            }
             out.push(float);
         }
         (out, above)
@@ -653,7 +721,7 @@ impl<S: Shaper> Core<S> {
         match object {
             Inline::Shape(s) if s.grow => match s.text {
                 Some(id) => {
-                    let area = box_area(s, Rect::new(0.0, 0.0, w, h));
+                    let area = box_area(s, Rect::new(0.0, 0.0, w, h), s.flip);
                     let tall = self.box_height(id, s, area.w);
                     (w, (h - area.h + tall).max(1.0))
                 }
@@ -753,29 +821,56 @@ impl<S: Shaper> Core<S> {
         let home = self.floats.homes.get(&id);
         let on = home.into_iter().flat_map(|h| &h.floats).map(|f| f.page);
         let start = on.fold(page, usize::min);
-        for round in 0.. {
-            if round == ROUNDS {
+        loop {
+            self.floats.held.remove(&id);
+            let reaches = self.floats.homes.get(&id).is_some_and(|h| {
+                let up = |f: &Float| f.zone.as_ref().is_some_and(|z| z.top < h.top - 0.01);
+                h.floats.iter().any(|f| f.follows && up(f))
+            });
+            if reaches {
                 self.floats.restless.insert(id);
+                self.items[i].placed = None;
+                self.settle_floating_page(start, i);
+                self.floats.restless.remove(&id);
+                if let Some(home) = self.floats.homes.get(&id) {
+                    self.floats.held.insert(id, home.floats.clone());
+                }
+                self.items[i].placed = None;
             }
+            if !self.settle_floating_page(start, i) {
+                self.floats.held.remove(&id);
+                self.floats.restless.insert(id);
+                self.items[i].placed = None;
+                self.settle_floating_page(start, i);
+            }
+            if page_now(self) <= page || self.floats.bumped.contains_key(&id) {
+                break;
+            }
+            // It pushed itself off the page: both go to the next one.
+            self.floats.bumped.insert(id, page);
+            self.items[i].placed = None;
+            self.ensure_item(i);
+        }
+        self.floats.pulling = false;
+    }
+
+    /// Lays out the items from the top of page `start` to item `i` until
+    /// nothing moves any more; `false` if that does not come.
+    fn settle_floating_page(&mut self, start: usize, i: usize) -> bool {
+        for _ in 0..ROUNDS {
+            self.floats.changed = false;
             let first = match self.story {
                 Container::Body => (self.strip_top(start) - self.base()).max(0.0),
                 _ => 0.0,
             };
-            for k in self.heights.find(first)..i {
+            for k in self.heights.find(first)..=i {
                 self.ensure_item(k);
             }
-            self.ensure_item(i);
-            if page_now(self) > page && !self.floats.bumped.contains_key(&id) {
-                // It pushed itself off the page: both go to the next one.
-                self.floats.bumped.insert(id, page);
-                self.items[i].placed = None;
-                self.floats.changed = true;
-            }
-            if !std::mem::take(&mut self.floats.changed) || round > ROUNDS {
-                break;
+            if !std::mem::take(&mut self.floats.changed) {
+                return true;
             }
         }
-        self.floats.pulling = false;
+        false
     }
 
     /// Lays out the pages in view from their top to their bottom: objects
@@ -818,6 +913,7 @@ impl<S: Shaper> Core<S> {
             })
             .flat_map(|(home, by)| {
                 let here = home.floats.iter().filter(|f| f.page == page);
+                let here = here.filter(|f| f.at.offset != usize::MAX);
                 here.map(move |f| Float {
                     y: if f.follows { f.y + by } else { f.y },
                     ..f.clone()
@@ -912,7 +1008,7 @@ impl<S: Shaper> Core<S> {
 
     /// The place of the shape that has the text of box `id`.
     pub(crate) fn box_anchor(&mut self, id: BoxId) -> Option<Pos> {
-        let is = |c: &Self, at: Pos| matches!(c.doc.object_at(at), Some(Inline::Shape(s)) if s.text == Some(id));
+        let is = |c: &Self, at: Pos| matches!(c.doc.object_at(at), Some(Inline::Shape(s)) if s.with_text(id).is_some());
         if let Some(at) = self.objects.shapes.get(&id).copied()
             && is(self, at)
         {
@@ -930,8 +1026,8 @@ fn first_page(l: &ParaLayout, y: f64, pages: &Pages) -> usize {
 }
 
 /// Where text goes in a shape: inside its outline and the room it leaves.
-pub(crate) fn box_area(s: &Shape, frame: Rect) -> Rect {
-    let area = text_area(s, frame);
+pub(crate) fn box_area(s: &Shape, frame: Rect, flip: [bool; 2]) -> Rect {
+    let area = text_area(s, frame, flip);
     let [left, top, right, bottom] = s.insets.map(|e| emu(e).clamp(0.0, 2_000.0));
     Rect::new(
         area.x + left,

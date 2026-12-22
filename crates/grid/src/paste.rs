@@ -5,8 +5,8 @@ use std::collections::{BTreeMap, HashMap};
 
 use ed_formula::{CellRef as Corner, ErrorKind, Expr, LineRef, RefTarget, number_to_text, parse};
 use ed_model::sheet::{
-    Cell, CellRange, CellRef, CellValue, Rule, SheetPart, Style, StyleId, Validation, cut_ranges,
-    origin,
+    Cell, CellLink, CellRange, CellRef, CellValue, Rule, SheetPart, Style, StyleId, Validation,
+    cut_ranges, origin,
 };
 use ed_model::sheet_ops::{MAX_COLS, MAX_ROWS, SheetOp};
 
@@ -14,6 +14,7 @@ use crate::book::{Book, BookError, empty_cell};
 use crate::clip::{Clip, MAX_PASTE_CELLS, paste_area, shift_formula};
 use crate::nav::Rect;
 use crate::rules::move_formulas;
+use crate::sparks::{Copied, copied, pasted, without};
 
 /// What a paste brings.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -56,6 +57,8 @@ pub struct PasteSpecial {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Extras {
     merges: Vec<CellRange>,
+    links: Vec<CellLink>,
+    sparks: Vec<Copied>,
     /// Formulas are relative to the first cell of the ranges, `Placed::from`
     /// on the sheet.
     rules: Vec<Placed<Rule>>,
@@ -246,6 +249,21 @@ impl Extras {
                 .filter_map(inside)
                 .filter(|m| m.top != m.bottom || m.left != m.right)
                 .collect(),
+            links: s
+                .links
+                .iter()
+                .filter_map(|l| {
+                    let range = inside(&l.range)?;
+                    Some(CellLink { range, ..l.clone() })
+                })
+                .collect(),
+            sparks: copied(s, |at| {
+                let place = inside(&CellRange::from(Rect::cell(at)))?;
+                Some(CellRef {
+                    row: place.top,
+                    col: place.left,
+                })
+            }),
             rules: taken(&s.rules, inside, corner),
             validations: taken(&s.validations, inside, corner),
             widths: s
@@ -567,6 +585,59 @@ impl Book {
             }
             if merges != there.merges {
                 set(SheetPart::Merges(merges), clip.sheet);
+            }
+            let links = self.links_without(clip.sheet, &[clip.rect]);
+            if links != there.links {
+                set(SheetPart::Links(links), clip.sheet);
+            }
+            let sparks = without(&there.sparks, &[clip.rect]);
+            if sparks != there.sparks {
+                set(SheetPart::Sparks(sparks), clip.sheet);
+            }
+        }
+        if how.what == W::All && !(extras.sparks.is_empty() && s.sparks.is_empty()) {
+            let mut groups = match clip.cut && here {
+                true => without(&s.sparks, &[clip.rect, area]),
+                false => without(&s.sparks, &[area]),
+            };
+            let new = extras.sparks.iter();
+            groups.extend(new.map(|c| pasted(c, tiles.corners(), area, how.transpose, clip.cut)));
+            groups.retain(|g| !g.sparks.is_empty());
+            if groups != s.sparks {
+                set(SheetPart::Sparks(groups), sheet);
+            }
+        }
+        if how.what == W::All && !(extras.links.is_empty() && s.links.is_empty()) {
+            let mut list = match clip.cut && here {
+                true => self.links_without(sheet, &[clip.rect, area]),
+                false => self.links_without(sheet, &[area]),
+            };
+            // One cell into many: one link for them all.
+            let one = clip.size() == (1, 1);
+            list.extend(extras.links.iter().filter(|_| one).map(|l| CellLink {
+                range: whole,
+                ..l.clone()
+            }));
+            for corner in tiles.corners().filter(|_| !one) {
+                for l in &extras.links {
+                    let r = if how.transpose {
+                        turned(l.range)
+                    } else {
+                        l.range
+                    };
+                    let range = CellRange {
+                        top: corner.row + r.top,
+                        left: corner.col + r.left,
+                        bottom: corner.row + r.bottom,
+                        right: corner.col + r.right,
+                    };
+                    if range.bottom <= area.bottom && range.right <= area.right {
+                        list.push(CellLink { range, ..l.clone() });
+                    }
+                }
+            }
+            if list != s.links {
+                set(SheetPart::Links(list), sheet);
             }
         }
         if formats {

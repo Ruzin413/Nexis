@@ -125,7 +125,8 @@ pub enum Expr {
     Range(Box<Expr>, Box<Expr>),
     /// A function call; the name is stored in upper case. Array constants,
     /// `A1#`, `@A1:A9` and calling a LAMBDA in place are calls too, of
-    /// [`ARRAY_CONSTANT`], [`SPILL_RANGE`], [`SINGLE`] and [`APPLY`].
+    /// [`ARRAY_CONSTANT`], [`SPILL_RANGE`], [`SINGLE`], [`INTERSECTION`] and
+    /// [`APPLY`].
     Call {
         name: String,
         args: Vec<Expr>,
@@ -137,6 +138,8 @@ pub enum Expr {
 pub const ARRAY_CONSTANT: &str = "{}";
 /// `LAMBDA(x,x+1)(5)`: the arguments are the function and its arguments.
 pub const APPLY: &str = "()";
+/// `B2:B9 5:5`, a space between two references: the cells both have.
+pub const INTERSECTION: &str = " ";
 /// `A1#`, the cells an array formula fills, under the name files use.
 pub const SPILL_RANGE: &str = "_XLFN.ANCHORARRAY";
 /// `@A1:A9`, implicit intersection, under the name files use.
@@ -352,6 +355,7 @@ impl fmt::Display for Expr {
                     }
                     (SPILL_RANGE, [a]) if a.can_have_spill_mark() => return write!(f, "{a}#"),
                     (SINGLE, [a]) if a.is_tight() => return write!(f, "@{a}"),
+                    (INTERSECTION, [a, b]) => return write!(f, "{a} {b}"),
                     (APPLY, [callee, rest @ ..]) => {
                         write!(f, "{callee}(")?;
                         write_list(f, rest)?;
@@ -388,6 +392,7 @@ impl Expr {
         match self {
             Expr::Unary(..) | Expr::Percent(_) | Expr::Binary { .. } | Expr::Missing => false,
             Expr::Number(n) => n.is_sign_positive(),
+            Expr::Call { name, .. } if name == INTERSECTION => false,
             Expr::Call { name, args } if name == SINGLE => args.len() != 1 || !args[0].is_tight(),
             _ => true,
         }

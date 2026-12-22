@@ -4,15 +4,18 @@
 use std::collections::HashMap;
 use std::ops::Range;
 
+use ed_model::doc::{Color, Theme};
 use ed_model::slide_ops::SlideOp;
 use ed_model::slides::{
-    Animation, AnimationEffect, AnimationKind, AnimationStart, Edge, ShapeId, Slide, SlideError,
-    Timed,
+    Animation, AnimationEffect, AnimationKind, AnimationStart, ColorMap, Edge, FOREVER,
+    Presentation, ShapeId, Slide, SlideError, SlideId, Timed, resolve_rgb,
 };
+use ed_pptx::effects::{self, Act, Effect, ToColor};
 use ed_render::Rect;
 use ed_text::Shaper;
 
 use crate::editor::SlideEditor;
+use crate::moves::{self, Shown};
 use crate::scene::SlideScene;
 
 impl<S: Shaper> SlideEditor<S> {
@@ -36,7 +39,7 @@ impl<S: Shaper> SlideEditor<S> {
     }
 
     /// The shapes an effect goes on: those selected, a group whole.
-    fn to_animate(&self) -> Vec<ShapeId> {
+    pub(crate) fn to_animate(&self) -> Vec<ShapeId> {
         let Some(slide) = self.slide() else {
             return Vec::new();
         };
@@ -58,7 +61,7 @@ impl<S: Shaper> SlideEditor<S> {
         all.iter().rposition(|a| ids.contains(&a.shape))
     }
 
-    fn change_animations(
+    pub(crate) fn change_animations(
         &mut self,
         label: &str,
         change: impl FnOnce(&mut Vec<Animation>),
@@ -109,12 +112,11 @@ impl<S: Shaper> SlideEditor<S> {
         })
     }
 
-    /// Milliseconds. An effect without movement has none, and one that is
-    /// not known keeps its own.
+    /// Milliseconds. An effect without movement has none.
     pub fn set_animation_time(&mut self, index: usize, ms: u32) -> Result<(), SlideError> {
         self.change_animations("Animation duration", |all| {
             if let Some(a) = all.get_mut(index)
-                && matches!(a.effect, AnimationEffect::Fade | AnimationEffect::Fly(_))
+                && a.duration > 0
             {
                 a.duration = ms;
             }
@@ -149,27 +151,80 @@ impl<S: Shaper> SlideEditor<S> {
     }
 }
 
-/// How a shape shows at a moment of the slide show.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Shown {
-    /// 0 to 1.
-    pub alpha: f32,
-    /// How far from its place, slide pixels.
-    pub dx: f32,
-    pub dy: f32,
-}
-
 /// The effects of one slide, ready to play.
 #[derive(Clone, Debug, Default)]
 pub struct Playback {
     animations: Vec<Animation>,
+    /// What each does, one run of it.
+    effects: Vec<Option<Effect>>,
     steps: Vec<Vec<Timed>>,
     /// Where the animated shapes are.
     frames: HashMap<ShapeId, Rect>,
     size: (f32, f32),
 }
 
+/// What an effect does, by its markup or that of its preset.
+fn effect_of(a: &Animation) -> Option<Effect> {
+    let out = a.kind == AnimationKind::Exit;
+    let preset = |id, option| {
+        let class = if out { "exit" } else { "entr" };
+        effects::effect(effects::markup((class, id, option))?)
+    };
+    match &a.effect {
+        AnimationEffect::Appear => preset(1, 0),
+        AnimationEffect::Fade => preset(10, 0),
+        AnimationEffect::Fly(edge) => {
+            let option = match edge {
+                Edge::Top => 1,
+                Edge::Right => 2,
+                Edge::Bottom => 4,
+                Edge::Left => 8,
+            };
+            preset(2, option)
+        }
+        AnimationEffect::Other { raw, .. } => effects::effect(raw),
+    }
+}
+
 impl Playback {
+    /// The effects of a slide of `pres` whose drawing is `scene`.
+    pub fn of(pres: &Presentation, slide: SlideId, scene: &SlideScene) -> Playback {
+        let Some(s) = pres.slide(slide) else {
+            return Playback::default();
+        };
+        let mut play = Playback::new(s, scene);
+        let tracks = play.effects.iter_mut().flatten();
+        for t in tracks.flat_map(|e| &mut e.tracks) {
+            if let Act::Color(_, ToColor::To(c)) = &mut t.act {
+                *c = Color::Rgb(pres.rgb(slide, c));
+            }
+        }
+        play
+    }
+
+    /// The same with the effects of these shapes only.
+    pub fn only(
+        pres: &Presentation,
+        slide: SlideId,
+        scene: &SlideScene,
+        shapes: &[ShapeId],
+    ) -> Playback {
+        let mut play = Playback::of(pres, slide, scene);
+        let ids: Vec<ShapeId> = pres.slide(slide).map_or(Vec::new(), |s| {
+            let top = shapes.iter().filter_map(|id| s.outermost(*id));
+            top.map(|s| s.id).collect()
+        });
+        for step in &mut play.steps {
+            step.retain(|t| ids.contains(&play.animations[t.index].shape));
+            // They begin at once.
+            let first = step.iter().map(|t| t.from).min().unwrap_or(0);
+            for t in step {
+                (t.from, t.to) = (t.from - first, t.to - first);
+            }
+        }
+        play
+    }
+
     pub fn new(slide: &Slide, scene: &SlideScene) -> Playback {
         let steps = slide.animation_steps();
         if steps.iter().all(Vec::is_empty) {
@@ -189,7 +244,17 @@ impl Playback {
                 frames.insert(a.shape, b.bounds());
             }
         }
+        let effects = animations.iter().map(|a| {
+            let mut e = effect_of(a)?;
+            e.times = match a.repeat {
+                FOREVER => f32::INFINITY,
+                n => n as f32 / 1000.0,
+            };
+            e.back = a.back;
+            Some(e)
+        });
         Playback {
+            effects: effects.collect(),
             animations,
             steps,
             frames,
@@ -208,58 +273,63 @@ impl Playback {
         step.map(|t| t.to).max().unwrap_or(0)
     }
 
+    /// Whether something in a step moves until the next one.
+    pub fn is_endless(&self, step: usize) -> bool {
+        let mut step = self.steps.get(step).into_iter().flatten();
+        step.any(|t| self.animations[t.index].repeat == FOREVER)
+    }
+
     /// How each animated shape shows `ms` into step `step`: `None` when it
     /// is not there. Shapes that are not in the result show as they are.
     pub fn at(&self, step: usize, ms: u32) -> HashMap<ShapeId, Option<Shown>> {
-        let still = Shown {
-            alpha: 1.0,
-            dx: 0.0,
-            dy: 0.0,
-        };
-        let mut out: HashMap<ShapeId, Option<Shown>> = HashMap::new();
+        // Shapes with whether they are there.
+        let mut all: HashMap<ShapeId, (Shown, bool)> = HashMap::new();
         for (n, steps) in self.steps.iter().enumerate() {
             for t in steps {
                 let a = &self.animations[t.index];
                 // Before its first effect: hidden if that brings it in.
-                let first = (a.kind != AnimationKind::Entrance).then_some(still);
-                let now = out.entry(a.shape).or_insert(first);
+                let first = (Shown::default(), a.kind != AnimationKind::Entrance);
+                let (shown, seen) = all.entry(a.shape).or_insert(first);
                 if n > step || (n == step && ms < t.from) {
                     continue;
                 }
-                let done = if n < step || ms >= t.to {
-                    1.0
-                } else {
-                    (ms - t.from) as f32 / (t.to - t.from).max(1) as f32
-                };
-                // How much of the shape's arrival there is.
-                let here = match a.kind {
-                    AnimationKind::Entrance => done,
-                    AnimationKind::Exit => 1.0 - done,
-                    AnimationKind::Emphasis => continue,
-                };
-                *now = if here <= 0.0 && a.kind == AnimationKind::Exit {
-                    None
-                } else {
-                    Some(self.partly(a, here))
-                };
+                let since = if n < step { u32::MAX } else { ms - t.from };
+                let frame = self.frames.get(&a.shape).copied().unwrap_or_default();
+                match &self.effects[t.index] {
+                    Some(e) => {
+                        let time = (since, a.duration);
+                        moves::play(e, time, frame, self.size, &plain, shown, seen);
+                    }
+                    None => *seen = true,
+                }
+                // Whatever the markup says of it.
+                if since >= t.to - t.from && a.repeat != FOREVER {
+                    match a.kind {
+                        AnimationKind::Entrance => *seen = true,
+                        AnimationKind::Exit => *seen = false,
+                        AnimationKind::Emphasis => {}
+                    }
+                }
             }
         }
-        out
+        let shown = all.into_iter();
+        shown
+            .map(|(id, (s, seen))| (id, seen.then(|| s.settled())))
+            .collect()
     }
 
     /// The slide's items at that moment, back to front: ranges of
     /// [`SlideScene::items`] that show the same way.
     pub fn parts(&self, scene: &SlideScene, step: usize, ms: u32) -> Vec<(Range<usize>, Shown)> {
-        let still = Shown {
-            alpha: 1.0,
-            dx: 0.0,
-            dy: 0.0,
-        };
+        let still = Shown::default();
         let now = self.at(step, ms);
         let mut out: Vec<(Range<usize>, Shown)> = Vec::new();
         let mut add = |range: Range<usize>, shown: Shown| match out.last_mut() {
             _ if range.is_empty() => {}
-            Some((last, s)) if *s == shown && last.end == range.start => last.end = range.end,
+            // Shapes grow and turn each about its own middle.
+            Some((last, s)) if *s == shown && s.is_simple() && last.end == range.start => {
+                last.end = range.end
+            }
             _ => out.push((range, shown)),
         };
         let first = scene.parts.first().map_or(scene.items.len(), |p| p.1.start);
@@ -271,27 +341,9 @@ impl Playback {
         }
         out
     }
+}
 
-    fn partly(&self, a: &Animation, here: f32) -> Shown {
-        let mut s = Shown {
-            alpha: 1.0,
-            dx: 0.0,
-            dy: 0.0,
-        };
-        match &a.effect {
-            AnimationEffect::Fade => s.alpha = here,
-            AnimationEffect::Fly(edge) => {
-                let f = self.frames.get(&a.shape).copied().unwrap_or_default();
-                let away = 1.0 - here;
-                match edge {
-                    Edge::Left => s.dx = -(f.x + f.w) * away,
-                    Edge::Right => s.dx = (self.size.0 - f.x) * away,
-                    Edge::Top => s.dy = -(f.y + f.h) * away,
-                    Edge::Bottom => s.dy = (self.size.1 - f.y) * away,
-                }
-            }
-            _ => {}
-        }
-        s
-    }
+/// The colors are resolved in [`Playback::of`].
+fn plain(c: &Color) -> u32 {
+    resolve_rgb(&Theme::default(), ColorMap::default(), c)
 }

@@ -107,14 +107,16 @@ mod value;
 
 pub use array::Array;
 pub use ast::{
-    APPLY, ARRAY_CONSTANT, BinaryOp, CellRef, Expr, LineRef, RefTarget, Reference, SINGLE,
-    SPILL_RANGE, UnaryOp,
+    APPLY, ARRAY_CONSTANT, BinaryOp, CellRef, Expr, INTERSECTION, LineRef, RefTarget, Reference,
+    SINGLE, SPILL_RANGE, UnaryOp,
 };
 pub use coerce::{number_to_text, parse_number};
 pub use date::DateTime;
 pub use eval::{CellSource, EvalContext, evaluate, evaluate_array};
 pub use file_text::{FileFormula, to_file_formula, without_file_prefixes};
-pub use functions::{is_array_formula, is_array_formula_with_names, is_supported, is_volatile};
+pub use functions::{
+    is_array_formula, is_array_formula_with_names, is_supported, is_volatile, rows_that_meet,
+};
 pub use graph::{CellStore, DependencyGraph, RecalcOptions, RecalcReport};
 pub use guide::{
     ArgumentGuide, FunctionGuide, FunctionKind, argument_at, function_guide, function_guides,

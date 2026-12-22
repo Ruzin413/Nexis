@@ -443,7 +443,7 @@ impl Layouter<'_> {
     /// The least gap between lines, and the usual distance of baselines.
     fn line_distance(&self, s: Style) -> (f32, f32) {
         let em = self.em(s);
-        (0.2 * em, 1.2 * em)
+        (0.2 * em, 1.172 * em)
     }
 
     fn pieces(&mut self, row: &Row, s: Style, cut: Cut) -> Vec<Made> {
@@ -1366,7 +1366,7 @@ impl Layouter<'_> {
         let below = items.iter().map(|m| m.descent).fold(0.0, f32::max) + axis;
         // It may stay a little smaller than what is in it, as in Word.
         let height = if grows {
-            2.0 * above.max(below) * 0.88
+            2.0 * above.max(below) * 0.85
         } else {
             0.0
         };
@@ -1532,7 +1532,7 @@ impl Layouter<'_> {
         }
         let em = self.em(s);
         let top = sizes.first().map_or(0.0, |z| z.0.max(0.6 * em));
-        let bottom = y + sizes.last().map_or(0.0, |z| z.1.max(0.1 * em));
+        let bottom = y + sizes.last().map_or(0.0, |z| z.1);
         let up = self.c(s, C::Axis) + (bottom - top) / 2.0;
         for y in &mut at {
             *y -= up;

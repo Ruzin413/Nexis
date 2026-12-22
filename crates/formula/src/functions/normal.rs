@@ -7,13 +7,13 @@ use crate::ast::Expr;
 use crate::eval::Eval;
 use crate::value::ErrorKind;
 
-fn density(z: f64) -> f64 {
+pub(super) fn density(z: f64) -> f64 {
     (-z * z / 2.0).exp() / (SQRT_2 * PI.sqrt())
 }
 
 /// The part of the distribution below `z`, exact to the last digits also far
 /// out, where it is tiny.
-fn below(z: f64) -> f64 {
+pub(super) fn below(z: f64) -> f64 {
     if z.abs() < 2.5 {
         // z + z³/3 + z⁵/15 + z⁷/105 + …
         let (mut term, mut sum, mut k) = (z, z, 1.0);
@@ -34,7 +34,7 @@ fn below(z: f64) -> f64 {
 }
 
 /// The value with the part `p` of the distribution below it.
-fn quantile(p: f64) -> f64 {
+pub(super) fn quantile(p: f64) -> f64 {
     if p > 0.5 {
         return -quantile(1.0 - p);
     }

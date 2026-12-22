@@ -2,8 +2,8 @@
 //! check marks. What a dialog asks and does is in the module of its feature.
 
 use gpui::{
-    AnyElement, Context, Div, Entity, FocusHandle, Focusable, IntoElement, SharedString, Stateful,
-    Subscription, Window, anchored, deferred, div, prelude::*, px, rgb,
+    AnyElement, Context, Div, Entity, FocusHandle, Focusable, IntoElement, KeyDownEvent,
+    SharedString, Stateful, Subscription, Window, anchored, deferred, div, prelude::*, px, rgb,
 };
 
 use crate::field::{Field, FieldEvent};
@@ -106,6 +106,10 @@ pub(crate) struct Form {
     error: Option<String>,
     /// The box the caret was in last.
     current: Option<usize>,
+    /// Has the keyboard while no box for text has it, and then `at` is the
+    /// list or check mark that the keys are for.
+    focus: FocusHandle,
+    at: Option<usize>,
     _watch: Vec<Subscription>,
 }
 
@@ -194,15 +198,19 @@ impl SheetView {
         cx: &mut Context<Self>,
     ) {
         self.close_panels();
+        self.message = None;
         let mut form = Form {
             dialog: Box::new(dialog),
             controls,
             open: None,
             error: None,
             current: None,
+            focus: cx.focus_handle(),
+            at: None,
             _watch: Vec::new(),
         };
-        let first = form.fields().next();
+        // The boxes that do not show now cannot have the keyboard.
+        let first = form.shown_fields().into_iter().next();
         self.focus_next = Some(match &first {
             Some(f) => {
                 f.update(cx, |f, cx| match f.has_lines() {
@@ -211,11 +219,21 @@ impl SheetView {
                 });
                 f.focus_handle(cx)
             }
-            None => self.focus.clone(),
+            None => {
+                form.at = form.shown().into_iter().next();
+                form.focus.clone()
+            }
         });
         form.watch(cx);
         self.form = Some(form);
         self.done(cx);
+    }
+
+    /// A dialog is open while the sheet has the keyboard: it has no box for
+    /// text, or cells are being picked for one. Enter carries it out, and
+    /// nothing is typed into cells behind it.
+    pub(crate) fn form_has_keys(&self) -> bool {
+        self.form.is_some() && self.edit.is_none()
     }
 
     pub(crate) fn close_form(&mut self, cx: &mut Context<Self>) {
@@ -230,15 +248,11 @@ impl SheetView {
             FieldEvent::Enter { .. } => self.confirm_form(cx),
             FieldEvent::Escape => self.close_form(cx),
             FieldEvent::Tab { back } => {
-                let Some(form) = &self.form else { return };
-                let fields: Vec<_> = form.shown_fields();
-                let here = fields.iter().position(|f| f == from).unwrap_or(0);
-                let step = if back { fields.len() - 1 } else { 1 };
-                if let Some(next) = fields.get((here + step) % fields.len().max(1)) {
-                    next.update(cx, |f, cx| f.select_all(cx));
-                    self.focus_next = Some(next.focus_handle(cx));
-                    cx.notify();
-                }
+                let here = self.form.as_ref().and_then(|form| {
+                    let mut fields = form.fields_at();
+                    fields.find(|(_, f)| *f == from).map(|(i, _)| i)
+                });
+                self.form_step(here, back, cx);
             }
             FieldEvent::Changed => self.with_form(cx, |view, form, cx| {
                 form.dialog.preview(view, &mut form.controls, cx);
@@ -246,6 +260,103 @@ impl SheetView {
             }),
             FieldEvent::Arrow { .. } => {}
         }
+    }
+
+    /// The keyboard goes to the control after `here`, or before it.
+    fn form_step(&mut self, here: Option<usize>, back: bool, cx: &mut Context<Self>) {
+        let Some(form) = &mut self.form else { return };
+        let shown = form.shown();
+        if shown.is_empty() {
+            return;
+        }
+        let here = here.and_then(|i| shown.iter().position(|s| *s == i));
+        let next = match (here, back) {
+            (Some(i), true) => (i + shown.len() - 1) % shown.len(),
+            (Some(i), false) => (i + 1) % shown.len(),
+            (None, true) => shown.len() - 1,
+            (None, false) => 0,
+        };
+        form.open = None;
+        self.focus_next = Some(match form.controls.get(shown[next]) {
+            Some(Control::Text(f)) => {
+                form.at = None;
+                f.update(cx, |f, cx| f.select_all(cx));
+                f.focus_handle(cx)
+            }
+            _ => {
+                form.at = Some(shown[next]);
+                form.focus.clone()
+            }
+        });
+        cx.notify();
+    }
+
+    /// Keys while a list, a check mark or nothing in the dialog has the
+    /// keyboard.
+    fn form_key(&mut self, e: &KeyDownEvent, window: &Window, cx: &mut Context<Self>) {
+        let Some(form) = &mut self.form else { return };
+        if !form.focus.is_focused(window) {
+            return;
+        }
+        let keys = &e.keystroke;
+        let m = keys.modifiers;
+        if m.control || m.platform {
+            return;
+        }
+        let at = form.at;
+        let choice = at.and_then(|i| match form.controls.get(i)? {
+            Control::Choice { options, chosen } => Some((i, options, *chosen)),
+            _ => None,
+        });
+        cx.stop_propagation();
+        match (keys.key.as_str(), choice) {
+            ("tab", _) => return self.form_step(at, m.shift, cx),
+            ("escape", _) if form.open.is_none() => return self.close_form(cx),
+            ("enter", _) if form.open.is_none() => return self.confirm_form(cx),
+            ("escape" | "enter", _) => form.open = None,
+            ("space" | "f4", Some((i, ..))) => {
+                form.open = (form.open != Some(i)).then_some(i);
+            }
+            ("up" | "down", Some((i, ..))) if m.alt => {
+                form.open = (form.open != Some(i)).then_some(i);
+            }
+            ("space", None) => {
+                if let Some(i) = at
+                    && let Some(Control::Check(on)) = form.controls.get(i)
+                {
+                    let to = usize::from(!on);
+                    return self.set_control(i, to, cx);
+                }
+            }
+            (key, Some((i, options, chosen))) => {
+                let last = options.len().saturating_sub(1);
+                let to = match key {
+                    "up" | "left" => chosen.saturating_sub(1),
+                    "down" | "right" => (chosen + 1).min(last),
+                    "home" | "pageup" => 0,
+                    "end" | "pagedown" => last,
+                    _ => {
+                        // The next one that begins with the letter typed.
+                        let typed = keys.key_char.as_deref().unwrap_or(key).to_lowercase();
+                        let begins = |n: &usize| options[*n].to_lowercase().starts_with(&typed);
+                        let after = (chosen + 1..=last).chain(0..chosen).find(begins);
+                        match after {
+                            Some(n) if !typed.trim().is_empty() => n,
+                            _ => return,
+                        }
+                    }
+                };
+                if to != chosen {
+                    let open = form.open;
+                    self.set_control(i, to, cx);
+                    if let Some(form) = &mut self.form {
+                        form.open = open;
+                    }
+                }
+            }
+            _ => {}
+        }
+        cx.notify();
     }
 
     pub(crate) fn confirm_form(&mut self, cx: &mut Context<Self>) {
@@ -302,6 +413,14 @@ impl SheetView {
         });
     }
 
+    /// The keyboard is for a list or check mark that was clicked.
+    fn form_at(&mut self, i: usize) {
+        if let Some(form) = &mut self.form {
+            form.at = Some(i);
+            self.focus_next = Some(form.focus.clone());
+        }
+    }
+
     fn press_extra(&mut self, which: usize, cx: &mut Context<Self>) {
         self.with_form(cx, |view, form, cx| {
             form.open = None;
@@ -309,8 +428,14 @@ impl SheetView {
         });
     }
 
-    pub(crate) fn render_form(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+    pub(crate) fn render_form(
+        &self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<impl IntoElement + use<>> {
         let form = self.form.as_ref()?;
+        // Title and buttons stay in sight; what is between them scrolls.
+        let room = (window.viewport_size().height - px(140.)).max(px(120.));
         let rows: Vec<AnyElement> = form
             .dialog
             .rows(&form.controls)
@@ -337,44 +462,60 @@ impl SheetView {
                     true => d.justify_end().pr_4(),
                     false => d.justify_center(),
                 })
-                .child(
-                    div()
-                        .id("sheet-form")
-                        .occlude()
-                        .w(px(if form.dialog.beside() { 380. } else { 460. }))
-                        .p_4()
-                        .flex()
-                        .flex_col()
-                        .gap_2()
-                        .rounded_md()
-                        .border_1()
-                        .border_color(rgb(theme::BORDER))
-                        .bg(rgb(theme::SURFACE))
-                        .shadow_lg()
-                        .child(
-                            div()
-                                .text_size(px(15.))
-                                .font_weight(gpui::FontWeight::SEMIBOLD)
-                                .child(form.dialog.title()),
-                        )
-                        .children(rows)
-                        .children(form.error.clone().map(|e| {
-                            div()
-                                .text_color(rgb(theme::ERROR))
-                                .child(SharedString::from(e))
-                        }))
-                        .child(
-                            div()
-                                .flex()
-                                .pt_2()
-                                .gap_2()
-                                .children(extras)
-                                .child(div().flex_1())
-                                // What only tells something has nothing to cancel.
-                                .when(form.dialog.confirm() != "Close", |d| d.child(cancel))
-                                .child(ok),
-                        ),
-                ),
+                // A small sheet may be lower than the form.
+                .child(deferred(
+                    anchored().snap_to_window_with_margin(px(8.)).child(
+                        div()
+                            .id("sheet-form")
+                            .occlude()
+                            .track_focus(&form.focus)
+                            .on_key_down(cx.listener(|v, e, window, cx| {
+                                v.form_key(e, window, cx);
+                            }))
+                            .w(px(if form.dialog.beside() { 380. } else { 460. }))
+                            .p_4()
+                            .flex()
+                            .flex_col()
+                            .gap_2()
+                            .rounded_md()
+                            .border_1()
+                            .border_color(rgb(theme::BORDER))
+                            .bg(rgb(theme::SURFACE))
+                            .shadow_lg()
+                            .child(
+                                div()
+                                    .text_size(px(15.))
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .child(form.dialog.title()),
+                            )
+                            .child(
+                                div()
+                                    .id("form-rows")
+                                    .flex()
+                                    .flex_col()
+                                    .gap_2()
+                                    .max_h(room)
+                                    .overflow_y_scroll()
+                                    .children(rows),
+                            )
+                            .children(form.error.clone().map(|e| {
+                                div()
+                                    .text_color(rgb(theme::ERROR))
+                                    .child(SharedString::from(e))
+                            }))
+                            .child(
+                                div()
+                                    .flex()
+                                    .pt_2()
+                                    .gap_2()
+                                    .children(extras)
+                                    .child(div().flex_1())
+                                    // What only tells something has nothing to cancel.
+                                    .when(form.dialog.confirm() != "Close", |d| d.child(cancel))
+                                    .child(ok),
+                            ),
+                    ),
+                )),
         )
     }
 
@@ -446,20 +587,31 @@ impl SheetView {
                 .into_any_element(),
             Control::Check(on) => {
                 let to = usize::from(!on);
+                let here = form.at == Some(i);
                 div()
                     .id(("form-check", i))
                     .flex()
+                    .rounded_sm()
+                    .border_1()
+                    .border_color(match here {
+                        true => rgb(theme::EXCEL).into(),
+                        false => gpui::transparent_black(),
+                    })
                     .items_center()
                     .gap_2()
                     .cursor_pointer()
                     .child(check_box(*on))
                     .child(row.label.clone())
-                    .on_click(cx.listener(move |v, _, _, cx| v.set_control(i, to, cx)))
+                    .on_click(cx.listener(move |v, _, _, cx| {
+                        v.form_at(i);
+                        v.set_control(i, to, cx);
+                    }))
                     .into_any_element()
             }
             Control::Choice { options, chosen } => {
                 let shown = options.get(*chosen).cloned().unwrap_or_default();
                 let open = form.open == Some(i);
+                let here = open || form.at == Some(i);
                 div()
                     .flex_1()
                     .min_w_0()
@@ -473,7 +625,7 @@ impl SheetView {
                             .py_0p5()
                             .h(px(26.))
                             .border_1()
-                            .border_color(rgb(if open { theme::EXCEL } else { theme::BORDER }))
+                            .border_color(rgb(if here { theme::EXCEL } else { theme::BORDER }))
                             .rounded_sm()
                             .cursor_pointer()
                             .child(
@@ -485,6 +637,7 @@ impl SheetView {
                             )
                             .child(div().text_color(rgb(theme::MUTED)).child("▾"))
                             .on_click(cx.listener(move |v, _, _, cx| {
+                                v.form_at(i);
                                 if let Some(f) = &mut v.form {
                                     f.open = (f.open != Some(i)).then_some(i);
                                 }
@@ -557,6 +710,9 @@ impl SheetView {
             .find(|(_, f)| f.focus_handle(cx).is_focused(window))
             .map(|(at, _)| at);
         self.paper.field = focused.or(self.paper.field);
+        if focused.is_some() {
+            form.at = None;
+        }
         if focused.is_some_and(|at| !form.dialog.ranges().contains(&at)) {
             form.current = None;
         }
@@ -582,6 +738,8 @@ impl SheetView {
         self.filter_menu = None;
         self.list = None;
         self.name_box = None;
+        self.pivots.items = None;
+        self.pivots.chip = None;
     }
 
     /// Moves the focus where the last command asked for.
@@ -606,6 +764,12 @@ impl Form {
             Control::Text(f) => Some((i, f)),
             _ => None,
         })
+    }
+
+    /// The controls in the rows that show, from top to bottom.
+    fn shown(&self) -> Vec<usize> {
+        let rows = self.dialog.rows(&self.controls);
+        rows.into_iter().flat_map(|r| r.controls).collect()
     }
 
     /// The boxes in the rows that show.

@@ -190,7 +190,7 @@ impl SheetView {
                         .change_chart(self.sheet, index, "Change type", new);
                     self.message = done.err();
                     self.after_book_change(cx);
-                    self.drawings.picked = Some(index);
+                    self.choose(vec![index]);
                 }
                 self.done(cx);
             }

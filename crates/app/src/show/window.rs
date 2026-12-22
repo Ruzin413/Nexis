@@ -6,20 +6,22 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use ed_model::slides::{LinkTarget, MoveDirection, Presentation, SlideId};
+use ed_model::slides::{LinkTarget, MoveDirection, Presentation, ShowRange, SlideId};
 use ed_render::{DisplayList, Point, Rect, Scale};
-use ed_slides::safe_url;
+use ed_slides::{Shown, Tint, safe_url, tint_items};
 use gpui::{
     AnyElement, AnyWindowHandle, App, AppContext, AsyncApp, Bounds, ContentMask, Context,
     CursorStyle, DisplayId, Div, Element, ElementId, Entity, FocusHandle, Focusable,
     GlobalElementId, InspectorElementId, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent,
-    Pixels, SharedString, Stateful, Style, Task, Window, WindowBounds, WindowOptions, div, point,
-    prelude::*, px, relative, rgb, size,
+    Pixels, SharedString, Stateful, Style, Task, TitlebarOptions, Window, WindowBounds,
+    WindowOptions, div, point, prelude::*, px, relative, rgb, size,
 };
 
+use super::change::{Stills, layers};
+use super::moved::Moved;
 use super::play::{Effect, Moment, Play};
 use super::{
-    CONTEXT, ShowBlack, ShowExit, ShowFirst, ShowLast, ShowNext, ShowPresenter, ShowPrev,
+    CONTEXT, Nav, ShowBlack, ShowExit, ShowFirst, ShowLast, ShowNext, ShowPresenter, ShowPrev,
     ShowWhite, Step, fit,
 };
 use crate::paint::Painter;
@@ -46,17 +48,7 @@ pub struct Show {
 /// audience gets that one and the presenter view opens on this one, unless
 /// it is not wanted.
 pub fn open(pres: Presentation, from: usize, presenter: bool, shaper: AppShaper, cx: &mut App) {
-    let mut play = Play::new(pres, from, shaper, Instant::now());
-    play.still = cx.reduce_motion();
-    let show = cx.new(|_| Show {
-        play,
-        begun: Instant::now(),
-        windows: Vec::new(),
-        ended: false,
-        _timer: None,
-        blank: None,
-    });
-    show.update(cx, |s, cx| s.set_timer(cx));
+    let show = begin(pres, from, shaper, cx);
     let screen = |d: Rc<dyn gpui::PlatformDisplay>| (Some(d.id()), d.bounds());
     let own = cx.primary_display().map(screen);
     let other = cx
@@ -76,6 +68,38 @@ pub fn open(pres: Presentation, from: usize, presenter: bool, shaper: AppShaper,
     .detach();
 }
 
+/// The show in a window like any other, to read it.
+pub fn read(pres: Presentation, from: usize, shaper: AppShaper, cx: &mut App) {
+    let show = begin(pres, from, shaper, cx);
+    let bounds = Bounds::centered(None, size(px(1100.), px(680.)), cx);
+    let options = WindowOptions {
+        window_bounds: Some(WindowBounds::Maximized(bounds)),
+        titlebar: Some(TitlebarOptions {
+            title: Some("Reading View - Nexis".into()),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    cx.spawn(async move |cx| show_window(&show, options, false, cx).await)
+        .detach();
+}
+
+fn begin(pres: Presentation, from: usize, shaper: AppShaper, cx: &mut App) -> Entity<Show> {
+    let nav = Nav::of(&pres, ShowRange::All, Some(from), false);
+    let mut play = Play::of(pres, nav, shaper, Instant::now());
+    play.still = cx.reduce_motion();
+    let show = cx.new(|_| Show {
+        play,
+        begun: Instant::now(),
+        windows: Vec::new(),
+        ended: false,
+        _timer: None,
+        blank: None,
+    });
+    show.update(cx, |s, cx| s.set_timer(cx));
+    show
+}
+
 async fn open_window(
     show: &Entity<Show>,
     (display_id, bounds): (Option<DisplayId>, Bounds<Pixels>),
@@ -91,6 +115,15 @@ async fn open_window(
         display_id,
         ..Default::default()
     };
+    show_window(show, options, presenter, cx).await;
+}
+
+async fn show_window(
+    show: &Entity<Show>,
+    options: WindowOptions,
+    presenter: bool,
+    cx: &mut AsyncApp,
+) {
     let shared = show.clone();
     let opened = cx.open_window(options, move |window, cx| {
         let mut painter = Painter::new(crate::options::GlyphMode::Atlas);
@@ -105,6 +138,8 @@ async fn open_window(
                 show: shared.clone(),
                 presenter,
                 hand: false,
+                stills: RefCell::default(),
+                moved: RefCell::default(),
                 notes_size: 20.0,
                 _clock: None,
             }
@@ -189,6 +224,9 @@ struct ShowWindow {
     presenter: bool,
     /// The mouse is on a link.
     hand: bool,
+    /// The pictures of the change with this number, for this many pixels.
+    stills: RefCell<Option<((u64, u32), Stills)>>,
+    moved: RefCell<Moved>,
     notes_size: f32,
     _clock: Option<Task<()>>,
 }
@@ -336,13 +374,21 @@ impl ShowWindow {
         moment: Moment,
         shift: (f32, f32),
         reveal: Rect,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> Vec<Div> {
         let parts = self.show.update(cx, |s, _| s.play.parts(moment));
         parts
             .into_iter()
-            .map(|(range, shown)| {
-                div()
+            .flat_map(|(range, shown)| {
+                let plain = Shown {
+                    tints: [None; 3],
+                    ..shown
+                };
+                if !plain.is_simple() {
+                    return self.moved(moment.slide, range, (shown, shift), window, cx);
+                }
+                let part = div()
                     .absolute()
                     .size_full()
                     .opacity(shown.alpha)
@@ -352,11 +398,44 @@ impl ShowWindow {
                         slide: moment.slide,
                         range,
                         moved: (shown.dx, shown.dy),
+                        tints: shown.tints,
                         shift,
                         reveal,
-                    })
+                    });
+                vec![part]
             })
             .collect()
+    }
+
+    /// The items of one shape that is not simply in its place, as layers.
+    fn moved(
+        &self,
+        slide: SlideId,
+        range: std::ops::Range<usize>,
+        (mut shown, shift): (Shown, (f32, f32)),
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Vec<Div> {
+        let shown_in = match (*self.area.borrow(), self.presenter) {
+            (Some(b), true) => b.size,
+            _ => window.viewport_size(),
+        };
+        self.show.update(cx, |s, _| {
+            let size = &s.play.pres.size;
+            let page = (ed_slides::px(size.width), ed_slides::px(size.height));
+            shown.dx += shift.0 * page.0;
+            shown.dy += shift.1 * page.1;
+            let Some(scene) = s.play.scene(slide) else {
+                return Vec::new();
+            };
+            let (w, h) = (shown_in.width.as_f32(), shown_in.height.as_f32());
+            let (fitted, _) = fit(w, h, page.0, page.1);
+            let with = (s.play.renderer.shaper(), Some(&s.play.pres.media));
+            let mut moved = self.moved.borrow_mut();
+            let mut painter = self.painter.borrow_mut();
+            let scale = fitted * window.scale_factor();
+            moved.part((slide, range), &shown, &scene, scale, &mut painter, with)
+        })
     }
 
     /// What the audience sees, filling its parent.
@@ -385,12 +464,16 @@ impl ShowWindow {
             );
         };
         let change = self.show.read(cx).play.change(now);
-        let Some((from, effect, k)) = change.map(|(c, k)| (c.from, c.effect, k)) else {
-            return screen.children(self.slide(moment, (0.0, 0.0), all, cx));
+        let change = change.map(|(c, k)| (c.from, c.effect.clone(), c.number, k));
+        let Some((from, effect, number, k)) = change else {
+            if let Some((_, stills)) = self.stills.take() {
+                stills.drop_from(window);
+            }
+            return screen.children(self.slide(moment, (0.0, 0.0), all, window, cx));
         };
         let left = from.map(|id| self.show.update(cx, |s, _| s.play.left(id)));
-        let old = |shift, cx: &mut Context<Self>| match left {
-            Some(m) => self.slide(m, shift, all, cx),
+        let old = |shift, window: &Window, cx: &mut Context<Self>| match left {
+            Some(m) => self.slide(m, shift, all, window, cx),
             None => Vec::new(),
         };
         let layer = |parts: Vec<Div>, alpha: f32| {
@@ -398,13 +481,13 @@ impl ShowWindow {
         };
         match effect {
             Effect::Fade => screen
-                .children(old((0.0, 0.0), cx))
-                .child(layer(self.slide(moment, (0.0, 0.0), all, cx), k)),
+                .children(old((0.0, 0.0), window, cx))
+                .child(layer(self.slide(moment, (0.0, 0.0), all, window, cx), k)),
             Effect::ThroughBlack if k < 0.5 => {
-                screen.child(layer(old((0.0, 0.0), cx), 1.0 - 2.0 * k))
+                screen.child(layer(old((0.0, 0.0), window, cx), 1.0 - 2.0 * k))
             }
             Effect::ThroughBlack => screen.child(layer(
-                self.slide(moment, (0.0, 0.0), all, cx),
+                self.slide(moment, (0.0, 0.0), all, window, cx),
                 2.0 * k - 1.0,
             )),
             Effect::Push(way) => {
@@ -417,24 +500,66 @@ impl ShowWindow {
                     MoveDirection::Down => (0.0, 1.0),
                 };
                 screen
-                    .children(old((x * k, y * k), cx))
-                    .children(self.slide(moment, (x * (k - 1.0), y * (k - 1.0)), all, cx))
+                    .children(old((x * k, y * k), window, cx))
+                    .children(self.slide(moment, (x * (k - 1.0), y * (k - 1.0)), all, window, cx))
             }
-            Effect::Wipe(way) => {
-                let reveal = match way {
-                    MoveDirection::Left => Rect::new(1.0 - k, 0.0, k, 1.0),
-                    MoveDirection::Right => Rect::new(0.0, 0.0, k, 1.0),
-                    MoveDirection::Up => Rect::new(0.0, 1.0 - k, 1.0, k),
-                    MoveDirection::Down => Rect::new(0.0, 0.0, 1.0, k),
-                };
-                screen.children(old((0.0, 0.0), cx)).children(self.slide(
-                    moment,
-                    (0.0, 0.0),
-                    reveal,
-                    cx,
-                ))
+            Effect::Pieces(key) => {
+                let (stills, k) = self.stills(number, (left, moment), k, window, cx);
+                let size = self.show.read(cx).play.pres.size;
+                let page = (ed_slides::px(size.width), ed_slides::px(size.height));
+                screen.children(layers(&key, k, page, number, &stills))
             }
         }
+    }
+
+    /// The pictures for a change, and how far it is: drawing them the first
+    /// time does not count.
+    fn stills(
+        &self,
+        number: u64,
+        (old, new): (Option<Moment>, Moment),
+        k: f32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> (Stills, f32) {
+        let shown = match (*self.area.borrow(), self.presenter) {
+            (Some(b), true) => b.size,
+            _ => window.viewport_size(),
+        };
+        let pixels = window.scale_factor();
+        let size = self.show.read(cx).play.pres.size;
+        let page = (ed_slides::px(size.width), ed_slides::px(size.height));
+        let (scale, _) = fit(shown.width.as_f32(), shown.height.as_f32(), page.0, page.1);
+        let scale = (scale * pixels).min((8e6 / (page.0 * page.1).max(1.0)).sqrt());
+        let across = (page.0 * scale).ceil().max(1.0) as usize;
+        let down = (page.1 * scale).ceil().max(1.0) as usize;
+        let id = (number, across as u32);
+        let mut kept = self.stills.borrow_mut();
+        if let Some((_, stills)) = kept.as_ref().filter(|(kept, _)| *kept == id) {
+            return (stills.clone(), k);
+        }
+        let first = kept.as_ref().is_none_or(|(kept, _)| kept.0 != number);
+        if let Some((_, old)) = kept.take() {
+            old.drop_from(window);
+        }
+        let stills = self.show.update(cx, |s, _| {
+            let mut draw = |m: Moment| {
+                let items = s.play.items(m);
+                let with = (s.play.renderer.shaper(), Some(&s.play.pres.media));
+                let mut painter = self.painter.borrow_mut();
+                painter.still(&items, scale, (across, down), ed_render::Color(0xFF), with)
+            };
+            let stills = Stills {
+                old: old.and_then(&mut draw),
+                new: draw(new),
+            };
+            if first {
+                s.play.restart_change(Instant::now());
+            }
+            stills
+        });
+        *kept = Some((id, stills.clone()));
+        (stills, if first { 0.0 } else { k })
     }
 
     fn remember_area(&self) -> impl IntoElement {
@@ -521,7 +646,7 @@ impl ShowWindow {
                 div()
                     .relative()
                     .size_full()
-                    .children(self.slide(m, (0.0, 0.0), whole, cx))
+                    .children(self.slide(m, (0.0, 0.0), whole, window, cx))
                     .into_any_element()
             }
             None => div()
@@ -660,6 +785,7 @@ impl Focusable for ShowWindow {
 
 impl Render for ShowWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.moved.borrow_mut().next_frame(window);
         let root = div()
             .key_context(CONTEXT)
             .track_focus(&self.focus)
@@ -681,6 +807,8 @@ impl Render for ShowWindow {
     }
 }
 
+type Tints = [Option<(Tint, f32)>; 3];
+
 /// Some of a slide's items, fitted in the element.
 struct SlidePart {
     show: Entity<Show>,
@@ -689,6 +817,7 @@ struct SlidePart {
     range: std::ops::Range<usize>,
     /// Slide pixels an animation has it away from its place.
     moved: (f32, f32),
+    tints: Tints,
     /// The same for the whole slide, in its widths and heights.
     shift: (f32, f32),
     reveal: Rect,
@@ -751,7 +880,10 @@ impl Element for SlidePart {
                 ),
                 size(px(r.w * sw * scale), px(r.h * sh * scale)),
             );
-            let items = items.unwrap_or_default();
+            let mut items: Vec<_> = items.unwrap_or_default();
+            if self.tints != [None; 3] {
+                tint_items(&mut items, &self.tints);
+            }
             (DisplayList { items }, seen)
         })
     }

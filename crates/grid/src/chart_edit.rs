@@ -9,13 +9,7 @@ use crate::charts::LOOK;
 
 /// The title as it shows.
 pub(crate) fn title_of(c: &Chart) -> String {
-    let Some(title) = &c.title else {
-        return String::new();
-    };
-    let own = title.text.as_ref().map(|t| t.text.clone());
-    let first = c.plots.iter().flat_map(|p| &p.series).next();
-    let named = first.and_then(|s| s.name.as_ref()).map(|n| n.text.clone());
-    own.or(named).unwrap_or_default()
+    c.title_shown().unwrap_or_default()
 }
 
 /// How a new title or legend looks.
@@ -409,7 +403,8 @@ mod tests {
     #[test]
     fn titles_legends_and_series_come_and_go() {
         let mut c = chart(Kind::Column(Stacking::Beside));
-        assert_eq!(title_of(&c), "");
+        // Of several series none can name the chart.
+        assert_eq!(title_of(&c), "Chart Title");
         set_title(&mut c, " बिक्री ");
         assert_eq!(title_of(&c), "बिक्री");
         set_title(&mut c, "");

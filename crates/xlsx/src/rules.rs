@@ -16,10 +16,11 @@ use crate::sheet::Layout;
 use crate::styles::{Palette, StyleWriter, look};
 use crate::xml::{self, Node, escape_attr, escape_text};
 
-const X14: &str = "http://schemas.microsoft.com/office/spreadsheetml/2009/9/main";
-const XM: &str = "http://schemas.microsoft.com/office/excel/2006/main";
+pub(crate) const X14: &str = "http://schemas.microsoft.com/office/spreadsheetml/2009/9/main";
+pub(crate) const XM: &str = "http://schemas.microsoft.com/office/excel/2006/main";
 const RULES_URI: &str = "{78C0D931-6437-407d-A8EE-F0AAD7539E65}";
 const RULE_ID_URI: &str = "{B025F937-C7B1-47D3-B67F-A62EFF666E3E}";
+const SPARKS_URI: &str = "{05C60535-1F16-4fd2-B633-F4F36F0B64E0}";
 
 /// A rule or validation of the file and where it stands there.
 #[derive(Clone, Debug)]
@@ -59,7 +60,7 @@ pub(crate) fn ranges(list: &str) -> Vec<CellRange> {
     list.split_whitespace().filter_map(range).collect()
 }
 
-fn sqref(ranges: &[CellRange]) -> String {
+pub(crate) fn sqref(ranges: &[CellRange]) -> String {
     let names: Vec<String> = ranges.iter().map(range_name).collect();
     names.join(" ")
 }
@@ -485,6 +486,8 @@ pub(crate) struct Writer<'a, 'b, 's> {
     pub model: &'a Sheet,
     pub formulas: SheetFormulas<'a>,
     pub styles: &'b mut StyleWriter<'s>,
+    /// The new sparklines, if they are others.
+    pub sparks: Option<String>,
 }
 
 impl Writer<'_, '_, '_> {
@@ -493,7 +496,7 @@ impl Writer<'_, '_, '_> {
         let (rules, validations) = self.old.model();
         let rules_changed = rules != self.model.rules;
         let validations_changed = validations != self.model.validations;
-        if !rules_changed && !validations_changed {
+        if !rules_changed && !validations_changed && self.sparks.is_none() {
             return Ok(());
         }
         let mut in_list = String::new();
@@ -508,9 +511,11 @@ impl Writer<'_, '_, '_> {
             validations_in_list = self.validations(&mut main)?;
             put("dataValidations", main);
         }
+        let sparks = self.sparks.take();
         let list = self.extension_list(
             rules_changed.then_some(in_list),
             validations_changed.then_some(validations_in_list),
+            sparks,
         )?;
         if let Some(list) = list {
             put("extLst", list);
@@ -807,6 +812,7 @@ impl Writer<'_, '_, '_> {
         &self,
         mut rules: Option<String>,
         mut validations: Option<String>,
+        mut sparks: Option<String>,
     ) -> Result<Option<String>, Error> {
         let (text, part) = (self.text, self.part);
         let p = &self.layout.prefix;
@@ -818,6 +824,7 @@ impl Writer<'_, '_, '_> {
             let new = match inner.first().map(|n| n.local.as_str()) {
                 Some("conditionalFormattings") => rules.take(),
                 Some("dataValidations") => validations.take(),
+                Some("sparklineGroups") => sparks.take(),
                 _ => None,
             };
             let (Some(new), Some(holder)) = (new, inner.first()) else {
@@ -850,6 +857,12 @@ impl Writer<'_, '_, '_> {
             changed = true;
             body += &format!(
                 "<{p}ext xmlns:x14=\"{X14}\" uri=\"{RULES_URI}\"><x14:conditionalFormattings>{new}</x14:conditionalFormattings></{p}ext>"
+            );
+        }
+        if let Some(new) = sparks.filter(|s| !s.is_empty()) {
+            changed = true;
+            body += &format!(
+                "<{p}ext xmlns:x14=\"{X14}\" uri=\"{SPARKS_URI}\"><x14:sparklineGroups xmlns:xm=\"{XM}\">{new}</x14:sparklineGroups></{p}ext>"
             );
         }
         if !changed {

@@ -431,11 +431,12 @@ impl Doc {
     // Footnotes and endnotes
 
     /// The references to notes of one kind in reading order, with the
-    /// numbers they show: 1, 2, 3 for footnotes and i, ii, iii for endnotes.
+    /// numbers they show, as [`Doc::note_numbers`] says.
     /// One pass over the document: keep the result until an edit adds,
     /// removes or moves an object.
     pub fn note_refs(&self, kind: NoteKind) -> Vec<NoteRef> {
         let mut out = Vec::new();
+        let numbers = self.note_numbers.of(kind);
         let mut n = 0;
         for block in self.blocks_in_order() {
             let Some(p) = self.paragraph(block) else {
@@ -457,7 +458,7 @@ impl Doc {
                     }
                     _ => {
                         n += 1;
-                        note_label(kind, n)
+                        numbers.label(n)
                     }
                 };
                 out.push(NoteRef {
@@ -465,6 +466,9 @@ impl Doc {
                     at: Pos::new(block, at),
                     label,
                 });
+            }
+            if numbers.restart == NoteRestart::Section && self.section_break(block).is_some() {
+                n = 0;
             }
         }
         out
@@ -666,10 +670,7 @@ impl Collector {
     }
 }
 
-/// What the `n`-th note of a kind shows.
+/// What the `n`-th note of a kind shows when the document says nothing.
 pub fn note_label(kind: NoteKind, n: u32) -> String {
-    match kind {
-        NoteKind::Footnote => format_number(n, &NumFormat::Decimal),
-        NoteKind::Endnote => format_number(n, &NumFormat::LowerRoman),
-    }
+    NoteNumbers::usual(kind).label(n)
 }

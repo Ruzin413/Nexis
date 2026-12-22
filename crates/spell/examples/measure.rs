@@ -200,4 +200,10 @@ fn speed(text: &str, language: Language) {
     if let (Some(middle), Some(last)) = (times.get(times.len() / 2), times.last()) {
         println!("one changed paragraph: {middle:.0} µs in the middle, {last:.0} µs at most");
     }
+    for word in ["big", "small"] {
+        let begin = Instant::now();
+        let meanings = ed_spell::synonyms(word, Language::EnglishUs).len();
+        let time = begin.elapsed().as_secs_f64() * 1000.0;
+        println!("thesaurus: {meanings} meanings of {word} in {time:.2} ms");
+    }
 }

@@ -134,7 +134,7 @@ fn draw((theme, parts): &Parts) -> std::rc::Rc<[StyleTile]> {
         .collect()
 }
 
-fn tile_cell(look: &TableLook) -> TileCell {
+pub(super) fn tile_cell(look: &TableLook) -> TileCell {
     let line = |b: Option<Border>| b.map(|b| b.color.unwrap_or(0));
     TileCell {
         fill: look.fill,

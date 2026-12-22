@@ -329,11 +329,23 @@ impl Checker {
                 Vec::new(),
             );
         }
+        let unknown = || {
+            problem(
+                ProblemKind::Spelling,
+                format!("“{typed}” is not in the dictionary."),
+                Vec::new(),
+            )
+        };
         match verdict {
             Verdict::Right => None,
             Verdict::Case => {
                 let first = match case {
-                    Case::Lower if typed.chars().count() >= 4 => english.name(typed, 14)?,
+                    Case::Lower if typed.chars().count() >= 4 => match english.name(typed, 14) {
+                        Some(name) => name,
+                        // `cant`: there are people called Cant.
+                        None if self.is_slip(typed, false, english) => return unknown(),
+                        None => return None,
+                    },
                     // `THe`, `tHE`
                     Case::Mixed if held_shift(typed) && typed.chars().count() > 3 => {
                         let small = typed.to_lowercase();
@@ -367,14 +379,7 @@ impl Checker {
                     }
                     Case::First => self.is_slip(typed, starts_sentence(text, words, at), english),
                 };
-                if !slip {
-                    return None;
-                }
-                problem(
-                    ProblemKind::Spelling,
-                    format!("“{typed}” is not in the dictionary."),
-                    Vec::new(),
-                )
+                slip.then(unknown).flatten()
             }
         }
     }
@@ -387,6 +392,7 @@ impl Checker {
             (0..=2, _) => 0,
             (3, true) | (5 | 6, false) => 6,
             (4..=6, true) | (7, false) => 8,
+            (4, false) if word.starts_with(char::is_lowercase) => 6,
             (3 | 4, false) => 0,
             _ => 10,
         };

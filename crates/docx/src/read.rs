@@ -1586,8 +1586,8 @@ pub(crate) fn read_page(sect: &str, w: &W, part: &str) -> Result<PageSetup, Erro
     Ok(page)
 }
 
-/// Lines of page borders; the first name of each is the one written.
-const BORDER_LINES: &[(&str, BorderLine)] = &[
+/// Lines of borders; the first name of each is the one written.
+pub(crate) const BORDER_LINES: &[(&str, BorderLine)] = &[
     ("single", BorderLine::Single),
     ("thick", BorderLine::Thick),
     ("double", BorderLine::Double),
@@ -1644,19 +1644,8 @@ fn borders(xml: &str, n: &Node, w: &W, part: &str) -> Result<PageBorders, Error>
             "right" => &mut out.right,
             _ => continue,
         };
-        let attrs = xml::tag_attrs(k.tag(xml), part)?;
-        let line = match xml::get(&attrs, "val") {
-            None | Some("nil" | "none") => continue,
-            Some(name) => BORDER_LINES.iter().find(|(l, _)| *l == name),
-        };
-        let number = |a: &str| props::uint(xml::get(&attrs, a)).unwrap_or(0);
-        *side = Some(PageBorder {
-            line: line.map_or(BorderLine::Other, |(_, l)| *l),
-            width: number("sz").clamp(2, 96) as u8,
-            space: number("space").min(31) as u8,
-            color: xml::get(&attrs, "color").and_then(hex_color),
-            shadow: xml::get(&attrs, "shadow").is_some_and(|v| props::toggle(Some(v))),
-        });
+        let line = props::read_border(&xml::tag_attrs(k.tag(xml), part)?);
+        *side = line.or(*side);
     }
     Ok(out)
 }

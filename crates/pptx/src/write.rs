@@ -14,7 +14,11 @@ use crate::text::TextOut;
 use crate::xml::{self, Node};
 use crate::{
     Error, OrigSlide, PptxFile, REL_BASE, actions, anim, charts, comments, headers, look, notes,
+    resize, show,
 };
+
+#[path = "masters_write.rs"]
+mod masters_write;
 
 pub(crate) const SLIDE_CT: &str =
     "application/vnd.openxmlformats-officedocument.presentationml.slide+xml";
@@ -171,6 +175,7 @@ struct Writer<'a> {
     package: Package,
     /// The parts the slides go to.
     parts: HashMap<SlideId, String>,
+    layout_parts: HashMap<LayoutId, String>,
     /// The slides as read, by part.
     read_slides: HashMap<String, SlideId>,
     /// The relationship to a notes master made while saving.
@@ -189,6 +194,7 @@ impl PptxFile {
             pres,
             package: self.package.clone(),
             parts: HashMap::new(),
+            layout_parts: self.layout_parts.clone(),
             read_slides: HashMap::new(),
             notes_master: None,
             numbers: HashMap::new(),
@@ -214,6 +220,7 @@ impl Writer<'_> {
         for o in &self.file.slides {
             self.read_slides.entry(o.part.clone()).or_insert(o.id);
         }
+        self.name_layouts();
         // Links need every slide's part before the first slide is written.
         let mut parts: Vec<(SlideId, String, bool)> = Vec::new();
         let mut taken: Vec<String> = Vec::new();
@@ -247,6 +254,8 @@ impl Writer<'_> {
                 self.write_theme(part, &before.theme, &m.theme)?;
             }
         }
+        self.write_sizes()?;
+        self.write_pages()?;
         let deleted: Vec<&OrigSlide> = self
             .file
             .slides
@@ -263,13 +272,64 @@ impl Writer<'_> {
                 .as_slice();
         let sections_changed =
             self.file.sections.as_deref().unwrap_or(&[]) != section_list(self.pres).as_slice();
-        let root_changed = self.file.snapshot.no_title_footers != self.pres.no_title_footers;
+        let root_changed = self.file.snapshot.no_title_footers != self.pres.no_title_footers
+            || self.file.snapshot.size != self.pres.size
+            || self.file.snapshot.show.shows != self.pres.show.shows;
         if reordered || sections_changed || root_changed || self.notes_master.is_some() {
             self.write_presentation(&parts, &deleted)?;
         }
         self.write_comments(&parts)?;
+        self.write_show()?;
         if !deleted.is_empty() || self.dropped {
             self.remove_unreachable()?;
+        }
+        Ok(())
+    }
+
+    fn write_show(&mut self) -> Result<(), Error> {
+        let (old, new) = (&self.file.snapshot.show, &self.pres.show);
+        let same = ShowSettings {
+            shows: new.shows.clone(),
+            ..old.clone()
+        };
+        if same == *new {
+            return Ok(());
+        }
+        let main = self.file.main_part.clone();
+        let (part, text) = match show::settings_part(&self.package, &main) {
+            Some(part) => {
+                let text = part_text(&self.package, &part)?.to_string();
+                (part, text)
+            }
+            None => {
+                let part = unused_name(&self.package, "/ppt/presProps.xml");
+                (part, show::EMPTY.to_string())
+            }
+        };
+        let text = show::write_settings(&text, new)?;
+        let known = self.package.content_type(&part).map(str::to_string);
+        let ct = known.clone().unwrap_or(show::SETTINGS_CT.into());
+        self.package.set_part(&part, &ct, text)?;
+        if known.is_none() {
+            self.relate(&main, &part, "presProps")?;
+        }
+        Ok(())
+    }
+
+    /// Lets the layouts and masters of the file follow the slides' size.
+    fn write_sizes(&mut self) -> Result<(), Error> {
+        if self.pres.rescales.is_empty() {
+            return Ok(());
+        }
+        let read = &self.file.snapshot;
+        let layouts = read.layouts.values().filter_map(|l| l.source.clone());
+        let masters = read.masters.values().filter_map(|m| m.source.clone());
+        for part in layouts.chain(masters) {
+            let text = part_text(&self.package, &part)?;
+            let new = resize::follow(text, &self.pres.rescales, &part)?;
+            let ct = self.package.content_type(&part).unwrap_or_default();
+            let ct = ct.to_string();
+            self.package.set_part(&part, &ct, new)?;
         }
         Ok(())
     }
@@ -372,8 +432,7 @@ impl Writer<'_> {
     }
 
     fn layout_part(&self, layout: LayoutId) -> Result<String, Error> {
-        self.file
-            .layout_parts
+        self.layout_parts
             .get(&layout)
             .cloned()
             .ok_or_else(|| Error::Model(format!("layout {layout:?} is not in the file")))
@@ -492,15 +551,7 @@ impl Writer<'_> {
         for r in rels.into_inner().added {
             self.package.add_relationship(Some(part), r)?;
         }
-        // New pictures may bring new media.
-        for key in slide.media() {
-            if self.package.part(key).is_none()
-                && let Some(m) = self.pres.media.get(key)
-            {
-                self.package
-                    .set_part(key, &m.content_type, m.bytes.to_vec())?;
-            }
-        }
+        self.write_media(slide)?;
         self.drop_slide_links(part, &out)?;
         if old.as_ref().and_then(|o| o.notes.as_ref()) != slide.notes.as_ref() {
             self.write_notes(part, slide.notes.as_deref())?;
@@ -515,6 +566,19 @@ impl Writer<'_> {
             r2.target = relative(part, &layout_part);
             self.package.remove_relationship(Some(part), &r.id)?;
             self.package.add_relationship(Some(part), r2)?;
+        }
+        Ok(())
+    }
+
+    /// New pictures may bring new media.
+    fn write_media(&mut self, slide: &Slide) -> Result<(), Error> {
+        for key in slide.media() {
+            if self.package.part(key).is_none()
+                && let Some(m) = self.pres.media.get(key)
+            {
+                self.package
+                    .set_part(key, &m.content_type, m.bytes.to_vec())?;
+            }
         }
         Ok(())
     }
@@ -638,6 +702,7 @@ impl Writer<'_> {
             .unwrap_or(255)
             .max(255);
         let mut numbers: HashMap<SlideId, u32> = HashMap::new();
+        let mut rels: HashMap<SlideId, String> = HashMap::new();
         let mut list = String::from("<p:sldIdLst>");
         let old_list = children.iter().find(|c| c.local == "sldIdLst");
         let old_items: Vec<Node> = old_list
@@ -657,10 +722,12 @@ impl Writer<'_> {
                     },
                 )?;
                 numbers.insert(*id, next_number);
+                rels.insert(*id, rid.clone());
                 list.push_str(&format!(r#"<p:sldId id="{next_number}" r:id="{rid}"/>"#));
             } else {
                 let o = self.original(*id).expect("an original slide");
                 numbers.insert(*id, o.number);
+                rels.insert(*id, o.rel_id.clone());
                 let item = old_items
                     .iter()
                     .find(|n| r_id(text, n).as_deref() == Some(o.rel_id.as_str()));
@@ -679,6 +746,17 @@ impl Writer<'_> {
             let none = self.pres.no_title_footers;
             let tag = headers::write_no_title(root.tag(text), none, &main)?;
             edits.push((root.start..root.tag_end, tag));
+        }
+        if self.file.snapshot.size != self.pres.size {
+            let tag = resize::size_tag(self.pres.size);
+            match children.iter().find(|c| c.local == "sldSz") {
+                Some(old) => edits.push((old.range(), tag)),
+                None => {
+                    let next = children.iter().find(|c| c.local == "notesSz");
+                    let at = next.map_or(root.inner_end, |c| c.start);
+                    edits.push((at..at, tag));
+                }
+            }
         }
         match old_list {
             Some(l) => edits.push((l.range(), list)),
@@ -706,12 +784,24 @@ impl Writer<'_> {
             }
         }
         // Custom shows lose deleted slides.
-        if let Some(shows) = children.iter().find(|c| c.local == "custShowLst") {
-            let gone: HashSet<&str> = deleted.iter().map(|d| d.rel_id.as_str()).collect();
-            let tree = xml::Tree::parse(text, shows.range(), &main)?;
-            for n in &tree.nodes {
-                if n.local == "sld" && r_id(text, n).is_some_and(|r| gone.contains(r.as_str())) {
-                    edits.push((n.range(), String::new()));
+        let shows = &self.pres.show.shows;
+        if !deleted.is_empty() || self.file.snapshot.show.shows != *shows {
+            let new = show::shows_xml(shows, |id| rels.get(&id).cloned());
+            // In the order of the format they come after these.
+            let before = [
+                "embeddedFontLst",
+                "smartTags",
+                "notesSz",
+                "sldSz",
+                "sldIdLst",
+            ];
+            match children.iter().find(|c| c.local == "custShowLst") {
+                Some(old) => edits.push((old.range(), new)),
+                None if new.is_empty() => {}
+                None => {
+                    let is = |c: &&Node| before.contains(&c.local.as_str());
+                    let at = children.iter().rfind(is).map_or(root.inner_end, |c| c.end);
+                    edits.push((at..at, new));
                 }
             }
         }

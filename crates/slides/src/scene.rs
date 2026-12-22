@@ -219,11 +219,13 @@ impl SlideScene {
 
 /// Lays out slides and keeps the results.
 pub struct Renderer<S: Shaper> {
-    shaper: S,
-    fonts: Fonts,
+    pub(crate) shaper: S,
+    pub(crate) fonts: Fonts,
     charts: ed_chart::Cache,
     cache: HashMap<SlideId, (u64, Rc<SlideScene>)>,
     laid_out: u64,
+    /// The text being typed in, which is not bent.
+    pub(crate) straight: Option<TextLoc>,
 }
 
 impl<S: Shaper> Renderer<S> {
@@ -234,6 +236,7 @@ impl<S: Shaper> Renderer<S> {
             charts: ed_chart::Cache::default(),
             cache: HashMap::new(),
             laid_out: 0,
+            straight: None,
         }
     }
 
@@ -262,7 +265,10 @@ impl<S: Shaper> Renderer<S> {
     /// The slide laid out, from the cache when it has not changed.
     pub fn scene(&mut self, pres: &Presentation, slide: SlideId) -> Option<Rc<SlideScene>> {
         let index = pres.slide_index(slide)?;
-        let key = content_key(pres, slide, index + 1)?;
+        let mut key = content_key(pres, slide, index + 1)?;
+        if let Some(loc) = self.straight.filter(|l| l.slide == slide) {
+            key ^= loc.shape.0.wrapping_add(1).rotate_left(32);
+        }
         if let Some((k, scene)) = self.cache.get(&slide)
             && *k == key
         {
@@ -515,7 +521,22 @@ impl<S: Shaper> Renderer<S> {
                             bold: false,
                         },
                     );
-                    text::paint(&self.shaper, &tb, &mut words);
+                    let props = source.body_props(pres);
+                    let straight = own && self.straight == Some(TextLoc::shape(slide, shape.id));
+                    if !straight && crate::fancy::is_fancy(&props, body_text) {
+                        let to = &mut words;
+                        crate::fancy::paint_fancy(
+                            &self.shaper,
+                            pres,
+                            slide,
+                            &props,
+                            body_text,
+                            &tb,
+                            to,
+                        );
+                    } else {
+                        text::paint(&self.shaper, &tb, &mut words);
+                    }
                     bx.text = Some(tb);
                 }
                 if own && let Some(ph) = &shape.placeholder {
@@ -841,6 +862,7 @@ fn content_key(pres: &Presentation, slide: SlideId, number: usize) -> Option<u64
     let s = pres.slide(slide)?;
     let mut h = DefaultHasher::new();
     s.hash(&mut h);
+    pres.pages_revision().hash(&mut h);
     pres.size.hash(&mut h);
     pres.colors(slide).hash(&mut h);
     if s.background == Background::Inherit {

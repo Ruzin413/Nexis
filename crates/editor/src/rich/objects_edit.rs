@@ -21,7 +21,7 @@ use ed_text::Shaper;
 use super::core::Core;
 use super::edit::Plan;
 use super::objects::{MARK, Trial, box_area, extent};
-use super::objects_paint::{Depth, Seen, text_offset};
+use super::objects_paint::{Depth, drawn_box, text_offset};
 use super::pages::{Anchor, Editing, Flow, Place as EditPlace};
 use super::paint::{CURSOR, Layers};
 use super::runs::emu;
@@ -40,6 +40,7 @@ pub enum ObjectSort {
     Shape,
     TextBox,
     Line,
+    Group,
 }
 
 /// A selected object where it is in view.
@@ -96,17 +97,21 @@ fn px(e: i64) -> f32 {
     emu(e)
 }
 
-fn units(px: f32) -> i64 {
+pub(crate) fn units(px: f32) -> i64 {
     frame::emu(px)
+}
+
+/// Whether a shape is only a line between two points.
+pub(crate) fn is_line(s: &Shape) -> bool {
+    s.form == "line" || s.form.contains("onnector")
 }
 
 pub(crate) fn sort_of(object: &Inline, chart: bool) -> Option<ObjectSort> {
     match object {
         Inline::Image(_) if chart => Some(ObjectSort::Chart),
         Inline::Image(_) => Some(ObjectSort::Picture),
-        Inline::Shape(s) if s.form == "line" || s.form.contains("onnector") => {
-            Some(ObjectSort::Line)
-        }
+        Inline::Shape(s) if s.group.is_some() => Some(ObjectSort::Group),
+        Inline::Shape(s) if is_line(s) => Some(ObjectSort::Line),
         Inline::Shape(s) if s.text.is_some() => Some(ObjectSort::TextBox),
         Inline::Shape(_) => Some(ObjectSort::Shape),
         _ => None,
@@ -197,17 +202,18 @@ impl<S: Shaper> Core<S> {
     /// Where the text of box `id` goes: left, absolute top and width.
     fn box_place(&mut self, id: BoxId) -> Option<(f32, f64, f32, Shape)> {
         let at = self.box_anchor(id)?;
-        let Some(Inline::Shape(s)) = self.object(at).cloned() else {
-            return None;
-        };
+        let object = self.object(at).cloned()?;
         let (x, y, w, h) = self.in_body(|c| c.object_frame(at))?;
-        let area = box_area(&s, Rect::new(x, 0.0, w, h));
+        let (.., degrees, flip) = extent(&object)?;
+        let (s, frame, (_, flip)) =
+            drawn_box(&object, Rect::new(x, 0.0, w, h), (degrees, flip), id)?;
+        let area = box_area(s, frame, flip);
         let tall = match self.story == Container::Box(id) {
             true => self.heights.total() as f32,
             false => 0.0,
         };
         let top = area.y + text_offset(s.text_place, area.h, tall);
-        Some((area.x, y + f64::from(top), area.w, s))
+        Some((area.x, y + f64::from(top), area.w, s.clone()))
     }
 
     /// Edits the text of a shape in the body.
@@ -270,14 +276,7 @@ impl<S: Shaper> Core<S> {
     /// `None` when it is outside of it.
     fn point_in_box(&self, p: Point) -> Option<Point> {
         let b = self.edited_box()?;
-        b.holds(p, REACH).then(|| {
-            // Text is turned with its shape but not mirrored.
-            Seen {
-                flip: [false; 2],
-                ..b.clone()
-            }
-            .upright(p)
-        })
+        b.holds(p, REACH).then(|| b.upright(p))
     }
 
     /// The object at a point of the view that a click takes: the uppermost,
@@ -313,16 +312,15 @@ impl<S: Shaper> Core<S> {
     /// in the text, one on its border takes the shape.
     pub(crate) fn box_under(&mut self, p: Point) -> Option<BoxId> {
         let at = self.object_under(p)?;
-        let seen = self.objects.seen.iter().find(|s| s.at == at)?;
-        let Some(Inline::Shape(s)) = self.object(at) else {
-            return None;
-        };
-        let id = s.text?;
-        let f = seen.frame;
-        let q = seen.upright(p);
-        let edge = REACH.min(f.w / 4.0).min(f.h / 4.0);
-        let inside = Rect::new(f.x + edge, f.y + edge, f.w - 2.0 * edge, f.h - 2.0 * edge);
-        inside.contains(q).then_some(id)
+        let boxes = self.objects.seen_boxes.iter().rev();
+        let mut boxes = boxes.filter(|(_, s)| s.at == at);
+        let hit = boxes.find(|(_, seen)| {
+            let f = seen.frame;
+            let edge = REACH.min(f.w / 4.0).min(f.h / 4.0);
+            let inside = Rect::new(f.x + edge, f.y + edge, f.w - 2.0 * edge, f.h - 2.0 * edge);
+            inside.contains(seen.upright(p))
+        });
+        hit.map(|b| b.0)
     }
 
     /// The paragraph an object at absolute `y` on `page` belongs to, as Word
@@ -375,9 +373,11 @@ impl<S: Shaper> Core<S> {
     }
 
     /// The anchor and placement of an object at a place on `page`, from the
-    /// page's top left corner, that lies there as `like` says.
+    /// page's top left corner, that lies there as `like` says. An object
+    /// that is there already, at `own`, does not count for the places.
     fn settle_at(
         &mut self,
+        own: Option<Pos>,
         page: usize,
         x: f32,
         y: f32,
@@ -385,7 +385,18 @@ impl<S: Shaper> Core<S> {
     ) -> Option<(Pos, Placement)> {
         let sheet = self.page_sheet(page);
         let abs = self.page_top(page) + f64::from(y);
-        let (at, top) = self.anchor_for(page, abs)?;
+        let item = own.and_then(|at| self.item_of(at.block));
+        self.floats.aside = own;
+        if let Some(i) = item {
+            self.items[i].placed = None;
+            self.ensure_item(i);
+        }
+        let anchor = self.anchor_for(page, abs);
+        self.floats.aside = None;
+        if let Some(i) = item {
+            self.items[i].placed = None;
+        }
+        let (at, top) = anchor?;
         let fixed = !matches!(like.from_y, FromY::Paragraph | FromY::Line);
         let (from_y, down) = match top.filter(|_| !fixed) {
             Some(top) => (FromY::Paragraph, (abs - top) as f32),
@@ -435,7 +446,7 @@ impl<S: Shaper> Core<S> {
     }
 }
 
-fn covering(at: Pos) -> Selection {
+pub(crate) fn covering(at: Pos) -> Selection {
     Selection {
         anchor: at,
         head: Pos::new(at.block, at.offset + MARK),
@@ -669,7 +680,8 @@ impl<S: Shaper> DocEditor<S> {
         let like = grab.object.placement()?;
         let left = self.core.page_sheet(page).x;
         let down = (y - self.core.page_top(page)) as f32;
-        let (to, placement) = self.core.settle_at(page, x - left, down, &like)?;
+        let own = Some(grab.at);
+        let (to, placement) = self.core.settle_at(own, page, x - left, down, &like)?;
         set_placement(&mut object, Some(placement));
         // It keeps its anchor while that is in the same paragraph.
         let to = match to.block == grab.at.block && page == grab.page {
@@ -723,7 +735,7 @@ impl<S: Shaper> DocEditor<S> {
             order: self.core.next_order(),
             ..Placement::default()
         };
-        let Some((_, placement)) = self.core.settle_at(page, x - left, down, &like) else {
+        let Some((_, placement)) = self.core.settle_at(None, page, x - left, down, &like) else {
             return false;
         };
         set_placement(&mut object, Some(placement));
@@ -764,6 +776,18 @@ impl<S: Shaper> DocEditor<S> {
                 ..Image::default()
             }));
         }
+        self.insert_objects("Insert picture", objects, ops)
+    }
+
+    /// Puts objects into the line at the caret, or over the selection, as
+    /// one undo step after `ops`; returns how many. A single one is
+    /// selected.
+    pub fn insert_objects(
+        &mut self,
+        label: &str,
+        objects: Vec<Inline>,
+        mut ops: Vec<DocOp>,
+    ) -> usize {
         let count = objects.len();
         if count == 0 {
             return 0;
@@ -783,7 +807,7 @@ impl<S: Shaper> DocEditor<S> {
             plan.after.anchor = Pos::new(end.block, end.offset - len);
         }
         self.history.end_merge();
-        let done = self.run("Insert picture", None, plan).is_ok();
+        let done = self.run(label, None, plan).is_ok();
         self.history.end_merge();
         if done { count } else { 0 }
     }
@@ -791,11 +815,20 @@ impl<S: Shaper> DocEditor<S> {
     /// Puts a shape on the page where `frame`, a place in the view, says, or
     /// near the caret. With `text` it is a text box whose text is edited
     /// next.
-    pub fn insert_shape(
+    pub fn insert_shape(&mut self, shape: Shape, frame: Option<Rect>, text: Option<&str>) -> bool {
+        self.put_shape("Insert shape", None, shape, frame, text, &|_| {})
+    }
+
+    /// The same, joined with the step before it that has the key `merge`;
+    /// `dress` formats the paragraphs of the text.
+    pub(super) fn put_shape(
         &mut self,
+        label: &str,
+        merge: Option<u64>,
         mut shape: Shape,
         frame: Option<Rect>,
         text: Option<&str>,
+        dress: &dyn Fn(&mut ed_model::doc::Paragraph),
     ) -> bool {
         self.core.settle();
         if matches!(self.core.story, Container::Box(_) | Container::Note(_)) {
@@ -825,14 +858,29 @@ impl<S: Shaper> DocEditor<S> {
             order: self.core.next_order(),
             ..shape.placement.unwrap_or_default()
         };
-        let Some((at, placement)) = self.core.settle_at(page, frame.x - left, down, &like) else {
+        let spot = self.core.settle_at(None, page, frame.x - left, down, &like);
+        let Some((at, placement)) = spot else {
             return false;
         };
         shape.placement = Some(placement);
-        let Ok((id, ops)) = self.core.doc.insert_shape(at, shape, text) else {
+        let Ok((id, mut ops)) = self.core.doc.insert_shape(at, shape, text) else {
             return false;
         };
-        if !self.change("Insert shape", ops, at) {
+        for op in &mut ops {
+            if let DocOp::InsertBlocks { blocks, .. } = op {
+                for (_, b) in &mut blocks.blocks {
+                    if let ed_model::doc::Block::Paragraph(p) = b {
+                        dress(p);
+                    }
+                }
+            }
+        }
+        if merge.is_none() {
+            self.history.end_merge();
+        }
+        let done = self.run(label, merge, Plan::new(ops, covering(at)));
+        self.history.end_merge();
+        if done.is_err() {
             return false;
         }
         if let Some(id) = id {
@@ -849,6 +897,29 @@ impl<S: Shaper> DocEditor<S> {
             EditPlace::Box(id) => Some(id),
             _ => None,
         }
+    }
+
+    /// The shape whose text is being edited.
+    pub fn open_shape(&self) -> Option<&Inline> {
+        let id = self.box_open()?;
+        let at = self.core.objects.shapes.get(&id)?;
+        let shape = self.core.doc.object_at(*at);
+        shape.filter(|o| matches!(o, Inline::Shape(s) if s.with_text(id).is_some()))
+    }
+
+    /// Does `f` with the shape selected whose text is being edited, and goes
+    /// on in its text.
+    pub fn on_open_shape<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R {
+        let Some(id) = self.box_open() else {
+            return f(self);
+        };
+        let sel = self.core.sel;
+        self.leave_box();
+        let r = f(self);
+        if self.edit_box(id) {
+            self.select(sel);
+        }
+        r
     }
 
     /// Edits the text of a box, from its end.
@@ -877,6 +948,10 @@ impl<S: Shaper> DocEditor<S> {
         };
         if let Some(id) = s.text {
             return self.edit_box(id);
+        }
+        if s.group.is_some() {
+            // The first text in it; the others take a click.
+            return s.boxes().first().is_some_and(|id| self.edit_box(*id));
         }
         let id = self.core.doc.new_box_id();
         let block = self.core.doc.new_block_id();

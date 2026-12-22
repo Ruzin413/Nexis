@@ -17,6 +17,8 @@ const DATA_TAB: usize = 7;
 const TABLE_TAB: usize = 8;
 /// Only while a chart is chosen.
 const CHART_TAB: usize = 9;
+/// Only while the active cell is in a pivot table.
+const PIVOT_TAB: usize = 10;
 
 /// The spreadsheet's tabs, in the order shown.
 pub(super) const TABS: [(usize, &str); 8] = [
@@ -96,8 +98,10 @@ impl Shell {
     pub(super) fn sheet_tabs(&self) -> Vec<(usize, &'static str)> {
         let f = &self.sheet_format;
         let table = f.table.as_ref().map(|_| (TABLE_TAB, "Table"));
+        let pivot = f.pivot.as_ref().map(|_| (PIVOT_TAB, "Pivot Table"));
         let chart = f.chart.map(|_| (CHART_TAB, "Chart"));
-        TABS.into_iter().chain(table).chain(chart).collect()
+        let tabs = TABS.into_iter().chain(table).chain(pivot);
+        tabs.chain(chart).collect()
     }
 
     pub(super) fn sheet_groups(&self) -> Vec<Group> {
@@ -109,6 +113,7 @@ impl Shell {
             DATA_TAB => self.sheet_data_groups(),
             REVIEW_TAB => self.sheet_review_groups(),
             TABLE_TAB => self.sheet_table_groups(),
+            PIVOT_TAB => self.sheet_pivot_groups(),
             CHART_TAB => self.sheet_chart_groups(),
             _ => self.sheet_view_groups(),
         }

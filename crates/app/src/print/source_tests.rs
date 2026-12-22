@@ -196,9 +196,9 @@ fn what_is_printed_is_what_the_preview_shows() {
     done.recv().unwrap().unwrap();
     assert_eq!(watch.done.load(Ordering::Relaxed), order.len());
 
-    // The spooler writes the file a little later.
+    // The spooler writes the file later, much later on a busy PC.
     let mut printed = None;
-    for _ in 0..200 {
+    for _ in 0..900 {
         let bytes = fs::read(&file).unwrap_or_default();
         if bytes.windows(5).rev().take(64).any(|w| w == b"%%EOF") {
             printed = Some(bytes);

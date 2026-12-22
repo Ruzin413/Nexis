@@ -10,12 +10,13 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use ed_model::slides::{
-    Animation, AnimationEffect, AnimationKind, AnimationStart, Edge, MAX_ANIMATIONS, ShapeId,
+    Animation, AnimationEffect, AnimationKind, AnimationStart, Edge, FOREVER, MAX_ANIMATIONS,
+    ShapeId,
 };
 
-use crate::Error;
-use crate::props::{attrs, u32v};
+use crate::props::{attrs, toggle, u32v};
 use crate::xml::{self, Tree};
+use crate::{Error, effects};
 
 /// Preset subtypes of the edges.
 const EDGES: [(u32, Edge); 4] = [
@@ -43,7 +44,7 @@ const NAMES: [(&str, u32, &str); 14] = [
     ("emph", 6, "Grow or shrink"),
     ("emph", 8, "Spin"),
     ("emph", 26, "Pulse"),
-    ("emph", 27, "Colour pulse"),
+    ("emph", 27, "Color pulse"),
 ];
 
 fn parse(element: &str) -> Result<Tree, Error> {
@@ -131,7 +132,14 @@ fn effect(
     let plain = a.iter().all(|(k, _)| {
         matches!(
             k.as_str(),
-            "id" | "presetID" | "presetClass" | "presetSubtype" | "fill" | "grpId" | "nodeType"
+            "id" | "presetID"
+                | "presetClass"
+                | "presetSubtype"
+                | "fill"
+                | "grpId"
+                | "nodeType"
+                | "repeatCount"
+                | "autoRev"
         )
     }) && all.iter().all(|i| {
         !matches!(
@@ -184,6 +192,11 @@ fn effect(
             _ => long.min(3_600_000),
         },
         delay: delay_of(node).unwrap_or(0).min(3_600_000),
+        repeat: match xml::get(&a, "repeatCount") {
+            Some("indefinite") => FOREVER,
+            v => u32v(v).unwrap_or(1000).min(100_000_000),
+        },
+        back: toggle(xml::get(&a, "autoRev")).unwrap_or(false),
         effect,
     })
 }
@@ -194,6 +207,19 @@ pub(crate) struct Target {
     pub id: u32,
     /// It has text of its own, so the file lists how that is built.
     pub text: bool,
+}
+
+/// The attributes for how often an effect plays.
+fn repeats(a: &Animation) -> [(String, Option<String>); 2] {
+    let count = match a.repeat {
+        1000 => None,
+        FOREVER => Some("indefinite".to_string()),
+        n => Some(n.to_string()),
+    };
+    [
+        ("repeatCount".into(), count),
+        ("autoRev".into(), a.back.then(|| "1".into())),
+    ]
 }
 
 struct Writer {
@@ -219,7 +245,7 @@ impl Writer {
             AnimationStart::AfterPrevious => "afterEffect",
         };
         if let AnimationEffect::Other { raw, .. } = &a.effect {
-            return self.raw_effect(raw, to, node, a.delay);
+            return self.raw_effect(raw, to, node, a);
         }
         let (preset, subtype) = match &a.effect {
             AnimationEffect::Fade => (FADE, 0),
@@ -232,8 +258,12 @@ impl Writer {
         let exit = a.kind == AnimationKind::Exit;
         let class = if exit { "exit" } else { "entr" };
         let group = if to.text { r#" grpId="0""# } else { "" };
+        let again: String = repeats(a)
+            .into_iter()
+            .filter_map(|(name, v)| Some(format!(r#" {name}="{}""#, v?)))
+            .collect();
         let mut s = format!(
-            r#"<p:par><p:cTn id="{}" presetID="{preset}" presetClass="{class}" presetSubtype="{subtype}" fill="hold"{group} nodeType="{node}"><p:stCondLst><p:cond delay="{}"/></p:stCondLst><p:childTnLst>"#,
+            r#"<p:par><p:cTn id="{}" presetID="{preset}" presetClass="{class}" presetSubtype="{subtype}"{again} fill="hold"{group} nodeType="{node}"><p:stCondLst><p:cond delay="{}"/></p:stCondLst><p:childTnLst>"#,
             self.id(),
             a.delay
         );
@@ -299,8 +329,17 @@ impl Writer {
         raw: &str,
         to: Target,
         node: &str,
-        delay: u32,
+        a: &Animation,
     ) -> Result<String, Error> {
+        let long = effects::effect(raw).map_or(0, |e| e.long);
+        let longer;
+        let raw = if long == 0 || long == a.duration {
+            raw
+        } else {
+            longer = effects::stretch(raw, f64::from(a.duration) / f64::from(long))?;
+            longer.as_str()
+        };
+        let part = raw.contains("<p:txEl>");
         let tree = parse(raw)?;
         let mut edits = Vec::new();
         let first = tree.nodes.iter().position(|n| n.local == "cTn");
@@ -313,11 +352,16 @@ impl Writer {
                     let mut c = vec![("id".to_string(), Some(self.id().to_string()))];
                     if Some(i) == first {
                         c.push(("nodeType".into(), Some(node.into())));
+                        c.extend(repeats(a));
+                        // What the shape's own build is for.
+                        if to.text && !part {
+                            c.push(("grpId".into(), Some("0".into())));
+                        }
                     }
                     c
                 }
                 "spTgt" => vec![("spid".to_string(), Some(to.id.to_string()))],
-                "cond" if Some(i) == cond => vec![("delay".into(), Some(delay.to_string()))],
+                "cond" if Some(i) == cond => vec![("delay".into(), Some(a.delay.to_string()))],
                 _ => continue,
             };
             edits.push((
@@ -361,7 +405,7 @@ impl Writer {
                         self.id()
                     ));
                 }
-                let long = from.saturating_add(a.delay).saturating_add(a.duration);
+                let long = from.saturating_add(a.delay).saturating_add(a.length());
                 end = end.max(long);
                 out.push_str(&self.effect(a, *to, a.start)?);
             }

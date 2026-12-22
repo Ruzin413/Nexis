@@ -87,6 +87,8 @@ pub fn blank() -> Doc {
     doc.numbering =
         numbering::read(&numbering_xml(), &w, "numbering").expect("the built-in lists parse");
     doc.page = PageSetup::a4();
+    // As the settings below say.
+    doc.compat_mode = Some(15);
     doc.append(Container::Body, Block::Paragraph(Paragraph::default()))
         .expect("an empty paragraph fits");
     doc

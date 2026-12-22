@@ -433,7 +433,10 @@ impl<S: Shaper> Core<S> {
                     if !ops.iter().any(made) {
                         ops.push(DocOp::SetStyle {
                             id: id.clone(),
-                            style: Some(style),
+                            style: Some(Style {
+                                in_gallery: true,
+                                ..style
+                            }),
                         });
                     }
                     id

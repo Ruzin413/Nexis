@@ -9,6 +9,12 @@ pub enum SlideReviewCommand {
     GoToComment {
         back: bool,
     },
+    /// Opens the spelling beside the slide, or goes to the next mistake.
+    Spelling,
+    /// The rules, corrections and words of the user.
+    Proofing,
+    /// Asks which language the chosen text is in.
+    Language,
     /// Opens a pane beside the slide, or closes it.
     Pane(SlideReviewPane),
 }
@@ -22,6 +28,10 @@ pub enum SlideReviewPane {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct SlideReviewState {
     pub pane: Option<SlideReviewPane>,
+    /// The spelling is open beside the slide.
+    pub spelling: bool,
+    /// Text is chosen that a language can be said of.
+    pub language: bool,
     /// The presentation has comments.
     pub comments: bool,
     /// One of them is chosen.

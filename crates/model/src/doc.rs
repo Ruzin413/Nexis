@@ -25,11 +25,13 @@ mod builtin;
 mod control;
 mod drawing;
 mod lists;
+mod note_numbers;
 mod properties;
 mod protect;
 mod refs;
 mod review;
 mod section;
+mod sources;
 mod tables;
 mod theme;
 mod watermark;
@@ -37,6 +39,7 @@ mod watermark;
 pub use control::*;
 pub use drawing::*;
 pub use lists::*;
+pub use note_numbers::*;
 pub use properties::*;
 pub use protect::*;
 pub use refs::{BOOKMARK, Bookmark, FIELD_END, Field, Heading, is_bookmark_name};
@@ -44,6 +47,7 @@ pub(crate) use refs::{BookmarkEdge, FieldArgs};
 pub(crate) use review::Segment;
 pub use review::*;
 pub use section::*;
+pub use sources::*;
 pub use tables::*;
 pub use theme::*;
 pub use watermark::*;
@@ -434,11 +438,21 @@ pub struct CharFormat {
     pub color: Option<Color>,
     pub highlight: Option<Highlight>,
     pub vertical: Option<VerticalAlign>,
+    /// Half-points above the line; negative for below it.
+    pub raise: Option<i32>,
     /// Half-points: text of this size and larger moves pairs of letters such
     /// as "To" closer together. 0 for none.
     pub kern: Option<u32>,
     /// Whether letters such as "fi" may join.
     pub ligatures: Option<bool>,
+    /// The language for spelling, such as "en-US".
+    pub language: Option<String>,
+    /// The same for complex scripts, such as "ne-NP".
+    pub language_cs: Option<String>,
+    /// Spelling and grammar leave this text alone.
+    pub no_proof: Option<bool>,
+    /// Fancy Text: a gradient, an outline or a shadow of the letters.
+    pub look: Option<Arc<crate::slides::LetterLook>>,
     /// Not inherited from styles.
     pub link: Option<Link>,
     /// Tracked: who inserted this text. Not inherited, like the next two.
@@ -470,8 +484,14 @@ pub enum CharProp {
     Color(Option<Color>),
     Highlight(Option<Highlight>),
     Vertical(Option<VerticalAlign>),
+    Raise(Option<i32>),
     Kern(Option<u32>),
     Ligatures(Option<bool>),
+    Language(Option<String>),
+    LanguageCs(Option<String>),
+    NoProof(Option<bool>),
+    /// Comes after a color, which takes the place of a gradient.
+    Look(Option<Arc<crate::slides::LetterLook>>),
     Link(Option<Link>),
     Inserted(Option<Arc<Revision>>),
     Deleted(Option<Arc<Revision>>),
@@ -499,8 +519,13 @@ impl CharProp {
             P::Color(_) => P::Color(f.color.clone()),
             P::Highlight(_) => P::Highlight(f.highlight),
             P::Vertical(_) => P::Vertical(f.vertical),
+            P::Raise(_) => P::Raise(f.raise),
             P::Kern(_) => P::Kern(f.kern),
             P::Ligatures(_) => P::Ligatures(f.ligatures),
+            P::Language(_) => P::Language(f.language.clone()),
+            P::LanguageCs(_) => P::LanguageCs(f.language_cs.clone()),
+            P::NoProof(_) => P::NoProof(f.no_proof),
+            P::Look(_) => P::Look(f.look.clone()),
             P::Link(_) => P::Link(f.link.clone()),
             P::Inserted(_) => P::Inserted(f.inserted.clone()),
             P::Deleted(_) => P::Deleted(f.deleted.clone()),
@@ -526,11 +551,21 @@ impl CharFormat {
             P::FontCs(v) => self.font_cs = v,
             P::Size(v) => self.size = v,
             P::SizeCs(v) => self.size_cs = v,
-            P::Color(v) => self.color = v,
+            P::Color(v) => {
+                self.color = v;
+                if let Some(look) = self.look.as_mut().filter(|l| l.fill.is_some()) {
+                    Arc::make_mut(look).fill = None;
+                }
+            }
             P::Highlight(v) => self.highlight = v,
             P::Vertical(v) => self.vertical = v,
+            P::Raise(v) => self.raise = v,
             P::Kern(v) => self.kern = v,
             P::Ligatures(v) => self.ligatures = v,
+            P::Language(v) => self.language = v,
+            P::LanguageCs(v) => self.language_cs = v,
+            P::NoProof(v) => self.no_proof = v,
+            P::Look(v) => self.look = v.filter(|l| !l.is_plain()),
             P::Link(v) => self.link = v,
             P::Inserted(v) => self.inserted = v,
             P::Deleted(v) => self.deleted = v,
@@ -562,8 +597,13 @@ impl CharFormat {
             color: pick(&self.color, &over.color),
             highlight: pick(&self.highlight, &over.highlight),
             vertical: pick(&self.vertical, &over.vertical),
+            raise: pick(&self.raise, &over.raise),
             kern: pick(&self.kern, &over.kern),
             ligatures: pick(&self.ligatures, &over.ligatures),
+            language: pick(&self.language, &over.language),
+            language_cs: pick(&self.language_cs, &over.language_cs),
+            no_proof: pick(&self.no_proof, &over.no_proof),
+            look: pick(&self.look, &over.look),
             link: self.link.clone(),
             inserted: self.inserted.clone(),
             deleted: self.deleted.clone(),
@@ -642,6 +682,14 @@ pub struct ParaFormat {
     pub no_line_numbers: Option<bool>,
     /// Its words are not divided at the ends of lines.
     pub no_hyphens: Option<bool>,
+    /// The paragraph is a large first letter: it stands beside the lines of
+    /// the next paragraph and takes no room of its own.
+    pub drop_cap: Option<DropCap>,
+    /// Lines around the paragraph. Each side is inherited by itself.
+    pub borders: Option<Arc<ParaBorders>>,
+    /// The colour behind the paragraph; [`Color::Auto`] is none, though the
+    /// style has one.
+    pub shading: Option<Color>,
     /// Formatting of the paragraph mark itself, the tracked insertion or
     /// deletion of the mark included. Not inherited, like the next two.
     pub mark: Option<Arc<CharFormat>>,
@@ -651,6 +699,17 @@ pub struct ParaFormat {
     pub comment: Option<Arc<CommentInfo>>,
     /// The markup this formatting was read from, in the source format.
     pub origin: Option<Arc<str>>,
+}
+
+/// A large letter at the start of a paragraph.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct DropCap {
+    /// Beside the text in the margin, not in the text.
+    pub in_margin: bool,
+    /// How many lines it is high, 1 to 10.
+    pub lines: u8,
+    /// Room between the letter and the text.
+    pub gap: Twips,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
@@ -717,6 +776,9 @@ pub enum ParaProp {
     Contextual(Option<bool>),
     NoLineNumbers(Option<bool>),
     NoHyphens(Option<bool>),
+    DropCap(Option<DropCap>),
+    Borders(Option<Arc<ParaBorders>>),
+    Shading(Option<Color>),
     Mark(Option<Arc<CharFormat>>),
     Change(Option<Arc<ParaChange>>),
     Comment(Option<Arc<CommentInfo>>),
@@ -750,6 +812,9 @@ impl ParaProp {
             P::Contextual(_) => P::Contextual(f.contextual),
             P::NoLineNumbers(_) => P::NoLineNumbers(f.no_line_numbers),
             P::NoHyphens(_) => P::NoHyphens(f.no_hyphens),
+            P::DropCap(_) => P::DropCap(f.drop_cap),
+            P::Borders(_) => P::Borders(f.borders.clone()),
+            P::Shading(_) => P::Shading(f.shading.clone()),
             P::Mark(_) => P::Mark(f.mark.clone()),
             P::Change(_) => P::Change(f.change.clone()),
             P::Comment(_) => P::Comment(f.comment.clone()),
@@ -787,6 +852,9 @@ impl ParaFormat {
             P::Contextual(v) => self.contextual = v,
             P::NoLineNumbers(v) => self.no_line_numbers = v,
             P::NoHyphens(v) => self.no_hyphens = v,
+            P::DropCap(v) => self.drop_cap = v,
+            P::Borders(v) => self.borders = v,
+            P::Shading(v) => self.shading = v,
             P::Mark(v) => self.mark = v,
             P::Change(v) => self.change = v,
             P::Comment(v) => self.comment = v,
@@ -823,6 +891,12 @@ impl ParaFormat {
             contextual: pick(&self.contextual, &over.contextual),
             no_line_numbers: pick(&self.no_line_numbers, &over.no_line_numbers),
             no_hyphens: pick(&self.no_hyphens, &over.no_hyphens),
+            drop_cap: pick(&self.drop_cap, &over.drop_cap),
+            borders: match (&self.borders, &over.borders) {
+                (Some(a), Some(b)) => Some(Arc::new(a.overlay(b))),
+                (a, b) => pick(a, b),
+            },
+            shading: pick(&self.shading, &over.shading),
             mark: self.mark.clone(),
             change: self.change.clone(),
             comment: self.comment.clone(),
@@ -1421,9 +1495,16 @@ pub struct Doc {
     pub page_origin: Option<Arc<str>>,
     pub theme: Theme,
     pub hyphenation: Hyphenation,
+    pub note_numbers: NoteSetup,
+    /// What the text cites or could cite.
+    pub sources: Vec<Source>,
+    pub cite_style: CiteStyle,
     /// The space after a paragraph and the space before the next one are
     /// added up; otherwise the larger one counts. Files by Word say this.
     pub adds_spacing: bool,
+    /// The version of Word whose layout the file asks for, as it says: 15
+    /// for 2013 and later, 14 for 2010. See [`Doc::word_version`].
+    pub compat_mode: Option<u8>,
     /// What people may change. This is no operation: undo must not end it.
     pub protection: Option<Protection>,
     /// Whether changes are tracked, as the file says.
@@ -1452,7 +1533,11 @@ impl PartialEq for Doc {
             && self.page == other.page
             && self.theme == other.theme
             && self.hyphenation == other.hyphenation
+            && self.note_numbers == other.note_numbers
+            && self.sources == other.sources
+            && self.cite_style == other.cite_style
             && self.adds_spacing == other.adds_spacing
+            && self.compat_mode == other.compat_mode
             && self.protection == other.protection
             && self.tracking == other.tracking
             && self.properties == other.properties
@@ -1467,6 +1552,13 @@ impl Doc {
         doc.append(Container::Body, Block::Paragraph(Paragraph::default()))
             .expect("an empty paragraph fits anywhere");
         doc
+    }
+
+    /// The version of Word whose layout the file asks for. A file that says
+    /// nothing is one of Word 2007. Below 15, Word calls it a file in
+    /// compatibility mode.
+    pub fn word_version(&self) -> u8 {
+        self.compat_mode.unwrap_or(12)
     }
 
     /// An id no block or cell has used.
@@ -1927,9 +2019,11 @@ impl Doc {
             },
             highlight: f.highlight.and_then(Highlight::rgb),
             vertical: f.vertical.unwrap_or(VerticalAlign::Baseline),
+            raise: f.raise.unwrap_or(0),
             // Word joins and kerns no letters unless it is asked to.
             kern: f.kern.unwrap_or(0),
             ligatures: f.ligatures.unwrap_or(false),
+            look: f.look.clone(),
             link: f.link.clone(),
         }
     }
@@ -1971,8 +2065,11 @@ pub struct EffectiveChar {
     pub color: Option<u32>,
     pub highlight: Option<u32>,
     pub vertical: VerticalAlign,
+    /// Half-points above the line.
+    pub raise: i32,
     /// See [`CharFormat::kern`].
     pub kern: u32,
     pub ligatures: bool,
+    pub look: Option<Arc<crate::slides::LetterLook>>,
     pub link: Option<Link>,
 }

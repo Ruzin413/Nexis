@@ -78,8 +78,8 @@ impl Nepali {
             let limit = match count {
                 0..=3 => 4,
                 4 => 8,
-                5..=8 => 10,
-                _ => 13,
+                5..=8 => 12,
+                _ => 14,
             };
             let common = if count > 6 { COMMON - 10 } else { COMMON };
             let letters = encode(stem).unwrap_or_default();

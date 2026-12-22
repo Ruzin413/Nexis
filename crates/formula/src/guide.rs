@@ -16,11 +16,13 @@ pub enum FunctionKind {
     Lookup,
     Financial,
     Information,
+    Engineering,
+    Database,
 }
 
 impl FunctionKind {
     /// In the order Excel lists them.
-    pub const ALL: [FunctionKind; 8] = [
+    pub const ALL: [FunctionKind; 10] = [
         FunctionKind::Financial,
         FunctionKind::Logical,
         FunctionKind::Text,
@@ -29,6 +31,8 @@ impl FunctionKind {
         FunctionKind::Math,
         FunctionKind::Statistical,
         FunctionKind::Information,
+        FunctionKind::Engineering,
+        FunctionKind::Database,
     ];
 
     pub fn name(self) -> &'static str {
@@ -41,6 +45,8 @@ impl FunctionKind {
             FunctionKind::Lookup => "Lookup & Reference",
             FunctionKind::Financial => "Financial",
             FunctionKind::Information => "Information",
+            FunctionKind::Engineering => "Engineering",
+            FunctionKind::Database => "Database",
         }
     }
 
@@ -54,6 +60,8 @@ impl FunctionKind {
             "Lookup" => FunctionKind::Lookup,
             "Financial" => FunctionKind::Financial,
             "Information" => FunctionKind::Information,
+            "Engineering" => FunctionKind::Engineering,
+            "Database" => FunctionKind::Database,
             _ => return None,
         })
     }
@@ -165,7 +173,11 @@ fn read(text: &'static str) -> Vec<FunctionGuide> {
 /// All functions that can be used.
 pub fn function_guides() -> &'static [FunctionGuide] {
     static GUIDES: OnceLock<Vec<FunctionGuide>> = OnceLock::new();
-    GUIDES.get_or_init(|| read(include_str!("guide.txt")))
+    GUIDES.get_or_init(|| read(concat!(
+            include_str!("guide.txt"),
+            "\n",
+            include_str!("guide_more.txt")
+        )))
 }
 
 pub fn function_guide(name: &str) -> Option<&'static FunctionGuide> {
