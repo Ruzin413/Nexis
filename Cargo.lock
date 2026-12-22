@@ -1143,8 +1143,10 @@ dependencies = [
  "ed-model",
  "ed-opc",
  "ed-pdf",
+ "ed-pdf-read",
  "ed-pptx",
  "ed-render",
+ "ed-shapes",
  "ed-slides",
  "ed-store",
  "ed-text",
@@ -1153,6 +1155,7 @@ dependencies = [
  "embed-resource",
  "gpui",
  "gpui_platform",
+ "proptest",
 ]
 
 [[package]]
@@ -1172,6 +1175,7 @@ version = "0.0.1"
 dependencies = [
  "ed-model",
  "ed-opc",
+ "ed-shapes",
  "proptest",
  "quick-xml 0.42.0",
  "thiserror",
@@ -1181,9 +1185,11 @@ dependencies = [
 name = "ed-editor"
 version = "0.0.1"
 dependencies = [
+ "ed-chart",
  "ed-docx",
  "ed-model",
  "ed-render",
+ "ed-shapes",
  "ed-text",
  "proptest",
 ]
@@ -1200,8 +1206,12 @@ dependencies = [
 name = "ed-grid"
 version = "0.0.1"
 dependencies = [
+ "ed-chart",
  "ed-formula",
  "ed-model",
+ "ed-render",
+ "ed-text",
+ "ed-xlsx",
  "gpui",
  "gpui_platform",
  "proptest",
@@ -1209,9 +1219,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "ed-math"
+version = "0.0.1"
+dependencies = [
+ "ed-render",
+ "proptest",
+ "quick-xml 0.42.0",
+ "skrifa 0.50.0",
+ "thiserror",
+]
+
+[[package]]
 name = "ed-model"
 version = "0.0.1"
 dependencies = [
+ "ed-shapes",
  "proptest",
  "thiserror",
 ]
@@ -1230,7 +1252,9 @@ dependencies = [
 name = "ed-pdf"
 version = "0.0.1"
 dependencies = [
+ "ed-pdf-read",
  "ed-render",
+ "ed-text",
  "miniz_oxide 0.9.1",
  "proptest",
  "skrifa 0.50.0",
@@ -1250,11 +1274,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "ed-pdf-word"
+version = "0.0.1"
+dependencies = [
+ "ed-docx",
+ "ed-model",
+ "ed-pdf",
+ "ed-pdf-read",
+ "ed-render",
+ "ed-text",
+ "miniz_oxide 0.9.1",
+ "proptest",
+ "thiserror",
+]
+
+[[package]]
 name = "ed-pptx"
 version = "0.0.1"
 dependencies = [
  "ed-model",
  "ed-opc",
+ "ed-render",
+ "ed-shapes",
  "proptest",
  "quick-xml 0.42.0",
  "thiserror",
@@ -1265,16 +1306,35 @@ name = "ed-render"
 version = "0.0.1"
 
 [[package]]
+name = "ed-shapes"
+version = "0.0.1"
+dependencies = [
+ "ed-render",
+ "proptest",
+]
+
+[[package]]
 name = "ed-slides"
 version = "0.0.1"
 dependencies = [
+ "ed-chart",
  "ed-editor",
  "ed-model",
  "ed-pptx",
  "ed-render",
+ "ed-shapes",
  "ed-text",
  "proptest",
  "thiserror",
+]
+
+[[package]]
+name = "ed-spell"
+version = "0.0.1"
+dependencies = [
+ "miniz_oxide 0.9.1",
+ "proptest",
+ "unicode-segmentation",
 ]
 
 [[package]]
@@ -1303,6 +1363,8 @@ dependencies = [
 name = "ed-ui"
 version = "0.0.1"
 dependencies = [
+ "ed-render",
+ "ed-shapes",
  "gpui",
  "gpui_platform",
  "unicode-segmentation",
@@ -1312,6 +1374,7 @@ dependencies = [
 name = "ed-xlsx"
 version = "0.0.1"
 dependencies = [
+ "ed-formula",
  "ed-model",
  "ed-opc",
  "proptest",

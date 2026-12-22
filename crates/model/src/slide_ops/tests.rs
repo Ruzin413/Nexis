@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use proptest::prelude::*;
 
 use super::*;
@@ -133,7 +135,7 @@ fn moving_slides_and_shapes_through_history() {
             outline: Some(Outline {
                 width: Some(25_400),
                 fill: Some(Fill::None),
-                dash: None,
+                ..Outline::default()
             }),
         },
     )
@@ -583,7 +585,7 @@ fn concrete(p: &mut Presentation, a: &Action, layouts: &[LayoutId]) -> Option<Sl
                     GradientShape::Linear { angle: n as i32 },
                 )
             };
-            match v % 11 {
+            match v % 16 {
                 0 => SlideOp::SetNotes {
                     slide,
                     notes: (v > 40).then(|| format!("टिप्पणी\n{v}")),
@@ -604,6 +606,42 @@ fn concrete(p: &mut Presentation, a: &Action, layouts: &[LayoutId]) -> Option<Sl
                     shape,
                     link: (v > 40).then(|| ShapeLink::new(LinkTarget::Slide(slide))),
                 },
+                11 => SlideOp::SetAnimations {
+                    slide,
+                    animations: (0..v / 20)
+                        .map(|_| Animation::new(shape, AnimationEffect::Fade, AnimationKind::Exit))
+                        .collect(),
+                },
+                15 => SlideOp::SetForm {
+                    slide,
+                    shape,
+                    geometry: Geometry::Preset("chevron".into()),
+                    form: Form {
+                        adjusts: vec![("adj".into(), i64::from(v) * 500)],
+                        custom: None,
+                    },
+                },
+                14 => SlideOp::SetDescription {
+                    slide,
+                    shape,
+                    text: format!("चित्र {v}"),
+                },
+                13 => {
+                    let first = Remark {
+                        id: CommentId(u128::from(v)),
+                        author: Arc::default(),
+                        created: 0,
+                        text: "टिप्पणी".into(),
+                    };
+                    let c = Comment {
+                        first,
+                        at: (0, 0),
+                        resolved: v > 40,
+                        replies: Vec::new(),
+                    };
+                    p.add_comment(slide, c).ok()?
+                }
+                12 => SlideOp::SetNoTitleFooters(v > 40),
                 6 | 7 => p.ungroup_shape(slide, shape).ok()?,
                 _ => {
                     let all: Vec<ShapeId> = p.slide(slide)?.shapes.iter().map(|s| s.id).collect();
@@ -621,6 +659,7 @@ fn concrete(p: &mut Presentation, a: &Action, layouts: &[LayoutId]) -> Option<Sl
                     width: Some(12_700),
                     fill: None,
                     dash: Some("dash".into()),
+                    ..Outline::default()
                 }),
             }
         }

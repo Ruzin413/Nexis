@@ -9,6 +9,7 @@ use crate::ast::{
     SPILL_RANGE, UnaryOp, normalize_area, normalize_lines, write_sheet_prefix,
 };
 use crate::lexer::{Tok, tokenize};
+use crate::tables::TableRef;
 use crate::value::{ErrorKind, MAX_ROWS, parse_column};
 
 /// Deepest nesting of parentheses, function calls and unary operators.
@@ -145,6 +146,7 @@ fn can_be_reference(e: &Expr) -> bool {
         e,
         Expr::Ref(_)
             | Expr::Name(_)
+            | Expr::Table(_)
             | Expr::Call { .. }
             | Expr::Paren(_)
             | Expr::Error(_)
@@ -417,6 +419,11 @@ impl Parser {
                     return Ok(Expr::Ref(r));
                 }
                 match self.peek(0).clone() {
+                    // The sheet of a table needs no telling.
+                    Tok::Word(w) if matches!(self.peek(1), Tok::Brackets(_)) => {
+                        self.pos += 1;
+                        self.table(Some(w))
+                    }
                     Tok::Word(w)
                         if !w.contains('$')
                             && !w.eq_ignore_ascii_case("TRUE")
@@ -431,9 +438,14 @@ impl Parser {
                     _ => self.error("expected a reference after the sheet name"),
                 }
             }
+            Tok::Brackets(_) => self.table(None),
             Tok::Word(w) => {
                 if matches!(self.peek(1), Tok::LParen) {
                     return self.call(w);
+                }
+                if matches!(self.peek(1), Tok::Brackets(_)) {
+                    self.pos += 1;
+                    return self.table(Some(w));
                 }
                 if w.eq_ignore_ascii_case("TRUE") || w.eq_ignore_ascii_case("FALSE") {
                     self.pos += 1;
@@ -463,6 +475,23 @@ impl Parser {
             Tok::End => self.error("formula ends too early"),
             _ => self.error("unexpected token"),
         }
+    }
+
+    /// A part of a table, at its brackets.
+    fn table(&mut self, name: Option<String>) -> PResult<Expr> {
+        let Tok::Brackets(text) = self.peek(0) else {
+            return self.error("expected [");
+        };
+        // What Excel leaves of a column that was deleted.
+        let expr = match text.eq_ignore_ascii_case("#REF!") {
+            true => Some(Expr::Error(ErrorKind::Ref)),
+            false => TableRef::parse(name, text).map(|r| Expr::Table(Box::new(r))),
+        };
+        let Some(expr) = expr else {
+            return self.error("this is no part of a table");
+        };
+        self.pos += 1;
+        Ok(expr)
     }
 
     fn call(&mut self, name: String) -> PResult<Expr> {

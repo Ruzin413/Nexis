@@ -2,6 +2,7 @@
 
 use std::fmt::{self, Write as _};
 
+use crate::tables::TableRef;
 use crate::value::{Area, ErrorKind, MAX_COLS, MAX_ROWS, column_name, parse_column};
 
 /// One end of an A1 reference. Zero-based; `row_abs` and `col_abs` record `$`.
@@ -107,6 +108,8 @@ pub enum Expr {
     /// A defined name, with its sheet in front if one was written, or a
     /// variable of LET or LAMBDA. Evaluates to `#NAME?` if there is none.
     Name(String),
+    /// A part of a table, such as `Sales[Amount]`.
+    Table(Box<TableRef>),
     /// An empty function argument, as in `IF(A1,,1)`.
     Missing,
     Paren(Box<Expr>),
@@ -328,6 +331,7 @@ impl fmt::Display for Expr {
             Expr::Error(e) => f.write_str(e.as_str()),
             Expr::Ref(r) => write!(f, "{r}"),
             Expr::Name(n) => f.write_str(n),
+            Expr::Table(r) => r.write(f, false),
             Expr::Missing => Ok(()),
             Expr::Paren(e) => write!(f, "({e})"),
             Expr::Unary(UnaryOp::Plus, e) => write!(f, "+{e}"),
@@ -374,7 +378,6 @@ impl Expr {
     }
 
     /// True for `A1#`.
-    #[allow(dead_code)]
     pub(crate) fn is_spill_range(&self) -> bool {
         matches!(self, Expr::Call { name, args } if name == SPILL_RANGE && args.len() == 1)
     }

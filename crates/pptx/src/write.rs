@@ -12,7 +12,7 @@ use crate::read::{self, part_text, r_id, shape_nodes};
 use crate::shapes::{self, ShapeOut};
 use crate::text::TextOut;
 use crate::xml::{self, Node};
-use crate::{Error, OrigSlide, PptxFile, REL_BASE, look, notes};
+use crate::{Error, OrigSlide, PptxFile, REL_BASE, anim, charts, comments, headers, look, notes};
 
 pub(crate) const SLIDE_CT: &str =
     "application/vnd.openxmlformats-officedocument.presentationml.slide+xml";
@@ -71,7 +71,7 @@ pub(crate) fn relative(from: &str, to: &str) -> String {
 }
 
 /// A part name like `stem` + number + `ext` that the package does not use.
-fn unused_name(package: &Package, like: &str) -> String {
+pub(crate) fn unused_name(package: &Package, like: &str) -> String {
     unused_name_but(package, like, &[])
 }
 
@@ -173,6 +173,8 @@ struct Writer<'a> {
     read_slides: HashMap<String, SlideId>,
     /// The relationship to a notes master made while saving.
     notes_master: Option<String>,
+    /// The slides' numbers in the presentation, if it was written.
+    numbers: HashMap<SlideId, u32>,
     /// Whether parts may have lost their last use.
     dropped: bool,
 }
@@ -187,6 +189,7 @@ impl PptxFile {
             parts: HashMap::new(),
             read_slides: HashMap::new(),
             notes_master: None,
+            numbers: HashMap::new(),
             dropped: false,
         };
         w.run()?;
@@ -258,13 +261,32 @@ impl Writer<'_> {
                 .as_slice();
         let sections_changed =
             self.file.sections.as_deref().unwrap_or(&[]) != section_list(self.pres).as_slice();
-        if reordered || sections_changed || self.notes_master.is_some() {
+        let root_changed = self.file.snapshot.no_title_footers != self.pres.no_title_footers;
+        if reordered || sections_changed || root_changed || self.notes_master.is_some() {
             self.write_presentation(&parts, &deleted)?;
         }
+        self.write_comments(&parts)?;
         if !deleted.is_empty() || self.dropped {
             self.remove_unreachable()?;
         }
         Ok(())
+    }
+
+    fn write_comments(&mut self, parts: &[(SlideId, String, bool)]) -> Result<(), Error> {
+        let slides: Vec<comments::Written> = parts
+            .iter()
+            .filter_map(|(id, part, new)| {
+                let original = self.original(*id).filter(|_| !new);
+                let number = self.numbers.get(id).copied();
+                Some(comments::Written {
+                    part,
+                    number: number.or(original.map(|o| o.number)).unwrap_or(0),
+                    slide: self.pres.slide(*id)?,
+                    before: original.and_then(|_| self.file.snapshot.slide(*id)),
+                })
+            })
+            .collect();
+        comments::write(&mut self.package, &self.file.main_part, &slides)
     }
 
     /// Writes the colours and fonts that changed into a master's theme part.
@@ -360,6 +382,10 @@ impl Writer<'_> {
     fn copy_rels(&mut self, from: &str, to: &str) -> Result<(), Error> {
         let rels = self.file.package.relationships(Some(from))?;
         for r in rels {
+            // The copy gets its own comments.
+            if comments::is_comments(&r.rel_type) {
+                continue;
+            }
             let mut r2 = r.clone();
             let target = (!r.external)
                 .then(|| resolve_target(Some(from), &r.target).ok())
@@ -442,6 +468,8 @@ impl Writer<'_> {
             part: base,
             slides: &self.read_slides,
         };
+        let copy = part != base;
+        let charts = charts::write(&mut self.package, part, old.as_ref(), slide, copy)?;
         let rels = RefCell::new(NewRels {
             existing: self.package.relationships(Some(part))?,
             added: Vec::new(),
@@ -456,6 +484,7 @@ impl Writer<'_> {
             &self.file.package,
             &rels,
             &self.parts,
+            charts,
         )?;
         self.package.set_part(part, SLIDE_CT, out.as_str())?;
         for r in rels.into_inner().added {
@@ -644,6 +673,11 @@ impl Writer<'_> {
         }
         list.push_str("</p:sldIdLst>");
         let mut edits: Vec<(std::ops::Range<usize>, String)> = Vec::new();
+        if self.file.snapshot.no_title_footers != self.pres.no_title_footers {
+            let none = self.pres.no_title_footers;
+            let tag = headers::write_no_title(root.tag(text), none, &main)?;
+            edits.push((root.start..root.tag_end, tag));
+        }
         match old_list {
             Some(l) => edits.push((l.range(), list)),
             // Empty presentations have no list, and get none for notes.
@@ -682,6 +716,7 @@ impl Writer<'_> {
         if let Some(e) = self.sections_edit(text, &root, &children, &numbers)? {
             edits.push(e);
         }
+        self.numbers = numbers;
         let new = xml::splice(text, edits);
         let ct = self
             .package
@@ -797,6 +832,7 @@ fn slide_xml(
     original: &Package,
     rels: &RefCell<NewRels>,
     slide_parts: &HashMap<SlideId, String>,
+    charts: HashMap<ShapeId, String>,
 ) -> Result<String, Error> {
     let root = xml::root(text, part)?;
     let children = xml::children(text, &root, part)?;
@@ -884,9 +920,11 @@ fn slide_xml(
         rels,
         part,
         slide_parts,
+        charts,
         next_id: 1,
         used: HashSet::new(),
         before: before_ids,
+        ids: HashMap::new(),
     };
     writer.next_id = writer.before.iter().copied().max().unwrap_or(1).max(1);
     for s in &new.shapes {
@@ -905,10 +943,33 @@ fn slide_xml(
     }
     // Animation steps and build entries of shapes that are gone.
     let gone: HashSet<u32> = writer.before.difference(&writer.used).copied().collect();
-    if !gone.is_empty()
-        && let Some(timing) = children.iter().find(|c| c.local == "timing")
-    {
-        edits.push((timing.range(), prune_timing(timing.text(text), &gone)?));
+    let node = children.iter().find(|c| c.local == "timing");
+    let old_timing = node.map(|n| n.text(text));
+    let mut timing = match old_timing {
+        Some(t) if !gone.is_empty() => prune_timing(t, &gone)?,
+        Some(t) => t.to_string(),
+        None => String::new(),
+    };
+    let ids: HashMap<u32, ShapeId> = writer.ids.iter().map(|(s, t)| (t.id, *s)).collect();
+    let animations: Vec<_> = new
+        .animations
+        .iter()
+        .filter_map(|a| Some((a, *writer.ids.get(&a.shape)?)))
+        .collect();
+    let now = anim::read(&timing, &ids);
+    if !now.iter().eq(animations.iter().map(|a| a.0)) {
+        timing = anim::write(
+            Some(&timing).filter(|t| !t.is_empty()).map(|t| t.as_str()),
+            &animations,
+        )?;
+    }
+    if timing != old_timing.unwrap_or("") {
+        let after = children
+            .iter()
+            .rfind(|c| matches!(c.local.as_str(), "cSld" | "clrMapOvr"))
+            .map_or(c_sld.end, |c| c.end);
+        let after = look::transition_node(text, &children).map_or(after, |n| n.end);
+        edits.push((node.map_or(after..after, |n| n.range()), timing));
     }
     Ok(xml::splice(text, edits))
 }
@@ -921,10 +982,14 @@ struct ShapeWriter<'a> {
     rels: &'a RefCell<NewRels>,
     part: &'a str,
     slide_parts: &'a HashMap<SlideId, String>,
+    /// The relationships of charts that got a new part.
+    charts: HashMap<ShapeId, String>,
     next_id: u32,
     used: HashSet<u32>,
     /// The ids in the slide as it was.
     before: HashSet<u32>,
+    /// The shapes written, as animations name them.
+    ids: HashMap<ShapeId, anim::Target>,
 }
 
 impl ShapeWriter<'_> {
@@ -951,6 +1016,8 @@ impl ShapeWriter<'_> {
             .as_deref()
             .map(|o| shapes::read_shape(o, s.id, self.ctx, self.media_of));
         let id = self.claim(s.origin.as_deref().and_then(shapes::file_id));
+        let text = matches!(s.kind, ShapeKind::Auto(_));
+        self.ids.insert(s.id, anim::Target { id, text });
         let mut inside = Vec::new();
         for x in s.group.iter().flat_map(|g| &g.shapes) {
             inside.push(self.write(x)?);
@@ -976,6 +1043,9 @@ impl ShapeWriter<'_> {
         let mut markup = shapes::write_shape(old.as_ref(), s, &inside, &mut out)?;
         if shapes::file_id(&markup).is_some_and(|x| x != id) {
             markup = shapes::set_file_id(&markup, id)?;
+        }
+        if let Some(id) = self.charts.get(&s.id) {
+            markup = charts::set_id(&markup, id)?;
         }
         if s.group.is_none() && s.is_opaque() {
             self.used.extend(shapes::all_file_ids(&markup));

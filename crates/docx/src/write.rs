@@ -1,15 +1,22 @@
 //! Writes `word/document.xml`, headers and footers from the model, copying
 //! every unchanged block from the original text.
 
+mod control;
+mod drawing;
+
 use std::cell::Cell as Counter;
 use std::collections::{HashMap, HashSet};
+use std::ops::Range;
 
 use ed_model::doc::*;
 use ed_opc::{Package, Relationship, resolve_target};
 
 use crate::headers::{Refs, references};
 use crate::props::{self, Edit, W};
-use crate::read::{field_format_run, id_of, read_grid, read_page, read_tcpr};
+use crate::read::{
+    BORDER_SIDES, OrigBlock, Wrapper, border_line_name, border_pages_name, field_format_run, id_of,
+    read_grid, read_page, read_tcpr, section_start_name,
+};
 use crate::xml;
 use crate::{DocxFile, Error, REL_BASE, REL_NS, Source};
 
@@ -59,10 +66,6 @@ const SECT_ORDER: &[&str] = &[
     "sectPrChange",
 ];
 
-const DRAWING_NS: &str = "http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing";
-const A_NS: &str = "http://schemas.openxmlformats.org/drawingml/2006/main";
-const PIC_NS: &str = "http://schemas.openxmlformats.org/drawingml/2006/picture";
-
 /// What the writers of all parts of one save share.
 #[derive(Default)]
 pub(crate) struct Shared {
@@ -70,6 +73,8 @@ pub(crate) struct Shared {
     pub next_id: Counter<u64>,
     /// Comments that were read and are not there any more.
     pub gone: HashSet<u32>,
+    /// The ids in the file of bookmarks that were made here.
+    pub bookmarks: std::cell::RefCell<HashMap<u32, u64>>,
 }
 
 impl Shared {
@@ -83,6 +88,11 @@ impl Shared {
         };
         self.next_id.set(id + 1);
         id
+    }
+
+    fn bookmark_id(&self, file: &DocxFile, id: u32) -> u64 {
+        let mut ids = self.bookmarks.borrow_mut();
+        *ids.entry(id).or_insert_with(|| self.next_id(file))
     }
 }
 
@@ -154,6 +164,7 @@ impl<'a> Writer<'a> {
     fn page_changed(&self) -> bool {
         let was = PageSetup {
             even_and_odd: self.doc.page.even_and_odd,
+            background: self.doc.page.background,
             ..self.file.page
         };
         self.doc.page != was
@@ -173,7 +184,7 @@ impl<'a> Writer<'a> {
             }
             None => out.push_str(open),
         }
-        let trailing = &without_gone(self.shared, &self.w, &x[self.source.trailing.clone()]);
+        let trailing = self.source.trailing.clone();
         let blocks = self.doc.children(self.story).unwrap_or_default();
         self.anchors = self.kept_anchors();
         self.container(self.story, blocks, trailing, &mut out)?;
@@ -330,7 +341,10 @@ impl<'a> Writer<'a> {
         let w = &self.w;
         let was = match base {
             Some(b) => read_page(b, w, "sectPr")?,
-            None => PageSetup::a4(),
+            None => PageSetup {
+                columns: Columns::default(),
+                ..PageSetup::a4()
+            },
         };
         let set = |v: i32| Some(v.to_string());
         let mut size = Vec::new();
@@ -369,6 +383,44 @@ impl<'a> Writer<'a> {
             };
             edits.push(("titlePg", edit));
         }
+        if p.start != was.start {
+            let name = section_start_name(p.start);
+            let attr = (w.q("val"), Some(name.to_string()));
+            edits.push(("type", Edit::Attrs(vec![attr], false)));
+        }
+        if p.line_numbers != was.line_numbers {
+            let edit = match &p.line_numbers {
+                None => Edit::Remove,
+                Some(n) => {
+                    let set = |name: &str, v: Option<String>| (w.q(name), v);
+                    let restart = match n.restart {
+                        LineRestart::Page => None,
+                        LineRestart::Section => Some("newSection".into()),
+                        LineRestart::Never => Some("continuous".into()),
+                    };
+                    // Word counts the first number from 0 here.
+                    let start = (n.start > 1).then(|| (n.start - 1).to_string());
+                    let attrs = vec![
+                        set("countBy", Some(n.every.to_string())),
+                        set("start", start),
+                        set("distance", n.distance.map(|d| d.to_string())),
+                        set("restart", restart),
+                    ];
+                    Edit::Attrs(attrs, false)
+                }
+            };
+            edits.push(("lnNumType", edit));
+        }
+        if p.first_number != was.first_number {
+            let start = p.first_number.map(|n| n.to_string());
+            edits.push(("pgNumType", Edit::Attrs(vec![(w.q("start"), start)], true)));
+        }
+        if p.borders != was.borders {
+            edits.push(("pgBorders", borders(base, &p.borders, &was.borders, w)?));
+        }
+        if p.columns != was.columns {
+            edits.push(("cols", Edit::Element(columns(&p.columns, w))));
+        }
         props::patch(base, &w.q("sectPr"), w, SECT_ORDER, edits, "sectPr")
     }
 
@@ -381,52 +433,62 @@ impl<'a> Writer<'a> {
         &mut self,
         c: Container,
         ids: &[BlockId],
-        trailing: &str,
+        trailing: Range<usize>,
         out: &mut String,
     ) -> Result<(), Error> {
         let x = self.x();
         let (shared, w) = (self.shared, self.w.clone());
         let origins = &self.source.origins;
         let present: HashSet<BlockId> = ids.iter().copied().collect();
-        let cut = !origins.wrappers.is_empty()
-            && c == self.story
-            && origins.containers.get(&c).is_some_and(|orig| {
-                let kept = ids.iter().filter(|id| origins.blocks.contains_key(id));
-                !kept.eq(orig.iter())
-            });
-        let markup = |r: std::ops::Range<usize>| -> String {
+        let orig = origins.containers.get(&c);
+        let orig = orig.map_or(&[][..], Vec::as_slice);
+        let cut = self.lost_wrappers(orig, ids, &present, &trailing);
+        let markup = |r: Range<usize>| -> String {
             let mut s = String::new();
             let mut at = r.start;
-            if cut {
-                let mut tags: Vec<_> = origins
-                    .wrappers
-                    .iter()
-                    .filter(|t| r.start <= t.start && t.end <= r.end)
-                    .collect();
-                tags.sort_by_key(|t| t.start);
-                for t in tags {
-                    s.push_str(&x[at..t.start.max(at)]);
-                    at = t.end.max(at);
-                }
+            let mut tags: Vec<_> = cut
+                .iter()
+                .filter(|t| r.start <= t.start && t.end <= r.end)
+                .collect();
+            tags.sort_by_key(|t| t.start);
+            for t in tags {
+                s.push_str(&x[at..t.start.max(at)]);
+                at = t.end.max(at);
             }
             s.push_str(&x[at..r.end]);
             without_gone(shared, &w, &s)
         };
         let mut before: HashMap<BlockId, String> = HashMap::new();
         let mut at_end = String::new();
-        if let Some(orig) = origins.containers.get(&c) {
-            for (k, id) in orig.iter().enumerate() {
-                if self.doc.story(*id) == Some(self.story) {
-                    continue;
-                }
-                let lead = &markup(origins.blocks[id].leading.clone());
-                if lead.trim().is_empty() {
-                    continue;
-                }
-                match orig[k + 1..].iter().find(|s| present.contains(s)) {
-                    Some(s) => before.entry(*s).or_default().push_str(lead),
-                    None => at_end.push_str(lead),
-                }
+        let mut marks: Option<(HashSet<&str>, HashSet<Anchor>)> = None;
+        for (k, id) in orig.iter().enumerate() {
+            if self.doc.story(*id) == Some(self.story) {
+                continue;
+            }
+            let o = &origins.blocks[id];
+            let mut lead = markup(o.leading.clone());
+            if o.lifted {
+                // Its markers may have gone on into another paragraph.
+                let marks = marks.get_or_insert_with(|| self.markers());
+                let nodes = xml::elements(&lead, 0..lead.len(), "markers")?;
+                // A new comment can have the number of one that is gone.
+                let there = nodes.iter().filter(|n| {
+                    let anchor = id_of(&lead, n).and_then(|id| match n.local.as_str() {
+                        "commentRangeStart" => Some(Anchor::CommentStart(CommentId(id))),
+                        "commentRangeEnd" => Some(Anchor::CommentEnd(CommentId(id))),
+                        _ => None,
+                    });
+                    marks.0.contains(n.text(&lead)) || anchor.is_some_and(|a| marks.1.contains(&a))
+                });
+                let there = there.map(|n| (n.range(), String::new())).collect();
+                lead = xml::splice(&lead, there);
+            }
+            if lead.trim().is_empty() {
+                continue;
+            }
+            match orig[k + 1..].iter().find(|s| present.contains(s)) {
+                Some(s) => before.entry(*s).or_default().push_str(&lead),
+                None => at_end.push_str(&lead),
             }
         }
         for id in ids {
@@ -434,21 +496,75 @@ impl<'a> Writer<'a> {
                 out.push_str(extra);
             }
             let o = origins.blocks.get(id);
-            if let Some(o) = o {
+            let same = o.is_some() && self.unchanged(*id);
+            if let Some(o) = o.filter(|o| same || !o.lifted) {
                 out.push_str(&markup(o.leading.clone()));
             }
             match o {
-                Some(o) if self.unchanged(*id) => out.push_str(&x[o.range.clone()]),
+                Some(o) if same => out.push_str(&x[o.range.clone()]),
                 _ => self.block(*id, out)?,
             }
         }
         out.push_str(&at_end);
-        if cut {
-            out.push_str(&markup(self.source.trailing.clone()));
-        } else {
-            out.push_str(trailing);
-        }
+        out.push_str(&markup(trailing.clone()));
         Ok(())
+    }
+
+    /// The markup of every marker in the text of this story, and the
+    /// anchors in it.
+    fn markers(&self) -> (HashSet<&'a str>, HashSet<Anchor>) {
+        let doc: &'a Doc = self.doc;
+        let blocks = doc.blocks_within(self.story).into_iter();
+        let objects = blocks.filter_map(|b| doc.paragraph(b));
+        let objects = objects.flat_map(|p| &p.text.objects);
+        let raw = objects.filter_map(|o| match o {
+            Inline::Opaque(o) if o.is_marker() => Some(&*o.raw),
+            _ => None,
+        });
+        let raw = raw.collect();
+        let blocks = doc.blocks_within(self.story).into_iter();
+        let objects = blocks.filter_map(|b| doc.paragraph(b));
+        let anchors = objects.flat_map(|p| p.text.objects.iter().filter_map(Inline::anchor));
+        (raw, anchors.collect())
+    }
+
+    /// The tags of content controls that were read through and cannot stay:
+    /// nothing is left in them, or blocks have moved, so that the tags might
+    /// not match any more.
+    fn lost_wrappers(
+        &self,
+        orig: &[BlockId],
+        ids: &[BlockId],
+        present: &HashSet<BlockId>,
+        trailing: &Range<usize>,
+    ) -> Vec<Range<usize>> {
+        let origins = &self.source.origins;
+        if origins.wrappers.is_empty() || ids == orig {
+            return Vec::new();
+        }
+        let kept = ids.iter().filter(|b| origins.blocks.contains_key(b));
+        let was = orig.iter().filter(|b| present.contains(b));
+        let elsewhere = |b: &&BlockId| !present.contains(b) && self.doc.block(**b).is_some();
+        if !kept.eq(was) || orig.iter().any(|b| elsewhere(&b)) {
+            return origins.wrappers.concat();
+        }
+        // Where the markup that holds a tag goes: in front of this block.
+        let place = |t: &Range<usize>| {
+            let holds = |r: &Range<usize>| r.start <= t.start && t.end <= r.end;
+            if holds(trailing) {
+                return Some(ids.len());
+            }
+            let first = orig
+                .iter()
+                .position(|b| holds(&origins.blocks[b].leading))?;
+            let next = orig[first..].iter().find(|b| present.contains(b));
+            Some(next.map_or(ids.len(), |n| {
+                ids.iter().position(|b| b == n).unwrap_or(ids.len())
+            }))
+        };
+        let empty = |w: &&Wrapper| place(&w[0]) == place(&w[1]);
+        let lost = origins.wrappers.iter().filter(empty);
+        lost.flatten().cloned().collect()
     }
 
     fn block(&mut self, id: BlockId, out: &mut String) -> Result<(), Error> {
@@ -478,11 +594,17 @@ impl<'a> Writer<'a> {
         }
         let mut extra = o.map_or(Vec::new(), |o| o.extra.clone());
         let section = Section::EndedBy(id);
-        if self.doc.parent(id) == Some(Container::Body)
-            && let Some(page) = self.doc.section_page(section)
-        {
-            let sect = self.section(section, o.and_then(|o| o.section()), page)?;
+        if self.doc.parent(id) == Some(Container::Body) {
             extra.retain(|(k, _)| k != "sectPr");
+        }
+        if self.doc.parent(id) == Some(Container::Body)
+            && let Some(end) = self.doc.section_break(id)
+        {
+            let base = match end.origin.as_deref() {
+                Some(b) if !self.file.holds_break(self.doc, id) => Some(without_refs(b, &w)?),
+                b => b.map(str::to_string),
+            };
+            let sect = self.section(section, base.as_deref(), &end.page)?;
             extra.push(("sectPr".into(), sect));
         }
         if let Some(mark) = &p.format.mark {
@@ -535,6 +657,13 @@ impl<'a> Writer<'a> {
         Ok(s)
     }
 
+    /// An empty element that marks what it is in as changed.
+    fn revision_mark(&self, name: &str, r: &Revision) -> Result<Edit, Error> {
+        let tag = self.revision_tag(name, r)?;
+        let tag = format!("{}/>", tag.trim_end_matches('>'));
+        Ok(Edit::Element(tag))
+    }
+
     /// A tracked change of formatting around the old properties.
     fn change(&self, name: &str, r: &Revision, old: &str, empty: &str) -> Result<String, Error> {
         let w = &self.w;
@@ -573,9 +702,7 @@ impl<'a> Writer<'a> {
         ] {
             if let Some(r) = r {
                 let name = names[usize::from(r.moved)];
-                let tag = self.revision_tag(name, r)?;
-                let tag = format!("{}/>", tag.trim_end_matches('>'));
-                edits.push((name, Edit::Element(tag)));
+                edits.push((name, self.revision_mark(name, r)?));
             }
         }
         let rpr = self.rpr(f)?;
@@ -635,7 +762,10 @@ impl<'a> Writer<'a> {
                             let markup = self.object(o, f)?;
                             out.push_str(&self.deleted_names(markup, struck(f)));
                         }
-                        Some(Inline::Image(i)) => self.image(i, f, out)?,
+                        Some(Inline::Image(i)) => out.push_str(&self.image(i, f)?),
+                        Some(Inline::Shape(s)) => out.push_str(&self.shape(s, f)?),
+                        Some(Inline::Control(c)) => out.push_str(&self.control(c, f)?),
+                        Some(Inline::Watermark(m)) => out.push_str(&self.watermark(m, f)?),
                         None => {}
                     }
                     object += 1;
@@ -670,6 +800,24 @@ impl<'a> Writer<'a> {
             };
             return self.run_around(&format!("<{}/>", self.w.q(name)), f);
         }
+        if !o.raw.starts_with('<') {
+            if o.kind == FIELD_END {
+                return self.run_around(&self.field_mark("end"), f);
+            }
+            if o.kind == BOOKMARK {
+                return self.bookmark(&o.raw);
+            }
+            if let Some(code) = o.field_code() {
+                let i = self.w.q("instrText");
+                let code = xml::escape_text(&code);
+                let code = format!("<{i} xml:space=\"preserve\"> {code} </{i}>");
+                let mut out = String::new();
+                for part in [self.field_mark("begin"), code, self.field_mark("separate")] {
+                    out.push_str(&self.run_around(&part, f)?);
+                }
+                return Ok(out);
+            }
+        }
         let mut raw = self.kept(&o.raw)?;
         let run =
             raw.starts_with(&format!("<{}", self.w.q("r"))) && xml::tag_name(&raw) == self.w.q("r");
@@ -677,6 +825,30 @@ impl<'a> Writer<'a> {
             raw = self.settled(&raw);
         }
         Ok(raw)
+    }
+
+    fn field_mark(&self, kind: &str) -> String {
+        let w = &self.w;
+        format!("<{} {}=\"{kind}\"/>", w.q("fldChar"), w.q("fldCharType"))
+    }
+
+    /// A marker of a bookmark that was made here, from its short form.
+    fn bookmark(&self, raw: &str) -> Result<String, Error> {
+        let w = &self.w;
+        let tag = format!("<{raw}/>");
+        let attrs = xml::tag_attrs(&tag, "bookmark")?;
+        let id = xml::get(&attrs, "id").and_then(|i| i.parse().ok());
+        let id = self.shared.bookmark_id(self.file, id.unwrap_or(0));
+        let id = format!("{}=\"{id}\"", w.q("id"));
+        Ok(match xml::get(&attrs, "name") {
+            Some(name) => format!(
+                "<{} {id} {}=\"{}\"/>",
+                w.q("bookmarkStart"),
+                w.q("name"),
+                xml::escape_attr(name)
+            ),
+            None => format!("<{} {id}/>", w.q("bookmarkEnd")),
+        })
     }
 
     /// A run around `inner`.
@@ -782,8 +954,7 @@ impl<'a> Writer<'a> {
                 PageField::PageCount => "NUMPAGES",
             };
             let shown = if o.text.is_empty() { "1" } else { &o.text };
-            let mark =
-                |kind: &str| format!("<{} {}=\"{kind}\"/>", w.q("fldChar"), w.q("fldCharType"));
+            let mark = |kind: &str| self.field_mark(kind);
             let (i, t) = (w.q("instrText"), w.q("t"));
             let run = props::run_tag(f, w);
             let parts = [
@@ -926,6 +1097,13 @@ impl<'a> Writer<'a> {
                 TAB => format!("<{}/>", w.q("tab")),
                 LINE_BREAK => format!("<{}/>", w.q("br")),
                 PAGE_BREAK => format!("<{} {}=\"page\"/>", w.q("br"), w.q("type")),
+                COLUMN_BREAK => format!("<{} {}=\"column\"/>", w.q("br"), w.q("type")),
+                WRAP_BREAK => format!(
+                    "<{} {}=\"textWrapping\" {}=\"all\"/>",
+                    w.q("br"),
+                    w.q("type"),
+                    w.q("clear")
+                ),
                 '\u{2011}' => format!("<{}/>", w.q("noBreakHyphen")),
                 '\u{AD}' => format!("<{}/>", w.q("softHyphen")),
                 c => {
@@ -993,151 +1171,44 @@ impl<'a> Writer<'a> {
         self.add_rel("hyperlink", url, true)
     }
 
-    /// The part an image relationship id points at.
-    fn rel_part(&self, id: &str) -> Option<String> {
-        let r = self.rels.iter().find(|r| r.id == id && !r.external)?;
-        resolve_target(Some(&self.source.part), &r.target).ok()
-    }
-
-    /// The relationship id for a picture, adding the part when needed.
-    fn media_rel(&mut self, key: &str) -> Result<String, Error> {
-        if let Some(id) = self.media_rels.get(key) {
-            return Ok(id.clone());
-        }
-        let media = self
-            .doc
-            .media
-            .get(key)
-            .ok_or(Error::Missing("picture bytes"))?;
-        let part = if self.package.part(key) == Some(&media.bytes[..]) {
-            key.to_string()
-        } else {
-            let ext = extension(&media.content_type);
-            let dir = self.source.part.rsplit_once('/').map_or("", |(d, _)| d);
-            let name = (1..)
-                .map(|n| format!("{dir}/media/image{n}.{ext}"))
-                .find(|n| self.package.part(n).is_none())
-                .expect("an unused name exists");
-            self.package
-                .set_part(&name, &media.content_type, media.bytes.to_vec())?;
-            name
-        };
-        let existing = self.rels.iter().find(|r| {
-            !r.external
-                && r.rel_type.ends_with("/image")
-                && resolve_target(Some(&self.source.part), &r.target)
-                    .ok()
-                    .as_deref()
-                    == Some(part.as_str())
-        });
-        let id = match existing {
-            Some(r) => r.id.clone(),
-            None => {
-                let dir = self.source.part.rsplit_once('/').map_or("", |(d, _)| d);
-                let target = part
-                    .strip_prefix(dir)
-                    .and_then(|t| t.strip_prefix('/'))
-                    .map_or(part.clone(), str::to_string);
-                self.add_rel("image", &target, false)?
+    /// The tracked change `name` with the properties `props` from the
+    /// origin before it.
+    fn table_change(&self, name: &str, props: &str, c: &TableChange) -> Result<Edit, Error> {
+        let old = match &c.origin {
+            Some(o) => {
+                let root = xml::root(o, props)?;
+                let kids = xml::children(o, &root, props)?;
+                let old = kids.iter().find(|k| k.is(self.w.p(), props));
+                old.map_or("", |k| k.text(o))
             }
+            None => "",
         };
-        self.media_rels.insert(key.to_string(), id.clone());
-        Ok(id)
+        let change = self.change(name, &c.revision, old, props)?;
+        Ok(Edit::Element(change))
     }
 
-    fn image(&mut self, i: &Image, f: &CharFormat, out: &mut String) -> Result<(), Error> {
-        if let Some(origin) = &i.origin
-            && let Some(kept) = self.kept_image(origin, i)?
-        {
-            out.push_str(&kept);
-            return Ok(());
+    /// Edits the properties `props` in what stands before the content of a
+    /// table or row. They go after the element `after` when new.
+    fn patch_head(
+        &self,
+        head: &str,
+        props: &str,
+        after: &str,
+        order: &[&str],
+        edits: Vec<(&str, Edit)>,
+    ) -> Result<String, Error> {
+        if edits.is_empty() {
+            return Ok(head.to_string());
         }
-        let id = self.media_rel(&i.media)?;
-        let n = self.next_drawing;
-        self.next_drawing += 1;
         let w = &self.w;
-        let (r, decl) = self.r_attr();
-        let descr = xml::escape_attr(&i.description);
-        let (cx, cy) = (i.width, i.height);
-        out.push_str(&props::run_tag(f, w));
-        out.push_str(&self.rpr(f)?);
-        out.push_str(&format!(
-            "<{d}><wp:inline distT=\"0\" distB=\"0\" distL=\"0\" distR=\"0\" xmlns:wp=\"{DRAWING_NS}\">\
-<wp:extent cx=\"{cx}\" cy=\"{cy}\"/><wp:docPr id=\"{n}\" name=\"Picture {n}\" descr=\"{descr}\"/>\
-<wp:cNvGraphicFramePr><a:graphicFrameLocks xmlns:a=\"{A_NS}\" noChangeAspect=\"1\"/></wp:cNvGraphicFramePr>\
-<a:graphic xmlns:a=\"{A_NS}\"><a:graphicData uri=\"{PIC_NS}\"><pic:pic xmlns:pic=\"{PIC_NS}\">\
-<pic:nvPicPr><pic:cNvPr id=\"0\" name=\"Picture {n}\" descr=\"{descr}\"/><pic:cNvPicPr/></pic:nvPicPr>\
-<pic:blipFill><a:blip{decl} {r}:embed=\"{id}\"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill>\
-<pic:spPr><a:xfrm><a:off x=\"0\" y=\"0\"/><a:ext cx=\"{cx}\" cy=\"{cy}\"/></a:xfrm>\
-<a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic>\
-</wp:inline></{d}></{run}>",
-            d = w.q("drawing"),
-            run = w.q("r"),
-        ));
-        Ok(())
-    }
-
-    /// The original markup of a picture, with its size and description
-    /// updated, if it still shows the same bytes in this file.
-    fn kept_image(&self, origin: &str, i: &Image) -> Result<Option<String>, Error> {
-        let Ok(tree) = xml::Tree::parse(origin, 0..origin.len(), "picture") else {
-            return Ok(None);
-        };
-        let Some(&root) = tree.top.first() else {
-            return Ok(None);
-        };
-        let Some(blip) = tree.find(root, "blip") else {
-            return Ok(None);
-        };
-        let Some(embed) = xml::attr(origin, &tree.nodes[blip], "embed") else {
-            return Ok(None);
-        };
-        let Some(part) = self.rel_part(&embed) else {
-            return Ok(None);
-        };
-        let same = self
-            .doc
-            .media
-            .get(&i.media)
-            .is_some_and(|m| part == i.media && self.package.part(&part) == Some(&m.bytes[..]));
-        if !same {
-            return Ok(None);
-        }
-        let mut edits = Vec::new();
-        let size = [
-            ("cx".to_string(), Some(i.width.to_string())),
-            ("cy".to_string(), Some(i.height.to_string())),
-        ];
-        let mut extents = Vec::new();
-        if let Some(e) = tree.find(root, "extent") {
-            extents.push(e);
-        }
-        if let Some(xfrm) = tree.find(root, "xfrm")
-            && let Some(e) = tree.nodes[xfrm]
-                .children
-                .iter()
-                .find(|c| tree.nodes[**c].local == "ext")
-        {
-            extents.push(*e);
-        }
-        for e in extents {
-            let n = &tree.nodes[e];
-            let tag = n.tag(origin);
-            let new = xml::set_attrs(tag, &size, "picture")?;
-            if new != tag {
-                edits.push((n.start..n.tag_end, new));
-            }
-        }
-        if let Some(d) = tree.find(root, "docPr") {
-            let n = &tree.nodes[d];
-            if xml::attr(origin, n, "descr").unwrap_or_default() != i.description {
-                let value = (!i.description.is_empty()).then(|| i.description.clone());
-                let new =
-                    xml::set_attrs(n.tag(origin), &[("descr".to_string(), value)], "picture")?;
-                edits.push((n.start..n.tag_end, new));
-            }
-        }
-        Ok(Some(xml::splice(origin, edits)))
+        let kids = xml::elements(head, 0..head.len(), props)?;
+        let old = kids.iter().find(|k| k.is(w.p(), props));
+        let base = old.map(|k| k.text(head));
+        let new = props::patch(base, &w.q(props), w, order, edits, props)?;
+        let at = kids.iter().find(|k| k.is(w.p(), after));
+        let at = at.map_or(0, |k| k.end);
+        let range = old.map_or(at..at, |k| k.range());
+        Ok(xml::splice(head, vec![(range, new)]))
     }
 
     fn table(&mut self, t: &Table, out: &mut String) -> Result<(), Error> {
@@ -1168,6 +1239,20 @@ impl<'a> Writer<'a> {
                             xml::splice(&inner, vec![(at..at, new)])
                         }
                     };
+                }
+                if let Some(c) = t.change() {
+                    let edit = self.table_change("tblPrChange", "tblPr", c)?;
+                    let edits = vec![("tblPrChange", edit)];
+                    inner = self.patch_head(&inner, "tblPr", "", &["tblPrChange"], edits)?;
+                    if let Some(grid) = &c.grid {
+                        let name = w.q("tblGridChange");
+                        let id = self.shared.next_id(self.file);
+                        let old = grid_xml(grid);
+                        let old = format!("<{name} {}=\"{id}\">{old}</{name}>", w.q("id"));
+                        let edits = vec![("tblGridChange", Edit::Element(old))];
+                        let order = ["tblGridChange"];
+                        inner = self.patch_head(&inner, "tblGrid", "tblPr", &order, edits)?;
+                    }
                 }
                 out.push_str(&xml::open_tag(root.tag(o)));
                 out.push_str(&inner);
@@ -1202,14 +1287,27 @@ impl<'a> Writer<'a> {
             }
         }
         for row in &t.rows {
-            match &row.origin {
+            let mut edits = Vec::new();
+            if let Some(r) = row.inserted() {
+                edits.push(("ins", self.revision_mark("ins", r)?));
+            }
+            if let Some(r) = row.deleted() {
+                edits.push(("del", self.revision_mark("del", r)?));
+            }
+            if let Some(c) = row.change() {
+                let edit = self.table_change("trPrChange", "trPr", c)?;
+                edits.push(("trPrChange", edit));
+            }
+            let (open, head) = match &row.origin {
                 Some(o) => {
                     let root = xml::root(o, "row")?;
-                    out.push_str(&xml::open_tag(root.tag(o)));
-                    out.push_str(&o[root.inner()]);
+                    (xml::open_tag(root.tag(o)), &o[root.inner()])
                 }
-                None => out.push_str(&format!("<{}>", w.q("tr"))),
-            }
+                None => (format!("<{}>", w.q("tr")), ""),
+            };
+            out.push_str(&open);
+            let order = ["ins", "del", "trPrChange"];
+            out.push_str(&self.patch_head(head, "trPr", "tblPrEx", &order, edits)?);
             let mut column = 0usize;
             for cell in &row.cells {
                 let width: Twips = t.grid.iter().skip(column).take(cell.span as usize).sum();
@@ -1277,6 +1375,18 @@ impl<'a> Writer<'a> {
                 },
             ));
         }
+        if let Some(t) = &cell.tracked {
+            if let Some(r) = &t.inserted {
+                edits.push(("cellIns", self.revision_mark("cellIns", r)?));
+            }
+            if let Some(r) = &t.deleted {
+                edits.push(("cellDel", self.revision_mark("cellDel", r)?));
+            }
+            if let Some(c) = cell.change(TableLevel::Cell) {
+                let edit = self.table_change("tcPrChange", "tcPr", c)?;
+                edits.push(("tcPrChange", edit));
+            }
+        }
         out.push_str(&open);
         if tcpr_base.is_some() || !edits.is_empty() {
             let tcpr = props::patch(
@@ -1294,8 +1404,8 @@ impl<'a> Writer<'a> {
             .origins
             .cell_trailing
             .get(&cell.id)
-            .map_or("", |r| &self.x()[r.clone()]);
-        let trailing = &without_gone(self.shared, &w, trailing);
+            .cloned()
+            .unwrap_or(0..0);
         self.container(Container::Cell(cell.id), &cell.blocks, trailing, out)?;
         self.end_with_paragraph(&cell.blocks, out);
         out.push_str(&format!("</{}>", w.q("tc")));
@@ -1318,12 +1428,21 @@ fn without_gone(shared: &Shared, w: &W, markup: &str) -> String {
 }
 
 /// Whether a block and everything in it is as it was read from `source`.
-fn unchanged(source: &Source, doc: &Doc, id: BlockId) -> bool {
+pub(crate) fn unchanged(source: &Source, doc: &Doc, id: BlockId) -> bool {
     let Some(o) = source.origins.blocks.get(&id) else {
         return false;
     };
     match (doc.block(id), &o.snapshot) {
-        (Some(Block::Paragraph(a)), Block::Paragraph(b)) => a == b || same_but_info(a, b),
+        (Some(Block::Paragraph(a)), Block::Paragraph(b)) => {
+            (a == b || same_but_info(a, b))
+                && same_break(source, o, doc, id)
+                && a.text.objects.iter().all(|o| match o {
+                    Inline::Shape(Shape { text: Some(b), .. }) => {
+                        unchanged_story(source, doc, Container::Box(*b))
+                    }
+                    _ => true,
+                })
+        }
         (Some(Block::Opaque(a)), Block::Opaque(b)) => a == b,
         (Some(Block::Table(a)), Block::Table(b)) => {
             a == b
@@ -1335,6 +1454,56 @@ fn unchanged(source: &Source, doc: &Doc, id: BlockId) -> bool {
         }
         _ => false,
     }
+}
+
+/// Whether a paragraph of the body ends the section it ended in the file.
+fn same_break(source: &Source, o: &OrigBlock, doc: &Doc, id: BlockId) -> bool {
+    if doc.parent(id) != Some(Container::Body) {
+        return true;
+    }
+    match (o.section(), doc.section_break(id)) {
+        (None, None) => true,
+        (Some(was), Some(now)) => {
+            now.origin.as_deref() == Some(was)
+                && read_page(was, &source.w, "sectPr").unwrap_or_default() == now.page
+        }
+        _ => false,
+    }
+}
+
+/// A `w:cols` element.
+fn columns(c: &Columns, w: &W) -> String {
+    let mut s = format!("<{}", w.q("cols"));
+    if c.count > 1 || c.own().is_some() {
+        s.push_str(&format!(" {}=\"{}\"", w.q("num"), c.count));
+    }
+    if c.separator {
+        s.push_str(&format!(" {}=\"1\"", w.q("sep")));
+    }
+    s.push_str(&format!(" {}=\"{}\"", w.q("space"), c.gap));
+    let Some(own) = c.own() else {
+        return s + "/>";
+    };
+    s.push_str(&format!(" {}=\"0\">", w.q("equalWidth")));
+    for (i, c) in own.iter().enumerate() {
+        s.push_str(&format!("<{} {}=\"{}\"", w.q("col"), w.q("w"), c.width));
+        if i + 1 < own.len() {
+            s.push_str(&format!(" {}=\"{}\"", w.q("space"), c.gap));
+        }
+        s.push_str("/>");
+    }
+    s + &format!("</{}>", w.q("cols"))
+}
+
+/// A `w:sectPr` without its header and footer references.
+fn without_refs(sect: &str, w: &W) -> Result<String, Error> {
+    let root = xml::root(sect, "sectPr")?;
+    let kids = xml::children(sect, &root, "sectPr")?;
+    let cut = kids
+        .iter()
+        .filter(|k| k.is(w.p(), "headerReference") || k.is(w.p(), "footerReference"))
+        .map(|k| (k.range(), String::new()));
+    Ok(xml::splice(sect, cut.collect()))
 }
 
 /// Whether only the comment's author, date or state differs, which is not
@@ -1365,15 +1534,79 @@ fn max_annotation_id(xml: &str) -> u64 {
     ids.filter(|id| *id < 1 << 30).max().unwrap_or(0)
 }
 
-/// Whether `raw` was read from this part as an opaque block or object.
+/// The borders of a page; sides that did not change keep their markup.
+fn borders(base: Option<&str>, now: &PageBorders, was: &PageBorders, w: &W) -> Result<Edit, Error> {
+    if now.is_empty() {
+        return Ok(Edit::Remove);
+    }
+    let part = "sectPr";
+    let name = w.q("pgBorders");
+    let mut old = format!("<{name}/>");
+    if let Some(b) = base {
+        let root = xml::root(b, part)?;
+        let kids = xml::children(b, &root, part)?;
+        if let Some(n) = kids.iter().find(|n| n.is(w.p(), "pgBorders")) {
+            old = n.text(b).to_string();
+        }
+    }
+    let mut edits = Vec::new();
+    for (i, side) in BORDER_SIDES.into_iter().enumerate() {
+        let now = now.sides()[i];
+        if now == was.sides()[i] {
+            continue;
+        }
+        let edit = now.map_or(Edit::Remove, |b| {
+            let color = b.color.map_or("auto".to_string(), |c| format!("{c:06X}"));
+            let shadow = match b.shadow {
+                true => format!(" {}=\"1\"", w.q("shadow")),
+                false => String::new(),
+            };
+            Edit::Element(format!(
+                "<{} {}=\"{}\" {}=\"{}\" {}=\"{}\" {}=\"{color}\"{shadow}/>",
+                w.q(side),
+                w.q("val"),
+                border_line_name(b.line),
+                w.q("sz"),
+                b.width,
+                w.q("space"),
+                b.space,
+                w.q("color"),
+            ))
+        });
+        edits.push((side, edit));
+    }
+    let new = props::patch(Some(&old), &name, w, &BORDER_SIDES, edits, part)?;
+    let mut attrs = Vec::new();
+    if now.pages != was.pages {
+        let pages = border_pages_name(now.pages).to_string();
+        attrs.push((w.q("display"), Some(pages)));
+    }
+    if now.from_edge != was.from_edge {
+        let from = if now.from_edge { "page" } else { "text" };
+        attrs.push((w.q("offsetFrom"), Some(from.to_string())));
+    }
+    let root = xml::root(&new, part)?;
+    let tag = xml::set_attrs(root.tag(&new), &attrs, part)?;
+    Ok(Edit::Element(xml::splice(
+        &new,
+        vec![(root.start..root.tag_end, tag)],
+    )))
+}
+
+/// Whether `raw` was read from this part as an object or opaque block.
 fn holds_markup(source: &Source, raw: &str) -> bool {
     source.origins.blocks.values().any(|o| match &o.snapshot {
         Block::Opaque(o) => &*o.raw == raw,
-        Block::Paragraph(p) => p
-            .text
-            .objects
-            .iter()
-            .any(|i| matches!(i, Inline::Opaque(o) if &*o.raw == raw)),
+        Block::Paragraph(p) => p.text.objects.iter().any(|i| {
+            let from = match i {
+                Inline::Opaque(o) => Some(&o.raw),
+                Inline::Image(i) => i.origin.as_ref(),
+                Inline::Shape(s) => s.origin.as_ref(),
+                Inline::Control(c) => c.origin.as_ref(),
+                Inline::Watermark(m) => m.origin.as_ref(),
+            };
+            from.is_some_and(|f| **f == *raw)
+        }),
         Block::Table(_) => false,
     })
 }
@@ -1393,20 +1626,6 @@ pub(crate) fn max_drawing_id(xml: &str) -> u64 {
         }
     }
     max
-}
-
-fn extension(content_type: &str) -> &str {
-    match content_type {
-        "image/png" => "png",
-        "image/jpeg" => "jpeg",
-        "image/gif" => "gif",
-        "image/bmp" => "bmp",
-        "image/tiff" => "tiff",
-        "image/svg+xml" => "svg",
-        "image/x-emf" => "emf",
-        "image/x-wmf" => "wmf",
-        _ => "bin",
-    }
 }
 
 /// Whether text is written as deleted text. Text that was moved away is not:

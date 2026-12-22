@@ -477,10 +477,79 @@ fn bad_word_arguments_are_explained() {
     );
     has(
         "format_text",
-        json!({"blocks": [b], "color": "red"}),
+        json!({"blocks": [b], "color": "reddish"}),
         "#RRGGBB",
     );
     has("set_cells", json!({}), "no tool named");
+}
+
+#[test]
+fn many_changes_in_one_call() {
+    let (_, ids) = document();
+    let [bills, pay, hello, _, _, tea, end] = ids[..] else {
+        panic!()
+    };
+    let (doc, labels) = accept_word(&[
+        (
+            "replace_text",
+            json!({"changes": [
+                {"block": pay.0, "find": "Pay", "text": "Send"},
+                {"block": tea.0, "text": "कफी"},
+                {"block": pay.0, "find": "please", "text": "today"},
+            ]}),
+        ),
+        (
+            "set_paragraph_style",
+            json!({"changes": [
+                {"blocks": [hello.0, end.0], "style": "Heading2"},
+                {"blocks": [bills.0], "align": "center"},
+            ]}),
+        ),
+        (
+            "format_text",
+            json!({"changes": [
+                {"blocks": [end.0], "bold": true},
+                {"blocks": [hello.0], "find": "नेपाल", "italic": true},
+            ]}),
+        ),
+    ]);
+    assert_eq!(labels.len(), 6);
+    assert_eq!(labels[0], "Change text in “Pay now please”");
+    let mut expected = RichText::plain("Send ", CharFormat::default());
+    expected.push_str("now", bold());
+    expected.push_str(" today", CharFormat::default());
+    assert_eq!(doc.paragraph(pay).unwrap().text, expected);
+    assert_eq!(doc.paragraph(tea).unwrap().text.text, "कफी");
+    for id in [hello, end] {
+        assert_eq!(doc.paragraph(id).unwrap().format, styled("H2"));
+    }
+    let bills = &doc.paragraph(bills).unwrap().format;
+    assert_eq!(
+        (bills.style.as_deref(), bills.align.clone()),
+        (Some("H1"), Some(Align::Center))
+    );
+}
+
+#[test]
+fn a_change_that_cannot_be_made_does_not_stop_the_others() {
+    let (doc, ids) = document();
+    let mut list = Suggestions::new();
+    let mut tools = WordTools::new(doc, &mut list, "AI");
+    let args = json!({"changes": [
+        {"block": ids[1].0, "find": "zebra", "text": "x"},
+        {"block": ids[6].0, "text": "Finish"},
+        {"block": 999, "text": "x"},
+    ]});
+    let done = tools.call("replace_text", &args.to_string()).unwrap();
+    assert_eq!(done["suggestions"].as_array().unwrap().len(), 1);
+    assert_eq!(done["suggestions"][0]["reads_now"], "Finish");
+    let failed = done["not_done"].as_array().unwrap();
+    assert!(
+        failed[0].as_str().unwrap().starts_with("Change 1: "),
+        "{done}"
+    );
+    assert!(failed[1].as_str().unwrap().contains("no block with id 999"));
+    assert_eq!(tools.proposals().len(), 1);
 }
 
 // ---------------------------------------------------------------------------
@@ -648,6 +717,49 @@ fn slides_are_added_changed_and_deleted_as_suggestions() {
 }
 
 #[test]
+fn a_deck_in_one_call_is_one_suggestion() {
+    let (mut pres, slides, layout) = deck();
+    let before = pres.clone();
+    let mut list = Suggestions::new();
+    let mut tools = SlideTools::new(pres.clone(), &mut list, "AI");
+    let args = json!({"after": slides[0].0, "slides": [
+        {"layout": "title and content", "title": "Tea", "content": [["Green", "Black"]], "notes": "Pour some.\nWait."},
+        // Points without a list around them, and the usual layout.
+        {"title": "कफी", "content": ["Filter", {"text": "Hot", "level": 1}]},
+        {"layout": layout.to_string(), "title": "Milk"},
+    ]});
+    let done = tools.call("add_slide", &args.to_string()).unwrap();
+    assert_eq!(done["proposed"], "Add 3 slides, 2 to 4");
+    assert_eq!(done["slides"][2]["number"], 4);
+    assert_eq!(tools.proposals().len(), 1);
+    let expected = tools.scratch().clone();
+    let mut history = History::new();
+    list.accept_all(&mut pres, &mut history).unwrap();
+    assert_eq!(pres, expected);
+    assert_eq!(titles(&pres), ["Plan", "Tea", "कफी", "Milk", "अन्त्य"]);
+    let ids = pres.slide_ids();
+    let slide = |i: usize| pres.slide(ids[i]).unwrap();
+    assert_eq!(slide(1).notes.as_deref(), Some("Pour some.\nWait."));
+    let body = |i: usize| slide(i).shapes[1].text().unwrap().to_plain();
+    assert_eq!(
+        (body(1).as_str(), body(2).as_str()),
+        ("Green\nBlack", "Filter\nHot")
+    );
+    history.undo(&mut pres).unwrap();
+    assert_eq!(pres, before);
+
+    // One bad slide stops all: the others are numbered after it.
+    let mut tools = SlideTools::new(pres.clone(), &mut list, "AI");
+    let args = json!({"slides": [{"title": "Tea"}, {"layout": "Nope"}]});
+    let e = tools.call("add_slide", &args.to_string()).unwrap_err();
+    assert!(
+        e.contains("Slide 2 of the list") && e.contains("Title and Content"),
+        "{e}"
+    );
+    assert_eq!(tools.scratch(), &pres);
+}
+
+#[test]
 fn slide_words_keep_their_formatting() {
     let (mut pres, slides, _) = deck();
     let body = shape_of(&pres, slides[0], 1);
@@ -703,7 +815,7 @@ fn bad_slide_arguments_are_explained() {
     has(
         "add_slide",
         json!({"layout": layout, "content": [["a"], ["b"]]}),
-        "fewer places",
+        "has 1 places for text",
     );
     has(
         "set_text",
@@ -741,10 +853,14 @@ fn bad_slide_arguments_are_explained() {
 // ---------------------------------------------------------------------------
 // Anything at all
 
-const WORD_NAMES: [&str; 8] = ed_ai_tools::word::WORD_TOOL_NAMES;
-const SLIDE_NAMES: [&str; 7] = ed_ai_tools::slides::SLIDE_TOOL_NAMES;
+const WORD_NAMES: [&str; 14] = ed_ai_tools::word::WORD_TOOL_NAMES;
+const SLIDE_NAMES: [&str; 13] = ed_ai_tools::slides::SLIDE_TOOL_NAMES;
 
-const KEYS: [&str; 22] = [
+const KEYS: [&str; 26] = [
+    "changes",
+    "slides",
+    "notes",
+    "italic",
     "block",
     "blocks",
     "text",
@@ -801,7 +917,15 @@ fn value() -> impl Strategy<Value = Value> {
     })
 }
 
+/// Fields side by side, or in the list a tool takes.
 fn arguments() -> impl Strategy<Value = Value> {
+    let list = |name: &'static str| {
+        prop::collection::vec(one_change(), 1..4).prop_map(move |all| json!({ name: all }))
+    };
+    prop_oneof![2 => one_change(), 1 => list("changes"), 1 => list("slides")]
+}
+
+fn one_change() -> impl Strategy<Value = Value> {
     prop::collection::vec((prop::sample::select(KEYS.to_vec()), value()), 0..5).prop_map(|kv| {
         Value::Object(
             kv.into_iter()

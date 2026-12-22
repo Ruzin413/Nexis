@@ -10,7 +10,7 @@ use std::ops::Range;
 
 use ed_editor::Motion;
 use ed_editor::rich::text::is_devanagari;
-use ed_model::doc::{Align, CharFormat, CharProp, Color, FontRef, RichText, Underline};
+use ed_model::doc::{Align, CharFormat, CharProp, Color, FontRef, Inline, RichText, Underline};
 use ed_model::slide_ops::SlideOp;
 use ed_model::slides::{
     Bullet, SlideError, SlidePara, SlideParaFormat, SlideParaProp, TextBody, TextLoc, TextPos,
@@ -20,6 +20,7 @@ use ed_render::{Affine, Color as DrawColor, Item, Point, Rect, Scale};
 use ed_text::Shaper;
 
 use crate::editor::{SlideEditor, View};
+use crate::headers::one_object;
 use crate::text::TextBox;
 
 /// Undo merge keys: consecutive edits with one key join one step.
@@ -100,7 +101,7 @@ impl<S: Shaper> SlideEditor<S> {
         self.deck.view.text.map(|(a, h)| order(a, h))
     }
 
-    fn para_text(&self, loc: TextLoc, para: usize) -> &str {
+    pub(crate) fn para_text(&self, loc: TextLoc, para: usize) -> &str {
         self.deck
             .pres
             .paragraph(loc, para)
@@ -238,6 +239,13 @@ impl<S: Shaper> SlideEditor<S> {
             return;
         }
         let tb = self.text_box(head.loc);
+        if !extend
+            && head.loc.cell.is_some()
+            && self.at_edge(tb.as_ref(), head, m)
+            && self.leave_cell(m)
+        {
+            return;
+        }
         let to = self.motion_target(tb.as_ref(), head, m);
         if !matches!(m, Motion::Up | Motion::Down) {
             self.goal_x = None;
@@ -245,6 +253,44 @@ impl<S: Shaper> SlideEditor<S> {
         let anchor = if extend { anchor } else { to };
         self.set_text_selection(anchor, to);
         self.history.end_merge();
+    }
+
+    /// Whether an arrow key has nowhere left to go in this text.
+    fn at_edge(&self, tb: Option<&TextBox>, at: TextPos, m: Motion) -> bool {
+        let last = at.para + 1 == self.para_count(at.loc);
+        let line = |tb: &TextBox| {
+            let l = &tb.paras.get(at.para)?.layout;
+            Some((l.line_index(at.offset, false), l.lines.len()))
+        };
+        match m {
+            Motion::Left => at.para == 0 && at.offset == 0,
+            Motion::Right => last && at.offset == self.para_text(at.loc, at.para).len(),
+            Motion::Up => at.para == 0 && tb.and_then(line).is_some_and(|(k, _)| k == 0),
+            Motion::Down => last && tb.and_then(line).is_some_and(|(k, n)| k + 1 >= n),
+            _ => false,
+        }
+    }
+
+    /// An arrow key at the edge of a cell goes on into the next one.
+    fn leave_cell(&mut self, m: Motion) -> bool {
+        let (down, right) = match m {
+            Motion::Up => (-1, 0),
+            Motion::Down => (1, 0),
+            Motion::Left => (0, -1),
+            Motion::Right => (0, 1),
+            _ => return false,
+        };
+        let Some(loc) = self.neighbour_cell(down, right) else {
+            return false;
+        };
+        let at = if down < 0 || right < 0 {
+            let last = self.para_count(loc) - 1;
+            loc.at(last, self.para_text(loc, last).len())
+        } else {
+            loc.at(0, 0)
+        };
+        self.edit_text_at(at);
+        true
     }
 
     fn motion_target(&mut self, tb: Option<&TextBox>, at: TextPos, m: Motion) -> TextPos {
@@ -358,7 +404,16 @@ impl<S: Shaper> SlideEditor<S> {
             None => CharFormat::default(),
         };
         f.origin = None;
-        f.link = None;
+        // Typing inside a link stays in it; typing after it does not.
+        let next = self
+            .deck
+            .pres
+            .paragraph(at.loc, at.para)
+            .filter(|p| at.offset > 0 && at.offset < p.text.len())
+            .and_then(|p| p.text.format_at(at.offset));
+        if next.is_none_or(|n| n.link != f.link) {
+            f.link = None;
+        }
         for prop in &self.pending {
             f.apply(prop);
         }
@@ -478,6 +533,23 @@ impl<S: Shaper> SlideEditor<S> {
         let (ops, caret) = self.replace_ops(a, b, &text);
         let merge = (!text.contains('\n')).then_some(TYPING);
         let r = self.apply_text("Typing", merge, ops, caret, caret);
+        self.pending.clear();
+        self.composition = None;
+        r
+    }
+
+    /// Puts an object such as a field over the selection.
+    pub(crate) fn insert_inline(&mut self, label: &str, o: Inline) -> Result<(), SlideError> {
+        let Some((a, b)) = self.ordered_text() else {
+            return Ok(());
+        };
+        self.history.end_merge();
+        let (mut ops, mut caret) = self.replace_ops(a, b, "");
+        let text = one_object(o, self.typing_format(a));
+        let len = text.len();
+        ops.push(SlideOp::InsertText { at: caret, text });
+        caret.offset += len;
+        let r = self.apply_text(label, None, ops, caret, caret);
         self.pending.clear();
         self.composition = None;
         r
@@ -672,6 +744,9 @@ impl<S: Shaper> SlideEditor<S> {
         let Some((a, b)) = self.ordered_text() else {
             return Ok(());
         };
+        if a.loc.cell.is_some() {
+            return self.next_cell(back);
+        }
         if a.para != b.para || (a.offset == 0 && a == b) {
             return self.change_level(if back { -1 } else { 1 });
         }

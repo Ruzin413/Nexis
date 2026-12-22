@@ -385,19 +385,17 @@ fn accepting_a_deletion_keeps_comments_and_tables() {
     let r = doc.comment_ranges();
     assert_eq!((r[0].id, commented(&doc, &r[0])), (c, String::new()));
 
-    // Deleting across a table empties its cells and keeps the marks that
-    // end cells and stand before the table.
+    // Deleting across a table takes the table too.
     let mut doc = sample();
     let order = doc.paragraphs_within(Container::Body);
     let (a, b) = (Pos::new(order[0], 0), Pos::new(*order.last().unwrap(), 1));
     let ops = doc.tracked_delete(a, b, &by("B")).unwrap();
     run(&mut doc, ops);
+    assert!(doc.body().iter().any(|b| doc.table(*b).is_some()));
     let ops = doc.settle_all_changes(true);
     run(&mut doc, ops);
-    let table = doc.body().iter().find_map(|b| doc.table(*b)).unwrap();
-    assert!(table.rows.iter().flat_map(|r| &r.cells).all(|c| {
-        !c.blocks.is_empty() && c.blocks.iter().all(|b| text_of(&doc, *b).is_empty())
-    }));
+    assert!(doc.body().iter().all(|b| doc.table(*b).is_none()));
+    assert_eq!(shown(&doc).concat(), "ast");
 }
 
 #[test]

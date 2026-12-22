@@ -1,15 +1,14 @@
-//! Gradient and picture fills and shadows, built from what the display list
-//! has: plain colours, paths and pictures in a box.
+//! Gradient and picture fills and shadows for the display list.
 //!
-//! A gradient is cut into bands of one colour each. A picture in a shape
-//! that is not a box is cut into thin slabs. A shadow's soft edge is a few
-//! see-through copies of the outline, each a little smaller.
+//! Gradients that follow a rectangle or the shape's own outline are cut into
+//! rings of one colour each. A shadow's soft edge is a few see-through
+//! copies of the outline, each a little smaller.
 
 use ed_model::doc::Media;
 use ed_model::slides::{
     FillDetail, Gradient, GradientShape, PictureFill, Presentation, Shadow, SlideId,
 };
-use ed_render::{Color, Item, PathCmd, Point, Rect};
+use ed_render::{Color, GradientLine, Item, Layer, PathCmd, Point, Rect};
 
 use crate::geom;
 use crate::text::px;
@@ -17,7 +16,7 @@ use crate::text::px;
 /// Straight pieces per curve segment.
 const FLAT: usize = 10;
 const MAX_BANDS: usize = 64;
-/// Bands reach this far into the next one, so no gap shows between them.
+/// Rings reach this far into the next one, so no gap shows between them.
 const OVERLAP: f32 = 0.75;
 const MAX_TILES: f32 = 400.0;
 const SHADOW_LAYERS: usize = 6;
@@ -36,15 +35,13 @@ pub(crate) fn fill(
     detail: &FillDetail,
     path: &[PathCmd],
     boxed: bool,
-    turned: bool,
     frame: Rect,
     out: &mut Vec<Item>,
 ) -> bool {
     match detail {
-        FillDetail::Gradient(g) => gradient(pres, slide, g, path, boxed, frame, out),
+        FillDetail::Gradient(g) => gradient(pres, slide, g, path, frame, out),
         FillDetail::Picture(p) => match pres.media.get(&p.media) {
-            // A turned picture cannot be cut into slabs.
-            Some(m) => picture(p, m, path, boxed || turned, frame, out),
+            Some(m) => picture(p, m, path, boxed, frame, out),
             None => return false,
         },
     }
@@ -106,7 +103,6 @@ fn gradient(
     slide: SlideId,
     g: &Gradient,
     path: &[PathCmd],
-    boxed: bool,
     frame: Rect,
     out: &mut Vec<Item>,
 ) {
@@ -114,39 +110,53 @@ fn gradient(
     if stops.is_empty() || frame.w <= 0.0 || frame.h <= 0.0 {
         return;
     }
-    let solid = stops.iter().all(|s| s.alpha >= 1.0);
-    let overlap = if solid { OVERLAP } else { 0.0 };
     let c = Point::new(frame.x + frame.w / 2.0, frame.y + frame.h / 2.0);
-    if let GradientShape::Linear { angle } = g.shape {
-        let (sin, cos) = (angle as f32 / 60_000.0).to_radians().sin_cos();
-        let length = (frame.w * cos).abs() + (frame.h * sin).abs();
-        let n = band_count(&stops, length);
-        let start = c.x * cos + c.y * sin - length / 2.0;
-        let poly = flatten(path);
-        for i in 0..n {
-            let (t0, t1) = (i as f32 / n as f32, (i + 1) as f32 / n as f32);
-            let color = color_at(&stops, (t0 + t1) / 2.0);
-            // The last band ends at the edge; the others run on a little.
-            let (a, b) = (
-                start + t0 * length,
-                start + (t1 * length + overlap).min(length),
-            );
-            if boxed && (sin.abs() < 1e-4 || cos.abs() < 1e-4) {
-                out.push(Item::Rect {
-                    rect: straight_band(frame, cos, sin, a, b),
-                    color,
-                });
-                continue;
-            }
-            let p = clip(&poly, cos, sin, a);
-            let p = clip(&p, -cos, -sin, -b);
-            push_ring(&p, &[], color, out);
+    let line = match g.shape {
+        GradientShape::Linear { angle } => {
+            let (sin, cos) = (angle as f32 / 60_000.0).to_radians().sin_cos();
+            // As long as the box is in that direction.
+            let half = ((frame.w * cos).abs() + (frame.h * sin).abs()) / 2.0;
+            Some(GradientLine::Linear {
+                from: Point::new(c.x - cos * half, c.y - sin * half),
+                to: Point::new(c.x + cos * half, c.y + sin * half),
+            })
         }
+        // The circle that reaches the corners.
+        GradientShape::Circle => Some(GradientLine::Radial {
+            from: c,
+            from_radius: 0.0,
+            to: c,
+            to_radius: frame.w.hypot(frame.h) / 2.0,
+        }),
+        GradientShape::Rectangle | GradientShape::Outline => None,
+    };
+    if let Some(line) = line {
+        let color = |s: &Stop| {
+            let [r, g, b] = s.rgb.map(|v| v as u32);
+            see_through(r << 16 | g << 8 | b, s.alpha)
+        };
+        out.push(Item::Gradient {
+            cmds: path.to_vec(),
+            gradient: ed_render::Gradient::new(
+                line,
+                stops.iter().map(|s| (s.at, color(s))).collect(),
+            ),
+        });
         return;
     }
+    let solid = stops.iter().all(|s| s.alpha >= 1.0);
+    let overlap = if solid { OVERLAP } else { 0.0 };
     // From the centre out: ring `i` is the shape within region `i + 1` but
     // not within region `i`.
-    let poly = flatten(path);
+    // An outline of several loops, such as a ring, cuts out what is drawn
+    // for its box.
+    let moves = |c: &&PathCmd| matches!(c, PathCmd::MoveTo(_));
+    let clipped = path.iter().filter(moves).count() > 1;
+    let poly = match clipped {
+        true => flatten(&geom::rect(frame)),
+        false => flatten(path),
+    };
+    let mut rings = Vec::new();
     let n = band_count(&stops, frame.w.min(frame.h) / 2.0);
     let region = |t: f32| -> Vec<Point> {
         if t <= 0.0 {
@@ -155,41 +165,29 @@ fn gradient(
         if t >= 1.0 {
             return poly.clone();
         }
-        let around = match g.shape {
-            GradientShape::Outline => {
-                let grow = |q: &Point| Point::new(c.x + (q.x - c.x) * t, c.y + (q.y - c.y) * t);
-                return poly.iter().map(grow).collect();
-            }
-            // The circle that reaches the corners.
-            GradientShape::Circle => {
-                let (w, h) = (
-                    frame.w * t * std::f32::consts::SQRT_2,
-                    frame.h * t * std::f32::consts::SQRT_2,
-                );
-                geom::ellipse(Rect::new(c.x - w / 2.0, c.y - h / 2.0, w, h))
-            }
-            _ => {
-                let (w, h) = (frame.w * t, frame.h * t);
-                geom::rect(Rect::new(c.x - w / 2.0, c.y - h / 2.0, w, h))
-            }
-        };
+        if g.shape == GradientShape::Outline {
+            let grow = |q: &Point| Point::new(c.x + (q.x - c.x) * t, c.y + (q.y - c.y) * t);
+            return poly.iter().map(grow).collect();
+        }
+        let (w, h) = (frame.w * t, frame.h * t);
+        let around = geom::rect(Rect::new(c.x - w / 2.0, c.y - h / 2.0, w, h));
         clip_convex(&poly, &flatten(&around))
     };
     let shrink = overlap / (frame.w.min(frame.h) / 2.0).max(1.0);
     for i in 0..n {
         let (t0, t1) = (i as f32 / n as f32, (i + 1) as f32 / n as f32);
         let color = color_at(&stops, (t0 + t1) / 2.0);
-        push_ring(&region(t1), &region(t0 - shrink), color, out);
+        push_ring(&region(t1), &region(t0 - shrink), color, &mut rings);
     }
-}
-
-/// The part of a box between distances `a` and `b` along an upright axis.
-fn straight_band(f: Rect, cos: f32, sin: f32, a: f32, b: f32) -> Rect {
-    let (lo, hi) = if cos + sin > 0.0 { (a, b) } else { (-b, -a) };
-    if cos.abs() > sin.abs() {
-        Rect::new(lo, f.y, hi - lo, f.h)
+    if clipped {
+        out.push(Item::Layer(Layer {
+            clip: Some(path.to_vec()),
+            alpha: 1.0,
+            blend: Default::default(),
+            items: rings,
+        }));
     } else {
-        Rect::new(f.x, lo, f.w, hi - lo)
+        out.append(&mut rings);
     }
 }
 
@@ -292,93 +290,45 @@ fn picture(
     if frame.w <= 0.0 || frame.h <= 0.0 {
         return;
     }
-    let parts = if boxed { vec![frame] } else { slabs(path) };
-    let mut put = |clip: Rect, image: Rect| {
-        out.push(Item::ClippedImage {
-            clip,
+    let whole = |image: Rect| {
+        if image == frame {
+            return Item::Image {
+                rect: image,
+                media: p.media.clone(),
+            };
+        }
+        Item::ClippedImage {
+            clip: frame,
             image,
             media: p.media.clone(),
-        })
+        }
     };
     let size = crate::shapes::picture_size(&media.bytes).filter(|s| s.0 > 0 && s.1 > 0);
+    let mut items = Vec::new();
     if let (true, Some((w, h))) = (p.tile, size) {
         let (w, h) = (w as f32, h as f32);
         let (nx, ny) = ((frame.w / w).ceil(), (frame.h / h).ceil());
         if nx * ny <= MAX_TILES {
-            for part in &parts {
-                for (i, j) in (0..ny as usize).flat_map(|j| (0..nx as usize).map(move |i| (i, j))) {
-                    let tile = Rect::new(frame.x + i as f32 * w, frame.y + j as f32 * h, w, h);
-                    if let Some(clip) = overlap(tile, *part) {
-                        put(clip, tile);
-                    }
-                }
-            }
-            return;
-        }
-    }
-    let image = cropped(frame, p.crop);
-    for part in parts {
-        put(part, image);
-    }
-}
-
-/// Where the whole picture goes so that what `crop` leaves fills `frame`.
-pub(crate) fn cropped(frame: Rect, crop: ed_model::slides::Crop) -> Rect {
-    let part = |v: i32| v as f32 / 100_000.0;
-    let (l, t) = (part(crop.left), part(crop.top));
-    let w = frame.w / (1.0 - l - part(crop.right)).max(0.001);
-    let h = frame.h / (1.0 - t - part(crop.bottom)).max(0.001);
-    Rect::new(frame.x - l * w, frame.y - t * h, w, h)
-}
-
-fn overlap(a: Rect, b: Rect) -> Option<Rect> {
-    let (x, y) = (a.x.max(b.x), a.y.max(b.y));
-    let (r, bt) = ((a.x + a.w).min(b.x + b.w), (a.y + a.h).min(b.y + b.h));
-    (r > x && bt > y).then(|| Rect::new(x, y, r - x, bt - y))
-}
-
-/// A shape as boxes: thin where its sides slope, one where they are
-/// straight.
-fn slabs(path: &[PathCmd]) -> Vec<Rect> {
-    let poly = flatten(path);
-    let (top, bottom) = poly
-        .iter()
-        .fold((f32::MAX, f32::MIN), |(a, b), p| (a.min(p.y), b.max(p.y)));
-    if poly.len() < 3 || bottom <= top {
-        return Vec::new();
-    }
-    let n = ((bottom - top) as usize).clamp(8, 200);
-    let step = (bottom - top) / n as f32;
-    let mut out: Vec<Rect> = Vec::new();
-    // Boxes the slab above ended with.
-    let mut above = 0..0;
-    for i in 0..n {
-        let y = top + (i as f32 + 0.5) * step;
-        let mut xs: Vec<f32> = Vec::new();
-        for (k, a) in poly.iter().enumerate() {
-            let b = &poly[(k + 1) % poly.len()];
-            if (a.y <= y) != (b.y <= y) {
-                xs.push(a.x + (b.x - a.x) * (y - a.y) / (b.y - a.y));
+            for (i, j) in (0..ny as usize).flat_map(|j| (0..nx as usize).map(move |i| (i, j))) {
+                let (x, y) = (frame.x + i as f32 * w, frame.y + j as f32 * h);
+                items.push(whole(Rect::new(x, y, w, h)));
             }
         }
-        xs.sort_by(f32::total_cmp);
-        let spans: Vec<(f32, f32)> = xs.chunks_exact(2).map(|p| (p[0], p[1])).collect();
-        let same = spans.len() == above.len()
-            && spans
-                .iter()
-                .zip(&out[above.clone()])
-                .all(|(s, r)| (s.0 - r.x).abs() < 0.01 && (s.1 - r.x - r.w).abs() < 0.01);
-        if same {
-            for r in &mut out[above.clone()] {
-                r.h += step;
-            }
-            continue;
-        }
-        above = out.len()..out.len() + spans.len();
-        let t = top + i as f32 * step;
-        out.extend(spans.into_iter().map(|(a, b)| Rect::new(a, t, b - a, step)));
     }
-    out
+    if items.is_empty() {
+        items.push(whole(geom::cropped(frame, p.crop)));
+    }
+    let alpha = p.alpha as f32 / 100_000.0;
+    if boxed && alpha >= 1.0 {
+        out.append(&mut items);
+        return;
+    }
+    out.push(Item::Layer(Layer {
+        clip: (!boxed).then(|| path.to_vec()),
+        alpha: alpha.clamp(0.0, 1.0),
+        blend: Default::default(),
+        items,
+    }));
 }
 
 /// Where a shadow falls from its shape, slide pixels.
@@ -451,64 +401,6 @@ pub(crate) fn cast_lines(s: &Shadow, rgb: u32, items: &[Item]) -> Vec<Item> {
     out
 }
 
-/// An outline in dashes, as pieces to stroke; the whole outline when the
-/// pattern is solid or unknown.
-pub(crate) fn dashes(path: &[PathCmd], name: &str, width: f32) -> Vec<PathCmd> {
-    // In line widths, as the file format defines the presets.
-    let pattern: &[f32] = match name {
-        "dot" | "sysDot" => &[1.0, if name == "dot" { 3.0 } else { 1.0 }],
-        "dash" => &[4.0, 3.0],
-        "sysDash" => &[3.0, 1.0],
-        "lgDash" => &[8.0, 3.0],
-        "dashDot" => &[4.0, 3.0, 1.0, 3.0],
-        "sysDashDot" => &[3.0, 1.0, 1.0, 1.0],
-        "lgDashDot" => &[8.0, 3.0, 1.0, 3.0],
-        "sysDashDotDot" => &[3.0, 1.0, 1.0, 1.0, 1.0, 1.0],
-        "lgDashDotDot" => &[8.0, 3.0, 1.0, 3.0, 1.0, 3.0],
-        _ => return path.to_vec(),
-    };
-    let mut points = flatten(path);
-    if matches!(path.last(), Some(PathCmd::Close)) && !points.is_empty() {
-        points.push(points[0]);
-    }
-    let total: f32 = points
-        .windows(2)
-        .map(|w| (w[1].x - w[0].x).hypot(w[1].y - w[0].y))
-        .sum();
-    let unit = width.max(0.75);
-    // A very long thin outline stays solid rather than thousands of pieces.
-    if total / (pattern.iter().sum::<f32>() * unit) > 2_000.0 {
-        return path.to_vec();
-    }
-    let mut out = Vec::new();
-    let (mut k, mut left, mut on) = (0, pattern[0] * unit, true);
-    if let Some(p) = points.first() {
-        out.push(PathCmd::MoveTo(*p));
-    }
-    for w in points.windows(2) {
-        let (a, b) = (w[0], w[1]);
-        let len = (b.x - a.x).hypot(b.y - a.y);
-        let at = |s: f32| Point::new(a.x + (b.x - a.x) * s / len, a.y + (b.y - a.y) * s / len);
-        let mut done = 0.0;
-        while len - done > left {
-            done += left;
-            out.push(if on {
-                PathCmd::LineTo(at(done))
-            } else {
-                PathCmd::MoveTo(at(done))
-            });
-            on = !on;
-            k = (k + 1) % pattern.len();
-            left = pattern[k] * unit;
-        }
-        left -= len - done;
-        if on && len > done {
-            out.push(PathCmd::LineTo(b));
-        }
-    }
-    out
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -539,18 +431,15 @@ mod tests {
     }
 
     #[test]
-    fn an_ellipse_flattens_and_slices_to_its_area() {
+    fn an_ellipse_flattens_to_its_area() {
         // pi / 4 * 100 * 60 = 4712.4.
         let e = geom::ellipse(Rect::new(10.0, 10.0, 100.0, 60.0));
         assert!((area(&flatten(&e)) - 4712.4).abs() < 30.0);
-        let cut: f32 = slabs(&e).iter().map(|r| r.w * r.h).sum();
-        assert!((cut - 4712.4).abs() < 40.0, "{cut}");
-        // Straight sides need one box.
-        assert_eq!(slabs(&geom::rect(Rect::new(0.0, 0.0, 50.0, 90.0))).len(), 1);
     }
 
     #[test]
     fn dashes_leave_gaps_of_the_named_size() {
+        use crate::form::dashes;
         // A 100 px line, 2 px wide: dash 8, gap 6. Pieces start at 0, 14,
         // ... 98, eight of them.
         let line = [PathCmd::MoveTo(p(0.0, 0.0)), PathCmd::LineTo(p(100.0, 0.0))];

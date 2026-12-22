@@ -17,8 +17,41 @@ pub enum Error {
     )]
     OutOfCredit,
 
+    /// The key has its own spending limit, and that is used up; the account
+    /// may still have credit.
+    #[error(
+        "This API key has reached its own spending limit (402). Raise the key's limit with the service, or use another key."
+    )]
+    KeyLimit,
+
+    /// The credit left pays only for an answer of this many tokens.
+    #[error(
+        "The credit left is not enough for this request (402): it pays for {affordable} tokens of answer. {} and try again.",
+        if *.key_limit { "Raise the API key's spending limit" } else { "Add credit with the service" }
+    )]
+    LowCredit { affordable: u64, key_limit: bool },
+
     #[error("{}", rate_limited_message(*.retry_after))]
     RateLimited { retry_after: Option<u64> },
+
+    /// A day's requests are used up. `resets_at` is in Unix milliseconds;
+    /// `unlock` is the credit to add for more free requests a day, and how
+    /// many, when the service says.
+    #[error(
+        "Today's {}requests are used up (429). Try again tomorrow, or use another model or service.",
+        if *.free { "free " } else { "" }
+    )]
+    DailyLimit {
+        free: bool,
+        resets_at: Option<u64>,
+        unlock: Option<(u64, u64)>,
+    },
+
+    /// Nobody runs the model under the asked privacy rules.
+    #[error(
+        "Every service that runs this model may keep or learn from what you send (404), which is not allowed in Settings. Allow it there, or choose another model."
+    )]
+    DataPolicy,
 
     #[error(
         "The chosen model or service is unavailable right now ({status}). Try again, or choose a different model in Settings."
@@ -120,25 +153,66 @@ pub(crate) fn redact(message: &str, key: &str) -> String {
     short
 }
 
-pub(crate) fn map_status(
-    status: u16,
-    retry_after: Option<u64>,
-    server_message: &str,
-    key: &str,
-) -> Error {
-    let message = redact(server_message, key);
+/// What a service said when it refused a request.
+#[derive(Default)]
+pub(crate) struct Refusal<'a> {
+    pub status: u16,
+    pub message: &'a str,
+    /// Seconds.
+    pub retry_after: Option<u64>,
+    /// Unix milliseconds.
+    pub resets_at: Option<u64>,
+    /// OpenRouter's name for the limit that was reached.
+    pub limit_source: &'a str,
+}
+
+pub(crate) fn map_status(refusal: &Refusal, now_ms: u64, key: &str) -> Error {
+    let status = refusal.status;
+    let message = redact(refusal.message, key);
     match status {
         400 | 413 | 422 => Error::BadRequest { status, message },
         401 => Error::BadKey,
-        402 => Error::OutOfCredit,
+        402 => {
+            let key_limit = refusal.limit_source.contains("key_limit");
+            match number_after(&message, "can only afford ") {
+                Some(affordable) if affordable > 0 => Error::LowCredit {
+                    affordable,
+                    key_limit,
+                },
+                _ if key_limit => Error::KeyLimit,
+                _ => Error::OutOfCredit,
+            }
+        }
         403 => Error::Forbidden { message },
+        404 if message.to_lowercase().contains("data policy") => Error::DataPolicy,
         404 => Error::NotFound { message },
         408 | 504 => Error::Timeout,
-        429 => Error::RateLimited { retry_after },
+        429 if refusal.limit_source.contains("daily") || message.contains("per-day") => {
+            Error::DailyLimit {
+                free: message.contains("free") || refusal.limit_source.contains("free"),
+                resets_at: refusal.resets_at,
+                unlock: number_after(&message, "Add ")
+                    .zip(number_after(&message, "credits to unlock ")),
+            }
+        }
+        429 => Error::RateLimited {
+            retry_after: refusal.retry_after.or_else(|| {
+                refusal
+                    .resets_at
+                    .map(|at| at.saturating_sub(now_ms).div_ceil(1000))
+            }),
+        },
         502 | 503 | 529 => Error::ModelUnavailable { status },
         other => Error::Server {
             status: other,
             message,
         },
     }
+}
+
+/// The whole number right after `words`.
+fn number_after(message: &str, words: &str) -> Option<u64> {
+    let rest = &message[message.find(words)? + words.len()..];
+    let digits = rest.len() - rest.trim_start_matches(|c: char| c.is_ascii_digit()).len();
+    rest[..digits].parse().ok()
 }

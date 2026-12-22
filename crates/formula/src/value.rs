@@ -156,6 +156,20 @@ impl Area {
             && (self.first_col..=self.last_col).contains(&addr.col)
     }
 
+    /// True if the areas share a cell.
+    pub fn intersects(&self, other: &Area) -> bool {
+        self.sheet == other.sheet
+            && self.first_row <= other.last_row
+            && other.first_row <= self.last_row
+            && self.first_col <= other.last_col
+            && other.first_col <= self.last_col
+    }
+
+    /// How many cells the area has.
+    pub fn count(&self) -> u64 {
+        u64::from(self.rows()) * u64::from(self.cols())
+    }
+
     /// The smallest area holding both, on the sheet of the first.
     pub(crate) fn hull(&self, other: &Area) -> Area {
         Area {

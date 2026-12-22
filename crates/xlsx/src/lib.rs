@@ -11,28 +11,44 @@
 //! sheet operations that the user applies, or let [`XlsxFile::save`] match
 //! by name.
 
+mod arrays;
+mod drawings;
+mod formulas;
+mod links;
+mod notes;
+mod page_setup;
 mod parts;
+mod pivots;
 mod refs;
+mod rules;
 mod sheet;
 mod strings;
 mod styles;
+mod tables;
 mod workbook;
 mod xml;
 
 #[cfg(test)]
 mod tests;
 
-use std::collections::HashSet;
+use std::collections::BTreeMap;
 
-use ed_model::sheet::{Sheet, Style, Workbook};
+use ed_model::sheet::{CellRange, Sheet, Style, Workbook};
 use ed_model::sheet_ops::{SheetError, SheetOp};
 use ed_opc::{Package, Relationship, resolve_target};
 use thiserror::Error;
 
+use crate::arrays::Dynamic;
+use crate::formulas::Formulas;
+use crate::links::Links;
+use crate::pivots::{FileCache, FilePivot};
 use crate::strings::{SharedStrings, StringWriter};
 use crate::styles::{Palette, StyleWriter, Styles};
+use crate::tables::FileTable;
 
-const REL_BASE: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/";
+pub(crate) const REL_BASE: &str =
+    "http://schemas.openxmlformats.org/officeDocument/2006/relationships/";
+pub(crate) const MAIN_NS: &str = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
 const MAIN_CT: &str = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml";
 const SHEET_CT: &str = "application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml";
 const STYLES_CT: &str = "application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml";
@@ -73,6 +89,7 @@ impl SheetOrigins {
                 let s = v.remove(*from);
                 v.insert((*to).min(v.len()), s);
             }
+            SheetOp::Batch(ops) => ops.iter().for_each(|op| self.track(op)),
             _ => {}
         }
     }
@@ -85,6 +102,9 @@ struct OriginalSheet {
     /// The worksheet part; `None` for a chart sheet or other kind, which
     /// the model shows as an empty sheet and is never rewritten.
     part: Option<String>,
+    filter: Option<CellRange>,
+    tables: Vec<FileTable>,
+    pivots: Vec<FilePivot>,
 }
 
 /// The file a workbook was read from, kept for saving.
@@ -99,6 +119,8 @@ pub struct XlsxFile {
     styles_part: Option<String>,
     baseline_styles: Vec<Style>,
     date1904: bool,
+    names: Vec<workbook::FileName>,
+    pivot_caches: Vec<FileCache>,
 }
 
 /// Reads a workbook.
@@ -154,6 +176,10 @@ pub fn open(bytes: &[u8]) -> Result<(Workbook, XlsxFile), Error> {
 
     let mut sheets = Vec::new();
     let mut model_sheets = Vec::new();
+    let mut sheet_tables = Vec::new();
+    let mut sheet_pivots = Vec::new();
+    let mut pivot_caches = Vec::new();
+    let format = |id| styles.format_code(id);
     for s in &info.sheets {
         let rel = rels
             .iter()
@@ -164,7 +190,7 @@ pub fn open(bytes: &[u8]) -> Result<(Workbook, XlsxFile), Error> {
         } else {
             None
         };
-        let sheet = match &part {
+        let mut sheet = match &part {
             Some(name) => {
                 let bytes = package.part(name).ok_or(Error::Missing("worksheet part"))?;
                 let ctx = sheet::Context {
@@ -172,6 +198,8 @@ pub fn open(bytes: &[u8]) -> Result<(Workbook, XlsxFile), Error> {
                     xf_count: styles.xf_count(),
                     date1904: info.date1904,
                     part: name,
+                    looks: &styles.looks,
+                    palette: &styles.palette,
                 };
                 sheet::read(xml::utf8(bytes, name)?, &ctx, s.name.clone())?
             }
@@ -180,18 +208,42 @@ pub fn open(bytes: &[u8]) -> Result<(Workbook, XlsxFile), Error> {
                 ..Sheet::default()
             },
         };
+        if let Some(name) = &part {
+            sheet.comments = notes::read(&package, name)?;
+            sheet.drawings = drawings::read(&package, name)?;
+            (sheet.screen.background, sheet.page.header.pictures) =
+                page_setup::read_pictures(&package, name)?;
+        }
+        let list = part.as_deref().map(|name| tables::read(&package, name));
+        sheet_tables.push(list.transpose()?.unwrap_or_default());
+        let list = part
+            .as_deref()
+            .map(|name| pivots::read(&package, name, &mut pivot_caches, &format, info.date1904));
+        sheet_pivots.push(list.transpose()?.unwrap_or_default());
+        let filter = sheet.filter.as_ref().map(|f| f.range);
         model_sheets.push(sheet);
         sheets.push(OriginalSheet {
+            filter,
+            tables: Vec::new(),
+            pivots: Vec::new(),
             name: s.name.clone(),
             rel_id: s.rel_id.clone(),
             part,
         });
     }
-    let workbook = Workbook {
+    let mut workbook = Workbook {
         sheets: model_sheets,
         styles: baseline_styles.clone(),
         date1904: info.date1904,
+        names: workbook::model_names(&info.names, info.sheets.len()),
+        theme: styles.palette.model_theme(),
     };
+    tables::place(&mut workbook, &mut sheet_tables);
+    pivots::place(&mut workbook, &mut sheet_pivots, &mut pivot_caches);
+    let parts = sheet_tables.into_iter().zip(sheet_pivots);
+    for (sheet, (tables, pivots)) in sheets.iter_mut().zip(parts) {
+        (sheet.tables, sheet.pivots) = (tables, pivots);
+    }
     workbook.check_limits()?;
     let file = XlsxFile {
         package,
@@ -203,6 +255,8 @@ pub fn open(bytes: &[u8]) -> Result<(Workbook, XlsxFile), Error> {
         styles_part,
         baseline_styles,
         date1904: info.date1904,
+        names: info.names,
+        pivot_caches,
     };
     Ok((workbook, file))
 }
@@ -248,6 +302,8 @@ impl XlsxFile {
             styles,
             styles_part: Some("/xl/styles.xml".into()),
             date1904: false,
+            names: Vec::new(),
+            pivot_caches: Vec::new(),
         })
     }
 
@@ -327,20 +383,45 @@ impl XlsxFile {
         let mut package = self.package.clone();
         let mut styles = StyleWriter::new(&self.styles, &self.baseline_styles, &workbook.styles)?;
         let mut strings = StringWriter::new(&self.strings);
+        let mut links = Links::default();
+        let formulas = Formulas::new(workbook);
+        let metadata = links::linked(&package, &self.workbook_part, "/sheetMetadata")?.map(|m| m.1);
+        let mut dynamic = {
+            let bytes = metadata.as_deref().and_then(|m| package.part(m));
+            Dynamic::new(bytes.map(|b| xml::utf8(b, "metadata.xml")).transpose()?)?
+        };
         let mut cells_changed = false;
         let wb_part = self.workbook_part.clone();
         let wb_dir = wb_part.rsplit_once('/').map_or("", |(d, _)| d).to_string();
         let mut entries = Vec::new();
+        let mut with_pivots: Vec<pivots::SheetPivots<'_>> = Vec::new();
         let mut next_sheet = 1;
 
         for (i, model) in workbook.sheets.iter().enumerate() {
             let original = origins[i];
             if let Some(o) = original {
                 if let Some(part) = &self.sheets[o].part {
+                    links.elements.clear();
+                    notes::write(&mut package, part, &model.comments, o + 1, &mut links)?;
+                    drawings::write(&mut package, part, &model.drawings, &mut links)?;
+                    page_setup::write_pictures(&mut package, part, model, &mut links)?;
+                    with_pivots.push((part.clone(), &self.sheets[o].pivots, &model.pivots));
+                    let old = &self.sheets[o].tables;
+                    let spelled = formulas.sheet(i);
+                    tables::write(&mut package, part, old, model, spelled, &mut links)?;
                     let bytes = package.part(part).ok_or(Error::Missing("worksheet part"))?;
                     let text = xml::utf8(bytes, part)?;
                     let ctx = self.context(part);
-                    if let Some(p) = sheet::patch(text, &ctx, model, &mut styles, &mut strings)? {
+                    if let Some(p) = sheet::patch(
+                        text,
+                        &ctx,
+                        model,
+                        &links,
+                        formulas.sheet(i),
+                        &mut styles,
+                        &mut strings,
+                        &mut dynamic,
+                    )? {
                         cells_changed |= p.values_changed;
                         replace(&mut package, part, SHEET_CT, p.text)?;
                     }
@@ -352,15 +433,6 @@ impl XlsxFile {
                 });
                 continue;
             }
-            let ctx = self.context("new sheet");
-            let text = match sheet::patch(sheet::TEMPLATE, &ctx, model, &mut styles, &mut strings)?
-            {
-                Some(p) => {
-                    cells_changed |= model.cells.values().any(|c| c.formula.is_some());
-                    p.text
-                }
-                None => sheet::TEMPLATE.to_string(),
-            };
             let name = loop {
                 let name = format!("{wb_dir}/worksheets/sheet{next_sheet}.xml");
                 next_sheet += 1;
@@ -368,7 +440,30 @@ impl XlsxFile {
                     break name;
                 }
             };
-            package.set_part(&name, SHEET_CT, text)?;
+            package.set_part(&name, SHEET_CT, sheet::TEMPLATE)?;
+            let block = self.sheets.len() + i + 1;
+            links.elements.clear();
+            notes::write(&mut package, &name, &model.comments, block, &mut links)?;
+            drawings::write(&mut package, &name, &model.drawings, &mut links)?;
+            page_setup::write_pictures(&mut package, &name, model, &mut links)?;
+            let spelled = formulas.sheet(i);
+            tables::write(&mut package, &name, &[], model, spelled, &mut links)?;
+            with_pivots.push((name.clone(), &[], &model.pivots));
+            let ctx = self.context(&name);
+            let template = sheet::TEMPLATE;
+            if let Some(p) = sheet::patch(
+                template,
+                &ctx,
+                model,
+                &links,
+                formulas.sheet(i),
+                &mut styles,
+                &mut strings,
+                &mut dynamic,
+            )? {
+                cells_changed |= model.cells.values().any(|c| c.formula.is_some());
+                replace(&mut package, &name, SHEET_CT, p.text)?;
+            }
             let id = package.unused_relationship_id(Some(&wb_part))?;
             package.add_relationship(
                 Some(&wb_part),
@@ -386,6 +481,28 @@ impl XlsxFile {
             });
         }
 
+        pivots::write(
+            &mut package,
+            &wb_part,
+            &self.pivot_caches,
+            &with_pivots,
+            &mut |code| styles.format_id(code),
+            workbook.date1904,
+        )?;
+        if let Some(text) = dynamic.text.filter(|_| dynamic.used) {
+            match &metadata {
+                Some(part) if package.part(part).is_some() => {
+                    replace(&mut package, part, arrays::CT, text)?
+                }
+                _ => self.add_part(
+                    &mut package,
+                    "metadata.xml",
+                    arrays::CT,
+                    "sheetMetadata",
+                    text,
+                )?,
+            }
+        }
         if let Some(text) = styles.finish()? {
             match &self.styles_part {
                 Some(part) if package.part(part).is_some() => {
@@ -423,10 +540,21 @@ impl XlsxFile {
             .iter()
             .any(|e| e.original.is_some_and(|o| self.sheets[o].name != e.name));
         let structure = !in_order || renamed;
-        let recalc = cells_changed || !removed.is_empty() || renamed;
+        let names_changed = workbook.names != workbook::model_names(&self.names, self.sheets.len());
+        let recalc = cells_changed || !removed.is_empty() || renamed || names_changed;
+        let filters: BTreeMap<usize, Option<CellRange>> = workbook
+            .sheets
+            .iter()
+            .enumerate()
+            .filter_map(|(i, s)| {
+                let new = s.filter.as_ref().map(|f| f.range);
+                let old = origins[i].and_then(|o| self.sheets[o].filter);
+                (new != old).then_some((i, new))
+            })
+            .collect();
         let date_changed = workbook.date1904 != self.date1904;
 
-        if structure || recalc || date_changed {
+        if structure || recalc || date_changed || !filters.is_empty() {
             let text = xml::utf8(
                 package
                     .part(&wb_part)
@@ -440,19 +568,28 @@ impl XlsxFile {
                 structure,
                 recalc,
                 date1904: date_changed.then_some(workbook.date1904),
+                names: &workbook.names,
+                formulas: &formulas,
+                file_names: &self.names,
+                filters,
             };
-            let new = workbook::patch(text, &changes)?;
-            replace(&mut package, &wb_part, MAIN_CT, new)?;
+            if let Some(new) = workbook::patch(text, &changes)? {
+                replace(&mut package, &wb_part, MAIN_CT, new)?;
+            }
             let renames = workbook::renames(&entries, &names);
             if !renames.is_empty() {
-                rewrite_charts(&mut package, &renames)?;
+                rewrite_charts(&mut package, &renames, &links.charts)?;
             }
         }
         if recalc || structure {
             self.remove_calc_chain(&mut package)?;
         }
         if !removed.is_empty() {
-            self.remove_sheets(&mut package, &removed)?;
+            let ids: Vec<String> = removed
+                .iter()
+                .map(|o| self.sheets[*o].rel_id.clone())
+                .collect();
+            links::unlink(&mut package, &wb_part, &ids)?;
         }
         Ok(package.save()?)
     }
@@ -463,6 +600,8 @@ impl XlsxFile {
             xf_count: self.styles.xf_count(),
             date1904: self.date1904,
             part,
+            looks: &self.styles.looks,
+            palette: &self.styles.palette,
         }
     }
 
@@ -505,46 +644,13 @@ impl XlsxFile {
         }
         Ok(())
     }
-
-    /// Unlinks removed sheets, then deletes the parts that only they used.
-    fn remove_sheets(&self, package: &mut Package, removed: &[usize]) -> Result<(), Error> {
-        let wb = self.workbook_part.as_str();
-        let mut candidates = HashSet::new();
-        for &o in removed {
-            let s = &self.sheets[o];
-            if let Some(rel) = package
-                .relationships(Some(wb))?
-                .into_iter()
-                .find(|r| r.id == s.rel_id)
-            {
-                if !rel.external {
-                    let part = resolve_target(Some(wb), &rel.target)?;
-                    candidates.extend(reachable(package, vec![part]));
-                }
-                package.remove_relationship(Some(wb), &s.rel_id)?;
-            }
-        }
-        let roots = package
-            .relationships(None)?
-            .into_iter()
-            .filter(|r| !r.external)
-            .filter_map(|r| resolve_target(None, &r.target).ok())
-            .collect();
-        let live = reachable(package, roots);
-        for part in candidates {
-            if !live.contains(&part.to_lowercase()) {
-                package.remove_part(&part);
-                package.remove_part(&ed_opc::rels_part_name(Some(&part)));
-            }
-        }
-        Ok(())
-    }
 }
 
 /// Follows renamed and removed sheets in chart series formulas.
 fn rewrite_charts(
     package: &mut Package,
     renames: &std::collections::HashMap<String, Option<String>>,
+    done: &[String],
 ) -> Result<(), Error> {
     let charts: Vec<String> = package
         .part_names()
@@ -555,6 +661,7 @@ fn rewrite_charts(
                 .is_some_and(|t| t.ends_with("drawingml.chart+xml") || t.ends_with("chartex+xml"))
         })
         .map(str::to_string)
+        .filter(|n| !done.contains(n))
         .collect();
     for name in charts {
         let Some(bytes) = package.part(&name) else {
@@ -566,27 +673,6 @@ fn rewrite_charts(
         }
     }
     Ok(())
-}
-
-/// Parts reachable from `start` through relationships, lowercased; the
-/// start parts are included.
-fn reachable(package: &Package, start: Vec<String>) -> HashSet<String> {
-    let mut seen: HashSet<String> = HashSet::new();
-    let mut queue = start;
-    while let Some(part) = queue.pop() {
-        if package.part(&part).is_none() || !seen.insert(part.to_lowercase()) {
-            continue;
-        }
-        for rel in package.relationships(Some(&part)).unwrap_or_default() {
-            if rel.external {
-                continue;
-            }
-            if let Ok(target) = resolve_target(Some(&part), &rel.target) {
-                queue.push(target);
-            }
-        }
-    }
-    seen
 }
 
 /// Replaces a part's bytes, keeping its content type.

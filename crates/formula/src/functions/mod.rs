@@ -17,13 +17,18 @@ mod lambda;
 mod logic;
 mod lookup;
 mod math;
+mod normal;
 mod number_format;
+mod numbers;
+mod paired;
 mod refs;
+mod shape;
 mod split;
 mod stats;
 mod text;
 
 pub(crate) use criteria::resized;
+pub use shape::{is_array_formula, is_array_formula_with_names};
 
 pub(crate) type FnResult = Result<Operand, ErrorKind>;
 type Impl = fn(&Eval, &[Expr]) -> FnResult;
@@ -194,9 +199,127 @@ static DEFS: &[Def] = &[
     def("COLUMN", 0, 1, refs::column),
     def("ROWS", 1, 1, refs::rows),
     def("COLUMNS", 1, 1, refs::columns),
-    // OFFSET and INDIRECT are written (`refs::offset`, `refs::indirect`) but
-    // left out until the graph follows the ranges they find
-    // (`State::found`): without that, results could be stale.
+    def("OFFSET", 3, 5, refs::offset),
+    def("INDIRECT", 1, 2, refs::indirect),
+    def("CEILING.MATH", 1, 3, math::ceiling_math),
+    def("FLOOR.MATH", 1, 3, math::floor_math),
+    def("TRUNC", 1, 2, math::trunc),
+    def("PI", 0, 0, numbers::pi),
+    def("EXP", 1, 1, numbers::exp),
+    def("LN", 1, 1, numbers::ln),
+    def("LOG", 1, 2, numbers::log),
+    def("LOG10", 1, 1, numbers::log10),
+    def("SIN", 1, 1, numbers::sin),
+    def("COS", 1, 1, numbers::cos),
+    def("TAN", 1, 1, numbers::tan),
+    def("ASIN", 1, 1, numbers::asin),
+    def("ACOS", 1, 1, numbers::acos),
+    def("ATAN", 1, 1, numbers::atan),
+    def("ATAN2", 2, 2, numbers::atan2),
+    def("SINH", 1, 1, numbers::sinh),
+    def("COSH", 1, 1, numbers::cosh),
+    def("TANH", 1, 1, numbers::tanh),
+    def("DEGREES", 1, 1, numbers::degrees),
+    def("RADIANS", 1, 1, numbers::radians),
+    def("EVEN", 1, 1, numbers::even),
+    def("ODD", 1, 1, numbers::odd),
+    def("ISEVEN", 1, 1, numbers::iseven),
+    def("ISODD", 1, 1, numbers::isodd),
+    def("QUOTIENT", 2, 2, numbers::quotient),
+    def("SUMSQ", 1, MANY, numbers::sumsq),
+    def("FACT", 1, 1, numbers::fact),
+    def("COMBIN", 2, 2, numbers::combin),
+    def("COMBINA", 2, 2, numbers::combina),
+    def("PERMUT", 2, 2, numbers::permut),
+    def("GCD", 1, MANY, numbers::gcd),
+    def("LCM", 1, MANY, numbers::lcm),
+    def("ROMAN", 1, 2, numbers::roman),
+    def("ARABIC", 1, 1, numbers::arabic),
+    def("BASE", 2, 3, numbers::base),
+    def("DECIMAL", 2, 2, numbers::decimal),
+    def("RAND", 0, 0, numbers::rand),
+    def("RANDBETWEEN", 2, 2, numbers::randbetween),
+    def("RANDARRAY", 0, 5, numbers::randarray),
+    def("CORREL", 2, 2, paired::correl),
+    def("PEARSON", 2, 2, paired::correl),
+    def("RSQ", 2, 2, paired::rsq),
+    def("COVAR", 2, 2, paired::covariance_p),
+    def("COVARIANCE.P", 2, 2, paired::covariance_p),
+    def("COVARIANCE.S", 2, 2, paired::covariance_s),
+    def("SLOPE", 2, 2, paired::slope),
+    def("INTERCEPT", 2, 2, paired::intercept),
+    def("FORECAST", 3, 3, paired::forecast),
+    def("FORECAST.LINEAR", 3, 3, paired::forecast),
+    def("STEYX", 2, 2, paired::steyx),
+    def("SUMXMY2", 2, 2, paired::sumxmy2),
+    def("SUMX2MY2", 2, 2, paired::sumx2my2),
+    def("SUMX2PY2", 2, 2, paired::sumx2py2),
+    def("FREQUENCY", 2, 2, paired::frequency),
+    def("MMULT", 2, 2, paired::mmult),
+    def("MDETERM", 1, 1, paired::mdeterm),
+    def("MINVERSE", 1, 1, paired::minverse),
+    def("NORM.DIST", 4, 4, normal::norm_dist),
+    def("NORMDIST", 4, 4, normal::norm_dist),
+    def("NORM.S.DIST", 2, 2, normal::norm_s_dist),
+    def("NORMSDIST", 1, 1, normal::norm_s_dist),
+    def("NORM.INV", 3, 3, normal::norm_inv),
+    def("NORMINV", 3, 3, normal::norm_inv),
+    def("NORM.S.INV", 1, 1, normal::norm_s_inv),
+    def("NORMSINV", 1, 1, normal::norm_s_inv),
+    def("STANDARDIZE", 3, 3, normal::standardize),
+    def("IPMT", 4, 6, finance::ipmt),
+    def("PPMT", 4, 6, finance::ppmt),
+    def("CUMIPMT", 6, 6, finance::cumipmt),
+    def("CUMPRINC", 6, 6, finance::cumprinc),
+    def("EFFECT", 2, 2, finance::effect),
+    def("NOMINAL", 2, 2, finance::nominal),
+    def("SLN", 3, 3, finance::sln),
+    def("SYD", 4, 4, finance::syd),
+    def("DB", 4, 5, finance::db),
+    def("DDB", 4, 5, finance::ddb),
+    def("XNPV", 3, 3, finance::xnpv),
+    def("XIRR", 2, 3, finance::xirr),
+    def("DAYS", 2, 2, dates::days),
+    def("DAYS360", 2, 3, dates::days360),
+    def("ISOWEEKNUM", 1, 1, dates::isoweeknum),
+    def("DATEVALUE", 1, 1, dates::datevalue),
+    def("TIMEVALUE", 1, 1, dates::timevalue),
+    def("ISERR", 1, 1, info::iserr),
+    def("ISNA", 1, 1, info::isna),
+    def("ISLOGICAL", 1, 1, info::islogical),
+    def("ISNONTEXT", 1, 1, info::isnontext),
+    def("ISREF", 1, 1, info::isref),
+    def("N", 1, 1, info::n),
+    def("T", 1, 1, info::t),
+    def("TYPE", 1, 1, info::type_),
+    def("ERROR.TYPE", 1, 1, info::error_type),
+    def("ADDRESS", 2, 5, refs::address),
+    def("HYPERLINK", 1, 2, refs::hyperlink),
+    def("AGGREGATE", 3, MANY, stats::aggregate),
+    def("AVERAGEA", 1, MANY, stats::averagea),
+    def("MAXA", 1, MANY, stats::maxa),
+    def("MINA", 1, MANY, stats::mina),
+    def("VARA", 1, MANY, stats::vara),
+    def("STDEVA", 1, MANY, stats::stdeva),
+    def("GEOMEAN", 1, MANY, stats::geomean),
+    def("HARMEAN", 1, MANY, stats::harmean),
+    def("AVEDEV", 1, MANY, stats::avedev),
+    def("DEVSQ", 1, MANY, stats::devsq),
+    def("PERCENTRANK", 2, 3, stats::percentrank_inc),
+    def("PERCENTRANK.INC", 2, 3, stats::percentrank_inc),
+    def("PERCENTRANK.EXC", 2, 3, stats::percentrank_exc),
+    def("TRIMMEAN", 2, 2, stats::trimmean),
+    def("LOOKUP", 2, 3, lookup::lookup),
+    def("XOR", 1, MANY, logic::xor),
+    def("CLEAN", 1, 1, text::clean),
+    def("FIXED", 1, 3, text::fixed),
+    def("DOLLAR", 1, 2, text::dollar),
+    def("NUMBERVALUE", 1, 3, text::numbervalue),
+    def("AREAS", 1, 1, refs::areas),
+    def("ISFORMULA", 1, 1, info::isformula),
+    def("FORMULATEXT", 1, 1, info::formulatext),
+    def("CELL", 1, 2, info::cell),
+    def("INFO", 1, 1, info::info),
     def("ANCHORARRAY", 1, 1, refs::spill_range),
     def("SINGLE", 1, 1, refs::single),
     def(ARRAY_CONSTANT, 2, usize::MAX, arrays::constant),
@@ -204,7 +327,7 @@ static DEFS: &[Def] = &[
 ];
 
 /// Drops the `_xlfn.` and `_xlws.` prefixes files use for newer functions.
-fn base_name(mut name: &str) -> &str {
+pub(crate) fn base_name(mut name: &str) -> &str {
     for prefix in ["_xlfn.", "_xlws."] {
         if name
             .get(..prefix.len())
@@ -232,7 +355,19 @@ fn find(name: &str) -> Option<&'static Def> {
 /// True for functions that must recompute on every recalculation.
 pub fn is_volatile(name: &str) -> bool {
     let base = base_name(name);
-    base.eq_ignore_ascii_case("NOW") || base.eq_ignore_ascii_case("TODAY")
+    ["NOW", "TODAY", "RAND", "RANDBETWEEN", "RANDARRAY"]
+        .iter()
+        .any(|v| base.eq_ignore_ascii_case(v))
+}
+
+/// True for functions that read cells their arguments do not name.
+pub(crate) fn finds_ranges(name: &str) -> bool {
+    matches!(base_name(name), "OFFSET" | "INDIRECT")
+}
+
+/// True for functions whose result changes when rows are hidden or shown.
+pub(crate) fn sees_hidden_rows(name: &str) -> bool {
+    matches!(base_name(name), "SUBTOTAL" | "AGGREGATE")
 }
 
 /// True for functions that give their third argument the size of the first.
@@ -240,9 +375,22 @@ pub(crate) fn sums_resized(name: &str) -> bool {
     matches!(base_name(name), "SUMIF" | "AVERAGEIF")
 }
 
-/// True for functions that use only the position of a reference.
-pub(crate) fn uses_position(name: &str) -> bool {
-    matches!(base_name(name), "ROW" | "COLUMN" | "ROWS" | "COLUMNS")
+/// True if argument `i` of the function counts only by its position.
+pub(crate) fn uses_position(name: &str, i: usize, args: &[Expr]) -> bool {
+    match base_name(name) {
+        "ROW" | "COLUMN" | "ROWS" | "COLUMNS" | "AREAS" => true,
+        "OFFSET" => i == 0,
+        "CELL" => matches!(
+            args.first(),
+            Some(Expr::Text(t)) if i == 1 && info::cell_uses_position(t)
+        ),
+        _ => false,
+    }
+}
+
+/// True for functions that ask about the formula of a cell.
+pub(crate) fn asks_formula(name: &str) -> bool {
+    matches!(base_name(name), "ISFORMULA" | "FORMULATEXT")
 }
 
 /// How a function takes an argument when arrays are wanted.
@@ -267,18 +415,31 @@ fn takes(name: &str, i: usize) -> Takes {
         | "DATE" | "YEAR" | "MONTH" | "DAY" | "HOUR" | "MINUTE" | "SECOND" | "TIME" | "WEEKDAY"
         | "EDATE" | "EOMONTH" | "WEEKNUM" | "DATEDIF" | "YEARFRAC" | "PMT" | "PV" | "FV"
         | "NPER" | "RATE" | "NOT" | "ISBLANK" | "ISNUMBER" | "ISTEXT" | "ISERROR" | "SEQUENCE"
-        | "INDIRECT" => Takes::One,
+        | "INDIRECT" | "CEILING.MATH" | "FLOOR.MATH" | "TRUNC" | "EXP" | "LN" | "LOG" | "LOG10"
+        | "SIN" | "COS" | "TAN" | "ASIN" | "ACOS" | "ATAN" | "ATAN2" | "SINH" | "COSH" | "TANH"
+        | "DEGREES" | "RADIANS" | "EVEN" | "ODD" | "ISEVEN" | "ISODD" | "QUOTIENT" | "FACT"
+        | "COMBIN" | "COMBINA" | "PERMUT" | "ROMAN" | "ARABIC" | "BASE" | "DECIMAL"
+        | "RANDBETWEEN" | "NORM.DIST" | "NORMDIST" | "NORM.S.DIST" | "NORMSDIST" | "NORM.INV"
+        | "NORMINV" | "NORM.S.INV" | "NORMSINV" | "STANDARDIZE" | "IPMT" | "PPMT" | "CUMIPMT"
+        | "CUMPRINC" | "EFFECT" | "NOMINAL" | "SLN" | "SYD" | "DB" | "DDB" | "DAYS" | "DAYS360"
+        | "ISOWEEKNUM" | "DATEVALUE" | "TIMEVALUE" | "ISERR" | "ISNA" | "ISLOGICAL"
+        | "ISNONTEXT" | "ERROR.TYPE" | "ADDRESS" | "HYPERLINK" | "FIXED" | "DOLLAR"
+        | "NUMBERVALUE" | "CLEAN" | "INFO" => Takes::One,
         "IF" | "IFERROR" | "IFNA" | "CHOOSE" => branch(i > 0),
         "IFS" => branch(i % 2 == 1),
         "SWITCH" => branch(i > 0 && i.is_multiple_of(2)),
         "MATCH" | "XMATCH" | "VLOOKUP" | "HLOOKUP" | "RANK" | "RANK.EQ" | "RANK.AVG" => one(i != 1),
         "NETWORKDAYS" | "WORKDAY" => one(i < 2),
-        "XLOOKUP" | "SUBTOTAL" | "NPV" | "TEXTSPLIT" => one(i == 0),
+        "XLOOKUP" | "SUBTOTAL" | "NPV" | "TEXTSPLIT" | "LOOKUP" | "FORECAST"
+        | "FORECAST.LINEAR" | "XNPV" | "CELL" => one(i == 0),
+        "AGGREGATE" => one(i < 2),
         "INDEX" | "OFFSET" => one(i > 0),
         "SUMIF" | "COUNTIF" | "AVERAGEIF" | "LARGE" | "SMALL" | "PERCENTILE" | "PERCENTILE.INC"
         | "PERCENTILE.EXC" | "QUARTILE" | "QUARTILE.INC" | "QUARTILE.EXC" | "IRR" | "TEXTJOIN" => {
             one(i == 1)
         }
+        "PERCENTRANK" | "PERCENTRANK.INC" | "PERCENTRANK.EXC" | "TRIMMEAN" => one(i > 0),
+        "XIRR" => one(i == 2),
         "TEXTBEFORE" | "TEXTAFTER" => one(i != 1 && i != 5),
         "COUNTIFS" => one(i % 2 == 1),
         "SUMIFS" | "AVERAGEIFS" | "MAXIFS" | "MINIFS" => one(i > 0 && i.is_multiple_of(2)),
@@ -286,12 +447,34 @@ fn takes(name: &str, i: usize) -> Takes {
     }
 }
 
+/// True if a plain formula takes one value of a range in argument `i` of the
+/// function.
+pub(crate) fn takes_one_value(name: &str, i: usize) -> bool {
+    takes(name, i) == Takes::One
+}
+
 /// Functions that refuse a range where they take one value, though not an
 /// array: they came to Excel from an add-in.
 fn refuses_ranges(name: &str) -> bool {
     matches!(
         name,
-        "EDATE" | "EOMONTH" | "WEEKNUM" | "NETWORKDAYS" | "WORKDAY" | "YEARFRAC" | "MROUND"
+        "EDATE"
+            | "EOMONTH"
+            | "WEEKNUM"
+            | "NETWORKDAYS"
+            | "WORKDAY"
+            | "YEARFRAC"
+            | "MROUND"
+            | "ISEVEN"
+            | "ISODD"
+            | "QUOTIENT"
+            | "RANDBETWEEN"
+            | "EFFECT"
+            | "NOMINAL"
+            | "CUMIPMT"
+            | "CUMPRINC"
+            | "XNPV"
+            | "XIRR"
     )
 }
 
@@ -312,6 +495,17 @@ fn may_return_many(name: &str) -> bool {
             | "SORTBY"
             | "UNIQUE"
             | "SEQUENCE"
+            | "RANDARRAY"
+            | "FREQUENCY"
+            | "MMULT"
+            | "MINVERSE"
+            | "AGGREGATE"
+            | "ISFORMULA"
+            | "FORMULATEXT"
+            | "N"
+            | "T"
+            | "HYPERLINK"
+            | "LOOKUP"
             | "TRANSPOSE"
             | "VSTACK"
             | "HSTACK"
@@ -339,9 +533,10 @@ fn may_return_many(name: &str) -> bool {
 }
 
 /// False if the expression is sure to give one value.
-fn may_be_many(e: &Expr) -> bool {
+pub(crate) fn may_be_many(e: &Expr) -> bool {
     match e {
         Expr::Ref(r) => !matches!(r.target, RefTarget::Cell(_) | RefTarget::Invalid),
+        Expr::Table(r) => !r.is_one_cell(),
         Expr::Name(_) | Expr::Range(..) => true,
         Expr::Paren(x) | Expr::Unary(_, x) | Expr::Percent(x) => may_be_many(x),
         Expr::Binary { first, rest } => {

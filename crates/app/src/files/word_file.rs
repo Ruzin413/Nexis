@@ -66,6 +66,14 @@ impl WordFile {
         }
     }
 
+    /// For a document made from this one that has no file yet.
+    pub fn derived(&self) -> WordFile {
+        WordFile {
+            link: Link::default(),
+            base: self.base.clone(),
+        }
+    }
+
     /// A document read from `path`, whose bytes were `stamp` on disk.
     pub fn opened(mut self, path: PathBuf, stamp: Option<Stamp>) -> WordFile {
         self.link = Link::opened(path, stamp);
@@ -190,6 +198,9 @@ mod tests {
                         match o {
                             Inline::Opaque(o) => v.push(format!("{}:{}", o.kind, o.raw.len())),
                             Inline::Image(i) => v.push(format!("image:{}", i.media)),
+                            Inline::Shape(s) => v.push(format!("shape:{}", s.form)),
+                            Inline::Control(c) => v.push(format!("control:{}", c.text)),
+                            Inline::Watermark(w) => v.push(format!("watermark:{}", w.text)),
                         }
                     }
                 }

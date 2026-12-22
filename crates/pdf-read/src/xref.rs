@@ -4,12 +4,12 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::filter::{self, Decoded};
-use crate::object::{Dict, Object, Stream};
+use crate::object::{Dict, Object, Source, Stream};
 use crate::parse::{Parser, Token, find, is_space};
 use crate::{Error, Limits};
 
 /// The largest object number a PDF file may use (PDF 32000-1, annex C).
-const MAX_NUMBER: u32 = 8_388_607;
+pub const MAX_NUMBER: u32 = 8_388_607;
 /// How far `N G obj` may stretch.
 const HEADER_LENGTH: usize = 64;
 
@@ -27,6 +27,27 @@ pub enum Entry {
 }
 
 pub type Entries = HashMap<u32, Entry>;
+
+/// Where the last cross-reference section is, and whether it is a stream.
+pub fn last_section(file: &[u8]) -> Option<(usize, bool)> {
+    let start = file.windows(9).rposition(|part| part == b"startxref")?;
+    let Token::Int(offset) = Parser::new(file, start + 9).token() else {
+        return None;
+    };
+    let offset = usize::try_from(offset).ok()?;
+    let is_stream = Parser::new(file, offset).token() != Token::Keyword(b"xref");
+    Some((offset, is_stream))
+}
+
+/// The generation in the header of the object at `start`.
+pub fn generation(file: &[u8], start: usize) -> u32 {
+    let mut parser = Parser::new(file, start);
+    parser.token();
+    match parser.token() {
+        Token::Int(generation) => generation.clamp(0, 65535) as u32,
+        _ => 0,
+    }
+}
 
 /// Entries and trailer as the file states them. Fails when they are damaged.
 pub fn load(file: &[u8], limits: &Limits) -> Result<(Entries, Dict), Error> {
@@ -194,6 +215,7 @@ pub fn read_object(
         dict,
         offset,
         length,
+        source: Source::File,
     }))
 }
 

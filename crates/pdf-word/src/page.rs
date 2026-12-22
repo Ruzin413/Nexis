@@ -1,0 +1,795 @@
+//! A page as letters, lines, areas and pictures. Everything is in points from
+//! the top left corner of the page.
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::ops::Range;
+use std::sync::Arc;
+
+use ed_pdf_read::{PageParts, Picture, TextPart};
+use ed_render::{Item, PathCmd, Point};
+
+use crate::fonts::family_name;
+
+/// A line that is thinner than this may be a border or an underline.
+const MAX_RULE: f32 = 3.5;
+
+/// How letters look.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Look {
+    pub family: Arc<str>,
+    pub size: f32,
+    pub bold: bool,
+    pub italic: bool,
+    /// 0xRRGGBB
+    pub color: u32,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Extras {
+    pub underline: bool,
+    pub strike: bool,
+    pub highlight: Option<u32>,
+    /// Raised by this many sizes, or lowered.
+    pub rise: i8,
+    /// Index in the links of the document.
+    pub link: Option<u32>,
+}
+
+/// One glyph with the text it stands for, which may be nothing.
+#[derive(Clone, Debug)]
+pub struct Letter {
+    /// The part of [`Sheet::text`].
+    pub text: Range<u32>,
+    pub x0: f32,
+    pub x1: f32,
+    /// The baseline.
+    pub y: f32,
+    /// Index in [`Sheet::looks`].
+    pub look: u16,
+    pub extras: Extras,
+}
+
+/// Letters that follow one another on a baseline without a large gap.
+#[derive(Clone, Debug)]
+pub struct Piece {
+    pub letters: Vec<Letter>,
+    pub x0: f32,
+    pub x1: f32,
+    pub y: f32,
+    pub size: f32,
+    /// The marked content it is in.
+    pub mark: Option<i64>,
+    pub is_artifact: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Area {
+    pub x0: f32,
+    pub y0: f32,
+    pub x1: f32,
+    pub y1: f32,
+}
+
+impl Area {
+    pub fn width(&self) -> f32 {
+        self.x1 - self.x0
+    }
+
+    pub fn height(&self) -> f32 {
+        self.y1 - self.y0
+    }
+
+    pub fn contains(&self, x: f32, y: f32) -> bool {
+        (self.x0..=self.x1).contains(&x) && (self.y0..=self.y1).contains(&y)
+    }
+
+    pub fn join(&self, other: &Area) -> Area {
+        Area {
+            x0: self.x0.min(other.x0),
+            y0: self.y0.min(other.y0),
+            x1: self.x1.max(other.x1),
+            y1: self.y1.max(other.y1),
+        }
+    }
+
+    pub fn touches(&self, other: &Area, near: f32) -> bool {
+        self.x0 <= other.x1 + near
+            && other.x0 <= self.x1 + near
+            && self.y0 <= other.y1 + near
+            && other.y0 <= self.y1 + near
+    }
+
+    fn is_finite(&self) -> bool {
+        [self.x0, self.y0, self.x1, self.y1]
+            .iter()
+            .all(|v| v.is_finite())
+    }
+}
+
+/// A straight line along an axis.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Rule {
+    /// Its place across: y of a horizontal line, x of a vertical one.
+    pub at: f32,
+    pub from: f32,
+    pub to: f32,
+    pub width: f32,
+    pub color: u32,
+}
+
+#[derive(Clone, Debug)]
+pub struct Shown {
+    pub area: Area,
+    /// Key of the picture, or `None` for a drawing of lines and curves.
+    pub picture: Option<String>,
+    /// Alternative text.
+    pub text: String,
+}
+
+#[derive(Default)]
+pub struct Sheet {
+    pub width: f32,
+    pub height: f32,
+    pub text: String,
+    pub looks: Vec<Look>,
+    pub pieces: Vec<Piece>,
+    pub across: Vec<Rule>,
+    pub down: Vec<Rule>,
+    pub fills: Vec<(Area, u32)>,
+    pub shown: Vec<Shown>,
+    pub pictures: BTreeMap<String, Picture>,
+}
+
+impl Piece {
+    pub fn area(&self) -> Area {
+        Area {
+            x0: self.x0,
+            y0: self.y - self.size * 0.8,
+            x1: self.x1,
+            y1: self.y + self.size * 0.25,
+        }
+    }
+}
+
+impl Sheet {
+    pub fn str(&self, letter: &Letter) -> &str {
+        &self.text[letter.text.start as usize..letter.text.end as usize]
+    }
+
+    pub fn look(&self, letter: &Letter) -> &Look {
+        &self.looks[usize::from(letter.look)]
+    }
+
+    pub fn piece_text(&self, piece: &Piece) -> String {
+        piece.letters.iter().map(|l| self.str(l)).collect()
+    }
+}
+
+/// Reads a page. `links` are the areas of its links with their numbers and
+/// `families` the fonts that the app has.
+pub fn read(parts: PageParts, links: &[(Area, u32)], families: &[String]) -> Sheet {
+    let mut sheet = Sheet {
+        width: parts.view.width,
+        height: parts.view.height,
+        ..Sheet::default()
+    };
+    sheet.read_items(&parts.view.list.items, None);
+    sheet.pictures = parts.view.pictures;
+    let shows = |part: &&TextPart| !part.run.invisible && !part.run.text.trim().is_empty();
+    // Text that nobody sees is what a scanner read in the picture of a page.
+    let is_scan = parts.text.iter().filter(shows).count() == 0;
+    let mut reader = PieceReader {
+        looks: HashMap::new(),
+        names: HashMap::new(),
+        seen: HashSet::new(),
+        families,
+        open: None,
+    };
+    for part in &parts.text {
+        if part.run.invisible == is_scan {
+            reader.read(part, &mut sheet);
+        }
+    }
+    reader.close(&mut sheet);
+    sheet.add_extras(links);
+    sheet.group_drawings();
+    sheet
+}
+
+struct PieceReader<'a> {
+    looks: HashMap<(usize, u32, u32, bool, bool), u16>,
+    names: HashMap<String, Arc<str>>,
+    /// Letters by place: bold text is sometimes drawn twice.
+    seen: HashSet<(i32, i32, u64)>,
+    families: &'a [String],
+    open: Option<Piece>,
+}
+
+impl PieceReader<'_> {
+    fn look(&mut self, part: &TextPart, sheet: &mut Sheet) -> u16 {
+        // Word writes 11.04 for 11.
+        let size = ((part.run.size as f32) * 2.0).round() / 2.0;
+        let size = size.clamp(1.0, 1000.0);
+        let color = part.color;
+        let color = u32::from_be_bytes([0, color[0], color[1], color[2]]);
+        let bold = part.font.bold || part.made_bold;
+        let italic = part.font.italic || part.made_italic;
+        let key = (
+            Arc::as_ptr(&part.font) as usize,
+            size.to_bits(),
+            color,
+            bold,
+            italic,
+        );
+        if let Some(&look) = self.looks.get(&key) {
+            return look;
+        }
+        let family = self
+            .names
+            .entry(part.font.base_font.clone())
+            .or_insert_with(|| family_name(&part.font, self.families).into())
+            .clone();
+        let look = Look {
+            family,
+            size,
+            bold,
+            italic,
+            color,
+        };
+        let known = sheet.looks.iter().position(|known| *known == look);
+        let index = known.unwrap_or(sheet.looks.len());
+        let Ok(number) = u16::try_from(index) else {
+            return 0;
+        };
+        if index == sheet.looks.len() {
+            sheet.looks.push(look);
+        }
+        self.looks.insert(key, number);
+        number
+    }
+
+    fn close(&mut self, sheet: &mut Sheet) {
+        let Some(mut piece) = self.open.take() else {
+            return;
+        };
+        // Spaces at the ends say nothing about where the text is.
+        let is_blank = |letter: &Letter| sheet.str(letter).trim().is_empty();
+        while piece.letters.last().is_some_and(is_blank) {
+            piece.letters.pop();
+        }
+        let blanks = piece.letters.iter().take_while(|l| is_blank(l)).count();
+        piece.letters.drain(..blanks);
+        if piece.letters.is_empty() {
+            return;
+        }
+        let ends = |f: fn(f32, f32) -> f32, from: f32| {
+            let places = piece.letters.iter().flat_map(|l| [l.x0, l.x1]);
+            places.fold(from, f)
+        };
+        (piece.x0, piece.x1) = (ends(f32::min, f32::MAX), ends(f32::max, f32::MIN));
+        sheet.pieces.push(piece);
+    }
+
+    fn read(&mut self, part: &TextPart, sheet: &mut Sheet) {
+        let look = self.look(part, sheet);
+        let size = sheet.looks.get(usize::from(look)).map_or(10.0, |l| l.size);
+        for glyph in &part.run.glyphs {
+            let text = &part.run.text[glyph.text.clone()];
+            let [x0, y0] = glyph.start.map(|v| v as f32);
+            let [x1, y1] = glyph.end.map(|v| v as f32);
+            let far = (sheet.width + sheet.height) * 2.0 + 100.0;
+            if ![x0, y0, x1, y1].iter().all(|v| v.abs() < far) {
+                continue;
+            }
+            let is_turned = (y1 - y0).abs() > (x1 - x0).abs().max(0.01);
+            let (left, right) = if is_turned {
+                // As wide as high, and each letter on its own.
+                (x0, x0 + size * 0.5)
+            } else {
+                (x0.min(x1), x0.max(x1))
+            };
+            if !text.trim().is_empty() && !self.is_new(text, left, y0) {
+                continue;
+            }
+            if let Some(open) = &self.open {
+                let last = open.letters.last().map_or(open.x0, |l| l.x1);
+                let same_line = (open.y - y0).abs() < 0.01 * size.max(open.size)
+                    && (open.size - size).abs() < 0.3 * size.max(open.size)
+                    && open.mark == part.mark
+                    && open.is_artifact == part.is_artifact;
+                let gap = left - last;
+                if !same_line || is_turned && gap.abs() > size || gap > size || gap < -size * 1.5 {
+                    self.close(sheet);
+                }
+            }
+            let from = sheet.text.len() as u32;
+            for c in text.chars() {
+                sheet.text.push(plain_char(c));
+            }
+            let letter = Letter {
+                text: from..sheet.text.len() as u32,
+                x0: left,
+                x1: right,
+                y: y0,
+                look,
+                extras: Extras::default(),
+            };
+            let piece = self.open.get_or_insert_with(|| Piece {
+                letters: Vec::new(),
+                x0: left,
+                x1: right,
+                y: y0,
+                size,
+                mark: part.mark,
+                is_artifact: part.is_artifact,
+            });
+            piece.size = piece.size.max(size);
+            piece.letters.push(letter);
+        }
+    }
+
+    fn is_new(&mut self, text: &str, x: f32, y: f32) -> bool {
+        use std::hash::{BuildHasher, BuildHasherDefault, DefaultHasher};
+        let hash = BuildHasherDefault::<DefaultHasher>::default().hash_one(text);
+        self.seen.insert(((x * 4.0) as i32, (y * 4.0) as i32, hash))
+    }
+}
+
+/// Spaces of all kinds become plain ones, except the one that does not break,
+/// and what a document cannot hold is replaced.
+fn plain_char(c: char) -> char {
+    match c {
+        '\u{A0}' => c,
+        c if c.is_whitespace() || c == '\0' => ' ',
+        c if !ed_model::doc::allowed_char(c) || c == ed_model::doc::OBJECT => '\u{FFFD}',
+        c => c,
+    }
+}
+
+impl Sheet {
+    fn read_items(&mut self, items: &[Item], clip: Option<Area>) {
+        for item in items {
+            match item {
+                Item::Rect { rect, color } => {
+                    let area = Area {
+                        x0: rect.x,
+                        y0: rect.y,
+                        x1: rect.x + rect.w,
+                        y1: rect.y + rect.h,
+                    };
+                    self.add_area(area, color.0 >> 8);
+                }
+                Item::Line {
+                    from,
+                    to,
+                    width,
+                    color,
+                } => self.add_line(*from, *to, *width, color.0 >> 8),
+                Item::Path {
+                    cmds,
+                    color,
+                    stroke,
+                } => self.add_path(cmds, color.0 >> 8, *stroke),
+                Item::Image { rect, media } => {
+                    let area = Area {
+                        x0: rect.x,
+                        y0: rect.y,
+                        x1: rect.x + rect.w,
+                        y1: rect.y + rect.h,
+                    };
+                    self.add_picture(area, Some(media), clip);
+                }
+                Item::ClippedImage { clip, .. } => {
+                    // What is cut off cannot be shown by the picture alone.
+                    let area = Area {
+                        x0: clip.x,
+                        y0: clip.y,
+                        x1: clip.x + clip.w,
+                        y1: clip.y + clip.h,
+                    };
+                    self.add_picture(area, None, None);
+                }
+                Item::Picture { map, .. } => {
+                    let corners = [(0.0, 0.0), (1.0, 0.0), (0.0, 1.0), (1.0, 1.0)];
+                    let points = corners.map(|(x, y)| map.apply(Point::new(x, y)));
+                    if let Some(area) = around(points.into_iter()) {
+                        self.add_picture(area, None, clip);
+                    }
+                }
+                Item::Layer(layer) => {
+                    let own = layer.clip.as_ref().and_then(|cmds| around(points(cmds)));
+                    self.read_items(&layer.items, own.or(clip));
+                }
+                Item::Gradient { .. } => {
+                    let plain = item.plain();
+                    if !plain
+                        .iter()
+                        .any(|item| matches!(item, Item::Gradient { .. }))
+                    {
+                        self.read_items(&plain, clip);
+                    }
+                }
+                Item::Glyphs { .. } | Item::Rotated { .. } => {}
+            }
+        }
+    }
+
+    fn add_picture(&mut self, area: Area, key: Option<&String>, clip: Option<Area>) {
+        let cut = clip.is_some_and(|c| {
+            c.x0 > area.x0 + 1.0
+                || c.y0 > area.y0 + 1.0
+                || c.x1 < area.x1 - 1.0
+                || c.y1 < area.y1 - 1.0
+        });
+        let area = match clip {
+            Some(c) if cut => Area {
+                x0: area.x0.max(c.x0),
+                y0: area.y0.max(c.y0),
+                x1: area.x1.min(c.x1),
+                y1: area.y1.min(c.y1),
+            },
+            _ => area,
+        };
+        if area.is_finite() && area.width() >= 2.0 && area.height() >= 2.0 {
+            self.shown.push(Shown {
+                area,
+                picture: key.filter(|_| !cut).cloned(),
+                text: String::new(),
+            });
+        }
+    }
+
+    fn add_area(&mut self, area: Area, color: u32) {
+        if !area.is_finite() {
+            return;
+        }
+        let (w, h) = (area.width(), area.height());
+        if h <= MAX_RULE && w > h {
+            self.across.push(Rule {
+                at: (area.y0 + area.y1) / 2.0,
+                from: area.x0,
+                to: area.x1,
+                width: h,
+                color,
+            });
+        } else if w <= MAX_RULE && h > w {
+            self.down.push(Rule {
+                at: (area.x0 + area.x1) / 2.0,
+                from: area.y0,
+                to: area.y1,
+                width: w,
+                color,
+            });
+        } else if w > MAX_RULE && h > MAX_RULE && w * h < self.width * self.height * 0.8 {
+            self.fills.push((area, color));
+        }
+    }
+
+    fn add_line(&mut self, a: Point, b: Point, width: f32, color: u32) {
+        let half = width / 2.0;
+        let area = Area {
+            x0: a.x.min(b.x),
+            y0: a.y.min(b.y),
+            x1: a.x.max(b.x),
+            y1: a.y.max(b.y),
+        };
+        if area.height() < 0.5 && width <= MAX_RULE {
+            let (y0, y1) = (area.y0 - half, area.y0 + half);
+            self.add_area(Area { y0, y1, ..area }, color);
+        } else if area.width() < 0.5 && width <= MAX_RULE {
+            let (x0, x1) = (area.x0 - half, area.x0 + half);
+            self.add_area(Area { x0, x1, ..area }, color);
+        } else {
+            self.add_picture(area, None, None);
+        }
+    }
+
+    fn add_path(&mut self, cmds: &[PathCmd], color: u32, stroke: Option<f32>) {
+        let mut corners: Vec<(Point, Point)> = Vec::new();
+        let mut is_plain = true;
+        let (mut start, mut at) = (Point::default(), Point::default());
+        for cmd in cmds {
+            let to = match *cmd {
+                PathCmd::MoveTo(p) => {
+                    (start, at) = (p, p);
+                    continue;
+                }
+                PathCmd::LineTo(p) => p,
+                PathCmd::Close => start,
+                PathCmd::QuadTo(..) | PathCmd::CubicTo(..) => {
+                    is_plain = false;
+                    break;
+                }
+            };
+            if (to.x - at.x).abs() > 0.3 && (to.y - at.y).abs() > 0.3 {
+                is_plain = false;
+                break;
+            }
+            corners.push((at, to));
+            at = to;
+        }
+        let area = around(points(cmds));
+        match (stroke, is_plain, area) {
+            (Some(width), true, _) => {
+                for (a, b) in corners {
+                    if (a.x - b.x).abs() + (a.y - b.y).abs() > 0.01 {
+                        self.add_line(a, b, width, color);
+                    }
+                }
+            }
+            (None, true, Some(area)) if corners.len() <= 5 => self.add_area(area, color),
+            (_, _, Some(area)) => {
+                // The thinnest ones are ornaments of lines.
+                let width = stroke.unwrap_or(0.0).max(0.5);
+                let area = Area {
+                    x1: area.x1.max(area.x0 + width),
+                    y1: area.y1.max(area.y0 + width),
+                    ..area
+                };
+                if area.is_finite() {
+                    self.shown.push(Shown {
+                        area,
+                        picture: None,
+                        text: String::new(),
+                    });
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Finds underlines, lines through text, marker colours and links.
+    fn add_extras(&mut self, links: &[(Area, u32)]) {
+        self.mark_small_raised();
+        let mut order: Vec<usize> = (0..self.pieces.len()).collect();
+        order.sort_by(|a, b| self.pieces[*a].y.total_cmp(&self.pieces[*b].y));
+        let ys: Vec<f32> = order.iter().map(|&i| self.pieces[i].y).collect();
+        let largest = self.pieces.iter().map(|p| p.size).fold(0.0, f32::max);
+        let near = |from: f32, to: f32| {
+            let first = ys.partition_point(|y| *y < from);
+            let last = ys.partition_point(|y| *y <= to);
+            first..last.max(first)
+        };
+
+        let rules = std::mem::take(&mut self.across);
+        for rule in rules {
+            let mut found = Vec::new();
+            for at in near(rule.at - largest * 0.3, rule.at + largest * 0.6) {
+                let index = order[at];
+                let piece = &self.pieces[index];
+                let below = (rule.at - piece.y) / piece.size;
+                let kind = match below {
+                    0.02..=0.28 => true,
+                    -0.45..=-0.12 => false,
+                    _ => continue,
+                };
+                if piece.x1 > rule.from + 0.5 && piece.x0 < rule.to - 0.5 {
+                    found.push((index, kind));
+                }
+            }
+            // Under the text and nothing else; borders go on beside it.
+            let from = found.iter().map(|f| self.pieces[f.0].x0);
+            let to = found.iter().map(|f| self.pieces[f.0].x1);
+            let room = found.first().map_or(0.0, |f| self.pieces[f.0].size * 0.6);
+            let is_own = !found.is_empty()
+                && from.fold(f32::MAX, f32::min) <= rule.from + room
+                && to.fold(f32::MIN, f32::max) >= rule.to - room;
+            if !is_own {
+                self.across.push(rule);
+                continue;
+            }
+            for (index, is_underline) in found {
+                for letter in &mut self.pieces[index].letters {
+                    let middle = (letter.x0 + letter.x1) / 2.0;
+                    if (rule.from..=rule.to).contains(&middle) {
+                        if is_underline {
+                            letter.extras.underline = true;
+                        } else {
+                            letter.extras.strike = true;
+                        }
+                    }
+                }
+            }
+        }
+
+        for (area, color) in std::mem::take(&mut self.fills) {
+            let mut found = Vec::new();
+            if crate::fonts::highlight(color).is_some() {
+                let inside = near(area.y0, area.y1).map(|at| order[at]);
+                // As high as its line, and as wide as the text.
+                found.extend(inside.filter(|&index| {
+                    let piece = &self.pieces[index];
+                    (0.7..3.2).contains(&(area.height() / piece.size))
+                        && piece.x1 > area.x0
+                        && piece.x0 < area.x1
+                }));
+            }
+            let from = found.iter().map(|&index| self.pieces[index].x0);
+            let to = found.iter().map(|&index| self.pieces[index].x1);
+            let room = found.first().map_or(0.0, |&index| self.pieces[index].size);
+            let is_marker = !found.is_empty()
+                && from.fold(f32::MAX, f32::min) <= area.x0 + room
+                && to.fold(f32::MIN, f32::max) >= area.x1 - room;
+            if !is_marker {
+                self.fills.push((area, color));
+                continue;
+            }
+            for index in found {
+                for letter in &mut self.pieces[index].letters {
+                    let middle = (letter.x0 + letter.x1) / 2.0;
+                    if (area.x0..=area.x1).contains(&middle) {
+                        letter.extras.highlight = Some(color);
+                    }
+                }
+            }
+        }
+
+        for (area, link) in links {
+            for at in near(area.y0, area.y1) {
+                for letter in &mut self.pieces[order[at]].letters {
+                    let middle = (letter.x0 + letter.x1) / 2.0;
+                    if (area.x0..=area.x1).contains(&middle) {
+                        letter.extras.link = Some(*link);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Small letters beside larger ones and off their line.
+    fn mark_small_raised(&mut self) {
+        // By rows, so that only what is near is compared.
+        let mut rows: HashMap<i32, Vec<usize>> = HashMap::new();
+        for (index, piece) in self.pieces.iter().enumerate() {
+            rows.entry((piece.y / 8.0) as i32).or_default().push(index);
+        }
+        let mut found = Vec::new();
+        for (index, small) in self.pieces.iter().enumerate() {
+            if small.letters.len() > 12 {
+                continue;
+            }
+            let row = (small.y / 8.0) as i32;
+            let around = (row - 1..=row + 1).filter_map(|row| rows.get(&row));
+            let larger = around.flatten().take(400).find(|&&other| {
+                let large = &self.pieces[other];
+                let rise = large.y - small.y;
+                small.size < large.size * 0.85
+                    && (rise > large.size * 0.08 || rise < -large.size * 0.04)
+                    && rise < large.size * 0.6
+                    && rise > -large.size * 0.3
+                    && (small.x0 - large.x1).abs().min((large.x0 - small.x1).abs())
+                        < large.size * 0.3
+            });
+            if let Some(&larger) = larger {
+                let large = &self.pieces[larger];
+                found.push((index, large.y, large.size, large.y > small.y));
+            }
+        }
+        for (index, y, size, is_raised) in found {
+            let piece = &mut self.pieces[index];
+            (piece.y, piece.size) = (y, size);
+            for letter in &mut piece.letters {
+                letter.extras.rise = if is_raised { 1 } else { -1 };
+            }
+        }
+    }
+
+    /// Joins drawings that lie together, with what is in them.
+    fn group_drawings(&mut self) {
+        let shown = std::mem::take(&mut self.shown);
+        let (mut drawings, mut pictures): (Vec<Shown>, Vec<Shown>) =
+            shown.into_iter().partition(|s| s.picture.is_none());
+        // Many small parts would take long to compare: join them by squares.
+        if drawings.len() > 500 {
+            let mut squares: HashMap<(i32, i32), Area> = HashMap::new();
+            for drawing in drawings.drain(..) {
+                let a = drawing.area;
+                let key = ((a.x0 / 50.0) as i32, (a.y0 / 50.0) as i32);
+                let square = squares.entry(key).or_insert(a);
+                *square = square.join(&a);
+            }
+            let areas = squares.into_values();
+            drawings = areas
+                .map(|area| Shown {
+                    area,
+                    picture: None,
+                    text: String::new(),
+                })
+                .collect();
+        }
+        let mut groups: Vec<Area> = Vec::new();
+        for drawing in drawings {
+            let mut area = drawing.area;
+            loop {
+                let before = groups.len();
+                groups.retain(|group| {
+                    let touches = group.touches(&area, 6.0);
+                    if touches {
+                        area = area.join(group);
+                    }
+                    !touches
+                });
+                if groups.len() == before {
+                    break;
+                }
+            }
+            groups.push(area);
+        }
+        groups.retain(|area| area.width().min(area.height()) >= 8.0);
+        groups.retain(|area| area.width() * area.height() < self.width * self.height * 0.8);
+        // Lines and areas that touch a drawing are part of it.
+        for area in &mut groups {
+            for _ in 0..4 {
+                let before = *area;
+                let of = |rule: &Rule, is_down: bool| {
+                    if is_down {
+                        Area {
+                            x0: rule.at,
+                            y0: rule.from,
+                            x1: rule.at,
+                            y1: rule.to,
+                        }
+                    } else {
+                        Area {
+                            x0: rule.from,
+                            y0: rule.at,
+                            x1: rule.to,
+                            y1: rule.at,
+                        }
+                    }
+                };
+                let across = self.across.iter().map(|rule| of(rule, false));
+                let down = self.down.iter().map(|rule| of(rule, true));
+                let fills = self.fills.iter().map(|fill| fill.0);
+                for part in across.chain(down).chain(fills) {
+                    if part.touches(area, 1.0) {
+                        *area = area.join(&part);
+                    }
+                }
+                if *area == before {
+                    break;
+                }
+            }
+        }
+        let is_in = |x: f32, y: f32| groups.iter().any(|area| area.contains(x, y));
+        self.across
+            .retain(|rule| !is_in((rule.from + rule.to) / 2.0, rule.at));
+        self.down
+            .retain(|rule| !is_in(rule.at, (rule.from + rule.to) / 2.0));
+        self.fills
+            .retain(|(area, _)| !is_in((area.x0 + area.x1) / 2.0, (area.y0 + area.y1) / 2.0));
+        // So is what is written in it.
+        self.pieces
+            .retain(|piece| !is_in((piece.x0 + piece.x1) / 2.0, piece.y - piece.size * 0.3));
+        pictures.retain(|picture| {
+            let area = picture.area;
+            !is_in((area.x0 + area.x1) / 2.0, (area.y0 + area.y1) / 2.0)
+        });
+        let groups = groups.into_iter().map(|area| Shown {
+            area,
+            picture: None,
+            text: String::new(),
+        });
+        pictures.extend(groups);
+        self.shown = pictures;
+    }
+}
+
+fn points(cmds: &[PathCmd]) -> impl Iterator<Item = Point> + '_ {
+    cmds.iter().flat_map(|cmd| match *cmd {
+        PathCmd::MoveTo(p) | PathCmd::LineTo(p) => vec![p],
+        PathCmd::QuadTo(a, p) => vec![a, p],
+        PathCmd::CubicTo(a, b, p) => vec![a, b, p],
+        PathCmd::Close => Vec::new(),
+    })
+}
+
+fn around(points: impl Iterator<Item = Point>) -> Option<Area> {
+    let areas = points.map(|p| Area {
+        x0: p.x,
+        y0: p.y,
+        x1: p.x,
+        y1: p.y,
+    });
+    areas.reduce(|a, b| a.join(&b)).filter(Area::is_finite)
+}

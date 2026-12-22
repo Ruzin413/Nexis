@@ -1,0 +1,456 @@
+//! The pages of a document as one text with sections.
+
+use std::collections::HashMap;
+
+use crate::fonts::measures;
+use crate::layout::{Band, Block, Line, Table};
+use crate::page::{Area, Shown};
+use crate::para::{Para, Pitches, paragraphs};
+
+/// The area of the text on pages of one size.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Frame {
+    pub width: f32,
+    pub height: f32,
+    pub left: f32,
+    pub right: f32,
+    pub top: f32,
+    pub bottom: f32,
+}
+
+/// Text with the same page and columns.
+#[derive(Clone, Debug)]
+pub struct Section {
+    pub frame: Frame,
+    /// The sides of the columns.
+    pub columns: Vec<(f32, f32)>,
+    /// Starts on the page where the one before it ends.
+    pub is_continuous: bool,
+}
+
+#[derive(Clone, Debug)]
+pub enum Item {
+    Para(Para),
+    Table(Box<Table>),
+    Shown(Shown),
+}
+
+/// Something in the text and where it was.
+#[derive(Clone, Debug)]
+pub struct Placed {
+    pub item: Item,
+    pub page: usize,
+    pub section: usize,
+    /// The sides of its column.
+    pub sides: (f32, f32),
+    /// The room to what is above in the column; the lines there count with
+    /// single spacing. `None` at the top.
+    pub gap: Option<f32>,
+    /// The first in its column.
+    pub is_first: bool,
+    /// The room left below it in its column if it is the last there.
+    pub rest: Option<f32>,
+}
+
+pub struct Page {
+    pub width: f32,
+    pub height: f32,
+    pub bands: Vec<Band>,
+}
+
+/// The first edge with the measures of the font, and the last.
+fn edges(line: &Line) -> (f32, f32) {
+    let mut above: f32 = 0.0;
+    let mut below: f32 = 0.0;
+    for run in line.chunks.iter().flat_map(|chunk| &chunk.runs) {
+        let (height, ascent) = measures(&run.look.family);
+        let size = if run.extras.rise == 0 {
+            run.look.size
+        } else {
+            0.0
+        };
+        above = above.max(ascent * size);
+        below = below.max((height - ascent) * size);
+    }
+    (line.y - above, line.y + below)
+}
+
+impl Item {
+    pub fn top(&self) -> f32 {
+        match self {
+            Self::Para(para) => edges(&para.lines[0]).0,
+            Self::Table(table) => table.grid.ys[0],
+            Self::Shown(shown) => shown.area.y0,
+        }
+    }
+
+    fn bottom(&self) -> f32 {
+        match self {
+            Self::Para(para) => edges(&para.lines[para.lines.len() - 1]).1,
+            Self::Table(table) => table.grid.area().y1,
+            Self::Shown(shown) => shown.area.y1,
+        }
+    }
+}
+
+/// A usual margin near `value`, in points.
+fn nice(value: f32, room: f32) -> f32 {
+    // Inches and centimetres.
+    let near = |step: f32| (value / step).round() * step;
+    [
+        near(36.0),
+        near(28.346),
+        near(18.0),
+        near(14.173),
+        near(7.2),
+    ]
+    .into_iter()
+    .find(|nice| (nice - value).abs() <= room && *nice > 0.0)
+    .unwrap_or(value)
+}
+
+fn body_lines(band: &Band) -> impl Iterator<Item = &Line> {
+    band.blocks
+        .iter()
+        .flatten()
+        .filter_map(|block| match block {
+            Block::Line(line) => Some(line),
+            _ => None,
+        })
+}
+
+/// The frame of pages that have one size.
+fn frame(pages: &[&Page]) -> Frame {
+    let (width, height) = (pages[0].width, pages[0].height);
+    let mut starts: HashMap<i32, usize> = HashMap::new();
+    let mut count = 0;
+    let mut most: f32 = 0.0;
+    let mut least = f32::MAX;
+    let (mut first, mut last) = (f32::MAX, 0.0f32);
+    let mut pitch: f32 = 14.0;
+    for page in pages {
+        for band in &page.bands {
+            for line in band.blocks[0].iter().filter_map(line_of) {
+                *starts.entry((line.x0 * 2.0).round() as i32).or_default() += 1;
+                count += 1;
+                least = least.min(line.x0);
+            }
+            for line in band.blocks[band.blocks.len() - 1]
+                .iter()
+                .filter_map(line_of)
+            {
+                most = most.max(line.x1);
+            }
+            for block in band.blocks.iter().flatten() {
+                let (top, bottom) = match block {
+                    Block::Line(line) => {
+                        pitch = pitch.max(line.size * 1.4);
+                        edges(line)
+                    }
+                    other => (other.area().y0, other.area().y1),
+                };
+                first = first.min(top);
+                last = last.max(bottom);
+            }
+        }
+    }
+    let usual = |at: &i32| -> usize {
+        let near = (at - 2..=at + 2).filter_map(|at| starts.get(&at));
+        near.sum()
+    };
+    let often = starts.keys().filter(|at| usual(at) * 20 >= count.max(1));
+    let left = often.min().map_or(72.0, |at| *at as f32 / 2.0);
+    // Few lines in the middle say nothing about the margin.
+    let left = if left > width * 0.3 {
+        72.0f32.min(width * 0.15)
+    } else {
+        left
+    };
+    let left = nice(left, 0.7);
+
+    // Text that is not justified ends anywhere before the margin. Whether
+    // the margins are equal shows in the words that did not fit.
+    let even = width - left;
+    let (mut fits, mut fails) = (0, 0);
+    for page in pages {
+        for band in page.bands.iter().filter(|band| band.columns.len() == 1) {
+            let lines: Vec<&Line> = body_lines(band).collect();
+            for pair in lines.windows(2) {
+                let is_next = (pair[0].x0 - left).abs() < 1.0
+                    && (pair[1].x0 - left).abs() < 1.0
+                    && (pair[0].size - pair[1].size).abs() < 0.3
+                    && pair[1].y - pair[0].y < pair[1].size * 1.6
+                    && pair[0].x1 > most - 60.0;
+                if is_next {
+                    let word = pair[1].chunks[0].first_word + pair[1].size * 0.2;
+                    if pair[0].x1 + word < even - 2.0 {
+                        fails += 1;
+                    } else {
+                        fits += 1;
+                    }
+                }
+            }
+        }
+    }
+    let right = if most <= even + 1.0 && fails <= fits {
+        even
+    } else if most > 0.0 {
+        width - nice(width - most, 0.7)
+    } else {
+        even
+    };
+    if first > last {
+        (first, last) = (height * 0.1, height * 0.9);
+    }
+    let mut top = nice(first.max(0.0), 1.6);
+    // The room above a heading at the start is no part of the margin.
+    if pages.len() < 4 && top > left + 2.0 && top - left <= 40.0 {
+        top = left;
+    }
+    // The bottom margin is like the top one if it can be.
+    let below = height - last;
+    let is_full = pages.len() > 3;
+    let bottom = if top <= below + 2.0 && (!is_full || below - top < pitch * 2.0) {
+        height - top
+    } else {
+        let step = [72.0, 70.87, 56.69, 54.0, 36.0, 28.35];
+        let fitting = step
+            .into_iter()
+            .find(|m| *m <= below + 2.0 && below - m < pitch);
+        height - fitting.unwrap_or(below)
+    };
+    Frame {
+        width,
+        height,
+        left,
+        right: right.clamp(left + 36.0, width.max(left + 36.0)),
+        top,
+        bottom,
+    }
+}
+
+fn line_of(block: &Block) -> Option<&Line> {
+    match block {
+        Block::Line(line) => Some(line),
+        _ => None,
+    }
+}
+
+/// The sides of the columns of a section, from the text in them.
+fn columns(band: &Band, frame: &Frame) -> Vec<(f32, f32)> {
+    let count = band.columns.len();
+    if count == 1 {
+        return vec![(frame.left, frame.right)];
+    }
+    let mut starts: Vec<f32> = band.columns.iter().map(|column| column.0).collect();
+    if (starts[0] - frame.left).abs() < 4.0 {
+        starts[0] = frame.left;
+    }
+    let step = (starts[count - 1] - starts[0]) / (count - 1) as f32;
+    let is_even = starts
+        .windows(2)
+        .all(|pair| (pair[1] - pair[0] - step).abs() < 3.0);
+    let last = frame.right.max(band.columns[count - 1].1);
+    let width = last - starts[count - 1];
+    let end = |index: usize| {
+        let own = band.columns[index].1;
+        if index == count - 1 {
+            last
+        } else if is_even && starts[index] + width >= own - 1.0 && width < step {
+            starts[index] + width
+        } else {
+            own
+        }
+    };
+    (0..count)
+        .map(|index| (starts[index], end(index)))
+        .collect()
+}
+
+fn is_same_place(a: &[(f32, f32)], b: &[(f32, f32)]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).all(|(a, b)| (a.0 - b.0).abs() < 8.0)
+}
+
+/// Puts the pages together. `joins` says which paragraphs go on.
+pub fn flow(pages: Vec<Page>) -> (Vec<Section>, Vec<Placed>) {
+    // Pages of one size have one frame, turned ones have their own.
+    let size = |page: &Page| (page.width.round() as i32, page.height.round() as i32);
+    let mut sizes: HashMap<(i32, i32), Vec<&Page>> = HashMap::new();
+    for page in &pages {
+        sizes.entry(size(page)).or_default().push(page);
+    }
+    let frames: HashMap<(i32, i32), Frame> = sizes
+        .into_iter()
+        .map(|(size, pages)| (size, frame(&pages)))
+        .collect();
+    let mut groups: Vec<Vec<Line>> = Vec::new();
+    for column in pages
+        .iter()
+        .flat_map(|page| &page.bands)
+        .flat_map(|band| &band.blocks)
+    {
+        for blocks in column.chunk_by(|a, b| line_of(a).is_some() == line_of(b).is_some()) {
+            groups.push(blocks.iter().filter_map(line_of).cloned().collect());
+        }
+    }
+    let pitches = Pitches::of(groups.iter().map(Vec::as_slice));
+    drop(groups);
+
+    let mut sections: Vec<Section> = Vec::new();
+    let mut out: Vec<Placed> = Vec::new();
+    for (number, page) in pages.into_iter().enumerate() {
+        let frame = frames[&size(&page)];
+        for (at, band) in page.bands.into_iter().enumerate() {
+            let mut band = band;
+            let mut columns = columns(&band, &frame);
+            // The last page of a text in columns may only have the first one.
+            if let Some(section) = sections.last().filter(|section| {
+                let sides = band.columns[0];
+                let first = section.columns[0];
+                at == 0
+                    && band.columns.len() == 1
+                    && section.columns.len() > 1
+                    && section.frame == frame
+                    && (sides.0 - first.0).abs() < 8.0
+                    && sides.1 < first.1 + 4.0
+            }) {
+                columns.clone_from(&section.columns);
+                band.blocks.resize_with(columns.len(), Vec::new);
+            }
+            let is_same = sections.last().is_some_and(|section| {
+                section.frame == frame && is_same_place(&section.columns, &columns)
+            });
+            if !is_same {
+                sections.push(Section {
+                    frame,
+                    columns: columns.clone(),
+                    is_continuous: at > 0,
+                });
+            }
+            let section = sections.len() - 1;
+            for (blocks, sides) in band.blocks.into_iter().zip(columns) {
+                let items = column_items(blocks, sides, &pitches);
+                add_column(&mut out, items, (number, section, sides), &frame, at == 0);
+            }
+        }
+    }
+    (sections, out)
+}
+
+fn column_items(blocks: Vec<Block>, sides: (f32, f32), pitches: &Pitches) -> Vec<Item> {
+    let mut items = Vec::new();
+    let mut lines = Vec::new();
+    for block in blocks {
+        let next = match block {
+            Block::Line(line) => {
+                lines.push(line);
+                continue;
+            }
+            Block::Table(table) => Item::Table(table),
+            Block::Shown(shown) => Item::Shown(shown),
+        };
+        let paras = paragraphs(std::mem::take(&mut lines), sides, pitches);
+        items.extend(paras.into_iter().map(Item::Para));
+        items.push(next);
+    }
+    items.extend(
+        paragraphs(lines, sides, pitches)
+            .into_iter()
+            .map(Item::Para),
+    );
+    items
+}
+
+fn add_column(
+    out: &mut Vec<Placed>,
+    items: Vec<Item>,
+    (page, section, sides): (usize, usize, (f32, f32)),
+    frame: &Frame,
+    is_top: bool,
+) {
+    let mut before: Option<f32> = None;
+    let count = items.len();
+    for (index, item) in items.into_iter().enumerate() {
+        let bottom = item.bottom();
+        // A heading at the start keeps the room above it.
+        let from_top = || Some(item.top() - frame.top).filter(|gap| out.is_empty() && *gap > 2.0);
+        let gap = before.map_or_else(from_top, |before| Some(item.top() - before));
+        before = Some(bottom);
+        let is_first = index == 0;
+        let rest = (index + 1 == count).then_some(frame.bottom - bottom);
+        let last = out
+            .last_mut()
+            .filter(|last| is_first && last.section == section);
+        match (last.map(|last| (&mut last.item, &mut last.rest)), item) {
+            (Some((Item::Para(last), below)), Item::Para(next)) if last.goes_on_with(&next) => {
+                last.add(next);
+                *below = rest;
+            }
+            (Some((Item::Table(last), below)), Item::Table(next)) if goes_on(last, &next) => {
+                add_rows(last, *next);
+                *below = rest;
+            }
+            (_, item) => out.push(Placed {
+                item,
+                page,
+                section,
+                sides,
+                gap,
+                is_first: is_first && is_top || is_first && gap.is_none(),
+                rest,
+            }),
+        }
+    }
+}
+
+/// Whether a table at the top of a page belongs to the one above.
+fn goes_on(last: &Table, next: &Table) -> bool {
+    let (a, b) = (&last.grid.xs, &next.grid.xs);
+    last.is_ruled == next.is_ruled
+        && a.len() == b.len()
+        && a.iter()
+            .zip(b)
+            .all(|(x, y)| ((x - a[0]) - (y - b[0])).abs() < 3.0)
+}
+
+fn row_text(table: &Table, row: usize) -> String {
+    let cells = table.grid.cells.iter().zip(&table.cells);
+    let own = cells.filter(|(cell, _)| cell.rows.start == row);
+    let texts = own.flat_map(|(_, lines)| lines.iter().map(Line::text));
+    texts.collect::<Vec<_>>().join("\t")
+}
+
+fn add_rows(last: &mut Table, next: Table) {
+    // The first row again at the top of each page.
+    let first = row_text(last, 0);
+    let is_heading = |cell: &crate::grid::GridCell| cell.rows == (0..1);
+    let repeats = !first.trim().is_empty()
+        && first == row_text(&next, 0)
+        && next
+            .grid
+            .cells
+            .iter()
+            .filter(|c| c.rows.start == 0)
+            .all(is_heading);
+    let skip = usize::from(repeats);
+    last.has_heading |= repeats;
+    let rows = last.grid.ys.len() - 1;
+    let end = last.grid.ys[rows];
+    let start = next.grid.ys[skip];
+    let ys = next.grid.ys[skip + 1..].iter();
+    last.grid.ys.extend(ys.map(|y| y - start + end));
+    for (mut cell, lines) in next.grid.cells.into_iter().zip(next.cells) {
+        if cell.rows.start < skip {
+            continue;
+        }
+        cell.rows = cell.rows.start - skip + rows..cell.rows.end - skip + rows;
+        last.grid.cells.push(cell);
+        last.cells.push(lines);
+    }
+}
+
+/// The paragraphs in a cell of a table.
+pub fn cell_paragraphs(lines: &[Line], area: Area) -> Vec<Para> {
+    let pitches = Pitches::of(std::iter::once(lines));
+    paragraphs(lines.to_vec(), (area.x0 + 5.4, area.x1 - 5.4), &pitches)
+}

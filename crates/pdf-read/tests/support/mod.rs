@@ -3,6 +3,7 @@
 #![allow(dead_code)]
 
 pub mod fonts;
+pub mod raster;
 
 /// `N 0 obj ... endobj` for each body, a cross-reference table and a trailer.
 /// Object numbers count from 1.

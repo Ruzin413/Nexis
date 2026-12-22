@@ -5,11 +5,11 @@ edition.workspace = true
 publish.workspace = true
 
 [dependencies]
+ed-pdf.workspace = true
 ed-render.workspace = true
 miniz_oxide.workspace = true
 skrifa = { workspace = true, features = ["type1"] }
 thiserror.workspace = true
 
 [dev-dependencies]
-ed-pdf.workspace = true
 proptest.workspace = true

@@ -6,13 +6,27 @@
 
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
+use std::sync::Arc;
 
 use crate::doc::*;
 use crate::history::Document;
 use crate::suggest::Inspect;
 
+mod compare;
+mod drawing;
+mod forms;
+mod lists;
 mod notes;
+mod refs;
+mod sections;
+mod styles;
 mod track;
+mod track_table;
+
+pub use refs::{
+    ENGLISH_DATES, IndexMark, NEPALI_DATES, PageLabels, RefShows, RefTarget, date_code,
+    format_moment,
+};
 
 /// A row with the content of its cells.
 #[derive(Clone, Debug, PartialEq)]
@@ -115,6 +129,11 @@ pub enum DocOp {
         style: Option<Style>,
     },
     SetDefaults(Defaults),
+    /// Another theme: its colours and fonts change wherever styles and text
+    /// refer to them.
+    SetTheme(Box<Theme>),
+    /// Title, author, comments and so on.
+    SetProperties(Box<Properties>),
     SetAbstractNum {
         id: u32,
         def: Option<AbstractNum>,
@@ -124,6 +143,7 @@ pub enum DocOp {
         def: Option<Num>,
     },
     SetPage(PageSetup),
+    SetHyphenation(Hyphenation),
     SetMedia {
         key: String,
         media: Option<Media>,
@@ -195,19 +215,7 @@ impl Document for Doc {
             DocOp::DeleteText { at, len } => self.delete_text(*at, *len),
             DocOp::FormatText { at, len, props } => self.format_text(*at, *len, props),
             DocOp::SetSpans { at, spans } => self.set_spans(*at, spans),
-            DocOp::FormatParagraph { block, props } => {
-                let p = self.paragraph_mut(*block)?;
-                let mut format = p.format.clone();
-                for prop in props {
-                    format.apply(prop);
-                }
-                check_level(&format)?;
-                let old = std::mem::replace(&mut p.format, format);
-                Ok(DocOp::SetParaFormat {
-                    block: *block,
-                    format: old,
-                })
-            }
+            DocOp::FormatParagraph { block, props } => self.format_paragraph(*block, props),
             DocOp::SetParaFormat { block, format } => {
                 check_level(format)?;
                 let p = self.paragraph_mut(*block)?;
@@ -263,6 +271,14 @@ impl Document for Doc {
                     d.clone(),
                 )))
             }
+            DocOp::SetTheme(t) => {
+                let old = std::mem::replace(&mut self.theme, (**t).clone());
+                Ok(DocOp::SetTheme(Box::new(old)))
+            }
+            DocOp::SetProperties(p) => {
+                let old = std::mem::replace(&mut self.properties, (**p).clone());
+                Ok(DocOp::SetProperties(Box::new(old)))
+            }
             DocOp::SetAbstractNum { id, def } => {
                 if def.is_none() && self.numbering.nums.values().any(|n| n.abstract_id == *id) {
                     return Err(DocError::NumberingInUse(*id));
@@ -295,6 +311,13 @@ impl Document for Doc {
                     return Err(DocError::BadPage);
                 }
                 Ok(DocOp::SetPage(std::mem::replace(&mut self.page, *p)))
+            }
+            DocOp::SetHyphenation(h) => {
+                if !h.is_valid() {
+                    return Err(DocError::BadPage);
+                }
+                let old = std::mem::replace(&mut self.hyphenation, *h);
+                Ok(DocOp::SetHyphenation(old))
             }
             DocOp::SetMedia { key, media } => {
                 if media.is_none() && self.media_in_use(key) {
@@ -347,6 +370,38 @@ impl Doc {
             Some(Block::Table(t)) => Ok(t),
             _ => Err(err),
         }
+    }
+
+    fn format_paragraph(&mut self, block: BlockId, props: &[ParaProp]) -> Result<DocOp, DocError> {
+        let p = self.paragraph(block).ok_or_else(|| not_para(self, block))?;
+        let mut format = p.format.clone();
+        let mut end = None;
+        for prop in props {
+            format.apply(prop);
+            if let ParaProp::Section(s) = prop {
+                end = Some(s.as_deref().cloned());
+            }
+        }
+        check_level(&format)?;
+        let mut undo = None;
+        if let Some(end) = end {
+            if self.parent(block) != Some(Container::Body) {
+                return Err(DocError::NotInContainer(block));
+            }
+            let mut was: Vec<ParaProp> = props.iter().map(|q| q.of(&p.format)).collect();
+            let old = self.set_section_break(block, end)?;
+            for w in &mut was {
+                if let ParaProp::Section(s) = w {
+                    *s = old.clone().map(Arc::new);
+                }
+            }
+            undo = Some(was);
+        }
+        let old = std::mem::replace(&mut self.paragraph_mut(block)?.format, format);
+        Ok(match undo {
+            Some(props) => DocOp::FormatParagraph { block, props },
+            None => DocOp::SetParaFormat { block, format: old },
+        })
     }
 
     /// Checks a range `at .. at + len` and returns its end.
@@ -448,6 +503,7 @@ impl Doc {
         self.children_mut(parent)
             .expect("the parent exists")
             .insert(index + 1, new_id);
+        self.split_break(at.block, new_id);
         Ok(DocOp::Join { first: at.block })
     }
 
@@ -468,6 +524,7 @@ impl Doc {
         self.children_mut(parent)
             .expect("the parent exists")
             .remove(index + 1);
+        self.join_break(first, second);
         let Some(Node {
             block: Block::Paragraph(p),
             ..
@@ -945,10 +1002,15 @@ pub enum DocTarget {
     First(Container),
     Style(String),
     Defaults,
+    Theme,
+    Properties,
     AbstractNum(u32),
     Num(u32),
     Page,
+    Hyphenation,
     Media(String),
+    /// The section break a paragraph ends with.
+    Section(BlockId),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -958,10 +1020,14 @@ pub enum DocValue {
     First(Option<BlockId>),
     Style(Option<Box<Style>>),
     Defaults(Box<Defaults>),
+    Theme(Box<Theme>),
+    Properties(Box<Properties>),
     AbstractNum(Option<AbstractNum>),
     Num(Option<Num>),
-    Page(PageSetup),
+    Page(Box<PageSetup>),
+    Hyphenation(Hyphenation),
     Media(Option<Media>),
+    Section(Option<Box<SectionBreak>>),
 }
 
 impl Doc {
@@ -1001,9 +1067,18 @@ impl Inspect for Doc {
             | DocOp::DeleteText { at, .. }
             | DocOp::FormatText { at, .. }
             | DocOp::SetSpans { at, .. } => vec![T::Block(at.block)],
-            DocOp::FormatParagraph { block, .. } | DocOp::SetParaFormat { block, .. } => {
-                vec![T::Block(*block)]
+            DocOp::FormatParagraph { block, props } => {
+                let end = |p: &ParaProp| matches!(p, ParaProp::Section(_));
+                let mut v = Vec::new();
+                if props.is_empty() || !props.iter().all(end) {
+                    v.push(T::Block(*block));
+                }
+                if props.iter().any(end) {
+                    v.push(T::Section(*block));
+                }
+                v
             }
+            DocOp::SetParaFormat { block, .. } => vec![T::Block(*block)],
             DocOp::Split { at, .. } => vec![T::Block(at.block), T::Following(at.block)],
             DocOp::Join { first } => {
                 let mut v = vec![T::Block(*first), T::Following(*first)];
@@ -1065,9 +1140,12 @@ impl Inspect for Doc {
             }
             DocOp::SetStyle { id, .. } => vec![T::Style(id.clone())],
             DocOp::SetDefaults(_) => vec![T::Defaults],
+            DocOp::SetTheme(_) => vec![T::Theme],
+            DocOp::SetProperties(_) => vec![T::Properties],
             DocOp::SetAbstractNum { id, .. } => vec![T::AbstractNum(*id)],
             DocOp::SetNum { id, .. } => vec![T::Num(*id)],
             DocOp::SetPage(_) => vec![T::Page],
+            DocOp::SetHyphenation(_) => vec![T::Hyphenation],
             DocOp::SetMedia { key, .. } => vec![T::Media(key.clone())],
         }
     }
@@ -1086,12 +1164,18 @@ impl Inspect for Doc {
             }
             DocTarget::Style(id) => DocValue::Style(self.styles.get(id).cloned().map(Box::new)),
             DocTarget::Defaults => DocValue::Defaults(Box::new(self.defaults.clone())),
+            DocTarget::Theme => DocValue::Theme(Box::new(self.theme.clone())),
+            DocTarget::Properties => DocValue::Properties(Box::new(self.properties.clone())),
             DocTarget::AbstractNum(id) => {
                 DocValue::AbstractNum(self.numbering.abstracts.get(id).cloned())
             }
             DocTarget::Num(id) => DocValue::Num(self.numbering.nums.get(id).cloned()),
-            DocTarget::Page => DocValue::Page(self.page),
+            DocTarget::Page => DocValue::Page(Box::new(self.page)),
+            DocTarget::Hyphenation => DocValue::Hyphenation(self.hyphenation),
             DocTarget::Media(k) => DocValue::Media(self.media.get(k).cloned()),
+            DocTarget::Section(b) => {
+                DocValue::Section(self.section_break(*b).cloned().map(Box::new))
+            }
         }
     }
 }

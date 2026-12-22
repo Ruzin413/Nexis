@@ -15,23 +15,36 @@ pub struct LineEdit {
     pub reversed: bool,
     /// Text an input method is still composing.
     pub marked: Option<Range<usize>>,
+    /// Line breaks are kept.
+    pub multi: bool,
 }
 
-/// Line breaks become spaces: a cell editor holds one line.
-fn one_line(text: &str) -> String {
-    text.replace("\r\n", " ").replace(['\r', '\n'], " ")
+/// Without `multi`, line breaks become spaces: a cell editor holds one line.
+fn clean(text: &str, multi: bool) -> String {
+    let to = if multi { "\n" } else { " " };
+    text.replace("\r\n", to).replace(['\r', '\n'], to)
 }
 
 impl LineEdit {
     /// `text` with the caret at its end.
     pub fn new(text: impl Into<String>) -> Self {
-        let text = one_line(&text.into());
+        Self::build(&text.into(), false)
+    }
+
+    /// Like [`LineEdit::new`], keeping line breaks.
+    pub fn with_lines(text: &str) -> Self {
+        Self::build(text, true)
+    }
+
+    fn build(text: &str, multi: bool) -> Self {
+        let text = clean(text, multi);
         let end = text.len();
         LineEdit {
             text,
             sel: end..end,
             reversed: false,
             marked: None,
+            multi,
         }
     }
 
@@ -147,7 +160,7 @@ impl LineEdit {
 
     /// Replaces `range` and puts the caret after the new text.
     pub fn replace(&mut self, range: Range<usize>, text: &str) {
-        let text = one_line(text);
+        let text = clean(text, self.multi);
         let start = range.start.min(self.text.len());
         let end = range.end.clamp(start, self.text.len());
         self.text.replace_range(start..end, &text);
@@ -222,7 +235,7 @@ impl LineEdit {
             .map(|r| self.range_from_utf16(&r))
             .or_else(|| self.marked.clone())
             .unwrap_or_else(|| self.sel.clone());
-        let text = one_line(text);
+        let text = clean(text, self.multi);
         self.text.replace_range(range.clone(), &text);
         let end = range.start + text.len();
         self.marked = (!text.is_empty()).then_some(range.start..end);

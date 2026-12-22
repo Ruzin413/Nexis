@@ -61,6 +61,7 @@ pub enum FileKind {
     Xlsx,
     Docx,
     Pptx,
+    Pdf,
     /// Known, but not supported yet; the text says what it is.
     NotYet(&'static str),
     Unknown,
@@ -86,7 +87,7 @@ pub fn kind_of(path: &Path) -> FileKind {
         "xltx" | "xltm" => FileKind::NotYet("Excel templates"),
         "csv" | "tsv" => FileKind::NotYet("CSV files"),
         "ods" => FileKind::NotYet("OpenDocument spreadsheets"),
-        "pdf" => FileKind::NotYet("PDF files"),
+        "pdf" => FileKind::Pdf,
         "pptx" => FileKind::Pptx,
         "ppt" => FileKind::NotYet("PowerPoint 97-2003 presentations (.ppt)"),
         "pptm" => FileKind::NotYet("PowerPoint presentations with macros (.pptm)"),
@@ -492,7 +493,7 @@ mod tests {
         assert!(matches!(kind_of(Path::new("r.doc")), FileKind::NotYet(_)));
         assert!(matches!(kind_of(Path::new("x.xls")), FileKind::NotYet(_)));
         assert!(matches!(kind_of(Path::new("x.xlsm")), FileKind::NotYet(_)));
-        assert!(matches!(kind_of(Path::new("x.pdf")), FileKind::NotYet(_)));
+        assert_eq!(kind_of(Path::new("x.PDF")), FileKind::Pdf);
         assert_eq!(kind_of(Path::new("notes")), FileKind::Unknown);
         assert_eq!(
             with_ext(PathBuf::from(r"C:\a\Budget"), "xlsx"),

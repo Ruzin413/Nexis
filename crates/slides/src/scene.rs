@@ -6,19 +6,22 @@
 
 use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
+use std::ops::Range;
 use std::rc::Rc;
 
 use ed_model::doc::{Color as ModelColor, Inline, ThemeColor};
 use ed_model::slides::{
-    Background, Fill, FillDetail, Geometry, Paint, PlaceholderKind, Presentation, Shadow,
-    ShadowSetting, Shape, ShapeId, ShapeKind, SlideCell, SlideId, SlidePara, SlideTable, TextBody,
-    TextLoc, Transform,
+    Background, Clock, Fill, FillDetail, Geometry, LineEnds, Paint, PlaceholderKind, Presentation,
+    Shadow, ShadowSetting, Shape, ShapeId, ShapeKind, SlideCell, SlideId, SlidePara, SlideTable,
+    TextBody, TextLoc, Transform,
 };
 use ed_render::{Affine, Color, DisplayList, Item, PathCmd, Point, Rect, Scale};
 use ed_text::Shaper;
 
 use crate::Fonts;
+use crate::chart;
 use crate::fills;
+use crate::form;
 use crate::geom;
 use crate::text::{self, Request, Source, TextBox, color, px};
 
@@ -27,7 +30,7 @@ const OPAQUE_EDGE: Color = Color(0xA6A6A6FF);
 const OPAQUE_TEXT: Color = Color(0x555555FF);
 const PROMPT_EDGE: Color = Color(0x9A9A9AFF);
 /// PowerPoint's default table style, Medium Style 2 - Accent 1.
-const MEDIUM_STYLE_2: &str = "{5C22544A-7EE6-4342-B048-85BDC9FD1C3A}";
+pub(crate) const MEDIUM_STYLE_2: &str = "{5C22544A-7EE6-4342-B048-85BDC9FD1C3A}";
 
 /// What a shape is, for handles and editing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -52,6 +55,8 @@ pub struct ShapeBox {
     pub flip_h: bool,
     pub flip_v: bool,
     pub kind: BoxKind,
+    /// Where a line runs, before it is turned.
+    pub line: Vec<Point>,
     /// The shape's own text.
     pub text: Option<TextBox>,
     /// Table cells' text, row by row.
@@ -72,6 +77,7 @@ struct Look<'a> {
     /// Colour, and width in slide pixels.
     outline: Option<(u32, f32)>,
     dash: Option<&'a str>,
+    ends: LineEnds,
     shadow: Option<&'a Shadow>,
 }
 
@@ -84,6 +90,7 @@ impl ShapeBox {
             flip_h: t.flip_h,
             flip_v: t.flip_v,
             kind: BoxKind::Shape,
+            line: Vec::new(),
             text: None,
             cells: Vec::new(),
             empty_placeholder: false,
@@ -103,6 +110,19 @@ impl ShapeBox {
         Affine::rotation(self.center(), self.degrees, self.flip_h, self.flip_v)
     }
 
+    /// The upright box around it as it is turned.
+    pub fn bounds(&self) -> Rect {
+        let (f, turn) = (self.frame, self.affine());
+        let (r, b) = (f.x + f.w, f.y + f.h);
+        let corners = [(f.x, f.y), (r, f.y), (r, b), (f.x, b)];
+        let corners = corners.map(|(x, y)| turn.apply(Point::new(x, y)));
+        let least = |v: [f32; 4]| v.into_iter().fold(f32::MAX, f32::min);
+        let most = |v: [f32; 4]| v.into_iter().fold(f32::MIN, f32::max);
+        let (xs, ys) = (corners.map(|p| p.x), corners.map(|p| p.y));
+        let (x, y) = (least(xs), least(ys));
+        Rect::new(x, y, most(xs) - x, most(ys) - y)
+    }
+
     /// From the unrotated text to the slide: text turns but is not
     /// mirrored.
     pub fn text_affine(&self) -> Affine {
@@ -118,8 +138,8 @@ impl ShapeBox {
         let q = inv.apply(p);
         let f = self.frame;
         if self.kind == BoxKind::Line {
-            return distance_to_segment(q, Point::new(f.x, f.y), Point::new(f.x + f.w, f.y + f.h))
-                <= tol;
+            let mut pieces = self.line.windows(2);
+            return pieces.any(|w| distance_to_segment(q, w[0], w[1]) <= tol);
         }
         Rect::new(f.x - tol, f.y - tol, f.w + 2.0 * tol, f.h + 2.0 * tol).contains(q)
     }
@@ -159,16 +179,28 @@ pub struct SlideScene {
     pub shapes: Vec<ShapeBox>,
     /// The shapes inside groups, in drawing order, placed on the slide.
     pub inner: Vec<ShapeBox>,
+    /// Which of `items` draw each of the slide's own shapes, in order. What
+    /// comes before the first is behind them all.
+    pub parts: Vec<(ShapeId, Range<usize>)>,
 }
 
 impl SlideScene {
     /// The topmost shape at `p`; a group is there where one of its shapes
     /// is.
     pub fn shape_at(&self, p: Point, tol: f32) -> Option<&ShapeBox> {
-        self.shapes.iter().rev().find(|s| match s.kind {
+        self.shapes.iter().rev().find(|s| self.is_at(s, p, tol))
+    }
+
+    fn is_at(&self, s: &ShapeBox, p: Point, tol: f32) -> bool {
+        match s.kind {
             BoxKind::Group => self.inside_at(s.id, p, tol).is_some(),
             _ => s.hit(p, tol),
-        })
+        }
+    }
+
+    /// Whether `p` is on this shape of the slide.
+    pub(crate) fn covers(&self, s: &ShapeBox, p: Point) -> bool {
+        self.is_at(s, p, 0.0)
     }
 
     /// The topmost shape at `p` of those in a group.
@@ -189,6 +221,7 @@ impl SlideScene {
 pub struct Renderer<S: Shaper> {
     shaper: S,
     fonts: Fonts,
+    charts: ed_chart::Cache,
     cache: HashMap<SlideId, (u64, Rc<SlideScene>)>,
     laid_out: u64,
 }
@@ -198,6 +231,7 @@ impl<S: Shaper> Renderer<S> {
         Renderer {
             shaper,
             fonts: Fonts::default(),
+            charts: ed_chart::Cache::default(),
             cache: HashMap::new(),
             laid_out: 0,
         }
@@ -216,6 +250,7 @@ impl<S: Shaper> Renderer<S> {
     /// the last one's.
     pub fn clear(&mut self) {
         self.cache.clear();
+        self.charts.clear();
         self.fonts.clear();
     }
 
@@ -286,7 +321,7 @@ impl<S: Shaper> Renderer<S> {
         });
         if let Some(d) = pres.background_detail(slide) {
             let path = geom::rect(page);
-            fills::fill(pres, slide, d, &path, true, false, page, &mut scene.items);
+            fills::fill(pres, slide, d, &path, true, page, &mut scene.items);
         }
         let Some(s) = pres.slide(slide) else {
             return scene;
@@ -314,6 +349,7 @@ impl<S: Shaper> Renderer<S> {
                     detail: d.fill_detail.as_ref(),
                     outline: decoration_outline(pres, slide, &d),
                     dash: d.outline.as_ref().and_then(|o| o.dash.as_deref()),
+                    ends: d.outline.as_ref().map(|o| o.ends).unwrap_or_default(),
                     shadow: match &d.shadow {
                         Some(ShadowSetting::On(s)) => Some(s),
                         _ => None,
@@ -331,8 +367,10 @@ impl<S: Shaper> Renderer<S> {
             let Some(t) = pres.shape_transform(slide, shape.id) else {
                 continue;
             };
+            let first = scene.items.len();
             if shape.group.is_none() {
                 self.draw_own(pres, slide, number, shape, t, &mut scene);
+                scene.parts.push((shape.id, first..scene.items.len()));
                 continue;
             }
             let from = scene.shapes.len();
@@ -341,6 +379,7 @@ impl<S: Shaper> Renderer<S> {
                     self.draw_own(pres, slide, number, &x, t, &mut scene);
                 }
             }
+            scene.parts.push((shape.id, first..scene.items.len()));
             for mut b in scene.shapes.split_off(from) {
                 b.group = Some(shape.id);
                 scene.inner.push(b);
@@ -383,6 +422,7 @@ impl<S: Shaper> Renderer<S> {
             dash: chain()
                 .into_iter()
                 .find_map(|x| x.outline.as_ref()?.dash.as_deref()),
+            ends: shape.outline.as_ref().map(|o| o.ends).unwrap_or_default(),
             shadow: pres.shape_shadow(slide, shape.id),
         };
         let source = Source::Slide(TextLoc::shape(slide, shape.id));
@@ -414,49 +454,53 @@ impl<S: Shaper> Renderer<S> {
         let mut prompts: Vec<Item> = Vec::new();
         match &shape.kind {
             ShapeKind::Auto(a) => {
-                let (path, closed) = geom::outline(&a.geometry, frame);
-                if a.geometry == Geometry::Line {
+                let boxed = form::steps(&a.geometry, &shape.form).is_none();
+                let parts = form::outlines(&a.geometry, &shape.form, frame);
+                if form::is_line(a.geometry.preset_name()) {
                     bx.kind = BoxKind::Line;
+                    bx.line = parts
+                        .first()
+                        .map_or(Vec::new(), |p| fills::flatten(&p.cmds));
                 }
-                if closed && let Some(c) = fill {
-                    let boxed = matches!(a.geometry, Geometry::Rect | Geometry::Custom);
-                    let drawn = look.detail.is_some_and(|d| {
-                        fills::fill(
-                            pres,
-                            slide,
-                            d,
-                            &path,
-                            boxed && !shape_turned,
-                            shape_turned,
-                            frame,
-                            &mut body,
-                        )
-                    });
-                    if !drawn {
-                        body.push(fill_item(&a.geometry, frame, path.clone(), c));
+                let has_area = |p: &&ed_shapes::Outline| p.fill != ed_shapes::Fill::None;
+                let is_line = !parts.iter().any(|p| has_area(&p));
+                // A line with nothing set still shows.
+                let plain = (is_line && own).then_some((0, 1.0));
+                for part in &parts {
+                    if let Some(c) = fill.filter(|_| has_area(&part)) {
+                        let drawn = look.detail.is_some_and(|d| {
+                            fills::fill(pres, slide, d, &part.cmds, boxed, frame, &mut body)
+                        });
+                        if drawn {
+                            body.extend(form::veil(part));
+                        } else if boxed {
+                            body.push(Item::Rect {
+                                rect: frame,
+                                color: color(c),
+                            });
+                        } else {
+                            body.push(Item::Path {
+                                cmds: part.cmds.clone(),
+                                color: color(form::shade(c, part.fill)),
+                                stroke: None,
+                            });
+                        }
                     }
-                    solid = Some((path.clone(), boxed));
+                    if part.stroke
+                        && let Some((c, w)) = outline.or(plain)
+                    {
+                        form::line(&part.cmds, color(c), w, look.dash, look.ends, &mut body);
+                    }
                 }
-                if let Some((c, w)) = outline {
-                    body.push(Item::Path {
-                        cmds: look
-                            .dash
-                            .map_or(path.clone(), |d| fills::dashes(&path, d, w)),
-                        color: color(c),
-                        stroke: Some(w),
-                    });
-                } else if !closed && own {
-                    // A line with nothing set still shows.
-                    body.push(Item::Path {
-                        cmds: path,
-                        color: color(0),
-                        stroke: Some(1.0),
-                    });
+                if fill.is_some() && !is_line {
+                    let filled = parts.iter().filter(has_area);
+                    solid = Some((filled.flat_map(|p| p.cmds.clone()).collect(), boxed));
                 }
                 let empty = a
                     .text
                     .as_ref()
                     .is_none_or(|t| t.paragraphs.iter().all(|p| p.text.is_empty()));
+                let place = form::text_area(a, &shape.form, frame, [bx.flip_h, bx.flip_v]);
                 if let Some(body_text) = &a.text {
                     let tb = text::lay_out(
                         &self.shaper,
@@ -465,7 +509,7 @@ impl<S: Shaper> Renderer<S> {
                         &Request {
                             source,
                             body: body_text,
-                            frame,
+                            frame: place,
                             number,
                             color: None,
                             bold: false,
@@ -491,7 +535,7 @@ impl<S: Shaper> Renderer<S> {
                             &Request {
                                 source,
                                 body: &body_text,
-                                frame,
+                                frame: place,
                                 number,
                                 color: None,
                                 bold: false,
@@ -514,18 +558,12 @@ impl<S: Shaper> Renderer<S> {
                 }
                 body.push(Item::ClippedImage {
                     clip: frame,
-                    image: fills::cropped(frame, p.crop),
+                    image: geom::cropped(frame, p.crop),
                     media: p.media.clone(),
                 });
                 let edge = geom::rect(frame);
                 if let Some((c, w)) = outline {
-                    body.push(Item::Path {
-                        cmds: look
-                            .dash
-                            .map_or(edge.clone(), |d| fills::dashes(&edge, d, w)),
-                        color: color(c),
-                        stroke: Some(w),
-                    });
+                    form::line(&edge, color(c), w, look.dash, look.ends, &mut body);
                 }
                 solid = Some((edge, true));
             }
@@ -534,31 +572,53 @@ impl<S: Shaper> Renderer<S> {
                 let cells = self.draw_table(
                     pres, slide, number, shape.id, table, frame, own, &mut body, &mut words,
                 );
+                // Rows grow with their text, whatever the file says.
+                if let Some(c) = cells.first() {
+                    let (x, y) = (c.frame.x, c.frame.y);
+                    let far = |f: &dyn Fn(Rect) -> f32| {
+                        cells.iter().map(|c| f(c.frame)).fold(f32::MIN, f32::max)
+                    };
+                    bx.frame = Rect::new(x, y, far(&|r| r.x + r.w) - x, far(&|r| r.y + r.h) - y);
+                }
                 bx.cells = cells;
             }
             ShapeKind::Opaque(o) => {
                 bx.kind = BoxKind::Opaque;
-                body.push(Item::Rect {
-                    rect: frame,
-                    color: OPAQUE_FILL,
+                let chart = shape.chart.as_ref().and_then(|part| {
+                    let size = (frame.w, frame.h);
+                    let theme = chart::theme(pres, slide);
+                    self.charts.draw(&part.0, size, theme, &self.shaper)
                 });
-                body.push(Item::Path {
-                    cmds: geom::rect(frame),
-                    color: OPAQUE_EDGE,
-                    stroke: Some(1.0),
-                });
-                let size = 14.0f32.min(frame.h * 0.6).max(4.0);
-                let shaped = self.shaper.shape(&o.kind, size);
-                if !shaped.glyphs.is_empty() {
-                    words.push(Item::Glyphs {
-                        origin: Point::new(
-                            frame.x + (frame.w - shaped.width).max(0.0) / 2.0,
-                            frame.y + frame.h / 2.0 + size * 0.35,
-                        ),
-                        size,
-                        color: OPAQUE_TEXT,
-                        glyphs: shaped.glyphs,
+                if let Some(items) = &chart {
+                    let to = Scale {
+                        s: 1.0,
+                        dx: frame.x,
+                        dy: frame.y,
+                    };
+                    body.extend(to.items(items));
+                } else {
+                    body.push(Item::Rect {
+                        rect: frame,
+                        color: OPAQUE_FILL,
                     });
+                    body.push(Item::Path {
+                        cmds: geom::rect(frame),
+                        color: OPAQUE_EDGE,
+                        stroke: Some(1.0),
+                    });
+                    let size = 14.0f32.min(frame.h * 0.6).max(4.0);
+                    let shaped = self.shaper.shape(&o.kind, size);
+                    if !shaped.glyphs.is_empty() {
+                        words.push(Item::Glyphs {
+                            origin: Point::new(
+                                frame.x + (frame.w - shaped.width).max(0.0) / 2.0,
+                                frame.y + frame.h / 2.0 + size * 0.35,
+                            ),
+                            size,
+                            color: OPAQUE_TEXT,
+                            glyphs: shaped.glyphs,
+                        });
+                    }
                 }
             }
         }
@@ -748,20 +808,6 @@ pub fn prompt_text(kind: &PlaceholderKind) -> Option<&'static str> {
     })
 }
 
-fn fill_item(g: &Geometry, frame: Rect, path: Vec<ed_render::PathCmd>, c: u32) -> Item {
-    match g {
-        Geometry::Rect | Geometry::Custom => Item::Rect {
-            rect: frame,
-            color: color(c),
-        },
-        _ => Item::Path {
-            cmds: path,
-            color: color(c),
-            stroke: None,
-        },
-    }
-}
-
 fn dashed(r: Rect, out: &mut Vec<Item>) {
     let (dash, gap) = (4.0, 3.0);
     let corners = [
@@ -803,6 +849,9 @@ fn content_key(pres: &Presentation, slide: SlideId, number: usize) -> Option<u64
     }
     if has_fields(s.shapes.iter()) {
         number.hash(&mut h);
+        // Dates in the text; those with a time move with the minute.
+        let now = crate::headers::now();
+        now.map(|n| Clock { second: 0, ..n }).hash(&mut h);
     }
     Some(h.finish())
 }

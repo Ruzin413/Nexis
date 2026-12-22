@@ -7,6 +7,7 @@ publish.workspace = true
 [dependencies]
 ed-opc.workspace = true
 ed-model.workspace = true
+ed-shapes.workspace = true
 quick-xml.workspace = true
 thiserror.workspace = true
 

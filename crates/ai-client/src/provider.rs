@@ -40,7 +40,7 @@ pub enum KeyNeed {
 pub enum Listing {
     /// `GET {base}/models`, `{"data": [{"id": ...}]}`.
     OpenAi,
-    /// OpenRouter's list, asked for tool-capable models only.
+    /// The same, from OpenRouter, which says what each model can do.
     OpenRouter,
     /// Anthropic's paged `GET {base}/models`.
     Anthropic,
@@ -83,7 +83,7 @@ pub struct Provider {
 }
 
 /// The preset ids, in the order the settings list shows them.
-pub const PRESET_IDS: [&str; 9] = [
+pub const PRESET_IDS: [&str; 21] = [
     "openrouter",
     "openai",
     "anthropic",
@@ -91,6 +91,18 @@ pub const PRESET_IDS: [&str; 9] = [
     "deepseek",
     "mistral",
     "groq",
+    "xai",
+    "together",
+    "fireworks",
+    "cerebras",
+    "huggingface",
+    "nvidia",
+    "perplexity",
+    "zai",
+    "moonshot",
+    "qwen",
+    "deepinfra",
+    "sambanova",
     "ollama",
     "lmstudio",
 ];
@@ -186,6 +198,100 @@ impl Provider {
                 "https://api.groq.com/openai/v1",
                 "https://console.groq.com/keys",
             ),
+            // The services from here to Ollama were checked on 2026-12-22.
+            "xai" => Self::preset(
+                "xai",
+                "xAI (Grok)",
+                "https://api.x.ai/v1",
+                "https://console.x.ai",
+            ),
+            "together" => Self::preset(
+                "together",
+                "Together AI",
+                "https://api.together.ai/v1",
+                "https://api.together.ai/settings/api-keys",
+            ),
+            // Usage comes with every stream unless it is turned off.
+            "fireworks" => Self {
+                stream_usage: StreamUsage::Always,
+                ..Self::preset(
+                    "fireworks",
+                    "Fireworks AI",
+                    "https://api.fireworks.ai/inference/v1",
+                    "https://app.fireworks.ai/settings/users/api-keys",
+                )
+            },
+            "cerebras" => Self::preset(
+                "cerebras",
+                "Cerebras",
+                "https://api.cerebras.ai/v1",
+                "https://cloud.cerebras.ai",
+            ),
+            "huggingface" => Self {
+                stream_usage: StreamUsage::Ask,
+                ..Self::preset(
+                    "huggingface",
+                    "Hugging Face",
+                    "https://router.huggingface.co/v1",
+                    "https://huggingface.co/settings/tokens",
+                )
+            },
+            "nvidia" => Self::preset(
+                "nvidia",
+                "NVIDIA",
+                "https://integrate.api.nvidia.com/v1",
+                "https://build.nvidia.com/settings/api-keys",
+            ),
+            // The Orchestrator API; `api.perplexity.ai/v1/models` lists the
+            // models of another API, which cannot chat in this format.
+            "perplexity" => Self {
+                stream_usage: StreamUsage::Ask,
+                ..Self::preset(
+                    "perplexity",
+                    "Perplexity",
+                    "https://api.perplexity.ai/orchestrator/v1",
+                    "https://www.perplexity.ai/account/api/keys",
+                )
+            },
+            "zai" => Self::preset(
+                "zai",
+                "Z.AI (GLM)",
+                "https://api.z.ai/api/paas/v4",
+                "https://z.ai/manage-apikey/apikey-list",
+            ),
+            "moonshot" => Self {
+                stream_usage: StreamUsage::Ask,
+                ..Self::preset(
+                    "moonshot",
+                    "Moonshot (Kimi)",
+                    "https://api.moonshot.ai/v1",
+                    "https://platform.moonshot.ai/console/api-keys",
+                )
+            },
+            // Alibaba now prefers an address with the user's workspace in
+            // it, which a preset cannot know; this one still works. The
+            // other can be added as a service of one's own.
+            "qwen" => Self {
+                stream_usage: StreamUsage::Ask,
+                ..Self::preset(
+                    "qwen",
+                    "Qwen (Alibaba Cloud)",
+                    "https://dashscope-intl.aliyuncs.com/compatible-mode/v1",
+                    "https://modelstudio.console.alibabacloud.com",
+                )
+            },
+            "deepinfra" => Self::preset(
+                "deepinfra",
+                "DeepInfra",
+                "https://api.deepinfra.com/v1/openai",
+                "https://deepinfra.com/dash/api_keys",
+            ),
+            "sambanova" => Self::preset(
+                "sambanova",
+                "SambaNova",
+                "https://api.sambanova.ai/v1",
+                "https://cloud.sambanova.ai/apis",
+            ),
             // Ollama ignores the key and lists stream_options as supported.
             "ollama" => Self {
                 key_need: KeyNeed::None,
@@ -249,8 +355,7 @@ impl Provider {
     /// The address the model list is read from.
     pub fn models_url(&self) -> String {
         match self.listing {
-            Listing::OpenAi => format!("{}/models", self.base_url),
-            Listing::OpenRouter => format!("{}/models?supported_parameters=tools", self.base_url),
+            Listing::OpenAi | Listing::OpenRouter => format!("{}/models", self.base_url),
             Listing::Anthropic => format!("{}/models?limit=1000", self.base_url),
         }
     }
@@ -288,9 +393,20 @@ impl Provider {
         }
     }
 
-    /// One plain sentence on where document text goes.
+    /// One plain sentence on where document text goes, with
+    /// [`crate::Config::deny_data_collection`] on.
     pub fn privacy_sentence(&self) -> String {
-        if self.privacy_routing {
+        self.privacy_sentence_for(true)
+    }
+
+    /// The same, saying what `deny_data_collection` changes.
+    pub fn privacy_sentence_for(&self, deny_data_collection: bool) -> String {
+        if self.privacy_routing && !deny_data_collection {
+            format!(
+                "Document text is sent to {} and the chosen model's provider, which may keep it or learn from it.",
+                self.name
+            )
+        } else if self.privacy_routing {
             format!(
                 "Document text is sent to {} and the chosen model's provider; providers that may train on it are excluded.",
                 self.name
@@ -348,7 +464,7 @@ mod tests {
         let expected = [
             (
                 "https://openrouter.ai/api/v1/chat/completions",
-                "https://openrouter.ai/api/v1/models?supported_parameters=tools",
+                "https://openrouter.ai/api/v1/models",
             ),
             (
                 "https://api.openai.com/v1/chat/completions",
@@ -373,6 +489,54 @@ mod tests {
             (
                 "https://api.groq.com/openai/v1/chat/completions",
                 "https://api.groq.com/openai/v1/models",
+            ),
+            (
+                "https://api.x.ai/v1/chat/completions",
+                "https://api.x.ai/v1/models",
+            ),
+            (
+                "https://api.together.ai/v1/chat/completions",
+                "https://api.together.ai/v1/models",
+            ),
+            (
+                "https://api.fireworks.ai/inference/v1/chat/completions",
+                "https://api.fireworks.ai/inference/v1/models",
+            ),
+            (
+                "https://api.cerebras.ai/v1/chat/completions",
+                "https://api.cerebras.ai/v1/models",
+            ),
+            (
+                "https://router.huggingface.co/v1/chat/completions",
+                "https://router.huggingface.co/v1/models",
+            ),
+            (
+                "https://integrate.api.nvidia.com/v1/chat/completions",
+                "https://integrate.api.nvidia.com/v1/models",
+            ),
+            (
+                "https://api.perplexity.ai/orchestrator/v1/chat/completions",
+                "https://api.perplexity.ai/orchestrator/v1/models",
+            ),
+            (
+                "https://api.z.ai/api/paas/v4/chat/completions",
+                "https://api.z.ai/api/paas/v4/models",
+            ),
+            (
+                "https://api.moonshot.ai/v1/chat/completions",
+                "https://api.moonshot.ai/v1/models",
+            ),
+            (
+                "https://dashscope-intl.aliyuncs.com/compatible-mode/v1/chat/completions",
+                "https://dashscope-intl.aliyuncs.com/compatible-mode/v1/models",
+            ),
+            (
+                "https://api.deepinfra.com/v1/openai/chat/completions",
+                "https://api.deepinfra.com/v1/openai/models",
+            ),
+            (
+                "https://api.sambanova.ai/v1/chat/completions",
+                "https://api.sambanova.ai/v1/models",
             ),
             (
                 "http://localhost:11434/v1/chat/completions",
@@ -400,6 +564,8 @@ mod tests {
             assert_eq!(p.reports_cost, p.id == "openrouter", "{}", p.id);
             let sentence = p.privacy_sentence();
             assert_eq!(sentence.contains("excluded"), p.id == "openrouter");
+            let shared = p.privacy_sentence_for(false);
+            assert_eq!(shared.contains("may keep it"), p.id == "openrouter");
             assert_eq!(
                 sentence.contains("stays on this PC"),
                 p.id == "ollama" || p.id == "lmstudio"

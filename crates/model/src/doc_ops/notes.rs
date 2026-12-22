@@ -33,7 +33,7 @@ impl Doc {
 
     /// Untracked formatting for an anchor at `at`, so that it does not end
     /// the link it is put into.
-    fn anchor_format(&self, at: Pos) -> CharFormat {
+    pub(super) fn anchor_format(&self, at: Pos) -> CharFormat {
         let Some(p) = self.paragraph(at.block) else {
             return CharFormat::default();
         };
@@ -77,7 +77,7 @@ impl Doc {
 
     /// `text` as paragraphs, one per line, in the paragraph style `style`
     /// if the document has it.
-    fn note_blocks(&mut self, text: &str, style: &str, chars: &CharFormat) -> Fragment {
+    pub(super) fn note_blocks(&mut self, text: &str, style: &str, chars: &CharFormat) -> Fragment {
         let format = ParaFormat {
             style: self.styles.contains_key(style).then(|| style.into()),
             ..ParaFormat::default()

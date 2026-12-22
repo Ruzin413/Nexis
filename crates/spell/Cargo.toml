@@ -1,0 +1,12 @@
+[package]
+name = "ed-spell"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+miniz_oxide.workspace = true
+unicode-segmentation.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true

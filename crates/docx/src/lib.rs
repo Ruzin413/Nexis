@@ -17,14 +17,20 @@
 //!
 //! See `read.rs` for what becomes an opaque object or block.
 
+mod control;
+mod docprops;
+mod drawing;
 mod headers;
 mod numbering;
 mod props;
+mod protect;
 mod read;
+mod settings;
 mod stories;
 mod styles;
 mod template;
 mod theme;
+mod watermark;
 mod write;
 mod xml;
 
@@ -33,8 +39,11 @@ mod tests;
 
 use std::collections::BTreeMap;
 use std::ops::Range;
+use std::sync::Arc;
 
-use ed_model::doc::{Container, Defaults, Doc, Numbering, PageSetup, Style};
+use ed_model::doc::{
+    Container, Defaults, Doc, Hyphenation, Numbering, PageSetup, Properties, Style, Theme,
+};
 use ed_opc::{Package, Relationship, resolve_target};
 use thiserror::Error;
 
@@ -110,7 +119,14 @@ pub struct DocxFile {
     settings: Option<String>,
     styles: Option<(String, Defaults, BTreeMap<String, Style>)>,
     numbering: Option<(String, Numbering)>,
+    /// The name of the theme part, if there is one, and the theme.
+    theme: (Option<String>, Theme),
     page: PageSetup,
+    hyphenation: Hyphenation,
+    protect: protect::Protect,
+    properties: Properties,
+    /// The `w:background` in front of the body.
+    background: Option<Range<usize>>,
 }
 
 /// Reads a document.
@@ -134,6 +150,19 @@ fn w_prefix(text: &str, part: &str) -> Result<W, Error> {
         .or_else(|| xml::prefix_for(tag, W_STRICT_NS))
         .unwrap_or_else(|| root.prefix.clone());
     Ok(W(p))
+}
+
+/// Where the `w:background` in front of the body is.
+fn nodes_before(
+    text: &str,
+    root: &xml::Node,
+    body: &xml::Node,
+    w: &W,
+    part: &str,
+) -> Result<Option<Range<usize>>, Error> {
+    let nodes = xml::elements(text, root.tag_end..body.start, part)?;
+    let found = nodes.iter().find(|n| n.is(w.p(), "background"));
+    Ok(found.map(|n| n.range()))
 }
 
 /// The prefix of the relationships namespace on a root's start tag.
@@ -161,9 +190,11 @@ fn read_package(package: Package, main_part: String) -> Result<(Doc, DocxFile), 
     };
 
     let mut doc = Doc::default();
-    if let Some(theme) = target_of("/theme") {
-        doc.theme = theme::read(part_text(&theme)?, &theme)?;
+    let theme = target_of("/theme");
+    if let Some(theme) = &theme {
+        doc.theme = theme::read(part_text(theme)?, theme)?;
     }
+    let theme = (theme, doc.theme.clone());
     let mut styles = None;
     if let Some(part) = target_of("/styles") {
         let t = part_text(&part)?;
@@ -204,8 +235,31 @@ fn read_package(package: Package, main_part: String) -> Result<(Doc, DocxFile), 
         && let Ok(w) = w_prefix(t, part)
     {
         page.even_and_odd = headers::even_and_odd(t, &w, part).unwrap_or(false);
+        (doc.hyphenation, doc.adds_spacing) = settings::read(t, &w, part).unwrap_or_default();
+    }
+    let mut protect = protect::Protect::default();
+    if let Some(part) = &settings
+        && let Ok(t) = part_text(part)
+        && let Ok(w) = w_prefix(t, part)
+    {
+        protect = protect::read(t, &w, part, &mut doc).unwrap_or_default();
+    }
+    let background = nodes_before(&text, &root, &body, &w, &main_part)?;
+    if let Some(part) = &settings
+        && let Some(b) = &background
+        && let Ok(t) = part_text(part)
+        && let Ok(sw) = w_prefix(t, part)
+        && headers::shows_background(t, &sw, part).unwrap_or(false)
+    {
+        let color = xml::root(&text[b.clone()], &main_part)?;
+        let color = xml::attr(&text[b.clone()], &color, "color");
+        page.background = color.as_deref().and_then(read::hex_color);
     }
     doc.page = page;
+    doc.properties = docprops::read(&package)?;
+    let properties = doc.properties.clone();
+    let hyphenation = doc.hyphenation;
+    doc.page_origin = sect_pr.clone().map(|r| Arc::from(&text[r]));
     let mut reader = read::Reader::new(&text, w.clone(), &main_part, &rels, &package, &mut doc);
     let trailing = reader.container(Container::Body, &content, body.tag_end, content_end)?;
     let origins = std::mem::take(&mut reader.origins);
@@ -233,7 +287,12 @@ fn read_package(package: Package, main_part: String) -> Result<(Doc, DocxFile), 
         settings,
         styles,
         numbering,
+        theme,
         page,
+        hyphenation,
+        protect,
+        properties,
+        background,
         package,
     };
     let mut marks: Vec<String> = file
@@ -270,15 +329,61 @@ impl DocxFile {
         let mut writer = write::Writer::new(self, &self.main, body, doc, &mut package, &shared)?;
         writer.next_drawing = saved.next_drawing;
         writer.refs = saved.refs.clone();
-        if !writer.unchanged_part() {
-            let text = writer.text()?;
+        let mut text = match writer.unchanged_part() {
+            true => None,
+            false => Some(writer.text()?),
+        };
+        if doc.page.background != self.page.background {
+            let old = text.as_deref().unwrap_or(&self.main.xml);
+            text = Some(self.with_background(old, doc.page.background)?);
+        }
+        if let Some(text) = text {
             replace(&mut package, &self.main.part, MAIN_CT, text)?;
         }
         self.drop_unused(&saved, &mut package)?;
         self.save_settings(doc, &mut package, &notes)?;
+        self.save_theme(doc, &mut package)?;
         self.save_styles(doc, &mut package)?;
         self.save_numbering(doc, &mut package)?;
+        docprops::save(&mut package, &self.properties, &doc.properties)?;
         Ok(package.save()?)
+    }
+
+    /// The main part with another `w:background`. What is in front of the
+    /// body never changes, apart from namespaces on the root.
+    fn with_background(&self, text: &str, color: Option<u32>) -> Result<String, Error> {
+        let w = &self.main.w;
+        let new = color.map_or(String::new(), |c| {
+            let (name, color) = (w.q("background"), w.q("color"));
+            format!("<{name} {color}=\"{c:06X}\"/>")
+        });
+        let root = xml::first_tag(text, &self.main.part)?;
+        let at = match &self.background {
+            Some(b) => {
+                let from = root.end + (b.start - self.main.root.end);
+                from..from + b.len()
+            }
+            None => root.end..root.end,
+        };
+        Ok(xml::splice(text, vec![(at, new)]))
+    }
+
+    fn save_theme(&self, doc: &Doc, package: &mut Package) -> Result<(), Error> {
+        let (part, was) = &self.theme;
+        if doc.theme == *was {
+            return Ok(());
+        }
+        match part {
+            Some(part) => {
+                let t = xml::utf8(package.part(part).unwrap_or_default(), part)?;
+                let new = theme::patch(t, was, &doc.theme, part)?;
+                replace(package, part, theme::THEME_CT, new)
+            }
+            None => {
+                let new = theme::new(&doc.theme);
+                self.add_part(package, "theme/theme1.xml", theme::THEME_CT, "theme", new)
+            }
+        }
     }
 
     fn save_styles(&self, doc: &Doc, package: &mut Package) -> Result<(), Error> {

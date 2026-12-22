@@ -16,6 +16,8 @@ pub enum Leave {
     ReplaceWord,
     /// The same for the presentation.
     ReplaceSlides,
+    /// Opening a PDF file replaces the one shown, which has no changes.
+    ReplacePdf,
 }
 
 /// What is open now.
@@ -49,6 +51,7 @@ pub fn questions(leave: Leave, work: Work) -> Vec<Question> {
         Leave::ReplaceSheet => (true, false, false),
         Leave::ReplaceWord => (false, true, false),
         Leave::ReplaceSlides => (false, false, true),
+        Leave::ReplacePdf => (false, false, false),
     };
     let mut q = Vec::new();
     if sheet && work.sheet_modified {

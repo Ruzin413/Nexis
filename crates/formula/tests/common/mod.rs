@@ -4,7 +4,7 @@ use std::collections::HashMap;
 
 use ed_formula::{
     Array, CellAddr, CellSource, CellStore, DateTime, DependencyGraph, EvalContext, Expr,
-    RecalcOptions, RecalcReport, RefTarget, Value, evaluate, evaluate_array, parse,
+    RecalcOptions, RecalcReport, RefTarget, TableInfo, Value, evaluate, evaluate_array, parse,
 };
 
 pub const NOW: DateTime = DateTime {
@@ -23,6 +23,10 @@ pub struct Store {
     pub date1904: bool,
     /// Zero-based rows hidden on every sheet.
     pub hidden_rows: Vec<u32>,
+    pub filtered_rows: Vec<u32>,
+    /// Cells no formula may spill into.
+    pub merged: Vec<CellAddr>,
+    pub tables: Vec<TableInfo>,
 }
 
 impl CellSource for Store {
@@ -45,7 +49,24 @@ impl CellSource for Store {
     }
 
     fn row_hidden(&self, _sheet: u32, row: u32) -> bool {
-        self.hidden_rows.contains(&row)
+        self.hidden_rows.contains(&row) || self.filtered_rows.contains(&row)
+    }
+
+    fn row_filtered(&self, _sheet: u32, row: u32) -> bool {
+        self.filtered_rows.contains(&row)
+    }
+
+    fn blocks_spill(&self, addr: CellAddr) -> bool {
+        self.merged.contains(&addr)
+    }
+
+    fn table(&self, name: &str) -> Option<&TableInfo> {
+        let name = name.to_lowercase();
+        self.tables.iter().find(|t| t.name.to_lowercase() == name)
+    }
+
+    fn table_at(&self, cell: CellAddr) -> Option<&TableInfo> {
+        self.tables.iter().find(|t| t.area.contains(cell))
     }
 }
 
@@ -117,6 +138,28 @@ impl Book {
         self.graph
             .set_formula(a, expr, &|name| store.sheet_index(name));
         self
+    }
+
+    /// A formula as typed into Excel: it may spill.
+    pub fn typed(&mut self, a1: &str, text: &str) -> &mut Self {
+        let a = self.addr(a1);
+        let expr = parse(text).unwrap_or_else(|e| panic!("{text}: {e}"));
+        // A formula replaces the content of its cell.
+        self.store.set_value(a, Value::Blank);
+        self.graph.set_dynamic_formula(a, expr, &self.store);
+        self
+    }
+
+    pub fn clear(&mut self, a1: &str) -> &mut Self {
+        self.set(a1, Value::Blank)
+    }
+
+    /// What a cell shows: its value, or what an array put there.
+    pub fn shown(&self, addr: CellAddr) -> Value {
+        match self.store.value(addr) {
+            Value::Blank => self.graph.spilled_value(addr).cloned().unwrap_or_default(),
+            v => v,
+        }
     }
 
     pub fn options(&self) -> RecalcOptions {

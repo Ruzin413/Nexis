@@ -1,0 +1,79 @@
+//! Equations that Word built from their linear form: `data/word.txt` has the
+//! text and the markup that Word made of it.
+
+use ed_math::*;
+
+fn samples() -> Vec<(&'static str, &'static str)> {
+    let lines = include_str!("data/word.txt").lines();
+    lines.filter_map(|l| l.split_once('\t')).collect()
+}
+
+/// Only what the structure is, not how the letters look.
+fn bare(mut row: Row) -> Row {
+    fn plain(row: &mut Row) {
+        for n in row.iter_mut() {
+            n.format = None;
+            if let Kind::Text(t) = &mut n.kind {
+                t.look = Look::default();
+                t.text = t.text.replace(' ', "");
+            }
+            for slot in n.slots_mut() {
+                plain(slot);
+            }
+        }
+    }
+    plain(&mut row);
+    tidy(&mut row);
+    row
+}
+
+#[test]
+fn the_linear_form_builds_as_in_word() {
+    let mut wrong = Vec::new();
+    for (linear, markup) in samples() {
+        let (ours, word) = (bare(from_linear(linear)), bare(read(markup).unwrap()));
+        if ours != word {
+            wrong.push(format!("{linear}\n  ours {ours:?}\n  Word {word:?}"));
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "{} differ:\n{}",
+        wrong.len(),
+        wrong.join("\n")
+    );
+}
+
+#[test]
+fn nothing_changes_when_saved() {
+    for (linear, markup) in samples() {
+        let row = read(markup).unwrap();
+        assert_eq!(read(&write(&row, "")).unwrap(), row, "{linear}");
+        let row = from_linear(linear);
+        assert_eq!(read(&write(&row, "")).unwrap(), row, "{linear}");
+    }
+}
+
+#[test]
+fn the_linear_form_and_latex_come_back() {
+    let mut wrong = Vec::new();
+    for (linear, markup) in samples() {
+        let row = bare(read(markup).unwrap());
+        let text = to_linear(&row);
+        let again = bare(from_linear(&text));
+        if again != row {
+            wrong.push(format!("{linear} -> {text}\n  {row:?}\n  {again:?}"));
+        }
+        let text = to_latex(&row);
+        let again = bare(from_latex(&text));
+        if again != row {
+            wrong.push(format!("{linear} -> {text}\n  {row:?}\n  {again:?}"));
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "{} differ:\n{}",
+        wrong.len(),
+        wrong.join("\n")
+    );
+}

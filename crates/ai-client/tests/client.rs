@@ -126,7 +126,7 @@ fn two_round_tool_conversation() {
         .iter()
         .filter_map(|event| match event {
             Event::Text(text) => Some(text.clone()),
-            Event::Usage(_) => None,
+            _ => None,
         })
         .collect();
     assert_eq!(
@@ -137,7 +137,7 @@ fn two_round_tool_conversation() {
         .iter()
         .filter_map(|event| match event {
             Event::Usage(usage) => Some(*usage),
-            Event::Text(_) => None,
+            _ => None,
         })
         .collect();
     assert_eq!(usage_events.len(), 2);
@@ -221,7 +221,7 @@ fn split_chunks_inside_utf8_with_comments() {
         .iter()
         .filter_map(|event| match event {
             Event::Text(piece) => Some(piece.as_str()),
-            Event::Usage(_) => None,
+            _ => None,
         })
         .collect();
     assert_eq!(combined, text);
@@ -704,7 +704,7 @@ fn no_connection_is_reported() {
 }
 
 #[test]
-fn list_models_returns_only_tool_capable_models() {
+fn list_models_says_what_each_model_can_do() {
     let body = json!({
         "data": [
             {
@@ -748,12 +748,12 @@ fn list_models_returns_only_tool_capable_models() {
     let requests = server.finish();
     assert_eq!(requests.len(), 1);
     assert_eq!(requests[0].method, "GET");
-    assert_eq!(
-        requests[0].path,
-        // The filter in the query is OpenRouter's; other services list all.
-        "/api/v1/models"
-    );
-    assert_eq!(models.len(), 4);
+    assert_eq!(requests[0].path, "/api/v1/models");
+    assert_eq!(models.len(), 5);
+    assert_eq!(models[0].tools, Some(true));
+    assert_eq!(models[3].id, "other/no-tools");
+    assert_eq!(models[3].tools, Some(false));
+    assert_eq!(models[4].tools, None);
     assert_eq!(models[0].id, "openai/gpt-4o");
     assert_eq!(models[0].name, "OpenAI: GPT-4o");
     assert_eq!(models[0].context_length, Some(128000));
@@ -766,11 +766,11 @@ fn list_models_returns_only_tool_capable_models() {
     // A price of -1 means "varies", not a refund.
     assert_eq!(models[2].prompt_price, None);
     assert!(!models[2].is_free());
-    assert_eq!(models[3].id, "bare/model");
-    assert_eq!(models[3].name, "bare/model");
-    assert_eq!(models[3].context_length, None);
-    assert_eq!(models[3].prompt_price, None);
-    assert!(!models[3].is_free());
+    assert_eq!(models[4].id, "bare/model");
+    assert_eq!(models[4].name, "bare/model");
+    assert_eq!(models[4].context_length, None);
+    assert_eq!(models[4].prompt_price, None);
+    assert!(!models[4].is_free());
 }
 
 fn quiet_run(
@@ -794,19 +794,19 @@ fn quiet_run(
 
 #[test]
 fn cancel_while_waiting_for_the_network() {
-    // The server accepts the request and then says nothing for a long time.
-    let server = FakeServer::start(1, move |_index, _request, _stream| {
-        thread::sleep(std::time::Duration::from_secs(3));
-    });
+    // The server accepts the request, then says nothing for a long time. The
+    // cancel comes once the request is there: before, none would be sent.
     let cancel = Arc::new(AtomicBool::new(false));
     let setter = Arc::clone(&cancel);
-    thread::spawn(move || {
+    let (tell, cancelled_at) = std::sync::mpsc::channel();
+    let server = FakeServer::start(1, move |_index, _request, _stream| {
         thread::sleep(std::time::Duration::from_millis(200));
+        let _ = tell.send(std::time::Instant::now());
         setter.store(true, Ordering::SeqCst);
+        thread::sleep(std::time::Duration::from_secs(3));
     });
-    let started = std::time::Instant::now();
     let (result, messages) = quiet_run(&config_for(&server), &cancel);
-    let elapsed = started.elapsed();
+    let elapsed = cancelled_at.recv().unwrap().elapsed();
     assert_eq!(result.unwrap_err(), Error::Cancelled);
     assert!(
         elapsed < std::time::Duration::from_secs(1),

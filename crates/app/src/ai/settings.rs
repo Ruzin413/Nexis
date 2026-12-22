@@ -8,7 +8,7 @@ use ed_ai_client::{
     Config, DEFAULT_MAX_OUTPUT_TOKENS, DEFAULT_PROVIDER, Error, ModelInfo, Provider,
 };
 use ed_store::Store;
-use ed_ui::chat::ModelRow;
+use ed_ui::ai_settings::ModelRow;
 
 use super::keys::KeyStore;
 
@@ -62,6 +62,32 @@ pub const MODELS: &str = "ai.models";
 pub const OUTPUT_LIMITS: &str = "ai.output_limits";
 /// Services the user added: `[{"id", "name", "base_url"}]`.
 pub const CUSTOM: &str = "ai.custom_providers";
+/// OpenRouter may use services that may keep or learn from what is sent.
+pub const SHARING: &str = "ai.allow_sharing";
+
+/// Off unless the user turned it on.
+pub fn sharing_allowed(store: &Store) -> bool {
+    store.get_setting(SHARING).ok().flatten() == Some(Value::Bool(true))
+}
+
+pub fn allow_sharing(store: &mut Store, on: bool) -> Result<(), String> {
+    store
+        .set_setting(SHARING, &on.into())
+        .map_err(|e| format!("The choice could not be saved: {e}"))
+}
+
+/// Whether a request to this model will most likely be refused, because
+/// free models are run by services that keep what is sent.
+pub fn needs_sharing(
+    store: &Store,
+    provider: &Provider,
+    model: &str,
+    info: Option<&ModelInfo>,
+) -> bool {
+    provider.privacy_routing
+        && !sharing_allowed(store)
+        && info.map_or(model.ends_with(":free"), ModelInfo::is_free)
+}
 
 /// Every service: the presets, then the user's own.
 pub fn services(store: &Store) -> Vec<Provider> {
@@ -176,6 +202,7 @@ const MAX_OUTPUT: u32 = 16_000;
 pub fn config(store: &Store, provider: Provider, model: &str) -> Config {
     Config {
         max_output_tokens: output_limit(store, &provider.id),
+        deny_data_collection: !sharing_allowed(store),
         ..Config::for_provider(provider, model)
     }
 }
@@ -294,6 +321,28 @@ pub fn explain(error: &Error, p: &Provider) -> String {
         Error::OutOfCredit => format!(
             "Your {name} account is out of credit or needs billing set up (402). Check your account with {name} and try again."
         ),
+        Error::KeyLimit => format!(
+            "This {name} API key has reached its own spending limit (402); your account may still have credit. Raise the key's limit in your {name} account, or use another key."
+        ),
+        Error::LowCredit { key_limit: true, .. } => format!(
+            "This {name} API key has almost reached its own spending limit (402), so the request was refused. Raise the key's limit in your {name} account, or choose a cheaper model."
+        ),
+        Error::LowCredit { .. } => format!(
+            "Your {name} account has too little credit left for this request (402). Add credit, or choose a cheaper model."
+        ),
+        Error::DailyLimit {
+            free,
+            resets_at,
+            unlock,
+        } => daily_limit(
+            name,
+            *free,
+            resets_at.and_then(|at| again_at(at, super::saved::now_ms())),
+            *unlock,
+        ),
+        Error::DataPolicy => format!(
+            "{name} found no service for this model that promises not to keep or learn from what you send. Most free models need that to be allowed."
+        ),
         Error::NoConnection if p.is_local() => format!(
             "{name} is not running, or not at {}. Start it, then try again.",
             p.base_url
@@ -314,6 +363,46 @@ pub fn explain(error: &Error, p: &Provider) -> String {
         ),
         other => other.to_string(),
     }
+}
+
+/// "today at 05:45", "tomorrow at 05:45", by this PC's clock.
+fn again_at(resets_at: u64, now: i64) -> Option<String> {
+    const DAY: i64 = 24 * 60 * 60 * 1000;
+    let at = i64::try_from(resets_at).ok()?;
+    let local = |ms| ed_store::local_time(ms);
+    let then = local(at)?;
+    let day = if then.date == local(now)?.date {
+        "today".to_owned()
+    } else if then.date == local(now + DAY)?.date {
+        "tomorrow".to_owned()
+    } else {
+        format!("on {}", then.date)
+    };
+    Some(format!("{day} at {}", then.time))
+}
+
+fn daily_limit(
+    name: &str,
+    free: bool,
+    again: Option<String>,
+    unlock: Option<(u64, u64)>,
+) -> String {
+    let free_word = if free { "free " } else { "" };
+    let again = again.map_or_else(
+        || "They start again tomorrow.".to_owned(),
+        |when| format!("They start again {when}."),
+    );
+    let other = if free {
+        "Until then, choose a model that is not free"
+    } else {
+        "Until then, choose another service"
+    };
+    let more = unlock.map_or_else(String::new, |(credits, requests)| {
+        format!(
+            ", or add {credits} credits to your {name} account to get {requests} {free_word}requests a day"
+        )
+    });
+    format!("Today's {free_word}{name} requests are used up (429). {again} {other}{more}.")
 }
 
 /// What "Test connection" found when the list was read.
@@ -344,10 +433,30 @@ pub fn model_rows(models: &[ModelInfo]) -> Vec<ModelRow> {
             id: m.id.clone().into(),
             name: m.name.clone().into(),
             price: price_text(m).into(),
+            context: context_text(m.context_length).into(),
             free: m.is_free(),
             tools: m.tools,
         })
         .collect()
+}
+
+/// "128K context", "1M context"; empty when unknown.
+pub fn context_text(tokens: Option<u64>) -> String {
+    match tokens.filter(|&n| n > 0) {
+        None => String::new(),
+        Some(n) if n >= 1_000_000 => {
+            // 1,048,576 is called 1M, and 1,250,000 is 1.2M.
+            let tenths = n / 100_000;
+            match tenths % 10 {
+                0 => format!("{}M context", tenths / 10),
+                t => format!("{}.{t}M context", tenths / 10),
+            }
+        }
+        // 131,072 is called 128K, and 128,000 is too, though 1024 divides it.
+        Some(n) if n >= 1024 && n % 1024 == 0 && n % 1000 != 0 => format!("{}K context", n / 1024),
+        Some(n) if n >= 1000 => format!("{}K context", n / 1000),
+        Some(n) => format!("{n} tokens of context"),
+    }
 }
 
 /// "$2.50 in, $10 out per million tokens"; empty when free or unknown.
@@ -414,6 +523,24 @@ mod tests {
         assert_eq!(dollars(0.0042), "$0.0042");
         assert_eq!(dollars(0.00001), "under $0.0001");
         assert_eq!(dollars(12.0), "$12");
+    }
+
+    #[test]
+    fn context_sizes_have_their_usual_names() {
+        for (tokens, text) in [
+            (None, ""),
+            (Some(0), ""),
+            (Some(512), "512 tokens of context"),
+            (Some(8192), "8K context"),
+            (Some(128_000), "128K context"),
+            (Some(131_072), "128K context"),
+            (Some(200_000), "200K context"),
+            (Some(1_000_000), "1M context"),
+            (Some(1_048_576), "1M context"),
+            (Some(1_250_000), "1.2M context"),
+        ] {
+            assert_eq!(context_text(tokens), text);
+        }
     }
 
     #[test]
@@ -546,6 +673,56 @@ mod tests {
                 "{saved}"
             );
         }
+    }
+
+    #[test]
+    fn limits_say_when_they_end_and_what_can_be_done() {
+        assert_eq!(
+            daily_limit(
+                "OpenRouter",
+                true,
+                Some("tomorrow at 05:45".into()),
+                Some((5, 1000))
+            ),
+            "Today's free OpenRouter requests are used up (429). They start again tomorrow at 05:45. Until then, choose a model that is not free, or add 5 credits to your OpenRouter account to get 1000 free requests a day."
+        );
+        let now = 1_797_950_000_000;
+        let time = |ms| ed_store::local_time(ms).unwrap().time;
+        assert_eq!(
+            again_at(now as u64, now),
+            Some(format!("today at {}", time(now)))
+        );
+        let next = now + 24 * 3_600_000;
+        assert_eq!(
+            again_at(next as u64, now),
+            Some(format!("tomorrow at {}", time(next)))
+        );
+        let router = Provider::openrouter();
+        let key = explain(&Error::KeyLimit, &router);
+        assert!(key.contains("key has reached its own"), "{key}");
+        let few = |key_limit| Error::LowCredit {
+            affordable: 200,
+            key_limit,
+        };
+        assert!(explain(&few(true), &router).contains("API key"));
+        assert!(explain(&few(false), &router).contains("Your OpenRouter account"));
+    }
+
+    #[test]
+    fn free_models_need_sharing_until_it_is_allowed() {
+        let mut store = Store::in_memory().unwrap();
+        let router = Provider::openrouter();
+        let free = model("x/free", Some(0.0), Some(0.0));
+        let paid = model("x/paid", Some(1e-6), Some(1e-6));
+        assert!(config(&store, router.clone(), "x/free").deny_data_collection);
+        assert!(needs_sharing(&store, &router, "x/free", Some(&free)));
+        assert!(needs_sharing(&store, &router, "x/y:free", None));
+        assert!(!needs_sharing(&store, &router, "x/paid", Some(&paid)));
+        let openai = Provider::by_id("openai").unwrap();
+        assert!(!needs_sharing(&store, &openai, "x/free", Some(&free)));
+        allow_sharing(&mut store, true).unwrap();
+        assert!(!needs_sharing(&store, &router, "x/free", Some(&free)));
+        assert!(!config(&store, router, "x/free").deny_data_collection);
     }
 
     #[test]

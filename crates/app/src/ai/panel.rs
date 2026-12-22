@@ -6,22 +6,27 @@ use std::sync::mpsc::{Receiver, TryRecvError};
 use std::time::Duration;
 
 use ed_ai_client::{ApiKey, Error, KeyNeed, ModelInfo, Provider};
-use ed_ai_tools::{Selection, WordSelection};
+use ed_ai_tools::{PdfRequest, Selection, WordSelection};
 use ed_grid::{SheetEvent, SheetView};
 use ed_store::Store;
-use ed_ui::chat::{
-    Chat, ChatEvent, ChatOffer, KeyState, Models, ServiceDetail, ServiceRow, ServiceState,
-    SettingsState, SwitchRow, TestState,
+use ed_ui::ai_settings::{
+    AiSettings, KeyState, Models, ServiceDetail, ServiceEvent, ServiceRow, ServiceState,
+    SettingsState, SignInState, TestState,
 };
+use ed_ui::chat::{Chat, ChatEvent, ChatOffer, SwitchRow};
+use ed_ui::settings::Section;
 use ed_ui::{Kind, Shell, ShellEvent};
-use gpui::{Context, Entity, Subscription, Task, Window};
+use gpui::{Context, Entity, Subscription, Task, WeakEntity, Window};
 
-use super::convo::Conversation;
+use super::convo::{CONTINUE, Conversation};
 use super::keys::KeyStore;
+use super::pdf::PdfPages;
 use super::runner::{self, RunEvent, RunHandle};
 use super::saved;
 use super::settings;
+use super::sign_in::{self, SigningIn};
 use crate::deck::SlidesView;
+use crate::pdf_view::PdfView;
 use crate::view::DocumentView;
 
 /// How often a running request's events are read.
@@ -62,10 +67,13 @@ enum ModelList {
 }
 
 pub struct Assistant {
+    shell: WeakEntity<Shell>,
     chat: Entity<Chat>,
+    ai: Entity<AiSettings>,
     sheet: Entity<SheetView>,
     document: Entity<DocumentView>,
     deck: Entity<SlidesView>,
+    file: Entity<PdfView>,
     kind: Kind,
     setup: Setup,
     /// Every service, presets first.
@@ -83,9 +91,12 @@ pub struct Assistant {
     notice: Option<String>,
     /// A change in settings that failed, in plain words.
     settings_error: Option<String>,
+    /// A login in the browser, under way or failed.
+    sign_in: Option<SigningIn>,
     excel: Slot,
     word: Slot,
     slides: Slot,
+    pdf: Slot,
     /// The state of the document and the slides that their suggestions were
     /// last compared with.
     word_seen: u64,
@@ -94,6 +105,8 @@ pub struct Assistant {
     sheet_path: Option<String>,
     /// The last chat about that file, offered while the chat is empty.
     offer: Option<ChatOffer>,
+    /// The seconds each running request shows.
+    clocks: [Option<u64>; 4],
     polling: bool,
     /// A model list started loading where no context was at hand.
     polling_needed: bool,
@@ -101,19 +114,35 @@ pub struct Assistant {
     _subscriptions: Vec<Subscription>,
 }
 
+/// The views the chat reads and edits.
+pub struct Views {
+    pub sheet: Entity<SheetView>,
+    pub document: Entity<DocumentView>,
+    pub deck: Entity<SlidesView>,
+    pub file: Entity<PdfView>,
+}
+
 impl Assistant {
     pub fn new(
         shell: &Entity<Shell>,
-        sheet: Entity<SheetView>,
-        document: Entity<DocumentView>,
-        deck: Entity<SlidesView>,
+        views: Views,
         setup: Setup,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let Views {
+            sheet,
+            document,
+            deck,
+            file,
+        } = views;
         let chat = shell.read(cx).chat();
+        let ai = shell.read(cx).settings().read(cx).ai();
         let kind = shell.read(cx).kind();
         let subscriptions = vec![
+            cx.subscribe_in(&ai, window, |this, _, event, window, cx| {
+                this.on_service(event, window, cx)
+            }),
             cx.subscribe_in(&chat, window, |this, _, event, window, cx| {
                 this.on_chat(event, window, cx)
             }),
@@ -132,10 +161,13 @@ impl Assistant {
             }),
         ];
         let mut this = Self {
+            shell: shell.downgrade(),
             chat,
+            ai,
             sheet,
             document,
             deck,
+            file,
             kind,
             setup,
             services: Vec::new(),
@@ -146,13 +178,16 @@ impl Assistant {
             open: None,
             notice: None,
             settings_error: None,
+            sign_in: None,
             excel: Slot::new(Kind::Excel),
             word: Slot::new(Kind::Word),
             slides: Slot::new(Kind::Presentation),
+            pdf: Slot::new(Kind::Pdf),
             word_seen: 0,
             slides_seen: 0,
             sheet_path: None,
             offer: None,
+            clocks: [None; 4],
             polling: false,
             polling_needed: false,
             _poll: None,
@@ -199,6 +234,15 @@ impl Assistant {
             run.cancel();
         }
         self.slides = Slot::new(Kind::Presentation);
+        self.refresh(cx);
+    }
+
+    /// Another PDF file is shown, or none.
+    pub fn pdf_replaced(&mut self, cx: &mut Context<Self>) {
+        if let Some(run) = &self.pdf.run {
+            run.cancel();
+        }
+        self.pdf = Slot::new(Kind::Pdf);
         self.refresh(cx);
     }
 
@@ -269,7 +313,12 @@ impl Assistant {
         self.model = model;
         if let Some(model) = self.model.clone() {
             let label = self.label(&self.provider, &model);
-            for slot in [&mut self.excel, &mut self.word, &mut self.slides] {
+            for slot in [
+                &mut self.excel,
+                &mut self.word,
+                &mut self.slides,
+                &mut self.pdf,
+            ] {
                 if slot.run.is_none() {
                     slot.convo.use_service(&self.provider.id, &model, &label);
                 }
@@ -297,6 +346,13 @@ impl Assistant {
                     self.send(&text, true, window, cx);
                 }
             }
+            ChatEvent::Continue => self.send(CONTINUE, false, window, cx),
+            ChatEvent::AllowSharing => {
+                self.allow_sharing(true);
+                if let Some(text) = self.slot().convo.retry_text() {
+                    self.send(&text, true, window, cx);
+                }
+            }
             ChatEvent::Stop => {
                 let slot = self.slot();
                 if let Some(run) = &slot.run {
@@ -308,135 +364,18 @@ impl Assistant {
                 *self.slot() = Slot::new(self.kind);
             }
             ChatEvent::Close => {}
-            ChatEvent::OpenSettings => {
-                self.notice = None;
-                self.settings_error = None;
-                self.open = Some(self.provider.id.clone());
-                self.load_models(&self.provider.id.clone(), false);
-                // Whether the services on this PC are running.
-                let local: Vec<String> = self
-                    .services
-                    .iter()
-                    .filter(|p| p.is_local() && !p.custom)
-                    .map(|p| p.id.clone())
-                    .collect();
-                for id in local {
-                    self.load_models(&id, false);
-                }
-            }
-            ChatEvent::OpenService(id) => {
-                self.settings_error = None;
-                if self.open.as_deref() == Some(id) {
-                    self.open = None;
-                } else {
-                    self.open = Some(id.clone());
-                    self.load_models(id, false);
-                }
-            }
-            ChatEvent::SaveKey { service, key } => {
-                let key = ApiKey::new(key.as_str());
-                if let Some(provider) = self.service(service)
-                    && !key.is_empty()
-                {
-                    let state = match self.setup.keys.save(&provider, &key) {
-                        Ok(()) => KeyState::Saved,
-                        Err(e) => KeyState::Failed(e.into()),
-                    };
-                    self.keys.insert(provider.id.clone(), state);
-                    self.lists.remove(&provider.id);
-                    self.load_models(&provider.id, true);
-                    self.back_to_chat_if_ready(window, cx);
-                }
-            }
-            ChatEvent::RemoveKey(id) => {
-                if let Some(provider) = self.service(id) {
-                    let state = match self.setup.keys.remove(&provider) {
-                        Ok(()) => KeyState::Missing,
-                        Err(e) => KeyState::Failed(e.into()),
-                    };
-                    self.keys.insert(provider.id.clone(), state);
-                    if provider.key_need == KeyNeed::Required {
-                        self.lists.remove(&provider.id);
-                    }
-                }
-            }
-            ChatEvent::TestService(id) => self.load_models(id, true),
-            ChatEvent::ChooseModel { service, model } => {
-                if let Some(provider) = self.service(service) {
-                    let max_output = match self.lists.get(service) {
-                        Some(ModelList::Loaded(list)) => list
-                            .iter()
-                            .find(|m| &m.id == model)
-                            .and_then(|m| m.max_output),
-                        _ => None,
-                    };
-                    if let Err(e) =
-                        settings::set_model_for(&mut self.setup.store, service, model, max_output)
-                    {
-                        self.setup.store_problem = Some(e);
-                    }
-                    self.use_service(provider, Some(model.clone()));
-                    self.back_to_chat_if_ready(window, cx);
-                }
-            }
+            ChatEvent::OpenSettings => self.settings_shown(),
             ChatEvent::Switch(id) => {
                 if let Some(provider) = self.service(id) {
                     let model = settings::model_for(&self.setup.store, id);
+                    let waits = model
+                        .as_deref()
+                        .is_some_and(|m| self.needs_sharing(&provider, m));
                     self.use_service(provider, model);
-                    if self.ready().is_err() {
+                    if waits || self.ready().is_err() {
                         self.open_settings_for_send(window, cx);
                     }
                 }
-            }
-            ChatEvent::AddService { name, address, key } => {
-                self.settings_error = None;
-                match settings::add_custom(&mut self.setup.store, name, address, saved::now_ms()) {
-                    Ok(provider) => {
-                        if let Some(key) = key.as_deref().map(ApiKey::new)
-                            && !key.is_empty()
-                            && let Err(e) = self.setup.keys.save(&provider, &key)
-                        {
-                            self.settings_error = Some(e);
-                        }
-                        self.reload_services();
-                        self.open = Some(provider.id.clone());
-                        self.load_models(&provider.id, true);
-                    }
-                    Err(e) => self.settings_error = Some(e),
-                }
-            }
-            ChatEvent::EditService { id, name, address } => {
-                self.settings_error = None;
-                match settings::edit_custom(
-                    &mut self.setup.store,
-                    self.setup.keys.as_ref(),
-                    id,
-                    name,
-                    address,
-                ) {
-                    Ok(edited) => {
-                        if edited.key_removed {
-                            self.notice = Some(format!(
-                                "{} now has an address on another host, so its saved key was removed. Enter the key for the new address.",
-                                edited.provider.name
-                            ));
-                        }
-                        self.reload_services();
-                        self.lists.remove(id);
-                        self.load_models(id, true);
-                    }
-                    Err(e) => self.settings_error = Some(e),
-                }
-            }
-            ChatEvent::RemoveService(id) => {
-                if let Err(e) =
-                    settings::remove_custom(&mut self.setup.store, self.setup.keys.as_ref(), id)
-                {
-                    self.settings_error = Some(e);
-                }
-                self.lists.remove(id);
-                self.open = None;
-                self.reload_services();
             }
             ChatEvent::OpenHistory => self.show_history(cx),
             ChatEvent::OpenChat(id) => match saved::reopen(&self.setup.store, *id) {
@@ -456,7 +395,12 @@ impl Assistant {
             },
             ChatEvent::DeleteChat(id) => {
                 if self.setup.store.delete_chat(*id).is_ok() {
-                    for slot in [&mut self.excel, &mut self.word, &mut self.slides] {
+                    for slot in [
+                        &mut self.excel,
+                        &mut self.word,
+                        &mut self.slides,
+                        &mut self.pdf,
+                    ] {
                         if slot.convo.chat_id == Some(*id) {
                             *slot = Slot::new(slot.convo.kind);
                         }
@@ -481,6 +425,7 @@ impl Assistant {
                     }
                     Kind::Word => self.word.convo.word_review.reject(*card),
                     Kind::Presentation => self.slides.convo.slides_review.reject(*card),
+                    Kind::Pdf => {}
                 }
                 self.check_pages(cx);
             }
@@ -488,10 +433,177 @@ impl Assistant {
                 Kind::Excel => self.excel.convo.review.reject_all(),
                 Kind::Word => self.word.convo.word_review.reject_all(),
                 Kind::Presentation => self.slides.convo.slides_review.reject_all(),
+                Kind::Pdf => {}
             },
             ChatEvent::ShowCard(card) => self.show_card(*card, window, cx),
         }
         self.refresh(cx);
+    }
+
+    /// The user came to the AI settings.
+    fn settings_shown(&mut self) {
+        self.notice = None;
+        self.settings_error = None;
+        self.open = Some(self.provider.id.clone());
+        self.load_models(&self.provider.id.clone(), false);
+        // Whether the services on this PC are running.
+        let local: Vec<String> = self
+            .services
+            .iter()
+            .filter(|p| p.is_local() && !p.custom)
+            .map(|p| p.id.clone())
+            .collect();
+        for id in local {
+            self.load_models(&id, false);
+        }
+    }
+
+    fn on_service(&mut self, event: &ServiceEvent, window: &mut Window, cx: &mut Context<Self>) {
+        match event {
+            ServiceEvent::Shown => self.settings_shown(),
+            ServiceEvent::Open(id) => {
+                self.settings_error = None;
+                if self.open.as_deref() == Some(id) {
+                    self.open = None;
+                } else {
+                    self.open = Some(id.clone());
+                    self.load_models(id, false);
+                }
+            }
+            ServiceEvent::SaveKey { service, key } => {
+                self.save_key(service, &ApiKey::new(key.as_str()));
+                self.back_to_chat_if_ready(window, cx);
+            }
+            ServiceEvent::RemoveKey(id) => {
+                if let Some(provider) = self.service(id) {
+                    let state = match self.setup.keys.remove(&provider) {
+                        Ok(()) => KeyState::Missing,
+                        Err(e) => KeyState::Failed(e.into()),
+                    };
+                    self.keys.insert(provider.id.clone(), state);
+                    if provider.key_need == KeyNeed::Required {
+                        self.lists.remove(&provider.id);
+                    }
+                }
+            }
+            ServiceEvent::Test(id) => self.load_models(id, true),
+            ServiceEvent::ChooseModel { service, model } => {
+                if let Some(provider) = self.service(service) {
+                    let max_output = match self.lists.get(service) {
+                        Some(ModelList::Loaded(list)) => list
+                            .iter()
+                            .find(|m| &m.id == model)
+                            .and_then(|m| m.max_output),
+                        _ => None,
+                    };
+                    if let Err(e) =
+                        settings::set_model_for(&mut self.setup.store, service, model, max_output)
+                    {
+                        self.setup.store_problem = Some(e);
+                    }
+                    self.use_service(provider, Some(model.clone()));
+                    self.back_to_chat_if_ready(window, cx);
+                }
+            }
+            ServiceEvent::Add { name, address, key } => {
+                self.settings_error = None;
+                match settings::add_custom(&mut self.setup.store, name, address, saved::now_ms()) {
+                    Ok(provider) => {
+                        if let Some(key) = key.as_deref().map(ApiKey::new)
+                            && !key.is_empty()
+                            && let Err(e) = self.setup.keys.save(&provider, &key)
+                        {
+                            self.settings_error = Some(e);
+                        }
+                        self.reload_services();
+                        self.open = Some(provider.id.clone());
+                        self.load_models(&provider.id, true);
+                    }
+                    Err(e) => self.settings_error = Some(e),
+                }
+            }
+            ServiceEvent::Edit { id, name, address } => {
+                self.settings_error = None;
+                match settings::edit_custom(
+                    &mut self.setup.store,
+                    self.setup.keys.as_ref(),
+                    id,
+                    name,
+                    address,
+                ) {
+                    Ok(edited) => {
+                        if edited.key_removed {
+                            self.notice = Some(format!(
+                                "{} now has an address on another host, so its saved key was removed. Enter the key for the new address.",
+                                edited.provider.name
+                            ));
+                        }
+                        self.reload_services();
+                        self.lists.remove(id);
+                        self.load_models(id, true);
+                    }
+                    Err(e) => self.settings_error = Some(e),
+                }
+            }
+            ServiceEvent::Remove(id) => {
+                if let Err(e) =
+                    settings::remove_custom(&mut self.setup.store, self.setup.keys.as_ref(), id)
+                {
+                    self.settings_error = Some(e);
+                }
+                self.lists.remove(id);
+                self.open = None;
+                self.reload_services();
+            }
+            ServiceEvent::SignIn(id) => {
+                if let Some(provider) = self.service(id) {
+                    let practice = !self.setup.addresses.is_empty();
+                    self.sign_in = Some(sign_in::start(provider, |url| {
+                        if practice {
+                            super::fake::browse(url);
+                        } else {
+                            cx.open_url(url);
+                        }
+                    }));
+                    self.start_polling(cx);
+                }
+            }
+            ServiceEvent::CancelSignIn => self.sign_in = None,
+            ServiceEvent::AllowSharing(on) => {
+                self.allow_sharing(*on);
+                self.back_to_chat_if_ready(window, cx);
+            }
+        }
+        self.refresh(cx);
+    }
+
+    fn allow_sharing(&mut self, on: bool) {
+        if let Err(e) = settings::allow_sharing(&mut self.setup.store, on) {
+            self.setup.store_problem = Some(e);
+        }
+    }
+
+    /// Whether the model most likely answers only once services that keep
+    /// what is sent are allowed.
+    fn needs_sharing(&self, provider: &Provider, model: &str) -> bool {
+        let info = match self.lists.get(&provider.id) {
+            Some(ModelList::Loaded(list)) => list.iter().find(|m| m.id == model),
+            _ => None,
+        };
+        settings::needs_sharing(&self.setup.store, provider, model, info)
+    }
+
+    fn save_key(&mut self, id: &str, key: &ApiKey) {
+        let Some(provider) = self.service(id).filter(|_| !key.is_empty()) else {
+            return;
+        };
+        let state = match self.setup.keys.save(&provider, key) {
+            Ok(()) => KeyState::Saved,
+            Err(e) => KeyState::Failed(e.into()),
+        };
+        self.keys.insert(provider.id.clone(), state);
+        self.lists.remove(&provider.id);
+        self.load_models(&provider.id, true);
     }
 
     fn accept(
@@ -523,6 +635,7 @@ impl Assistant {
                     })
                 })?;
             }
+            Kind::Pdf => {}
         }
         self.check_pages(cx);
         Ok(())
@@ -556,6 +669,7 @@ impl Assistant {
                     })
                 })?;
             }
+            Kind::Pdf => {}
         }
         self.check_pages(cx);
         Ok(())
@@ -586,6 +700,7 @@ impl Assistant {
                     places.into_iter().any(|s| view.show_slide(s, window, cx))
                 });
             }
+            Kind::Pdf => {}
         }
     }
 
@@ -622,6 +737,7 @@ impl Assistant {
             Kind::Excel => &mut self.excel,
             Kind::Word => &mut self.word,
             Kind::Presentation => &mut self.slides,
+            Kind::Pdf => &mut self.pdf,
         }
     }
 
@@ -677,10 +793,10 @@ impl Assistant {
                 key,
             )),
             (true, None) => Err(format!(
-                "To send messages, save your {name} API key and choose a model below."
+                "To send messages, save your {name} API key and choose a model."
             )),
-            (true, Some(_)) => Err(format!("To send messages, save your {name} API key below.")),
-            (false, None) => Err(format!("To send messages, choose a {name} model below.")),
+            (true, Some(_)) => Err(format!("To send messages, save your {name} API key.")),
+            (false, None) => Err(format!("To send messages, choose a {name} model.")),
         }
     }
 
@@ -691,8 +807,9 @@ impl Assistant {
         self.open = Some(self.provider.id.clone());
         self.load_models(&self.provider.id.clone(), false);
         self.refresh(cx);
-        self.chat
-            .update(cx, |chat, cx| chat.show_settings(window, cx));
+        let _ = self
+            .shell
+            .update(cx, |shell, cx| shell.open_settings(Section::Ai, window, cx));
     }
 
     fn send(&mut self, text: &str, retry: bool, window: &mut Window, cx: &mut Context<Self>) {
@@ -755,6 +872,21 @@ impl Assistant {
                     &author,
                 )
             }
+            Kind::Pdf => {
+                let view = self.file.read(cx);
+                match view.file() {
+                    Some(file) => self.pdf.convo.begin_pdf(
+                        retry,
+                        PdfPages(file),
+                        PdfRequest {
+                            text: text.to_owned(),
+                            page: view.current_page(),
+                            selection: view.selected_text(),
+                        },
+                    ),
+                    None => Err("There is no PDF file to read.".to_owned()),
+                }
+            }
         };
         match job {
             Ok(job) => {
@@ -770,8 +902,16 @@ impl Assistant {
     }
 
     fn back_to_chat_if_ready(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.notice.is_some() && self.ready().is_ok() {
+        // A model that needs another switch says so first.
+        let waits = self
+            .model
+            .as_deref()
+            .is_some_and(|m| self.needs_sharing(&self.provider, m));
+        if self.notice.is_some() && self.ready().is_ok() && !waits {
             self.notice = None;
+            let _ = self
+                .shell
+                .update(cx, |shell, cx| shell.close_settings(window, cx));
             self.chat.update(cx, |chat, cx| chat.show_chat(window, cx));
         }
     }
@@ -839,12 +979,13 @@ impl Assistant {
     fn poll(&mut self, cx: &mut Context<Self>) -> bool {
         let mut changed = false;
         let mut finished = false;
-        for kind in Kind::ALL {
+        for kind in Kind::ALL.into_iter().chain([Kind::Pdf]) {
             loop {
                 let slot = match kind {
                     Kind::Excel => &mut self.excel,
                     Kind::Word => &mut self.word,
                     Kind::Presentation => &mut self.slides,
+                    Kind::Pdf => &mut self.pdf,
                 };
                 let Some(run) = &slot.run else { break };
                 let event = match run.events.try_recv() {
@@ -872,7 +1013,7 @@ impl Assistant {
                             let used = settings::encode_used(&provider.id, &model);
                             let path = match kind {
                                 Kind::Excel => self.sheet_path.as_deref(),
-                                Kind::Word | Kind::Presentation => None,
+                                Kind::Word | Kind::Presentation | Kind::Pdf => None,
                             };
                             if let Err(e) = saved::save(
                                 &mut self.setup.store,
@@ -894,6 +1035,10 @@ impl Assistant {
         if finished {
             self.check_pages(cx);
         }
+        // Seconds that are shown.
+        let clocks = [&self.excel, &self.word, &self.slides, &self.pdf].map(|s| s.convo.clock());
+        changed |= clocks != self.clocks;
+        self.clocks = clocks;
         for list in self.lists.values_mut() {
             if let ModelList::Loading(rx) = list {
                 match rx.try_recv() {
@@ -907,16 +1052,29 @@ impl Assistant {
                 changed |= !matches!(list, ModelList::Loading(_));
             }
         }
+        if let Some(login) = &mut self.sign_in
+            && login.is_waiting()
+        {
+            if let Some((service, key)) = login.poll() {
+                self.sign_in = None;
+                self.save_key(&service, &key);
+                changed = true;
+            } else {
+                changed |= !login.is_waiting();
+            }
+        }
         if changed {
             self.refresh(cx);
         }
         let more = self.excel.run.is_some()
             || self.word.run.is_some()
             || self.slides.run.is_some()
+            || self.pdf.run.is_some()
             || self
                 .lists
                 .values()
-                .any(|l| matches!(l, ModelList::Loading(_)));
+                .any(|l| matches!(l, ModelList::Loading(_)))
+            || self.sign_in.as_ref().is_some_and(SigningIn::is_waiting);
         if !more {
             self.polling = false;
         }
@@ -976,18 +1134,29 @@ impl Assistant {
             };
             (text.into(), url.into())
         });
+        let sharing = settings::sharing_allowed(&self.setup.store);
+        let selected = settings::model_for(&self.setup.store, &provider.id);
         ServiceDetail {
             id: provider.id.clone().into(),
             name: provider.name.clone().into(),
             address: provider.base_url.clone().into(),
             custom: provider.custom,
             key: self.keys.get(&provider.id).cloned().unwrap_or_default(),
+            sign_in: match &self.sign_in {
+                _ if !sign_in::offered(provider) => SignInState::NotOffered,
+                Some(login) => login.state(&provider.id),
+                None => SignInState::Offered,
+            },
             key_optional: provider.key_need == KeyNeed::Optional,
             link,
             test,
             models,
-            selected: settings::model_for(&self.setup.store, &provider.id).map(Into::into),
-            privacy: preset.privacy_sentence().into(),
+            sharing: preset.privacy_routing.then_some(sharing),
+            needs_sharing: selected
+                .as_deref()
+                .is_some_and(|m| self.needs_sharing(provider, m)),
+            selected: selected.map(Into::into),
+            privacy: preset.privacy_sentence_for(!sharing).into(),
         }
     }
 
@@ -1019,7 +1188,7 @@ impl Assistant {
                 .offer
                 .clone()
                 .filter(|o| self.excel.convo.chat_id != Some(o.id)),
-            Kind::Word | Kind::Presentation => None,
+            Kind::Word | Kind::Presentation | Kind::Pdf => None,
         };
         let mut state = self.slot().convo.view(&model);
         state.offer = offer;
@@ -1049,8 +1218,8 @@ impl Assistant {
         };
         self.chat.update(cx, |chat, cx| {
             chat.set_state(state, cx);
-            chat.set_settings(settings, cx);
         });
+        self.ai.update(cx, |ai, cx| ai.set_state(settings, cx));
         let cells = self
             .excel
             .convo

@@ -1,6 +1,6 @@
 use super::{FnResult, branch, val};
 use crate::ast::Expr;
-use crate::coerce::compare;
+use crate::coerce::{compare, to_bool};
 use crate::eval::{Eval, From, Operand};
 use crate::value::{ErrorKind, Value};
 
@@ -76,6 +76,21 @@ pub fn and(ev: &Eval, args: &[Expr]) -> FnResult {
 
 pub fn or(ev: &Eval, args: &[Expr]) -> FnResult {
     fold_logical(ev, args, false)
+}
+
+/// TRUE if an odd number of the values are.
+pub fn xor(ev: &Eval, args: &[Expr]) -> FnResult {
+    let mut found = None;
+    ev.for_each(args, &mut |v, from| {
+        let is = match v {
+            Value::Error(k) => return Err(k),
+            Value::Blank | Value::Text(_) if from != From::Typed => return Ok(()),
+            v => to_bool(&v)?,
+        };
+        found = Some(found.unwrap_or(false) != is);
+        Ok(())
+    })?;
+    val(found.ok_or(ErrorKind::Value)?)
 }
 
 pub fn not(ev: &Eval, args: &[Expr]) -> FnResult {

@@ -42,7 +42,10 @@ pub fn describe_call(name: &str, arguments: &str) -> String {
             Some(range) => format!("Preparing to clear {range}"),
             None => "Preparing to clear cells".to_owned(),
         },
-        "format_range" => match text("range") {
+        "format_range" => match text("range").or_else(|| {
+            let range = args["formats"][0]["range"].as_str()?;
+            args["formats"][1].is_null().then(|| short(range))
+        }) {
             Some(range) => format!("Preparing formatting for {range}"),
             None => "Preparing formatting".to_owned(),
         },
@@ -78,6 +81,18 @@ pub fn describe_call(name: &str, arguments: &str) -> String {
             Some(sheet) => format!("Preparing to rename a sheet to \u{201c}{sheet}\u{201d}"),
             None => "Preparing to rename a sheet".to_owned(),
         },
+        "fill_formulas" => "Preparing formulas".to_owned(),
+        "sort_range" => match text("range") {
+            Some(range) => format!("Preparing to sort {range}"),
+            None => "Preparing to sort".to_owned(),
+        },
+        "filter_range" => "Preparing a filter".to_owned(),
+        "arrange_sheet" => "Preparing the layout of the sheet".to_owned(),
+        "define_names" => "Preparing names".to_owned(),
+        "conditional_format" => "Preparing conditional formatting".to_owned(),
+        "validate_cells" => "Preparing limits for entries".to_owned(),
+        "insert_charts" => "Preparing a chart".to_owned(),
+        "explain_errors" => "Looking for the cause of errors".to_owned(),
         _ => "Working".to_owned(),
     }
 }
@@ -90,11 +105,17 @@ pub fn describe_word_call(name: &str, arguments: &str) -> String {
         0 | 1 => one.to_owned(),
         n => format!("{n} {many}"),
     };
+    let changes = args["changes"].as_array().into_iter().flatten();
+    let styled = changes.filter_map(|c| Some(c["blocks"].as_array()?.len()));
+    let styled: usize = styled.sum();
     match name {
         "get_outline" => "Looking over the document".to_owned(),
         "read_blocks" => "Reading the document".to_owned(),
         "find" => searching(&args),
-        "replace_text" => "Preparing new text for a paragraph".to_owned(),
+        "replace_text" => format!(
+            "Preparing new text for {}",
+            some(count("changes"), "a paragraph", "paragraphs")
+        ),
         "insert_paragraphs" => format!(
             "Preparing {}",
             some(count("paragraphs"), "a new paragraph", "new paragraphs")
@@ -105,9 +126,25 @@ pub fn describe_word_call(name: &str, arguments: &str) -> String {
         ),
         "set_paragraph_style" => format!(
             "Preparing the style of {}",
-            some(count("blocks"), "a paragraph", "paragraphs")
+            some(count("blocks").max(styled), "a paragraph", "paragraphs")
         ),
-        "format_text" => "Preparing formatting".to_owned(),
+        "format_text" | "change_styles" => "Preparing formatting".to_owned(),
+        "replace_everywhere" => match args["find"].as_str() {
+            Some(find) if !find.trim().is_empty() => {
+                format!(
+                    "Preparing to replace \u{201c}{}\u{201d}",
+                    short(find.trim())
+                )
+            }
+            _ => "Preparing to replace words".to_owned(),
+        },
+        "insert_table" => "Preparing a table".to_owned(),
+        "change_table" => "Preparing changes to a table".to_owned(),
+        "set_header_footer" => "Preparing a header or footer".to_owned(),
+        "add_notes" => format!(
+            "Preparing {}",
+            some(count("changes"), "a comment", "comments")
+        ),
         _ => "Working".to_owned(),
     }
 }
@@ -119,7 +156,11 @@ pub fn describe_slides_call(name: &str, arguments: &str) -> String {
         "get_outline" => "Looking over the slides".to_owned(),
         "read_slide" => "Reading a slide".to_owned(),
         "find" => searching(&args),
-        "add_slide" => match args.get("title").and_then(Value::as_str) {
+        "add_slide" if args["slides"].as_array().is_some_and(|s| s.len() > 1) => {
+            let count = args["slides"].as_array().map_or(0, Vec::len);
+            format!("Preparing {count} slides")
+        }
+        "add_slide" => match (args["title"].as_str()).or(args["slides"][0]["title"].as_str()) {
             Some(title) if !title.trim().is_empty() => {
                 format!("Preparing a slide \u{201c}{}\u{201d}", short(title.trim()))
             }
@@ -127,11 +168,17 @@ pub fn describe_slides_call(name: &str, arguments: &str) -> String {
         },
         "set_text" | "replace_text" => "Preparing new text for a slide".to_owned(),
         "delete_slide" => "Preparing to delete a slide".to_owned(),
+        "add_shapes" => "Preparing shapes for a slide".to_owned(),
+        "change_shapes" => "Preparing changes to shapes".to_owned(),
+        "format_text" => "Preparing formatting".to_owned(),
+        "edit_slides" => "Preparing the look of slides".to_owned(),
+        "move_slides" => "Preparing to move slides".to_owned(),
+        "set_theme" => "Preparing colours and fonts".to_owned(),
         _ => "Working".to_owned(),
     }
 }
 
-fn searching(args: &Value) -> String {
+pub(crate) fn searching(args: &Value) -> String {
     match args.get("query").and_then(Value::as_str) {
         Some(q) if !q.trim().is_empty() => {
             format!("Searching for \u{201c}{}\u{201d}", short(q.trim()))
@@ -185,10 +232,50 @@ mod tests {
                 r#"{"name":"हिसाब"}"#,
                 "Preparing a new sheet “हिसाब”",
             ),
+            (
+                "format_range",
+                r#"{"formats":[{"range":"A1:B1","bold":true}]}"#,
+                "Preparing formatting for A1:B1",
+            ),
+            (
+                "format_range",
+                r#"{"formats":[{"range":"A1"},{"range":"B1"}]}"#,
+                "Preparing formatting",
+            ),
             ("unknown_tool", "{}", "Working"),
         ];
         for (name, args, expected) in cases {
             assert_eq!(describe_call(name, args), expected, "{name} {args}");
+        }
+    }
+
+    #[test]
+    fn calls_with_lists_in_plain_words() {
+        for (name, args, expected) in [
+            (
+                "replace_text",
+                r#"{"changes":[{"block":1,"text":"a"},{"block":2,"text":"b"}]}"#,
+                "Preparing new text for 2 paragraphs",
+            ),
+            (
+                "replace_text",
+                r#"{"block":1,"text":"a"}"#,
+                "Preparing new text for a paragraph",
+            ),
+            (
+                "set_paragraph_style",
+                r#"{"changes":[{"blocks":[1,2],"style":"Title"},{"blocks":[4]}]}"#,
+                "Preparing the style of 3 paragraphs",
+            ),
+        ] {
+            assert_eq!(describe_word_call(name, args), expected, "{args}");
+        }
+        for (args, expected) in [
+            (r#"{"layout":1,"title":"चिया"}"#, "Preparing a slide “चिया”"),
+            (r#"{"slides":[{"title":"Tea"}]}"#, "Preparing a slide “Tea”"),
+            (r#"{"slides":[{},{},{}]}"#, "Preparing 3 slides"),
+        ] {
+            assert_eq!(describe_slides_call("add_slide", args), expected, "{args}");
         }
     }
 

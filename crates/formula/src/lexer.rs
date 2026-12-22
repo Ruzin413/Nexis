@@ -2,6 +2,7 @@
 
 use crate::ast::BinaryOp;
 use crate::parser::ParseError;
+use crate::tables::closing;
 use crate::value::ErrorKind;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -22,6 +23,8 @@ pub(crate) enum Tok {
     Semicolon,
     /// `#` right after a reference: the cells it spilled into.
     Hash,
+    /// `[…]`, without the outer brackets: a part of a table.
+    Brackets(String),
     /// `@`, implicit intersection.
     At,
     Colon,
@@ -57,6 +60,14 @@ pub(crate) fn tokenize(src: &str) -> Result<Vec<(Tok, usize)>, ParseError> {
         match c {
             ' ' | '\t' | '\r' | '\n' => {
                 chars.next();
+            }
+            '[' => {
+                let rest = &src[pos + 1..];
+                let Some(end) = closing(rest) else {
+                    return err("expected ]", pos);
+                };
+                out.push((Tok::Brackets(rest[..end].to_string()), pos));
+                while chars.next_if(|&(p, _)| p <= pos + 1 + end).is_some() {}
             }
             '"' => {
                 chars.next();

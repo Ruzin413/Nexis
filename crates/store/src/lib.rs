@@ -19,6 +19,7 @@ mod paths;
 mod recent;
 mod schema;
 mod settings;
+mod versions;
 
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -29,14 +30,44 @@ pub use autosave::{DocId, RecoveryCopy, RecoveryEntry};
 pub use chat::{Chat, Message, NewMessage, Role};
 pub use error::StoreError;
 pub use recent::RecentFile;
+pub use versions::Version;
 
 /// The schema version this build writes into `PRAGMA user_version`.
-pub const SCHEMA_VERSION: i64 = 3;
+pub const SCHEMA_VERSION: i64 = 4;
 
 /// How long a writer waits for another connection to release the lock.
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 
 type Result<T> = std::result::Result<T, StoreError>;
+
+/// A moment on this PC's clock.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LocalTime {
+    /// Such as `2026-12-23`.
+    pub date: String,
+    /// Such as `05:45`.
+    pub time: String,
+}
+
+/// The local time at `unix_ms`. SQLite knows the time zone, which Rust's
+/// standard library does not.
+pub fn local_time(unix_ms: i64) -> Option<LocalTime> {
+    let read = |row: &rusqlite::Row| {
+        Ok(LocalTime {
+            date: row.get(0)?,
+            time: row.get(1)?,
+        })
+    };
+    Connection::open_in_memory()
+        .and_then(|conn| {
+            conn.query_row(
+                "SELECT date(?1, 'unixepoch', 'localtime'), strftime('%H:%M', ?1, 'unixepoch', 'localtime')",
+                [unix_ms.div_euclid(1000)],
+                read,
+            )
+        })
+        .ok()
+}
 
 /// The app's data file. One connection, configured for the settings below.
 pub struct Store {

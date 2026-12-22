@@ -3,99 +3,26 @@
 
 use std::borrow::Cow;
 
-use gpui::{AssetSource, Result, SharedString, Styled, Svg, px, rgb, svg};
+use gpui::{AssetSource, Result, SharedString, Styled, Svg, px, svg};
+
+use crate::theme::rgb;
 
 pub struct Icons;
 
 /// Asset path of the Nexis logo, for `gpui::img`.
 pub const LOGO: &str = "nexis.png";
 
-macro_rules! icons {
-    ($($name:literal),* $(,)?) => {
-        fn bytes(path: &str) -> Option<&'static [u8]> {
-            match path {
-                LOGO => Some(include_bytes!("../../../assets/brand/nexis-192.png")),
-                $(concat!("icons/", $name, ".svg") => {
-                    Some(include_bytes!(concat!("../icons/", $name, ".svg")))
-                })*
-                _ => None,
-            }
-        }
-    };
-}
+/// Path and content of every file in `icons/`, sorted by path. To add an
+/// icon, put its file there.
+const ICONS: &[(&str, &[u8])] = include!(concat!(env!("OUT_DIR"), "/icons.rs"));
 
-icons!(
-    "layout-template",
-    "pen-line",
-    "paint-bucket",
-    "send-to-back",
-    "bring-to-front",
-    "rectangle-rounded",
-    "rectangle-horizontal",
-    "minus",
-    "circle",
-    "eye-off",
-    "copy-plus",
-    "play",
-    "presentation",
-    "align-top",
-    "align-middle",
-    "align-bottom",
-    "wrap-text",
-    "borders",
-    "align-center",
-    "align-justify",
-    "align-left",
-    "align-right",
-    "arrow-left",
-    "bold",
-    "check",
-    "chevron-down",
-    "chevron-right",
-    "clipboard-paste",
-    "copy",
-    "external-link",
-    "file-text",
-    "font-color",
-    "font-grow",
-    "font-shrink",
-    "folder-open",
-    "highlighter",
-    "history",
-    "house",
-    "image",
-    "indent-less",
-    "indent-more",
-    "italic",
-    "line-spacing",
-    "list",
-    "list-ordered",
-    "message-square",
-    "paintbrush",
-    "panel-right",
-    "paperclip",
-    "percent",
-    "plus",
-    "printer",
-    "redo-2",
-    "rotate-ccw",
-    "save",
-    "scissors",
-    "search",
-    "send-horizontal",
-    "settings",
-    "sheet",
-    "sigma",
-    "sparkles",
-    "square",
-    "strikethrough",
-    "table",
-    "trash-2",
-    "type",
-    "underline",
-    "undo-2",
-    "x",
-);
+fn bytes(path: &str) -> Option<&'static [u8]> {
+    if path == LOGO {
+        return Some(include_bytes!("../../../assets/brand/nexis-192.png"));
+    }
+    let at = ICONS.binary_search_by(|(name, _)| (*name).cmp(path)).ok()?;
+    Some(ICONS[at].1)
+}
 
 impl AssetSource for Icons {
     fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {
@@ -112,4 +39,22 @@ pub fn icon(name: &str, size: f32, color: u32) -> Svg {
         .size(px(size))
         .flex_none()
         .text_color(rgb(color))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_icon_is_found() {
+        assert!(ICONS.len() > 80);
+        assert!(ICONS.is_sorted_by_key(|i| i.0));
+        for (path, svg) in ICONS {
+            assert_eq!(bytes(path), Some(*svg));
+            let text = std::str::from_utf8(svg).unwrap();
+            assert!(text.contains("<svg"), "{path}");
+        }
+        assert!(bytes(LOGO).is_some());
+        assert_eq!(bytes("icons/none.svg"), None);
+    }
 }

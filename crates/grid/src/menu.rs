@@ -3,6 +3,7 @@
 use ed_model::sheet_ops::Axis;
 use gpui::{Context, IntoElement, Pixels, Point, anchored, deferred, div, prelude::*, px, rgb};
 
+use crate::filter::FilterOf;
 use crate::nav::{Dir, Rect};
 use crate::shape::Merge;
 use crate::sort::SortKey;
@@ -14,12 +15,13 @@ pub(crate) enum ContextMenu {
     Cells,
     Rows,
     Cols,
+    Drawing,
 }
 
-type Command = fn(&mut SheetView, &mut Context<SheetView>);
+pub(crate) type Command = fn(&mut SheetView, &mut Context<SheetView>);
 
 /// `None` is a line between groups.
-type Item = Option<(&'static str, Command)>;
+pub(crate) type Item = Option<(&'static str, Command)>;
 
 const EDIT: [Item; 4] = [
     Some(("Cut", |v, cx| v.cut(cx))),
@@ -28,9 +30,18 @@ const EDIT: [Item; 4] = [
     None,
 ];
 
-fn items(menu: ContextMenu, merged: bool) -> Vec<Item> {
+fn items(menu: ContextMenu, merged: bool, note: bool, filter: bool, more: Vec<Item>) -> Vec<Item> {
     let mut out = EDIT.to_vec();
     let rest: &[Item] = match menu {
+        ContextMenu::Drawing => {
+            return vec![
+                Some(("Change the chart…", |v, cx| v.open_chart(cx))),
+                Some(("Bring to the front", |v, cx| v.order_drawing(true, cx))),
+                Some(("Send to the back", |v, cx| v.order_drawing(false, cx))),
+                None,
+                Some(("Delete", |v, cx| v.delete_drawing(cx))),
+            ];
+        }
         ContextMenu::Rows => &[
             Some(("Insert rows above", |v, cx| v.insert_rows(cx))),
             Some(("Delete rows", |v, cx| v.delete_rows(cx))),
@@ -66,12 +77,22 @@ fn items(menu: ContextMenu, merged: bool) -> Vec<Item> {
             Some(("Show only rows with this value", |v, cx| {
                 v.filter_by_active(cx)
             })),
-            Some(("Take the filter away", |v, cx| v.remove_filter(cx))),
         ],
     };
     out.extend(rest);
     if menu == ContextMenu::Cells {
+        if filter {
+            out.push(Some(("Take the filter away", |v, cx| v.remove_filter(cx))));
+        }
+        out.extend(more);
         out.push(None);
+        match note {
+            false => out.push(Some(("New note…", |v, cx| v.edit_note(cx)))),
+            true => {
+                out.push(Some(("Edit the note…", |v, cx| v.edit_note(cx))));
+                out.push(Some(("Delete the note", |v, cx| v.delete_notes(cx))));
+            }
+        }
         out.push(Some(match merged {
             true => (
                 "Unmerge cells",
@@ -119,8 +140,13 @@ impl SheetView {
                 self.sel.select_rect(Rect::whole_sheet());
                 ContextMenu::Cells
             }
-            Hit::Outside => return,
+            Hit::Drawing(index, _) => {
+                self.drawings.picked = Some(index);
+                ContextMenu::Drawing
+            }
+            Hit::Outside | Hit::Button(_) => return,
         };
+        self.close_panels();
         self.menu = Some((menu, pos));
         self.done(cx);
     }
@@ -132,7 +158,10 @@ impl SheetView {
             .merges_in(self.sheet, self.rect())
             .next()
             .is_some();
-        let rows = items(menu, merged)
+        let of = self.book.filter_for(self.sheet, self.sel.active);
+        let filter = self.book.filter_of(self.sheet, of).is_some();
+        let more = self.table_items();
+        let rows = items(menu, merged, self.has_note(), filter, more)
             .into_iter()
             .enumerate()
             .map(|(i, item)| {
@@ -173,6 +202,13 @@ impl SheetView {
         self.formatting(cx, |book, sheet, r| book.clear(sheet, r));
     }
 
+    /// Selects `at` and brings it into view.
+    pub(crate) fn show_cell(&mut self, at: ed_model::sheet::CellRef, cx: &mut Context<Self>) {
+        self.go(at, false);
+        self.scroll_to(at);
+        self.done(cx);
+    }
+
     /// Sorts the table around the selection by the active cell's column.
     pub fn sort_by_active(&mut self, descending: bool, cx: &mut Context<Self>) {
         let col = self.sel.active.col;
@@ -189,11 +225,18 @@ impl SheetView {
         self.formatting(cx, |book, sheet, _| book.filter_by_cell(sheet, at));
     }
 
+    /// Filters again after cells changed.
+    pub fn reapply_filter(&mut self, cx: &mut Context<Self>) {
+        self.formatting(cx, |book, sheet, _| book.reapply_filter(sheet));
+    }
+
     /// Shows every row again and takes the filter away.
     pub fn remove_filter(&mut self, cx: &mut Context<Self>) {
-        self.formatting(cx, |book, sheet, _| match book.filter(sheet) {
-            Some(_) => book.set_filter(sheet, None),
-            None => Ok(()),
+        let at = self.sel.active;
+        self.formatting(cx, |book, sheet, _| match book.filter_for(sheet, at) {
+            FilterOf::Table(id) => book.set_table_filter(sheet, id, false),
+            FilterOf::Sheet if book.filter(sheet).is_some() => book.set_filter(sheet, None),
+            FilterOf::Sheet => Ok(()),
         });
     }
 

@@ -10,19 +10,60 @@ Read `Plan.md` first. It is the source of truth for what we build and why.
 - Public types already in `render`, `text`, `editor` and `model` are contracts
   other agents code against. Add to them if you own the crate; do not rename or
   change what exists.
+- Who builds what is in `Plan.md`, section 7, "Ribbon, tab by tab". New work goes
+  into new files of your own; a file of somebody else gets only the `mod` line,
+  match arm or call you need. Need more there? Write to its owner
+  (`t3_thread_send`), and answer quickly when somebody writes to you.
+- New crate: `Cargo.toml` and `src/lib.rs` appear in one step (make the folder
+  elsewhere, then move it to `crates/`); with only one of them, all builds stop.
+- Real Word, Excel and PowerPoint: use a process you started yourself and close
+  only that one. Never touch a window you did not open.
+- Keep the tree compiling: everybody builds on your crate. When you add a field
+  or variant to a public type, make the small changes other crates need for it
+  (a match arm, `..Default::default()`) in the same step; that is the one edit
+  allowed in them. New code that does not compile yet stays out of the module
+  tree (no `mod` line). Check with `python tools/check.py build <crates that use
+  yours>`.
+- Run your tests as soon as they can build, not at the end.
 - Do not commit, push, stash, reset, checkout or switch branches.
 - Start no further agents.
 
 ## Building
 
-- The PC has 8 GB of RAM. Build and test only your own crate:
-  `cargo test -p ed-<crate>`. Never `--workspace`, never `--release`, never
-  `cargo clean`. Cargo may wait for another agent's build lock: let it wait.
-- If `cargo` is not found, use `~/.cargo/bin/cargo`
-  (`%USERPROFILE%\.cargo\bin\cargo.exe`).
+One queue builds and tests for everybody: it builds once for all who wait and
+runs each one's tests from that build. A build agent keeps it running.
+
+- Never call `cargo` yourself, except `cargo fmt -p ed-<crate>`. Another choice
+  of `-p` crates makes cargo compile GPUI again, which takes minutes and blocks
+  all others. Ask the queue instead:
+  - `python tools/check.py test ed-docx` builds and tests; several crates in one
+    go are fine; `-- refs::` picks tests by name, `--only names` a test program.
+  - `python tools/check.py build ed-docx` only compiles, tests included.
+  - `python tools/check.py clippy ed-docx`
+  - `python tools/check.py app` builds Nexis and prints the path of a copy to
+    start; `python tools/check.py example ed-ui preview` does it for an example.
+  - `python tools/check.py test ed-formula --only speed -- --include-ignored --nocapture`
+    measures while nothing else is running.
+  - A crate of others that does not compile now is replaced by its last version
+    that did; the answer says so. Crates with several authors are divided by the
+    names of the files: see `PARTS` in `tools/check.py`, and name new files so
+    that they fall to you. If the queue takes the wrong part for yours, add
+    `--mine sheet|formula|slides|deck|word|docx|refs|spell|pdf|view|ai`.
+  - `python tools/check.py status` shows the last result of every crate.
+- Collect your changes and ask once for a finished piece, not after every edit.
+  Run the question in the background and go on writing; the answer covers the
+  files as they are when the build starts, so leave them compiling.
 - Dependencies are limited to the ones in your crate's `Cargo.toml`.
-- Before you finish: `cargo fmt -p`, `cargo clippy -p ... --all-targets` without
-  warnings, and tests passing.
+- Before you finish: `cargo fmt -p`, clippy without warnings, tests passing.
+
+## Real Word, Excel and PowerPoint
+
+`python tools/office.py out.docx` opens a file in the real app and says `clean`,
+`repaired`, `refused`, `crashed` or `timed out`; `--save back.docx` and `--pdf
+out.pdf` write it from there, `--run look.ps1` runs your PowerShell with
+`param($app, $doc)`, and `--clean` takes personal names out of what is saved.
+Use it instead of scripts of your own: agents take turns, and it ends only the
+process it started. Try every kind of file you write at least once.
 
 ## Code
 
@@ -32,7 +73,8 @@ Read `Plan.md` first. It is the source of truth for what we build and why.
 - Engine crates have no UI dependency.
 - Parsers get untrusted files: return errors, never panic, no unbounded
   allocation from a length field, and add a proptest that feeds random bytes.
-- No `unsafe`. Simple and direct; comments only for what the code cannot say.
+- No `unsafe`, except for the Windows printing calls in one file of
+  `crates/print`. Simple and direct; comments only for what the code cannot say.
 - Tests must check behaviour against known-good values, not against the code's
   own output.
 

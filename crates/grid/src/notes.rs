@@ -1,0 +1,245 @@
+//! Notes on cells: the red corner, the card that shows while the mouse is on
+//! the cell, and the dialog to write one.
+
+use ed_model::sheet::{CellRef, Comment, SheetPart};
+use gpui::{Bounds, Context, IntoElement, PathBuilder, Pixels, Point, SharedString, point, px};
+
+use crate::book::{Book, BookError};
+use crate::form::{Control, Dialog, Row, text};
+use crate::nav::{Rect, cell_name};
+use crate::validate_form::card;
+use crate::view::{Hit, SheetView, short_message};
+
+/// Longest text of a note, as in Excel.
+const MAX_NOTE: usize = 32_767;
+
+impl Book {
+    pub fn note_at(&self, sheet: usize, at: CellRef) -> Option<&Comment> {
+        self.sheet(sheet)?.comments.get(&at)
+    }
+
+    /// Writes the note of a cell; without text it is deleted. A note that is
+    /// there keeps its author.
+    pub fn set_note(
+        &mut self,
+        sheet: usize,
+        at: CellRef,
+        text: &str,
+        author: &str,
+    ) -> Result<(), BookError> {
+        let Some(s) = self.sheet(sheet) else {
+            return Ok(());
+        };
+        let old = s.comments.get(&at);
+        let label = match (old, text.is_empty()) {
+            (None, true) => return Ok(()),
+            (Some(c), false) if c.text == text => return Ok(()),
+            (Some(_), true) => "Delete note",
+            (Some(_), false) => "Edit note",
+            (None, false) => "Add note",
+        };
+        let mut list = s.comments.clone();
+        match text.is_empty() {
+            true => {
+                list.remove(&at);
+            }
+            false => {
+                let note = list.entry(at).or_insert_with(|| Comment {
+                    author: author.to_owned(),
+                    ..Comment::default()
+                });
+                note.text = text.to_owned();
+            }
+        }
+        self.set_part(label, sheet, SheetPart::Comments(list))
+    }
+
+    /// Deletes the notes in `r`.
+    pub fn clear_notes(&mut self, sheet: usize, r: Rect) -> Result<(), BookError> {
+        let Some(s) = self.sheet(sheet) else {
+            return Ok(());
+        };
+        if !s.comments.keys().any(|at| r.contains(*at)) {
+            return Ok(());
+        }
+        let mut list = s.comments.clone();
+        list.retain(|at, _| !r.contains(*at));
+        self.set_part("Delete note", sheet, SheetPart::Comments(list))
+    }
+}
+
+/// The mark in the corner of a cell with a note.
+pub(crate) fn corner(b: Bounds<Pixels>) -> Option<gpui::Path> {
+    let size = px(6.).min(b.size.width).min(b.size.height);
+    let at = b.top_right();
+    let mut path = PathBuilder::fill();
+    path.move_to(at - point(size, px(0.)));
+    path.line_to(at);
+    path.line_to(at + point(px(0.), size));
+    path.close();
+    path.build().ok()
+}
+
+struct EditNote {
+    at: CellRef,
+    is_new: bool,
+}
+
+impl Dialog for EditNote {
+    fn title(&self) -> SharedString {
+        format!("Note on {}", cell_name(self.at)).into()
+    }
+
+    fn rows(&self, _: &[Control]) -> Vec<Row> {
+        vec![Row::new("", [0])]
+    }
+
+    fn confirm(&self) -> &'static str {
+        "Save"
+    }
+
+    fn extras(&self) -> Vec<(&'static str, usize)> {
+        match self.is_new {
+            true => Vec::new(),
+            false => vec![("Delete", 0)],
+        }
+    }
+
+    fn press(
+        &mut self,
+        view: &mut SheetView,
+        _: &mut Vec<Control>,
+        _: usize,
+        cx: &mut Context<SheetView>,
+    ) -> bool {
+        let at = Rect::cell(self.at);
+        view.formatting(cx, |book, sheet, _| book.clear_notes(sheet, at));
+        true
+    }
+
+    fn apply(
+        &self,
+        view: &mut SheetView,
+        controls: &[Control],
+        cx: &mut Context<SheetView>,
+    ) -> Result<(), String> {
+        let text = text(controls, 0, cx);
+        let text = text.trim_end();
+        let length = text.encode_utf16().count();
+        if length > MAX_NOTE {
+            return Err(format!(
+                "A note holds {MAX_NOTE} characters, this one has {length}"
+            ));
+        }
+        let author = view.author.clone();
+        let result = view.book.set_note(view.sheet, self.at, text, &author);
+        result.map_err(|e| short_message(&e))?;
+        view.after_book_change(cx);
+        Ok(())
+    }
+}
+
+impl SheetView {
+    /// Who new notes are by.
+    pub fn set_author(&mut self, name: &str) {
+        self.author = name.to_owned();
+    }
+
+    /// The active cell, or the first one of its merged cells.
+    fn note_cell(&self) -> CellRef {
+        let at = self.sel.active;
+        let merged = self.book.merge_at(self.sheet, at);
+        merged.map_or(at, |m| m.top_left())
+    }
+
+    pub fn has_note(&self) -> bool {
+        self.book.note_at(self.sheet, self.note_cell()).is_some()
+    }
+
+    /// Opens the note of the active cell, or a new one.
+    pub fn edit_note(&mut self, cx: &mut Context<Self>) {
+        if !self.finish_edit(cx) {
+            return;
+        }
+        let at = self.note_cell();
+        let old = self.book.note_at(self.sheet, at);
+        let is_new = old.is_none();
+        let text = old.map(|n| n.text.clone()).unwrap_or_default();
+        let field = self.new_text(&text, "Write a note. Ctrl+Enter saves it.", cx);
+        self.hovered = None;
+        self.open_form(EditNote { at, is_new }, vec![field], cx);
+    }
+
+    /// Deletes the notes of the selected cells.
+    pub fn delete_notes(&mut self, cx: &mut Context<Self>) {
+        self.hovered = None;
+        self.formatting(cx, |book, sheet, r| book.clear_notes(sheet, r));
+    }
+
+    /// Goes to the next cell with a note, row by row, and round again.
+    pub fn next_note(&mut self, back: bool, cx: &mut Context<Self>) {
+        if !self.finish_edit(cx) {
+            return;
+        }
+        let Some(s) = self.book.sheet(self.sheet) else {
+            return;
+        };
+        let (at, notes) = (self.note_cell(), &s.comments);
+        let next = match back {
+            false => notes
+                .range((std::ops::Bound::Excluded(at), std::ops::Bound::Unbounded))
+                .next()
+                .or_else(|| notes.first_key_value()),
+            true => notes
+                .range(..at)
+                .next_back()
+                .or_else(|| notes.last_key_value()),
+        };
+        match next.map(|(at, _)| *at) {
+            Some(at) => {
+                self.go(at, false);
+                self.hovered = Some(at);
+            }
+            None => self.message = Some("This sheet has no notes".into()),
+        }
+        self.done(cx);
+    }
+
+    /// The mouse is at `pos`, or not on the cells.
+    pub(crate) fn hover(&mut self, pos: Option<Point<Pixels>>, cx: &mut Context<Self>) {
+        let notes = self.book.sheet(self.sheet).map(|s| &s.comments);
+        let on = match (pos, notes) {
+            (Some(pos), Some(notes)) if !notes.is_empty() => match self.hit(pos) {
+                Hit::Cell(at) => {
+                    let merged = self.book.merge_at(self.sheet, at);
+                    let at = merged.map_or(at, |m| m.top_left());
+                    notes.contains_key(&at).then_some(at)
+                }
+                _ => None,
+            },
+            _ => None,
+        };
+        if on != self.hovered {
+            self.hovered = on;
+            cx.notify();
+        }
+    }
+
+    /// The note the mouse is on.
+    pub(crate) fn render_note(&self) -> Option<impl IntoElement + use<>> {
+        if self.form.is_some() || self.menu.is_some() || self.filter_menu.is_some() {
+            return None;
+        }
+        let at = self.hovered?;
+        let note = self.book.note_at(self.sheet, at)?;
+        let b = self.shown_bounds(self.layout.as_ref()?, at)?;
+        // Excel starts a new note with the name of who writes it.
+        let named = note.text.starts_with(&note.author);
+        let title = match named {
+            true => String::new(),
+            false => note.author.clone(),
+        };
+        let pos = b.top_right() + point(px(8.), px(2.));
+        Some(card(pos, title, note.text.clone()))
+    }
+}

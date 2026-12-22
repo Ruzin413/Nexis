@@ -2,8 +2,8 @@
 //! deleting, copying, stacking order, new shapes and pictures, colours, and
 //! guides that snap a moving shape to the slide's centre and other shapes.
 //!
-//! Geometry the window drags with is plain functions over [`Transform`]s,
-//! in EMU, so it is tested without a window.
+//! The geometry of dragging is in [`ed_editor::frame`], for the Word page
+//! uses it too.
 
 use ed_model::doc::{Align, CharFormat, Color, Emu, Media, ThemeColor};
 use ed_model::slide_ops::SlideOp;
@@ -14,28 +14,19 @@ use ed_model::slides::{
 use ed_render::{Affine, Point, Rect};
 use ed_text::Shaper;
 
+pub use ed_editor::frame::{Handle, handles, resize, rotation_towards, snap};
+pub use ed_editor::picture::{picture_size, picture_type};
+
 use crate::editor::{SlideEditor, View};
+use crate::table::{resized, table_ops};
 use crate::text::{EMU_PER_PX, px};
+
+fn emu(v: f32) -> Emu {
+    (v * EMU_PER_PX).round() as Emu
+}
 
 /// Undo merge key for arrow-key nudges.
 pub(crate) const NUDGE: u64 = 4;
-
-/// A grip on a selected shape.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Handle {
-    N,
-    S,
-    E,
-    W,
-    NE,
-    NW,
-    SE,
-    SW,
-    Rotate,
-    /// The ends of a line.
-    Start,
-    End,
-}
 
 /// Shapes the ribbon inserts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -45,204 +36,29 @@ pub enum NewShape {
     RoundRect,
     Ellipse,
     Line,
+    /// Any preset, by its name in files; a line can get arrows at its start
+    /// and at its end.
+    Form {
+        preset: &'static str,
+        arrows: [bool; 2],
+    },
+    /// One of [`ed_shapes::icons`].
+    Icon(&'static str),
 }
 
-/// Where a shape's grips are, slide pixels: the unturned box's edges and
-/// corners turned with the shape, and the rotation grip above the top.
-pub fn handles(
-    frame: Rect,
-    degrees: f32,
-    flip_h: bool,
-    flip_v: bool,
-    line: bool,
-) -> Vec<(Handle, Point)> {
-    let c = Point::new(frame.x + frame.w / 2.0, frame.y + frame.h / 2.0);
-    let turn = Affine::rotation(c, degrees, flip_h, flip_v);
-    let (x0, y0, x1, y1) = (frame.x, frame.y, frame.x + frame.w, frame.y + frame.h);
-    if line {
-        return vec![
-            (Handle::Start, turn.apply(Point::new(x0, y0))),
-            (Handle::End, turn.apply(Point::new(x1, y1))),
-        ];
-    }
-    let upright = Affine::rotation(c, degrees, false, false);
-    vec![
-        (Handle::NW, turn.apply(Point::new(x0, y0))),
-        (Handle::N, turn.apply(Point::new(c.x, y0))),
-        (Handle::NE, turn.apply(Point::new(x1, y0))),
-        (Handle::E, turn.apply(Point::new(x1, c.y))),
-        (Handle::SE, turn.apply(Point::new(x1, y1))),
-        (Handle::S, turn.apply(Point::new(c.x, y1))),
-        (Handle::SW, turn.apply(Point::new(x0, y1))),
-        (Handle::W, turn.apply(Point::new(x0, c.y))),
-        (Handle::Rotate, upright.apply(Point::new(c.x, y0 - 22.0))),
-    ]
-}
-
-fn emu(v: f32) -> Emu {
-    (v * EMU_PER_PX).round() as Emu
-}
-
-/// `t` after dragging `handle` by `(dx, dy)` slide pixels. The opposite
-/// side or corner stays where it is, even on a turned shape; `keep_ratio`
-/// (Shift) keeps the proportions at corners.
-pub fn resize(t: Transform, handle: Handle, dx: f32, dy: f32, keep_ratio: bool) -> Transform {
-    let (x, y, w, h) = (px(t.x), px(t.y), px(t.width), px(t.height));
-    if matches!(handle, Handle::Start | Handle::End) {
-        return move_line_end(t, handle, dx, dy);
-    }
-    // The drag in the shape's own unturned, unmirrored axes.
-    let a = -(t.rotation as f32 / 60_000.0).to_radians();
-    let (sin, cos) = a.sin_cos();
-    let mut lx = dx * cos - dy * sin;
-    let mut ly = dx * sin + dy * cos;
-    if t.flip_h {
-        lx = -lx;
-    }
-    if t.flip_v {
-        ly = -ly;
-    }
-    // Box edges relative to the centre.
-    let (mut l, mut r, mut tp, mut b) = (-w / 2.0, w / 2.0, -h / 2.0, h / 2.0);
-    use Handle::*;
-    match handle {
-        W | NW | SW => l += lx,
-        E | NE | SE => r += lx,
-        _ => {}
-    }
-    match handle {
-        N | NW | NE => tp += ly,
-        S | SW | SE => b += ly,
-        _ => {}
-    }
-    let corner = matches!(handle, NW | NE | SW | SE);
-    if keep_ratio && corner && w > 0.0 && h > 0.0 {
-        let s = ((r - l) / w).abs().max(((b - tp) / h).abs());
-        let (nw, nh) = (w * s, h * s);
-        match handle {
-            NW | SW => l = r - nw.copysign(r - l),
-            _ => r = l + nw.copysign(r - l),
-        }
-        match handle {
-            NW | NE => tp = b - nh.copysign(b - tp),
-            _ => b = tp + nh.copysign(b - tp),
+impl NewShape {
+    /// Drawn from one point to another, not as a box.
+    pub fn is_line(self) -> bool {
+        match self {
+            NewShape::Line => true,
+            NewShape::Form { preset, .. } => crate::form::is_line(preset),
+            _ => false,
         }
     }
-    let (nl, nr) = (l.min(r), l.max(r));
-    let (nt, nb) = (tp.min(b), tp.max(b));
-    // The new centre, back in slide axes.
-    let (mut cx, mut cy) = ((nl + nr) / 2.0, (nt + nb) / 2.0);
-    if t.flip_h {
-        cx = -cx;
-    }
-    if t.flip_v {
-        cy = -cy;
-    }
-    let a = (t.rotation as f32 / 60_000.0).to_radians();
-    let (sin, cos) = a.sin_cos();
-    let (sx, sy) = (cx * cos - cy * sin, cx * sin + cy * cos);
-    let (center_x, center_y) = (x + w / 2.0 + sx, y + h / 2.0 + sy);
-    let (nw, nh) = (nr - nl, nb - nt);
-    Transform {
-        x: emu(center_x - nw / 2.0),
-        y: emu(center_y - nh / 2.0),
-        width: emu(nw).max(0),
-        height: emu(nh).max(0),
-        // Dragging an edge past the other mirrors the shape.
-        flip_h: t.flip_h ^ (r < l),
-        flip_v: t.flip_v ^ (b < tp),
-        ..t
-    }
-}
-
-/// A line with one end dragged.
-fn move_line_end(t: Transform, handle: Handle, dx: f32, dy: f32) -> Transform {
-    let (x0, y0, x1, y1) = (
-        px(t.x),
-        px(t.y),
-        px(t.x) + px(t.width),
-        px(t.y) + px(t.height),
-    );
-    // The line runs between opposite corners, which the flips choose.
-    let (mut sx, mut ex) = if t.flip_h { (x1, x0) } else { (x0, x1) };
-    let (mut sy, mut ey) = if t.flip_v { (y1, y0) } else { (y0, y1) };
-    if handle == Handle::Start {
-        sx += dx;
-        sy += dy;
-    } else {
-        ex += dx;
-        ey += dy;
-    }
-    Transform {
-        x: emu(sx.min(ex)),
-        y: emu(sy.min(ey)),
-        width: emu((ex - sx).abs()),
-        height: emu((ey - sy).abs()),
-        rotation: 0,
-        flip_h: ex < sx,
-        flip_v: ey < sy,
-    }
-}
-
-/// The rotation that points the rotation grip of `t` at `p` (slide
-/// pixels), in 60,000ths of a degree; `snap` (Shift) rounds to 15°.
-pub fn rotation_towards(t: Transform, p: Point, snap: bool) -> i32 {
-    let c = Point::new(px(t.x) + px(t.width) / 2.0, px(t.y) + px(t.height) / 2.0);
-    // Straight up is 0°, clockwise.
-    let mut deg = (p.x - c.x).atan2(c.y - p.y).to_degrees();
-    if snap {
-        deg = (deg / 15.0).round() * 15.0;
-    }
-    (deg.rem_euclid(360.0) * 60_000.0).round() as i32 % 21_600_000
-}
-
-/// Where a box moving by `(dx, dy)` snaps: to the slide's centre lines and
-/// to other boxes' edges and centres, when within `tol`. Returns the
-/// adjusted move and the guide lines to draw, slide pixels.
-pub fn snap(
-    moving: Rect,
-    dx: f32,
-    dy: f32,
-    others: &[Rect],
-    slide: (f32, f32),
-    tol: f32,
-) -> (f32, f32, Vec<(Point, Point)>) {
-    let m = Rect::new(moving.x + dx, moving.y + dy, moving.w, moving.h);
-    let xs_moving = [m.x, m.x + m.w / 2.0, m.x + m.w];
-    let ys_moving = [m.y, m.y + m.h / 2.0, m.y + m.h];
-    let mut xs = vec![slide.0 / 2.0];
-    let mut ys = vec![slide.1 / 2.0];
-    for o in others {
-        xs.extend([o.x, o.x + o.w / 2.0, o.x + o.w]);
-        ys.extend([o.y, o.y + o.h / 2.0, o.y + o.h]);
-    }
-    let best = |mine: &[f32; 3], lines: &[f32]| -> Option<(f32, f32)> {
-        let mut found: Option<(f32, f32)> = None;
-        for &a in mine {
-            for &l in lines {
-                let d = l - a;
-                if d.abs() <= tol && found.is_none_or(|(fd, _)| d.abs() < fd.abs()) {
-                    found = Some((d, l));
-                }
-            }
-        }
-        found
-    };
-    let mut guides = Vec::new();
-    let (mut ox, mut oy) = (dx, dy);
-    if let Some((d, l)) = best(&xs_moving, &xs) {
-        ox += d;
-        guides.push((Point::new(l, 0.0), Point::new(l, slide.1)));
-    }
-    if let Some((d, l)) = best(&ys_moving, &ys) {
-        oy += d;
-        guides.push((Point::new(0.0, l), Point::new(slide.0, l)));
-    }
-    (ox, oy, guides)
 }
 
 /// PowerPoint's look for a new shape: accent 1 with a darker edge.
-fn styled(mut s: Shape) -> Shape {
+pub(crate) fn styled(mut s: Shape) -> Shape {
     let accent = |shade| Color::Theme {
         color: ThemeColor::Accent1,
         tint: None,
@@ -252,13 +68,13 @@ fn styled(mut s: Shape) -> Shape {
     s.outline = Some(Outline {
         width: Some(12_700),
         fill: Some(Fill::Solid(accent(Some(128)))),
-        dash: None,
+        ..Outline::default()
     });
     s
 }
 
 /// Text centred in white, as in a new PowerPoint shape.
-fn shape_text() -> TextBody {
+pub(crate) fn shape_text() -> TextBody {
     let mut body = TextBody {
         props: BodyProps {
             anchor: Some(TextAnchor::Middle),
@@ -279,50 +95,6 @@ fn shape_text() -> TextBody {
         ..CharFormat::default()
     };
     body
-}
-
-/// Bytes of a picture file and its MIME type, from its first bytes.
-pub fn picture_type(bytes: &[u8]) -> Option<(&'static str, &'static str)> {
-    Some(if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
-        ("image/png", "png")
-    } else if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
-        ("image/jpeg", "jpeg")
-    } else if bytes.starts_with(b"GIF8") {
-        ("image/gif", "gif")
-    } else if bytes.starts_with(b"BM") {
-        ("image/bmp", "bmp")
-    } else {
-        return None;
-    })
-}
-
-/// Width and height in pixels of a PNG, JPEG, GIF or BMP, from its header.
-pub fn picture_size(bytes: &[u8]) -> Option<(u32, u32)> {
-    let be32 = |i: usize| Some(u32::from_be_bytes(bytes.get(i..i + 4)?.try_into().ok()?));
-    let be16 = |i: usize| Some(u16::from_be_bytes(bytes.get(i..i + 2)?.try_into().ok()?) as u32);
-    let le16 = |i: usize| Some(u16::from_le_bytes(bytes.get(i..i + 2)?.try_into().ok()?) as u32);
-    let le32 = |i: usize| Some(i32::from_le_bytes(bytes.get(i..i + 4)?.try_into().ok()?));
-    match picture_type(bytes)?.1 {
-        "png" => Some((be32(16)?, be32(20)?)),
-        "gif" => Some((le16(6)?, le16(8)?)),
-        "bmp" => Some((le32(18)?.unsigned_abs(), le32(22)?.unsigned_abs())),
-        _ => {
-            // JPEG: walk the markers to a start-of-frame.
-            let mut i = 2;
-            while i + 9 < bytes.len() {
-                if bytes[i] != 0xFF {
-                    return None;
-                }
-                let marker = bytes[i + 1];
-                let len = be16(i + 2)? as usize;
-                if matches!(marker, 0xC0..=0xCF) && !matches!(marker, 0xC4 | 0xC8 | 0xCC) {
-                    return Some((be16(i + 7)?, be16(i + 5)?));
-                }
-                i += 2 + len;
-            }
-            None
-        }
-    }
 }
 
 impl<S: Shaper> SlideEditor<S> {
@@ -365,7 +137,7 @@ impl<S: Shaper> SlideEditor<S> {
         self.deck.pres.placed_transform(self.deck.view.slide?, id)
     }
 
-    fn keep_selection(
+    pub(crate) fn keep_selection(
         &self,
     ) -> impl FnOnce(&ed_model::slides::Presentation, &View) -> View + use<S> {
         |_, v| v.clone()
@@ -419,7 +191,13 @@ impl<S: Shaper> SlideEditor<S> {
         let Some(slide) = self.deck.view.slide else {
             return Ok(());
         };
-        let ops = self.deck.pres.place_shapes(slide, &[(id, t)])?;
+        let table = self.deck.pres.shape(slide, id).and_then(Shape::table);
+        let ops = match (table, self.transform_of(id)) {
+            (Some(table), Some(now)) if (now.width, now.height) != (t.width, t.height) => {
+                table_ops(slide, id, t, resized(table, t.width, t.height))
+            }
+            _ => self.deck.pres.place_shapes(slide, &[(id, t)])?,
+        };
         self.history.end_merge();
         self.edit(label, None, ops, self.keep_selection())
     }
@@ -558,7 +336,7 @@ impl<S: Shaper> SlideEditor<S> {
         };
         let id = self.deck.pres.new_shape_id();
         // A box drawn up or to the left: a line points that way.
-        let line = kind == NewShape::Line;
+        let line = kind.is_line();
         let t = Transform {
             flip_h: line && rect.w < 0.0,
             flip_v: line && rect.h < 0.0,
@@ -589,10 +367,14 @@ impl<S: Shaper> SlideEditor<S> {
                         tint: None,
                         shade: None,
                     })),
-                    dash: None,
+                    ..Outline::default()
                 });
                 s.name = format!("Straight Connector {}", id.0);
                 s
+            }
+            NewShape::Form { preset, arrows } => crate::form::new_form(id, t, preset, arrows),
+            NewShape::Icon(name) => {
+                crate::form::new_icon(id, t, name).ok_or(SlideError::NotEditable(id))?
             }
             NewShape::Rect | NewShape::RoundRect | NewShape::Ellipse => {
                 let g = match kind {
@@ -631,21 +413,12 @@ impl<S: Shaper> SlideEditor<S> {
         Ok(id)
     }
 
-    /// A picture from a file's bytes, centred on the slide at its own size
-    /// (96 pixels per inch), shrunk to fit.
-    pub fn insert_picture(&mut self, bytes: Vec<u8>, name: &str) -> Result<ShapeId, SlideError> {
-        let Some(slide) = self.deck.view.slide else {
-            return Err(SlideError::NoSlide(ed_model::slides::SlideId(0)));
-        };
+    /// Keeps a picture file's bytes in the presentation and gives the key
+    /// for it, or an error when it is not a picture that can be shown.
+    pub fn add_media(&mut self, bytes: Vec<u8>, name: &str) -> Result<String, SlideError> {
         let Some((mime, ext)) = picture_type(&bytes) else {
             return Err(SlideError::NoMedia(name.to_string()));
         };
-        let (w, h) = picture_size(&bytes).unwrap_or((400, 300));
-        let (sw, sh) = self.slide_size();
-        let fit = (sw * 0.8 / w.max(1) as f32)
-            .min(sh * 0.8 / h.max(1) as f32)
-            .min(1.0);
-        let (pw, ph) = (w as f32 * fit, h as f32 * fit);
         let mut n = 1;
         let key = loop {
             let k = format!("/ppt/media/nexis{n}.{ext}");
@@ -662,6 +435,22 @@ impl<S: Shaper> SlideEditor<S> {
                 bytes: bytes.into(),
             },
         );
+        Ok(key)
+    }
+
+    /// A picture from a file's bytes, centred on the slide at its own size
+    /// (96 pixels per inch), shrunk to fit.
+    pub fn insert_picture(&mut self, bytes: Vec<u8>, name: &str) -> Result<ShapeId, SlideError> {
+        let Some(slide) = self.deck.view.slide else {
+            return Err(SlideError::NoSlide(ed_model::slides::SlideId(0)));
+        };
+        let (w, h) = picture_size(&bytes).unwrap_or((400, 300));
+        let (sw, sh) = self.slide_size();
+        let fit = (sw * 0.8 / w.max(1) as f32)
+            .min(sh * 0.8 / h.max(1) as f32)
+            .min(1.0);
+        let (pw, ph) = (w as f32 * fit, h as f32 * fit);
+        let key = self.add_media(bytes, name)?;
         let id = self.deck.pres.new_shape_id();
         let mut shape = Shape::new(
             id,

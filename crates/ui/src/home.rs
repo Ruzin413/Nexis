@@ -2,13 +2,13 @@
 
 use gpui::{
     App, Context, Div, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, SharedString,
-    Window, div, img, prelude::*, px, rgb,
+    Window, div, img, prelude::*, px,
 };
 
 use crate::icons::{LOGO, icon};
 use crate::prompt::{Prompt, Submitted};
 use crate::shell::Kind;
-use crate::theme;
+use crate::theme::{self, rgb};
 
 /// Start a new file, with an optional first request for the AI.
 pub struct Start {
@@ -46,7 +46,7 @@ pub enum HomeEvent {
     RemoveRecent(SharedString),
     Restore(usize),
     DiscardRecovery(usize),
-    /// Open or close the settings beside the page.
+    /// Open the settings page.
     Settings,
 }
 
@@ -172,7 +172,7 @@ impl Home {
                         "send-horizontal",
                         16.,
                         if can_send {
-                            theme::SURFACE
+                            theme::ON_FOCUS
                         } else {
                             theme::MUTED
                         },
@@ -218,7 +218,7 @@ impl Render for Home {
                 "folder-open",
                 theme::FOCUS,
                 "Open a file",
-                "Word, Excel or PowerPoint",
+                "Word, Excel, PowerPoint, PDF",
                 cx,
             ));
         let settings = div()
@@ -361,7 +361,11 @@ pub fn text_button(
         } else {
             theme::SURFACE
         }))
-        .text_color(rgb(if primary { theme::SURFACE } else { theme::TEXT }))
+        .text_color(rgb(if primary {
+            theme::ON_FOCUS
+        } else {
+            theme::TEXT
+        }))
         .hover(|s| s.opacity(0.85))
         .child(label)
 }
@@ -397,6 +401,7 @@ pub fn recent_list<V: EventEmitter<E> + 'static, E: 'static>(
         let open = open.clone();
         let remove = remove.clone();
         let remove_path = row.path.clone();
+        let (image, color) = look_of(&row.name);
         let detail = if row.missing {
             format!("Not found: {}", row.folder)
         } else {
@@ -414,13 +419,9 @@ pub fn recent_list<V: EventEmitter<E> + 'static, E: 'static>(
             .hover(|s| s.bg(rgb(theme::HOVER)))
             .on_click(cx.listener(move |_, _, _, cx| cx.emit(open(path.clone()))))
             .child(icon(
-                "sheet",
+                image,
                 20.,
-                if row.missing {
-                    theme::MUTED
-                } else {
-                    theme::EXCEL
-                },
+                if row.missing { theme::MUTED } else { color },
             ))
             .child(
                 div()
@@ -454,6 +455,21 @@ pub fn recent_list<V: EventEmitter<E> + 'static, E: 'static>(
     }))
 }
 
+/// Icon and colour for a file, by the end of its name.
+fn look_of(name: &str) -> (&'static str, u32) {
+    let ext = name.rsplit_once('.').map_or("", |(_, ext)| ext);
+    let is = |known: &str| ext.eq_ignore_ascii_case(known);
+    if is("pdf") {
+        ("file-text", crate::shell::PDF)
+    } else if is("docx") {
+        ("file-text", theme::WORD)
+    } else if is("pptx") {
+        ("presentation", theme::POWERPOINT)
+    } else {
+        ("sheet", theme::EXCEL)
+    }
+}
+
 /// Until the AI chooses, a request that names a spreadsheet or slides
 /// opens one.
 fn kind_for(request: &str) -> Kind {
@@ -481,6 +497,14 @@ fn kind_for(request: &str) -> Kind {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_recent_file_looks_like_its_kind() {
+        assert_eq!(look_of("Report.PDF"), ("file-text", crate::shell::PDF));
+        assert_eq!(look_of("a.pdf.docx").1, theme::WORD);
+        assert_eq!(look_of("talk.pptx").0, "presentation");
+        assert_eq!(look_of("Book1").0, "sheet");
+    }
 
     #[test]
     fn request_picks_the_editor() {

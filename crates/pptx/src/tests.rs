@@ -5,6 +5,7 @@
 
 use ed_model::doc::*;
 use ed_model::slides::*;
+use ed_model::slides::{Crop, Shape};
 
 use crate::open;
 
@@ -107,7 +108,7 @@ fn a_file_from_python_pptx_reads() {
         Some(Outline {
             width: Some(25_400),
             fill: Some(Fill::Solid(Color::Rgb(0xFF0000))),
-            dash: None,
+            ..Outline::default()
         })
     );
     assert_eq!(rect.transform.unwrap().rotation, 1_800_000);
@@ -536,6 +537,7 @@ fn new_slides_and_shapes_are_written() {
         width: Some(19_050),
         fill: Some(Fill::Solid(theme(ThemeColor::Accent1))),
         dash: Some("dash".into()),
+        ..Outline::default()
     });
     p.apply(&SlideOp::InsertShape {
         slide: s,

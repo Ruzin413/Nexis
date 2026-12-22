@@ -15,7 +15,7 @@ use ed_model::slides::{
 use ed_render::{Color, Item, Point, Rect};
 use ed_text::{ObjectBox, RunStyle, Shaper, StyledRun};
 
-use crate::Fonts;
+use crate::{Fonts, headers};
 
 /// EMU per slide pixel.
 pub const EMU_PER_PX: f32 = 9525.0;
@@ -97,7 +97,19 @@ impl Source<'_> {
                 f.overlay(direct)
             }
         };
-        pres.effective_char(self.slide(), &f)
+        let mut c = pres.effective_char(self.slide(), &f);
+        if direct.link.is_some() {
+            let link = ed_model::doc::Color::Theme {
+                color: ed_model::doc::ThemeColor::Hyperlink,
+                tint: None,
+                shade: None,
+            };
+            c.color = Some(pres.rgb(self.slide(), &link));
+            if c.underline == ed_model::doc::Underline::None {
+                c.underline = ed_model::doc::Underline::Single;
+            }
+        }
+        c
     }
 
     pub fn body_props(&self, pres: &Presentation) -> BodyProps {
@@ -340,6 +352,7 @@ pub fn lay_out<S: Shaper>(
                 }
                 Spacing::Points(n) => LineSpacing::Exact((n / 5).max(1)),
             },
+            ..Default::default()
         };
         let width = if wrap { inner.w } else { 1.0e6 };
         let mut layout = ParaLayout::new(
@@ -471,8 +484,7 @@ fn build_runs<S: Shaper>(
                     push(i - piece_start, *s, pt.clone());
                 }
                 let shown = match p.text.objects.get(object) {
-                    Some(Inline::Opaque(o)) if o.raw.contains("slidenum") => number.to_string(),
-                    Some(Inline::Opaque(o)) => o.text.clone(),
+                    Some(Inline::Opaque(o)) => headers::shown(o, number, headers::now()),
                     _ => String::new(),
                 };
                 object += 1;

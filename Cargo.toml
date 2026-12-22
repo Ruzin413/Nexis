@@ -26,6 +26,11 @@ ed-grid = { path = "crates/grid" }
 ed-store = { path = "crates/store" }
 ed-pdf-read = { path = "crates/pdf-read" }
 ed-chart = { path = "crates/chart" }
+ed-pdf-word = { path = "crates/pdf-word" }
+ed-spell = { path = "crates/spell" }
+ed-shapes = { path = "crates/shapes" }
+ed-math = { path = "crates/math" }
+ed-print = { path = "crates/print" }
 
 gpui = "=0.3.0"
 gpui_platform = "=0.3.0"
@@ -51,3 +56,6 @@ debug = "line-tables-only"
 [profile.dev.package."*"]
 opt-level = 1
 debug = false
+# Tight loops over its dictionaries: too slow to try or to measure unoptimised.
+[profile.dev.package.ed-spell]
+opt-level = 2

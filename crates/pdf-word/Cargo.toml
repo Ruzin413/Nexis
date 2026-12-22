@@ -1,0 +1,18 @@
+[package]
+name = "ed-pdf-word"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+ed-model.workspace = true
+ed-pdf-read.workspace = true
+ed-render.workspace = true
+miniz_oxide.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+ed-docx.workspace = true
+ed-pdf.workspace = true
+ed-text.workspace = true
+proptest.workspace = true

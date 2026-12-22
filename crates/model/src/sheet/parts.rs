@@ -3,11 +3,11 @@
 
 use std::collections::BTreeMap;
 
-use super::CellRef;
+use super::{CellRef, Comment, PageSetup, Pivot, Rule, Screen, SheetDrawing, Table, Validation};
 use crate::sheet_ops::{MAX_COLS, MAX_ROWS};
 
 /// A rectangle of cells, bounds inclusive.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Default)]
 pub struct CellRange {
     pub top: u32,
     pub left: u32,
@@ -200,16 +200,40 @@ pub struct Filter {
 /// Which cells of a column a filter keeps.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Criteria {
-    /// Cells that show one of these texts, ignoring case.
-    Values { shown: Vec<String>, blanks: bool },
+    /// Cells that show one of these texts, ignoring case, and those with a
+    /// date in one of `dates`.
+    Values {
+        shown: Vec<String>,
+        blanks: bool,
+        dates: Vec<DateGroup>,
+    },
     Custom {
         first: Condition,
         second: Option<Condition>,
         /// Both conditions must hold, instead of one.
         both: bool,
     },
+    /// The largest numbers of the column, or the smallest.
+    Top {
+        count: f64,
+        /// `count` is a percentage of the numbers.
+        percent: bool,
+        bottom: bool,
+    },
+    /// What a name of the file format stands for: `aboveAverage`,
+    /// `lastMonth`, `Q2`.
+    Dynamic(String),
     /// A kind this program does not evaluate, as the file writes it.
     Other(String),
+}
+
+/// A year, a month of it or a day.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct DateGroup {
+    pub year: i32,
+    pub month: Option<u8>,
+    /// Only with a month.
+    pub day: Option<u8>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -265,6 +289,14 @@ pub enum SheetPart {
     HiddenCols(Lines),
     Frozen(Frozen),
     Filter(Option<Box<Filter>>),
+    Rules(Vec<Rule>),
+    Validations(Vec<Validation>),
+    Comments(BTreeMap<CellRef, Comment>),
+    Drawings(Vec<SheetDrawing>),
+    Tables(Vec<Table>),
+    Pivots(Vec<Pivot>),
+    PageSetup(Box<PageSetup>),
+    Screen(Screen),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -275,16 +307,32 @@ pub enum PartKind {
     HiddenCols,
     Frozen,
     Filter,
+    Rules,
+    Validations,
+    Comments,
+    Drawings,
+    Tables,
+    Pivots,
+    PageSetup,
+    Screen,
 }
 
 impl PartKind {
-    pub const ALL: [PartKind; 6] = [
+    pub const ALL: [PartKind; 14] = [
         PartKind::Merges,
         PartKind::RowHeights,
         PartKind::HiddenRows,
         PartKind::HiddenCols,
         PartKind::Frozen,
         PartKind::Filter,
+        PartKind::Rules,
+        PartKind::Validations,
+        PartKind::Comments,
+        PartKind::Drawings,
+        PartKind::Tables,
+        PartKind::Pivots,
+        PartKind::PageSetup,
+        PartKind::Screen,
     ];
 }
 
@@ -297,6 +345,14 @@ impl SheetPart {
             SheetPart::HiddenCols(_) => PartKind::HiddenCols,
             SheetPart::Frozen(_) => PartKind::Frozen,
             SheetPart::Filter(_) => PartKind::Filter,
+            SheetPart::Rules(_) => PartKind::Rules,
+            SheetPart::Validations(_) => PartKind::Validations,
+            SheetPart::Comments(_) => PartKind::Comments,
+            SheetPart::Drawings(_) => PartKind::Drawings,
+            SheetPart::Tables(_) => PartKind::Tables,
+            SheetPart::Pivots(_) => PartKind::Pivots,
+            SheetPart::PageSetup(_) => PartKind::PageSetup,
+            SheetPart::Screen(_) => PartKind::Screen,
         }
     }
 }

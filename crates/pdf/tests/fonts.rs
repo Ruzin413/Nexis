@@ -280,15 +280,21 @@ fn one_glyph_used_for_different_text_keeps_both_texts() {
     );
     let cmap = to_unicode(&pdf);
     assert!(cmap.contains(&format!("<{a:04X}> <0041>")), "{cmap}");
-    let content = content(&pdf);
+    // The second text has a code of its own after the last glyph, which a map
+    // leads back to the glyph.
+    let code = Font::new(latin.clone(), 0).unwrap().metrics().num_glyphs;
     assert!(
-        content.contains("/Span << /ActualText <FEFF006600660069> >> BDC"),
-        "{content}"
+        cmap.contains(&format!("<{code:04X}> <006600660069>")),
+        "{cmap}"
     );
-    assert_eq!(
-        content.matches("BDC").count(),
-        content.matches("EMC").count()
-    );
+    let shown = content(&pdf);
+    assert!(shown.contains(&format!("<{a:04X}")), "{shown}");
+    assert!(shown.contains(&format!("<{code:04X}>")), "{shown}");
+    let cid_font = pdf.objects_with_text("/CIDToGIDMap ")[0];
+    let map = extract_ref(&support::body_text(cid_font), "/CIDToGIDMap ").unwrap();
+    let map = &pdf.stream(map.0).inflated;
+    let glyph_of = |code: u32| u32::from(u16_at(map, code as usize * 2));
+    assert_eq!((glyph_of(a), glyph_of(code)), (a, a));
 }
 
 #[test]

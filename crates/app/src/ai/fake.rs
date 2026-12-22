@@ -1,5 +1,5 @@
 //! A local stand-in for the AI services, for tests and for looking at the
-//! window without a key or a network (`nexis --fake-ai`). It lists three
+//! window without a key or a network (`nexis --fake-ai`). It lists four
 //! models and answers every spreadsheet request the same way: it reads a
 //! range, proposes a small table with a total, then says what it proposed.
 //! In a document it reads the text, proposes to change the first paragraph
@@ -8,6 +8,12 @@
 //! It speaks the OpenAI format under `/api/v1/chat/completions` and
 //! Anthropic's under `/api/v1/messages`; under `/custom/` its model list
 //! says nothing about tools, as many servers' lists do not.
+//!
+//! Words in the question bring up what a real service does now and then,
+//! with the answers OpenRouter gave (see [`refusal`] and [`special`]):
+//! "daily limit", "busy", "little credit", "key limit", "think", "long
+//! answer" and "markdown". A free model is refused as long as services
+//! that keep what is sent are not allowed.
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -16,6 +22,7 @@ use std::thread;
 use std::time::Duration;
 
 use ed_ai_client::serde_json::{Value, from_str, json};
+use ed_ai_tools::request_text;
 
 /// Longest request body read, in bytes.
 const MAX_BODY: usize = 8 * 1024 * 1024;
@@ -44,6 +51,23 @@ pub fn start(delay: Duration) -> std::io::Result<FakeServer> {
         }
     });
     Ok(FakeServer { base, bodies })
+}
+
+/// Stands in for the browser in the practice mode: opens `url` and goes
+/// where it sends the user, both on this PC.
+pub fn browse(url: &str) {
+    fn get(url: &str) -> Option<String> {
+        let (host, path) = url.strip_prefix("http://")?.split_once('/')?;
+        let host = host.replace("localhost", "127.0.0.1");
+        let mut stream = TcpStream::connect(&host).ok()?;
+        write!(stream, "GET /{path} HTTP/1.1\r\nHost: {host}\r\n\r\n").ok()?;
+        let mut answer = String::new();
+        stream.read_to_string(&mut answer).ok()?;
+        let next = answer.lines().find_map(|l| l.strip_prefix("Location: "))?;
+        Some(next.to_owned())
+    }
+    let url = url.to_owned();
+    thread::spawn(move || get(&url).and_then(|next| get(&next)));
 }
 
 fn answer(
@@ -76,13 +100,131 @@ fn answer(
         }
         return write_json(&mut stream, MODELS);
     }
+    // OpenRouter's login: the user "agrees" at once.
+    if let Some(query) = request_line.strip_prefix("GET /auth?") {
+        let value = |name: &str| {
+            let query = query.split(' ').next().unwrap_or_default();
+            let mut pairs = query.split('&').filter_map(|p| p.split_once('='));
+            let found = pairs.find(|(n, _)| *n == name).map(|(_, v)| v);
+            found
+                .unwrap_or_default()
+                .replace("%3A", ":")
+                .replace("%2F", "/")
+        };
+        let back = format!(
+            "{}?code=fake-code&state={}",
+            value("callback_url"),
+            value("state")
+        );
+        let head = "Content-Length: 0\r\nConnection: close\r\n\r\n";
+        return write!(stream, "HTTP/1.1 302 Found\r\nLocation: {back}\r\n{head}");
+    }
+    if request_line.starts_with("POST") && request_line.contains("/auth/keys") {
+        return write_json(&mut stream, r#"{"key":"fake-signed-in"}"#);
+    }
+    let mut seen = 0;
     if let Ok(mut list) = recorded.lock() {
+        seen = list.iter().filter(|b| **b == body).count();
         list.push(body.clone());
+    }
+    if let Some((status, answer)) = refusal(&body, seen) {
+        return write_status(&mut stream, status, answer);
     }
     if request_line.contains("/messages") {
         return write_anthropic(&mut stream, &anthropic_reply(&body), delay);
     }
     write_events(&mut stream, &reply(&body), delay)
+}
+
+const DAILY: &str = r#"{"error":{"message":"Rate limit exceeded: free-models-per-day. Add 5 credits to unlock 1000 free model requests per day: https://openrouter.ai/settings/credits?...","code":429,"metadata":{"headers":{"X-RateLimit-Limit":"50","X-RateLimit-Remaining":"0","X-RateLimit-Reset":"1797984000000"},"limit_source":"openrouter_free_tier_daily","remedy_hint":"..."}}}"#;
+const BUSY: &str = r#"{"error":{"message":"Provider returned error","code":429}}"#;
+const AFFORD: &str = r#"{"error":{"message":"This request requires more credits, or fewer max_tokens. You requested up to 65536 tokens, but can only afford 11385. To increase, visit https://... and adjust the key's total limit","code":402,"metadata":{"limit_source":"openrouter_key_limit","scope":"key_limit","remedy_hint":"..."}}}"#;
+const KEY_LIMIT: &str = r#"{"error":{"message":"Key limit exceeded","code":402,"metadata":{"limit_source":"openrouter_key_limit"}}}"#;
+const POLICY: &str = r#"{"error":{"message":"No endpoints found matching your data policy (Free model training). Configure: https://openrouter.ai/settings/privacy","code":404}}"#;
+
+/// The user's last question, in small letters.
+fn question(body: &str) -> String {
+    let body: Value = from_str(body).unwrap_or_default();
+    let messages = body["messages"].as_array();
+    let last = messages
+        .into_iter()
+        .flatten()
+        .rfind(|m| m["role"] == "user" && m["content"].is_string());
+    let text = last.and_then(|m| m["content"].as_str()).unwrap_or_default();
+    request_text(text).to_lowercase()
+}
+
+/// Why this request is turned away, if it is. `seen` counts the same
+/// request sent before.
+fn refusal(body: &str, seen: usize) -> Option<(u16, &'static str)> {
+    let sent: Value = from_str(body).unwrap_or_default();
+    let free = sent["model"].as_str().is_some_and(|m| m.ends_with(":free"));
+    if free && sent["provider"]["data_collection"] == "deny" {
+        return Some((404, POLICY));
+    }
+    let question = question(body);
+    let asks = |words: &str| question.contains(words);
+    if asks("daily limit") {
+        Some((429, DAILY))
+    } else if asks("busy") && seen < 2 {
+        Some((429, BUSY))
+    } else if asks("little credit") && sent["max_tokens"].as_u64().is_none_or(|n| n > 11_385) {
+        Some((402, AFFORD))
+    } else if asks("key limit") {
+        Some((402, KEY_LIMIT))
+    } else {
+        None
+    }
+}
+
+/// The answer to "markdown". The links that are not plain https must stay
+/// text.
+pub const MARKDOWN: &str = "## Sales this year\n\nThe **total** is *much* higher, see `=SUM(B2:B4)`:\n\n\
+- **North** grew by 12 %\n- South fell\n  - only in *June*\n\n\
+1. Check the figures\n2. Send the report\n\n\
+| Region | 2025 | 2026 |\n|:--|--:|--:|\n| North | 1,200 | 1,344 |\n| दक्षिण | 900 | 850 |\n\n\
+```\n=IF(A1>0, \"up\", \"down\")\n```\n\n\
+> Figures are not final.\n\n\
+Read [the guide](https://example.com/guide), not [this](http://example.com) or [that](file:///C:/Windows).";
+
+const LONG: &str = "This answer goes on and on, until it reaches the";
+
+/// Answers to questions that ask for something else than suggestions.
+fn special(body: &str) -> Option<Vec<String>> {
+    let question = question(body);
+    if question.contains("markdown") {
+        let letters: Vec<char> = MARKDOWN.chars().collect();
+        let pieces: Vec<String> = letters.chunks(7).map(|c| c.iter().collect()).collect();
+        let pieces: Vec<&str> = pieces.iter().map(String::as_str).collect();
+        return Some(text_answer(&pieces));
+    }
+    if question.contains("long answer") {
+        let mut events = text_answer(&[LONG]);
+        for e in &mut events {
+            *e = e.replace(r#""finish_reason":"stop""#, r#""finish_reason":"length""#);
+        }
+        return Some(events);
+    }
+    None
+}
+
+/// What the fake thinks before it does anything, when asked to think.
+pub const THOUGHTS: [&str; 4] = [
+    "The user wants ",
+    "a table.\n",
+    "First I look at ",
+    "what is there.",
+];
+
+/// Puts thinking before the events of an answer.
+fn think_first(events: Vec<String>) -> Vec<String> {
+    let thought = |text: &&str| {
+        json!({"choices": [{"index": 0, "delta": {"content": "", "reasoning": text,
+            "reasoning_details": [{"type": "reasoning.text", "text": text,
+                                   "format": "unknown", "index": 0}]}}]})
+        .to_string()
+    };
+    THOUGHTS.iter().map(thought).chain(events).collect()
 }
 
 /// A model list that says nothing about tools or prices.
@@ -104,6 +246,12 @@ fn step(body: &str, results: &[Value]) -> Step {
         word_steps(results)
     } else if offers("add_slide") {
         slide_steps(results)
+    } else if offers("read_pages") {
+        vec![
+            Step::Tool("read_pages", json!({"first": 1, "last": 3})),
+            Step::Tool("find", json!({"query": "the"})),
+            Step::Say(["This is what the first pages say ", "(page 1)."]),
+        ]
     } else {
         vec![
             Step::Tool("read_range", json!({"range": "A1:D20"})),
@@ -299,7 +447,8 @@ fn write_anthropic(
 const MODELS: &str = r#"{"data":[
 {"id":"fake/careful","name":"Fake: Careful","context_length":128000,"supported_parameters":["tools"],"pricing":{"prompt":"0.0000025","completion":"0.00001"}},
 {"id":"fake/quick:free","name":"Fake: Quick (free)","supported_parameters":["tools"],"pricing":{"prompt":"0","completion":"0"}},
-{"id":"fake/cheap","name":"Fake: Cheap","supported_parameters":["tools"],"pricing":{"prompt":"0.00000015","completion":"0.0000006"}}
+{"id":"fake/cheap","name":"Fake: Cheap","supported_parameters":["tools"],"pricing":{"prompt":"0.00000015","completion":"0.0000006"}},
+{"id":"fake/talker","name":"Fake: Talker","context_length":32768,"supported_parameters":["temperature"],"pricing":{"prompt":"0.0000001","completion":"0.0000002"}}
 ]}"#;
 
 /// The table the fake proposes.
@@ -308,6 +457,14 @@ pub const TABLE_ROWS: &str =
 
 /// The scripted answer for one request body.
 fn reply(body: &str) -> Vec<String> {
+    let events = special(body).unwrap_or_else(|| scripted(body));
+    if question(body).contains("think") {
+        return think_first(events);
+    }
+    events
+}
+
+fn scripted(body: &str) -> Vec<String> {
     if !body.contains("\"tools\":") {
         return text_answer(&[
             "This is the fake model. ",
@@ -368,8 +525,12 @@ fn quote(text: &str) -> String {
 }
 
 fn write_json(stream: &mut TcpStream, body: &str) -> std::io::Result<()> {
+    write_status(stream, 200, body)
+}
+
+fn write_status(stream: &mut TcpStream, status: u16, body: &str) -> std::io::Result<()> {
     let head = format!(
-        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        "HTTP/1.1 {status} Answer\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
         body.len()
     );
     stream.write_all(head.as_bytes())?;

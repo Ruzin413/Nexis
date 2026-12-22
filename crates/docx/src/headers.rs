@@ -6,7 +6,8 @@
 //! A part that cannot be read, or an empty one, is left to the file: it is
 //! not in the model and its reference stays as it is.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 use ed_model::doc::*;
 use ed_model::history::Document;
@@ -14,7 +15,7 @@ use ed_opc::{Package, Relationship, rels_part_name, resolve_target};
 
 use crate::props::{self, Edit, W};
 use crate::read::{self, Reader};
-use crate::write::{Shared, Writer, max_drawing_id, unchanged_story};
+use crate::write::{Shared, Writer, max_drawing_id, unchanged, unchanged_story};
 use crate::xml::{self, Node};
 use crate::{DocxFile, Error, REL_BASE, Source, r_prefix, replace, w_prefix};
 
@@ -99,9 +100,11 @@ pub(crate) fn read(
         let Some(markup) = main.origins.blocks.get(&id).and_then(|o| o.section()) else {
             continue;
         };
-        if let Ok(page) = read::read_page(markup, &main.w, &main.part)
-            && doc.add_section_break(id, page).is_ok()
-        {
+        let end = SectionBreak {
+            page: read::read_page(markup, &main.w, &main.part).unwrap_or_default(),
+            origin: Some(Arc::from(markup)),
+        };
+        if doc.set_section_break(id, Some(end)).is_ok() {
             sections.push((Section::EndedBy(id), markup));
         }
     }
@@ -187,6 +190,8 @@ pub(crate) struct Saved {
     pub refs: Refs,
     /// Relationship ids and parts that nothing refers to any more.
     unused: Vec<(String, String)>,
+    /// Parts that a section took over from one that is gone.
+    kept: HashSet<String>,
     pub next_drawing: u64,
 }
 
@@ -217,13 +222,23 @@ impl DocxFile {
         let mut out = Saved {
             refs: Refs::new(),
             unused: Vec::new(),
+            kept: HashSet::new(),
             next_drawing: max.unwrap_or(0) + 1,
         };
         for section in doc.sections() {
+            // A break that came from elsewhere brings no references along.
+            let moved = match section {
+                Section::EndedBy(b) => !self.holds_break(doc, b),
+                Section::Last => false,
+            };
             for kind in [HeaderKind::Header, HeaderKind::Footer] {
                 for pages in [HeaderPages::Default, HeaderPages::First, HeaderPages::Even] {
                     let place = HeaderPlace::new(section, kind, pages);
-                    if let Some(new) = self.save_header(place, doc, package, shared, &mut out)? {
+                    let mut new = self.save_header(place, doc, package, shared, &mut out)?;
+                    if new.is_none() && moved && doc.children(Container::Header(place)).is_some() {
+                        new = self.headers.read.get(&place).map(|h| Some(h.rel.clone()));
+                    }
+                    if let Some(new) = new {
                         out.refs
                             .entry(section)
                             .or_default()
@@ -279,6 +294,10 @@ impl DocxFile {
                 }
             }
             None => {
+                if let Some(h) = self.moved_header(story, place.kind, doc) {
+                    out.kept.insert(h.source.part.clone());
+                    return Ok(Some(Some(h.rel.clone())));
+                }
                 let name = self.unused_name(place.kind, package);
                 new_part = Some(name.clone());
                 self.empty_source(place.kind, name)
@@ -305,6 +324,28 @@ impl DocxFile {
             },
         )?;
         Ok(Some(Some(id)))
+    }
+
+    /// The header read elsewhere that holds just the blocks of `story` as
+    /// they were, when the place it was read for has none any more.
+    fn moved_header(&self, story: Container, kind: HeaderKind, doc: &Doc) -> Option<&HeaderFile> {
+        let now = doc.children(story)?;
+        let (_, h) = self.headers.read.iter().find(|(p, h)| {
+            let was = Container::Header(**p);
+            p.kind == kind
+                && doc.children(was).is_none()
+                && h.source.origins.containers.get(&was).map(Vec::as_slice) == Some(now)
+                && now.iter().all(|b| unchanged(&h.source, doc, *b))
+        })?;
+        Some(h)
+    }
+
+    /// Whether the section break at `block` is written on the markup it had
+    /// in the file.
+    pub(crate) fn holds_break(&self, doc: &Doc, block: BlockId) -> bool {
+        let was = self.main.origins.blocks.get(&block);
+        let was = was.and_then(|o| o.section());
+        was.is_some() && doc.section_break(block).and_then(|b| b.origin.as_deref()) == was
     }
 
     /// A name for a new part next to the main part.
@@ -353,6 +394,9 @@ impl DocxFile {
     /// Removes parts whose last reference is gone.
     pub(crate) fn drop_unused(&self, saved: &Saved, package: &mut Package) -> Result<(), Error> {
         for (rel, part) in &saved.unused {
+            if saved.kept.contains(part) {
+                continue;
+            }
             package.remove_relationship(Some(&self.main.part), rel)?;
             package.remove_part(&rels_part_name(Some(part)));
             package.remove_part(part);
@@ -360,7 +404,7 @@ impl DocxFile {
         Ok(())
     }
 
-    /// Writes the switch for even pages, and for each new notes part (its
+    /// Writes the switches for even pages and for the background, and for each new notes part (its
     /// settings element and note element) that it has separators.
     pub(crate) fn save_settings(
         &self,
@@ -369,12 +413,20 @@ impl DocxFile {
         notes: &[(&str, &str)],
     ) -> Result<(), Error> {
         let even = doc.page.even_and_odd;
-        if even == self.page.even_and_odd && notes.is_empty() {
+        // The switch stays when the background goes: it means nothing then.
+        let shows = doc.page.background.is_some() && self.page.background.is_none();
+        let hyphens = doc.hyphenation != self.hyphenation;
+        if even == self.page.even_and_odd && !shows && !hyphens && notes.is_empty() && self.protect.same(doc) {
             return Ok(());
         }
         let ct = format!("{CT}settings+xml");
         let edit = |t: &str, w: &W, part: &str| -> Result<String, Error> {
-            let mut edits = Vec::new();
+            let mut edits = crate::settings::edits(&doc.hyphenation, &self.hyphenation, w);
+            edits.extend(self.protect.edits(doc, w));
+            if shows {
+                let on = format!("<{}/>", w.q("displayBackgroundShape"));
+                edits.push(("displayBackgroundShape", Edit::Element(on)));
+            }
             if even != self.page.even_and_odd {
                 edits.push((
                     "evenAndOddHeaders",
@@ -419,8 +471,49 @@ impl DocxFile {
     }
 }
 
-/// `w:evenAndOddHeaders` and the settings that come after it.
+/// `w:displayBackgroundShape` and the settings that come after it.
 const SETTINGS_ORDER: &[&str] = &[
+    "displayBackgroundShape",
+    "printPostScriptOverText",
+    "printFractionalCharacterWidth",
+    "printFormsData",
+    "embedTrueTypeFonts",
+    "embedSystemFonts",
+    "saveSubsetFonts",
+    "saveFormsData",
+    "mirrorMargins",
+    "alignBordersAndEdges",
+    "bordersDoNotSurroundHeader",
+    "bordersDoNotSurroundFooter",
+    "gutterAtTop",
+    "hideSpellingErrors",
+    "hideGrammaticalErrors",
+    "activeWritingStyle",
+    "proofState",
+    "formsDesign",
+    "attachedTemplate",
+    "linkStyles",
+    "stylePaneFormatFilter",
+    "stylePaneSortMethod",
+    "documentType",
+    "mailMerge",
+    "revisionView",
+    "trackRevisions",
+    "doNotTrackMoves",
+    "doNotTrackFormatting",
+    "documentProtection",
+    "autoFormatOverride",
+    "styleLockTheme",
+    "styleLockQFSet",
+    "defaultTabStop",
+    "autoHyphenation",
+    "consecutiveHyphenLimit",
+    "hyphenationZone",
+    "doNotHyphenateCaps",
+    "showEnvelope",
+    "summaryLength",
+    "clickAndTypeStyle",
+    "defaultTableStyle",
     "evenAndOddHeaders",
     "bookFoldRevPrinting",
     "bookFoldPrinting",
@@ -475,9 +568,18 @@ const SETTINGS_ORDER: &[&str] = &[
 
 /// Whether the settings give even pages their own headers.
 pub(crate) fn even_and_odd(text: &str, w: &W, part: &str) -> Result<bool, Error> {
+    switch(text, w, part, "evenAndOddHeaders")
+}
+
+/// Whether the colour of the paper is shown.
+pub(crate) fn shows_background(text: &str, w: &W, part: &str) -> Result<bool, Error> {
+    switch(text, w, part, "displayBackgroundShape")
+}
+
+fn switch(text: &str, w: &W, part: &str, name: &str) -> Result<bool, Error> {
     let root = xml::root(text, part)?;
     Ok(xml::children(text, &root, part)?
         .iter()
-        .find(|n| n.is(w.p(), "evenAndOddHeaders"))
+        .find(|n| n.is(w.p(), name))
         .is_some_and(|n| props::toggle(xml::attr(text, n, "val").as_deref())))
 }

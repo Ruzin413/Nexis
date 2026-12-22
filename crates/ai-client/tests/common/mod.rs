@@ -4,10 +4,11 @@
 #![allow(dead_code)]
 
 use std::collections::HashMap;
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
 use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
 
 use ed_ai_client::{Config, Provider, StreamUsage, ToolDefinition};
 use serde_json::{Value, json};
@@ -43,7 +44,7 @@ impl FakeServer {
         let recorded = Arc::clone(&requests);
         let handle = thread::spawn(move || {
             for index in 0..expected_requests {
-                let (mut stream, _) = listener.accept().expect("accept fake request");
+                let mut stream = accept(&listener, index);
                 let request = read_request(&stream);
                 recorded.lock().unwrap().push(request.clone());
                 handler(index, &request, &mut stream);
@@ -67,6 +68,29 @@ impl FakeServer {
             handle.join().expect("fake server thread panicked");
         }
         self.requests.lock().unwrap().clone()
+    }
+}
+
+/// How long the server waits for a request, so that one that never comes
+/// fails its test instead of holding it up for good.
+const LIMIT: Duration = Duration::from_secs(30);
+
+fn accept(listener: &TcpListener, index: usize) -> TcpStream {
+    listener.set_nonblocking(true).expect("poll for requests");
+    let began = Instant::now();
+    loop {
+        match listener.accept() {
+            Ok((stream, _)) => {
+                stream.set_nonblocking(false).expect("wait for bytes");
+                stream.set_read_timeout(Some(LIMIT)).expect("time limit");
+                return stream;
+            }
+            Err(e) if e.kind() == ErrorKind::WouldBlock => {
+                assert!(began.elapsed() < LIMIT, "request {index} never came");
+                thread::sleep(Duration::from_millis(2));
+            }
+            Err(e) => panic!("accept fake request: {e}"),
+        }
     }
 }
 
@@ -189,8 +213,9 @@ pub fn config_for(server: &FakeServer) -> Config {
     Config {
         provider: local(&server.base()),
         model: "test/model".to_owned(),
-        connect_timeout: std::time::Duration::from_secs(2),
-        idle_timeout: std::time::Duration::from_secs(5),
+        connect_timeout: Duration::from_secs(2),
+        idle_timeout: Duration::from_secs(5),
+        retries: 0,
         ..Config::default()
     }
 }

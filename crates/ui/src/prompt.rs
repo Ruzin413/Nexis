@@ -11,11 +11,11 @@ use gpui::{
     GlobalElementId, InspectorElementId, KeyBinding, LayoutId, MouseButton, MouseDownEvent,
     MouseMoveEvent, MouseUpEvent, Pixels, Point, SharedString, Style, TextAlign, TextRun,
     UTF16Selection, UnderlineStyle, Window, WrappedLine, actions, div, fill, point, prelude::*, px,
-    relative, rgb, rgba, size,
+    relative, rgba, size,
 };
 use unicode_segmentation::UnicodeSegmentation;
 
-use crate::theme;
+use crate::theme::{self, rgb};
 
 actions!(
     prompt,
@@ -29,6 +29,15 @@ actions!(
         SelectLeft,
         SelectRight,
         SelectAll,
+        WordLeft,
+        WordRight,
+        SelectWordLeft,
+        SelectWordRight,
+        DeleteWordLeft,
+        DeleteWordRight,
+        SelectHome,
+        SelectEnd,
+        Undo,
         Home,
         End,
         Paste,
@@ -51,6 +60,15 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("shift-left", SelectLeft, c),
         KeyBinding::new("shift-right", SelectRight, c),
         KeyBinding::new("ctrl-a", SelectAll, c),
+        KeyBinding::new("ctrl-left", WordLeft, c),
+        KeyBinding::new("ctrl-right", WordRight, c),
+        KeyBinding::new("ctrl-shift-left", SelectWordLeft, c),
+        KeyBinding::new("ctrl-shift-right", SelectWordRight, c),
+        KeyBinding::new("ctrl-backspace", DeleteWordLeft, c),
+        KeyBinding::new("ctrl-delete", DeleteWordRight, c),
+        KeyBinding::new("shift-home", SelectHome, c),
+        KeyBinding::new("shift-end", SelectEnd, c),
+        KeyBinding::new("ctrl-z", Undo, c),
         KeyBinding::new("ctrl-v", Paste, c),
         KeyBinding::new("ctrl-c", Copy, c),
         KeyBinding::new("ctrl-x", Cut, c),
@@ -63,6 +81,15 @@ pub fn bind_keys(cx: &mut App) {
 
 /// The text the user sent.
 pub struct Submitted(pub String);
+
+/// Keys that a box of one line leaves to its owner: the arrows of a number, a
+/// list below it, the button Enter presses.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Pressed {
+    Up,
+    Down,
+    Enter,
+}
 
 /// Shown in place of each character of a masked box.
 const DOT: char = '\u{2022}';
@@ -86,9 +113,19 @@ pub struct Prompt {
     line_height: Pixels,
     dragging: bool,
     kind: Kind,
+    /// Enter begins a new line and sends nothing.
+    enter_breaks: bool,
+    /// Earlier texts with their selections, for Ctrl+Z.
+    earlier: Vec<(String, Range<usize>)>,
+    /// Letters typed one after the other are one step of `earlier`.
+    typing: bool,
 }
 
+/// How many steps Ctrl+Z goes back.
+const STEPS: usize = 100;
+
 impl EventEmitter<Submitted> for Prompt {}
+impl EventEmitter<Pressed> for Prompt {}
 
 impl Focusable for Prompt {
     fn focus_handle(&self, _: &App) -> FocusHandle {
@@ -110,6 +147,9 @@ impl Prompt {
             line_height: px(20.),
             dragging: false,
             kind: Kind::Prompt,
+            enter_breaks: false,
+            earlier: Vec::new(),
+            typing: false,
         }
     }
 
@@ -128,6 +168,12 @@ impl Prompt {
             kind: Kind::Search,
             ..Self::new(placeholder, cx)
         }
+    }
+
+    /// A box for a longer text: Enter begins a new line.
+    pub fn keeps_enter(mut self) -> Self {
+        self.enter_breaks = true;
+        self
     }
 
     pub fn is_empty(&self) -> bool {
@@ -174,7 +220,46 @@ impl Prompt {
     pub fn set_text(&mut self, text: &str, cx: &mut Context<Self>) {
         self.text = text.to_owned();
         self.marked = None;
+        self.earlier.clear();
         self.move_to(self.text.len(), cx);
+    }
+
+    pub fn select_all(&mut self, cx: &mut Context<Self>) {
+        self.selected = 0..self.text.len();
+        self.reversed = false;
+        cx.notify();
+    }
+
+    fn undo(&mut self, cx: &mut Context<Self>) {
+        if let Some((text, selected)) = self.earlier.pop() {
+            self.text = text;
+            self.selected = selected;
+            self.reversed = false;
+            self.marked = None;
+            self.typing = false;
+            cx.notify();
+        }
+    }
+
+    /// The beginning of the word before `at`, or the end of the one after.
+    fn word_edge(&self, at: usize, forward: bool) -> usize {
+        // The words of a password are not to be found out.
+        if self.kind == Kind::Masked {
+            return if forward { self.text.len() } else { 0 };
+        }
+        let is_word = |w: &str| w.chars().any(char::is_alphanumeric);
+        if forward {
+            self.text[at..]
+                .split_word_bound_indices()
+                .find(|(_, w)| is_word(w))
+                .map_or(self.text.len(), |(i, w)| at + i + w.len())
+        } else {
+            self.text[..at]
+                .split_word_bound_indices()
+                .rev()
+                .find(|(_, w)| is_word(w))
+                .map_or(0, |(i, _)| i)
+        }
     }
 
     pub fn submit(&mut self, cx: &mut Context<Self>) {
@@ -182,6 +267,7 @@ impl Prompt {
             return;
         }
         let text = std::mem::take(&mut self.text);
+        self.earlier.clear();
         self.marked = None;
         self.move_to(0, cx);
         cx.emit(Submitted(text.trim().to_owned()));
@@ -196,6 +282,7 @@ impl Prompt {
     }
 
     fn move_to(&mut self, at: usize, cx: &mut Context<Self>) {
+        self.typing = false;
         self.selected = at..at;
         self.reversed = false;
         cx.notify();
@@ -234,9 +321,19 @@ impl Prompt {
         } else {
             text.replace(['\r', '\n'], "")
         };
+        // A secret is not kept in more places than it must be.
+        let typed = range.is_empty() && text.chars().count() == 1 && text != " ";
+        if self.kind != Kind::Masked && !(typed && self.typing) && self.marked.is_none() {
+            if self.earlier.len() == STEPS {
+                self.earlier.remove(0);
+            }
+            self.earlier
+                .push((self.text.clone(), self.selected.clone()));
+        }
         self.text.replace_range(range.clone(), &text);
         self.marked = None;
         self.move_to(range.start + text.len(), cx);
+        self.typing = typed;
     }
 
     /// Position relative to the text's top left corner.
@@ -504,19 +601,54 @@ impl Render for Prompt {
                 };
                 this.move_to(at, cx);
             }))
-            .on_action(cx.listener(|this, _: &Up, _, cx| this.vertical(-1., cx)))
-            .on_action(cx.listener(|this, _: &Down, _, cx| this.vertical(1., cx)))
+            .on_action(cx.listener(|this, _: &Up, _, cx| match this.kind {
+                Kind::Prompt => this.vertical(-1., cx),
+                _ => cx.emit(Pressed::Up),
+            }))
+            .on_action(cx.listener(|this, _: &Down, _, cx| match this.kind {
+                Kind::Prompt => this.vertical(1., cx),
+                _ => cx.emit(Pressed::Down),
+            }))
             .on_action(cx.listener(|this, _: &SelectLeft, _, cx| {
                 this.select_to(this.before(this.cursor()), cx)
             }))
             .on_action(cx.listener(|this, _: &SelectRight, _, cx| {
                 this.select_to(this.after(this.cursor()), cx)
             }))
-            .on_action(cx.listener(|this, _: &SelectAll, _, cx| {
-                this.selected = 0..this.text.len();
-                this.reversed = false;
-                cx.notify();
+            .on_action(cx.listener(|this, _: &SelectAll, _, cx| this.select_all(cx)))
+            .on_action(cx.listener(|this, _: &WordLeft, _, cx| {
+                this.move_to(this.word_edge(this.cursor(), false), cx)
             }))
+            .on_action(cx.listener(|this, _: &WordRight, _, cx| {
+                this.move_to(this.word_edge(this.cursor(), true), cx)
+            }))
+            .on_action(cx.listener(|this, _: &SelectWordLeft, _, cx| {
+                this.select_to(this.word_edge(this.cursor(), false), cx)
+            }))
+            .on_action(cx.listener(|this, _: &SelectWordRight, _, cx| {
+                this.select_to(this.word_edge(this.cursor(), true), cx)
+            }))
+            .on_action(cx.listener(|this, _: &DeleteWordLeft, _, cx| {
+                if this.selected.is_empty() {
+                    this.selected.start = this.word_edge(this.selected.start, false);
+                }
+                this.replace(this.selected.clone(), "", cx);
+            }))
+            .on_action(cx.listener(|this, _: &DeleteWordRight, _, cx| {
+                if this.selected.is_empty() {
+                    this.selected.end = this.word_edge(this.selected.end, true);
+                }
+                this.replace(this.selected.clone(), "", cx);
+            }))
+            .on_action(
+                cx.listener(|this, _: &SelectHome, _, cx| {
+                    this.select_to(this.line_edge(false), cx)
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &SelectEnd, _, cx| this.select_to(this.line_edge(true), cx)),
+            )
+            .on_action(cx.listener(|this, _: &Undo, _, cx| this.undo(cx)))
             .on_action(cx.listener(|this, _: &Home, _, cx| this.move_to(this.line_edge(false), cx)))
             .on_action(cx.listener(|this, _: &End, _, cx| this.move_to(this.line_edge(true), cx)))
             .on_action(cx.listener(|this, _: &Copy, _, cx| this.copy(cx)))
@@ -536,14 +668,27 @@ impl Render for Prompt {
                     this.replace(this.selected.clone(), "\n", cx)
                 }
             }))
-            .on_action(cx.listener(|this, _: &Submit, _, cx| this.submit(cx)))
+            .on_action(cx.listener(|this, _: &Submit, _, cx| match this.kind {
+                Kind::Search => cx.emit(Pressed::Enter),
+                _ if this.enter_breaks => this.replace(this.selected.clone(), "\n", cx),
+                _ => this.submit(cx),
+            }))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, e: &MouseDownEvent, window, cx| {
                     window.focus(&this.focus, cx);
                     this.dragging = true;
                     let at = this.index_at(e.position);
-                    if e.modifiers.shift {
+                    if e.click_count == 3 {
+                        this.select_all(cx);
+                        this.dragging = false;
+                    } else if e.click_count == 2 {
+                        let end = this.word_edge(at, true);
+                        this.selected = this.word_edge(end, false)..end;
+                        this.reversed = false;
+                        this.dragging = false;
+                        cx.notify();
+                    } else if e.modifiers.shift {
                         this.select_to(at, cx)
                     } else {
                         this.move_to(at, cx)

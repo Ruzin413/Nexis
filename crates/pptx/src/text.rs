@@ -12,9 +12,9 @@ use std::sync::Arc;
 use ed_model::doc::*;
 use ed_model::slides::*;
 
-use crate::Error;
 use crate::props::{self, Ctx, parts};
 use crate::xml;
+use crate::{Error, headers};
 
 fn clean(text: &str) -> String {
     text.chars()
@@ -168,7 +168,7 @@ pub(crate) fn write_para(p: &SlidePara, out: &mut TextOut) -> Result<String, Err
                 OBJECT => {
                     flush(&mut run, &mut s);
                     if let Some(Inline::Opaque(o)) = text.objects.get(object) {
-                        s.push_str(&o.raw);
+                        s.push_str(&headers::object_xml(o, &span.format, &rpr, out.ctx)?);
                     }
                     object += 1;
                 }

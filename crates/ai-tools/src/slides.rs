@@ -3,6 +3,8 @@
 //! Slides and shapes are addressed by the presentation's own ids. One
 //! request works on a copy with its own proposals applied.
 
+mod shapes;
+
 use std::collections::HashSet;
 
 use ed_ai_client::{ToolCall, ToolDefinition, ToolExecutor};
@@ -10,23 +12,31 @@ use ed_model::doc::{CharFormat, OBJECT, RichText};
 use ed_model::history::Document;
 use ed_model::slide_ops::SlideOp;
 use ed_model::slides::{
-    LayoutId, PlaceholderKind, Presentation, Shape, ShapeId, ShapeKind, SlideId, SlidePara,
+    Layout, LayoutId, PlaceholderKind, Presentation, Shape, ShapeId, ShapeKind, SlideId, SlidePara,
     TextBody, TextLoc, slide_char,
 };
 use ed_model::suggest::{SuggestError, Suggestions};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
+use crate::args::{Call, plain};
+use crate::content::SMALL_CHARS;
+use crate::prompt::FileView;
 use crate::rewrite::{
-    apply_edits, checked_text, format_for, fresh_ids, occurrences, replace_found, rewrite, short,
+    SHOWN_CHARS, apply_edits, checked_text, format_for, fresh_ids, occurrences, replace_found,
+    rewrite, short,
 };
-use crate::tools::{NoArgs, Proposal, object, parse_args};
-use crate::word::FindTextArgs;
+use crate::tools::{NoArgs, Proposal, object};
+use crate::word::{FindTextArgs, MAX_CHANGES, changes, listed};
 
 /// Most characters of text in one `read_slide` answer.
 pub const MAX_SLIDE_CHARS: usize = 20_000;
 /// Most paragraphs one shape takes.
 pub const MAX_SHAPE_PARAGRAPHS: usize = 100;
+/// Most slides one `add_slide` call makes.
+pub const MAX_NEW_SLIDES: usize = 60;
+/// A presentation with more shapes is not sent whole.
+const SMALL_SHAPES: usize = 300;
 const MAX_OUTLINE_SLIDES: usize = 200;
 const MAX_MATCHES: usize = 50;
 const MAX_LAYOUTS: usize = 60;
@@ -35,7 +45,7 @@ const PREVIEW_CHARS: usize = 80;
 const NOT_ACCEPTED: &str = "Proposed only: the user has not accepted it yet, and the presentation is unchanged until they do. Later tools in this request see it, marked as proposed.";
 
 /// The tools, in the order they are offered.
-pub const SLIDE_TOOL_NAMES: [&str; 7] = [
+pub const SLIDE_TOOL_NAMES: [&str; 13] = [
     "get_outline",
     "read_slide",
     "find",
@@ -43,6 +53,12 @@ pub const SLIDE_TOOL_NAMES: [&str; 7] = [
     "set_text",
     "replace_text",
     "delete_slide",
+    "add_shapes",
+    "change_shapes",
+    "format_text",
+    "edit_slides",
+    "move_slides",
+    "set_theme",
 ];
 
 /// The tools of one request: a scratch copy of the presentation and the
@@ -83,32 +99,58 @@ impl<'a> SlideTools<'a> {
 
     /// Runs one tool. Errors are messages for the model.
     pub fn call(&mut self, name: &str, arguments: &str) -> Result<Value, String> {
-        let args: Value = if arguments.trim().is_empty() {
-            json!({})
-        } else {
-            serde_json::from_str(arguments)
-                .map_err(|_| format!("The arguments for {name} were not valid JSON."))?
-        };
-        match name {
+        let call = Call::read(name, arguments, &SLIDE_TOOL_NAMES, slide_definitions())?;
+        match call.name {
             "get_outline" => {
-                let _: NoArgs = parse_args(name, args)?;
+                let _: NoArgs = call.args()?;
                 Ok(self.outline())
             }
-            "read_slide" => self.read_slide(parse_args(name, args)?),
-            "find" => self.find(parse_args(name, args)?),
-            "add_slide" => self.add_slide(parse_args(name, args)?),
-            "set_text" => self.set_text(parse_args(name, args)?),
-            "replace_text" => self.replace_text(parse_args(name, args)?),
-            "delete_slide" => self.delete_slide(parse_args(name, args)?),
-            _ => Err(format!(
-                "There is no tool named '{name}'. The tools are: {}.",
-                SLIDE_TOOL_NAMES.join(", ")
-            )),
+            "read_slide" => self.read_slide(call.args()?),
+            "find" => self.find(call.args()?),
+            "add_slide" => self.add_slides(call.args()?),
+            "set_text" => self.set_texts(call.args()?),
+            "replace_text" => self.replace_texts(call.args()?),
+            "delete_slide" => self.delete_slide(call.args()?),
+            "add_shapes" => self.add_shapes(call.args()?),
+            "change_shapes" => self.change_shapes(call.args()?),
+            "format_text" => self.format_shapes(call.args()?),
+            "edit_slides" => self.edit_slides(call.args()?),
+            "move_slides" => self.move_slides(call.args()?),
+            "set_theme" => self.set_theme(call.args()?),
+            _ => Err(call.unknown(&SLIDE_TOOL_NAMES)),
         }
     }
 
     // -----------------------------------------------------------------------
     // Reading
+
+    /// What the model is shown first: a small presentation whole, of a larger
+    /// one the outline and the slide shown.
+    pub(crate) fn first_view(&self, current: Option<SlideId>) -> FileView {
+        let pres = &self.scratch;
+        let ids = pres.slide_ids();
+        let mut outline = self.outline();
+        let shapes = ids.iter().filter_map(|id| pres.slide(*id));
+        let shapes = shapes.map(|s| s.shapes.len() + 1).sum::<usize>();
+        let mut left = SMALL_CHARS + 1;
+        if shapes <= SMALL_SHAPES {
+            let slides = ids.iter().enumerate();
+            let slides = slides.filter_map(|(i, id)| self.slide_json(*id, i + 1, &mut left));
+            let slides: Vec<Value> = slides.collect();
+            if left > 0 {
+                outline["slides"] = Value::Array(slides);
+                return FileView::Whole(outline);
+            }
+        }
+        let mut left = SMALL_CHARS;
+        if let Some(id) = current
+            && let Some(index) = pres.slide_index(id)
+            && let Some(slide) = self.slide_json(id, index + 1, &mut left)
+        {
+            outline["slide_shown"] = slide;
+        }
+        FileView::Outline(outline)
+    }
 
     /// The slides with their titles, and the layouts a new slide can take.
     pub fn outline(&self) -> Value {
@@ -147,6 +189,10 @@ impl<'a> SlideTools<'a> {
             })
             .collect();
         let mut out = json!({"slides": slides, "layouts": layouts});
+        if !pres.media.is_empty() {
+            let pictures: Vec<&String> = pres.media.keys().take(MAX_LAYOUTS).collect();
+            out["pictures"] = json!(pictures);
+        }
         if ids.len() > MAX_OUTLINE_SLIDES {
             out["more_slides"] = json!(ids.len() - MAX_OUTLINE_SLIDES);
         }
@@ -194,14 +240,33 @@ impl<'a> SlideTools<'a> {
 
     fn read_slide(&self, args: SlideArgs) -> Result<Value, String> {
         let (id, number) = self.slide_number(args.slide)?;
-        let pres = &self.scratch;
-        let slide = pres.slide(id).ok_or("There is no such slide.")?;
         let mut left = MAX_SLIDE_CHARS;
+        let mut out = self
+            .slide_json(id, number, &mut left)
+            .ok_or("There is no such slide.")?;
+        for shape in out["shapes"].as_array_mut().into_iter().flatten() {
+            let shape_id = shape["shape"].as_u64().unwrap_or_default();
+            if let Some(area) = self.area_json(id, ShapeId(shape_id)) {
+                shape["area"] = area;
+            }
+        }
+        if left == 0 {
+            out["note"] = json!(
+                "The slide holds more text than can be shown. Change words in it with replace_text."
+            );
+        }
+        Ok(out)
+    }
+
+    /// A slide with its shapes and notes; `left` is the room for text.
+    fn slide_json(&self, id: SlideId, number: usize, left: &mut usize) -> Option<Value> {
+        let pres = &self.scratch;
+        let slide = pres.slide(id)?;
         let shapes: Vec<Value> = slide
             .shapes
             .iter()
             .take(200)
-            .map(|s| shape_json(s, &mut left))
+            .map(|s| shape_json(s, left))
             .collect();
         let mut out = json!({
             "id": id.0,
@@ -216,14 +281,11 @@ impl<'a> SlideTools<'a> {
             out["proposed"] = json!(true);
         }
         if let Some(notes) = slide.notes.as_deref().filter(|n| !n.trim().is_empty()) {
-            out["speaker_notes"] = json!(notes.chars().take(4_000).collect::<String>());
+            let notes: String = notes.chars().take(4_000.min(*left)).collect();
+            *left = left.saturating_sub(notes.chars().count());
+            out["speaker_notes"] = json!(notes);
         }
-        if left == 0 {
-            out["note"] = json!(
-                "The slide holds more text than can be shown. Change words in it with replace_text."
-            );
-        }
-        Ok(out)
+        Some(out)
     }
 
     fn find(&self, args: FindTextArgs) -> Result<Value, String> {
@@ -273,8 +335,8 @@ impl<'a> SlideTools<'a> {
     fn propose(
         &mut self,
         label: String,
-        op: SlideOp,
-        touched: Option<SlideId>,
+        ops: Vec<SlideOp>,
+        touched: Vec<SlideId>,
         details: Value,
     ) -> Result<Value, String> {
         let id = self
@@ -283,7 +345,7 @@ impl<'a> SlideTools<'a> {
                 &mut self.scratch,
                 label.clone(),
                 self.author.clone(),
-                vec![op.clone()],
+                ops.clone(),
             )
             .map_err(|error| match error {
                 SuggestError::Failed { error, .. } => {
@@ -291,10 +353,19 @@ impl<'a> SlideTools<'a> {
                 }
                 other => other.to_string(),
             })?;
-        if let Err(error) = self.scratch.apply(&op) {
-            // Not expected: `propose` just applied the same operation.
-            self.suggestions.reject(id);
-            return Err(format!("The presentation does not allow this: {error}."));
+        let mut inverses = Vec::with_capacity(ops.len());
+        for op in &ops {
+            match self.scratch.apply(op) {
+                Ok(inverse) => inverses.push(inverse),
+                Err(error) => {
+                    // Not expected: `propose` just applied the same operations.
+                    for inverse in inverses.iter().rev() {
+                        let _ = self.scratch.apply(inverse);
+                    }
+                    self.suggestions.reject(id);
+                    return Err(format!("The presentation does not allow this: {error}."));
+                }
+            }
         }
         self.touched.extend(touched);
         self.proposals.push(Proposal {
@@ -308,23 +379,64 @@ impl<'a> SlideTools<'a> {
         Ok(out)
     }
 
-    fn add_slide(&mut self, args: AddSlideArgs) -> Result<Value, String> {
-        let layout = self.layout(&args.layout)?;
-        let count = self.scratch.slide_ids().len();
-        let index = match args.after {
+    fn add_slides(&mut self, args: AddSlidesArgs) -> Result<Value, String> {
+        let count = args.slides.len();
+        if count == 0 || count > MAX_NEW_SLIDES {
+            return Err(format!("Give 1 to {MAX_NEW_SLIDES} slides."));
+        }
+        let first = match args.after {
             Some(0) => 0,
             Some(id) => self.slide_number(id)?.1,
-            None => count,
+            None => self.scratch.slide_ids().len(),
+        };
+        let mut ops = Vec::new();
+        let mut made = Vec::new();
+        let mut titles = Vec::new();
+        for (i, new) in args.slides.into_iter().enumerate() {
+            let built = self.new_slide(new, first + i, first);
+            let (op, id, title, shapes) = built.map_err(|e| match count {
+                1 => e,
+                _ => format!("Slide {} of the list: {e} No slide was proposed.", i + 1),
+            })?;
+            ops.push(op);
+            made.push(json!({"slide": id.0, "number": first + i + 1, "shapes": shapes}));
+            titles.push((id, title));
+        }
+        let ids = titles.iter().map(|(id, _)| *id).collect();
+        let (label, details) = match titles.as_slice() {
+            [(_, title)] => {
+                let label = match title.is_empty() {
+                    true => format!("Add slide {}", first + 1),
+                    false => format!("Add slide {} \u{201c}{title}\u{201d}", first + 1),
+                };
+                (label, made.remove(0))
+            }
+            _ => (
+                format!("Add {count} slides, {} to {}", first + 1, first + count),
+                json!({"slides": made}),
+            ),
+        };
+        self.propose(label, ops, ids, details)
+    }
+
+    /// A new slide to go to `index`, with its title and places. `at` is
+    /// where the slides of this call begin.
+    fn new_slide(
+        &mut self,
+        new: NewSlide,
+        index: usize,
+        at: usize,
+    ) -> Result<(SlideOp, SlideId, String, Vec<Value>), String> {
+        let layout = match &new.layout {
+            Some(layout) => self.layout(layout)?,
+            None => self.usual_layout()?,
         };
         let op = self
             .scratch
-            .add_slide(layout, index)
+            .add_slide(layout, at)
             .map_err(|e| format!("The slide cannot be added: {e}."))?;
         let SlideOp::InsertSlide {
-            index,
-            section,
-            mut slide,
-            ..
+            section, mut slide, ..
         } = op
         else {
             return Err("The slide cannot be added.".into());
@@ -340,41 +452,51 @@ impl<'a> SlideTools<'a> {
                 .as_ref()
                 .is_some_and(|p| p.kind.master_kind() == PlaceholderKind::Title)
         };
-        if let Some(title) = &args.title {
+        if let Some(title) = &new.title {
             let shape =
                 slide.shapes.iter_mut().find(|s| is_title(s)).ok_or(
                     "This layout has no title. Leave title out, or choose another layout.",
                 )?;
             fill(shape, &[NewPara::Text(title.clone())])?;
         }
-        let mut places = slide.shapes.iter_mut().filter(|s| takes_text(s));
-        let room = "This layout has fewer places for text than content has entries. See the places of each layout in get_outline.";
-        for text in &args.content {
-            fill(places.next().ok_or(room)?, text)?;
-        }
-        let shapes: Vec<Value> = slide
+        let places = slide.shapes.iter().filter(|s| takes_text(s)).count();
+        let content = by_place(new.content, places)?;
+        for (shape, text) in slide
             .shapes
-            .iter()
-            .map(|s| json!({"shape": s.id.0, "place": place_name(s)}))
-            .collect();
-        let name = slide.title().map(|t| short(&t, 40)).unwrap_or_default();
-        let label = if name.is_empty() {
-            format!("Add slide {}", index + 1)
-        } else {
-            format!("Add slide {} \u{201c}{name}\u{201d}", index + 1)
-        };
+            .iter_mut()
+            .filter(|s| takes_text(s))
+            .zip(&content)
+        {
+            fill(shape, text)?;
+        }
+        if let Some(notes) = new.notes.filter(|n| !n.trim().is_empty()) {
+            slide.notes = Some(slide_text(&notes)?);
+        }
+        let shapes = slide.shapes.iter();
+        let shapes = shapes.map(|s| json!({"shape": s.id.0, "place": place_name(s)}));
+        let shapes = shapes.collect();
+        let title = slide.title().map(|t| short(&t, 40)).unwrap_or_default();
         let op = SlideOp::InsertSlide {
             index,
             section,
             id,
             slide,
         };
-        self.propose(
-            label,
-            op,
-            Some(id),
-            json!({"slide": id.0, "shapes": shapes}),
-        )
+        Ok((op, id, title, shapes))
+    }
+
+    /// The first layout with a title and one place for text, which most
+    /// slides use.
+    fn usual_layout(&self) -> Result<LayoutId, String> {
+        let pres = &self.scratch;
+        let all = || pres.masters.values().flat_map(|m| &m.layouts);
+        let fits = |id: &&LayoutId| {
+            let names = pres.layouts.get(id).into_iter().flat_map(|l| &l.shapes);
+            let names: Vec<&str> = names.filter_map(place_name).collect();
+            matches!(names[..], ["title", "content" | "text"])
+        };
+        let found = all().find(fits).or_else(|| all().next()).copied();
+        found.ok_or_else(|| "This presentation has no layouts for new slides.".to_owned())
     }
 
     /// A layout by id or by name.
@@ -382,11 +504,12 @@ impl<'a> SlideTools<'a> {
         let pres = &self.scratch;
         let found = match wanted {
             LayoutArg::Id(id) => Some(LayoutId(*id)).filter(|id| pres.layouts.contains_key(id)),
-            LayoutArg::Name(name) => pres
-                .layouts
-                .iter()
-                .find(|(_, l)| l.name.trim().eq_ignore_ascii_case(name.trim()))
-                .map(|(id, _)| *id),
+            LayoutArg::Name(name) => {
+                let named = |(_, l): &(&LayoutId, &Layout)| plain(&l.name) == plain(name);
+                let by_name = pres.layouts.iter().find(named).map(|(id, _)| *id);
+                let id = || name.trim().parse().ok().map(LayoutId);
+                by_name.or_else(|| id().filter(|id| pres.layouts.contains_key(id)))
+            }
         };
         found.ok_or_else(|| {
             let all: Vec<String> = pres
@@ -471,11 +594,40 @@ impl<'a> SlideTools<'a> {
         } else {
             format!("Change {name} on slide {number}")
         };
+        let now = json!({"reads_now": short(&new.to_plain(), SHOWN_CHARS)});
         let op = SlideOp::SetText {
             loc,
             body: Some(Box::new(new)),
         };
-        self.propose(label, op, Some(loc.slide), json!({}))
+        self.propose(label, vec![op], vec![loc.slide], now)
+    }
+
+    /// Runs `change` for each item of a list, as in the Word tools.
+    fn each<T>(
+        &mut self,
+        list: Vec<T>,
+        mut change: impl FnMut(&mut Self, T) -> Result<Value, String>,
+    ) -> Result<Value, String> {
+        if list.is_empty() || list.len() > MAX_CHANGES {
+            return Err(format!("Give 1 to {MAX_CHANGES} changes."));
+        }
+        let mut done = Vec::new();
+        let mut failed = Vec::new();
+        for (i, item) in list.into_iter().enumerate() {
+            match change(self, item) {
+                Ok(v) => done.push(v),
+                Err(why) => failed.push((i + 1, why)),
+            }
+        }
+        listed(done, failed)
+    }
+
+    fn set_texts(&mut self, args: SetTextsArgs) -> Result<Value, String> {
+        self.each(args.changes, Self::set_text)
+    }
+
+    fn replace_texts(&mut self, args: ReplacesArgs) -> Result<Value, String> {
+        self.each(args.changes, Self::replace_text)
     }
 
     fn set_text(&mut self, args: SetTextArgs) -> Result<Value, String> {
@@ -545,7 +697,8 @@ impl<'a> SlideTools<'a> {
             Some(t) => format!("Delete slide {number} \u{201c}{t}\u{201d}"),
             None => format!("Delete slide {number}"),
         };
-        self.propose(label, SlideOp::DeleteSlide { id }, None, json!({}))
+        let ops = vec![SlideOp::DeleteSlide { id }];
+        self.propose(label, ops, Vec::new(), json!({}))
     }
 }
 
@@ -657,6 +810,36 @@ fn slide_text(text: &str) -> Result<String, String> {
         Some(_) => Err("A slide cannot hold page breaks. Leave them out.".into()),
         None => Ok(text),
     }
+}
+
+/// The content of a new slide as one list of paragraphs for each of the
+/// `places` of its layout.
+fn by_place(content: Vec<PlaceText>, places: usize) -> Result<Vec<Vec<NewPara>>, String> {
+    let single = |p: &PlaceText| matches!(p, PlaceText::Para(_));
+    if content.iter().any(single) {
+        // Points without a list around them belong to the only place.
+        if places != 1 || !content.iter().all(single) {
+            return Err(format!(
+                "content must be one list of paragraphs for each of the {places} text places of this layout: [[\"first point\", \"second point\"], ...]."
+            ));
+        }
+        let all = content.into_iter().map(|p| match p {
+            PlaceText::Para(p) => vec![p],
+            PlaceText::Place(all) => all,
+        });
+        return Ok(vec![all.flatten().collect()]);
+    }
+    if content.len() > places {
+        return Err(format!(
+            "This layout has {places} places for text and content has {} entries: one entry is one place, with all its paragraphs. Join them, or choose another layout; get_outline lists their places.",
+            content.len()
+        ));
+    }
+    let lists = content.into_iter().map(|p| match p {
+        PlaceText::Place(all) => all,
+        PlaceText::Para(p) => vec![p],
+    });
+    Ok(lists.collect())
 }
 
 /// Puts text in an empty placeholder of a new slide.
@@ -813,12 +996,40 @@ enum LayoutArg {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct AddSlideArgs {
-    layout: LayoutArg,
+struct AddSlidesArgs {
+    slides: Vec<NewSlide>,
     after: Option<u64>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NewSlide {
+    layout: Option<LayoutArg>,
     title: Option<String>,
     #[serde(default)]
-    content: Vec<Vec<NewPara>>,
+    content: Vec<PlaceText>,
+    notes: Option<String>,
+}
+
+/// The text for one place of a layout, or one paragraph where the list of a
+/// place was left out.
+#[derive(Clone, Deserialize)]
+#[serde(untagged)]
+enum PlaceText {
+    Place(Vec<NewPara>),
+    Para(NewPara),
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SetTextsArgs {
+    changes: Vec<SetTextArgs>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ReplacesArgs {
+    changes: Vec<ReplaceArgs>,
 }
 
 #[derive(Deserialize)]
@@ -846,7 +1057,6 @@ struct ReplaceArgs {
 
 /// The tool definitions sent with every request about a presentation.
 pub fn slide_definitions() -> Vec<ToolDefinition> {
-    let edit = " Only proposes the change: the user reviews it and accepts or rejects it.";
     let slide = json!({"type": "integer", "description": "Id of the slide, from get_outline. Not its number."});
     let shape = json!({"type": "integer", "description": "Id of the shape, from read_slide."});
     let row =
@@ -867,15 +1077,15 @@ pub fn slide_definitions() -> Vec<ToolDefinition> {
             "additionalProperties": false,
         },
     });
-    vec![
+    let mut all = vec![
         ToolDefinition::function(
             "get_outline",
-            "The slides in order with ids and titles, and the layouts for new slides with their places for text.",
+            "Not needed for a file given complete. The slides in order with ids and titles, and the layouts for new slides with their places for text.",
             object(json!({}), &[]),
         ),
         ToolDefinition::function(
             "read_slide",
-            "Read one slide: its shapes with ids, texts and tables, and the speaker notes.",
+            "Not needed for a file given complete. Read one slide: its shapes with ids, texts and tables, and the speaker notes.",
             object(json!({"slide": slide}), &["slide"]),
         ),
         ToolDefinition::function(
@@ -893,31 +1103,41 @@ pub fn slide_definitions() -> Vec<ToolDefinition> {
         ),
         ToolDefinition::function(
             "add_slide",
-            format!("Add a slide from a layout, with its title and text filled in.{edit}"),
+            "Add slides from layouts, with title, text and speaker notes filled in. All slides that follow each other in one call.",
             object(
                 json!({
-                    "layout": {"type": "integer", "description": "Id of a layout from get_outline."},
-                    "after": {"type": "integer", "description": "Id of the slide it follows; 0 for the start. Default: the end."},
-                    "title": {"type": "string"},
-                    "content": {"type": "array", "description": "Text for the layout's other text places, in order: one list of paragraphs per place.", "items": paragraphs},
+                    "slides": {
+                        "type": "array",
+                        "minItems": 1,
+                        "maxItems": MAX_NEW_SLIDES,
+                        "description": "The new slides in order.",
+                        "items": object(
+                            json!({
+                                "layout": {"type": ["integer", "string"], "description": "Id or name of a layout. Default: one with a title and one place for text."},
+                                "title": {"type": "string"},
+                                "content": {"type": "array", "description": "Text for the layout's other text places, in order: one list of paragraphs per place.", "items": paragraphs},
+                                "notes": {"type": "string", "description": "Speaker notes."},
+                            }),
+                            &[],
+                        ),
+                    },
+                    "after": {"type": "integer", "description": "Id of the slide they follow; 0 for the start. Default: the end."},
                 }),
-                &["layout"],
+                &["slides"],
             ),
         ),
         ToolDefinition::function(
             "set_text",
-            format!(
-                "Set the whole text of a shape or table cell. Words that stay the same keep their formatting.{edit}"
-            ),
-            object(
+            "Set the whole text of shapes or table cells, all in one call. Words that stay the same keep their formatting.",
+            changes(
                 json!({"slide": slide, "shape": shape, "paragraphs": paragraphs, "row": row, "column": column}),
                 &["slide", "shape", "paragraphs"],
             ),
         ),
         ToolDefinition::function(
             "replace_text",
-            format!("Replace some words in a shape or table cell.{edit}"),
-            object(
+            "Replace some words in shapes or table cells, all in one call.",
+            changes(
                 json!({
                     "slide": slide,
                     "shape": shape,
@@ -932,8 +1152,11 @@ pub fn slide_definitions() -> Vec<ToolDefinition> {
         ),
         ToolDefinition::function(
             "delete_slide",
-            format!("Delete a slide.{edit}"),
+            "Delete a slide.",
             object(json!({"slide": slide}), &["slide"]),
         ),
-    ]
+    ];
+    let more = shapes::schemas().into_iter();
+    all.extend(more.map(|(name, what, takes)| ToolDefinition::function(name, what, takes)));
+    all
 }

@@ -216,11 +216,32 @@ struct Reader<'a> {
 }
 
 /// Text that replaces what the glyphs of marked content stand for.
-struct ActualText {
+pub(crate) struct ActualText {
     /// Depth of the marked content that has it.
     depth: usize,
     text: Rc<str>,
     used: bool,
+}
+
+impl ActualText {
+    /// All of it for the first glyph, then nothing.
+    pub(crate) fn take(&mut self) -> &str {
+        if std::mem::replace(&mut self.used, true) {
+            ""
+        } else {
+            &self.text
+        }
+    }
+}
+
+/// The text that the properties of marked content give.
+pub(crate) fn find_actual_text(document: &Document, properties: &Dict) -> Option<ActualText> {
+    let text = document.lookup(properties, "ActualText").ok()?;
+    Some(ActualText {
+        depth: 0,
+        text: text_string(text.as_string()?).into(),
+        used: false,
+    })
 }
 
 impl Reader<'_> {
@@ -562,11 +583,7 @@ impl Reader<'_> {
                 };
                 let from = run.text.len();
                 match &mut self.actual_text {
-                    Some(actual) if actual.used => {}
-                    Some(actual) => {
-                        run.text.push_str(&actual.text);
-                        actual.used = true;
-                    }
+                    Some(actual) => run.text.push_str(actual.take()),
                     None => run.text.push_str(&font.text(shown.code)),
                 }
                 // One glyph may stand for a text of any length.

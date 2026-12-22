@@ -3,11 +3,11 @@
 use std::cmp::Ordering;
 
 use ed_formula::{Expr, MAX_ROWS, RefTarget, Reference, parse};
-use ed_model::sheet::{Cell, CellRef, CellValue};
+use ed_model::sheet::{CellRef, CellValue};
 use ed_model::sheet_ops::{FormulaText, SheetOp};
 
-use crate::book::{Book, BookError};
-use crate::nav::{Rect, current_region, has_content};
+use crate::book::{Book, BookError, empty_cell};
+use crate::nav::{Rect, has_content};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SortKey {
@@ -27,14 +27,14 @@ enum Key {
 }
 
 impl Key {
-    fn of(cell: Option<&Cell>) -> Key {
-        match cell.map(|c| &c.value) {
-            None | Some(CellValue::Empty) => Key::Blank,
-            Some(CellValue::Number(n)) => Key::Number(*n),
-            Some(CellValue::Text(t)) if t.is_empty() => Key::Blank,
-            Some(CellValue::Text(t)) => Key::Text(t.to_lowercase()),
-            Some(CellValue::Bool(b)) => Key::Bool(*b),
-            Some(CellValue::Error(_)) => Key::Error,
+    fn of(value: &CellValue) -> Key {
+        match value {
+            CellValue::Empty => Key::Blank,
+            CellValue::Number(n) => Key::Number(*n),
+            CellValue::Text(t) if t.is_empty() => Key::Blank,
+            CellValue::Text(t) => Key::Text(t.to_lowercase()),
+            CellValue::Bool(b) => Key::Bool(*b),
+            CellValue::Error(_) => Key::Error,
         }
     }
 
@@ -62,13 +62,7 @@ impl Key {
 
 /// Orders the values of a list the way sorting does.
 pub(crate) fn compare_values(a: &CellValue, b: &CellValue) -> Ordering {
-    let key = |v: &CellValue| {
-        Key::of(Some(&Cell {
-            value: v.clone(),
-            ..Cell::default()
-        }))
-    };
-    key(a).compare(&key(b), false)
+    Key::of(a).compare(&Key::of(b), false)
 }
 
 impl Book {
@@ -79,6 +73,9 @@ impl Book {
         let Some(s) = self.sheet(sheet) else {
             return (sel, false);
         };
+        if let Some(t) = s.table_at(sel.top_left()) {
+            return (t.filter_range().into(), t.header);
+        }
         if let Some(f) = &s.filter {
             let r = Rect::from(f.range);
             if r.intersects(&sel) && (sel.is_cell() || r.contains(sel.top_left())) {
@@ -88,7 +85,7 @@ impl Book {
         // Whole columns and rows count as far as there are cells.
         let mut inside = self.cells_in(sheet, sel).filter(|(_, c)| has_content(c));
         let from = inside.next().map_or(sel.top_left(), |(p, _)| *p);
-        let region = current_region(&s.cells, from);
+        let region = self.region(sheet, from);
         let mut r = region;
         if !sel.is_cell() {
             r.left = sel.left.min(region.left);
@@ -182,7 +179,7 @@ impl Book {
         let mut order: Vec<(Vec<Key>, u32)> = rows
             .iter()
             .map(|&row| {
-                let key = |k: &SortKey| Key::of(s.cells.get(&CellRef { row, col: k.col }));
+                let key = |k: &SortKey| Key::of(&self.value_at(sheet, CellRef { row, col: k.col }));
                 (keys.iter().map(key).collect(), row)
             })
             .collect();
@@ -201,6 +198,22 @@ impl Book {
         if from.iter().enumerate().all(|(i, f)| i as u32 == *f) {
             return Ok(());
         }
+        // An array over several rows is worked out anew where it is, so its
+        // values follow the rows they are made from.
+        let arrays = self.cells_in(sheet, data).filter(|(at, c)| {
+            let array = || self.array_at(sheet, **at);
+            c.formula.is_some() && array().is_some_and(|(_, a)| a.rows() > 1)
+        });
+        let arrays: Vec<_> = arrays.map(|(at, c)| (*at, c.clone())).collect();
+        let mut ops: Vec<SheetOp> = Vec::new();
+        for (at, c) in &arrays {
+            let cell = empty_cell(self.workbook(), sheet, *at, c.style);
+            ops.push(SheetOp::SetCell {
+                sheet,
+                at: *at,
+                cell,
+            });
+        }
         let mut formulas = Vec::new();
         for (to, from) in (data.top..).zip(&from) {
             let old = data.top + from;
@@ -211,19 +224,24 @@ impl Book {
             };
             for (p, c) in self.cells_in(sheet, line) {
                 let Some(f) = &c.formula else { continue };
+                if arrays.binary_search_by_key(p, |a| a.0).is_ok() {
+                    continue;
+                }
                 if let Some(text) = moved_formula(f, &s.name, old, to, &data) {
                     let at = CellRef { row: to, ..*p };
                     formulas.push(FormulaText { sheet, at, text });
                 }
             }
         }
-        let op = SheetOp::Reorder {
+        ops.push(SheetOp::Reorder {
             sheet,
             range: data.into(),
             from,
             formulas,
-        };
-        Ok(self.apply("Sort", &[op])?)
+        });
+        let back = arrays.into_iter();
+        ops.extend(back.map(|(at, c)| SheetOp::set_cell(sheet, at, c)));
+        Ok(self.apply("Sort", &ops)?)
     }
 }
 

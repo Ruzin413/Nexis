@@ -1,14 +1,15 @@
 //! The fill handle: copies cells onward, or continues the series they start.
 
+use std::borrow::Cow;
+
 use ed_formula::date::{serial_from_ymd, ymd_from_serial};
 use ed_model::sheet::{Cell, CellRef, CellValue};
-use ed_model::sheet_ops::SheetOp;
 
 use crate::book::{Book, BookError};
 use crate::clip::shift_formula;
 use crate::entry::round15;
 use crate::format::{Kind, kind};
-use crate::nav::{Rect, has_content};
+use crate::nav::Rect;
 
 /// Most cells one fill writes.
 const MAX_FILL: u64 = 2_000_000;
@@ -62,6 +63,76 @@ const LISTS: &[&[&str]] = &[
         "शनिवार",
     ],
     &[
+        "आइतबार",
+        "सोमबार",
+        "मंगलबार",
+        "बुधबार",
+        "बिहिबार",
+        "शुक्रबार",
+        "शनिबार",
+    ],
+    &["आइत", "सोम", "मङ्गल", "बुध", "बिही", "शुक्र", "शनि"],
+    &["आइत", "सोम", "मंगल", "बुध", "बिहि", "शुक्र", "शनि"],
+    &[
+        "Aaitabar",
+        "Sombar",
+        "Mangalbar",
+        "Budhabar",
+        "Bihibar",
+        "Shukrabar",
+        "Shanibar",
+    ],
+    &[
+        "बैशाख",
+        "जेठ",
+        "असार",
+        "साउन",
+        "भदौ",
+        "असोज",
+        "कार्तिक",
+        "मंसिर",
+        "पुस",
+        "माघ",
+        "फागुन",
+        "चैत",
+    ],
+    &[
+        "बैशाख",
+        "जेठ",
+        "असार",
+        "श्रावण",
+        "भदौ",
+        "असोज",
+        "कार्तिक",
+        "मङ्सिर",
+        "पुष",
+        "माघ",
+        "फाल्गुन",
+        "चैत्र",
+    ],
+    &[
+        "वैशाख",
+        "ज्येष्ठ",
+        "आषाढ",
+        "श्रावण",
+        "भाद्र",
+        "आश्विन",
+        "कार्तिक",
+        "मार्ग",
+        "पौष",
+        "माघ",
+        "फाल्गुन",
+        "चैत्र",
+    ],
+    &[
+        "Baishakh", "Jestha", "Ashadh", "Shrawan", "Bhadra", "Ashwin", "Kartik", "Mangsir",
+        "Poush", "Magh", "Falgun", "Chaitra",
+    ],
+    &[
+        "Baisakh", "Jeth", "Asar", "Saun", "Bhadau", "Asoj", "Kartik", "Mangsir", "Pus", "Magh",
+        "Phagun", "Chait",
+    ],
+    &[
         "वैशाख",
         "जेठ",
         "असार",
@@ -110,48 +181,123 @@ enum Series {
         start: f64,
         step: f64,
     },
-    /// Dates on the same day of the month.
+    /// Dates on the same day of the month, or on its last.
     Months {
         start: f64,
         step: i64,
+        last: bool,
     },
     List {
         list: &'static [&'static str],
         start: i64,
         step: i64,
     },
-    /// Text that ends in a number.
+    /// Text with a number in it.
     Counter {
         prefix: String,
+        suffix: String,
         width: usize,
         zero: char,
         start: i64,
         step: i64,
+        /// Counts from 1 to 4 and round again.
+        quarters: bool,
+        /// The ending of the number is spelled with it: 1st, 2nd.
+        ordinal: bool,
     },
 }
 
-/// The number a text ends in: what comes before it, its value, its digits
-/// and the digit zero of its script.
-fn trailing_number(text: &str) -> Option<(&str, i64, usize, char)> {
-    let zero_of = |c: char| match c {
+/// A text around the number that counts on in it.
+#[derive(Clone, Copy)]
+struct Counted<'a> {
+    prefix: &'a str,
+    suffix: &'a str,
+    value: i64,
+    digits: usize,
+    /// The digit zero of its script.
+    zero: char,
+    ordinal: bool,
+}
+
+impl Counted<'_> {
+    fn continues(&self, other: &Counted) -> bool {
+        self.prefix == other.prefix
+            && self.suffix == other.suffix
+            && self.zero == other.zero
+            && self.ordinal == other.ordinal
+    }
+
+    fn is_quarter(&self) -> bool {
+        let name = self.prefix.trim_end().to_lowercase();
+        self.suffix.is_empty()
+            && self.digits == 1
+            && (1..=4).contains(&self.value)
+            && ["q", "qtr", "quarter"].contains(&name.as_str())
+    }
+}
+
+fn zero_of(c: char) -> Option<char> {
+    match c {
         '0'..='9' => Some('0'),
         '\u{966}'..='\u{96F}' => Some('\u{966}'),
         _ => None,
+    }
+}
+
+/// The number a text ends in, or starts with when a space or the ending of
+/// an ordinal follows.
+fn counted(text: &str) -> Option<Counted<'_>> {
+    let at_end = text.chars().next_back().and_then(zero_of);
+    let zero = at_end.or_else(|| text.chars().next().and_then(zero_of))?;
+    let of_script = |c: &char| zero_of(*c) == Some(zero);
+    let digits = match at_end {
+        Some(_) => text.chars().rev().take_while(of_script).count(),
+        None => text.chars().take_while(of_script).count(),
     };
-    let zero = zero_of(text.chars().next_back()?)?;
-    let digits = text
-        .chars()
-        .rev()
-        .take_while(|c| zero_of(*c) == Some(zero))
-        .count();
     if digits > 15 {
         return None;
     }
-    let start = text.len() - digits * zero.len_utf8();
-    let value = text[start..]
+    let size = digits * zero.len_utf8();
+    let (prefix, number, suffix) = match at_end {
+        Some(_) => {
+            let (prefix, number) = text.split_at(text.len() - size);
+            (prefix, number, "")
+        }
+        None => {
+            let (number, suffix) = text.split_at(size);
+            ("", number, suffix)
+        }
+    };
+    let value = number
         .chars()
         .fold(0, |n, c| n * 10 + i64::from(c as u32 - zero as u32));
-    Some((&text[..start], value, digits, zero))
+    let spelled = suffix.split(' ').next().unwrap_or("");
+    let ordinal = !spelled.is_empty() && spelled.eq_ignore_ascii_case(ordinal_ending(value));
+    if !(suffix.is_empty() || suffix.starts_with(' ') || ordinal) {
+        return None;
+    }
+    Some(Counted {
+        prefix,
+        suffix: if ordinal {
+            &suffix[spelled.len()..]
+        } else {
+            suffix
+        },
+        value,
+        digits,
+        zero,
+        ordinal,
+    })
+}
+
+fn ordinal_ending(n: i64) -> &'static str {
+    match (n % 100, n % 10) {
+        (11..=13, _) => "th",
+        (_, 1) => "st",
+        (_, 2) => "nd",
+        (_, 3) => "rd",
+        _ => "th",
+    }
 }
 
 /// The common step of a list of whole numbers.
@@ -185,11 +331,16 @@ fn trend(values: &[f64]) -> (f64, f64) {
     (mean_y - step * mean_x, step)
 }
 
-fn months(values: &[f64], date1904: bool) -> Option<i64> {
+/// The step in months of dates on the same day or the last day of theirs;
+/// `true` for the last.
+fn months(values: &[f64], date1904: bool) -> Option<(i64, bool)> {
+    let mut last = true;
     let parts: Option<Vec<(i64, u32)>> = values
         .iter()
         .map(|v| {
-            let (y, m, d) = ymd_from_serial(v.floor() as i64, date1904)?;
+            let serial = v.floor() as i64;
+            let (y, m, d) = ymd_from_serial(serial, date1904)?;
+            last &= ymd_from_serial(serial + 1, date1904).is_some_and(|next| next.2 == 1);
             Some((y * 12 + i64::from(m), d))
         })
         .collect();
@@ -197,13 +348,21 @@ fn months(values: &[f64], date1904: bool) -> Option<i64> {
     let same_day = parts.windows(2).all(|w| w[0].1 == w[1].1);
     let counts: Vec<i64> = parts.iter().map(|p| p.0).collect();
     let step = even_step(&counts).filter(|s| *s != 0);
-    (same_day && values.len() > 1).then_some(step?)
+    ((same_day || last) && values.len() > 1).then_some((step?, last))
 }
 
-fn series(cells: &[Option<&Cell>], date: bool, date1904: bool, extend: bool) -> Series {
+/// `alone` when the cells are all that is filled from in their line.
+fn series(
+    cells: &[Option<Cow<'_, Cell>>],
+    shown: Kind,
+    date1904: bool,
+    extend: bool,
+    alone: bool,
+) -> Series {
+    let date = matches!(shown, Kind::Date { .. });
     let numbers: Option<Vec<f64>> = cells
         .iter()
-        .map(|c| match c.map(|c| &c.value) {
+        .map(|c| match c.as_ref().map(|c| &c.value) {
             Some(CellValue::Number(n)) => Some(*n),
             _ => None,
         })
@@ -211,15 +370,22 @@ fn series(cells: &[Option<&Cell>], date: bool, date1904: bool, extend: bool) -> 
     if let Some(v) = numbers {
         return match v.as_slice() {
             // One number repeats and one date goes on, unless asked for the
-            // other.
-            [one] if date == extend => Series::Linear {
+            // other. Among other cells a number goes on too.
+            [one] if (date || !alone) == extend => Series::Linear {
                 start: *one,
-                step: 1.0,
+                step: match shown {
+                    Kind::Date { date: false, .. } => 1.0 / 24.0,
+                    _ => 1.0,
+                },
             },
             [_] => Series::Copy,
             _ if !extend => Series::Copy,
             v => match months(v, date1904).filter(|_| date) {
-                Some(step) => Series::Months { start: v[0], step },
+                Some((step, last)) => Series::Months {
+                    start: v[0],
+                    step,
+                    last,
+                },
                 None => {
                     let (start, step) = trend(v);
                     Series::Linear { start, step }
@@ -229,7 +395,7 @@ fn series(cells: &[Option<&Cell>], date: bool, date1904: bool, extend: bool) -> 
     }
     let texts: Option<Vec<&str>> = cells
         .iter()
-        .map(|c| match c.map(|c| &c.value) {
+        .map(|c| match c.as_ref().map(|c| &c.value) {
             Some(CellValue::Text(t)) => Some(t.as_str()),
             _ => None,
         })
@@ -261,23 +427,26 @@ fn series(cells: &[Option<&Cell>], date: bool, date1904: bool, extend: bool) -> 
             };
         }
     }
-    let parts: Option<Vec<_>> = texts.iter().map(|t| trailing_number(t)).collect();
+    let parts: Option<Vec<_>> = texts.iter().map(|t| counted(t)).collect();
     if let Some(parts) = parts
-        && let Some((prefix, start, width, zero)) = parts.first().copied()
-        && parts.iter().all(|p| p.0 == prefix && p.3 == zero)
-        && let Some(step) = even_step(&parts.iter().map(|p| p.1).collect::<Vec<_>>())
+        && let Some(first) = parts.first()
+        && parts.iter().all(|p| first.continues(p))
+        && let Some(step) = even_step(&parts.iter().map(|p| p.value).collect::<Vec<_>>())
     {
         // Only a number that starts with zero keeps its length.
-        let padded = parts.iter().all(|p| p.2 == width) && {
-            let digits = &texts[0][prefix.len()..];
-            width > 1 && digits.starts_with(zero)
-        };
+        let width = first.digits;
+        let padded = parts.iter().all(|p| p.digits == width)
+            && width > 1
+            && texts[0][first.prefix.len()..].starts_with(first.zero);
         return Series::Counter {
-            prefix: prefix.to_owned(),
+            prefix: first.prefix.to_owned(),
+            suffix: first.suffix.to_owned(),
             width: if padded { width } else { 0 },
-            zero,
-            start,
+            zero: first.zero,
+            start: first.value,
             step,
+            quarters: parts.iter().all(Counted::is_quarter),
+            ordinal: first.ordinal,
         };
     }
     Series::Copy
@@ -298,12 +467,13 @@ impl Series {
         match self {
             Series::Copy => source.value.clone(),
             Series::Linear { start, step } => CellValue::Number(round15(start + step * at as f64)),
-            Series::Months { start, step } => {
+            Series::Months { start, step, last } => {
                 let Some((y, m, d)) = ymd_from_serial(start.floor() as i64, date1904) else {
                     return source.value.clone();
                 };
                 let month = y * 12 + i64::from(m) - 1 + step * at;
                 let (y, m) = (month.div_euclid(12), month.rem_euclid(12) as u32 + 1);
+                let d = if *last { 31 } else { d };
                 // The 31st becomes the last day of a shorter month.
                 let serial = (28..=d.max(28))
                     .rev()
@@ -323,19 +493,27 @@ impl Series {
             }
             Series::Counter {
                 prefix,
+                suffix,
                 width,
                 zero,
                 start,
                 step,
+                quarters,
+                ordinal,
             } => {
+                let n = start + step * at;
                 // Counting down past zero Excel goes up again.
-                let n = (start + step * at).unsigned_abs();
+                let n = match quarters {
+                    true => (n - 1).rem_euclid(4) + 1,
+                    false => n.abs(),
+                };
+                let ending = if *ordinal { ordinal_ending(n) } else { "" };
                 let digits = format!("{n:0width$}", width = *width);
                 let digits: String = digits
                     .bytes()
                     .filter_map(|b| char::from_u32(*zero as u32 + u32::from(b - b'0')))
                     .collect();
-                CellValue::Text(format!("{prefix}{digits}"))
+                CellValue::Text(format!("{prefix}{digits}{ending}{suffix}"))
             }
         }
     }
@@ -345,7 +523,7 @@ impl Series {
 /// dates, texts; formulas and other values each on their own.
 fn runs(book: &Book, sheet: usize, places: &[CellRef]) -> Vec<(usize, usize)> {
     let class = |at: &CellRef| {
-        let c = book.cell(sheet, *at)?;
+        let c = book.cell_shown(sheet, *at)?;
         if c.formula.is_some() {
             return None;
         }
@@ -427,8 +605,8 @@ impl Book {
         } else {
             to.left..=to.right
         };
-        let filtered = s.filter.as_ref().is_some_and(|f| !f.columns.is_empty());
-        let mut ops = Vec::new();
+        let filtered = crate::filter::active(s).next().is_some();
+        let mut cells = Vec::new();
         for line in lines {
             let places: Vec<CellRef> = (0..len as u32).map(|i| place(line, base + i)).collect();
             let parts: Vec<(usize, usize, Series)> = runs(self, sheet, &places)
@@ -437,13 +615,15 @@ impl Book {
                     let at = places[start];
                     let cells: Vec<_> = places[start..start + n]
                         .iter()
-                        .map(|p| self.cell(sheet, *p))
+                        .map(|p| self.cell_shown(sheet, *p))
                         .collect();
                     let code = &self.cell_style(sheet, at).number_format;
-                    let date = matches!(kind(code), Kind::Date { .. });
-                    let plain = cells.iter().all(|c| c.is_some_and(|c| c.formula.is_none()));
+                    let alone = n == places.len();
+                    let plain = cells.iter().flatten().all(|c| c.formula.is_none());
                     let series = match extend {
-                        Some(extend) if plain => series(&cells, date, date1904, extend),
+                        Some(extend) if plain => {
+                            series(&cells, kind(code), date1904, extend, alone)
+                        }
                         _ => Series::Copy,
                     };
                     (start, n, series)
@@ -465,7 +645,7 @@ impl Book {
                 let inside = offset.rem_euclid(len) as usize;
                 let round = offset.div_euclid(len);
                 let source = places[inside];
-                let cell = match self.cell(sheet, source) {
+                let cell = match self.cell_shown(sheet, source).as_deref() {
                     Some(c) => {
                         let (start, n, series) = &parts[part_of[inside]];
                         let nth = round * *n as i64 + (inside - start) as i64;
@@ -473,7 +653,11 @@ impl Book {
                         if let Some(f) = &c.formula {
                             let rows = i64::from(at.row) - i64::from(source.row);
                             let cols = i64::from(at.col) - i64::from(source.col);
-                            new.formula = Some(shift_formula(f, rows, cols));
+                            let to = |f: &str| shift_formula(f, rows, cols);
+                            new.formula = Some(match extend {
+                                Some(_) => to(&self.next_columns(sheet, source, f, cols)),
+                                None => to(f),
+                            });
                         } else {
                             new.value = series.value(nth, c, date1904);
                         }
@@ -488,20 +672,17 @@ impl Book {
                     }
                 };
                 if cell.is_some() || s.cells.contains_key(&at) {
-                    ops.push(SheetOp::SetCell { sheet, at, cell });
+                    cells.push((at, cell));
                 }
             }
         }
-        Ok(self.apply("Fill", &ops)?)
+        self.put("Fill", sheet, cells, Vec::new())
     }
 
     /// Where a double click on the fill handle fills `r` to: down as far as
     /// the column beside it, or the one at its right, has content.
     pub fn fill_down_to(&self, sheet: usize, r: Rect) -> Rect {
-        let filled = |row, col| {
-            self.cell(sheet, CellRef { row, col })
-                .is_some_and(has_content)
-        };
+        let filled = |row, col| self.has_value(sheet, CellRef { row, col });
         let beside = r.left.checked_sub(1).into_iter().chain([r.right + 1]);
         let end = beside
             .filter(|col| filled(r.bottom, *col))

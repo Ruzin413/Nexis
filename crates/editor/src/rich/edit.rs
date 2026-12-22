@@ -3,7 +3,7 @@
 //! still right after the ones before it.
 
 use ed_model::doc::{
-    Block, BlockId, CharFormat, Container, Fragment, LINE_BREAK, Paragraph, Pos, RichText,
+    Block, BlockId, CharFormat, Container, Fragment, LINE_BREAK, OBJECT, Paragraph, Pos, RichText,
     clean_text,
 };
 use ed_model::doc_ops::DocOp;
@@ -17,6 +17,8 @@ use super::{Motion, Selection};
 pub(crate) struct Plan {
     pub ops: Vec<DocOp>,
     pub after: Selection,
+    /// Done with the selection already in its place, which follows them.
+    pub then: Vec<DocOp>,
 }
 
 impl Plan {
@@ -24,6 +26,15 @@ impl Plan {
         Plan {
             ops,
             after: Selection { anchor: p, head: p },
+            then: Vec::new(),
+        }
+    }
+
+    pub fn new(ops: Vec<DocOp>, after: Selection) -> Self {
+        Plan {
+            ops,
+            after,
+            then: Vec::new(),
         }
     }
 }
@@ -38,14 +49,27 @@ impl<S: Shaper> Core<S> {
     /// removed; across a table's edge only the text of each paragraph goes.
     pub(crate) fn delete_range(&self, a: Pos, b: Pos) -> Vec<DocOp> {
         if a.block == b.block {
-            return if b.offset > a.offset {
-                vec![DocOp::DeleteText {
-                    at: a,
-                    len: b.offset - a.offset,
-                }]
-            } else {
-                Vec::new()
+            if b.offset <= a.offset {
+                return Vec::new();
+            }
+            if let Some(by) = self.revision() {
+                return self.doc.tracked_delete(a, b, &by).unwrap_or_default();
+            }
+            return self.delete_text(a.block, a.offset..b.offset);
+        }
+        if let Some(by) = self.revision() {
+            let Some(cells) = self.chosen_paras(a.block, b.block) else {
+                return self.doc.tracked_delete(a, b, &by).unwrap_or_default();
             };
+            let paras = cells.into_iter().flatten();
+            let ops = paras.filter_map(|id| {
+                let end = Pos::new(id, self.para_len(id));
+                self.doc.tracked_delete(Pos::new(id, 0), end, &by).ok()
+            });
+            return ops.flatten().collect();
+        }
+        if let Some(ops) = self.clear_cells(a.block, b.block) {
+            return ops;
         }
         let mut ops = Vec::new();
         let parent = self.doc.parent(a.block);
@@ -58,25 +82,16 @@ impl<S: Shaper> Core<S> {
             if let (Some(ia), Some(ib)) = (ia, ib)
                 && ia < ib
             {
-                if b.offset > 0 {
-                    ops.push(DocOp::DeleteText {
-                        at: Pos::new(b.block, 0),
-                        len: b.offset,
-                    });
-                }
+                ops.extend(self.delete_text(b.block, 0..b.offset));
                 if ib > ia + 1 {
+                    ops.extend(self.stories_of(&children[ia + 1..ib]));
                     ops.push(DocOp::DeleteBlocks {
                         first: children[ia + 1],
                         count: ib - ia - 1,
                     });
                 }
                 let len = self.para_len(a.block);
-                if a.offset < len {
-                    ops.push(DocOp::DeleteText {
-                        at: a,
-                        len: len - a.offset,
-                    });
-                }
+                ops.extend(self.delete_text(a.block, a.offset..len));
                 ops.push(DocOp::Join { first: a.block });
                 return ops;
             }
@@ -86,12 +101,7 @@ impl<S: Shaper> Core<S> {
             let len = self.para_len(*id);
             let s = if k == 0 { a.offset } else { 0 };
             let e = if k + 1 == paras.len() { b.offset } else { len };
-            if e > s {
-                ops.push(DocOp::DeleteText {
-                    at: Pos::new(*id, s),
-                    len: e - s,
-                });
-            }
+            ops.extend(self.delete_text(*id, s..e));
         }
         ops
     }
@@ -117,7 +127,8 @@ impl<S: Shaper> Core<S> {
                 .next_back()
                 .map_or(0, |(i, _)| i)
         };
-        let mut f = text.format_at(before).cloned().unwrap_or_default();
+        let f = text.format_at(before).map(CharFormat::untracked);
+        let mut f = f.unwrap_or_default();
         // A link does not grow at its end.
         if f.link.is_some() {
             let after = text.format_at(p.offset).filter(|_| p.offset < text.len());
@@ -138,6 +149,7 @@ impl<S: Shaper> Core<S> {
         format: &CharFormat,
     ) -> (Vec<DocOp>, Pos) {
         let text = clean_text(text);
+        let format = &self.fresh(format);
         let mut ops = Vec::new();
         let mut cur = p;
         let pieces: Vec<&str> = text.split(LINE_BREAK).collect();
@@ -147,13 +159,16 @@ impl<S: Shaper> Core<S> {
         {
             // Whole paragraphs go in at once: one operation, however many.
             let para = self.doc.paragraph(p.block);
-            let para_format = para.map(|x| x.format.clone()).unwrap_or_default();
+            let mut para_format = para.map(|x| x.format.clone()).unwrap_or_default();
+            if format.inserted.is_some() {
+                let mark = CharFormat {
+                    inserted: format.inserted.clone(),
+                    ..CharFormat::default()
+                };
+                para_format.mark = Some(std::sync::Arc::new(mark));
+            }
             let last_id = self.doc.new_block_id();
-            ops.push(DocOp::Split {
-                at: p,
-                new_id: last_id,
-                format: None,
-            });
+            ops.extend(self.split_ops(p, last_id, None));
             let blocks: Vec<(BlockId, Block)> = middle
                 .iter()
                 .map(|piece| {
@@ -182,11 +197,7 @@ impl<S: Shaper> Core<S> {
         for (k, piece) in pieces.into_iter().enumerate() {
             if k > 0 {
                 let new_id = self.doc.new_block_id();
-                ops.push(DocOp::Split {
-                    at: cur,
-                    new_id,
-                    format: None,
-                });
+                ops.extend(self.split_ops(cur, new_id, None));
                 cur = Pos::new(new_id, 0);
             }
             if !piece.is_empty() {
@@ -211,16 +222,25 @@ impl<S: Shaper> Core<S> {
     /// Replace `a..b` with `text`.
     pub(crate) fn plan_replace(&mut self, a: Pos, b: Pos, text: &str) -> Plan {
         let format = self.typing_format(a);
-        let mut ops = self.delete_range(a, b);
-        let (more, end) = self.insert_ops(a, text, &format);
-        ops.extend(more);
-        Plan::at(ops, end)
+        self.insertion(a, b, |c, at| c.insert_ops(at, text, &format))
+    }
+
+    /// Replace `a..b` in one paragraph with formatted text without breaks.
+    pub(crate) fn plan_put(&mut self, a: Pos, b: Pos, text: RichText) -> Plan {
+        let mut text = text;
+        for s in &mut text.spans {
+            s.format = self.fresh(&s.format);
+        }
+        self.insertion(a, b, |_, at| {
+            let end = Pos::new(at.block, at.offset + text.len());
+            (vec![DocOp::InsertText { at, text }], end)
+        })
     }
 
     pub(crate) fn plan_backspace(&mut self) -> Plan {
         let (a, b) = self.ordered();
         if a != b {
-            return Plan::at(self.delete_range(a, b), a);
+            return self.deletion(a, b, a);
         }
         let p = self.sel.head;
         if p.offset > 0 {
@@ -229,24 +249,22 @@ impl<S: Shaper> Core<S> {
                 Some(l) => l.prev_stop(p.offset),
                 None => 0,
             };
+            // Where comments are is not what is taken back.
             let cluster = &text[prev..p.offset];
+            let bare = cluster.trim_end_matches(OBJECT);
+            let cluster = if bare.is_empty() { cluster } else { bare };
+            let end = Pos::new(p.block, prev + cluster.len());
             // In Devanagari, Backspace takes back the last sign typed.
             let from = match cluster.chars().next_back() {
                 Some(last)
                     if cluster.chars().nth(1).is_some() && cluster.chars().any(is_devanagari) =>
                 {
-                    p.offset - last.len_utf8()
+                    end.offset - last.len_utf8()
                 }
                 _ => prev,
             };
             let at = Pos::new(p.block, from);
-            return Plan::at(
-                vec![DocOp::DeleteText {
-                    at,
-                    len: p.offset - from,
-                }],
-                at,
-            );
+            return self.deletion(at, end, at);
         }
         let Some((parent, index)) = self.sibling_index(p.block) else {
             return Plan::at(Vec::new(), p);
@@ -257,7 +275,10 @@ impl<S: Shaper> Core<S> {
         let prev = self.doc.children(parent).expect("has a parent")[index - 1];
         match self.doc.block(prev) {
             Some(Block::Paragraph(pp)) => {
-                if pp.text.is_empty() {
+                if self.reviewer.tracking {
+                    let end = Pos::new(prev, pp.text.len());
+                    self.deletion(end, p, end)
+                } else if pp.text.is_empty() {
                     Plan::at(
                         vec![DocOp::DeleteBlocks {
                             first: prev,
@@ -288,7 +309,7 @@ impl<S: Shaper> Core<S> {
     pub(crate) fn plan_delete(&mut self) -> Plan {
         let (a, b) = self.ordered();
         if a != b {
-            return Plan::at(self.delete_range(a, b), a);
+            return self.deletion(a, b, a);
         }
         let p = self.sel.head;
         let len = self.para_len(p.block);
@@ -297,13 +318,8 @@ impl<S: Shaper> Core<S> {
                 Some(l) => l.next_stop(p.offset),
                 None => len,
             };
-            return Plan::at(
-                vec![DocOp::DeleteText {
-                    at: p,
-                    len: next.max(p.offset) - p.offset,
-                }],
-                p,
-            );
+            let end = Pos::new(p.block, next.max(p.offset));
+            return self.deletion(p, end, end);
         }
         let Some((parent, index)) = self.sibling_index(p.block) else {
             return Plan::at(Vec::new(), p);
@@ -313,7 +329,10 @@ impl<S: Shaper> Core<S> {
         };
         match self.doc.block(next) {
             Some(Block::Paragraph(_)) => {
-                if len == 0 {
+                if self.reviewer.tracking {
+                    let end = Pos::new(next, 0);
+                    self.deletion(p, end, end)
+                } else if len == 0 {
                     Plan::at(
                         vec![DocOp::DeleteBlocks {
                             first: p.block,
@@ -503,28 +522,64 @@ impl<S: Shaper> Core<S> {
         }
     }
 
+    /// The paragraph a line below or above the last or first line of `id`:
+    /// in a table the one in the cell there, not in the next cell.
+    fn para_beside(&mut self, id: BlockId, down: bool, x: f32) -> Option<BlockId> {
+        let step = |c: &Self, id| {
+            if down {
+                c.next_para(id)
+            } else {
+                c.prev_para(id)
+            }
+        };
+        let i = self.item_of(id)?;
+        let x = x - self.sheet(i).left;
+        let next = step(self, id);
+        if let Some(n) = next
+            && self.doc.parent(n) == self.doc.parent(id)
+            && self.table_of(id).is_some()
+        {
+            return Some(n);
+        }
+        if self.items[i].id != id {
+            if let Some(n) = self.beside_cell(id, down, x) {
+                return Some(n);
+            }
+            let ids = self.table_paras(self.items[i].id);
+            let end = if down { ids.last() } else { ids.first() };
+            let end = *end?;
+            return step(self, end);
+        }
+        let n = next?;
+        let j = self.item_of(n)?;
+        if self.items[j].id == n {
+            return Some(n);
+        }
+        self.ensure_item(j);
+        self.enter_table(j, down, x).or(Some(n))
+    }
+
     /// New head, its affinity, and the x to keep (absolute).
     fn vertical(&mut self, down: bool) -> (Pos, bool, f32) {
         let head = self.sel.head;
         let up = self.upstream;
-        let (cx, _, _) = self.caret(head, up);
+        let (cx, _, _) = self.flow_caret(head, up);
         let goal = self.goal_x.unwrap_or(cx);
         let Some(l) = self.layout(head.block) else {
             return (head, false, goal);
         };
         let k = l.line_index(head.offset, up);
-        let lines = l.lines.len();
         let (target, line) = if down {
-            if k + 1 < lines {
-                (head.block, k + 1)
-            } else if let Some(n) = self.next_para(head.block) {
+            if let Some(k) = l.row_below(k) {
+                (head.block, k)
+            } else if let Some(n) = self.para_beside(head.block, true, goal) {
                 (n, 0)
             } else {
                 return (Pos::new(head.block, self.para_len(head.block)), false, goal);
             }
-        } else if k > 0 {
-            (head.block, k - 1)
-        } else if let Some(pb) = self.prev_para(head.block) {
+        } else if let Some(k) = l.row_above(k) {
+            (head.block, k)
+        } else if let Some(pb) = self.para_beside(head.block, false, goal) {
             let n = self.layout(pb).map_or(1, |l| l.lines.len());
             (pb, n - 1)
         } else {
@@ -534,6 +589,7 @@ impl<S: Shaper> Core<S> {
         let text = self.para_text(target).to_string();
         match self.layout(target) {
             Some(l) => {
+                let line = l.nearest_in_row(line, goal - ox);
                 let (off, up) = l.hit(&text, line, goal - ox);
                 (Pos::new(target, off), up, goal)
             }

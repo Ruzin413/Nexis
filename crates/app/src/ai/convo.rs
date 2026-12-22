@@ -1,17 +1,22 @@
 //! One conversation in the chat panel: what it shows, the request running,
 //! and the suggestions it made. Works without a window.
 
-use ed_ai_client::{Error, Message, Provider, Role, Usage};
+use std::time::{Duration, Instant};
+
+use ed_ai_client::{Error, Message, Provider, Retrying, Role, Usage};
 use ed_ai_tools::{
-    Request, Selection, Session, SlidesRequest, WordRequest, WordSelection, request_text,
+    PdfRequest, Request, Selection, Session, SlidesRequest, WordRequest, WordSelection,
+    request_text,
 };
 use ed_grid::Book;
 use ed_model::doc::Doc;
 use ed_model::slides::{Presentation, ShapeId, SlideId};
 use ed_ui::Kind;
 use ed_ui::chat::{ChatState, Entry};
+use gpui::SharedString;
 
 use super::pages::PageReview;
+use super::pdf::PdfPages;
 use super::review::Review;
 use super::runner::{Done, Job, RunEvent, Suggested};
 use super::settings::{dollars, explain};
@@ -26,26 +31,48 @@ fn session_for(kind: Kind, messages: Vec<Message>) -> Session {
         Kind::Excel => Session::resume("", messages),
         Kind::Word => Session::for_word("", messages),
         Kind::Presentation => Session::for_slides("", messages),
+        Kind::Pdf => Session::for_pdf("", messages),
     }
 }
 
+/// Texts are shared with the panel, so showing a long chat again copies
+/// none of them; only what still grows is copied.
 enum Item {
-    User(String),
-    Assistant(String),
-    Note(String),
-    Error(String),
+    User(SharedString),
+    Assistant(SharedString),
+    /// The answer that arrives.
+    Arriving(String),
+    /// The model's thinking that arrives.
+    Thinking(String),
+    Thought {
+        text: SharedString,
+        secs: u64,
+    },
+    Note(SharedString),
+    Error(SharedString),
     /// The model refused tools: it cannot edit files.
-    Refused(String),
+    Refused(SharedString),
+    /// Services that keep what is sent are not allowed, and it needs one.
+    NeedsSharing(SharedString),
+    CutOff(SharedString),
     Card(u64),
 }
+
+/// What the user says to go on with an answer that was cut off.
+pub const CONTINUE: &str = "Continue where you stopped.";
 
 struct Running {
     text: String,
     /// Index of the user's item for this request.
     from: usize,
     activity: Option<String>,
-    /// The answer item that streamed text goes into.
-    open_text: Option<usize>,
+    /// The answer or thinking that arrives, if the last piece was one.
+    open: Option<usize>,
+    /// Since when the model has said nothing else.
+    since: Instant,
+    began: Instant,
+    /// Turned away for the moment, and when it is sent again.
+    retry: Option<(Retrying, Instant)>,
     /// The session's messages before the request, to go back to if it fails.
     before: Vec<Message>,
     batch: usize,
@@ -104,16 +131,19 @@ impl Conversation {
             && *before != now
             && !self.items.is_empty()
         {
-            self.items.push(Item::Note(format!(
-                "Switched to {label}. The conversation so far goes there with the next message."
-            )));
+            self.items.push(Item::Note(
+                format!(
+                    "Switched to {label}. The conversation so far goes there with the next message."
+                )
+                .into(),
+            ));
         }
         self.used = Some(now);
     }
 
     /// Adds a quiet line, such as which service a reopened chat used.
     pub fn note(&mut self, text: impl Into<String>) {
-        self.items.push(Item::Note(text.into()));
+        self.items.push(Item::Note(text.into().into()));
     }
 
     /// Which page a saved conversation belongs to, from its system prompt.
@@ -138,18 +168,17 @@ impl Conversation {
         for m in &messages {
             let text = m.content.as_deref().unwrap_or("");
             match m.role {
-                Role::User => items.push(Item::User(request_text(text).to_owned())),
+                Role::User => items.push(Item::User(request_text(text).to_owned().into())),
                 Role::Assistant if !text.trim().is_empty() => {
-                    items.push(Item::Assistant(text.to_owned()))
+                    items.push(Item::Assistant(text.to_owned().into()))
                 }
                 _ => {}
             }
         }
         if cost > 0.0 {
-            items.push(Item::Note(format!(
-                "Cost of this chat so far: {}",
-                dollars(cost)
-            )));
+            items.push(Item::Note(
+                format!("Cost of this chat so far: {}", dollars(cost)).into(),
+            ));
         }
         Self {
             kind,
@@ -193,7 +222,10 @@ impl Conversation {
             text: text.to_owned(),
             from,
             activity: None,
-            open_text: None,
+            open: None,
+            since: Instant::now(),
+            began: Instant::now(),
+            retry: None,
             before: session.messages().to_vec(),
             batch,
             usage: Usage::default(),
@@ -276,6 +308,22 @@ impl Conversation {
         })
     }
 
+    /// Starts a request about the PDF file shown.
+    pub fn begin_pdf(
+        &mut self,
+        retry: bool,
+        pages: PdfPages,
+        request: PdfRequest,
+    ) -> Result<Job, String> {
+        let session = self.take_session(Kind::Pdf, "")?;
+        self.start(&request.text, retry, &session, 0);
+        Ok(Job::Pdf {
+            session,
+            pages,
+            request,
+        })
+    }
+
     /// Adds the user's message, or for a retry clears what the failed
     /// attempt left after it. Returns the message's index.
     fn start_items(&mut self, text: &str, retry: bool) -> usize {
@@ -285,7 +333,7 @@ impl Conversation {
                 from
             }
             _ => {
-                self.items.push(Item::User(text.to_owned()));
+                self.items.push(Item::User(text.to_owned().into()));
                 self.items.len() - 1
             }
         }
@@ -300,49 +348,115 @@ impl Conversation {
 
     /// An event from the running request, other than `Done`.
     pub fn on_event(&mut self, event: RunEvent) {
+        if self.running.is_none() {
+            return;
+        }
+        let open = match (&event, self.open_item()) {
+            (RunEvent::Text(_), Some(Item::Arriving(t)))
+            | (RunEvent::Thinking(_), Some(Item::Thinking(t))) => Some(t),
+            _ => None,
+        };
+        if let (Some(open), RunEvent::Text(more) | RunEvent::Thinking(more)) = (open, &event) {
+            open.push_str(more);
+            return;
+        }
+        // Usage comes at the end of a round, and says nothing new.
+        if let RunEvent::Usage(u) = &event {
+            if let Some(r) = &mut self.running {
+                r.usage.add(u);
+            }
+            return;
+        }
+        self.close_open(matches!(event, RunEvent::Retrying(_)));
         let Some(r) = &mut self.running else {
             return;
         };
+        r.retry = None;
         match event {
-            RunEvent::Text(text) => match r.open_text {
-                Some(i) => {
-                    if let Some(Item::Assistant(t)) = self.items.get_mut(i) {
-                        t.push_str(&text);
-                    }
-                }
-                None => {
-                    self.items.push(Item::Assistant(text));
-                    r.open_text = Some(self.items.len() - 1);
-                }
-            },
-            RunEvent::Tool(what) => {
-                r.activity = Some(what);
-                r.open_text = None;
+            RunEvent::Text(text) => {
+                r.open = Some(self.items.len());
+                self.items.push(Item::Arriving(text));
             }
+            RunEvent::Thinking(text) => {
+                if !text.trim().is_empty() {
+                    r.activity = None;
+                    r.open = Some(self.items.len());
+                    self.items.push(Item::Thinking(text));
+                }
+                return;
+            }
+            RunEvent::Tool(what) => r.activity = Some(what),
             RunEvent::Proposed(p) => {
                 let card = match self.kind {
                     Kind::Excel => self.review.add(r.batch, p.id, &p.label),
                     Kind::Word => self.word_review.add(r.batch, p.id, &p.label),
                     Kind::Presentation => self.slides_review.add(r.batch, p.id, &p.label),
+                    Kind::Pdf => return,
                 };
                 self.items.push(Item::Card(card));
-                r.open_text = None;
             }
-            RunEvent::Usage(u) => r.usage.add(&u),
-            RunEvent::Done(_) => {}
+            RunEvent::Retrying(retry) => r.retry = Some((retry, Instant::now() + retry.wait)),
+            RunEvent::LowCredit => self.items.push(Item::Note(
+                "Little credit is left, so the answers to this request are kept short.".into(),
+            )),
+            RunEvent::Usage(_) | RunEvent::Done(_) => {}
         }
+        r.since = Instant::now();
+    }
+
+    /// The answer or thinking that arrives.
+    fn open_item(&mut self) -> Option<&mut Item> {
+        let at = self.running.as_ref()?.open?;
+        self.items.get_mut(at)
+    }
+
+    /// Something else follows the answer or thinking that arrived. `drop`
+    /// takes thinking away: the request is sent again.
+    fn close_open(&mut self, drop: bool) {
+        let Some(r) = &mut self.running else {
+            return;
+        };
+        let Some(at) = r.open.take() else {
+            return;
+        };
+        let secs = r.since.elapsed().as_secs();
+        let Some(item) = self.items.get_mut(at) else {
+            return;
+        };
+        match item {
+            Item::Thinking(_) if drop => {
+                self.items.remove(at);
+            }
+            Item::Thinking(text) => {
+                let text = std::mem::take(text).into();
+                *item = Item::Thought { text, secs };
+            }
+            Item::Arriving(text) => *item = Item::Assistant(std::mem::take(text).into()),
+            _ => {}
+        }
+    }
+
+    /// What the panel counts for the running request: seconds of silence or
+    /// thinking, or seconds until it is sent again. When it changes, the
+    /// panel shows another number.
+    pub fn clock(&self) -> Option<u64> {
+        let r = self.running.as_ref()?;
+        Some(match &r.retry {
+            Some((_, at)) => seconds_until(*at),
+            None => r.since.elapsed().as_secs(),
+        })
     }
 
     /// The request ended. Returns what to save when it succeeded.
     /// `service` is where it went, to name it in errors. Suggestions about
     /// a document or slides must then be checked against it as it is now.
     pub fn finish(&mut self, done: Done, book: &Book, service: &Provider) -> Option<Saved> {
+        self.close_open(false);
         let running = self.running.take()?;
         let first_save = self.chat_id.is_none();
-        let streamed = running.open_text.is_some()
-            || self.items[running.from..]
-                .iter()
-                .any(|i| matches!(i, Item::Assistant(_)));
+        let streamed = self.items[running.from..]
+            .iter()
+            .any(|i| matches!(i, Item::Assistant(_)));
         let Done {
             session,
             suggestions,
@@ -353,6 +467,7 @@ impl Conversation {
             Suggested::Sheet(list) => self.review.fill(batch, list, book),
             Suggested::Word(list) => self.word_review.fill(batch, list),
             Suggested::Slides(list) => self.slides_review.fill(batch, list),
+            Suggested::Nothing => Vec::new(),
         };
         self.items.extend(cards.into_iter().map(Item::Card));
         let saved = match &result {
@@ -360,7 +475,12 @@ impl Conversation {
                 let start = if first_save { 0 } else { running.before.len() };
                 let messages = session.messages()[start.min(session.messages().len())..].to_vec();
                 self.session = Some(session);
-                Some((summary.text.clone(), summary.usage, messages))
+                Some((
+                    summary.text.clone(),
+                    summary.usage,
+                    messages,
+                    summary.cut_off,
+                ))
             }
             Err(_) => {
                 self.session = Some(session_for(self.kind, running.before.clone()));
@@ -369,11 +489,21 @@ impl Conversation {
         };
         match result {
             Ok(_) => {
-                let (answer, usage, messages) = saved?;
-                if !streamed && !answer.trim().is_empty() {
-                    self.items.push(Item::Assistant(answer));
+                let (answer, usage, messages, cut_off) = saved?;
+                let empty = answer.trim().is_empty();
+                if !streamed && !empty {
+                    self.items.push(Item::Assistant(answer.into()));
                 }
-                self.items.push(Item::Note(cost_line(&usage)));
+                self.items.push(Item::Note(
+                    took_line(&usage, running.began.elapsed()).into(),
+                ));
+                if cut_off {
+                    self.items.push(Item::CutOff(if empty {
+                        "The model reached the longest answer it may give before it wrote any of it.".into()
+                    } else {
+                        "The answer stops here because it reached the longest one the model may give.".into()
+                    }));
+                }
                 Some(Saved {
                     title: title(&running.text),
                     messages,
@@ -387,19 +517,26 @@ impl Conversation {
                 if running.usage.total_tokens > 0 {
                     note = format!("{note} {}", cost_line(&running.usage));
                 }
-                self.items.push(Item::Note(note));
+                self.items.push(Item::Note(note.into()));
                 None
             }
             Err(Error::ToolsRefused { .. }) => {
-                self.items.push(Item::Refused(format!(
+                let why = format!(
                     "This model cannot edit files: {} refused a request that offered it tools. Choose another model.",
                     service.name
-                )));
+                );
+                self.items.push(Item::Refused(why.into()));
+                self.retry = Some((running.text, running.from));
+                None
+            }
+            Err(e @ Error::DataPolicy) => {
+                self.items
+                    .push(Item::NeedsSharing(explain(&e, service).into()));
                 self.retry = Some((running.text, running.from));
                 None
             }
             Err(e) => {
-                self.items.push(Item::Error(explain(&e, service)));
+                self.items.push(Item::Error(explain(&e, service).into()));
                 self.retry = Some((running.text, running.from));
                 None
             }
@@ -408,17 +545,18 @@ impl Conversation {
 
     /// The request's thread ended without a result.
     pub fn abandon(&mut self, message: &str) {
+        self.close_open(false);
         let Some(r) = self.running.take() else {
             return;
         };
         self.session = Some(session_for(self.kind, r.before));
-        self.items.push(Item::Error(message.to_owned()));
+        self.items.push(Item::Error(message.to_owned().into()));
         self.retry = Some((r.text, r.from));
     }
 
     /// Adds a line of plain words, such as why accepting failed.
     pub fn note_error(&mut self, text: impl Into<String>) {
-        self.items.push(Item::Error(text.into()));
+        self.items.push(Item::Error(text.into().into()));
     }
 
     /// Cards that can be accepted now.
@@ -427,6 +565,7 @@ impl Conversation {
             Kind::Excel => self.review.acceptable(),
             Kind::Word => self.word_review.acceptable(),
             Kind::Presentation => self.slides_review.acceptable(),
+            Kind::Pdf => 0,
         }
     }
 
@@ -437,6 +576,7 @@ impl Conversation {
             Kind::Excel => (self.review.card(id), None),
             Kind::Word => (self.word_review.card(id), self.word_review.preview(id)),
             Kind::Presentation => (self.slides_review.card(id), self.slides_review.preview(id)),
+            Kind::Pdf => (None, None),
         };
         card.map(Entry::Card)
             .into_iter()
@@ -451,11 +591,24 @@ impl Conversation {
             .iter()
             .flat_map(|item| {
                 let entry = match item {
-                    Item::User(t) => Entry::User(t.clone().into()),
-                    Item::Assistant(t) => Entry::Assistant(t.clone().into()),
-                    Item::Note(t) => Entry::Note(t.clone().into()),
-                    Item::Error(t) => Entry::Error(t.clone().into()),
-                    Item::Refused(t) => Entry::Refused(t.clone().into()),
+                    Item::User(t) => Entry::User(t.clone()),
+                    Item::Assistant(t) => Entry::Assistant(t.clone()),
+                    Item::Arriving(t) => Entry::Assistant(t.clone().into()),
+                    Item::Thinking(t) => Entry::Thinking {
+                        text: t.clone().into(),
+                        secs: self.clock().unwrap_or(0),
+                        now: true,
+                    },
+                    Item::Thought { text, secs } => Entry::Thinking {
+                        text: text.clone(),
+                        secs: *secs,
+                        now: false,
+                    },
+                    Item::Note(t) => Entry::Note(t.clone()),
+                    Item::Error(t) => Entry::Error(t.clone()),
+                    Item::Refused(t) => Entry::Refused(t.clone()),
+                    Item::NeedsSharing(t) => Entry::NeedsSharing(t.clone()),
+                    Item::CutOff(t) => Entry::CutOff(t.clone()),
                     Item::Card(id) => return self.card_entries(*id),
                 };
                 vec![entry]
@@ -467,8 +620,17 @@ impl Conversation {
             activity: self.running.as_ref().and_then(|r| {
                 if r.stopping {
                     Some("Stopping".into())
+                } else if let Some((retry, at)) = &r.retry {
+                    Some(retry_line(retry, seconds_until(*at)).into())
+                } else if r.open.is_some() {
+                    None
                 } else {
-                    r.activity.clone().map(Into::into)
+                    // Until the first words.
+                    let what = r.activity.as_deref().unwrap_or("Thinking");
+                    Some(match r.since.elapsed().as_secs() {
+                        0..3 => what.to_owned().into(),
+                        secs => format!("{what} \u{b7} {secs} s").into(),
+                    })
                 }
             }),
             can_retry: self.retry.is_some(),
@@ -478,6 +640,34 @@ impl Conversation {
             offer: None,
         }
     }
+}
+
+/// Whole seconds until then, counting the last one to its end.
+fn seconds_until(at: Instant) -> u64 {
+    let left = at.saturating_duration_since(Instant::now());
+    left.as_millis().div_ceil(1000) as u64
+}
+
+fn retry_line(retry: &Retrying, secs: u64) -> String {
+    let why = match retry.status {
+        429 => "Too many requests for the moment",
+        _ => "The model is not available for the moment",
+    };
+    let turn = format!("({} of {})", retry.attempt, retry.of);
+    match secs {
+        0 => format!("{why}. Trying again {turn}"),
+        _ => format!("{why}. Trying again in {secs} s {turn}"),
+    }
+}
+
+/// The cost line with the time the answer took.
+fn took_line(usage: &Usage, took: Duration) -> String {
+    let secs = took.as_secs_f64().round() as u64;
+    let time = match secs {
+        0..60 => format!("{} s", secs.max(1)),
+        _ => format!("{} min {} s", secs / 60, secs % 60),
+    };
+    format!("{} \u{b7} {time}", cost_line(usage))
 }
 
 /// "Cost: $0.0042 · 1,234 tokens", or "1,234 tokens" from a service that

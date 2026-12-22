@@ -79,37 +79,64 @@ fn no_sheet(workbook: &Workbook, name: &str) -> String {
 }
 
 fn unquote(name: &str) -> String {
-    match name
-        .strip_prefix('\'')
-        .and_then(|rest| rest.strip_suffix('\''))
-    {
-        Some(inner) => inner.replace("''", "'"),
-        None => name.to_owned(),
+    if let Some(inner) = between(name, '\'') {
+        return inner.replace("''", "'");
     }
+    between(name, '"').unwrap_or(name).to_owned()
+}
+
+/// What stands between two of `mark` around all of `text`.
+fn between(text: &str, mark: char) -> Option<&str> {
+    text.strip_prefix(mark)?.strip_suffix(mark)
+}
+
+/// Splits `text` at the first ':' outside a quoted sheet name.
+fn split_ends(text: &str) -> (&str, Option<&str>) {
+    let mut quote = None;
+    for (i, c) in text.char_indices() {
+        match (c, quote) {
+            ('\'' | '"', None) => quote = Some(c),
+            (_, Some(q)) if c == q => quote = None,
+            (':', None) => return (&text[..i], Some(&text[i + 1..])),
+            _ => {}
+        }
+    }
+    (text, None)
 }
 
 /// Parses a range or single cell. Addresses without a sheet name refer to
 /// sheet `default`.
 pub fn parse_range(text: &str, workbook: &Workbook, default: usize) -> Result<Range, String> {
-    let text = text.trim();
-    let (sheet, address) = match text.rsplit_once('!') {
+    // As models write them: in quotes, or like a formula.
+    let sent = text.trim().trim_matches('`').trim();
+    let sent = sent.strip_prefix('=').unwrap_or(sent).trim();
+    let whole = ['"', '\''].iter().find_map(|q| between(sent, *q));
+    let text = whole
+        .filter(|inner| !inner.contains(['"', '\'']))
+        .unwrap_or(sent);
+    let apart = |text| match str::rsplit_once(text, '!') {
         Some((sheet, address)) => (Some(sheet), address),
         None => (None, text),
     };
+    let (start, end) = split_ends(text);
+    let (sheet, start) = apart(start);
     let sheet = sheet_arg(workbook, sheet, default)?;
+    // Sheet1!A1:Sheet1!B4
+    let end = match end.map(apart) {
+        Some((Some(other), _)) if sheet_arg(workbook, Some(other), default)? != sheet => {
+            return Err(format!(
+                "'{text}' names two sheets. A range is on one sheet: Sheet1!A1:B4."
+            ));
+        }
+        other => other.map(|(_, address)| address),
+    };
     let bad = || {
         format!(
             "'{text}' is not a valid address. Use A1 style, such as B2, A1:C10, C:D or 3:5, optionally with a sheet name: Sheet1!A1:B4 or 'My Sheet'!B2."
         )
     };
-    let address = address.trim().replace('$', "");
-    let mut parts = address.split(':');
-    let first = parts.next().ok_or_else(bad)?;
-    let second = parts.next();
-    if parts.next().is_some() {
-        return Err(bad());
-    }
-    let (first, last) = match (part(first), second.map(part)) {
+    let part = |text: &str| part(&text.replace('$', ""));
+    let (first, last) = match (part(start), end.map(part)) {
         (Some(Part::Cell(a)), None) => (a, a),
         (Some(Part::Cell(a)), Some(Some(Part::Cell(b)))) => (a, b),
         (Some(Part::Col(a)), Some(Some(Part::Col(b)))) => (
@@ -138,6 +165,27 @@ pub fn parse_range(text: &str, workbook: &Workbook, default: usize) -> Result<Ra
             row: first.row.max(last.row),
             col: first.col.max(last.col),
         },
+    })
+}
+
+/// [`parse_range`] for reading, where the name of a sheet alone stands for
+/// all of it.
+pub(crate) fn parse_place(
+    text: &str,
+    workbook: &Workbook,
+    default: usize,
+) -> Result<Range, String> {
+    parse_range(text, workbook, default).or_else(|error| {
+        let name = unquote(text.trim().trim_end_matches('!'));
+        let sheet = find_sheet(workbook, &name).ok_or(error)?;
+        Ok(Range {
+            sheet,
+            first: CellRef { row: 0, col: 0 },
+            last: CellRef {
+                row: MAX_ROWS - 1,
+                col: MAX_COLS - 1,
+            },
+        })
     })
 }
 

@@ -13,6 +13,7 @@ ed-ai-client.workspace = true
 ed-ai-tools.workspace = true
 ed-store.workspace = true
 ed-render.workspace = true
+ed-shapes.workspace = true
 ed-text.workspace = true
 ed-editor.workspace = true
 ed-grid.workspace = true
@@ -22,12 +23,14 @@ ed-xlsx.workspace = true
 ed-docx.workspace = true
 ed-pptx.workspace = true
 ed-pdf.workspace = true
+ed-pdf-read.workspace = true
 ed-slides.workspace = true
 gpui.workspace = true
 gpui_platform.workspace = true
 
 [dev-dependencies]
 ed-opc.workspace = true
+proptest.workspace = true
 
 [build-dependencies]
 embed-resource.workspace = true

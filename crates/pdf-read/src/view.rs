@@ -1,24 +1,39 @@
 //! Pages as display lists.
 
+mod annotations;
+mod paint;
+mod parts;
+mod pictures;
+mod text;
+
+use std::borrow::Cow;
 use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
 
-use ed_render::{Color, DisplayList, FontId, Glyph, Item, PathCmd};
+use ed_render::{Blend, DisplayList, FontId, Glyph, Item, Layer, PathCmd};
 
 use crate::canvas::{self, Canvas, Stop, Stroke, TOLERANCE};
 use crate::color::ColorSpace;
 use crate::document::{Document, Page, Rect};
+use crate::font::Shown;
+use crate::function::Function;
 use crate::glyphs::{DrawFont, FontRequest, FontSource, Outline, Type3};
 use crate::image::{Bitmap, Loaded, Loader, Picture, Unsupported};
 use crate::matrix::{IDENTITY, Matrix, apply, invert, multiply};
 use crate::object::{Dict, Object, Stream};
 use crate::parse::{Parser, Token};
-use crate::path::{self, Cap, Clip, Join, Pen, Seg, bounds, contains, coverage, rect_path};
+use crate::path::{Cap, Clip, Join, Pen, Seg, bounds, contains, rect_path};
+use crate::raster::{Painter, Surface, union};
 use crate::resources::{Cache, Resources, cached};
+use crate::shading::{Shading, color};
 use crate::text::inline_data;
 use crate::{Error, filter, xref};
+
+use paint::{KnownMask, Pattern, PatternPaint, SoftMask};
+use parts::Marked;
+pub use parts::{PageParts, TextPart};
 
 /// How deep forms, patterns and Type 3 glyphs may lie in one another.
 const MAX_DEPTH: usize = 12;
@@ -106,6 +121,45 @@ impl Renderer {
         cmds
     }
 
+    /// Paints a page on white paper without a screen, for thumbnails and
+    /// pictures of pages.
+    pub fn paint(&self, view: &PageView) -> Picture {
+        let side = |v: f32| (v.round() as usize).clamp(1, 1 << 14);
+        let mut surface = Surface::new(side(view.width), side(view.height), [1.0; 4]);
+        let outlines = |font, glyph, size| self.outline(font, glyph, size);
+        let mut painter = Painter::new(&view.pictures, &outlines);
+        painter.paint(&mut surface, &view.list.items, IDENTITY);
+        pictures::picture(surface.bitmap())
+    }
+
+    /// Goes on with a changed version of the document, or with another one.
+    /// Fonts and pictures of a version are kept for the next.
+    pub fn set_document(&mut self, document: Arc<Document>) {
+        self.hidden = hidden_layers(&document);
+        if !self.document.has_same_file(&document) {
+            // The fonts stay in the list, so that glyph ids stay valid.
+            self.font_numbers.clear();
+            self.pictures.clear();
+            self.picture_bytes = 0;
+        }
+        self.document = document;
+    }
+
+    /// A point of the picture of a page, in pixels from its top left corner,
+    /// in the units of the page. Text, annotations and fields have their
+    /// positions in those.
+    pub fn to_page(&self, index: usize, scale: f64, point: [f64; 2]) -> Result<[f64; 2], Error> {
+        let page = self.document.page(index)?;
+        let (matrix, ..) = placement(&self.document, &page, scale);
+        let back = invert(matrix).unwrap_or(IDENTITY);
+        Ok(apply(back, point[0], point[1]))
+    }
+
+    /// The opposite of [`Renderer::to_page`].
+    pub fn to_view(&self, index: usize, scale: f64, point: [f64; 2]) -> Result<[f64; 2], Error> {
+        self.document.to_view(index, scale, point)
+    }
+
     pub fn document(&self) -> &Arc<Document> {
         &self.document
     }
@@ -113,6 +167,16 @@ impl Renderer {
     /// Draws the page at `index`, counted from 0. `scale` is the size of a
     /// PDF unit (1/72 inch) in pixels.
     pub fn page(&mut self, index: usize, scale: f64) -> Result<PageView, Error> {
+        self.draw(index, scale, None)
+    }
+
+    /// Draws a page. With `texts` its text goes there instead.
+    fn draw(
+        &mut self,
+        index: usize,
+        scale: f64,
+        texts: Option<&mut Vec<TextPart>>,
+    ) -> Result<PageView, Error> {
         let document = self.document.clone();
         let page = document.page(index)?;
         let content = document.page_content(&page)?;
@@ -131,6 +195,7 @@ impl Renderer {
             point: [0.0; 2],
             pending_clip: None,
             marked: Vec::new(),
+            texts: texts.is_some().then(Vec::new),
             unsupported: BTreeSet::new(),
             glyphs: 0,
             used_fonts: BTreeSet::new(),
@@ -138,13 +203,29 @@ impl Renderer {
             text_matrix: IDENTITY,
             line_matrix: IDENTITY,
             text_clip: Vec::new(),
+            pattern_text: Vec::new(),
             color_locked: false,
             last_text: None,
             page: index,
             pictures: BTreeMap::new(),
+            made_pictures: 0,
+            depth: 0,
+            base,
+            page_rect: Rect {
+                x0: 0.0,
+                y0: 0.0,
+                x1: width,
+                y1: height,
+            },
+            masks: Vec::new(),
         };
         let resources = Rc::new(PageResources::new(page.resources.clone()));
-        let truncated = drawer.run(&content, &resources, 0).is_err();
+        let mut truncated = drawer.run(&content, &resources).is_err();
+        truncated |= drawer.draw_annotations(&page, base).is_err();
+        drawer.drop_unused_pictures();
+        if let (Some(to), Some(found)) = (texts, drawer.texts.take()) {
+            *to = found;
+        }
         let requests = drawer.used_fonts.iter();
         let requests = requests.filter_map(|&font| drawer.renderer.fonts[font].request.clone());
         Ok(PageView {
@@ -158,6 +239,15 @@ impl Renderer {
                 items: drawer.canvas.items,
             },
         })
+    }
+}
+
+impl Document {
+    /// As [`Renderer::to_view`], for all who only have the document.
+    pub fn to_view(&self, index: usize, scale: f64, point: [f64; 2]) -> Result<[f64; 2], Error> {
+        let page = self.page(index)?;
+        let (matrix, ..) = placement(self, &page, scale);
+        Ok(apply(matrix, point[0], point[1]))
     }
 }
 
@@ -195,6 +285,7 @@ fn hidden_layers(document: &Document) -> HashSet<u32> {
 #[derive(Clone)]
 enum Paint {
     Color([f64; 3]),
+    Pattern(Rc<PatternPaint>),
     /// Leaves no mark.
     Nothing,
 }
@@ -228,8 +319,8 @@ struct State {
     clip: Clip,
     fill: Ink,
     stroke: Ink,
-    /// Alpha of the transparency groups around.
-    group_alpha: f64,
+    blend: Blend,
+    mask: Option<Rc<SoftMask>>,
     pen: Pen,
     dash: Rc<(Vec<f64>, f64)>,
     /// Index in [`Renderer::fonts`].
@@ -264,7 +355,8 @@ impl State {
             },
             fill: black.clone(),
             stroke: black,
-            group_alpha: 1.0,
+            blend: Blend::Normal,
+            mask: None,
             pen: Pen {
                 width: 1.0,
                 cap: Cap::Butt,
@@ -290,6 +382,8 @@ struct PageResources {
     objects: Cache<Rc<XObject>>,
     states: Cache<Rc<Dict>>,
     spaces: Cache<Rc<ColorSpace>>,
+    patterns: Cache<Rc<Pattern>>,
+    shadings: Cache<Rc<Shading>>,
     hidden: Cache<bool>,
     fonts: Cache<usize>,
 }
@@ -301,6 +395,8 @@ impl PageResources {
             objects: Cache::default(),
             states: Cache::default(),
             spaces: Cache::default(),
+            patterns: Cache::default(),
+            shadings: Cache::default(),
             hidden: Cache::default(),
             fonts: Cache::default(),
         }
@@ -310,6 +406,7 @@ impl PageResources {
 enum XObject {
     Form(Form),
     Image(Image),
+    Nothing,
 }
 
 struct Image {
@@ -334,6 +431,10 @@ struct Form {
     resources: Option<Rc<PageResources>>,
     /// Is painted as a whole, so that its alpha counts once.
     group: bool,
+    /// A group whose blend modes do not see what is below it.
+    isolated: bool,
+    /// The colour space of the group.
+    space: Option<ColorSpace>,
     /// Uses the colour that is set when it is drawn.
     uncolored: bool,
 }
@@ -354,8 +455,9 @@ struct Drawer<'a> {
     point: [f64; 2],
     /// The rule of a clip that takes effect after the next painting operator.
     pending_clip: Option<bool>,
-    /// For each open marked content, whether its layer is off.
-    marked: Vec<bool>,
+    marked: Vec<Marked>,
+    /// The text, when it is not to be drawn.
+    texts: Option<Vec<TextPart>>,
     unsupported: BTreeSet<&'static str>,
     glyphs: usize,
     used_fonts: BTreeSet<usize>,
@@ -365,12 +467,22 @@ struct Drawer<'a> {
     line_matrix: Matrix,
     /// Glyphs that become a clip at the end of the text object.
     text_clip: Vec<Seg>,
+    /// Glyphs to be filled with a pattern together.
+    pattern_text: Vec<Seg>,
     /// Inside a glyph or pattern that has no colours of its own.
     color_locked: bool,
     /// The item that more text of the same colour may be added to.
     last_text: Option<usize>,
     page: usize,
     pictures: BTreeMap<String, Picture>,
+    made_pictures: usize,
+    /// How many forms are being drawn, one in another.
+    depth: usize,
+    /// From the units of the form or page being drawn to pixels.
+    base: Matrix,
+    page_rect: Rect,
+    /// Soft masks by the number of their form.
+    masks: Vec<(Option<u32>, KnownMask)>,
 }
 
 fn numbers<const N: usize>(operands: &[Object]) -> Option<[f64; N]> {
@@ -382,12 +494,7 @@ fn numbers<const N: usize>(operands: &[Object]) -> Option<[f64; N]> {
 }
 
 impl Drawer<'_> {
-    fn run(
-        &mut self,
-        content: &[u8],
-        resources: &Rc<PageResources>,
-        depth: usize,
-    ) -> Result<(), Stop> {
+    fn run(&mut self, content: &[u8], resources: &Rc<PageResources>) -> Result<(), Stop> {
         let mut parser = Parser::new(content, 0);
         let mut operands: Vec<Object> = Vec::new();
         loop {
@@ -404,9 +511,9 @@ impl Drawer<'_> {
                                 self.draw_image(&image, resources)?;
                             }
                         }
-                        b"Do" => self.draw_object(&operands, resources, depth)?,
+                        b"Do" => self.draw_object(&operands, resources)?,
                         b"Tj" | b"TJ" | b"'" | b"\"" => {
-                            self.show_operator(word, &operands, resources, depth)?;
+                            self.show_operator(word, &operands, resources)?;
                         }
                         _ => self.operator(word, &operands, resources)?,
                     }
@@ -452,7 +559,7 @@ impl Drawer<'_> {
             b"j" => self.state.pen.join = join(first),
             b"M" => self.state.pen.miter_limit = first.max(1.0),
             b"d" => self.set_dash(operands),
-            b"gs" => self.graphics_state(operands, resources),
+            b"gs" => self.graphics_state(operands, resources)?,
 
             b"m" | b"l" | b"c" | b"v" | b"y" | b"h" | b"re" => self.construct(word, operands)?,
             b"W" => self.pending_clip = Some(false),
@@ -481,19 +588,23 @@ impl Drawer<'_> {
             b"K" => self.simple_color(true, ColorSpace::Cmyk, operands),
             b"cs" | b"CS" => {
                 if let Some(space) = self.color_space(operands.first(), resources) {
-                    if matches!(*space, ColorSpace::Pattern) {
-                        self.unsupported.insert("pattern");
-                    }
                     self.ink(word == b"CS").set_space(space);
                 }
             }
             b"sc" | b"scn" | b"SC" | b"SCN" => {
-                let values: Vec<f64> = operands.iter().filter_map(Object::as_number).collect();
-                self.ink(word[0] == b'S').set(&values);
+                let stroke = word[0] == b'S';
+                if matches!(*self.ink(stroke).space, ColorSpace::Pattern(_)) {
+                    self.set_pattern(stroke, operands, resources)?;
+                } else {
+                    let values: Vec<f64> = operands.iter().filter_map(Object::as_number).collect();
+                    self.ink(stroke).set(&values);
+                }
             }
 
             b"sh" => {
-                self.unsupported.insert("shading");
+                if let Some(Object::Name(name)) = operands.first() {
+                    self.shade(name, resources)?;
+                }
             }
 
             b"BT" => {
@@ -528,11 +639,11 @@ impl Drawer<'_> {
             b"T*" => self.move_line(0.0, -self.state.leading),
 
             b"BMC" | b"BDC" => {
-                let hidden = word == b"BDC" && self.is_hidden(operands, resources);
                 if self.marked.len() >= MAX_SAVED_STATES {
                     return Err(Stop);
                 }
-                self.marked.push(hidden);
+                let marked = self.marked(word, operands, resources);
+                self.marked.push(marked);
             }
             b"EMC" => {
                 self.marked.pop();
@@ -618,9 +729,13 @@ impl Drawer<'_> {
         };
     }
 
-    fn graphics_state(&mut self, operands: &[Object], resources: &PageResources) {
+    fn graphics_state(
+        &mut self,
+        operands: &[Object],
+        resources: &PageResources,
+    ) -> Result<(), Stop> {
         let Some(Object::Name(name)) = operands.first() else {
-            return;
+            return Ok(());
         };
         let state = cached(&resources.states, name, || {
             let state = resources.lookup.find(self.document, "ExtGState", name);
@@ -637,7 +752,7 @@ impl Drawer<'_> {
             }
             Ok::<_, Stop>(Some(Rc::new(dict)))
         });
-        let Ok(Some(dict)) = state else { return };
+        let Some(dict) = state? else { return Ok(()) };
         for (key, value) in &dict.entries {
             let number = value.as_number();
             match (key.as_slice(), number) {
@@ -654,19 +769,18 @@ impl Drawer<'_> {
                         self.state.size = size.as_number().unwrap_or(0.0);
                     }
                 }
-                (b"SMask", _) if !value.is_name("None") => {
-                    self.unsupported.insert("soft mask");
-                }
+                (b"SMask", _) => self.state.mask = self.soft_mask(value)?,
                 (b"BM", _) => {
-                    let mode = value.as_array().and_then(<[Object]>::first);
-                    let mode = mode.unwrap_or(value);
-                    if !mode.is_name("Normal") && !mode.is_name("Compatible") {
-                        self.unsupported.insert("blend mode");
-                    }
+                    // Of several the first known one counts.
+                    let one = std::slice::from_ref(value);
+                    let mut modes = value.as_array().unwrap_or(one).iter();
+                    let mode = modes.find_map(|mode| blend(mode.as_name()?));
+                    self.state.blend = mode.unwrap_or_default();
                 }
                 _ => {}
             }
         }
+        Ok(())
     }
 
     fn construct(&mut self, word: &[u8], operands: &[Object]) -> Result<(), Stop> {
@@ -761,48 +875,13 @@ impl Drawer<'_> {
     }
 
     fn is_off_now(&self) -> bool {
-        self.marked.contains(&true) || self.state.clip.is_empty()
-    }
-
-    fn fill_path(&mut self, path: &[Seg], even_odd: bool) -> Result<(), Stop> {
-        if self.is_off_now() {
-            return Ok(());
-        }
-        let state = &self.state;
-        match &state.fill.paint {
-            Paint::Color(rgb) => {
-                let color = color(*rgb, state.fill.alpha * state.group_alpha);
-                self.canvas.fill(path, even_odd, &state.clip, color)
-            }
-            Paint::Nothing => Ok(()),
-        }
-    }
-
-    fn stroke_path(&mut self, path: &[Seg]) -> Result<(), Stop> {
-        if self.is_off_now() {
-            return Ok(());
-        }
-        let state = &self.state;
-        let stroke = Stroke {
-            pen: state.pen,
-            dash: &state.dash.0,
-            phase: state.dash.1,
-            matrix: state.matrix,
-        };
-        match &state.stroke.paint {
-            Paint::Color(rgb) => {
-                let color = color(*rgb, state.stroke.alpha * state.group_alpha);
-                self.canvas.stroke(path, &stroke, &state.clip, color)
-            }
-            Paint::Nothing => Ok(()),
-        }
+        self.marked.iter().any(|marked| marked.hidden) || self.state.clip.is_empty()
     }
 
     fn draw_object(
         &mut self,
         operands: &[Object],
         resources: &Rc<PageResources>,
-        depth: usize,
     ) -> Result<(), Stop> {
         let Some(Object::Name(name)) = operands.first() else {
             return Ok(());
@@ -814,23 +893,49 @@ impl Drawer<'_> {
             }
         })?;
         match object.as_deref() {
-            Some(XObject::Form(form)) if !self.is_off_now() => {
-                self.draw_form(form, resources, depth)
-            }
+            Some(XObject::Form(form)) if !self.is_off_now() => self.draw_form(form, resources),
             Some(XObject::Image(image)) if !self.is_off_now() => self.draw_image(image, resources),
             _ => Ok(()),
         }
     }
 
-    fn draw_form(
+    fn draw_form(&mut self, form: &Form, resources: &Rc<PageResources>) -> Result<(), Stop> {
+        if !form.group {
+            return self.draw_content(form, form.matrix, resources);
+        }
+        let state = self.state.clone();
+        let from = self.canvas.items.len();
+        self.last_text = None;
+        self.state.fill.alpha = 1.0;
+        self.state.stroke.alpha = 1.0;
+        self.state.blend = Blend::Normal;
+        self.state.mask = None;
+        self.draw_content(form, form.matrix, resources)?;
+        self.state = state;
+        let blends = |item: &Item| matches!(item, Item::Layer(l) if l.blend != Blend::Normal);
+        if form.isolated && self.canvas.items[from..].iter().any(blends) {
+            let items = self.canvas.items.split_off(from);
+            self.canvas.items.push(Item::Layer(Layer {
+                items,
+                ..Layer::default()
+            }));
+        }
+        let (alpha, blend) = (self.state.fill.alpha, self.state.blend);
+        let mask = self.state.mask.clone();
+        self.combine(from, alpha, blend, mask.as_ref())
+    }
+
+    /// Runs the content of a form, with `matrix` before the current one.
+    fn draw_content(
         &mut self,
         form: &Form,
+        matrix: Matrix,
         resources: &Rc<PageResources>,
-        depth: usize,
     ) -> Result<(), Stop> {
-        if depth >= MAX_DEPTH {
+        if self.depth >= MAX_DEPTH {
             return Ok(());
         }
+        self.depth += 1;
         // A form keeps its changes to itself, also when its q and Q do not
         // match.
         let state = self.state.clone();
@@ -838,28 +943,28 @@ impl Drawer<'_> {
         let path = std::mem::take(&mut self.path);
         let marked = std::mem::take(&mut self.marked);
         let text_clip = std::mem::take(&mut self.text_clip);
+        let pattern_text = std::mem::take(&mut self.pattern_text);
         let text = (self.text_matrix, self.line_matrix, self.color_locked);
-        self.state.matrix = multiply(form.matrix, state.matrix);
-        if form.group {
-            self.state.group_alpha *= state.fill.alpha;
-            self.state.fill.alpha = 1.0;
-            self.state.stroke.alpha = 1.0;
-        }
+        self.state.matrix = multiply(matrix, state.matrix);
+        let base = std::mem::replace(&mut self.base, self.state.matrix);
         if let Some(bounds) = &form.bounds {
             self.clip_to(bounds);
         }
         if !self.state.clip.is_empty() {
             self.color_locked |= form.uncolored;
             let own = form.resources.as_ref().unwrap_or(resources);
-            self.run(&form.content, own, depth + 1)?;
+            self.run(&form.content, own)?;
         }
         self.state = state;
         self.saved = saved;
         self.path = path;
         self.marked = marked;
         self.text_clip = text_clip;
+        self.pattern_text = pattern_text;
+        self.base = base;
         (self.text_matrix, self.line_matrix, self.color_locked) = text;
         self.pending_clip = None;
+        self.depth -= 1;
         Ok(())
     }
 
@@ -889,14 +994,8 @@ impl Drawer<'_> {
                 {
                     None
                 } else if get("Subtype").is_name("Form") {
-                    match self.document.decode_data(&stream, self.decoded, 0) {
-                        Ok(content) => {
-                            self.decoded -= content.len();
-                            Some(XObject::Form(self.form(&stream.dict, content)))
-                        }
-                        Err(Error::LimitExceeded(_)) => return Err(Stop),
-                        Err(_) => None,
-                    }
+                    let content = self.decode(&stream)?;
+                    content.map(|content| XObject::Form(self.form(&stream.dict, content)))
                 } else if get("Subtype").is_name("Image") {
                     Some(XObject::Image(Image {
                         number,
@@ -917,599 +1016,49 @@ impl Drawer<'_> {
         Ok(loaded)
     }
 
+    fn decode(&mut self, stream: &Stream) -> Result<Option<Vec<u8>>, Stop> {
+        match self.document.decode_data(stream, self.decoded, 0) {
+            Ok(data) => {
+                self.decoded -= data.len();
+                Ok(Some(data))
+            }
+            Err(Error::LimitExceeded(_)) => Err(Stop),
+            Err(_) => Ok(None),
+        }
+    }
+
     fn form(&self, dict: &Dict, content: Vec<u8>) -> Form {
         let get = |key| self.document.lookup(dict, key).unwrap_or(Object::Null);
         let matrix = self.document.numbers_of(&get("Matrix"), 6);
         let group = get("Group");
+        let resources = match get("Resources") {
+            Object::Dict(dict) => Some(Rc::new(PageResources::new(dict))),
+            _ => None,
+        };
+        let of_group = |key| {
+            let value = group
+                .as_dict()
+                .map(|group| self.document.lookup(group, key));
+            value.and_then(Result::ok).unwrap_or(Object::Null)
+        };
+        let is_group = of_group("S").is_name("Transparency");
+        let space = of_group("CS");
+        let space = resources
+            .as_ref()
+            .filter(|_| space != Object::Null)
+            .and_then(|own| ColorSpace::load(self.document, &own.lookup, &space));
         Form {
             content,
             matrix: matrix
                 .and_then(|matrix| Matrix::try_from(matrix).ok())
                 .unwrap_or(IDENTITY),
             bounds: self.document.rect(&get("BBox")),
-            resources: match get("Resources") {
-                Object::Dict(dict) => Some(Rc::new(PageResources::new(dict))),
-                _ => None,
-            },
-            group: group.as_dict().is_some_and(|group| {
-                let kind = self.document.lookup(group, "S");
-                kind.is_ok_and(|kind| kind.is_name("Transparency"))
-            }),
+            resources,
+            group: is_group,
+            isolated: of_group("I") == Object::Bool(true),
+            space,
             uncolored: false,
         }
-    }
-}
-
-/// The largest total size of the pictures kept between pages.
-const MAX_KEPT_PICTURES: usize = 96 << 20;
-
-/// Pictures.
-impl Drawer<'_> {
-    /// Reads `entries ID data EI`, where entries have short names.
-    fn inline_image(&self, parser: &mut Parser, content: &[u8]) -> Option<Image> {
-        let mut dict = Dict::default();
-        loop {
-            let key = match parser.token() {
-                Token::Keyword(b"ID") => break,
-                Token::Keyword(b"EI") | Token::End => return None,
-                Token::Name(key) => key,
-                _ => continue,
-            };
-            let key = match key.as_slice() {
-                b"BPC" => b"BitsPerComponent".to_vec(),
-                b"CS" => b"ColorSpace".to_vec(),
-                b"D" => b"Decode".to_vec(),
-                b"DP" => b"DecodeParms".to_vec(),
-                b"F" => b"Filter".to_vec(),
-                b"H" => b"Height".to_vec(),
-                b"IM" => b"ImageMask".to_vec(),
-                b"W" => b"Width".to_vec(),
-                _ => key,
-            };
-            let value = parser.token();
-            if matches!(value, Token::End) {
-                return None;
-            }
-            dict.entries.push((key, parser.object_from(value, 0).ok()?));
-        }
-        let data = inline_data(parser, content).to_vec();
-        Some(Image {
-            number: None,
-            dict,
-            data: ImageData::Inline(data),
-            loaded: OnceCell::new(),
-        })
-    }
-
-    fn load_image(
-        &mut self,
-        image: &Image,
-        resources: &PageResources,
-        pixels: bool,
-    ) -> Option<Loaded> {
-        let document = self.document;
-        let mut loader = Loader {
-            document,
-            resources: &resources.lookup,
-            max_pixels: document.limits().picture_pixels,
-            budget: &mut self.decoded,
-        };
-        let decode = |limit| match &image.data {
-            ImageData::Stream(stream) => document.decode_at(stream, limit, 0),
-            ImageData::Inline(data) => {
-                let filters = xref::filters(&image.dict, "Filter", "DecodeParms", |object| {
-                    document.resolve(object)
-                })?;
-                filter::decode(data, filters, limit)
-            }
-        };
-        match loader.load(&image.dict, &decode, pixels) {
-            Ok(loaded) => Some(loaded),
-            Err(Unsupported(what)) => {
-                self.unsupported.insert(what);
-                None
-            }
-        }
-    }
-
-    /// Paints a picture on the unit square of user space. Items hold only
-    /// upright pictures, so all others are turned here.
-    fn draw_image(&mut self, image: &Image, resources: &Rc<PageResources>) -> Result<(), Stop> {
-        if self.is_off_now() {
-            return Ok(());
-        }
-        // From the picture, with its first row at the top, to pixels.
-        let matrix = multiply([1.0, 0.0, 0.0, -1.0, 0.0, 1.0], self.state.matrix);
-        let unit = Rect {
-            x0: 0.0,
-            y0: 0.0,
-            x1: 1.0,
-            y1: 1.0,
-        };
-        let corners = rect_path(&unit).map(|seg| seg.map(matrix));
-        let area = bounds(&corners);
-        let clip = self.state.clip.clone();
-        let Some(visible) = clip.rect.intersection(&area) else {
-            return Ok(());
-        };
-        if !corners.iter().all(Seg::is_finite) {
-            return Ok(());
-        }
-        self.canvas.spend(1)?;
-        let alpha = self.state.fill.alpha * self.state.group_alpha;
-        let ink = match &self.state.fill.paint {
-            Paint::Color(rgb) => Some(rgb.map(|v| (v * 255.0 + 0.5) as u8)),
-            Paint::Nothing => None,
-        };
-        let [a, b, c, d, ..] = matrix;
-        let small = 1e-3 * (a.abs() + b.abs() + c.abs() + d.abs());
-        let turned = if b.abs() + c.abs() < small {
-            Some((false, a < 0.0, d < 0.0))
-        } else if a.abs() + d.abs() < small {
-            Some((true, c < 0.0, b < 0.0))
-        } else {
-            None
-        };
-        let turned = turned.filter(|_| clip.shape.is_none());
-
-        let stencil = self.document.lookup(&image.dict, "ImageMask") == Ok(Object::Bool(true));
-        let tint = ink.filter(|_| stencil);
-        if stencil && tint.is_none() {
-            return Ok(());
-        }
-        let name = match image.number {
-            Some(number) => format!("pdf-{number}"),
-            None => format!("pdf-page{}-{}", self.page, self.pictures.len()),
-        };
-        let (key, rect) = if let Some(turn) = turned {
-            let tint = tint.map(|[r, g, b]| format!("-{r:02x}{g:02x}{b:02x}"));
-            let (turn_x, flip_x, flip_y) = turn;
-            let key = format!(
-                "{name}-{}{}{}-{:03}{}",
-                u8::from(turn_x),
-                u8::from(flip_x),
-                u8::from(flip_y),
-                (alpha * 100.0).round(),
-                tint.unwrap_or_default()
-            );
-            if !self.reuse(&key) {
-                let same = turn == (false, false, false) && alpha >= 1.0 && !stencil;
-                if same && image.loaded.get().is_none() {
-                    let loaded = self.load_image(image, resources, false);
-                    let picture = match loaded {
-                        Some(Loaded::Jpeg(data)) => Picture::Jpeg(data),
-                        Some(Loaded::Bitmap(bitmap)) => picture(bitmap),
-                        _ => return Ok(()),
-                    };
-                    self.keep(&key, picture, image.number.is_some());
-                } else {
-                    let Some(mut bitmap) = self.pixels(image, resources, |bitmap| {
-                        bitmap.turn(turn_x, flip_x, flip_y)
-                    }) else {
-                        return Ok(());
-                    };
-                    ink.filter(|_| stencil).inspect(|ink| bitmap.paint(*ink));
-                    bitmap.fade(alpha);
-                    self.keep(&key, picture(bitmap), image.number.is_some());
-                }
-            }
-            (key, area)
-        } else {
-            let limit = self.document.limits().picture_pixels;
-            let work = &mut self.canvas.work;
-            let shape = clip.apply(&corners, TOLERANCE, work);
-            let shape = path::polygons(shape.as_deref().unwrap_or(&corners), TOLERANCE);
-            let resampled = self.pixels(image, resources, |bitmap| {
-                resample(bitmap, matrix, &visible, &shape, limit)
-            });
-            let Some(mut bitmap) = resampled else {
-                return Ok(());
-            };
-            tint.inspect(|ink| bitmap.paint(*ink));
-            bitmap.fade(alpha);
-            let key = format!("pdf-page{}-{}", self.page, self.pictures.len());
-            self.keep(&key, picture(bitmap), false);
-            (key, visible)
-        };
-        self.canvas.items.push(if contains(&clip.rect, &rect) {
-            Item::Image {
-                rect: canvas::ed_rect(&rect),
-                media: key,
-            }
-        } else {
-            Item::ClippedImage {
-                clip: canvas::ed_rect(&visible),
-                image: canvas::ed_rect(&rect),
-                media: key,
-            }
-        });
-        Ok(())
-    }
-
-    /// Runs `change` on the pixels of a picture, which are read only once.
-    fn pixels(
-        &mut self,
-        image: &Image,
-        resources: &PageResources,
-        change: impl FnOnce(&Bitmap) -> Bitmap,
-    ) -> Option<Bitmap> {
-        let loaded = image
-            .loaded
-            .get_or_init(|| self.load_image(image, resources, true));
-        let (Loaded::Bitmap(bitmap) | Loaded::Stencil(bitmap)) = loaded.as_ref()? else {
-            return None;
-        };
-        let bitmap = change(bitmap);
-        let Some(left) = self.decoded.checked_sub(bitmap.pixels.len()) else {
-            self.unsupported.insert("very large picture");
-            return None;
-        };
-        self.decoded = left;
-        Some(bitmap)
-    }
-
-    /// Whether the page or a page before has made this picture.
-    fn reuse(&mut self, key: &str) -> bool {
-        if self.pictures.contains_key(key) {
-            return true;
-        }
-        let known = self.renderer.pictures.get(key).cloned();
-        let found = known.map(|picture| self.pictures.insert(key.to_owned(), picture));
-        found.is_some()
-    }
-
-    fn keep(&mut self, key: &str, picture: Picture, between_pages: bool) {
-        if between_pages && picture.size() <= MAX_KEPT_PICTURES {
-            let renderer = &mut *self.renderer;
-            if renderer.picture_bytes + picture.size() > MAX_KEPT_PICTURES {
-                renderer.pictures.clear();
-                renderer.picture_bytes = 0;
-            }
-            renderer.picture_bytes += picture.size();
-            renderer.pictures.insert(key.to_owned(), picture.clone());
-        }
-        self.pictures.insert(key.to_owned(), picture);
-    }
-}
-
-fn picture(bitmap: Bitmap) -> Picture {
-    Picture::Rgba {
-        width: bitmap.width as u32,
-        height: bitmap.height as u32,
-        pixels: bitmap.pixels.into(),
-    }
-}
-
-/// The part of a turned or cut picture that covers `visible`. `matrix` takes
-/// the unit square to the page and `shape` is what shows of it there.
-fn resample(
-    bitmap: &Bitmap,
-    matrix: Matrix,
-    visible: &Rect,
-    shape: &[path::Polygon],
-    limit: usize,
-) -> Bitmap {
-    let across = bitmap.width as f64 / matrix[0].hypot(matrix[1]).max(1e-6);
-    let down = bitmap.height as f64 / matrix[2].hypot(matrix[3]).max(1e-6);
-    // As fine as the picture, but not without need, and not so coarse that
-    // the edges look rough.
-    let source = across.min(down);
-    let mut density = source.clamp(2.0, 4.0);
-    let area = visible.width() * visible.height();
-    density = density.min((limit as f64 / 2.0 / area).sqrt());
-    let size = |length: f64| ((length * density).ceil() as usize).max(1);
-    let (width, height) = (size(visible.width()), size(visible.height()));
-
-    let by = (source / density) as usize;
-    let small = (by > 1).then(|| bitmap.shrink(by));
-    let bitmap = small.as_ref().unwrap_or(bitmap);
-
-    let to_grid = [
-        width as f64 / visible.width(),
-        0.0,
-        0.0,
-        height as f64 / visible.height(),
-        -visible.x0 * width as f64 / visible.width(),
-        -visible.y0 * height as f64 / visible.height(),
-    ];
-    let polygons: Vec<path::Polygon> = shape
-        .iter()
-        .map(|polygon| polygon.iter().map(|p| apply(to_grid, p[0], p[1])).collect())
-        .collect();
-    let covered = coverage(&polygons, width, height);
-    let mut pixels = vec![0; width * height * 4];
-    if let Some(back) = invert(multiply(matrix, to_grid)) {
-        let out = pixels.as_chunks_mut::<4>().0.iter_mut().zip(&covered);
-        for (index, (out, &covered)) in out.enumerate().filter(|(_, (_, covered))| **covered > 0) {
-            let (x, y) = (index % width, index / width);
-            let [u, v] = apply(back, x as f64 + 0.5, y as f64 + 0.5);
-            let [r, g, b, a] = bitmap.at(u * bitmap.width as f64, v * bitmap.height as f64);
-            if a > 0.0 {
-                let color = |v: f32| (v * 255.0 / a + 0.5) as u8;
-                let alpha = a * f32::from(covered) / 255.0 + 0.5;
-                *out = [color(r), color(g), color(b), alpha as u8];
-            }
-        }
-    }
-    Bitmap {
-        width,
-        height,
-        pixels,
-    }
-}
-
-/// Text.
-impl Drawer<'_> {
-    fn set_line(&mut self, matrix: Matrix) {
-        self.line_matrix = matrix;
-        self.text_matrix = matrix;
-    }
-
-    fn move_line(&mut self, x: f64, y: f64) {
-        let shift = [1.0, 0.0, 0.0, 1.0, x, y];
-        self.set_line(multiply(shift, self.line_matrix));
-    }
-
-    fn end_text(&mut self) {
-        if !self.text_clip.is_empty() {
-            let path = std::mem::take(&mut self.text_clip);
-            let work = &mut self.canvas.work;
-            self.state.clip.intersect(&path, false, TOLERANCE, work);
-        }
-    }
-
-    fn font_by_name(&mut self, name: &[u8], resources: &PageResources) -> Option<usize> {
-        let font = cached(&resources.fonts, name, || {
-            let font = resources.lookup.find(self.document, "Font", name);
-            Ok::<_, Stop>(font.and_then(|font| self.font(&font)))
-        });
-        font.ok().flatten()
-    }
-
-    fn font(&mut self, object: &Object) -> Option<usize> {
-        let number = object.as_reference().map(|reference| reference.number);
-        if let Some(index) = number.and_then(|number| self.renderer.font_numbers.get(&number)) {
-            return Some(*index);
-        }
-        let Ok(Object::Dict(dict)) = self.document.resolve(object) else {
-            return None;
-        };
-        let source = self.renderer.source.as_ref();
-        let font = DrawFont::load(self.document, &dict, &mut self.decoded, source);
-        let index = self.renderer.fonts.len();
-        self.renderer.fonts.push(Arc::new(font));
-        if let Some(number) = number {
-            self.renderer.font_numbers.insert(number, index);
-        }
-        Some(index)
-    }
-
-    fn show_operator(
-        &mut self,
-        word: &[u8],
-        operands: &[Object],
-        resources: &Rc<PageResources>,
-        depth: usize,
-    ) -> Result<(), Stop> {
-        let mut operand = operands.first();
-        if word == b"\"" {
-            [self.state.word_space, self.state.char_space] = numbers(operands).unwrap_or_default();
-            operand = operands.get(2);
-        }
-        if word == b"\"" || word == b"'" {
-            self.move_line(0.0, -self.state.leading);
-        }
-        let Some(operand) = operand else {
-            return Ok(());
-        };
-        let items = match operand {
-            Object::Array(items) => items.as_slice(),
-            other => std::slice::from_ref(other),
-        };
-        for item in items {
-            match item {
-                Object::String(bytes) => self.show(bytes, resources, depth)?,
-                other => {
-                    let shift = other.as_number().unwrap_or(0.0) / -1000.0 * self.state.size;
-                    self.advance(shift);
-                }
-            }
-        }
-        Ok(())
-    }
-
-    fn advance(&mut self, shift: f64) {
-        let font = self.state.font.map(|font| &self.renderer.fonts[font]);
-        let shift = if font.is_some_and(|font| font.codes.vertical) {
-            [1.0, 0.0, 0.0, 1.0, 0.0, shift]
-        } else {
-            [1.0, 0.0, 0.0, 1.0, shift * self.state.stretch, 0.0]
-        };
-        self.text_matrix = multiply(shift, self.text_matrix);
-    }
-
-    fn show(
-        &mut self,
-        mut bytes: &[u8],
-        resources: &Rc<PageResources>,
-        depth: usize,
-    ) -> Result<(), Stop> {
-        let Some(index) = self.state.font else {
-            return Ok(());
-        };
-        let font = self.renderer.fonts[index].clone();
-        self.used_fonts.insert(index);
-        let (size, stretch) = (self.state.size, self.state.stretch);
-        let across = [size * stretch, 0.0, 0.0, size, 0.0, self.state.rise];
-        let visible = !self.is_off_now();
-        while !bytes.is_empty() {
-            let shown = font.codes.next(&mut bytes);
-            self.glyphs += 1;
-            if self.glyphs > self.document.limits().glyphs {
-                return Err(Stop);
-            }
-            let mut matrix = multiply(multiply(across, self.text_matrix), self.state.matrix);
-            if font.codes.vertical {
-                // The origin is at the top centre of the character cell.
-                matrix = multiply([1.0, 0.0, 0.0, 1.0, -0.5, -0.88], matrix);
-            }
-            if !visible || !matrix.iter().all(|v| v.is_finite()) {
-                // Only moves on.
-            } else if let Some(type3) = &font.type3 {
-                self.draw_procedure(index, type3, shown.code, matrix, resources, depth)?;
-            } else if let Some(outline) = font.outline(&shown) {
-                self.draw_glyph(index, shown.code, &outline, matrix)?;
-            }
-            let mut shift = shown.advance * size + self.state.char_space;
-            if shown.is_space {
-                shift += self.state.word_space;
-            }
-            self.advance(shift);
-        }
-        Ok(())
-    }
-
-    fn draw_glyph(
-        &mut self,
-        font: usize,
-        code: u32,
-        outline: &Outline,
-        matrix: Matrix,
-    ) -> Result<(), Stop> {
-        let state = &self.state;
-        let mode = state.mode;
-        let [a, b, c, d, x, y] = matrix;
-        // Text on the page is mostly upright and not clipped.
-        let area = bounds(&rect_path(&outline.bounds).map(|seg| seg.map(matrix)));
-        if mode < 4 && state.clip.is_outside(&area) {
-            return Ok(());
-        }
-        if let (0, Paint::Color(rgb)) = (mode, &state.fill.paint)
-            && state.clip.shape.is_none()
-            && contains(&state.clip.rect, &area)
-        {
-            let color = color(*rgb, state.fill.alpha * state.group_alpha);
-            let upright = b.abs() + c.abs() + (a + d).abs() < 1e-4 * a.abs() && a > 0.0;
-            self.canvas.spend(outline.path.len())?;
-            let last = self
-                .last_text
-                .filter(|last| last + 1 == self.canvas.items.len());
-            let last = last.map(|last| &mut self.canvas.items[last]);
-            if let (Some(first), true) = (self.renderer.first_font, upright) {
-                let glyph = Glyph {
-                    font: FontId(first.saturating_add(font as u32)),
-                    id: code,
-                    x: 0.0,
-                    y: 0.0,
-                };
-                if let Some(Item::Glyphs {
-                    origin,
-                    size,
-                    color: same,
-                    glyphs,
-                }) = last
-                    && *same == color
-                    && (*size - a as f32).abs() < 1e-3
-                    && origin.y == y as f32
-                    && glyphs.len() < MAX_RUN
-                {
-                    let x = x as f32 - origin.x;
-                    glyphs.push(Glyph { x, ..glyph });
-                    return Ok(());
-                }
-                self.last_text = Some(self.canvas.items.len());
-                self.canvas.items.push(Item::Glyphs {
-                    origin: ed_render::Point::new(x as f32, y as f32),
-                    size: a as f32,
-                    color,
-                    glyphs: vec![glyph],
-                });
-                return Ok(());
-            }
-            let path = outline.path.iter().map(|seg| seg.map(matrix));
-            if let Some(Item::Path {
-                cmds, color: same, ..
-            }) = last
-                && *same == color
-                && cmds.len() < MAX_TEXT_PATH
-            {
-                canvas::append(cmds, path, true);
-                return Ok(());
-            }
-            let mut cmds = Vec::new();
-            canvas::append(&mut cmds, path, true);
-            self.last_text = Some(self.canvas.items.len());
-            self.canvas.items.push(Item::Path {
-                cmds,
-                color,
-                stroke: None,
-            });
-            return Ok(());
-        }
-        let path: Vec<Seg> = outline.path.iter().map(|seg| seg.map(matrix)).collect();
-        if matches!(mode, 0 | 2 | 4 | 6) {
-            self.fill_path(&path, false)?;
-        }
-        if matches!(mode, 1 | 2 | 5 | 6) {
-            self.stroke_path(&path)?;
-        }
-        if (4..=7).contains(&mode) {
-            self.canvas.spend(path.len())?;
-            self.text_clip.extend(path);
-        }
-        Ok(())
-    }
-
-    fn draw_procedure(
-        &mut self,
-        font: usize,
-        type3: &Type3,
-        code: u32,
-        matrix: Matrix,
-        resources: &Rc<PageResources>,
-        depth: usize,
-    ) -> Result<(), Stop> {
-        if self.state.mode == 3 {
-            return Ok(());
-        }
-        let form = match self.procedures.get(&(font, code)) {
-            Some(form) => form.clone(),
-            None => {
-                let form = self.load_procedure(type3, code)?.map(Rc::new);
-                self.procedures.insert((font, code), form.clone());
-                form
-            }
-        };
-        let Some(form) = form else { return Ok(()) };
-        let user = std::mem::replace(&mut self.state.matrix, matrix);
-        self.draw_form(&form, resources, depth)?;
-        self.state.matrix = user;
-        Ok(())
-    }
-
-    fn load_procedure(&mut self, type3: &Type3, code: u32) -> Result<Option<Form>, Stop> {
-        let Some(Object::Stream(stream)) = type3
-            .procedures
-            .get(&code)
-            .and_then(|procedure| self.document.resolve(procedure).ok())
-        else {
-            return Ok(None);
-        };
-        let content = match self.document.decode_data(&stream, self.decoded, 0) {
-            Ok(content) => content,
-            Err(Error::LimitExceeded(_)) => return Err(Stop),
-            Err(_) => return Ok(None),
-        };
-        self.decoded -= content.len();
-        let resources = type3.resources.clone();
-        Ok(Some(Form {
-            content,
-            matrix: type3.matrix,
-            bounds: None,
-            resources: resources.map(|dict| Rc::new(PageResources::new(dict))),
-            group: false,
-            uncolored: false,
-        }))
     }
 }
 
@@ -1529,7 +1078,24 @@ fn join(value: f64) -> Join {
     }
 }
 
-fn color(rgb: [f64; 3], alpha: f64) -> Color {
-    let byte = |v: f64| (v.clamp(0.0, 1.0) * 255.0).round() as u32;
-    Color(byte(rgb[0]) << 24 | byte(rgb[1]) << 16 | byte(rgb[2]) << 8 | byte(alpha))
+fn blend(name: &[u8]) -> Option<Blend> {
+    Some(match name {
+        b"Normal" | b"Compatible" => Blend::Normal,
+        b"Multiply" => Blend::Multiply,
+        b"Screen" => Blend::Screen,
+        b"Overlay" => Blend::Overlay,
+        b"Darken" => Blend::Darken,
+        b"Lighten" => Blend::Lighten,
+        b"ColorDodge" => Blend::ColorDodge,
+        b"ColorBurn" => Blend::ColorBurn,
+        b"HardLight" => Blend::HardLight,
+        b"SoftLight" => Blend::SoftLight,
+        b"Difference" => Blend::Difference,
+        b"Exclusion" => Blend::Exclusion,
+        b"Hue" => Blend::Hue,
+        b"Saturation" => Blend::Saturation,
+        b"Color" => Blend::Color,
+        b"Luminosity" => Blend::Luminosity,
+        _ => return None,
+    })
 }

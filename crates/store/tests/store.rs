@@ -1079,3 +1079,28 @@ fn a_busy_file_opens_at_once() {
     assert_eq!(first.get_setting("k").unwrap(), Some(json!(1)));
     assert_eq!(second.get_setting("k").unwrap(), Some(json!(1)));
 }
+
+#[test]
+fn local_time_is_this_pcs_clock() {
+    // 2026-12-23 00:00 UTC: 05:45 in Nepal, 19:00 the day before in New York.
+    const MIDNIGHT: i64 = 1_797_984_000_000;
+    let at = |ms| ed_store::local_time(ms).unwrap();
+    let minutes = |t: &str| {
+        let (h, m) = t.split_once(':').unwrap();
+        h.parse::<i64>().unwrap() * 60 + m.parse::<i64>().unwrap()
+    };
+    let first = at(MIDNIGHT);
+    // Time zones reach from UTC-12 to UTC+14, in steps of 15 minutes.
+    let offset = match first.date.as_str() {
+        "2026-12-22" => minutes(&first.time) - 24 * 60,
+        "2026-12-23" => minutes(&first.time),
+        other => panic!("{other}"),
+    };
+    assert!(
+        (-720..=840).contains(&offset) && offset % 15 == 0,
+        "{offset}"
+    );
+    let later = at(MIDNIGHT + 90 * 60_000);
+    assert_eq!(minutes(&later.time), (offset + 90).rem_euclid(24 * 60));
+    assert_eq!(ed_store::local_time(i64::MAX), None);
+}

@@ -13,8 +13,16 @@ use proptest::prelude::*;
 
 use crate::{blank, open, save_new};
 
+mod drawing;
+mod forms;
 mod headers;
+mod lists;
+mod protect;
+mod refs;
 mod review;
+mod sections;
+mod styles;
+mod tables;
 
 const REL: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/";
 const CT: &str = "application/vnd.openxmlformats-officedocument.wordprocessingml.";
@@ -45,7 +53,7 @@ const TABLE: &str = r#"<w:tbl><w:tblPr><w:tblStyle w:val="TableGrid"/><w:tblW w:
 
 const P_SECTION: &str = r#"<w:p><w:pPr><w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="720" w:footer="720" w:gutter="0"/></w:sectPr></w:pPr><w:r><w:t>end of section one</w:t></w:r></w:p>"#;
 
-const SDT_BLOCK: &str = r#"<w:sdt><w:sdtPr><w:id w:val="42"/></w:sdtPr><w:sdtContent><w:p><w:r><w:t>controlled</w:t></w:r></w:p></w:sdtContent></w:sdt>"#;
+const SDT_BLOCK: &str = r#"<w:sdt><w:sdtPr><w:id w:val="42"/><w:lock w:val="sdtContentLocked"/></w:sdtPr><w:sdtContent><w:p><w:r><w:t>controlled</w:t></w:r></w:p></w:sdtContent></w:sdt>"#;
 
 const P_LAST: &str = r#"<w:p><w:r><w:t>last</w:t></w:r></w:p>"#;
 
@@ -197,7 +205,10 @@ fn texts(doc: &Doc) -> Vec<String> {
 fn find(doc: &Doc, start: &str) -> BlockId {
     paragraphs(doc)
         .into_iter()
-        .find(|b| doc.paragraph(*b).unwrap().text.text.starts_with(start))
+        .find(|b| {
+            let text = &doc.paragraph(*b).unwrap().text.text;
+            text.starts_with(start) || text.trim_start_matches(OBJECT).starts_with(start)
+        })
         .unwrap_or_else(|| panic!("no paragraph starting with {start:?}"))
 }
 
@@ -207,6 +218,9 @@ fn kinds(p: &Paragraph) -> Vec<String> {
         .iter()
         .map(|o| match o {
             Inline::Image(_) => "image".to_string(),
+            Inline::Shape(_) => "shape".to_string(),
+            Inline::Control(_) => "control".to_string(),
+            Inline::Watermark(_) => "watermark".to_string(),
             Inline::Opaque(o) => o.kind.clone(),
         })
         .collect()
@@ -223,7 +237,8 @@ fn reads_text_formatting_and_objects() {
             "Plain नमस्ते संसार\ta&b<c>\n 😀 suptrimmed".into(),
             format!("{o}site and back{o}{o} pic {o}{o}{o}end{o}"),
             format!("Page {o} of {o} new old{o}{o}"),
-            "first".into(),
+            // The bookmark that starts in front of it.
+            format!("{o}first"),
             "nested".into(),
             "second".into(),
             "A1".into(),
@@ -231,6 +246,8 @@ fn reads_text_formatting_and_objects() {
             "inner".into(),
             String::new(),
             "end of section one".into(),
+            // The content control around a paragraph.
+            o.to_string(),
             "last".into(),
         ]
     );
@@ -279,7 +296,7 @@ fn reads_text_formatting_and_objects() {
     let fields = doc.paragraph(find(&doc, "Page")).unwrap();
     assert_eq!(
         kinds(fields),
-        ["page number", "page count", "content control", "equation"]
+        ["page number", "page count", "control", "equation"]
     );
     let shown: Vec<&str> = fields
         .text
@@ -287,6 +304,7 @@ fn reads_text_formatting_and_objects() {
         .iter()
         .map(|o| match o {
             Inline::Opaque(o) => o.text.as_str(),
+            Inline::Control(c) => c.text.as_str(),
             _ => "",
         })
         .collect();
@@ -343,11 +361,10 @@ fn reads_text_formatting_and_objects() {
     let nested = t.rows[1].cells[0].blocks[0];
     assert_eq!(doc.table(nested).unwrap().rows.len(), 1);
 
-    // The content control between paragraphs is an opaque block.
-    let Some(Block::Opaque(sdt)) = doc.block(doc.body()[9]) else {
-        panic!("{:?}", doc.block(doc.body()[9]))
-    };
+    // The locked control around a paragraph is a field in one.
+    let sdt = doc.control_at(Pos::new(doc.body()[9], 0)).unwrap();
     assert_eq!(sdt.text, "controlled");
+    assert!(sdt.locked && sdt.fixed);
 
     assert_eq!(doc.page.width, 11906);
     assert_eq!((doc.page.left, doc.page.right), (1800, 1800));
@@ -477,7 +494,16 @@ fn markup_before_a_deleted_block_survives() {
     assert!(!xml.contains(r#"w:name="cell""#));
     assert!(!xml.contains(">first<"));
     let (again, _) = open(&saved).unwrap();
-    assert_eq!(texts(&again), texts(&doc));
+    // The bookmark is now at the start of the paragraph that follows.
+    let shown = |d: &Doc| {
+        texts(d)
+            .iter()
+            .map(|t| t.replace(OBJECT, ""))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(shown(&again), shown(&doc));
+    let lists = again.bookmark("lists").unwrap();
+    assert_eq!(lists.start.block, find(&again, "nested"));
 }
 
 #[test]
@@ -707,7 +733,7 @@ fn new_document() -> Doc {
             width: 914_400,
             height: 914_400,
             description: "a dot".into(),
-            origin: None,
+            ..Image::default()
         }),
         CharFormat::default(),
     );
@@ -1266,7 +1292,26 @@ fn write_samples_for_external_check() {
     .unwrap();
     std::fs::write(dir.join("edited-fixture.docx"), file.save(&doc).unwrap()).unwrap();
 
+    refs::write_samples(dir);
     review::write_samples(dir);
+    sections::write_samples(dir);
+    tables::write_samples(dir);
+    let shapes = [
+        ("shapes-new.docx", save_new(&drawing::made_here()).unwrap()),
+        (
+            "shapes-chart.docx",
+            save_new(&drawing::with_chart()).unwrap(),
+        ),
+        ("shapes-edited.docx", drawing::edited()),
+        ("shapes-looks.docx", drawing::looks()),
+        ("styles.docx", styles::made_here()),
+        ("forms.docx", save_new(&forms::made_here()).unwrap()),
+        ("forms-edited.docx", forms::edited()),
+        ("lists.docx", save_new(&lists::made_here()).unwrap()),
+    ];
+    for (name, bytes) in shapes {
+        std::fs::write(dir.join(name), bytes).unwrap();
+    }
     std::fs::write(dir.join("headers.docx"), headers::made()).unwrap();
     std::fs::write(dir.join("headers-fixture.docx"), headers::fixture()).unwrap();
     std::fs::write(dir.join("headers-edited.docx"), headers::edited()).unwrap();

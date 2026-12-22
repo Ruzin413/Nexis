@@ -34,23 +34,24 @@ fn a_linear_gradient_background_covers_the_slide_from_colour_to_colour() {
     let down = GradientShape::Linear { angle: 5_400_000 };
     let g = FillDetail::gradient(Color::Rgb(0xFF0000), Color::Rgb(0x0000FF), down);
     e.fill_background(g, false).unwrap();
-    let bands: Vec<(Rect, u32)> = drawn(&mut e)
-        .iter()
-        .skip(1)
-        .filter_map(|i| match i {
-            Item::Rect { rect, color } => Some((*rect, color.0)),
-            _ => None,
-        })
-        .collect();
-    let (first, last) = (bands[0], bands[bands.len() - 1]);
-    // Red at the top, blue at the bottom, no gaps, nothing past the edge.
-    assert!(first.1 >> 24 > 0xF8 && (last.1 >> 8) & 0xFF > 0xF8);
-    assert!(first.0.y.abs() < 0.01);
-    assert!((last.0.y + last.0.h - 720.0).abs() < 0.01);
-    for w in bands.windows(2) {
-        assert!(w[0].0.y + w[0].0.h >= w[1].0.y);
-        assert_eq!((w[1].0.x, w[1].0.w), (0.0, 1280.0));
-    }
+    let items = drawn(&mut e);
+    let Item::Gradient { cmds, gradient } = &items[1] else {
+        panic!("{:?}", items[1]);
+    };
+    // Red at the top edge, blue at the bottom one, over the whole slide.
+    assert_eq!(
+        ed_render::path_bounds(cmds),
+        Some(Rect::new(0.0, 0.0, 1280.0, 720.0))
+    );
+    let at = |x, y| {
+        gradient
+            .place(Point::new(x, y))
+            .and_then(|t| gradient.color(t))
+    };
+    assert_eq!(at(0.0, 0.0), Some(ed_render::Color(0xFF0000FF)));
+    assert_eq!(at(1000.0, 720.0), Some(ed_render::Color(0x0000FFFF)));
+    let mid = at(640.0, 360.0).unwrap().0;
+    assert!((mid >> 24).abs_diff(128) < 3 && ((mid >> 8) & 255).abs_diff(128) < 3);
     assert!(e.undo());
     assert_eq!(drawn(&mut e).len(), 1);
 }
@@ -62,7 +63,9 @@ fn shapes_get_gradients_dashes_and_shadows() {
     let plain = drawn(&mut e).len();
     let g = FillDetail::gradient(Color::Rgb(0), Color::Rgb(0xFFFFFF), GradientShape::Circle);
     e.fill_with(g).unwrap();
-    assert!(drawn(&mut e).len() > plain + 3);
+    let filled = drawn(&mut e);
+    assert_eq!(filled.len(), plain);
+    assert!(filled.iter().any(|i| matches!(i, Item::Gradient { .. })));
     assert!(e.undo());
     e.set_shadow(Some(Shadow::default())).unwrap();
     // The soft edge is six copies, drawn before the shape.

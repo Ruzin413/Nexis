@@ -1,7 +1,11 @@
 //! Collects indirect objects and writes a complete PDF 1.7 file.
 
 use crate::Error;
-use crate::object::{Object, write_object};
+use crate::object::{Object, pack, write_object, write_stream};
+use crate::protect::Lock;
+
+/// Objects that share one object stream. A reader unpacks all to get one.
+const GROUP: usize = 200;
 
 /// A set of numbered indirect objects (1-based) plus the optional Info
 /// dictionary reference.
@@ -95,6 +99,126 @@ impl PdfFile {
         out.extend_from_slice(b" >>\nstartxref\n");
         out.extend_from_slice(xref_offset.to_string().as_bytes());
         out.extend_from_slice(b"\n%%EOF\n");
+        Ok(out)
+    }
+}
+
+/// Where an object is.
+enum Place {
+    At(usize),
+    /// In the object stream with this number, at this index.
+    In(u32, usize),
+}
+
+impl PdfFile {
+    /// Writes a smaller file: small objects are compressed together and the
+    /// cross-reference table is a stream. With a `lock` it is encrypted.
+    pub(crate) fn write_small(&self, root: u32, mut lock: Option<Lock>) -> Result<Vec<u8>, Error> {
+        let mut out = b"%PDF-1.7\n%\xE2\xE3\xCF\xD3\n".to_vec();
+        let mut places: Vec<Option<Place>> = self.objects.iter().map(|_| None).collect();
+        let begin = |out: &mut Vec<u8>, number: usize| {
+            let start = out.len();
+            out.extend_from_slice(format!("{number} 0 obj\n").as_bytes());
+            Some(Place::At(start))
+        };
+        let mut small = Vec::new();
+        for (index, object) in self.objects.iter().enumerate() {
+            let Object::Stream(stream) = object else {
+                small.push(index);
+                continue;
+            };
+            places[index] = begin(&mut out, index + 1);
+            let (mut data, is_flate) = pack(stream, 9);
+            let mut dict = Object::Dict(stream.dict.clone());
+            if let Some(lock) = &mut lock {
+                data = lock.encrypt(&data);
+                lock.encrypt_strings(&mut dict);
+            }
+            if let Object::Dict(dict) = &dict {
+                write_stream(dict, &data, is_flate, &mut out)?;
+            }
+            out.extend_from_slice(b"\nendobj\n");
+        }
+        for group in small.chunks(GROUP) {
+            let own = places.len();
+            let (mut head, mut body) = (String::new(), Vec::new());
+            for (at, &index) in group.iter().enumerate() {
+                head.push_str(&format!("{} {} ", index + 1, body.len()));
+                write_object(&self.objects[index], &mut body)?;
+                body.push(b'\n');
+                places[index] = Some(Place::In(own as u32 + 1, at));
+            }
+            let dict = [
+                ("Type".to_string(), Object::Name("ObjStm".to_string())),
+                ("N".to_string(), Object::Int(group.len() as i64)),
+                ("First".to_string(), Object::Int(head.len() as i64)),
+            ];
+            let body = [head.as_bytes(), &body].concat();
+            let mut data = miniz_oxide::deflate::compress_to_vec_zlib(&body, 9);
+            if let Some(lock) = &mut lock {
+                data = lock.encrypt(&data);
+            }
+            places.push(begin(&mut out, own + 1));
+            write_stream(&dict, &data, true, &mut out)?;
+            out.extend_from_slice(b"\nendobj\n");
+        }
+        let id = Object::HexString(content_hash(&out).to_vec());
+        let mut trailer = vec![
+            ("Type".to_string(), Object::Name("XRef".to_string())),
+            ("Root".to_string(), Object::Reference(root)),
+            ("ID".to_string(), Object::Array(vec![id.clone(), id])),
+        ];
+        if let Some(info) = self.info {
+            trailer.push(("Info".to_string(), Object::Reference(info)));
+        }
+        if let Some(lock) = &lock {
+            // Its strings are not encrypted, so it stands alone.
+            places.push(begin(&mut out, places.len() + 1));
+            write_object(&lock.dict, &mut out)?;
+            out.extend_from_slice(b"\nendobj\n");
+            let number = places.len() as u32;
+            trailer.push(("Encrypt".to_string(), Object::Reference(number)));
+        }
+
+        let start = out.len();
+        places.push(begin(&mut out, places.len() + 1));
+        // Rows of a kind, a place and an index or generation, each written as
+        // the difference to the one above.
+        const WIDTH: usize = 7;
+        let mut rows = Vec::with_capacity((places.len() + 1) * (WIDTH + 1));
+        let mut above = [0u8; WIDTH];
+        for place in std::iter::once(&None).chain(&places) {
+            let (kind, place, last) = match place {
+                Some(Place::At(start)) => (1, *start as u32, 0),
+                Some(Place::In(stream, index)) => (2, *stream, *index as u16),
+                None => (0, 0, 0xffff),
+            };
+            let mut row = [0u8; WIDTH];
+            row[0] = kind;
+            row[1..5].copy_from_slice(&place.to_be_bytes());
+            row[5..].copy_from_slice(&last.to_be_bytes());
+            rows.push(2);
+            rows.extend(
+                row.iter()
+                    .zip(&above)
+                    .map(|(new, old)| new.wrapping_sub(*old)),
+            );
+            above = row;
+        }
+        let int = |value: usize| Object::Int(value as i64);
+        let predictor = vec![
+            ("Predictor".to_string(), int(12)),
+            ("Columns".to_string(), int(WIDTH)),
+        ];
+        trailer.push(("Size".to_string(), int(places.len() + 1)));
+        trailer.push(("W".to_string(), Object::Array(vec![int(1), int(4), int(2)])));
+        trailer.push(("DecodeParms".to_string(), Object::Dict(predictor)));
+        let data = miniz_oxide::deflate::compress_to_vec_zlib(&rows, 9);
+        write_stream(&trailer, &data, true, &mut out)?;
+        out.extend_from_slice(format!("\nendobj\nstartxref\n{start}\n%%EOF\n").as_bytes());
+        if u32::try_from(out.len()).is_err() {
+            return Err(Error::InvalidOptions("the file is too large"));
+        }
         Ok(out)
     }
 }

@@ -14,18 +14,21 @@ mod client;
 mod config;
 mod error;
 mod key;
+mod oauth;
 mod openai;
 mod provider;
+mod sha256;
 mod sse;
 mod types;
 
-pub use client::{Event, ModelInfo, RunSummary, list_models, run};
+pub use client::{Event, ModelInfo, Retrying, RunSummary, list_models, run};
 pub use config::{
     Config, DEFAULT_CONNECT_TIMEOUT, DEFAULT_IDLE_TIMEOUT, DEFAULT_MAX_OUTPUT_TOKENS,
-    DEFAULT_MAX_TOOL_ROUNDS,
+    DEFAULT_MAX_TOOL_ROUNDS, DEFAULT_RETRIES, DEFAULT_RETRY_PAUSE,
 };
 pub use error::Error;
 pub use key::{ApiKey, KEYRING_SERVICE, KEYRING_USER};
+pub use oauth::{SIGN_IN_TIMEOUT, SignIn};
 pub use provider::{
     DEFAULT_PROVIDER, Format, KeyHeader, KeyNeed, Listing, PRESET_IDS, Provider, StreamUsage,
     normalize_base_url,
@@ -34,5 +37,6 @@ pub use provider::{
 pub use serde_json;
 pub use sse::SseParser;
 pub use types::{
-    FunctionCall, FunctionDefinition, Message, Role, ToolCall, ToolDefinition, ToolExecutor, Usage,
+    FunctionCall, FunctionDefinition, Message, Role, Thinking, ToolCall, ToolDefinition,
+    ToolExecutor, Usage,
 };

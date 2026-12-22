@@ -151,12 +151,25 @@ fn v3(conn: &Connection) -> Result<()> {
     Ok(())
 }
 
+/// Version 4: earlier versions of files.
+const V4: &str = "
+CREATE TABLE versions (
+    id       INTEGER PRIMARY KEY,
+    path_key TEXT    NOT NULL,
+    saved_at INTEGER NOT NULL,
+    size     INTEGER NOT NULL,
+    bytes    BLOB    NOT NULL
+);
+CREATE INDEX versions_by_file ON versions (path_key, saved_at);
+";
+
 enum Step {
     Sql(&'static str),
     Code(fn(&Connection) -> Result<()>),
 }
 
-const MIGRATIONS: [Step; SCHEMA_VERSION as usize] = [Step::Sql(V1), Step::Sql(V2), Step::Code(v3)];
+const MIGRATIONS: [Step; SCHEMA_VERSION as usize] =
+    [Step::Sql(V1), Step::Sql(V2), Step::Code(v3), Step::Sql(V4)];
 
 /// Brings the file up to [`SCHEMA_VERSION`], one version per transaction.
 ///

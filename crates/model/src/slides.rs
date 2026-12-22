@@ -26,8 +26,16 @@ use crate::doc::{
     Opaque, RichText, Theme, ThemeColor, ThemeFont, Underline, VerticalAlign, allowed_char,
 };
 
+mod anim;
+mod comments;
+mod form;
+mod headers;
 mod look;
 
+pub use anim::*;
+pub use comments::*;
+pub use form::*;
+pub use headers::*;
 pub use look::*;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -214,6 +222,7 @@ pub struct Outline {
     pub fill: Option<Fill>,
     /// A preset dash name such as `solid`, `dash` or `sysDot`.
     pub dash: Option<String>,
+    pub ends: LineEnds,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -510,7 +519,7 @@ impl TextBody {
 
 /// Whether slide text may hold `c`: as in Word, but no page breaks.
 pub fn slide_char(c: char) -> bool {
-    allowed_char(c) && c != crate::doc::PAGE_BREAK
+    allowed_char(c) && (c == crate::doc::LINE_BREAK || !crate::doc::is_break(c))
 }
 
 pub(crate) fn check_para(p: &SlidePara) -> Result<(), SlideError> {
@@ -753,6 +762,23 @@ pub enum ShapeKind {
     Opaque(Opaque),
 }
 
+/// A chart as the file has it: the bytes of its XML part.
+#[derive(Clone, PartialEq, Eq)]
+pub struct ChartPart(pub Arc<[u8]>);
+
+/// By length: a slide is hashed for every frame, and charts are long.
+impl std::hash::Hash for ChartPart {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.0.len().hash(state);
+    }
+}
+
+impl std::fmt::Debug for ChartPart {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "ChartPart({} bytes)", self.0.len())
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Shape {
     pub id: ShapeId,
@@ -765,6 +791,8 @@ pub struct Shape {
     pub fill: Option<Fill>,
     /// What `fill` holds when it is a gradient or a picture.
     pub fill_detail: Option<FillDetail>,
+    /// What the geometry needs besides the name of its preset.
+    pub form: Form,
     pub outline: Option<Outline>,
     pub shadow: Option<ShadowSetting>,
     pub style: Option<ShapeStyle>,
@@ -773,6 +801,10 @@ pub struct Shape {
     pub kind: ShapeKind,
     /// The shapes of a group, whose kind is opaque.
     pub group: Option<Box<Group>>,
+    /// The chart shown, for a shape whose kind is an opaque chart.
+    pub chart: Option<ChartPart>,
+    /// The workbook the chart's numbers are in, as an .xlsx file.
+    pub chart_data: Option<ChartPart>,
     /// The markup this shape was read from, in the source format.
     pub origin: Option<Arc<str>>,
 }
@@ -788,12 +820,15 @@ impl Shape {
             placeholder: None,
             fill: None,
             fill_detail: None,
+            form: Form::default(),
             outline: None,
             shadow: None,
             style: None,
             link: None,
             kind,
             group: None,
+            chart: None,
+            chart_data: None,
             origin: None,
         }
     }
@@ -943,6 +978,10 @@ pub struct Slide {
     pub notes: Option<String>,
     /// `None` when the file sets none: no effect, on a click.
     pub transition: Option<Transition>,
+    /// Effects in the order they play.
+    pub animations: Vec<Animation>,
+    /// Review comments, the oldest first.
+    pub comments: Vec<Comment>,
     pub color_map: Option<ColorMap>,
     /// The part this slide was read from, or the slide it copies.
     pub source: Option<Arc<str>>,
@@ -958,6 +997,8 @@ impl Slide {
             hidden: false,
             notes: None,
             transition: None,
+            animations: Vec::new(),
+            comments: Vec::new(),
             color_map: None,
             source: None,
         }
@@ -1078,6 +1119,8 @@ pub struct Presentation {
     pub default_text: ListStyle,
     /// Picture bytes by key.
     pub media: BTreeMap<String, Media>,
+    /// Title slides show no date, footer and number.
+    pub no_title_footers: bool,
     next_id: u64,
 }
 
@@ -1093,6 +1136,7 @@ impl PartialEq for Presentation {
             && self.layout_backgrounds == other.layout_backgrounds
             && self.default_text == other.default_text
             && self.media == other.media
+            && self.no_title_footers == other.no_title_footers
     }
 }
 

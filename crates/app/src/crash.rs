@@ -13,7 +13,7 @@ use std::fs;
 use std::os::windows::process::CommandExt;
 use std::panic::PanicHookInfo;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
@@ -350,6 +350,10 @@ fn tell(text: &str) {
     let _ = Command::new(shell)
         .args(["-NoProfile", "-NonInteractive", "-Command", SCRIPT])
         .env("NEXIS_MESSAGE", text)
+        // Or whoever reads the output of Nexis waits for the box to close.
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
         .creation_flags(CREATE_NO_WINDOW)
         .spawn();
 }

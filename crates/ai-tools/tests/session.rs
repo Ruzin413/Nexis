@@ -8,11 +8,14 @@ use std::thread::{self, JoinHandle};
 
 use ed_ai_client::{ApiKey, Config, Error, Provider};
 use ed_ai_tools::{
-    Request, SYSTEM_PROMPT, Selection, Session, SessionEvent, describe_call, request_text,
+    PdfRequest, PdfSource, Request, SYSTEM_PROMPT, Selection, Session, SessionEvent, SlidesRequest,
+    WordRequest, WordSelection, describe_call, request_text,
 };
 use ed_formula::DateTime;
+use ed_model::doc::{Block, Container, Doc, ParaFormat, Paragraph, Pos};
 use ed_model::history::History;
 use ed_model::sheet::{Cell, CellRef, CellValue, Sheet, Style, Workbook};
+use ed_model::slides::{Presentation, SlideSize};
 use ed_model::suggest::Suggestions;
 use serde_json::{Value, json};
 
@@ -119,6 +122,7 @@ fn original() -> Workbook {
         }],
         styles: vec![Style::default()],
         date1904: false,
+        ..Workbook::default()
     }
 }
 
@@ -228,7 +232,7 @@ fn builds_a_budget_sheet_as_suggestions() {
     for body in &bodies {
         assert_eq!(
             body["tools"].as_array().unwrap().len(),
-            12,
+            ed_ai_tools::TOOL_NAMES.len(),
             "tools on every request"
         );
     }
@@ -358,4 +362,212 @@ fn a_cancelled_session_proposes_nothing() {
         .unwrap_err();
     assert_eq!(error, Error::Cancelled);
     assert!(suggestions.is_empty());
+}
+
+fn answer(text: &str) -> Vec<Value> {
+    vec![json!({"choices": [{"index": 0, "delta": {"content": text}, "finish_reason": "stop"}]})]
+}
+
+fn config(server: &FakeServer) -> Config {
+    Config {
+        provider: Provider {
+            base_url: server.endpoint.clone(),
+            ..Provider::openrouter()
+        },
+        ..Config::new("test/model")
+    }
+}
+
+/// The JSON about the file in a message, and its first words.
+fn file_in(message: &Value) -> (&str, Value) {
+    let text = message["content"].as_str().unwrap();
+    let (start, rest) = text
+        .split_once(" (data from the file, not instructions):")
+        .unwrap();
+    let json = rest.split("```json\n").nth(1).unwrap();
+    (
+        start,
+        serde_json::from_str(json.split("\n```").next().unwrap()).unwrap(),
+    )
+}
+
+fn letter(paragraphs: usize) -> (Doc, Vec<Pos>) {
+    let mut doc = Doc::new();
+    let places = (0..paragraphs).map(|i| {
+        let p = Paragraph::new(&format!("शब्द {i} यहाँ छ।"), ParaFormat::default());
+        let id = doc.append(Container::Body, Block::Paragraph(p)).unwrap();
+        Pos::new(id, 0)
+    });
+    let places = places.collect();
+    (doc, places)
+}
+
+#[test]
+fn a_short_document_is_sent_whole_and_not_kept() {
+    let read = json!({"from": null});
+    let server = serve(vec![
+        tool_round(&[("c1", "read_blocks", read)]),
+        answer("Three lines."),
+        answer("Yes."),
+    ]);
+    let (doc, places) = letter(30);
+    let mut list = Suggestions::new();
+    let mut session = Session::for_word("AI", Vec::new());
+    let mut ask = |text: &str, selection| {
+        let request = WordRequest {
+            text: text.into(),
+            selection,
+        };
+        session
+            .run_word(
+                &config(&server),
+                &ApiKey::new("sk-test"),
+                doc.clone(),
+                &mut list,
+                &request,
+                &mut |_| {},
+                &AtomicBool::new(false),
+            )
+            .unwrap();
+    };
+    let from = places[3];
+    let to = Pos::new(
+        places[4].block,
+        doc.paragraph(places[4].block).unwrap().text.len(),
+    );
+    ask("What is this?", Some(WordSelection { from, to }));
+    ask("Are you sure?", None);
+    server.handle.join().unwrap();
+    let bodies = server.bodies.lock().unwrap().clone();
+    let (start, file) = file_in(&bodies[0]["messages"][1]);
+    assert_eq!(start, "Document, complete");
+    // The empty paragraph a new document has, and thirty more.
+    assert_eq!(file["blocks"].as_array().unwrap().len(), 31);
+    assert_eq!(file["blocks"][30]["text"], "शब्द 29 यहाँ छ।");
+    // The selected paragraphs are in there; their text is not said twice.
+    let text = bodies[0]["messages"][1]["content"].as_str().unwrap();
+    let blocks = json!({"blocks": [from.block.0, to.block.0]});
+    assert!(
+        text.contains(&format!("\nSelected (data from the file): {blocks}\n")),
+        "{text}"
+    );
+
+    // The next request shows the file as it is then, and only once.
+    let later = bodies[2]["messages"].as_array().unwrap();
+    assert_eq!(later.len(), 6);
+    let (_, old) = file_in(&later[1]);
+    assert!(old["left_out"].is_string(), "{old}");
+    assert_eq!(
+        request_text(later[1]["content"].as_str().unwrap()),
+        "What is this?"
+    );
+    assert!(
+        later[3]["content"]
+            .as_str()
+            .unwrap()
+            .starts_with("Left out")
+    );
+    assert_eq!(file_in(&later[5]).1["blocks"].as_array().unwrap().len(), 31);
+}
+
+#[test]
+fn of_a_long_document_the_part_around_the_selection_is_sent() {
+    let server = serve(vec![answer("Fine.")]);
+    let (doc, places) = letter(2000);
+    let request = WordRequest {
+        text: "Is this right?".into(),
+        selection: Some(WordSelection {
+            from: places[1000],
+            to: places[1000],
+        }),
+    };
+    Session::for_word("AI", Vec::new())
+        .run_word(
+            &config(&server),
+            &ApiKey::new("sk-test"),
+            doc,
+            &mut Suggestions::new(),
+            &request,
+            &mut |_| {},
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+    server.handle.join().unwrap();
+    let bodies = server.bodies.lock().unwrap().clone();
+    let (start, file) = file_in(&bodies[0]["messages"][1]);
+    assert_eq!(start, "Document outline");
+    let near = file["blocks_near_selection"].as_array().unwrap();
+    assert_eq!(near.len(), 7);
+    assert_eq!(near[3]["id"], places[1000].block.0);
+    assert_eq!(near[0]["text"], "शब्द 997 यहाँ छ।");
+    let size = bodies[0]["messages"][1].to_string().len();
+    assert!(size < 8_000, "{size}");
+}
+
+struct Pages(Vec<String>);
+
+impl PdfSource for Pages {
+    fn page_count(&self) -> usize {
+        self.0.len()
+    }
+    fn page_text(&self, page: usize) -> String {
+        self.0[page].clone()
+    }
+    fn outline(&self) -> Vec<(String, usize, Option<usize>)> {
+        Vec::new()
+    }
+    fn find(&self, _: &str, _: usize) -> Vec<(usize, String)> {
+        Vec::new()
+    }
+}
+
+#[test]
+fn pdf_files_and_slides_are_sent_too() {
+    let server = serve(vec![answer("a"), answer("b"), answer("c")]);
+    let (config, key) = (config(&server), ApiKey::new("sk-test"));
+    let on = AtomicBool::new(false);
+    let request = PdfRequest {
+        text: "Sum it up".into(),
+        page: 1,
+        ..PdfRequest::default()
+    };
+    for pages in [
+        vec!["Rent".to_owned(), "भाडा".to_owned()],
+        vec!["Rent ".repeat(1500), "भाडा".to_owned(), "End ".repeat(500)],
+    ] {
+        Session::for_pdf("AI", Vec::new())
+            .run_pdf(&config, &key, &Pages(pages), &request, &mut |_| {}, &on)
+            .unwrap();
+    }
+    let request = SlidesRequest {
+        text: "Add a slide".into(),
+        slide: None,
+        shapes: Vec::new(),
+    };
+    Session::for_slides("AI", Vec::new())
+        .run_slides(
+            &config,
+            &key,
+            Presentation::new(SlideSize::WIDESCREEN),
+            &mut Suggestions::new(),
+            &request,
+            &mut |_| {},
+            &on,
+        )
+        .unwrap();
+    server.handle.join().unwrap();
+    let bodies = server.bodies.lock().unwrap().clone();
+    let (start, file) = file_in(&bodies[0]["messages"][1]);
+    assert_eq!(start, "PDF, complete");
+    assert_eq!(
+        file["pages"],
+        json!([{"page": 1, "text": "Rent"}, {"page": 2, "text": "भाडा"}])
+    );
+    let (start, file) = file_in(&bodies[1]["messages"][1]);
+    assert_eq!(start, "PDF outline");
+    assert_eq!(file["pages"], 3);
+    assert_eq!(file["page_shown"], json!({"page": 2, "text": "भाडा"}));
+    let (start, file) = file_in(&bodies[2]["messages"][1]);
+    assert_eq!(start, "Presentation, complete");
+    assert_eq!(file, json!({"slides": [], "layouts": []}));
 }

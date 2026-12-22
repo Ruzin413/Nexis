@@ -1,27 +1,88 @@
 //! Connects the spreadsheet view to the window's buttons and status bar.
 
+mod charts;
+mod data;
+mod formulas;
+mod page_layout;
+mod screen;
+mod tables;
+
 use ed_grid::format::general_number;
-use ed_grid::{Book, BorderEdges, Dir, Merge, SelectionInfo, SheetView};
+use ed_grid::{
+    Book, BorderEdges, ChartKind, Dir, ListPainter, Merge, RuleStart, SelectionInfo, SheetView,
+};
 use ed_model::sheet::{Border, BorderLine, DEFAULT_FONT_SIZE, HAlign, Style, VAlign};
 use ed_model::sheet_ops::Axis;
-use ed_ui::actions::{AutoSum, Bold, Copy, Cut, EditState, Italic, Paste, Percent, Redo, Undo};
+use ed_ui::actions::{
+    AutoSum, Bold, Copy, Cut, EditState, Italic, ObjectCommand, Paste, Percent, Redo, Undo,
+};
 use ed_ui::{
-    BorderChoice, CellVAlign, FormatCommand, FormatState, MergeChoice, ParaAlign, SheetCommand,
-    SheetFormat,
+    BorderChoice, CellVAlign, ChartChoice, FormatCommand, FormatState, MergeChoice, ParaAlign,
+    RuleChoice, SheetCommand, SheetFormat,
 };
 use gpui::{App, Context, Entity, FocusHandle, Focusable, Window, div, prelude::*};
+
+use crate::options::GlyphMode;
+use crate::paint::Painter;
+use crate::view::AppShaper;
+
+/// Draws charts the way slides are drawn. Its fonts are loaded for the first
+/// chart.
+struct ChartPainter {
+    shaper: std::cell::OnceCell<AppShaper>,
+    painter: Painter,
+}
+
+impl ListPainter for ChartPainter {
+    fn shaper(&self) -> &dyn ed_text::Shaper {
+        self.shaper.get_or_init(crate::shaper)
+    }
+
+    fn paint(
+        &mut self,
+        list: &ed_render::DisplayList,
+        origin: gpui::Point<gpui::Pixels>,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let shaper = self.shaper.get_or_init(crate::shaper);
+        self.painter.paint(list, origin, shaper, None, window, cx);
+    }
+}
+
+fn chart_kind(kind: ChartChoice) -> ChartKind {
+    match kind {
+        ChartChoice::Column => ChartKind::Column,
+        ChartChoice::Bar => ChartKind::Bar,
+        ChartChoice::Line => ChartKind::Line,
+        ChartChoice::Pie => ChartKind::Pie,
+        ChartChoice::Scatter => ChartKind::Scatter,
+    }
+}
 
 /// The sheet, answering the commands the ribbon and title strip send.
 pub struct SheetPane {
     sheet: Entity<SheetView>,
+    tiles: tables::Tiles,
 }
 
 impl SheetPane {
     pub fn new(cx: &mut Context<Self>) -> Self {
         add_bundled_fonts(cx);
-        let sheet = cx.new(|cx| SheetView::new(Book::new(), cx));
+        let sheet = cx.new(|cx| {
+            let mut view = SheetView::new(Book::new(), cx);
+            view.set_painter(ChartPainter {
+                shaper: std::cell::OnceCell::new(),
+                painter: Painter::new(GlyphMode::Atlas),
+            });
+            view.set_author(&std::env::var("USERNAME").unwrap_or_default());
+            view
+        });
         cx.observe(&sheet, |_, _, cx| cx.notify()).detach();
-        Self { sheet }
+        Self {
+            sheet,
+            tiles: tables::Tiles::default(),
+        }
     }
 
     pub fn view(&self) -> Entity<SheetView> {
@@ -40,7 +101,18 @@ impl SheetPane {
 
     /// The active cell's formatting, for the ribbon.
     pub fn format_state(&self, cx: &App) -> SheetFormat {
-        ribbon_format(&self.sheet.read(cx).selection_info().style)
+        let sheet = self.sheet.read(cx);
+        let table = tables::state(sheet);
+        SheetFormat {
+            object: sheet.has_drawing(),
+            page: page_layout::state(sheet),
+            chart: charts::state(sheet),
+            view: screen::state(sheet),
+            note: sheet.has_note(),
+            table_styles: self.tiles.of(sheet, table.as_ref()),
+            table,
+            ..ribbon_format(&sheet.selection_info().style)
+        }
     }
 
     /// Formatting from the buttons the three ribbons share.
@@ -98,6 +170,16 @@ impl SheetPane {
 
     /// Commands only the spreadsheet ribbon has.
     pub fn command(&mut self, command: SheetCommand, cx: &mut Context<Self>) {
+        // What has a file of its own does its own work.
+        let command = match command {
+            SheetCommand::Chart(c) => return charts::run(self, c, cx),
+            SheetCommand::View(c) => return screen::run(self, c, cx),
+            SheetCommand::Page(c) => return page_layout::run(self, c, cx),
+            SheetCommand::Formula(c) => return formulas::run(self, c, cx),
+            SheetCommand::Data(c) => return data::run(self, c, cx),
+            SheetCommand::Table(c) => return tables::run(self, c, cx),
+            command => command,
+        };
         let sheet = self.sheet.clone();
         sheet.update(cx, |s, cx| match command {
             SheetCommand::VAlign(v) => {
@@ -140,8 +222,34 @@ impl SheetPane {
             SheetCommand::Sort { descending } => s.sort_by_active(descending, cx),
             SheetCommand::FilterByCell => s.filter_by_active(cx),
             SheetCommand::ClearFilter => s.remove_filter(cx),
+            SheetCommand::OpenSort => s.open_sort(cx),
+            SheetCommand::ToggleFilter => s.toggle_filter(cx),
+            SheetCommand::ReapplyFilter => s.reapply_filter(cx),
+            SheetCommand::Find => s.open_find(false, cx),
+            SheetCommand::Replace => s.open_find(true, cx),
+            SheetCommand::NewRule(rule) => s.open_rule(rule_start(rule), cx),
+            SheetCommand::ColorScale(colors) => s.add_scale(colors, cx),
+            SheetCommand::DataBars(color) => s.add_bars(color, cx),
+            SheetCommand::IconSet(set) => s.add_icons(set, cx),
+            SheetCommand::ManageRules => s.open_rules(cx),
+            SheetCommand::ClearRules { whole_sheet } => s.clear_rules(whole_sheet, cx),
+            SheetCommand::InsertChart(kind) => s.insert_chart(chart_kind(kind), cx),
+            SheetCommand::Names => s.open_names(cx),
+            SheetCommand::Validation => s.open_validation(cx),
+            SheetCommand::EditNote => s.edit_note(cx),
+            SheetCommand::DeleteNotes => s.delete_notes(cx),
+            SheetCommand::NextNote { back } => s.next_note(back, cx),
             SheetCommand::FillDown => s.fill_into_selection(Dir::Down, cx),
             SheetCommand::FillRight => s.fill_into_selection(Dir::Right, cx),
+            SheetCommand::Object(ObjectCommand::ToFront) => s.order_drawing(true, cx),
+            SheetCommand::Object(ObjectCommand::ToBack) => s.order_drawing(false, cx),
+            SheetCommand::Object(ObjectCommand::Delete) => s.delete_drawing(cx),
+            SheetCommand::Chart(_)
+            | SheetCommand::View(_)
+            | SheetCommand::Page(_)
+            | SheetCommand::Formula(_)
+            | SheetCommand::Data(_)
+            | SheetCommand::Table(_) => {}
         });
     }
 
@@ -192,6 +300,7 @@ fn ribbon_format(style: &Style) -> SheetFormat {
         wrap: style.wrap,
         fill: style.fill_color,
         number_format: style.number_format.clone(),
+        ..SheetFormat::default()
     }
 }
 
@@ -206,6 +315,23 @@ fn step_size(size: f64, up: bool) -> f64 {
             .rev()
             .find(|s| *s < size)
             .unwrap_or((size - 1.0).max(1.0))
+    }
+}
+
+fn rule_start(choice: RuleChoice) -> RuleStart {
+    match choice {
+        RuleChoice::Greater => RuleStart::Greater,
+        RuleChoice::Less => RuleStart::Less,
+        RuleChoice::Between => RuleStart::Between,
+        RuleChoice::Equal => RuleStart::Equal,
+        RuleChoice::Text => RuleStart::Text,
+        RuleChoice::Dates => RuleStart::Dates,
+        RuleChoice::Duplicates => RuleStart::Duplicates,
+        RuleChoice::Top => RuleStart::Top,
+        RuleChoice::Bottom => RuleStart::Bottom,
+        RuleChoice::AboveAverage => RuleStart::AboveAverage,
+        RuleChoice::BelowAverage => RuleStart::BelowAverage,
+        RuleChoice::Formula => RuleStart::Formula,
     }
 }
 
@@ -230,6 +356,9 @@ fn border_choice(choice: BorderChoice) -> (BorderEdges, Option<Border>) {
 /// `Ready`, with average, count and sum when several cells are selected.
 fn status_text(info: &SelectionInfo) -> String {
     let mut text = String::from(if info.editing { "Edit" } else { "Ready" });
+    if let Some(r) = info.records {
+        text += &format!("    {} of {} records found", r.shown, r.all);
+    }
     let single = info.rect.rows() == 1 && info.rect.cols() == 1;
     if single {
         return text;
@@ -282,7 +411,7 @@ impl Render for SheetPane {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ed_grid::nav::Rect;
+    use ed_grid::{Records, nav::Rect};
     use ed_model::sheet::CellRef;
 
     #[test]
@@ -330,6 +459,7 @@ mod tests {
             active: rect.top_left(),
             rect,
             stats: book.stats(0, rect),
+            records: None,
             bold: false,
             italic: false,
             number_format: String::new(),
@@ -339,6 +469,11 @@ mod tests {
             can_redo: false,
         };
         assert_eq!(status_text(&info(Rect::cell(at(0, 0)))), "Ready");
+        let filtered = SelectionInfo {
+            records: Some(Records { shown: 1, all: 2 }),
+            ..info(Rect::cell(at(0, 0)))
+        };
+        assert_eq!(status_text(&filtered), "Ready    1 of 2 records found");
         assert_eq!(
             status_text(&info(Rect::spanning(at(0, 0), at(2, 0)))),
             "Ready    Average: 15    Count: 3    Sum: 30"

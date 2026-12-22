@@ -326,6 +326,7 @@ pub(crate) fn read_outline(element: &str, ctx: &Ctx) -> Option<Outline> {
             .iter()
             .find(|c| c.local == "prstDash")
             .and_then(|c| xml::get(&attrs(element, c), "val").map(str::to_string)),
+        ends: crate::form::read_ends(element, &children),
     })
 }
 
@@ -366,7 +367,7 @@ pub(crate) fn write_outline(
             .unwrap_or_default();
         s = set_children(&s, &["prstDash", "custDash"], &d, LN_ORDER)?;
     }
-    Ok(s)
+    crate::form::patch_ends(s, old, new, LN_ORDER)
 }
 
 // ---------------------------------------------------------------------------

@@ -6,13 +6,27 @@
 //! formula crate on every formula, and the inverse operation carries the old
 //! text in [`Formulas::Set`], so undo restores it exactly.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use crate::history::Document;
 use crate::sheet::{
-    Cell, CellRange, CellRef, PartKind, Sheet, SheetPart, Style, StyleId, Workbook, usable_merges,
+    Anchor, Cell, CellRange, CellRef, Corner, DefinedName, DrawingKind, PartKind, Pivot, Sheet,
+    SheetPart, Style, StyleId, Table, Workbook, usable_merges,
 };
 use crate::suggest::Inspect;
+
+mod pivots;
+mod tables;
+
+pub use pivots::{
+    PivotArea, PivotItem, PivotRecords, PivotSpot, PivotUpdate, ShowFn, new_pivot, refresh_all,
+    refresh_pivot, remove_pivot, update_pivot,
+};
+pub use tables::{
+    Refusal, TableChange, TableEdit, add_table_row, change_table, create_table, delete_rows,
+    edit_cells, free_table_name, inserted_rows, rename_table, resize_table, set_total, show_header,
+    show_totals, table_to_range,
+};
 
 /// A cell with its position.
 pub type Entry = (CellRef, Cell);
@@ -75,6 +89,13 @@ pub enum StructureChange<'a> {
     },
     SheetRemoved {
         name: &'a str,
+    },
+    /// Tables or their columns were renamed or removed, one after another.
+    Tables(&'a [TableChange]),
+    /// The formula goes into a cell so many rows and columns further on.
+    Copied {
+        rows: i64,
+        cols: i64,
     },
 }
 
@@ -169,6 +190,13 @@ pub enum SheetOp {
         sheet: usize,
         part: SheetPart,
     },
+    /// Replaces the tables of a sheet. Formulas follow those that are renamed
+    /// or gone, and their columns, told apart by their ids.
+    ChangeTables {
+        sheet: usize,
+        tables: Vec<Table>,
+        formulas: Formulas,
+    },
     /// Puts the cells of `range` in another order of rows, as sorting does:
     /// row `i` of the range gets what row `from[i]` had, counted from its
     /// top. Then sets `formulas`, positions as they are after it.
@@ -198,6 +226,10 @@ pub enum SheetOp {
         from: usize,
         to: usize,
     },
+    /// Replaces all defined names.
+    SetNames(Vec<DefinedName>),
+    /// Applies all of these in order, or none if one fails.
+    Batch(Vec<SheetOp>),
 }
 
 impl SheetOp {
@@ -278,6 +310,7 @@ impl SheetOp {
             SheetOp::Insert { formulas, .. }
             | SheetOp::Delete { formulas, .. }
             | SheetOp::RemoveSheet { formulas, .. }
+            | SheetOp::ChangeTables { formulas, .. }
             | SheetOp::RenameSheet { formulas, .. } => *formulas = Formulas::Rewrite(f),
             _ => {}
         }
@@ -313,6 +346,14 @@ pub enum SheetError {
     BadSheetName { name: String, reason: &'static str },
     #[error("a sheet named {0:?} already exists")]
     DuplicateSheetName(String),
+    #[error("the name {0:?} is there twice or belongs to no sheet")]
+    BadName(String),
+    #[error("the table {0} needs its header row and one row of data")]
+    TableRows(String),
+    #[error("a table named {0:?} already exists")]
+    DuplicateTable(String),
+    #[error("this would change a part of the pivot table {0}")]
+    PivotCut(String),
     #[error("cell {at:?} on sheet {sheet} has no formula to set")]
     NoFormula { sheet: usize, at: CellRef },
 }
@@ -476,7 +517,119 @@ fn moved(
     (from <= to && (first < at || last >= end)).then_some((from, to))
 }
 
-/// Moves merged ranges, heights, hidden lines and the filter with the cells.
+/// Moves a drawing with the cells under it. One whose cells are all deleted
+/// keeps its size.
+fn shift_anchor(anchor: Anchor, axis: Axis, at: u32, count: u32, insert: bool) -> Anchor {
+    let last = axis.limit() - 1;
+    let place = |c: Corner| {
+        let v = axis.of(c.cell);
+        let gone = !insert && v >= at && v - at < count;
+        let to = match v {
+            v if v < at => v,
+            v if insert => v.saturating_add(count).min(last),
+            _ if gone => at,
+            v => v - count,
+        };
+        let mut c = Corner {
+            cell: axis.with(c.cell, to),
+            ..c
+        };
+        if gone {
+            match axis {
+                Axis::Rows => c.dy = 0,
+                Axis::Cols => c.dx = 0,
+            }
+        }
+        (c, gone)
+    };
+    match anchor {
+        Anchor::Cells { from, to, sized } => {
+            let ((a, first_gone), (b, last_gone)) = (place(from), place(to));
+            let to = if !sized || (first_gone && last_gone) {
+                let length = axis.of(to.cell).saturating_sub(axis.of(from.cell));
+                let v = axis.of(a.cell).saturating_add(length).min(last);
+                Corner {
+                    cell: axis.with(to.cell, v),
+                    ..to
+                }
+            } else {
+                b
+            };
+            Anchor::Cells { from: a, to, sized }
+        }
+        Anchor::Cell {
+            from,
+            width,
+            height,
+        } => Anchor::Cell {
+            from: place(from).0,
+            width,
+            height,
+        },
+        fixed => fixed,
+    }
+}
+
+/// Passes the formulas in rules, validations and charts through `f`. Returns
+/// the parts as they were where one changed.
+fn rewrite_parts(sheet: &mut Sheet, f: &mut dyn FnMut(&str) -> Option<String>) -> Vec<SheetPart> {
+    let mut change = |list: Vec<&mut String>| {
+        let mut any = false;
+        for text in list {
+            if let Some(new) = f(text).filter(|new| new != text) {
+                *text = new;
+                any = true;
+            }
+        }
+        any
+    };
+    let mut old = Vec::new();
+    if !sheet.rules.is_empty() {
+        let mut rules = sheet.rules.clone();
+        if change(rules.iter_mut().flat_map(|r| r.formulas_mut()).collect()) {
+            old.push(sheet.set_part(SheetPart::Rules(rules)));
+        }
+    }
+    if !sheet.validations.is_empty() {
+        let mut list = sheet.validations.clone();
+        if change(list.iter_mut().flat_map(|v| v.formulas_mut()).collect()) {
+            old.push(sheet.set_part(SheetPart::Validations(list)));
+        }
+    }
+    if !sheet.tables.is_empty() {
+        let mut list = sheet.tables.clone();
+        if change(list.iter_mut().flat_map(|t| t.formulas_mut()).collect()) {
+            old.push(sheet.set_part(SheetPart::Tables(list)));
+        }
+    }
+    if !sheet.pivots.is_empty() {
+        let mut list = sheet.pivots.clone();
+        if change(list.iter_mut().map(|p| &mut p.source).collect()) {
+            old.push(sheet.set_part(SheetPart::Pivots(list)));
+        }
+    }
+    if !sheet.drawings.is_empty() {
+        let mut list = sheet.drawings.clone();
+        let refs = list.iter_mut().flat_map(|d| match &mut d.kind {
+            DrawingKind::Chart(c) => c.refs.iter_mut().collect(),
+            _ => Vec::new(),
+        });
+        if change(refs.collect()) {
+            old.push(sheet.set_part(SheetPart::Drawings(list)));
+        }
+    }
+    old
+}
+
+/// `op`, followed by `more` if there is any.
+fn with_more(op: SheetOp, more: Vec<SheetOp>) -> SheetOp {
+    if more.is_empty() {
+        return op;
+    }
+    SheetOp::Batch(std::iter::once(op).chain(more).collect())
+}
+
+/// Moves everything around the cells with them.
 fn shift_parts(sheet: &mut Sheet, axis: Axis, at: u32, count: u32, insert: bool) {
     let limit = axis.limit();
     macro_rules! shift {
@@ -507,6 +660,24 @@ fn shift_parts(sheet: &mut Sheet, axis: Axis, at: u32, count: u32, insert: bool)
             },
         })
     };
+    let keep = |ranges: &mut Vec<CellRange>| {
+        *ranges = ranges.iter().filter_map(range).collect();
+        !ranges.is_empty()
+    };
+    sheet.rules.retain_mut(|r| keep(&mut r.ranges));
+    sheet.validations.retain_mut(|v| keep(&mut v.ranges));
+    if !sheet.comments.is_empty() {
+        sheet.comments = std::mem::take(&mut sheet.comments)
+            .into_iter()
+            .filter_map(|(p, c)| {
+                let v = axis.of(p);
+                Some((axis.with(p, moved(v, v, at, count, axis, insert)?.0), c))
+            })
+            .collect();
+    }
+    for d in &mut sheet.drawings {
+        d.anchor = shift_anchor(d.anchor, axis, at, count, insert);
+    }
     if let Some(mut f) = sheet.filter.take() {
         let old = f.range;
         let header_gone = axis == Axis::Rows && !insert && (at..at + count).contains(&old.top);
@@ -535,8 +706,17 @@ fn shift_parts(sheet: &mut Sheet, axis: Axis, at: u32, count: u32, insert: bool)
         }
         Axis::Cols => shift!(sheet.hidden_cols),
     }
+    sheet.page.shift_breaks(axis, at, count, insert);
     let merges = sheet.merges.iter().filter_map(range).collect();
     sheet.merges = usable_merges(merges);
+    sheet.pivots.retain_mut(|p| match range(&p.range) {
+        Some(r) => {
+            p.range = r;
+            true
+        }
+        None => false,
+    });
+    tables::shift_tables(sheet, axis, at, count, insert);
 }
 
 /// [`shift_parts`], then sets `parts`. Returns the old ones that changed.
@@ -557,6 +737,10 @@ fn change_parts(
     old
 }
 
+fn ranges_fit(ranges: &[CellRange]) -> bool {
+    !ranges.is_empty() && ranges.iter().all(CellRange::is_valid)
+}
+
 fn check_part(part: &SheetPart) -> Result<(), SheetError> {
     let ok = match part {
         SheetPart::Merges(list) => usable_merges(list.clone()) == *list,
@@ -574,6 +758,20 @@ fn check_part(part: &SheetPart) -> Result<(), SheetError> {
             let width = f.range.right.saturating_sub(f.range.left);
             f.range.is_valid() && f.columns.keys().all(|c| *c <= width)
         }
+        SheetPart::Rules(list) => list.iter().all(|r| ranges_fit(&r.ranges)),
+        SheetPart::Validations(list) => list.iter().all(|v| ranges_fit(&v.ranges)),
+        SheetPart::Comments(list) => list.keys().all(|at| check_cell(*at).is_ok()),
+        SheetPart::Drawings(list) => list.iter().all(|d| match d.anchor {
+            Anchor::Cells { from, to, .. } => {
+                check_cell(from.cell).is_ok() && check_cell(to.cell).is_ok()
+            }
+            Anchor::Cell { from, .. } => check_cell(from.cell).is_ok(),
+            Anchor::Sheet { .. } => true,
+        }),
+        SheetPart::Tables(list) => tables::tables_fit(list),
+        SheetPart::Pivots(list) => list.iter().all(Pivot::is_valid),
+        SheetPart::PageSetup(p) => p.is_valid(),
+        SheetPart::Screen(_) => true,
     };
     if ok {
         Ok(())
@@ -586,6 +784,23 @@ fn check_parts(sheet: &Sheet) -> Result<(), SheetError> {
     PartKind::ALL
         .into_iter()
         .try_for_each(|k| check_part(&sheet.part(k)))
+}
+
+/// Fails if the cells from `at` to before `end` go, or new ones come before
+/// `at`, inside a pivot table that stays.
+fn check_pivots(sheet: &Sheet, axis: Axis, at: u32, end: u32) -> Result<(), SheetError> {
+    for p in &sheet.pivots {
+        let r = p.full_range();
+        let (first, last) = match axis {
+            Axis::Rows => (r.top, r.bottom),
+            Axis::Cols => (r.left, r.right),
+        };
+        let apart = end <= first || at > last;
+        if !apart && !(at <= first && end > last) {
+            return Err(SheetError::PivotCut(p.name.clone()));
+        }
+    }
+    Ok(())
 }
 
 fn has_content_from(sheet: &Sheet, axis: Axis, from: u32) -> bool {
@@ -622,7 +837,10 @@ impl Workbook {
             self.check_band_styles(sheet)?;
             check_parts(sheet)?;
         }
-        Ok(())
+        for (i, sheet) in self.sheets.iter().enumerate() {
+            self.check_table_names(Some(i), &sheet.tables)?;
+        }
+        self.check_names(&self.names)
     }
 
     fn check_band_styles(&self, sheet: &Sheet) -> Result<(), SheetError> {
@@ -725,6 +943,65 @@ impl Workbook {
                 old
             }
         }
+    }
+
+    fn check_names(&self, names: &[DefinedName]) -> Result<(), SheetError> {
+        let mut seen = HashSet::with_capacity(names.len());
+        for n in names {
+            let fits = n.sheet.is_none_or(|s| s < self.sheets.len());
+            if !fits || n.name.is_empty() || !seen.insert((n.sheet, n.name.to_lowercase())) {
+                return Err(SheetError::BadName(n.name.clone()));
+            }
+        }
+        Ok(())
+    }
+
+    /// Follows sheets that moved with the names that belong to them; those
+    /// of a sheet that is gone go with it.
+    fn move_name_sheets(&mut self, to: impl Fn(usize) -> Option<usize>) {
+        self.names.retain_mut(|n| match n.sheet {
+            None => true,
+            Some(s) => {
+                n.sheet = to(s);
+                n.sheet.is_some()
+            }
+        });
+    }
+
+    /// Rewrites the formulas outside of cells after a structural change.
+    /// Returns what restores them; the parts of sheet `own` in `restored`
+    /// are restored already.
+    fn follow(
+        &mut self,
+        formulas: &Formulas,
+        change: StructureChange<'_>,
+        own: usize,
+        restored: &[SheetPart],
+    ) -> Vec<SheetOp> {
+        let Formulas::Rewrite(f) = formulas else {
+            return Vec::new();
+        };
+        let mut undo = Vec::new();
+        let mut names: Option<Vec<DefinedName>> = None;
+        for i in 0..self.names.len() {
+            let n = &self.names[i];
+            let host = n.sheet.and_then(|s| self.sheets.get(s));
+            let host = host.map_or("", |s| s.name.as_str());
+            if let Some(new) = f(&n.formula, host, &change).filter(|new| *new != n.formula) {
+                names.get_or_insert_with(|| self.names.clone());
+                self.names[i].formula = new;
+            }
+        }
+        undo.extend(names.map(SheetOp::SetNames));
+        for (i, sheet) in self.sheets.iter_mut().enumerate() {
+            let host = sheet.name.clone();
+            let old = rewrite_parts(sheet, &mut |text| f(text, &host, &change));
+            let old = old
+                .into_iter()
+                .filter(|p| i != own || !restored.iter().any(|r| r.kind() == p.kind()));
+            undo.extend(old.map(|part| SheetOp::SetPart { sheet: i, part }));
+        }
+        undo
     }
 
     fn set_formulas(&mut self, list: &[FormulaText]) -> Vec<FormulaText> {
@@ -890,6 +1167,7 @@ impl Workbook {
         if has_content_from(&self.sheets[sheet], axis, axis.limit() - count) {
             return Err(SheetError::PushedOff);
         }
+        check_pivots(&self.sheets[sheet], axis, at, at)?;
         let in_band = |p: CellRef| (at..end).contains(&axis.of(p));
         for (p, c) in cells {
             check_cell(*p)?;
@@ -925,6 +1203,9 @@ impl Workbook {
         let pushed_off = shift_styles(target, axis, at, count, true);
         band_styles(target, axis).extend(styles.iter().copied());
         let old_parts = change_parts(target, axis, at, count, true, parts);
+        if axis == Axis::Cols {
+            tables::fill_headers(target, at, count);
+        }
         let name = target.name.clone();
         let change = StructureChange::Inserted {
             sheet: &name,
@@ -939,7 +1220,8 @@ impl Workbook {
                 f.at = axis.with(f.at, v - count);
             }
         }
-        Ok(SheetOp::Delete {
+        let more = self.follow(formulas, change, sheet, &old_parts);
+        let inverse = SheetOp::Delete {
             sheet,
             axis,
             at,
@@ -947,7 +1229,8 @@ impl Workbook {
             styles: pushed_off,
             parts: old_parts,
             formulas: Formulas::Set(old),
-        })
+        };
+        Ok(with_more(inverse, more))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -964,6 +1247,8 @@ impl Workbook {
         self.check_sheet(sheet)?;
         check_band(axis, at, count)?;
         parts.iter().try_for_each(check_part)?;
+        tables::check_delete(&self.sheets[sheet], axis, at, count)?;
+        check_pivots(&self.sheets[sheet], axis, at, at + count)?;
         for &(index, style) in styles {
             if !(axis.limit() - count..axis.limit()).contains(&index) {
                 return Err(SheetError::ContentOutsideRange);
@@ -989,14 +1274,25 @@ impl Workbook {
             at,
             count,
         };
-        let mut old = self.update_formulas(formulas, change, |_, _| false);
+        let texts = self.update_formulas(formulas, change, |_, _| false);
+        let own = &self.sheets[sheet];
+        let changes = old_parts.iter().find_map(|p| match p {
+            SheetPart::Tables(old) => Some(tables::table_changes(old, &own.tables)),
+            _ => None,
+        });
+        let more = self.follow(formulas, change, sheet, &old_parts);
+        let (mut old, mut undo) =
+            self.follow_tables(formulas, &changes.unwrap_or_default(), sheet, &old_parts);
+        // What changed last is restored first.
+        old.extend(texts);
+        undo.extend(more);
         for f in &mut old {
             let v = axis.of(f.at);
             if f.sheet == sheet && v >= at {
                 f.at = axis.with(f.at, v + count);
             }
         }
-        Ok(SheetOp::Insert {
+        let inverse = SheetOp::Insert {
             sheet,
             axis,
             at,
@@ -1006,12 +1302,16 @@ impl Workbook {
             styles: removed_styles,
             parts: old_parts,
             formulas: Formulas::Set(old),
-        })
+        };
+        Ok(with_more(inverse, undo))
     }
 
     fn set_part(&mut self, sheet: usize, part: &SheetPart) -> Result<SheetOp, SheetError> {
         self.check_sheet(sheet)?;
         check_part(part)?;
+        if let SheetPart::Tables(list) = part {
+            self.check_table_names(Some(sheet), list)?;
+        }
         let part = self.sheets[sheet].set_part(part.clone());
         Ok(SheetOp::SetPart { sheet, part })
     }
@@ -1065,6 +1365,19 @@ impl Workbook {
             .collect();
         cells.append(&mut middle);
         cells.append(&mut below);
+        let comments = &mut self.sheets[sheet].comments;
+        if comments.keys().any(|p| range.contains(*p)) {
+            *comments = std::mem::take(comments)
+                .into_iter()
+                .map(|(p, c)| {
+                    let row = match range.contains(p) {
+                        true => range.top + to[(p.row - range.top) as usize],
+                        false => p.row,
+                    };
+                    (CellRef { row, ..p }, c)
+                })
+                .collect();
+        }
         let mut old = self.set_formulas(formulas);
         for f in &mut old {
             if f.sheet == sheet && range.contains(f.at) {
@@ -1100,6 +1413,7 @@ impl Workbook {
         }
         self.check_band_styles(sheet)?;
         check_parts(sheet)?;
+        self.check_table_names(None, &sheet.tables)?;
         self.check_formula_targets(formulas, |s, p| match s {
             s if s < index => Some((s, p)),
             s if s > index => Some((s - 1, p)),
@@ -1107,6 +1421,7 @@ impl Workbook {
         })?;
 
         self.sheets.insert(index, sheet.clone());
+        self.move_name_sheets(|s| Some(s + usize::from(s >= index)));
         let mut old = self.set_formulas(formulas);
         for f in &mut old {
             if f.sheet > index {
@@ -1125,21 +1440,47 @@ impl Workbook {
             self.check_formula_targets(list, |s, p| Some((if s < index { s } else { s + 1 }, p)))?;
         }
 
+        let names = self.names.clone();
         let removed = self.sheets.remove(index);
+        self.move_name_sheets(|s| match s {
+            s if s == index => None,
+            s => Some(s - usize::from(s > index)),
+        });
+        let names_lost = names.len() != self.names.len();
         let change = StructureChange::SheetRemoved {
             name: &removed.name,
         };
-        let mut old = self.update_formulas(formulas, change, |_, _| false);
+        let texts = self.update_formulas(formulas, change, |_, _| false);
+        // `usize::MAX`: the sheet itself is put back as it was.
+        let follow = self.follow(formulas, change, usize::MAX, &[]);
+        let changes = tables::table_changes(&removed.tables, &[]);
+        let (mut old, mut more) = self.follow_tables(formulas, &changes, usize::MAX, &[]);
+        old.extend(texts);
+        more.extend(follow);
+        for op in &mut more {
+            if let SheetOp::SetPart { sheet, .. } = op
+                && *sheet >= index
+            {
+                *sheet += 1;
+            }
+        }
+        // Names as they are now would leave out the ones of this sheet.
+        let names_changed = more.iter().any(|op| matches!(op, SheetOp::SetNames(_)));
+        more.retain(|op| !matches!(op, SheetOp::SetNames(_)));
+        if names_lost || names_changed {
+            more.push(SheetOp::SetNames(names));
+        }
         for f in &mut old {
             if f.sheet >= index {
                 f.sheet += 1;
             }
         }
-        Ok(SheetOp::AddSheet {
+        let inverse = SheetOp::AddSheet {
             index,
             sheet: Box::new(removed),
             formulas: old,
-        })
+        };
+        Ok(with_more(inverse, more))
     }
 
     fn rename_sheet(
@@ -1161,11 +1502,13 @@ impl Workbook {
             new: name,
         };
         let old = self.update_formulas(formulas, change, |_, _| false);
-        Ok(SheetOp::RenameSheet {
+        let more = self.follow(formulas, change, usize::MAX, &[]);
+        let inverse = SheetOp::RenameSheet {
             index,
             name: old_name,
             formulas: Formulas::Set(old),
-        })
+        };
+        Ok(with_more(inverse, more))
     }
 
     fn move_sheet(&mut self, from: usize, to: usize) -> Result<SheetOp, SheetError> {
@@ -1173,7 +1516,19 @@ impl Workbook {
         self.check_sheet(to)?;
         let sheet = self.sheets.remove(from);
         self.sheets.insert(to, sheet);
+        self.move_name_sheets(|s| {
+            Some(match s {
+                s if s == from => to,
+                s if from < s && s <= to => s - 1,
+                s if to <= s && s < from => s + 1,
+                s => s,
+            })
+        });
         Ok(SheetOp::MoveSheet { from: to, to: from })
+    }
+
+    fn batch(&mut self, ops: &[SheetOp]) -> Result<SheetOp, SheetError> {
+        Ok(SheetOp::Batch(crate::history::apply_all(self, ops)?))
     }
 }
 
@@ -1223,6 +1578,11 @@ impl Document for Workbook {
                 formulas,
             } => self.delete(*sheet, *axis, *at, *count, styles, parts, formulas),
             SheetOp::SetPart { sheet, part } => self.set_part(*sheet, part),
+            SheetOp::ChangeTables {
+                sheet,
+                tables,
+                formulas,
+            } => self.change_tables(*sheet, tables, formulas),
             SheetOp::Reorder {
                 sheet,
                 range,
@@ -1241,6 +1601,12 @@ impl Document for Workbook {
                 formulas,
             } => self.rename_sheet(*index, name, formulas),
             SheetOp::MoveSheet { from, to } => self.move_sheet(*from, *to),
+            SheetOp::SetNames(names) => {
+                self.check_names(names)?;
+                let old = std::mem::replace(&mut self.names, names.clone());
+                Ok(SheetOp::SetNames(old))
+            }
+            SheetOp::Batch(ops) => self.batch(ops),
         }
     }
 }
@@ -1283,6 +1649,8 @@ pub enum SheetTarget {
         sheet: usize,
         range: CellRange,
     },
+    /// The defined names.
+    Names,
 }
 
 /// The content of a [`SheetTarget`]; `None` where there is nothing.
@@ -1302,6 +1670,7 @@ pub enum SheetValue {
     Part(Option<SheetPart>),
     /// The cells of a range.
     Cells(Vec<(CellRef, Cell)>),
+    Names(Vec<DefinedName>),
 }
 
 impl Inspect for Workbook {
@@ -1356,6 +1725,10 @@ impl Inspect for Workbook {
                 let kind = part.kind();
                 vec![T::SheetName(sheet), T::Part { sheet, kind }]
             }
+            SheetOp::ChangeTables { sheet, .. } => {
+                let kind = PartKind::Tables;
+                vec![T::SheetName(sheet), T::Part { sheet, kind }]
+            }
             SheetOp::Reorder { sheet, range, .. } => {
                 vec![T::SheetName(sheet), T::Range { sheet, range }]
             }
@@ -1365,6 +1738,16 @@ impl Inspect for Workbook {
             SheetOp::RemoveSheet { index, .. } => vec![T::Sheet(index)],
             SheetOp::MoveSheet { from, to } if from == to => vec![T::SheetName(from)],
             SheetOp::MoveSheet { from, to } => vec![T::SheetName(from), T::SheetName(to)],
+            SheetOp::SetNames(_) => vec![T::Names],
+            SheetOp::Batch(ref ops) => {
+                let mut all: Vec<T> = Vec::new();
+                for t in ops.iter().flat_map(|op| self.targets(op)) {
+                    if !all.contains(&t) {
+                        all.push(t);
+                    }
+                }
+                all
+            }
         }
     }
 
@@ -1425,6 +1808,7 @@ impl Inspect for Workbook {
                 None => Vec::new(),
             }),
             SheetTarget::Style(i) => SheetValue::Style(self.styles.get(i as usize).cloned()),
+            SheetTarget::Names => SheetValue::Names(self.names.clone()),
         }
     }
 

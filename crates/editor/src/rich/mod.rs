@@ -11,23 +11,81 @@
 //! put text in another paragraph: operations carry the ids they make.
 //! Every change is one [`History`] step that also restores the selection.
 
+mod captions;
+mod columns;
+#[cfg(test)]
+mod columns_tests;
+mod contents;
 mod core;
 mod edit;
+mod find;
 mod format;
 #[cfg(test)]
 mod header_tests;
+mod hyphens;
+#[cfg(test)]
+mod hyphens_tests;
+mod keep;
+#[cfg(test)]
+mod keep_tests;
+mod line_numbers;
+#[cfg(test)]
+mod line_numbers_tests;
+#[cfg(test)]
+mod list_tests;
+mod lists;
+mod look;
+mod markup;
+#[cfg(test)]
+mod markup_tests;
+#[cfg(test)]
+mod note_tests;
+mod notes;
+mod objects;
+mod objects_arrange;
+mod objects_edit;
+mod objects_form;
+mod objects_paint;
+#[cfg(test)]
+mod objects_tests;
+mod objects_wrap;
 mod pages;
 mod paint;
 mod para;
+mod paragraph;
+mod refs;
+mod review;
+mod review_access;
+#[cfg(test)]
+mod review_access_tests;
+mod review_list;
+mod review_protect;
+#[cfg(test)]
+mod review_tests;
 mod runs;
+mod setup;
 #[cfg(test)]
 mod speed_tests;
 #[cfg(test)]
+mod style_tests;
+mod styles;
+#[cfg(test)]
+mod tab_tests;
+mod table;
+mod table_design;
+mod table_edit;
+#[cfg(test)]
+mod table_tests;
+#[cfg(test)]
 mod tests;
+mod tools;
+mod trial;
 
 use std::ops::Range;
 
-use ed_model::doc::{Container, Doc, DocError, HeaderKind, PageField, Paragraph, Pos, RichText};
+use ed_model::doc::{
+    CharFormat, Container, Doc, DocError, HeaderKind, PageField, Paragraph, Pos, RichText,
+};
 use ed_model::doc_ops::{DocOp, DocTarget};
 use ed_model::history::History;
 use ed_model::suggest::{Inspect, Proposed};
@@ -35,8 +93,25 @@ use ed_render::{DisplayList, Point, Rect};
 use ed_text::Shaper;
 
 pub use crate::Motion;
+pub use captions::CaptionFor;
+pub use find::{FindOptions, FindState};
 pub use format::{CharState, Clip, ParaState, StyleChoice};
+pub use hyphens::Divide;
+pub use lists::{BULLETS, Counting, ListChoice, ListState, MULTILEVELS, NUMBERINGS};
+pub use look::VAlign;
+pub use objects_arrange::{Order, Side};
+pub use objects_edit::{Drag, ObjectSort, ObjectState};
 pub use pages::PageBox;
+pub use paragraph::ParaLook;
+pub use refs::RefKind;
+pub use review::{CommentCard, CommentText, Markup, ShowChanges, author_color, change_label};
+pub use review_access::{AccessFinding, AccessKind};
+pub use review_list::{ReviewEntry, ReviewWhat};
+pub use setup::SetupScope;
+pub use styles::StyleLook;
+pub use table_design::{TableDesign, TablePart};
+pub use table_edit::{BorderPen, CellBorders, ColumnLine, TableState};
+pub use tools::{Brush, Counts, LinkState, link_address};
 
 /// Paragraph layout and run styles, shared with the slide editor: shaping
 /// by runs, wrapping, alignment, list labels, cursor stops and hit tests.
@@ -85,10 +160,18 @@ const DELETE: u64 = 3;
 pub struct DocEditor<S: Shaper> {
     core: Core<S>,
     history: History<Core<S>>,
+    trial: Option<trial::Trial<S>>,
     /// Counts changes to the document, for noticing them from outside.
     changes: u64,
     /// [`DocEditor::changes`] right after opening made a header.
     made_header: Option<u64>,
+    /// Number of the selected match, and the changes and selection it was
+    /// counted for.
+    find_number: Option<((u64, Selection), Option<usize>)>,
+    /// What the edit being made is, for a protected document.
+    edit_kind: review_protect::Kind,
+    /// The protection refused an edit.
+    refused: bool,
 }
 
 impl<S: Shaper> DocEditor<S> {
@@ -96,8 +179,12 @@ impl<S: Shaper> DocEditor<S> {
         DocEditor {
             core: Core::new(shaper, doc),
             history: History::new(),
+            trial: None,
             changes: 0,
             made_header: None,
+            find_number: None,
+            edit_kind: Default::default(),
+            refused: false,
         }
     }
 
@@ -105,6 +192,8 @@ impl<S: Shaper> DocEditor<S> {
     pub fn set_document(&mut self, doc: Doc) {
         self.core.load(doc);
         self.history = History::new();
+        self.trial = None;
+        self.refused = false;
         self.changes += 1;
     }
 
@@ -125,14 +214,18 @@ impl<S: Shaper> DocEditor<S> {
     // ---- History ----
 
     pub fn can_undo(&self) -> bool {
-        self.history.can_undo()
+        self.can_edit() && self.steps().can_undo()
     }
 
     pub fn can_redo(&self) -> bool {
-        self.history.can_redo()
+        self.can_edit() && self.steps().can_redo()
     }
 
     pub fn undo(&mut self) -> bool {
+        if self.check_protection().is_err() {
+            return false;
+        }
+        self.end_trial();
         let done = self.history.undo(&mut self.core).unwrap_or(false);
         self.changes += u64::from(done);
         self.after_history();
@@ -140,6 +233,10 @@ impl<S: Shaper> DocEditor<S> {
     }
 
     pub fn redo(&mut self) -> bool {
+        if self.check_protection().is_err() {
+            return false;
+        }
+        self.end_trial();
         let done = self.history.redo(&mut self.core).unwrap_or(false);
         self.changes += u64::from(done);
         self.after_history();
@@ -153,14 +250,16 @@ impl<S: Shaper> DocEditor<S> {
     }
 
     pub fn is_modified(&self) -> bool {
-        self.history.is_modified()
+        self.steps().is_modified()
     }
 
     pub fn mark_saved(&mut self) {
+        self.end_trial();
         self.history.mark_saved();
     }
 
     pub fn mark_unsaved(&mut self) {
+        self.end_trial();
         self.history.mark_unsaved();
     }
 
@@ -177,20 +276,25 @@ impl<S: Shaper> DocEditor<S> {
         merge: Option<u64>,
         plan: Plan,
     ) -> Result<(), DocError> {
-        if plan.ops.is_empty() {
+        if plan.ops.is_empty() && plan.then.is_empty() {
             self.core.sel = plan.after;
             self.core.upstream = false;
             self.core.goal_x = None;
             self.core.reveal();
             return Ok(());
         }
+        self.check_protection()?;
         let before = self.core.sel;
         let body = |tx: &mut ed_model::history::Transaction<'_, Core<S>>| {
             tx.apply(&EdOp::Select(before))?;
             for op in &plan.ops {
                 tx.apply(&EdOp::Doc(Box::new(op.clone())))?;
             }
-            tx.apply(&EdOp::Select(plan.after))
+            tx.apply(&EdOp::Select(plan.after))?;
+            for op in &plan.then {
+                tx.apply(&EdOp::Doc(Box::new(op.clone())))?;
+            }
+            Ok(())
         };
         let r = match merge {
             Some(key) => self
@@ -201,6 +305,8 @@ impl<S: Shaper> DocEditor<S> {
         if r.is_ok() {
             self.changes += 1;
         }
+        self.core.sync();
+        self.core.repair_positions();
         self.core.goal_x = None;
         self.core.upstream = false;
         self.core.reveal();
@@ -212,7 +318,12 @@ impl<S: Shaper> DocEditor<S> {
     pub fn apply_ops(&mut self, label: &str, ops: Vec<DocOp>) -> Result<(), DocError> {
         let after = self.core.sel;
         self.history.end_merge();
-        let r = self.run(label, None, Plan { ops, after });
+        // The selection follows the text around it.
+        let plan = Plan {
+            then: ops,
+            ..Plan::new(Vec::new(), after)
+        };
+        let r = self.run(label, None, plan);
         self.history.end_merge();
         r
     }
@@ -225,6 +336,7 @@ impl<S: Shaper> DocEditor<S> {
         label: &str,
         ops: &[&Proposed<Doc>],
     ) -> Result<(), AcceptError> {
+        self.check_protection()?;
         let before = self.core.sel;
         self.core.composition = None;
         self.history.end_merge();
@@ -262,6 +374,9 @@ impl<S: Shaper> DocEditor<S> {
         let plan = self.core.plan_replace(a, b, text);
         let _ = self.run("Typing", Some(TYPING), plan);
         self.core.composition = None;
+        if text == " " {
+            self.begin_list();
+        }
     }
 
     /// Pastes or inserts text as its own undo step.
@@ -279,7 +394,7 @@ impl<S: Shaper> DocEditor<S> {
             return;
         }
         self.history.end_merge();
-        let plan = Plan::at(self.core.delete_range(a, b), a);
+        let plan = self.core.deletion(a, b, a);
         let _ = self.run(label, None, plan);
     }
 
@@ -309,16 +424,16 @@ impl<S: Shaper> DocEditor<S> {
 
     /// Shift+Enter: a line break in the paragraph.
     pub fn line_break(&mut self) {
+        self.put("Line break", |format| RichText::plain("\n", format));
+    }
+
+    /// Puts `text`, made in the format at the caret, over the selection.
+    fn put(&mut self, label: &str, text: impl FnOnce(CharFormat) -> RichText) {
         self.history.end_merge();
         let (a, b) = self.core.ordered();
-        let format = self.core.typing_format(a);
-        let mut ops = self.core.delete_range(a, b);
-        ops.push(DocOp::InsertText {
-            at: a,
-            text: ed_model::doc::RichText::plain("\n", format),
-        });
-        let after = Pos::new(a.block, a.offset + 1);
-        let _ = self.run("Line break", None, Plan::at(ops, after));
+        let text = text(self.core.typing_format(a));
+        let plan = self.core.plan_put(a, b, text);
+        let _ = self.run(label, None, plan);
     }
 
     /// Ctrl+Enter: what follows goes on the next page. A header has only
@@ -327,17 +442,29 @@ impl<S: Shaper> DocEditor<S> {
         if self.core.editing.is_some() {
             return;
         }
-        self.history.end_merge();
-        let (a, b) = self.core.ordered();
-        let format = self.core.typing_format(a);
-        let mut ops = self.core.delete_range(a, b);
         let text = ed_model::doc::PAGE_BREAK.to_string();
-        let after = Pos::new(a.block, a.offset + text.len());
-        ops.push(DocOp::InsertText {
-            at: a,
-            text: RichText::plain(&text, format),
-        });
-        let _ = self.run("Page break", None, Plan::at(ops, after));
+        self.put("Page break", |format| RichText::plain(&text, format));
+    }
+
+    /// Ctrl+Shift+Enter: what follows goes to the top of the next column, or
+    /// of the next page.
+    pub fn column_break(&mut self) {
+        if self.core.story == ed_model::doc::Container::Body {
+            let text = ed_model::doc::COLUMN_BREAK.to_string();
+            self.put("Column break", |format| RichText::plain(&text, format));
+        }
+    }
+
+    /// A line break after which the text goes on below the objects beside it.
+    pub fn wrap_break(&mut self) {
+        let text = ed_model::doc::WRAP_BREAK.to_string();
+        self.put("Line break", |format| RichText::plain(&text, format));
+    }
+
+    /// Ctrl+Hyphen: a hyphen that shows only where a line ends at it.
+    pub fn soft_hyphen(&mut self) {
+        let text = hyphens::SOFT_HYPHEN.to_string();
+        self.put("Hyphen", |format| RichText::plain(&text, format));
     }
 
     // ---- Selection and movement ----
@@ -376,7 +503,18 @@ impl<S: Shaper> DocEditor<S> {
     /// top.
     pub fn click(&mut self, at: Point, extend: bool) {
         self.core.settle();
+        let at = self.point_in_text(at, extend);
         let y = self.core.view_top() + at.y as f64;
+        if !extend && self.header_open().is_none() && self.box_open().is_none() {
+            let note = self.core.note_space(at.x, y).map(|n| n.0);
+            if note != self.note_open() {
+                self.close_header();
+                if let Some(id) = note {
+                    self.core.enter_note(id);
+                    self.history.end_merge();
+                }
+            }
+        }
         let (p, up) = self.core.hit(at.x, y);
         self.core.sel.head = p;
         if !extend {
@@ -392,9 +530,16 @@ impl<S: Shaper> DocEditor<S> {
     /// there yet is made.
     pub fn double_click(&mut self, at: Point) {
         self.core.settle();
+        if self.box_open().is_some() || self.core.box_under(at).is_some() {
+            return self.select_word_at(at);
+        }
         let y = self.core.view_top() + at.y as f64;
         let space = self.core.header_space(y);
-        let editing = self.core.editing.map(|e| (e.page, e.place.kind));
+        if self.core.note_space(at.x, y).is_some() {
+            return self.select_word_at(at);
+        }
+        let header = |e: pages::Editing| Some((e.page, e.header()?.kind));
+        let editing = self.core.editing.and_then(header);
         if space == editing {
             return self.select_word_at(at);
         }
@@ -407,7 +552,7 @@ impl<S: Shaper> DocEditor<S> {
 
     /// The header or footer being edited.
     pub fn header_open(&self) -> Option<HeaderKind> {
-        self.core.editing.map(|e| e.place.kind)
+        self.core.editing?.header().map(|h| h.kind)
     }
 
     /// Edits the header or footer of the page the caret is on.
@@ -432,10 +577,7 @@ impl<S: Shaper> DocEditor<S> {
                     HeaderKind::Footer => "Footer",
                 };
                 self.history.end_merge();
-                let plan = Plan {
-                    ops: vec![op],
-                    after,
-                };
+                let plan = Plan::new(vec![op], after);
                 if self.run(label, None, plan).is_err() {
                     return;
                 }
@@ -464,15 +606,11 @@ impl<S: Shaper> DocEditor<S> {
     /// Inserts the page number or the number of pages at the caret. It
     /// stays right by itself.
     pub fn insert_page_field(&mut self, field: PageField) {
-        self.history.end_merge();
-        let (a, b) = self.core.ordered();
-        let format = self.core.typing_format(a);
-        let mut ops = self.core.delete_range(a, b);
-        let mut text = RichText::default();
-        text.push_object(field.inline(), format);
-        let after = Pos::new(a.block, a.offset + text.len());
-        ops.push(DocOp::InsertText { at: a, text });
-        let _ = self.run("Page number", None, Plan::at(ops, after));
+        self.put("Page number", |format| {
+            let mut text = RichText::default();
+            text.push_object(field.inline(), format);
+            text
+        });
     }
 
     // ---- Pages ----
@@ -503,6 +641,7 @@ impl<S: Shaper> DocEditor<S> {
                 (0..c.items.len()).for_each(|i| c.ensure_item(i));
             }
         });
+        self.core.place_endnotes(true);
     }
 
     /// What is printed on `page`, from the paper's top left corner, without
@@ -528,6 +667,7 @@ impl<S: Shaper> DocEditor<S> {
 
     pub fn select_word_at(&mut self, at: Point) {
         self.core.settle();
+        let at = self.point_in_text(at, false);
         let y = self.core.view_top() + at.y as f64;
         let (p, _) = self.core.hit(at.x, y);
         self.core.select_word(p);
@@ -541,8 +681,7 @@ impl<S: Shaper> DocEditor<S> {
 
     /// The selected text, paragraphs ending with `\n`.
     pub fn selected_text(&self) -> String {
-        let (a, b) = self.core.ordered();
-        self.core.text_between(a, b)
+        self.core.selected_text()
     }
 
     /// The whole text, paragraphs ending with `\n`, tables cell by cell,
@@ -603,6 +742,9 @@ impl<S: Shaper> DocEditor<S> {
         if text.is_empty() {
             self.core.composition = None;
         } else {
+            // Behind text that stays although it is deleted.
+            let end = self.core.sel.head;
+            let a = Pos::new(end.block, end.offset.saturating_sub(text.len()));
             self.core.composition = Some((a.block, a.offset..a.offset + text.len()));
             if let Some(s) = selected {
                 let byte = |u: usize| a.offset + self::core::utf16_to_byte(&text, u);
@@ -704,6 +846,13 @@ impl<S: Shaper> DocEditor<S> {
     /// viewport's top.
     pub fn display_list(&mut self) -> DisplayList {
         self.core.display_list()
+    }
+
+    /// The box of a caret at the selection's head: x from the page's left
+    /// edge, y from the viewport's top.
+    pub fn caret_box(&mut self) -> Rect {
+        let (x, y, h) = self.core.caret(self.core.sel.head, self.core.upstream);
+        Rect::new(x, (y - self.core.view_top()) as f32, 1.0, h)
     }
 
     /// The page holding the caret and the number of pages, both from 1.

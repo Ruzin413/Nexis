@@ -6,7 +6,15 @@ use super::*;
 use crate::history::History;
 use crate::suggest::{SuggestError, Suggestions};
 
+mod compare;
+mod drawing;
+mod forms;
+mod lists;
+mod refs;
 mod review;
+mod sections;
+mod styles;
+mod tables;
 
 fn bold() -> CharFormat {
     CharFormat {
@@ -21,7 +29,7 @@ fn image(media: &str) -> Inline {
         width: 914_400,
         height: 457_200,
         description: "a picture".into(),
-        origin: None,
+        ..Image::default()
     })
 }
 
@@ -77,7 +85,7 @@ fn sample() -> Doc {
         0,
         AbstractNum {
             levels,
-            origin: None,
+            ..AbstractNum::default()
         },
     );
     doc.numbering.nums.insert(
@@ -605,7 +613,7 @@ fn list_labels_count_like_word() {
         5,
         AbstractNum {
             levels,
-            origin: None,
+            ..AbstractNum::default()
         },
     );
     doc.numbering.nums.insert(
@@ -621,7 +629,7 @@ fn list_labels_count_like_word() {
         Num {
             abstract_id: 5,
             start_overrides: [(0, 10)].into(),
-            origin: None,
+            ..Num::default()
         },
     );
     let mut bullet = Level::new(NumFormat::Bullet, "\u{F0B7}");
@@ -630,7 +638,7 @@ fn list_labels_count_like_word() {
         6,
         AbstractNum {
             levels: vec![bullet],
-            origin: None,
+            ..AbstractNum::default()
         },
     );
     doc.numbering.nums.insert(
@@ -860,6 +868,7 @@ enum Action {
     Style(usize),
     Numbering(usize),
     Page(u16),
+    Section(usize, u16),
     Media(bool),
 }
 
@@ -882,6 +891,7 @@ fn action() -> impl Strategy<Value = Action> {
         1 => n().prop_map(Action::Style),
         1 => n().prop_map(Action::Numbering),
         1 => any::<u16>().prop_map(Action::Page),
+        2 => (n(), any::<u16>()).prop_map(|(a, b)| Action::Section(a, b)),
         1 => any::<bool>().prop_map(Action::Media),
     ]
 }
@@ -923,6 +933,7 @@ fn containers(doc: &Doc) -> Vec<Container> {
         Container::Comment(CommentId(2)),
         note(NoteKind::Footnote, 1),
         note(NoteKind::Endnote, 1),
+        Container::Box(BoxId(1)),
     ];
     for section in doc.sections() {
         for kind in [HeaderKind::Header, HeaderKind::Footer] {
@@ -1169,7 +1180,7 @@ fn concrete(doc: &mut Doc, a: &Action) -> Option<DocOp> {
                 def: Some(Num {
                     abstract_id: 0,
                     start_overrides: [(0, k as u32)].into(),
-                    origin: None,
+                    ..Num::default()
                 }),
             },
             1 => DocOp::SetAbstractNum {
@@ -1184,6 +1195,23 @@ fn concrete(doc: &mut Doc, a: &Action) -> Option<DocOp> {
             even_and_odd: w % 3 == 0,
             ..PageSetup::a4()
         }),
+        Action::Section(p, w) => {
+            let page = PageSetup {
+                width: i32::from(w),
+                start: SectionStart::Continuous,
+                columns: Columns::equal((w % 47) as u8, 700),
+                ..PageSetup::a4()
+            };
+            let end = (w % 4 != 0).then(|| Arc::new(SectionBreak { page, origin: None }));
+            let mut props = vec![ParaProp::Section(end)];
+            if w % 3 == 0 {
+                props.push(ParaProp::Align(Some(Align::Right)));
+            }
+            DocOp::FormatParagraph {
+                block: pick(p)?,
+                props,
+            }
+        }
         Action::Media(remove) => DocOp::SetMedia {
             key: "m2".into(),
             media: (!remove).then(|| Media {
@@ -1202,7 +1230,8 @@ proptest! {
     /// leave the document untouched.
     #[test]
     fn undo_all_and_redo_all(actions in proptest::collection::vec(action(), 1..40)) {
-        let (original, _) = with_headers();
+        let (mut original, _) = with_headers();
+        original.append(Container::Box(BoxId(1)), para("boxed")).unwrap();
         let mut doc = original.clone();
         let mut done = Vec::new();
         let mut inverses = Vec::new();

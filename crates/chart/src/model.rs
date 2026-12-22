@@ -155,9 +155,52 @@ pub enum PlotKind {
         lines: bool,
         smooth: bool,
     },
+    /// Circles at X and Y, as large as [`Series::sizes`] say. `scale` is 1
+    /// for Office's usual size; `by_width` lets the number be the width, not
+    /// the area.
+    Bubble {
+        scale: f32,
+        by_width: bool,
+    },
+    /// One axis for each category, around a middle.
+    Radar {
+        markers: bool,
+        filled: bool,
+    },
+    /// Open (or not), high, low and close, one series each, for
+    /// [`Plot::high_low`] and [`Plot::up_down`] to join.
+    Stock,
+    /// Series and categories span an area; the values are its height.
+    Surface {
+        wireframe: bool,
+    },
+    /// A pie whose last points are shown again in a second pie, or in a bar.
+    /// `second` is the second plot's size, 1 for that of the first.
+    OfPie {
+        bar: bool,
+        gap: f32,
+        second: f32,
+        split: Split,
+    },
     /// A type this crate does not draw, by its name in the file, such as
     /// `radarChart`. Its series are still read.
     Unsupported(String),
+}
+
+/// Which points of a pie go to its second plot.
+#[derive(Clone, Debug, PartialEq, Default)]
+pub enum Split {
+    /// The last third of them.
+    #[default]
+    Auto,
+    /// The last so many.
+    Last(usize),
+    /// Those below a value.
+    Below(f64),
+    /// Those below a share, 0 to 1.
+    Share(f64),
+    /// These.
+    Points(Vec<usize>),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -207,6 +250,8 @@ pub struct Labels {
     pub category: bool,
     pub series: bool,
     pub percent: bool,
+    /// A bubble's size.
+    pub size: bool,
     pub separator: Option<String>,
     pub position: Option<LabelPosition>,
     pub format: Option<String>,
@@ -223,6 +268,57 @@ pub struct PointStyle {
     pub explosion: Option<f32>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TrendKind {
+    Linear,
+    Exponential,
+    Logarithmic,
+    Power,
+    /// Of this order, 2 to 6.
+    Polynomial(u8),
+    /// Over so many points.
+    MovingAverage(u8),
+}
+
+/// A line through the points of a series.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Trend {
+    pub kind: TrendKind,
+    /// How far it goes on past the points, in categories or X values.
+    pub forward: f64,
+    pub backward: f64,
+    pub intercept: Option<f64>,
+    pub show_equation: bool,
+    pub show_fit: bool,
+    pub name: Option<String>,
+    pub shape: Shape,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum ErrorSize {
+    Fixed(f64),
+    /// Of the value.
+    Percent(f64),
+    /// So many standard deviations around the mean.
+    Deviation(f64),
+    StandardError,
+    Custom {
+        plus: Data,
+        minus: Data,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct ErrorBars {
+    /// Along the X axis.
+    pub across: bool,
+    pub plus: bool,
+    pub minus: bool,
+    pub caps: bool,
+    pub size: ErrorSize,
+    pub shape: Shape,
+}
+
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct Series {
     /// Picks the default colour.
@@ -232,6 +328,10 @@ pub struct Series {
     pub categories: Option<Data>,
     /// Values, or the Y values of a scatter chart.
     pub values: Data,
+    /// Of the bubbles.
+    pub sizes: Option<Data>,
+    pub trends: Vec<Trend>,
+    pub errors: Vec<ErrorBars>,
     pub shape: Shape,
     pub invert_negative: bool,
     pub smooth: bool,
@@ -243,11 +343,27 @@ pub struct Series {
     pub point_labels: BTreeMap<usize, Option<Labels>>,
 }
 
+/// Boxes from a stock's opening to its closing price, or from the first to
+/// the last series of a line chart.
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct UpDown {
+    /// Percent of a box's width.
+    pub gap: f32,
+    pub up: Shape,
+    pub down: Shape,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Plot {
     pub kind: PlotKind,
     /// The file asks for a 3-D look; it is drawn flat.
     pub three_d: bool,
+    /// The file has the series one behind the other.
+    pub deep: bool,
+    /// A line from the highest to the lowest series at each category.
+    pub high_low: Option<Shape>,
+    pub drop_lines: Option<Shape>,
+    pub up_down: Option<UpDown>,
     /// Colour each point of a single series differently.
     pub vary_colors: bool,
     pub series: Vec<Series>,
@@ -263,6 +379,8 @@ pub enum AxisKind {
     /// Drawn like a category axis, evenly spaced.
     Date,
     Value,
+    /// The depth of a 3-D chart.
+    Series,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Default)]
@@ -302,6 +420,7 @@ pub struct Axis {
     pub min: Option<f64>,
     pub max: Option<f64>,
     pub major_unit: Option<f64>,
+    pub minor_unit: Option<f64>,
     pub log_base: Option<f64>,
     pub reversed: bool,
     pub format: Option<String>,
@@ -309,6 +428,7 @@ pub struct Axis {
     pub format_linked: bool,
     /// None: no gridlines.
     pub major_gridlines: Option<Shape>,
+    pub minor_gridlines: Option<Shape>,
     pub major_ticks: TickMark,
     pub labels: TickLabels,
     /// Where this axis crosses the other one.
@@ -344,6 +464,39 @@ pub struct Chart {
     pub shape: Shape,
     pub plot_shape: Shape,
     pub plot_layout: ManualLayout,
+    pub table: Option<DataTable>,
+    pub style: TextStyle,
+}
+
+impl Default for Plot {
+    fn default() -> Self {
+        Plot {
+            kind: PlotKind::Bar {
+                horizontal: false,
+                grouping: Grouping::Standard,
+                gap: 150.0,
+                overlap: 0.0,
+            },
+            three_d: false,
+            deep: false,
+            high_low: None,
+            drop_lines: None,
+            up_down: None,
+            vary_colors: false,
+            series: Vec::new(),
+            labels: None,
+            axes: Vec::new(),
+        }
+    }
+}
+
+/// The chart's numbers in a table below it.
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct DataTable {
+    pub across: bool,
+    pub down: bool,
+    pub outline: bool,
+    pub keys: bool,
     pub style: TextStyle,
 }
 
@@ -388,7 +541,7 @@ impl Chart {
             if let Some(name) = &s.name {
                 add(&name.formula, 1);
             }
-            for d in s.categories.iter().chain([&s.values]) {
+            for d in s.data() {
                 add(&d.formula, d.levels.max(1));
             }
         }
@@ -429,7 +582,7 @@ impl Chart {
         let mut data_used = false;
         for s in self.plots.iter_mut().flat_map(|p| &mut p.series) {
             s.name.iter_mut().for_each(&mut name);
-            for d in s.categories.iter_mut().chain([&mut s.values]) {
+            for d in s.data_mut() {
                 if d.formula.as_deref() == Some(formula) {
                     data_used = true;
                     d.cells = innermost(rows, d.levels);
@@ -437,6 +590,27 @@ impl Chart {
             }
         }
         used || data_used
+    }
+}
+
+impl Series {
+    /// Everything it takes from cells but its name.
+    fn data(&self) -> impl Iterator<Item = &Data> {
+        let errors = self.errors.iter().filter_map(|e| match &e.size {
+            ErrorSize::Custom { plus, minus } => Some([plus, minus]),
+            _ => None,
+        });
+        let own = self.categories.iter().chain([&self.values]);
+        own.chain(&self.sizes).chain(errors.flatten())
+    }
+
+    fn data_mut(&mut self) -> impl Iterator<Item = &mut Data> {
+        let errors = self.errors.iter_mut().filter_map(|e| match &mut e.size {
+            ErrorSize::Custom { plus, minus } => Some([plus, minus]),
+            _ => None,
+        });
+        let own = self.categories.iter_mut().chain([&mut self.values]);
+        own.chain(&mut self.sizes).chain(errors.flatten())
     }
 }
 

@@ -1,0 +1,219 @@
+//! Icons as shapes: their strokes become outlines to fill, so that an icon
+//! keeps its look at every size and takes any fill, here and in PowerPoint.
+
+use ed_model::slides::{CustomForm, Form};
+use ed_render::{PathCmd, Point, Rect};
+use ed_shapes::{Custom, CustomCmd, CustomPath, Fill, Value};
+
+/// The square the outlines are stated for.
+const SIZE: f32 = 24_000.0;
+/// Pieces of a curve.
+const PIECES: usize = 8;
+/// A round end or corner has a point every so many degrees.
+const STEP: f32 = 22.5;
+
+/// The icon with this name as the form of a shape.
+pub fn icon_form(name: &str) -> Option<Form> {
+    let paths = ed_shapes::icon(name)?.paths(Rect::new(0.0, 0.0, SIZE, SIZE));
+    let mut out: Vec<Vec<Vec<Point>>> = Vec::new();
+    for (points, closed) in loops(&paths.lines) {
+        out.push(outline(&points, closed, paths.width / 2.0));
+    }
+    let filled = loops(&paths.fills).into_iter().map(|l| l.0);
+    let filled: Vec<Vec<Point>> = filled.collect();
+    if !filled.is_empty() {
+        out.push(filled);
+    }
+    let custom = Custom {
+        paths: out.into_iter().map(path).collect(),
+        ..Custom::default()
+    };
+    Some(Form {
+        adjusts: Vec::new(),
+        custom: Some(CustomForm::new(&custom)),
+    })
+}
+
+fn path(loops: Vec<Vec<Point>>) -> CustomPath {
+    let at = |p: &Point| [p.x, p.y].map(|v| Value::Number(f64::from(v.round())));
+    let mut cmds = Vec::new();
+    for points in &loops {
+        for (i, p) in points.iter().enumerate() {
+            cmds.push(match i {
+                0 => CustomCmd::MoveTo(at(p)),
+                _ => CustomCmd::LineTo(at(p)),
+            });
+        }
+        cmds.push(CustomCmd::Close);
+    }
+    CustomPath {
+        w: f64::from(SIZE),
+        h: f64::from(SIZE),
+        fill: Fill::Normal,
+        stroke: false,
+        cmds,
+    }
+}
+
+/// The parts of a path as points, and whether each is closed.
+fn loops(cmds: &[PathCmd]) -> Vec<(Vec<Point>, bool)> {
+    let mix = |a: Point, b: Point, t: f32| Point::new(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t);
+    let mut out: Vec<(Vec<Point>, bool)> = Vec::new();
+    for c in cmds {
+        if let PathCmd::MoveTo(p) = c {
+            out.push((vec![*p], false));
+            continue;
+        }
+        let Some((points, closed)) = out.last_mut() else {
+            continue;
+        };
+        let from = points.last().copied().unwrap_or_default();
+        match *c {
+            PathCmd::MoveTo(_) => {}
+            PathCmd::LineTo(p) => points.push(p),
+            PathCmd::QuadTo(a, p) => points.extend((1..=PIECES).map(|i| {
+                let t = i as f32 / PIECES as f32;
+                mix(mix(from, a, t), mix(a, p, t), t)
+            })),
+            PathCmd::CubicTo(a, b, p) => points.extend((1..=PIECES).map(|i| {
+                let t = i as f32 / PIECES as f32;
+                let (q, r, s) = (mix(from, a, t), mix(a, b, t), mix(b, p, t));
+                mix(mix(q, r, t), mix(r, s, t), t)
+            })),
+            PathCmd::Close => *closed = true,
+        }
+    }
+    for (points, closed) in &mut out {
+        points.dedup_by(|a, b| (a.x - b.x).hypot(a.y - b.y) < 1.0);
+        let ends = points.first().copied().zip(points.last().copied());
+        if points.len() > 2
+            && let Some((a, b)) = ends
+            && (a.x - b.x).hypot(a.y - b.y) < 1.0
+        {
+            points.pop();
+            *closed = true;
+        }
+    }
+    out
+}
+
+/// What a pen of twice the radius `r` with a round tip draws along `points`:
+/// one loop, or for a closed line one outside and one inside.
+fn outline(points: &[Point], closed: bool, r: f32) -> Vec<Vec<Point>> {
+    if let [only] = points {
+        return vec![round(*only, r, 0.0, 360.0 - STEP)];
+    }
+    let back: Vec<Point> = points.iter().rev().copied().collect();
+    if closed && points.len() > 2 {
+        return vec![side(points, true, r), side(&back, true, r)];
+    }
+    let mut out = side(points, false, r);
+    out.extend(side(&back, false, r));
+    vec![out]
+}
+
+fn round(c: Point, r: f32, from: f32, sweep: f32) -> Vec<Point> {
+    let n = (sweep.abs() / STEP).ceil().max(1.0) as usize;
+    let at = |i: usize| {
+        let (sin, cos) = (from + sweep * i as f32 / n as f32).to_radians().sin_cos();
+        Point::new(c.x + r * cos, c.y + r * sin)
+    };
+    (0..=n).map(at).collect()
+}
+
+/// The left side of a line, and the round end at its last point when it is
+/// open.
+fn side(points: &[Point], closed: bool, r: f32) -> Vec<Point> {
+    let n = points.len();
+    let angle = |a: Point, b: Point| (b.y - a.y).atan2(b.x - a.x).to_degrees();
+    let length = |a: Point, b: Point| (b.x - a.x).hypot(b.y - a.y);
+    let mut out = Vec::new();
+    let first = usize::from(!closed);
+    if !closed {
+        let (sin, cos) = (angle(points[0], points[1]) - 90.0).to_radians().sin_cos();
+        out.push(Point::new(points[0].x + r * cos, points[0].y + r * sin));
+    }
+    for i in first..n {
+        let p = points[i];
+        let before = points[(i + n - 1) % n];
+        let a = angle(before, p);
+        if !closed && i == n - 1 {
+            out.extend(round(p, r, a - 90.0, 180.0));
+            break;
+        }
+        let after = points[(i + 1) % n];
+        let b = angle(p, after);
+        let turn = (b - a + 540.0).rem_euclid(360.0) - 180.0;
+        if turn >= 0.0 {
+            // This side is the outer one.
+            out.extend(round(p, r, a - 90.0, turn));
+            continue;
+        }
+        // Where the two sides meet, unless a piece is too short for that.
+        let half = (turn / 2.0).to_radians();
+        let far = r / half.cos().max(0.05);
+        let reach = r * half.tan().abs();
+        if reach <= length(before, p).min(length(p, after)) {
+            let (sin, cos) = (a - 90.0 + turn / 2.0).to_radians().sin_cos();
+            out.push(Point::new(p.x + far * cos, p.y + far * sin));
+        } else {
+            for angle in [a, b] {
+                let (sin, cos) = (angle - 90.0).to_radians().sin_cos();
+                out.push(Point::new(p.x + r * cos, p.y + r * sin));
+            }
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn p(x: f32, y: f32) -> Point {
+        Point::new(x, y)
+    }
+
+    fn area(poly: &[Point]) -> f32 {
+        let n = poly.len();
+        let cross = |i: usize| {
+            let (a, b) = (poly[i], poly[(i + 1) % n]);
+            a.x * b.y - b.x * a.y
+        };
+        (0..n).map(cross).sum::<f32>() / 2.0
+    }
+
+    #[test]
+    fn a_line_becomes_a_bar_with_round_ends() {
+        let bar = outline(&[p(0.0, 0.0), p(100.0, 0.0)], false, 10.0);
+        assert_eq!(bar.len(), 1);
+        // 100 x 20 and a circle, whose polygon is a little smaller.
+        let want = 2000.0 + 0.974 * std::f32::consts::PI * 100.0;
+        assert!((area(&bar[0]) - want).abs() < 3.0, "{}", area(&bar[0]));
+    }
+
+    #[test]
+    fn a_square_becomes_a_ring() {
+        let square = [p(0.0, 0.0), p(100.0, 0.0), p(100.0, 100.0), p(0.0, 100.0)];
+        let ring = outline(&square, true, 10.0);
+        assert_eq!(ring.len(), 2);
+        // The hole goes the other way round and has sharp corners.
+        assert!((area(&ring[1]) + 6400.0).abs() < 1.0, "{}", area(&ring[1]));
+        let outside = 10_000.0 + 4000.0 + 0.974 * std::f32::consts::PI * 100.0;
+        assert!((area(&ring[0]) - outside).abs() < 3.0);
+    }
+
+    #[test]
+    fn every_icon_has_a_form_inside_its_square() {
+        for icon in ed_shapes::icons() {
+            let form = icon_form(icon.name).unwrap();
+            let g = &form.custom.unwrap().geometry;
+            let frame = Rect::new(0.0, 0.0, 240.0, 240.0);
+            for part in g.outlines(frame, &[]) {
+                let b = ed_render::path_bounds(&part.cmds).unwrap();
+                let inside = b.x > -4.0 && b.y > -4.0 && b.x + b.w < 244.0 && b.y + b.h < 244.0;
+                assert!(inside, "{}: {b:?}", icon.name);
+            }
+        }
+    }
+}

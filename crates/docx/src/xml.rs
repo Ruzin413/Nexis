@@ -224,6 +224,21 @@ pub(crate) fn root(xml: &str, part: &str) -> Result<Node, Error> {
         .ok_or_else(|| xml_error(part, "no root element"))
 }
 
+/// Where the start tag of the document element is, without reading on.
+pub(crate) fn first_tag(xml: &str, part: &str) -> Result<Range<usize>, Error> {
+    let mut reader = Reader::from_str(xml);
+    loop {
+        let start = reader.buffer_position() as usize;
+        match reader.read_event().map_err(|e| xml_error(part, e))? {
+            Event::Start(_) | Event::Empty(_) => {
+                return Ok(start..reader.buffer_position() as usize);
+            }
+            Event::Eof => return Err(xml_error(part, "no root element")),
+            _ => {}
+        }
+    }
+}
+
 pub(crate) fn children(xml: &str, node: &Node, part: &str) -> Result<Vec<Node>, Error> {
     elements(xml, node.inner(), part)
 }

@@ -1,0 +1,144 @@
+TableStyleLight1	0 f2 tn2 bn2	1 B f2 bn2	2 B f2 tn2	3 B f2	4 B f2	5 i1:-15	7 i1:-15
+TableStyleLight2	0 f5:-25 tn5 bn5	1 B f5:-25 bn5	2 B f5:-25 tn5	3 B f5:-25	4 B f5:-25	5 i5:80	7 i5:80
+TableStyleLight3	0 f6:-25 tn6 bn6	1 B f6:-25 bn6	2 B f6:-25 tn6	3 B f6:-25	4 B f6:-25	5 i6:80	7 i6:80
+TableStyleLight4	0 f7:-25 tn7 bn7	1 B f7:-25 bn7	2 B f7:-25 tn7	3 B f7:-25	4 B f7:-25	5 i7:80	7 i7:80
+TableStyleLight5	0 f8:-25 tn8 bn8	1 B f8:-25 bn8	2 B f8:-25 tn8	3 B f8:-25	4 B f8:-25	5 i8:80	7 i8:80
+TableStyleLight6	0 f9:-25 tn9 bn9	1 B f9:-25 bn9	2 B f9:-25 tn9	3 B f9:-25	4 B f9:-25	5 i9:80	7 i9:80
+TableStyleLight7	0 f10:-25 tn10 bn10	1 B f10:-25 bn10	2 B f10:-25 tn10	3 B f10:-25	4 B f10:-25	5 i10:80	7 i10:80
+TableStyleLight8	0 f2 ln2 tn2 bn2 rn2	1 B f1 i2	2 B f2 td2	3 B f2	4 B f2	5 tn2	6 tn2	7 ln2	8 ln2
+TableStyleLight9	0 f2 ln5 tn5 bn5 rn5	1 B f1 i5	2 B f2 td5	3 B f2	4 B f2	5 tn5	6 tn5	7 ln5	8 ln5
+TableStyleLight10	0 f2 ln6 tn6 bn6 rn6	1 B f1 i6	2 B f2 td6	3 B f2	4 B f2	5 tn6	6 tn6	7 ln6	8 ln6
+TableStyleLight11	0 f2 ln7 tn7 bn7 rn7	1 B f1 i7	2 B f2 td7	3 B f2	4 B f2	5 tn7	6 tn7	7 ln7	8 ln7
+TableStyleLight12	0 f2 ln8 tn8 bn8 rn8	1 B f1 i8	2 B f2 td8	3 B f2	4 B f2	5 tn8	6 tn8	7 ln8	8 ln8
+TableStyleLight13	0 f2 ln9 tn9 bn9 rn9	1 B f1 i9	2 B f2 td9	3 B f2	4 B f2	5 tn9	6 tn9	7 ln9	8 ln9
+TableStyleLight14	0 f2 ln10 tn10 bn10 rn10	1 B f1 i10	2 B f2 td10	3 B f2	4 B f2	5 tn10	6 tn10	7 ln10	8 ln10
+TableStyleLight15	0 f2 ln2 tn2 bn2 rn2 vn2 hn2	1 B f2 bm2	2 B f2 td2	3 B f2	4 B f2	5 i1:-15	7 i1:-15
+TableStyleLight16	0 f2 ln5 tn5 bn5 rn5 vn5 hn5	1 B f2 bm5	2 B f2 td5	3 B f2	4 B f2	5 i5:80	7 i5:80
+TableStyleLight17	0 f2 ln6 tn6 bn6 rn6 vn6 hn6	1 B f2 bm6	2 B f2 td6	3 B f2	4 B f2	5 i6:80	7 i6:80
+TableStyleLight18	0 f2 ln7 tn7 bn7 rn7 vn7 hn7	1 B f2 bm7	2 B f2 td7	3 B f2	4 B f2	5 i7:80	7 i7:80
+TableStyleLight19	0 f2 ln8 tn8 bn8 rn8 vn8 hn8	1 B f2 bm8	2 B f2 td8	3 B f2	4 B f2	5 i8:80	7 i8:80
+TableStyleLight20	0 f2 ln9 tn9 bn9 rn9 vn9 hn9	1 B f2 bm9	2 B f2 td9	3 B f2	4 B f2	5 i9:80	7 i9:80
+TableStyleLight21	0 f2 ln10 tn10 bn10 rn10 vn10 hn10	1 B f2 bm10	2 B f2 td10	3 B f2	4 B f2	5 i10:80	7 i10:80
+TableStyleMedium1	0 f2 ln2 tn2 bn2 rn2 hn2	1 B f1 i2	2 B f2 td2	3 B f2	4 B f2	5 i1:-15	7 i1:-15
+TableStyleMedium2	0 f2 ln5:40 tn5:40 bn5:40 rn5:40 hn5:40	1 B f1 i5	2 B f2 td5	3 B f2	4 B f2	5 i5:80	7 i5:80
+TableStyleMedium3	0 f2 ln6:40 tn6:40 bn6:40 rn6:40 hn6:40	1 B f1 i6	2 B f2 td6	3 B f2	4 B f2	5 i6:80	7 i6:80
+TableStyleMedium4	0 f2 ln7:40 tn7:40 bn7:40 rn7:40 hn7:40	1 B f1 i7	2 B f2 td7	3 B f2	4 B f2	5 i7:80	7 i7:80
+TableStyleMedium5	0 f2 ln8:40 tn8:40 bn8:40 rn8:40 hn8:40	1 B f1 i8	2 B f2 td8	3 B f2	4 B f2	5 i8:80	7 i8:80
+TableStyleMedium6	0 f2 ln9:40 tn9:40 bn9:40 rn9:40 hn9:40	1 B f1 i9	2 B f2 td9	3 B f2	4 B f2	5 i9:80	7 i9:80
+TableStyleMedium7	0 f2 ln10:40 tn10:40 bn10:40 rn10:40 hn10:40	1 B f1 i10	2 B f2 td10	3 B f2	4 B f2	5 i10:80	7 i10:80
+TableStyleMedium8	0 f2 i1:-15 vn1 hn1	1 B f1 i2 bk1	2 B f1 i2 tk1	3 B f1 i2	4 B f1 i2	5 i1:-35	7 i1:-35
+TableStyleMedium9	0 f2 i5:80 vn1 hn1	1 B f1 i5 bk1	2 B f1 i5 tk1	3 B f1 i5	4 B f1 i5	5 i5:60	7 i5:60
+TableStyleMedium10	0 f2 i6:80 vn1 hn1	1 B f1 i6 bk1	2 B f1 i6 tk1	3 B f1 i6	4 B f1 i6	5 i6:60	7 i6:60
+TableStyleMedium11	0 f2 i7:80 vn1 hn1	1 B f1 i7 bk1	2 B f1 i7 tk1	3 B f1 i7	4 B f1 i7	5 i7:60	7 i7:60
+TableStyleMedium12	0 f2 i8:80 vn1 hn1	1 B f1 i8 bk1	2 B f1 i8 tk1	3 B f1 i8	4 B f1 i8	5 i8:60	7 i8:60
+TableStyleMedium13	0 f2 i9:80 vn1 hn1	1 B f1 i9 bk1	2 B f1 i9 tk1	3 B f1 i9	4 B f1 i9	5 i9:60	7 i9:60
+TableStyleMedium14	0 f2 i10:80 vn1 hn1	1 B f1 i10 bk1	2 B f1 i10 tk1	3 B f1 i10	4 B f1 i10	5 i10:60	7 i10:60
+TableStyleMedium15	0 f2 ln2 tm2 bm2 rn2 vn2 hn2	1 B f1 i2 bm2	2 td2	3 B f1 i2	4 B f1 i2	5 i1:-15	7 i1:-15
+TableStyleMedium16	0 f2 tm2 bm2	1 B f1 i5 bm2	2 td2	3 B f1 i5	4 B f1 i5	5 i1:-15	7 i1:-15
+TableStyleMedium17	0 f2 tm2 bm2	1 B f1 i6 bm2	2 td2	3 B f1 i6	4 B f1 i6	5 i1:-15	7 i1:-15
+TableStyleMedium18	0 f2 tm2 bm2	1 B f1 i7 bm2	2 td2	3 B f1 i7	4 B f1 i7	5 i1:-15	7 i1:-15
+TableStyleMedium19	0 f2 tm2 bm2	1 B f1 i8 bm2	2 td2	3 B f1 i8	4 B f1 i8	5 i1:-15	7 i1:-15
+TableStyleMedium20	0 f2 tm2 bm2	1 B f1 i9 bm2	2 td2	3 B f1 i9	4 B f1 i9	5 i1:-15	7 i1:-15
+TableStyleMedium21	0 f2 tm2 bm2	1 B f1 i10 bm2	2 td2	3 B f1 i10	4 B f1 i10	5 i1:-15	7 i1:-15
+TableStyleMedium22	0 f2 i1:-15 ln2 tn2 bn2 rn2 vn2 hn2	1 B f2	2 B f2 tm2	3 B f2	4 B f2	5 i1:-35	7 i1:-35
+TableStyleMedium23	0 f2 i5:80 ln5:40 tn5:40 bn5:40 rn5:40 vn5:40 hn5:40	1 B f2	2 B f2 tm5	3 B f2	4 B f2	5 i5:60	7 i5:60
+TableStyleMedium24	0 f2 i6:80 ln6:40 tn6:40 bn6:40 rn6:40 vn6:40 hn6:40	1 B f2	2 B f2 tm6	3 B f2	4 B f2	5 i6:60	7 i6:60
+TableStyleMedium25	0 f2 i7:80 ln7:40 tn7:40 bn7:40 rn7:40 vn7:40 hn7:40	1 B f2	2 B f2 tm7	3 B f2	4 B f2	5 i7:60	7 i7:60
+TableStyleMedium26	0 f2 i8:80 ln8:40 tn8:40 bn8:40 rn8:40 vn8:40 hn8:40	1 B f2	2 B f2 tm8	3 B f2	4 B f2	5 i8:60	7 i8:60
+TableStyleMedium27	0 f2 i9:80 ln9:40 tn9:40 bn9:40 rn9:40 vn9:40 hn9:40	1 B f2	2 B f2 tm9	3 B f2	4 B f2	5 i9:60	7 i9:60
+TableStyleMedium28	0 f2 i10:80 ln10:40 tn10:40 bn10:40 rn10:40 vn10:40 hn10:40	1 B f2	2 B f2 tm10	3 B f2	4 B f2	5 i10:60	7 i10:60
+TableStyleDark1	0 f1 i2:45	1 B f1 i2 bm1	2 B f1 i2:15 tm1	3 B f1 i2:25 rm1	4 B f1 i2:25 lm1	5 i2:25	7 i2:25
+TableStyleDark2	0 f1 i5	1 B f1 i2 bm1	2 B f1 i5:-50 tm1	3 B f1 i5:-25 rm1	4 B f1 i5:-25 lm1	5 i5:-25	7 i5:-25
+TableStyleDark3	0 f1 i6	1 B f1 i2 bm1	2 B f1 i6:-50 tm1	3 B f1 i6:-25 rm1	4 B f1 i6:-25 lm1	5 i6:-25	7 i6:-25
+TableStyleDark4	0 f1 i7	1 B f1 i2 bm1	2 B f1 i7:-50 tm1	3 B f1 i7:-25 rm1	4 B f1 i7:-25 lm1	5 i7:-25	7 i7:-25
+TableStyleDark5	0 f1 i8	1 B f1 i2 bm1	2 B f1 i8:-50 tm1	3 B f1 i8:-25 rm1	4 B f1 i8:-25 lm1	5 i8:-25	7 i8:-25
+TableStyleDark6	0 f1 i9	1 B f1 i2 bm1	2 B f1 i9:-50 tm1	3 B f1 i9:-25 rm1	4 B f1 i9:-25 lm1	5 i9:-25	7 i9:-25
+TableStyleDark7	0 f1 i10	1 B f1 i2 bm1	2 B f1 i10:-50 tm1	3 B f1 i10:-25 rm1	4 B f1 i10:-25 lm1	5 i10:-25	7 i10:-25
+TableStyleDark8	0 i1:-15	1 f1 i2	2 B f2 td2	3 B f2	4 B f2	5 i1:-35	7 i1:-35
+TableStyleDark9	0 i5:80	1 f1 i6	2 B f2 td2	3 B f2	4 B f2	5 i5:60	7 i5:60
+TableStyleDark10	0 i7:80	1 f1 i8	2 B f2 td2	3 B f2	4 B f2	5 i7:60	7 i7:60
+TableStyleDark11	0 i9:80	1 f1 i10	2 B f2 td2	3 B f2	4 B f2	5 i9:60	7 i9:60
+PivotStyleLight1	0 f2 hn1:-15	1 B f2 tn2:50 bn2:50	2 B f2 i1 tn2:50 bn2:50	5 i1:-15 tn1:-35 bn1:-35	7 i1:-15 ln1:-35 tn1:-35 bn1:-35 rn1:-35 vn1:-35 hn1:-35	16 B f2	17 B f2:50	23 B f2	24 B f2:50	26 tn2:50 bn2:50	27 tn2:50 bn2:50
+PivotStyleLight2	0 f2 hn5:80	1 B f2 tn5 bn5	2 B f2 i1 tn5 bn5	5 i5:80 tn5:60 bn5:60	7 i5:80 ln5:60 tn5:60 bn5:60 rn5:60 vn5:60 hn5:60	16 B f2	17 f5	23 B f2	24 f5	26 tn5 bn5	27 tn5 bn5
+PivotStyleLight3	0 f2 hn6:80	1 B f2 tn6 bn6	2 B f2 i1 tn6 bn6	5 i6:80 tn6:60 bn6:60	7 i6:80 ln6:60 tn6:60 bn6:60 rn6:60 vn6:60 hn6:60	16 B f2	17 B f6	23 B f2	24 B f6	26 tn6 bn6	27 tn6 bn6
+PivotStyleLight4	0 f2 hn7:80	1 B f2 tn7 bn7	2 B f2 i1 tn7 bn7	5 i7:80 tn7:60 bn7:60	7 i7:80 ln7:60 tn7:60 bn7:60 rn7:60 vn7:60 hn7:60	16 B f2	17 B f7	23 B f2	24 B f7	26 tn7 bn7	27 tn7 bn7
+PivotStyleLight5	0 f2 hn8:80	1 B f2 tn8 bn8	2 B f2 i1 tn8 bn8	5 i8:80 tn8:60 bn8:60	7 i8:80 ln8:60 tn8:60 bn8:60 rn8:60 vn8:60 hn8:60	16 B f2	17 B f8	23 B f2	24 B f8	26 tn8 bn8	27 tn8 bn8
+PivotStyleLight6	0 f2 hn9:80	1 B f2 tn9 bn9	2 B f2 i1 tn9 bn9	5 i9:80 tn9:60 bn9:60	7 i9:80 ln9:60 tn9:60 bn9:60 rn9:60 vn9:60 hn9:60	16 B f2	17 B f9	23 B f2	24 B f9	26 tn9 bn9	27 tn9 bn9
+PivotStyleLight7	0 f2 hn10:80	1 B f2 tn10 bn10	2 B f2 i1 tn10 bn10	5 i10:80 tn10:60 bn10:60	7 i10:80 ln10:60 tn10:60 bn10:60 rn10:60 vn10:60 hn10:60	16 B f2	17 B f10	23 B f2	24 B f10	26 tn10 bn10	27 tn10 bn10
+PivotStyleLight8	0 f2 hn1:-15	1 B f2 lm2:50 tm2:50 bm2:50 rm2:50 hn1	2 B f2 lm2:50 tm2:50 bm2:50 rm2:50	3 rn2:50	5 ln1:-35 tn1:-35 bn1:-35 rn1:-35	7 ln1:-45 tn1:-45 bn1:-45 rn1:-45	16 B f2 i1:-15 tn1:-35 bn1:-35	17 B f2	21 tn1:-35	23 B f2 i1:-15 bn1	24 B f2
+PivotStyleLight9	0 f5:-25 hn5:80	1 B f2 lm5 tm5 bm5 rm5 hn1	2 B f2 lm5 tm5 bm5 rm5	3 rn5	5 ln5:60 tn5:60 bn5:60 rn5:60	7 ln5 tn5 bn5 rn5	16 B f2 i5:80 tn5:60 bn5:60	17 B f2	21 tn5:80	22 tn5:80	23 B f2 i5:80 bn1	24 B f2
+PivotStyleLight10	0 f6:-25 hn6:80	1 B f2 lm6 tm6 bm6 rm6 hn1	2 B f2 lm6 tm6 bm6 rm6	3 rn6	5 ln6:60 tn6:60 bn6:60 rn6:60	7 ln6 tn6 bn6 rn6	16 B f2 i6:80 tn6:60 bn6:60	17 B f2	21 tn6:80	22 tn6:80	23 B f2 i6:80 bn1	24 B f2
+PivotStyleLight11	0 f7:-25 hn7:80	1 B f2 lm7 tm7 bm7 rm7 hn1	2 B f2 lm7 tm7 bm7 rm7	3 rn7	5 ln7:60 tn7:60 bn7:60 rn7:60	7 ln7 tn7 bn7 rn7	16 B f2 i7:80 tn7:60 bn7:60	17 B f2	21 tn7:80	22 tn7:80	23 B f2 i7:80 bn1	24 B f2
+PivotStyleLight12	0 f8:-25 hn8:80	1 B f2 lm8 tm8 bm8 rm8 hn1	2 B f2 lm8 tm8 bm8 rm8	3 rn8	5 ln8:60 tn8:60 bn8:60 rn8:60	7 ln8 tn8 bn8 rn8	16 B f2 i8:80 tn8:60 bn8:60	17 B f2	21 tn8:80	22 tn8:80	23 B f2 i8:80 bn1	24 B f2
+PivotStyleLight13	0 f9:-25 hn9:80	1 B f2 lm9 tm9 bm9 rm9 hn1	2 B f2 lm9 tm9 bm9 rm9	3 rn9	5 ln9:60 tn9:60 bn9:60 rn9:60	7 ln9 tn9 bn9 rn9	16 B f2 i9:80 tn9:60 bn9:60	17 B f2	21 tn9:80	22 tn9:80	23 B f2 i9:80 bn1	24 B f2
+PivotStyleLight14	0 f10:-25 hn10:80	1 B f2 lm10 tm10 bm10 rm10 hn1	2 B f2 lm10 tm10 bm10 rm10	3 rn10	5 ln10:60 tn10:60 bn10:60 rn10:60	7 ln10 tn10 bn10 rn10	16 B f2 i10:80 tn10:60 bn10:60	17 B f2	21 tn10:80	22 tn10:80	23 B f2 i10:80 bn1	24 B f2
+PivotStyleLight15	1 B f2 i1:-15 bn1:-35	2 B f2 i1:-15 tn1:-35	5 i1:-15	7 i1:-15 ln1:-25 rn1:-25	13 i1:-15	16 B f2 tn2:50 bn2:50	17 B f2	23 B f2 bn1:-35	24 B f2	26 i1:-15 bn1:-35	27 i1:-15 bn1:-35
+PivotStyleLight16	1 B f2 i5:80 bn5:40	2 B f2 i5:80 tn5:40	5 i1:-15	7 i1:-15 ln1:-25 rn1:-25	13 i1:-15	16 B f2 tn5 bn5	17 B f2	23 B f2 bn5:40	24 B f2	26 i5:80 bn5:40	27 i5:80 bn5:40
+PivotStyleLight17	1 B f2 i6:80 bn6:40	2 B f2 i6:80 tn6:40	5 i1:-15	7 i1:-15 ln1:-25 rn1:-25	13 i1:-15	16 B f2 tn6 bn6	17 B f2	23 B f2 bn6:40	24 B f2	26 i6:80 bn6:40	27 i6:80 bn6:40
+PivotStyleLight18	1 B f2 i7:80 bn7:40	2 B f2 i7:80 tn7:40	5 i1:-15	7 i1:-15 ln1:-25 rn1:-25	13 i1:-15	16 B f2 tn7 bn7	17 B f2	23 B f2 bn7:40	24 B f2	26 i7:80 bn7:40	27 i7:80 bn7:40
+PivotStyleLight19	1 B f2 i8:80 bn8:40	2 B f2 i8:80 tn8:40	5 i1:-15	7 i1:-15 ln1:-25 rn1:-25	13 i1:-15	16 B f2 tn8 bn8	17 B f2	23 B f2 bn8:40	24 B f2	26 i8:80 bn8:40	27 i8:80 bn8:40
+PivotStyleLight20	1 B f2 i9:80 bn9:40	2 B f2 i9:80 tn9:40	5 i1:-15	7 i1:-15 ln1:-25 rn1:-25	13 i1:-15	16 B f2 tn9 bn9	17 B f2	23 B f2 bn9:40	24 B f2	26 i9:80 bn9:40	27 i9:80 bn9:40
+PivotStyleLight21	1 B f2 i10:80 bn10:40	2 B f2 i10:80 tn10:40	5 i1:-15	7 i1:-15 ln1:-25 rn1:-25	13 i1:-15	16 B f2 tn10 bn10	17 B f2	23 B f2 bn10:40	24 B f2	26 i10:80 bn10:40	27 i10:80 bn10:40
+PivotStyleLight22	0 f2 ln2:50 tn2:50 bn2:50 rn2:50 vn2:50	1 B f2 bn2:50	2 B f2 tn2:50	3 B f2	5 i1:-15 tn2:50 bn2:50	7 i1:-15	13 B f2 ln1:-35 rn1:-35	16 B f2	17 B f2	26 B f2
+PivotStyleLight23	0 f5:-25 ln5 tn5 bn5 rn5 vn5	1 f5:-25 bn5	2 f5:-25 tn5	3 f5:-25	5 i5:80 tn2:50 bn2:50	7 i5:80	13 f5:-25	16 f5:-25	17 f5:-25	26 f5:-25
+PivotStyleLight24	0 f6:-25 ln6 tn6 bn6 rn6 vn6	1 f6:-25 bn6	2 f6:-25 tn6	3 f6:-25	5 i6:80 tn2:50 bn2:50	7 i6:80	13 f6:-25	16 f6:-25	17 f6:-25	26 f6:-25
+PivotStyleLight25	0 f7:-25 ln7 tn7 bn7 rn7 vn7	1 f7:-25 bn7	2 f7:-25 tn7	3 f7:-25	5 i7:80 tn2:50 bn2:50	7 i7:80	13 f7:-25	16 f7:-25	17 f7:-25	26 f7:-25
+PivotStyleLight26	0 f8:-25 ln8 tn8 bn8 rn8 vn8	1 f8:-25 bn8	2 f8:-25 tn8	3 f8:-25	5 i8:80 tn2:50 bn2:50	7 i8:80	13 f8:-25	16 f8:-25	17 f8:-25	26 f8:-25
+PivotStyleLight27	0 f9:-25 ln9 tn9 bn9 rn9 vn9	1 f9:-25 bn9	2 f9:-25 tn9	3 f9:-25	5 i9:80 tn2:50 bn2:50	7 i9:80	13 f9:-25	16 f9:-25	17 f9:-25	26 f9:-25
+PivotStyleLight28	0 f10:-25 ln10 tn10 bn10 rn10 vn10	1 f10:-25 bn10	2 f10:-25 tn10	3 f10:-25	5 i10:80 tn2:50 bn2:50	7 i10:80	13 f10:-25	16 f10:-25	17 f10:-25	26 f10:-25
+PivotStyleMedium1	0 f2 hn1:-15	1 f1 i2:50 hn2:50	2 B f2 td2:50	5 tn2:50 bn2:50 hn2:50	7 ln2:50 rn2:50	9 B f1	16 B f1 i1:-35	17 B f2 i1:-15	20 bn1:-15	23 f1 i1:-35 bn1:-15 hn1:-15	24 i1:-15 bn1:-15	26 tn1:-15 bn1:-15	27 tn1:-15 bn1:-15
+PivotStyleMedium2	0 f2 hn5:80	1 f1 i5:-25 hn5:-25	2 B f2 td5:-25	5 tn5:-25 bn5:-25 hn5:-25	7 ln5:-25 rn5:-25	9 B f1	16 B f1 i5:40	17 B f2 i1:-15	20 bn5:60	23 f1 i5:40 bn5:80 hn5:40	24 i5:80 bn5	26 tn5:80 bn5:80	27 tn5:80 bn5:80
+PivotStyleMedium3	0 f2 hn6:80	1 f1 i6:-25 hn6:-25	2 B f2 td6:-25	5 tn6:-25 bn6:-25 hn6:-25	7 ln6:-25 rn6:-25	9 B f1	16 B f1 i6:40	17 B f2 i1:-15	20 bn6:60	23 f1 i6:40 bn6:80 hn6:40	24 i6:80 bn6	26 tn6:80 bn6:80	27 tn6:80 bn6:80
+PivotStyleMedium4	0 f2 hn7:80	1 f1 i7:-25 hn7:-25	2 B f2 td7:-25	5 tn7:-25 bn7:-25 hn7:-25	7 ln7:-25 rn7:-25	9 B f1	16 B f1 i7:40	17 B f2 i1:-15	20 bn7:60	23 f1 i7:40 bn7:80 hn7:40	24 i7:80 bn7	26 tn7:80 bn7:80	27 tn7:80 bn7:80
+PivotStyleMedium5	0 f2 hn8:80	1 f1 i8:-25 hn8:-25	2 B f2 td8:-25	5 tn8:-25 bn8:-25 hn8:-25	7 ln8:-25 rn8:-25	9 B f1	16 B f1 i8:40	17 B f2 i1:-15	20 bn8:60	23 f1 i8:40 bn8:80 hn8:40	24 i8:80 bn8	26 tn8:80 bn8:80	27 tn8:80 bn8:80
+PivotStyleMedium6	0 f2 hn9:80	1 f1 i9:-25 hn9:-25	2 B f2 td9:-25	5 tn9:-25 bn9:-25 hn9:-25	7 ln9:-25 rn9:-25	9 B f1	16 B f1 i9:40	17 B f2 i1:-15	20 bn9:60	23 f1 i9:40 bn9:80 hn9:40	24 i9:80 bn9	26 tn9:80 bn9:80	27 tn9:80 bn9:80
+PivotStyleMedium7	0 f2 hn10:80	1 f1 i10:-25 hn10:-25	2 B f2 td10:-25	5 tn10:-25 bn10:-25 hn10:-25	7 ln10:-25 rn10:-25	9 B f1	16 B f1 i10:40	17 B f2 i1:-15	20 bn10:60	23 f1 i10:40 bn10:80 hn10:40	24 i10:80 bn10	26 tn10:80 bn10:80	27 tn10:80 bn10:80
+PivotStyleMedium8	0 f2	1 B f1 i2:50 tm2:50	2 B f2 tn2 bm2:50	5 tn1:-25 bn1:-25 hn1:-25	7 lm1:-15 rm1:-15	13 B f2 lm1:-25 tm1:-25 bm1:-25 rm1:-25	16 B f2 i1:-25	17 B f2	23 B f2 i1:-15	24 B f2	26 i1:-15	27 i1:-15
+PivotStyleMedium9	0 f2	1 B f1 i5 tm5:-25	2 B f2 tn5:-25 bm5:-25	5 tn5:40 bn5:40 hn5:40	7 ln5:40 rn5:40	13 B f2 lm5:60 tm5:60 bm5:60 rm5:60	16 B f2 i5:60	17 B f2	23 B f2 i5:80	24 B f2	26 i5:80	27 i5:80
+PivotStyleMedium10	0 f2	1 B f1 i6 tm6:-25	2 B f2 tn6:-25 bm6:-25	5 tn6:40 bn6:40 hn6:40	7 ln6:40 rn6:40	13 B f2 lm6:60 tm6:60 bm6:60 rm6:60	16 B f2 i6:60	17 B f2	23 B f2 i6:80	24 B f2	26 i6:80	27 i6:80
+PivotStyleMedium11	0 f2	1 B f1 i7 tm7:-25	2 B f2 tn7:-25 bm7:-25	5 tn7:40 bn7:40 hn7:40	7 ln7:40 rn7:40	13 B f2 lm7:60 tm7:60 bm7:60 rm7:60	16 B f2 i7:60	17 B f2	23 B f2 i7:80	24 B f2	26 i7:80	27 i7:80
+PivotStyleMedium12	0 f2	1 B f1 i8 tm8:-25	2 B f2 tn8:-25 bm8:-25	5 tn8:40 bn8:40 hn8:40	7 ln8:40 rn8:40	13 B f2 lm8:60 tm8:60 bm8:60 rm8:60	16 B f2 i8:60	17 B f2	23 B f2 i8:80	24 B f2	26 i8:80	27 i8:80
+PivotStyleMedium13	0 f2	1 B f1 i9 tm9:-25	2 B f2 tn9:-25 bm9:-25	5 tn9:40 bn9:40 hn9:40	7 ln9:40 rn9:40	13 B f2 lm9:60 tm9:60 bm9:60 rm9:60	16 B f2 i9:60	17 B f2	23 B f2 i9:80	24 B f2	26 i9:80	27 i9:80
+PivotStyleMedium14	0 f2	1 B f1 i10 tm10:-25	2 B f2 tn10:-25 bm10:-25	5 tn10:40 bn10:40 hn10:40	7 ln10:40 rn10:40	13 B f2 lm10:60 tm10:60 bm10:60 rm10:60	16 B f2 i10:60	17 B f2	23 B f2 i10:80	24 B f2	26 i10:80	27 i10:80
+PivotStyleMedium15	0 f2 i1:-5 ln1:-15 rn1:-15 vn1:-15	1 f1 i2	2 f1 i2	5 i1:-15 tn1:-25 bn1:-25	7 i1:-15 ln1:-25 rn1:-25	13 f2 i1:-25 ln1:-35 tn1:-35 rn1:-35	16 B f2 bn1:-25	17 B f2:50	23 B f2	24 B f2:50	25 B f2	26 tn2 bn2	27 tn2 bn2
+PivotStyleMedium16	0 f2 i5:80 ln5:60 rn5:60 vn5:60	1 f1 i2	2 f1 i2	5 i5:80 tn5:60 bn5:60	7 i5:80 ln5:60 rn5:60	13 f2 i5:60 ln5:40 tn5:40 rn5:40	16 B f2 bn5:60	17 B f2:50	23 B f2	24 B f2:50	25 B f2	26 tn2 bn2	27 tn2 bn2
+PivotStyleMedium17	0 f2 i6:80 ln6:60 rn6:60 vn6:60	1 f1 i2	2 f1 i2	5 i6:80 tn6:60 bn6:60	7 i6:80 ln6:60 rn6:60	13 f2 i6:60 ln6:40 tn6:40 rn6:40	16 B f2 bn6:60	17 B f2:50	23 B f2	24 B f2:50	25 B f2	26 tn2 bn2	27 tn2 bn2
+PivotStyleMedium18	0 f2 i7:80 ln7:60 rn7:60 vn7:60	1 f1 i2	2 f1 i2	5 i7:80 tn7:60 bn7:60	7 i7:80 ln7:60 rn7:60	13 f2 i7:60 ln7:40 tn7:40 rn7:40	16 B f2 bn7:60	17 B f2:50	23 B f2	24 B f2:50	25 B f2	26 tn2 bn2	27 tn2 bn2
+PivotStyleMedium19	0 f2 i8:80 ln8:60 rn8:60 vn8:60	1 f1 i2	2 f1 i2	5 i8:80 tn8:60 bn8:60	7 i8:80 ln8:60 rn8:60	13 f2 i8:60 ln8:40 tn8:40 rn8:40	16 B f2 bn8:60	17 B f2:50	23 B f2	24 B f2:50	25 B f2	26 tn2 bn2	27 tn2 bn2
+PivotStyleMedium20	0 f2 i9:80 ln9:60 rn9:60 vn9:60	1 f1 i2	2 f1 i2	5 i9:80 tn9:60 bn9:60	7 i9:80 ln9:60 rn9:60	13 f2 i9:60 ln9:40 tn9:40 rn9:40	16 B f2 bn9:60	17 B f2:50	23 B f2	24 B f2:50	25 B f2	26 tn2 bn2	27 tn2 bn2
+PivotStyleMedium21	0 f2 i10:80 ln10:60 rn10:60 vn10:60	1 f1 i2	2 f1 i2	5 i10:80 tn10:60 bn10:60	7 i10:80 ln10:60 rn10:60	13 f2 i10:60 ln10:40 tn10:40 rn10:40	16 B f2 bn10:60	17 B f2:50	23 B f2	24 B f2:50	25 B f2	26 tn2 bn2	27 tn2 bn2
+PivotStyleMedium22	0 f2:50 i1:-15 vn1	1 B f2:50 bn1	2 B f2:50	3 B f2:50 i1:-25	6 i1:-25	8 i1:-25	16 B f2	17 B f2	23 B f2	26 B f2:50 i1:-25
+PivotStyleMedium23	0 f5:-25 i5:80 vn1	1 B f5:-25 bn1	2 B f5:-25	3 B f5:-25 i5:60	6 i5:60	8 i5:60	16 B f2	17 B f2	23 B f2	26 B f5:-25 i5:60
+PivotStyleMedium24	0 f6:-25 i6:80 vn1	1 B f6:-25 bn1	2 B f6:-25	3 B f6:-25 i6:60	6 i6:60	8 i6:60	16 B f2	17 B f2	23 B f2	26 B f6:-25 i6:60
+PivotStyleMedium25	0 f7:-25 i7:80 vn1	1 B f7:-25 bn1	2 B f7:-25	3 B f7:-25 i7:60	6 i7:60	8 i7:60	16 B f2	17 B f2	23 B f2	26 B f7:-25 i7:60
+PivotStyleMedium26	0 f8:-25 i8:80 vn1	1 B f8:-25 bn1	2 B f8:-25	3 B f8:-25 i8:60	6 i8:60	8 i8:60	16 B f2	17 B f2	23 B f2	26 B f8:-25 i8:60
+PivotStyleMedium27	0 f9:-25 i9:80 vn1	1 B f9:-25 bn1	2 B f9:-25	3 B f9:-25 i9:60	6 i9:60	8 i9:60	16 B f2	17 B f2	23 B f2	26 B f9:-25 i9:60
+PivotStyleMedium28	0 f10:-25 i10:80 vn1	1 B f10:-25 bn1	2 B f10:-25	3 B f10:-25 i10:60	6 i10:60	8 i10:60	16 B f2	17 B f2	23 B f2	26 B f10:-25 i10:60
+PivotStyleDark1	0 f2 i1:-25 hn1:-15	1 B f1 i2:50 bn1 hn2:50	2 B f1 i2:50	6 i1:-35	8 ln1:-15 rn1:-15	16 B f2 bn1:-35	23 B f2 i1:-15 tn1:-35 bn1:-35	24 B f2	26 B f1 i2:50 hn2:50	27 f1 i2:50 hn2:50
+PivotStyleDark2	0 f2 i5:60 hn5:80	1 B f1 i5:-50 bn5 hn5:-50	2 B f1 i5:-50	6 i5:40	8 ln5:80 rn5:80	16 B f2 bn5:80	23 B f2 i5:80 tn5:40 bn5:40	24 B f2	26 B f1 i5:-50 hn5:-50	27 f1 i5:-50 hn5:-50
+PivotStyleDark3	0 f2 i6:60 hn6:80	1 B f1 i6:-50 bn6 hn6:-50	2 B f1 i6:-50	6 i6:40	8 ln6:80 rn6:80	16 B f2 bn6:80	23 B f2 i6:80 tn6:40 bn6:40	24 B f2	26 B f1 i6:-50 hn6:-50	27 f1 i6:-50 hn6:-50
+PivotStyleDark4	0 f2 i7:60 hn7:80	1 B f1 i7:-50 bn7 hn7:-50	2 B f1 i7:-50	6 i7:40	8 ln7:80 rn7:80	16 B f2 bn7:80	23 B f2 i7:80 tn7:40 bn7:40	24 B f2	26 B f1 i7:-50 hn7:-50	27 f1 i7:-50 hn7:-50
+PivotStyleDark5	0 f2 i8:60 hn8:80	1 B f1 i8:-50 bn8 hn8:-50	2 B f1 i8:-50	6 i8:40	8 ln8:80 rn8:80	16 B f2 bn8:80	23 B f2 i8:80 tn8:40 bn8:40	24 B f2	26 B f1 i8:-50 hn8:-50	27 f1 i8:-50 hn8:-50
+PivotStyleDark6	0 f2 i9:60 hn9:80	1 B f1 i9:-50 bn9 hn9:-50	2 B f1 i9:-50	6 i9:40	8 ln9:80 rn9:80	16 B f2 bn9:80	23 B f2 i9:80 tn9:40 bn9:40	24 B f2	26 B f1 i9:-50 hn9:-50	27 f1 i9:-50 hn9:-50
+PivotStyleDark7	0 f2 i10:60 hn10:80	1 B f1 i10:-50 bn10 hn10:-50	2 B f1 i10:-50	6 i10:40	8 ln10:80 rn10:80	16 B f2 bn10:80	23 B f2 i10:80 tn10:40 bn10:40	24 B f2	26 B f1 i10:-50 hn10:-50	27 f1 i10:-50 hn10:-50
+PivotStyleDark8	0 f2 i1:-15 lm2:50 tm2:50 bm2:50 rm2:50	1 B f1 i2:25	2 B f1 i2:25	6 tn1:-25 bn1:-25	7 ln1:-45 rn1:-45	8 ln1:-45 rn1:-45	16 B f2 i1:-25	21 tm1:-25	22 tm1:-25	23 B f2 i1:-25 bm1:-15	24 B f2	26 lm2:50 tm2:50 bm2:50	27 tm2:50 bm2:50 rm2:50
+PivotStyleDark9	0 f2 i5:80 lm2:50 tm2:50 bm2:50 rm2:50	1 B f1 i2:25	2 B f1 i2:25	6 tn5:60 bn5:60	7 ln5:40 rn5:40	8 ln5:40 rn5:40	16 B f2 i5:60	21 tm5:80	22 tm5:80	23 B f2 i5:60 bm5:80	24 B f2	26 lm2:50 tm2:50 bm2:50	27 tm2:50 bm2:50 rm2:50
+PivotStyleDark10	0 f2 i6:80 lm2:50 tm2:50 bm2:50 rm2:50	1 B f1 i2:25	2 B f1 i2:25	6 tn6:60 bn6:60	7 ln6:40 rn6:40	8 ln6:40 rn6:40	16 B f2 i6:60	21 tm6:80	22 tm6:80	23 B f2 i6:60 bm6:80	24 B f2	26 lm2:50 tm2:50 bm2:50	27 tm2:50 bm2:50 rm2:50
+PivotStyleDark11	0 f2 i7:80 lm2:50 tm2:50 bm2:50 rm2:50	1 B f1 i2:25	2 B f1 i2:25	6 tn7:60 bn7:60	7 ln7:40 rn7:40	8 ln7:40 rn7:40	16 B f2 i7:60	21 tm7:80	22 tm7:80	23 B f2 i7:60 bm7:80	24 B f2	26 lm2:50 tm2:50 bm2:50	27 tm2:50 bm2:50 rm2:50
+PivotStyleDark12	0 f2 i8:80 lm2:50 tm2:50 bm2:50 rm2:50	1 B f1 i2:25	2 B f1 i2:25	6 tn8:60 bn8:60	7 ln8:40 rn8:40	8 ln8:40 rn8:40	16 B f2 i8:60	21 tm8:80	22 tm8:80	23 B f2 i8:60 bm8:80	24 B f2	26 lm2:50 tm2:50 bm2:50	27 tm2:50 bm2:50 rm2:50
+PivotStyleDark13	0 f2 i9:80 lm2:50 tm2:50 bm2:50 rm2:50	1 B f1 i2:25	2 B f1 i2:25	6 tn9:60 bn9:60	7 ln9:40 rn9:40	8 ln9:40 rn9:40	16 B f2 i9:60	21 tm9:80	22 tm9:80	23 B f2 i9:60 bm9:80	24 B f2	26 lm2:50 tm2:50 bm2:50	27 tm2:50 bm2:50 rm2:50
+PivotStyleDark14	0 f2 i10:80 lm2:50 tm2:50 bm2:50 rm2:50	1 B f1 i2:25	2 B f1 i2:25	6 tn10:60 bn10:60	7 ln10:40 rn10:40	8 ln10:40 rn10:40	16 B f2 i10:60	21 tm10:80	22 tm10:80	23 B f2 i10:60 bm10:80	24 B f2	26 lm2:50 tm2:50 bm2:50	27 tm2:50 bm2:50 rm2:50
+PivotStyleDark15	0 f1:-15 i1:-45	1 B f1 i2	2 B f1 i2	5 tn1:-35 bn1:-35	7 ln1:-25 rn1:-25	13 i2:50 ln1:-35 tn1:-35 bn1:-35 rn1:-35	16 B f1	20 bn1:-35	23 B f1 i2:50 bn5:80	24 B f1	26 B f1
+PivotStyleDark16	0 f5:80 i5	1 B f1 i2	2 B f1 i2	5 tn5:40 bn5:40	7 ln5:40 rn5:40	13 i5:-25 ln5:40 tn5:40 bn5:40 rn5:40	16 B f1	20 bn5:40	23 B f1 i5:-25	24 B f1	26 B f1
+PivotStyleDark17	0 f6:80 i6	1 B f1 i2	2 B f1 i2	5 tn6:40 bn6:40	7 ln6:40 rn6:40	13 i6:-25 ln6:40 tn6:40 bn6:40 rn6:40	16 B f1	20 bn6:40	23 B f1 i6:-25	24 B f1	26 B f1
+PivotStyleDark18	0 f7:80 i7	1 B f1 i2	2 B f1 i2	5 tn7:40 bn7:40	7 ln7:40 rn7:40	13 i7:-25 ln7:40 tn7:40 bn7:40 rn7:40	16 B f1	20 bn7:40	23 B f1 i7:-25	24 B f1	26 B f1
+PivotStyleDark19	0 f8:80 i8	1 B f1 i2	2 B f1 i2	5 tn8:40 bn8:40	7 ln8:40 rn8:40	13 i8:-25 ln8:40 tn8:40 bn8:40 rn8:40	16 B f1	20 bn8:40	23 B f1 i8:-25	24 B f1	26 B f1
+PivotStyleDark20	0 f9:80 i9	1 B f1 i2	2 B f1 i2	5 tn9:40 bn9:40	7 ln9:40 rn9:40	13 i9:-25 ln9:40 tn9:40 bn9:40 rn9:40	16 B f1	20 bn9:40	23 B f1 i9:-25	24 B f1	26 B f1
+PivotStyleDark21	0 f10:80 i10	1 B f1 i2	2 B f1 i2	5 tn10:40 bn10:40	7 ln10:40 rn10:40	13 i10:-25 ln10:40 tn10:40 bn10:40 rn10:40	16 B f1	20 bn10:40	23 B f1 i10:-25	24 B f1	26 B f1
+PivotStyleDark22	0 f1:-15 i1:-50 vn1	1 i2:50 bm1	2 B f1 tm1	3 i2:50	6 i1:-45	8 i1:-45	9 B f1	16 B f1:-15	17 B f2	23 B f1	24 B f1	26 i2:50
+PivotStyleDark23	0 f5:80 i5 vn1	1 i5:-25 bm1	2 B f1 tm1	3 i5:-25	6 i5:40	8 i5:40	9 B f1	16 f5:80	17 B f1	23 B f1	24 B f1	26 i5:-25
+PivotStyleDark24	0 f6:80 i6 vn1	1 i6:-25 bm1	2 B f1 tm1	3 i6:-25	6 i6:40	8 i6:40	9 B f1	16 f6:80	17 B f1	23 B f1	24 B f1	26 i6:-25
+PivotStyleDark25	0 f7:80 i7 vn1	1 i7:-25 bm1	2 B f1 tm1	3 i7:-25	6 i7:40	8 i7:40	9 B f1	16 f7:80	17 B f1	23 B f1	24 B f1	26 i7:-25
+PivotStyleDark26	0 f8:80 i8 vn1	1 i8:-25 bm1	2 B f1 tm1	3 i8:-25	6 i8:40	8 i8:40	9 B f1	16 f8:80	17 B f1	23 B f1	24 B f1	26 i8:-25
+PivotStyleDark27	0 f9:80 i9 vn1	1 i9:-25 bm1	2 B f1 tm1	3 i9:-25	6 i9:40	8 i9:40	9 B f1	16 f9:80	17 B f1	23 B f1	24 B f1	26 i9:-25
+PivotStyleDark28	0 f10:80 i10 vn1	1 i10:-25 bm1	2 B f1 tm1	3 i10:-25	6 i10:40	8 i10:40	9 B f1	16 f10:80	17 B f1	23 B f1	24 B f1	26 i10:-25

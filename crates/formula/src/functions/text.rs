@@ -1,6 +1,7 @@
 //! Text functions. Positions and lengths count UTF-16 units, as Excel does;
 //! a cut that would fall inside a surrogate pair leaves the pair out.
 
+use super::math::{Rounding, round_decimal};
 use super::number_format::format_value;
 use super::{FnResult, num, val};
 use crate::ast::Expr;
@@ -415,4 +416,98 @@ pub fn unicode(ev: &Eval, args: &[Expr]) -> FnResult {
     num(f64::from(u32::from(
         t.chars().next().ok_or(ErrorKind::Value)?,
     )))
+}
+
+/// Text without control characters.
+pub fn clean(ev: &Eval, args: &[Expr]) -> FnResult {
+    let text = ev.text(&args[0])?;
+    let kept = |c: &char| *c >= ' ' && !('\u{80}'..='\u{9f}').contains(c);
+    val(text.chars().filter(kept).collect::<String>())
+}
+
+/// A number rounded and written with a fixed number of decimals.
+fn with_decimals(x: f64, decimals: f64, commas: bool) -> Result<String, ErrorKind> {
+    let decimals = decimals.trunc();
+    if decimals > 127.0 {
+        return Err(ErrorKind::Value);
+    }
+    let decimals = decimals.max(-400.0) as i32;
+    let rounded = round_decimal(x.abs(), decimals, Rounding::HalfAway);
+    let text = format!("{rounded:.*}", decimals.max(0) as usize);
+    if !commas {
+        return Ok(text);
+    }
+    let (whole, rest) = text.split_at(text.find('.').unwrap_or(text.len()));
+    let mut out = String::with_capacity(text.len() + whole.len() / 3);
+    for (i, c) in whole.chars().enumerate() {
+        if i > 0 && (whole.len() - i).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    Ok(out + rest)
+}
+
+fn is_zero(digits: &str) -> bool {
+    !digits.bytes().any(|b| (b'1'..=b'9').contains(&b))
+}
+
+pub fn fixed(ev: &Eval, args: &[Expr]) -> FnResult {
+    let x = ev.number(&args[0])?;
+    let decimals = ev.opt_number(args.get(1), 2.0)?;
+    let plain = ev.opt_bool(args.get(2), false)?;
+    let digits = with_decimals(x, decimals, !plain)?;
+    val(if x < 0.0 && !is_zero(&digits) {
+        format!("-{digits}")
+    } else {
+        digits
+    })
+}
+
+pub fn dollar(ev: &Eval, args: &[Expr]) -> FnResult {
+    let x = ev.number(&args[0])?;
+    let digits = with_decimals(x, ev.opt_number(args.get(1), 2.0)?, true)?;
+    val(if x < 0.0 && !is_zero(&digits) {
+        format!("(${digits})")
+    } else {
+        format!("${digits}")
+    })
+}
+
+/// Reads a number written with the given separators, whatever the language.
+pub fn numbervalue(ev: &Eval, args: &[Expr]) -> FnResult {
+    let text = ev.text(&args[0])?;
+    let separator = |i: usize, default: char| match args.get(i) {
+        None => Ok(default),
+        Some(e) => ev.text(e)?.chars().next().ok_or(ErrorKind::Value),
+    };
+    let decimal = separator(1, '.')?;
+    // Without its own, thousands keep out of the way of the decimal comma.
+    let group = separator(2, if decimal == ',' { '.' } else { ',' })?;
+    let text: String = text.chars().filter(|c| !c.is_whitespace()).collect();
+    if text.is_empty() {
+        return num(0.0);
+    }
+    let number = text.trim_end_matches('%');
+    let percents = (text.len() - number.len()) as i32;
+    let mut plain = String::with_capacity(number.len());
+    let mut seen_decimal = false;
+    for c in number.chars() {
+        if c == decimal {
+            if std::mem::replace(&mut seen_decimal, true) {
+                return Err(ErrorKind::Value);
+            }
+            plain.push('.');
+        } else if c == group {
+            if seen_decimal {
+                return Err(ErrorKind::Value);
+            }
+        } else if c.is_ascii_digit() || matches!(c, '+' | '-' | 'e' | 'E') {
+            plain.push(c);
+        } else {
+            return Err(ErrorKind::Value);
+        }
+    }
+    let n: f64 = plain.parse().map_err(|_| ErrorKind::Value)?;
+    num(n / 10f64.powi(2 * percents.min(200)))
 }

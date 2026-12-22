@@ -14,7 +14,10 @@ const MAX_NODES: usize = 1_000_000;
 pub(crate) struct Node<'a> {
     pub name: &'a str,
     /// The start tag as written, without the angle brackets.
-    tag: &'a str,
+    pub tag: &'a str,
+    /// The whole element as written.
+    pub raw: &'a str,
+    from: usize,
     pub text: String,
     pub children: Vec<Node<'a>>,
 }
@@ -49,13 +52,14 @@ pub(crate) fn parse(xml: &str) -> Result<Node<'_>, Error> {
                 stack.push(Node {
                     name: local(name),
                     tag,
+                    from: before,
                     ..Node::default()
                 });
                 if empty {
-                    close(&mut stack)?;
+                    close(&mut stack, xml, after)?;
                 }
             }
-            Event::End(_) => close(&mut stack)?,
+            Event::End(_) => close(&mut stack, xml, after)?,
             Event::Eof => break,
             Event::Text(t) => push(&mut stack, &t.xml10_content()),
             Event::CData(t) => push(&mut stack, &t.xml10_content()),
@@ -88,9 +92,10 @@ fn push(stack: &mut [Node], text: &str) {
     }
 }
 
-fn close(stack: &mut Vec<Node>) -> Result<(), Error> {
+fn close<'a>(stack: &mut Vec<Node<'a>>, xml: &'a str, end: usize) -> Result<(), Error> {
     match (stack.pop(), stack.last_mut()) {
         (Some(mut n), Some(parent)) => {
+            n.raw = xml.get(n.from..end).unwrap_or("");
             if !n.children.is_empty() {
                 n.text = String::new();
             }

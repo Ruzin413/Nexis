@@ -23,8 +23,22 @@ enum Fate {
 struct Siblings {
     ids: Vec<BlockId>,
     index: HashMap<BlockId, usize>,
-    /// For each block the first block from it on that is still there.
+    /// For each block that is gone a later one; itself for the others.
     alive: Vec<usize>,
+}
+
+impl Siblings {
+    /// The first block from `i` on that is still there, or the end.
+    fn alive_from(&mut self, mut i: usize) -> usize {
+        while let Some(&next) = self.alive.get(i)
+            && next != i
+        {
+            // Each look makes the way shorter for the next one.
+            self.alive[i] = self.alive.get(next).copied().unwrap_or(next);
+            i = self.alive[i];
+        }
+        i
+    }
 }
 
 /// Plans operations on paragraphs, the last paragraph first, so that the
@@ -67,7 +81,7 @@ impl<'a> Planner<'a> {
     fn next(&mut self, id: BlockId) -> Option<BlockId> {
         let s = self.siblings(self.doc.parent(id)?);
         let i = *s.index.get(&id)?;
-        let next = *s.alive.get(i + 1)?;
+        let next = s.alive_from(i + 1);
         s.ids.get(next).copied()
     }
 
@@ -75,7 +89,20 @@ impl<'a> Planner<'a> {
         let Some(c) = self.doc.parent(id) else { return };
         let s = self.siblings(c);
         if let Some(&i) = s.index.get(&id) {
-            s.alive[i] = s.alive.get(i + 1).copied().unwrap_or(s.ids.len());
+            s.alive[i] = i + 1;
+        }
+    }
+
+    /// Takes note of the tables that `ops` delete.
+    fn without_tables(&mut self, ops: &[DocOp]) {
+        for (i, op) in ops.iter().enumerate() {
+            let DocOp::DeleteBlocks { first, .. } = op else {
+                continue;
+            };
+            let back = |op: &DocOp| matches!(op, DocOp::InsertBlocks { blocks, .. } if blocks.top.contains(first));
+            if !ops.get(i + 1).is_some_and(back) {
+                self.gone(*first);
+            }
         }
     }
 
@@ -238,12 +265,26 @@ fn some_mark(f: CharFormat) -> Option<Arc<CharFormat>> {
     (f != CharFormat::default()).then(|| Arc::new(f))
 }
 
-/// Accepts or rejects the changes in `f` of the wanted kind.
-fn settle(f: &CharFormat, accept: bool, only: Option<ChangeKind>) -> Fate {
-    let on = |k| only.is_none_or(|o| o == k);
-    let inserted = f.inserted.is_some() && on(ChangeKind::Inserted);
-    let deleted = f.deleted.is_some() && on(ChangeKind::Deleted);
-    let change = f.change.as_deref().filter(|_| on(ChangeKind::Formatted));
+/// Which changes to accept or reject.
+#[derive(Default)]
+pub(crate) struct Only {
+    kind: Option<ChangeKind>,
+    author: Option<String>,
+}
+
+impl Only {
+    pub fn wants(&self, kind: ChangeKind, r: &Revision) -> bool {
+        self.kind.is_none_or(|k| k == kind) && self.author.as_ref().is_none_or(|a| *a == r.author)
+    }
+}
+
+/// Accepts or rejects the wanted changes in `f`.
+fn settle(f: &CharFormat, accept: bool, only: &Only) -> Fate {
+    let on = |k, r: &Option<Arc<Revision>>| r.as_ref().is_some_and(|r| only.wants(k, r));
+    let inserted = on(ChangeKind::Inserted, &f.inserted);
+    let deleted = on(ChangeKind::Deleted, &f.deleted);
+    let change = f.change.as_deref();
+    let change = change.filter(|c| only.wants(ChangeKind::Formatted, &c.revision));
     if !(inserted || deleted || change.is_some()) {
         return Fate::Keep;
     }
@@ -326,11 +367,28 @@ impl Doc {
         end: Pos,
         by: &Revision,
     ) -> Result<Vec<DocOp>, DocError> {
+        let mut segments = self.segments(start, end)?;
+        let (mut ops, gone) = self.delete_tables_between(&segments, by);
+        segments.retain(|s| !gone.contains(&s.block));
+        let mut plan = Planner::new(self);
+        plan.without_tables(&ops);
+        self.plan_delete(&mut plan, &segments, by);
+        ops.extend(plan.ops);
+        Ok(ops)
+    }
+
+    /// Marks text as deleted, and the marks between paragraphs.
+    pub(crate) fn delete_segments(&self, segments: &[Segment], by: &Revision) -> Vec<DocOp> {
+        let mut plan = Planner::new(self);
+        self.plan_delete(&mut plan, segments, by);
+        plan.ops
+    }
+
+    fn plan_delete(&self, plan: &mut Planner, segments: &[Segment], by: &Revision) {
         let revision = Arc::new(by.clone());
         let own = |f: &CharFormat| f.inserted.as_ref().is_some_and(|r| r.author == by.author);
-        let mut plan = Planner::new(self);
         plan.keep_first = true;
-        for s in self.segments(start, end)?.iter().rev() {
+        for s in segments.iter().rev() {
             let next = if s.mark { plan.next(s.block) } else { None };
             // The mark that ends a cell, or stands before a table, stays.
             let mark = next.is_some_and(|n| self.paragraph(n).is_some());
@@ -365,7 +423,6 @@ impl Doc {
                 },
             );
         }
-        Ok(plan.ops)
     }
 
     /// Replaces the text between two positions with `text`, tracked: the
@@ -419,7 +476,8 @@ impl Doc {
     }
 
     /// Changes character formatting as a tracked change. Setting text back
-    /// to how it was removes the change.
+    /// to how it was removes the change. Files cannot track where a link
+    /// goes, so as in Word text with a new link replaces the old text.
     pub fn tracked_format(
         &self,
         start: Pos,
@@ -427,8 +485,16 @@ impl Doc {
         props: &[CharProp],
         by: &Revision,
     ) -> Result<Vec<DocOp>, DocError> {
+        let segments = self.segments(start, end)?;
+        let links = |p: &&CharProp| matches!(p, CharProp::Link(_));
+        if let Some(CharProp::Link(link)) = props.iter().rev().find(links) {
+            let rest: Vec<_> = props.iter().filter(|p| !links(p)).cloned().collect();
+            let ops = segments.iter().rev();
+            let ops = ops.flat_map(|s| self.tracked_link(s, link, &rest, by));
+            return Ok(ops.collect());
+        }
         let mut plan = Planner::new(self);
-        for s in self.segments(start, end)? {
+        for s in segments {
             plan.paragraph(
                 &s,
                 |f, marker| match marker {
@@ -439,6 +505,94 @@ impl Doc {
             );
         }
         Ok(plan.ops)
+    }
+
+    /// Links the text of one segment and formats it with `rest`.
+    fn tracked_link(
+        &self,
+        s: &Segment,
+        link: &Option<Link>,
+        rest: &[CharProp],
+        by: &Revision,
+    ) -> Vec<DocOp> {
+        let Some(p) = self.paragraph(s.block) else {
+            return Vec::new();
+        };
+        let revision = Arc::new(by.clone());
+        // Notes and the like must not be there twice: they get no link.
+        let whole = |at: &usize| matches!(p.text.object_at(*at), None | Some(Inline::Image(_)));
+        let mut spans: Vec<Span> = Vec::new();
+        let mut twice: Vec<(usize, RichText)> = Vec::new();
+        for (at, len, f, marker) in pieces(&p.text, s.from, s.to) {
+            if marker {
+                spans.push(Span {
+                    len,
+                    format: f.clone(),
+                });
+                continue;
+            }
+            let mut a = at;
+            while a < at + len {
+                let text = &p.text.text[a..at + len];
+                let object = text.match_indices(OBJECT).map(|(i, _)| a + i);
+                let object = object.into_iter().find(|i| !whole(i));
+                let b = match object {
+                    Some(i) if i == a => a + OBJECT.len_utf8(),
+                    Some(i) => i,
+                    None => at + len,
+                };
+                let mut format = tracked_props(f, rest, by);
+                let own = f.inserted.as_ref().is_some_and(|r| r.author == by.author);
+                if object == Some(a) || f.link == *link || f.deleted.is_some() {
+                } else if own {
+                    format.link = link.clone();
+                } else {
+                    let mut new = CharFormat {
+                        link: link.clone(),
+                        ..f.untracked()
+                    };
+                    for prop in rest {
+                        new.apply(prop);
+                    }
+                    new.inserted = Some(revision.clone());
+                    let mut text = p.text.slice(a..b);
+                    let end = text.len();
+                    text.spans = vec![Span {
+                        len: end,
+                        format: new,
+                    }];
+                    match twice.last_mut() {
+                        Some((end, before)) if *end == a => {
+                            *end = b;
+                            before.append(text);
+                        }
+                        _ => twice.push((b, text)),
+                    }
+                    format = CharFormat {
+                        deleted: Some(revision.clone()),
+                        ..f.clone()
+                    };
+                }
+                match spans.last_mut() {
+                    Some(last) if last.format == format => last.len += b - a,
+                    _ => spans.push(Span { len: b - a, format }),
+                }
+                a = b;
+            }
+        }
+        let mut ops = Vec::new();
+        if !spans.is_empty() {
+            ops.push(DocOp::SetSpans {
+                at: Pos::new(s.block, s.from),
+                spans,
+            });
+        }
+        let twice = twice.into_iter().rev();
+        ops.extend(twice.map(|(at, text)| DocOp::InsertText {
+            at: Pos::new(s.block, at),
+            text,
+        }));
+        ops
     }
 
     /// Changes the formatting of every paragraph between two positions as a
@@ -495,7 +649,7 @@ impl Doc {
         end: Pos,
         accept: bool,
     ) -> Result<Vec<DocOp>, DocError> {
-        Ok(self.settle_segments(&self.segments(start, end)?, accept, None))
+        Ok(self.settle_segments(&self.segments(start, end)?, accept, &Only::default()))
     }
 
     /// Accepts or rejects one change, as [`Doc::changes`] gave it.
@@ -504,7 +658,22 @@ impl Doc {
         if let Some(last) = segments.last_mut() {
             last.mark = change.mark;
         }
-        Ok(self.settle_segments(&segments, accept, Some(change.kind)))
+        let mut only = Only {
+            kind: Some(change.kind),
+            author: None,
+        };
+        let text = match change.kind {
+            ChangeKind::RowInserted | ChangeKind::CellInserted => ChangeKind::Inserted,
+            ChangeKind::RowDeleted | ChangeKind::CellDeleted => ChangeKind::Deleted,
+            _ => return Ok(self.settle_segments(&segments, accept, &only)),
+        };
+        // With a row or cell goes what its author did to the text in it.
+        only.author = Some(change.author.clone());
+        let (mut ops, gone) = self.settle_tables(&segments, accept, &only);
+        segments.retain(|s| !gone.contains(&s.block));
+        only.kind = Some(text);
+        ops.extend(self.settle_text(&segments, accept, &only, Planner::new(self)));
+        Ok(ops)
     }
 
     /// Accepts or rejects every change in the document, headers, footers,
@@ -512,17 +681,27 @@ impl Doc {
     pub fn settle_all_changes(&self, accept: bool) -> Vec<DocOp> {
         self.stories()
             .into_iter()
-            .flat_map(|s| self.settle_segments(&self.story_segments(s), accept, None))
+            .flat_map(|s| self.settle_segments(&self.story_segments(s), accept, &Only::default()))
             .collect()
     }
 
-    fn settle_segments(
+    fn settle_segments(&self, segments: &[Segment], accept: bool, only: &Only) -> Vec<DocOp> {
+        let (mut ops, gone) = self.settle_tables(segments, accept, only);
+        let mut plan = Planner::new(self);
+        plan.without_tables(&ops);
+        let mut segments = segments.to_vec();
+        segments.retain(|s| !gone.contains(&s.block));
+        ops.extend(self.settle_text(&segments, accept, only, plan));
+        ops
+    }
+
+    fn settle_text(
         &self,
         segments: &[Segment],
         accept: bool,
-        only: Option<ChangeKind>,
+        only: &Only,
+        mut plan: Planner,
     ) -> Vec<DocOp> {
-        let mut plan = Planner::new(self);
         for s in segments.iter().rev() {
             let Some(p) = self.paragraph(s.block) else {
                 continue;
@@ -544,7 +723,7 @@ impl Doc {
                     let mut new = f.clone();
                     if let Some(c) = &f.change
                         && whole
-                        && only.is_none_or(|k| k == ChangeKind::ParagraphFormatted)
+                        && only.wants(ChangeKind::ParagraphFormatted, &c.revision)
                     {
                         new = match accept {
                             true => ParaFormat {

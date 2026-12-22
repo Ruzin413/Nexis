@@ -10,6 +10,12 @@ pub const DEFAULT_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 /// OpenRouter sends keep-alive comments while a model thinks, so a healthy
 /// stream is never silent this long.
 pub const DEFAULT_IDLE_TIMEOUT: Duration = Duration::from_secs(120);
+/// How often a request that a service turned away for the moment is sent
+/// again by itself.
+pub const DEFAULT_RETRIES: u32 = 3;
+/// The first pause before that, when the service does not say how long to
+/// wait. Each further pause is twice as long.
+pub const DEFAULT_RETRY_PAUSE: Duration = Duration::from_secs(5);
 /// Longest answer asked for where the service needs a limit (Anthropic) and
 /// the model's own limit is not known.
 pub const DEFAULT_MAX_OUTPUT_TOKENS: u32 = 4096;
@@ -32,6 +38,10 @@ pub struct Config {
     pub deny_data_collection: bool,
     /// The answer's token limit, for services that need one.
     pub max_output_tokens: u32,
+    /// How often one request is sent again after a short limit or while the
+    /// model is briefly unavailable. Never after words have arrived.
+    pub retries: u32,
+    pub retry_pause: Duration,
 }
 
 impl Default for Config {
@@ -44,6 +54,8 @@ impl Default for Config {
             idle_timeout: DEFAULT_IDLE_TIMEOUT,
             deny_data_collection: true,
             max_output_tokens: DEFAULT_MAX_OUTPUT_TOKENS,
+            retries: DEFAULT_RETRIES,
+            retry_pause: DEFAULT_RETRY_PAUSE,
         }
     }
 }

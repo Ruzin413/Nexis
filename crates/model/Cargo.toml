@@ -5,6 +5,7 @@ edition.workspace = true
 publish.workspace = true
 
 [dependencies]
+ed-shapes.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]

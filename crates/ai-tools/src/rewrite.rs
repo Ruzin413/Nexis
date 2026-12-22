@@ -13,6 +13,10 @@ const MAX_TABLE: usize = 1_000_000;
 /// Longest text one paragraph takes from a tool call, in characters.
 pub(crate) const MAX_PARAGRAPH_CHARS: usize = 20_000;
 
+/// Characters of a changed text that its tool result shows, so that the model
+/// sees its own mistakes.
+pub(crate) const SHOWN_CHARS: usize = 400;
+
 /// Replaces `range` of the old text (bytes) with `text`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TextEdit {
@@ -74,6 +78,9 @@ pub fn diff_words(old: &str, new: &str) -> Vec<TextEdit> {
         }
     }
     let mut edits = Vec::new();
+    // Only spaces are left of the old text, and it has another number of
+    // words: which new word stands for which old one is not known.
+    let mut rewritten = n != m;
     let (mut i, mut j) = (0, 0);
     while i < n || j < m {
         let (i0, j0) = (i, j);
@@ -91,9 +98,13 @@ pub fn diff_words(old: &str, new: &str) -> Vec<TextEdit> {
             edits.push(whole(start + i0, start + i, start + j0, start + j));
         }
         while i < n && j < m && same(start + i, start + j) {
+            rewritten &= old[a[start + i].clone()].trim().is_empty();
             i += 1;
             j += 1;
         }
+    }
+    if rewritten && edits.len() > 1 {
+        return vec![whole(start, ea, start, eb)];
     }
     edits
 }
@@ -126,12 +137,26 @@ pub(crate) fn rewrite(old: &str, new: &str) -> Result<Vec<TextEdit>, String> {
     Ok(edits)
 }
 
-/// The format new text at `range` of `text` takes: that of the text it
-/// replaces, else of the character before it. New text beside a link does
+/// The format new text at `range` of `text` takes: that of most of the text
+/// it replaces, else of the character before it. New text beside a link does
 /// not join the link.
 pub(crate) fn format_for(text: &RichText, range: &Range<usize>) -> CharFormat {
     if range.start < range.end {
-        return text.format_at(range.start).cloned().unwrap_or_default();
+        let mut parts: Vec<(&CharFormat, usize)> = Vec::new();
+        let mut at = 0;
+        for span in &text.spans {
+            let covered = (at + span.len)
+                .min(range.end)
+                .saturating_sub(at.max(range.start));
+            at += span.len;
+            match parts.iter_mut().find(|(f, _)| **f == span.format) {
+                Some((_, len)) => *len += covered,
+                None => parts.push((&span.format, covered)),
+            }
+        }
+        // The first of those that cover the same.
+        let most = parts.iter().rev().max_by_key(|(_, len)| *len);
+        return most.map(|(f, _)| (*f).clone()).unwrap_or_default();
     }
     let next = text.text[range.start..]
         .chars()
@@ -218,7 +243,14 @@ pub(crate) fn replace_found(
         return Err("Leave the object character U+FFFC out of find and text.".into());
     }
     let found = occurrences(old, find);
+    if let Some(first) = found.first()
+        && let Some(meant) = rewritten_part(old, first, new)
+    {
+        let edits = diff_words(&old[meant.clone()], new.trim());
+        return Ok(moved(edits, meant.start));
+    }
     match found.len() {
+        0 if old.trim() == new.trim() => return Ok(Vec::new()),
         0 => {
             return Err(format!(
                 "\u{201c}{}\u{201d} was not found there. Read the text again and copy the words exactly.",
@@ -236,13 +268,75 @@ pub(crate) fn replace_found(
     }
     Ok(found
         .into_iter()
-        .flat_map(|r| {
-            diff_words(find, new).into_iter().map(move |e| TextEdit {
-                range: r.start + e.range.start..r.start + e.range.end,
-                text: e.text,
-            })
-        })
+        .flat_map(|r| moved(diff_words(find, new), r.start))
         .collect())
+}
+
+fn moved(edits: Vec<TextEdit>, by: usize) -> Vec<TextEdit> {
+    let edits = edits.into_iter().map(|e| TextEdit {
+        range: by + e.range.start..by + e.range.end,
+        text: e.text,
+    });
+    edits.collect()
+}
+
+/// Sentences looked at on each side of the found words.
+const MAX_SENTENCES: usize = 6;
+
+/// Small models often give the whole sentence or paragraph as the new text
+/// for one word in it. Replacing only that word would say the rest twice, so
+/// this gives the sentences around `found` that `new` rewrites: those whose
+/// other words come back in `new`. `None` when `new` is for `found` alone.
+fn rewritten_part(old: &str, found: &Range<usize>, new: &str) -> Option<Range<usize>> {
+    let new: Vec<&str> = new.split_whitespace().collect();
+    let ends = |text: &str| -> Vec<usize> {
+        let marks = text.char_indices().filter(|(_, c)| ".!?।॥\n".contains(*c));
+        let ends = marks.map(|(i, c)| i + c.len_utf8());
+        ends.filter(|end| text[*end..].starts_with(char::is_whitespace))
+            .collect()
+    };
+    let before = ends(&old[..found.start]);
+    let before = before.into_iter().rev().take(MAX_SENTENCES - 1);
+    let after = ends(&old[found.end..]).into_iter().map(|i| found.end + i);
+    let after: Vec<usize> = after.take(MAX_SENTENCES - 1).chain([old.len()]).collect();
+
+    let mut best = None;
+    for start in before.chain([0]) {
+        for &end in &after {
+            let around = old[start..found.start]
+                .split_whitespace()
+                .chain(old[found.end..end].split_whitespace());
+            // More words than twice the new ones cannot come back in them.
+            let around: Vec<&str> = around.take(new.len() * 2 + 1).collect();
+            let kept = common(&around, &new);
+            let likeness = 2.0 * kept as f64 / (around.len() + new.len()) as f64;
+            if kept * 2 > around.len() && best.as_ref().is_none_or(|(l, _)| likeness > *l) {
+                best = Some((likeness, start..end));
+            }
+        }
+    }
+    let (_, part) = best?;
+    let text = &old[part.clone()];
+    let start = part.start + text.len() - text.trim_start().len();
+    Some(start..start + text.trim().len())
+}
+
+/// How many words two texts share in the same order.
+fn common(a: &[&str], b: &[&str]) -> usize {
+    let mut row = vec![0; b.len() + 1];
+    for x in a {
+        let mut above_left = 0;
+        for (j, y) in b.iter().enumerate() {
+            let above = row[j + 1];
+            row[j + 1] = if x == y {
+                above_left + 1
+            } else {
+                above.max(row[j])
+            };
+            above_left = above;
+        }
+    }
+    row[b.len()]
 }
 
 /// Text from the model for one paragraph, or why it cannot be used.
@@ -393,6 +487,66 @@ mod tests {
         );
         assert!(replace_found("a", "z", "c", false).is_err());
         assert!(replace_found("a", "", "c", false).is_err());
+    }
+
+    /// `old` with `find` replaced by `new`, as the tools do it.
+    fn replaced(old: &str, find: &str, new: &str) -> String {
+        let edits = replace_found(old, find, new, false).unwrap();
+        apply_edits(&RichText::plain(old, CharFormat::default()), &edits).text
+    }
+
+    #[test]
+    fn a_whole_sentence_given_for_one_word_is_not_said_twice() {
+        let old = "Our sales grew by twelve percent this quater, mostly becuase of the shop.";
+        let right = "Our sales grew by twelve percent this quarter, mostly because of the shop.";
+        // What Nemotron 3.5 Lightning sends.
+        assert_eq!(replaced(old, "quater", right), right);
+        assert_eq!(replaced(old, "becuase", right), right);
+        assert_eq!(
+            replaced("We payed a lot.", "payed", "We paid a lot."),
+            "We paid a lot."
+        );
+        assert_eq!(
+            replaced("Teh shop is opne now", "Teh", "The shop is open now"),
+            "The shop is open now"
+        );
+        // Only one of three sentences, or two of them.
+        let text = format!("Hello all. {old} The rent went up as well, by two percent.");
+        let fixed = format!("Hello all. {right} The rent went up as well, by two percent.");
+        assert_eq!(replaced(&text, "quater", right), fixed);
+        assert_eq!(
+            replaced(&text, "quater", &format!("Hello all. {right}")),
+            fixed
+        );
+        assert_eq!(replaced(&text, "quater", &fixed), fixed);
+        let old = "हामी पोखरामा नया पसल खोल्छौं। त्यो ठूलो छ।";
+        let right = "हामी पोखरामा नयाँ पसल खोल्छौं।";
+        assert_eq!(replaced(old, "नया", right), format!("{right} त्यो ठूलो छ।"));
+        // The change is made already.
+        assert_eq!(replace_found(right, "नया", right, false), Ok(Vec::new()));
+    }
+
+    #[test]
+    fn words_given_for_words_replace_only_those() {
+        let old = "We sell tea and milk in Pokhara. The shop opens at seven.";
+        for (find, new) in [
+            ("tea", "tea and coffee"),
+            ("Pokhara", "Pokhara and in Kathmandu"),
+            ("seven", "eight. It closes at seven"),
+            ("tea and milk", "milk and tea"),
+            ("The shop", "Our new shop in Lakeside"),
+            ("sell", ""),
+        ] {
+            assert_eq!(
+                replaced(old, find, new),
+                old.replacen(find, new, 1),
+                "{find}"
+            );
+        }
+        assert_eq!(
+            replaced("one and two", "two", "two and three"),
+            "one and two and three"
+        );
     }
 
     #[test]

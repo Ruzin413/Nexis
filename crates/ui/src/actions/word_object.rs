@@ -1,0 +1,122 @@
+//! Pictures, shapes and text boxes of a Word document: what can be done with
+//! them, and what the ribbon shows of the selected one.
+
+/// Pictures, shapes, text boxes and charts of a Word document.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WordObjectCommand {
+    /// Asks for picture files and puts them at the caret.
+    Pictures,
+    TextBox,
+    /// The next drag on the page draws this shape; its name in the file.
+    Draw(&'static str),
+    /// `None`: in the line, like a letter.
+    Wrap(Option<ObjectWrap>),
+    /// One of the nine places on the page, from 0 at the left and top to 2.
+    Position(u8, u8),
+    Order(ObjectOrder),
+    Align(ObjectAlign),
+    /// Clockwise, in degrees.
+    Turn(i32),
+    /// Left to right, or top to bottom.
+    Flip {
+        across: bool,
+    },
+    /// The handles cut the picture, until it is clicked again.
+    Crop,
+    Replace,
+    Reset,
+    /// Type in the shape.
+    EditText,
+    ChangeShape(&'static str),
+    /// 0xRRGGBB, `None` for none.
+    Fill(Option<u32>),
+    Outline(Option<u32>),
+    /// Thickness of the outline, in eighths of a point.
+    Weight(u16),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ObjectWrap {
+    Square,
+    Tight,
+    Through,
+    TopAndBottom,
+    Behind,
+    Front,
+}
+
+impl ObjectWrap {
+    pub const ALL: [(ObjectWrap, &str, &str); 6] = [
+        (
+            ObjectWrap::Square,
+            "Square",
+            "Text goes around the box of the object.",
+        ),
+        (
+            ObjectWrap::Tight,
+            "Tight",
+            "Text follows the outline of the object.",
+        ),
+        (
+            ObjectWrap::Through,
+            "Through",
+            "As tight, and into gaps in the object too.",
+        ),
+        (
+            ObjectWrap::TopAndBottom,
+            "Top and Bottom",
+            "Text stops above the object and goes on below it.",
+        ),
+        (
+            ObjectWrap::Behind,
+            "Behind Text",
+            "The object lies under the text, which does not move.",
+        ),
+        (
+            ObjectWrap::Front,
+            "In Front of Text",
+            "The object lies on the text, which does not move.",
+        ),
+    ];
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ObjectOrder {
+    Forward,
+    ToFront,
+    Backward,
+    ToBack,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ObjectAlign {
+    Left,
+    Center,
+    Right,
+    Top,
+    Middle,
+    Bottom,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ObjectKind {
+    Picture,
+    Chart,
+    Shape,
+    TextBox,
+    Line,
+}
+
+/// The selected object, for the ribbon.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WordObjectState {
+    pub kind: ObjectKind,
+    pub wrap: Option<ObjectWrap>,
+    pub cropping: bool,
+    pub fill: Option<u32>,
+    pub outline: Option<u32>,
+    /// Eighths of a point.
+    pub weight: u16,
+    /// The colours of the document's theme.
+    pub theme: [u32; 12],
+}

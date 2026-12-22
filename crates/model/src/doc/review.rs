@@ -148,13 +148,17 @@ impl Inline {
     pub fn anchor(&self) -> Option<Anchor> {
         match self {
             Inline::Opaque(o) => o.anchor(),
-            Inline::Image(_) => None,
+            _ => None,
         }
     }
 
     /// See [`Opaque::is_marker`].
     pub fn is_marker(&self) -> bool {
-        matches!(self, Inline::Opaque(o) if o.is_marker())
+        match self {
+            Inline::Opaque(o) => o.is_marker(),
+            Inline::Watermark(_) => true,
+            _ => false,
+        }
     }
 }
 
@@ -217,6 +221,14 @@ pub enum ChangeKind {
     /// Character formatting.
     Formatted,
     ParagraphFormatted,
+    /// Whole table rows, with what the same author did to their text.
+    RowInserted,
+    RowDeleted,
+    /// Single cells, such as those of a new column.
+    CellInserted,
+    CellDeleted,
+    /// Formatting of a table, row or cell.
+    TableFormatted,
 }
 
 /// One tracked change: neighbouring text and paragraph marks that the same
@@ -281,14 +293,20 @@ impl RichText {
 }
 
 impl Doc {
-    /// Every story of the document: the body, headers and footers, notes
-    /// and comments.
+    /// Every story of the document: the body, headers and footers, notes,
+    /// comments and text boxes.
     pub fn stories(&self) -> Vec<Container> {
         std::iter::once(Container::Body)
             .chain(self.headers.keys().copied().map(Container::Header))
             .chain(self.notes.keys().copied().map(Container::Note))
             .chain(self.comments.keys().copied().map(Container::Comment))
+            .chain(self.boxes.keys().copied().map(Container::Box))
             .collect()
+    }
+
+    /// Every paragraph in `story` in reading order, those in tables too.
+    pub fn paragraphs_of(&self, story: Container) -> Vec<BlockId> {
+        self.paragraphs_within(story)
     }
 
     /// Every paragraph in `story` in reading order.
@@ -476,7 +494,11 @@ impl Doc {
     }
 
     pub(crate) fn story_segments(&self, story: Container) -> Vec<Segment> {
-        self.paragraphs_within(story)
+        self.whole_segments(self.paragraphs_within(story))
+    }
+
+    pub(crate) fn whole_segments(&self, paragraphs: Vec<BlockId>) -> Vec<Segment> {
+        paragraphs
             .into_iter()
             .map(|block| Segment {
                 block,
@@ -532,10 +554,16 @@ impl Doc {
 
     fn collect_changes(&self, segments: &[Segment]) -> Vec<Change> {
         let mut c = Collector::default();
+        let mut tables = self.table_changes(segments);
         for s in segments {
             let Some(p) = self.paragraph(s.block) else {
                 continue;
             };
+            if let Some(changes) = tables.before.remove(&s.block) {
+                c.out.extend(changes);
+                c.open = Default::default();
+            }
+            c.cells = tables.cells.remove(&s.block).unwrap_or_default();
             if let Some(change) = &p.format.change
                 && (s.mark || (s.from == 0 && s.to == p.text.len()))
             {
@@ -584,6 +612,8 @@ struct Collector {
     out: Vec<Change>,
     /// The change of each kind that reaches up to the current place.
     open: [Option<usize>; 3],
+    /// The tracked table cells the current place is in.
+    cells: Vec<Arc<CellTrack>>,
 }
 
 impl Collector {
@@ -597,7 +627,9 @@ impl Collector {
             ),
         ];
         for (open, (kind, revision)) in self.open.iter_mut().zip(found) {
-            let Some(r) = revision else {
+            let mut cells = self.cells.iter();
+            let own = |r: &&Revision| !cells.any(|t| t.takes_along(kind, &r.author));
+            let Some(r) = revision.filter(own) else {
                 *open = None;
                 continue;
             };

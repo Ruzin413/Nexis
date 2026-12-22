@@ -11,7 +11,7 @@ use ed_opc::{Package, Relationship, resolve_target};
 use crate::props::{self, Ctx, attrs, emu, parts, u32v};
 use crate::shapes;
 use crate::xml::{self, Node};
-use crate::{Error, OrigSlide, PptxFile, look, notes};
+use crate::{Error, OrigSlide, PptxFile, anim, charts, comments, headers, look, notes};
 
 pub(crate) fn part_text<'a>(package: &'a Package, part: &str) -> Result<&'a str, Error> {
     let bytes = package
@@ -215,6 +215,7 @@ pub(crate) struct SlideParts {
     pub color_map: Option<ColorMap>,
     pub name: String,
     pub transition: Option<Transition>,
+    pub animations: Vec<Animation>,
 }
 
 /// Reads `p:cSld` and the colour map override of a slide-like part.
@@ -235,6 +236,7 @@ pub(crate) fn read_slide_like(
         name: String::new(),
         transition: look::transition_node(text, &children)
             .and_then(|n| look::read_transition(n.text(text))),
+        animations: Vec::new(),
     };
     let media_of = |rid: &str| media_key(ctx.rels, part, rid, package);
     if let Some(c) = child(&children, "clrMapOvr") {
@@ -255,12 +257,32 @@ pub(crate) fn read_slide_like(
             "spTree" => {
                 for s in shape_nodes(text, &c)? {
                     let mut shape = shapes::read_shape(s.text(text), ShapeId(0), ctx, &media_of);
+                    shape.visit_mut(&mut |s| {
+                        let target = shapes::chart_id(s)
+                            .and_then(|rid| rel_target(ctx.rels, part, &rid))
+                            .filter(|t| package.part(t).is_some());
+                        if let Some(t) = target {
+                            s.chart = package.part(&t).map(|b| ChartPart(Arc::from(b)));
+                            s.chart_data = charts::data(package, &t);
+                        }
+                    });
                     pres.renew_shape_ids(&mut shape);
                     out.shapes.push(shape);
                 }
             }
             _ => {}
         }
+    }
+    if let Some(timing) = child(&children, "timing") {
+        let mut ids = HashMap::new();
+        for s in &out.shapes {
+            s.visit(&mut |s| {
+                if let Some(id) = s.origin.as_deref().and_then(shapes::file_id) {
+                    ids.entry(id).or_insert(s.id);
+                }
+            });
+        }
+        out.animations = anim::read(timing.text(text), &ids);
     }
     let background = out.background_detail.as_ref().and_then(FillDetail::media);
     for key in out.shapes.iter().flat_map(Shape::media).chain(background) {
@@ -450,8 +472,10 @@ impl Reader<'_> {
             background_detail: sp.background_detail,
             shapes: sp.shapes,
             transition: sp.transition,
+            animations: sp.animations,
             hidden: props::toggle(xml::get(&a, "show")) == Some(false),
             notes,
+            comments: Vec::new(),
             color_map: sp.color_map,
             source: Some(Arc::from(part)),
         })
@@ -481,6 +505,7 @@ pub(crate) fn read_package(
         masters: HashMap::new(),
         slides: HashMap::new(),
     };
+    reader.pres.no_title_footers = headers::read_no_title(&text, &root);
     if let Some(sz) = child(&children, "sldSz") {
         let a = attrs(&text, sz);
         let size = SlideSize {
@@ -543,6 +568,7 @@ pub(crate) fn read_package(
             .push_slide_as(s.id, slide)
             .map_err(|e| Error::Model(e.to_string()))?;
     }
+    comments::read_all(&package, &main_part, &mut reader.pres, &slides);
     let sections = read_sections(&text, &children, &slides);
     if let Some(s) = &sections {
         reader.pres.set_sections(s.clone());

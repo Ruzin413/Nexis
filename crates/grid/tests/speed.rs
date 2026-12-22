@@ -46,6 +46,7 @@ fn large() -> Workbook {
         sheets: vec![sheet],
         styles: vec![Style::default()],
         date1904: false,
+        ..Workbook::default()
     }
 }
 

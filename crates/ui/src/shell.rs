@@ -3,31 +3,73 @@
 use std::path::PathBuf;
 
 use gpui::{
-    Action, AnyEntity, AnyView, App, ClickEvent, Context, Div, Entity, EventEmitter, ExternalPaths,
-    FocusHandle, Focusable, FontWeight, Hsla, MouseButton, SharedString, Stateful, Window,
-    anchored, deferred, div, prelude::*, px, rgb,
+    Action, AnyElement, AnyEntity, AnyView, App, ClickEvent, Context, Div, Entity, EventEmitter,
+    ExternalPaths, FocusHandle, Focusable, FontWeight, Hsla, MouseButton, SharedString, Stateful,
+    Window, anchored, deferred, div, prelude::*, px,
 };
 
 use crate::actions::{
-    AutoSum, BorderChoice, CellVAlign, Copy, Cut, EditState, FormatCommand, FormatState,
-    MergeChoice, NewShape, Open, ParaAlign, Paste, Percent, Redo, Save, SaveAs, SheetCommand,
-    SheetFormat, SlideCommand, StyleName, Undo, WordCommand,
+    CompareWith, Copy, Cut, EditState, FoldRibbon, FormatCommand, FormatState, NewShape, Open,
+    OtherPane, ParaAlign, Paste, Redo, Save, SaveAs, SheetCommand, SheetFormat, SlideCommand, Undo,
+    WordCommand,
 };
 use crate::chat::{Chat, ChatEvent};
+use crate::dialog::{self, Layer};
 use crate::home::{Home, HomeEvent, RecentRow, RecoveryRow, Start, recent_list};
 use crate::icons::icon;
-use crate::theme;
+use crate::pane::{self, Side};
+use crate::settings::{OpenSettings, Section, Settings, SettingsEvent};
+use crate::theme::{self, rgb};
+use ribbon::{Act, Button, Group, Tab};
 
+mod pdf;
+pub mod pickers;
+pub mod ribbon;
+mod sheet;
+mod sheet_data;
+mod sheet_data_tables;
+mod sheet_formulas;
+mod sheet_home;
+mod sheet_insert;
+mod sheet_layout;
+mod sheet_review;
+mod sheet_view;
 mod slides;
+mod slides_animations;
+mod slides_design;
+mod slides_insert;
+mod slides_review;
+mod slides_show;
+mod slides_transitions;
+mod slides_view;
+mod word;
+mod word_design;
+mod word_home;
+mod word_insert;
+mod word_layout;
+mod word_objects;
+mod word_refs;
+mod word_review;
+mod word_table;
+mod word_view;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub use pdf::{PDF, Password, PdfCommand, PdfFit, PdfSide, PdfState};
+pub use sheet::{CELL_FILLS, NUMBER_FORMATS};
+pub use sheet_data_tables::{
+    SheetTable, StyleTile, StyleTiles, TILE_COLS, TILE_ROWS, TableCommand, TablePart, TileCell,
+};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Kind {
     Word,
     Excel,
     Presentation,
+    /// A PDF file, to read.
+    Pdf,
 }
 
 impl Kind {
+    /// The kinds that are edited and saved.
     pub const ALL: [Kind; 3] = [Kind::Word, Kind::Excel, Kind::Presentation];
 }
 
@@ -45,6 +87,11 @@ pub enum ShellEvent {
     Slides(SlideCommand),
     /// A command only the Word ribbon has.
     Word(WordCommand),
+    /// Shows on the page what a command would do, instead of the one shown
+    /// before; `None` takes it back.
+    TryWord(Option<WordCommand>),
+    /// A command of the bar above a PDF file.
+    Pdf(PdfCommand),
 }
 
 /// Fill and outline colours offered for shapes: none, then the standard
@@ -74,103 +121,9 @@ enum Menu {
     Color,
     Highlight,
     Spacing,
-    CellFill,
-    Borders,
-    NumberFormat,
-    Merge,
-    Cells,
-    Freeze,
-    SortFilter,
-    CellsFill,
+    PdfZoom,
+    Word(word::WordMenu),
 }
-
-/// Fill colours offered for cells.
-pub const CELL_FILLS: [(Option<u32>, &str); 11] = [
-    (None, "No fill"),
-    (Some(0xFFFF00), "Yellow"),
-    (Some(0xFFF2CC), "Light yellow"),
-    (Some(0xFCE4D6), "Light orange"),
-    (Some(0xE2EFDA), "Light green"),
-    (Some(0xDDEBF7), "Light blue"),
-    (Some(0xD9D9D9), "Light grey"),
-    (Some(0xFFC000), "Orange"),
-    (Some(0x92D050), "Green"),
-    (Some(0x00B0F0), "Blue"),
-    (Some(0xFF0000), "Red"),
-];
-
-const BORDERS: [(BorderChoice, &str); 8] = [
-    (BorderChoice::Bottom, "Bottom border"),
-    (BorderChoice::Top, "Top border"),
-    (BorderChoice::Left, "Left border"),
-    (BorderChoice::Right, "Right border"),
-    (BorderChoice::None, "No border"),
-    (BorderChoice::All, "All borders"),
-    (BorderChoice::Outside, "Outside borders"),
-    (BorderChoice::ThickOutside, "Thick outside borders"),
-];
-
-/// Number formats offered for cells: the code and its name.
-pub const NUMBER_FORMATS: [(&str, &str); 11] = [
-    ("", "General"),
-    ("0", "Whole number"),
-    ("0.00", "Number"),
-    ("#,##0.00", "Number with commas"),
-    ("$#,##0.00", "Currency"),
-    ("m/d/yyyy", "Short date"),
-    ("dddd, mmmm d, yyyy", "Long date"),
-    ("h:mm:ss AM/PM", "Time"),
-    ("0.00%", "Percentage"),
-    ("0.00E+00", "Scientific"),
-    ("@", "Text"),
-];
-
-const MERGES: [(SheetCommand, &str); 4] = [
-    (SheetCommand::Merge(MergeChoice::Center), "Merge and centre"),
-    (SheetCommand::Merge(MergeChoice::Across), "Merge across"),
-    (SheetCommand::Merge(MergeChoice::One), "Merge cells"),
-    (SheetCommand::Merge(MergeChoice::Unmerge), "Unmerge cells"),
-];
-
-const CELLS: [(SheetCommand, &str); 9] = [
-    (SheetCommand::InsertRows, "Insert rows above"),
-    (SheetCommand::InsertColumns, "Insert columns to the left"),
-    (SheetCommand::DeleteRows, "Delete rows"),
-    (SheetCommand::DeleteColumns, "Delete columns"),
-    (SheetCommand::HideRows, "Hide rows"),
-    (SheetCommand::UnhideRows, "Unhide rows"),
-    (SheetCommand::HideColumns, "Hide columns"),
-    (SheetCommand::UnhideColumns, "Unhide columns"),
-    (SheetCommand::FitRows, "Fit row height"),
-];
-
-const FREEZES: [(SheetCommand, &str); 4] = [
-    (
-        SheetCommand::FreezeHere,
-        "Freeze above and left of the cell",
-    ),
-    (SheetCommand::FreezeTopRow, "Freeze top row"),
-    (SheetCommand::FreezeFirstColumn, "Freeze first column"),
-    (SheetCommand::Unfreeze, "Unfreeze"),
-];
-
-const SORTS: [(SheetCommand, &str); 4] = [
-    (
-        SheetCommand::Sort { descending: false },
-        "Sort A to Z, smallest first",
-    ),
-    (
-        SheetCommand::Sort { descending: true },
-        "Sort Z to A, largest first",
-    ),
-    (SheetCommand::FilterByCell, "Show only rows with this value"),
-    (SheetCommand::ClearFilter, "Take the filter away"),
-];
-
-const FILLS: [(SheetCommand, &str); 2] = [
-    (SheetCommand::FillDown, "Fill down"),
-    (SheetCommand::FillRight, "Fill right"),
-];
 
 /// Fonts offered in the Word ribbon.
 pub const FONTS: [&str; 6] = [
@@ -222,11 +175,15 @@ pub enum FileCommand {
     Open,
     /// Open this file: from the recent list, a drop or the command line.
     OpenPath(PathBuf),
+    /// Open this protected PDF file.
+    Unlock(PathBuf, Password),
     RemoveRecent(PathBuf),
     Save,
     SaveAs,
     /// Write the document or the slides to a PDF file.
     SavePdf,
+    /// Ask for another Word file and show what is different.
+    Compare(CompareWith),
     /// Close what is open and show the start page.
     Home,
     /// Restore the recovered work with this id.
@@ -256,8 +213,10 @@ type Click = Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 pub struct Shell {
     /// `Some` while the start page is shown.
     home: Option<Entity<Home>>,
-    /// The settings are open beside the start page.
-    home_settings: bool,
+    settings: Entity<Settings>,
+    /// The settings page covers the rest; true with what had the keyboard
+    /// before.
+    settings_open: Option<Option<FocusHandle>>,
     kind: Kind,
     tab: usize,
     chat_open: bool,
@@ -294,34 +253,44 @@ pub struct Shell {
     slides_modified: bool,
     /// Names of the layouts a new slide can take.
     layouts: Vec<SharedString>,
+    /// The PDF view and its bar.
+    pdf: pdf::PdfPart,
+    slide_ribbon: slides::Ribbon,
+    word_ribbon: word::Ribbon,
+    ribbon: ribbon::Ribbon,
+    side: Entity<Side>,
+    dialogs: Entity<Layer>,
+    /// Keys for the ribbon, which come before all others.
+    _keys: gpui::Subscription,
 }
 
 impl Shell {
     /// Opens on the start page unless `kind` says what to edit.
     pub fn new(kind: Option<Kind>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let chat = cx.new(Chat::new);
-        cx.subscribe_in(&chat, window, |this, _, event, window, cx| {
-            if let ChatEvent::Close = event {
-                if this.home.is_some() {
-                    this.close_home_settings(window, cx);
-                } else {
-                    this.chat_open = false;
-                }
+        cx.subscribe_in(&chat, window, |this, _, event, window, cx| match event {
+            ChatEvent::Close => {
+                this.chat_open = false;
                 cx.notify();
             }
+            ChatEvent::OpenSettings => this.open_settings(Section::Ai, window, cx),
+            _ => {}
         })
         .detach();
-        // The start page has no conversation: going back closes the panel.
-        cx.observe_in(&chat, window, |this, chat, window, cx| {
-            if this.home_settings && !chat.read(cx).in_settings() {
-                this.close_home_settings(window, cx);
+        let settings = cx.new(Settings::new);
+        cx.subscribe_in(&settings, window, |this, _, event, window, cx| {
+            if let SettingsEvent::Close = event {
+                this.close_settings(window, cx);
             }
         })
         .detach();
+        let side = pane::side(window, cx);
+        cx.observe(&side, |_, _, cx| cx.notify()).detach();
         window.focus(&chat.focus_handle(cx), cx);
         let mut shell = Self {
             home: None,
-            home_settings: false,
+            settings,
+            settings_open: None,
             kind: Kind::Word,
             tab: 1,
             chat_open: true,
@@ -346,6 +315,13 @@ impl Shell {
             slides_title: "Presentation1".into(),
             slides_modified: false,
             layouts: Vec::new(),
+            pdf: pdf::PdfPart::new(cx),
+            slide_ribbon: Default::default(),
+            word_ribbon: Default::default(),
+            ribbon: Default::default(),
+            side,
+            dialogs: dialog::layer(window, cx),
+            _keys: ribbon::keys(window, cx),
         };
         match kind {
             Some(kind) => shell.set_kind(kind, cx),
@@ -371,34 +347,40 @@ impl Shell {
                 }
                 HomeEvent::Restore(id) => FileCommand::Restore(*id),
                 HomeEvent::DiscardRecovery(id) => FileCommand::DiscardRecovery(*id),
-                HomeEvent::Settings => return this.toggle_home_settings(window, cx),
+                HomeEvent::Settings => {
+                    return this.open_settings(Section::General, window, cx);
+                }
             };
             cx.emit(ShellEvent::File(command));
         })
         .detach();
         window.focus(&home.focus_handle(cx), cx);
         self.home = Some(home);
+        self.settings_open = None;
         self.tab = 1;
         cx.notify();
     }
 
-    fn toggle_home_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.home_settings {
-            return self.close_home_settings(window, cx);
-        }
-        self.home_settings = true;
-        self.chat
-            .update(cx, |chat, cx| chat.open_settings(window, cx));
+    /// The settings page, for the app to fill and to answer.
+    pub fn settings(&self) -> Entity<Settings> {
+        self.settings.clone()
+    }
+
+    pub fn open_settings(&mut self, part: Section, window: &mut Window, cx: &mut Context<Self>) {
+        self.settings_open.get_or_insert_with(|| window.focused(cx));
+        self.menu = None;
+        self.settings.update(cx, |s, cx| s.show(part, window, cx));
         cx.notify();
     }
 
-    fn close_home_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.home_settings = false;
-        self.chat.update(cx, |chat, cx| chat.leave_settings(cx));
-        if let Some(home) = &self.home {
-            window.focus(&home.focus_handle(cx), cx);
+    /// Back to what the settings covered.
+    pub fn close_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(before) = self.settings_open.take() {
+            if let Some(focus) = before {
+                window.focus(&focus, cx);
+            }
+            cx.notify();
         }
-        cx.notify();
     }
 
     fn start(&mut self, start: &Start, window: &mut Window, cx: &mut Context<Self>) {
@@ -422,9 +404,8 @@ impl Shell {
         self.tab = 1;
         if was_home {
             self.chat_open = true;
-            self.home_settings = false;
-            self.chat.update(cx, |chat, cx| chat.leave_settings(cx));
         }
+        self.settings_open = None;
         self.set_kind(kind, cx);
         self.focus_editor(window, cx);
         cx.notify();
@@ -458,11 +439,14 @@ impl Shell {
             Kind::Excel => self.sheet_title.to_string(),
             Kind::Presentation if self.slides_modified => format!("{} •", self.slides_title),
             Kind::Presentation => self.slides_title.to_string(),
+            Kind::Pdf => self.pdf.title.to_string(),
         }
     }
 
     /// The presentation: the view fills the area under the ribbon.
     pub fn set_slides(&mut self, view: AnyView, cx: &mut Context<Self>) {
+        self.side
+            .update(cx, |side, cx| side.clear(Kind::Presentation, cx));
         self.slides.view = Some(view);
         cx.notify();
     }
@@ -567,6 +551,7 @@ impl Shell {
     /// The Word page: the view fills the area under the ribbon and draws
     /// its own page and scrolling.
     pub fn set_document(&mut self, view: AnyView, cx: &mut Context<Self>) {
+        self.side.update(cx, |side, cx| side.clear(Kind::Word, cx));
         self.document.view = Some(view);
         cx.notify();
     }
@@ -618,6 +603,7 @@ impl Shell {
 
     /// The spreadsheet: the view fills the area under the ribbon.
     pub fn set_sheet(&mut self, view: AnyView, cx: &mut Context<Self>) {
+        self.side.update(cx, |side, cx| side.clear(Kind::Excel, cx));
         self.sheet.view = Some(view);
         cx.notify();
     }
@@ -637,6 +623,11 @@ impl Shell {
     pub fn set_sheet_format(&mut self, format: SheetFormat, cx: &mut Context<Self>) {
         if self.sheet_format != format {
             self.sheet_format = format;
+            // The tab went with what it was for.
+            if self.kind == Kind::Excel && !self.sheet_tabs().iter().any(|t| t.0 == self.tab) {
+                self.tab = 1;
+                self.menu = None;
+            }
             cx.notify();
         }
     }
@@ -645,7 +636,7 @@ impl Shell {
     fn text_format(&self) -> &FormatState {
         match self.kind {
             Kind::Excel => &self.sheet_format.text,
-            Kind::Word | Kind::Presentation => &self.format,
+            Kind::Word | Kind::Presentation | Kind::Pdf => &self.format,
         }
     }
 
@@ -668,11 +659,29 @@ impl Shell {
         }
     }
 
+    /// From the page to the pane beside it, and back.
+    fn other_pane(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let page = self.pane().focus.clone();
+        let in_page = page.is_some_and(|f| f.contains_focused(window, cx));
+        let side = match (self.side.read(cx).focus_of_seen(), self.chat_open) {
+            (Some(focus), _) => Some(focus),
+            (None, true) => Some(self.chat.focus_handle(cx)),
+            _ => None,
+        };
+        match side.filter(|_| in_page) {
+            Some(focus) => window.focus(&focus, cx),
+            None => {
+                self.focus_editor(window, cx);
+            }
+        }
+    }
+
     fn pane(&self) -> &Pane {
         match self.kind {
             Kind::Word => &self.document,
             Kind::Excel => &self.sheet,
             Kind::Presentation => &self.slides,
+            Kind::Pdf => &self.pdf.pane,
         }
     }
 
@@ -692,7 +701,11 @@ impl Shell {
 
     fn set_kind(&mut self, kind: Kind, cx: &mut Context<Self>) {
         self.kind = kind;
+        self.side.update(cx, |side, cx| side.set_kind(kind, cx));
         self.update_chat_document(cx);
+        if !self.tab_names().iter().any(|t| t.0 == self.tab) {
+            self.tab = 1;
+        }
         cx.emit(ShellEvent::KindChanged(kind));
         cx.notify();
     }
@@ -724,9 +737,17 @@ impl Shell {
                     "Suggest a better title for each slide",
                 ],
             ),
+            Kind::Pdf => (
+                self.pdf.title.clone(),
+                [
+                    "Summarise this file",
+                    "What are the main points, with page numbers?",
+                    "What does the page I am reading say?",
+                ],
+            ),
         };
         self.chat.update(cx, |chat, cx| {
-            chat.set_document(name, suggestions, true, cx)
+            chat.set_document(name, suggestions, self.kind != Kind::Pdf, cx)
         });
     }
 
@@ -735,6 +756,7 @@ impl Shell {
             Kind::Word => theme::WORD,
             Kind::Excel => theme::EXCEL,
             Kind::Presentation => theme::POWERPOINT,
+            Kind::Pdf => PDF,
         }
     }
 
@@ -747,7 +769,7 @@ impl Shell {
                 .rounded_md()
                 .cursor_pointer()
                 .hover(move |s| s.bg(white))
-                .child(icon(name, 16., theme::SURFACE))
+                .child(icon(name, 16., theme::ON_ACCENT))
         };
         let command = |id: &'static str, name: &str, click: Option<Click>| {
             enable(
@@ -755,7 +777,7 @@ impl Shell {
                     .id(id)
                     .p_1()
                     .rounded_md()
-                    .child(icon(name, 16., theme::SURFACE)),
+                    .child(icon(name, 16., theme::ON_ACCENT)),
                 click,
                 white,
             )
@@ -772,7 +794,7 @@ impl Shell {
                 .cursor_pointer()
                 .when(self.kind == kind, |d| d.bg(gpui::white().opacity(0.25)))
                 .hover(|s| s.bg(gpui::white().opacity(0.2)))
-                .child(icon(name, 14., theme::SURFACE))
+                .child(icon(name, 14., theme::ON_ACCENT))
                 .child(label)
         };
         let word = mode("word", "Word", "file-text", Kind::Word).on_click(cx.listener(
@@ -797,10 +819,22 @@ impl Shell {
             this.set_kind(Kind::Presentation, cx);
             this.focus_editor(window, cx);
         }));
+        let pdf = (!self.pdf.title.is_empty()).then(|| {
+            mode("pdf", "PDF", "file-text", Kind::Pdf).on_click(cx.listener(
+                |this, _, window, cx| {
+                    this.set_kind(Kind::Pdf, cx);
+                    this.tab = this.tab.min(1);
+                    this.focus_editor(window, cx);
+                },
+            ))
+        });
         let toggle =
             on_accent("toggle-chat", "panel-right").on_click(cx.listener(|this, _, window, cx| {
-                this.chat_open = !this.chat_open;
+                // Behind another pane it comes to the front first.
+                let behind = this.chat_open && !this.side.read(cx).sees_chat();
+                this.chat_open = behind || !this.chat_open;
                 if this.chat_open {
+                    this.side.update(cx, |side, cx| side.see_chat(cx));
                     window.focus(&this.chat.focus_handle(cx), cx);
                 }
                 cx.notify();
@@ -813,7 +847,7 @@ impl Shell {
             .h(px(40.))
             .px_3()
             .bg(rgb(self.accent()))
-            .text_color(rgb(theme::SURFACE))
+            .text_color(rgb(theme::ON_ACCENT))
             .child(
                 div()
                     .flex()
@@ -837,9 +871,36 @@ impl Shell {
                     .child(word)
                     .child(excel)
                     .child(powerpoint)
+                    .children(pdf)
                     .child(div().w_2())
                     .child(toggle),
             )
+    }
+
+    /// The ribbon's tabs in the order shown, each with its number.
+    fn tab_names(&self) -> Vec<(usize, &'static str)> {
+        if self.kind == Kind::Presentation {
+            return slides::tabs();
+        }
+        if self.kind == Kind::Pdf {
+            return vec![(0, TABS[0]), (1, TABS[1])];
+        }
+        if self.kind == Kind::Excel {
+            return self.sheet_tabs();
+        }
+        self.word_tabs()
+    }
+
+    fn ribbon_tabs(&self) -> Vec<Tab> {
+        let excel = self.kind == Kind::Excel;
+        self.tab_names()
+            .into_iter()
+            .map(|(id, name)| Tab {
+                id,
+                name,
+                letters: ribbon::tab_letters(name, excel),
+            })
+            .collect()
     }
 
     fn tabs(&self, cx: &mut Context<Self>) -> Div {
@@ -849,15 +910,13 @@ impl Shell {
             .flex_none()
             .px_2()
             .bg(rgb(theme::RIBBON))
-            .children(TABS.iter().enumerate().map(|(i, name)| {
-                let name = match (self.kind, *name) {
-                    (Kind::Excel, "Layout") => "Formulas",
-                    (Kind::Presentation, "Layout") => "Design",
-                    (_, name) => name,
-                };
-                let active = i == self.tab;
+            .children(self.ribbon_tabs().into_iter().map(|tab| {
+                let active = tab.id == self.tab && (!self.ribbon.folded || self.ribbon.peek);
+                let id = tab.id;
                 div()
-                    .id(("tab", i))
+                    .id(("tab", id))
+                    .relative()
+                    .flex_none()
                     .px_3()
                     .pt_1p5()
                     .pb_1()
@@ -866,10 +925,16 @@ impl Shell {
                     .when(active, |d| d.font_weight(FontWeight::SEMIBOLD))
                     .cursor_pointer()
                     .hover(|s| s.bg(rgb(theme::HOVER)))
-                    .child(name)
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.tab = i;
-                        cx.notify();
+                    .child(tab.name)
+                    .children(self.tab_mark(tab.letters))
+                    .on_click(cx.listener(move |this, e: &ClickEvent, window, cx| {
+                        // The first click of a double one has shown the tab.
+                        if e.click_count() == 2 && id != 0 {
+                            let folded = this.ribbon_is_folded();
+                            this.fold_ribbon(!folded, window, cx);
+                        } else {
+                            this.show_tab(id, window, cx);
+                        }
                     }))
             }))
     }
@@ -999,14 +1064,8 @@ impl Shell {
                     .collect(),
                 Menu::Layout | Menu::Fill | Menu::Outline => self.slide_entries(menu, cx),
                 Menu::Slides(m) => self.slide_menu_entries(m, cx),
-                Menu::CellFill
-                | Menu::Borders
-                | Menu::NumberFormat
-                | Menu::Merge
-                | Menu::Cells
-                | Menu::Freeze
-                | Menu::SortFilter
-                | Menu::CellsFill => self.sheet_entries(menu, cx),
+                Menu::PdfZoom => self.pdf_zooms(cx),
+                Menu::Word(m) => self.word_entries(m, cx),
             };
         let list = div()
             .id("ribbon-menu")
@@ -1082,128 +1141,10 @@ impl Shell {
             .children(self.menu_list(menu, cx))
     }
 
-    /// A named button that opens a drop-down list.
-    fn menu_labelled(
-        &self,
-        id: &'static str,
-        name: &str,
-        label: &'static str,
-        menu: Menu,
-        cx: &mut Context<Self>,
-    ) -> Div {
-        column()
-            .child(labelled(id, name, label, Some(self.toggle_menu(menu, cx))))
-            .children(self.menu_list(menu, cx))
-    }
-
-    fn sheet_entries(&self, menu: Menu, cx: &mut Context<Self>) -> Vec<Stateful<Div>> {
-        let entry = |id: usize, chosen: bool, swatch: Option<Option<u32>>, label: &'static str| {
-            div()
-                .id(("sheet-menu-entry", id))
-                .flex()
-                .items_center()
-                .gap_2()
-                .px_2()
-                .py_0p5()
-                .rounded_sm()
-                .when(chosen, |d| d.bg(rgb(theme::HOVER)))
-                .children(swatch.map(|c| {
-                    div()
-                        .size(px(14.))
-                        .border_1()
-                        .border_color(rgb(theme::BORDER))
-                        .bg(rgb(c.unwrap_or(theme::SURFACE)))
-                }))
-                .child(label)
-        };
-        let plain = |list: &[(SheetCommand, &'static str)]| {
-            list.iter()
-                .enumerate()
-                .map(|(i, (command, name))| (entry(i, false, None, name), command.clone()))
-                .collect()
-        };
-        let list: Vec<(Stateful<Div>, SheetCommand)> = match menu {
-            Menu::NumberFormat => NUMBER_FORMATS
-                .iter()
-                .enumerate()
-                .map(|(i, (code, name))| {
-                    let chosen = number_format_name(&self.sheet_format.number_format) == *name;
-                    (
-                        entry(i, chosen, None, name),
-                        SheetCommand::NumberFormat(code),
-                    )
-                })
-                .collect(),
-            Menu::Merge => plain(&MERGES),
-            Menu::Cells => plain(&CELLS),
-            Menu::Freeze => plain(&FREEZES),
-            Menu::SortFilter => plain(&SORTS),
-            Menu::CellsFill => plain(&FILLS),
-            Menu::CellFill => CELL_FILLS
-                .iter()
-                .enumerate()
-                .map(|(i, (c, name))| {
-                    let chosen = self.sheet_format.fill == *c;
-                    (entry(i, chosen, Some(*c), name), SheetCommand::Fill(*c))
-                })
-                .collect(),
-            Menu::Borders => BORDERS
-                .iter()
-                .enumerate()
-                .map(|(i, (b, name))| (entry(i, false, None, name), SheetCommand::Borders(*b)))
-                .collect(),
-            _ => Vec::new(),
-        };
-        list.into_iter()
-            .map(|(row, command)| {
-                let click = self.sheet_command(command, cx);
-                enable(row, Some(click), rgb(theme::HOVER))
-            })
-            .collect()
-    }
-
-    fn sheet_alignment_group(&self, cx: &mut Context<Self>) -> Div {
-        let f = self.sheet_format.clone();
-        let vertical = |id, name, v: CellVAlign, cx: &mut Context<Self>| {
-            let click = self.sheet_command(SheetCommand::VAlign(v), cx);
-            tool_button(id, name, Some(click)).when(f.v_align == v, |d| d.bg(rgb(theme::PRESSED)))
-        };
-        let align = |id, name, a: ParaAlign, cx: &mut Context<Self>| {
-            self.format_button(id, name, f.align == Some(a), FormatCommand::Align(a), cx)
-        };
-        let wrap = self.sheet_command(SheetCommand::Wrap, cx);
-        group(
-            "Alignment",
-            column()
-                .gap_1()
-                .child(
-                    div()
-                        .flex()
-                        .gap_0p5()
-                        .child(vertical("top", "align-top", CellVAlign::Top, cx))
-                        .child(vertical("middle", "align-middle", CellVAlign::Middle, cx))
-                        .child(vertical("bottom", "align-bottom", CellVAlign::Bottom, cx))
-                        .child(
-                            tool_button("wrap", "wrap-text", Some(wrap))
-                                .when(f.wrap, |d| d.bg(rgb(theme::PRESSED))),
-                        ),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .gap_0p5()
-                        .child(align("left", "align-left", ParaAlign::Left, cx))
-                        .child(align("center", "align-center", ParaAlign::Center, cx))
-                        .child(align("right", "align-right", ParaAlign::Right, cx)),
-                ),
-        )
-    }
-
     /// The font group of all three ribbons.
     fn word_font_group(&self, cx: &mut Context<Self>) -> Div {
         use FormatCommand as F;
         let f = self.text_format().clone();
-        let excel = self.kind == Kind::Excel;
         group(
             "Font",
             column()
@@ -1257,355 +1198,132 @@ impl Shell {
                             F::Strike,
                             cx,
                         ))
-                        .when(excel, |d| {
-                            d.child(self.menu_button("borders", "borders", Menu::Borders, cx))
-                                .child(self.menu_button("fill", "paint-bucket", Menu::CellFill, cx))
-                        })
-                        .when(!excel, |d| {
-                            d.child(self.menu_button(
-                                "highlight",
-                                "highlighter",
-                                Menu::Highlight,
-                                cx,
-                            ))
-                        })
+                        .child(self.menu_button("highlight", "highlighter", Menu::Highlight, cx))
                         .child(self.menu_button("color", "font-color", Menu::Color, cx)),
                 ),
         )
     }
 
-    fn word_paragraph_group(&self, cx: &mut Context<Self>) -> Div {
-        use FormatCommand as F;
-        let f = self.format.clone();
-        let align = |this: &Self, id, name, a: ParaAlign, cx: &mut Context<Self>| {
-            this.format_button(id, name, f.align == a, F::Align(a), cx)
+    /// The groups of the tab shown, if its owner gives them as such.
+    fn tab_groups(&self, cx: &mut Context<Self>) -> Option<Vec<Group>> {
+        let groups = match self.kind {
+            Kind::Word => self.word_groups(self.tab, cx),
+            Kind::Excel => Some(self.sheet_groups()),
+            Kind::Presentation => self.slide_groups(self.tab, cx),
+            // It has a bar of its own.
+            Kind::Pdf => None,
         };
-        group(
-            "Paragraph",
-            column()
-                .gap_1()
-                .child(
-                    div()
-                        .flex()
-                        .gap_0p5()
-                        .child(self.format_button("bullets", "list", f.bullets, F::Bullets, cx))
-                        .child(self.format_button(
-                            "numbers",
-                            "list-ordered",
-                            f.numbers,
-                            F::Numbers,
-                            cx,
-                        ))
-                        .child(tool_button(
-                            "outdent",
-                            "indent-less",
-                            Some(self.format(F::Indent(false), cx)),
-                        ))
-                        .child(tool_button(
-                            "indent",
-                            "indent-more",
-                            Some(self.format(F::Indent(true), cx)),
-                        )),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .gap_0p5()
-                        .child(align(self, "left", "align-left", ParaAlign::Left, cx))
-                        .child(align(self, "center", "align-center", ParaAlign::Center, cx))
-                        .child(align(self, "right", "align-right", ParaAlign::Right, cx))
-                        .child(align(
-                            self,
-                            "justify",
-                            "align-justify",
-                            ParaAlign::Justify,
-                            cx,
-                        ))
-                        .child(self.menu_button("spacing", "line-spacing", Menu::Spacing, cx)),
-                ),
-        )
+        if groups.is_some() || self.tab != 1 {
+            return groups;
+        }
+        let mut home = vec![self.clipboard_group()];
+        match self.kind {
+            Kind::Word => home.extend([
+                Group::old("font-group", "Font", "type", |s, cx| s.word_font_group(cx))
+                    .last_to_fold(),
+                Group::old("paragraph", "Paragraph", "align-left", |s, cx| {
+                    s.word_paragraph_group(cx)
+                }),
+                Group::old("styles", "Styles", "pen-line", |s, cx| {
+                    s.word_styles_group(cx)
+                }),
+                Group::old("editing", "Editing", "search", |s, cx| {
+                    s.word_editing_group(cx)
+                }),
+            ]),
+            Kind::Presentation => home.extend([
+                Group::old("slides", "Slides", "presentation", |s, cx| {
+                    s.slides_group(cx)
+                }),
+                Group::old("font-group", "Font", "type", |s, cx| s.word_font_group(cx))
+                    .last_to_fold(),
+                Group::old("paragraph", "Paragraph", "align-left", |s, cx| {
+                    s.slides_paragraph_group(cx)
+                }),
+                Group::old("drawing", "Drawing", "square", |s, cx| s.drawing_group(cx)),
+                Group::old("arrange", "Arrange", "bring-to-front", |s, cx| {
+                    s.arrange_group(cx)
+                }),
+                Group::old("editing", "Editing", "search", |s, cx| {
+                    s.slide_editing_group(cx)
+                }),
+                self.show_group(),
+            ]),
+            Kind::Excel | Kind::Pdf => return None,
+        }
+        Some(home)
     }
 
-    fn word_insert_ribbon(&self, bar: Div, cx: &mut Context<Self>) -> Div {
-        let send = |command: WordCommand, cx: &mut Context<Self>| -> Option<Click> {
-            Some(Box::new(cx.listener(move |_, _, _, cx| {
-                cx.emit(ShellEvent::Word(command));
-            })))
-        };
-        bar.child(group(
-            "Pages",
-            big(
-                "page-break",
-                "file-text",
-                "Page Break",
-                send(WordCommand::PageBreak, cx),
-            ),
-        ))
-        .child(group(
-            "Header & Footer",
-            div()
-                .flex()
-                .gap_1()
-                .child(big(
-                    "header",
-                    "align-top",
-                    "Header",
-                    send(WordCommand::Header, cx),
-                ))
-                .child(big(
-                    "footer",
-                    "align-bottom",
-                    "Footer",
-                    send(WordCommand::Footer, cx),
-                ))
-                .child(
-                    column()
-                        .gap_0p5()
-                        .child(labelled(
-                            "page-number",
-                            "list-ordered",
-                            "Page Number",
-                            send(WordCommand::PageNumber, cx),
-                        ))
-                        .child(labelled(
-                            "page-count",
-                            "copy",
-                            "Number of Pages",
-                            send(WordCommand::PageCount, cx),
-                        ))
-                        .child(labelled(
-                            "close-header",
-                            "check",
-                            "Back to Text",
-                            send(WordCommand::CloseHeader, cx),
-                        )),
-                ),
-        ))
+    /// Cut, copy and paste: the first group of every Home tab.
+    fn clipboard_group(&self) -> Group {
+        let selection = self.pane().state.is_none_or(|s| s.has_selection);
+        Group::new("clipboard", "Clipboard", "clipboard-paste")
+            .item(
+                Button::new("paste", "clipboard-paste", "Paste")
+                    .big()
+                    .letters("V")
+                    .keys("Ctrl+V")
+                    .help("Put in what you copied or cut last.")
+                    .does(Act::send(Paste)),
+            )
+            .item(
+                Button::new("cut", "scissors", "Cut")
+                    .letters("X")
+                    .keys("Ctrl+X")
+                    .help("Take the selection out, to paste it somewhere else.")
+                    .enabled(selection)
+                    .does(Act::send(Cut)),
+            )
+            .item(
+                Button::new("copy", "copy", "Copy")
+                    .letters("C")
+                    .keys("Ctrl+C")
+                    .help("Copy the selection, to paste it somewhere else.")
+                    .enabled(selection)
+                    .does(Act::send(Copy)),
+            )
     }
 
-    fn word_styles_group(&self, cx: &mut Context<Self>) -> Div {
-        let current = self.format.style.clone().unwrap_or_default().to_lowercase();
-        let card = |this: &Self,
-                    id,
-                    label: &'static str,
-                    size,
-                    color,
-                    style: StyleName,
-                    names: &[&str],
-                    cx: &mut Context<Self>| {
-            let active = names.contains(&current.as_str());
-            style_card(id, label, size, color, active)
-                .cursor_pointer()
-                .hover(|s| s.bg(rgb(theme::HOVER)))
-                .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
-                .on_click(this.format(FormatCommand::Style(style), cx))
-        };
-        group(
-            "Styles",
-            div()
-                .flex()
-                .gap_1()
-                .child(card(
-                    self,
-                    "normal",
-                    "Normal",
-                    13.,
-                    theme::TEXT,
-                    StyleName::Normal,
-                    &["normal"],
-                    cx,
-                ))
-                .child(card(
-                    self,
-                    "h1",
-                    "Heading 1",
-                    17.,
-                    theme::WORD,
-                    StyleName::Heading1,
-                    &["heading 1"],
-                    cx,
-                ))
-                .child(card(
-                    self,
-                    "h2",
-                    "Heading 2",
-                    15.,
-                    theme::WORD,
-                    StyleName::Heading2,
-                    &["heading 2"],
-                    cx,
-                ))
-                .child(card(
-                    self,
-                    "title",
-                    "Title",
-                    19.,
-                    theme::TEXT,
-                    StyleName::Title,
-                    &["title"],
-                    cx,
-                )),
-        )
+    fn show_group(&self) -> Group {
+        Group::new("show", "Slide Show", "play")
+            .item(
+                Button::new("show-start", "play", "From Beginning")
+                    .keys("F5")
+                    .help("Show the slides on the whole screen, from the first one.")
+                    .does(SlideCommand::Show {
+                        from_current: false,
+                    }),
+            )
+            .item(
+                Button::new("show-current", "presentation", "From Current Slide")
+                    .keys("Shift+F5")
+                    .help("Show the slides on the whole screen, from this one.")
+                    .does(SlideCommand::Show { from_current: true }),
+            )
     }
 
-    fn ribbon(&self, cx: &mut Context<Self>) -> Div {
-        let bar = div()
+    fn draw_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        if self.kind == Kind::Pdf {
+            return self.pdf_ribbon(ribbon_bar(), window, cx).into_any_element();
+        }
+        if let Some(groups) = self.tab_groups(cx) {
+            return self.draw_ribbon(groups, window, cx).into_any_element();
+        }
+        self.ribbon.spots.clear();
+        // Made before there was `ribbon`: what does not fit can be scrolled.
+        let bar = ribbon_bar().flex_none().min_w_full();
+        let bar = match self.kind {
+            Kind::Presentation => self.slides_ribbon(bar, cx),
+            Kind::Word | Kind::Excel | Kind::Pdf => self.word_ribbon(bar, cx),
+        };
+        div()
+            .id("ribbon-scroll")
             .flex()
             .flex_none()
-            .h(px(92.))
-            .px_2()
-            .py_1()
+            .overflow_x_scroll()
             .bg(rgb(theme::RIBBON))
-            .border_b_1()
-            .border_color(rgb(theme::BORDER))
-            .overflow_hidden();
-        if self.kind == Kind::Presentation && self.tab == slides::DESIGN_TAB {
-            return self.design_ribbon(bar, cx);
-        }
-        if self.kind == Kind::Word && self.tab == 2 {
-            return self.word_insert_ribbon(bar, cx);
-        }
-        if self.tab != 1 {
-            return bar
-                .items_center()
-                .text_color(rgb(theme::MUTED))
-                .child("Nothing here yet. The Home tab shows the layout.");
-        }
-        let clipboard = group(
-            "Clipboard",
-            div()
-                .flex()
-                .gap_1()
-                .child(big(
-                    "paste",
-                    "clipboard-paste",
-                    "Paste",
-                    self.send(Paste, |_| true),
-                ))
-                .child(
-                    column()
-                        .gap_0p5()
-                        .child(labelled(
-                            "cut",
-                            "scissors",
-                            "Cut",
-                            self.send(Cut, |s| s.has_selection),
-                        ))
-                        .child(labelled(
-                            "copy",
-                            "copy",
-                            "Copy",
-                            self.send(Copy, |s| s.has_selection),
-                        )),
-                ),
-        );
-        let bar = bar.child(clipboard);
-        match self.kind {
-            Kind::Word => bar
-                .child(self.word_font_group(cx))
-                .child(self.word_paragraph_group(cx))
-                .child(self.word_styles_group(cx))
-                .child(group("Editing", labelled("find", "search", "Find", None))),
-            Kind::Excel => bar
-                .child(self.word_font_group(cx))
-                .child(self.sheet_alignment_group(cx))
-                .child(group(
-                    "Number",
-                    column()
-                        .gap_1()
-                        .child(self.picker(
-                            "number-format",
-                            number_format_name(&self.sheet_format.number_format).to_owned(),
-                            130.,
-                            Menu::NumberFormat,
-                            cx,
-                        ))
-                        .child(div().flex().child(tool_button(
-                            "percent",
-                            "percent",
-                            self.send(Percent, |_| true),
-                        ))),
-                ))
-                .child(group(
-                    "Cells",
-                    column()
-                        .gap_0p5()
-                        .child(self.menu_labelled(
-                            "cells",
-                            "table",
-                            "Rows, columns",
-                            Menu::Cells,
-                            cx,
-                        ))
-                        .child(self.menu_labelled(
-                            "merge",
-                            "align-center",
-                            "Merge",
-                            Menu::Merge,
-                            cx,
-                        ))
-                        .child(self.menu_labelled(
-                            "freeze",
-                            "layout-template",
-                            "Freeze",
-                            Menu::Freeze,
-                            cx,
-                        )),
-                ))
-                .child(group(
-                    "Editing",
-                    column()
-                        .gap_0p5()
-                        .child(labelled(
-                            "sum",
-                            "sigma",
-                            "AutoSum",
-                            self.send(AutoSum, |_| true),
-                        ))
-                        .child(self.menu_labelled(
-                            "sort",
-                            "list-ordered",
-                            "Sort, filter",
-                            Menu::SortFilter,
-                            cx,
-                        ))
-                        .child(self.menu_labelled(
-                            "fill-cells",
-                            "copy-plus",
-                            "Fill",
-                            Menu::CellsFill,
-                            cx,
-                        )),
-                )),
-            Kind::Presentation => bar
-                .child(self.slides_group(cx))
-                .child(self.word_font_group(cx))
-                .child(self.slides_paragraph_group(cx))
-                .child(self.drawing_group(cx))
-                .child(self.arrange_group(cx))
-                .child(group(
-                    "Slide Show",
-                    column()
-                        .gap_0p5()
-                        .child(labelled(
-                            "show-start",
-                            "play",
-                            "From Beginning",
-                            Some(self.slide(
-                                SlideCommand::Show {
-                                    from_current: false,
-                                },
-                                cx,
-                            )),
-                        ))
-                        .child(labelled(
-                            "show-current",
-                            "presentation",
-                            "From Current Slide",
-                            Some(self.slide(SlideCommand::Show { from_current: true }, cx)),
-                        )),
-                )),
-        }
+            .child(bar)
+            .into_any_element()
     }
 
     fn page(&self) -> Stateful<Div> {
@@ -1776,6 +1494,7 @@ impl Shell {
                             Kind::Word => "Page 1 of 1",
                             Kind::Excel => "Ready",
                             Kind::Presentation => "Slide 1 of 1",
+                            Kind::Pdf => "",
                         }
                         .to_string()
                     }))
@@ -1786,7 +1505,12 @@ impl Shell {
                             .map(|n| format!("{} {}", n, if n == 1 { "word" } else { "words" })),
                     ),
             )
-            .child("100%")
+            .child(match self.kind {
+                Kind::Pdf => pdf::percent(self.pdf.state.zoom),
+                Kind::Word => format!("{}%", self.word_ribbon.zoom()),
+                Kind::Excel => format!("{}%", self.sheet_format.view.zoom),
+                _ => "100%".into(),
+            })
     }
 }
 
@@ -1938,10 +1662,19 @@ impl Shell {
 }
 
 impl Render for Shell {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.word_end_try(cx);
         let root = div()
             .id("shell")
             .track_focus(&self.focus)
+            .on_modifiers_changed(
+                cx.listener(|this, e, window, cx| this.ribbon_modifiers(e, window, cx)),
+            )
+            .on_any_mouse_down(cx.listener(|this, _, _, cx| this.ribbon_pressed(cx)))
+            .on_action(cx.listener(|this, _: &FoldRibbon, window, cx| {
+                let folded = this.ribbon_is_folded();
+                this.fold_ribbon(!folded, window, cx);
+            }))
             .relative()
             .size_full()
             .flex()
@@ -1959,6 +1692,10 @@ impl Render for Shell {
             .on_action(
                 cx.listener(|_, _: &SaveAs, _, cx| cx.emit(ShellEvent::File(FileCommand::SaveAs))),
             )
+            .on_action(cx.listener(|this, _: &OtherPane, window, cx| this.other_pane(window, cx)))
+            .on_action(cx.listener(|this, _: &OpenSettings, window, cx| {
+                this.open_settings(Section::General, window, cx)
+            }))
             .drag_over::<ExternalPaths>(|style, _, _, _| style.bg(rgb(theme::HOVER)))
             .on_drop(cx.listener(|_, paths: &ExternalPaths, _, cx| {
                 if let Some(path) = paths.paths().first() {
@@ -1975,7 +1712,7 @@ impl Render for Shell {
                 .flex()
                 .items_center()
                 .justify_center()
-                .bg(gpui::white().opacity(0.7))
+                .bg(rgb(theme::SURFACE).alpha(0.7))
                 .occlude()
                 .child(
                     div()
@@ -1990,7 +1727,17 @@ impl Render for Shell {
                         .child(text),
                 )
         });
+        let busy = busy.or_else(|| self.pdf_password(cx));
+        let open = !self.dialogs.read(cx).is_empty();
+        let dialogs = open.then(|| self.dialogs.clone());
         let notice = self.notice_bar(cx);
+        if self.settings_open.is_some() {
+            return root
+                .children(notice)
+                .child(div().flex_1().min_h_0().child(self.settings.clone()))
+                .children(dialogs)
+                .children(busy);
+        }
         if let Some(home) = &self.home {
             return root
                 .children(notice)
@@ -1999,25 +1746,38 @@ impl Render for Shell {
                         .flex()
                         .flex_1()
                         .min_h_0()
-                        .child(div().flex_1().min_w_0().h_full().child(home.clone()))
-                        .when(self.home_settings, |d| d.child(self.chat.clone())),
+                        .child(div().flex_1().min_w_0().h_full().child(home.clone())),
                 )
+                .children(dialogs)
                 .children(busy);
         }
         let root = root.child(self.title_strip(cx)).children(notice);
         if self.tab == 0 {
-            return root.child(self.file_page(cx)).children(busy);
+            return root
+                .child(self.file_page(cx))
+                .children(dialogs)
+                .children(busy);
         }
         let body = div().flex().flex_1().min_h_0();
         let body = match self.kind {
             Kind::Word => body.child(self.page()),
             Kind::Excel => body.child(self.sheet(cx)),
             Kind::Presentation => body.child(self.slides_area()),
+            Kind::Pdf => body.child(self.pdf_area()),
         };
+        let ribbon = match (self.ribbon.folded, self.ribbon.peek) {
+            (false, _) => Some(self.draw_tab(window, cx)),
+            (true, false) => None,
+            // Over the document, which stays where it is.
+            (true, true) => Some(self.draw_peek(window, cx)),
+        };
+        let chat = self.chat_open.then(|| self.chat.clone().into_any_element());
+        let side = self.side.update(cx, |side, cx| side.draw(chat, window, cx));
         root.child(self.tabs(cx))
-            .child(self.ribbon(cx))
-            .child(body.when(self.chat_open, |d| d.child(self.chat.clone())))
+            .children(ribbon)
+            .child(body.children(side))
             .child(self.status())
+            .children(dialogs)
             .children(busy)
     }
 }
@@ -2037,6 +1797,19 @@ pub fn column_name(mut col: u32) -> String {
 
 fn column() -> Div {
     div().flex().flex_col()
+}
+
+fn ribbon_bar() -> Div {
+    div()
+        .flex()
+        .flex_none()
+        .h(px(92.))
+        .px_2()
+        .py_1()
+        .bg(rgb(theme::RIBBON))
+        .border_b_1()
+        .border_color(rgb(theme::BORDER))
+        .overflow_hidden()
 }
 
 fn group(label: &'static str, content: impl IntoElement) -> Div {
@@ -2106,18 +1879,6 @@ fn big(id: &'static str, name: &str, label: &'static str, click: Option<Click>) 
         .child(label)
 }
 
-/// The name of a format code in the ribbon; "Custom" for one not offered.
-fn number_format_name(code: &str) -> &'static str {
-    match code {
-        "General" => "General",
-        "0%" => "Percentage",
-        _ => NUMBER_FORMATS
-            .iter()
-            .find(|(c, _)| *c == code)
-            .map_or("Custom", |(_, name)| name),
-    }
-}
-
 /// "11", "10.5"
 fn size_label(points: f32) -> String {
     if points.fract() == 0.0 {
@@ -2125,29 +1886,6 @@ fn size_label(points: f32) -> String {
     } else {
         format!("{points}")
     }
-}
-
-fn style_card(
-    id: &'static str,
-    label: &'static str,
-    size: f32,
-    color: u32,
-    active: bool,
-) -> Stateful<Div> {
-    div()
-        .id(id)
-        .flex()
-        .items_center()
-        .justify_center()
-        .w(px(92.))
-        .h(px(50.))
-        .rounded_sm()
-        .border_1()
-        .border_color(rgb(if active { theme::WORD } else { theme::BORDER }))
-        .bg(rgb(theme::SURFACE))
-        .text_size(px(size))
-        .text_color(rgb(color))
-        .child(label)
 }
 
 /// The presentation's ribbon and area.

@@ -349,9 +349,13 @@ impl<S: Shaper> SlideEditor<S> {
         } else {
             self.current() + 1
         };
-        let op = self.deck.pres.add_slide(layout, index)?;
-        let id = match &op {
-            SlideOp::InsertSlide { id, .. } => *id,
+        let mut op = self.deck.pres.add_slide(layout, index)?;
+        let footers = self.footers_after(self.deck.view.slide);
+        let id = match &mut op {
+            SlideOp::InsertSlide { id, slide, .. } => {
+                self.deck.pres.add_footers(slide, &footers);
+                *id
+            }
             _ => unreachable!("add_slide inserts a slide"),
         };
         self.edit("New slide", None, vec![op], move |_, _| View {
@@ -408,6 +412,67 @@ impl<S: Shaper> SlideEditor<S> {
         self.edit("Move slide", None, vec![op], move |_, v| View {
             slide: Some(cur),
             ..v.clone()
+        })
+    }
+
+    /// Moves slides together, in their order, to the gap before slide `gap`
+    /// (the number of slides for the end). The shown slide stays.
+    pub fn move_slides(&mut self, ids: &[SlideId], gap: usize) -> Result<(), SlideError> {
+        let order = self.deck.pres.slide_ids().to_vec();
+        let moving: Vec<SlideId> = order.iter().copied().filter(|i| ids.contains(i)).collect();
+        let gap = gap.min(order.len());
+        let before = order[..gap].iter().filter(|i| ids.contains(i)).count();
+        let to = gap - before;
+        if moving.is_empty() || order[to..].starts_with(&moving) {
+            return Ok(());
+        }
+        let view = self.deck.view.clone();
+        self.history.end_merge();
+        let r = self.history.transact(
+            &mut self.deck,
+            "Move slides",
+            |tx| -> Result<(), SlideError> {
+                tx.apply(&DeckOp::View(view.clone()))?;
+                // Those from before the gap first, each to just before it,
+                // then the ones after it.
+                let (first, rest) = moving.split_at(before);
+                for id in first {
+                    let op = tx.doc().pres.move_slide_op(*id, gap - 1)?;
+                    tx.apply(&DeckOp::Slide(Box::new(op)))?;
+                }
+                for (i, id) in rest.iter().enumerate() {
+                    let op = tx.doc().pres.move_slide_op(*id, gap + i)?;
+                    tx.apply(&DeckOp::Slide(Box::new(op)))?;
+                }
+                tx.apply(&DeckOp::View(view.clone()))
+            },
+        );
+        self.history.end_merge();
+        if r.is_ok() {
+            self.changes += 1;
+            self.repair_view();
+        }
+        r
+    }
+
+    /// Deletes several slides in one undo step.
+    pub fn delete_slides(&mut self, ids: &[SlideId]) -> Result<(), SlideError> {
+        let first = ids
+            .iter()
+            .filter_map(|id| self.deck.pres.slide_index(*id))
+            .min();
+        let Some(first) = first else {
+            return Ok(());
+        };
+        let ops = ids.iter().map(|id| SlideOp::DeleteSlide { id: *id });
+        let ops = ops.collect();
+        self.history.end_merge();
+        self.edit("Delete slides", None, ops, move |pres, _| View {
+            slide: pres
+                .slide_ids()
+                .get(first.min(pres.slide_ids().len().saturating_sub(1)))
+                .copied(),
+            ..View::default()
         })
     }
 

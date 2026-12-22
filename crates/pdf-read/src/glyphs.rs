@@ -1,7 +1,7 @@
 //! Outlines of the glyphs of a font, embedded in the file or in its place.
 
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use skrifa::instance::{LocationRef, Size};
 use skrifa::outline::{DrawSettings, OutlinePen};
@@ -17,6 +17,7 @@ use crate::font::{Font, Shown, SimpleEncoding};
 use crate::matrix::Matrix;
 use crate::object::{Dict, Object};
 use crate::path::{Seg, bounds};
+use crate::spelling::Spelling;
 
 const MAX_FONT: usize = 64 << 20;
 /// Characters drawn for one code of a font that is not embedded.
@@ -65,11 +66,14 @@ pub struct Type3 {
 
 pub struct DrawFont {
     pub codes: Font,
+    /// What the font is called and how it looks.
+    pub look: Arc<FontRequest>,
     /// The stand-in to ask for, when the font is not embedded.
     pub request: Option<FontRequest>,
     pub type3: Option<Type3>,
     program: Program,
     glyphs: Mutex<HashMap<u32, Option<Arc<Outline>>>>,
+    spelling: OnceLock<Option<Spelling>>,
 }
 
 enum Program {
@@ -166,12 +170,15 @@ impl DrawFont {
         let get = |dict: &Dict, key: &str| document.lookup(dict, key).unwrap_or(Object::Null);
         let codes = Font::load(document, dict, budget);
         let subtype = get(dict, "Subtype");
+        let look = request(&codes.name, None, 0, 400.0);
         let mut font = Self {
             codes,
+            look: Arc::new(look),
             request: None,
             type3: None,
             program: Program::None,
             glyphs: Mutex::default(),
+            spelling: OnceLock::new(),
         };
         if subtype.is_name("Type3") {
             font.type3 = Some(type3(document, dict));
@@ -192,6 +199,10 @@ impl DrawFont {
             _ => Dict::default(),
         };
         let flags = get(&descriptor, "Flags").as_int().unwrap_or(0);
+        let family = get(&descriptor, "FontFamily");
+        let weight = get(&descriptor, "FontWeight").as_number().unwrap_or(400.0);
+        let request = request(&font.codes.name, family.as_string(), flags, weight);
+        font.look = Arc::new(request.clone());
 
         let mut decode = |object: Object| -> Option<Vec<u8>> {
             let limit = (*budget).min(MAX_FONT);
@@ -216,14 +227,31 @@ impl DrawFont {
             font.program = program;
             return font;
         }
-        let family = get(&descriptor, "FontFamily");
-        let weight = get(&descriptor, "FontWeight").as_number().unwrap_or(400.0);
-        let request = request(&font.codes.name, family.as_string(), flags, weight);
         if let Some(file) = source.and_then(|source| source(&request)) {
             font.program = Program::Substitute(file);
         }
         font.request = Some(request);
         font
+    }
+
+    /// The Devanagari letters of a glyph, in the order in which they are
+    /// drawn, if `source` has the whole font.
+    pub fn spelled(&self, shown: &Shown, source: Option<&FontSource>) -> Option<&str> {
+        let Program::Sfnt(file, map) = &self.program else {
+            return None;
+        };
+        let load = || {
+            let whole = source?(&self.look)?;
+            let whole = FontRef::from_index(&whole.data, whole.index).ok()?;
+            Spelling::load(&FontRef::from_index(&file.data, file.index).ok()?, &whole)
+        };
+        let spelling = self.spelling.get_or_init(load).as_ref()?;
+        spelling.get(map.get(shown.cid)?.to_u32())
+    }
+
+    /// Whether [`DrawFont::spelled`] gave letters.
+    pub fn is_spelled(&self) -> bool {
+        matches!(self.spelling.get(), Some(Some(_)))
     }
 
     /// The outline of a glyph, or `None` when it has none.

@@ -5,12 +5,16 @@
 //! or shapes carry the new ids, so redoing one or accepting a suggestion
 //! makes the same ids again.
 
+use std::collections::HashMap;
+
 use crate::doc::{CharFormat, CharProp, Emu, RichText, Span, Theme};
 use crate::history::Document;
 use crate::slides::*;
 use crate::suggest::Inspect;
 
 mod arrange;
+mod comments;
+mod headers;
 
 pub use arrange::*;
 
@@ -126,6 +130,11 @@ pub enum SlideOp {
         loc: TextLoc,
         body: Option<Box<TextBody>>,
     },
+    /// Gives a slide this list of comments.
+    SetComments {
+        slide: SlideId,
+        comments: Vec<Comment>,
+    },
     /// Sets the speaker notes, one paragraph per line; `None` removes the
     /// notes page.
     SetNotes {
@@ -158,6 +167,16 @@ pub enum SlideOp {
         remove: Vec<ShapeId>,
         insert: Vec<(usize, Shape)>,
     },
+    SetCrop {
+        slide: SlideId,
+        shape: ShapeId,
+        crop: Crop,
+    },
+    /// Every animation of the slide, in order.
+    SetAnimations {
+        slide: SlideId,
+        animations: Vec<Animation>,
+    },
     SetTransition {
         slide: SlideId,
         transition: Option<Transition>,
@@ -166,6 +185,27 @@ pub enum SlideOp {
         slide: SlideId,
         shape: ShapeId,
         link: Option<ShapeLink>,
+    },
+    /// Another outline for an ordinary shape, or other adjust values.
+    SetForm {
+        slide: SlideId,
+        shape: ShapeId,
+        geometry: Geometry,
+        form: Form,
+    },
+    /// The text that stands for a shape for those who cannot see it.
+    SetDescription {
+        slide: SlideId,
+        shape: ShapeId,
+        text: String,
+    },
+    /// Gives a chart another look or other numbers. `chart` is its part in
+    /// the file and `data` the workbook behind it.
+    SetChart {
+        slide: SlideId,
+        shape: ShapeId,
+        chart: Option<ChartPart>,
+        data: Option<ChartPart>,
     },
     /// Replaces a table's grid: rows, columns and cells.
     SetTable {
@@ -179,6 +219,8 @@ pub enum SlideOp {
         master: MasterId,
         theme: Box<Theme>,
     },
+    /// Whether title slides go without date, footer and number.
+    SetNoTitleFooters(bool),
 }
 
 impl SlideOp {
@@ -279,6 +321,28 @@ impl Document for Presentation {
                     notes: old,
                 })
             }
+            SlideOp::SetComments { slide, comments } => {
+                if let Some(c) = comments::bad_char(comments) {
+                    return Err(SlideError::BadChar(c));
+                }
+                let s = self.slide_mut(*slide)?;
+                let old = std::mem::replace(&mut s.comments, comments.clone());
+                Ok(SlideOp::SetComments {
+                    slide: *slide,
+                    comments: old,
+                })
+            }
+            SlideOp::SetAnimations { slide, animations } => {
+                if animations.len() > MAX_ANIMATIONS {
+                    return Err(SlideError::BadIndex(animations.len()));
+                }
+                animations.iter().try_for_each(Animation::check)?;
+                let s = self.slide_mut(*slide)?;
+                Ok(SlideOp::SetAnimations {
+                    slide: *slide,
+                    animations: std::mem::replace(&mut s.animations, animations.clone()),
+                })
+            }
             SlideOp::SetTransition { slide, transition } => {
                 let s = self.slide_mut(*slide)?;
                 let old = std::mem::replace(&mut s.transition, transition.clone());
@@ -374,6 +438,21 @@ impl Document for Presentation {
                     shadow: old,
                 })
             }
+            SlideOp::SetCrop { slide, shape, crop } => {
+                let sides = [(crop.left, crop.right), (crop.top, crop.bottom)];
+                // Something of the picture must be left.
+                if sides.iter().any(|(a, b)| a.saturating_add(*b) >= 100_000) {
+                    return Err(SlideError::NotEditable(*shape));
+                }
+                let ShapeKind::Picture(p) = &mut self.shape_mut(*slide, *shape)?.kind else {
+                    return Err(SlideError::NotEditable(*shape));
+                };
+                Ok(SlideOp::SetCrop {
+                    slide: *slide,
+                    shape: *shape,
+                    crop: std::mem::replace(&mut p.crop, *crop),
+                })
+            }
             SlideOp::ReplaceShapes {
                 slide,
                 remove,
@@ -394,6 +473,56 @@ impl Document for Presentation {
                     slide: *slide,
                     shape: *shape,
                     link: old,
+                })
+            }
+            SlideOp::SetForm {
+                slide,
+                shape,
+                geometry,
+                form,
+            } => {
+                let s = self.shape_mut(*slide, *shape)?;
+                let drawn = form.custom.is_some() == (*geometry == Geometry::Custom);
+                let ShapeKind::Auto(a) = &mut s.kind else {
+                    return Err(SlideError::NotEditable(*shape));
+                };
+                // A line keeps being one in the file, and so does a shape.
+                if !drawn || !form.check() {
+                    return Err(SlideError::NotEditable(*shape));
+                }
+                Ok(SlideOp::SetForm {
+                    slide: *slide,
+                    shape: *shape,
+                    geometry: std::mem::replace(&mut a.geometry, geometry.clone()),
+                    form: std::mem::replace(&mut s.form, form.clone()),
+                })
+            }
+            SlideOp::SetDescription { slide, shape, text } => {
+                if let Some(c) = text.chars().find(|c| !slide_char(*c)) {
+                    return Err(SlideError::BadChar(c));
+                }
+                let s = self.shape_mut(*slide, *shape)?;
+                Ok(SlideOp::SetDescription {
+                    slide: *slide,
+                    shape: *shape,
+                    text: std::mem::replace(&mut s.description, text.clone()),
+                })
+            }
+            SlideOp::SetChart {
+                slide,
+                shape,
+                chart,
+                data,
+            } => {
+                let s = self.shape_mut(*slide, *shape)?;
+                if !matches!(&s.kind, ShapeKind::Opaque(o) if o.kind == "chart") {
+                    return Err(SlideError::NotEditable(*shape));
+                }
+                Ok(SlideOp::SetChart {
+                    slide: *slide,
+                    shape: *shape,
+                    chart: std::mem::replace(&mut s.chart, chart.clone()),
+                    data: std::mem::replace(&mut s.chart_data, data.clone()),
                 })
             }
             SlideOp::SetTable {
@@ -579,6 +708,10 @@ impl Document for Presentation {
                 })
             }
             SlideOp::SetText { loc, body } => self.set_text(*loc, body.as_deref()),
+            SlideOp::SetNoTitleFooters(on) => Ok(SlideOp::SetNoTitleFooters(std::mem::replace(
+                &mut self.no_title_footers,
+                *on,
+            ))),
         }
     }
 }
@@ -810,9 +943,16 @@ impl Presentation {
     pub fn duplicate_slide(&mut self, id: SlideId) -> Result<SlideOp, SlideError> {
         let index = self.slide_index(id).ok_or(SlideError::NoSlide(id))?;
         let mut slide = self.slides[&id].clone();
+        let mut ids = HashMap::new();
         for s in &mut slide.shapes {
-            self.renew_shape_ids(s);
+            let ids = &mut ids;
+            s.visit_mut(&mut |s| {
+                let new = self.new_shape_id();
+                ids.insert(std::mem::replace(&mut s.id, new), new);
+            });
         }
+        slide.renew_animations(&ids);
+        comments::renew_ids(&mut slide.comments);
         let new = self.new_slide_id();
         Ok(SlideOp::InsertSlide {
             index: index + 1,
@@ -930,10 +1070,12 @@ impl Inspect for Presentation {
                 }
                 v
             }
-            SlideOp::MoveSlide { .. } => vec![T::Order],
+            SlideOp::MoveSlide { .. } | SlideOp::SetNoTitleFooters(_) => vec![T::Order],
             SlideOp::SetBackground { slide, .. }
             | SlideOp::SetBackgroundDetail { slide, .. }
             | SlideOp::SetNotes { slide, .. }
+            | SlideOp::SetComments { slide, .. }
+            | SlideOp::SetAnimations { slide, .. }
             | SlideOp::SetTransition { slide, .. }
             | SlideOp::SetHidden { slide, .. } => {
                 vec![T::Slide(*slide)]
@@ -959,8 +1101,12 @@ impl Inspect for Presentation {
             | SlideOp::SetFill { slide, shape, .. }
             | SlideOp::SetFillDetail { slide, shape, .. }
             | SlideOp::SetShadow { slide, shape, .. }
+            | SlideOp::SetCrop { slide, shape, .. }
             | SlideOp::SetLink { slide, shape, .. }
+            | SlideOp::SetForm { slide, shape, .. }
+            | SlideOp::SetDescription { slide, shape, .. }
             | SlideOp::SetTable { slide, shape, .. }
+            | SlideOp::SetChart { slide, shape, .. }
             | SlideOp::SetOutline { slide, shape, .. } => vec![T::Shape(*slide, *shape)],
             // It changes how every slide of the master looks.
             SlideOp::SetTheme { master, .. } => {

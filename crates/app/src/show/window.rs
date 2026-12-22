@@ -1,0 +1,769 @@
+//! The windows of the slide show. The audience's window and the presenter's
+//! share one [`Show`]; both can switch between the plain slide and the
+//! presenter view with a key, for a PC with one screen.
+
+use std::cell::RefCell;
+use std::rc::Rc;
+use std::time::{Duration, Instant};
+
+use ed_model::slides::{LinkTarget, MoveDirection, Presentation, SlideId};
+use ed_render::{DisplayList, Point, Rect, Scale};
+use ed_slides::safe_url;
+use gpui::{
+    AnyElement, AnyWindowHandle, App, AppContext, AsyncApp, Bounds, ContentMask, Context,
+    CursorStyle, DisplayId, Div, Element, ElementId, Entity, FocusHandle, Focusable,
+    GlobalElementId, InspectorElementId, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent,
+    Pixels, SharedString, Stateful, Style, Task, Window, WindowBounds, WindowOptions, div, point,
+    prelude::*, px, relative, rgb, size,
+};
+
+use super::play::{Effect, Moment, Play};
+use super::{
+    CONTEXT, ShowBlack, ShowExit, ShowFirst, ShowLast, ShowNext, ShowPresenter, ShowPrev,
+    ShowWhite, Step, fit,
+};
+use crate::paint::Painter;
+use crate::view::AppShaper;
+
+const DARK: u32 = 0x202020;
+const PALE: u32 = 0xE8E8E8;
+const DIM: u32 = 0xA0A0A0;
+
+/// The show all its windows look at.
+pub struct Show {
+    play: Play<AppShaper>,
+    begun: Instant,
+    windows: Vec<AnyWindowHandle>,
+    /// A window still on its way when the show ends is not kept.
+    ended: bool,
+    /// Goes on by itself; replaced on every step.
+    _timer: Option<Task<()>>,
+    /// A plain screen instead of the slide.
+    blank: Option<u32>,
+}
+
+/// Opens the show full screen from slide `from`. With a second screen the
+/// audience gets that one and the presenter view opens on this one, unless
+/// it is not wanted.
+pub fn open(pres: Presentation, from: usize, presenter: bool, shaper: AppShaper, cx: &mut App) {
+    let mut play = Play::new(pres, from, shaper, Instant::now());
+    play.still = cx.reduce_motion();
+    let show = cx.new(|_| Show {
+        play,
+        begun: Instant::now(),
+        windows: Vec::new(),
+        ended: false,
+        _timer: None,
+        blank: None,
+    });
+    show.update(cx, |s, cx| s.set_timer(cx));
+    let screen = |d: Rc<dyn gpui::PlatformDisplay>| (Some(d.id()), d.bounds());
+    let own = cx.primary_display().map(screen);
+    let other = cx
+        .displays()
+        .into_iter()
+        .map(screen)
+        .find(|s| own.is_some_and(|own| own.0 != s.0));
+    let own = own.unwrap_or_else(|| (None, Bounds::centered(None, size(px(1280.), px(720.)), cx)));
+    cx.spawn(async move |cx| match other.filter(|_| presenter) {
+        Some(other) => {
+            open_window(&show, other, false, cx).await;
+            // Last, so that it has the keys.
+            open_window(&show, own, true, cx).await;
+        }
+        None => open_window(&show, own, false, cx).await,
+    })
+    .detach();
+}
+
+async fn open_window(
+    show: &Entity<Show>,
+    (display_id, bounds): (Option<DisplayId>, Bounds<Pixels>),
+    presenter: bool,
+    cx: &mut AsyncApp,
+) {
+    if show.read_with(cx, |s, _| s.ended) {
+        return;
+    }
+    let options = WindowOptions {
+        window_bounds: Some(WindowBounds::Fullscreen(bounds)),
+        titlebar: None,
+        display_id,
+        ..Default::default()
+    };
+    let shared = show.clone();
+    let opened = cx.open_window(options, move |window, cx| {
+        let mut painter = Painter::new(crate::options::GlyphMode::Atlas);
+        // Nothing flashes in a show.
+        painter.pictures.at_once = true;
+        let view = cx.new(|cx| {
+            cx.observe(&shared, |_, _, cx| cx.notify()).detach();
+            ShowWindow {
+                focus: cx.focus_handle(),
+                painter: Rc::new(RefCell::new(painter)),
+                area: Rc::default(),
+                show: shared.clone(),
+                presenter,
+                hand: false,
+                notes_size: 20.0,
+                _clock: None,
+            }
+        });
+        let closing = shared.clone();
+        window.on_window_should_close(cx, move |_, cx| {
+            end(&closing, cx);
+            true
+        });
+        view.update(cx, |v, cx| v.set_clock(cx));
+        window.focus(&view.focus_handle(cx), cx);
+        window.activate_window();
+        view
+    });
+    match opened.await {
+        Ok(handle) => {
+            let ended = show.update(cx, |s, _| {
+                s.windows.push(handle.into());
+                s.ended
+            });
+            if ended {
+                cx.update(|cx| end(show, cx));
+            }
+        }
+        Err(e) => eprintln!("the slide show could not be opened: {e}"),
+    }
+}
+
+/// Closes every window of the show, once the one asking is free.
+fn end(show: &Entity<Show>, cx: &mut App) {
+    let windows = show.update(cx, |s, _| {
+        s._timer = None;
+        s.ended = true;
+        std::mem::take(&mut s.windows)
+    });
+    cx.defer(move |cx| {
+        for w in windows {
+            w.update(cx, |_, window, _| window.remove_window()).ok();
+        }
+    });
+}
+
+impl Show {
+    /// Waits for when the slide moves on by itself.
+    fn set_timer(&mut self, cx: &mut Context<Self>) {
+        self._timer = self.play.goes_on_after().map(|wait| {
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(wait).await;
+                this.update(cx, |show, cx| {
+                    show.step(|p, now| p.next(now), cx);
+                })
+                .ok();
+            })
+        });
+    }
+
+    fn step(
+        &mut self,
+        step: impl FnOnce(&mut Play<AppShaper>, Instant) -> Step,
+        cx: &mut Context<Self>,
+    ) {
+        if self.blank.take().is_some() {
+            // The slide comes back first, as it was.
+            return cx.notify();
+        }
+        if step(&mut self.play, Instant::now()) == Step::Close {
+            let show = cx.entity();
+            cx.defer(move |cx| end(&show, cx));
+            return;
+        }
+        self.set_timer(cx);
+        cx.notify();
+    }
+}
+
+struct ShowWindow {
+    focus: FocusHandle,
+    painter: Rc<RefCell<Painter>>,
+    /// Where the slide was painted last, to find links under the mouse.
+    area: Rc<RefCell<Option<Bounds<Pixels>>>>,
+    show: Entity<Show>,
+    presenter: bool,
+    /// The mouse is on a link.
+    hand: bool,
+    notes_size: f32,
+    _clock: Option<Task<()>>,
+}
+
+impl ShowWindow {
+    fn step(
+        &mut self,
+        cx: &mut Context<Self>,
+        step: impl FnOnce(&mut Play<AppShaper>, Instant) -> Step,
+    ) {
+        self.show.update(cx, |s, cx| s.step(step, cx));
+    }
+
+    fn next(&mut self, _: &ShowNext, _: &mut Window, cx: &mut Context<Self>) {
+        self.step(cx, |p, now| p.next(now));
+    }
+
+    fn prev(&mut self, _: &ShowPrev, _: &mut Window, cx: &mut Context<Self>) {
+        self.step(cx, |p, now| p.prev(now));
+    }
+
+    fn first(&mut self, _: &ShowFirst, _: &mut Window, cx: &mut Context<Self>) {
+        self.step(cx, |p, now| {
+            p.first(now);
+            Step::End
+        });
+    }
+
+    fn last(&mut self, _: &ShowLast, _: &mut Window, cx: &mut Context<Self>) {
+        self.step(cx, |p, now| {
+            p.last(now);
+            Step::End
+        });
+    }
+
+    fn exit(&mut self, _: &ShowExit, _: &mut Window, cx: &mut Context<Self>) {
+        end(&self.show, cx);
+    }
+
+    fn toggle_presenter(&mut self, _: &ShowPresenter, _: &mut Window, cx: &mut Context<Self>) {
+        self.presenter = !self.presenter;
+        self.set_clock(cx);
+        cx.notify();
+    }
+
+    fn blank(&mut self, color: u32, cx: &mut Context<Self>) {
+        self.show.update(cx, |s, cx| {
+            s.blank = match s.blank {
+                Some(_) => None,
+                None => Some(color),
+            };
+            cx.notify();
+        });
+    }
+
+    /// The presenter's clocks move once a second.
+    fn set_clock(&mut self, cx: &mut Context<Self>) {
+        self._clock = self.presenter.then(|| {
+            cx.spawn(async move |this, cx| {
+                loop {
+                    cx.background_executor().timer(Duration::from_secs(1)).await;
+                    if this.update(cx, |_, cx| cx.notify()).is_err() {
+                        return;
+                    }
+                }
+            })
+        });
+    }
+
+    /// The link under a point of the window.
+    fn link_at(&self, at: gpui::Point<Pixels>, cx: &mut Context<Self>) -> Option<LinkTarget> {
+        let area = (*self.area.borrow())?;
+        self.show.update(cx, |s, _| {
+            if s.blank.is_some() {
+                return None;
+            }
+            let size = &s.play.pres.size;
+            let (sw, sh) = (ed_slides::px(size.width), ed_slides::px(size.height));
+            let (scale, corner) = fit(area.size.width.as_f32(), area.size.height.as_f32(), sw, sh);
+            let p = Point::new(
+                ((at.x - area.origin.x).as_f32() - corner.x) / scale,
+                ((at.y - area.origin.y).as_f32() - corner.y) / scale,
+            );
+            s.play.link(p, Instant::now())
+        })
+    }
+
+    fn click(&mut self, ev: &MouseDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if ev.button == MouseButton::Right {
+            return self.step(cx, |p, now| p.prev(now));
+        }
+        match self.link_at(ev.position, cx) {
+            Some(LinkTarget::Url(url)) => {
+                if safe_url(&url) {
+                    cx.open_url(&url);
+                }
+            }
+            Some(LinkTarget::Other(_)) => {}
+            Some(target) => self.step(cx, move |p, now| p.follow(&target, now)),
+            None => {
+                let blank = self.show.read(cx).blank.is_some();
+                if blank || self.show.read(cx).play.moves_on_click() {
+                    self.step(cx, |p, now| p.next(now));
+                }
+            }
+        }
+    }
+
+    fn hover(&mut self, ev: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let hand = self.link_at(ev.position, cx).is_some();
+        if hand != self.hand {
+            self.hand = hand;
+            cx.notify();
+        }
+    }
+
+    // ---- Drawing ----
+
+    /// A slide at a moment: one element for each part that shows its own
+    /// way, `shift` widths and heights from its place. Only the `reveal`
+    /// part of it shows, a box in fractions of the slide.
+    fn slide(
+        &self,
+        moment: Moment,
+        shift: (f32, f32),
+        reveal: Rect,
+        cx: &mut Context<Self>,
+    ) -> Vec<Div> {
+        let parts = self.show.update(cx, |s, _| s.play.parts(moment));
+        parts
+            .into_iter()
+            .map(|(range, shown)| {
+                div()
+                    .absolute()
+                    .size_full()
+                    .opacity(shown.alpha)
+                    .child(SlidePart {
+                        show: self.show.clone(),
+                        painter: self.painter.clone(),
+                        slide: moment.slide,
+                        range,
+                        moved: (shown.dx, shown.dy),
+                        shift,
+                        reveal,
+                    })
+            })
+            .collect()
+    }
+
+    /// What the audience sees, filling its parent.
+    fn screen(&self, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        let now = Instant::now();
+        let all = Rect::new(0.0, 0.0, 1.0, 1.0);
+        let screen = div().relative().size_full().bg(rgb(0)).overflow_hidden();
+        let (blank, moving) = {
+            let s = self.show.read(cx);
+            (s.blank, s.play.moving(now))
+        };
+        if let Some(color) = blank {
+            return screen.bg(rgb(color));
+        }
+        if moving {
+            window.request_animation_frame();
+        }
+        let Some(moment) = self.show.read(cx).play.moment(now) else {
+            return screen.child(
+                div()
+                    .w_full()
+                    .pt_10()
+                    .text_center()
+                    .text_color(gpui::white())
+                    .child("End of slide show, click to exit."),
+            );
+        };
+        let change = self.show.read(cx).play.change(now);
+        let Some((from, effect, k)) = change.map(|(c, k)| (c.from, c.effect, k)) else {
+            return screen.children(self.slide(moment, (0.0, 0.0), all, cx));
+        };
+        let left = from.map(|id| self.show.update(cx, |s, _| s.play.left(id)));
+        let old = |shift, cx: &mut Context<Self>| match left {
+            Some(m) => self.slide(m, shift, all, cx),
+            None => Vec::new(),
+        };
+        let layer = |parts: Vec<Div>, alpha: f32| {
+            div().absolute().size_full().opacity(alpha).children(parts)
+        };
+        match effect {
+            Effect::Fade => screen
+                .children(old((0.0, 0.0), cx))
+                .child(layer(self.slide(moment, (0.0, 0.0), all, cx), k)),
+            Effect::ThroughBlack if k < 0.5 => {
+                screen.child(layer(old((0.0, 0.0), cx), 1.0 - 2.0 * k))
+            }
+            Effect::ThroughBlack => screen.child(layer(
+                self.slide(moment, (0.0, 0.0), all, cx),
+                2.0 * k - 1.0,
+            )),
+            Effect::Push(way) => {
+                // Quick at first, then settling.
+                let k = 1.0 - (1.0 - k).powi(3);
+                let (x, y) = match way {
+                    MoveDirection::Left => (-1.0, 0.0),
+                    MoveDirection::Right => (1.0, 0.0),
+                    MoveDirection::Up => (0.0, -1.0),
+                    MoveDirection::Down => (0.0, 1.0),
+                };
+                screen
+                    .children(old((x * k, y * k), cx))
+                    .children(self.slide(moment, (x * (k - 1.0), y * (k - 1.0)), all, cx))
+            }
+            Effect::Wipe(way) => {
+                let reveal = match way {
+                    MoveDirection::Left => Rect::new(1.0 - k, 0.0, k, 1.0),
+                    MoveDirection::Right => Rect::new(0.0, 0.0, k, 1.0),
+                    MoveDirection::Up => Rect::new(0.0, 1.0 - k, 1.0, k),
+                    MoveDirection::Down => Rect::new(0.0, 0.0, 1.0, k),
+                };
+                screen.children(old((0.0, 0.0), cx)).children(self.slide(
+                    moment,
+                    (0.0, 0.0),
+                    reveal,
+                    cx,
+                ))
+            }
+        }
+    }
+
+    fn remember_area(&self) -> impl IntoElement {
+        let area = self.area.clone();
+        gpui::canvas(
+            move |bounds, _, _| *area.borrow_mut() = Some(bounds),
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .size_full()
+    }
+
+    /// The slide the mouse works on.
+    fn stage(&self, window: &mut Window, cx: &mut Context<Self>) -> Stateful<Div> {
+        div()
+            .id("stage")
+            .size_full()
+            .on_mouse_down(MouseButton::Left, cx.listener(Self::click))
+            .on_mouse_down(MouseButton::Right, cx.listener(Self::click))
+            .on_mouse_move(cx.listener(Self::hover))
+            .when(self.hand, |d| d.cursor(CursorStyle::PointingHand))
+            .child(self.remember_area())
+            .child(self.screen(window, cx))
+    }
+
+    fn presenter_view(&self, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        let (begun, (n, all), upcoming, notes, ratio, ended) = {
+            let s = self.show.read(cx);
+            let slide = s.play.current().and_then(|id| s.play.pres.slide(id));
+            let notes = slide.and_then(|s| s.notes.clone()).unwrap_or_default();
+            let page = &s.play.pres.size;
+            let ratio = page.width as f32 / page.height.max(1) as f32;
+            let ended = slide.is_none();
+            (
+                s.begun,
+                s.play.place(),
+                s.play.upcoming(),
+                notes,
+                ratio,
+                ended,
+            )
+        };
+        let button = |id: &'static str, label: &'static str| {
+            div()
+                .id(id)
+                .px_3()
+                .py_1()
+                .rounded_md()
+                .bg(rgb(0x3A3A3A))
+                .cursor_pointer()
+                .hover(|s| s.bg(rgb(0x505050)))
+                .child(label)
+        };
+        let place = match ended {
+            true => "End of the show".to_string(),
+            false => format!("Slide {n} of {all}"),
+        };
+        let top = div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap_4()
+            .px_5()
+            .h(px(52.))
+            .child(
+                div()
+                    .text_size(px(24.))
+                    .text_color(gpui::white())
+                    .child(elapsed(begun.elapsed())),
+            )
+            .child(
+                button("again", "Restart timer").on_click(cx.listener(|v, _, _, cx| {
+                    v.show.update(cx, |s, cx| {
+                        s.begun = Instant::now();
+                        cx.notify();
+                    });
+                })),
+            )
+            .child(div().flex_1())
+            .child(place);
+        let next: AnyElement = match upcoming {
+            Some(m) => {
+                let whole = Rect::new(0.0, 0.0, 1.0, 1.0);
+                div()
+                    .relative()
+                    .size_full()
+                    .children(self.slide(m, (0.0, 0.0), whole, cx))
+                    .into_any_element()
+            }
+            None => div()
+                .p_4()
+                .text_color(rgb(DIM))
+                .child("End of the show")
+                .into_any_element(),
+        };
+        let resize = |by: f32| {
+            cx.listener(move |v: &mut Self, _: &gpui::ClickEvent, _, cx| {
+                v.notes_size = (v.notes_size + by).clamp(12.0, 48.0);
+                cx.notify();
+            })
+        };
+        let (smaller, larger) = (resize(-2.0), resize(2.0));
+        let lines = notes.split('\n').map(|l| {
+            // An empty line keeps its height.
+            div().child(SharedString::from(
+                if l.is_empty() { " " } else { l }.to_string(),
+            ))
+        });
+        let empty = notes
+            .is_empty()
+            .then(|| div().text_color(rgb(DIM)).child("This slide has no notes."));
+        let notes = div()
+            .id("notes")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .text_size(px(self.notes_size))
+            .children(empty)
+            .children(lines);
+        let height = window.viewport_size().height.as_f32();
+        let side = (height * 0.30 * ratio).min(window.viewport_size().width.as_f32() * 0.38);
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .bg(rgb(DARK))
+            .text_color(rgb(PALE))
+            .text_size(px(15.))
+            .child(top)
+            .child(
+                div()
+                    .flex()
+                    .flex_1()
+                    .min_h_0()
+                    .gap_5()
+                    .px_5()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .h_full()
+                            .child(self.stage(window, cx)),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .flex_none()
+                            .w(px(side))
+                            .h_full()
+                            .gap_2()
+                            .child("Next")
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .w(px(side))
+                                    .h(px(side / ratio.max(0.1)))
+                                    .bg(rgb(0))
+                                    .overflow_hidden()
+                                    .child(next),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .pt_2()
+                                    .child(div().flex_1().child("Notes"))
+                                    .child(button("smaller", "A-").on_click(smaller))
+                                    .child(button("larger", "A+").on_click(larger)),
+                            )
+                            .child(notes),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap_2()
+                    .px_5()
+                    .h(px(56.))
+                    .child(
+                        button("show-back", "Previous")
+                            .on_click(cx.listener(|v, _, _, cx| v.step(cx, |p, now| p.prev(now)))),
+                    )
+                    .child(
+                        button("show-on", "Next")
+                            .on_click(cx.listener(|v, _, _, cx| v.step(cx, |p, now| p.next(now)))),
+                    )
+                    .child(
+                        button("show-black", "Black screen")
+                            .on_click(cx.listener(|v, _, _, cx| v.blank(0, cx))),
+                    )
+                    .child(div().flex_1())
+                    .child(
+                        div()
+                            .text_color(rgb(DIM))
+                            .child("V switches between this view and the slide"),
+                    )
+                    .child(
+                        button("show-end", "End show")
+                            .on_click(cx.listener(|v, _, w, cx| v.exit(&ShowExit, w, cx))),
+                    ),
+            )
+    }
+}
+
+/// `1:02:03`, or `2:03` within the first hour.
+fn elapsed(d: Duration) -> String {
+    let s = d.as_secs();
+    match s / 3600 {
+        0 => format!("{}:{:02}", s / 60, s % 60),
+        h => format!("{h}:{:02}:{:02}", s / 60 % 60, s % 60),
+    }
+}
+
+impl Focusable for ShowWindow {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
+impl Render for ShowWindow {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let root = div()
+            .key_context(CONTEXT)
+            .track_focus(&self.focus)
+            .size_full()
+            .bg(rgb(0))
+            .on_action(cx.listener(Self::next))
+            .on_action(cx.listener(Self::prev))
+            .on_action(cx.listener(Self::first))
+            .on_action(cx.listener(Self::last))
+            .on_action(cx.listener(Self::exit))
+            .on_action(cx.listener(Self::toggle_presenter))
+            .on_action(cx.listener(|v, _: &ShowBlack, _, cx| v.blank(0, cx)))
+            .on_action(cx.listener(|v, _: &ShowWhite, _, cx| v.blank(0xFFFFFF, cx)));
+        if self.presenter {
+            root.child(self.presenter_view(window, cx))
+        } else {
+            root.child(self.stage(window, cx))
+        }
+    }
+}
+
+/// Some of a slide's items, fitted in the element.
+struct SlidePart {
+    show: Entity<Show>,
+    painter: Rc<RefCell<Painter>>,
+    slide: SlideId,
+    range: std::ops::Range<usize>,
+    /// Slide pixels an animation has it away from its place.
+    moved: (f32, f32),
+    /// The same for the whole slide, in its widths and heights.
+    shift: (f32, f32),
+    reveal: Rect,
+}
+
+impl Element for SlidePart {
+    type RequestLayoutState = ();
+    type PrepaintState = (DisplayList, Bounds<Pixels>);
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static core::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, ()) {
+        let mut style = Style::default();
+        style.size.width = relative(1.).into();
+        style.size.height = relative(1.).into();
+        (window.request_layout(style, [], cx), ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        _: &mut (),
+        _: &mut Window,
+        cx: &mut App,
+    ) -> Self::PrepaintState {
+        let (w, h) = (bounds.size.width.as_f32(), bounds.size.height.as_f32());
+        self.show.update(cx, |s, _| {
+            let page = &s.play.pres.size;
+            let (sw, sh) = (ed_slides::px(page.width), ed_slides::px(page.height));
+            let (scale, corner) = fit(w, h, sw, sh);
+            let to = Scale {
+                s: scale,
+                dx: corner.x + (self.moved.0 + self.shift.0 * sw) * scale,
+                dy: corner.y + (self.moved.1 + self.shift.1 * sh) * scale,
+            };
+            let items = s
+                .play
+                .scene(self.slide)
+                .and_then(|scene| Some(to.items(scene.items.get(self.range.clone())?)));
+            // Nothing shows beside the slide, nor of a wipe's other part.
+            let r = self.reveal;
+            let seen = Bounds::new(
+                point(
+                    bounds.origin.x + px(corner.x + r.x * sw * scale),
+                    bounds.origin.y + px(corner.y + r.y * sh * scale),
+                ),
+                size(px(r.w * sw * scale), px(r.h * sh * scale)),
+            );
+            let items = items.unwrap_or_default();
+            (DisplayList { items }, seen)
+        })
+    }
+
+    fn paint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        _: &mut (),
+        (list, seen): &mut Self::PrepaintState,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let mask = ContentMask { bounds: *seen };
+        window.with_content_mask(Some(mask), |window| {
+            self.show.update(cx, |s, cx| {
+                let shaper = s.play.renderer.shaper();
+                let media = Some(&s.play.pres.media);
+                let mut painter = self.painter.borrow_mut();
+                painter.paint(list, bounds.origin, shaper, media, window, cx);
+            });
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_timer_reads_like_a_clock() {
+        let t = |s| elapsed(Duration::from_secs(s));
+        assert_eq!([t(0), t(75), t(3723)], ["0:00", "1:15", "1:02:03"]);
+    }
+}

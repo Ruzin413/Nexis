@@ -98,6 +98,8 @@ fn tokens(f: &str) -> Vec<Token<'_>> {
                 let mut depth = 0;
                 while i < f.len() {
                     match b[i] {
+                        // The next one is part of a column's name.
+                        b'\'' => i += 1,
                         b'[' => depth += 1,
                         b']' => {
                             depth -= 1;
@@ -110,7 +112,7 @@ fn tokens(f: &str) -> Vec<Token<'_>> {
                     }
                     i += 1;
                 }
-                out.push(Token::Other(&f[start..i]));
+                out.push(Token::Other(&f[start..i.min(f.len())]));
             }
             c if is_word_char(c) => {
                 while let Some(c) = f[i..].chars().next() {

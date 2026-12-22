@@ -26,9 +26,6 @@ const LVL_ORDER: &[&str] = &[
     "rPr",
 ];
 
-const MC_NS: &str = "http://schemas.openxmlformats.org/markup-compatibility/2006";
-const W14_NS: &str = "http://schemas.microsoft.com/office/word/2010/wordml";
-
 fn num_format(name: &str, custom: Option<&str>) -> NumFormat {
     match name {
         "decimal" => NumFormat::Decimal,
@@ -40,6 +37,8 @@ fn num_format(name: &str, custom: Option<&str>) -> NumFormat {
         "ordinal" => NumFormat::Ordinal,
         "bullet" => NumFormat::Bullet,
         "none" => NumFormat::None,
+        // Digits; the names of the letters are swapped, see `NumFormat`.
+        "hindiNumbers" => NumFormat::Devanagari,
         "custom"
             if custom.is_some_and(|f| f.starts_with('\u{0967}') || f.starts_with('\u{0966}')) =>
         {
@@ -60,7 +59,7 @@ fn format_name(f: &NumFormat) -> &str {
         NumFormat::Ordinal => "ordinal",
         NumFormat::Bullet => "bullet",
         NumFormat::None => "none",
-        NumFormat::Devanagari => "decimal",
+        NumFormat::Devanagari => "hindiNumbers",
         NumFormat::Other(s) => s,
     }
 }
@@ -108,6 +107,21 @@ fn read_level(text: &str, w: &W, part: &str) -> Result<(usize, Level), Error> {
                 )
             }
             "lvlRestart" => l.restart = props::uint(val().as_deref()).map(|v| v.min(9) as u8),
+            "suff" => {
+                l.end = match val().as_deref() {
+                    Some("space") => LabelEnd::Space,
+                    Some("nothing") => LabelEnd::Nothing,
+                    _ => LabelEnd::Tab,
+                }
+            }
+            "lvlJc" => {
+                l.align = match val().as_deref() {
+                    Some("center") => Align::Center,
+                    Some("right" | "end") => Align::Right,
+                    _ => Align::Left,
+                }
+            }
+            "pStyle" => l.style = val(),
             "isLgl" => l.legal = props::toggle(val().as_deref()),
             "lvlText" => l.text = val().unwrap_or_default(),
             "pPr" => {
@@ -134,12 +148,15 @@ pub(crate) fn read(text: &str, w: &W, part: &str) -> Result<Numbering, Error> {
                 continue;
             };
             let mut levels: Vec<Option<Level>> = vec![None; 9];
+            let mut style_link = None;
             for l in xml::children(text, &k, part)? {
                 if l.is(w.p(), "lvl") {
                     let (i, level) = read_level(l.text(text), w, part)?;
                     if i < 9 && levels[i].is_none() {
                         levels[i] = Some(level);
                     }
+                } else if l.is(w.p(), "numStyleLink") {
+                    style_link = xml::attr(text, &l, "val");
                 }
             }
             while levels.last().is_some_and(Option::is_none) {
@@ -151,6 +168,7 @@ pub(crate) fn read(text: &str, w: &W, part: &str) -> Result<Numbering, Error> {
                 .collect();
             n.abstracts.entry(id).or_insert(AbstractNum {
                 levels,
+                style_link,
                 origin: Some(Arc::from(k.text(text))),
             });
         } else if k.is(w.p(), "num") {
@@ -173,6 +191,9 @@ pub(crate) fn read(text: &str, w: &W, part: &str) -> Result<Numbering, Error> {
                             && level < 9
                         {
                             num.start_overrides.insert(level as u8, v);
+                        } else if s.is(w.p(), "lvl") && level < 9 {
+                            let (_, own) = read_level(s.text(text), w, part)?;
+                            num.levels.insert(level as u8, own);
                         }
                     }
                 }
@@ -210,22 +231,12 @@ fn write_level(l: &Level, index: usize, w: &W, doc: &Doc) -> Result<String, Erro
                 .collect();
             base_text = Some(xml::splice(b, cut));
         }
-        let edit = if l.format == NumFormat::Devanagari {
-            Edit::Element(format!(
-                "<mc:AlternateContent xmlns:mc=\"{MC_NS}\" xmlns:w14=\"{W14_NS}\"><mc:Choice Requires=\"w14\">\
-<{f} {v}=\"custom\" {fmt}=\"१, २, ३, ...\"/></mc:Choice><mc:Fallback><{f} {v}=\"decimal\"/></mc:Fallback></mc:AlternateContent>",
-                f = w.q("numFmt"),
-                v = w.q("val"),
-                fmt = w.q("format"),
-            ))
-        } else {
-            Edit::Element(format!(
-                "<{} {}=\"{}\"/>",
-                w.q("numFmt"),
-                w.q("val"),
-                xml::escape_attr(format_name(&l.format))
-            ))
-        };
+        let edit = Edit::Element(format!(
+            "<{} {}=\"{}\"/>",
+            w.q("numFmt"),
+            w.q("val"),
+            xml::escape_attr(format_name(&l.format))
+        ));
         edits.push(("numFmt", edit));
     }
     if l.restart != was.restart {
@@ -247,8 +258,27 @@ fn write_level(l: &Level, index: usize, w: &W, doc: &Doc) -> Result<String, Erro
             },
         ));
     }
+    if l.style != was.style {
+        edits.push(("pStyle", l.style.clone().map_or(Edit::Remove, val)));
+    }
+    if l.end != was.end {
+        let name = match l.end {
+            LabelEnd::Tab => None,
+            LabelEnd::Space => Some("space"),
+            LabelEnd::Nothing => Some("nothing"),
+        };
+        edits.push(("suff", name.map_or(Edit::Remove, |n| val(n.into()))));
+    }
     if l.text != was.text {
         edits.push(("lvlText", val(l.text.clone())));
+    }
+    if l.align != was.align || base.is_none() {
+        let name = match l.align {
+            Align::Center => "center",
+            Align::Right => "right",
+            _ => "left",
+        };
+        edits.push(("lvlJc", val(name.into())));
     }
     if l.para != was.para {
         let p = props::write_ppr(&l.para, w, &[])?;
@@ -304,6 +334,12 @@ fn write_abstract(
             _ => levels.push_str(&write_level(l, i, w, doc)?),
         }
     }
+    // How Word's dialogs treat the list; the labels do not depend on it.
+    let grows = |l: &Level| l.text.matches('%').count() > 1 || l.style.is_some();
+    let kind = match a.levels.iter().any(grows) {
+        true => "multilevel",
+        false => "hybridMultilevel",
+    };
     match a.origin.as_deref() {
         Some(o) => {
             let root = xml::root(o, "abstractNum")?;
@@ -320,7 +356,7 @@ fn write_abstract(
             Ok(format!("{tag}{kept}{levels}</{}>", w.q("abstractNum")))
         }
         None => Ok(format!(
-            "<{n} {a}=\"{id}\"><{m} {v}=\"hybridMultilevel\"/>{levels}</{n}>",
+            "<{n} {a}=\"{id}\"><{m} {v}=\"{kind}\"/>{levels}</{n}>",
             n = w.q("abstractNum"),
             a = w.q("abstractNumId"),
             m = w.q("multiLevelType"),
@@ -329,7 +365,7 @@ fn write_abstract(
     }
 }
 
-fn write_num(id: u32, n: &Num, w: &W) -> Result<String, Error> {
+fn write_num(id: u32, n: &Num, base: Option<&Num>, w: &W, doc: &Doc) -> Result<String, Error> {
     let tag = match n.origin.as_deref() {
         Some(o) => {
             let root = xml::root(o, "num")?;
@@ -347,14 +383,24 @@ fn write_num(id: u32, n: &Num, w: &W) -> Result<String, Error> {
         w.q("val"),
         n.abstract_id
     );
-    for (level, start) in &n.start_overrides {
-        s.push_str(&format!(
-            "<{o} {i}=\"{level}\"><{so} {v}=\"{start}\"/></{o}>",
-            o = w.q("lvlOverride"),
-            i = w.q("ilvl"),
-            so = w.q("startOverride"),
-            v = w.q("val"),
-        ));
+    let mut changed: Vec<u8> = n.start_overrides.keys().copied().collect();
+    changed.extend(n.levels.keys());
+    changed.sort_unstable();
+    changed.dedup();
+    for i in changed {
+        let tag = w.q("lvlOverride");
+        s.push_str(&format!("<{tag} {}=\"{i}\">", w.q("ilvl")));
+        if let Some(start) = n.start_overrides.get(&i) {
+            let name = w.q("startOverride");
+            s.push_str(&format!("<{name} {}=\"{start}\"/>", w.q("val")));
+        }
+        if let Some(l) = n.levels.get(&i) {
+            match (&l.origin, base.and_then(|b| b.levels.get(&i)) == Some(l)) {
+                (Some(o), true) => s.push_str(o),
+                _ => s.push_str(&write_level(l, i.into(), w, doc)?),
+            }
+        }
+        s.push_str(&format!("</{tag}>"));
     }
     s.push_str(&format!("</{}>", w.q("num")));
     Ok(s)
@@ -400,7 +446,7 @@ pub(crate) fn patch(
             match now.nums.get(&id) {
                 None => edits.push((k.range(), String::new())),
                 Some(n) if Some(n) != base.nums.get(&id) => {
-                    edits.push((k.range(), write_num(id, n, w)?))
+                    edits.push((k.range(), write_num(id, n, base.nums.get(&id), w, doc)?))
                 }
                 Some(_) => {}
             }
@@ -415,7 +461,7 @@ pub(crate) fn patch(
     let mut new_nums = String::new();
     for (id, n) in &now.nums {
         if !base.nums.contains_key(id) {
-            new_nums.push_str(&write_num(*id, n, w)?);
+            new_nums.push_str(&write_num(*id, n, None, w, doc)?);
         }
     }
     let abs_at = kids

@@ -239,7 +239,12 @@ impl Selection {
 
     /// Ctrl+A: the data region around the active cell, then the whole sheet.
     pub fn select_all(&mut self, cells: &BTreeMap<CellRef, Cell>) {
-        let region = current_region(cells, self.active);
+        self.select_region(current_region(cells, self.active));
+    }
+
+    /// Selects a region of data, or the whole sheet if it is selected
+    /// already or only one cell.
+    pub(crate) fn select_region(&mut self, region: Rect) {
         let current = self.rect();
         let target = if region.is_cell() || current == region {
             Rect::whole_sheet()
@@ -302,80 +307,65 @@ pub fn has_content(c: &Cell) -> bool {
 /// cell of that run; otherwise to the next cell with data, or the sheet's
 /// edge when there is none.
 pub fn jump(cells: &BTreeMap<CellRef, Cell>, at: CellRef, dir: Dir) -> CellRef {
+    jump_by(cells, at, dir, |p| filled(cells, p), |_| Vec::new())
+}
+
+/// Like [`jump`], for a sheet where arrays fill cells too: `arrays` gives
+/// the parts of a rectangle they fill.
+pub(crate) fn jump_by(
+    cells: &BTreeMap<CellRef, Cell>,
+    at: CellRef,
+    dir: Dir,
+    filled: impl Fn(CellRef) -> bool,
+    arrays: impl Fn(Rect) -> Vec<Rect>,
+) -> CellRef {
     let edge = step(at, dir, u32::MAX);
     if edge == at {
         return at;
     }
-    // Positions along the line, ordered in the direction of travel.
-    let line = |p: CellRef| match dir {
-        Dir::Up | Dir::Down => p.row,
-        Dir::Left | Dir::Right => p.col,
-    };
-    let make = |v: u32| match dir {
-        Dir::Up | Dir::Down => CellRef {
-            row: v,
-            col: at.col,
-        },
-        Dir::Left | Dir::Right => CellRef {
-            row: at.row,
-            col: v,
-        },
-    };
-    let mut ahead: Vec<u32> = match dir {
-        Dir::Left | Dir::Right => cells
-            .range(
-                CellRef {
-                    row: at.row,
-                    col: 0,
-                }..=CellRef {
-                    row: at.row,
-                    col: MAX_COLS,
-                },
-            )
-            .filter(|(_, c)| has_content(c))
-            .map(|(p, _)| p.col)
-            .collect(),
-        Dir::Up | Dir::Down => cells
-            .iter()
-            .filter(|(p, c)| p.col == at.col && has_content(c))
-            .map(|(p, _)| p.row)
-            .collect(),
-    };
-    let here = line(at);
-    let forward = matches!(dir, Dir::Down | Dir::Right);
-    if forward {
-        ahead.retain(|&v| v > here);
-    } else {
-        ahead.retain(|&v| v < here);
-        ahead.reverse();
-    }
-    let next = if forward { here + 1 } else { here - 1 };
-    let in_run = filled(cells, at) && ahead.first() == Some(&next);
-    if in_run {
-        let mut last = next;
-        for &v in &ahead[1..] {
-            let follows = if forward {
-                v == last + 1
-            } else {
-                v + 1 == last
-            };
-            if !follows {
-                break;
-            }
-            last = v;
+    let mut next = step(at, dir, 1);
+    if filled(at) && filled(next) {
+        while next != edge && filled(step(next, dir, 1)) {
+            next = step(next, dir, 1);
         }
-        make(last)
-    } else {
-        ahead.first().map_or(edge, |&v| make(v))
+        return next;
     }
+    let ahead = Rect::spanning(next, edge);
+    let on_line = |(p, c): (&CellRef, &Cell)| (ahead.contains(*p) && has_content(c)).then_some(*p);
+    let mut own = cells.range(
+        ahead.top_left()..=CellRef {
+            row: ahead.bottom,
+            col: ahead.right,
+        },
+    );
+    let forward = matches!(dir, Dir::Down | Dir::Right);
+    let own = match forward {
+        true => own.find_map(on_line),
+        false => own.rev().find_map(on_line),
+    };
+    let nearest = arrays(ahead).into_iter().map(|a| match forward {
+        true => a.top_left(),
+        false => CellRef {
+            row: a.bottom,
+            col: a.right,
+        },
+    });
+    let all = own.into_iter().chain(nearest);
+    let found = if forward { all.min() } else { all.max() };
+    found.unwrap_or(edge)
 }
 
 /// The rectangle of data around `at` bounded by empty rows and columns.
 pub fn current_region(cells: &BTreeMap<CellRef, Cell>, at: CellRef) -> Rect {
-    let row_has = |row: u32, left: u32, right: u32| {
+    region_by(at, |row, left, right| {
         let line = CellRef { row, col: left }..=CellRef { row, col: right };
         cells.range(line).any(|(_, c)| has_content(c))
-    };
+    })
+}
+
+/// [`current_region`] with `row_has` telling whether a row has data between
+/// two columns.
+pub(crate) fn region_by(at: CellRef, row_has: impl Fn(u32, u32, u32) -> bool) -> Rect {
     let mut r = Rect::cell(at);
     // Each edge moves out while the line past it has data, corners
     // included. A wider rectangle may let the other edges move again.

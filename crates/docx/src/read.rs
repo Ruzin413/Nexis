@@ -18,18 +18,26 @@
 //!   object showing its result.
 //! - Footnote and endnote references are objects showing their number. The
 //!   notes and comments themselves are read in `stories.rs`.
-//! - Content controls, smart tags, custom XML, equations, text boxes,
-//!   floating pictures, charts and shapes are objects showing their text.
-//! - Body-level content controls, custom XML and anything else unknown are
-//!   opaque blocks; bookmark and comment anchors between blocks stay with
-//!   the block that follows them.
-//! - In headers and footers a body-level content control around paragraphs
-//!   and tables, which is how Word inserts page numbers, is read through:
-//!   its blocks are ordinary blocks and its tags are markup between them.
+//! - A content control that holds one piece of text is a
+//!   [`Control`](ed_model::doc::Control), also when it is around a whole
+//!   paragraph. A watermark of text is a
+//!   [`Watermark`](ed_model::doc::Watermark).
+//! - Other content controls, smart tags, custom XML, equations, groups of shapes
+//!   and drawings in the old format are objects showing their text. The text
+//!   of a simple shape is a story of its own.
+//! - Custom XML around blocks and anything else unknown are opaque blocks.
+//!   Bookmark and comment anchors between blocks are read into the paragraph
+//!   that follows them; before a table they stay markup.
+//! - A content control around paragraphs and tables, which is how Word
+//!   inserts page numbers and tables of contents, is read through: its
+//!   blocks are ordinary blocks and its tags are markup between them. A
+//!   locked or bound one that is more than a field is an opaque block.
 //! - Tables whose rows hold anything but cells, or that nest deeper than 32,
 //!   are opaque blocks.
 //! - Spelling-state markers (`w:proofErr`) and `w:lastRenderedPageBreak`
 //!   are caches Word rebuilds; an edited paragraph leaves them out.
+
+mod drawing;
 
 use std::collections::HashMap;
 use std::ops::Range;
@@ -38,9 +46,9 @@ use std::sync::Arc;
 use ed_model::doc::*;
 use ed_opc::{Package, Relationship, resolve_target};
 
-use crate::Error;
 use crate::props::{self, W};
 use crate::xml::{self, Node, Tree};
+use crate::{Error, control, watermark};
 
 const MAX_TABLE_DEPTH: usize = 32;
 
@@ -50,6 +58,8 @@ pub(crate) struct OrigBlock {
     pub range: Range<usize>,
     /// Markup between the previous block and this one.
     pub leading: Range<usize>,
+    /// Whether the markers in `leading` were read into the paragraph.
+    pub lifted: bool,
     /// The block as read.
     pub snapshot: Block,
     /// A paragraph's start tag, as an open tag.
@@ -72,12 +82,35 @@ pub(crate) struct Origins {
     pub blocks: HashMap<BlockId, OrigBlock>,
     /// Markup after the last block of a cell.
     pub cell_trailing: HashMap<CellId, Range<usize>>,
+    /// The same for the text of a shape.
+    pub box_trailing: HashMap<BoxId, Range<usize>>,
     /// The blocks of each container as read.
     pub containers: HashMap<Container, Vec<BlockId>>,
     /// Start and end tags of content controls that were read through, in
     /// the markup between blocks.
-    pub wrappers: Vec<Range<usize>>,
+    pub wrappers: Vec<Wrapper>,
 }
+
+/// The start tags and the end tags of a content control.
+pub(crate) type Wrapper = [Range<usize>; 2];
+
+/// Properties of a content control that Word would not let the user edit
+/// like other text, or that the text depends on.
+const BOUND: &[&str] = &[
+    "lock",
+    "dataBinding",
+    "showingPlcHdr",
+    "checkbox",
+    "comboBox",
+    "dropDownList",
+    "date",
+    "picture",
+    "equation",
+    "citation",
+    "group",
+    "repeatingSection",
+    "repeatingSectionItem",
+];
 
 /// An open complex field whose code is being collected.
 struct Code {
@@ -125,6 +158,8 @@ pub(crate) struct Reader<'a> {
     footnotes: u32,
     endnotes: u32,
     depth: usize,
+    /// In the text of a shape.
+    boxed: bool,
 }
 
 /// Body elements that mark places rather than hold content.
@@ -203,6 +238,7 @@ impl<'a> Reader<'a> {
             footnotes: 0,
             endnotes: 0,
             depth: 0,
+            boxed: false,
         }
     }
 
@@ -217,33 +253,47 @@ impl<'a> Reader<'a> {
     ) -> Result<Range<usize>, Error> {
         let mut lead = start;
         let mut ids = Vec::new();
-        let flat = match parent {
-            Container::Header(_) => self.read_through(nodes, 0)?,
-            _ => None,
-        };
+        let flat = self.read_through(nodes, 0)?;
+        let mut tags = Vec::new();
         let nodes = match &flat {
             Some((nodes, wrappers)) => {
                 self.origins.wrappers.extend(wrappers.iter().cloned());
+                tags = wrappers.concat();
                 nodes
             }
             None => nodes,
         };
+        let mut marks: Vec<&Node> = Vec::new();
         for n in nodes {
             if n.prefix == self.w.p() && MARKUP.contains(&n.local.as_str()) {
+                marks.push(n);
                 continue;
             }
+            let marks = std::mem::take(&mut marks);
             let id = if n.is(self.w.p(), "p") {
-                self.paragraph(parent, n, lead)?
+                let tagged = |t: &Range<usize>| lead <= t.start && t.end <= n.start;
+                let lift = !marks.is_empty() && !tags.iter().any(tagged);
+                self.paragraph(parent, n, lead, if lift { &marks } else { &[] })?
             } else if n.is(self.w.p(), "tbl") {
                 self.table(parent, n, lead)?
             } else {
-                let text = self.display_text_of(n)?;
-                let block = Block::Opaque(Opaque {
-                    kind: kind_of(&n.local).to_string(),
-                    text,
-                    raw: Arc::from(n.text(self.xml)),
-                });
-                self.add(parent, n, lead, block, String::new(), Vec::new())?
+                let field = match n.is(self.w.p(), "sdt") {
+                    true => self.block_control(n)?,
+                    false => None,
+                };
+                let (block, start_tag) = match field {
+                    Some((p, start_tag)) => (Block::Paragraph(p), start_tag),
+                    None => {
+                        let text = self.display_text_of(n)?;
+                        let opaque = Block::Opaque(Opaque {
+                            kind: kind_of(&n.local).to_string(),
+                            text,
+                            raw: Arc::from(n.text(self.xml)),
+                        });
+                        (opaque, String::new())
+                    }
+                };
+                self.add(parent, n, lead, block, start_tag, Vec::new())?
             };
             ids.push(id);
             lead = n.end;
@@ -259,7 +309,7 @@ impl<'a> Reader<'a> {
         &self,
         nodes: &[Node],
         depth: usize,
-    ) -> Result<Option<(Vec<Node>, Vec<Range<usize>>)>, Error> {
+    ) -> Result<Option<(Vec<Node>, Vec<Wrapper>)>, Error> {
         let w = self.w.p();
         if depth >= MAX_TABLE_DEPTH || !nodes.iter().any(|n| n.is(w, "sdt")) {
             return Ok(None);
@@ -278,14 +328,11 @@ impl<'a> Reader<'a> {
     }
 
     /// The blocks in a content control and the ranges of its tags, if it
-    /// holds nothing but blocks the model knows. A control bound to other
-    /// data or showing a placeholder stays whole: Word would undo an edit.
+    /// holds nothing but blocks the model knows. A control that is locked,
+    /// bound to other data or showing a placeholder is a field or stays
+    /// whole.
     #[allow(clippy::type_complexity)]
-    fn control(
-        &self,
-        n: &Node,
-        depth: usize,
-    ) -> Result<Option<(Vec<Node>, Vec<Range<usize>>)>, Error> {
+    fn control(&self, n: &Node, depth: usize) -> Result<Option<(Vec<Node>, Vec<Wrapper>)>, Error> {
         let w = self.w.p();
         if !n.is(w, "sdt") {
             return Ok(None);
@@ -293,10 +340,7 @@ impl<'a> Reader<'a> {
         let kids = xml::children(self.xml, n, self.part)?;
         if let Some(pr) = kids.iter().find(|k| k.is(w, "sdtPr")) {
             let held = xml::children(self.xml, pr, self.part)?;
-            if held
-                .iter()
-                .any(|k| k.local == "dataBinding" || k.local == "showingPlcHdr")
-            {
+            if held.iter().any(|k| BOUND.contains(&k.local.as_str())) {
                 return Ok(None);
             }
         }
@@ -304,7 +348,7 @@ impl<'a> Reader<'a> {
             return Ok(None);
         };
         let mut blocks = xml::children(self.xml, content, self.part)?;
-        let mut tags = vec![n.start..content.tag_end, content.inner_end..n.end];
+        let mut tags = vec![[n.start..content.tag_end, content.inner_end..n.end]];
         if let Some((inner, more)) = self.read_through(&blocks, depth + 1)? {
             blocks = inner;
             tags.extend(more);
@@ -333,12 +377,79 @@ impl<'a> Reader<'a> {
             OrigBlock {
                 range: n.range(),
                 leading: lead..n.start,
+                lifted: false,
                 snapshot,
                 start_tag,
                 extra,
             },
         );
         Ok(id)
+    }
+
+    /// A content control around one paragraph that holds only text: the
+    /// paragraph with the control in it, and the paragraph's start tag.
+    fn block_control(&self, n: &Node) -> Result<Option<(Paragraph, String)>, Error> {
+        let (xml, w) = (self.xml, self.w.p());
+        let kids = xml::children(xml, n, self.part)?;
+        let Some(content) = kids.iter().find(|k| k.is(w, "sdtContent")) else {
+            return Ok(None);
+        };
+        let blocks = xml::children(xml, content, self.part)?;
+        let [p] = &blocks[..] else { return Ok(None) };
+        if !p.is(w, "p") {
+            return Ok(None);
+        }
+        let tree = Tree::parse(xml, p.range(), self.part)?;
+        let mut format = ParaFormat::default();
+        let mut inner = String::new();
+        for k in tree.children(tree.top[0]) {
+            if !k.is(w, "pPr") {
+                inner.push_str(k.text(xml));
+            }
+        }
+        if let Some(at) = tree.child(tree.top[0], w, "pPr") {
+            let extra;
+            (format, extra) = self.ppr(&tree, at)?;
+            if !extra.is_empty() {
+                return Ok(None);
+            }
+        }
+        // The same control inside the paragraph.
+        let raw = xml::splice(
+            n.text(xml),
+            vec![(
+                content.tag_end - n.start..content.inner_end - n.start,
+                inner,
+            )],
+        );
+        let tree = Tree::parse(&raw, 0..raw.len(), self.part)?;
+        let Some((control, look)) = self.field(&raw, &tree, tree.top[0])? else {
+            return Ok(None);
+        };
+        let mut text = RichText::default();
+        text.push_object(control, look);
+        let p = Paragraph { text, format };
+        Ok(Some((p, xml::open_tag(blocks[0].tag(xml)))))
+    }
+
+    /// The content control `i` of a tree over `xml` with its format, if it
+    /// holds only text.
+    fn field(
+        &self,
+        xml: &str,
+        tree: &Tree,
+        i: usize,
+    ) -> Result<Option<(Inline, CharFormat)>, Error> {
+        let found = control::read(xml, tree, i, &self.w, self.part)?;
+        let Some((mut control, runs)) = found else {
+            return Ok(None);
+        };
+        let format = match runs.first() {
+            Some(r) => self.run_format_in(xml, tree, *r)?,
+            None => CharFormat::default(),
+        };
+        control.origin = Some(Arc::from(tree.nodes[i].text(xml)));
+        Ok(Some((Inline::Control(control), format)))
     }
 
     fn model_error(&self, e: DocError) -> Error {
@@ -382,7 +493,14 @@ impl<'a> Reader<'a> {
     // -----------------------------------------------------------------------
     // Paragraphs
 
-    fn paragraph(&mut self, parent: Container, n: &Node, lead: usize) -> Result<BlockId, Error> {
+    /// `marks` are markers in front of the paragraph that go into it.
+    fn paragraph(
+        &mut self,
+        parent: Container,
+        n: &Node,
+        lead: usize,
+        marks: &[&Node],
+    ) -> Result<BlockId, Error> {
         let xml = self.xml;
         let tree = Tree::parse(xml, n.range(), self.part)?;
         let p = tree.top[0];
@@ -395,6 +513,10 @@ impl<'a> Reader<'a> {
             kids.retain(|c| !tree.nodes[*c].is(self.w.p(), "pPr"));
         }
         format.comment = self.comment.take();
+        for m in marks {
+            let tree = Tree::parse(xml, m.range(), self.part)?;
+            self.inlines(&tree, &tree.top, &Around::default(), &mut pieces)?;
+        }
         self.inlines(&tree, &kids, &Around::default(), &mut pieces)?;
         // A field code that goes on in the next paragraph.
         if let Some(code) = &mut self.code
@@ -407,7 +529,11 @@ impl<'a> Reader<'a> {
         let text = assemble(pieces);
         let block = Block::Paragraph(Paragraph { text, format });
         let start_tag = xml::open_tag(n.tag(xml));
-        self.add(parent, n, lead, block, start_tag, extra)
+        let id = self.add(parent, n, lead, block, start_tag, extra)?;
+        if let Some(o) = self.origins.blocks.get_mut(&id) {
+            o.lifted = !marks.is_empty();
+        }
+        Ok(id)
     }
 
     /// Paragraph properties, and the children the model leaves to the file.
@@ -593,6 +719,17 @@ impl<'a> Reader<'a> {
                 None => pieces.push(object("hyperlink", self.display_text(tree, i))),
             },
             "proofErr" => {}
+            "sdt" => {
+                if let Some(mut mark) = watermark::in_control(xml, tree, i, &self.w) {
+                    mark.origin = Some(Arc::from(raw));
+                    pieces.push(Piece::Bare(Inline::Watermark(mark), around.clone()));
+                } else if let Some((control, mut format)) = self.field(xml, tree, i)? {
+                    around.apply(&mut format);
+                    pieces.push(Piece::Object(control, format));
+                } else {
+                    pieces.push(object("content control", self.display_text(tree, i)));
+                }
+            }
             "fldSimple"
                 if let Some(field) = xml::attr(xml, n, "instr").and_then(|s| page_field(&s))
                     && !n.children.is_empty()
@@ -689,7 +826,7 @@ impl<'a> Reader<'a> {
             match local {
                 "rPr" | "lastRenderedPageBreak" => {}
                 "t" | "delText" if local == "t" || around.deleted.is_some() => {
-                    let s = self.t_text(child)?;
+                    let s = t_text(xml, child, self.part)?;
                     if s.chars().all(|c| allowed_char(c) && c != OBJECT) {
                         text.push_str(&s);
                     } else {
@@ -706,7 +843,9 @@ impl<'a> Reader<'a> {
                     let clear = xml::get(&attrs, "clear").is_some_and(|c| c != "none");
                     match xml::get(&attrs, "type") {
                         Some("page") if !clear => text.push(PAGE_BREAK),
-                        None | Some("textWrapping") if !clear => text.push(LINE_BREAK),
+                        Some("column") if !clear => text.push(COLUMN_BREAK),
+                        None | Some("textWrapping") if clear => text.push(WRAP_BREAK),
+                        None | Some("textWrapping") => text.push(LINE_BREAK),
                         _ => {
                             flush(&mut text, pieces);
                             pieces.push(as_object("break", String::new()));
@@ -715,12 +854,15 @@ impl<'a> Reader<'a> {
                 }
                 "drawing" => {
                     flush(&mut text, pieces);
-                    match self.image(tree, c, &whole(child))? {
-                        Some(image) => {
-                            pieces.push(Piece::Object(Inline::Image(image), format.clone()));
-                        }
+                    match self.drawing(tree, c, &whole(child))? {
+                        Some(o) => pieces.push(Piece::Object(o, format.clone())),
                         None => pieces.push(as_object("drawing", String::new())),
                     }
+                }
+                "pict" if let Some(mut mark) = watermark::read(xml, tree, c) => {
+                    flush(&mut text, pieces);
+                    mark.origin = Some(Arc::from(whole(child).as_str()));
+                    pieces.push(Piece::Object(Inline::Watermark(mark), format.clone()));
                 }
                 "footnoteReference" | "endnoteReference" => {
                     flush(&mut text, pieces);
@@ -739,7 +881,7 @@ impl<'a> Reader<'a> {
                         let mut mark = String::new();
                         for t in tree.children(i).filter(|t| t.is(w.p(), "t")) {
                             if t.start > child.start {
-                                mark.push_str(&self.t_text(t)?);
+                                mark.push_str(&t_text(xml, t, self.part)?);
                             }
                         }
                         let anchor = id_of(xml, child).map(|id| Anchor::Note(NoteId { kind, id }));
@@ -783,6 +925,12 @@ impl<'a> Reader<'a> {
                 }
                 _ => {
                     flush(&mut text, pieces);
+                    if child.local == "AlternateContent"
+                        && let Some(o) = self.drawing(tree, c, &whole(child))?
+                    {
+                        pieces.push(Piece::Object(o, format.clone()));
+                        continue;
+                    }
                     let kind = if local.is_empty() {
                         &child.local
                     } else {
@@ -796,22 +944,14 @@ impl<'a> Reader<'a> {
         Ok(())
     }
 
-    /// The text of a `w:t`. Without `xml:space="preserve"` surrounding white
-    /// space is dropped; line breaks inside read as spaces, as in Word.
-    fn t_text(&self, n: &Node) -> Result<String, Error> {
-        let s = xml::text_in(self.xml, n.inner(), self.part)?;
-        let preserve = xml::attr(self.xml, n, "space").as_deref() == Some("preserve");
-        let s = if preserve {
-            s.as_str()
-        } else {
-            s.trim_matches([' ', '\t', '\n', '\r'])
-        };
-        Ok(s.replace("\r\n", " ").replace(['\r', '\n'], " "))
-    }
-
     /// The formatting of a run, without what is around it.
     fn run_format(&self, tree: &Tree, i: usize) -> Result<CharFormat, Error> {
-        let (xml, w) = (self.xml, &self.w);
+        self.run_format_in(self.xml, tree, i)
+    }
+
+    /// The same for a tree over markup of its own.
+    fn run_format_in(&self, xml: &str, tree: &Tree, i: usize) -> Result<CharFormat, Error> {
+        let w = &self.w;
         let rpr = tree.child(i, w.p(), "rPr").map(|r| tree.nodes[r].text(xml));
         let start_tag = xml::open_tag(tree.nodes[i].tag(xml));
         let run = |rpr: &str| -> Arc<str> {
@@ -883,7 +1023,7 @@ impl<'a> Reader<'a> {
                     }
                     (At::Code, _, Some("separate")) => At::Result,
                     (At::Result, "t" | "delText", _) => {
-                        shown.push_str(&self.t_text(c)?);
+                        shown.push_str(&t_text(self.xml, c, self.part)?);
                         At::Result
                     }
                     (At::Code | At::Result, _, Some("end")) => At::End,
@@ -979,77 +1119,124 @@ impl<'a> Reader<'a> {
         Ok(())
     }
 
-    /// An inline picture from a `w:drawing`, or `None` for anything else.
-    fn image(&mut self, tree: &Tree, drawing: usize, raw: &str) -> Result<Option<Image>, Error> {
-        let xml = self.xml;
-        let Some(inline) = tree.children(drawing).position(|c| c.local == "inline") else {
-            return Ok(None);
-        };
-        let inline = tree.nodes[drawing].children[inline];
-        let Some(data) = tree.find(inline, "graphicData") else {
-            return Ok(None);
-        };
-        let uri = xml::attr(xml, &tree.nodes[data], "uri").unwrap_or_default();
-        if !uri.ends_with("/picture") {
-            return Ok(None);
-        }
-        let Some(blip) = tree.find(data, "blip") else {
-            return Ok(None);
-        };
-        let attrs = xml::tag_attrs(tree.nodes[blip].tag(xml), self.part)?;
-        if xml::get(&attrs, "link").is_some() {
-            return Ok(None);
-        }
-        let Some(embed) = xml::get(&attrs, "embed") else {
-            return Ok(None);
-        };
-        let Some(rel) = self.rels.iter().find(|r| r.id == embed && !r.external) else {
-            return Ok(None);
-        };
-        let Ok(name) = resolve_target(Some(self.part), &rel.target) else {
-            return Ok(None);
-        };
-        let Some(bytes) = self.package.part(&name) else {
-            return Ok(None);
-        };
-        let key = media_key(&name);
-        if !self.doc.media.contains_key(&key) {
-            let content_type = self
-                .package
-                .content_type(&name)
-                .unwrap_or("application/octet-stream")
-                .to_string();
-            self.doc.media.insert(
-                key.clone(),
-                Media {
-                    content_type,
-                    bytes: Arc::from(bytes),
-                },
-            );
-        }
-        let extent = tree.find(inline, "extent");
-        let size = |a: &str| {
-            extent
-                .and_then(|e| xml::attr(xml, &tree.nodes[e], a))
-                .and_then(|v| v.parse::<Emu>().ok())
-                .unwrap_or(0)
-                .clamp(0, 27_273_042_316_900)
-        };
-        let description = tree
-            .find(inline, "docPr")
-            .and_then(|d| xml::attr(xml, &tree.nodes[d], "descr"))
-            .unwrap_or_default();
-        Ok(Some(Image {
-            media: key,
-            width: size("cx"),
-            height: size("cy"),
-            description,
-            origin: Some(Arc::from(raw)),
-        }))
-    }
-
     // -----------------------------------------------------------------------
     // Tables
+
+    /// Takes the tracked changes `names` out of the properties `props` in
+    /// the origin of a table, row or cell. Returns what is left and the
+    /// changes.
+    fn cut_changes(
+        &self,
+        origin: &str,
+        props: &str,
+        names: &[&str],
+    ) -> Result<(String, Vec<Cut>), Error> {
+        // Most tables have no changes.
+        if !names.iter().any(|n| origin.contains(n)) {
+            return Ok((origin.to_string(), Vec::new()));
+        }
+        let root = xml::root(origin, self.part)?;
+        let kids = xml::children(origin, &root, self.part)?;
+        let Some(pr) = kids.iter().find(|k| k.is(self.w.p(), props)) else {
+            return Ok((origin.to_string(), Vec::new()));
+        };
+        let mut kids = xml::children(origin, pr, self.part)?;
+        kids.retain(|k| k.prefix == self.w.p() && names.contains(&k.local.as_str()));
+        let mut cuts = Vec::new();
+        for k in &kids {
+            let old = xml::children(origin, k, self.part)?;
+            let old = old.iter().find(|o| o.is(self.w.p(), props));
+            cuts.push(Cut {
+                name: k.local.clone(),
+                revision: self.revision(k.tag(origin), false)?,
+                before: xml::splice(
+                    origin,
+                    vec![(pr.range(), old.map_or("", |o| o.text(origin)).to_string())],
+                ),
+            });
+        }
+        let out = kids.iter().map(|k| (k.range(), String::new())).collect();
+        Ok((xml::splice(origin, out), cuts))
+    }
+
+    /// The tracked changes of a table's own properties.
+    fn table_change(&self, origin: String) -> Result<(String, Option<TableChange>), Error> {
+        let (now, mut cuts) = self.cut_changes(&origin, "tblPr", &["tblPrChange"])?;
+        let Some(cut) = cuts.pop() else {
+            return Ok((origin, None));
+        };
+        let (now, grids) = self.cut_changes(&now, "tblGrid", &["tblGridChange"])?;
+        let mut before = cut.before;
+        let mut grid = None;
+        if !grids.is_empty() {
+            let (_, mut old) = self.cut_changes(&before, "tblGrid", &["tblGridChange"])?;
+            before = old.pop().map_or(before, |c| c.before);
+            grid = Some(read_grid(&before, &self.w, self.part)?);
+        }
+        let change = TableChange {
+            level: TableLevel::Table,
+            revision: cut.revision,
+            origin: Some(Arc::from(before.as_str())),
+            grid,
+            cell: None,
+        };
+        Ok((now, Some(change)))
+    }
+
+    /// The tracked changes of a row, for its first cell; those of the
+    /// whole row are for its other cells too.
+    fn row_track(&self, origin: String) -> Result<(String, CellTrack), Error> {
+        let names = ["ins", "del", "trPrChange"];
+        let (now, cuts) = self.cut_changes(&origin, "trPr", &names)?;
+        let mut track = CellTrack::default();
+        for c in cuts {
+            match c.name.as_str() {
+                "ins" => track.row_inserted = Some(Arc::new(c.revision)),
+                "del" => track.row_deleted = Some(Arc::new(c.revision)),
+                _ => track.changes.push(TableChange {
+                    level: TableLevel::Row,
+                    revision: c.revision,
+                    origin: Some(Arc::from(self.settled(c.before, "trPr", &names)?)),
+                    grid: None,
+                    cell: None,
+                }),
+            }
+        }
+        Ok((now, track))
+    }
+
+    /// Adds the tracked changes of a cell to `track`.
+    fn cell_track(&self, origin: String, track: &mut CellTrack) -> Result<String, Error> {
+        let names = ["cellIns", "cellDel", "tcPrChange"];
+        let (now, cuts) = self.cut_changes(&origin, "tcPr", &names)?;
+        for c in cuts {
+            match c.name.as_str() {
+                "cellIns" => track.inserted = Some(Arc::new(c.revision)),
+                "cellDel" => track.deleted = Some(Arc::new(c.revision)),
+                _ => {
+                    let before = self.settled(c.before, "tcPr", &names)?;
+                    let root = xml::root(&before, self.part)?;
+                    let kids = xml::children(&before, &root, self.part)?;
+                    let old = kids.iter().find(|k| k.is(self.w.p(), "tcPr"));
+                    let old = old.map(|p| read_tcpr(p.text(&before), &self.w, self.part));
+                    let (span, merge, width) = old.transpose()?.unwrap_or((1, None, None));
+                    track.changes.push(TableChange {
+                        level: TableLevel::Cell,
+                        revision: c.revision,
+                        origin: Some(Arc::from(before.as_str())),
+                        grid: None,
+                        cell: Some((span.clamp(1, 63), merge, width)),
+                    });
+                }
+            }
+        }
+        Ok(now)
+    }
+
+    /// An origin without the changes `names`.
+    fn settled(&self, origin: String, props: &str, names: &[&str]) -> Result<String, Error> {
+        Ok(self.cut_changes(&origin, props, names)?.0)
+    }
 
     fn table(&mut self, parent: Container, n: &Node, lead: usize) -> Result<BlockId, Error> {
         let xml = self.xml;
@@ -1093,6 +1280,7 @@ impl<'a> Reader<'a> {
             xml::open_tag(n.tag(xml)),
             &xml[n.tag_end.max(n.start)..first_row.max(n.tag_end)]
         );
+        let (origin, mut table_change) = self.table_change(origin)?;
         let grid = read_grid(&origin, &w, self.part)?;
         let mut table = Table {
             grid,
@@ -1112,6 +1300,11 @@ impl<'a> Reader<'a> {
                 &xml[tr.tag_end.min(first_cell)..first_cell],
                 w.q("tr")
             );
+            let has_cells = cells.iter().any(|c| c.is(w.p(), "tc"));
+            let (row_origin, mut row_track) = match has_cells {
+                true => self.row_track(row_origin)?,
+                false => (row_origin, CellTrack::default()),
+            };
             let mut row = Row {
                 cells: Vec::new(),
                 origin: Some(Arc::from(row_origin.as_str())),
@@ -1133,9 +1326,15 @@ impl<'a> Reader<'a> {
                 if span == 0 || span > 63 {
                     return as_opaque(self);
                 }
+                // Table and row changes are kept on the first cell.
+                let mut track = row_track.clone();
+                row_track.changes.clear();
+                track.changes.splice(0..0, table_change.take());
+                let cell_origin = self.cell_track(cell_origin, &mut track)?;
                 let id = self.doc.new_cell_id();
                 row.cells.push(Cell {
                     id,
+                    tracked: (!track.is_empty()).then(|| Arc::new(track)),
                     blocks: Vec::new(),
                     span,
                     v_merge,
@@ -1170,6 +1369,14 @@ impl<'a> Reader<'a> {
             .snapshot = filled;
         Ok(id)
     }
+}
+
+/// A tracked change taken out of the properties of a table, row or cell.
+struct Cut {
+    name: String,
+    revision: Revision,
+    /// The whole origin with the properties from before the change.
+    before: String,
 }
 
 /// The page field a field code stands for.
@@ -1243,6 +1450,19 @@ pub(crate) fn read_tcpr(
     Ok((span, merge, width))
 }
 
+/// The text of a `w:t`. Without `xml:space="preserve"` surrounding white
+/// space is dropped; line breaks inside read as spaces, as in Word.
+pub(crate) fn t_text(xml: &str, n: &Node, part: &str) -> Result<String, Error> {
+    let s = xml::text_in(xml, n.inner(), part)?;
+    let preserve = xml::attr(xml, n, "space").as_deref() == Some("preserve");
+    let s = if preserve {
+        s.as_str()
+    } else {
+        s.trim_matches([' ', '\t', '\n', '\r'])
+    };
+    Ok(s.replace("\r\n", " ").replace(['\r', '\n'], " "))
+}
+
 /// The number in the `id` attribute of an element.
 pub(crate) fn id_of(xml: &str, n: &Node) -> Option<u32> {
     xml::attr(xml, n, "id")?.trim().parse().ok()
@@ -1281,7 +1501,10 @@ fn assemble(pieces: Vec<Piece>) -> RichText {
 
 /// The page setup in a `w:sectPr`.
 pub(crate) fn read_page(sect: &str, w: &W, part: &str) -> Result<PageSetup, Error> {
-    let mut page = PageSetup::a4();
+    let mut page = PageSetup {
+        columns: Columns::default(),
+        ..PageSetup::a4()
+    };
     let root = xml::root(sect, part)?;
     for k in xml::children(sect, &root, part)? {
         if k.prefix != w.p() {
@@ -1304,9 +1527,156 @@ pub(crate) fn read_page(sect: &str, w: &W, part: &str) -> Result<PageSetup, Erro
                 page.footer = get("footer").unwrap_or(page.footer);
                 page.gutter = get("gutter").unwrap_or(page.gutter);
             }
+            "pgBorders" => page.borders = borders(sect, &k, w, part)?,
             "titlePg" => page.first_page = props::toggle(xml::get(&attrs, "val")),
+            "type" => page.start = section_start(xml::get(&attrs, "val")),
+            // Word counts the first number from 0 here.
+            "lnNumType" => {
+                let n = LineNumbers {
+                    start: props::uint(xml::get(&attrs, "start"))
+                        .unwrap_or(0)
+                        .saturating_add(1),
+                    every: props::uint(xml::get(&attrs, "countBy")).unwrap_or(1),
+                    distance: get("distance"),
+                    restart: match xml::get(&attrs, "restart") {
+                        Some("newSection") => LineRestart::Section,
+                        Some("continuous") => LineRestart::Never,
+                        _ => LineRestart::Page,
+                    },
+                };
+                page.line_numbers = Some(n).filter(LineNumbers::is_valid);
+            }
+            "pgNumType" => page.first_number = props::uint(xml::get(&attrs, "start")),
+            "cols" => {
+                let mut own = Vec::new();
+                if xml::get(&attrs, "equalWidth").is_some_and(|v| !props::toggle(Some(v))) {
+                    for c in xml::children(sect, &k, part)? {
+                        let of = |a| props::int(xml::attr(sect, &c, a).as_deref()).unwrap_or(0);
+                        own.push(Column {
+                            width: of("w"),
+                            gap: of("space"),
+                        });
+                    }
+                }
+                let count = props::uint(xml::get(&attrs, "num")).unwrap_or(1);
+                let count = u8::try_from(count).unwrap_or(u8::MAX);
+                let gap = get("space").unwrap_or(720);
+                let mut columns = Columns::custom(&own).unwrap_or(Columns::equal(count, gap));
+                columns.gap = gap;
+                columns.separator = xml::get(&attrs, "sep").is_some_and(|v| props::toggle(Some(v)));
+                if columns.is_valid() {
+                    page.columns = columns;
+                }
+            }
             _ => {}
         }
     }
+    if !page.is_valid() {
+        // Sizes no page can have: show A4, and leave the file as it is.
+        page = PageSetup {
+            first_page: page.first_page,
+            start: page.start,
+            ..PageSetup::a4()
+        };
+    }
     Ok(page)
+}
+
+/// Lines of page borders; the first name of each is the one written.
+const BORDER_LINES: &[(&str, BorderLine)] = &[
+    ("single", BorderLine::Single),
+    ("thick", BorderLine::Thick),
+    ("double", BorderLine::Double),
+    ("triple", BorderLine::Triple),
+    ("dotted", BorderLine::Dotted),
+    ("dashed", BorderLine::Dashed),
+    ("dashSmallGap", BorderLine::Dashed),
+    ("dotDash", BorderLine::DotDash),
+    ("dotDotDash", BorderLine::DotDotDash),
+    ("wave", BorderLine::Wave),
+    ("doubleWave", BorderLine::DoubleWave),
+    ("thinThickSmallGap", BorderLine::ThinThick),
+    ("thinThickMediumGap", BorderLine::ThinThick),
+    ("thinThickLargeGap", BorderLine::ThinThick),
+    ("thickThinSmallGap", BorderLine::ThickThin),
+    ("thickThinMediumGap", BorderLine::ThickThin),
+    ("thickThinLargeGap", BorderLine::ThickThin),
+];
+
+const BORDER_PAGES: &[(&str, BorderPages)] = &[
+    ("allPages", BorderPages::All),
+    ("firstPage", BorderPages::First),
+    ("notFirstPage", BorderPages::AllButFirst),
+];
+
+pub(crate) const BORDER_SIDES: [&str; 4] = ["top", "left", "bottom", "right"];
+
+pub(crate) fn border_line_name(line: BorderLine) -> &'static str {
+    let found = BORDER_LINES.iter().find(|(_, l)| *l == line);
+    found.map_or("single", |(n, _)| n)
+}
+
+pub(crate) fn border_pages_name(pages: BorderPages) -> &'static str {
+    let found = BORDER_PAGES.iter().find(|(_, p)| *p == pages);
+    found.map_or("allPages", |(n, _)| n)
+}
+
+fn borders(xml: &str, n: &Node, w: &W, part: &str) -> Result<PageBorders, Error> {
+    let display = xml::attr(xml, n, "display");
+    let pages = BORDER_PAGES
+        .iter()
+        .find(|(name, _)| Some(*name) == display.as_deref());
+    let mut out = PageBorders {
+        from_edge: xml::attr(xml, n, "offsetFrom").as_deref() == Some("page"),
+        pages: pages.map_or(BorderPages::All, |(_, p)| *p),
+        ..PageBorders::default()
+    };
+    for k in xml::children(xml, n, part)? {
+        let side = match k.local.as_str() {
+            _ if k.prefix != w.p() => continue,
+            "top" => &mut out.top,
+            "left" => &mut out.left,
+            "bottom" => &mut out.bottom,
+            "right" => &mut out.right,
+            _ => continue,
+        };
+        let attrs = xml::tag_attrs(k.tag(xml), part)?;
+        let line = match xml::get(&attrs, "val") {
+            None | Some("nil" | "none") => continue,
+            Some(name) => BORDER_LINES.iter().find(|(l, _)| *l == name),
+        };
+        let number = |a: &str| props::uint(xml::get(&attrs, a)).unwrap_or(0);
+        *side = Some(PageBorder {
+            line: line.map_or(BorderLine::Other, |(_, l)| *l),
+            width: number("sz").clamp(2, 96) as u8,
+            space: number("space").min(31) as u8,
+            color: xml::get(&attrs, "color").and_then(hex_color),
+            shadow: xml::get(&attrs, "shadow").is_some_and(|v| props::toggle(Some(v))),
+        });
+    }
+    Ok(out)
+}
+
+/// A colour such as `FF0000`; `None` for `auto`.
+pub(crate) fn hex_color(s: &str) -> Option<u32> {
+    let good = s.len() == 6 && s.bytes().all(|b| b.is_ascii_hexdigit());
+    good.then(|| u32::from_str_radix(s, 16).ok())?
+}
+
+const SECTION_STARTS: &[(&str, SectionStart)] = &[
+    ("nextPage", SectionStart::NextPage),
+    ("continuous", SectionStart::Continuous),
+    ("evenPage", SectionStart::EvenPage),
+    ("oddPage", SectionStart::OddPage),
+    ("nextColumn", SectionStart::NextColumn),
+];
+
+fn section_start(name: Option<&str>) -> SectionStart {
+    let found = SECTION_STARTS.iter().find(|(n, _)| Some(*n) == name);
+    found.map_or(SectionStart::NextPage, |(_, s)| *s)
+}
+
+pub(crate) fn section_start_name(start: SectionStart) -> &'static str {
+    let found = SECTION_STARTS.iter().find(|(_, s)| *s == start);
+    found.map_or("nextPage", |(n, _)| n)
 }
