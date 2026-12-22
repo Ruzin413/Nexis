@@ -27,6 +27,7 @@ fn note(text: &str) -> Comment {
     Comment {
         author: "Author".into(),
         text: text.into(),
+        ..Comment::default()
     }
 }
 
@@ -375,6 +376,8 @@ fn chart(name: &str, kind: &str) -> SheetDrawing {
             refs: vec!["'My Data'!$B$2:$B$9".into()],
         }),
         source: None,
+        description: String::new(),
+        hidden: false,
     }
 }
 
@@ -463,6 +466,7 @@ pub(super) fn everything() -> Workbook {
             Comment {
                 author: "Asha".into(),
                 text: "One\n<two> नोट".into(),
+                ..Comment::default()
             },
         ),
         (
@@ -470,6 +474,7 @@ pub(super) fn everything() -> Workbook {
             Comment {
                 author: "Bikram".into(),
                 text: "last ".into(),
+                ..Comment::default()
             },
         ),
     ]

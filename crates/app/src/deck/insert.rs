@@ -163,6 +163,36 @@ impl SlidesView {
                 );
             }
             InsertCommand::Action => self.ask_action(w, cx),
+            InsertCommand::Fancy(i) => self.fancy(i, w, cx),
+            InsertCommand::Bend(form) => {
+                let r = self.editor.set_warp(form);
+                self.report(r, w, cx);
+            }
+            InsertCommand::LetterLine(rgb) => {
+                let r = self.letter_line(rgb);
+                self.report(r, w, cx);
+            }
+            InsertCommand::LetterShadow(on) => {
+                let r = self.letter_shadow(on);
+                self.report(r, w, cx);
+            }
+            InsertCommand::Diagram(kind) => {
+                let r = self.editor.insert_diagram(kind).map(|_| ());
+                self.report(r, w, cx);
+                self.show_diagram(true, w, cx);
+            }
+            InsertCommand::TextToDiagram(kind) => {
+                let r = self.editor.text_to_diagram(kind).map(|_| ());
+                self.report(r, w, cx);
+                self.show_diagram(false, w, cx);
+            }
+            InsertCommand::DiagramList => {
+                if ed_ui::pane::is_shown(super::diagram::PANE, w, cx) {
+                    ed_ui::pane::hide(super::diagram::PANE, w, cx);
+                } else {
+                    self.show_diagram(false, w, cx);
+                }
+            }
             InsertCommand::Symbol(text) => {
                 let r = self.editor.paste_text(&text, None);
                 self.report(r, w, cx);

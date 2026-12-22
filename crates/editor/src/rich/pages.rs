@@ -10,7 +10,7 @@ use std::{collections::HashMap, sync::Arc};
 
 use ed_model::doc::{
     BlockId, BoxId, Container, HeaderKind, HeaderPages, HeaderPlace, LineNumbers, LineRestart,
-    NoteId, PageSetup, Section, SectionStart,
+    NoteId, PageNumbers, PageSetup, Section, SectionStart,
 };
 use ed_text::Shaper;
 
@@ -64,6 +64,7 @@ pub(crate) struct Part {
     pub ended: f64,
     pub used: f64,
     first_number: Option<u32>,
+    number_format: PageNumbers,
     /// The first page has its own header and footer.
     first_page: bool,
     even_pages: bool,
@@ -117,6 +118,7 @@ impl Part {
             ended: f64::NEG_INFINITY,
             used: 0.0,
             first_number: None,
+            number_format: PageNumbers::Decimal,
             first_page: false,
             even_pages: false,
             places: [[None; 3]; 2],
@@ -288,7 +290,7 @@ impl<S: Shaper> Core<S> {
     }
 
     /// The part whose paper and headers a page has: the first one on it.
-    fn part_of_page(&self, page: usize) -> &Part {
+    pub(super) fn part_of_page(&self, page: usize) -> &Part {
         let parts = self.body_parts();
         let k = parts.partition_point(|p| p.paper.first <= page);
         let mut k = k.saturating_sub(1);
@@ -392,6 +394,10 @@ impl<S: Shaper> Core<S> {
     pub(crate) fn set_page(&mut self) {
         self.in_body(|c| {
             let parts = c.read_parts();
+            let looks = |all: &[Part]| all.iter().map(|p| p.number_format).collect::<Vec<_>>();
+            if looks(&parts) != looks(&c.parts) {
+                c.forget_numbers();
+            }
             c.columned = parts.iter().any(|p| p.lanes.len() > 1);
             c.parts = parts;
             c.sheets_rev += 1;
@@ -399,7 +405,25 @@ impl<S: Shaper> Core<S> {
             c.place_parts(1, true);
         });
         self.shown_headers.clear();
+        if self.editing.is_some() {
+            self.forget_numbers();
+        }
         self.place_editing();
+    }
+
+    /// Paragraphs with page numbers are made again.
+    fn forget_numbers(&mut self) {
+        for i in 0..self.items.len() {
+            if self.items[i].shown.take().is_none() {
+                continue;
+            }
+            (self.items[i].geom, self.items[i].flowed_at) = (None, None);
+            for b in self.item_paras(self.items[i].id) {
+                if self.has_page_field(b) {
+                    self.layouts.remove(&b);
+                }
+            }
+        }
     }
 
     fn read_parts(&mut self) -> Vec<Part> {
@@ -534,6 +558,7 @@ impl<S: Shaper> Core<S> {
             start: p.start,
             joins: false,
             first_number: p.first_number,
+            number_format: p.number_format,
             first_page: p.first_page,
             even_pages,
             places,
@@ -617,6 +642,10 @@ impl<S: Shaper> Core<S> {
         self.part_of_page(page).paper.number(page)
     }
 
+    pub(crate) fn page_numbers_as(&self, page: usize) -> PageNumbers {
+        self.part_of_page(page).number_format
+    }
+
     // ---- Headers and footers ----
 
     /// The header or footer on a page.
@@ -692,9 +721,11 @@ impl<S: Shaper> Core<S> {
         let total = self.pages_total();
         let sheet = self.page_sheet(page);
         let anchor = self.header_anchor(page, place.kind);
-        let plain = (place, 0, 0, sheet.left.to_bits());
+        let left = sheet.left.to_bits();
+        let plain = (place, 0, 0, left, PageNumbers::Decimal);
         let number = self.page_number(page);
-        let numbered = (place, number, total, sheet.left.to_bits());
+        self.numbers_as = self.part_of_page(page).number_format;
+        let numbered = (place, number, total, left, self.numbers_as);
         let known = [plain, numbered]
             .into_iter()
             .find_map(|k| self.shown_headers.remove(&k));
@@ -720,6 +751,7 @@ impl<S: Shaper> Core<S> {
         self.sync();
         self.leave_header();
         let sheet = self.page_sheet(page);
+        self.numbers_as = self.part_of_page(page).number_format;
         let mut flow = self.lay_out_header(
             place,
             sheet.left,
@@ -830,6 +862,7 @@ impl<S: Shaper> Core<S> {
         }
         self.anchor = self.header_anchor(page, kind);
         self.shown = Some((self.page_number(page), total));
+        self.numbers_as = self.part_of_page(page).number_format;
         let sheet = self.page_sheet(page);
         self.floats.paper = Some((page, sheet));
         let own = &mut self.parts[0].sheet;

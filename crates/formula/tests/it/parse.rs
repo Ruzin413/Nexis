@@ -148,6 +148,11 @@ fn prints_back() {
         ("=A1:INDEX(B:B,3)", "A1:INDEX(B:B,3)"),
         ("=1<>2", "1<>2"),
         ("=+A1", "+A1"),
+        (
+            "=SUM( A1:B9   Sales!$B$2  C:C )",
+            "SUM(A1:B9 Sales!$B$2 C:C)",
+        ),
+        ("=(A1 B1):C3 Rate", "(A1 B1):C3 Rate"),
     ] {
         assert_eq!(roundtrip(input), expected, "{input}");
         assert_eq!(parse(expected).unwrap(), parse(input).unwrap());
@@ -167,6 +172,9 @@ fn rejects_bad_input() {
         "'Sheet!A1",
         "#FOO",
         "1 2",
+        "1 A1",
+        "A1 TRUE",
+        "A1 2",
         "A1:",
         "1:A",
         "Sheet1!",

@@ -2,7 +2,8 @@
 
 use ed_model::doc::{
     Align, Block, BlockId, BoxId, Container, Doc, Fragment, HeaderKind, HeaderPages, HeaderPlace,
-    Inline, PageField, PageSetup, ParaFormat, Paragraph, Pos, RichText, Section, Twips,
+    Inline, PageField, PageNumbers, PageSetup, ParaFormat, Paragraph, Pos, RichText, Section,
+    Twips,
 };
 use ed_model::doc_ops::DocOp;
 use ed_text::Shaper;
@@ -236,6 +237,7 @@ impl<S: Shaper> DocEditor<S> {
             && self.core.header_at(page, place.kind) != Some(place)
         {
             self.edit_header(page, place.kind);
+            self.core.reveal();
         }
     }
 
@@ -243,6 +245,28 @@ impl<S: Shaper> DocEditor<S> {
     pub fn set_first_page_header(&mut self, on: bool) {
         self.change_header_page(|p| PageSetup {
             first_page: on,
+            ..*p
+        });
+    }
+
+    /// How page numbers are written in the section whose header is open, or
+    /// that the caret is in, and the number of its first page if it does not
+    /// go on from the section before.
+    pub fn page_numbering(&self) -> (PageNumbers, Option<u32>) {
+        let here = self.header_here();
+        let section = match here {
+            Some((page, place)) => Some(self.core.header_place(page, place.kind).section),
+            None => self.core.doc.section_of(self.core.sel.head.block),
+        };
+        let page = section.and_then(|s| self.core.doc.section_page(s));
+        page.map_or_else(Default::default, |p| (p.number_format, p.first_number))
+    }
+
+    /// See [`Self::page_numbering`].
+    pub fn set_page_numbering(&mut self, look: PageNumbers, first: Option<u32>) {
+        self.change_header_page(|p| PageSetup {
+            number_format: look,
+            first_number: first,
             ..*p
         });
     }
@@ -577,6 +601,60 @@ mod tests {
         use HeaderPages::{Default as Odd, Even};
         assert_eq!(seen, [(1, Odd), (1, Even), (2, Odd), (2, Even)]);
         assert_eq!(e.headers_beside(), [true, false]);
+    }
+
+    #[test]
+    fn a_section_writes_its_numbers_in_its_own_way() {
+        let mut e = editor(doc(120));
+        let b = e.doc().body()[60];
+        e.select_range(Pos::new(b, 0), Pos::new(b, 0));
+        assert!(e.insert_section_break(SectionStart::NextPage));
+        e.number_pages(NumberPlace {
+            kind: HeaderKind::Footer,
+            align: Align::Left,
+            look: NumberLook::OfTotal,
+        });
+        let first = Pos::new(e.doc().body()[0], 0);
+        e.select_range(first, first);
+        e.set_page_numbering(PageNumbers::LowerRoman, None);
+        assert_eq!(e.page_numbering(), (PageNumbers::LowerRoman, None));
+        e.select_range(Pos::new(b, 0), Pos::new(b, 0));
+        e.set_page_numbering(PageNumbers::Devanagari, Some(8));
+        let last = |e: &mut Ed| -> Vec<String> {
+            others(e)
+                .iter()
+                .map(|p| p.last().unwrap().clone())
+                .collect()
+        };
+        let all = last(&mut e);
+        let n = all.len();
+        assert!(n >= 4);
+        assert_eq!(
+            all[..2],
+            [format!("Page i of {n}"), format!("Page ii of {n}")]
+        );
+        let at = all.iter().position(|t| t.contains('८')).unwrap();
+        assert_eq!(all[at], format!("Page ८ of {n}"));
+        // A footer that is open shows it, too.
+        e.open_header(HeaderKind::Footer);
+        e.set_page_numbering(PageNumbers::UpperLetter, Some(3));
+        e.close_header();
+        assert_eq!(last(&mut e)[at], format!("Page C of {n}"));
+    }
+
+    #[test]
+    fn options_leave_the_open_footer_in_view() {
+        let mut e = editor(doc(120));
+        e.set_viewport(500.0);
+        e.open_header(HeaderKind::Footer);
+        for change in [Ed::set_first_page_header, Ed::set_even_and_odd] {
+            for on in [true, false] {
+                change(&mut e, on);
+                e.display_list();
+                let y = e.core.caret(e.core.sel.head, false).1 - e.core.view_top();
+                assert!((0.0..500.0).contains(&y), "{on}: {y}");
+            }
+        }
     }
 
     #[test]

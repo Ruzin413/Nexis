@@ -156,9 +156,10 @@ impl SheetView {
         }
         let mut list = self.others().to_vec();
         cut(&mut list, self.rect());
-        // One cell stays selected whatever happens.
-        if !list.is_empty() {
-            self.set_ranges(list);
+        // One range stays selected whatever happens.
+        match list.is_empty() {
+            true => self.others = Others::default(),
+            false => self.set_ranges(list),
         }
     }
 

@@ -276,6 +276,7 @@ fn pictures_are_cropped() {
                 right: 25_000,
                 bottom: 50_000,
             },
+            clip: None,
         }),
     );
     shape.transform = Some(Transform::new(0, 0, 952_500, 952_500));

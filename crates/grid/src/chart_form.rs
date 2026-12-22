@@ -723,7 +723,7 @@ impl Dialog for EditChart {
     ) -> bool {
         match which {
             KIND => {
-                view.drawings.picked = Some(self.index);
+                view.choose(vec![self.index]);
                 // What was changed so far stays.
                 let chart = self.chart.clone();
                 if chart != *self.before {
@@ -737,7 +737,7 @@ impl Dialog for EditChart {
                 return true;
             }
             DELETE => {
-                view.drawings.picked = Some(self.index);
+                view.choose(vec![self.index]);
                 view.delete_drawing(cx);
                 return true;
             }
@@ -771,7 +771,7 @@ impl Dialog for EditChart {
                 .book
                 .change_chart(view.sheet, self.index, "Change chart", chart);
             view.after_book_change(cx);
-            view.drawings.picked = Some(self.index);
+            view.choose(vec![self.index]);
             done?;
         }
         Ok(())

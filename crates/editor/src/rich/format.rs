@@ -114,10 +114,16 @@ pub struct Clip {
 }
 
 impl<S: Shaper> Core<S> {
-    /// The paragraphs the selection touches, in reading order.
+    /// The paragraphs the selection touches, in reading order. One of which
+    /// no letter is selected, as it ends before the first, is not among them.
     pub(crate) fn selected_paras(&self) -> Vec<BlockId> {
         let (a, b) = self.ordered();
-        self.covered_paras(a.block, b.block)
+        let mut out = self.covered_paras(a.block, b.block);
+        let untouched = b.offset == 0 && a.block != b.block && !self.para_text(b.block).is_empty();
+        if untouched && out.len() > 1 && self.chosen_paras(a.block, b.block).is_none() {
+            out.pop();
+        }
+        out
     }
 
     /// The paragraphs between two in reading order, or those of the cells
@@ -447,10 +453,12 @@ impl<S: Shaper> Core<S> {
             }
             f
         };
+        // Of the paragraph it lands in, for the last one.
+        let landing = self.doc.paragraph(at.block).map(|p| p.format.clone());
         for (k, p) in clip.paragraphs.iter().enumerate() {
             if k > 0 {
                 let new_id = self.doc.new_block_id();
-                ops.extend(self.split_ops(cur, new_id, None));
+                ops.extend(self.split_ops(cur, new_id, landing.clone()));
                 cur = Pos::new(new_id, 0);
             }
             let mut text = paste_text(&p.text, &self.doc);

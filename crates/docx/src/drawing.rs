@@ -3,7 +3,9 @@
 //! find out, when it is written, what of its markup has to change.
 
 use ed_model::doc::*;
-use ed_model::slides::{Gradient, GradientShape, GradientStop, LineEnds, OPAQUE, Shadow};
+use ed_model::slides::{
+    CustomForm, Gradient, GradientShape, GradientStop, LineEnds, OPAQUE, Shadow, Warp,
+};
 use ed_shapes::{Dash, EndKind, EndSize, LineEnd};
 
 use crate::Error;
@@ -16,15 +18,18 @@ pub(crate) const PIC_NS: &str = "http://schemas.openxmlformats.org/drawingml/200
 pub(crate) const CHART_NS: &str = "http://schemas.openxmlformats.org/drawingml/2006/chart";
 pub(crate) const MC_NS: &str = "http://schemas.openxmlformats.org/markup-compatibility/2006";
 pub(crate) const WPS_NS: &str = "http://schemas.microsoft.com/office/word/2010/wordprocessingShape";
+pub(crate) const WPG_NS: &str = "http://schemas.microsoft.com/office/word/2010/wordprocessingGroup";
 
 /// The largest size and distance that DrawingML allows.
-const MAX: Emu = 27_273_042_316_900;
+pub(crate) const MAX: Emu = 27_273_042_316_900;
 /// `ST_PositionOffset` is a 32-bit number.
 const FAR: Emu = i32::MAX as Emu;
 
 /// Size and place, which pictures, charts and shapes share.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Frame {
+    /// The left top corner of what is in a group.
+    pub at: [Emu; 2],
     pub width: Emu,
     pub height: Emu,
     pub rotation: i32,
@@ -47,7 +52,7 @@ pub(crate) struct Look<'a> {
 impl<'a> From<&'a Image> for Look<'a> {
     fn from(i: &'a Image) -> Self {
         Look {
-            form: new_form(i.form.as_deref().unwrap_or("rect"), &[]),
+            form: new_form(i.form.as_deref().unwrap_or("rect"), &[], None),
             fill: None,
             line: &i.line,
             shadow: &i.shadow,
@@ -58,7 +63,7 @@ impl<'a> From<&'a Image> for Look<'a> {
 impl<'a> From<&'a Shape> for Look<'a> {
     fn from(s: &'a Shape) -> Self {
         Look {
-            form: new_form(&s.form, &s.adjusts),
+            form: new_form(&s.form, &s.adjusts, s.custom.as_ref()),
             fill: Some(fill(&s.fill, s.clear)),
             line: &s.line,
             shadow: &s.shadow,
@@ -88,6 +93,7 @@ impl Look<'_> {
 impl From<&Image> for Frame {
     fn from(i: &Image) -> Self {
         Frame {
+            at: [0; 2],
             width: i.width,
             height: i.height,
             rotation: i.rotation,
@@ -104,6 +110,7 @@ impl From<&Image> for Frame {
 impl From<&Shape> for Frame {
     fn from(s: &Shape) -> Self {
         Frame {
+            at: [0; 2],
             width: s.width,
             height: s.height,
             rotation: s.rotation,
@@ -184,14 +191,17 @@ impl View<'_> {
             "picture" => "pic",
             "chart" => "chart",
             "wordprocessingShape" => "wsp",
+            "wordprocessingGroup" => "wgp",
             _ => return None,
         };
         Some((name, self.kid(data, element)?))
     }
 
-    /// The `a:xfrm` of a picture or shape.
-    fn xfrm(&self, content: usize) -> Option<usize> {
+    /// The `a:xfrm` of a picture, shape or group.
+    pub fn xfrm(&self, content: usize) -> Option<usize> {
         self.path(content, &["spPr", "xfrm"])
+            .or_else(|| self.path(content, &["grpSpPr", "xfrm"]))
+            .or_else(|| self.kid(content, "xfrm"))
     }
 
     pub fn frame(&self, holder: usize, content: usize) -> Frame {
@@ -204,13 +214,50 @@ impl View<'_> {
         let about = self.kid(holder, "docPr");
         let said = |a: &str| about.and_then(|d| self.attr(d, a)).unwrap_or_default();
         Frame {
+            at: [0; 2],
             width: size("cx"),
             height: size("cy"),
-            rotation: xfrm
-                .and_then(|x| self.number(x, "rot"))
-                .map_or(0, |r| (r % 21_600_000) as i32),
+            rotation: self.turn(xfrm),
             flip: ["flipH", "flipV"].map(|a| xfrm.is_some_and(|x| self.flag(x, a))),
             placement: self.placement(holder),
+            name: said("name"),
+            description: said("descr"),
+            decorative: about.is_some_and(|d| self.decorative(d).is_some_and(|e| e.1)),
+            hidden: about.is_some_and(|d| self.flag(d, "hidden")),
+        }
+    }
+
+    fn turn(&self, xfrm: Option<usize>) -> i32 {
+        let turn = xfrm.and_then(|x| self.number(x, "rot"));
+        turn.map_or(0, |r| (r % TURN) as i32)
+    }
+
+    /// Two numbers of a child of an `a:xfrm`.
+    pub fn pair(&self, xfrm: Option<usize>, local: &str, names: [&str; 2]) -> Option<[Emu; 2]> {
+        let e = xfrm.and_then(|x| self.kid(x, local))?;
+        let get = |a| self.number(e, a).unwrap_or(0).clamp(-MAX, MAX);
+        Some(names.map(get))
+    }
+
+    /// What says the name of something in a group.
+    pub fn part_about(&self, part: usize) -> Option<usize> {
+        self.kid(part, "cNvPr")
+            .or_else(|| self.path(part, &["nvPicPr", "cNvPr"]))
+    }
+
+    /// Where something in a group is, and what it is called.
+    pub fn part_frame(&self, part: usize) -> Frame {
+        let xfrm = self.xfrm(part);
+        let about = self.part_about(part);
+        let said = |a: &str| about.and_then(|d| self.attr(d, a)).unwrap_or_default();
+        let [width, height] = self.pair(xfrm, "ext", ["cx", "cy"]).unwrap_or_default();
+        Frame {
+            at: self.pair(xfrm, "off", ["x", "y"]).unwrap_or_default(),
+            width: width.max(0),
+            height: height.max(0),
+            rotation: self.turn(xfrm),
+            flip: ["flipH", "flipV"].map(|a| xfrm.is_some_and(|x| self.flag(x, a))),
+            placement: None,
             name: said("name"),
             description: said("descr"),
             decorative: about.is_some_and(|d| self.decorative(d).is_some_and(|e| e.1)),
@@ -365,7 +412,7 @@ impl View<'_> {
 
     /// The line that an `a:ln` draws in this colour. `themed` is how thick
     /// it is when the element does not say it.
-    fn line(&self, ln: usize, color: Color, themed: Option<Emu>) -> ShapeLine {
+    pub fn line(&self, ln: usize, color: Color, themed: Option<Emu>) -> ShapeLine {
         let end = |local: &str| {
             let Some(e) = self.kid(ln, local) else {
                 return LineEnd::default();
@@ -391,7 +438,11 @@ impl View<'_> {
     }
 
     fn shadow(&self, pr: usize) -> Option<Shadow> {
-        let s = self.path(pr, &["effectLst", "outerShdw"])?;
+        self.shadow_in(self.path(pr, &["effectLst", "outerShdw"])?)
+    }
+
+    /// The shadow that this element is.
+    pub fn shadow_in(&self, s: usize) -> Option<Shadow> {
         let size = |a: &str| self.number(s, a).unwrap_or(0).clamp(0, 20_116_800);
         Some(Shadow {
             color: self.color(s).unwrap_or(Color::Rgb(0)),
@@ -403,7 +454,7 @@ impl View<'_> {
     }
 
     /// How opaque the colour in an element is.
-    fn alpha(&self, i: usize) -> u32 {
+    pub fn alpha(&self, i: usize) -> u32 {
         let c = self.tree.nodes[i].children.first();
         let a = c.and_then(|c| self.kid(*c, "alpha"));
         a.map_or(OPAQUE, |a| {
@@ -438,7 +489,10 @@ impl View<'_> {
 
     /// The shape in a `wps:wsp`, without its text.
     pub fn shape(&self, holder: usize, wsp: usize) -> Shape {
-        let frame = self.frame(holder, wsp);
+        self.shape_in(self.frame(holder, wsp), wsp)
+    }
+
+    pub fn shape_in(&self, frame: Frame, wsp: usize) -> Shape {
         let pr = self.kid(wsp, "spPr");
         let style = self.kid(wsp, "style");
         let preset = pr.and_then(|p| self.kid(p, "prstGeom"));
@@ -447,13 +501,6 @@ impl View<'_> {
             Some(name) => name,
             None if own => CUSTOM_FORM.into(),
             None => "rect".into(),
-        };
-        let guides = preset.and_then(|p| self.kid(p, "avLst"));
-        let guides = guides.map_or(&[][..], |g| &self.tree.nodes[g].children);
-        let adjust = |g: &usize| {
-            let formula = self.attr(*g, "fmla")?;
-            let v = formula.strip_prefix("val ")?.trim().parse().ok()?;
-            Some((self.attr(*g, "name")?, v))
         };
         // What the style says where the shape does not: a number, 0 for
         // nothing, and a colour.
@@ -491,7 +538,7 @@ impl View<'_> {
         };
         Shape {
             form,
-            adjusts: guides.iter().filter_map(adjust).take(64).collect(),
+            adjusts: preset.map(|p| self.adjusts(p)).unwrap_or_default(),
             width: frame.width,
             height: frame.height,
             rotation: frame.rotation,
@@ -517,17 +564,44 @@ impl View<'_> {
                 Some("b") => Place::End,
                 _ => Place::Start,
             },
+            warp: body.and_then(|b| self.warp(b)),
             shadow: pr.and_then(|p| self.shadow(p)),
             name: frame.name,
             description: frame.description,
             decorative: frame.decorative,
             hidden: frame.hidden,
             origin: None,
+            custom: own
+                .then(|| pr.and_then(|p| self.kid(p, "custGeom")))
+                .flatten()
+                .map(|g| crate::outline::read(*self, g)),
+            group: None,
         }
     }
 
+    /// The adjust values in a `a:prstGeom` or `a:prstTxWarp`.
+    fn adjusts(&self, i: usize) -> Vec<(String, i64)> {
+        let list = self.kid(i, "avLst");
+        let list = list.map_or(&[][..], |g| &self.tree.nodes[g].children);
+        let adjust = |g: &usize| {
+            let formula = self.attr(*g, "fmla")?;
+            let v = formula.strip_prefix("val ")?.trim().parse().ok()?;
+            Some((self.attr(*g, "name")?, v))
+        };
+        list.iter().filter_map(adjust).take(64).collect()
+    }
+
+    fn warp(&self, body: usize) -> Option<Warp> {
+        let w = self.kid(body, "prstTxWarp")?;
+        let name = self.attr(w, "prst")?;
+        (name != NO_WARP).then(|| Warp {
+            name,
+            adjusts: self.adjusts(w),
+        })
+    }
+
     /// The fill that is a child of an element.
-    fn fill(&self, i: usize) -> Option<ShapeFill> {
+    pub fn fill(&self, i: usize) -> Option<ShapeFill> {
         self.tree.nodes[i].children.iter().find_map(|c| {
             Some(match self.tree.nodes[*c].local.as_str() {
                 "noFill" => ShapeFill::None,
@@ -546,7 +620,7 @@ impl View<'_> {
     }
 
     /// The colour in an element.
-    fn color(&self, i: usize) -> Option<Color> {
+    pub fn color(&self, i: usize) -> Option<Color> {
         let c = *self.tree.nodes[i].children.first()?;
         let rgb = |v: Option<String>| {
             let v = v.filter(|v| v.len() == 6)?;
@@ -588,7 +662,7 @@ impl View<'_> {
 }
 
 /// The colour of a line that is filled with this.
-fn line_color(f: ShapeFill) -> Color {
+pub(crate) fn line_color(f: ShapeFill) -> Color {
     match f {
         ShapeFill::Solid(c) => c,
         ShapeFill::Gradient(mut g) => g.stops.swap_remove(0).color,
@@ -648,7 +722,7 @@ const SCHEME: [(ThemeColor, &str); 16] = [
 
 /// The element of a colour, with `a:` as the prefix. `auto` is what the
 /// automatic colour is here.
-fn color(c: &Color, auto: u32) -> String {
+pub(crate) fn color(c: &Color, auto: u32) -> String {
     let share = |v: u8| (i64::from(v) * 100_000 + 127) / 255;
     match c {
         Color::Auto => format!("<a:srgbClr val=\"{auto:06X}\"/>"),
@@ -698,7 +772,7 @@ fn fill(f: &ShapeFill, clear: u32) -> String {
     }
 }
 
-fn gradient(g: &Gradient) -> String {
+pub(crate) fn gradient(g: &Gradient) -> String {
     let stop = |s: &GradientStop| {
         let color = color_alpha(&s.color, 0xFF_FFFF, s.alpha);
         format!("<a:gs pos=\"{}\">{color}</a:gs>", s.position.min(100_000))
@@ -721,7 +795,7 @@ fn gradient(g: &Gradient) -> String {
     format!("<a:gradFill rotWithShape=\"1\"><a:gsLst>{stops}</a:gsLst>{way}</a:gradFill>")
 }
 
-fn shadow(s: &Shadow) -> String {
+pub(crate) fn shadow(s: &Shadow) -> String {
     let size = |v: Emu| v.clamp(0, 20_116_800);
     format!(
         "<a:outerShdw blurRad=\"{}\" dist=\"{}\" dir=\"{}\" algn=\"ctr\" rotWithShape=\"0\">{}</a:outerShdw>",
@@ -732,7 +806,7 @@ fn shadow(s: &Shadow) -> String {
     )
 }
 
-fn dash(d: Dash) -> String {
+pub(crate) fn dash(d: Dash) -> String {
     match d == Dash::default() {
         true => String::new(),
         false => format!("<a:prstDash val=\"{}\"/>", d.name()),
@@ -898,7 +972,8 @@ pub(crate) fn new_xfrm(f: &Frame) -> String {
         }
     }
     let (cx, cy) = (f.width.clamp(0, MAX), f.height.clamp(0, MAX));
-    s + &format!("><a:off x=\"0\" y=\"0\"/><a:ext cx=\"{cx}\" cy=\"{cy}\"/></a:xfrm>")
+    let [x, y] = f.at.map(|v| v.clamp(-MAX, MAX));
+    s + &format!("><a:off x=\"{x}\" y=\"{y}\"/><a:ext cx=\"{cx}\" cy=\"{cy}\"/></a:xfrm>")
 }
 
 pub(crate) fn src_rect(c: &Crop) -> String {
@@ -912,23 +987,42 @@ pub(crate) fn src_rect(c: &Crop) -> String {
 }
 
 /// Marks an object that needs no alternative text.
-const DECORATIVE: &str = "<a:ext uri=\"{C183D7F6-B498-43B3-948B-1728B52AA6E4}\">\
+pub(crate) const DECORATIVE: &str = "<a:ext uri=\"{C183D7F6-B498-43B3-948B-1728B52AA6E4}\">\
 <adec:decorative xmlns:adec=\"http://schemas.microsoft.com/office/drawing/2017/decorative\" val=\"1\"/></a:ext>";
 
 /// The form of a shape. Word calls a file with a name it does not know
 /// corrupted.
-fn new_form(form: &str, adjusts: &[(String, i64)]) -> String {
+fn new_form(form: &str, adjusts: &[(String, i64)], custom: Option<&CustomForm>) -> String {
+    if let Some(c) = custom.filter(|_| form == CUSTOM_FORM) {
+        return c.raw.to_string();
+    }
     let known = FORMS.split_ascii_whitespace().any(|f| f == form);
     let form = if known { form } else { "rect" };
+    let guides = new_adjusts(adjusts);
+    format!("<a:prstGeom prst=\"{form}\">{guides}</a:prstGeom>")
+}
+
+fn new_adjusts(adjusts: &[(String, i64)]) -> String {
     let guides = adjusts.iter().map(|(name, v)| {
         let name = xml::escape_attr(name);
         format!("<a:gd name=\"{name}\" fmla=\"val {v}\"/>")
     });
     let guides: String = guides.collect();
     match guides.as_str() {
-        "" => format!("<a:prstGeom prst=\"{form}\"><a:avLst/></a:prstGeom>"),
-        g => format!("<a:prstGeom prst=\"{form}\"><a:avLst>{g}</a:avLst></a:prstGeom>"),
+        "" => "<a:avLst/>".into(),
+        g => format!("<a:avLst>{g}</a:avLst>"),
     }
+}
+
+/// `ST_TextShapeType` for text that is not bent.
+const NO_WARP: &str = "textNoShape";
+
+/// As in [`new_form`], only a name that the format has gets into the file.
+fn new_warp(w: Option<&Warp>) -> String {
+    let known = w.filter(|w| ed_shapes::warp(&w.name).is_some());
+    let form = known.map_or(NO_WARP, |w| &w.name);
+    let guides = new_adjusts(known.map_or(&[], |w| &w.adjusts));
+    format!("<a:prstTxWarp prst=\"{form}\">{guides}</a:prstTxWarp>")
 }
 
 /// What changes the colours of a picture, in its `a:blip`.
@@ -978,8 +1072,9 @@ const FORMS: &str = "line lineInv triangle rtTriangle rect diamond parallelogram
     mathMinus mathMultiply mathDivide mathEqual mathNotEqual cornerTabs squareTabs \
     plaqueTabs chartX chartStar chartPlus";
 
-/// The content of a new `wps:wsp`. `text` is its `w:txbxContent`.
-pub(crate) fn new_shape(s: &Shape, text: Option<&str>) -> String {
+/// The content of a new `wps:wsp`. `text` is its `w:txbxContent`; `about`
+/// says what it is called, in a group.
+pub(crate) fn new_shape(s: &Shape, frame: &Frame, about: &str, text: Option<&str>) -> String {
     let kind = match text {
         Some(_) => "<wps:cNvSpPr txBox=\"1\"/>",
         None => "<wps:cNvSpPr/>",
@@ -991,12 +1086,14 @@ pub(crate) fn new_shape(s: &Shape, text: Option<&str>) -> String {
     } else {
         "<a:noAutofit/>"
     };
+    let warp = s.warp.as_ref().map(|w| new_warp(Some(w)));
+    let warp = warp.unwrap_or_default();
     let [l, t, r, b] = s.insets.map(|v| v.clamp(-FAR, FAR));
     format!(
-        "<wps:wsp>{kind}<wps:spPr>{}</wps:spPr>\
+        "<wps:wsp>{about}{kind}<wps:spPr>{}</wps:spPr>\
 {style}{}<wps:bodyPr rot=\"0\" vert=\"horz\" wrap=\"square\" lIns=\"{l}\" tIns=\"{t}\" rIns=\"{r}\" \
-bIns=\"{b}\" anchor=\"{}\" anchorCtr=\"0\">{grow}</wps:bodyPr></wps:wsp>",
-        Look::from(s).parts(&s.into()).concat(),
+bIns=\"{b}\" anchor=\"{}\" anchorCtr=\"0\">{warp}{grow}</wps:bodyPr></wps:wsp>",
+        Look::from(s).parts(frame).concat(),
         text.unwrap_or_default(),
         anchor_name(s.text_place),
     )
@@ -1026,6 +1123,10 @@ impl<'a> Patch<'a> {
             view,
             edits: Vec::new(),
         }
+    }
+
+    pub fn view(&self) -> View<'a> {
+        self.view
     }
 
     pub fn done(self) -> String {
@@ -1108,6 +1209,12 @@ impl<'a> Patch<'a> {
                 }
             }
         }
+        if was.at != now.at
+            && let Some(e) = xfrm.and_then(|x| view.kid(x, "off"))
+        {
+            let [x, y] = now.at.map(|v| Some(v.clamp(-MAX, MAX).to_string()));
+            self.attrs(e, &[("x", x), ("y", y)])?;
+        }
         if (was.rotation, was.flip) != (now.rotation, now.flip)
             && let Some(x) = xfrm
         {
@@ -1131,7 +1238,9 @@ impl<'a> Patch<'a> {
             )
         };
         if about(was) != about(now)
-            && let Some(d) = view.kid(holder, "docPr")
+            && let Some(d) = view
+                .kid(holder, "docPr")
+                .or_else(|| view.part_about(content))
         {
             self.about(d, was, now)?;
         }
@@ -1284,11 +1393,20 @@ impl<'a> Patch<'a> {
     }
 
     pub fn shape(&mut self, wsp: usize, was: &Shape, now: &Shape) -> Result<(), Error> {
+        self.shape_in(wsp, &now.into(), was, now)
+    }
+
+    pub fn shape_in(
+        &mut self,
+        wsp: usize,
+        frame: &Frame,
+        was: &Shape,
+        now: &Shape,
+    ) -> Result<(), Error> {
         let view = self.view;
-        // An outline of its own cannot be made here.
-        let form =
-            (&was.form, &was.adjusts) != (&now.form, &now.adjusts) && now.form != CUSTOM_FORM;
-        self.look(wsp, &now.into(), was.into(), now.into(), form)?;
+        let form = |s: &Shape| (s.form.clone(), s.adjusts.clone(), s.custom.clone());
+        let form = form(was) != form(now) && (now.form != CUSTOM_FORM || now.custom.is_some());
+        self.look(wsp, frame, was.into(), now.into(), form)?;
         if was.text_color != now.text_color {
             let new = now.text_color.as_ref();
             match view.kid(wsp, "style") {
@@ -1320,7 +1438,7 @@ impl<'a> Patch<'a> {
             if was.text_place != now.text_place {
                 attrs.push(("anchor", Some(anchor_name(now.text_place).to_string())));
             }
-            if was.grow == now.grow {
+            if was.grow == now.grow && was.warp == now.warp {
                 return self.attrs(b, &attrs);
             }
             let fit = match now.grow {
@@ -1329,16 +1447,26 @@ impl<'a> Patch<'a> {
             };
             // The tag and its children change: one edit for the element.
             let node = &view.tree.nodes[b];
-            let mut inner = Patch::new(view);
-            let fits = ["noAutofit", "normAutofit", "spAutoFit"];
-            inner.child(b, &fits, &["prstTxWarp"], fit.into());
-            let whole = view.xml.len() - node.end;
-            let new = inner.done();
-            let new = &new[node.start..new.len() - whole];
-            let end = xml::root(new, "drawing")?.tag_end;
+            const WARP: &[&str] = &["prstTxWarp"];
+            const FITS: &[&str] = &["noAutofit", "normAutofit", "spAutoFit"];
+            let kids = |wanted: &dyn Fn(&str) -> bool| -> String {
+                let kids = view.tree.children(b).filter(|k| wanted(&k.local));
+                kids.map(|k| k.text(view.xml)).collect()
+            };
+            let warp = match was.warp == now.warp {
+                true => kids(&|k| WARP.contains(&k)),
+                false => declare(&new_warp(now.warp.as_ref())),
+            };
+            let fit = match was.grow == now.grow {
+                true => kids(&|k| FITS.contains(&k)),
+                false => declare(fit),
+            };
+            let rest = kids(&|k| !WARP.contains(&k) && !FITS.contains(&k));
+            let tag = xml::open_tag(node.tag(view.xml));
             let attrs: Vec<_> = attrs.into_iter().map(|(k, v)| (k.to_string(), v)).collect();
-            let tag = xml::set_attrs(&new[..end], &attrs, "drawing")?;
-            self.replace(node.range(), format!("{tag}{}", &new[end..]));
+            let tag = xml::set_attrs(&tag, &attrs, "drawing")?;
+            let name = xml::tag_name(&tag);
+            self.replace(node.range(), format!("{tag}{warp}{fit}{rest}</{name}>"));
         }
         Ok(())
     }

@@ -48,7 +48,7 @@ fn choice(link: Option<&LinkTarget>) -> Option<usize> {
 }
 
 /// "3. Results", for every slide.
-fn slides(pres: &Presentation) -> Vec<SharedString> {
+pub(super) fn slides(pres: &Presentation) -> Vec<SharedString> {
     let title = |id| pres.slide(id)?.title().filter(|t| !t.trim().is_empty());
     let name = |(i, id): (usize, &_)| match title(*id) {
         Some(t) => format!("{}. {}", i + 1, t.replace('\n', " ")).into(),
@@ -66,9 +66,9 @@ fn answer(form: &Form, pres: &Presentation) -> Result<Option<LinkTarget>, Shared
             let id = id.ok_or("Choose the slide.")?;
             Ok(Some(LinkTarget::Slide(*id)))
         }
-        WEB => match parse_link(form.text("web"), pres)? {
-            url @ LinkTarget::Url(_) => Ok(Some(url)),
-            _ => Err("Write the address of a page, such as example.com.".into()),
+        WEB => match parse_link(form.text("web"), pres) {
+            Ok(url @ LinkTarget::Url(_)) => Ok(Some(url)),
+            _ => Err("Write the address of a page, such as example.com, without spaces.".into()),
         },
         FILE => {
             let path = form.text("file").trim().trim_matches('"');

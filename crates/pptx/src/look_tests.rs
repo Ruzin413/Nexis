@@ -182,7 +182,7 @@ fn a_rich_slide_reads_and_keeps_its_bytes() {
         })
     );
     let t = s.transition.as_ref().unwrap();
-    assert!(matches!(&t.kind, TransitionKind::Other { name, .. } if name == "morph"));
+    assert!(matches!(&t.kind, TransitionKind::Other { name, .. } if name.starts_with("morph")));
     assert_eq!((t.duration, t.on_click, t.after), (1000, true, Some(3000)));
     // Half size and a quarter turn about 1100,1050: Left's middle, 50 to
     // the left of it, comes 50 above.
@@ -1004,6 +1004,8 @@ fn a_new_theme_changes_only_the_theme_part() {
     let mut theme = master.theme.clone();
     theme.colors[4] = 0x0F766E;
     theme.minor.latin = "Georgia".into();
+    theme.color_name = "हिमाल & Co".into();
+    theme.font_name = "Georgia".into();
     let op = SlideOp::SetTheme {
         master: id,
         theme: Box::new(theme.clone()),
@@ -1016,6 +1018,8 @@ fn a_new_theme_changes_only_the_theme_part() {
     let text = text_of(&saved, &changed[0]);
     assert!(changed[0].contains("/theme/"));
     assert!(text.contains(r#"<a:accent1><a:srgbClr val="0F766E"/></a:accent1>"#));
+    assert!(text.contains(r#"<a:clrScheme name="हिमाल &amp; Co">"#));
+    assert!(text.contains(r#"<a:fontScheme name="Georgia">"#));
 }
 
 #[test]

@@ -4,18 +4,21 @@
 use std::ops::Range;
 
 use ed_model::sheet::{
-    CellRange, CellRef, Compare, Condition, Criteria, DateGroup, Filter, Frozen, Lines, PageSetup,
-    Runs, Screen, Sheet, SheetTab, usable_merges,
+    CellRange, CellRef, Compare, Condition, Criteria, DateGroup, Filter, Frozen, Lines, Outline,
+    PageSetup, Runs, Screen, Sheet, SheetProtection, SheetTab, SparkGroup, usable_merges,
 };
 use ed_model::sheet_ops::{MAX_COLS, MAX_ROW_HEIGHT, MAX_ROWS};
 
 use crate::Error;
+use crate::cell_links::{self, RawLink};
 use crate::formulas::SheetFormulas;
 use crate::links::Links;
 use crate::page_setup;
+use crate::protect;
 use crate::refs;
 use crate::rules::{self, Rules};
 use crate::sheet::{Context, Layout};
+use crate::sparks;
 use crate::styles::StyleWriter;
 use crate::tab;
 use crate::xml::{self, Node, escape_attr};
@@ -74,6 +77,7 @@ pub(crate) struct Parts {
     pub heights: Runs<f64>,
     pub hidden_rows: Lines,
     pub hidden_cols: Lines,
+    pub outline: Outline,
     pub frozen: Frozen,
     pub filter: Option<Box<Filter>>,
     pub page: PageSetup,
@@ -81,6 +85,9 @@ pub(crate) struct Parts {
     /// Its state is in the workbook part.
     pub tab: SheetTab,
     pub rules: Rules,
+    pub sparks: Vec<SparkGroup>,
+    pub protection: SheetProtection,
+    pub links: Vec<RawLink>,
 }
 
 /// What rows are like that the file does not list.
@@ -95,6 +102,10 @@ pub(crate) struct RowDefault {
 pub(crate) struct RowShape {
     pub height: Option<f64>,
     pub hidden: bool,
+    /// In how many groups it is.
+    pub level: u8,
+    /// Beside a folded group.
+    pub folded: bool,
 }
 
 pub(crate) fn is_true(v: Option<&str>) -> bool {
@@ -186,6 +197,10 @@ pub(crate) fn read(text: &str, layout: &mut Layout, ctx: &Context<'_>) -> Result
     layout.parts.rules = reader.read(layout)?;
     (layout.parts.page, layout.parts.screen) = page_setup::read(text, &layout.top, part)?;
     layout.parts.tab.color = tab::color(text, &layout.top, ctx.palette, part)?;
+    crate::outline::sides(text, &layout.top, &mut layout.parts.outline, part)?;
+    layout.parts.protection = protect::read(text, &layout.top, part)?;
+    layout.parts.links = cell_links::read(text, &layout.top, part)?;
+    layout.parts.sparks = sparks::read(text, top(layout, "extLst"), ctx.palette, part)?;
     if let Some(node) = top(layout, "mergeCells") {
         let mut list = Vec::new();
         for m in xml::children(text, node, part)? {
@@ -449,8 +464,11 @@ pub(crate) fn patch(
         model,
         formulas,
         styles,
+        sparks: (layout.parts.sparks != model.sparks).then(|| sparks::groups_xml(&model.sparks)),
     };
     writer.write(&mut put)?;
+    let (was, now) = (&layout.parts.protection, &model.protection);
+    protect::write(text, &layout.top, p, was, now, part, &mut put)?;
     for (name, element) in &links.elements {
         let new = match element.as_str() {
             "" => String::new(),
@@ -582,11 +600,18 @@ impl RowPlan {
             .filter(|(a, b)| *b != MAX_ROWS - 1 || b - a < LONG_TAIL);
         (0..self.list_until)
             .chain(runs.flat_map(|(a, b)| a..=b))
+            .chain(crate::outline::special(model))
             .collect()
     }
 
     /// The `<sheetFormatPr>` tag for this default.
-    pub fn format_pr(&self, text: &str, layout: &Layout, part: &str) -> Result<String, Error> {
+    pub fn format_pr(
+        &self,
+        text: &str,
+        layout: &Layout,
+        depth: (u8, u8),
+        part: &str,
+    ) -> Result<String, Error> {
         let p = &layout.prefix;
         let bare = format!("<{p}sheetFormatPr defaultRowHeight=\"15\"/>");
         let node = top(layout, "sheetFormatPr");
@@ -599,6 +624,9 @@ impl RowPlan {
             changes.push(("defaultRowHeight", Some(height.as_deref().unwrap_or("15"))));
             changes.push(("customHeight", height.as_ref().map(|_| "1")));
         }
+        let depth = [depth.0, depth.1].map(|d| (d > 0).then(|| d.to_string()));
+        changes.push(("outlineLevelRow", depth[0].as_deref()));
+        changes.push(("outlineLevelCol", depth[1].as_deref()));
         xml::set_attrs(tag, &changes, part)
     }
 
@@ -606,10 +634,11 @@ impl RowPlan {
         &self,
         text: &str,
         layout: &Layout,
+        depth: (u8, u8),
         part: &str,
         edits: &mut Vec<(Range<usize>, String)>,
     ) -> Result<(), Error> {
-        let new = self.format_pr(text, layout, part)?;
+        let new = self.format_pr(text, layout, depth, part)?;
         let at = match top(layout, "sheetFormatPr") {
             Some(n) => n.start..n.tag_end,
             None => {

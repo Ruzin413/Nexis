@@ -10,6 +10,34 @@ pub enum WordObjectCommand {
     /// Asks for picture files and puts them at the caret.
     Pictures,
     TextBox,
+    /// One of the icons, by its name.
+    Icon(&'static str),
+    /// A new diagram, of the selected text if there is any.
+    Diagram(ed_shapes::Diagram),
+    /// The list of the selected diagram, in a pane.
+    DiagramList,
+    /// One of the cover pages, by its place in the list; asks what it says.
+    Cover(u8),
+    RemoveCover,
+    /// A large first letter for the paragraph: in the margin, in the text,
+    /// or none.
+    DropCap(Option<bool>),
+    /// Asks how large it is.
+    DropCapOptions,
+    /// New text with one of the looks of [`crate::actions::WordCatalog`].
+    FancyText(usize),
+    /// The same look for all text of the selected shape; `None` for plain.
+    TextLook(Option<usize>),
+    /// The form the text of the shape is bent into.
+    Bend(Option<&'static str>),
+    /// Asks for the kind of a new chart.
+    Chart,
+    /// Asks for another kind for the selected chart.
+    ChartKind,
+    /// The numbers of the selected chart in a small sheet.
+    ChartNumbers,
+    /// The titles, axes and series of the selected chart.
+    ChartParts,
     /// The next drag on the page draws this shape.
     Draw(Pick),
     /// `None`: in the line, like a letter.
@@ -17,7 +45,17 @@ pub enum WordObjectCommand {
     /// One of the nine places on the page, from 0 at the left and top to 2.
     Position(u8, u8),
     Order(ObjectOrder),
+    /// With the margins, or several with each other.
     Align(ObjectAlign),
+    /// The same room between several, left to right or top to bottom.
+    Distribute {
+        across: bool,
+    },
+    /// Makes one object of the selected ones.
+    Group,
+    Ungroup,
+    /// The list of all objects, in a pane.
+    List,
     /// Clockwise, in degrees.
     Turn(i32),
     /// Left to right, or top to bottom.
@@ -118,6 +156,14 @@ pub struct WordObjectState {
     pub kind: ObjectKind,
     pub wrap: Option<ObjectWrap>,
     pub cropping: bool,
+    /// How many are selected.
+    pub count: usize,
+    /// It is a group.
+    pub group: bool,
+    pub diagram: bool,
+    /// It has text.
+    pub text: bool,
+    pub bend: Option<&'static str>,
     pub fill: Paint,
     pub outline: Paint,
     /// Eighths of a point.

@@ -3,8 +3,8 @@
 
 use super::Shell;
 use super::pickers;
-use super::ribbon::{Act, Button, Group};
-use crate::actions::{RefsCommand as R, WordCommand as C};
+use super::ribbon::{Act, Button, Choices, Entry, Group};
+use crate::actions::{PROPERTIES, QuickParts, RefsCommand as R, WordCommand as C};
 
 pub(super) fn bookmark_button() -> Button {
     Button::new("bookmark", "bookmark", "Bookmark")
@@ -27,6 +27,43 @@ pub(super) fn date_button() -> Button {
         .letters("D")
         .help("Write today's date or the time, in English or Nepali.")
         .does(C::Refs(R::DateTime))
+}
+
+pub(super) fn quick_parts_button() -> Button {
+    Button::new("quick-parts", "layout-template", "Quick Parts")
+        .letters("Q")
+        .help("Text that you use again and again: save it once, then put it into any document.")
+        .drop(|_, cx| {
+            let names = cx.try_global::<QuickParts>().cloned().unwrap_or_default().0;
+            let mut all = Vec::new();
+            if !names.is_empty() {
+                all.push(Entry::heading("Your Parts"));
+            }
+            all.extend(names.into_iter().enumerate().map(|(i, name)| {
+                Entry::new(name)
+                    .icon("file-text")
+                    .does(C::Refs(R::QuickPart(i)))
+            }));
+            all.push(
+                Entry::new("Save Selection...")
+                    .icon("plus")
+                    .keys("Alt+F3")
+                    .does(C::Refs(R::SavePart)),
+            );
+            all.push(
+                Entry::new("Rename or Delete...")
+                    .icon("settings")
+                    .does(C::Refs(R::Parts)),
+            );
+            all.push(Entry::heading("About This Document"));
+            all.extend(
+                PROPERTIES
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, name)| Entry::new(name).does(C::Refs(R::Property(i)))),
+            );
+            Choices::new(all)
+        })
 }
 
 pub(super) fn symbols_group() -> Group {
@@ -82,6 +119,59 @@ impl Shell {
                         .help("A note at the end of the document.")
                         .enabled(s.can_note)
                         .does(C::Refs(R::Endnote)),
+                )
+                .item(
+                    Button::new("next-note", "arrow-right", "Next Footnote")
+                        .letters("O")
+                        .help("Go to the next number of a footnote in the text.")
+                        .does(C::Refs(R::NextFootnote))
+                        .drop(|_, _| {
+                            Choices::new([
+                                Entry::new("Next footnote").does(C::Refs(R::NextFootnote)),
+                                Entry::new("Previous footnote").does(C::Refs(R::PreviousFootnote)),
+                                Entry::new("Next endnote").does(C::Refs(R::NextEndnote)),
+                                Entry::new("Previous endnote").does(C::Refs(R::PreviousEndnote)),
+                            ])
+                        }),
+                )
+                .item(
+                    Button::new("note-numbers", "hash", "Numbering")
+                        .letters("Q")
+                        .help("How footnotes and endnotes are numbered: 1, 2, 3, letters, Roman or Nepali numbers.")
+                        .does(C::Refs(R::NoteNumbers)),
+                ),
+            Group::new("sources-group", "Citations & Bibliography", "book-text")
+                .item(
+                    Button::new("citation", "book-text", "Insert Citation")
+                        .big()
+                        .letters("C")
+                        .help("Name the book, article or web page that the text uses, such as (Rai, 2020).")
+                        .does(C::Refs(R::Citation)),
+                )
+                .item(
+                    Button::new("sources", "book-lookup", "Manage Sources")
+                        .letters("M")
+                        .help("All sources of this document: add, correct or delete them.")
+                        .does(C::Refs(R::Sources)),
+                )
+                .item(
+                    Button::new("cite-style", "type", "Style")
+                        .letters("L")
+                        .help("How citations and the bibliography are written.")
+                        .drop(move |_, _| {
+                            let styles = ["APA", "MLA", "Chicago (author, date)"];
+                            Choices::new(styles.into_iter().enumerate().map(|(i, name)| {
+                                Entry::new(name)
+                                    .on(i == s.review.cite_style)
+                                    .does(C::Refs(R::CiteStyle(i)))
+                            }))
+                        }),
+                )
+                .item(
+                    Button::new("bibliography", "list", "Bibliography")
+                        .letters("B")
+                        .help("List all sources from A to Z, at the caret.")
+                        .does(C::Refs(R::Bibliography)),
                 ),
             Group::new("captions-group", "Captions", "captions")
                 .item(

@@ -44,7 +44,7 @@ fn markup(custom: &Custom) -> String {
     };
     let points = |v: &[Value]| -> String {
         let one = |p: &[Value]| format!(r#"<a:pt x="{}" y="{}"/>"#, text(&p[0]), text(&p[1]));
-        v.chunks_exact(2).map(one).collect()
+        v.as_chunks::<2>().0.iter().map(|p| one(p)).collect()
     };
     let mut out = format!(
         r#"<a:custGeom><a:avLst>{}</a:avLst><a:gdLst>{}</a:gdLst><a:ahLst/><a:cxnLst/><a:rect l="0" t="0" r="r" b="b"/><a:pathLst>"#,

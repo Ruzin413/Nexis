@@ -3,7 +3,8 @@
 use std::borrow::Cow;
 
 use ed_formula::date::{serial_from_ymd, ymd_from_serial};
-use ed_model::sheet::{Cell, CellRef, CellValue};
+use ed_model::sheet::{Cell, CellRef, CellValue, SheetPart};
+use ed_model::sheet_ops::SheetOp;
 
 use crate::book::{Book, BookError};
 use crate::clip::shift_formula;
@@ -605,7 +606,8 @@ impl Book {
         } else {
             to.left..=to.right
         };
-        let filtered = crate::filter::active(s).next().is_some();
+        let filtered = crate::filter::active(s).next().is_some()
+            || crate::table_criteria::list_in(self.workbook(), sheet).is_some();
         let mut cells = Vec::new();
         for line in lines {
             let places: Vec<CellRef> = (0..len as u32).map(|i| place(line, base + i)).collect();
@@ -676,7 +678,13 @@ impl Book {
                 }
             }
         }
-        self.put("Fill", sheet, cells, Vec::new())
+        let skip = |row| filtered && s.hidden_rows.contains(row);
+        let sparks = self.sparks_filled(sheet, from, to, skip);
+        let ops = sparks.map(|groups| SheetOp::SetPart {
+            sheet,
+            part: SheetPart::Sparks(groups),
+        });
+        self.put("Fill", sheet, cells, ops.into_iter().collect())
     }
 
     /// Where a double click on the fill handle fills `r` to: down as far as

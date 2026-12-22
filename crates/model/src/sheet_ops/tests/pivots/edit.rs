@@ -103,6 +103,8 @@ fn cells_know_what_they_are() {
     assert_eq!(p.spot(at(5, 2)), names(product));
     assert_eq!(p.folds(PivotSpot::Row { line: 0, level: 0 }), Some(false));
     assert_eq!(p.folds(PivotSpot::Row { line: 0, level: 1 }), None);
+    // The region stands on its first line only, and so does its box.
+    assert_eq!(p.folds(PivotSpot::Row { line: 1, level: 0 }), None);
 }
 
 #[test]

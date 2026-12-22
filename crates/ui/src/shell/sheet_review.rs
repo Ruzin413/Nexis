@@ -9,6 +9,7 @@ impl Shell {
         use SheetCommand as C;
         let has = self.sheet_format.note;
         vec![
+            self.sheet_comments_group(),
             Group::new("notes", "Notes", "message-square")
                 .item(
                     Button::new(
@@ -20,6 +21,7 @@ impl Shell {
                     .letters("T")
                     .keys("Shift+F2")
                     .help("A yellow note that belongs to this cell.")
+                    .enabled(!self.sheet_format.more.comment)
                     .does(C::EditNote),
                 )
                 .item(
@@ -40,6 +42,7 @@ impl Shell {
                         .help("Delete the notes of the selected cells.")
                         .does(C::DeleteNotes),
                 ),
+            self.sheet_protect_group(),
         ]
     }
 }

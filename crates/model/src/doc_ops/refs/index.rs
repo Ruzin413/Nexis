@@ -90,7 +90,8 @@ impl Doc {
 
     /// Every entry of the index as it is, with the number of places.
     pub fn index_entries(&self) -> Vec<(String, usize)> {
-        let found = self.index_places(&|_| Some("1".into()), "");
+        // Each place counts, also two on one page.
+        let found = self.index_places(&|p| Some(format!("{p:?}")), "");
         let name = |k: &Names| {
             let all: Vec<&str> = k.iter().map(|n| n.1.as_str()).collect();
             all.join(", ")

@@ -93,6 +93,32 @@ impl FillDetail {
         })
     }
 
+    /// What a [`Fill::Solid`] of this colour has beside it when one can see
+    /// through it: a gradient that does not change.
+    pub fn see_through(color: Color, alpha: u32) -> Self {
+        let stop = |position| GradientStop {
+            alpha,
+            ..GradientStop::new(position, color.clone())
+        };
+        FillDetail::Gradient(Gradient {
+            stops: vec![stop(0), stop(100_000)],
+            shape: GradientShape::Linear { angle: 0 },
+        })
+    }
+
+    /// The colour and opacity of [`FillDetail::see_through`].
+    pub fn one_color(&self) -> Option<(&Color, u32)> {
+        let FillDetail::Gradient(g) = self else {
+            return None;
+        };
+        let first = g.stops.first()?;
+        let same = |s: &GradientStop| s.color == first.color && s.alpha == first.alpha;
+        g.stops
+            .iter()
+            .all(same)
+            .then_some((&first.color, first.alpha))
+    }
+
     pub fn media(&self) -> Option<&str> {
         match self {
             FillDetail::Picture(p) => Some(&p.media),
@@ -550,6 +576,7 @@ impl Shape {
         self.visit(&mut |s| {
             if let ShapeKind::Picture(p) = &s.kind {
                 out.push(p.media.as_str());
+                out.extend(p.clip.as_deref().and_then(Clip::media));
             }
             out.extend(s.fill_detail.as_ref().and_then(FillDetail::media));
         });

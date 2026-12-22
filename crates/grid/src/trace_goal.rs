@@ -53,6 +53,10 @@ impl CellSource for Other<'_> {
         self.seen.sheet_index(name)
     }
 
+    fn sheet_count(&self) -> Option<u32> {
+        self.seen.sheet_count()
+    }
+
     fn used_extent(&self, sheet: u32) -> (u32, u32) {
         // An input may be past the last cell with content.
         let inputs = self.values.keys().filter(|a| a.sheet == sheet);
@@ -342,7 +346,7 @@ impl Seek {
 
     fn look(&mut self, view: &SheetView, controls: &[Control], cx: &gpui::App) {
         let cell = |i| Self::cell(view, controls, i, cx);
-        let goal = parse_number(text(controls, GOAL, cx).trim());
+        let goal = parse_number(text(controls, GOAL, cx).trim(), false);
         self.found = match (cell(RESULT), goal, cell(CHANGE)) {
             (Some(result), Some(goal), Some(change)) => {
                 Some(view.book.goal_seek(result, goal, change))

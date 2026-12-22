@@ -154,7 +154,10 @@ impl<'a> Words<'a> {
                 let picture = *picture.or_insert_with(|| hash(doc.media.get(&i.media)));
                 hash((picture, i.width, i.height, &i.crop, i.rotation, i.flip))
             }
-            Inline::Shape(s) => hash((&s.form, s.width, s.height, s.rotation, s.flip)),
+            Inline::Shape(s) => {
+                let parts = s.group.as_ref().map(|g| g.parts.len());
+                hash((&s.form, s.width, s.height, s.rotation, s.flip, parts))
+            }
             Inline::Control(c) => hash((&c.title, &c.tag, &c.text)),
             Inline::Watermark(_) => 0,
             Inline::Opaque(o) => match o.anchor() {
@@ -566,6 +569,9 @@ impl<'a> Merger<'a> {
                     self.copy_story(Container::Box(id), Container::Box(new));
                     s.text = self.out.boxes.contains_key(&new).then_some(new);
                 }
+                if s.group.is_some() {
+                    self.copy_parts(&mut s)?;
+                }
                 Ok(Inline::Shape(s))
             }
             Inline::Opaque(x) => match x.anchor() {
@@ -584,6 +590,16 @@ impl<'a> Merger<'a> {
             },
             Inline::Control(_) | Inline::Watermark(_) => Ok(o.clone()),
         }
+    }
+
+    /// The texts and pictures of the parts of a group, for the new document.
+    fn copy_parts(&mut self, s: &mut Shape) -> Result<(), String> {
+        let mut parts = std::mem::take(&mut s.group).unwrap_or_default();
+        for p in &mut parts.parts {
+            p.object = self.object(&p.object)?;
+        }
+        s.group = Some(parts);
+        Ok(())
     }
 
     /// Appends text of the older one, without what only marks a place.
@@ -1163,12 +1179,12 @@ impl<'a> Merger<'a> {
 
     /// The texts of notes and shapes that both have are compared as well.
     fn belong(&mut self, a: &Inline, b: &Inline) {
-        let text = |o: &Inline| match (o, o.anchor()) {
-            (_, Some(Anchor::Note(id))) => Some(Container::Note(id)),
-            (Inline::Shape(s), _) => s.text.map(Container::Box),
-            _ => None,
+        let texts = |o: &Inline| match (o, o.anchor()) {
+            (_, Some(Anchor::Note(id))) => vec![Container::Note(id)],
+            (Inline::Shape(s), _) => s.boxes().into_iter().map(Container::Box).collect(),
+            _ => Vec::new(),
         };
-        self.todo.extend(text(a).zip(text(b)));
+        self.todo.extend(texts(a).into_iter().zip(texts(b)));
     }
 
     fn shared_mark(&mut self, text: &mut RichText, a: &Text, b: &Text, events: &mut Vec<Event>) {

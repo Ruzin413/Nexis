@@ -88,7 +88,7 @@ fn middle(v: &[f64]) -> FnResult {
 }
 
 /// Variance of a sample, or of a whole population.
-fn variance(v: &[f64], sample: bool) -> Result<f64, ErrorKind> {
+pub(super) fn variance(v: &[f64], sample: bool) -> Result<f64, ErrorKind> {
     let divisor = v.len().saturating_sub(usize::from(sample));
     if divisor == 0 {
         return Err(ErrorKind::Div0);
@@ -493,6 +493,14 @@ pub fn vara(ev: &Eval, args: &[Expr]) -> FnResult {
 
 pub fn stdeva(ev: &Eval, args: &[Expr]) -> FnResult {
     num(variance(&all_values(ev, args, true)?, true)?.sqrt())
+}
+
+pub fn varpa(ev: &Eval, args: &[Expr]) -> FnResult {
+    num(variance(&all_values(ev, args, true)?, false)?)
+}
+
+pub fn stdevpa(ev: &Eval, args: &[Expr]) -> FnResult {
+    num(variance(&all_values(ev, args, true)?, false)?.sqrt())
 }
 
 /// A mean of numbers that all have to be above 0.

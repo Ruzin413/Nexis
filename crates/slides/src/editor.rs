@@ -77,6 +77,10 @@ pub struct SlideEditor<S: Shaper> {
     pub(crate) pending: Vec<ed_model::doc::CharProp>,
     /// Where Up and Down aim, across lines of different lengths.
     pub(crate) goal_x: Option<f32>,
+    /// The colors the variants were made from when one was chosen last.
+    pub(crate) variants_of: Option<crate::design::Colors>,
+    /// The effect chosen in the list: which one of this shape's.
+    pub(crate) effect_chosen: Option<(SlideId, ShapeId, usize)>,
 }
 
 impl<S: Shaper> SlideEditor<S> {
@@ -89,6 +93,8 @@ impl<S: Shaper> SlideEditor<S> {
             composition: None,
             pending: Vec::new(),
             goal_x: None,
+            variants_of: None,
+            effect_chosen: None,
         };
         e.set_presentation(pres);
         e
@@ -161,6 +167,12 @@ impl<S: Shaper> SlideEditor<S> {
             self.goal_x = None;
         }
         done
+    }
+
+    /// After the presentation was changed from outside.
+    pub(crate) fn touched(&mut self) {
+        self.changes += 1;
+        self.repair_view();
     }
 
     pub fn is_modified(&self) -> bool {
@@ -508,6 +520,7 @@ impl<S: Shaper> SlideEditor<S> {
     /// The slide at `index` laid out.
     pub fn scene(&mut self, index: usize) -> Option<Rc<SlideScene>> {
         let id = *self.deck.pres.slide_ids().get(index)?;
+        self.renderer.straight = self.straight();
         self.renderer.scene(&self.deck.pres, id)
     }
 
@@ -524,6 +537,7 @@ impl<S: Shaper> SlideEditor<S> {
             return DisplayList::default();
         };
         let hide = self.editing_text().map(|l| l.shape);
+        self.renderer.straight = self.straight();
         self.renderer
             .display_list(&self.deck.pres, id, scale, origin, editing, hide)
     }

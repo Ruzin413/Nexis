@@ -4,6 +4,7 @@
 //! read from.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use ed_model::doc::*;
 use ed_model::slides::*;
@@ -593,6 +594,9 @@ pub(crate) fn read_rpr(element: &str, ctx: &Ctx) -> CharFormat {
         Some("noStrike") => f.strike = Some(false),
         _ => {}
     }
+    f.language = xml::get(&a, "lang").map(str::to_string);
+    f.no_proof = toggle(xml::get(&a, "noProof"));
+    let mut letters = LetterLook::default();
     // Hundredths of a point to half-points.
     f.size = u32v(xml::get(&a, "sz")).map(|s| (s + 25) / 50);
     f.vertical = i32v(xml::get(&a, "baseline")).map(|b| match b {
@@ -607,7 +611,11 @@ pub(crate) fn read_rpr(element: &str, ctx: &Ctx) -> CharFormat {
                 if let Some(Fill::Solid(color)) = read_fill(c.text(element), ctx) {
                     f.color = Some(color);
                 }
+                letters.fill = letter_fill(c.text(element), ctx);
             }
+            "ln" => letters.outline = read_outline(c.text(element), ctx),
+            "noFill" => letters.fill = Some(LetterFill::None),
+            "effectLst" => letters.shadow = look::read_shadow(c.text(element), ctx),
             "highlight" => {
                 let t = c.text(element);
                 let color = parts(t)
@@ -618,6 +626,7 @@ pub(crate) fn read_rpr(element: &str, ctx: &Ctx) -> CharFormat {
                     _ => None,
                 });
             }
+            "gradFill" => letters.fill = letter_fill(c.text(element), ctx),
             "latin" => f.font = xml::get(&ca, "typeface").and_then(font_ref),
             "ea" => f.font_east_asia = xml::get(&ca, "typeface").and_then(font_ref),
             "cs" => f.font_cs = xml::get(&ca, "typeface").and_then(font_ref),
@@ -643,7 +652,16 @@ pub(crate) fn read_rpr(element: &str, ctx: &Ctx) -> CharFormat {
             _ => {}
         }
     }
+    f.look = (!letters.is_plain()).then(|| Arc::new(letters));
     f
+}
+
+/// A gradient or a see-through color of letters.
+fn letter_fill(element: &str, ctx: &Ctx) -> Option<LetterFill> {
+    match look::read_detail(element, ctx, &|_| None)? {
+        FillDetail::Gradient(g) => Some(LetterFill::Gradient(g)),
+        FillDetail::Picture(_) => None,
+    }
 }
 
 fn plain(f: &CharFormat) -> CharFormat {
@@ -703,16 +721,49 @@ pub(crate) fn write_rpr(
         });
         changes.push(("baseline", v.map(str::to_string)));
     }
+    if old.language != new.language {
+        changes.push(("lang", new.language.clone()));
+    }
+    if old.no_proof != new.no_proof {
+        changes.push(("noProof", flag(new.no_proof)));
+    }
     if !changes.is_empty() {
         s = set_root_attrs(&s, &changes)?;
     }
-    if old.color != new.color {
-        let f = new
-            .color
-            .as_ref()
-            .map(|c| fill_xml(&Fill::Solid(c.clone())))
-            .unwrap_or_default();
+    let (none, was, now) = (LetterLook::default(), &old.look, &new.look);
+    let (was, now) = (was.as_deref(), now.as_deref());
+    let (was, now) = (was.unwrap_or(&none), now.unwrap_or(&none));
+    if old.color != new.color || was.fill != now.fill {
+        let f = match (&now.fill, &new.color) {
+            (Some(LetterFill::None), _) => fill_xml(&Fill::None),
+            (Some(LetterFill::Gradient(g)), _) => {
+                let detail = FillDetail::Gradient(g.clone());
+                look::detail_xml(&detail, &mut |_| String::new())?
+            }
+            (None, Some(c)) => fill_xml(&Fill::Solid(c.clone())),
+            (None, None) => String::new(),
+        };
         s = set_children(&s, FILLS, &f, RPR_ORDER)?;
+    }
+    if was.outline != now.outline || was.shadow != now.shadow {
+        let (_, had) = parts(&s)?;
+        let had = |name: &str| had.iter().find(|c| c.local == name);
+        let ln = had("ln").map(|c| c.text(&s).to_string());
+        let effects = had("effectLst").map(|c| c.text(&s).to_string());
+        if was.outline != now.outline {
+            let plain = Outline::default();
+            let old = was.outline.as_ref().unwrap_or(&plain);
+            let ln = match &now.outline {
+                Some(new) => write_outline(ln.as_deref(), old, new)?,
+                None => String::new(),
+            };
+            s = set_children(&s, &["ln"], &ln, RPR_ORDER)?;
+        }
+        if was.shadow != now.shadow {
+            let (old, new) = (was.shadow.as_ref(), now.shadow.as_ref());
+            let effects = look::write_shadow(effects.as_deref(), old, new)?;
+            s = set_children(&s, &["effectLst"], &effects, RPR_ORDER)?;
+        }
     }
     if old.highlight != new.highlight {
         let h = new
@@ -979,6 +1030,10 @@ pub(crate) fn read_body_pr(element: &str) -> BodyProps {
         }),
         rotation: i32v(xml::get(&a, "rot")),
         vertical: xml::get(&a, "vert").map(str::to_string),
+        warp: children
+            .iter()
+            .find(|c| c.local == "prstTxWarp")
+            .and_then(|c| crate::form::read_warp(c.text(element))),
     }
 }
 
@@ -1031,6 +1086,15 @@ pub(crate) fn write_body_pr(base: Option<&str>, new: &BodyProps) -> Result<Strin
     }
     if !changes.is_empty() {
         s = set_root_attrs(&s, &changes)?;
+    }
+    if old.warp != new.warp {
+        let warp = new.warp.as_ref().map(crate::form::warp_xml);
+        s = set_children(
+            &s,
+            &["prstTxWarp"],
+            &warp.unwrap_or_default(),
+            BODY_PR_ORDER,
+        )?;
     }
     if old.autofit != new.autofit {
         let e = match new.autofit {

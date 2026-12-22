@@ -37,6 +37,8 @@ pub enum BarKind {
     Count,
     /// The number a list starts with.
     StartAt,
+    /// The number of the section's first page.
+    PagesFrom,
     NewStyle,
     RenameStyle,
 }
@@ -111,7 +113,7 @@ impl DocumentView {
                 let hints = ["Text to show", "Web or e-mail address"];
                 (hints, [link.text, link.address], linked)
             }
-            BarKind::StartAt => (["Number", ""], Default::default(), false),
+            BarKind::StartAt | BarKind::PagesFrom => (["Number", ""], Default::default(), false),
             BarKind::NewStyle => (["Name of the style", ""], Default::default(), false),
             BarKind::RenameStyle => {
                 let name = e.para_state().style.map_or(String::new(), |s| s.1);
@@ -234,7 +236,7 @@ impl DocumentView {
         let Some(b) = &self.bar else { return };
         match b.kind {
             BarKind::Link => self.apply_link(w, cx),
-            BarKind::StartAt => self.start_list_at(w, cx),
+            BarKind::StartAt | BarKind::PagesFrom => self.start_list_at(w, cx),
             BarKind::NewStyle | BarKind::RenameStyle => self.apply_name(w, cx),
             BarKind::Replace if b.second.focus_handle(cx).is_focused(w) => self.replace_one(w, cx),
             _ => self.find_again(true, w, cx),
@@ -265,8 +267,12 @@ impl DocumentView {
         let Some(b) = &mut self.bar else { return };
         match number(b.first.read(cx).text()) {
             Some(n) => {
-                self.word_edit(w, cx, |e| {
-                    e.restart_list(n);
+                let pages = b.kind == BarKind::PagesFrom;
+                self.word_edit(w, cx, |e| match pages {
+                    true => e.set_page_numbering(e.page_numbering().0, Some(n)),
+                    false => {
+                        e.restart_list(n);
+                    }
                 });
                 self.close_bar(w, cx);
             }
@@ -394,10 +400,16 @@ impl DocumentView {
                     button("link-remove", "Remove link", false)
                         .on_click(cx.listener(|v, _, w, cx| v.remove_link(w, cx)))
                 })),
-            BarKind::StartAt => bar.child("Start at").child(field(first, 100.0)).child(
-                button("start-apply", "Apply", false)
-                    .on_click(cx.listener(|v, _, w, cx| v.start_list_at(w, cx))),
-            ),
+            BarKind::StartAt | BarKind::PagesFrom => {
+                let label = match kind {
+                    BarKind::StartAt => "Start at",
+                    _ => "The first page of this section has the number",
+                };
+                bar.child(label).child(field(first, 100.0)).child(
+                    button("start-apply", "Apply", false)
+                        .on_click(cx.listener(|v, _, w, cx| v.start_list_at(w, cx))),
+                )
+            }
             BarKind::NewStyle | BarKind::RenameStyle => {
                 let label = match kind {
                     BarKind::NewStyle => "New style like this paragraph",

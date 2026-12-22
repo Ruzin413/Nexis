@@ -8,13 +8,15 @@ use crate::actions::{
     WordObjectCommand as C, WordObjectState,
 };
 use crate::color_picker::{Colors, Picked};
+use crate::theme::{self, rgb};
+use gpui::{AnyElement, IntoElement, ParentElement, Styled, div, px};
 
 fn act(command: C) -> WordCommand {
     WordCommand::Object(command)
 }
 
 /// Width of the outline: eighths of a point, and its name.
-const WEIGHTS: [(u16, &str); 9] = [
+pub(super) const WEIGHTS: [(u16, &str); 9] = [
     (2, "¼ pt"),
     (4, "½ pt"),
     (6, "¾ pt"),
@@ -31,6 +33,43 @@ const PLACES: [[&str; 3]; 3] = [
     ["Middle left", "Middle center", "Middle right"],
     ["Bottom left", "Bottom center", "Bottom right"],
 ];
+
+/// A small page with an object at one of its nine places.
+fn place(x: u8, y: u8) -> AnyElement {
+    const PAGE: (f32, f32) = (42., 54.);
+    const OBJECT: (f32, f32) = (14., 14.);
+    let at = |n: u8, room: f32, size: f32| 5. + f32::from(n) * (room - 12. - size) / 2.;
+    let (left, top) = (at(x, PAGE.0, OBJECT.0), at(y, PAGE.1, OBJECT.1));
+    let lines = (0..9).map(|i| {
+        div()
+            .absolute()
+            .left(px(5.))
+            .top(px(5. + 5. * i as f32))
+            .w(px(PAGE.0 - 12.))
+            .h(px(2.))
+            .bg(rgb(0xC8_CCD2))
+    });
+    div()
+        .relative()
+        .w(px(PAGE.0))
+        .h(px(PAGE.1))
+        .bg(rgb(0xFF_FFFF))
+        .border_1()
+        .border_color(rgb(theme::BORDER))
+        .children(lines)
+        .child(
+            div()
+                .absolute()
+                .left(px(left - 2.))
+                .top(px(top - 1.))
+                .w(px(OBJECT.0 + 4.))
+                .h(px(OBJECT.1 + 2.))
+                .border_2()
+                .border_color(rgb(0xFF_FFFF))
+                .bg(rgb(0x44_72C4)),
+        )
+        .into_any_element()
+}
 
 fn object(shell: &Shell) -> Option<WordObjectState> {
     shell.word_ribbon.state.object
@@ -78,6 +117,7 @@ pub(super) fn arrange_group(s: Option<WordObjectState>) -> Group {
                     let places = (0..9u8).map(|i| {
                         let (x, y) = (i % 3, i / 3);
                         Entry::new(PLACES[usize::from(y)][usize::from(x)])
+                            .draw(move || place(x, y))
                             .does(act(C::Position(x, y)))
                     });
                     Choices::new(places).tiles(3)
@@ -114,10 +154,19 @@ pub(super) fn arrange_group(s: Option<WordObjectState>) -> Group {
         .item(
             Button::new("object-align", "align-left", "Align")
                 .letters("AA")
-                .help("Align the object with the margins of the page.")
+                .help("Align the object with the margins of the page, or several with each other.")
                 .enabled(some)
                 .drop(|shell, _| {
-                    let floats = object(shell).is_some_and(|s| s.wrap.is_some());
+                    let s = object(shell);
+                    let floats = s.is_some_and(|s| s.wrap.is_some());
+                    let three = s.is_some_and(|s| s.count > 2);
+                    let spread = |name, icon, across| {
+                        Entry::new(name)
+                            .icon(icon)
+                            .help("The same room between the objects. Select three or more.")
+                            .enabled(three)
+                            .does(act(C::Distribute { across }))
+                    };
                     let one = |name, icon, to, can| {
                         Entry::new(name)
                             .icon(icon)
@@ -132,6 +181,9 @@ pub(super) fn arrange_group(s: Option<WordObjectState>) -> Group {
                         one("Align Top", "align-top", A::Top, floats),
                         one("Align Middle", "align-middle", A::Middle, floats),
                         one("Align Bottom", "align-bottom", A::Bottom, floats),
+                        Entry::line(),
+                        spread("Distribute Horizontally", "distribute-across", true),
+                        spread("Distribute Vertically", "distribute-down", false),
                     ])
                 }),
         )
@@ -150,12 +202,37 @@ pub(super) fn arrange_group(s: Option<WordObjectState>) -> Group {
                     ])
                 }),
         )
+        .item(
+            Button::new("object-group", "group-objects", "Group")
+                .letters("AG")
+                .help("Make one object of several. Select them with Ctrl held down.")
+                .enabled(s.is_some_and(|s| s.count > 1 || s.group))
+                .drop(|shell, _| {
+                    let s = object(shell);
+                    Choices::new([
+                        Entry::new("Group")
+                            .icon("group-objects")
+                            .enabled(s.is_some_and(|s| s.count > 1))
+                            .does(act(C::Group)),
+                        Entry::new("Ungroup")
+                            .icon("ungroup-objects")
+                            .enabled(s.is_some_and(|s| s.count == 1 && s.group))
+                            .does(act(C::Ungroup)),
+                    ])
+                }),
+        )
+        .item(
+            Button::new("object-list", "list-checks", "Selection Pane")
+                .letters("AP")
+                .help("A list of all objects, to select, hide and name them.")
+                .does(act(C::List)),
+        )
 }
 
 fn size_group() -> Group {
     Group::new("object-size", "Size", "square-arrow-out-down-right")
         .item(
-            Button::new("object-details", "settings", "Size and Place")
+            Button::new("object-details", "settings", "Size")
                 .big()
                 .letters("SZ")
                 .help("Give the width, height and turn as numbers.")
@@ -205,8 +282,8 @@ impl Shell {
         };
         let own = match s.kind {
             ObjectKind::Picture => vec![picture_group(s)],
-            ObjectKind::Chart => Vec::new(),
-            _ => vec![shape_group(s)],
+            ObjectKind::Chart => vec![chart_group()],
+            _ => vec![shape_group(s), text_group(s)],
         };
         own.into_iter()
             .chain([arrange_group(Some(s)), size_group()])
@@ -238,9 +315,76 @@ fn picture_group(s: WordObjectState) -> Group {
         )
 }
 
+fn chart_group() -> Group {
+    Group::new("chart", "Chart", "chart-column")
+        .item(
+            Button::new("chart-numbers", "table", "Edit Numbers")
+                .big()
+                .letters("D")
+                .help("Show or hide the small sheet with the numbers of the chart.")
+                .does(act(C::ChartNumbers)),
+        )
+        .item(
+            Button::new("chart-parts", "settings", "Titles and Axes")
+                .big()
+                .letters("L")
+                .help("Titles, legend, axes, labels and the colors of the series.")
+                .does(act(C::ChartParts)),
+        )
+        .item(
+            Button::new("chart-kind", "refresh", "Change Kind")
+                .big()
+                .letters("K")
+                .help("Draw the same numbers as another kind of chart.")
+                .does(act(C::ChartKind)),
+        )
+}
+
+fn text_group(s: WordObjectState) -> Group {
+    Group::new("shape-words", "Text", "type")
+        .item(
+            Button::new("text-look", "sparkles", "Text Look")
+                .letters("TL")
+                .help("Letters with a gradient, a line or a shadow, for all text of the shape.")
+                .enabled(s.text)
+                .opens(pickers::fancy_styles(
+                    |shell| shell.word_ribbon.catalog.fancy.clone(),
+                    |i| act(C::TextLook(Some(i))).into(),
+                )),
+        )
+        .item(
+            Button::new("text-bend", "rainbow", "Bend Text")
+                .letters("TB")
+                .help("Stretch and bend the text into an arch, a circle, a wave and more.")
+                .enabled(s.text)
+                .on(s.bend.is_some())
+                .opens(pickers::bends(
+                    |shell| object(shell).and_then(|s| s.bend),
+                    |form| act(C::Bend(form)).into(),
+                )),
+        )
+        .item(
+            Button::new("text-plain", "remove-formatting", "Plain Text")
+                .letters("TP")
+                .help("Letters without color, line and shadow of their own.")
+                .enabled(s.text)
+                .does(act(C::TextLook(None))),
+        )
+}
+
 fn shape_group(s: WordObjectState) -> Group {
     let line = s.kind == ObjectKind::Line;
-    Group::new("shape", "Shape", "square")
+    let mut group = Group::new("shape", "Shape", "square");
+    if s.diagram {
+        group = group.item(
+            Button::new("diagram-list", "list-tree", "Edit Diagram")
+                .big()
+                .letters("ML")
+                .help("The list the diagram is drawn from, its kind and its colors.")
+                .does(act(C::DiagramList)),
+        );
+    }
+    group
         .item(
             paint("shape-fill", "paint-bucket", "Fill", true)
                 .letters("SF")

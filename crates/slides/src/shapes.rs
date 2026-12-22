@@ -11,7 +11,7 @@ use ed_model::slides::{
     Autofit, BodyProps, Fill, Geometry, Outline, Picture, Shape, ShapeId, ShapeKind, SlideError,
     SlideParaFormat, TextAnchor, TextBody, TextLoc, Transform,
 };
-use ed_render::{Affine, Point, Rect};
+use ed_render::Rect;
 use ed_text::Shaper;
 
 pub use ed_editor::frame::{Handle, handles, resize, rotation_towards, snap};
@@ -19,7 +19,7 @@ pub use ed_editor::picture::{picture_size, picture_type};
 
 use crate::editor::{SlideEditor, View};
 use crate::table::{resized, table_ops};
-use crate::text::{EMU_PER_PX, px};
+use crate::text::EMU_PER_PX;
 
 fn emu(v: f32) -> Emu {
     (v * EMU_PER_PX).round() as Emu
@@ -458,6 +458,7 @@ impl<S: Shaper> SlideEditor<S> {
             ShapeKind::Picture(Picture {
                 media: key,
                 crop: Default::default(),
+                clip: None,
             }),
         );
         shape.description = name.to_string();
@@ -580,7 +581,10 @@ impl<S: Shaper> SlideEditor<S> {
 
 #[cfg(test)]
 mod tests {
+    use ed_render::Point;
+
     use super::*;
+    use crate::text::px;
 
     fn t(x: f32, y: f32, w: f32, h: f32) -> Transform {
         Transform::new(emu(x), emu(y), emu(w), emu(h))

@@ -143,6 +143,12 @@ pub fn is_shown(id: &str, window: &Window, cx: &mut App) -> bool {
 }
 
 /// Closes the pane when it is seen and opens it otherwise.
+/// The pane in front, if it is not the chat.
+pub(crate) fn seen(window: &Window, cx: &mut App) -> Option<&'static str> {
+    let side = side(window, cx).read(cx);
+    side.files.get(&side.kind).and_then(|panes| panes.seen)
+}
+
 pub fn toggle(
     id: &'static str,
     make: impl FnOnce(&mut Window, &mut App) -> Pane,

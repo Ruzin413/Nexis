@@ -2,7 +2,7 @@
 
 use super::Shell;
 use super::ribbon::{Button, Choices, Entry, Group};
-use super::slides_gallery::{PICTURE, frame};
+use super::slides_gallery::{PICTURE, frame, named};
 use crate::actions::{SectionCommand, SlideCommand, SlideLayoutPicture, SlidePageCommand};
 use crate::theme::{self, rgb};
 use gpui::{AnyElement, div, prelude::*, px};
@@ -33,7 +33,7 @@ fn layouts(shell: &Shell, chosen: bool, command: fn(usize) -> SlideCommand) -> C
     let entry = |(i, l): (usize, &SlideLayoutPicture)| {
         let shown = l.clone();
         let e = Entry::new(l.name.clone())
-            .draw(move || picture(&shown))
+            .draw(move || named(picture(&shown), shown.name.clone()))
             .does(command(i));
         match chosen {
             true => e.on(state.layout == Some(i)),

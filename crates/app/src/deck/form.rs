@@ -80,6 +80,8 @@ impl SlidesView {
         SlideInsertState {
             shape: !e.form_targets().is_empty(),
             chart: self.chart_chosen(),
+            diagram: e.diagram().is_some(),
+            diagram_text: e.diagram_source().is_some(),
             action: !e.selected_shapes().is_empty(),
             line: line(),
         }

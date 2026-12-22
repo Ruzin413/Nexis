@@ -23,6 +23,7 @@
 //!     )
 //! ```
 
+mod menu_keys;
 mod walk;
 
 use std::collections::{HashMap, HashSet};
@@ -533,8 +534,6 @@ enum Item {
         widths: Vec<f32>,
         paint: Paint,
     },
-    /// A whole group with its frame, made before there was this module.
-    Old(Rc<dyn Fn(&Shell, &mut Context<Shell>) -> Div>),
     /// The next small button begins a new column.
     Break,
 }
@@ -610,19 +609,6 @@ impl Group {
         self
     }
 
-    /// A group with its frame, as it was made before there was this module.
-    /// It keeps its size until the whole group is folded.
-    pub(super) fn old(
-        id: &'static str,
-        label: &'static str,
-        icon: &'static str,
-        paint: impl Fn(&Shell, &mut Context<Shell>) -> Div + 'static,
-    ) -> Self {
-        let mut group = Self::new(id, label, icon);
-        group.items.push(Item::Old(Rc::new(paint)));
-        group
-    }
-
     /// The small arrow in the corner, which opens the whole dialog.
     pub fn more(mut self, help: impl Into<SharedString>, act: impl Into<Act>) -> Self {
         self.more = Some((act.into(), help.into()));
@@ -668,6 +654,7 @@ pub(super) fn tab_letters(name: &str, excel: bool) -> &'static str {
         "Picture" => "JP",
         "Shape" => "JD",
         "Chart" => "JC",
+        "Sparkline" => "JS",
         "Header & Footer" => "JH",
         "Equation" => "JE",
         _ => "",
@@ -687,7 +674,6 @@ enum Col {
     Rows(usize),
     /// Its own drawing at this place, in this one of its widths.
     Own(usize, usize),
-    Old(usize),
 }
 
 /// How a group can be drawn, from wide to narrow. The last is one button.
@@ -726,7 +712,6 @@ fn group_cols(items: &[Item], stage: usize) -> Vec<Col> {
                 end(&mut stack, &mut cols);
                 cols.push(Col::Own(i, stage.min(widths.len().saturating_sub(1))));
             }
-            Item::Old(_) => cols.push(Col::Old(i)),
             Item::Break => end(&mut stack, &mut cols),
         }
     }
@@ -809,8 +794,6 @@ fn col_width(items: &[Item], col: Col, width: impl Fn(&str) -> f32 + Copy) -> f3
             Item::Own { widths, .. } => widths.get(at).copied().unwrap_or(0.),
             _ => 0.,
         },
-        // Known once it was drawn.
-        Col::Old(_) => 0.,
     }
 }
 
@@ -962,6 +945,8 @@ pub(super) struct Ribbon {
     pub folded: bool,
     /// A folded ribbon that is open for one command.
     pub peek: bool,
+    /// Rows and columns marked in the grid that inserts a table.
+    size: (usize, usize),
     /// The folded group whose panel is open.
     group: Option<&'static str>,
     /// The button whose list or view is open.
@@ -982,6 +967,8 @@ pub(super) struct Ribbon {
     pub(super) spots: Vec<Spot>,
     /// Alt went down, and nothing else happened since.
     alt: bool,
+    /// The mouse was pressed and has not come to another button since.
+    pressed: bool,
     /// The letters of the controls that can be reached.
     shown: Vec<(SharedString, String)>,
     /// Groups that are one button now.
@@ -990,8 +977,6 @@ pub(super) struct Ribbon {
     lower_half: Option<Pixels>,
     /// The boxes for numbers that were drawn once.
     pub(super) numbers: HashMap<SharedString, super::number::NumberBox>,
-    /// Widths of the groups made before there was this module.
-    old: HashMap<&'static str, f32>,
 }
 
 impl Default for Ribbon {
@@ -1000,6 +985,7 @@ impl Default for Ribbon {
             names: HashMap::new(),
             folded: false,
             peek: false,
+            size: (0, 0),
             group: None,
             drop: None,
             view: None,
@@ -1012,11 +998,11 @@ impl Default for Ribbon {
             cursor: None,
             spots: Vec::new(),
             alt: false,
+            pressed: false,
             shown: Vec::new(),
             folds: Vec::new(),
             lower_half: None,
             numbers: HashMap::new(),
-            old: HashMap::new(),
         }
     }
 }
@@ -1165,20 +1151,7 @@ impl Shell {
         measure_all(&mut self.ribbon.names, &groups, window);
         let names = std::mem::take(&mut self.ribbon.names);
         let width = |text: &str| names.get(text).copied().unwrap_or(0.);
-        let all: Vec<Shapes> = groups
-            .iter()
-            .map(|g| match g.items[..] {
-                [Item::Old(_)] => {
-                    let wide = self.ribbon.old.get(g.id).copied().unwrap_or(160.);
-                    let one = big_width(&folded(g), &width) + GROUP_EDGE;
-                    Shapes {
-                        widths: vec![wide, one],
-                        cols: vec![vec![Col::Old(0)], Vec::new()],
-                    }
-                }
-                _ => shapes(g, &width),
-            })
-            .collect();
+        let all: Vec<Shapes> = groups.iter().map(|g| shapes(g, &width)).collect();
         let widths: Vec<Vec<f32>> = all.iter().map(|s| s.widths.clone()).collect();
         let folds: Vec<bool> = all
             .iter()
@@ -1304,25 +1277,6 @@ impl Shell {
     }
 
     fn group_frame(&self, group: &Group, body: Div, cx: &mut Context<Self>) -> Div {
-        // It has its own frame.
-        if let [Item::Old(paint)] = &group.items[..] {
-            let id = group.id;
-            let shell = cx.entity().downgrade();
-            let size = canvas(
-                move |bounds: Bounds<Pixels>, _, cx| {
-                    let _ = shell.update(cx, |shell, cx| {
-                        let wide = f32::from(bounds.size.width);
-                        if shell.ribbon.old.insert(id, wide) != Some(wide) {
-                            cx.notify();
-                        }
-                    });
-                },
-                |_, _, _, _| {},
-            )
-            .absolute()
-            .size_full();
-            return paint(self, cx).relative().child(size);
-        }
         let more = group.more.clone().map(|(act, help)| {
             div()
                 .id(SharedString::from(format!("{}-more", group.id)))
@@ -1437,7 +1391,6 @@ impl Shell {
                     }
                     _ => continue,
                 },
-                Col::Old(_) => continue,
             };
             body = body.child(element);
             *col += 1;
@@ -1463,7 +1416,30 @@ impl Shell {
     /// Buttons say what they are while no list is open: a tooltip would lie
     /// over it.
     fn tips(&self) -> bool {
-        self.ribbon.drop.is_none()
+        self.ribbon.drop.is_none() && !self.ribbon.pressed
+    }
+
+    /// `look` with the name, the shortcut and what the button does, for a
+    /// mouse that rests on it. Whoever has pressed it knows: the words would
+    /// lie over what it opened.
+    pub(super) fn with_tip(
+        &self,
+        look: Stateful<Div>,
+        button: &Button,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        look.on_hover(cx.listener(|this, inside: &bool, _, cx| {
+            if *inside && std::mem::take(&mut this.ribbon.pressed) {
+                cx.notify();
+            }
+        }))
+        .when(self.tips(), |d| {
+            d.tooltip(tip(
+                button.label.clone(),
+                button.keys.clone(),
+                button.help.clone(),
+            ))
+        })
     }
 
     /// Opens the button's list when it is pressed, unless this same press
@@ -1566,13 +1542,10 @@ impl Shell {
                 if split { look } else { arrow(look) }
             }
         };
-        let look = look.when(!group_open && self.tips(), |d| {
-            d.tooltip(tip(
-                button.label.clone(),
-                button.keys.clone(),
-                button.help.clone(),
-            ))
-        });
+        let look = match group_open {
+            true => look,
+            false => self.with_tip(look, button, cx),
+        };
         let look = if live {
             look.hover(|s| s.bg(rgb(theme::HOVER)))
                 .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
@@ -1671,14 +1644,8 @@ impl Shell {
                     .whitespace_nowrap()
                     .child(field.value.clone()),
             )
-            .child(icon("chevron-down", 10., theme::MUTED))
-            .when(self.tips(), |d| {
-                d.tooltip(tip(
-                    button.label.clone(),
-                    button.keys.clone(),
-                    button.help.clone(),
-                ))
-            });
+            .child(icon("chevron-down", 10., theme::MUTED));
+        let look = self.with_tip(look, button, cx);
         let look = if live {
             look.hover(|s| s.bg(rgb(theme::HOVER)))
                 .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
@@ -1701,7 +1668,13 @@ impl Shell {
     /// The list or view that is open, below its button.
     fn drop_down(&mut self, drop: &Opens, cx: &mut Context<Self>) -> Option<AnyElement> {
         let content = match drop {
-            Opens::Old(menu) => return self.menu_list(menu.0, cx).map(|l| l.into_any_element()),
+            Opens::Old(menu) => match self.size_grid(menu.0, cx) {
+                Some(grid) => {
+                    self.menu.filter(|m| *m == menu.0)?;
+                    grid.into_any_element()
+                }
+                None => return self.menu_list(menu.0, cx).map(|l| l.into_any_element()),
+            },
             Opens::View(_) => self.ribbon.view.as_ref()?.view.clone().into_any_element(),
             Opens::List(make) => {
                 let choices = make(self, cx);
@@ -1721,6 +1694,7 @@ impl Shell {
             .on_mouse_down_out(cx.listener(move |this, _, window, cx| {
                 this.ribbon.closed = id.clone().map(|id| (id, Instant::now()));
                 this.close_list(window, cx);
+                this.menu = None;
             }))
             .child(content);
         let frame = deferred(anchored().snap_to_window().child(frame)).with_priority(2);
@@ -1760,13 +1734,16 @@ impl Shell {
                     lines.push(name.into_any_element());
                 }
                 EntryKind::Choice => {
-                    let look = self.entry(i, e, tiles, ticks, at == Some(i), cx);
-                    if tiles {
+                    // One without a picture is a line of words below them.
+                    let tile = tiles && !matches!(e.picture, Picture::None);
+                    let look = self.entry(i, e, tile, ticks, at == Some(i), cx);
+                    if tile {
                         row.push(look.into_any_element());
                         if row.len() == choices.columns {
                             end(&mut row, &mut lines);
                         }
                     } else {
+                        end(&mut row, &mut lines);
                         lines.push(look.into_any_element());
                     }
                 }
@@ -1985,7 +1962,10 @@ impl Shell {
                 window.focus(&view.focus, cx);
                 self.ribbon.view = Some(view);
             }
-            Some(Opens::Old(menu)) => self.menu = Some(menu.0),
+            Some(Opens::Old(menu)) => {
+                self.ribbon.size = (0, 0);
+                self.menu = Some(menu.0);
+            }
             Some(Opens::List(_)) => {}
             None => return,
         }
@@ -2036,10 +2016,10 @@ impl Shell {
     pub(super) fn show_tab(&mut self, tab: usize, window: &mut Window, cx: &mut Context<Self>) {
         self.close_drops(window, cx);
         self.ribbon.peek = self.ribbon.folded && !(self.ribbon.peek && self.tab == tab);
-        self.tab = tab;
         if tab == 0 {
             self.show_file_page(super::file_page::Page::Info, window, cx);
         }
+        self.tab = tab;
         cx.notify();
     }
 }
@@ -2146,6 +2126,9 @@ impl Shell {
     pub(super) fn ribbon_pressed(&mut self, cx: &mut Context<Self>) {
         self.ribbon.alt = false;
         self.ribbon.closed = None;
+        if !std::mem::replace(&mut self.ribbon.pressed, true) {
+            cx.notify();
+        }
         if self.ribbon.letters.take().is_some() | self.ribbon.cursor.take().is_some() {
             cx.notify();
         }
@@ -2168,7 +2151,19 @@ impl Shell {
         if self.ribbon.view.is_some() {
             return false;
         }
-        if self.ribbon.drop.is_some() && self.menu.is_none() {
+        if self.menu.is_some() {
+            if !m.modified() {
+                self.menu_key(key, window, cx);
+            }
+            return !m.modified();
+        }
+        // A click beside it closed the list that its owner draws.
+        let drawn = |s: &Spot| matches!(s.drop, Some(Opens::Old(_)));
+        let open = self.ribbon.drop.as_ref();
+        if open.is_some_and(|d| self.ribbon.spots.iter().any(|s| s.id == *d && drawn(s))) {
+            self.ribbon.drop = None;
+        }
+        if self.ribbon.drop.is_some() {
             return !m.modified() && self.list_key(key, window, cx);
         }
         let active = self.ribbon.letters.is_some()
@@ -2176,6 +2171,9 @@ impl Shell {
             || self.ribbon.group.is_some();
         let letter = key.len() == 1 && key.as_bytes()[0].is_ascii_alphanumeric();
         if !active {
+            if !m.modified() && self.file_page_key(key, window, cx) {
+                return true;
+            }
             // Alt with a letter opens that tab.
             let alt_only = m.alt && !m.control && !m.shift && !m.platform;
             if !alt_only || !letter || self.tab == 0 {
@@ -2239,6 +2237,9 @@ impl Shell {
             if let Some(tab) = tabs.iter().find(|t| t.letters == self.ribbon.typed) {
                 self.ribbon.typed.clear();
                 self.close_drops(window, cx);
+                if tab.id == 0 {
+                    self.show_file_page(super::file_page::Page::Info, window, cx);
+                }
                 self.tab = tab.id;
                 self.ribbon.peek = self.ribbon.folded && tab.id != 0;
                 self.ribbon.letters = (tab.id != 0).then_some(Letters::Buttons);

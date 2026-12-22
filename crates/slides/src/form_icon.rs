@@ -18,7 +18,7 @@ pub fn icon_form(name: &str) -> Option<Form> {
     let mut out: Vec<Vec<Vec<Point>>> = Vec::new();
     for (points, closed) in loops(&paths.lines) {
         for (piece, closed) in uncrossed(points, closed) {
-            out.push(outline(&piece, closed, paths.width / 2.0));
+            out.extend(outlines(&piece, closed, paths.width / 2.0));
         }
     }
     let filled = loops(&paths.fills).into_iter().map(|l| l.0);
@@ -129,6 +129,49 @@ fn uncrossed(mut points: Vec<Point>, closed: bool) -> Vec<(Vec<Point>, bool)> {
         return vec![(points, closed)];
     }
     out.push((points[start..].to_vec(), false));
+    out
+}
+
+/// Whether the edges of some closed loops cross each other.
+fn tangled(loops: &[Vec<Point>]) -> bool {
+    let whole = |p: &Point| Point::new(p.x.round(), p.y.round());
+    let edges = |l: &Vec<Point>| -> Vec<[Point; 2]> {
+        let next = l.iter().cycle().skip(1);
+        l.iter()
+            .zip(next)
+            .map(|(a, b)| [whole(a), whole(b)])
+            .collect()
+    };
+    let edges: Vec<[Point; 2]> = loops.iter().flat_map(edges).collect();
+    (0..edges.len()).any(|i| edges[..i].iter().any(|e| cross(*e, edges[i])))
+}
+
+/// The outlines of a line, each to fill by itself. A bend narrower than the
+/// pen would tangle its outline, so there the line goes on as a new piece.
+fn outlines(points: &[Point], closed: bool, r: f32) -> Vec<Vec<Vec<Point>>> {
+    let whole = outline(points, closed, r);
+    if points.len() <= 2 || !tangled(&whole) {
+        return vec![whole];
+    }
+    let mut points = points.to_vec();
+    if closed {
+        points.push(points[0]);
+    }
+    let mut out = Vec::new();
+    let mut start = 0;
+    while start + 1 < points.len() {
+        let mut end = start + 1;
+        let mut best = outline(&points[start..=end], false, r);
+        while end + 1 < points.len() {
+            let longer = outline(&points[start..=end + 1], false, r);
+            if tangled(&longer) {
+                break;
+            }
+            (best, end) = (longer, end + 1);
+        }
+        out.push(best);
+        start = end;
+    }
     out
 }
 
@@ -261,20 +304,21 @@ mod tests {
         for icon in ed_shapes::icons() {
             let form = icon_form(icon.name).unwrap();
             let g = &form.custom.unwrap().geometry;
-            for part in g.outlines(Rect::new(0.0, 0.0, 2400.0, 2400.0), &[]) {
-                for (mut points, _) in loops(&part.cmds) {
-                    points.push(points[0]);
-                    let edges: Vec<[Point; 2]> = points.windows(2).map(|w| [w[0], w[1]]).collect();
-                    let twice = |i: usize| edges[..i].iter().any(|e| cross(*e, edges[i]));
-                    if (0..edges.len()).any(twice) {
-                        crossed.push(icon.name);
-                    }
+            // Fills come as they are drawn; only the strokes are made here.
+            let has_fills = !icon.paths(Rect::new(0.0, 0.0, SIZE, SIZE)).fills.is_empty();
+            let mut parts = g.outlines(Rect::new(0.0, 0.0, SIZE, SIZE), &[]);
+            if has_fills {
+                parts.pop();
+            }
+            for part in parts {
+                let parts: Vec<Vec<Point>> = loops(&part.cmds).into_iter().map(|l| l.0).collect();
+                if tangled(&parts) {
+                    crossed.push(icon.name);
                 }
             }
         }
         crossed.dedup();
-        // Those that remain have a bend narrower than the pen.
-        assert!(crossed.len() < 30, "{} {crossed:?}", crossed.len());
+        assert!(crossed.is_empty(), "{} {crossed:?}", crossed.len());
     }
 
     #[test]

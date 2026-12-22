@@ -111,6 +111,7 @@ fn note(text: &str) -> Comment {
     Comment {
         author: "Asha".into(),
         text: text.into(),
+        ..Comment::default()
     }
 }
 
@@ -120,19 +121,16 @@ fn chart(from: (u32, u32), to: (u32, u32), refs: &[&str]) -> SheetDrawing {
         dx: 100,
         dy: 200,
     };
-    SheetDrawing {
-        name: "Chart 1".into(),
-        anchor: Anchor::Cells {
-            from: corner(from),
-            to: corner(to),
-            sized: true,
-        },
-        kind: DrawingKind::Chart(ChartPart {
-            xml: "<c/>".into(),
-            refs: refs.iter().map(|r| r.to_string()).collect(),
-        }),
-        source: None,
-    }
+    let anchor = Anchor::Cells {
+        from: corner(from),
+        to: corner(to),
+        sized: true,
+    };
+    let part = ChartPart {
+        xml: "<c/>".into(),
+        refs: refs.iter().map(|r| r.to_string()).collect(),
+    };
+    SheetDrawing::new("Chart 1", anchor, DrawingKind::Chart(part))
 }
 
 /// Test rewriter for formulas that are one reference such as `A5` or
@@ -654,6 +652,13 @@ fn part_strategy() -> impl Strategy<Value = SheetPart> {
                     .collect(),
             )
         }),
+        (r.clone(), text.clone()).prop_map(|(r, f)| {
+            let place = extras::link(r, &format!("#{f}"));
+            SheetPart::Links(vec![place, extras::link(range(2, 1, 2, 1), "https://a.b")])
+        }),
+        (0u32..12, 0u32..4, text.clone()).prop_map(|(r, c, f)| {
+            SheetPart::Sparks(vec![extras::sparks(&[(at(r, c), f), (at(5, 5), "A5")])])
+        }),
         (r, text).prop_map(|(r, f)| {
             SheetPart::Drawings(vec![chart(
                 (r.top, r.left),
@@ -991,6 +996,8 @@ proptest! {
     }
 }
 
+mod extras;
+mod outline;
 mod pivots;
 mod sheets;
 mod tables;

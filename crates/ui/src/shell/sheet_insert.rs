@@ -109,9 +109,17 @@ fn charts_group() -> Group {
 impl Shell {
     pub(super) fn sheet_insert_groups(&self) -> Vec<Group> {
         vec![
-            Group::new("tables", "Tables", "table").item(self.new_table_button()),
+            Group::new("tables", "Tables", "table")
+                .item(self.new_table_button())
+                .item(self.new_pivot_button()),
+            super::sheet_objects::illustrations_group(),
             charts_group(),
-            Group::new("sheet-text", "Text", "header-footer").item(self.sheet_header_button()),
+            super::sheet_more::sparklines_group(),
+            self.sheet_links_group(),
+            Group::new("sheet-text", "Text", "type")
+                .item(super::sheet_objects::text_box_button())
+                .item(self.sheet_header_button()),
+            super::sheet_more::symbols_group(),
         ]
     }
 

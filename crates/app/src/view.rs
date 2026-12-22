@@ -42,14 +42,27 @@ mod layout_dialogs;
 mod layout_hyphens;
 mod navigation;
 mod objects;
+mod objects_chart;
+mod objects_diagram;
+mod objects_pane;
 mod protect;
 mod refs;
 mod refs_dialogs;
 mod refs_index;
+mod refs_notes;
+pub(crate) mod refs_parts;
+mod refs_sources;
 mod review;
 mod review_access;
+mod review_aloud;
 mod review_pane;
 mod ruler;
+pub(crate) mod spell;
+pub(crate) mod spell_dialogs;
+mod spell_menu;
+mod spell_pane;
+mod spell_synonyms;
+pub(crate) mod spell_words;
 mod styles;
 mod viewing;
 
@@ -59,7 +72,6 @@ pub const CONTEXT: &str = "Document";
 const PAGE_GAP: f32 = 20.0;
 const SCROLLBAR_WIDTH: f32 = 12.0;
 const THUMB_MIN: f32 = 24.0;
-const CANVAS: u32 = 0xe6e6e6;
 const THUMB: u32 = 0xc2c2c2;
 
 // Undo merge keys: consecutive edits with one of these join one step.
@@ -184,6 +196,7 @@ pub fn key_bindings() -> Vec<KeyBinding> {
     v.extend(bar::key_bindings());
     v.extend(comments::key_bindings());
     v.extend(protect::key_bindings());
+    v.extend(objects_diagram::key_bindings());
     v
 }
 
@@ -314,6 +327,7 @@ pub struct DocumentView {
     under: Under,
     column_drag: Option<ColumnLine>,
     objects: objects::Mouse,
+    charts: objects_chart::Charts,
     /// How much larger than life the page is shown.
     zoom: f32,
     /// How far a page wider than the view is moved to the left.
@@ -335,6 +349,10 @@ pub struct DocumentView {
     protecting: Option<protect::Asking>,
     review_pane: WeakEntity<review_pane::ReviewPane>,
     access_pane: WeakEntity<review_access::AccessPane>,
+    proof: spell::Proof,
+    spell_pane: WeakEntity<spell_pane::SpellPane>,
+    aloud: Option<review_aloud::Aloud>,
+    synonym_pane: WeakEntity<spell_synonyms::ThesaurusPane>,
     timing: Timing,
     bench_left: Option<u32>,
 }
@@ -347,6 +365,8 @@ impl DocumentView {
             e.set_author(if name.is_empty() { "Author" } else { &name });
             e.set_local_offset(review::local_ahead() as i32);
             e.set_divider(layout_hyphens::divider());
+            cx.observe_global::<spell_words::Speller>(|_, cx| cx.notify())
+                .detach();
         }
         Self {
             focus: cx.focus_handle(),
@@ -365,6 +385,7 @@ impl DocumentView {
             under: Under::default(),
             column_drag: None,
             objects: objects::Mouse::default(),
+            charts: objects_chart::Charts::default(),
             zoom: 1.0,
             pan: 0.0,
             follow: false,
@@ -380,6 +401,10 @@ impl DocumentView {
             protecting: None,
             review_pane: WeakEntity::new_invalid(),
             access_pane: WeakEntity::new_invalid(),
+            proof: spell::Proof::default(),
+            spell_pane: WeakEntity::new_invalid(),
+            aloud: None,
+            synonym_pane: WeakEntity::new_invalid(),
             timing: Timing::default(),
         }
     }
@@ -400,7 +425,8 @@ impl DocumentView {
     }
 
     /// Puts `doc` on the page with an empty undo history.
-    pub fn set_document(&mut self, doc: ed_model::doc::Doc, cx: &mut Context<Self>) {
+    pub fn set_document(&mut self, mut doc: ed_model::doc::Doc, cx: &mut Context<Self>) {
+        spell_words::Speller::new_language(&mut doc, cx);
         match &mut self.doc {
             Doc::Word(e) => e.set_document(doc),
             Doc::Editor(e) => {
@@ -414,6 +440,8 @@ impl DocumentView {
         self.painting = None;
         self.protecting = None;
         self.notes = Default::default();
+        self.forget_ignored();
+        self.stop_reading(cx);
         self.pan = 0.0;
         cx.notify();
     }
@@ -667,6 +695,7 @@ impl DocumentView {
         }
     }
     fn newline(&mut self, _: &Newline, w: &mut Window, cx: &mut Context<Self>) {
+        self.correct_typing('\n', true, cx);
         if !self.word_edit(w, cx, |e| e.newline()) {
             self.apply(Edit::Insert("\n".into()), "New paragraph", None, w, cx);
         }
@@ -716,6 +745,9 @@ impl DocumentView {
         }
     }
     fn undo(&mut self, _: &Undo, w: &mut Window, cx: &mut Context<Self>) {
+        if let Some(word) = self.corrected_last() {
+            cx.global_mut::<spell_words::Speller>().never(&word);
+        }
         match &mut self.doc {
             Doc::Word(e) => {
                 e.undo();
@@ -1077,7 +1109,7 @@ impl DocumentView {
     /// The grey area around the pages; the editor paints the pages.
     fn paint_page(&self, bounds: Bounds<Pixels>, window: &mut Window) -> Option<PageGeometry> {
         let g = self.page_geometry()?;
-        window.paint_quad(fill(bounds, rgb(CANVAS)));
+        window.paint_quad(fill(bounds, ed_ui::theme::rgb(ed_ui::theme::CANVAS)));
         Some(g)
     }
 
@@ -1100,6 +1132,7 @@ impl DocumentView {
         if let Some(thumb) = page.and_then(|g| g.thumb) {
             window.paint_quad(fill(thumb, rgb(THUMB)).corner_radii(px(4.0)));
         }
+        self.check_shown(cx);
         let paint = start.elapsed();
         let now = Instant::now();
         let t = &mut self.timing;
@@ -1163,9 +1196,13 @@ impl Focusable for DocumentView {
 
 impl Render for DocumentView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.follow_speller(cx);
+        let menu = self.render_menu(cx);
         let bar = self.render_bar(cx);
+        let aloud = self.render_aloud(cx);
         let styles = self.render_styles(cx);
         let protect = self.render_protect(cx);
+        let numbers = self.render_numbers(cx);
         let d = div()
             .key_context(CONTEXT)
             .track_focus(&self.focus)
@@ -1173,7 +1210,7 @@ impl Render for DocumentView {
             .map(|d| {
                 if self.page {
                     // The element sets the I-beam over the page itself.
-                    d.bg(rgb(CANVAS))
+                    d.bg(ed_ui::theme::rgb(ed_ui::theme::CANVAS))
                 } else {
                     d.cursor(CursorStyle::IBeam).p(px(16.0)).bg(rgb(0xffffff))
                 }
@@ -1200,6 +1237,7 @@ impl Render for DocumentView {
             .on_action(cx.listener(Self::undo))
             .on_action(cx.listener(Self::redo))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::mouse_down))
+            .on_mouse_down(MouseButton::Right, cx.listener(Self::right_click))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::mouse_up))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::mouse_up))
             .on_mouse_move(cx.listener(Self::mouse_move))
@@ -1220,7 +1258,8 @@ impl Render for DocumentView {
             .min_h_0()
             .w_full()
             .child(page)
-            .child(comments::CommentLayer { view: cx.entity() });
+            .child(comments::CommentLayer { view: cx.entity() })
+            .children(menu);
         let page = div()
             .flex()
             .flex_col()
@@ -1235,6 +1274,7 @@ impl Render for DocumentView {
             .flex_col()
             .children(protect)
             .children(bar)
+            .children(aloud)
             .child(
                 div()
                     .flex()
@@ -1245,6 +1285,7 @@ impl Render for DocumentView {
                     .child(page)
                     .children(styles),
             )
+            .children(numbers)
     }
 }
 
@@ -1303,6 +1344,9 @@ impl EntityInputHandler for DocumentView {
     ) {
         if let Doc::Word(e) = &mut self.doc {
             e.replace_utf16(range, text);
+            if let Some(typed) = text.chars().next_back() {
+                self.correct_typing(typed, false, cx);
+            }
             self.changed(window, cx);
             return;
         }

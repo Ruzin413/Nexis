@@ -70,3 +70,26 @@ fn a_hidden_sheet_is_not_selected() {
         }
     }
 }
+
+/// openpyxl declares the prefix of `r:id` on every sheet, not on the root.
+#[test]
+fn a_new_sheet_declares_its_prefix() {
+    const NS: &str =
+        " xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\"";
+    let bytes = with_part("/xl/workbook.xml", |text| {
+        assert!(text.contains(NS));
+        let text = text.replace(NS, "");
+        text.replace("<sheet ", &format!("<sheet{NS} "))
+    });
+    let (mut wb, file) = open(&bytes).unwrap();
+    wb.apply(&SheetOp::add_sheet(0, "New")).unwrap();
+    let saved = file.save(&wb).unwrap();
+    let book = part_text(&saved, "/xl/workbook.xml");
+    let sheets: Vec<&str> = book.split("<sheet ").skip(1).collect();
+    assert_eq!(sheets.len(), wb.sheets.len());
+    for sheet in sheets {
+        let tag = sheet.split('>').next().unwrap();
+        assert!(tag.contains("xmlns:r="), "{tag}");
+    }
+    assert_eq!(open(&saved).unwrap().0.sheets[0].name, "New");
+}

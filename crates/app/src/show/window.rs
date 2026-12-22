@@ -6,24 +6,31 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use ed_model::slides::{LinkTarget, MoveDirection, Presentation, SlideId};
+use ed_model::slides::{LinkTarget, MoveDirection, Presentation, ShowKind, ShowRange, SlideId};
 use ed_render::{DisplayList, Point, Rect, Scale};
-use ed_slides::safe_url;
+use ed_slides::{Shown, Tint, safe_url, tint_items};
 use gpui::{
     AnyElement, AnyWindowHandle, App, AppContext, AsyncApp, Bounds, ContentMask, Context,
     CursorStyle, DisplayId, Div, Element, ElementId, Entity, FocusHandle, Focusable,
     GlobalElementId, InspectorElementId, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent,
-    Pixels, SharedString, Stateful, Style, Task, Window, WindowBounds, WindowOptions, div, point,
-    prelude::*, px, relative, rgb, size,
+    Pixels, SharedString, Stateful, Style, Task, TitlebarOptions, UniformListScrollHandle, Window,
+    WindowBounds, WindowOptions, div, point, prelude::*, px, relative, rgb, size,
 };
 
+use super::change::{Stills, layers};
+use super::ink::{Ink, Tool};
+use super::moved::Moved;
 use super::play::{Effect, Moment, Play};
+use super::rehearse::Rehearsal;
 use super::{
-    CONTEXT, ShowBlack, ShowExit, ShowFirst, ShowLast, ShowNext, ShowPresenter, ShowPrev,
-    ShowWhite, Step, fit,
+    CONTEXT, EraseInk, Nav, Rehearsed, ShowBlack, ShowExit, ShowFirst, ShowLast, ShowMenu,
+    ShowNext, ShowPresenter, ShowPrev, ShowSlides, ShowStop, ShowWhite, Start, Step, UseArrow,
+    UseEraser, UseHighlighter, UseLaser, UsePen, fit,
 };
 use crate::paint::Painter;
 use crate::view::AppShaper;
+
+mod controls;
 
 const DARK: u32 = 0x202020;
 const PALE: u32 = 0xE8E8E8;
@@ -40,23 +47,25 @@ pub struct Show {
     _timer: Option<Task<()>>,
     /// A plain screen instead of the slide.
     blank: Option<u32>,
+    /// Does not go on by itself for now.
+    held: bool,
+    /// Runs by itself: neither clicks nor keys move it on.
+    kiosk: bool,
+    ink: Ink,
+    /// The show is practiced.
+    clock: Option<Rehearsal>,
+    rehearsed: Option<Rehearsed>,
 }
 
-/// Opens the show full screen from slide `from`. With a second screen the
-/// audience gets that one and the presenter view opens on this one, unless
-/// it is not wanted.
-pub fn open(pres: Presentation, from: usize, presenter: bool, shaper: AppShaper, cx: &mut App) {
-    let mut play = Play::new(pres, from, shaper, Instant::now());
-    play.still = cx.reduce_motion();
-    let show = cx.new(|_| Show {
-        play,
-        begun: Instant::now(),
-        windows: Vec::new(),
-        ended: false,
-        _timer: None,
-        blank: None,
-    });
-    show.update(cx, |s, cx| s.set_timer(cx));
+/// Opens the show, full screen unless it is one for a window. With a second
+/// screen the audience gets that one and the presenter view opens on this
+/// one, unless it is not wanted.
+pub fn open(pres: Presentation, start: Start, shaper: AppShaper, cx: &mut App) {
+    if start.kind == ShowKind::Window {
+        return in_window(pres, start, "Slide Show - Nexis", shaper, cx);
+    }
+    let presenter = start.presenter && start.kind == ShowKind::Speaker;
+    let show = begin(pres, start, shaper, cx);
     let screen = |d: Rc<dyn gpui::PlatformDisplay>| (Some(d.id()), d.bounds());
     let own = cx.primary_display().map(screen);
     let other = cx
@@ -76,6 +85,68 @@ pub fn open(pres: Presentation, from: usize, presenter: bool, shaper: AppShaper,
     .detach();
 }
 
+/// The show in a window like any other, to read it.
+pub fn read(pres: Presentation, from: usize, shaper: AppShaper, cx: &mut App) {
+    let start = Start {
+        from: Some(from),
+        range: ShowRange::All,
+        kind: ShowKind::Window,
+        presenter: false,
+        rehearsed: None,
+    };
+    in_window(pres, start, "Reading View - Nexis", shaper, cx);
+}
+
+fn in_window(
+    pres: Presentation,
+    start: Start,
+    title: &'static str,
+    shaper: AppShaper,
+    cx: &mut App,
+) {
+    let show = begin(pres, start, shaper, cx);
+    let bounds = Bounds::centered(None, size(px(1100.), px(680.)), cx);
+    let options = WindowOptions {
+        window_bounds: Some(WindowBounds::Maximized(bounds)),
+        titlebar: Some(TitlebarOptions {
+            title: Some(title.into()),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    cx.spawn(async move |cx| show_window(&show, options, false, cx).await)
+        .detach();
+}
+
+fn begin(pres: Presentation, start: Start, shaper: AppShaper, cx: &mut App) -> Entity<Show> {
+    let now = Instant::now();
+    let kiosk = start.kind == ShowKind::Kiosk;
+    let nav = Nav::of(&pres, start.range, start.from, pres.show.again || kiosk);
+    let first = nav.current().and_then(|i| pres.slide_ids().get(i).copied());
+    let ink = Ink::new(first.map_or(0xFF0000, |id| pres.rgb(id, &pres.show.pen)));
+    let mut play = Play::of(pres, nav, shaper, now);
+    play.still = cx.reduce_motion();
+    // Who practices says when it goes on.
+    play.by_hand |= start.rehearsed.is_some();
+    let clock = start.rehearsed.is_some();
+    let clock = clock.then(|| Rehearsal::new(play.current(), now));
+    let show = cx.new(|_| Show {
+        play,
+        begun: now,
+        windows: Vec::new(),
+        ended: false,
+        _timer: None,
+        blank: None,
+        held: false,
+        kiosk,
+        ink,
+        clock,
+        rehearsed: start.rehearsed,
+    });
+    show.update(cx, |s, cx| s.set_timer(cx));
+    show
+}
+
 async fn open_window(
     show: &Entity<Show>,
     (display_id, bounds): (Option<DisplayId>, Bounds<Pixels>),
@@ -91,6 +162,15 @@ async fn open_window(
         display_id,
         ..Default::default()
     };
+    show_window(show, options, presenter, cx).await;
+}
+
+async fn show_window(
+    show: &Entity<Show>,
+    options: WindowOptions,
+    presenter: bool,
+    cx: &mut AsyncApp,
+) {
     let shared = show.clone();
     let opened = cx.open_window(options, move |window, cx| {
         let mut painter = Painter::new(crate::options::GlyphMode::Atlas);
@@ -105,8 +185,15 @@ async fn open_window(
                 show: shared.clone(),
                 presenter,
                 hand: false,
+                stills: RefCell::default(),
+                moved: RefCell::default(),
                 notes_size: 20.0,
                 _clock: None,
+                menu: None,
+                choosing: false,
+                scroll: UniformListScrollHandle::new(),
+                typed: String::new(),
+                light: false,
             }
         });
         let closing = shared.clone();
@@ -135,14 +222,19 @@ async fn open_window(
 
 /// Closes every window of the show, once the one asking is free.
 fn end(show: &Entity<Show>, cx: &mut App) {
-    let windows = show.update(cx, |s, _| {
+    let (windows, heard) = show.update(cx, |s, _| {
         s._timer = None;
         s.ended = true;
-        std::mem::take(&mut s.windows)
+        let times = s.clock.take().map(|c| c.finish(Instant::now()));
+        let heard = s.rehearsed.take().zip(times);
+        (std::mem::take(&mut s.windows), heard)
     });
     cx.defer(move |cx| {
         for w in windows {
             w.update(cx, |_, window, _| window.remove_window()).ok();
+        }
+        if let Some((tell, times)) = heard {
+            tell(times, cx);
         }
     });
 }
@@ -150,7 +242,8 @@ fn end(show: &Entity<Show>, cx: &mut App) {
 impl Show {
     /// Waits for when the slide moves on by itself.
     fn set_timer(&mut self, cx: &mut Context<Self>) {
-        self._timer = self.play.goes_on_after().map(|wait| {
+        let wait = self.play.goes_on_after().filter(|_| !self.held);
+        self._timer = wait.map(|wait| {
             cx.spawn(async move |this, cx| {
                 cx.background_executor().timer(wait).await;
                 this.update(cx, |show, cx| {
@@ -175,6 +268,9 @@ impl Show {
             cx.defer(move |cx| end(&show, cx));
             return;
         }
+        if let Some(clock) = &mut self.clock {
+            clock.enter(self.play.current(), Instant::now());
+        }
         self.set_timer(cx);
         cx.notify();
     }
@@ -189,8 +285,20 @@ struct ShowWindow {
     presenter: bool,
     /// The mouse is on a link.
     hand: bool,
+    /// The pictures of the change with this number, for this many pixels.
+    stills: RefCell<Option<((u64, u32), Stills)>>,
+    moved: RefCell<Moved>,
     notes_size: f32,
     _clock: Option<Task<()>>,
+    /// Where the menu is open.
+    menu: Option<gpui::Point<Pixels>>,
+    /// All slides are shown, to go to one.
+    choosing: bool,
+    scroll: UniformListScrollHandle,
+    /// The digits of a slide's number.
+    typed: String,
+    /// The laser is on only while the button is down.
+    light: bool,
 }
 
 impl ShowWindow {
@@ -202,15 +310,30 @@ impl ShowWindow {
         self.show.update(cx, |s, cx| s.step(step, cx));
     }
 
+    /// Whether keys and clicks move the show; what lies over it goes away.
+    fn moves(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.menu.take().is_some() || std::mem::take(&mut self.choosing) {
+            cx.notify();
+        }
+        !self.show.read(cx).kiosk
+    }
+
     fn next(&mut self, _: &ShowNext, _: &mut Window, cx: &mut Context<Self>) {
-        self.step(cx, |p, now| p.next(now));
+        if self.moves(cx) && !self.go_to_typed(cx) {
+            self.step(cx, |p, now| p.next(now));
+        }
     }
 
     fn prev(&mut self, _: &ShowPrev, _: &mut Window, cx: &mut Context<Self>) {
-        self.step(cx, |p, now| p.prev(now));
+        if self.moves(cx) {
+            self.step(cx, |p, now| p.prev(now));
+        }
     }
 
     fn first(&mut self, _: &ShowFirst, _: &mut Window, cx: &mut Context<Self>) {
+        if !self.moves(cx) {
+            return;
+        }
         self.step(cx, |p, now| {
             p.first(now);
             Step::End
@@ -218,14 +341,47 @@ impl ShowWindow {
     }
 
     fn last(&mut self, _: &ShowLast, _: &mut Window, cx: &mut Context<Self>) {
+        if !self.moves(cx) {
+            return;
+        }
         self.step(cx, |p, now| {
             p.last(now);
             Step::End
         });
     }
 
+    /// Esc puts away what lies over the slide first, then the pen.
     fn exit(&mut self, _: &ShowExit, _: &mut Window, cx: &mut Context<Self>) {
+        if self.menu.take().is_some() || std::mem::take(&mut self.choosing) {
+            return cx.notify();
+        }
+        if self.show.read(cx).ink.tool != Tool::Arrow {
+            return self.use_tool(Tool::Arrow, cx);
+        }
         end(&self.show, cx);
+    }
+
+    /// Stops a show that goes on by itself, or has it go on again.
+    fn hold(&mut self, _: &ShowStop, _: &mut Window, cx: &mut Context<Self>) {
+        self.show.update(cx, |s, cx| {
+            s.held = !s.held;
+            s.set_timer(cx);
+            cx.notify();
+        });
+    }
+
+    fn choose_slide(&mut self, _: &ShowSlides, _: &mut Window, cx: &mut Context<Self>) {
+        if self.show.read(cx).kiosk {
+            return;
+        }
+        self.menu = None;
+        self.choosing = !self.choosing;
+        if let Some(now) = self.show.read(cx).play.at() {
+            let row = now / controls::ACROSS;
+            self.scroll
+                .scroll_to_item(row, gpui::ScrollStrategy::Center);
+        }
+        cx.notify();
     }
 
     fn toggle_presenter(&mut self, _: &ShowPresenter, _: &mut Window, cx: &mut Context<Self>) {
@@ -246,7 +402,8 @@ impl ShowWindow {
 
     /// The presenter's clocks move once a second.
     fn set_clock(&mut self, cx: &mut Context<Self>) {
-        self._clock = self.presenter.then(|| {
+        let runs = self.presenter || self.show.read(cx).clock.is_some();
+        self._clock = runs.then(|| {
             cx.spawn(async move |this, cx| {
                 loop {
                     cx.background_executor().timer(Duration::from_secs(1)).await;
@@ -260,19 +417,10 @@ impl ShowWindow {
 
     /// The link under a point of the window.
     fn link_at(&self, at: gpui::Point<Pixels>, cx: &mut Context<Self>) -> Option<LinkTarget> {
-        let area = (*self.area.borrow())?;
-        self.show.update(cx, |s, _| {
-            if s.blank.is_some() {
-                return None;
-            }
-            let size = &s.play.pres.size;
-            let (sw, sh) = (ed_slides::px(size.width), ed_slides::px(size.height));
-            let (scale, corner) = fit(area.size.width.as_f32(), area.size.height.as_f32(), sw, sh);
-            let p = Point::new(
-                ((at.x - area.origin.x).as_f32() - corner.x) / scale,
-                ((at.y - area.origin.y).as_f32() - corner.y) / scale,
-            );
-            s.play.link(p, Instant::now())
+        let p = self.on_slide(at, cx)?;
+        self.show.update(cx, |s, _| match s.blank {
+            Some(_) => None,
+            None => s.play.link(p, Instant::now()),
         })
     }
 
@@ -297,8 +445,16 @@ impl ShowWindow {
     }
 
     fn click(&mut self, ev: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let kiosk = self.show.read(cx).kiosk;
         if ev.button == MouseButton::Right {
-            return self.step(cx, |p, now| p.prev(now));
+            if !kiosk {
+                self.open_menu(ev.position, cx);
+            }
+            return;
+        }
+        self.light = ev.modifiers.control && !kiosk;
+        if self.press_ink(ev.position, self.light, cx) {
+            return;
         }
         match self.link_at(ev.position, cx) {
             Some(LinkTarget::Url(url)) => {
@@ -310,8 +466,8 @@ impl ShowWindow {
             Some(LinkTarget::Other(_)) => {}
             Some(target) => self.step(cx, move |p, now| p.follow(&target, now)),
             None => {
-                let blank = self.show.read(cx).blank.is_some();
-                if blank || self.show.read(cx).play.moves_on_click() {
+                let s = self.show.read(cx);
+                if !kiosk && (s.blank.is_some() || s.play.moves_on_click()) {
                     self.step(cx, |p, now| p.next(now));
                 }
             }
@@ -319,6 +475,7 @@ impl ShowWindow {
     }
 
     fn hover(&mut self, ev: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
+        self.move_ink(ev.position, cx);
         let hand = self.link_at(ev.position, cx).is_some();
         if hand != self.hand {
             self.hand = hand;
@@ -336,13 +493,21 @@ impl ShowWindow {
         moment: Moment,
         shift: (f32, f32),
         reveal: Rect,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> Vec<Div> {
         let parts = self.show.update(cx, |s, _| s.play.parts(moment));
         parts
             .into_iter()
-            .map(|(range, shown)| {
-                div()
+            .flat_map(|(range, shown)| {
+                let plain = Shown {
+                    tints: [None; 3],
+                    ..shown
+                };
+                if !plain.is_simple() {
+                    return self.moved(moment.slide, range, (shown, shift), window, cx);
+                }
+                let part = div()
                     .absolute()
                     .size_full()
                     .opacity(shown.alpha)
@@ -352,11 +517,44 @@ impl ShowWindow {
                         slide: moment.slide,
                         range,
                         moved: (shown.dx, shown.dy),
+                        tints: shown.tints,
                         shift,
                         reveal,
-                    })
+                    });
+                vec![part]
             })
             .collect()
+    }
+
+    /// The items of one shape that is not simply in its place, as layers.
+    fn moved(
+        &self,
+        slide: SlideId,
+        range: std::ops::Range<usize>,
+        (mut shown, shift): (Shown, (f32, f32)),
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Vec<Div> {
+        let shown_in = match (*self.area.borrow(), self.presenter) {
+            (Some(b), true) => b.size,
+            _ => window.viewport_size(),
+        };
+        self.show.update(cx, |s, _| {
+            let size = &s.play.pres.size;
+            let page = (ed_slides::px(size.width), ed_slides::px(size.height));
+            shown.dx += shift.0 * page.0;
+            shown.dy += shift.1 * page.1;
+            let Some(scene) = s.play.scene(slide) else {
+                return Vec::new();
+            };
+            let (w, h) = (shown_in.width.as_f32(), shown_in.height.as_f32());
+            let (fitted, _) = fit(w, h, page.0, page.1);
+            let with = (s.play.renderer.shaper(), Some(&s.play.pres.media));
+            let mut moved = self.moved.borrow_mut();
+            let mut painter = self.painter.borrow_mut();
+            let scale = fitted * window.scale_factor();
+            moved.part((slide, range), &shown, &scene, scale, &mut painter, with)
+        })
     }
 
     /// What the audience sees, filling its parent.
@@ -385,12 +583,16 @@ impl ShowWindow {
             );
         };
         let change = self.show.read(cx).play.change(now);
-        let Some((from, effect, k)) = change.map(|(c, k)| (c.from, c.effect, k)) else {
-            return screen.children(self.slide(moment, (0.0, 0.0), all, cx));
+        let change = change.map(|(c, k)| (c.from, c.effect.clone(), c.number, k));
+        let Some((from, effect, number, k)) = change else {
+            if let Some((_, stills)) = self.stills.take() {
+                stills.drop_from(window);
+            }
+            return screen.children(self.slide(moment, (0.0, 0.0), all, window, cx));
         };
         let left = from.map(|id| self.show.update(cx, |s, _| s.play.left(id)));
-        let old = |shift, cx: &mut Context<Self>| match left {
-            Some(m) => self.slide(m, shift, all, cx),
+        let old = |shift, window: &Window, cx: &mut Context<Self>| match left {
+            Some(m) => self.slide(m, shift, all, window, cx),
             None => Vec::new(),
         };
         let layer = |parts: Vec<Div>, alpha: f32| {
@@ -398,13 +600,13 @@ impl ShowWindow {
         };
         match effect {
             Effect::Fade => screen
-                .children(old((0.0, 0.0), cx))
-                .child(layer(self.slide(moment, (0.0, 0.0), all, cx), k)),
+                .children(old((0.0, 0.0), window, cx))
+                .child(layer(self.slide(moment, (0.0, 0.0), all, window, cx), k)),
             Effect::ThroughBlack if k < 0.5 => {
-                screen.child(layer(old((0.0, 0.0), cx), 1.0 - 2.0 * k))
+                screen.child(layer(old((0.0, 0.0), window, cx), 1.0 - 2.0 * k))
             }
             Effect::ThroughBlack => screen.child(layer(
-                self.slide(moment, (0.0, 0.0), all, cx),
+                self.slide(moment, (0.0, 0.0), all, window, cx),
                 2.0 * k - 1.0,
             )),
             Effect::Push(way) => {
@@ -417,24 +619,66 @@ impl ShowWindow {
                     MoveDirection::Down => (0.0, 1.0),
                 };
                 screen
-                    .children(old((x * k, y * k), cx))
-                    .children(self.slide(moment, (x * (k - 1.0), y * (k - 1.0)), all, cx))
+                    .children(old((x * k, y * k), window, cx))
+                    .children(self.slide(moment, (x * (k - 1.0), y * (k - 1.0)), all, window, cx))
             }
-            Effect::Wipe(way) => {
-                let reveal = match way {
-                    MoveDirection::Left => Rect::new(1.0 - k, 0.0, k, 1.0),
-                    MoveDirection::Right => Rect::new(0.0, 0.0, k, 1.0),
-                    MoveDirection::Up => Rect::new(0.0, 1.0 - k, 1.0, k),
-                    MoveDirection::Down => Rect::new(0.0, 0.0, 1.0, k),
-                };
-                screen.children(old((0.0, 0.0), cx)).children(self.slide(
-                    moment,
-                    (0.0, 0.0),
-                    reveal,
-                    cx,
-                ))
+            Effect::Pieces(key) => {
+                let (stills, k) = self.stills(number, (left, moment), k, window, cx);
+                let size = self.show.read(cx).play.pres.size;
+                let page = (ed_slides::px(size.width), ed_slides::px(size.height));
+                screen.children(layers(&key, k, page, number, &stills))
             }
         }
+    }
+
+    /// The pictures for a change, and how far it is: drawing them the first
+    /// time does not count.
+    fn stills(
+        &self,
+        number: u64,
+        (old, new): (Option<Moment>, Moment),
+        k: f32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> (Stills, f32) {
+        let shown = match (*self.area.borrow(), self.presenter) {
+            (Some(b), true) => b.size,
+            _ => window.viewport_size(),
+        };
+        let pixels = window.scale_factor();
+        let size = self.show.read(cx).play.pres.size;
+        let page = (ed_slides::px(size.width), ed_slides::px(size.height));
+        let (scale, _) = fit(shown.width.as_f32(), shown.height.as_f32(), page.0, page.1);
+        let scale = (scale * pixels).min((8e6 / (page.0 * page.1).max(1.0)).sqrt());
+        let across = (page.0 * scale).ceil().max(1.0) as usize;
+        let down = (page.1 * scale).ceil().max(1.0) as usize;
+        let id = (number, across as u32);
+        let mut kept = self.stills.borrow_mut();
+        if let Some((_, stills)) = kept.as_ref().filter(|(kept, _)| *kept == id) {
+            return (stills.clone(), k);
+        }
+        let first = kept.as_ref().is_none_or(|(kept, _)| kept.0 != number);
+        if let Some((_, old)) = kept.take() {
+            old.drop_from(window);
+        }
+        let stills = self.show.update(cx, |s, _| {
+            let mut draw = |m: Moment| {
+                let items = s.play.items(m);
+                let with = (s.play.renderer.shaper(), Some(&s.play.pres.media));
+                let mut painter = self.painter.borrow_mut();
+                painter.still(&items, scale, (across, down), ed_render::Color(0xFF), with)
+            };
+            let stills = Stills {
+                old: old.and_then(&mut draw),
+                new: draw(new),
+            };
+            if first {
+                s.play.restart_change(Instant::now());
+            }
+            stills
+        });
+        *kept = Some((id, stills.clone()));
+        (stills, if first { 0.0 } else { k })
     }
 
     fn remember_area(&self) -> impl IntoElement {
@@ -449,15 +693,30 @@ impl ShowWindow {
 
     /// The slide the mouse works on.
     fn stage(&self, window: &mut Window, cx: &mut Context<Self>) -> Stateful<Div> {
+        let tool = self.show.read(cx).ink.tool;
         div()
             .id("stage")
+            .relative()
             .size_full()
             .on_mouse_down(MouseButton::Left, cx.listener(Self::click))
             .on_mouse_down(MouseButton::Right, cx.listener(Self::click))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|v, _, _, cx| v.release_ink(cx)),
+            )
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|v, _, _, cx| v.release_ink(cx)),
+            )
             .on_mouse_move(cx.listener(Self::hover))
-            .when(self.hand, |d| d.cursor(CursorStyle::PointingHand))
+            .map(|d| match tool {
+                Tool::Pen | Tool::Highlighter | Tool::Eraser => d.cursor(CursorStyle::Crosshair),
+                _ if self.hand => d.cursor(CursorStyle::PointingHand),
+                _ => d,
+            })
             .child(self.remember_area())
             .child(self.screen(window, cx))
+            .children(self.ink(cx))
     }
 
     fn presenter_view(&self, window: &mut Window, cx: &mut Context<Self>) -> Div {
@@ -521,7 +780,7 @@ impl ShowWindow {
                 div()
                     .relative()
                     .size_full()
-                    .children(self.slide(m, (0.0, 0.0), whole, cx))
+                    .children(self.slide(m, (0.0, 0.0), whole, window, cx))
                     .into_any_element()
             }
             None => div()
@@ -644,7 +903,7 @@ impl ShowWindow {
 }
 
 /// `1:02:03`, or `2:03` within the first hour.
-fn elapsed(d: Duration) -> String {
+pub fn elapsed(d: Duration) -> String {
     let s = d.as_secs();
     match s / 3600 {
         0 => format!("{}:{:02}", s / 60, s % 60),
@@ -660,6 +919,14 @@ impl Focusable for ShowWindow {
 
 impl Render for ShowWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.moved.borrow_mut().next_frame(window);
+        if std::env::var_os("NEXIS_FRAMES").is_some() {
+            // How smooth it is: the time of every frame that moves something.
+            let s = self.show.read(cx);
+            if s.play.moving(Instant::now()) {
+                eprintln!("frame {:.1}", s.begun.elapsed().as_secs_f64() * 1000.0);
+            }
+        }
         let root = div()
             .key_context(CONTEXT)
             .track_focus(&self.focus)
@@ -672,14 +939,34 @@ impl Render for ShowWindow {
             .on_action(cx.listener(Self::exit))
             .on_action(cx.listener(Self::toggle_presenter))
             .on_action(cx.listener(|v, _: &ShowBlack, _, cx| v.blank(0, cx)))
-            .on_action(cx.listener(|v, _: &ShowWhite, _, cx| v.blank(0xFFFFFF, cx)));
-        if self.presenter {
+            .on_action(cx.listener(|v, _: &ShowWhite, _, cx| v.blank(0xFFFFFF, cx)))
+            .on_action(cx.listener(Self::hold))
+            .on_action(cx.listener(Self::choose_slide))
+            .on_action(cx.listener(|v, _: &ShowMenu, window, cx| {
+                let room = window.viewport_size();
+                v.open_menu(point(room.width / 3.0, room.height / 4.0), cx);
+            }))
+            .on_action(cx.listener(|v, _: &UseArrow, _, cx| v.use_tool(Tool::Arrow, cx)))
+            .on_action(cx.listener(|v, _: &UseLaser, _, cx| v.use_tool(Tool::Laser, cx)))
+            .on_action(cx.listener(|v, _: &UsePen, _, cx| v.use_tool(Tool::Pen, cx)))
+            .on_action(
+                cx.listener(|v, _: &UseHighlighter, _, cx| v.use_tool(Tool::Highlighter, cx)),
+            )
+            .on_action(cx.listener(|v, _: &UseEraser, _, cx| v.use_tool(Tool::Eraser, cx)))
+            .on_action(cx.listener(|v, _: &EraseInk, _, cx| v.erase_all(cx)))
+            .capture_key_down(cx.listener(Self::type_number));
+        let root = if self.presenter {
             root.child(self.presenter_view(window, cx))
         } else {
             root.child(self.stage(window, cx))
-        }
+        };
+        root.children(self.clock(cx))
+            .children(self.all_slides(window, cx))
+            .children(self.menu(window, cx))
     }
 }
+
+type Tints = [Option<(Tint, f32)>; 3];
 
 /// Some of a slide's items, fitted in the element.
 struct SlidePart {
@@ -689,6 +976,7 @@ struct SlidePart {
     range: std::ops::Range<usize>,
     /// Slide pixels an animation has it away from its place.
     moved: (f32, f32),
+    tints: Tints,
     /// The same for the whole slide, in its widths and heights.
     shift: (f32, f32),
     reveal: Rect,
@@ -751,7 +1039,10 @@ impl Element for SlidePart {
                 ),
                 size(px(r.w * sw * scale), px(r.h * sh * scale)),
             );
-            let items = items.unwrap_or_default();
+            let mut items: Vec<_> = items.unwrap_or_default();
+            if self.tints != [None; 3] {
+                tint_items(&mut items, &self.tints);
+            }
             (DisplayList { items }, seen)
         })
     }

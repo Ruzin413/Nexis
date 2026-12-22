@@ -41,6 +41,10 @@ impl CellSource for Store {
             .map(|i| i as u32)
     }
 
+    fn sheet_count(&self) -> Option<u32> {
+        Some(self.sheets.len() as u32)
+    }
+
     fn used_extent(&self, sheet: u32) -> (u32, u32) {
         self.cells
             .keys()

@@ -145,8 +145,14 @@ impl SlidesView {
             animation_pane: self.animation_pane,
             animation,
             review: self.review_state(),
+            fancy: self.fancy_state(),
             insert: self.insert_state(),
             pages: self.page_state(),
+            view: self.view_state(),
+            design: self.design_state(),
+            change: self.change_state(),
+            effect: self.effect_state(),
+            show: self.show_state(),
         }
     }
 

@@ -5,8 +5,8 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use ed_model::doc::{
-    Block, BlockId, CharFormat, Container, Doc, DocError, HeaderPlace, NoteId, ParaProp, Paragraph,
-    Pos, Theme, VMerge,
+    Block, BlockId, CharFormat, Container, Doc, DocError, HeaderPlace, NoteId, PageNumbers,
+    ParaProp, Paragraph, Pos, Theme, VMerge,
 };
 use ed_model::doc_ops::DocOp;
 use ed_model::history::Document;
@@ -121,7 +121,9 @@ pub struct Core<S: Shaper> {
     pub(crate) body_sel: Selection,
     /// By place, page, page count and left edge; page and count are 0
     /// without page fields.
-    pub(crate) shown_headers: HashMap<(HeaderPlace, usize, usize, u32), Flow>,
+    pub(crate) shown_headers: HashMap<(HeaderPlace, usize, usize, u32, PageNumbers), Flow>,
+    /// How the page is numbered whose header or box is laid out.
+    pub(crate) numbers_as: PageNumbers,
     /// Column and height each header was measured at.
     pub(crate) header_heights: HashMap<HeaderPlace, (f32, f64)>,
     pub(crate) headers_changed: bool,
@@ -134,6 +136,8 @@ pub struct Core<S: Shaper> {
     pub(crate) labels_changed: bool,
     pub(crate) find: Option<Find>,
     pub(crate) word_marks: WordMarks,
+    /// The word that is read aloud.
+    pub(crate) spoken: Option<(BlockId, std::ops::Range<usize>)>,
     /// Spaces, tabs and ends of paragraphs are drawn.
     pub(crate) symbols: bool,
     /// Lines to put objects at are drawn on the pages.
@@ -220,6 +224,7 @@ impl<S: Shaper> Core<S> {
                 head: first,
             },
             shown_headers: HashMap::new(),
+            numbers_as: PageNumbers::Decimal,
             header_heights: HashMap::new(),
             headers_changed: false,
             sheets_rev: 0,
@@ -228,6 +233,7 @@ impl<S: Shaper> Core<S> {
             labels_changed: false,
             find: None,
             word_marks: WordMarks::default(),
+            spoken: None,
             symbols: false,
             grid: false,
             counting: false,
@@ -568,6 +574,7 @@ impl<S: Shaper> Core<S> {
     /// The text or format of paragraph `block` changed, nothing around it.
     /// In a table only its row is looked at again.
     fn touch_text(&mut self, block: BlockId) {
+        self.word_marks.recheck(block);
         let known = self.cell_sizes.get(&block).copied();
         let place = self.item_of(block).filter(|i| self.items[*i].id != block);
         let (Some(old), Some(i), Some(p)) = (known, place, self.doc.paragraph(block)) else {
@@ -836,6 +843,7 @@ impl<S: Shaper> Core<S> {
             DocOp::SetAbstractNum { .. } | DocOp::SetNum { .. } => self.touch_all(),
             DocOp::SetPage(_) => self.headers_changed = true,
             DocOp::SetHyphenation(_) => self.touch_all(),
+            DocOp::SetNoteNumbers(_) | DocOp::SetSources { .. } => {}
             DocOp::SetMedia { .. } | DocOp::SetProperties(_) => {}
         }
     }
@@ -1189,6 +1197,7 @@ impl<S: Shaper> Core<S> {
         };
         let shown = &Shown {
             page: shown,
+            numbers: self.numbers_in(id),
             notes: &self.note_labels,
             note,
             markup: &self.markup,
@@ -1213,6 +1222,7 @@ impl<S: Shaper> Core<S> {
             built.mark.clone()
         };
         let mut geometry = Geometry::of(&resolved);
+        geometry.narrows = self.doc.word_version() >= 15;
         let level = resolved.list_level.unwrap_or(0);
         let level = resolved.list.and_then(|n| self.doc.list_level(n, level));
         if let Some(level) = level.filter(|_| label.is_some()) {
@@ -1413,6 +1423,16 @@ impl<S: Shaper> Core<S> {
         }
     }
 
+    /// How page numbers are written in paragraph `id`.
+    fn numbers_in(&self, id: BlockId) -> PageNumbers {
+        if !self.has_page_field(id) {
+            return PageNumbers::Decimal;
+        }
+        let section = self.doc.section_of(id);
+        let page = section.and_then(|s| self.doc.section_page(s));
+        page.map_or(self.numbers_as, |p| p.number_format)
+    }
+
     pub(crate) fn has_page_field(&self, id: BlockId) -> bool {
         self.doc
             .paragraph(id)
@@ -1429,7 +1449,7 @@ impl<S: Shaper> Core<S> {
         let left = self.sheet(i).left;
         let top = self.item_top(i);
         if self.items[i].id == id {
-            return (left, top);
+            return (left + self.cap_shift(id), top);
         }
         match &self.items[i].geom {
             Some(Geom::Table(g)) => {
@@ -1481,6 +1501,10 @@ impl<S: Shaper> Core<S> {
         self.ensure_item(i);
         let top = self.item_top(i);
         let left = self.sheet(i).left;
+        if let Some(cap) = self.cap_under(x, y, i) {
+            let (left, top) = self.origin(cap);
+            return self.hit_para(cap, x - left, (y - top) as f32);
+        }
         let id = self.items[i].id;
         match self.doc.block(id) {
             Some(Block::Paragraph(_)) => self.hit_para(id, x - left, (y - top) as f32),

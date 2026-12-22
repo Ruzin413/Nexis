@@ -23,14 +23,14 @@ use crate::sheet::SheetPane;
 
 const GALLERY: &str = "SlideCharts";
 /// A picture's size.
-const PICTURE: (f32, f32) = (150.0, 96.0);
+pub(crate) const PICTURE: (f32, f32) = (150.0, 96.0);
 const ACROSS: usize = 4;
 /// On a slide text is read from afar.
 const LOOK: Look = Look {
     text_size: 12.0,
     framed: false,
 };
-const SMALL: Look = Look {
+pub(crate) const SMALL: Look = Look {
     text_size: 5.0,
     framed: false,
 };
@@ -100,7 +100,7 @@ pub struct Charts {
 }
 
 /// A workbook with these cells in the corner of its only sheet.
-fn workbook(rows: &[Vec<charts::Cell>]) -> Workbook {
+pub(crate) fn workbook(rows: &[Vec<charts::Cell>]) -> Workbook {
     let mut sheet = Sheet {
         name: "Sheet1".into(),
         ..Sheet::default()
@@ -140,7 +140,11 @@ fn begin(kind: Kind) -> Result<(String, Vec<u8>), ed_xlsx::Error> {
 }
 
 /// The picture of a chart without what is too small to read.
-fn picture(mut c: Chart, theme: charts::Theme, shaper: &impl ed_text::Shaper) -> DisplayList {
+pub(crate) fn picture(
+    mut c: Chart,
+    theme: charts::Theme,
+    shaper: &impl ed_text::Shaper,
+) -> DisplayList {
     c.title = None;
     c.legend = None;
     c.table = None;
@@ -254,7 +258,7 @@ impl SlidesView {
                 Tile {
                     kind: *kind,
                     name,
-                    picture: Rc::new(picture(chart, theme.clone(), shaper)),
+                    picture: Rc::new(picture(chart, theme, shaper)),
                 }
             })
             .collect();

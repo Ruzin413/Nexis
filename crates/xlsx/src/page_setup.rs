@@ -8,8 +8,8 @@ use std::sync::Arc;
 use ed_model::sheet::header::{Pages, PicturePlace, Section};
 use ed_model::sheet::{
     HeaderFooter, HeaderPicture, HeaderTexts, MAX_BREAKS, MAX_MARGIN, MAX_PRINT_SCALE, MAX_ZOOM,
-    MIN_PRINT_SCALE, MIN_ZOOM, Margins, PageSetup, Paper, PrintComments, PrintErrors, Screen,
-    Sheet, SheetViewKind,
+    MIN_PRINT_SCALE, MIN_ZOOM, Margins, Outline, PageSetup, Paper, PrintComments, PrintErrors,
+    Screen, Sheet, SheetViewKind,
 };
 use ed_model::sheet_ops::{MAX_COLS, MAX_ROWS};
 use ed_opc::Package;
@@ -221,10 +221,12 @@ pub(crate) fn patch(
 
     let color = model.tab.color;
     let color = (layout.parts.tab.color != color).then(|| tab::element(p, color));
-    if old.fit.on != new.fit.on || color.is_some() {
+    let outline = !crate::outline::same_sides(&layout.parts.outline, &model.outline);
+    let outline = outline.then_some(&model.outline);
+    if old.fit.on != new.fit.on || color.is_some() || outline.is_some() {
         put(
             "sheetPr",
-            sheet_pr(text, node("sheetPr"), p, new.fit.on, color, part)?,
+            sheet_pr(text, node("sheetPr"), p, new.fit.on, color, outline, part)?,
         );
     }
     let options = |s: &PageSetup| (s.center_x, s.center_y, s.headings, s.gridlines);
@@ -300,11 +302,15 @@ fn sheet_pr(
     p: &str,
     fit: bool,
     color: Option<String>,
+    outline: Option<&Outline>,
     part: &str,
 ) -> Result<String, Error> {
     let new = format!("<{p}pageSetUpPr fitToPage=\"1\"/>");
     let Some(node) = node else {
-        let color = color.unwrap_or_default();
+        let mut color = color.unwrap_or_default();
+        if let Some(o) = outline {
+            color += &crate::outline::element(p, None, o, part)?;
+        }
         return Ok(match fit {
             true => format!("<{p}sheetPr>{color}{new}</{p}sheetPr>"),
             false if color.is_empty() => String::new(),
@@ -314,8 +320,18 @@ fn sheet_pr(
     // The color comes first.
     let mut inner = color.clone().unwrap_or_default();
     let mut found = false;
-    for c in xml::children(text, node, part)? {
-        if c.local == "tabColor" && color.is_some() {
+    let children = xml::children(text, node, part)?;
+    if color.is_none() {
+        let own = children.iter().filter(|c| c.local == "tabColor");
+        own.for_each(|c| inner += &text[c.range()]);
+    }
+    if let Some(o) = outline {
+        let own = children.iter().find(|c| c.local == "outlinePr");
+        let own = own.map(|c| closed(c.tag(text)));
+        inner += &crate::outline::element(p, own.as_deref(), o, part)?;
+    }
+    for c in children {
+        if c.local == "tabColor" || c.local == "outlinePr" && outline.is_some() {
             continue;
         }
         if c.local == "pageSetUpPr" {

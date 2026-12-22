@@ -17,6 +17,7 @@ use crate::field::{Field, FieldEvent};
 use crate::form::{Control, Dialog, Row, button, check_box, checked, choice, chosen, text};
 use crate::format::show;
 use crate::menu::{Item, popup};
+use crate::nav::Rect;
 use crate::paint::{Draw, Layout, color, rect_quad, triangle};
 use crate::pivot::{PivotDone, PivotPlace};
 use crate::view::{Button, SheetView, short_message, theme};
@@ -274,10 +275,13 @@ impl SheetView {
             return;
         }
         let source = self.book.pivot_source(self.sheet, self.rect());
+        let list = self.book.cells_named(self.sheet, &source);
+        let list = list.map_or(self.rect(), |(_, r)| r);
+        let place = self.book.place_beside(self.sheet, list);
         let controls = vec![
             self.new_field(&source, "Such as A1:D20, or the name of a table", cx),
             choice(&["On a new sheet", "On this sheet, at"], 0),
-            self.new_field("", "Such as H3", cx),
+            self.new_field(&Rect::cell(place).name(), "Such as H3", cx),
         ];
         self.open_form(NewPivot, controls, cx);
     }
@@ -856,12 +860,6 @@ impl SheetView {
             out.push(Some(("Show the records behind this", |v, cx| {
                 v.pivot_opened(v.sel.active, cx);
             })));
-            out.push(Some(("Sort by this, largest first", |v, cx| {
-                v.sort_pivot_by_value(true, cx);
-            })));
-            out.push(Some(("Sort by this, smallest first", |v, cx| {
-                v.sort_pivot_by_value(false, cx);
-            })));
         }
         if self.active_value().is_some() {
             out.push(Some(("How this value is worked out…", |v, cx| {
@@ -872,7 +870,6 @@ impl SheetView {
         }
         if p.labelled(spot).is_some() {
             out.push(Some(("Hide this item", |v, cx| v.hide_pivot_item(cx))));
-            out.push(Some(("Show only this item", |v, cx| v.keep_pivot_item(cx))));
         }
         if let Some(f) = self.active_field().filter(|f| groupable(p, *f).is_some()) {
             out.push(Some(("Group…", |v, cx| v.open_pivot_group(cx))));
@@ -892,6 +889,23 @@ impl SheetView {
         }));
         out.push(Some(("Delete the pivot table", |v, cx| v.delete_pivot(cx))));
         out
+    }
+
+    /// Sorts the field of the active cell: by its items, or on a value by
+    /// that value.
+    pub(crate) fn sort_pivot(&mut self, descending: bool, cx: &mut Context<Self>) {
+        let found = self.active_spot().and_then(|(p, s)| p.labelled(s));
+        let field = found.map(|(field, _)| field).or(self.active_field());
+        match field {
+            Some(field) => self.edit_pivot("Sort", cx, |p, _| {
+                p.fields[field].sort = PivotSort {
+                    descending,
+                    by_value: None,
+                };
+                p.fields[field].order.clear();
+            }),
+            None => self.sort_pivot_by_value(descending, cx),
+        }
     }
 
     /// Sorts the innermost field of the rows by the value of this cell.
@@ -928,7 +942,8 @@ impl SheetView {
         }
     }
 
-    fn keep_pivot_item(&mut self, cx: &mut Context<Self>) {
+    /// Shows only the item of the active cell.
+    pub(crate) fn keep_pivot_item(&mut self, cx: &mut Context<Self>) {
         let found = self.active_spot().and_then(|(p, s)| p.labelled(s));
         if let Some((field, item)) = found {
             self.edit_pivot("Show one item", cx, |p, date1904| {

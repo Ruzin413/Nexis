@@ -3,10 +3,11 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use ed_model::sheet::{CellRange, CellRef, DefinedName, SheetState};
+use ed_model::sheet::{BookProtection, CellRange, CellRef, DefinedName, SheetState};
 
 use crate::Error;
 use crate::formulas::{self, Formulas};
+use crate::protect;
 use crate::refs;
 use crate::tab;
 use crate::xml::{self, Node};
@@ -60,6 +61,7 @@ pub(crate) struct Info {
     pub manual_calc: bool,
     pub sheets: Vec<SheetRef>,
     pub names: Vec<FileName>,
+    pub protection: BookProtection,
 }
 
 pub(crate) fn read(text: &str) -> Result<Info, Error> {
@@ -69,6 +71,7 @@ pub(crate) fn read(text: &str) -> Result<Info, Error> {
         manual_calc: false,
         sheets: Vec::new(),
         names: Vec::new(),
+        protection: BookProtection::default(),
     };
     for child in xml::children(text, &root, PART)? {
         match child.local.as_str() {
@@ -94,6 +97,10 @@ pub(crate) fn read(text: &str) -> Result<Info, Error> {
                 }
             }
             "definedNames" => info.names = read_names(text, &child)?,
+            "workbookProtection" => {
+                let attrs = xml::tag_attrs(child.tag(text), PART)?;
+                info.protection = protect::read_book(&attrs);
+            }
             "calcPr" => {
                 let attrs = xml::tag_attrs(child.tag(text), PART)?;
                 info.manual_calc = xml::get(&attrs, "calcMode") == Some("manual");
@@ -127,6 +134,8 @@ pub(crate) struct Changes<'a> {
     pub file_names: &'a [FileName],
     /// The filters that changed, by sheet; `None` for one taken away.
     pub filters: BTreeMap<usize, Option<CellRange>>,
+    /// The protection, if it is another one.
+    pub protection: Option<&'a BookProtection>,
 }
 
 pub(crate) fn patch(text: &str, changes: &Changes<'_>) -> Result<Option<String>, Error> {
@@ -190,6 +199,13 @@ pub(crate) fn patch(text: &str, changes: &Changes<'_>) -> Result<Option<String>,
                 }
             }
         }
+    }
+
+    if let Some(protection) = changes.protection {
+        let old = find("workbookProtection");
+        let new = protect::book_xml(old.map(|n| n.tag(text)), &p, protection, PART)?;
+        let at = xml::insert_at(&root, &children, ORDER, "workbookProtection");
+        edits.push((old.map_or(at..at, Node::range), new));
     }
 
     if let Some(names) = defined_names(&p, changes)? {
@@ -277,31 +293,25 @@ fn sheets_xml(
         .filter(|n| n.local == "sheet")
         .collect();
     let mut max_id = 0u32;
-    let mut id_attr = None;
     for n in &originals {
         for (k, v) in xml::tag_attrs(n.tag(text), PART)? {
             if k == "sheetId" {
                 max_id = max_id.max(v.trim().parse().unwrap_or(0));
             }
-            if xml::local_of(&k) == "id" && k.contains(':') {
-                id_attr = Some(k);
-            }
         }
     }
-    // The prefix bound to the relationships namespace, declaring one if
-    // the document has none.
-    let (id_attr, declare) = match id_attr {
-        Some(k) => (k, String::new()),
-        None => {
-            let bound = xml::tag_attrs(root.tag(text), PART)?
-                .into_iter()
-                .find(|(k, v)| k.starts_with("xmlns:") && v == RELS_NS)
-                .map(|(k, _)| k["xmlns:".len()..].to_string());
-            match bound {
-                Some(prefix) => (format!("{prefix}:id"), String::new()),
-                None => ("r:id".to_string(), format!(" xmlns:r=\"{RELS_NS}\"")),
-            }
-        }
+    // The prefix bound to the relationships namespace. Some programs declare
+    // it on every sheet instead, where a new one does not see it.
+    let mut around = xml::tag_attrs(sheets.tag(text), PART)?;
+    around.extend(xml::tag_attrs(root.tag(text), PART)?);
+    let strict = "http://purl.oclc.org/ooxml/officeDocument/relationships";
+    let bound = around.iter().find_map(|(k, v)| {
+        k.strip_prefix("xmlns:")
+            .filter(|_| v == RELS_NS || v == strict)
+    });
+    let (id_attr, declare) = match bound {
+        Some(prefix) => (format!("{prefix}:id"), String::new()),
+        None => ("r:id".to_string(), format!(" xmlns:r=\"{RELS_NS}\"")),
     };
     let open = sheets
         .tag(text)
@@ -427,6 +437,9 @@ fn wanted_names(changes: &Changes<'_>) -> Vec<(DefinedName, Option<usize>)> {
         let Some(new) = new.filter(|s| !changes.filters.contains_key(s)) else {
             continue;
         };
+        if crate::tables_filter::is_marked(changes.names, new) {
+            continue;
+        }
         let mut n = f.name.clone();
         n.sheet = Some(new);
         n.formula = refs::rename_sheets(&n.formula, &renames);
@@ -434,6 +447,9 @@ fn wanted_names(changes: &Changes<'_>) -> Vec<(DefinedName, Option<usize>)> {
     }
     for (sheet, range) in &changes.filters {
         let Some(r) = range else { continue };
+        if crate::tables_filter::is_marked(changes.names, *sheet) {
+            continue;
+        }
         let cell = |row: u32, col: u32| format!("${}${}", refs::col_letters(col), row + 1);
         let sheet_name = refs::quote_sheet(&changes.entries[*sheet].name);
         let (a, b) = (cell(r.top, r.left), cell(r.bottom, r.right));

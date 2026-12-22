@@ -612,7 +612,10 @@ fn category_labels<S: Shaper + ?Sized>(
         let every = axis.label_skip.unwrap_or(1).max(tight);
         let labels = (0..g.n)
             .step_by(every)
-            .map(|i| (at(i), vec![cx.ink.fit(&name(i), font, area.w * 0.35)]))
+            .map(|i| {
+                let lines = ((band * every as f32 / line) as usize).clamp(1, 3);
+                (at(i), cx.ink.wrap(&name(i), font, area.w * 0.42, lines).0)
+            })
             .collect();
         return (labels, 0.0);
     }
@@ -653,10 +656,11 @@ fn category_labels<S: Shaper + ?Sized>(
     // Slanted lines keep apart by their height; nearly level ones by width.
     let apart = (line / sin).min(widest + 6.0);
     let every = every.max(skip(apart));
-    let most = area.h * 0.35 / sin.max(0.3);
+    // Excel gives slanted names the same room in charts of every height.
+    let most = (area.h * 0.35 / sin.max(0.3)).min(font.size * 11.0);
     let labels = (0..g.n)
         .step_by(every)
-        .map(|i| (at(i), vec![cx.ink.fit(&name(i), font, most)]))
+        .map(|i| (at(i), vec![cx.ink.fit_words(&name(i), font, most)]))
         .collect();
     (labels, angle)
 }
@@ -766,7 +770,9 @@ fn draw_axis<S: Shaper + ?Sized>(cx: &mut Ctx<S>, v: &View, axis: &Axis, plot: R
             let t = t.clone();
             if !v.level {
                 let half = t.width / 2.0;
-                cx.ink.centered(moved(p, GAP + TICK + half), t, &v.font);
+                let mut p = moved(p, GAP + TICK + half);
+                p.y += line * (i as f32 - (count - 1.0) / 2.0);
+                cx.ink.centered(p, t, &v.font);
             } else if v.angle == 0.0 {
                 // The first line is on top on either side.
                 let row = if out > 0.0 {

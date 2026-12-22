@@ -1,24 +1,24 @@
 //! Charts and pictures on a sheet: its drawing part and what that links to.
 
-use std::sync::Arc;
-
 use ed_model::sheet::{Anchor, CellRef, ChartPart, Corner, DrawingKind, SheetDrawing};
 use ed_model::sheet_ops::{MAX_COLS, MAX_ROWS};
-use ed_opc::Package;
+use ed_opc::{Package, Relationship};
 
 use crate::links::{self, Links};
 use crate::workbook::RELS_NS;
 use crate::xml::{self, Node, escape_attr, escape_text};
-use crate::{Error, replace};
+use crate::{Error, replace, shapes};
 
 const DRAWING_CT: &str = "application/vnd.openxmlformats-officedocument.drawing+xml";
 const CHART_CT: &str = "application/vnd.openxmlformats-officedocument.drawingml.chart+xml";
+const MAIN_NS: &str = "http://schemas.openxmlformats.org/drawingml/2006/main";
 const CHART_NS: &str = "http://schemas.openxmlformats.org/drawingml/2006/chart";
 
 const EMPTY: &str = concat!(
     "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\r\n",
     "<xdr:wsDr xmlns:xdr=\"http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing\" ",
-    "xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\"></xdr:wsDr>"
+    "xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\" ",
+    "xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\"></xdr:wsDr>"
 );
 
 /// The largest length a file can state.
@@ -34,19 +34,17 @@ pub(crate) fn read(package: &Package, sheet: &str) -> Result<Vec<SheetDrawing>, 
     };
     let text = xml::utf8(bytes, &part)?;
     let root = xml::root(text, &part)?;
+    let rels = package.relationships(Some(&part))?;
     let mut out = Vec::new();
     for (i, node) in xml::children(text, &root, &part)?.iter().enumerate() {
         let node = &anchor_node(text, node, &part)?;
         let Some(anchor) = read_anchor(text, node, &part)? else {
             continue;
         };
-        let (name, kind) = content(package, text, node, &part)?;
-        out.push(SheetDrawing {
-            name,
-            anchor,
-            kind,
-            source: Some(i as u32),
-        });
+        let mut d = SheetDrawing::new("", anchor, DrawingKind::Other);
+        d.source = Some(i as u32);
+        content(package, &rels, text, &root, node, &part, &mut d)?;
+        out.push(d);
     }
     Ok(out)
 }
@@ -146,21 +144,27 @@ fn below(text: &str, node: &Node, part: &str, names: &[&str]) -> Result<Vec<Node
     Ok(found)
 }
 
+/// Reads what an anchor holds into `d`.
 fn content(
     package: &Package,
+    rels: &[Relationship],
     text: &str,
+    root: &Node,
     anchor: &Node,
     part: &str,
-) -> Result<(String, DrawingKind), Error> {
-    let mut name = String::new();
-    let mut kind = DrawingKind::Other;
+    d: &mut SheetDrawing,
+) -> Result<(), Error> {
     for n in xml::children(text, anchor, part)? {
-        if !matches!(n.local.as_str(), "graphicFrame" | "pic" | "sp" | "grpSp") {
+        let shape = matches!(n.local.as_str(), "pic" | "sp" | "cxnSp" | "grpSp");
+        if !shape && n.local != "graphicFrame" {
             continue;
         }
         if let Some(p) = below(text, &n, part, &["cNvPr"])?.last() {
             let attrs = xml::tag_attrs(p.tag(text), part)?;
-            name = xml::get(&attrs, "name").unwrap_or("").to_owned();
+            let get = |name| xml::get(&attrs, name).unwrap_or("");
+            d.name = get("name").to_owned();
+            d.description = get("descr").to_owned();
+            d.hidden = matches!(get("hidden"), "1" | "true");
         }
         let linked = |element: &str, attr: &str| -> Result<Option<String>, Error> {
             let nodes = below(text, &n, part, &[element])?;
@@ -173,7 +177,9 @@ fn content(
                 None => Ok(None),
             }
         };
-        if n.local == "graphicFrame" {
+        if shape {
+            d.kind = shapes::read(package, rels, text, root, &n, part)?;
+        } else {
             let Some(chart) = linked("chart", "id")? else {
                 continue;
             };
@@ -181,19 +187,14 @@ fn content(
             if let Some(bytes) = package.part(&chart).filter(|_| known) {
                 let xml = xml::utf8(bytes, &chart)?;
                 let refs = chart_refs(xml, &chart)?.into_iter().map(|r| r.1).collect();
-                kind = DrawingKind::Chart(ChartPart {
+                d.kind = DrawingKind::Chart(ChartPart {
                     xml: xml.into(),
                     refs,
                 });
             }
-        } else if n.local == "pic"
-            && let Some(image) = linked("blip", "embed")?
-            && let Some(bytes) = package.part(&image)
-        {
-            kind = DrawingKind::Picture(Arc::from(bytes));
         }
     }
-    Ok((name, kind))
+    Ok(())
 }
 
 /// The formulas of a chart and where their text is.
@@ -338,6 +339,7 @@ pub(crate) fn write(
         }
     }
     let mut next_id = 1 + highest_id(&text);
+    let mut stale = Vec::new();
     for d in model {
         let source = d
             .source
@@ -352,21 +354,31 @@ pub(crate) fn write(
                 replace(package, &chart, CHART_CT, chart_xml(new, &chart)?)?;
                 links.charts.push(chart);
             }
-            body += &match d.anchor == was.anchor {
-                true => text[nodes[i].range()].to_owned(),
-                false => moved(&text, &nodes[i], &d.anchor, &part)?,
+            let chart = matches!(d.kind, DrawingKind::Chart(_));
+            let mut new = if d.kind == was.kind || chart {
+                match d.anchor == was.anchor {
+                    true => text[nodes[i].range()].to_owned(),
+                    false => moved(&text, &nodes[i], &d.anchor, &part)?,
+                }
+            } else {
+                stale.push(i);
+                added(package, &part, &p, d, &mut next_id, links)?
             };
+            if (&d.name, &d.description, d.hidden) != (&was.name, &was.description, was.hidden) {
+                new = named(&new, d, &part)?;
+            }
+            body += &new;
             continue;
         }
-        body += &added(package, &part, &p, d, next_id, links)?;
-        next_id += 1;
+        let new = added(package, &part, &p, d, &mut next_id, links)?;
+        body += &named(&new, d, &part)?;
     }
     let gone = (0..nodes.len()).filter(|i| !kept[*i]);
     let mut ids = Vec::new();
-    for i in gone {
+    for i in gone.chain(stale) {
         ids.extend(relationship_ids(&text[nodes[i].range()], &part)?);
     }
-    let tag = xml::open_tag(root.tag(&text));
+    let tag = declared(&xml::open_tag(root.tag(&text)), &part)?;
     let new = format!("{}{tag}{body}</{p}{}>", &text[..root.start], root.local);
     // A relationship another drawing shares stays.
     ids.retain(|id| !body.contains(&format!("\"{id}\"")));
@@ -408,6 +420,50 @@ fn chart_part(
     Ok(None)
 }
 
+/// The start tag of the part with the prefixes that shapes count on.
+fn declared(tag: &str, part: &str) -> Result<String, Error> {
+    let attrs = xml::tag_attrs(tag, part)?;
+    let names = [("xmlns:a", MAIN_NS), ("xmlns:r", RELS_NS)];
+    let missing: Vec<_> = names
+        .iter()
+        .filter(|(k, _)| !attrs.iter().any(|a| a.0 == *k))
+        .map(|(k, v)| (*k, Some(*v)))
+        .collect();
+    match missing.is_empty() {
+        true => Ok(tag.to_owned()),
+        false => xml::set_attrs(tag, &missing, part),
+    }
+}
+
+/// An anchor whose content has the name, the description and the state of
+/// `d`.
+fn named(anchor: &str, d: &SheetDrawing, part: &str) -> Result<String, Error> {
+    if anchor.is_empty() {
+        return Ok(String::new());
+    }
+    let root = xml::root(anchor, part)?;
+    let node = anchor_node(anchor, &root, part)?;
+    let mut queue = xml::children(anchor, &node, part)?;
+    queue.reverse();
+    while let Some(n) = queue.pop() {
+        if n.local == "cNvPr" {
+            let text = |s: &str| (!s.is_empty()).then(|| s.to_owned());
+            let descr = text(&d.description);
+            let set = [
+                ("name", Some(d.name.as_str())),
+                ("descr", descr.as_deref()),
+                ("hidden", d.hidden.then_some("1")),
+            ];
+            let tag = xml::set_attrs(n.tag(anchor), &set, part)?;
+            return Ok(xml::splice(anchor, vec![(n.start..n.tag_end, tag)]));
+        }
+        let mut inner = xml::children(anchor, &n, part)?;
+        inner.reverse();
+        queue.extend(inner);
+    }
+    Ok(anchor.to_owned())
+}
+
 /// The largest `id` of a drawing in the part.
 fn highest_id(text: &str) -> u32 {
     let tags = text.split("cNvPr ").skip(1);
@@ -427,9 +483,7 @@ fn relationship_ids(element: &str, part: &str) -> Result<Vec<String>, Error> {
         match reader.read_event().map_err(|e| xml::xml_error(part, e))? {
             Event::Start(e) | Event::Empty(e) => {
                 let attrs = xml::attrs(&e, part)?;
-                let links = attrs.into_iter().filter(|(k, _)| {
-                    k.contains(':') && matches!(xml::local_of(k), "id" | "embed" | "link" | "pict")
-                });
+                let links = attrs.into_iter().filter(|(k, _)| shapes::is_link(k));
                 out.extend(links.map(|(_, v)| v));
             }
             Event::Eof => return Ok(out),
@@ -444,9 +498,11 @@ fn added(
     part: &str,
     p: &str,
     d: &SheetDrawing,
-    id: u32,
+    next_id: &mut u32,
     links: &mut Links,
 ) -> Result<String, Error> {
+    let id = *next_id;
+    *next_id += 1;
     let name = escape_attr(&d.name);
     let a = "xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\"";
     let content = match &d.kind {
@@ -470,6 +526,7 @@ fn added(
                 "<{p}pic><{p}nvPicPr><{p}cNvPr id=\"{id}\" name=\"{name}\"/><{p}cNvPicPr><a:picLocks {a} noChangeAspect=\"1\"/></{p}cNvPicPr></{p}nvPicPr><{p}blipFill><a:blip {a} xmlns:r=\"{RELS_NS}\" r:embed=\"{rel}\"/><a:stretch {a}><a:fillRect/></a:stretch></{p}blipFill><{p}spPr><a:xfrm {a}><a:off x=\"0\" y=\"0\"/><a:ext cx=\"0\" cy=\"0\"/></a:xfrm><a:prstGeom {a} prst=\"rect\"><a:avLst/></a:prstGeom></{p}spPr></{p}pic>"
             )
         }
+        DrawingKind::Shape(shape) => shapes::write(package, part, p, shape, next_id)?,
         DrawingKind::Other => return Ok(String::new()),
     };
     let (start, element) = anchor_xml(p, &d.anchor);

@@ -16,6 +16,10 @@ pub enum FormulaCommand {
     TraceDependents,
     RemoveArrows,
     ShowFormulas,
+    CheckErrors,
+    Evaluate,
+    /// Shows the Watch Window, or closes it.
+    Watch,
     CalculateByHand(bool),
     CalculateNow,
     CalculateSheet,
@@ -28,6 +32,8 @@ pub struct FormulasState {
     pub shows_formulas: bool,
     /// Arrows of a trace are drawn.
     pub arrows: bool,
+    /// The Watch Window is open.
+    pub watches: bool,
     pub by_hand: bool,
     /// Something changed since the last calculation by hand.
     pub stale: bool,

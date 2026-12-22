@@ -242,6 +242,7 @@ fn a_shape_gets_another_look() {
     s.text_place = Place::End;
     s.grow = true;
     s.insets[3] = 0;
+    s.warp = Some(ed_model::slides::Warp::new("textArchUp"));
     s.width = 200 * PT;
     swap(&mut doc, at, Inline::Shape(s.clone()));
     // The line loses its colour, the box its text.
@@ -323,6 +324,10 @@ pub(super) fn made_here() -> Doc {
         rotation: 45 * 60_000,
         text_color: Some(Color::Rgb(0xFF_FFFF)),
         text_place: Place::Center,
+        warp: Some(ed_model::slides::Warp {
+            name: "textWave1".into(),
+            adjusts: vec![("adj1".into(), 20_000), ("adj2".into(), 0)],
+        }),
         ..Shape::default()
     };
     let (_, ops) = doc.insert_shape(start, arrow, Some("arrow")).unwrap();
@@ -615,6 +620,55 @@ fn charts_are_kept_changed_and_made() {
     let (again, _) = open(&saved).unwrap();
     let (_, c) = picture(&again, 0);
     assert_eq!((c.media.as_str(), c.height), (part, 100 * PT));
+}
+
+#[test]
+fn the_workbook_of_a_chart_is_in_the_file() {
+    let book = |bytes: &[u8]| Media {
+        content_type: BOOK_TYPE.into(),
+        bytes: Arc::from(bytes),
+    };
+    let mut doc = with_chart();
+    let key = workbook_key("new chart");
+    doc.media.insert(key, book(b"PK first"));
+    let saved = save_new(&doc).unwrap();
+    let part = "/word/charts/chart1.xml";
+    let at = "/word/embeddings/Microsoft_Excel_Worksheet.xlsx";
+    let p = Package::open(&saved).unwrap();
+    assert_eq!(p.part(at), Some(&b"PK first"[..]));
+    assert_eq!(p.content_type(at), Some(BOOK_TYPE));
+    let rels = p.relationships(Some(part)).unwrap();
+    let named = format!("r:id=\"{}\"><c:autoUpdate val=\"0\"/>", rels[0].id);
+    assert!(part_text(&saved, part).contains(&named));
+
+    let (mut doc, file) = open(&saved).unwrap();
+    assert_eq!(doc.media[&workbook_key(part)], book(b"PK first"));
+    assert!(changed_parts(&saved, &file.save(&doc).unwrap()).is_empty());
+
+    // Other numbers: nothing of the old ones stays in the file.
+    let (at, c) = picture(&doc, 0);
+    let mut new = doc.media[part].clone();
+    let text = std::str::from_utf8(&new.bytes).unwrap();
+    new.bytes = Arc::from(text.replace("<c:v>5</c:v>", "<c:v>9</c:v>").as_bytes());
+    doc.media.insert("edited".into(), new.clone());
+    doc.media.insert(workbook_key("edited"), book(b"PK second"));
+    let media = "edited".into();
+    swap(&mut doc, at, Inline::Image(Image { media, ..c }));
+    let saved = file.save(&doc).unwrap();
+    let p = Package::open(&saved).unwrap();
+    let has = |word: &str| -> Vec<&[u8]> {
+        let names = p.part_names();
+        let names = names.into_iter().filter(|n| n.contains(word));
+        names
+            .filter(|n| !n.ends_with(".rels"))
+            .filter_map(|n| p.part(n))
+            .collect()
+    };
+    assert_eq!(has("/charts/"), [&new.bytes[..]]);
+    assert_eq!(has("/embeddings/"), [b"PK second"]);
+    let (again, _) = open(&saved).unwrap();
+    let (_, c) = picture(&again, 0);
+    assert_eq!(again.media[&workbook_key(&c.media)], book(b"PK second"));
 }
 
 #[test]

@@ -1,0 +1,43 @@
+//! Transitions: the list, and what the slide has.
+
+use std::sync::Arc;
+
+use gpui::RenderImage;
+
+/// One transition of the gallery.
+#[derive(Debug)]
+pub struct OfferedChange {
+    pub name: &'static str,
+    /// Stands above those of its kind.
+    pub group: &'static str,
+    pub help: &'static str,
+    pub options: Vec<&'static str>,
+    /// How it looks half way.
+    pub picture: Option<Arc<RenderImage>>,
+}
+
+impl PartialEq for OfferedChange {
+    fn eq(&self, other: &Self) -> bool {
+        self.name == other.name
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct SlideChangeState {
+    pub offered: &'static [OfferedChange],
+    /// The slide's transition in the list, and its option.
+    pub at: Option<(usize, usize)>,
+    /// The slide has a transition, in the list or not.
+    pub any: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SlideChangeCommand {
+    None,
+    /// The one at this index of the list.
+    Kind(usize),
+    /// This option of the one the slide has.
+    Option(usize),
+    /// Shows it once on the slide.
+    Preview,
+}

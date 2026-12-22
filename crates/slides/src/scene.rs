@@ -11,9 +11,9 @@ use std::rc::Rc;
 
 use ed_model::doc::{Color as ModelColor, Inline, ThemeColor};
 use ed_model::slides::{
-    Background, Clock, Fill, FillDetail, Geometry, LineEnds, Paint, PlaceholderKind, Presentation,
-    Shadow, ShadowSetting, Shape, ShapeId, ShapeKind, SlideCell, SlideId, SlidePara, SlideTable,
-    TextBody, TextLoc, Transform,
+    Background, Clock, Fill, FillDetail, LineEnds, Paint, PlaceholderKind, Presentation, Shadow,
+    ShadowSetting, Shape, ShapeId, ShapeKind, SlideCell, SlideId, SlidePara, SlideTable, TextBody,
+    TextLoc, Transform,
 };
 use ed_render::{Affine, Color, DisplayList, Item, PathCmd, Point, Rect, Scale};
 use ed_text::Shaper;
@@ -123,10 +123,16 @@ impl ShapeBox {
         Rect::new(x, y, most(xs) - x, most(ys) - y)
     }
 
+    /// How far the text is turned: on its head in a shape that is mirrored
+    /// upside down, as PowerPoint has it.
+    fn text_degrees(&self) -> f32 {
+        self.degrees + if self.flip_v { 180.0 } else { 0.0 }
+    }
+
     /// From the unrotated text to the slide: text turns but is not
     /// mirrored.
     pub fn text_affine(&self) -> Affine {
-        Affine::rotation(self.center(), self.degrees, false, false)
+        Affine::rotation(self.center(), self.text_degrees(), false, false)
     }
 
     /// Whether `p` (slide pixels) is on the shape, `tol` pixels around it
@@ -219,11 +225,13 @@ impl SlideScene {
 
 /// Lays out slides and keeps the results.
 pub struct Renderer<S: Shaper> {
-    shaper: S,
-    fonts: Fonts,
+    pub(crate) shaper: S,
+    pub(crate) fonts: Fonts,
     charts: ed_chart::Cache,
     cache: HashMap<SlideId, (u64, Rc<SlideScene>)>,
     laid_out: u64,
+    /// The text being typed in, which is not bent.
+    pub(crate) straight: Option<TextLoc>,
 }
 
 impl<S: Shaper> Renderer<S> {
@@ -234,6 +242,7 @@ impl<S: Shaper> Renderer<S> {
             charts: ed_chart::Cache::default(),
             cache: HashMap::new(),
             laid_out: 0,
+            straight: None,
         }
     }
 
@@ -261,14 +270,24 @@ impl<S: Shaper> Renderer<S> {
 
     /// The slide laid out, from the cache when it has not changed.
     pub fn scene(&mut self, pres: &Presentation, slide: SlideId) -> Option<Rc<SlideScene>> {
-        let index = pres.slide_index(slide)?;
-        let key = content_key(pres, slide, index + 1)?;
+        // The pages of the Slide Master view have their layout's id and no
+        // number.
+        let page = pres.slide(slide)?.layout.0 == slide.0;
+        let number = if page {
+            0
+        } else {
+            pres.slide_index(slide)? + 1
+        };
+        let mut key = content_key(pres, slide, number)?;
+        if let Some(loc) = self.straight.filter(|l| l.slide == slide) {
+            key ^= loc.shape.0.wrapping_add(1).rotate_left(32);
+        }
         if let Some((k, scene)) = self.cache.get(&slide)
             && *k == key
         {
             return Some(scene.clone());
         }
-        let scene = Rc::new(self.lay_out(pres, slide, index + 1));
+        let scene = Rc::new(self.lay_out(pres, slide, number));
         self.laid_out += 1;
         if self.cache.len() > 4 * pres.slide_ids().len() + 16 {
             self.cache.retain(|id, _| pres.slide(*id).is_some());
@@ -445,8 +464,6 @@ impl<S: Shaper> Renderer<S> {
         let mut bx = ShapeBox::new(shape.id, t);
         let frame = bx.frame;
         let Look { fill, outline, .. } = look;
-        let turned = bx.degrees.rem_euclid(360.0) != 0.0;
-        let shape_turned = turned || bx.flip_h || bx.flip_v;
         // What casts the shadow: the filled outline, if there is one.
         let mut solid: Option<(Vec<PathCmd>, bool)> = None;
         let mut body: Vec<Item> = Vec::new();
@@ -500,7 +517,7 @@ impl<S: Shaper> Renderer<S> {
                     .text
                     .as_ref()
                     .is_none_or(|t| t.paragraphs.iter().all(|p| p.text.is_empty()));
-                let place = form::text_area(a, &shape.form, frame, [bx.flip_h, bx.flip_v]);
+                let place = form::text_area(a, &shape.form, frame, bx.flip_h != bx.flip_v);
                 if let Some(body_text) = &a.text {
                     let tb = text::lay_out(
                         &self.shaper,
@@ -515,7 +532,22 @@ impl<S: Shaper> Renderer<S> {
                             bold: false,
                         },
                     );
-                    text::paint(&self.shaper, &tb, &mut words);
+                    let props = source.body_props(pres);
+                    let straight = own && self.straight == Some(TextLoc::shape(slide, shape.id));
+                    if !straight && crate::fancy::is_fancy(&props, body_text) {
+                        let to = &mut words;
+                        crate::fancy::paint_fancy(
+                            &self.shaper,
+                            pres,
+                            slide,
+                            &props,
+                            body_text,
+                            &tb,
+                            to,
+                        );
+                    } else {
+                        text::paint(&self.shaper, &tb, &mut words);
+                    }
                     bx.text = Some(tb);
                 }
                 if own && let Some(ph) = &shape.placeholder {
@@ -624,13 +656,14 @@ impl<S: Shaper> Renderer<S> {
         }
         let center = bx.center();
         let wrap = |items: Vec<Item>, flips: bool, center: Point| -> Vec<Item> {
-            let any_turn = if flips { shape_turned } else { turned };
-            if items.is_empty() || !any_turn {
+            let degrees = if flips { bx.degrees } else { bx.text_degrees() };
+            let mirrored = flips && (bx.flip_h || bx.flip_v);
+            if items.is_empty() || !mirrored && degrees.rem_euclid(360.0) == 0.0 {
                 return items;
             }
             vec![Item::Rotated {
                 center,
-                degrees: bx.degrees,
+                degrees,
                 flip_h: flips && bx.flip_h,
                 flip_v: flips && bx.flip_v,
                 items,
@@ -841,6 +874,7 @@ fn content_key(pres: &Presentation, slide: SlideId, number: usize) -> Option<u64
     let s = pres.slide(slide)?;
     let mut h = DefaultHasher::new();
     s.hash(&mut h);
+    pres.pages_revision().hash(&mut h);
     pres.size.hash(&mut h);
     pres.colors(slide).hash(&mut h);
     if s.background == Background::Inherit {

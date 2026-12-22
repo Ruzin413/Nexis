@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::drawing::{Frame, View};
+use crate::{group, workbook};
 
 impl Reader<'_> {
     /// The object in a `w:drawing`, or in the choice between one and its
@@ -26,6 +27,9 @@ impl Reader<'_> {
         };
         if kind == "wordprocessingShape" {
             return self.shape(view, holder, content, raw);
+        }
+        if kind == "wordprocessingGroup" {
+            return self.group(view, holder, content, raw);
         }
         let (rel, crop) = match kind.as_str() {
             "picture" => {
@@ -76,6 +80,11 @@ impl Reader<'_> {
                 content_type: content_type.unwrap_or("application/octet-stream").into(),
                 bytes: Arc::from(bytes),
             };
+            if media.is_chart()
+                && let Some(book) = workbook::read(self.package, &name)
+            {
+                self.doc.media.insert(workbook_key(&key), book);
+            }
             self.doc.media.insert(key.clone(), media);
         }
         Some(key)
@@ -98,6 +107,47 @@ impl Reader<'_> {
         if let Some(c) = content.and_then(|t| view.kid(t, "txbxContent")) {
             shape.text = self.box_text(&view.tree.nodes[c])?;
         }
+        shape.origin = Some(Arc::from(raw));
+        Ok(Some(Inline::Shape(shape)))
+    }
+
+    fn group(
+        &mut self,
+        view: View,
+        holder: usize,
+        wgp: usize,
+        raw: &str,
+    ) -> Result<Option<Inline>, Error> {
+        if self.boxed {
+            return Ok(None);
+        }
+        let mut nodes = Vec::new();
+        let parts = group::read(view, wgp, 0, &mut nodes);
+        if parts.parts.is_empty() || nodes.iter().any(|n| view.kid(*n, "linkedTxbx").is_some()) {
+            return Ok(None);
+        }
+        let mut shape = group::group_shape(view.frame(holder, wgp), parts);
+        let mut nodes = nodes.into_iter();
+        let mut failed = Ok(());
+        shape.each_part_mut(&mut |o| {
+            let Some(n) = nodes.next() else {
+                return;
+            };
+            match o {
+                Inline::Image(i) => i.media = self.media(&i.media).unwrap_or_default(),
+                Inline::Shape(s) => {
+                    let content = view.kid(n, "txbx").and_then(|t| view.kid(t, "txbxContent"));
+                    if let Some(c) = content.filter(|_| s.group.is_none() && failed.is_ok()) {
+                        match self.box_text(&view.tree.nodes[c]) {
+                            Ok(id) => s.text = id,
+                            Err(e) => failed = Err(e),
+                        }
+                    }
+                }
+                _ => {}
+            }
+        });
+        failed?;
         shape.origin = Some(Arc::from(raw));
         Ok(Some(Inline::Shape(shape)))
     }

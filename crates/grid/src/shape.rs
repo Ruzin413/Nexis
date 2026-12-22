@@ -210,7 +210,8 @@ impl Book {
         let Some(s) = self.sheet(sheet) else {
             return Ok(());
         };
-        let filtered = crate::filter::active(s).next().is_some();
+        let filtered = crate::filter::active(s).next().is_some()
+            || crate::table_criteria::list_in(self.workbook(), sheet).is_some();
         let mut bands = Vec::new();
         let mut row = first;
         while row <= last {

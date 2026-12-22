@@ -7,6 +7,7 @@ publish.workspace = true
 [dependencies]
 ed-chart.workspace = true
 ed-model.workspace = true
+ed-pptx.workspace = true
 ed-render.workspace = true
 ed-shapes.workspace = true
 ed-text.workspace = true
@@ -14,5 +15,4 @@ ed-editor.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
-ed-pptx.workspace = true
 proptest.workspace = true

@@ -1,12 +1,12 @@
 //! The speaker notes under the slide, and the list of animations beside it.
 
-use ed_model::slides::{AnimationEffect, AnimationKind, AnimationStart, Edge, SlideId, slide_char};
+use ed_model::slides::{AnimationStart, SlideId, slide_char};
 use ed_ui::actions::{Redo, Undo};
 use ed_ui::prompt::{NewLine, Prompt};
 use ed_ui::theme;
 use gpui::{
-    AppContext, Context, Div, Entity, KeyBinding, Subscription, Window, div, prelude::*, px as gpx,
-    rgb,
+    AppContext, Context, Div, Entity, Focusable, KeyBinding, MouseButton, MouseDownEvent,
+    Subscription, Window, div, prelude::*, px as gpx, rgb,
 };
 
 use super::SlidesView;
@@ -25,7 +25,7 @@ pub fn key_bindings() -> Vec<KeyBinding> {
 }
 
 pub struct Notes {
-    text: Entity<Prompt>,
+    pub(super) text: Entity<Prompt>,
     /// The slide whose notes the box holds.
     of: Option<SlideId>,
     _watch: Subscription,
@@ -82,13 +82,27 @@ impl SlidesView {
         }
     }
 
+    /// A click below the last line of the notes is one in them too.
+    pub(super) fn focus_notes(
+        &mut self,
+        _: &MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(n) = &self.notes {
+            window.focus(&n.text.focus_handle(cx), cx);
+            cx.stop_propagation();
+        }
+    }
+
     pub(super) fn render_notes(&self, cx: &mut Context<Self>) -> Option<Div> {
-        let n = self.notes.as_ref()?;
+        let n = self.notes.as_ref().filter(|_| !self.zoom.page)?;
         Some(
             div()
                 .key_context(NOTES)
                 .on_action(cx.listener(Self::undo))
                 .on_action(cx.listener(Self::redo))
+                .on_mouse_down(MouseButton::Left, cx.listener(Self::focus_notes))
                 .flex_none()
                 .h(gpx(110.))
                 .px_4()
@@ -114,7 +128,7 @@ impl SlidesView {
             .editor
             .current_slide()
             .and_then(|s| self.editor.presentation().slide(s))?;
-        let current = self.editor.current_animation();
+        let chosen = self.editor.chosen_animations();
         let mut click = 0;
         let mut rows = Vec::new();
         for (row, &i) in listed.iter().enumerate() {
@@ -128,8 +142,7 @@ impl SlidesView {
                 AnimationStart::AfterPrevious => "after".into(),
             };
             let name = slide.find_shape(a.shape).map_or("", |s| s.name.as_str());
-            let shape = a.shape;
-            let on = current == Some(i);
+            let on = chosen.contains(&i);
             let before = row.checked_sub(1).map(|r| listed[r]);
             let after = listed.get(row + 1).map(|n| n + 1);
             let step = |id: &'static str, label: &'static str, gap: Option<usize>| {
@@ -155,7 +168,7 @@ impl SlidesView {
                     .when(on, |d| d.bg(rgb(theme::PRESSED)))
                     .hover(|s| s.bg(rgb(theme::HOVER)))
                     .on_click(cx.listener(move |v, _, w, cx| {
-                        v.editor.select_shapes(vec![shape]);
+                        v.editor.choose_animation(i);
                         v.changed(w, cx);
                     }))
                     .child(
@@ -174,7 +187,7 @@ impl SlidesView {
                                 div()
                                     .text_size(gpx(11.))
                                     .text_color(rgb(theme::MUTED))
-                                    .child(effect_name(&a.effect, a.kind)),
+                                    .child(super::effects::name_of(a)),
                             ),
                     )
                     .child(step("animation-up", "\u{2191}", before))
@@ -194,7 +207,7 @@ impl SlidesView {
             div()
                 .p_3()
                 .text_color(rgb(theme::MUTED))
-                .child("Select a shape, then choose an entrance or exit in the Animations tab.")
+                .child("Select a shape, then choose an effect in the Animations tab.")
         });
         Some(
             div()
@@ -225,25 +238,4 @@ impl SlidesView {
 fn window_focus(w: &mut Window, text: &Entity<Prompt>, cx: &mut Context<SlidesView>) {
     let focus = gpui::Focusable::focus_handle(text.read(cx), cx);
     w.focus(&focus, cx);
-}
-
-fn effect_name(e: &AnimationEffect, kind: AnimationKind) -> String {
-    let exit = kind == AnimationKind::Exit;
-    match e {
-        AnimationEffect::Appear if exit => "Disappear".into(),
-        AnimationEffect::Appear => "Appear".into(),
-        AnimationEffect::Fade if exit => "Fade out".into(),
-        AnimationEffect::Fade => "Fade in".into(),
-        AnimationEffect::Fly(edge) => {
-            let edge = match edge {
-                Edge::Left => "left",
-                Edge::Right => "right",
-                Edge::Top => "top",
-                Edge::Bottom => "bottom",
-            };
-            let way = if exit { "Fly out to" } else { "Fly in from" };
-            format!("{way} the {edge}")
-        }
-        AnimationEffect::Other { name, .. } => name.clone(),
-    }
 }

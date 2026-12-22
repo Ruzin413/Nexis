@@ -191,6 +191,31 @@ fn notes_number_themselves_in_reading_order() {
     assert_eq!(doc.story_text(Container::Note(b)), "पछिल्लो");
     assert_eq!(doc.story_text(Container::Note(a)), "first\nsecond line");
 
+    // Other numbers, and from the start again in the second section.
+    let mut numbers = doc.note_numbers.clone();
+    numbers.footnotes = NoteNumbers {
+        format: NumFormat::Devanagari,
+        start: 9,
+        restart: NoteRestart::Never,
+    };
+    numbers.endnotes.format = NumFormat::UpperLetter;
+    let op = DocOp::SetNoteNumbers(Box::new(numbers.clone()));
+    run(&mut doc, vec![op]);
+    assert_eq!(refs(&doc, Footnote), [(a, "९".into()), (b, "१०".into())]);
+    assert_eq!(refs(&doc, Endnote), [(e, "A".into())]);
+    numbers.footnotes.restart = NoteRestart::Section;
+    numbers.endnotes.format = NumFormat::LowerRoman;
+    numbers.footnotes.format = NumFormat::Decimal;
+    doc.add_section_break(ids[0], doc.page).unwrap();
+    let op = DocOp::SetNoteNumbers(Box::new(numbers.clone()));
+    run(&mut doc, vec![op]);
+    assert_eq!(refs(&doc, Footnote), [(a, "9".into()), (b, "9".into())]);
+    numbers.footnotes.start = 0;
+    let bad = doc.apply(&DocOp::SetNoteNumbers(Box::new(numbers)));
+    assert_eq!(bad, Err(DocError::BadPage));
+    let op = DocOp::SetNoteNumbers(Box::default());
+    run(&mut doc, vec![op]);
+
     let ops = doc.delete_note(a).unwrap();
     run(&mut doc, ops);
     assert_eq!(refs(&doc, Footnote), [(b, "1".into())]);

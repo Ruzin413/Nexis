@@ -15,6 +15,9 @@ use super::SheetPane;
 pub(super) fn run(pane: &mut SheetPane, command: TableCommand, cx: &mut Context<SheetPane>) {
     use ed_grid::TablePart as Part;
     let some = |style: &str| (!style.is_empty()).then(|| style.to_owned());
+    if !matches!(command, TableCommand::Try(_) | TableCommand::EndTry) {
+        pane.sheet.update(cx, |s, cx| s.leave_dialog(cx));
+    }
     pane.sheet.clone().update(cx, |s, cx| match command {
         TableCommand::New => s.open_new_table(cx),
         TableCommand::Style(style) => {
@@ -134,7 +137,7 @@ fn draw((theme, parts): &Parts) -> std::rc::Rc<[StyleTile]> {
         .collect()
 }
 
-fn tile_cell(look: &TableLook) -> TileCell {
+pub(super) fn tile_cell(look: &TableLook) -> TileCell {
     let line = |b: Option<Border>| b.map(|b| b.color.unwrap_or(0));
     TileCell {
         fill: look.fill,

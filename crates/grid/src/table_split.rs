@@ -28,6 +28,17 @@ pub enum Cut {
 }
 
 impl Cut {
+    /// The parts as they go into cells: without the space after a comma.
+    fn neat(&self, line: &str) -> Vec<String> {
+        let mut parts = self.parts(line);
+        for p in &mut parts {
+            if p.trim().len() < p.len() {
+                *p = p.trim().to_owned();
+            }
+        }
+        parts
+    }
+
     pub fn parts(&self, line: &str) -> Vec<String> {
         match self {
             Cut::At { separators, join } => at_separators(line, separators, *join),
@@ -157,7 +168,7 @@ impl Book {
         let mut entries: Vec<(CellRef, String)> = Vec::new();
         for (at, text) in self.texts_in(sheet, column) {
             let row = to.row + (at.row - r.top);
-            for (col, part) in (to.col..ed_formula::MAX_COLS).zip(cut.parts(&text)) {
+            for (col, part) in (to.col..ed_formula::MAX_COLS).zip(cut.neat(&text)) {
                 area.right = area.right.max(col);
                 area.bottom = area.bottom.max(row);
                 entries.push((CellRef { row, col }, part));
@@ -245,7 +256,7 @@ impl Split {
 
     fn look(&mut self, view: &SheetView, controls: &[Control], cx: &gpui::App) {
         let cut = Self::cut(controls, cx);
-        self.parts = self.lines.iter().map(|l| cut.parts(l)).collect();
+        self.parts = self.lines.iter().map(|l| cut.neat(l)).collect();
         let wide = self.parts.iter().map(Vec::len).max().unwrap_or(1) as u32;
         let to = view.book.cells_named(view.sheet, &text(controls, TO, cx));
         self.covers = to.is_some_and(|(sheet, r)| {
@@ -352,8 +363,10 @@ impl SheetView {
         }
         let r = self.rect();
         let mut cells = Rect { right: r.left, ..r };
-        let mut lines = self.book.texts_in(self.sheet, cells);
-        let lines: Vec<String> = lines.by_ref().take(LOOKED_AT).map(|(_, t)| t).collect();
+        let lines: Vec<String> = {
+            let all = self.book.texts_in(self.sheet, cells);
+            all.take(LOOKED_AT).map(|(_, t)| t).collect()
+        };
         if lines.is_empty() {
             self.message = Some("Select cells with text first".into());
             return self.done(cx);
@@ -422,7 +435,7 @@ mod tests {
     fn a_column_is_split_in_one_step() {
         let mut b = Book::new();
         let cell = |row, col| CellRef { row, col };
-        b.enter(0, cell(1, 0), "चिया;12;2024-05-01").unwrap();
+        b.enter(0, cell(1, 0), "चिया ; 12;2024-05-01").unwrap();
         b.enter(0, cell(3, 0), "Rice;007").unwrap();
         b.enter(0, cell(3, 1), "old").unwrap();
         let r = Rect::spanning(cell(1, 0), cell(4, 0));

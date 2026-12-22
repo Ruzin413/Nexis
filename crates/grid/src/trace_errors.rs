@@ -153,6 +153,15 @@ impl Look<'_> {
         evaluate(e, self.source, &self.ctx)
     }
 
+    /// Whether it is a cell with nothing in it, which counts as 0.
+    fn is_blank(&self, e: &Expr) -> bool {
+        let here = self.place.0 as u32;
+        let Expr::Ref(r) = e else { return false };
+        r.area(here, &|n| self.source.sheet_index(n))
+            .filter(|a| a.rows() == 1 && a.cols() == 1)
+            .is_some_and(|a| self.source.value(a.at(0, 0)) == Value::Blank)
+    }
+
     fn name(&self, place: Place) -> String {
         self.book.place_name(place, self.place.0)
     }
@@ -328,7 +337,7 @@ impl Look<'_> {
                         out.fix = self.fix(&call("IF", vec![test, empty(), whole.clone()]));
                         let what = match (bare, self.value(x)) {
                             (Expr::Number(_), _) => "It divides by 0".into(),
-                            (_, Value::Blank) => format!("{} is empty", bare.to_formula()),
+                            _ if self.is_blank(bare) => format!("{} is empty", bare.to_formula()),
                             _ => format!("{} is 0", bare.to_formula()),
                         };
                         format!("{what}, and nothing can be divided by 0.")
@@ -347,7 +356,7 @@ impl Look<'_> {
                 let texts: Vec<_> = all()
                     .filter_map(|x| match self.value(x) {
                         Value::Text(t) => Some(match x {
-                            Expr::Text(_) => short(&t),
+                            Expr::Text(_) => format!("{} is text", short(&t)),
                             x => format!("{} is the text {}", x.to_formula(), short(&t)),
                         }),
                         _ => None,
@@ -540,7 +549,9 @@ impl Look<'_> {
     /// The text put into a cell in which something was typed.
     fn typed_over(&self, cell: Place, text: &str) -> Option<Fix> {
         let there = self.book.cell(cell.0, cell.1)?;
-        let plain = parse_number(text).is_none() && !text.starts_with(['=', '\'', '+', '-']);
+        let date1904 = self.book.workbook().date1904;
+        let plain =
+            parse_number(text, date1904).is_none() && !text.starts_with(['=', '\'', '+', '-']);
         (there.formula.is_none() && plain).then(|| Fix {
             cell,
             text: text.to_owned(),
@@ -717,7 +728,7 @@ impl Book {
         let digits = t.chars().filter(char::is_ascii_digit).count();
         let code = digits > 15 || (t.starts_with('0') && t.len() > 1 && !t.starts_with("0."));
         let format = &self.style(c.style).number_format;
-        if digits == 0 || code || format == "@" || parse_number(t).is_none() {
+        if digits == 0 || code || format == "@" || parse_number(t, false).is_none() {
             return None;
         }
         new(
@@ -878,7 +889,7 @@ impl Dialog for Checking {
                 false
             }
             None => {
-                view.message = Some("Nothing else looks wrong".into());
+                view.say_done("Nothing else looks wrong");
                 true
             }
         }
@@ -910,7 +921,7 @@ impl SheetView {
                 self.open_form(form, Vec::new(), cx);
             }
             None => {
-                self.message = Some("No errors found in this workbook".into());
+                self.say_done("No errors found in this workbook");
                 self.done(cx);
             }
         }
@@ -967,6 +978,12 @@ mod tests {
                 "B1 is the text “six”, and text cannot be calculated with.",
                 "=SUM(A1,B1)",
                 "6",
+            ),
+            (
+                vec![("A1", "6"), ("C1", "=A1+\"x\"")],
+                "“x” is text, and text cannot be calculated with.",
+                "",
+                "",
             ),
             (
                 vec![("A1", "6"), ("C1", "=SUMM(A1)")],

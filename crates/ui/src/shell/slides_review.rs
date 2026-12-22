@@ -1,7 +1,7 @@
 //! The presentation's Review tab.
 
 use super::Shell;
-use super::ribbon::{Button, Group};
+use super::ribbon::{Button, Choices, Entry, Group};
 use crate::actions::{SlideCommand, SlideReviewCommand, SlideReviewPane};
 
 /// Whether the tab has a button that works: until then it is not shown.
@@ -13,6 +13,29 @@ impl Shell {
         let c = SlideCommand::Review;
         let s = &self.slide_ribbon.state.review;
         let on = |p| s.pane == Some(p);
+        let spelling = Button::new("spelling", "spell-check", "Spelling & Grammar")
+            .big()
+            .keys("F7")
+            .letters("S")
+            .on(s.spelling)
+            .help("Go from one mistake to the next, in English and Nepali.")
+            .does(c(R::Spelling))
+            .drop(|_, _| {
+                let does = |r| SlideCommand::Review(r);
+                Choices::new([
+                    Entry::new("Check all slides").does(does(R::Spelling)),
+                    Entry::new("Rules, corrections and dictionary...")
+                        .icon("settings")
+                        .does(does(R::Proofing)),
+                ])
+            });
+        let language = Button::new("language", "languages", "Language")
+            .letters("U")
+            .help("Say which language the selected text is in, or that it is not to be checked.")
+            .enabled(s.language)
+            .does(c(R::Language));
+        let proofing =
+            Group::new("proofing", "Proofing", "spell-check").items([spelling, language]);
         let checks = Group::new("checks", "Check", "accessibility").item(
             Button::new("accessibility", "accessibility", "Accessibility")
                 .big()
@@ -50,6 +73,6 @@ impl Shell {
                 .on(on(SlideReviewPane::Comments))
                 .does(c(R::Pane(SlideReviewPane::Comments))),
         ]);
-        vec![checks, comments]
+        vec![proofing, checks, comments]
     }
 }

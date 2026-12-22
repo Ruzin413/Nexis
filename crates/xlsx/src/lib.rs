@@ -12,20 +12,27 @@
 //! by name.
 
 mod arrays;
+mod cell_links;
 mod drawings;
 mod formulas;
 mod links;
 mod notes;
+mod outline;
 mod page_setup;
 mod parts;
 mod pivots;
+mod protect;
 mod refs;
 mod rules;
+mod shapes;
 mod sheet;
+mod sparks;
 mod strings;
 mod styles;
 mod tab;
 mod tables;
+mod tables_filter;
+mod threads;
 mod workbook;
 mod xml;
 
@@ -34,7 +41,9 @@ mod tests;
 
 use std::collections::BTreeMap;
 
-use ed_model::sheet::{CellRange, Sheet, SheetState, Style, Workbook};
+use ed_model::sheet::{
+    BookProtection, CellLink, CellRange, DefinedName, Sheet, SheetState, Style, Workbook,
+};
 use ed_model::sheet_ops::{SheetError, SheetOp};
 use ed_opc::{Package, Relationship, resolve_target};
 use thiserror::Error;
@@ -105,6 +114,7 @@ struct OriginalSheet {
     /// the model shows as an empty sheet and is never rewritten.
     part: Option<String>,
     filter: Option<CellRange>,
+    links: Vec<CellLink>,
     tables: Vec<FileTable>,
     pivots: Vec<FilePivot>,
 }
@@ -123,6 +133,9 @@ pub struct XlsxFile {
     date1904: bool,
     manual_calc: bool,
     names: Vec<workbook::FileName>,
+    /// The names as the model got them.
+    model_names: Vec<DefinedName>,
+    protection: BookProtection,
     pivot_caches: Vec<FileCache>,
 }
 
@@ -193,7 +206,7 @@ pub fn open(bytes: &[u8]) -> Result<(Workbook, XlsxFile), Error> {
         } else {
             None
         };
-        let mut sheet = match &part {
+        let (mut sheet, raw_links) = match &part {
             Some(name) => {
                 let bytes = package.part(name).ok_or(Error::Missing("worksheet part"))?;
                 let ctx = sheet::Context {
@@ -206,14 +219,19 @@ pub fn open(bytes: &[u8]) -> Result<(Workbook, XlsxFile), Error> {
                 };
                 sheet::read(xml::utf8(bytes, name)?, &ctx, s.name.clone())?
             }
-            None => Sheet {
-                name: s.name.clone(),
-                ..Sheet::default()
-            },
+            None => {
+                let name = s.name.clone();
+                let sheet = Sheet {
+                    name,
+                    ..Sheet::default()
+                };
+                (sheet, Vec::new())
+            }
         };
         if let Some(name) = &part {
             sheet.comments = notes::read(&package, name)?;
             sheet.drawings = drawings::read(&package, name)?;
+            sheet.links = cell_links::resolve(&package, name, raw_links)?;
             (sheet.screen.background, sheet.page.header.pictures) =
                 page_setup::read_pictures(&package, name)?;
         }
@@ -225,9 +243,11 @@ pub fn open(bytes: &[u8]) -> Result<(Workbook, XlsxFile), Error> {
         sheet_pivots.push(list.transpose()?.unwrap_or_default());
         sheet.tab.state = s.state;
         let filter = sheet.filter.as_ref().map(|f| f.range);
+        let links = sheet.links.clone();
         model_sheets.push(sheet);
         sheets.push(OriginalSheet {
             filter,
+            links,
             tables: Vec::new(),
             pivots: Vec::new(),
             name: s.name.clone(),
@@ -243,6 +263,7 @@ pub fn open(bytes: &[u8]) -> Result<(Workbook, XlsxFile), Error> {
         manual_calc: info.manual_calc,
         names: workbook::model_names(&info.names, info.sheets.len()),
         theme: styles.palette.model_theme(),
+        protection: info.protection.clone(),
     };
     tables::place(&mut workbook, &mut sheet_tables);
     pivots::place(&mut workbook, &mut sheet_pivots, &mut pivot_caches);
@@ -250,8 +271,16 @@ pub fn open(bytes: &[u8]) -> Result<(Workbook, XlsxFile), Error> {
     for (sheet, (tables, pivots)) in sheets.iter_mut().zip(parts) {
         (sheet.tables, sheet.pivots) = (tables, pivots);
     }
+    for (i, s) in sheets.iter().enumerate() {
+        if let Some((part, bytes)) = s.part.as_ref().and_then(|p| Some((p, package.part(p)?))) {
+            let text = xml::utf8(bytes, part)?;
+            let found = tables_filter::name_of(text, part, i, &workbook.sheets[i], &info.names)?;
+            workbook.names.extend(found);
+        }
+    }
     workbook.check_limits()?;
     let file = XlsxFile {
+        model_names: workbook.names.clone(),
         package,
         workbook_part,
         sheets,
@@ -263,6 +292,7 @@ pub fn open(bytes: &[u8]) -> Result<(Workbook, XlsxFile), Error> {
         date1904: info.date1904,
         manual_calc: info.manual_calc,
         names: info.names,
+        protection: info.protection,
         pivot_caches,
     };
     Ok((workbook, file))
@@ -311,6 +341,8 @@ impl XlsxFile {
             date1904: false,
             manual_calc: false,
             names: Vec::new(),
+            model_names: Vec::new(),
+            protection: BookProtection::default(),
             pivot_caches: Vec::new(),
         })
     }
@@ -403,16 +435,20 @@ impl XlsxFile {
         let wb_dir = wb_part.rsplit_once('/').map_or("", |(d, _)| d).to_string();
         let mut entries = Vec::new();
         let mut with_pivots: Vec<pivots::SheetPivots<'_>> = Vec::new();
+        let mut parts = Vec::new();
         let mut next_sheet = 1;
 
         for (i, model) in workbook.sheets.iter().enumerate() {
             let original = origins[i];
             if let Some(o) = original {
                 if let Some(part) = &self.sheets[o].part {
+                    parts.push((i, Some(o), part.clone()));
                     links.elements.clear();
                     notes::write(&mut package, part, &model.comments, o + 1, &mut links)?;
                     drawings::write(&mut package, part, &model.drawings, &mut links)?;
                     page_setup::write_pictures(&mut package, part, model, &mut links)?;
+                    let old = &self.sheets[o].links;
+                    cell_links::write(&mut package, part, old, &model.links, &mut links)?;
                     with_pivots.push((part.clone(), &self.sheets[o].pivots, &model.pivots));
                     let old = &self.sheets[o].tables;
                     let spelled = formulas.sheet(i);
@@ -450,11 +486,13 @@ impl XlsxFile {
                 }
             };
             package.set_part(&name, SHEET_CT, sheet::TEMPLATE)?;
+            parts.push((i, None, name.clone()));
             let block = self.sheets.len() + i + 1;
             links.elements.clear();
             notes::write(&mut package, &name, &model.comments, block, &mut links)?;
             drawings::write(&mut package, &name, &model.drawings, &mut links)?;
             page_setup::write_pictures(&mut package, &name, model, &mut links)?;
+            cell_links::write(&mut package, &name, &[], &model.links, &mut links)?;
             let spelled = formulas.sheet(i);
             tables::write(&mut package, &name, &[], model, spelled, &mut links)?;
             with_pivots.push((name.clone(), &[], &model.pivots));
@@ -491,6 +529,17 @@ impl XlsxFile {
             });
         }
 
+        for (i, original, part) in &parts {
+            let on = tables_filter::is_marked(&workbook.names, *i);
+            let was = original.is_some_and(|o| tables_filter::is_marked(&self.model_names, o));
+            if on || was {
+                let bytes = package.part(part).ok_or(Error::Missing("worksheet part"))?;
+                let new = tables_filter::mark(xml::utf8(bytes, part)?, part, on)?;
+                if let Some(new) = new {
+                    replace(&mut package, part, SHEET_CT, new)?;
+                }
+            }
+        }
         pivots::write(
             &mut package,
             &wb_part,
@@ -553,7 +602,7 @@ impl XlsxFile {
             .iter()
             .any(|e| e.original.is_some_and(|o| self.sheets[o].state != e.state));
         let structure = !in_order || renamed || hidden;
-        let names_changed = workbook.names != workbook::model_names(&self.names, self.sheets.len());
+        let names_changed = workbook.names != self.model_names;
         let recalc = cells_changed || !removed.is_empty() || renamed || names_changed;
         let filters: BTreeMap<usize, Option<CellRange>> = workbook
             .sheets
@@ -567,8 +616,10 @@ impl XlsxFile {
             .collect();
         let date_changed = workbook.date1904 != self.date1904;
         let calc_changed = workbook.manual_calc != self.manual_calc;
+        let protection = (workbook.protection != self.protection).then_some(&workbook.protection);
 
-        if structure || recalc || date_changed || calc_changed || !filters.is_empty() {
+        let marked = date_changed || calc_changed || protection.is_some();
+        if structure || recalc || marked || !filters.is_empty() {
             let text = xml::utf8(
                 package
                     .part(&wb_part)
@@ -587,6 +638,7 @@ impl XlsxFile {
                 formulas: &formulas,
                 file_names: &self.names,
                 filters,
+                protection,
             };
             if let Some(new) = workbook::patch(text, &changes)? {
                 replace(&mut package, &wb_part, MAIN_CT, new)?;

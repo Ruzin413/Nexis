@@ -57,7 +57,10 @@ impl DocumentView {
             comments: m.comments,
             without: !m.without.is_empty(),
             pane: self.pane_open(),
+            spelling: self.spelling_open(),
+            reading: self.is_reading(),
             access: self.access_open(),
+            cite_style: self.cite_style(),
             protected: self
                 .word()
                 .and_then(|e| e.protection())
@@ -75,6 +78,11 @@ impl DocumentView {
         match command {
             R::WordCount => return self.open_bar(BarKind::Count, window, cx),
             R::Access => return self.toggle_access(window, cx),
+            R::Spelling => return self.check_spelling(window, cx),
+            R::ReadAloud => return self.read_aloud(cx),
+            R::Thesaurus => return self.open_thesaurus(window, cx),
+            R::Language => return self.ask_language(window, cx),
+            R::Proofing => return self.ask_proofing(0, window, cx),
             R::Protect(to) => return self.protect_command(to, window, cx),
             R::Pane => return self.toggle_pane(window, cx),
             R::Show(show) => return self.set_markup(cx, |m| m.show = shown(show)),
@@ -120,6 +128,11 @@ impl DocumentView {
             R::WordCount
             | R::Pane
             | R::Access
+            | R::Spelling
+            | R::Thesaurus
+            | R::ReadAloud
+            | R::Language
+            | R::Proofing
             | R::Protect(_)
             | R::Show(_)
             | R::ToggleText

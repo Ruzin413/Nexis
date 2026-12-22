@@ -297,6 +297,28 @@ pub fn spill_range(ev: &Eval, args: &[Expr]) -> FnResult {
     }
 }
 
+/// `B2:B9 5:5`: the cells that both ranges have.
+pub fn intersection(ev: &Eval, args: &[Expr]) -> FnResult {
+    match (ev.operand(&args[0]), ev.operand(&args[1])) {
+        (Operand::Ref(a), Operand::Ref(b)) => {
+            let both = Area {
+                sheet: a.sheet,
+                first_row: a.first_row.max(b.first_row),
+                first_col: a.first_col.max(b.first_col),
+                last_row: a.last_row.min(b.last_row),
+                last_col: a.last_col.min(b.last_col),
+            };
+            let none = both.first_row > both.last_row || both.first_col > both.last_col;
+            match none || a.sheet != b.sheet {
+                true => Err(ErrorKind::Null),
+                false => Ok(Operand::Ref(both)),
+            }
+        }
+        (Operand::Value(Value::Error(k)), _) | (_, Operand::Value(Value::Error(k))) => Err(k),
+        _ => Err(ErrorKind::Value),
+    }
+}
+
 /// `@`: one value of a range or an array.
 pub fn single(ev: &Eval, args: &[Expr]) -> FnResult {
     val(match ev.operand(&args[0]) {

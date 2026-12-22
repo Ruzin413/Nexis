@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 use std::ops::Deref;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use ed_formula::date::ymd_from_serial;
 use ed_formula::{
@@ -16,8 +17,8 @@ use ed_formula::{
 use ed_model::history::{Document, History, Transaction};
 use ed_model::sheet::{
     Border, Borders, Cell, CellRange, CellRef, CellValue, DEFAULT_FONT_NAME, DEFAULT_FONT_SIZE,
-    HAlign, PartKind, Sheet, SheetPart, Spill, Style, StyleId, VAlign, Workbook, cut_ranges,
-    origin,
+    HAlign, PartKind, Permission, Sheet, SheetPart, Spill, Style, StyleId, VAlign, Workbook,
+    cut_ranges, origin,
 };
 use ed_model::sheet_ops::{
     Axis, Formulas, MAX_COLS, MAX_ROWS, SheetError, SheetOp, SheetTarget, SheetValue,
@@ -30,8 +31,11 @@ use crate::clip::shift_formula;
 use crate::entry::{Entry, EntryError, edit_text, parse_entry};
 use crate::format::{is_general, show};
 use crate::nav::{Rect, has_content};
+use crate::protect::{self, Opened};
 use crate::rules::{RuleCache, move_formulas};
+use crate::sparks::SparkCache;
 use crate::table::{Looks, TableIndex, put_cells};
+use crate::table_criteria::{left_out, list_in};
 use crate::trace_names::Stale;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -122,6 +126,9 @@ enum Touch {
         rewritten: bool,
     },
     Sheets,
+    /// Sparklines, or columns that were hidden or shown: only what is drawn
+    /// from cells changes.
+    Drawn,
     Other,
 }
 
@@ -133,6 +140,9 @@ pub struct Tracked {
     tables: TableIndex,
     /// Every sheet added, removed or moved, in the order applied.
     sheet_moves: Vec<SheetMove>,
+    /// The protection is heeded: off while something is undone.
+    guard: Arc<AtomicBool>,
+    opened: Opened,
 }
 
 /// A sheet added, removed or moved: what a file needs to follow to know
@@ -166,6 +176,9 @@ impl Document for Tracked {
     type Error = SheetError;
 
     fn apply(&mut self, op: &SheetOp) -> Result<SheetOp, SheetError> {
+        if self.guard.load(Ordering::Relaxed) {
+            protect::check(&self.wb, &self.opened, op)?;
+        }
         let inverse = self.wb.apply(op)?;
         self.note(op);
         Ok(inverse)
@@ -238,6 +251,7 @@ impl Tracked {
                 PartKind::Merges => Touch::Merges,
                 PartKind::Rules => Touch::Rules,
                 PartKind::Tables => Touch::Tables { rewritten: false },
+                PartKind::Sparks | PartKind::HiddenCols => Touch::Drawn,
                 _ => Touch::Other,
             },
             SheetOp::Insert {
@@ -255,7 +269,8 @@ impl Tracked {
             | SheetOp::AddStyle(_)
             | SheetOp::RemoveLastStyle
             | SheetOp::SetColWidth { .. }
-            | SheetOp::SetBandStyle { .. } => Touch::Other,
+            | SheetOp::SetBandStyle { .. }
+            | SheetOp::SetBookProtection(_) => Touch::Other,
         });
     }
 }
@@ -385,6 +400,10 @@ impl<W: Deref<Target = Workbook>> CellSource for Store<'_, W> {
         sheet_index(&self.wb, name)
     }
 
+    fn sheet_count(&self) -> Option<u32> {
+        Some(self.wb.sheets.len() as u32)
+    }
+
     fn used_extent(&self, sheet: u32) -> (u32, u32) {
         let sheet = sheet as usize;
         let last = self.wb.sheets.get(sheet).and_then(|s| {
@@ -413,8 +432,9 @@ impl<W: Deref<Target = Workbook>> CellSource for Store<'_, W> {
     }
 
     fn row_filtered(&self, sheet: u32, row: u32) -> bool {
-        let sheet = self.wb.sheets.get(sheet as usize);
-        sheet.is_some_and(|s| filtered_out(s, row))
+        let i = sheet as usize;
+        let sheet = self.wb.sheets.get(i);
+        sheet.is_some_and(|s| filtered_out(s, row)) || left_out(self, &self.wb, i, row)
     }
 
     fn blocks_spill(&self, addr: CellAddr) -> bool {
@@ -449,11 +469,12 @@ impl CellStore for Store<'_, &mut Workbook> {
     }
 }
 
-/// The current time in UTC, for TODAY and NOW.
+/// The time here, for TODAY and NOW.
 pub fn system_now() -> DateTime {
     let secs = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs());
+    let secs = secs.saturating_add_signed(crate::replies::ahead());
     let days = (secs / 86_400) as i64;
     let rem = (secs % 86_400) as u32;
     let (year, month, day) = ymd_from_serial(days + 25_569, false).unwrap_or((1970, 1, 1));
@@ -511,6 +532,8 @@ static DEFAULT_STYLE: Style = Style {
         top: None,
         bottom: None,
     },
+    unlocked: false,
+    formula_hidden: false,
 };
 
 /// Most cells formatting creates in a range that is not made of whole rows
@@ -556,6 +579,7 @@ pub struct Book {
     stats: std::cell::RefCell<Option<(u64, usize, Vec<Rect>, Stats)>>,
     rules: std::cell::RefCell<RuleCache>,
     pub(crate) charts: std::cell::RefCell<ChartCache>,
+    pub(crate) spark_cache: std::cell::RefCell<SparkCache>,
     pub(crate) looks: Looks,
     pub(crate) stale: Stale,
 }
@@ -614,6 +638,8 @@ impl Book {
                 tables: TableIndex::new(&wb),
                 wb,
                 sheet_moves: Vec::new(),
+                guard: Arc::default(),
+                opened: Opened::default(),
             },
             history: History::new(),
             graph: DependencyGraph::new(),
@@ -627,6 +653,7 @@ impl Book {
             stats: Default::default(),
             rules: Default::default(),
             charts: Default::default(),
+            spark_cache: Default::default(),
             looks: Default::default(),
             stale: Default::default(),
         };
@@ -728,11 +755,16 @@ impl Book {
         if let Some(own) = formula.and_then(|f| self.unbound(sheet, at, f)) {
             return format!("={own}");
         }
-        edit_text(
+        let text = edit_text(
             cell,
             &self.cell_style(sheet, at).number_format,
             self.doc.wb.date1904,
-        )
+        );
+        // Nobody types a year in a pivot table: it needs no mark of a text.
+        match text.strip_prefix('\'') {
+            Some(plain) if self.pivot_of(sheet, at).is_some() => plain.to_owned(),
+            _ => text,
+        }
     }
 
     /// Formula cells evaluated by the last recalculation, in order.
@@ -773,7 +805,7 @@ impl Book {
         label: &str,
         ops: &[&Proposed<Workbook>],
     ) -> Result<(), AcceptError> {
-        let r = self.history.transact(&mut self.doc, label, |tx| {
+        let r = self.guarded(label, |tx| {
             for p in ops {
                 for change in &p.changes {
                     let found = tx.doc().wb.read(&change.target);
@@ -831,7 +863,7 @@ impl Book {
     /// [`rewrite_formula`] with [`SheetOp::rewriting`] for structural
     /// operations, or [`Book::insert`] and friends, which do.
     pub fn apply(&mut self, label: &str, ops: &[SheetOp]) -> Result<(), SheetError> {
-        let r = self.history.apply_ops(&mut self.doc, label, ops);
+        let r = self.guarded(label, |tx| ops.iter().try_for_each(|op| tx.apply(op)));
         self.sync();
         r
     }
@@ -842,9 +874,36 @@ impl Book {
         label: &str,
         f: impl FnOnce(&mut Transaction<'_, Tracked>) -> Result<T, BookError>,
     ) -> Result<T, BookError> {
-        let r = self.history.transact(&mut self.doc, label, f);
+        let r = self.guarded(label, f);
         self.sync();
         r
+    }
+
+    /// Runs a step under the protection of the sheets. What it did before an
+    /// error is taken back without: a sheet may let rows be inserted and not
+    /// deleted.
+    fn guarded<T, E>(
+        &mut self,
+        label: &str,
+        f: impl FnOnce(&mut Transaction<'_, Tracked>) -> Result<T, E>,
+    ) -> Result<T, E> {
+        let guard = self.doc.guard.clone();
+        guard.store(true, Ordering::Relaxed);
+        let r = self.history.transact(&mut self.doc, label, |tx| {
+            let r = f(tx);
+            guard.store(false, Ordering::Relaxed);
+            r
+        });
+        debug_assert!(!self.doc.guard.load(Ordering::Relaxed));
+        r
+    }
+
+    pub(crate) fn opened(&self) -> &Opened {
+        &self.doc.opened
+    }
+
+    pub(crate) fn opened_mut(&mut self) -> &mut Opened {
+        &mut self.doc.opened
     }
 
     pub(crate) fn steps(&self) -> usize {
@@ -1018,13 +1077,24 @@ impl Book {
                 }
             }
         }
-        self.put("Clear", sheet, cells, Vec::new())
+        // A link without its text would stay behind unseen.
+        let links = self.links_without(sheet, ranges);
+        let more = match self.sheet(sheet) {
+            Some(s) if links != s.links && self.lets(sheet, Permission::InsertLinks) => {
+                let part = SheetPart::Links(links);
+                vec![SheetOp::SetPart { sheet, part }]
+            }
+            _ => Vec::new(),
+        };
+        self.put("Clear", sheet, cells, more)
     }
 
     /// A command on `r` leaves this row alone: the filter hides it. A single
     /// row is meant as it is.
     pub(crate) fn left_out_row(&self, sheet: usize, r: Rect, row: u32) -> bool {
-        r.top < r.bottom && self.sheet(sheet).is_some_and(|s| filtered_out(s, row))
+        r.top < r.bottom
+            && (self.sheet(sheet).is_some_and(|s| filtered_out(s, row))
+                || left_out(&self.source(), self.workbook(), sheet, row))
     }
 
     /// Existing cells inside `r`, row by row.
@@ -1080,7 +1150,7 @@ impl Book {
         {
             *cells = inserted_rows(&self.doc.wb, sheet, at, count, rewrite_formula);
         }
-        let r = self.history.transact(&mut self.doc, label, |tx| {
+        let r = self.guarded(label, |tx| {
             tx.apply(&op)?;
             if let Some(h) = height {
                 let mut heights = tx.doc().wb.sheets[sheet].row_heights.clone();
@@ -1559,10 +1629,13 @@ impl Book {
         if structural || log.iter().any(|t| matches!(t, Touch::Merges)) {
             self.index_merges();
         }
-        log.retain(|t| !matches!(t, Touch::Other));
+        if structural || log.iter().any(|t| matches!(t, Touch::Drawn)) {
+            self.charts.get_mut().reset();
+            self.spark_cache.get_mut().reset();
+        }
+        log.retain(|t| !matches!(t, Touch::Other | Touch::Drawn));
         if structural {
             self.rules.get_mut().reset();
-            self.charts.get_mut().reset();
             let old = std::mem::take(&mut self.graph);
             self.rebuild_graph();
             log.retain(|t| !matches!(t, Touch::Merges));
@@ -1635,10 +1708,13 @@ impl Book {
         }
         let mut charts = self.charts.borrow_mut();
         let seen = |t: &Touch| matches!(t, Touch::HiddenRows | Touch::Names);
+        let mut sparks = self.spark_cache.borrow_mut();
         if all || log.iter().any(seen) {
             charts.reset();
+            sparks.reset();
         } else if !changed.is_empty() {
             charts.changed(changed.iter().chain(&self.evaluated));
+            sparks.changed(changed.iter().chain(&self.evaluated));
         }
     }
 
@@ -1802,6 +1878,7 @@ impl Book {
         self.version += 1;
         self.rules.get_mut().reset();
         self.charts.get_mut().reset();
+        self.spark_cache.get_mut().reset();
     }
 
     /// Runs a calculation and keeps what it did. Returns the areas whose
@@ -1973,9 +2050,12 @@ fn restyle(
         }
     }
 
-    if r.top < r.bottom && crate::filter::active(s).next().is_some() {
-        cells.retain(|(at, _)| !filtered_out(s, at.row));
-        bands.retain(|(axis, i, _)| *axis == Axis::Cols || !filtered_out(s, *i));
+    let list = list_in(wb, sheet);
+    if r.top < r.bottom && (list.is_some() || crate::filter::active(s).next().is_some()) {
+        let listed = |row| list.is_some_and(|l| row > l.top && row <= l.bottom);
+        let out = |row| filtered_out(s, row) || listed(row) && s.hidden_rows.contains(row);
+        cells.retain(|(at, _)| !out(at.row));
+        bands.retain(|(axis, i, _)| *axis == Axis::Cols || !out(*i));
     }
 
     let mut made: BTreeMap<u32, StyleId> = BTreeMap::new();

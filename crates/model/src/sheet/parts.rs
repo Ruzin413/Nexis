@@ -4,7 +4,8 @@
 use std::collections::BTreeMap;
 
 use super::{
-    CellRef, Comment, PageSetup, Pivot, Rule, Screen, SheetDrawing, SheetTab, Table, Validation,
+    CellLink, CellRef, Comment, Outline, PageSetup, Pivot, Rule, Screen, SheetDrawing,
+    SheetProtection, SheetTab, SparkGroup, Table, Validation,
 };
 use crate::sheet_ops::{MAX_COLS, MAX_ROWS};
 
@@ -297,9 +298,13 @@ pub enum SheetPart {
     Drawings(Vec<SheetDrawing>),
     Tables(Vec<Table>),
     Pivots(Vec<Pivot>),
+    Outline(Box<Outline>),
     PageSetup(Box<PageSetup>),
     Screen(Screen),
     Tab(SheetTab),
+    Links(Vec<CellLink>),
+    Sparks(Vec<SparkGroup>),
+    Protection(Box<SheetProtection>),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -316,13 +321,17 @@ pub enum PartKind {
     Drawings,
     Tables,
     Pivots,
+    Outline,
     PageSetup,
     Screen,
     Tab,
+    Links,
+    Sparks,
+    Protection,
 }
 
 impl PartKind {
-    pub const ALL: [PartKind; 15] = [
+    pub const ALL: [PartKind; 19] = [
         PartKind::Merges,
         PartKind::RowHeights,
         PartKind::HiddenRows,
@@ -335,9 +344,13 @@ impl PartKind {
         PartKind::Drawings,
         PartKind::Tables,
         PartKind::Pivots,
+        PartKind::Outline,
         PartKind::PageSetup,
         PartKind::Screen,
         PartKind::Tab,
+        PartKind::Links,
+        PartKind::Sparks,
+        PartKind::Protection,
     ];
 }
 
@@ -356,9 +369,13 @@ impl SheetPart {
             SheetPart::Drawings(_) => PartKind::Drawings,
             SheetPart::Tables(_) => PartKind::Tables,
             SheetPart::Pivots(_) => PartKind::Pivots,
+            SheetPart::Outline(_) => PartKind::Outline,
             SheetPart::PageSetup(_) => PartKind::PageSetup,
             SheetPart::Screen(_) => PartKind::Screen,
             SheetPart::Tab(_) => PartKind::Tab,
+            SheetPart::Links(_) => PartKind::Links,
+            SheetPart::Sparks(_) => PartKind::Sparks,
+            SheetPart::Protection(_) => PartKind::Protection,
         }
     }
 }

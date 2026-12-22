@@ -146,18 +146,24 @@ impl SheetView {
     }
 
     /// The active cell, or the first one of its merged cells.
-    fn note_cell(&self) -> CellRef {
+    pub(crate) fn note_cell(&self) -> CellRef {
         let at = self.sel.active;
         let merged = self.book.merge_at(self.sheet, at);
         merged.map_or(at, |m| m.top_left())
     }
 
+    /// A note, not a comment with replies.
     pub fn has_note(&self) -> bool {
-        self.book.note_at(self.sheet, self.note_cell()).is_some()
+        let note = self.book.note_at(self.sheet, self.note_cell());
+        note.is_some_and(|c| c.thread.is_none())
     }
 
     /// Opens the note of the active cell, or a new one.
     pub fn edit_note(&mut self, cx: &mut Context<Self>) {
+        // A cell has a note or a comment, not both.
+        if self.has_talk() {
+            return self.write_comment(cx);
+        }
         if !self.finish_edit(cx) {
             return;
         }
@@ -174,12 +180,21 @@ impl SheetView {
     pub fn delete_notes(&mut self, cx: &mut Context<Self>) {
         self.hovered = None;
         self.on_each("Delete notes", cx, |book, sheet, r| {
-            book.clear_notes(sheet, r)
+            book.delete_written(sheet, r, false)
         });
     }
 
     /// Goes to the next cell with a note, row by row, and round again.
     pub fn next_note(&mut self, back: bool, cx: &mut Context<Self>) {
+        self.next_written(back, false, cx);
+    }
+
+    /// The same for comments with replies.
+    pub fn next_comment(&mut self, back: bool, cx: &mut Context<Self>) {
+        self.next_written(back, true, cx);
+    }
+
+    fn next_written(&mut self, back: bool, comments: bool, cx: &mut Context<Self>) {
         if !self.finish_edit(cx) {
             return;
         }
@@ -187,38 +202,47 @@ impl SheetView {
             return;
         };
         let (at, notes) = (self.note_cell(), &s.comments);
+        let fits = |(_, c): &(&CellRef, &Comment)| c.thread.is_some() == comments;
         let next = match back {
             false => notes
                 .range((std::ops::Bound::Excluded(at), std::ops::Bound::Unbounded))
-                .next()
-                .or_else(|| notes.first_key_value()),
+                .find(fits)
+                .or_else(|| notes.iter().find(fits)),
             true => notes
                 .range(..at)
-                .next_back()
-                .or_else(|| notes.last_key_value()),
+                .rfind(fits)
+                .or_else(|| notes.iter().rfind(fits)),
         };
         match next.map(|(at, _)| *at) {
             Some(at) => {
                 self.go(at, false);
                 self.hovered = Some(at);
             }
-            None => self.message = Some("This sheet has no notes".into()),
+            None => {
+                self.message = Some(match comments {
+                    true => "This sheet has no comments".into(),
+                    false => "This sheet has no notes".into(),
+                });
+            }
         }
         self.done(cx);
     }
 
     /// The mouse is at `pos`, or not on the cells.
     pub(crate) fn hover(&mut self, pos: Option<Point<Pixels>>, cx: &mut Context<Self>) {
-        let notes = self.book.sheet(self.sheet).map(|s| &s.comments);
-        let on = match (pos, notes) {
-            (Some(pos), Some(notes)) if !notes.is_empty() => match self.hit(pos) {
-                Hit::Cell(at) => {
-                    let merged = self.book.merge_at(self.sheet, at);
-                    let at = merged.map_or(at, |m| m.top_left());
-                    notes.contains_key(&at).then_some(at)
+        let sheet = self.book.sheet(self.sheet);
+        let on = match (pos, sheet) {
+            (Some(pos), Some(s)) if !s.comments.is_empty() || !s.links.is_empty() => {
+                match self.hit(pos) {
+                    Hit::Cell(at) => {
+                        let merged = self.book.merge_at(self.sheet, at);
+                        let at = merged.map_or(at, |m| m.top_left());
+                        let linked = || self.book.link_at(self.sheet, at).is_some();
+                        (s.comments.contains_key(&at) || linked()).then_some(at)
+                    }
+                    _ => None,
                 }
-                _ => None,
-            },
+            }
             _ => None,
         };
         if on != self.hovered {
@@ -233,8 +257,16 @@ impl SheetView {
             return None;
         }
         let at = self.hovered?;
-        let note = self.book.note_at(self.sheet, at)?;
         let b = self.shown_bounds(self.layout.as_ref()?, at)?;
+        let Some(note) = self.book.note_at(self.sheet, at) else {
+            let (title, text) = self.link_card(at)?;
+            let pos = b.bottom_left() + point(px(0.), px(4.));
+            return Some(card(pos, title, text));
+        };
+        if let Some((title, text)) = crate::replies::talk_card(note) {
+            let pos = b.top_right() + point(px(8.), px(2.));
+            return Some(card(pos, title, text));
+        }
         // Excel starts a new note with the name of who writes it.
         let named = note.text.starts_with(&note.author);
         let title = match named {

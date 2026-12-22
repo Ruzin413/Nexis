@@ -4,8 +4,8 @@
 use std::collections::HashMap;
 
 use ed_model::doc::{
-    Anchor, CharFormat, Doc, Inline, NOTE_NUMBER, NoteId, OBJECT, PageField, ParaFormat, Paragraph,
-    Underline, VerticalAlign,
+    Anchor, CharFormat, Doc, Inline, NOTE_NUMBER, NoteId, OBJECT, PageField, PageNumbers,
+    ParaFormat, Paragraph, Underline, VerticalAlign, format_number,
 };
 use ed_text::{FontMatch, ObjectBox, RunStyle, Shaper, StyledRun};
 
@@ -60,6 +60,7 @@ pub struct Paint {
     pub highlight: Option<u32>,
     /// Baseline shift upwards, for superscript and subscript.
     pub raise: f32,
+    pub look: Option<std::sync::Arc<ed_model::slides::LetterLook>>,
     pub object: Option<ObjectKind>,
     pub changed: Option<Changed>,
 }
@@ -87,12 +88,18 @@ impl Changed {
 pub(crate) struct Shown<'a> {
     /// Page number and page count.
     pub page: (usize, usize),
+    pub numbers: PageNumbers,
     pub notes: &'a NoteLabels,
     /// The note the paragraph is in.
     pub note: Option<NoteId>,
     pub markup: &'a Markup,
     /// The colour of text without one of its own.
     pub ink: Option<u32>,
+}
+
+/// A page's number as its section writes it.
+pub(crate) fn page_label(number: usize, look: PageNumbers) -> String {
+    format_number(u32::try_from(number).unwrap_or(u32::MAX), &look.format())
 }
 
 /// Fonts asked for and how they were matched, kept per document.
@@ -260,7 +267,7 @@ pub(crate) fn build<S: Shaper>(
             let paint = Paint {
                 object: Some(ObjectKind::Marker),
                 highlight: None,
-                ..latin_paint
+                ..latin_paint.clone()
             };
             push(end - at, style, paint);
             object += text[at..end].matches(OBJECT).count();
@@ -299,11 +306,10 @@ pub(crate) fn build<S: Shaper>(
                         None => (object_box(o, max_width), ObjectKind::Drawing),
                     },
                     Some(Inline::Opaque(o)) if o.page_field().is_some() => {
-                        let number = match o.page_field() {
-                            Some(PageField::PageCount) => shown.page.1,
-                            _ => shown.page.0,
-                        };
-                        words(&number.to_string())
+                        words(&match o.page_field() {
+                            Some(PageField::PageCount) => shown.page.1.to_string(),
+                            _ => page_label(shown.page.0, shown.numbers),
+                        })
                     }
                     Some(o) if o.is_marker() || o.is_field_edge() => (
                         ObjectBox {
@@ -486,6 +492,7 @@ pub fn style_of<S: Shaper>(
             size *= 0.65;
         }
     }
+    raise += half_points(eff.raise.unsigned_abs().min(3276)) * eff.raise.signum() as f32;
     let family = fonts.get(shaper, name).family;
     let (underline, double_underline) = match &eff.underline {
         Underline::None => (false, false),
@@ -518,6 +525,7 @@ pub fn style_of<S: Shaper>(
             double_strike: eff.double_strike,
             highlight: eff.highlight,
             raise,
+            look: eff.look.clone(),
             object: None,
             changed: None,
         },

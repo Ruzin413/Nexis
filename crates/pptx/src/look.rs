@@ -8,7 +8,7 @@ use ed_model::slides::*;
 use crate::props::{self, Ctx, attrs, emu, i32v, parts, set_children, u32v};
 use crate::shapes::{MediaOf, read_blip_fill};
 use crate::xml::{self, Node};
-use crate::{Error, actions};
+use crate::{Error, actions, transitions};
 
 const MC: &str = "http://schemas.openxmlformats.org/markup-compatibility/2006";
 const P14: &str = "http://schemas.microsoft.com/office/powerpoint/2010/main";
@@ -39,10 +39,20 @@ fn color_xml(c: &Color, alpha: u32) -> Result<String, Error> {
     set_children(&s, &["alpha"], &format!(r#"<a:alpha val="{alpha}"/>"#), &[])
 }
 
-/// What a gradient or picture fill element holds.
+/// What a gradient, picture or see-through fill element holds.
 pub(crate) fn read_detail(element: &str, ctx: &Ctx, media_of: MediaOf) -> Option<FillDetail> {
     let (root, children) = parts(element).ok()?;
     match root.local.as_str() {
+        "solidFill" => {
+            let color = children.first()?.text(element);
+            let alpha = alpha_of(color);
+            (alpha < OPAQUE).then(|| {
+                Some(FillDetail::see_through(
+                    props::read_color(color, ctx)?,
+                    alpha,
+                ))
+            })?
+        }
         "gradFill" => {
             let list = child(&children, "gsLst")?.text(element);
             let mut stops = Vec::new();
@@ -93,6 +103,10 @@ pub(crate) fn detail_xml(
     d: &FillDetail,
     media_id: &mut dyn FnMut(&str) -> String,
 ) -> Result<String, Error> {
+    if let Some((color, alpha)) = d.one_color() {
+        let color = color_xml(color, alpha)?;
+        return Ok(format!("<a:solidFill>{color}</a:solidFill>"));
+    }
     Ok(match d {
         FillDetail::Gradient(g) => {
             let mut s = String::from(r#"<a:gradFill rotWithShape="1"><a:gsLst>"#);
@@ -324,7 +338,7 @@ pub(crate) fn read_transition(element: &str) -> Option<Transition> {
     let kind = match effect {
         None => TransitionKind::None,
         Some(e) => known(e).unwrap_or_else(|| TransitionKind::Other {
-            name: e.local.clone(),
+            name: transitions::key(element, e),
             raw: Arc::from(element),
         }),
     };
@@ -358,6 +372,7 @@ pub(crate) fn transition_xml(t: &Transition, old: Option<&str>) -> Result<String
             .find(|(_, x)| x == d)
             .map_or("l", |(n, _)| n)
     };
+    let mut newer = None;
     let effect = match &t.kind {
         TransitionKind::None => String::new(),
         TransitionKind::Fade { through_black } => match through_black {
@@ -366,6 +381,12 @@ pub(crate) fn transition_xml(t: &Transition, old: Option<&str>) -> Result<String
         },
         TransitionKind::Push(d) => format!(r#"<p:push dir="{}"/>"#, dir(d)),
         TransitionKind::Wipe(d) => format!(r#"<p:wipe dir="{}"/>"#, dir(d)),
+        // Chosen here, it has only its key.
+        TransitionKind::Other { name, raw } if raw.is_empty() => {
+            let (e, space) = transitions::element(name).unwrap_or(("<p:fade/>".into(), None));
+            newer = space;
+            e
+        }
         TransitionKind::Other { raw, .. } => return retime(raw, t),
     };
     let sound = old
@@ -376,6 +397,12 @@ pub(crate) fn transition_xml(t: &Transition, old: Option<&str>) -> Result<String
         })
         .unwrap_or_default();
     let spd = speed(t.duration);
+    if let Some((prefix, space)) = newer {
+        return Ok(format!(
+            r#"<mc:AlternateContent xmlns:mc="{MC}"><mc:Choice xmlns:{prefix}="{space}" Requires="{prefix}"><p:transition xmlns:p14="{P14}" spd="{spd}" p14:dur="{}"{timing}>{effect}{sound}</p:transition></mc:Choice><mc:Fallback><p:transition spd="{spd}"{timing}><p:fade/>{sound}</p:transition></mc:Fallback></mc:AlternateContent>"#,
+            t.duration
+        ));
+    }
     let plain = format!(r#"<p:transition spd="{spd}"{timing}>{effect}{sound}</p:transition>"#);
     if SPEEDS.contains(&(spd, t.duration)) {
         return Ok(plain);

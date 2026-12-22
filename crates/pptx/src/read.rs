@@ -11,7 +11,7 @@ use ed_opc::{Package, Relationship, resolve_target};
 use crate::props::{self, Ctx, attrs, emu, parts, u32v};
 use crate::shapes;
 use crate::xml::{self, Node};
-use crate::{Error, OrigSlide, PptxFile, anim, charts, comments, headers, look, notes};
+use crate::{Error, OrigSlide, PptxFile, anim, charts, comments, headers, look, notes, show};
 
 pub(crate) fn part_text<'a>(package: &'a Package, part: &str) -> Result<&'a str, Error> {
     let bytes = package
@@ -47,8 +47,19 @@ const THEME_SLOTS: [&str; 12] = [
     "hlink", "folHlink",
 ];
 
-/// Theme markup with the colours and fonts that differ between `old` and
-/// `new` changed.
+/// The edit that gives the element another `name`, the only thing its tag
+/// says.
+fn renamed(text: &str, n: &xml::Node, to: &str) -> Option<(std::ops::Range<usize>, String)> {
+    let start = n.range().start;
+    let tag = &text[start..start + text[start..].find('>')?];
+    let from = tag.find(" name=\"")? + " name=\"".len();
+    let long = tag[from..].find('"')?;
+    let at = start + from;
+    Some((at..at + long, xml::escape_attr(to).to_string()))
+}
+
+/// Theme markup with the colours, the fonts and their names that differ
+/// between `old` and `new` changed.
 pub(crate) fn patch_theme(
     text: &str,
     part: &str,
@@ -59,6 +70,9 @@ pub(crate) fn patch_theme(
     let mut edits = Vec::new();
     let find = |name: &str| tree.nodes.iter().position(|n| n.local == name);
     if let Some(scheme) = find("clrScheme") {
+        if old.color_name != new.color_name {
+            edits.extend(renamed(text, &tree.nodes[scheme], &new.color_name));
+        }
         for c in tree.children(scheme) {
             let Some(slot) = THEME_SLOTS.iter().position(|s| *s == c.local) else {
                 continue;
@@ -72,6 +86,9 @@ pub(crate) fn patch_theme(
         }
     }
     if let Some(fonts) = find("fontScheme") {
+        if old.font_name != new.font_name {
+            edits.extend(renamed(text, &tree.nodes[fonts], &new.font_name));
+        }
         for (name, a, b) in [
             ("majorFont", &old.major, &new.major),
             ("minorFont", &old.minor, &new.minor),
@@ -108,6 +125,7 @@ pub(crate) fn read_theme(text: &str) -> Theme {
         return theme;
     };
     if let Some(scheme) = tree.nodes.iter().position(|n| n.local == "clrScheme") {
+        theme.color_name = xml::attr(text, &tree.nodes[scheme], "name").unwrap_or_default();
         for c in tree.children(scheme) {
             let Some(slot) = THEME_SLOTS.iter().position(|s| *s == c.local) else {
                 continue;
@@ -127,6 +145,7 @@ pub(crate) fn read_theme(text: &str) -> Theme {
         }
     }
     if let Some(fonts) = tree.nodes.iter().position(|n| n.local == "fontScheme") {
+        theme.font_name = xml::attr(text, &tree.nodes[fonts], "name").unwrap_or_default();
         for (name, major) in [("majorFont", true), ("minorFont", false)] {
             let Some(group) = tree.nodes[fonts]
                 .children
@@ -572,6 +591,16 @@ pub(crate) fn read_package(
     let sections = read_sections(&text, &children, &slides);
     if let Some(s) = &sections {
         reader.pres.set_sections(s.clone());
+    }
+    if let Some(list) = children.iter().find(|c| c.local == "custShowLst") {
+        let by_rel = slides.iter().map(|s| (s.rel_id.as_str(), s.id)).collect();
+        reader.pres.show.shows = show::read_shows(&text, list, &by_rel);
+    }
+    if let Some(part) = show::settings_part(&package, &main_part)
+        && let Some(bytes) = package.part(&part)
+        && let Ok(text) = xml::utf8(bytes, &part)
+    {
+        show::read_settings(text, &mut reader.pres.show);
     }
     let layout_parts = reader
         .layouts

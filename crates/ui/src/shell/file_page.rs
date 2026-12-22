@@ -36,6 +36,14 @@ pub struct VersionRow {
     pub size: SharedString,
 }
 
+/// A new file that is not empty.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TemplateRow {
+    pub name: SharedString,
+    pub note: SharedString,
+    pub kind: Kind,
+}
+
 /// What the Info page shows.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct FileInfo {
@@ -63,7 +71,10 @@ pub(super) enum Page {
 #[derive(Default)]
 pub(super) struct FilePart {
     page: Page,
+    /// The tab shown before, to go back to.
+    from: usize,
     info: FileInfo,
+    templates: Vec<TemplateRow>,
     print: Option<(AnyView, FocusHandle)>,
 }
 
@@ -74,6 +85,13 @@ impl Shell {
             self.file_part.info = info;
             cx.notify();
         }
+    }
+
+    /// What the New page offers besides empty files. A click on one sends
+    /// [`FileCommand::NewTemplate`] with its place in this list.
+    pub fn set_templates(&mut self, templates: Vec<TemplateRow>, cx: &mut Context<Self>) {
+        self.file_part.templates = templates;
+        cx.notify();
     }
 
     /// The page for printing: the settings and the preview. It is told about
@@ -90,14 +108,12 @@ impl Shell {
     /// Opens the page about the file.
     pub fn show_info(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.close_drops(window, cx);
-        self.tab = 0;
         self.show_file_page(Page::Info, window, cx);
     }
 
     /// Opens the page for printing, as Ctrl+P does.
     pub fn show_print(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.close_drops(window, cx);
-        self.tab = 0;
         self.show_file_page(Page::Print, window, cx);
     }
 
@@ -112,6 +128,10 @@ impl Shell {
             page => page,
         };
         self.file_part.page = page;
+        if self.tab != 0 {
+            self.file_part.from = self.tab;
+            self.tab = 0;
+        }
         window.focus(&self.focus, cx);
         match page {
             Page::Info => cx.emit(ShellEvent::File(FileCommand::ShowInfo)),
@@ -128,9 +148,25 @@ impl Shell {
 
     /// Back from the File tab to the document.
     pub(super) fn leave_file_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.tab = 1;
+        let from = self.file_part.from;
+        let there = from != 0 && self.tab_names().iter().any(|t| t.0 == from);
+        self.tab = if there { from } else { 1 };
         self.focus_editor(window, cx);
         cx.notify();
+    }
+
+    /// Esc on the File page. The print page has a use of its own for it.
+    pub(super) fn file_page_key(
+        &mut self,
+        key: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let leaves = self.tab == 0 && key == "escape" && self.file_part.page != Page::Print;
+        if leaves {
+            self.leave_file_page(window, cx);
+        }
+        leaves
     }
 
     fn file_entry(
@@ -454,6 +490,38 @@ impl Shell {
                 .on_click(click)
         };
         let new = |kind| FileCommand::New(kind);
+        let templates = self.file_part.templates.iter().enumerate().map(|(i, t)| {
+            let (sign, color) = match t.kind {
+                Kind::Excel => ("sheet", theme::EXCEL),
+                Kind::Presentation => ("presentation", theme::POWERPOINT),
+                _ => ("file-text", theme::WORD),
+            };
+            div()
+                .id(("template", i))
+                .flex()
+                .items_center()
+                .gap_3()
+                .w(px(262.))
+                .px_3()
+                .py_2()
+                .rounded_lg()
+                .border_1()
+                .border_color(rgb(theme::BORDER))
+                .bg(rgb(theme::SURFACE))
+                .cursor_pointer()
+                .hover(move |s| s.border_color(rgb(color)).shadow_md())
+                .child(icon(sign, 24., color))
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .min_w_0()
+                        .child(div().truncate().child(t.name.clone()))
+                        .child(muted(t.note.clone())),
+                )
+                .on_click(self.file(FileCommand::NewTemplate(i), cx))
+        });
+        let templates: Vec<_> = templates.collect();
         Self::page_frame("new-page", "New")
             .child(
                 div()
@@ -493,6 +561,16 @@ impl Shell {
                 "\u{201c}From a file of mine\u{201d} opens a copy without a name: \
                  the file itself stays as it is.",
             ))
+            .when(!templates.is_empty(), |d| {
+                d.child(heading("Templates")).child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .gap_3()
+                        .max_w(px(840.))
+                        .children(templates),
+                )
+            })
             .into_any_element()
     }
 

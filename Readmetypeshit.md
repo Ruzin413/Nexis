@@ -9,23 +9,46 @@ libraries do the window (GPUI), letter shapes (HarfRust, Skrifa), line breaks
 Fonts, icons, word lists and the definitions of the shapes also come from open
 sources; their licenses are in the repository.
 
-This is the list of everything done so far. State: 22 December 2026, 20:45.
+This is the list of everything done so far. State: 23 December 2026, 00:50.
 
-**What "done" means here:** the button is there, its code is written, and most
-of it has automatic tests. It does not mean that every button was pressed in the
-real window. All tabs were opened and looked at, and a part was tried by hand
-and in the real Office. A test that presses every button by itself is written
-but does not run yet. Nobody has done a real day's work in Nexis, so expect
-faults.
+**What the words mean here**
+
+- **Checked:** the button was pressed in the real window and did the right
+  thing, it was undone, the file was saved, and the real Office opened that file
+  without a complaint.
+- **Works in the window:** pressed and right, but undo or the saved file was not
+  checked.
+- **Not tried:** the button is there, but nobody has pressed it, or it was
+  repaired and not pressed again.
+
+Nobody has done a real day's work in Nexis yet, so expect faults.
 
 | | |
 |---|---|
 | Started | 16 December 2026 |
-| Code | about 358,000 lines of Rust in 24 parts, tests included |
-| Tests | 1,981 pass, 12 fail (listed at the end) |
-| Start with a small file | 0.2 to 0.5 seconds; the real Word, Excel and PowerPoint on the same PC: 0.9 to 4.2 |
+| Code | about 414,000 lines of Rust in 24 parts, tests included |
+| Tests | 2,300 pass, 2 fail (both in Word: columns and page numbers) |
+| Start with a small file | the version of 22 December, 20:40: 0.2 to 0.5 seconds; the real Word, Excel and PowerPoint on the same PC: 0.9 to 4.2. **Today's version starts about 0.9 seconds slower. This is a fault that is being repaired.** |
 | Memory with a small file | about 45 MB; the real ones: 82 to 136 MB |
 | Languages | English and Devanagari (Nepali) |
+
+**A test that presses every button.** It presses each button and menu entry in a
+hidden window, undoes and redoes it, saves the file and reads it again. It cannot
+tell whether a button does what its name says; that is what the lists below are
+for. Result of 23 December, 00:47:
+
+| | Word | Excel | PowerPoint |
+|---|---|---|---|
+| Buttons and menu entries | 490 | 803 | 560 |
+| Changed the file; undo, redo and saving were right | 291 | 686 | 230 |
+| Only change the view | 52 | 6 | 20 |
+| Had nothing to do in the test file | 53 | 64 | 18 |
+| Something was different after undo or saving | 64 | 19 | 237 |
+| Not pressed (grey, or asks Windows for a file) | 30 | 28 | 55 |
+
+Of PowerPoint's 237, 212 are one fault: most animations are called "Effect" in
+the list after a file is opened again. Most of Word's 64 are formats given to a
+selected picture or shape, which are not saved.
 
 ## How to start it
 
@@ -35,70 +58,96 @@ faults.
 
 ## The whole app
 
-- Start page with recent files, new document, spreadsheet and presentation.
+- Start page with recent files, a new document, spreadsheet or presentation,
+  and ten templates.
 - File page: Info with properties and earlier versions, New, Open, Save, Save
   As, Print, Export as PDF, Settings.
 - Print page with a live preview, for all four kinds of file: printer, copies,
   pages, paper, scale, several pages on a sheet, black and white, handouts and
   notes.
 - Autosave, and recovery of unsaved work after a crash.
-- Light and dark look.
-- One Settings page: look, units, documents, saving, AI services, About.
+- Light and dark look. One Settings page.
 - Ribbon like in Office that fits every window width.
-- Chat panel at the right, like in VS Code. You choose the provider and model
-  and use your own key. The AI can read and change the open file, and you
-  accept or reject each change. Two cheap models did the everyday tasks right
-  in a test program. (No new AI work for now.)
+- Chat panel at the right, like in VS Code, with a provider and key of your
+  choice. No new AI work for now.
 
 ## Word
 
-- **Home:** paste with or without formats, format painter, fonts, all kinds of
-  underline, change case, highlighting, bullets, numbering, multilevel lists,
-  sorting, spacing, show marks, styles with a preview, find and replace.
-- **Insert:** blank page, page break, table, pictures, shapes, text box, link,
-  bookmark, comment, header, footer, page number, date and time, symbol.
-- **Design:** themes, colors, fonts.
-- **Layout:** margins, orientation, size, columns, all breaks and sections, line
-  numbers, hyphenation, indents, spacing.
-- **References:** table of contents, footnotes, endnotes, captions, table of
-  figures, cross-references, index.
-- **Review:** word count, comments, track changes with a list of all changes,
-  accept and reject, compare two files, combine two files, restrict editing,
-  accessibility check.
-- **View:** ruler, gridlines, navigation pane, zoom, one page, page width.
-- **Extra tabs** for a table, a picture, a shape, and the header and footer.
+**Checked**
+
+- **Home:** bold, italic, all underlines, strikethrough, sub- and superscript,
+  size, colour, highlighting, UPPERCASE, clear formatting, format painter,
+  alignment, indents, line spacing, bullets, numbers, multilevel lists, styles,
+  show marks.
+- **Insert:** pictures, shapes, icons, diagrams (20 kinds), charts, text box,
+  fancy text (bent text too), drop cap, quick parts, date and time, symbol,
+  comments, watermark.
+- **Layout:** section breaks, columns, landscape, wide margins; for objects:
+  position, wrapping, alignment, order, rotating, groups.
+- **Design:** page colour with a live preview, page borders.
+- **References:** footnotes, endnotes, captions, table of figures,
+  cross-references, index, citations, bibliography.
+- **Review:** spelling with red and blue lines, right-click suggestions, F7,
+  thesaurus, AutoCorrect, language, track changes, accept, list of changes,
+  comparing two files, comments, read-only with a password.
+
+**Works in the window:** blank page, page break, page numbers, header and
+footer, ruler, gridlines, navigation pane, hyphenation, read aloud, change
+picture, change shape.
+
+**Not tried:** all buttons of the table tabs, pasting, replace, own margins and
+paper sizes, line numbers, page number formats (i ii iii, A B C, १ २ ३), table
+of contents with real headings, bookmark, combining two files, cover pages after
+their repair, selecting several objects, style sets, zoom buttons.
+
+**Wrong, known:** a PDF leaves out the page colour; the watermark is larger than
+in Word; text can stand shifted for a moment after going back to one column;
+"She go" and "They is" are not marked as mistakes.
 
 ## Excel
 
-- **Home:** formats, borders, merging, number formats, conditional formatting
-  (rules, data bars, color scales, icons), rows, columns and sheets, sort,
-  filter, find and replace.
-- **Insert:** tables, header and footer, and 52 kinds of chart: column, bar,
-  line, pie, area, scatter, stock, surface, radar, combined. Recommended charts
-  with previews of your own data.
-- **Page Layout:** margins, orientation, size, print area, breaks, background,
-  titles that repeat, scale to fit, printing gridlines and headings.
-- **Formulas:** 253 functions with an explanation for each, Insert Function,
-  AutoSum, names, arrows to the cells a formula uses, show formulas,
-  calculation options.
-- **Data:** sort, filter, data validation.
-- **Review:** notes.
-- **View:** page break preview, gridlines, headings, formula bar, freeze, zoom.
-- **Extra tabs** for a table and a chart.
+**Checked**
+
+- **Insert:** tables with styles, total row and filter buttons; pivot tables;
+  charts.
+- **Formulas:** about 400 functions, 1,058 values compared with the real Excel;
+  names, name manager, manual calculation.
+- **Data:** Remove Duplicates, Text to Columns, Goal Seek, Group, Ungroup,
+  Subtotal, details, Advanced Filter.
+
+**Works in the window:** Insert Function, AutoSum, error checking, Evaluate
+Formula, watch window, arrows, show formulas, Recommended Charts, data
+validation.
+
+**Not tried:** pictures, shapes, icons, text boxes, links, symbols, sparklines,
+Selection Pane, new comments with replies, protecting sheets and workbooks, Flash
+Fill.
+
+**Older, tried only in part:** the Home tab (formats, borders, merging,
+conditional formatting, sort, filter, find), Page Layout (margins, print area,
+breaks, titles, scale), View (page breaks, freeze, zoom), 52 kinds of chart.
+
+**Wrong, known:** some grid lines look double.
 
 ## PowerPoint
 
-- **Home:** new slide, layout, reset, sections, duplicate, hide, text formats,
-  shapes, align, group, fill, outline, shadow, format painter, find and replace.
-- **Insert:** table, pictures with cropping, all 187 shapes of Office, 2,212
-  icons, charts, link, action, comment, text box, header and footer, date and
-  time, slide number, symbol.
-- **Design:** themes, colors, fonts, backgrounds.
-- **Transitions:** fade, through black, push, wipe, with timing.
-- **Animations:** appear, fade and fly, in and out, with a pane and timing.
-- **Slide Show:** from the beginning, from this slide, presenter view.
-- **Review:** comments, accessibility check.
-- **View:** slide sorter, notes, grid, guides.
+**Checked**
+
+- **Home:** layout, sections.
+- **Insert:** diagrams (20 kinds, text to diagram), icons, cropping, fancy text,
+  comments, links to web pages and files, header and footer, slide number, new
+  slide with a gallery, changing a chart.
+- **View:** slide master (layouts, placeholders, themes, background, footers),
+  outline.
+- **Review:** comments with replies, language.
+
+**Works in the window:** spelling, reset, ruler, zoom, fit, reading view.
+
+**Not tried:** 47 transitions, all animations with motion paths and painter,
+slide size, custom shows, show settings, rehearsing, pen and laser in the show.
+
+**Older, tried only in part:** text formats, 187 shapes, arranging, tables,
+themes, presenter view, slide sorter, notes, guides.
 
 ## PDF
 
@@ -108,40 +157,22 @@ faults.
 
 ## Built and tested, but no button in the app yet
 
-- **Spelling** for English (152,000 words) and Nepali (86,000 words), simple
-  grammar, AutoCorrect and a thesaurus. It finds 97 % of common English slips.
 - **Equations** that look the same as in Word. Real Word opens all 142 that we
   tried.
-- **20 ready-made diagrams:** process, cycle, pyramid, timeline, tree and more.
-- **40 ways to bend text** for fancy titles.
 - **PDF to Word.**
-
-## Checked with the real Office
-
-Files saved by Nexis were opened in the real Word, Excel and PowerPoint: with
-columns, tables, charts, page setup, slides and equations. Office opened them
-without a repair message. The sheet we compared prints on the same 6 pages as in
-Excel.
 
 ## How close to Microsoft Office?
 
-About half of the buttons in Office's tabs are there: Word about 55 %, Excel
-about 50 %, PowerPoint about 55 %. That is a rough count from memory and can be
-wrong by 10 points. Excel has about 500 functions, Nexis 253. In polish Office
-is far ahead.
+Not measured properly. In Excel, 400 of about 500 functions are there. In polish,
+speed of work with large files, and trust, Office is ahead until somebody has
+used Nexis for real work.
 
 ## Not done yet
 
-- **Word:** spelling on the page, equations, diagrams, charts, citations, cover
-  pages, watermark, page borders, read and outline view.
-- **Excel:** pivot tables (started), pictures, shapes, small charts in cells,
-  Remove Duplicates, Text to Columns, Goal Seek, comments with replies,
-  protecting sheets.
-- **PowerPoint:** diagrams, equations, slide size, video and audio, more
-  transitions and animations, editing the slide master.
+- **Word:** equations, read, web, outline and draft view, split window.
+- **Excel:** diagrams, slicers, Consolidate, Data Table, Scenarios, From
+  Text/CSV, page layout view, themes.
+- **PowerPoint:** equations, video and audio, comparing two files.
 - An installer. Never tried on a real printer, on macOS or on Linux.
-- 12 tests that fail: 4 in charts, 3 in Excel tables and formula arrows, 3 in
-  PowerPoint (layouts, sections, one icon), 2 in Word (index, text on both sides
-  of a picture).
 
 The full plan is in [Plan.md](Plan.md).

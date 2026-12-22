@@ -19,7 +19,7 @@ const NOTES: u64 = 5;
 /// to 6, link and followed link.
 pub const COLOR_THEMES: [(&str, [u32; 12]); 6] = [
     (
-        "Office",
+        "Standard",
         [
             0x000000, 0xFFFFFF, 0x44546A, 0xE7E6E6, 0x4472C4, 0xED7D31, 0xA5A5A5, 0xFFC000,
             0x5B9BD5, 0x70AD47, 0x0563C1, 0x954F72,
@@ -84,7 +84,7 @@ pub struct Built {
 
 impl<S: Shaper> SlideEditor<S> {
     /// Applies `ops` as one undo step with the selection kept.
-    fn change(&mut self, label: &str, ops: Vec<SlideOp>) -> Result<(), SlideError> {
+    pub(crate) fn change(&mut self, label: &str, ops: Vec<SlideOp>) -> Result<(), SlideError> {
         self.history.end_merge();
         let r = self.edit(label, None, ops, |_, v| v.clone());
         self.history.end_merge();
@@ -292,7 +292,11 @@ impl<S: Shaper> SlideEditor<S> {
         self.change("Background", ops)
     }
 
-    fn change_theme(&mut self, label: &str, change: impl Fn(&mut Theme)) -> Result<(), SlideError> {
+    pub(crate) fn change_theme(
+        &mut self,
+        label: &str,
+        change: impl Fn(&mut Theme),
+    ) -> Result<(), SlideError> {
         let mut ops = Vec::new();
         for (id, m) in &self.deck.pres.masters {
             let mut theme = m.theme.clone();
@@ -312,7 +316,9 @@ impl<S: Shaper> SlideEditor<S> {
         let Some((t, _)) = pres.colors(slide) else {
             return Built::default();
         };
-        let colors = COLOR_THEMES.iter().position(|c| c.1 == t.colors);
+        let colors = COLOR_THEMES
+            .iter()
+            .position(|c| c.1[4..10] == t.colors[4..10]);
         let fonts = (FONT_THEMES.iter())
             .position(|f| (f.1, f.2) == (t.major.latin.as_str(), t.minor.latin.as_str()));
         let same = |x: &(usize, usize)| (Some(x.0), Some(x.1)) == (colors, fonts);
@@ -328,32 +334,36 @@ impl<S: Shaper> SlideEditor<S> {
         let Some((colors, fonts)) = THEMES.get(index) else {
             return Ok(());
         };
-        let (_, colors) = &COLOR_THEMES[*colors];
-        let (_, major, minor) = FONT_THEMES[*fonts];
+        let (color_name, colors) = &COLOR_THEMES[*colors];
+        let (font_name, major, minor) = FONT_THEMES[*fonts];
         self.change_theme("Theme", |t| {
-            t.colors = *colors;
+            (t.colors, t.color_name) = (*colors, color_name.to_string());
             t.major.latin = major.to_string();
             t.minor.latin = minor.to_string();
+            t.font_name = font_name.to_string();
         })
     }
 
     /// Gives every slide the colours of [`COLOR_THEMES`] at `index`.
     pub fn set_color_theme(&mut self, index: usize) -> Result<(), SlideError> {
-        let Some((_, colors)) = COLOR_THEMES.get(index) else {
+        let Some((name, colors)) = COLOR_THEMES.get(index) else {
             return Ok(());
         };
-        self.change_theme("Theme colours", |t| t.colors = *colors)
+        self.change_theme("Theme Colors", |t| {
+            (t.colors, t.color_name) = (*colors, name.to_string());
+        })
     }
 
     /// Gives every slide the fonts of [`FONT_THEMES`] at `index`. Fonts for
     /// other scripts, such as Devanagari, stay.
     pub fn set_font_theme(&mut self, index: usize) -> Result<(), SlideError> {
-        let Some((_, major, minor)) = FONT_THEMES.get(index) else {
+        let Some((name, major, minor)) = FONT_THEMES.get(index) else {
             return Ok(());
         };
-        self.change_theme("Theme fonts", |t| {
+        self.change_theme("Theme Fonts", |t| {
             t.major.latin = major.to_string();
             t.minor.latin = minor.to_string();
+            t.font_name = name.to_string();
         })
     }
 

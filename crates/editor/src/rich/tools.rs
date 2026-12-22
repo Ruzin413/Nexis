@@ -102,6 +102,7 @@ fn char_props(f: &CharFormat) -> Vec<CharProp> {
         CharProp::Vertical(f.vertical),
         CharProp::Kern(f.kern),
         CharProp::Ligatures(f.ligatures),
+        CharProp::Look(f.look),
     ]
 }
 
@@ -117,6 +118,8 @@ fn para_props(f: &ParaFormat) -> Vec<ParaProp> {
         ParaProp::IndentFirst(f.indent_first),
         ParaProp::List(f.list),
         ParaProp::ListLevel(f.list_level),
+        ParaProp::Borders(f.borders.clone()),
+        ParaProp::Shading(f.shading.clone()),
     ]
 }
 

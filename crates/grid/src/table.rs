@@ -12,8 +12,8 @@ use ed_formula::{
 };
 use ed_model::history::Transaction;
 use ed_model::sheet::{
-    Cell, CellRange, CellRef, CellValue, Pivot, Style, Table, TableLook, TableLooks, Theme, Total,
-    Workbook,
+    Cell, CellRange, CellRef, CellValue, Pivot, Style, StyleId, Table, TableLook, TableLooks,
+    Theme, Total, Workbook,
 };
 use ed_model::sheet_ops::{
     SheetOp, TableEdit, add_table_row, change_table, create_table, edit_cells, rename_table,
@@ -330,7 +330,10 @@ impl Book {
         };
         let mut style = own.clone();
         style.bold |= look.bold;
-        style.font_color = style.font_color.or(look.font);
+        // The colour all cells begin with is not one somebody chose.
+        let normal = self.style(StyleId(0)).font_color;
+        let chosen = style.font_color.filter(|c| Some(*c) != normal);
+        style.font_color = chosen.or(look.font).or(normal);
         style.fill_color = style.fill_color.or(look.fill);
         let (b, l) = (&mut style.borders, look.borders);
         b.left = b.left.or(l.left);
@@ -353,7 +356,7 @@ impl Book {
 
     /// Whether the first row could be the names of columns: a different text
     /// in every cell, and something below them.
-    fn first_row_names(&self, sheet: usize, r: Rect) -> bool {
+    pub(crate) fn first_row_names(&self, sheet: usize, r: Rect) -> bool {
         let mut seen = std::collections::HashSet::new();
         let below = Rect {
             top: r.top + 1,
@@ -446,12 +449,45 @@ impl Book {
         Ok(self.apply("Total row", &ops)?)
     }
 
-    /// Lets a table end at another cell. A total row moves along.
+    /// Lets a table end at another cell. A total row moves to the last row
+    /// of `r`.
     pub fn resize_table(&mut self, sheet: usize, id: u32, r: Rect) -> Result<(), BookError> {
-        let range = CellRange::from(r);
-        let ops = resize_table(self.workbook(), sheet, id, range, rewrite_formula)
-            .map_err(BookError::Refused)?;
-        Ok(self.apply("Resize the table", &ops)?)
+        let mut tables = self.sheet(sheet).into_iter().flat_map(|s| &s.tables);
+        let Some(t) = tables.find(|t| t.id == id) else {
+            return Ok(());
+        };
+        let (totals, header) = (t.totals, t.header);
+        let mut range = CellRange::from(r);
+        if totals {
+            if r.rows() < 2 + u32::from(header) {
+                return Err(BookError::Refused(
+                    "The table needs at least one row of data.",
+                ));
+            }
+            range.bottom -= 1;
+        }
+        let refused = BookError::Refused;
+        self.transact("Resize the table", |tx| {
+            if totals {
+                let wb = &tx.doc().wb;
+                let ops = show_totals(wb, sheet, id, false, "Total", rewrite_formula);
+                ops.map_err(refused)?
+                    .iter()
+                    .try_for_each(|op| tx.apply(op))?;
+            }
+            let ops = resize_table(&tx.doc().wb, sheet, id, range, rewrite_formula);
+            ops.map_err(refused)?
+                .iter()
+                .try_for_each(|op| tx.apply(op))?;
+            if totals {
+                let wb = &tx.doc().wb;
+                let ops = show_totals(wb, sheet, id, true, "Total", rewrite_formula);
+                ops.map_err(refused)?
+                    .iter()
+                    .try_for_each(|op| tx.apply(op))?;
+            }
+            Ok(())
+        })
     }
 
     /// Adds a row at the end of the data.

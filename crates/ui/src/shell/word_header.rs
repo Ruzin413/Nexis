@@ -5,8 +5,8 @@ use super::Shell;
 use super::ribbon::{Button, Choices, Entry, Field, Group, Small};
 use super::word::{end_try, try_out};
 use crate::actions::{
-    HeaderCommand as H, HeaderState, NUMBER_LOOKS, NumberPlace, ParaAlign, WordCommand as C,
-    WordState,
+    HeaderCommand as H, HeaderState, NUMBER_FORMATS, NUMBER_LOOKS, NumberPlace, Numbering,
+    ParaAlign, WordCommand as C, WordState,
 };
 use crate::units::show_length;
 
@@ -59,6 +59,33 @@ pub(super) fn insert_group(s: &WordState) -> Group {
                 .help("Number the pages. They stay right by themselves.")
                 .drop(move |_, _| numbers(numbered)),
         )
+        .item(
+            Button::new("number-format", "list-ordered", "Number Format")
+                .letters("NF")
+                .help("How page numbers are written in this section, and the number of its first page.")
+                .drop(|shell, _| number_formats(shell.word_ribbon.state.numbering)),
+        )
+}
+
+fn number_formats(now: Numbering) -> Choices {
+    let does = |h| C::HeaderFooter(h);
+    let looks = NUMBER_FORMATS.iter().enumerate().map(move |(i, name)| {
+        let does = does(H::Format(i));
+        let on = now.format == Some(i);
+        Entry::new(*name).on(on).does(does).tries(try_out(does))
+    });
+    let first = [
+        Entry::line(),
+        Entry::heading("First page of this section"),
+        Entry::new("After the section before")
+            .on(now.from.is_none())
+            .does(does(H::NumberFrom(None))),
+        Entry::new("Number 1")
+            .on(now.from == Some(1))
+            .does(does(H::NumberFrom(Some(1)))),
+        Entry::new("Another number…").does(does(H::AskNumberFrom)),
+    ];
+    Choices::new(looks.chain(first)).leave(end_try())
 }
 
 /// Every place and look, shown on the page while the mouse is on it.

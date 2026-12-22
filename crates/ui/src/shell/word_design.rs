@@ -1,125 +1,222 @@
 //! The Design tab: the look of the whole document.
 
-use gpui::{Context, Div, Stateful, div, prelude::*, px};
+use gpui::{AnyElement, IntoElement, ParentElement, Styled, div, px};
 
-use super::word::WordMenu;
-use super::{Menu, Shell, ShellEvent, column, enable, group};
-use crate::actions::{DesignCommand, WordCommand};
+use super::ribbon::{Button, Choices, Entry, Group};
+use super::word::{end_try, try_out};
+use super::{Shell, pickers};
+use crate::actions::{DesignCommand as D, WATERMARKS, WordCommand};
+use crate::color_picker::{Colors, Picked};
 use crate::theme::{self, rgb};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum DesignMenu {
-    Colors,
-    Fonts,
+const GREY: u32 = 0x9A_A0A6;
+
+fn act(command: D) -> WordCommand {
+    WordCommand::Design(command)
+}
+
+/// An entry that shows on the page while the mouse is on it.
+fn choice(name: impl Into<gpui::SharedString>, on: bool, command: D) -> Entry {
+    Entry::new(name)
+        .on(on)
+        .tries(try_out(act(command)))
+        .does(act(command))
+}
+
+fn swatches(colors: [u32; 12]) -> AnyElement {
+    // Dark and light text, then the accents.
+    let shown = colors.into_iter().skip(2).take(8);
+    let boxes = shown.map(|c| div().size(px(14.)).bg(rgb(c)));
+    div().flex().flex_none().children(boxes).into_any_element()
+}
+
+/// A small page with words behind its lines.
+fn marked(text: &'static str, diagonal: bool) -> AnyElement {
+    let line = |_: u8| div().h(px(2.)).mx_2().mt(px(9.)).bg(rgb(0xE3_E5E8));
+    let words = match diagonal {
+        // Letters on steps: what is drawn here cannot be turned.
+        true => {
+            let count = text.chars().count().max(1) as f32;
+            let step = |(i, c): (usize, char)| {
+                let at = (i as f32 + 0.5) / count;
+                div()
+                    .absolute()
+                    .left(px(8. + at * 78.))
+                    .top(px(84. - at * 78.))
+                    .child(c.to_string())
+            };
+            let letters: Vec<_> = text.chars().enumerate().map(step).collect();
+            div().absolute().inset_0().children(letters)
+        }
+        false => div()
+            .absolute()
+            .inset_0()
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(text),
+    };
+    div()
+        .relative()
+        .overflow_hidden()
+        .w(px(104.))
+        .h(px(112.))
+        .bg(rgb(0xFF_FFFF))
+        .border_1()
+        .border_color(rgb(theme::BORDER))
+        .children((0..9).map(line))
+        .child(
+            words
+                .text_size(px(12.))
+                .line_height(px(14.))
+                .text_color(rgb(GREY)),
+        )
+        .into_any_element()
+}
+
+fn watermark_button(has: bool) -> Button {
+    Button::new("watermark", "droplet", "Watermark")
+        .big()
+        .letters("PW")
+        .help("Large pale words behind the text of every page, such as CONFIDENTIAL.")
+        .drop(move |_, _| {
+            let mut entries = Vec::new();
+            for (diagonal, name) in [(true, "Diagonal"), (false, "Straight")] {
+                entries.push(Entry::heading(name));
+                entries.extend((0..).zip(WATERMARKS).map(|(i, text)| {
+                    let command = D::Watermark { text: i, diagonal };
+                    Entry::new(text)
+                        .draw(move || marked(text, diagonal))
+                        .does(act(command))
+                }));
+            }
+            entries.extend([
+                Entry::line(),
+                Entry::new("Own Words…")
+                    .icon("type")
+                    .does(act(D::AskWatermark)),
+                Entry::new("Remove Watermark")
+                    .icon("x")
+                    .enabled(has)
+                    .does(act(D::NoWatermark)),
+            ]);
+            Choices::new(entries).tiles(3)
+        })
 }
 
 impl Shell {
-    pub(super) fn word_design_tab(&self, bar: Div, cx: &mut Context<Self>) -> Div {
-        let looks = column()
-            .child(self.word_menu(
-                "theme-colors",
-                "paint-bucket",
-                "Colors",
-                WordMenu::Design(DesignMenu::Colors),
-                cx,
-            ))
-            .child(self.word_menu(
-                "theme-fonts",
-                "type",
-                "Fonts",
-                WordMenu::Design(DesignMenu::Fonts),
-                cx,
-            ));
-        bar.child(group("Theme", looks))
-    }
-
-    /// Sets of colours or fonts; the pages show the one under the mouse.
-    pub(super) fn word_theme_entries(
-        &self,
-        menu: DesignMenu,
-        cx: &mut Context<Self>,
-    ) -> Vec<Stateful<Div>> {
-        let catalog = self.word_ribbon.catalog.clone();
-        let state = self.word_ribbon.state;
-        let entry = |i: usize, on: bool, cx: &mut Context<Self>| {
-            let (set, try_) = match menu {
-                DesignMenu::Colors => (
-                    WordCommand::Design(DesignCommand::Colors(i)),
-                    WordCommand::Design(DesignCommand::TryColors(i)),
-                ),
-                _ => (
-                    WordCommand::Design(DesignCommand::Fonts(i)),
-                    WordCommand::Design(DesignCommand::TryFonts(i)),
-                ),
-            };
-            enable(
-                div()
-                    .id(("word-theme", i))
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .px_2()
-                    .py_0p5()
-                    .rounded_sm()
-                    .when(on, |d| d.bg(rgb(theme::PRESSED))),
-                Some(self.word(set, cx)),
-                rgb(theme::HOVER),
+    pub(super) fn word_design_groups(&self) -> Vec<Group> {
+        let s = self.word_ribbon.state;
+        let theme = Group::new("theme", "Theme", "paint-bucket")
+            .item(
+                Button::new("theme-colors", "paint-bucket", "Colors")
+                    .big()
+                    .letters("TC")
+                    .help("The colors of the theme: everything that uses them changes along.")
+                    .drop(|shell, _| {
+                        let ribbon = &shell.word_ribbon;
+                        let now = ribbon.state.colors;
+                        let sets = ribbon.catalog.colors.iter().enumerate();
+                        let entry = |(i, (name, colors)): (usize, &(_, [u32; 12]))| {
+                            let colors = *colors;
+                            choice(
+                                gpui::SharedString::clone(name),
+                                now == Some(i),
+                                D::Colors(i),
+                            )
+                            .draw(move || swatches(colors))
+                        };
+                        Choices::new(sets.map(entry).collect::<Vec<_>>()).leave(end_try())
+                    }),
             )
-            .on_hover(cx.listener(move |this, over: &bool, _, cx| {
-                // Leaving comes after entering the next one, too.
-                if *over {
-                    this.word_ribbon.trying = true;
-                    cx.emit(ShellEvent::Word(try_));
-                }
-            }))
-        };
-        if menu == DesignMenu::Colors {
-            let sets = catalog.colors.iter().enumerate();
-            return sets
-                .map(|(i, (name, colors))| {
-                    // Dark and light text, then the accents.
-                    let shown = colors[2..10].iter();
-                    let swatches = shown.map(|c| div().size(px(14.)).bg(rgb(*c)));
-                    entry(i, state.colors == Some(i), cx)
-                        .child(div().flex().flex_none().children(swatches))
-                        .child(name.clone())
-                })
-                .collect();
-        }
-        let sets = catalog.fonts.iter().enumerate();
-        sets.map(|(i, (name, headings, text))| {
-            entry(i, state.fonts == Some(i), cx).child(
-                column()
-                    .child(
-                        div()
-                            .text_size(px(11.))
-                            .text_color(rgb(theme::MUTED))
-                            .child(name.clone()),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(15.))
-                            .font_family(headings.clone())
-                            .child(headings.clone()),
-                    )
-                    .child(div().font_family(text.clone()).child(text.clone())),
+            .item(
+                Button::new("theme-fonts", "type", "Fonts")
+                    .big()
+                    .letters("TF")
+                    .help("The fonts of the theme, one for headings and one for text.")
+                    .drop(|shell, _| {
+                        let ribbon = &shell.word_ribbon;
+                        let now = ribbon.state.fonts;
+                        let sets = ribbon.catalog.fonts.iter().enumerate();
+                        let entry = |(i, (name, headings, text)): (usize, &(_, _, _))| {
+                            let headings = gpui::SharedString::clone(headings);
+                            let text = gpui::SharedString::clone(text);
+                            let look = move || {
+                                let big = div().text_size(px(15.)).font_family(headings.clone());
+                                let small = div().text_size(px(12.)).font_family(text.clone());
+                                div()
+                                    .w(px(130.))
+                                    .overflow_hidden()
+                                    .child(big.child(headings.clone()))
+                                    .child(small.child(text.clone()))
+                                    .into_any_element()
+                            };
+                            choice(gpui::SharedString::clone(name), now == Some(i), D::Fonts(i))
+                                .draw(look)
+                        };
+                        Choices::new(sets.map(entry).collect::<Vec<_>>()).leave(end_try())
+                    }),
+            );
+        let styles = Group::new("design-styles", "Styles", "pilcrow")
+            .item(
+                Button::new("style-sets", "book-text", "Style Set")
+                    .big()
+                    .letters("SE")
+                    .help("Another look for all titles and headings at once.")
+                    .drop(|shell, _| {
+                        let ribbon = &shell.word_ribbon;
+                        let now = ribbon.state.style_set;
+                        let sets = ribbon.catalog.style_sets.iter().enumerate();
+                        let entry = |(i, name): (usize, &gpui::SharedString)| {
+                            choice(name.clone(), now == Some(i), D::StyleSet(i))
+                        };
+                        Choices::new(sets.map(entry).collect::<Vec<_>>()).leave(end_try())
+                    }),
             )
-        })
-        .collect()
-    }
-
-    /// Puts the document's own theme back once the list of others is
-    /// closed.
-    pub(super) fn word_end_try(&mut self, cx: &mut Context<Self>) {
-        let open = matches!(
-            self.menu,
-            Some(Menu::Word(
-                WordMenu::Design(DesignMenu::Colors) | WordMenu::Design(DesignMenu::Fonts)
-            ))
-        );
-        if self.word_ribbon.trying && !open {
-            self.word_ribbon.trying = false;
-            cx.emit(ShellEvent::Word(WordCommand::Design(DesignCommand::EndTry)));
-        }
+            .item(
+                Button::new("para-spacing", "line-spacing", "Paragraph Spacing")
+                    .big()
+                    .letters("PS")
+                    .help("The space between lines and paragraphs in the whole document.")
+                    .drop(|shell, _| {
+                        let ribbon = &shell.word_ribbon;
+                        let now = ribbon.state.para_spacing;
+                        let sets = ribbon.catalog.para_spacings.iter().enumerate();
+                        let entry = |(i, name): (usize, &gpui::SharedString)| {
+                            choice(name.clone(), now == Some(i), D::ParaSpacing(i))
+                        };
+                        Choices::new(sets.map(entry).collect::<Vec<_>>()).leave(end_try())
+                    }),
+            );
+        let page = Group::new("page-background", "Page Background", "file-text")
+            .item(watermark_button(s.watermark))
+            .item(
+                Button::new("page-color", "paint-bucket", "Page Color")
+                    .big()
+                    .letters("PC")
+                    .help("The color of the paper on the screen. It is not printed.")
+                    .opens(pickers::colors(
+                        |shell| {
+                            let s = shell.word_ribbon.state;
+                            Colors::new(s.theme, s.page_color).clear("No color")
+                        },
+                        |picked| {
+                            Some(match picked {
+                                Picked::Choose(paint) => act(D::PageColor(paint)).into(),
+                                Picked::Try(paint) => try_out(act(D::PageColor(paint))),
+                                Picked::Leave => end_try(),
+                            })
+                        },
+                    )),
+            )
+            .item(
+                Button::new("page-borders", "square", "Page Borders")
+                    .big()
+                    .letters("PB")
+                    .on(s.page_borders)
+                    .help("A line around the pages.")
+                    .does(act(D::AskBorders)),
+            );
+        vec![theme, styles, page]
     }
 }

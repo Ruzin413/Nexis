@@ -31,7 +31,13 @@ impl ParaLayout {
     /// Where the paragraph's lines start: `y`, or the next page if it begins
     /// one.
     pub(crate) fn starts_at(&self, y: f64, pages: &Pages) -> f64 {
-        let begins = self.geometry.new_page && pages.height.is_finite() && pages.note.is_none();
+        let paged = pages.height.is_finite() && pages.note.is_none();
+        // The first of a section is on its page, with the space above it.
+        let y = match paged {
+            true => y.max(pages.text_top(pages.first)),
+            false => y,
+        };
+        let begins = self.geometry.new_page && paged;
         match begins && y > pages.text_top(pages.page_of(y)) + 1e-6 {
             true => pages.after_break(y, ed_model::doc::PAGE_BREAK),
             false => y,

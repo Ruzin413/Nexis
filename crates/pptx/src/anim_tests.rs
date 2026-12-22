@@ -51,6 +51,8 @@ fn sample(ids: &[ShapeId]) -> Vec<Animation> {
     use AnimationKind as K;
     use AnimationStart as S;
     let make = |shape: usize, effect, kind, start, duration, delay| Animation {
+        repeat: 1000,
+        back: false,
         shape: ids[shape],
         effect,
         kind,
@@ -66,6 +68,38 @@ fn sample(ids: &[ShapeId]) -> Vec<Animation> {
         make(1, E::Fade, K::Exit, S::OnClick, 500, 0),
         make(2, E::Appear, K::Exit, S::AfterPrevious, 0, 100),
     ]
+}
+
+/// As PowerPoint writes it: a second effect of a shape is in a second build.
+#[test]
+fn effects_of_one_shape_are_builds_of_their_own() {
+    let list = crate::anim::read(TIMING, &shapes());
+    let target = |id| crate::anim::Target {
+        id,
+        text: true,
+        group: 0,
+    };
+    let (part, fade) = (&list[0], &list[1]);
+    // The part of the text of shape 7 stays in its own.
+    let of = [
+        (fade, target(8)),
+        (part, target(7)),
+        (fade, target(7)),
+        (fade, target(8)),
+    ];
+    let out = crate::anim::write(None, &of).unwrap();
+    let builds = &out[out.find("<p:bldLst>").unwrap()..out.find("</p:bldLst>").unwrap()];
+    assert_eq!(
+        builds,
+        concat!(
+            "<p:bldLst>",
+            r#"<p:bldP spid="7" grpId="0" build="p"/>"#,
+            r#"<p:bldP spid="7" grpId="1" animBg="1"/>"#,
+            r#"<p:bldP spid="8" grpId="0" animBg="1"/>"#,
+            r#"<p:bldP spid="8" grpId="1" animBg="1"/>"#,
+        )
+    );
+    assert_eq!(out.matches(r#"grpId="1" nodeType"#).count(), 2);
 }
 
 #[test]
@@ -149,7 +183,11 @@ fn unknown_effects_keep_their_markup() {
     assert_eq!((fade.duration, fade.delay), (500, 200));
     assert_eq!(fade.start, AnimationStart::AfterPrevious);
     // The fade first: the wipe goes on with all it had.
-    let target = |id| crate::anim::Target { id, text: false };
+    let target = |id| crate::anim::Target {
+        id,
+        text: id == 7,
+        group: 0,
+    };
     let list = [(fade, target(8)), (wipe, target(7))];
     let out = crate::anim::write(Some(TIMING), &list).unwrap();
     assert!(out.contains(r#"filter="wipe(down)""#) && out.contains("p:pRg"));
@@ -186,7 +224,7 @@ proptest! {
         let junk: String = junk.into_iter().collect();
         let text = format!("{}{junk}{}", &TIMING[..at], &TIMING[end..]);
         let list = crate::anim::read(&text, &shapes());
-        let target = crate::anim::Target { id: 7, text: true };
+        let target = crate::anim::Target { id: 7, text: true, group: 0 };
         let list: Vec<_> = list.iter().map(|a| (a, target)).collect();
         let _ = crate::anim::write(Some(&text), &list);
     }

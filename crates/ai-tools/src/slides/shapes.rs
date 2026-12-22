@@ -764,6 +764,7 @@ impl SlideTools<'_> {
         let picture = Picture {
             media,
             crop: Default::default(),
+            clip: None,
         };
         let mut shape = Shape::new(ShapeId(0), "Picture", ShapeKind::Picture(picture));
         shape.transform = Some(t);

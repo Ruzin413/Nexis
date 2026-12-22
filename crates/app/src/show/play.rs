@@ -3,22 +3,24 @@
 //! of it can be tested without a window.
 
 use std::rc::Rc;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use ed_model::slides::{LinkTarget, MoveDirection, Presentation, SlideId, TransitionKind};
-use ed_render::Point;
-use ed_slides::{Playback, Renderer, Shown, SlideScene, link_at};
+use ed_render::{Item, Layer, Point, Scale};
+use ed_slides::transitions_list::key_of;
+use ed_slides::{Playback, Renderer, Shown, SlideScene, link_at, tint_items};
 use ed_text::Shaper;
 
 use super::{Nav, Step};
 
 /// How one slide gives way to the next.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Effect {
     Fade,
     ThroughBlack,
     Push(MoveDirection),
-    Wipe(MoveDirection),
+    /// Pieces of pictures of both slides, by the transition's key.
+    Pieces(String),
 }
 
 /// A change under way.
@@ -27,6 +29,8 @@ pub struct Change {
     /// The slide before, or `None` for a black screen.
     pub from: Option<SlideId>,
     pub effect: Effect,
+    /// Another one for every change of a show.
+    pub number: u64,
     at: Instant,
     long: Duration,
 }
@@ -52,16 +56,27 @@ pub struct Play<S: Shaper> {
     /// The slide's own time runs from here, not from the step.
     waits: bool,
     change: Option<Change>,
+    changes: u64,
     /// Plays no movement at all.
     pub still: bool,
+    /// Shapes have no animations; the changes of slides stay.
+    plain: bool,
+    /// The slides' times do not count.
+    pub by_hand: bool,
 }
 
 /// How long before a moment the end of every step is.
 const LONG_AGO: u32 = u32::MAX;
 
 impl<S: Shaper> Play<S> {
+    #[cfg(test)]
     pub fn new(pres: Presentation, from: usize, shaper: S, now: Instant) -> Self {
         let nav = Nav::new(&pres, from);
+        Self::of(pres, nav, shaper, now)
+    }
+
+    pub fn of(pres: Presentation, nav: Nav, shaper: S, now: Instant) -> Self {
+        let (plain, by_hand) = (!pres.show.animation, !pres.show.timings);
         let mut play = Play {
             pres,
             renderer: Renderer::new(shaper),
@@ -71,7 +86,14 @@ impl<S: Shaper> Play<S> {
             step_at: Some(now),
             waits: true,
             change: None,
+            changes: u64::from(
+                SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .map_or(0, |d| d.subsec_nanos()),
+            ),
             still: false,
+            plain,
+            by_hand,
         };
         play.enter(None, false, now);
         play
@@ -79,6 +101,11 @@ impl<S: Shaper> Play<S> {
 
     pub fn current(&self) -> Option<SlideId> {
         self.pres.slide_ids().get(self.nav.current()?).copied()
+    }
+
+    /// The slide's place in the presentation.
+    pub fn at(&self) -> Option<usize> {
+        self.nav.current()
     }
 
     /// The slide's number, and how many slides there are.
@@ -95,10 +122,10 @@ impl<S: Shaper> Play<S> {
     /// `done` everything on it is there already.
     fn enter(&mut self, from: Option<SlideId>, done: bool, now: Instant) {
         self.change = None;
-        self.playback = match self.current() {
-            Some(id) => match (self.scene(id), self.pres.slide(id)) {
-                (Some(scene), Some(slide)) => Playback::new(slide, &scene),
-                _ => Playback::default(),
+        self.playback = match self.current().filter(|_| !self.plain) {
+            Some(id) => match self.scene(id) {
+                Some(scene) => Playback::of(&self.pres, id, &scene),
+                None => Playback::default(),
             },
             None => Playback::default(),
         };
@@ -117,15 +144,19 @@ impl<S: Shaper> Play<S> {
                 through_black: true,
             } => Effect::ThroughBlack,
             TransitionKind::Push(d) => Effect::Push(*d),
-            TransitionKind::Wipe(d) => Effect::Wipe(*d),
-            // What is not known is shown as a fade.
-            TransitionKind::Fade { .. } | TransitionKind::Other { .. } => Effect::Fade,
+            TransitionKind::Fade { .. } => Effect::Fade,
+            kind => match key_of(kind) {
+                Some(key) => Effect::Pieces(key),
+                None => return,
+            },
         };
         // Damage in a file must not hold the show up.
         let long = Duration::from_millis(u64::from(t.duration.min(60_000)));
+        self.changes += 1;
         self.change = Some(Change {
             from,
             effect,
+            number: self.changes,
             at: now,
             long,
         });
@@ -138,6 +169,14 @@ impl<S: Shaper> Play<S> {
         let c = self.change.as_ref()?;
         let done = now.saturating_duration_since(c.at).as_secs_f32() / c.long.as_secs_f32();
         (done < 1.0).then_some((c, done.max(0.0)))
+    }
+
+    /// The change starts only now: its pictures took their time.
+    pub fn restart_change(&mut self, now: Instant) {
+        if let Some(c) = &mut self.change {
+            c.at = now;
+            self.step_at = Some(now + c.long);
+        }
     }
 
     /// The slide shown, with its animations where they are.
@@ -177,15 +216,63 @@ impl<S: Shaper> Play<S> {
         if Some(m.slide) == self.current() {
             return self.playback.parts(&scene, m.step, m.ms);
         }
-        match self.pres.slide(m.slide) {
-            Some(slide) => Playback::new(slide, &scene).parts(&scene, m.step, m.ms),
-            None => Vec::new(),
+        if self.plain {
+            return Playback::default().parts(&scene, m.step, m.ms);
         }
+        Playback::of(&self.pres, m.slide, &scene).parts(&scene, m.step, m.ms)
+    }
+
+    /// What a slide shows at a moment, in slide pixels.
+    pub fn items(&mut self, m: Moment) -> Vec<Item> {
+        let parts = self.parts(m);
+        let Some(scene) = self.scene(m.slide) else {
+            return Vec::new();
+        };
+        let mut all = Vec::new();
+        for (range, shown) in parts {
+            if shown.alpha <= 0.0 {
+                continue;
+            }
+            let id = scene.parts.iter().find(|p| p.1 == range).map(|p| p.0);
+            let b = id.and_then(|id| scene.shape(id)).map(|b| b.bounds());
+            let b = b.unwrap_or_default();
+            let center = Point::new(b.x + b.w / 2.0, b.y + b.h / 2.0);
+            // Shapes that stay wider or higher than they were are rare, and
+            // only for the time of a transition are they not that.
+            let s = (shown.sx * shown.sy).abs().sqrt();
+            let to = Scale {
+                s,
+                dx: shown.dx + center.x * (1.0 - s),
+                dy: shown.dy + center.y * (1.0 - s),
+            };
+            let mut items = to.items(scene.items.get(range).unwrap_or_default());
+            tint_items(&mut items, &shown.tints);
+            if shown.turn != 0.0 {
+                items = vec![Item::Rotated {
+                    center: to.point(center),
+                    degrees: shown.turn,
+                    flip_h: false,
+                    flip_v: false,
+                    items,
+                }];
+            }
+            if shown.alpha < 1.0 {
+                items = vec![Item::Layer(Layer {
+                    alpha: shown.alpha,
+                    items,
+                    ..Layer::default()
+                })];
+            }
+            all.extend(items);
+        }
+        all
     }
 
     /// Whether something moves.
     pub fn moving(&self, now: Instant) -> bool {
-        let running = self.moment(now).map_or(0, |m| m.ms) < self.playback.length(self.step);
+        let step = self.step;
+        let running = self.playback.is_endless(step)
+            || self.moment(now).map_or(0, |m| m.ms) < self.playback.length(step);
         self.change(now).is_some() || (running && !self.still)
     }
 
@@ -308,6 +395,9 @@ impl<S: Shaper> Play<S> {
     /// How long until the show goes on by itself, if it does: the slide's
     /// time first, then as long as each step takes.
     pub fn goes_on_after(&self) -> Option<Duration> {
+        if self.by_hand {
+            return None;
+        }
         let t = self
             .current()
             .and_then(|id| self.pres.slide(id)?.transition.as_ref())?;
@@ -388,7 +478,10 @@ mod tests {
         assert!(!p.moving(t));
         p.next(t);
         let (c, k) = p.change(t + ms(100)).unwrap();
-        assert_eq!((c.from, c.effect, k), (Some(ids[0]), Effect::Fade, 0.25));
+        assert_eq!(
+            (c.from, c.effect.clone(), k),
+            (Some(ids[0]), Effect::Fade, 0.25)
+        );
         assert!(p.moving(t + ms(399)) && !p.moving(t + ms(400)));
         // One box waits for its click.
         let shown = |p: &mut Play<FakeShaper>, at| {

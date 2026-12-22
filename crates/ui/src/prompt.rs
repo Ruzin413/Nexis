@@ -45,6 +45,8 @@ actions!(
         Copy,
         Submit,
         NewLine,
+        Indent,
+        Outdent,
     ]
 );
 
@@ -115,11 +117,18 @@ pub struct Prompt {
     kind: Kind,
     /// Enter begins a new line and sends nothing.
     enter_breaks: bool,
+    /// Lines have levels, stated by [`LEVEL`] before their text.
+    levels: bool,
+    /// How high the box gets at most, if not as high as usual.
+    most: Option<f32>,
     /// Earlier texts with their selections, for Ctrl+Z.
     earlier: Vec<(String, Range<usize>)>,
     /// Letters typed one after the other are one step of `earlier`.
     typing: bool,
 }
+
+/// Stands before a line of a list once for each level it is below the first.
+pub const LEVEL: &str = "    ";
 
 /// How many steps Ctrl+Z goes back.
 const STEPS: usize = 100;
@@ -148,6 +157,8 @@ impl Prompt {
             dragging: false,
             kind: Kind::Prompt,
             enter_breaks: false,
+            levels: false,
+            most: None,
             earlier: Vec::new(),
             typing: false,
         }
@@ -174,6 +185,74 @@ impl Prompt {
     pub fn keeps_enter(mut self) -> Self {
         self.enter_breaks = true;
         self
+    }
+
+    /// A list whose lines have levels: Tab and Shift+Tab change them when the
+    /// owner binds them to [`Indent`] and [`Outdent`].
+    pub fn keeps_levels(mut self) -> Self {
+        self.enter_breaks = true;
+        self.levels = true;
+        self
+    }
+
+    /// How high the box gets before it scrolls; `None` for the usual height.
+    pub fn set_most(&mut self, height: Option<f32>, cx: &mut Context<Self>) {
+        self.most = height;
+        cx.notify();
+    }
+
+    /// Moves the lines of the selection a level in or out.
+    fn indent(&mut self, deeper: bool, cx: &mut Context<Self>) {
+        let start = self.text[..self.selected.start]
+            .rfind('\n')
+            .map_or(0, |i| i + 1);
+        let end = self.selected.end;
+        let end = end + self.text[end..].find('\n').unwrap_or(self.text.len() - end);
+        let line = |l: &str| match deeper {
+            true => LEVEL.to_owned() + l,
+            false => l.strip_prefix(LEVEL).unwrap_or(l.trim_start()).to_owned(),
+        };
+        let old = &self.text[start..end];
+        let new = old.split('\n').map(line).collect::<Vec<_>>().join("\n");
+        if new == old {
+            return;
+        }
+        let several = old.contains('\n');
+        // The caret stays as far from the end of its line as it is.
+        let left = end - self.cursor();
+        self.replace(start..end, &new, cx);
+        let end = start + new.len();
+        self.selected = match several {
+            true => start..end,
+            false => {
+                let at = end.saturating_sub(left).max(start);
+                at..at
+            }
+        };
+        cx.notify();
+    }
+
+    /// A new line at the level of this one.
+    fn new_line(&mut self, cx: &mut Context<Self>) {
+        let mut text = "\n".to_owned();
+        if self.levels {
+            let start = self.text[..self.selected.start]
+                .rfind('\n')
+                .map_or(0, |i| i + 1);
+            let mut line = &self.text[start..self.selected.start];
+            while let Some(rest) = line.strip_prefix(LEVEL) {
+                text.push_str(LEVEL);
+                line = rest;
+            }
+        }
+        self.replace(self.selected.clone(), &text, cx);
+    }
+
+    /// Whether only the spaces of a level stand before the caret in its line.
+    fn before_level(&self) -> bool {
+        let before = &self.text[..self.selected.start];
+        let line = before.rfind('\n').map_or(before, |i| &before[i + 1..]);
+        self.levels && self.selected.is_empty() && line.trim_start().is_empty() && !line.is_empty()
     }
 
     pub fn is_empty(&self) -> bool {
@@ -563,7 +642,8 @@ impl Render for Prompt {
             .cursor(CursorStyle::IBeam)
             .w_full()
             .when(self.kind == Kind::Prompt, |d| {
-                d.min_h(px(44.)).max_h(px(180.))
+                let most = if self.levels { 420. } else { 180. };
+                d.min_h(px(44.)).max_h(px(self.most.unwrap_or(most)))
             })
             .when(self.kind != Kind::Prompt, |d| {
                 d.min_h(px(20.)).max_h(px(64.))
@@ -572,6 +652,9 @@ impl Render for Prompt {
             .line_height(px(20.))
             .text_size(px(13.))
             .on_action(cx.listener(|this, _: &Backspace, _, cx| {
+                if this.before_level() {
+                    return this.indent(false, cx);
+                }
                 if this.selected.is_empty() {
                     this.selected.start = this.before(this.selected.start);
                 }
@@ -665,12 +748,22 @@ impl Render for Prompt {
             }))
             .on_action(cx.listener(|this, _: &NewLine, _, cx| {
                 if this.kind == Kind::Prompt {
-                    this.replace(this.selected.clone(), "\n", cx)
+                    this.new_line(cx)
+                }
+            }))
+            .on_action(cx.listener(|this, _: &Indent, _, cx| {
+                if this.levels {
+                    this.indent(true, cx)
+                }
+            }))
+            .on_action(cx.listener(|this, _: &Outdent, _, cx| {
+                if this.levels {
+                    this.indent(false, cx)
                 }
             }))
             .on_action(cx.listener(|this, _: &Submit, _, cx| match this.kind {
                 Kind::Search => cx.emit(Pressed::Enter),
-                _ if this.enter_breaks => this.replace(this.selected.clone(), "\n", cx),
+                _ if this.enter_breaks => this.new_line(cx),
                 _ => this.submit(cx),
             }))
             .on_mouse_down(
@@ -746,6 +839,8 @@ impl PromptText {
             run(marked.len(), true),
             run(text.len() - marked.end, false),
         ];
+        // The hint of a box of one line is cut off, not wrapped.
+        let width = width.filter(|_| !empty || prompt.kind == Kind::Prompt);
         let font_size = style.font_size.to_pixels(window.rem_size());
         window
             .text_system()

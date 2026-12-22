@@ -7,7 +7,7 @@
 
 use std::sync::Arc;
 
-use ed_model::doc::{BlockId, Container, NoteId, NoteKind, Pos};
+use ed_model::doc::{BlockId, Container, NoteId, NoteKind, NoteRef, NoteSetup, OBJECT, Pos};
 use ed_model::doc_ops::DocOp;
 use ed_render::{Item, Point};
 use ed_text::Shaper;
@@ -665,6 +665,35 @@ impl<S: Shaper> DocEditor<S> {
             self.core.sel = Selection { anchor: p, head: p };
         }
         self.core.reveal();
+        true
+    }
+
+    /// Numbers all notes in another way.
+    pub fn set_note_numbers(&mut self, new: NoteSetup) -> bool {
+        let same = self.core.doc.note_numbers == new;
+        let op = DocOp::SetNoteNumbers(Box::new(new));
+        !same && self.apply_ops("Note numbers", vec![op]).is_ok()
+    }
+
+    /// Selects the number of the next note of a kind in the text, or of the
+    /// one before, and begins again at the other end.
+    pub fn next_note(&mut self, kind: NoteKind, forward: bool) -> bool {
+        self.go_to_reference();
+        let refs = self.core.doc.note_refs(kind);
+        let head = self.core.sel.head;
+        let behind = |r: &NoteRef| Pos::new(r.at.block, r.at.offset + OBJECT.len_utf8());
+        let here = self.core.key(head);
+        let next = match forward {
+            true => refs.iter().find(|r| self.core.key(behind(r)) > here),
+            false => refs.iter().rev().find(|r| self.core.key(behind(r)) < here),
+        };
+        let end = if forward { refs.first() } else { refs.last() };
+        let Some(r) = next.or(end) else {
+            return false;
+        };
+        self.core.go_to_story_of(r.at.block);
+        self.core.sync();
+        self.select_range(r.at, behind(r));
         true
     }
 

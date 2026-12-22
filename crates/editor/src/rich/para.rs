@@ -345,6 +345,9 @@ pub struct Geometry {
     pub widows: bool,
     /// Begins on a new page.
     pub new_page: bool,
+    /// A justified line may take a word more by narrower spaces, as in Word
+    /// since 2013.
+    pub narrows: bool,
 }
 
 /// Where a list label stands and what follows it.
@@ -387,6 +390,7 @@ impl Geometry {
             keep_lines: f.keep_lines == Some(true),
             widows: f.avoids_widows(),
             new_page: f.page_break_before == Some(true),
+            narrows: true,
         }
     }
 

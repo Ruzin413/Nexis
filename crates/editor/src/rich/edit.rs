@@ -3,8 +3,8 @@
 //! still right after the ones before it.
 
 use ed_model::doc::{
-    Block, BlockId, CharFormat, Container, Fragment, LINE_BREAK, OBJECT, Paragraph, Pos, RichText,
-    clean_text,
+    Anchor, Block, BlockId, CharFormat, Container, Fragment, Inline, LINE_BREAK, OBJECT, Paragraph,
+    Pos, RichText, clean_text,
 };
 use ed_model::doc_ops::DocOp;
 use ed_text::Shaper;
@@ -119,15 +119,18 @@ impl<S: Shaper> Core<S> {
         if text.is_empty() {
             return CharFormat::default();
         }
-        let before = if p.offset == 0 {
-            0
-        } else {
-            text.text[..p.offset]
-                .char_indices()
-                .next_back()
-                .map_or(0, |(i, _)| i)
+        // Behind the number of a note the text goes on as before it.
+        let is_note = |i: usize| {
+            let anchor = text.object_at(i).and_then(Inline::anchor);
+            matches!(anchor, Some(Anchor::Note(_)))
         };
-        let f = text.format_at(before).map(CharFormat::untracked);
+        let mut before = text.text[..p.offset].char_indices().rev().map(|(i, _)| i);
+        let before = match p.offset {
+            0 => Some(0),
+            _ => before.find(|i| !is_note(*i)),
+        };
+        let f = before.and_then(|i| text.format_at(i));
+        let f = f.map(CharFormat::untracked);
         let mut f = f.unwrap_or_default();
         // A link does not grow at its end.
         if f.link.is_some() {

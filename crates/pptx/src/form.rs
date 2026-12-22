@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use ed_model::slides::{
-    AutoShape, CustomForm, Form, Geometry, LineEnds, Outline, Shape, ShapeKind,
+    AutoShape, CustomForm, Form, Geometry, LineEnds, Outline, Shape, ShapeKind, Warp,
 };
 use ed_shapes::{
     Custom, CustomCmd, CustomHandle, CustomPath, EndKind, EndSize, Fill, HandleRange, LineEnd,
@@ -29,19 +29,52 @@ pub(crate) fn read_preset(element: &str) -> (Geometry, Form) {
     };
     let a = attrs(element, root);
     let geometry = Geometry::from_preset(xml::get(&a, "prst").unwrap_or("rect"));
-    let adjusts = named(&tree, element, 0, "avLst")
-        .into_iter()
-        .filter_map(|(name, formula)| {
-            let v = formula.strip_prefix("val ")?.trim().parse().ok()?;
-            Some((name, v))
-        })
-        .take(64)
-        .collect();
     let form = Form {
-        adjusts,
+        adjusts: read_adjusts(&tree, element),
         custom: None,
     };
     (geometry, form)
+}
+
+/// The values of the list of adjusts in the root.
+fn read_adjusts(tree: &Tree, element: &str) -> Vec<ed_shapes::Adjust> {
+    let guides = named(tree, element, 0, "avLst").into_iter();
+    let value = |(name, formula): (String, String)| {
+        let v = formula.strip_prefix("val ")?.trim().parse().ok()?;
+        Some((name, v))
+    };
+    guides.filter_map(value).take(64).collect()
+}
+
+/// `a:prstTxWarp`, if it bends the text.
+pub(crate) fn read_warp(element: &str) -> Option<Warp> {
+    let tree = Tree::parse(element, 0..element.len(), "").ok()?;
+    let a = attrs(element, tree.nodes.first()?);
+    let name = xml::get(&a, "prst").filter(|n| *n != "textNoShape")?;
+    Some(Warp {
+        name: name.to_string(),
+        adjusts: read_adjusts(&tree, element),
+    })
+}
+
+pub(crate) fn warp_xml(w: &Warp) -> String {
+    format!(
+        r#"<a:prstTxWarp prst="{}">{}</a:prstTxWarp>"#,
+        xml::escape_attr(&w.name),
+        adjusts_xml(&w.adjusts)
+    )
+}
+
+fn adjusts_xml(adjusts: &[ed_shapes::Adjust]) -> String {
+    let guide = |(name, v): &ed_shapes::Adjust| {
+        let name = xml::escape_attr(name);
+        format!(r#"<a:gd name="{name}" fmla="val {v}"/>"#)
+    };
+    let list: String = adjusts.iter().map(guide).collect();
+    match list.is_empty() {
+        true => "<a:avLst/>".to_string(),
+        false => format!("<a:avLst>{list}</a:avLst>"),
+    }
 }
 
 /// The names and formulas of a list of guides in node `i`.
@@ -200,15 +233,7 @@ pub(crate) fn write(shape: &Shape) -> String {
     if let (Geometry::Custom, Some(c)) = (geometry, &form.custom) {
         return c.raw.to_string();
     }
-    let mut list = String::new();
-    for (name, v) in &form.adjusts {
-        let name = xml::escape_attr(name);
-        list.push_str(&format!(r#"<a:gd name="{name}" fmla="val {v}"/>"#));
-    }
-    let list = match list.is_empty() {
-        true => "<a:avLst/>".to_string(),
-        false => format!("<a:avLst>{list}</a:avLst>"),
-    };
+    let list = adjusts_xml(&form.adjusts);
     format!(
         r#"<a:prstGeom prst="{}">{list}</a:prstGeom>"#,
         xml::escape_attr(geometry.preset_name())

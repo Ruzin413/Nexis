@@ -24,7 +24,12 @@ actions!(
         NamesFromSelection,
         CalculateNow,
         CalculateSheet,
-        CalculateAll
+        CalculateAll,
+        RefreshPivot,
+        RefreshPivots,
+        GroupCells,
+        UngroupCells,
+        FlashFill
     ]
 );
 
@@ -40,6 +45,11 @@ pub(crate) fn bind_keys(cx: &mut gpui::App, context: &str) {
         Key::new("f9", CalculateNow, on),
         Key::new("shift-f9", CalculateSheet, on),
         Key::new("ctrl-alt-f9", CalculateAll, on),
+        Key::new("alt-f5", RefreshPivot, on),
+        Key::new("ctrl-alt-f5", RefreshPivots, on),
+        Key::new("alt-shift-right", GroupCells, on),
+        Key::new("alt-shift-left", UngroupCells, on),
+        Key::new("ctrl-e", FlashFill, on),
     ]);
 }
 
@@ -55,6 +65,7 @@ pub(crate) struct Stale {
 pub struct FormulaState {
     pub shows_formulas: bool,
     pub arrows: bool,
+    pub watches: bool,
     pub by_hand: bool,
     /// Something changed since the last calculation by hand.
     pub stale: bool,
@@ -98,16 +109,29 @@ impl Book {
 
     /// Which edges of a range look like labels for the rest.
     pub fn labels_guess(&self, sheet: usize, r: Rect) -> Labels {
-        let is_text = |at| matches!(*self.value_at(sheet, at), CellValue::Text(_));
-        let row = |row| (r.left..=r.right).filter(move |&col| is_text(CellRef { row, col }));
-        let col = |col| (r.top..=r.bottom).filter(move |&row| is_text(CellRef { row, col }));
-        // The corner may be empty, and may belong to either.
-        let (wide, high) = (r.cols() as usize, r.rows() as usize);
-        let top = high > 1 && wide < 1000 && row(r.top).count() + 1 >= wide.max(2);
-        let left = wide > 1 && high < 100_000 && col(r.left).count() + 1 >= high.max(2);
+        // Texts and gaps, but no other kind of value.
+        let labels = |cells: &mut dyn Iterator<Item = CellRef>| {
+            let mut any = false;
+            for at in cells {
+                match *self.value_at(sheet, at) {
+                    CellValue::Text(_) => any = true,
+                    CellValue::Empty => {}
+                    _ => return false,
+                }
+            }
+            any
+        };
+        // The first cells tell enough. The corner may belong to either edge,
+        // so it counts only where it is all there is.
+        const FIRST: u32 = 1000;
+        let right = r.right.min(r.left + FIRST);
+        let bottom = r.bottom.min(r.top + FIRST);
+        let (cols, rows) = (r.cols() > 1, r.rows() > 1);
+        let mut above = (r.left + u32::from(cols)..=right).map(|col| CellRef { row: r.top, col });
+        let mut beside = (r.top + u32::from(rows)..=bottom).map(|row| CellRef { row, col: r.left });
         Labels {
-            top,
-            left,
+            top: rows && labels(&mut above),
+            left: cols && labels(&mut beside),
             ..Labels::default()
         }
     }
@@ -139,12 +163,15 @@ impl Book {
             bottom: r.bottom - u32::from(bottom),
             right: r.right - u32::from(right),
         };
+        // Numbers name nothing, as in Excel.
         let label = |row, col| match &*self.value_at(sheet, CellRef { row, col }) {
             CellValue::Text(t) => name_from(t),
-            CellValue::Number(n) => name_from(&n.to_string()),
             _ => None,
         };
         let mut found: Vec<(String, Rect)> = Vec::new();
+        if top && left {
+            found.extend(label(r.top, r.left).map(|name| (name, inner)));
+        }
         for (on, row) in [(top, r.top), (bottom, r.bottom)] {
             let cols = (inner.left..=inner.right).filter(|_| on);
             found.extend(cols.filter_map(|col| {
@@ -253,12 +280,13 @@ impl Dialog for FromLabels {
 impl SheetView {
     pub fn formula_state(&self) -> FormulaState {
         let seen = |n: &&ed_model::sheet::DefinedName| {
-            !n.hidden && n.sheet.is_none_or(|s| s == self.sheet)
+            crate::name_box::shows(n) && n.sheet.is_none_or(|s| s == self.sheet)
         };
         let names = self.book.names().iter().filter(seen);
         FormulaState {
             shows_formulas: self.formulas_show(),
             arrows: self.has_arrows(),
+            watches: self.shows_watches(),
             by_hand: self.book.calculates_by_hand(),
             stale: self.book.is_stale(),
             names: names.take(200).map(|n| n.name.clone()).collect(),
@@ -402,7 +430,12 @@ impl SheetView {
         let e = on::<NamesFromSelection, _>(e, |v, cx| v.open_names_from_labels(cx), cx);
         let e = on::<CalculateNow, _>(e, |v, cx| v.calculate(false, cx), cx);
         let e = on::<CalculateSheet, _>(e, |v, cx| v.calculate_sheet(cx), cx);
-        on::<CalculateAll, _>(e, |v, cx| v.calculate(true, cx), cx)
+        let e = on::<CalculateAll, _>(e, |v, cx| v.calculate(true, cx), cx);
+        let e = on::<RefreshPivot, _>(e, |v, cx| v.refresh_pivot(cx), cx);
+        let e = on::<RefreshPivots, _>(e, |v, cx| v.refresh_all_pivots(cx), cx);
+        let e = on::<GroupCells, _>(e, |v, cx| v.group_lines(true, cx), cx);
+        let e = on::<UngroupCells, _>(e, |v, cx| v.group_lines(false, cx), cx);
+        on::<FlashFill, _>(e, |v, cx| v.flash_fill(cx), cx)
     }
 }
 
@@ -419,5 +452,44 @@ mod tests {
         assert_eq!(name("Tax (%)"), "Tax____");
         assert_eq!(name("बिक्री मूल्य"), "बिक्री_मूल्य");
         assert_eq!(name_from("  "), None);
+    }
+
+    /// What Excel made of the same cells.
+    #[test]
+    fn numbers_are_no_labels_and_the_corner_names_all() {
+        let mut b = Book::new();
+        let rows = [
+            ["Loan", "84973.5", "2024"],
+            ["Rate", "1", "3"],
+            ["Rate x", "5", "5"],
+        ];
+        for (row, texts) in (0..).zip(rows) {
+            for (col, t) in (0..).zip(texts) {
+                b.enter(0, CellRef { row, col }, t).unwrap();
+            }
+        }
+        let r = Rect {
+            top: 0,
+            left: 0,
+            bottom: 2,
+            right: 2,
+        };
+        let guess = b.labels_guess(0, r);
+        assert!(guess.left && !guess.top, "{guess:?}");
+        let both = Labels {
+            top: true,
+            left: true,
+            ..Labels::default()
+        };
+        assert_eq!(b.names_from_labels(0, r, both), Ok(3));
+        let names = b.names().iter().map(|n| (&*n.name, &*n.formula));
+        assert_eq!(
+            names.collect::<Vec<_>>(),
+            [
+                ("Loan", "Sheet1!$B$2:$C$3"),
+                ("Rate", "Sheet1!$B$2:$C$2"),
+                ("Rate_x", "Sheet1!$B$3:$C$3")
+            ]
+        );
     }
 }

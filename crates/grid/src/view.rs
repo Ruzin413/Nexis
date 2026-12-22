@@ -13,7 +13,7 @@ use gpui::{
 
 use crate::book::{Book, BookError, BorderEdges, Stats};
 use crate::chart_gallery::Gallery;
-use crate::chart_view::{Drawings, Edge};
+use crate::chart_view::Drawings;
 use crate::charts::ChartKind;
 use crate::clip::{Clip, copy};
 use crate::edit::LineEdit;
@@ -25,6 +25,8 @@ use crate::form::{Form, NextFocus};
 use crate::menu::ContextMenu;
 use crate::name_box::NameBox;
 use crate::nav::{Dir, Rect, Selection};
+use crate::objects_type::Key;
+use crate::objects_view::Grip;
 use crate::paint::{BarElement, GridElement, Layout, MAX_ROW_H, RowHeights, zoomed};
 use crate::paste::{PasteSpecial, PasteWhat};
 use crate::ranges::lines;
@@ -53,6 +55,7 @@ pub(crate) mod theme {
     pub const PENDING_FILL: u32 = 0xf3eafd;
     /// The corner of a cell with a note.
     pub const NOTE: u32 = 0xd13438;
+    pub const COMMENT: u32 = 0x7a3e9d;
     pub const PENDING_BORDER: u32 = 0x8a3ffc;
     pub const PENDING_TEXT: u32 = 0x6929c4;
 }
@@ -117,7 +120,7 @@ sheet_actions! {
     Bold "ctrl-b"; Italic "ctrl-i"; AutoSum "alt-=";
     Find "ctrl-f"; Replace "ctrl-h"; FindNext "f3"; FindBefore "shift-f3";
     FillDown "ctrl-d"; FillRight "ctrl-r"; ToggleFilter "ctrl-shift-l";
-    OpenList "alt-down"; EditNote "shift-f2"; OpenNames "ctrl-f3"; NewTable "ctrl-t"; TotalRow "ctrl-shift-t"; GoTo "f5"; GoToToo "ctrl-g"; InsertChart "alt-f1";
+    OpenList "alt-down"; EditNote "shift-f2"; AskLink "ctrl-k"; OpenNames "ctrl-f3"; NewTable "ctrl-t"; TotalRow "ctrl-shift-t"; GoTo "f5"; GoToToo "ctrl-g"; InsertChart "alt-f1";
     SheetBefore "ctrl-pageup"; SheetAfter "ctrl-pagedown"; InsertSheet "shift-f11"; PasteAsk "ctrl-alt-v"; PasteValues "ctrl-shift-v";
 }
 
@@ -230,14 +233,20 @@ pub(crate) enum Drag {
         id: u32,
         to: Rect,
     },
-    /// Moving or sizing a chart: where the pointer started and how far it
-    /// went.
-    Drawing {
-        index: usize,
-        edge: Edge,
+    /// Moving, sizing or turning the selected objects: where the pointer
+    /// started and how far it went.
+    Object {
+        grip: Grip,
         from: Point<Pixels>,
         by: Point<Pixels>,
     },
+    /// Drawing a new object.
+    Pen {
+        from: Point<Pixels>,
+        to: Point<Pixels>,
+    },
+    /// Selecting text in a shape.
+    Words,
     /// Moving the end of a page in Page Break Preview.
     Page(crate::pages_view::PageDrag),
 }
@@ -253,6 +262,15 @@ pub(crate) enum Button {
     Table(u32),
     /// At the end of this arrow, for cells on another sheet.
     Trace(usize),
+    /// In this cell of a pivot table: folds a group, or chooses items.
+    Pivot(CellRef),
+    /// Folds or opens a group of rows or columns.
+    Group {
+        axis: Axis,
+        group: ed_model::sheet::LineGroup,
+    },
+    /// Shows the groups up to a level.
+    Level { axis: Axis, level: u8 },
     /// Beside the active cell, for the list it chooses from.
     List,
 }
@@ -272,7 +290,7 @@ pub(crate) enum Hit {
     RowBorder(u32),
     Cell(CellRef),
     Button(Button),
-    Drawing(usize, Edge),
+    Drawing(usize, Grip),
     Outside,
 }
 
@@ -324,6 +342,8 @@ pub struct SheetView {
     pub(crate) name_box: Option<NameBox>,
     /// The cell with a note the mouse is on.
     pub(crate) hovered: Option<CellRef>,
+    /// The cell the mouse button went down on, and when.
+    pub(crate) pressed: Option<(CellRef, std::time::Instant)>,
     pub(crate) drawings: Drawings,
     /// Who new notes are by.
     pub(crate) author: String,
@@ -332,7 +352,10 @@ pub struct SheetView {
     pub(crate) paged: crate::pages_view::PagesShown,
     /// Cells the open dialog is about.
     pub(crate) marks: Vec<Rect>,
+    pub(crate) pivots: crate::pivot_view::Pivots,
+    pub(crate) groups: crate::outline_view::Groups,
     pub(crate) traces: crate::trace::Traces,
+    pub(crate) watches: crate::watch::Watches,
 }
 
 impl EventEmitter<SheetEvent> for SheetView {}
@@ -384,13 +407,17 @@ impl SheetView {
             fit_zoom: false,
             name_box: None,
             hovered: None,
+            pressed: None,
             drawings: Drawings::default(),
             author: String::new(),
             focus_next: None,
             paper: Default::default(),
             paged: Default::default(),
             marks: Vec::new(),
+            pivots: Default::default(),
+            groups: Default::default(),
             traces: Default::default(),
+            watches: Default::default(),
         }
     }
 
@@ -436,7 +463,8 @@ impl SheetView {
 
     /// A cell or sheet name is being edited and not entered yet.
     pub fn is_editing(&self) -> bool {
-        self.edit.is_some()
+        let typing = self.drawings.objects.typing.as_ref();
+        self.edit.is_some() || typing.is_some_and(|t| t.stage.is_modified())
     }
 
     /// Changes the book directly, for example from an AI tool, and redraws.
@@ -528,7 +556,9 @@ impl SheetView {
         } else {
             Mode::Edit
         };
-        self.start_edit(mode, text, false);
+        if !self.stops_typing(cx) {
+            self.start_edit(mode, text, false);
+        }
         self.done(cx);
     }
 
@@ -541,9 +571,13 @@ impl SheetView {
     }
 
     pub fn undo(&mut self, cx: &mut Context<Self>) {
+        if self.object_key(Key::Undo, cx) {
+            return;
+        }
         if self.edit.take().is_some() {
             self.message = None;
         } else if self.book.undo() {
+            self.message = None;
             self.drawings.picked = None;
             self.after_book_change(cx);
         }
@@ -551,7 +585,11 @@ impl SheetView {
     }
 
     pub fn redo(&mut self, cx: &mut Context<Self>) {
+        if self.object_key(Key::Redo, cx) {
+            return;
+        }
         if self.edit.is_none() && self.book.redo() {
+            self.message = None;
             self.drawings.picked = None;
             self.after_book_change(cx);
         }
@@ -614,6 +652,12 @@ impl SheetView {
             }
             return self.done(cx);
         }
+        if self.is_typing_in_shape() {
+            return self.typed(cx, |e| e.paste_text(&text.unwrap_or_default(), None));
+        }
+        if self.paste_objects(cx) {
+            return;
+        }
         let Some(text) = text else { return };
         let dest = self.rect();
         let same = |a: &str, b: &str| a.replace("\r\n", "\n") == b.replace("\r\n", "\n");
@@ -640,11 +684,17 @@ impl SheetView {
     }
 
     pub fn toggle_bold(&mut self, cx: &mut Context<Self>) {
+        if self.has_drawing() {
+            return self.edit_objects("Bold", cx, |e| e.toggle_bold());
+        }
         let bold = !self.book.cell_style(self.sheet, self.sel.active).bold;
         self.format(cx, "Bold", move |s| s.bold = bold);
     }
 
     pub fn toggle_italic(&mut self, cx: &mut Context<Self>) {
+        if self.has_drawing() {
+            return self.edit_objects("Italic", cx, |e| e.toggle_italic());
+        }
         let italic = !self.book.cell_style(self.sheet, self.sel.active).italic;
         self.format(cx, "Italic", move |s| s.italic = italic);
     }
@@ -822,6 +872,7 @@ impl SheetView {
         }
         self.save_place();
         self.reveal = None;
+        self.message = None;
         self.sheet = sheet;
         self.load_place();
         self.done(cx);
@@ -899,6 +950,7 @@ impl SheetView {
             self.pick_for_form(cx);
             cx.emit(SheetEvent::SelectionChanged);
         }
+        self.know_chosen();
         cx.notify();
     }
 
@@ -963,6 +1015,9 @@ impl SheetView {
     }
 
     fn copy_or_cut(&mut self, cut: bool, cx: &mut Context<Self>) {
+        if self.copy_typed(cut, cx) || self.copy_objects(cut, cx) {
+            return;
+        }
         if let Some(e) = &mut self.edit {
             let text = e.line.selected().to_owned();
             if !text.is_empty() {
@@ -1012,6 +1067,7 @@ impl SheetView {
     }
 
     fn finish_with(&mut self, check: bool, cx: &mut Context<Self>) -> bool {
+        self.end_typing(cx);
         let Some(edit) = self.edit.take() else {
             return true;
         };
@@ -1042,6 +1098,9 @@ impl SheetView {
         match result {
             Ok(()) => {
                 self.message = None;
+                if let Target::Cell(at) = edit.target {
+                    self.link_typed(at);
+                }
                 if matches!(edit.target, Target::Cell(_))
                     && self.clip.as_ref().is_some_and(|c| !c.cut)
                 {
@@ -1154,6 +1213,9 @@ impl SheetView {
     pub(crate) fn go(&mut self, to: CellRef, extend: bool) {
         let merged = self.book.merge_at(self.sheet, to).filter(|_| !extend);
         let to = merged.map_or(to, |m| m.top_left());
+        if !self.book.can_select(self.sheet, to) {
+            return;
+        }
         match extend {
             true => self.resizing(|v| v.sel.go(to, true)),
             false => self.sel.go(to, false),
@@ -1174,6 +1236,9 @@ impl SheetView {
         match dir {
             Dir::Up | Dir::Down if self.list_step(dir == Dir::Down, cx) => return,
             _ => self.list = None,
+        }
+        if self.object_key(Key::Arrow { dir, ctrl, extend }, cx) {
+            return;
         }
         if let Some(e) = &mut self.edit {
             let caret_moves = e.mode == Mode::Edit || matches!(e.target, Target::SheetName(_));
@@ -1210,6 +1275,15 @@ impl SheetView {
         if matches!(dir, Dir::Up | Dir::Down) && self.list_choose(None, cx) {
             return;
         }
+        let key = match dir {
+            Dir::Down => Key::Enter { shift: false },
+            Dir::Up => Key::Enter { shift: true },
+            Dir::Right => Key::Tab { back: false },
+            Dir::Left => Key::Tab { back: true },
+        };
+        if self.object_key(key, cx) {
+            return;
+        }
         let renaming = matches!(
             self.edit.as_ref().map(|e| e.target),
             Some(Target::SheetName(_))
@@ -1232,6 +1306,15 @@ impl SheetView {
         if self.is_single() {
             if self.advance_in_table(dir) {
                 return;
+            }
+            // Through the cells to be filled in, as Tab goes through a form.
+            if matches!(dir, Dir::Left | Dir::Right) && self.book.is_protected(self.sheet) {
+                let next = self
+                    .book
+                    .next_unlocked(self.sheet, self.sel.active, dir == Dir::Left);
+                if let Some(to) = next {
+                    return self.go(to, false);
+                }
             }
             let to = self.book.step(self.sheet, self.sel.active, dir, 1);
             return self.go(to, false);
@@ -1271,6 +1354,9 @@ impl SheetView {
     }
 
     fn line_edge(&mut self, end: bool, extend: bool, cx: &mut Context<Self>) {
+        if self.object_key(Key::Line { end, extend }, cx) {
+            return;
+        }
         if let Some(e) = &mut self.edit {
             let at = if end { e.line.text.len() } else { 0 };
             e.line.go(at, extend);
@@ -1292,6 +1378,9 @@ impl SheetView {
     }
 
     fn doc_edge(&mut self, end: bool, cx: &mut Context<Self>) {
+        if self.object_key(Key::Doc { end }, cx) {
+            return;
+        }
         if !self.finish_edit(cx) {
             return;
         }
@@ -1311,6 +1400,9 @@ impl SheetView {
     }
 
     fn delete_key(&mut self, cx: &mut Context<Self>) {
+        if self.form_has_keys() || self.object_key(Key::Delete, cx) {
+            return;
+        }
         if let Some(e) = &mut self.edit {
             e.line.delete();
             e.point = None;
@@ -1328,6 +1420,12 @@ impl SheetView {
     }
 
     fn backspace(&mut self, cx: &mut Context<Self>) {
+        if self.form_has_keys() {
+            return;
+        }
+        if self.object_key(Key::Backspace, cx) {
+            return;
+        }
         if let Some(e) = &mut self.edit {
             e.line.backspace();
             e.point = None;
@@ -1337,19 +1435,23 @@ impl SheetView {
             return self.delete_drawing(cx);
         }
         // As in Excel: clear the active cell and start typing into it.
-        self.start_edit(Mode::Enter, Some(""), false);
+        if !self.stops_typing(cx) {
+            self.start_edit(Mode::Enter, Some(""), false);
+        }
         self.done(cx);
     }
 
     fn f2(&mut self, cx: &mut Context<Self>) {
-        match &mut self.edit {
-            Some(e) => {
-                e.mode = match e.mode {
-                    Mode::Enter => Mode::Edit,
-                    Mode::Edit => Mode::Enter,
-                }
-            }
-            None => self.start_edit(Mode::Edit, None, false),
+        if self.has_drawing() {
+            return self.write_in_object(cx);
+        }
+        if let Some(e) = &mut self.edit {
+            e.mode = match e.mode {
+                Mode::Enter => Mode::Edit,
+                Mode::Edit => Mode::Enter,
+            };
+        } else if !self.stops_typing(cx) {
+            self.start_edit(Mode::Edit, None, false);
         }
         self.done(cx);
     }
@@ -1358,6 +1460,11 @@ impl SheetView {
         let panel = self.menu.is_some() || self.form.is_some() || self.filter_menu.is_some();
         if panel || self.list.is_some() {
             self.close_panels();
+        } else if matches!(self.drag, Drag::Object { .. }) {
+            self.drag = Drag::None;
+            self.forget_trial();
+        } else if self.object_key(Key::Escape, cx) {
+            // Out of the text, or without drawing anything.
         } else if self.edit.is_some() {
             self.cancel_edit();
         } else if self.painter.take().is_some() {
@@ -1372,6 +1479,9 @@ impl SheetView {
     }
 
     fn select_all(&mut self, cx: &mut Context<Self>) {
+        if self.object_key(Key::All, cx) {
+            return;
+        }
         if let Some(e) = &mut self.edit {
             e.line.select_all();
             return self.done(cx);
@@ -1400,8 +1510,11 @@ impl SheetView {
         if let Some((button, _)) = button {
             return Hit::Button(*button);
         }
-        if let Some((index, edge)) = self.drawing_at(pos) {
-            return Hit::Drawing(index, edge);
+        if let Some((index, grip)) = self.drawing_at(pos) {
+            return Hit::Drawing(index, grip);
+        }
+        if x < l.gutter.0 || y < l.gutter.1 {
+            return Hit::Outside;
         }
         if y < l.header_h {
             if x < l.header_w {
@@ -1474,11 +1587,20 @@ impl SheetView {
     ) {
         window.focus(&self.focus, cx);
         self.menu = None;
+        self.name_box = None;
         if e.button == MouseButton::Right {
             return self.open_menu(e.position, cx);
         }
         if e.button != MouseButton::Left {
             return;
+        }
+        if self.drawings.objects.pen.is_some() {
+            let on = self.layout.as_ref().map(|l| l.bounds);
+            if on.is_some_and(|b| b.contains(&e.position)) {
+                let (from, to) = (e.position, e.position);
+                self.drag = Drag::Pen { from, to };
+            }
+            return cx.notify();
         }
         let hit = match self.hit(e.position) {
             // A merged cell is hit anywhere in it.
@@ -1510,6 +1632,9 @@ impl SheetView {
         }
         if matches!(hit, Hit::Outside) || self.take_page_edge(e.position, cx) {
             return;
+        }
+        if let Hit::Drawing(index, grip) = hit {
+            return self.press_object(index, grip, e, cx);
         }
         if let Hit::ColBorder(col) = hit {
             if e.click_count >= 2 {
@@ -1546,18 +1671,6 @@ impl SheetView {
         let more = e.modifiers.control && !shift && e.click_count < 2;
         self.drawings.picked = None;
         match hit {
-            Hit::Drawing(index, edge) => {
-                self.drawings.picked = Some(index);
-                if e.click_count >= 2 {
-                    return self.open_chart(cx);
-                }
-                self.drag = Drag::Drawing {
-                    index,
-                    edge,
-                    from: e.position,
-                    by: Point::default(),
-                };
-            }
             Hit::Button(Button::Fill) => {
                 let r = self.rect();
                 if e.click_count >= 2 {
@@ -1576,7 +1689,15 @@ impl SheetView {
                 }
             }
             Hit::Button(Button::List) => return self.open_list(cx),
+            Hit::Button(Button::Pivot(at)) => {
+                let button = self.buttons.iter().find(|b| b.0 == Button::Pivot(at));
+                let pos = button.map_or(e.position, |(_, b)| b.bottom_left());
+                return self.press_pivot(at, pos, cx);
+            }
             Hit::Button(Button::Trace(i)) => return self.press_trace(i, cx),
+            Hit::Button(button @ (Button::Group { .. } | Button::Level { .. })) => {
+                return self.press_group(button, cx);
+            }
             Hit::Button(Button::Filter(column)) => {
                 let button = self.buttons.iter().find(|b| b.0 == Button::Filter(column));
                 let pos = button.map_or(e.position, |(_, b)| b.bottom_left());
@@ -1586,16 +1707,28 @@ impl SheetView {
                 if e.click_count >= 2 && !shift && self.follow_arrow(e.position, cx) {
                     return;
                 }
+                if e.click_count >= 2 && !shift && self.pivot_opened(at, cx) {
+                    return;
+                }
                 if e.click_count >= 2 && !shift {
+                    if !self.book.can_select(self.sheet, at) {
+                        return;
+                    }
                     self.sel = Selection::at(at);
-                    self.start_edit(Mode::Edit, None, false);
+                    if !self.stops_typing(cx) {
+                        self.start_edit(Mode::Edit, None, false);
+                    }
                     self.drag = Drag::None;
                 } else {
+                    if !self.book.can_select(self.sheet, at) {
+                        return;
+                    }
                     match (more, shift) {
                         (true, _) => self.one_more(Some(at), |v| v.sel.go(at, false)),
                         (_, true) => self.resizing(|v| v.sel.go(at, true)),
                         _ => self.sel.go(at, false),
                     }
+                    self.pressed = (!more && !shift).then(|| (at, std::time::Instant::now()));
                     self.drag = Drag::Cells;
                 }
             }
@@ -1618,7 +1751,7 @@ impl SheetView {
                 self.drag = Drag::Rows;
             }
             Hit::Corner => self.sel.select_rect(Rect::whole_sheet()),
-            Hit::ColBorder(_) | Hit::RowBorder(_) | Hit::Outside => {}
+            Hit::ColBorder(_) | Hit::RowBorder(_) | Hit::Drawing(..) | Hit::Outside => {}
         }
         self.done(cx);
     }
@@ -1784,24 +1917,14 @@ impl SheetView {
                 self.resize_height = Some((row, h));
                 cx.notify();
             }
-            Drag::Drawing {
-                index,
-                edge,
-                from,
-                by: before,
-            } => {
-                let by = pos - from;
-                let far = |d: Pixels| d.abs() >= px(3.);
-                // A click with a trembling hand moves nothing.
-                if before != Point::default() || far(by.x) || far(by.y) {
-                    self.drag = Drag::Drawing {
-                        index,
-                        edge,
-                        from,
-                        by,
-                    };
-                    cx.notify();
-                }
+            Drag::Object { grip, from, by } => self.drag_object(grip, from, by, pos, cx),
+            Drag::Pen { from, .. } => {
+                self.drag = Drag::Pen { from, to: pos };
+                cx.notify();
+            }
+            Drag::Words => {
+                self.caret_to(pos, true, false);
+                cx.notify();
             }
             Drag::Fill(shown) => {
                 let at = self.cell_toward(pos);
@@ -1847,12 +1970,14 @@ impl SheetView {
 
     /// `ctrl`: filling copies instead of going on, and the other way round.
     pub(crate) fn mouse_up(&mut self, ctrl: bool, cx: &mut Context<Self>) {
-        if let Drag::Drawing {
-            index, edge, by, ..
-        } = self.drag
-        {
+        if let Drag::Object { grip, from, by } = self.drag {
             self.drag = Drag::None;
-            return self.drop_drawing(index, edge, by, cx);
+            self.drop_object(grip, from, by, cx);
+            return self.forget_trial();
+        }
+        if let Drag::Pen { from, to } = self.drag {
+            self.drag = Drag::None;
+            return self.lift_pen(from, to, cx);
         }
         if let Drag::Page(drag) = self.drag {
             self.drag = Drag::None;
@@ -1904,6 +2029,7 @@ impl SheetView {
         if selected {
             self.range_done();
             self.done(cx);
+            self.click_link(ctrl, cx);
         }
         if selected && let Some(from) = self.painter.take() {
             self.paint_on_selection(&from, cx);
@@ -2034,7 +2160,7 @@ impl SheetView {
             .as_ref()
             .is_none_or(|e| !matches!(e.target, Target::Cell(_)))
         {
-            if !self.finish_edit(cx) {
+            if !self.finish_edit(cx) || self.stops_typing(cx) {
                 return;
             }
             self.start_edit(Mode::Edit, None, true);
@@ -2136,6 +2262,7 @@ impl Render for SheetView {
         // Set again by whichever element paints the caret this frame.
         self.caret_line = None;
         let message = self.message.clone();
+        let told = message.is_some() && self.groups.told == message;
         let find = self.render_find(cx);
         let sheet = div()
             .key_context(CONTEXT)
@@ -2178,7 +2305,10 @@ impl Render for SheetView {
             .on_action(cx.listener(|v, _: &PageDown, _, cx| v.page(true, false, cx)))
             .on_action(cx.listener(|v, _: &SelectPageUp, _, cx| v.page(false, true, cx)))
             .on_action(cx.listener(|v, _: &SelectPageDown, _, cx| v.page(true, true, cx)))
-            .on_action(cx.listener(|v, _: &Enter, _, cx| v.advance(Dir::Down, cx)))
+            .on_action(cx.listener(|v, _: &Enter, _, cx| match v.form_has_keys() {
+                true => v.confirm_form(cx),
+                false => v.advance(Dir::Down, cx),
+            }))
             .on_action(cx.listener(|v, _: &ShiftEnter, _, cx| v.advance(Dir::Up, cx)))
             .on_action(cx.listener(|v, _: &CtrlEnter, _, cx| {
                 v.enter_everywhere(cx);
@@ -2198,7 +2328,11 @@ impl Render for SheetView {
             .on_action(cx.listener(|v, _: &Bold, _, cx| v.toggle_bold(cx)))
             .on_action(cx.listener(|v, _: &Italic, _, cx| v.toggle_italic(cx)))
             .on_action(cx.listener(|v, _: &AutoSum, _, cx| v.auto_sum(cx)))
-            .on_action(cx.listener(|v, _: &FillDown, _, cx| v.fill_into_selection(Dir::Down, cx)))
+            .on_action(cx.listener(|v, _: &FillDown, _, cx| {
+                if !v.duplicate_objects(cx) {
+                    v.fill_into_selection(Dir::Down, cx);
+                }
+            }))
             .on_action(cx.listener(|v, _: &FillRight, _, cx| v.fill_into_selection(Dir::Right, cx)))
             .on_action(cx.listener(|v, _: &ToggleFilter, _, cx| v.toggle_filter(cx)))
             .on_action(cx.listener(|v, _: &OpenList, _, cx| v.open_list(cx)))
@@ -2211,6 +2345,7 @@ impl Render for SheetView {
             .on_action(cx.listener(|v, _: &GoTo, _, cx| v.open_name_box(cx)))
             .on_action(cx.listener(|v, _: &GoToToo, _, cx| v.open_name_box(cx)))
             .on_action(cx.listener(|v, _: &EditNote, _, cx| v.edit_note(cx)))
+            .on_action(cx.listener(|v, _: &AskLink, _, cx| v.ask_link(cx)))
             .on_action(cx.listener(|v, _: &SheetBefore, _, cx| v.step_sheet(false, cx)))
             .on_action(cx.listener(|v, _: &SheetAfter, _, cx| v.step_sheet(true, cx)))
             .on_action(cx.listener(|v, _: &InsertSheet, _, cx| v.insert_sheet(cx)))
@@ -2227,28 +2362,38 @@ impl Render for SheetView {
             }))
             .map(|d| self.formula_keys(d, cx))
             .when(self.formula_bar, |d| d.child(self.render_bar(cx)))
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .overflow_hidden()
+                    .child(div().flex_1().min_w_0().h_full().child(GridElement {
+                        view: cx.entity(),
+                        borders: Vec::new(),
+                        row_borders: Vec::new(),
+                        buttons: Vec::new(),
+                        drawings: Vec::new(),
+                        page_edges: Vec::new(),
+                    }))
+                    .children(self.render_objects_pane(cx))
+                    .children(self.render_fields(cx)),
+            )
+            // Below the cells, so that none moves under the mouse.
             .when_some(message, |d, m| {
                 d.child(
                     div()
                         .flex_none()
                         .px_3()
                         .py_0p5()
-                        .bg(rgb(0xfde7e9))
-                        .text_color(rgb(theme::ERROR))
+                        .map(|d| match told {
+                            true => d.bg(rgb(0xe8f3ec)).text_color(rgb(theme::TEXT)),
+                            false => d.bg(rgb(0xfde7e9)).text_color(rgb(theme::ERROR)),
+                        })
                         .text_size(px(12.))
                         .child(m),
                 )
             })
-            .child(div().flex_1().min_h_0().flex().overflow_hidden().child(
-                div().flex_1().min_w_0().h_full().child(GridElement {
-                    view: cx.entity(),
-                    borders: Vec::new(),
-                    row_borders: Vec::new(),
-                    buttons: Vec::new(),
-                    drawings: Vec::new(),
-                    page_edges: Vec::new(),
-                }),
-            ))
             .child(self.render_tabs(cx));
         div()
             .key_context(AREA)
@@ -2263,9 +2408,11 @@ impl Render for SheetView {
             .on_action(cx.listener(|v, _: &FindBefore, _, cx| v.find_next(true, cx)))
             .child(sheet)
             .children(find)
-            .children(self.render_form(cx))
+            .children(self.render_form(window, cx))
             .children(self.render_menu(cx))
+            .children(self.render_items(cx))
             .children(self.render_typing_help())
+            .children(self.render_watches(cx))
             .children(self.render_filter(cx))
             .children(self.render_list(cx))
             .children(self.render_prompt())
@@ -2281,6 +2428,10 @@ impl EntityInputHandler for SheetView {
         _: &mut Window,
         _: &mut Context<Self>,
     ) -> Option<String> {
+        if let Some(t) = &self.drawings.objects.typing {
+            *actual = Some(range.clone());
+            return Some(t.stage.text_utf16(range));
+        }
         let line = self.input_line()?;
         let r = line.range_from_utf16(&range);
         *actual = Some(line.range_to_utf16(&r));
@@ -2293,6 +2444,10 @@ impl EntityInputHandler for SheetView {
         _: &mut Window,
         _: &mut Context<Self>,
     ) -> Option<UTF16Selection> {
+        if let Some(t) = &self.drawings.objects.typing {
+            let (range, reversed) = t.stage.selection_utf16()?;
+            return Some(UTF16Selection { range, reversed });
+        }
         match self.input_line() {
             Some(line) => Some(UTF16Selection {
                 range: line.range_to_utf16(&line.sel),
@@ -2306,11 +2461,17 @@ impl EntityInputHandler for SheetView {
     }
 
     fn marked_text_range(&self, _: &mut Window, _: &mut Context<Self>) -> Option<Range<usize>> {
+        if let Some(t) = &self.drawings.objects.typing {
+            return t.stage.composition_utf16();
+        }
         let line = &self.edit.as_ref()?.line;
         line.marked.as_ref().map(|r| line.range_to_utf16(r))
     }
 
     fn unmark_text(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(t) = &mut self.drawings.objects.typing {
+            t.stage.end_composition();
+        }
         if let Some(line) = self.input_line() {
             line.marked = None;
         }
@@ -2324,6 +2485,19 @@ impl EntityInputHandler for SheetView {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.form_has_keys() {
+            return;
+        }
+        if self.edit.is_none() {
+            let began = !self.is_typing_in_shape();
+            if self.type_in_shape() {
+                let range = range.filter(|_| !began);
+                return self.typed(cx, |e| e.replace_utf16(range, text));
+            }
+            if self.stops_typing(cx) {
+                return;
+            }
+        }
         let starting = self.edit.is_none();
         let e = self.typing_target();
         let range = if starting { None } else { range };
@@ -2340,6 +2514,19 @@ impl EntityInputHandler for SheetView {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.form_has_keys() {
+            return;
+        }
+        if self.edit.is_none() {
+            let began = !self.is_typing_in_shape();
+            if self.type_in_shape() {
+                let range = range.filter(|_| !began);
+                return self.typed(cx, |e| e.compose_utf16(range, text, selected));
+            }
+            if self.stops_typing(cx) {
+                return;
+            }
+        }
         let starting = self.edit.is_none();
         let e = self.typing_target();
         let range = if starting { None } else { range };
@@ -2355,6 +2542,9 @@ impl EntityInputHandler for SheetView {
         _: &mut Window,
         _: &mut Context<Self>,
     ) -> Option<gpui::Bounds<Pixels>> {
+        if let Some(b) = self.typed_bounds(range.clone()) {
+            return Some(b);
+        }
         let line = self.edit.as_ref().map(|e| &e.line);
         match (&self.caret_line, line) {
             (Some((shaped, origin)), Some(line)) => {
@@ -2389,6 +2579,9 @@ impl EntityInputHandler for SheetView {
         _: &mut Window,
         _: &mut Context<Self>,
     ) -> Option<usize> {
+        if self.is_typing_in_shape() {
+            return self.typed_offset(at);
+        }
         let (shaped, origin) = self.caret_line.as_ref()?;
         let i = shaped.closest_index_for_x(at.x - origin.x);
         let line = &self.edit.as_ref()?.line;

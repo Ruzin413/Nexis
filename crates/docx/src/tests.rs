@@ -13,14 +13,18 @@ use proptest::prelude::*;
 
 use crate::{blank, open, save_new};
 
+mod borders;
 mod drawing;
+mod fancy;
 mod forms;
+mod groups;
 mod headers;
 mod lists;
 mod protect;
 mod refs;
 mod review;
 mod sections;
+mod sources;
 mod styles;
 mod tables;
 
@@ -1122,6 +1126,11 @@ proptest! {
             if !held(kind) {
                 expected.insert(0, part.to_string());
             }
+        }
+        // So does a picture, with its part.
+        if !held("image") {
+            let gone = ["/word/media/image1.png", "/word/_rels/document.xml.rels", "/[Content_Types].xml"];
+            expected.extend(gone.map(String::from));
         }
         expected.sort();
         prop_assert_eq!(&changed, &expected);

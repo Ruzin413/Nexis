@@ -8,6 +8,7 @@ use ed_opc::Package;
 
 use crate::links::{self, Links};
 use crate::refs;
+use crate::threads;
 use crate::workbook::RELS_NS;
 use crate::xml::{self, Node, escape_text};
 use crate::{Error, replace};
@@ -44,7 +45,7 @@ pub(crate) fn read(package: &Package, sheet: &str) -> Result<BTreeMap<CellRef, C
     Ok(list.into_iter().map(|n| (n.at, n.comment)).collect())
 }
 
-fn text_of(package: &Package, part: &str) -> Result<Option<String>, Error> {
+pub(crate) fn text_of(package: &Package, part: &str) -> Result<Option<String>, Error> {
     match package.part(part) {
         Some(bytes) => Ok(Some(xml::utf8(bytes, part)?.to_owned())),
         None => Ok(None),
@@ -58,7 +59,7 @@ fn read_notes(package: &Package, sheet: &str) -> Result<Option<Notes>, Error> {
     let Some(text) = text_of(package, &part)? else {
         return Ok(None);
     };
-    let mut threads = read_threads(package, sheet)?;
+    let mut threads = threads::read(package, sheet)?;
     let mut notes = Notes {
         link,
         part,
@@ -85,6 +86,7 @@ fn read_notes(package: &Package, sheet: &str) -> Result<Option<Notes>, Error> {
                             Ok::<_, Error>(Comment {
                                 author: notes.authors.get(author_id).cloned().unwrap_or_default(),
                                 text: rich_text(&text, &n, &part)?,
+                                thread: None,
                             })
                         },
                         Ok,
@@ -130,65 +132,6 @@ fn rich_text(text: &str, node: &Node, part: &str) -> Result<String, Error> {
     Ok(xml::decode_xstring(&out).replace("\r\n", "\n"))
 }
 
-/// Threads by cell, each as one comment with the answers below.
-fn read_threads(package: &Package, sheet: &str) -> Result<BTreeMap<CellRef, Comment>, Error> {
-    let mut out: BTreeMap<CellRef, Comment> = BTreeMap::new();
-    let Some((_, part)) = links::linked(package, sheet, "/threadedComment")? else {
-        return Ok(out);
-    };
-    let Some(text) = text_of(package, &part)? else {
-        return Ok(out);
-    };
-    let people = people(package)?;
-    let root = xml::root(&text, &part)?;
-    for n in xml::children(&text, &root, &part)? {
-        let attrs = xml::tag_attrs(n.tag(&text), &part)?;
-        let at = xml::get(&attrs, "ref").and_then(|r| refs::parse_cell(r.trim()));
-        let Some(at) = at else { continue };
-        let mut words = String::new();
-        for t in xml::children(&text, &n, &part)? {
-            if t.local == "text" {
-                words = xml::element_text(&text, &t, &part)?;
-            }
-        }
-        let person = xml::get(&attrs, "personId").and_then(|id| people.get(id));
-        let author = person.cloned().unwrap_or_default();
-        match out.get_mut(&at) {
-            Some(first) => first.text += &format!("\n\n{author}: {words}"),
-            None => {
-                let text = words;
-                out.insert(at, Comment { author, text });
-            }
-        }
-    }
-    Ok(out)
-}
-
-/// Names of the people who wrote threads, by id.
-fn people(package: &Package) -> Result<BTreeMap<String, String>, Error> {
-    let mut out = BTreeMap::new();
-    let parts = package.part_names().into_iter();
-    let parts = parts.filter(|n| {
-        package
-            .content_type(n)
-            .is_some_and(|t| t == "application/vnd.ms-excel.person+xml")
-    });
-    for name in parts.map(str::to_owned).collect::<Vec<_>>() {
-        let Some(text) = text_of(package, &name)? else {
-            continue;
-        };
-        let root = xml::root(&text, &name)?;
-        for n in xml::children(&text, &root, &name)? {
-            let attrs = xml::tag_attrs(n.tag(&text), &name)?;
-            if let (Some(id), Some(who)) = (xml::get(&attrs, "id"), xml::get(&attrs, "displayName"))
-            {
-                out.insert(id.to_owned(), who.to_owned());
-            }
-        }
-    }
-    Ok(out)
-}
-
 /// Brings the comments of a sheet to what `model` says. `block` numbers the
 /// shapes of a new VML part.
 pub(crate) fn write(
@@ -226,7 +169,7 @@ pub(crate) fn write(
     }
     write_comments(package, sheet, model, old.as_ref(), &from)?;
     write_shapes(package, sheet, model, list, &from, block, links)?;
-    write_threads(package, sheet, list, &from)
+    threads::write(package, sheet, model)
 }
 
 fn write_comments(
@@ -260,19 +203,23 @@ fn write_comments(
             body += &note.xml[node.tag_end..];
             continue;
         }
+        let (author, words) = match &c.thread {
+            Some(t) => (threads::plain_author(t), threads::plain_text(c)),
+            None => (c.author.clone(), c.text.clone()),
+        };
         // An edited comment keeps its author.
         let here = old.and_then(|n| n.list.iter().find(|n| n.at == *at));
-        let same_author = here.filter(|n| authors.get(n.author_id) == Some(&c.author));
+        let same_author = here.filter(|n| authors.get(n.author_id) == Some(&author));
         let id = same_author
             .map(|n| n.author_id)
-            .or_else(|| authors.iter().position(|a| *a == c.author));
+            .or_else(|| authors.iter().position(|a| *a == author));
         let id = id.unwrap_or_else(|| {
-            authors.push(c.author.clone());
+            authors.push(author);
             authors.len() - 1
         });
         body += &format!(
             "<{p}comment ref=\"{name}\" authorId=\"{id}\"><{p}text><{p}r><{p}rPr><{p}sz val=\"9\"/><{p}color indexed=\"81\"/><{p}rFont val=\"Tahoma\"/><{p}family val=\"2\"/></{p}rPr>{}</{p}r></{p}text></{p}comment>",
-            xml::t_element(&p, &c.text)
+            xml::t_element(&p, &words)
         );
     }
     let mut names = String::new();
@@ -461,48 +408,4 @@ fn legacy_link(package: &Package, sheet: &str) -> Result<Option<String>, Error> 
         .split_once(":id=\"")
         .and_then(|(_, r)| r.split_once('"'));
     Ok(id.map(|(id, _)| id.to_owned()))
-}
-
-/// Threads follow their comments; those of a comment that was edited or
-/// deleted go, and what is left is a plain comment.
-fn write_threads(
-    package: &mut Package,
-    sheet: &str,
-    list: &[Note],
-    from: &BTreeMap<CellRef, usize>,
-) -> Result<(), Error> {
-    let Some((id, part)) = links::linked(package, sheet, "/threadedComment")? else {
-        return Ok(());
-    };
-    let Some(text) = text_of(package, &part)? else {
-        return Ok(());
-    };
-    let now = |at: CellRef| {
-        let (to, _) = from.iter().find(|(_, i)| list[**i].at == at)?;
-        Some(*to)
-    };
-    let root = xml::root(&text, &part)?;
-    let mut edits = Vec::new();
-    let nodes = xml::children(&text, &root, &part)?;
-    let mut left = nodes.len();
-    for n in &nodes {
-        let attrs = xml::tag_attrs(n.tag(&text), &part)?;
-        let at = xml::get(&attrs, "ref").and_then(|r| refs::parse_cell(r.trim()));
-        match at.and_then(now) {
-            Some(to) => {
-                let set = [("ref", Some(refs::cell_name(to)))];
-                let set = set.each_ref().map(|(k, v)| (*k, v.as_deref()));
-                let tag = xml::set_attrs(n.tag(&text), &set, &part)?;
-                edits.push((n.start..n.tag_end, tag));
-            }
-            None => {
-                left -= 1;
-                edits.push((n.range(), String::new()));
-            }
-        }
-    }
-    if left == 0 {
-        return links::unlink(package, sheet, &[id]);
-    }
-    replace(package, &part, "application/xml", xml::splice(&text, edits))
 }

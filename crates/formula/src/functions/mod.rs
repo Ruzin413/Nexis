@@ -4,30 +4,38 @@ use std::collections::HashMap;
 use std::sync::OnceLock;
 
 use crate::array::{View, combine, common_size};
-use crate::ast::{APPLY, ARRAY_CONSTANT, Expr, RefTarget};
+use crate::ast::{APPLY, ARRAY_CONSTANT, Expr, INTERSECTION, RefTarget};
 use crate::eval::{Eval, Operand, find_name, number_value};
 use crate::value::{ErrorKind, Value};
 
 mod arrays;
+mod cash;
 mod criteria;
+mod database;
 mod dates;
+mod distributions;
 mod finance;
 mod info;
 mod lambda;
 mod logic;
 mod lookup;
 mod math;
+mod more_info;
+mod more_math;
 mod normal;
 mod number_format;
 mod numbers;
 mod paired;
 mod refs;
+mod reshape;
 mod shape;
+mod special;
 mod split;
 mod stats;
 mod text;
 
 pub(crate) use criteria::resized;
+pub use database::rows_that_meet;
 pub use shape::{is_array_formula, is_array_formula_with_names};
 
 pub(crate) type FnResult = Result<Operand, ErrorKind>;
@@ -38,6 +46,13 @@ struct Def {
     min: usize,
     max: usize,
     imp: Impl,
+    /// How it takes its arguments, one sign each and the last for all that
+    /// follow: `1` one value, `.` a range or array. `?`: see [`takes`].
+    takes: &'static str,
+    /// Refuses a range where it takes one value: see [`refuses_ranges`].
+    addin: bool,
+    /// Can give an array: see [`may_return_many`].
+    many: bool,
 }
 
 const MANY: usize = crate::parser::MAX_ARGS;
@@ -48,7 +63,65 @@ const fn def(name: &'static str, min: usize, max: usize, imp: Impl) -> Def {
         min,
         max,
         imp,
+        takes: "?",
+        addin: false,
+        many: false,
     }
+}
+
+/// A function of single values.
+const fn new(name: &'static str, min: usize, max: usize, imp: Impl) -> Def {
+    Def {
+        takes: "1",
+        ..def(name, min, max, imp)
+    }
+}
+
+/// A function of whole ranges with one result.
+const fn whole(name: &'static str, min: usize, max: usize, imp: Impl) -> Def {
+    Def {
+        takes: ".",
+        ..def(name, min, max, imp)
+    }
+}
+
+/// A function of whole ranges that can give an array.
+const fn many(name: &'static str, min: usize, max: usize, imp: Impl) -> Def {
+    Def {
+        many: true,
+        ..whole(name, min, max, imp)
+    }
+}
+
+/// A function that takes some arguments as ranges.
+const fn some(name: &'static str, min: usize, max: usize, takes: &'static str, imp: Impl) -> Def {
+    Def {
+        takes,
+        ..def(name, min, max, imp)
+    }
+}
+
+/// A function that came to Excel from an add-in.
+const fn addin(name: &'static str, min: usize, max: usize, takes: &'static str, imp: Impl) -> Def {
+    Def {
+        addin: true,
+        ..some(name, min, max, takes, imp)
+    }
+}
+
+/// The functions by topic; each file has the list of its own.
+static LISTS: &[&[Def]] = &[
+    DEFS,
+    cash::DEFS,
+    database::DEFS,
+    distributions::DEFS,
+    more_info::DEFS,
+    more_math::DEFS,
+    reshape::DEFS,
+];
+
+fn all() -> impl Iterator<Item = &'static Def> {
+    LISTS.iter().flat_map(|list| list.iter())
 }
 
 static DEFS: &[Def] = &[
@@ -301,6 +374,8 @@ static DEFS: &[Def] = &[
     def("MINA", 1, MANY, stats::mina),
     def("VARA", 1, MANY, stats::vara),
     def("STDEVA", 1, MANY, stats::stdeva),
+    def("STDEVPA", 1, MANY, stats::stdevpa),
+    def("VARPA", 1, MANY, stats::varpa),
     def("GEOMEAN", 1, MANY, stats::geomean),
     def("HARMEAN", 1, MANY, stats::harmean),
     def("AVEDEV", 1, MANY, stats::avedev),
@@ -312,6 +387,14 @@ static DEFS: &[Def] = &[
     def("LOOKUP", 2, 3, lookup::lookup),
     def("XOR", 1, MANY, logic::xor),
     def("CLEAN", 1, 1, text::clean),
+    // Bytes are letters unless the system writes Chinese or Japanese.
+    new("LEFTB", 1, 2, text::left),
+    new("RIGHTB", 1, 2, text::right),
+    new("MIDB", 3, 3, text::mid),
+    new("LENB", 1, 1, text::len),
+    new("FINDB", 2, 3, text::find),
+    new("SEARCHB", 2, 3, text::search),
+    new("REPLACEB", 4, 4, text::replace),
     def("FIXED", 1, 3, text::fixed),
     def("DOLLAR", 1, 2, text::dollar),
     def("NUMBERVALUE", 1, 3, text::numbervalue),
@@ -322,6 +405,7 @@ static DEFS: &[Def] = &[
     def("INFO", 1, 1, info::info),
     def("ANCHORARRAY", 1, 1, refs::spill_range),
     def("SINGLE", 1, 1, refs::single),
+    def(INTERSECTION, 2, 2, refs::intersection),
     def(ARRAY_CONSTANT, 2, usize::MAX, arrays::constant),
     def(APPLY, 1, usize::MAX, lambda::apply_call),
 ];
@@ -341,7 +425,7 @@ pub(crate) fn base_name(mut name: &str) -> &str {
 
 fn find(name: &str) -> Option<&'static Def> {
     static INDEX: OnceLock<HashMap<&str, &Def>> = OnceLock::new();
-    let index = INDEX.get_or_init(|| DEFS.iter().map(|d| (d.name, d)).collect());
+    let index = INDEX.get_or_init(|| all().map(|d| (d.name, d)).collect());
     let base = base_name(name);
     match index.get(base) {
         Some(d) => Some(d),
@@ -355,7 +439,7 @@ fn find(name: &str) -> Option<&'static Def> {
 /// Every function with the fewest and the most arguments it takes.
 #[cfg(test)]
 pub(crate) fn limits() -> impl Iterator<Item = (&'static str, usize, usize)> {
-    DEFS.iter().map(|d| (d.name, d.min, d.max))
+    all().map(|d| (d.name, d.min, d.max))
 }
 
 /// True for functions that must recompute on every recalculation.
@@ -384,7 +468,7 @@ pub(crate) fn sums_resized(name: &str) -> bool {
 /// True if argument `i` of the function counts only by its position.
 pub(crate) fn uses_position(name: &str, i: usize, args: &[Expr]) -> bool {
     match base_name(name) {
-        "ROW" | "COLUMN" | "ROWS" | "COLUMNS" | "AREAS" => true,
+        "ROW" | "COLUMN" | "ROWS" | "COLUMNS" | "AREAS" | "SHEET" | "SHEETS" => true,
         "OFFSET" => i == 0,
         "CELL" => matches!(
             args.first(),
@@ -449,7 +533,10 @@ fn takes(name: &str, i: usize) -> Takes {
         "TEXTBEFORE" | "TEXTAFTER" => one(i != 1 && i != 5),
         "COUNTIFS" => one(i % 2 == 1),
         "SUMIFS" | "AVERAGEIFS" | "MAXIFS" | "MINIFS" => one(i > 0 && i.is_multiple_of(2)),
-        _ => Takes::Whole,
+        _ => {
+            let signs = find(name).map_or("", |d| d.takes).as_bytes();
+            one(signs.get(i).or(signs.last()) == Some(&b'1'))
+        }
     }
 }
 
@@ -462,7 +549,7 @@ pub(crate) fn takes_one_value(name: &str, i: usize) -> bool {
 /// Functions that refuse a range where they take one value, though not an
 /// array: they came to Excel from an add-in.
 fn refuses_ranges(name: &str) -> bool {
-    matches!(
+    let listed = matches!(
         name,
         "EDATE"
             | "EOMONTH"
@@ -481,12 +568,13 @@ fn refuses_ranges(name: &str) -> bool {
             | "CUMPRINC"
             | "XNPV"
             | "XIRR"
-    )
+    );
+    listed || find(name).is_some_and(|d| d.addin)
 }
 
 /// False if the function gives one value whenever its one-value arguments do.
 fn may_return_many(name: &str) -> bool {
-    matches!(
+    let listed = matches!(
         name,
         "INDEX"
             | "CHOOSE"
@@ -534,8 +622,10 @@ fn may_return_many(name: &str) -> bool {
             | "INDIRECT"
             | "ANCHORARRAY"
             | ARRAY_CONSTANT
+            | INTERSECTION
             | APPLY
-    )
+    );
+    listed || find(name).is_some_and(|d| d.many)
 }
 
 /// False if the expression is sure to give one value.

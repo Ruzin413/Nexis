@@ -6,7 +6,6 @@ use std::rc::Rc;
 use gpui::{Context, Div, SharedString, Stateful, div, prelude::*, px};
 
 use super::ribbon::Act;
-use super::word_design::DesignMenu;
 use super::word_table::TableMenu;
 use super::{Click, Menu, Shell, ShellEvent, big, button, column, enable, icon};
 use crate::actions::{WordCatalog, WordCommand, WordState};
@@ -47,8 +46,6 @@ pub(super) struct Ribbon {
     /// Page setup is for the whole document, not the caret's section.
     pub whole: bool,
     pub catalog: Rc<WordCatalog>,
-    /// The pages are shown with a theme that the mouse is over.
-    pub trying: bool,
     /// The tab shown before the header was opened.
     pub before_header: usize,
     /// The style whose look the pages show while the mouse is on its card.
@@ -67,7 +64,6 @@ impl Ribbon {
 pub(super) enum WordMenu {
     /// The grid that inserts a table.
     NewTable,
-    Design(DesignMenu),
     Table(TableMenu),
 }
 
@@ -110,6 +106,7 @@ impl Shell {
         match tab {
             HOME_TAB => Some(self.word_home_groups()),
             INSERT_TAB => Some(self.word_insert_groups()),
+            DESIGN_TAB => Some(self.word_design_groups()),
             LAYOUT_TAB => Some(self.word_layout_groups()),
             OBJECT_TAB => Some(self.word_object_groups()),
             HEADER_TAB => Some(self.word_header_groups()),
@@ -169,7 +166,6 @@ impl Shell {
     ) -> Vec<Stateful<Div>> {
         let items = match menu {
             WordMenu::NewTable => return self.word_table_sizes(cx),
-            WordMenu::Design(menu) => return self.word_theme_entries(menu, cx),
             WordMenu::Table(menu) => self.table_menu_items(menu),
         };
         // Lists where something is chosen have a tick for it.
@@ -262,9 +258,6 @@ impl Shell {
 
     /// The ribbon of the tabs after Home.
     pub(super) fn word_ribbon(&self, bar: Div, cx: &mut Context<Self>) -> Div {
-        match self.tab {
-            DESIGN_TAB => self.word_design_tab(bar, cx),
-            _ => self.word_table_ribbon(bar, cx),
-        }
+        self.word_table_ribbon(bar, cx)
     }
 }

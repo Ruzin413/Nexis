@@ -37,19 +37,16 @@ impl Book {
             dx: 0,
             dy: 0,
         };
-        let drawing = SheetDrawing {
-            name: "Chart".into(),
-            anchor: Anchor::Cells {
-                from: far(16_000),
-                to: far(16_008),
-                sized: false,
-            },
-            kind: DrawingKind::Chart(ChartPart {
-                refs: refs_in(xml),
-                xml: xml.into(),
-            }),
-            source: None,
+        let anchor = Anchor::Cells {
+            from: far(16_000),
+            to: far(16_008),
+            sized: false,
         };
+        let part = ChartPart {
+            refs: refs_in(xml),
+            xml: xml.into(),
+        };
+        let drawing = SheetDrawing::new("Chart", anchor, DrawingKind::Chart(part));
         let index = wb.sheets[0].drawings.len();
         wb.sheets[0].drawings.push(drawing);
         let mut book = Book::from_workbook(wb);

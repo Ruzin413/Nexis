@@ -234,7 +234,7 @@ impl<S: Shaper> SlideEditor<S> {
     }
 
     /// Operations that put `with` in place of a match, in its format.
-    fn replacing(&self, f: &Found, with: &str) -> Vec<SlideOp> {
+    pub(crate) fn replacing(&self, f: &Found, with: &str) -> Vec<SlideOp> {
         let at: TextPos = f.loc.at(f.para, f.range.start);
         let format = self
             .deck

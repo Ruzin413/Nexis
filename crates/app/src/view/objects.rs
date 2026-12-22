@@ -2,8 +2,12 @@
 //! handles, and what the ribbon does.
 
 use ed_editor::frame::{Handle, handles};
-use ed_editor::rich::{DocEditor, Drag, ObjectSort, ObjectState, Order, Side};
-use ed_model::doc::{Color as DocColor, Inline, Place, Shape, ShapeFill, ThemeColor, Wrap};
+use ed_editor::rich::{Cover, CoverText, DocEditor, Drag, ObjectSort, ObjectState, Order, Side};
+use ed_model::doc::DropCap;
+use ed_model::doc::{
+    CUSTOM_FORM, Color as DocColor, Inline, Place, Placement, Shape, ShapeFill, ThemeColor, Wrap,
+    clean_text, format_date,
+};
 use ed_model::slides::LineEnds;
 use ed_render::{Affine, Color, Item, PathCmd, Point, Rect};
 use ed_shapes::{EndKind, LineEnd};
@@ -39,7 +43,7 @@ const WRAPS: [(ObjectWrap, Wrap); 6] = [
     (ObjectWrap::Front, Wrap::Front),
 ];
 
-type Word = DocEditor<AppShaper>;
+pub(super) type Word = DocEditor<AppShaper>;
 
 /// What the mouse holds.
 #[derive(Clone, Copy, PartialEq)]
@@ -56,6 +60,8 @@ struct Press {
     from: Point,
     now: Point,
     moved: bool,
+    /// Ctrl or Shift was down: it selects one more, or one less.
+    more: bool,
 }
 
 /// What the mouse is doing with objects.
@@ -77,12 +83,6 @@ enum Pen {
 impl Pen {
     fn is_line(self) -> bool {
         matches!(self, Pen::Shape(p) if p.is_line())
-    }
-}
-
-impl Mouse {
-    pub fn is_down(&self) -> bool {
-        self.press.is_some()
     }
 }
 
@@ -187,7 +187,38 @@ fn new_shape(pick: Pick) -> Shape {
             shade: None,
         }),
         text_place: Place::Center,
+        placement: Some(in_front()),
         ..Shape::default()
+    }
+}
+
+/// An icon in the line, an inch wide and black until it is given a colour.
+fn new_icon(name: &str) -> Option<Shape> {
+    let form = ed_slides::form_icon::icon_form(name)?;
+    let label = ed_shapes::icon(name)?.label();
+    Some(Shape {
+        form: CUSTOM_FORM.into(),
+        custom: form.custom,
+        width: 914_400,
+        height: 914_400,
+        placement: None,
+        fill: ShapeFill::Solid(DocColor::Theme {
+            color: ThemeColor::Text1,
+            tint: None,
+            shade: None,
+        }),
+        line: None,
+        name: format!("Icon: {label}"),
+        description: format!("{label} icon"),
+        ..Shape::default()
+    })
+}
+
+/// What is drawn on the page lies on the text, as in Word.
+fn in_front() -> Placement {
+    Placement {
+        wrap: Wrap::Front,
+        ..Placement::default()
     }
 }
 
@@ -307,12 +338,19 @@ impl DocumentView {
         let Some(e) = self.word_mut() else {
             return false;
         };
+        let mut more = ev.modifiers.control || ev.modifiers.shift;
+        more &= !e.chosen_objects().is_empty();
         let held = if let Some(pen) = pen {
             Held::Pen(pen)
         } else if let Some(h) = handle {
             Held::Handle(h)
+        } else if let Some(pos) = e.object_here(at).filter(|_| more) {
+            e.toggle_object(pos);
+            Held::Object
         } else if let Some(pos) = e.object_under(at) {
-            e.select_object(pos);
+            if !e.lead_object(pos) || ev.click_count >= 2 {
+                e.select_object(pos);
+            }
             if ev.click_count >= 2 {
                 // Into a shape to type in it.
                 if e.edit_shape_text() {
@@ -330,6 +368,7 @@ impl DocumentView {
             from: at,
             now: at,
             moved: false,
+            more,
         });
         self.selection_changed(window, cx);
         true
@@ -407,7 +446,18 @@ impl DocumentView {
                 self.draw_shape(pen, drawn, (p.from, p.now), window, cx);
                 return true;
             }
-            _ if !p.moved => return true,
+            _ if !p.moved => {
+                // A click on one of several leaves only that one selected.
+                if p.held == Held::Object
+                    && !p.more
+                    && let Some(e) = self.word_mut()
+                    && let [first, _, ..] = e.chosen_objects()[..]
+                {
+                    e.select_object(first);
+                    self.selection_changed(window, cx);
+                }
+                return true;
+            }
             Held::Object => "Move",
             Held::Handle(Handle::Rotate) => "Rotate",
             Held::Handle(_) if self.objects.cropping => "Crop",
@@ -430,7 +480,11 @@ impl DocumentView {
         self.word_edit(window, cx, |e| {
             let Pen::Shape(pick) = pen else {
                 let frame = drawn.or(Some(Rect::new(from.x, from.y, 192.0, 72.0)));
-                e.insert_shape(Shape::default(), frame, Some(""));
+                let shape = Shape {
+                    placement: Some(in_front()),
+                    ..Shape::default()
+                };
+                e.insert_shape(shape, frame, Some(""));
                 return;
             };
             let mut shape = new_shape(pick);
@@ -485,6 +539,7 @@ impl DocumentView {
             from,
             now,
             moved: true,
+            ..
         }) = self.objects.press
         {
             let r = between(from, now, false);
@@ -508,6 +563,15 @@ impl DocumentView {
             });
             return;
         }
+        let others = self.word().map(|e| e.other_frames()).unwrap_or_default();
+        items.extend(others.into_iter().map(|(r, degrees)| {
+            let c = Point::new(r.x + r.w / 2.0, r.y + r.h / 2.0);
+            Item::Path {
+                cmds: frame(r, &Affine::rotation(c, degrees, false, false)),
+                color: SELECT,
+                stroke: Some(2.0 * thin),
+            }
+        }));
         let Some(s) = self.word().and_then(|e| e.object_state()) else {
             return;
         };
@@ -669,6 +733,11 @@ impl DocumentView {
         cx: &mut Context<Self>,
     ) {
         use WordObjectCommand as C;
+        if matches!(command, C::Details | C::AltText | C::Crop | C::Replace)
+            && let Some(e) = self.word_mut()
+        {
+            e.leave_box();
+        }
         match command {
             C::Pictures => return self.ask_pictures(Use::Insert, window, cx),
             C::Replace => return self.ask_pictures(Use::Replace, window, cx),
@@ -684,19 +753,64 @@ impl DocumentView {
                 self.objects.cropping = !self.objects.cropping;
                 return cx.notify();
             }
+            C::Icon(name) => {
+                if let Some(icon) = new_icon(name) {
+                    self.word_edit(window, cx, |e| {
+                        e.insert_objects("Insert icon", vec![Inline::Shape(icon)], Vec::new());
+                    });
+                }
+                return;
+            }
+            C::Diagram(kind) => {
+                self.word_edit(window, cx, |e| {
+                    e.insert_diagram(kind);
+                });
+                return self.show_diagram(true, window, cx);
+            }
+            C::Cover(i) => return self.cover_page(i, window, cx),
+            C::RemoveCover => {
+                self.word_edit(window, cx, |e| {
+                    e.remove_cover();
+                });
+                return;
+            }
+            C::DropCap(how) => {
+                self.word_edit(window, cx, |e| {
+                    let old = e.drop_cap().unwrap_or(DROP_CAP);
+                    e.set_drop_cap(how.map(|in_margin| DropCap { in_margin, ..old }));
+                });
+                return;
+            }
+            C::DropCapOptions => return self.ask_drop_cap(window, cx),
+            C::FancyText(i) => {
+                if let Some(style) = ed_slides::fancy::styles().into_iter().nth(i) {
+                    self.word_edit(window, cx, |e| {
+                        e.insert_fancy(style.color, style.look);
+                    });
+                }
+                return;
+            }
+            C::Chart => return self.chart_kinds(true, window, cx),
+            C::ChartKind => return self.chart_kinds(false, window, cx),
+            C::ChartNumbers => return self.toggle_numbers(window, cx),
+            C::ChartParts => return self.chart_parts(window, cx),
+            C::DiagramList => return self.toggle_diagram(window, cx),
+            C::List => return self.toggle_objects(window, cx),
             C::Details => return self.object_details(window, cx),
             C::AltText => return self.object_words(window, cx),
             _ => {}
         }
         self.word_edit(window, cx, |e| {
-            change(e, command);
+            e.on_open_shape(|e| change(e, command));
         });
     }
 
     pub(super) fn object_state(&self) -> Option<WordObjectState> {
         let e = self.word()?;
-        let sort = e.object_sort()?;
-        let object = e.selected_object()?;
+        let (sort, object) = match e.open_shape() {
+            Some(shape) => (ObjectSort::Shape, shape),
+            None => (e.object_sort()?, e.selected_object()?),
+        };
         let (fill, line) = match object {
             Inline::Shape(s) => (
                 match &s.fill {
@@ -712,12 +826,22 @@ impl DocumentView {
             kind: match sort {
                 ObjectSort::Picture => ObjectKind::Picture,
                 ObjectSort::Chart => ObjectKind::Chart,
-                ObjectSort::Shape => ObjectKind::Shape,
+                ObjectSort::Shape | ObjectSort::Group => ObjectKind::Shape,
                 ObjectSort::TextBox => ObjectKind::TextBox,
                 ObjectSort::Line => ObjectKind::Line,
             },
             wrap: wrap.and_then(|w| WRAPS.iter().find(|p| p.1 == w).map(|p| p.0)),
             cropping: self.objects.cropping,
+            count: e.chosen_objects().len().max(1),
+            group: sort == ObjectSort::Group,
+            diagram: e.diagram().is_some(),
+            text: matches!(object, Inline::Shape(s) if !s.boxes().is_empty()),
+            bend: match object {
+                Inline::Shape(Shape { warp: Some(w), .. }) => {
+                    ed_shapes::warp_names().find(|n| *n == w.name)
+                }
+                _ => None,
+            },
             fill,
             outline: line.map_or(Paint::Clear, |l| paint(&l.color)),
             weight: line.map_or(0, |l| (l.width * 8 / 12_700).clamp(0, 65_535) as u16),
@@ -802,6 +926,102 @@ impl DocumentView {
     }
 }
 
+/// As Word makes them.
+const DROP_CAP: DropCap = DropCap {
+    in_margin: false,
+    lines: 3,
+    gap: 0,
+};
+
+impl DocumentView {
+    fn ask_drop_cap(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(e) = self.word().filter(|e| e.can_drop_cap()) else {
+            return;
+        };
+        let old = e.drop_cap().unwrap_or(DROP_CAP);
+        let view = cx.entity();
+        let places = ["In the text", "In the margin"];
+        Dialog::new("Drop Cap")
+            .rows([
+                Row::new(
+                    "Position",
+                    Input::choice("place", places, usize::from(old.in_margin)),
+                ),
+                Row::new(
+                    "Lines high",
+                    Input::number("lines", f64::from(old.lines)).range(1.0, 10.0),
+                ),
+                Row::new(
+                    "Distance from text",
+                    Input::length("gap", f64::from(old.gap) / 20.0).range(0.0, 72.0),
+                ),
+            ])
+            .on_ok(move |form, window, cx| {
+                let number = |id| form.number(id).unwrap_or(0.0);
+                let cap = DropCap {
+                    in_margin: form.chosen("place") == Some(1),
+                    lines: number("lines").round().clamp(1.0, 10.0) as u8,
+                    gap: (number("gap") * 20.0).round() as i32,
+                };
+                view.update(cx, |v, cx| {
+                    v.word_edit(window, cx, |e| {
+                        e.set_drop_cap(Some(cap));
+                    });
+                });
+                Ok(())
+            })
+            .open(window, cx);
+    }
+
+    /// Asks what a cover page says, and puts it before the text.
+    fn cover_page(&mut self, design: u8, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(e) = self.word() else {
+            return;
+        };
+        let Some(cover) = Cover::ALL.get(usize::from(design)).copied() else {
+            return;
+        };
+        let mut old = e.cover_text();
+        if !e.has_cover() {
+            let today = e.moment();
+            let day = today.split('T').next().unwrap_or_default();
+            old.date = format_date(day, "d MMMM yyyy").unwrap_or_default();
+        }
+        let view = cx.entity();
+        Dialog::new("Cover Page")
+            .rows([
+                Row::new("Title", Input::text("title", old.title)),
+                Row::new("Subtitle", Input::text("subtitle", old.subtitle)),
+                Row::new("Author", Input::text("author", old.author)),
+                Row::new("Company", Input::text("company", old.company)),
+                Row::new("Date", Input::text("date", old.date)),
+                Row::note(
+                    "What is left empty is not on the page. All of it can be changed there later.",
+                ),
+            ])
+            .on_ok(move |form, window, cx| {
+                let says = |id| clean_text(form.text(id).trim()).replace('\n', " ");
+                let mut text = CoverText {
+                    title: says("title"),
+                    subtitle: says("subtitle"),
+                    author: says("author"),
+                    company: says("company"),
+                    date: says("date"),
+                };
+                if text.title.is_empty() {
+                    text.title = "Document Title".into();
+                }
+                view.update(cx, |v, cx| {
+                    v.word_edit(window, cx, |e| {
+                        e.set_cover(cover, &text);
+                    });
+                });
+                Ok(())
+            })
+            .open(window, cx);
+    }
+}
+
 #[derive(Clone, Copy, PartialEq)]
 enum Use {
     Insert,
@@ -836,6 +1056,9 @@ fn change(e: &mut Word, command: WordObjectCommand) -> bool {
             ObjectAlign::Middle => Side::Middle,
             ObjectAlign::Bottom => Side::Bottom,
         }),
+        C::Distribute { across } => e.distribute_objects(across),
+        C::Group => e.group_objects(),
+        C::Ungroup => e.ungroup_object(),
         C::Turn(degrees) => e.turn_object(degrees),
         C::Flip { across } => e.flip_object(across),
         C::Reset => e.reset_picture(),
@@ -844,10 +1067,13 @@ fn change(e: &mut Word, command: WordObjectCommand) -> bool {
         C::Fill(paint) => e.fill_object(doc_color(paint)),
         C::Outline(paint) => e.outline_object(doc_color(paint)),
         C::Weight(eighths) => e.outline_width(i64::from(eighths) * 12_700 / 8),
-        // Done before.
-        C::Pictures | C::Replace | C::TextBox | C::Draw(_) | C::Crop | C::Details | C::AltText => {
-            false
+        C::Bend(form) => e.bend_object(form),
+        C::TextLook(i) => {
+            let style = i.and_then(|i| ed_slides::fancy::styles().into_iter().nth(i));
+            e.dress_text(style.map(|s| (s.color, s.look)))
         }
+        // Done before.
+        _ => false,
     }
 }
 

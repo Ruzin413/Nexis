@@ -191,7 +191,11 @@ pub struct Look {
 fn grey(share: f32) -> ChartColor {
     ChartColor {
         base: crate::color::BaseColor::Theme(ThemeSlot::Dark1),
-        mods: vec![ColorMod::LumMod(share), ColorMod::LumOff(1.0 - share)],
+        mods: vec![
+            ColorMod::LumMod(share),
+            // As the file has it: 1 - 0.65 is not quite 0.35.
+            ColorMod::LumOff(((1.0 - share) * 100.0).round() / 100.0),
+        ],
     }
 }
 
@@ -258,11 +262,6 @@ impl Kind {
         self.scatter()
     }
 
-    /// The first series of the volume kinds are columns.
-    fn volume(self) -> bool {
-        matches!(self, Kind::StockVolume | Kind::StockVolumeOpen)
-    }
-
     /// How many of `n` series go to the first plot of a kind with two.
     fn first_plot(self, n: usize) -> usize {
         match self {
@@ -292,8 +291,8 @@ impl Kind {
         };
         let line = |s: Stacking| PlotKind::Line {
             grouping: s.grouping(),
-            // Each series says whether it has them.
-            markers: true,
+            // Each series says whether it has them; in depth there are none.
+            markers: self != K::Line3d,
         };
         let of_pie = |bar| PlotKind::OfPie {
             bar,
@@ -590,6 +589,10 @@ impl Kind {
         let mut plots = Vec::new();
         for (mut p, n) in self.plots(left.len()) {
             p.series = left.by_ref().take(n).collect();
+            // Boxes beside each other never overlap, and the file cannot say so.
+            if let (true, PlotKind::Bar { overlap, .. }) = (p.three_d, &mut p.kind) {
+                *overlap = overlap.max(0.0);
+            }
             let bare = p.clone_empty();
             for s in &mut p.series {
                 self.dress(s, &bare);
@@ -627,7 +630,7 @@ impl Kind {
             },
         };
         Chart {
-            title: (one && named).then(|| Title {
+            title: (!one || named).then(|| Title {
                 style: text((look.text_size * 1.5).round()),
                 ..Title::default()
             }),

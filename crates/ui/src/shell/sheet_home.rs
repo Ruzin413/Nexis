@@ -499,7 +499,9 @@ fn sheet_cells_group() -> Group {
                 .letters("O")
                 .help("Hide, show and fit rows and columns; name, move and color the sheet.")
                 .drop(|shell, _| {
-                    cell_choices(&CELLS[4..], sheet_entries(&shell.sheet_format.tabs))
+                    let mut entries = sheet_entries(&shell.sheet_format.tabs);
+                    entries.extend(shell.protect_entries());
+                    cell_choices(&CELLS[4..], entries)
                 }),
         )
 }

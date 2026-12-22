@@ -115,6 +115,22 @@ impl<S: Shaper + ?Sized> Ink<'_, S> {
         self.shape(&format!("{head}…"), font)
     }
 
+    /// The same, cut after a whole word if one fits.
+    pub fn fit_words(&self, text: &str, font: &Font, width: f32) -> ShapedText {
+        let text = self.clean(text);
+        let whole = self.shape(&text, font);
+        if whole.width <= width {
+            return whole;
+        }
+        let ends = text.match_indices(' ').map(|(i, _)| &text[..i]);
+        let words = ends
+            .take(MAX_LABEL)
+            .map(|head| self.shape(&format!("{head}…"), font))
+            .take_while(|t| t.width <= width)
+            .last();
+        words.unwrap_or_else(|| self.fit(&text, font, width))
+    }
+
     /// Lines of `text` no wider than `width`, and whether all of it fits in
     /// `most` lines without cutting a word.
     pub fn wrap(

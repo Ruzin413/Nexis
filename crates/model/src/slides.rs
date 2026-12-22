@@ -27,17 +27,23 @@ use crate::doc::{
 };
 
 mod anim;
+mod clip;
 mod comments;
+mod fancy;
 mod form;
 mod headers;
 mod look;
 mod sections;
+mod show;
 
 pub use anim::*;
+pub use clip::*;
 pub use comments::*;
+pub use fancy::*;
 pub use form::*;
 pub use headers::*;
 pub use look::*;
+pub use show::*;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct SlideId(pub u64);
@@ -445,6 +451,7 @@ pub struct BodyProps {
     pub rotation: Option<i32>,
     /// Vertical text, such as `vert` or `eaVert`.
     pub vertical: Option<String>,
+    pub warp: Option<Warp>,
 }
 
 impl BodyProps {
@@ -462,6 +469,7 @@ impl BodyProps {
             autofit: pick(&self.autofit, &over.autofit),
             rotation: pick(&self.rotation, &over.rotation),
             vertical: pick(&self.vertical, &over.vertical),
+            warp: pick(&self.warp, &over.warp),
         }
     }
 }
@@ -670,6 +678,8 @@ pub struct Picture {
     /// Key into [`Presentation::media`].
     pub media: String,
     pub crop: Crop,
+    /// A video or a sound, whose first picture this is.
+    pub clip: Option<Arc<Clip>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -1122,7 +1132,13 @@ pub struct Presentation {
     pub media: BTreeMap<String, Media>,
     /// Title slides show no date, footer and number.
     pub no_title_footers: bool,
-    next_id: u64,
+    /// How the slides are shown.
+    pub show: ShowSettings,
+    /// The changes of [`Presentation::size`] since the file was read, which
+    /// its layouts and masters have to follow.
+    pub rescales: Vec<crate::slide_ops::Rescale>,
+    pub(crate) next_id: u64,
+    pub(crate) pages_revision: u64,
 }
 
 /// Equal content; which ids are free next does not count.
@@ -1138,6 +1154,7 @@ impl PartialEq for Presentation {
             && self.default_text == other.default_text
             && self.media == other.media
             && self.no_title_footers == other.no_title_footers
+            && self.show == other.show
     }
 }
 
@@ -1578,6 +1595,7 @@ impl Presentation {
             autofit: Some(Autofit::None),
             rotation: Some(0),
             vertical: Some("horz".into()),
+            warp: None,
         };
         let mut chain: Vec<&Shape> = self.inherited(slide, shape);
         chain.reverse();
@@ -1717,8 +1735,10 @@ impl Presentation {
             }),
             highlight: f.highlight.and_then(Highlight::rgb),
             vertical: f.vertical.unwrap_or(VerticalAlign::Baseline),
+            raise: 0,
             kern: f.kern.unwrap_or(1),
             ligatures: f.ligatures.unwrap_or(true),
+            look: f.look.clone(),
             link: f.link.clone(),
         }
     }

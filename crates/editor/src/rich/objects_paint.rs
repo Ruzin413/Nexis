@@ -4,7 +4,7 @@
 //! place. They are drawn after it: their own text takes the place of what is
 //! in [`Core`]'s fields.
 
-use ed_model::doc::{BlockId, Container, Inline, Place, Pos, Shape, Wrap};
+use ed_model::doc::{BlockId, BoxId, Container, Inline, Place, Pos, Shape, Wrap};
 use ed_render::shape::{turned_bounds, uncropped};
 use ed_render::{Affine, Blend, Color, Item, Layer, Point, Rect, Scale, rect_path};
 use ed_text::Shaper;
@@ -50,6 +50,85 @@ pub(crate) struct Seen {
     pub depth: Depth,
     /// It belongs to the part of the document that is edited.
     pub live: bool,
+}
+
+/// How something is turned clockwise by degrees, and mirrored.
+pub(crate) type Turn = (f32, [bool; 2]);
+
+/// An object with the things in a group, back to front, each with its
+/// unturned frame and how it is turned.
+pub(crate) fn each_drawn<'a>(
+    object: &'a Inline,
+    frame: Rect,
+    (degrees, flip): Turn,
+    f: &mut dyn FnMut(&'a Inline, Rect, Turn),
+) {
+    let group = match object {
+        Inline::Shape(s) if s.group.is_some() => s,
+        _ => return f(object, frame, (degrees, flip)),
+    };
+    for (part, frame, turn) in parts_drawn(group, frame, (degrees, flip)) {
+        if !part.is_hidden() {
+            each_drawn(part, frame, turn, f);
+        }
+    }
+}
+
+/// The parts of a group, back to front, each with its unturned frame and how
+/// it is turned.
+pub(crate) fn parts_drawn(
+    group: &Shape,
+    frame: Rect,
+    (degrees, flip): Turn,
+) -> Vec<(&Inline, Rect, Turn)> {
+    let Some(g) = &group.group else {
+        return Vec::new();
+    };
+    let mut out = Vec::with_capacity(g.parts.len());
+    let most = frame.w.max(frame.h) * 1000.0;
+    let center = Point::new(frame.x + frame.w / 2.0, frame.y + frame.h / 2.0);
+    let turn = Affine::rotation(center, degrees, flip[0], flip[1]);
+    for part in &g.parts {
+        let Some((.., own, mirrored)) = extent(&part.object) else {
+            continue;
+        };
+        let place = g.place(part, frame.w.into(), frame.h.into());
+        let [x, y, w, h] = place.map(|v| (v as f32).clamp(-most, most));
+        let at = turn.apply(Point::new(frame.x + x + w / 2.0, frame.y + y + h / 2.0));
+        let inner = Rect::new(at.x - w / 2.0, at.y - h / 2.0, w, h);
+        // In a mirror things turn the other way.
+        let own = if flip[0] != flip[1] { -own } else { own };
+        let flip = [flip[0] != mirrored[0], flip[1] != mirrored[1]];
+        out.push((&part.object, inner, (own + degrees, flip)));
+    }
+    out
+}
+
+/// The shape with the text of box `id` in an object, as it is drawn.
+pub(crate) fn drawn_box(
+    object: &Inline,
+    frame: Rect,
+    turn: Turn,
+    id: BoxId,
+) -> Option<(&Shape, Rect, Turn)> {
+    let mut found = None;
+    each_drawn(object, frame, turn, &mut |o, frame, turn| {
+        if let Inline::Shape(s) = o
+            && s.text == Some(id)
+        {
+            found = Some((s, frame, turn));
+        }
+    });
+    found
+}
+
+/// How the text in a shape is turned: it is never mirrored, but stands on
+/// its head in one that does, as in Word.
+pub(crate) fn text_turn((degrees, flip): Turn) -> f32 {
+    match flip[1] {
+        true => degrees + 180.0,
+        false => degrees,
+    }
 }
 
 pub(crate) fn rgb(c: u32) -> Color {
@@ -114,6 +193,7 @@ impl<S: Shaper> Core<S> {
     /// Draws the objects collected in `out`.
     pub(crate) fn paint_objects(&mut self, view_top: f64, out: &mut Layers) {
         self.objects.seen.clear();
+        self.objects.seen_boxes.clear();
         let mut objects = std::mem::take(&mut out.objects);
         objects.sort_by_key(|o| o.depth);
         for o in objects {
@@ -122,7 +202,19 @@ impl<S: Shaper> Core<S> {
                 continue;
             };
             let (_, _, degrees, flip) = extent(&object).unwrap_or_default();
-            let mut items = self.draw_object(&object, o.frame, view_top, o.shown);
+            let mut items = Vec::new();
+            let mut boxes = Vec::new();
+            each_drawn(
+                &object,
+                o.frame,
+                (degrees, flip),
+                &mut |part, frame, turn| {
+                    items.append(&mut self.draw_object(part, frame, turn, view_top, o.shown));
+                    if let Inline::Shape(Shape { text: Some(id), .. }) = part {
+                        boxes.push((*id, frame, turn));
+                    }
+                },
+            );
             if o.faded {
                 items = vec![Item::Layer(Layer {
                     clip: None,
@@ -136,14 +228,30 @@ impl<S: Shaper> Core<S> {
                 Depth::Line | Depth::Front => out.over.append(&mut items),
             }
             if !self.printing {
-                self.objects.seen.push(Seen {
+                let seen = Seen {
                     at: o.at,
                     frame: o.frame,
                     degrees,
                     flip,
                     depth: o.depth,
                     live: !o.faded && self.is_live(o.at.block),
+                };
+                let boxes = boxes.into_iter().map(|(id, frame, turn)| {
+                    let degrees = text_turn(turn);
+                    let flip = [false; 2];
+                    let seen = seen.clone();
+                    (
+                        id,
+                        Seen {
+                            frame,
+                            degrees,
+                            flip,
+                            ..seen
+                        },
+                    )
                 });
+                self.objects.seen_boxes.extend(boxes);
+                self.objects.seen.push(seen);
             }
         }
     }
@@ -162,12 +270,10 @@ impl<S: Shaper> Core<S> {
         &mut self,
         object: &Inline,
         frame: Rect,
+        (degrees, flip): Turn,
         view_top: f64,
         shown: (usize, usize),
     ) -> Vec<Item> {
-        let Some((_, _, degrees, flip)) = extent(object) else {
-            return Vec::new();
-        };
         let mut items = Vec::new();
         let mut upright = Vec::new();
         match object {
@@ -192,26 +298,25 @@ impl<S: Shaper> Core<S> {
             }
             Inline::Shape(s) => {
                 draw_shape(&self.doc, s, frame, (degrees, flip), &mut items);
-                upright = self.draw_text(s, frame, view_top, shown);
+                upright = self.draw_text(s, frame, flip, view_top, shown);
             }
             _ => {}
         }
         let center = Point::new(frame.x + frame.w / 2.0, frame.y + frame.h / 2.0);
-        let turned = |items: Vec<Item>, flip: [bool; 2]| match degrees == 0.0 && flip == [false; 2]
-        {
-            true => items,
-            false => vec![Item::Rotated {
-                center,
-                degrees,
-                flip_h: flip[0],
-                flip_v: flip[1],
-                items,
-            }],
-        };
-        let mut out = turned(items, flip);
+        let turned =
+            |items: Vec<Item>, (degrees, flip): Turn| match degrees == 0.0 && flip == [false; 2] {
+                true => items,
+                false => vec![Item::Rotated {
+                    center,
+                    degrees,
+                    flip_h: flip[0],
+                    flip_v: flip[1],
+                    items,
+                }],
+            };
+        let mut out = turned(items, (degrees, flip));
         if !upright.is_empty() {
-            // Text is never mirrored.
-            out.extend(turned(upright, [false; 2]));
+            out.extend(turned(upright, (text_turn((degrees, flip)), [false; 2])));
         }
         out
     }
@@ -258,14 +363,20 @@ impl<S: Shaper> Core<S> {
         &mut self,
         s: &Shape,
         frame: Rect,
+        flip: [bool; 2],
         view_top: f64,
         shown: (usize, usize),
     ) -> Vec<Item> {
         let Some(id) = s.text else {
             return Vec::new();
         };
-        let area = box_area(s, frame);
         let edited = self.story == Container::Box(id);
+        if let Some(warp) = s.warp.as_ref().filter(|_| !edited)
+            && let Some(items) = self.draw_bent(s, warp, frame, flip, shown)
+        {
+            return items;
+        }
+        let area = box_area(s, frame, flip);
         let mut layers = Layers::default();
         let paint = |c: &mut Self, layers: &mut Layers| {
             let tall = c.heights.total() as f32;
@@ -310,15 +421,13 @@ impl<S: Shaper> Core<S> {
     }
 
     /// Where the box being edited is, for finding places in its text: its
-    /// frame in view and how it is turned.
+    /// frame in view and how its text is turned.
     pub(crate) fn edited_box(&self) -> Option<&Seen> {
         let Some(Editing::Box(id)) = self.editing.map(|e| e.place) else {
             return None;
         };
-        self.objects
-            .seen
-            .iter()
-            .find(|s| matches!(self.object(s.at), Some(Inline::Shape(b)) if b.text == Some(id)))
+        let mut boxes = self.objects.seen_boxes.iter();
+        boxes.find(|b| b.0 == id).map(|b| &b.1)
     }
 }
 

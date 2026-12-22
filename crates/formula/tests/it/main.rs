@@ -13,6 +13,7 @@ mod lambda;
 mod names;
 mod parse;
 mod props;
+mod reshape;
 mod rewrite;
 mod shared;
 mod spill;

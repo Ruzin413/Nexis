@@ -213,6 +213,10 @@ impl CellSource for Filled<'_> {
         self.store.sheet_index(name)
     }
 
+    fn sheet_count(&self) -> Option<u32> {
+        self.store.sheet_count()
+    }
+
     fn used_extent(&self, sheet: u32) -> (u32, u32) {
         let (rows, cols) = self.store.used_extent(sheet);
         let spilled = self.spills.extents.get(&sheet);
@@ -806,7 +810,9 @@ impl DependencyGraph {
         for &c in cells.iter().filter(|c| self.nodes.contains_key(c)) {
             dirty.add(c);
         }
-        self.run(store, dirty, Run::new(options))
+        let mut run = Run::new(options);
+        run.only = Some(cells.iter().copied().collect());
+        self.run(store, dirty, run)
     }
 
     /// Recomputes every formula.
@@ -843,7 +849,9 @@ impl DependencyGraph {
             self.round(store, &dirty, &mut run);
             let again = std::mem::take(&mut run.again);
             let stuck = |c: &CellAddr| run.circles.get(c).is_some_and(|n| *n >= MAX_CIRCLES);
-            let again: Vec<CellAddr> = again.into_iter().filter(|c| !stuck(c)).collect();
+            let may = |c: &CellAddr| run.only.as_ref().is_none_or(|only| only.contains(c));
+            let again = again.into_iter().filter(|c| !stuck(c) && may(c));
+            let again: Vec<CellAddr> = again.collect();
             if again.is_empty() {
                 break;
             }
@@ -853,12 +861,19 @@ impl DependencyGraph {
                 }
                 break;
             }
-            let mut spread = Spread::new(self);
-            for c in again {
-                spread.add(c);
+            if run.only.is_some() {
+                dirty = Dirty::default();
+                for c in again {
+                    dirty.add(c);
+                }
+            } else {
+                let mut spread = Spread::new(self);
+                for c in again {
+                    spread.add(c);
+                }
+                spread.finish();
+                dirty = spread.dirty;
             }
-            spread.finish();
-            dirty = spread.dirty;
             for (c, n) in &run.circles {
                 if *n >= MAX_CIRCLES {
                     dirty.leave_out(*c);
@@ -1152,6 +1167,8 @@ struct Run {
     report: RecalcReport,
     /// Arrays whose area has to be looked at again for something in the way.
     disturbed: HashSet<CellAddr>,
+    /// The only formulas that may be calculated, if not all.
+    only: Option<HashSet<CellAddr>>,
     /// Formulas calculated in this recalculation, for which what they found
     /// and filled is up to date.
     fresh: HashSet<CellAddr>,
@@ -1174,6 +1191,7 @@ impl Run {
             options: *options,
             report: RecalcReport::default(),
             disturbed: HashSet::new(),
+            only: None,
             fresh: HashSet::new(),
             repeats: false,
             early: Vec::new(),

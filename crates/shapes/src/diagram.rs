@@ -1006,10 +1006,17 @@ impl Drawing<'_> {
             if form == "trapezoid" {
                 s.adjusts = vec![("adj".into(), slant.round() as i64)];
             }
-            // Text stays upright, so the shape is mirrored, not turned.
-            s.flip_v = down;
-            s.entries = vec![b.entry];
-            s.entries.extend(b.below());
+            if !down {
+                s.entries = vec![b.entry];
+                s.entries.extend(b.below());
+                continue;
+            }
+            // Text would stand on its head with the shape, so it has a box of
+            // its own.
+            s.flip_v = true;
+            let wide = (small + large) / 2.0;
+            let area = Rect::new(f.x + (f.w - wide) / 2.0, y, wide, h - gap);
+            self.whole("rect", area, b, i).paint = Paint::Over;
         }
     }
 }

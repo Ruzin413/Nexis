@@ -14,11 +14,11 @@ use ed_opc::{Package, Relationship, resolve_target};
 use crate::headers::{Refs, references};
 use crate::props::{self, Edit, W};
 use crate::read::{
-    BORDER_SIDES, OrigBlock, PAGE_NUMBERS, Wrapper, border_line_name, border_pages_name,
-    field_format_run, id_of, read_grid, read_page, read_tcpr, section_start_name,
+    BORDER_SIDES, OrigBlock, PAGE_NUMBERS, Wrapper, border_pages_name, field_format_run, id_of,
+    read_grid, read_page, read_tcpr, section_start_name,
 };
 use crate::xml;
-use crate::{DocxFile, Error, REL_BASE, REL_NS, Source};
+use crate::{DocxFile, Error, REL_BASE, REL_NS, Source, note_numbers};
 
 const TCPR_ORDER: &[&str] = &[
     "cnfStyle",
@@ -150,13 +150,21 @@ impl<'a> Writer<'a> {
 
     /// Whether a block and everything in it is as read.
     fn unchanged(&self, id: BlockId) -> bool {
-        !self.refs.contains_key(&Section::EndedBy(id)) && unchanged(self.source, self.doc, id)
+        let renumbered = self.renumbered() && self.doc.section_break(id).is_some();
+        !self.refs.contains_key(&Section::EndedBy(id))
+            && !renumbered
+            && unchanged(self.source, self.doc, id)
     }
 
     pub fn unchanged_part(&self) -> bool {
         self.refs.is_empty()
             && (self.story != Container::Body || !self.page_changed())
             && unchanged_story(self.source, self.doc, self.story)
+    }
+
+    /// Whether notes are numbered in another way: every section says it.
+    fn renumbered(&self) -> bool {
+        self.doc.note_numbers != self.file.note_numbers
     }
 
     /// Whether the last section's properties differ; the switch for even
@@ -167,7 +175,7 @@ impl<'a> Writer<'a> {
             background: self.doc.page.background,
             ..self.file.page
         };
-        self.doc.page != was
+        self.doc.page != was || self.renumbered()
     }
 
     /// The new text of the part.
@@ -283,7 +291,7 @@ impl<'a> Writer<'a> {
         page: &PageSetup,
     ) -> Result<String, Error> {
         let w = &self.w;
-        let sect = self.sect_pr(base, page)?;
+        let sect = self.with_note_numbers(base, self.sect_pr(base, page)?)?;
         let Some(changes) = self.refs.get(&section) else {
             return Ok(sect);
         };
@@ -335,6 +343,23 @@ impl<'a> Writer<'a> {
         edits.push((root.tag_end..root.tag_end, new));
         edits.sort_by_key(|(r, _)| (r.start, r.end));
         Ok(xml::splice(&sect, edits))
+    }
+
+    fn with_note_numbers(&self, base: Option<&str>, sect: String) -> Result<String, Error> {
+        let (w, part) = (&self.w, "sectPr");
+        let usual = NoteSetup::default();
+        let was = match base {
+            Some(_) => &self.file.note_numbers,
+            None => &usual,
+        };
+        let now = &self.doc.note_numbers;
+        if now == was {
+            return Ok(sect);
+        }
+        let root = xml::root(&sect, part)?;
+        let kids = xml::children(&sect, &root, part)?;
+        let edits = note_numbers::edits(&sect, &kids, (now, was), &[], w, part)?;
+        props::patch(Some(&sect), &w.q("sectPr"), w, SECT_ORDER, edits, part)
     }
 
     fn sect_pr(&self, base: Option<&str>, p: &PageSetup) -> Result<String, Error> {
@@ -621,13 +646,13 @@ impl<'a> Writer<'a> {
             }
         }
         if let Some(c) = &p.format.change {
-            let old = props::write_ppr(&c.old, &w, &[])?;
+            let old = props::write_ppr(&c.old, &w, self.doc, &[])?;
             extra.push((
                 "pPrChange".into(),
                 self.change("pPrChange", &c.revision, &old, "pPr")?,
             ));
         }
-        out.push_str(&props::write_ppr(&p.format, &w, &extra)?);
+        out.push_str(&props::write_ppr(&p.format, &w, self.doc, &extra)?);
         self.runs(&p.text, out)?;
         out.push_str(&format!("</{}>", w.q("p")));
         Ok(())
@@ -1444,8 +1469,9 @@ pub(crate) fn unchanged(source: &Source, doc: &Doc, id: BlockId) -> bool {
             (a == b || same_but_info(a, b))
                 && same_break(source, o, doc, id)
                 && a.text.objects.iter().all(|o| match o {
-                    Inline::Shape(Shape { text: Some(b), .. }) => {
-                        unchanged_story(source, doc, Container::Box(*b))
+                    Inline::Shape(s) => {
+                        let mut boxes = s.boxes().into_iter();
+                        boxes.all(|b| unchanged_story(source, doc, Container::Box(b)))
                     }
                     _ => true,
                 })
@@ -1563,22 +1589,7 @@ fn borders(base: Option<&str>, now: &PageBorders, was: &PageBorders, w: &W) -> R
             continue;
         }
         let edit = now.map_or(Edit::Remove, |b| {
-            let color = b.color.map_or("auto".to_string(), |c| format!("{c:06X}"));
-            let shadow = match b.shadow {
-                true => format!(" {}=\"1\"", w.q("shadow")),
-                false => String::new(),
-            };
-            Edit::Element(format!(
-                "<{} {}=\"{}\" {}=\"{}\" {}=\"{}\" {}=\"{color}\"{shadow}/>",
-                w.q(side),
-                w.q("val"),
-                border_line_name(b.line),
-                w.q("sz"),
-                b.width,
-                w.q("space"),
-                b.space,
-                w.q("color"),
-            ))
+            Edit::Element(props::border_tag(side, &b, w))
         });
         edits.push((side, edit));
     }

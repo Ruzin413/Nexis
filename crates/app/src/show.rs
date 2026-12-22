@@ -3,14 +3,18 @@
 //! over. [`play`] knows what shows at a moment, [`window`] draws it, for the
 //! audience and in the presenter view.
 
-use ed_model::slides::Presentation;
+use ed_model::slides::{Presentation, ShowKind, ShowRange, SlideId};
 use ed_render::Point;
-use gpui::{KeyBinding, actions};
+use gpui::{App, KeyBinding, actions};
 
+pub mod change;
+mod ink;
+pub mod moved;
 mod play;
+mod rehearse;
 mod window;
 
-pub use window::open;
+pub use window::{elapsed, open, read};
 
 pub const CONTEXT: &str = "SlideShow";
 
@@ -24,7 +28,16 @@ actions!(
         ShowExit,
         ShowPresenter,
         ShowBlack,
-        ShowWhite
+        ShowWhite,
+        ShowSlides,
+        ShowStop,
+        ShowMenu,
+        UseArrow,
+        UseLaser,
+        UsePen,
+        UseHighlighter,
+        UseEraser,
+        EraseInk
     ]
 );
 
@@ -41,6 +54,19 @@ pub fn key_bindings() -> Vec<KeyBinding> {
     v.push(KeyBinding::new("end", ShowLast, c));
     v.push(KeyBinding::new("escape", ShowExit, c));
     v.push(KeyBinding::new("v", ShowPresenter, c));
+    for k in ["g", "-"] {
+        v.push(KeyBinding::new(k, ShowSlides, c));
+    }
+    for k in ["s", "+"] {
+        v.push(KeyBinding::new(k, ShowStop, c));
+    }
+    v.push(KeyBinding::new("shift-f10", ShowMenu, c));
+    v.push(KeyBinding::new("ctrl-a", UseArrow, c));
+    v.push(KeyBinding::new("ctrl-l", UseLaser, c));
+    v.push(KeyBinding::new("ctrl-p", UsePen, c));
+    v.push(KeyBinding::new("ctrl-i", UseHighlighter, c));
+    v.push(KeyBinding::new("ctrl-e", UseEraser, c));
+    v.push(KeyBinding::new("e", EraseInk, c));
     for k in ["b", "."] {
         v.push(KeyBinding::new(k, ShowBlack, c));
     }
@@ -50,14 +76,19 @@ pub fn key_bindings() -> Vec<KeyBinding> {
     v
 }
 
-/// The slides a show steps through: those not hidden, by index.
-pub fn shown(pres: &Presentation) -> Vec<usize> {
-    pres.slide_ids()
-        .iter()
-        .enumerate()
-        .filter(|(_, id)| pres.slide(**id).is_some_and(|s| !s.hidden))
-        .map(|(i, _)| i)
-        .collect()
+/// Gets the milliseconds each slide was shown.
+pub type Rehearsed = Box<dyn FnOnce(Vec<(SlideId, u32)>, &mut App)>;
+
+/// How a show begins.
+pub struct Start {
+    /// The slide to start at; the first one shown without.
+    pub from: Option<usize>,
+    pub range: ShowRange,
+    pub kind: ShowKind,
+    /// The presenter view opens on this screen when there is a second one.
+    pub presenter: bool,
+    /// The show is practiced, and this hears how long it took.
+    pub rehearsed: Option<Rehearsed>,
 }
 
 /// Where a show asked to start at slide `from` begins in `order`: that
@@ -90,14 +121,32 @@ pub enum Step {
 pub struct Nav {
     order: Vec<usize>,
     at: usize,
+    /// Begins again after the last slide.
+    again: bool,
 }
 
 impl Nav {
     /// A show of `pres` starting at slide `from` (or the next slide shown).
+    #[cfg(test)]
     pub fn new(pres: &Presentation, from: usize) -> Nav {
-        let order = shown(pres);
-        let at = start_at(&order, from);
-        Nav { order, at }
+        Nav::of(pres, ShowRange::All, Some(from), false)
+    }
+
+    /// The slides of `range`, from the slide `from`. Everything is shown
+    /// when that slide is not one of them.
+    pub fn of(pres: &Presentation, range: ShowRange, from: Option<usize>, again: bool) -> Nav {
+        let mut order = pres.show_order(range);
+        let at = match from {
+            None => 0,
+            Some(from) => match order.iter().position(|i| *i == from) {
+                Some(at) => at,
+                None => {
+                    order = pres.show_order(ShowRange::All);
+                    start_at(&order, from)
+                }
+            },
+        };
+        Nav { order, at, again }
     }
 
     /// The slide index shown now, or `None` on the end screen.
@@ -131,7 +180,8 @@ impl Nav {
 
     /// The slide after the one shown, if there is one.
     pub fn peek(&self) -> Option<usize> {
-        self.order.get(self.at + 1).copied()
+        let next = self.order.get(self.at + 1);
+        next.or(self.order.first().filter(|_| self.again)).copied()
     }
 
     /// To the slide at this index, also a hidden one: it then comes after
@@ -151,6 +201,9 @@ impl Nav {
     pub fn next(&mut self) -> Step {
         if self.at < self.order.len() {
             self.at += 1;
+            if self.again && self.at == self.order.len() {
+                self.at = 0;
+            }
             return self.here();
         }
         Step::Close
@@ -200,7 +253,7 @@ mod tests {
     #[test]
     fn hidden_slides_are_skipped_and_the_start_moves_on() {
         let pres = deck(4, true);
-        let order = shown(&pres);
+        let order = pres.show_order(ShowRange::All);
         assert_eq!(order, vec![0, 2, 3]);
         // Shift+F5 on the hidden slide starts at the next one shown.
         assert_eq!(start_at(&order, 1), 1);
@@ -246,6 +299,19 @@ mod tests {
     }
 
     #[test]
+    fn a_show_that_loops_begins_again() {
+        let pres = deck(4, true);
+        let mut nav = Nav::of(&pres, ShowRange::Slides(1, 3), None, true);
+        assert_eq!((nav.current(), nav.peek()), (Some(0), Some(2)));
+        assert_eq!(nav.next(), Step::Slide(2));
+        assert_eq!(nav.peek(), Some(0));
+        assert_eq!(nav.next(), Step::Slide(0));
+        // From a slide outside of the range: everything is shown.
+        let nav = Nav::of(&pres, ShowRange::Slides(1, 2), Some(3), false);
+        assert_eq!((nav.current(), nav.len()), (Some(3), 3));
+    }
+
+    #[test]
     fn home_and_end_jump_to_the_first_and_last_slide_shown() {
         let pres = deck(4, true);
         let mut nav = Nav::new(&pres, 0);
@@ -283,7 +349,8 @@ mod tests {
             Nav::new(&pres, 3),
             Nav {
                 order: vec![],
-                at: 0
+                at: 0,
+                again: false
             }
         );
     }
@@ -319,6 +386,14 @@ mod tests {
         bound("slide_show::ShowLast", &["end"]);
         bound("slide_show::ShowExit", &["escape"]);
         bound("slide_show::ShowPresenter", &["v"]);
+        bound("slide_show::ShowSlides", &["g", "-"]);
+        bound("slide_show::ShowStop", &["s", "+"]);
+        bound("slide_show::UseArrow", &["ctrl-a"]);
+        bound("slide_show::UseLaser", &["ctrl-l"]);
+        bound("slide_show::UsePen", &["ctrl-p"]);
+        bound("slide_show::UseHighlighter", &["ctrl-i"]);
+        bound("slide_show::UseEraser", &["ctrl-e"]);
+        bound("slide_show::EraseInk", &["e"]);
     }
 
     #[test]

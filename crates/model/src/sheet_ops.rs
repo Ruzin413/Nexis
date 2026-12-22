@@ -10,15 +10,17 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use crate::history::Document;
 use crate::sheet::{
-    Anchor, Cell, CellRange, CellRef, Corner, DefinedName, DrawingKind, PartKind, Pivot, Sheet,
-    SheetPart, Style, StyleId, Table, Workbook, usable_merges,
+    Anchor, BookProtection, Cell, CellLink, CellRange, CellRef, Corner, DefinedName, DrawingKind,
+    PartKind, Pivot, Sheet, SheetPart, Style, StyleId, Table, Workbook, sparks_fit, usable_merges,
 };
 use crate::suggest::Inspect;
 
+mod outline;
 mod pivots;
 mod sheets;
 mod tables;
 
+pub use outline::{OutlineChange, change_outline};
 pub use pivots::{
     PivotArea, PivotItem, PivotRecords, PivotSpot, PivotUpdate, ShowFn, new_pivot, refresh_all,
     refresh_pivot, remove_pivot, update_pivot,
@@ -230,6 +232,8 @@ pub enum SheetOp {
     },
     /// Replaces all defined names.
     SetNames(Vec<DefinedName>),
+    /// Locks the order and names of the sheets, or not.
+    SetBookProtection(Box<BookProtection>),
     /// Applies all of these in order, or none if one fails.
     Batch(Vec<SheetOp>),
 }
@@ -358,6 +362,9 @@ pub enum SheetError {
     DuplicateTable(String),
     #[error("this would change a part of the pivot table {0}")]
     PivotCut(String),
+    /// Refused by the protection of the sheet or workbook, with the reason.
+    #[error("{0}")]
+    Protected(&'static str),
     #[error("cell {at:?} on sheet {sheet} has no formula to set")]
     NoFormula { sheet: usize, at: CellRef },
 }
@@ -622,6 +629,27 @@ fn rewrite_parts(sheet: &mut Sheet, f: &mut dyn FnMut(&str) -> Option<String>) -
             old.push(sheet.set_part(SheetPart::Drawings(list)));
         }
     }
+    if !sheet.sparks.is_empty() {
+        let mut list = sheet.sparks.clone();
+        if change(list.iter_mut().flat_map(|g| g.formulas_mut()).collect()) {
+            old.push(sheet.set_part(SheetPart::Sparks(list)));
+        }
+    }
+    if sheet.links.iter().any(|l| l.place().is_some()) {
+        let mut list = sheet.links.clone();
+        let mut any = false;
+        for link in &mut list {
+            if let Some(place) = link.place()
+                && let Some(new) = f(place).filter(|new| new != place)
+            {
+                link.target = format!("#{new}");
+                any = true;
+            }
+        }
+        if any {
+            old.push(sheet.set_part(SheetPart::Links(list)));
+        }
+    }
     old
 }
 
@@ -670,6 +698,28 @@ fn shift_parts(sheet: &mut Sheet, axis: Axis, at: u32, count: u32, insert: bool)
     };
     sheet.rules.retain_mut(|r| keep(&mut r.ranges));
     sheet.validations.retain_mut(|v| keep(&mut v.ranges));
+    sheet.links.retain_mut(|l| match range(&l.range) {
+        Some(r) => {
+            l.range = r;
+            true
+        }
+        None => false,
+    });
+    sheet
+        .protection
+        .edit_ranges
+        .retain_mut(|r| keep(&mut r.ranges));
+    sheet.sparks.retain_mut(|g| {
+        g.sparks.retain_mut(|s| {
+            let v = axis.of(s.at);
+            let to = moved(v, v, at, count, axis, insert);
+            if let Some((v, _)) = to {
+                s.at = axis.with(s.at, v);
+            }
+            to.is_some()
+        });
+        !g.sparks.is_empty()
+    });
     if !sheet.comments.is_empty() {
         sheet.comments = std::mem::take(&mut sheet.comments)
             .into_iter()
@@ -710,6 +760,7 @@ fn shift_parts(sheet: &mut Sheet, axis: Axis, at: u32, count: u32, insert: bool)
         }
         Axis::Cols => shift!(sheet.hidden_cols),
     }
+    sheet.outline.shift(axis, at, count, insert);
     sheet.page.shift_breaks(axis, at, count, insert);
     let merges = sheet.merges.iter().filter_map(range).collect();
     sheet.merges = usable_merges(merges);
@@ -775,6 +826,10 @@ fn check_part(part: &SheetPart) -> Result<(), SheetError> {
         SheetPart::Tables(list) => tables::tables_fit(list),
         SheetPart::Pivots(list) => list.iter().all(Pivot::is_valid),
         SheetPart::PageSetup(p) => p.is_valid(),
+        SheetPart::Outline(o) => o.rows.is_valid(MAX_ROWS) && o.cols.is_valid(MAX_COLS),
+        SheetPart::Links(list) => list.iter().all(CellLink::is_valid),
+        SheetPart::Sparks(list) => sparks_fit(list),
+        SheetPart::Protection(p) => p.is_valid(),
         SheetPart::Screen(_) | SheetPart::Tab(_) => true,
     };
     if ok {
@@ -1375,6 +1430,19 @@ impl Workbook {
             .collect();
         cells.append(&mut middle);
         cells.append(&mut below);
+        let place = |r: CellRange| {
+            let within = r.top == r.bottom
+                && range.contains(CellRef {
+                    row: r.top,
+                    col: r.left,
+                });
+            within.then(|| range.top + to[(r.top - range.top) as usize])
+        };
+        for link in &mut self.sheets[sheet].links {
+            if let Some(row) = place(link.range) {
+                (link.range.top, link.range.bottom) = (row, row);
+            }
+        }
         let comments = &mut self.sheets[sheet].comments;
         if comments.keys().any(|p| range.contains(*p)) {
             *comments = std::mem::take(comments)
@@ -1616,6 +1684,10 @@ impl Document for Workbook {
                 let old = std::mem::replace(&mut self.names, names.clone());
                 Ok(SheetOp::SetNames(old))
             }
+            SheetOp::SetBookProtection(new) => {
+                let old = std::mem::replace(&mut self.protection, (**new).clone());
+                Ok(SheetOp::SetBookProtection(Box::new(old)))
+            }
             SheetOp::Batch(ops) => self.batch(ops),
         }
     }
@@ -1661,6 +1733,8 @@ pub enum SheetTarget {
     },
     /// The defined names.
     Names,
+    /// The protection of the workbook.
+    Protection,
 }
 
 /// The content of a [`SheetTarget`]; `None` where there is nothing.
@@ -1681,6 +1755,7 @@ pub enum SheetValue {
     /// The cells of a range.
     Cells(Vec<(CellRef, Cell)>),
     Names(Vec<DefinedName>),
+    Protection(Box<BookProtection>),
 }
 
 impl Inspect for Workbook {
@@ -1749,6 +1824,7 @@ impl Inspect for Workbook {
             SheetOp::MoveSheet { from, to } if from == to => vec![T::SheetName(from)],
             SheetOp::MoveSheet { from, to } => vec![T::SheetName(from), T::SheetName(to)],
             SheetOp::SetNames(_) => vec![T::Names],
+            SheetOp::SetBookProtection(_) => vec![T::Protection],
             SheetOp::Batch(ref ops) => {
                 let mut all: Vec<T> = Vec::new();
                 for t in ops.iter().flat_map(|op| self.targets(op)) {
@@ -1819,6 +1895,7 @@ impl Inspect for Workbook {
             }),
             SheetTarget::Style(i) => SheetValue::Style(self.styles.get(i as usize).cloned()),
             SheetTarget::Names => SheetValue::Names(self.names.clone()),
+            SheetTarget::Protection => SheetValue::Protection(Box::new(self.protection.clone())),
         }
     }
 

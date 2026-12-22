@@ -13,6 +13,7 @@ mod lists;
 mod refs;
 mod review;
 mod sections;
+mod sources;
 mod styles;
 mod tables;
 

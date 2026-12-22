@@ -6,7 +6,7 @@ use ed_render::{Color, Item, Point, Rect};
 use ed_text::Shaper;
 use gpui::{Context, MouseDownEvent, MouseMoveEvent, Window};
 
-use super::{ACCENT, CANVAS, DRAG_START, EDGE, Layers, NUMBER, SlidesView};
+use super::{ACCENT, DRAG_START, Layers, SlidesView, canvas_color, edge_color, number_color};
 
 const CELL: f32 = 224.0;
 const GAP_X: f32 = 28.0;
@@ -286,7 +286,7 @@ impl SlidesView {
         let selected = s.selected.clone();
         let mut layers = Layers::of(vec![Item::Rect {
             rect: Rect::new(0.0, 0.0, w, h),
-            color: CANVAS,
+            color: canvas_color(),
         }]);
         let ids = self.editor.presentation().slide_ids().to_vec();
         let first = ((scroll - PAD) / cells.stride_y()).max(0.0) as usize * cells.columns;
@@ -299,7 +299,7 @@ impl SlidesView {
             let edge = if on { 3.0 } else { 1.0 };
             layers.open().push(Item::Rect {
                 rect: Rect::new(r.x - edge, r.y - edge, r.w + 2.0 * edge, r.h + 2.0 * edge),
-                color: if on { ACCENT } else { EDGE },
+                color: if on { ACCENT } else { edge_color() },
             });
             let at = Point::new(r.x, r.y);
             layers.clipped(r, self.editor.slide_list(i, CELL / sw, at, false));
@@ -318,7 +318,7 @@ impl SlidesView {
             layers.open().push(Item::Glyphs {
                 origin: Point::new(r.x + 2.0, r.y + r.h + 17.0),
                 size: 12.0,
-                color: if on { ACCENT } else { NUMBER },
+                color: if on { ACCENT } else { number_color() },
                 glyphs: shaped.glyphs,
             });
         }

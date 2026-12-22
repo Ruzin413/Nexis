@@ -3,24 +3,27 @@
 //! does must be one undo step or none, come back the same with undo and
 //! redo, and be the same in the file.
 //!
-//! What is wrong is listed by the name of the button. To look at one, set
+//! What every button did is written to `nexis-walk-word.txt` and so on in the
+//! folder for temporary files. To look at one, set
 //! `NEXIS_WALK=Insert`: only steps with that in their names are done.
 
-use std::collections::HashMap;
-use std::fmt::{Debug, Write};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::fmt::Write;
+use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use ed_model::doc::Doc as WordDoc;
 use ed_model::sheet::{CellRef, Workbook};
 use ed_model::slides::Presentation;
+use ed_ui::actions::SlideViewCommand;
 use ed_ui::shell::ribbon::Step;
 use ed_ui::{ShellEvent, SlideCommand};
-use gpui::{AnyWindowHandle, AsyncApp, Keystroke};
+use gpui::{AnyWindowHandle, AsyncApp, FocusHandle, Keystroke, Window};
 
 use super::*;
 use crate::files::sheet_file::{SheetFile, read_xlsx};
-use crate::files::slides_file::{blank as blank_slides, read_pptx};
+use crate::files::slides_file::{SlidesFile, blank as blank_slides, read_pptx};
 use crate::files::word_file::{WordFile, read_docx};
 
 const HINDI: &str = "नेपाली पाठ क्षेत्र र स्त्री";
@@ -33,6 +36,9 @@ const ASK_FOR_FILES: [&str; 4] = [
     "sheet-background",
 ];
 
+/// Pressed only with `NEXIS_WALK_CLIPBOARD=1` set.
+const CLIPBOARD: [&str; 3] = ["paste", "cut", "copy"];
+
 /// No step takes longer, so a window of the system must have opened.
 const STUCK: Duration = Duration::from_secs(20);
 
@@ -40,7 +46,8 @@ const STUCK: Duration = Duration::from_secs(20);
 enum Sample {
     Word(Box<WordDoc>),
     Sheet(Box<Workbook>),
-    Slides(Box<Presentation>),
+    /// With the file it is from, which has the layouts it names.
+    Slides(Box<Presentation>, Rc<SlidesFile>),
 }
 
 impl PartialEq for Sample {
@@ -48,7 +55,7 @@ impl PartialEq for Sample {
         match (self, other) {
             (Sample::Word(a), Sample::Word(b)) => a == b,
             (Sample::Sheet(a), Sample::Sheet(b)) => a == b,
-            (Sample::Slides(a), Sample::Slides(b)) => a == b,
+            (Sample::Slides(a, _), Sample::Slides(b, _)) => a == b,
             _ => false,
         }
     }
@@ -59,7 +66,7 @@ impl Sample {
         match self {
             Sample::Word(_) => Kind::Word,
             Sample::Sheet(_) => Kind::Excel,
-            Sample::Slides(_) => Kind::Presentation,
+            Sample::Slides(..) => Kind::Presentation,
         }
     }
 
@@ -76,32 +83,53 @@ impl Sample {
                 book = read_xlsx(&bytes)?.0;
                 Sample::Sheet(Box::new(book.workbook().clone()))
             }
-            Sample::Slides(pres) => {
-                let bytes = blank_slides().1.snapshot(pres).encode()?;
-                Sample::Slides(Box::new(read_pptx(&bytes)?.0))
+            Sample::Slides(pres, file) => {
+                let bytes = file.snapshot(pres).encode()?;
+                let (pres, file) = read_pptx(&bytes)?;
+                Sample::Slides(Box::new(pres), Rc::new(file))
             }
         })
+    }
+
+    /// Whether this is `before` again. Undo may leave a style in a Word file
+    /// that was added to its list, as Word does.
+    fn is_back_at(&self, before: &Sample) -> bool {
+        match (self, before) {
+            (Sample::Word(now), Sample::Word(before)) if now != before => {
+                let mut now = now.clone();
+                let mut kept = before.styles.iter();
+                if kept.all(|(id, style)| now.styles.get(id) == Some(style)) {
+                    now.styles = before.styles.clone();
+                }
+                now == *before
+            }
+            _ => self == before,
+        }
     }
 
     /// The content in its order, without the numbers that are only names
     /// inside the app and are given anew when a file is read.
     fn told(&self) -> Vec<String> {
         let mut names = HashMap::new();
-        let mut tell = |x: &dyn Debug| renumbered(&format!("{x:?}"), &mut names);
+        let mut tell = |text: String| renumbered(&content(&text), &mut names);
         match self {
             Sample::Word(doc) => doc
                 .blocks_in_order()
                 .into_iter()
                 .map(|id| match doc.paragraph(id) {
-                    Some(p) => tell(p),
-                    None => tell(&doc.block(id)),
+                    Some(p) => tell(format!("{p:?}")),
+                    None => tell(format!("{:?}", doc.block(id))),
                 })
                 .collect(),
-            Sample::Sheet(wb) => wb.sheets.iter().map(|s| tell(s)).collect(),
-            Sample::Slides(pres) => pres
+            Sample::Sheet(wb) => wb
+                .sheets
+                .iter()
+                .map(|s| tell(with_styles(&format!("{s:?}"), wb)))
+                .collect(),
+            Sample::Slides(pres, _) => pres
                 .slide_ids()
                 .iter()
-                .map(|id| tell(&pres.slide(*id)))
+                .map(|id| tell(format!("{:?}", pres.slide(*id))))
                 .collect(),
         }
     }
@@ -128,15 +156,119 @@ fn renumbered(text: &str, names: &mut HashMap<String, usize>) -> String {
     out
 }
 
-/// Where two descriptions differ first, with a little around it.
-fn first_difference(a: &[String], b: &[String]) -> Option<String> {
+/// Without what only tells where something was stored: its XML, which is
+/// written anew in other words (the names in `raw` stay), and the names of the
+/// parts of the file. So what the app knows only as XML is not compared.
+fn content(text: &str) -> String {
+    const STORED: [&str; 5] = ["raw: ", "origin: ", "source: ", "media: ", "Other("];
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some((i, key)) = STORED
+        .iter()
+        .filter_map(|key| Some((rest.find(key)?, *key)))
+        .min_by_key(|(i, _)| *i)
+    {
+        let (before, value) = rest.split_at(i + key.len());
+        out.push_str(before);
+        let (some, inner) = match value.strip_prefix("Some(") {
+            Some(inner) => (true, inner),
+            None => (false, value),
+        };
+        let length = match inner.strip_prefix('"') {
+            Some(quoted) => quoted_length(quoted).map(|n| n + 2),
+            None if value.starts_with("None") => Some(4),
+            None => Some(inner.bytes().take_while(u8::is_ascii_digit).count()),
+        };
+        rest = value;
+        if let Some(length) = length.filter(|n| *n > 0) {
+            if key == "raw: " {
+                for name in inner[..length].split("name=\\\"").skip(1) {
+                    out.push_str(name.split('\\').next().unwrap_or_default());
+                }
+            }
+            out.push('_');
+            let after = &inner[length..];
+            rest = if some {
+                after.strip_prefix(')').unwrap_or(after)
+            } else {
+                after
+            };
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+/// Up to the quote that ends a string written by `Debug`.
+fn quoted_length(text: &str) -> Option<usize> {
+    let mut escaped = false;
+    text.find(|c| {
+        let ends = c == '"' && !escaped;
+        escaped = c == '\\' && !escaped;
+        ends
+    })
+}
+
+/// The styles themselves in place of their numbers.
+fn with_styles(text: &str, wb: &Workbook) -> String {
+    const STYLE: &str = "StyleId(";
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(i) = rest.find(STYLE) {
+        out.push_str(&rest[..i]);
+        rest = &rest[i + STYLE.len()..];
+        let end = rest.find(')').unwrap_or(rest.len());
+        let style = rest[..end]
+            .parse()
+            .ok()
+            .and_then(|n: usize| wb.styles.get(n));
+        let _ = write!(out, "{style:?}");
+        rest = rest.get(end + 1..).unwrap_or_default();
+    }
+    out.push_str(rest);
+    out
+}
+
+#[test]
+fn only_the_content_is_compared() {
+    let same = |a: &str, b: &str| assert_eq!(content(a), content(b));
+    same(
+        r#"{ origin: None, x: 1 }"#,
+        r#"{ origin: Some("<a b=\"1\"/>)"), x: 1 }"#,
+    );
+    same(r#"{ source: Some(0) }"#, r#"{ source: None }"#);
+    same(
+        r#"fill: Some(Other("")), y: 2"#,
+        r#"fill: Some(Other("<a/>")), y: 2"#,
+    );
+    same(
+        r#"raw: "id=\"1\" name=\"A\"" }"#,
+        r#"raw: "<w:x w:name=\"A\"/>" }"#,
+    );
+    assert_ne!(
+        content(r#"raw: "name=\"A\"""#),
+        content(r#"raw: "name=\"B\"""#)
+    );
+    assert_ne!(content("origin: None, x: 1"), content("origin: None, x: 2"));
+    assert_eq!(content("source: Cells { a: 1 }"), "source: Cells { a: 1 }");
+}
+
+/// The field in which two descriptions differ first, and both there.
+fn first_difference(a: &[String], b: &[String]) -> Option<(String, String)> {
     if a.len() != b.len() {
-        return Some(format!("{} parts, not {}", b.len(), a.len()));
+        let numbers = format!("{} parts, not {}", b.len(), a.len());
+        return Some(("the number of parts".into(), numbers));
     }
     let (a, b) = a.iter().zip(b).find(|(a, b)| a != b)?;
     let same = a.chars().zip(b.chars()).take_while(|(a, b)| a == b).count();
     let near = |s: &str| -> String { s.chars().skip(same.saturating_sub(50)).take(130).collect() };
-    Some(format!("was …{}…, is …{}…", near(a), near(b)))
+    let before: String = a.chars().take(same).collect();
+    let field = before.rsplit_once(": ").map_or("", |(before, _)| before);
+    let field = field
+        .rsplit(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+        .next();
+    let field = field.unwrap_or_default().to_owned();
+    Some((field, format!("was …{}…, is …{}…", near(a), near(b))))
 }
 
 /// What is selected when a button is pressed.
@@ -175,9 +307,12 @@ impl Parts {
                         right,
                     };
                     view.select(cells, cx);
+                    if chosen == Chosen::Object {
+                        view.insert_chart(ed_grid::ChartKind::Column, cx);
+                    }
                 });
             }
-            Sample::Slides(pres) => self.slides.update(cx, |view, cx| {
+            Sample::Slides(pres, _) => self.slides.update(cx, |view, cx| {
                 view.set_presentation((**pres).clone(), cx);
                 choose_on_slide(view.editor_mut(), chosen);
                 cx.notify();
@@ -187,17 +322,18 @@ impl Parts {
             .update(cx, |s, cx| s.show_editor(sample.kind(), window, cx));
     }
 
-    fn now(&self, kind: Kind, cx: &App) -> Sample {
-        match kind {
-            Kind::Excel => {
+    /// What the window has now, of the kind of `sample`.
+    fn now(&self, sample: &Sample, cx: &App) -> Sample {
+        match sample {
+            Sample::Sheet(_) => {
                 let view = self.sheet.read(cx).view();
                 Sample::Sheet(Box::new(view.read(cx).book().workbook().clone()))
             }
-            Kind::Presentation => {
+            Sample::Slides(_, file) => {
                 let pres = self.slides.read(cx).editor().presentation();
-                Sample::Slides(Box::new(pres.clone()))
+                Sample::Slides(Box::new(pres.clone()), file.clone())
             }
-            _ => {
+            Sample::Word(_) => {
                 let doc = self.document.read(cx).word().map(|e| e.doc().clone());
                 Sample::Word(Box::new(doc.unwrap_or_default()))
             }
@@ -316,17 +452,14 @@ fn samples() -> Vec<Sample> {
     word.type_text("A first line of English text\n");
     word.type_text(HINDI);
     word.type_text("\nThe last line\n");
+    assert!(word.insert_table(3, 3));
+    word.type_text("Cell नेपाली");
+    choose_in_word(&mut word, Chosen::Nothing);
     word.insert_shape(
         Default::default(),
         Some(Rect::new(300.0, 300.0, 200.0, 80.0)),
         Some("Box"),
     );
-    choose_in_word(&mut word, Chosen::Nothing);
-    word.select_all();
-    let (_, end) = word.selection_range();
-    word.select_range(end, end);
-    assert!(word.insert_table(3, 3));
-    word.type_text("Cell नेपाली");
 
     let mut book = ed_grid::Book::new();
     let rows = [
@@ -346,7 +479,7 @@ fn samples() -> Vec<Sample> {
         }
     }
 
-    let (pres, _) = ed_pptx::blank().expect("a blank presentation");
+    let (pres, file) = blank_slides();
     let mut slides = ed_slides::SlideEditor::new(shaper(), pres);
     let layout = slides.layouts()[1].0;
     slides.add_slide(layout).expect("a second slide");
@@ -361,30 +494,46 @@ fn samples() -> Vec<Sample> {
     [
         Sample::Word(Box::new(word.doc().clone())),
         Sample::Sheet(Box::new(book.workbook().clone())),
-        Sample::Slides(Box::new(slides.presentation().clone())),
+        Sample::Slides(Box::new(slides.presentation().clone()), Rc::new(file)),
     ]
     .into_iter()
     .map(|s| s.through_a_file().expect("the sample can be written"))
     .collect()
 }
 
-/// Whether the button leaves the window: files, the slide show, the web.
-fn goes_outside(step: &Step) -> bool {
-    let picture = |c: &SlideCommand| {
-        matches!(
-            c,
+/// Why a button is not pressed here, if it is not: it leaves the window.
+fn goes_outside(step: &Step) -> Option<&'static str> {
+    if let Some(why) = step.not() {
+        return Some(why);
+    }
+    if ASK_FOR_FILES.contains(&step.button.as_ref()) {
+        return Some("asks Windows for a file");
+    }
+    if CLIPBOARD.contains(&step.button.as_ref())
+        && std::env::var_os("NEXIS_WALK_CLIPBOARD").is_none()
+    {
+        return Some("uses the clipboard of this PC, which may hold something of the user's");
+    }
+    match step.event()? {
+        ShellEvent::File(_) => Some("a command for files"),
+        ShellEvent::Slides(
             SlideCommand::Picture
-                | SlideCommand::FillPicture
-                | SlideCommand::BackgroundPicture { .. }
-                | SlideCommand::Show { .. }
-        )
-    };
-    ASK_FOR_FILES.contains(&step.button.as_ref())
-        || match step.event() {
-            Some(ShellEvent::File(_)) => true,
-            Some(ShellEvent::Slides(c)) => picture(c),
-            _ => false,
+            | SlideCommand::FillPicture
+            | SlideCommand::BackgroundPicture { .. },
+        ) => Some("asks Windows for a file"),
+        ShellEvent::Slides(
+            SlideCommand::Show { .. }
+            | SlideCommand::View(SlideViewCommand::Reading)
+            | SlideCommand::SlideShow(
+                ed_ui::actions::SlideShowCommand::Custom(_)
+                | ed_ui::actions::SlideShowCommand::Rehearse,
+            ),
+        ) => Some("opens the slide show"),
+        ShellEvent::Word(ed_ui::WordCommand::Review(ed_ui::actions::ReviewCommand::ReadAloud)) => {
+            Some("speaks aloud")
         }
+        _ => None,
+    }
 }
 
 /// What the watching thread looks at: the step under way and since when.
@@ -399,6 +548,8 @@ async fn walk(
     under: Under,
     cx: &mut AsyncApp,
 ) {
+    // The test program has written the name of the test and no end of the line.
+    println!();
     let only = std::env::var("NEXIS_WALK").unwrap_or_default();
     let mut number = 0;
     for sample in samples().into_iter().filter(|s| s.kind() == kind) {
@@ -410,8 +561,14 @@ async fn walk(
             settle(window, cx).await;
             let steps = parts.shell.update(cx, |s, cx| s.steps(cx));
             for step in steps {
-                let name = format!("{chosen:?}: {}", step.name);
-                if goes_outside(&step) || !name.contains(&only) {
+                let name = format!("{chosen:?}: {}", step.name.replace(": ", ", "));
+                if !name.contains(&only) {
+                    continue;
+                }
+                if let Some(why) = goes_outside(&step) {
+                    if from == 0 {
+                        println!("{SKIP}{name}: {why}");
+                    }
                     continue;
                 }
                 number += 1;
@@ -420,8 +577,12 @@ async fn walk(
                 }
                 println!("{STEP}{number} {name}");
                 *under.lock().unwrap() = Some((name.clone(), Instant::now()));
-                if let Err(why) = press(&parts, window, &sample, chosen, &step, cx).await {
-                    println!("{WRONG}{name}: {}", why.replace('\n', " "));
+                match press(&parts, window, &sample, chosen, &step, cx).await {
+                    Ok(Did::Changed) => println!("{RIGHT}{name}"),
+                    Ok(Did::Opened) => println!("{OPENED}{name}"),
+                    Ok(Did::View) => println!("{VIEW}{name}"),
+                    Ok(Did::Nothing) => println!("{QUIET}{name}"),
+                    Err(why) => println!("{WRONG}{name}: {}", why.replace('\n', " ")),
                 }
             }
         }
@@ -439,12 +600,25 @@ async fn settle(window: AnyWindowHandle, cx: &mut AsyncApp) {
     }
 }
 
+/// Whether something has opened that takes the keys: a dialog, a list of the
+/// ribbon, or a field or pane beside the document, which had the focus `home`.
+fn is_open(parts: &Parts, home: &Option<FocusHandle>, window: &mut Window, cx: &mut App) -> bool {
+    !ed_ui::dialog::layer(window, cx).read(cx).is_empty()
+        || parts.shell.read(cx).drop_is_open()
+        || window.focused(cx) != *home
+}
+
 /// Presses the keys, unless what they are for has closed.
-async fn keys(parts: &Parts, window: AnyWindowHandle, keys: &[&str], cx: &mut AsyncApp) {
+async fn keys(
+    parts: &Parts,
+    home: &Option<FocusHandle>,
+    window: AnyWindowHandle,
+    keys: &[&'static str],
+    cx: &mut AsyncApp,
+) {
     for key in keys {
         let open = window.update(cx, |_, window, cx| {
-            let open = !ed_ui::dialog::layer(window, cx).read(cx).is_empty()
-                || parts.shell.read(cx).drop_is_open();
+            let open = is_open(parts, home, window, cx);
             if open {
                 window.dispatch_keystroke(Keystroke::parse(key).expect("a key"), cx);
             }
@@ -457,6 +631,22 @@ async fn keys(parts: &Parts, window: AnyWindowHandle, keys: &[&str], cx: &mut As
     }
 }
 
+/// What a button did that is right.
+enum Did {
+    /// The document is another one, and undo, redo and the file agree.
+    Changed,
+    /// A dialog or list opened, and closing it left the document as it was.
+    Opened,
+    /// The file is as it was, and the window shows something else: a view, a
+    /// pane, a message, another button that is on.
+    View,
+    Nothing,
+}
+
+fn showing(parts: &Parts, window: &mut Window, cx: &mut App) -> String {
+    parts.shell.update(cx, |s, cx| s.showing(window, cx))
+}
+
 async fn press(
     parts: &Parts,
     window: AnyWindowHandle,
@@ -464,70 +654,115 @@ async fn press(
     chosen: Chosen,
     step: &Step,
     cx: &mut AsyncApp,
-) -> Result<(), String> {
+) -> Result<Did, String> {
     let kind = sample.kind();
     let put = window.update(cx, |_, window, cx| {
         parts.put(sample, chosen, window, cx);
     });
     put.expect("the window is there");
     settle(window, cx).await;
-    let before = cx.update(|cx| parts.now(kind, cx));
+    let before = cx.update(|cx| parts.now(sample, cx));
+    let home = window.update(cx, |_, window, cx| window.focused(cx));
+    let home = home.expect("the window is there");
+    let showed = window.update(cx, |_, window, cx| showing(parts, window, cx));
     let pressed = window.update(cx, |_, window, cx| {
         parts.shell.update(cx, |s, cx| s.do_step(step, window, cx));
     });
     pressed.expect("the window is there");
     settle(window, cx).await;
+    let typing =
+        cx.update(|cx| kind == Kind::Excel && parts.sheet.read(cx).view().read(cx).is_editing());
+    let opened = window.update(cx, |_, window, cx| is_open(parts, &home, window, cx));
+    let opened = opened.expect("the window is there");
+    let shows = window.update(cx, |_, window, cx| showing(parts, window, cx));
     // A dialog is answered with what it offers; a list with its first entry.
-    keys(
-        parts,
-        window,
-        &["down", "enter", "enter", "escape", "escape"],
-        cx,
-    )
-    .await;
+    // Once that has done something, a list that stays open is not used again.
+    for key in ["down", "enter", "enter"] {
+        // A formula that was begun waits for more, not for Enter.
+        if typing {
+            break;
+        }
+        keys(parts, &home, window, &[key], cx).await;
+        if key == "enter" && cx.update(|cx| parts.now(sample, cx)) != before {
+            break;
+        }
+    }
+    keys(parts, &home, window, &["escape", "escape"], cx).await;
 
-    let after = cx.update(|cx| parts.now(kind, cx));
+    let after = cx.update(|cx| parts.now(sample, cx));
     if after == before {
-        return Ok(());
+        return Ok(match opened || typing {
+            true => Did::Opened,
+            false if shows.ok() != showed.ok() => Did::View,
+            false => Did::Nothing,
+        });
     }
     let mut told = Vec::new();
     cx.update(|cx| parts.step(kind, true, cx));
     settle(window, cx).await;
-    let undone = cx.update(|cx| parts.now(kind, cx));
-    if undone != before {
+    let undone = cx.update(|cx| parts.now(sample, cx));
+    if !step.name.contains(NOT_UNDONE[0])
+        && !step.name.contains(NOT_UNDONE[1])
+        && !undone.is_back_at(&before)
+    {
         let what = first_difference(&before.told(), &undone.told());
-        told.push(format!("undo does not bring it back ({})", or_else(what)));
+        told.push(problem("undo does not bring it back", what));
     }
     cx.update(|cx| parts.step(kind, false, cx));
     settle(window, cx).await;
-    let redone = cx.update(|cx| parts.now(kind, cx));
+    let redone = cx.update(|cx| parts.now(sample, cx));
     if redone != after {
         let what = first_difference(&after.told(), &redone.told());
-        told.push(format!("redo does not do it again ({})", or_else(what)));
+        told.push(problem("redo does not do it again", what));
     }
     match after.through_a_file() {
-        Err(why) => told.push(format!("the file cannot be written or read: {why}")),
+        Err(why) => {
+            told.push((
+                format!("the file cannot be written or read: {why}"),
+                String::new(),
+            ));
+        }
         Ok(read) => {
-            if let Some(what) = first_difference(&after.told(), &read.told()) {
-                told.push(format!("the file has something else ({what})"));
+            let what = first_difference(&after.told(), &read.told());
+            if what.is_some() {
+                told.push(problem("the file has something else", what));
             }
         }
     }
     if told.is_empty() {
-        Ok(())
+        Ok(Did::Changed)
     } else {
-        Err(told.join("; "))
+        let (causes, details): (Vec<_>, Vec<_>) = told.into_iter().unzip();
+        Err(format!(
+            "{}{DETAIL}{}",
+            causes.join("; "),
+            details.join("; ")
+        ))
     }
 }
 
-fn or_else(what: Option<String>) -> String {
-    what.unwrap_or_else(|| "outside of the text".into())
+fn problem(what: &str, at: Option<(String, String)>) -> (String, String) {
+    match at {
+        Some((field, detail)) => (format!("{what}, at \"{field}\""), detail),
+        None => (format!("{what}, outside of the text"), String::new()),
+    }
 }
+
+/// Between the cause, by which the wrong ones are grouped, and what was seen.
+const DETAIL: &str = " \u{2014} ";
+
+/// Settings, which Office does not undo either.
+const NOT_UNDONE: [&str; 2] = ["Calculation Options", "Track Changes"];
 
 // What the child process prints, for the test to read.
 const STEP: &str = "step ";
 const WRONG: &str = "wrong ";
 const DONE: &str = "done ";
+const RIGHT: &str = "right ";
+const OPENED: &str = "opened ";
+const VIEW: &str = "view ";
+const QUIET: &str = "quiet ";
+const SKIP: &str = "skipped ";
 const PANIC: &str = "panic ";
 
 const KINDS: [(Kind, &str); 3] = [
@@ -535,6 +770,24 @@ const KINDS: [(Kind, &str); 3] = [
     (Kind::Excel, "excel"),
     (Kind::Presentation, "powerpoint"),
 ];
+
+#[test]
+fn the_samples_have_all_that_is_selected() {
+    for sample in samples() {
+        for chosen in EVERY {
+            match &sample {
+                Sample::Word(doc) => {
+                    choose_in_word(&mut DocEditor::new(shaper(), (**doc).clone()), chosen);
+                }
+                Sample::Slides(pres, _) => {
+                    let mut slides = ed_slides::SlideEditor::new(shaper(), (**pres).clone());
+                    choose_on_slide(&mut slides, chosen);
+                }
+                Sample::Sheet(wb) => assert!(!wb.sheets.is_empty()),
+            }
+        }
+    }
+}
 
 #[test]
 fn every_button_of_word_can_be_pressed_undone_and_saved() {
@@ -551,11 +804,132 @@ fn every_button_of_powerpoint_can_be_pressed_undone_and_saved() {
     press_all("powerpoint");
 }
 
+/// What was found out about a button in all the situations it was pressed in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Found {
+    /// Wrong at least once.
+    Wrong,
+    /// Changed the file rightly, or opened something, at least once.
+    Works,
+    View,
+    Dead,
+    NotPressed,
+}
+
+type Buttons = BTreeMap<Found, BTreeMap<String, String>>;
+
+/// Every button once, with the first reason if it is wrong or not pressed.
+fn by_button(others: &[String], wrong: &[String]) -> Buttons {
+    use Found::*;
+    let mut found: BTreeMap<String, (Found, String)> = BTreeMap::new();
+    let others = others.iter().filter_map(|line| {
+        let words = [
+            (RIGHT, Works),
+            (OPENED, Works),
+            (VIEW, View),
+            (QUIET, Dead),
+            (SKIP, NotPressed),
+        ];
+        let (word, what) = words.into_iter().find(|(w, _)| line.starts_with(w))?;
+        Some((what, &line[word.len()..]))
+    });
+    for (what, line) in others.chain(wrong.iter().map(|l| (Wrong, l.as_str()))) {
+        // "Text: Home › Bold: why"
+        let Some((_, rest)) = line.split_once(": ") else {
+            continue;
+        };
+        let (name, why) = match what {
+            Wrong | NotPressed => rest.split_once(": ").unwrap_or((rest, "")),
+            _ => (rest, ""),
+        };
+        let seen = found
+            .entry(name.to_owned())
+            .or_insert((what, why.to_owned()));
+        if what < seen.0 {
+            *seen = (what, why.to_owned());
+        }
+    }
+    let mut out: Buttons = [Wrong, Works, View, Dead, NotPressed]
+        .map(|f| (f, BTreeMap::new()))
+        .into();
+    for (name, (what, why)) in found {
+        out.entry(what).or_default().insert(name, why);
+    }
+    out
+}
+
+#[test]
+fn every_button_is_counted_once() {
+    let others = [
+        "quiet Nothing: Home › Bold",
+        "right Text: Home › Bold",
+        "right Nothing: Home › Link",
+        "quiet Nothing: View › Marks",
+        "skipped Nothing: Home › Cut: grey",
+        "skipped Nothing: View › Marks: grey",
+        "view Nothing: View › Ruler",
+    ];
+    let wrong = ["Text: Home › Link: undo: fails".to_owned()];
+    let found = by_button(&others.map(str::to_owned), &wrong);
+    let names = |f| found[&f].keys().map(String::as_str).collect::<Vec<_>>();
+    assert_eq!(names(Found::Works), ["Home › Bold"]);
+    assert_eq!(names(Found::Wrong), ["Home › Link"]);
+    assert_eq!(found[&Found::Wrong]["Home › Link"], "undo: fails");
+    assert_eq!(names(Found::View), ["View › Ruler"]);
+    assert_eq!(names(Found::Dead), ["View › Marks"]);
+    assert_eq!(names(Found::NotPressed), ["Home › Cut"]);
+}
+
+/// The wrong ones by cause, the most frequent first: how many, which buttons,
+/// and one of them whole.
+fn by_cause(wrong: &[String]) -> String {
+    let mut causes: BTreeMap<&str, Vec<(&str, &str)>> = BTreeMap::new();
+    for line in wrong {
+        let mut parts = line.splitn(3, ": ");
+        let (_, button) = (parts.next(), parts.next().unwrap_or(line));
+        let cause = parts.next().unwrap_or_default();
+        let cause = cause.split(DETAIL).next().unwrap_or_default();
+        causes.entry(cause).or_default().push((button, line));
+    }
+    let mut causes: Vec<_> = causes.into_iter().collect();
+    causes.sort_by_key(|(_, all)| std::cmp::Reverse(all.len()));
+    let told = causes.iter().map(|(cause, all)| {
+        let mut buttons: Vec<_> = all.iter().map(|(button, _)| *button).collect();
+        buttons.sort_unstable();
+        buttons.dedup();
+        let one: String = all[0].1.chars().take(600).collect();
+        let buttons = buttons.join(" | ");
+        format!(
+            "{} times: {cause}\n    e.g. {one}\n    {buttons}",
+            all.len()
+        )
+    });
+    let told: Vec<_> = told.collect();
+    format!("{} causes\n{}", told.len(), told.join("\n"))
+}
+
+#[test]
+fn the_wrong_ones_are_told_by_cause() {
+    let told = by_cause(&[
+        "Text: Home › Bold: undo fails — 3 lines".into(),
+        "Table: Insert › Link: another".into(),
+        "Object: Home › Italic: undo fails — 12 lines".into(),
+    ]);
+    assert_eq!(
+        told,
+        "2 causes\n2 times: undo fails\n    e.g. Text: Home › Bold: undo fails — 3 lines\n    \
+         Home › Bold | Home › Italic\n1 times: another\n    \
+         e.g. Table: Insert › Link: another\n    Insert › Link"
+    );
+}
+
 /// In a process of its own, as a panic in a window ends it. Another one goes
 /// on after the button that did it.
 fn press_all(kind: &str) {
     let mut from = 0;
+    let begun = Instant::now();
     let mut wrong = Vec::new();
+    let mut others = Vec::new();
     let done = loop {
         let program = std::env::current_exe().expect("this program");
         let out = std::process::Command::new(program)
@@ -572,6 +946,11 @@ fn press_all(kind: &str) {
                 step = rest.split_once(' ');
             } else if let Some(rest) = line.strip_prefix(WRONG) {
                 wrong.push(rest.to_owned());
+            } else if [RIGHT, OPENED, VIEW, QUIET, SKIP]
+                .iter()
+                .any(|w| line.starts_with(w))
+            {
+                others.push(line.to_owned());
             } else if let Some(rest) = line.strip_prefix(DONE) {
                 done = rest.parse::<usize>().ok();
             } else if let Some(rest) = line.strip_prefix(PANIC)
@@ -588,7 +967,7 @@ fn press_all(kind: &str) {
             panic!("it did not begin ({}): {panic}\n{errors}", out.status);
         };
         wrong.push(format!(
-            "{name}: ENDS THE PROGRAM ({}): {panic}",
+            "{name}: ENDS THE PROGRAM, {panic}{DETAIL}{}",
             out.status
         ));
         from = number.parse().expect("a number");
@@ -598,13 +977,67 @@ fn press_all(kind: &str) {
             wrong.join("\n")
         );
     };
-    println!("{done} steps, {} wrong", wrong.len());
+    let buttons = by_button(&others, &wrong);
+    let told = format!(
+        "{kind}: {} buttons: {} work, {} change the view, {} are wrong, {} did nothing, {} not \
+         pressed ({done} presses in {} s)",
+        buttons.values().map(BTreeMap::len).sum::<usize>(),
+        buttons[&Found::Works].len(),
+        buttons[&Found::View].len(),
+        buttons[&Found::Wrong].len(),
+        buttons[&Found::Dead].len(),
+        buttons[&Found::NotPressed].len(),
+        begun.elapsed().as_secs(),
+    );
+    println!("{told}");
+    let names = |found: Found| {
+        let lines = buttons[&found]
+            .iter()
+            .map(|(name, why)| match why.as_str() {
+                "" => name.clone(),
+                why => format!("{name}: {why}"),
+            });
+        lines.collect::<Vec<_>>().join("\n")
+    };
+    let list = format!(
+        "{told}\n\nDID NOTHING\n{}\n\nWRONG, {}\n\nCHANGE THE VIEW\n{}\n\nNOT PRESSED\n{}\n\n\
+         WORK\n{}\n\nEACH\n{}\n\n{}\n",
+        names(Found::Dead),
+        by_cause(&wrong),
+        names(Found::View),
+        names(Found::NotPressed),
+        names(Found::Works),
+        wrong.join("\n"),
+        others.join("\n")
+    );
+    println!("did nothing:\n{}", names(Found::Dead));
+    let _ = std::fs::write(
+        std::env::temp_dir().join(format!("nexis-walk-{kind}.txt")),
+        list,
+    );
     assert!(done > 100, "only {done} buttons were found");
     assert!(
         wrong.is_empty(),
-        "{} of {done}:\n{}",
+        "{} presses of {done}, {}",
         wrong.len(),
-        wrong.join("\n")
+        by_cause(&wrong)
+    );
+}
+
+/// Without it the hidden window is minus two billion pixels high: dialogs fail
+/// and nothing is drawn as the user sees it.
+fn set_size() {
+    let out = std::process::Command::new("powershell")
+        .args(["-NoProfile", "-NonInteractive", "-Command"])
+        .arg(include_str!("walk_size.ps1"))
+        .env("NEXIS_WALK_WINDOW", std::process::id().to_string())
+        .output()
+        .expect("PowerShell starts");
+    assert!(
+        out.status.success(),
+        "the window has no size ({}): {}",
+        out.status,
+        String::from_utf8_lossy(&out.stderr)
     );
 }
 
@@ -620,7 +1053,12 @@ fn in_a_process_of_its_own() {
         .and_then(|n| n.parse().ok())
         .unwrap_or(0);
     std::panic::set_hook(Box::new(|info| {
-        println!("{PANIC}{}", info.to_string().replace('\n', " "));
+        let trace = std::backtrace::Backtrace::force_capture().to_string();
+        let own = |l: &&str| l.contains(": ed_") || l.contains(": nexis");
+        let own = |l: &&str| own(l) && !l.contains("walk::");
+        let through: Vec<_> = trace.lines().filter(own).take(4).map(str::trim).collect();
+        let what = info.to_string().replace('\n', " ");
+        println!("{PANIC}{what}, in {}", through.join(" < "));
     }));
     let under = Under::default();
     let watched = under.clone();
@@ -665,6 +1103,11 @@ fn in_a_process_of_its_own() {
             cx.spawn(async move |cx| {
                 let window = opened.await.expect("a hidden window");
                 let parts = parts.lock().unwrap().take().expect("the views");
+                cx.background_executor().spawn(async { set_size() }).await;
+                settle(window.into(), cx).await;
+                let now = window.update(cx, |_, window, _| window.viewport_size());
+                let now = now.expect("the window is there");
+                assert!(now.width > px(1000.0) && now.height > px(600.0), "{now:?}");
                 walk(kind, from, parts, window.into(), under, cx).await;
                 cx.update(|cx| cx.quit());
             })

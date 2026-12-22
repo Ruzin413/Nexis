@@ -137,6 +137,7 @@ fn pictures_need_a_description() {
         let kind = ShapeKind::Picture(Picture {
             media: key.into(),
             crop: Crop::default(),
+            clip: None,
         });
         let mut s = Shape::new(id, "Picture", kind);
         s.transform = Some(t);

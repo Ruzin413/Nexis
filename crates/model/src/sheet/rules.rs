@@ -1,6 +1,7 @@
 //! Conditional formatting, data validation and cell comments.
 
 use super::{Borders, CellRange, CellRef};
+use crate::slides::{CommentId, Remark};
 
 /// Formats the cells of some ranges when a condition holds. Of the rules of
 /// a sheet, an earlier one wins where two set the same thing.
@@ -175,11 +176,23 @@ pub struct Bounds {
     pub b: Option<String>,
 }
 
-/// A note on a cell.
+/// A note on a cell, or a comment that can be answered.
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct Comment {
     pub author: String,
     pub text: String,
+    /// What a comment has and a note has not.
+    pub thread: Option<Thread>,
+}
+
+/// When a comment was written, the replies and whether it is settled.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Thread {
+    pub id: CommentId,
+    /// Milliseconds since 1970, UTC.
+    pub created: i64,
+    pub resolved: bool,
+    pub replies: Vec<Remark>,
 }
 
 /// The top left cell of the ranges, which formulas are relative to.

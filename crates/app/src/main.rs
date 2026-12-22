@@ -22,6 +22,8 @@ mod show;
 mod startup;
 mod stress;
 mod view;
+#[cfg(test)]
+mod walk;
 
 use ed_editor::Editor;
 use ed_editor::rich::DocEditor;
@@ -347,6 +349,8 @@ fn run_shell(doc: Doc, options: Options) {
                 if let Ok(store) = file_setup.store.lock() {
                     habits::Kept::load(&store).put_into_effect(cx);
                 }
+                view::spell_words::Speller::start(file_setup.store.clone(), cx);
+                view::refs_parts::start(data_dir(&options).as_deref(), cx);
                 window.on_next_frame(|_, _| {
                     crash::started();
                     startup::step("first frame shown");
@@ -480,10 +484,13 @@ fn window_parts(
     .detach();
     let weak = shell.downgrade();
     cx.observe(&slides, move |slides, cx| {
-        if let Some(from) = slides.update(cx, |s, _| s.take_show()) {
+        if let Some(start) = slides.update(cx, |s, _| s.take_show()) {
             let pres = slides.read(cx).editor().presentation().clone();
-            let presenter = slides.read(cx).wants_presenter();
-            show::open(pres, from, presenter, shaper(), cx);
+            show::open(pres, start, shaper(), cx);
+        }
+        if let Some(from) = slides.update(cx, |s, _| s.take_reading()) {
+            let pres = slides.read(cx).editor().presentation().clone();
+            show::read(pres, from, shaper(), cx);
         }
         let s = slides.read(cx);
         let (state, status, format) = (s.edit_state(), s.status(), s.format_state());

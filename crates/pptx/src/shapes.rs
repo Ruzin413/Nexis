@@ -421,7 +421,11 @@ pub(crate) fn read_blip_fill(element: &str, media_of: MediaOf) -> Option<Picture
             bottom: v("b"),
         };
     }
-    Some(Picture { media, crop })
+    Some(Picture {
+        media,
+        crop,
+        clip: None,
+    })
 }
 
 fn graphic_data(element: &str) -> Option<(Node, Vec<Node>, String)> {

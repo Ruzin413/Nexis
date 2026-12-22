@@ -476,7 +476,7 @@ mod tests {
     #[test]
     fn every_kind_has_its_shelf() {
         let shelves = function_shelves();
-        assert_eq!(shelves.len(), 8);
+        assert_eq!(shelves.len(), FunctionKind::ALL.len());
         assert!(shelves.iter().all(|s| s.functions.len() > 5));
         let logical = &shelves[1];
         assert_eq!(logical.name, "Logical");

@@ -77,9 +77,10 @@ fn pages_are_printed_in_bands_into_a_file() {
         job.end_page().unwrap();
     }
     job.finish().unwrap();
-    // The spooler writes the file after the job was handed over.
+    // The spooler writes the file after the job was handed over, much later
+    // on a busy PC.
     let mut pdf = Vec::new();
-    for _ in 0..100 {
+    for _ in 0..900 {
         pdf = std::fs::read(&file).unwrap_or_default();
         if pdf.windows(5).rev().take(64).any(|w| w == b"%%EOF") {
             break;

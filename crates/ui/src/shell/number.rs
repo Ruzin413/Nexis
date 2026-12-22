@@ -22,7 +22,7 @@ use gpui::{
     anchored, deferred, div, prelude::*, px,
 };
 
-use super::ribbon::{Act, Button, Small, tip};
+use super::ribbon::{Act, Button, Small};
 use super::{DISABLED, Shell, column};
 use crate::dialog::Input;
 use crate::icons::icon;
@@ -351,11 +351,6 @@ impl Shell {
             .border_color(rgb(border))
             .bg(rgb(theme::SURFACE))
             .overflow_hidden()
-            .tooltip(tip(
-                number.button.label.clone(),
-                number.button.keys.clone(),
-                number.button.help.clone(),
-            ))
             .on_key_down(cx.listener(|shell, e: &KeyDownEvent, window, cx| {
                 if e.keystroke.key == "escape" {
                     cx.stop_propagation();
@@ -388,6 +383,7 @@ impl Shell {
                         .child(arrow(false, cx)),
                 )
             });
+        let look = self.with_tip(look, &number.button, cx);
         let says = wrong.map(|why| {
             deferred(
                 anchored().snap_to_window_with_margin(px(8.)).child(

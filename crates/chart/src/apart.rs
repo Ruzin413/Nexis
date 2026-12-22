@@ -2,7 +2,7 @@
 //! missing or cannot be read.
 
 use crate::kinds::letters;
-use crate::model::{Cell, Chart, Data, ErrorSize, TextSource};
+use crate::model::{Cell, Chart, Data, ErrorSize};
 
 /// The columns of a worksheet.
 const MAX_COLUMNS: usize = 16_384;
@@ -94,7 +94,7 @@ impl Chart {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::{Plot, Series};
+    use crate::model::{Plot, Series, TextSource};
 
     fn numbers(v: &[f64]) -> Data {
         Data {

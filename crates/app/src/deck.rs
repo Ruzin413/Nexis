@@ -17,7 +17,7 @@ use ed_editor::Motion;
 use ed_model::doc::{Align, Emu};
 use ed_model::slide_ops::{AlignShapes, Axis};
 use ed_model::slides::{
-    CommentId, Crop, FillDetail, GradientShape, Presentation, Shape, ShapeId, ShapeKind,
+    Animation, CommentId, Crop, FillDetail, GradientShape, Presentation, Shape, ShapeId, ShapeKind,
     SlideError, SlideId, Spacing, TextLoc, Transform,
 };
 use ed_model::suggest::Proposed;
@@ -45,19 +45,37 @@ use crate::view::{AppShaper, next_size, normalize_newlines};
 
 mod actions;
 mod bar;
-mod chart;
+pub(crate) mod chart;
+mod design;
+mod diagram;
+mod effect_marks;
+mod effects;
+pub(crate) mod fancy;
 mod form;
 mod insert;
+mod master;
+mod outline;
+mod outline_page;
 mod panes;
+mod preview;
 mod review;
 mod sections;
+mod show_setup;
 mod sorter;
+#[cfg(test)]
+mod speed_tests;
+mod spelling;
+mod spelling_menu;
+mod spelling_pane;
 mod tools;
+mod zoom;
 
 use bar::{Bar, BarKind};
 use chart::Charts;
 use insert::Insert;
+use master::Masters;
 use panes::Notes;
+use preview::Preview;
 use review::Review;
 use sections::Sections;
 use sorter::Sorter;
@@ -75,11 +93,7 @@ const THUMB_GAP: f32 = 14.0;
 const STRIP_TOP: f32 = 12.0;
 /// Grey space around the slide.
 const MARGIN: f32 = 28.0;
-const STRIP_BG: Color = Color(0xF0F0F0FF);
-const CANVAS: Color = Color(0xE6E6E6FF);
-const EDGE: Color = Color(0xC8C8C8FF);
 const ACCENT: Color = Color(0xC43E1CFF);
-const NUMBER: Color = Color(0x444444FF);
 const SELECT: Color = Color(0x7F7F7FFF);
 const HANDLE_FILL: Color = Color(0xFFFFFFFF);
 const GUIDE: Color = Color(0xE0592AFF);
@@ -95,6 +109,21 @@ const NUDGE: Emu = 76_200;
 const FINE_NUDGE: Emu = 12_700;
 /// What the clipboard holds when shapes were copied, so a paste knows them.
 const SHAPES_ON_CLIPBOARD: &str = "\u{2063}Nexis shapes";
+
+/// The colors around the slides, light or dark.
+fn themed(color: u32) -> Color {
+    Color(u32::from(ed_ui::theme::rgb(color)))
+}
+fn canvas_color() -> Color {
+    themed(ed_ui::theme::CANVAS)
+}
+fn edge_color() -> Color {
+    themed(ed_ui::theme::BORDER)
+}
+/// The numbers and names in the list of slides.
+fn number_color() -> Color {
+    themed(ed_ui::theme::TEXT)
+}
 
 macro_rules! motions {
     ($($move:ident $select:ident $key:literal $motion:ident;)*) => {
@@ -220,6 +249,10 @@ pub fn key_bindings() -> Vec<KeyBinding> {
     v.extend(insert::key_bindings());
     v.extend(review::key_bindings());
     v.extend(panes::key_bindings());
+    v.extend(diagram::key_bindings());
+    v.extend(zoom::key_bindings());
+    v.extend(outline::key_bindings());
+    v.extend(spelling::key_bindings());
     v
 }
 
@@ -235,6 +268,12 @@ pub struct Geometry {
     pub slide: Rect,
     /// Window pixels per slide pixel on the canvas.
     pub scale: f32,
+    /// What is seen of the slide and around it, without the rulers.
+    pub canvas: Rect,
+    /// How wide the list of slides is.
+    pub strip: f32,
+    /// The page of the Notes Page view.
+    pub sheet: Option<Rect>,
 }
 
 impl Geometry {
@@ -259,6 +298,9 @@ impl Geometry {
                 h,
             ),
             scale,
+            canvas: Rect::new(STRIP, 0.0, (width - STRIP).max(10.0), height.max(10.0)),
+            strip: STRIP,
+            sheet: None,
         }
     }
 
@@ -310,6 +352,8 @@ enum Press {
     },
     /// Selecting text.
     Text(TextLoc),
+    /// The same in the outline.
+    Outline,
     /// Moving the selected shapes, slide pixels.
     Move {
         start: Point,
@@ -338,6 +382,11 @@ enum Press {
         now: (Transform, Crop),
     },
     Guide(usize),
+    /// The thumb of a scroll bar, and where on it the mouse is.
+    Bar {
+        along: bool,
+        grip: f32,
+    },
     /// On the mark of a comment, dragged by so many window pixels.
     Comment {
         id: CommentId,
@@ -365,11 +414,21 @@ enum Press {
 
 pub struct SlidesView {
     focus: FocusHandle,
+    /// Of the presentation, or of its masters while those are shown.
     editor: SlideEditor<AppShaper>,
+    /// While the Slide Master view is open.
+    masters: Option<Masters>,
+    /// The notes are shown only while the Notes Page view is.
+    notes_for_page: bool,
+    /// The outline, while it is shown instead of small slides.
+    outline: Option<outline::OutlineList>,
     painter: Painter,
     /// Top left of the element in the window.
     origin: gpui::Point<Pixels>,
     geometry: Option<Geometry>,
+    zoom: zoom::Zoom,
+    /// The same as `show`, in a window.
+    reading: Option<usize>,
     strip_scroll: f32,
     wheel: f32,
     press: Option<Press>,
@@ -384,8 +443,8 @@ pub struct SlidesView {
     strip_active: bool,
     clip_text: Option<TextClip>,
     clip_shapes: Vec<Shape>,
-    /// Asks the window to show the slide show from this slide.
-    show: Option<usize>,
+    /// Asks the window to begin this slide show.
+    show: Option<crate::show::Start>,
     bar: Option<Bar>,
     notes: Option<Notes>,
     sorter: Option<Sorter>,
@@ -406,6 +465,13 @@ pub struct SlidesView {
     dialog_focus: FocusHandle,
     review: Review,
     sections: Sections,
+    spelling: spelling::Spelling,
+    /// A transition shown on the slide.
+    preview: Option<Preview>,
+    /// The slide's effects, playing on it.
+    playing: Option<effects::Playing>,
+    /// Effects the next shape clicked gets.
+    effects_taken: Option<Vec<Animation>>,
 }
 
 fn new_shape(s: ed_ui::NewShape) -> NewShape {
@@ -447,12 +513,19 @@ fn emu(v: f32) -> Emu {
 impl SlidesView {
     pub fn new(shaper: AppShaper, pres: Presentation, cx: &mut Context<Self>) -> Self {
         insert::set_clock();
+        cx.observe_global::<crate::view::spell_words::Speller>(|_, cx| cx.notify())
+            .detach();
         SlidesView {
             focus: cx.focus_handle(),
             editor: SlideEditor::new(shaper, pres),
+            masters: None,
+            notes_for_page: false,
+            outline: None,
             painter: Painter::new(crate::options::GlyphMode::Atlas),
             origin: point(gpx(0.0), gpx(0.0)),
             geometry: None,
+            zoom: zoom::Zoom::default(),
+            reading: None,
             strip_scroll: 0.0,
             wheel: 0.0,
             press: None,
@@ -479,25 +552,44 @@ impl SlidesView {
             dialog_focus: cx.focus_handle(),
             review: Review::default(),
             sections: Sections::default(),
+            spelling: spelling::Spelling::default(),
+            preview: None,
+            playing: None,
+            effects_taken: None,
         }
     }
 
+    /// The editor of the presentation.
     pub fn editor(&self) -> &SlideEditor<AppShaper> {
-        &self.editor
+        match &self.masters {
+            Some(m) => &m.view.real,
+            None => &self.editor,
+        }
     }
 
     pub fn editor_mut(&mut self) -> &mut SlideEditor<AppShaper> {
-        &mut self.editor
+        match &mut self.masters {
+            Some(m) => &mut m.view.real,
+            None => &mut self.editor,
+        }
     }
 
     /// Puts another presentation in the view, with an empty history.
     pub fn set_presentation(&mut self, pres: Presentation, cx: &mut Context<Self>) {
         insert::set_clock();
+        self.close_masters(cx);
         self.insert.close();
         self.charts = Charts::default();
         self.review.reset();
+        self.forget_ignored();
         self.editor.set_presentation(pres);
         self.strip_scroll = 0.0;
+        self.zoom = zoom::Zoom {
+            ruler: self.zoom.ruler,
+            wide: self.zoom.wide,
+            page: self.zoom.page,
+            ..zoom::Zoom::default()
+        };
         self.followed = None;
         self.press = None;
         self.inserting = None;
@@ -521,6 +613,7 @@ impl SlidesView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
+        self.close_masters(cx);
         let result = self.editor.accept_proposed(label, ops);
         self.changed(window, cx);
         result.map_err(|e| match e {
@@ -533,6 +626,7 @@ impl SlidesView {
 
     /// Shows a slide. Returns false when there is none with this id.
     pub fn show_slide(&mut self, id: SlideId, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        self.close_masters(cx);
         let Some(index) = self.editor.presentation().slide_index(id) else {
             return false;
         };
@@ -542,15 +636,20 @@ impl SlidesView {
     }
 
     /// A slide show the view asked for, starting at this slide.
-    pub fn take_show(&mut self) -> Option<usize> {
+    /// The slide from which the reading view was asked for.
+    pub fn take_reading(&mut self) -> Option<usize> {
+        self.reading.take()
+    }
+
+    pub fn take_show(&mut self) -> Option<crate::show::Start> {
         self.show.take()
     }
 
     pub fn edit_state(&self) -> EditState {
         let v = self.editor.view();
         EditState {
-            can_undo: self.editor.can_undo(),
-            can_redo: self.editor.can_redo(),
+            can_undo: self.editor().can_undo(),
+            can_redo: self.editor().can_redo(),
             has_selection: !v.shapes.is_empty() || v.text.is_some_and(|(a, h)| a != h),
             words: None,
         }
@@ -580,21 +679,22 @@ impl SlidesView {
     }
 
     pub fn status(&self) -> String {
-        self.editor.status()
-    }
-
-    /// Whether the slide show is to open the presenter view.
-    pub fn wants_presenter(&self) -> bool {
-        self.presenter
+        match &self.masters {
+            Some(m) => m.view.status(&self.editor),
+            None => self.editor.status(),
+        }
     }
 
     fn changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.cropping && self.editor.selected_picture().is_none() {
             self.cropping = false;
         }
+        self.sync_masters();
         self.sync_notes(cx);
         self.sync_numbers();
         self.recheck(cx);
+        self.zoom.reveal = true;
+        self.reveal_outline();
         window.notify_text_input_changed(&self.focus);
         cx.notify();
     }
@@ -611,10 +711,16 @@ impl SlidesView {
         if let SlideCommand::Chart(c) = command {
             return self.chart_command(c, window, cx);
         }
+        if let SlideCommand::View(c) = command {
+            return self.view_command(c, window, cx);
+        }
+        if self.master_takes(&command, window, cx) {
+            return;
+        }
         window.focus(&self.focus, cx);
         let e = &mut self.editor;
         let r = match command {
-            SlideCommand::Chart(_) => return,
+            SlideCommand::Chart(_) | SlideCommand::View(_) => return,
             SlideCommand::NewSlide(i) => match e.layouts().get(i) {
                 Some((layout, _)) => e.add_slide(*layout),
                 None => Ok(()),
@@ -726,13 +832,18 @@ impl SlidesView {
             SlideCommand::BackgroundGradient { from, to, all } => {
                 e.fill_background(down(from, to), all)
             }
+            SlideCommand::Design(d) => self.design(d, window, cx),
+            SlideCommand::Change(c) => self.slide_change(c, window, cx),
+            SlideCommand::Effect(c) => self.slide_effect(c, window, cx),
             SlideCommand::Theme(i) => e.set_built_in(i),
             SlideCommand::ThemeColors(i) => e.set_color_theme(i),
             SlideCommand::ThemeFonts(i) => e.set_font_theme(i),
             SlideCommand::Show { from_current } => {
-                self.show = Some(if from_current { e.current() } else { 0 });
+                let from = from_current.then(|| e.current());
+                self.show = Some(self.show_from(from));
                 Ok(())
             }
+            SlideCommand::SlideShow(c) => self.slide_show(c, window, cx),
         };
         self.report(r, window, cx);
     }
@@ -808,6 +919,11 @@ impl SlidesView {
             self.sorter_step(by, rows, extend);
             return self.changed(window, cx);
         }
+        if self.outline_motion(m, extend) {
+            window.notify_text_selection_changed(&self.focus);
+            cx.notify();
+            return;
+        }
         if self.editing() {
             self.editor.move_caret(m, extend);
             window.notify_text_selection_changed(&self.focus);
@@ -882,7 +998,10 @@ impl SlidesView {
         if self.sorter.is_some() {
             self.toggle_sorter();
             self.changed(w, cx);
+        } else if self.in_outline() {
+            self.outline_enter(w, cx);
         } else if self.editing() {
+            self.correct_typing('\n', true, cx);
             let r = self.editor.newline();
             self.report(r, w, cx);
         } else if self.strip_active {
@@ -919,7 +1038,9 @@ impl SlidesView {
     }
 
     fn tab(&mut self, _: &Tab, w: &mut Window, cx: &mut Context<Self>) {
-        if self.editing() {
+        if self.in_outline() {
+            self.outline_level(true, w, cx);
+        } else if self.editing() {
             let r = self.editor.tab(false);
             self.report(r, w, cx);
         } else {
@@ -928,7 +1049,9 @@ impl SlidesView {
     }
 
     fn back_tab(&mut self, _: &BackTab, w: &mut Window, cx: &mut Context<Self>) {
-        if self.editing() {
+        if self.in_outline() {
+            self.outline_level(false, w, cx);
+        } else if self.editing() {
             let r = self.editor.tab(true);
             self.report(r, w, cx);
         } else {
@@ -981,7 +1104,10 @@ impl SlidesView {
     fn escape(&mut self, _: &Escape, w: &mut Window, cx: &mut Context<Self>) {
         if self.sorter.is_some() {
             self.toggle_sorter();
-        } else if self.painting.take().is_some() || std::mem::take(&mut self.cropping) {
+        } else if self.effects_taken.take().is_some()
+            || self.painting.take().is_some()
+            || std::mem::take(&mut self.cropping)
+        {
             // That was all it did.
         } else if self.inserting.take().is_none() && self.press.take().is_none() {
             if self.editing() {
@@ -1029,16 +1155,20 @@ impl SlidesView {
     }
 
     fn undo(&mut self, _: &Undo, w: &mut Window, cx: &mut Context<Self>) {
-        self.editor.undo();
+        self.forget_correction(cx);
+        self.undo_step();
         self.changed(w, cx);
     }
 
     fn redo(&mut self, _: &Redo, w: &mut Window, cx: &mut Context<Self>) {
-        self.editor.redo();
+        self.redo_step();
         self.changed(w, cx);
     }
 
     fn new_slide(&mut self, _: &NewSlideKey, w: &mut Window, cx: &mut Context<Self>) {
+        if self.master_takes(&SlideCommand::NewSlide(0), w, cx) {
+            return;
+        }
         let layouts = self.editor.layouts();
         let pick = layouts.get(1).or(layouts.first()).map(|l| l.0);
         if let Some(layout) = pick {
@@ -1206,13 +1336,19 @@ impl SlidesView {
 
     fn mouse_down(&mut self, ev: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.focus, cx);
+        self.end_preview(window);
+        self.stop_effects(window);
         if self.sorter.is_some() {
             return self.sorter_down(ev, cx);
         }
         let Some(g) = self.geometry else { return };
         let at = self.local(ev.position);
         let count = self.editor.slide_count();
-        if at.x < STRIP {
+        if at.x < g.strip && self.outline.is_some() {
+            return self.outline_down(ev, at, window, cx);
+        }
+        self.leave_outline();
+        if at.x < g.strip {
             self.strip_active = true;
             if self.press_section(&g, at, ev.click_count, window, cx) {
                 return;
@@ -1234,6 +1370,13 @@ impl SlidesView {
         if count == 0 {
             return;
         }
+        if g.sheet.is_some() {
+            return self.page_down(&g, at, ev.click_count, window, cx);
+        }
+        if self.press_edge(&g, at) {
+            cx.notify();
+            return;
+        }
         let p = g.to_slide(at);
         let extend = ev.modifiers.shift || ev.modifiers.control;
         if let Some(kind) = self.inserting {
@@ -1253,6 +1396,11 @@ impl SlidesView {
                 dy: 0.0,
             });
             cx.notify();
+            return;
+        }
+        if let Some(i) = self.effect_mark_at(&g, at) {
+            self.editor.choose_animation(i);
+            self.changed(window, cx);
             return;
         }
         if let Some((id, handle)) = self.form_handle_at(p, g.scale) {
@@ -1423,6 +1571,10 @@ impl SlidesView {
         if let Press::Form { id, handle } = press {
             return self.drag_form((id, handle), p, window, cx);
         }
+        if let Press::Bar { along, grip } = press {
+            self.drag_bar(along, grip, at);
+            return cx.notify();
+        }
         self.press = Some(match press {
             Press::Thumb {
                 from, y, dragging, ..
@@ -1444,6 +1596,10 @@ impl SlidesView {
                     dragging: true,
                     gap: self.drop_gap(&g, at.y),
                 }
+            }
+            Press::Outline => {
+                self.outline_drag(at);
+                Press::Outline
             }
             Press::Text(loc) => {
                 let q = self
@@ -1532,7 +1688,7 @@ impl SlidesView {
                 start,
                 now: tools::drawn_to(kind, start, p, shift),
             },
-            Press::Form { .. } => press,
+            Press::Form { .. } | Press::Bar { .. } => press,
             Press::Band { start, .. } => Press::Band { start, now: p },
         });
         cx.notify();
@@ -1549,6 +1705,9 @@ impl SlidesView {
             return self.mark_released(id, (dx, dy), window, cx);
         }
         let clicked = matches!(press, Press::Text(_) | Press::Move { moving: false, .. });
+        if clicked && let Some(r) = self.paint_effects() {
+            return self.report(r, window, cx);
+        }
         if self.painting.is_some() && clicked {
             let r = self.paint_clicked();
             return self.report(r, window, cx);
@@ -1598,6 +1757,8 @@ impl SlidesView {
                 self.inserting = None;
                 let (w, h) = (now.x - start.x, now.y - start.y);
                 let small = w.abs() < 4.0 && h.abs() < 4.0;
+                let area = Rect::new(start.x.min(now.x), start.y.min(now.y), w.abs(), h.abs());
+                let placed = self.draw_placeholder(area);
                 let rect = match (small, kind) {
                     (true, NewShape::TextBox) => Rect::new(start.x, start.y, 240.0, 40.0),
                     (true, _) if kind.is_line() => Rect::new(start.x, start.y, 96.0, 0.0),
@@ -1610,7 +1771,7 @@ impl SlidesView {
                         h.abs().max(4.0),
                     ),
                 };
-                self.editor.insert_shape(kind, rect).map(|_| ())
+                placed.unwrap_or_else(|| self.editor.insert_shape(kind, rect).map(|_| ()))
             }
             Press::Band { start, now } => {
                 let band = Rect::new(
@@ -1666,8 +1827,13 @@ impl SlidesView {
         let p = self.local(ev.position);
         if let Some(s) = &mut self.sorter {
             s.scroll_by(dy, self.editor.slide_count());
-        } else if p.x < STRIP {
-            self.scroll_strip(dy);
+        } else if p.x < self.geometry.map_or(STRIP, |g| g.strip) {
+            match self.outline {
+                Some(_) => self.scroll_outline(dy),
+                None => self.scroll_strip(dy),
+            }
+        } else if self.wheel_on_slide(ev, p) {
+            window.notify_text_input_changed(&self.focus);
         } else {
             self.wheel += dy;
             while self.wheel >= WHEEL_STEP {
@@ -1675,6 +1841,7 @@ impl SlidesView {
                 let i = self.editor.current() + 1;
                 if i < self.editor.slide_count() {
                     self.editor.go_to(i);
+                    self.show_edge(true);
                 }
             }
             while self.wheel <= -WHEEL_STEP {
@@ -1682,6 +1849,7 @@ impl SlidesView {
                 let i = self.editor.current().saturating_sub(1);
                 if i != self.editor.current() {
                     self.editor.go_to(i);
+                    self.show_edge(false);
                 }
             }
             window.notify_text_input_changed(&self.focus);
@@ -1719,32 +1887,43 @@ impl SlidesView {
             return self.build_sorter(w, h);
         }
         let (sw, sh) = self.editor.slide_size();
-        let g = Geometry::new(w, h, sw, sh);
+        self.geometry = Some(Geometry::zoomed(w, h, sw, sh, &self.zoom));
+        self.reveal_caret();
+        let g = Geometry::zoomed(w, h, sw, sh, &self.zoom);
         self.geometry = Some(g);
-        self.follow(&g);
+        if self.outline.is_none() {
+            self.follow(&g);
+        }
         let mut layers = Layers::of(vec![
             Item::Rect {
-                rect: Rect::new(0.0, 0.0, STRIP, h),
-                color: STRIP_BG,
+                rect: Rect::new(0.0, 0.0, g.strip, h),
+                color: themed(ed_ui::theme::RIBBON),
             },
             Item::Rect {
-                rect: Rect::new(STRIP, 0.0, (w - STRIP).max(0.0), h),
-                color: CANVAS,
+                rect: Rect::new(g.strip, 0.0, (w - g.strip).max(0.0), h),
+                color: canvas_color(),
             },
             Item::Line {
-                from: Point::new(STRIP - 0.5, 0.0),
-                to: Point::new(STRIP - 0.5, h),
+                from: Point::new(g.strip - 0.5, 0.0),
+                to: Point::new(g.strip - 0.5, h),
                 width: 1.0,
-                color: EDGE,
+                color: edge_color(),
             },
         ]);
-        self.thumbnails(&g, &mut layers);
+        if !self.outline_layers(&g, focused, &mut layers) {
+            self.thumbnails(&g, &mut layers);
+        }
+        // The caret is where the keys go.
+        let focused = focused && !self.in_outline();
+        if self.page_layers(&g, &mut layers) {
+            return layers;
+        }
         if self.editor.slide_count() > 0 {
-            let items = layers.open();
+            let items = &mut Vec::new();
             let s = g.slide;
             items.push(Item::Rect {
                 rect: Rect::new(s.x - 1.0, s.y - 1.0, s.w + 2.0, s.h + 2.0),
-                color: EDGE,
+                color: edge_color(),
             });
             let cur = self.editor.current();
             items.extend(
@@ -1753,6 +1932,7 @@ impl SlidesView {
                     .items,
             );
             self.line_marks(&g, items);
+            self.spelling_marks(&g, items);
             self.selection_marks(&g, items);
             items.extend(
                 self.editor
@@ -1760,6 +1940,13 @@ impl SlidesView {
             );
             self.press_marks(&g, items);
             self.comment_marks(&g, items);
+            self.effect_marks(&g, items);
+            self.bar_marks(&g, items);
+            let list = DisplayList {
+                items: std::mem::take(items),
+            };
+            layers.clipped(g.canvas, list);
+            self.ruler_marks(&g, layers.open());
         }
         layers
     }
@@ -1778,7 +1965,7 @@ impl SlidesView {
             };
             layers.open().push(Item::Rect {
                 rect: frame,
-                color: if i == cur { ACCENT } else { EDGE },
+                color: if i == cur { ACCENT } else { edge_color() },
             });
             let at = Point::new(r.x, r.y);
             layers.clipped(r, self.editor.slide_list(i, g.thumb_scale, at, false));
@@ -1795,7 +1982,7 @@ impl SlidesView {
             layers.open().push(Item::Glyphs {
                 origin: Point::new(x, r.y + 12.0),
                 size: 12.0,
-                color: if i == cur { ACCENT } else { NUMBER },
+                color: if i == cur { ACCENT } else { number_color() },
                 glyphs: shaped.glyphs,
             });
             if hidden {
@@ -1803,7 +1990,7 @@ impl SlidesView {
                     from: Point::new(x - 2.0, r.y + 13.0),
                     to: Point::new(NUMBERS - 6.0, r.y + 1.0),
                     width: 1.0,
-                    color: NUMBER,
+                    color: number_color(),
                 });
             }
         }
@@ -2097,10 +2284,12 @@ impl Focusable for SlidesView {
 }
 
 impl Render for SlidesView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.sync_notes(cx);
+        self.follow_speller(cx);
+        self.check_shown(cx);
         let canvas = div()
-            .key_context(CONTEXT)
+            .key_context(self.keys(CONTEXT))
             .track_focus(&self.focus)
             .flex_1()
             .min_w_0()
@@ -2108,6 +2297,13 @@ impl Render for SlidesView {
             .on_action(cx.listener(Self::copy_format))
             .on_action(cx.listener(Self::paste_format))
             .on_action(cx.listener(Self::prev))
+            .on_action(cx.listener(Self::fit_key))
+            .on_action(cx.listener(Self::ruler_key))
+            .on_action(cx.listener(Self::next_text))
+            .on_action(cx.listener(Self::deeper))
+            .on_action(cx.listener(Self::higher))
+            .on_action(cx.listener(Self::titles_key))
+            .on_action(cx.listener(Self::all_text_key))
             .on_action(cx.listener(Self::next))
             .on_action(cx.listener(Self::backspace))
             .on_action(cx.listener(Self::delete))
@@ -2136,13 +2332,18 @@ impl Render for SlidesView {
             .on_action(cx.listener(Self::group_key))
             .on_action(cx.listener(Self::ungroup_key))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::mouse_down))
+            .on_mouse_down(MouseButton::Right, cx.listener(Self::right_click))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::mouse_up))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::mouse_up))
             .on_mouse_move(cx.listener(Self::mouse_move))
             .on_scroll(cx.listener(Self::scroll));
-        let canvas = on_motions(canvas, cx).child(SlidesElement { view: cx.entity() });
+        let canvas = on_motions(canvas, cx)
+            .relative()
+            .child(SlidesElement { view: cx.entity() })
+            .children(self.render_preview(window))
+            .children(self.render_playing(window));
         div()
-            .key_context(PAGE)
+            .key_context(self.keys(PAGE))
             .size_full()
             .flex()
             .flex_col()
@@ -2153,13 +2354,17 @@ impl Render for SlidesView {
             .on_action(cx.listener(Self::link_key))
             .on_action(cx.listener(Self::find_again))
             .on_action(cx.listener(Self::find_before))
+            .on_action(cx.listener(Self::spelling_key))
+            .on_action(cx.listener(Self::open_menu_key))
             .children(self.render_bar(cx))
             .child(
                 div()
+                    .relative()
                     .flex()
                     .flex_1()
                     .min_h_0()
                     .child(canvas)
+                    .children(self.render_page_notes(cx))
                     .children(self.render_animations(cx))
                     .children(self.render_review(cx)),
             )
@@ -2168,6 +2373,7 @@ impl Render for SlidesView {
             .relative()
             .children(self.render_dialog(cx))
             .children(self.render_kinds(cx))
+            .children(self.render_menu(cx))
     }
 }
 
@@ -2215,10 +2421,12 @@ impl EntityInputHandler for SlidesView {
                 return;
             }
             let r = self.editor.type_text(text);
+            self.typed(text, cx);
             self.report(r, window, cx);
             return;
         }
         let r = self.editor.replace_utf16(range, text);
+        self.typed(text, cx);
         self.report(r, window, cx);
     }
 
@@ -2302,7 +2510,17 @@ impl Element for SlidesElement {
         cx: &mut App,
     ) -> Layers {
         let focused = self.view.read(cx).focus.is_focused(window);
-        self.view.update(cx, |v, _| v.build(bounds, focused))
+        self.view.update(cx, |v, cx| {
+            let before = v.view_state().zoom;
+            let layers = v.build(bounds, focused);
+            if v.view_state().zoom != before {
+                // The size is in the ribbon and below the slide, which are
+                // drawn already.
+                let view = cx.entity();
+                window.defer(cx, move |_, cx| view.update(cx, |_, cx| cx.notify()));
+            }
+            layers
+        })
     }
 
     fn paint(

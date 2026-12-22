@@ -230,7 +230,8 @@ fn rows_and_columns_come_and_go() {
     );
     b.delete(0, Axis::Rows, 1, 2).unwrap();
     assert_eq!(covers(&b), "A1:D3");
-    assert_eq!(val(&b, "G1"), "");
+    // 60 and 120 are left.
+    assert_eq!(val(&b, "G1"), "180");
     assert_eq!(val(&b, "D2"), "60");
     b.undo();
     assert_eq!(val(&b, "G1"), "205");
@@ -319,6 +320,48 @@ fn a_table_is_pulled_larger_and_smaller() {
     b.undo();
     b.undo();
     assert_eq!(covers(&b), "A1:D4");
+}
+
+/// As in Excel: the total row goes to the new last row.
+#[test]
+fn a_total_row_moves_with_the_end_of_the_table() {
+    let mut b = sales();
+    let id = table(&b).id;
+    b.show_totals(0, id, true).unwrap();
+    assert_eq!(
+        (covers(&b).as_str(), val(&b, "A5").as_str()),
+        ("A1:D5", "Total")
+    );
+    let total = val(&b, "D5");
+    b.resize_table(0, id, rect("A1:D8")).unwrap();
+    assert_eq!(covers(&b), "A1:D8");
+    assert_eq!(
+        (val(&b, "A5").as_str(), val(&b, "A8").as_str()),
+        ("", "Total")
+    );
+    assert_eq!(val(&b, "D8"), total);
+    assert!(b.resize_table(0, id, rect("A1:D2")).is_err());
+    b.undo();
+    assert_eq!((covers(&b), val(&b, "D5")), ("A1:D5".to_owned(), total));
+}
+
+#[test]
+fn dates_are_not_added_up() {
+    let mut b = Book::new();
+    let rows = [
+        ["Name", "Amount", "Date"],
+        ["Ram", "20", "2024-05-01"],
+        ["हरि", "22", "2024-05-02"],
+    ];
+    for (row, texts) in (0..).zip(rows) {
+        for (col, t) in (0..).zip(texts) {
+            b.enter(0, CellRef { row, col }, t).unwrap();
+        }
+    }
+    b.create_table(0, rect("A1:C3"), true, None).unwrap();
+    let id = table(&b).id;
+    b.show_totals(0, id, true).unwrap();
+    assert_eq!((val(&b, "B4"), val(&b, "C4")), ("42".into(), "".into()));
 }
 
 /// One key in a table of 100,000 rows, and a formula filled down it.

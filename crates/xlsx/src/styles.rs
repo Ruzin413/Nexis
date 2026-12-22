@@ -12,6 +12,7 @@ use ed_model::sheet::{
 pub(crate) use ed_model::sheet::apply_tint;
 
 use crate::Error;
+use crate::parts::is_true;
 use crate::xml::{self, Node};
 
 pub(crate) mod look;
@@ -357,6 +358,8 @@ struct Xf {
     fill: usize,
     border: usize,
     alignment: Alignment,
+    unlocked: bool,
+    formula_hidden: bool,
 }
 
 /// What was read from `styles.xml`.
@@ -502,10 +505,18 @@ impl Styles {
                 "cellXfs" => {
                     for x in xml::children(text, s, PART)? {
                         let mut alignment = Alignment::default();
+                        let (mut unlocked, mut formula_hidden) = (false, false);
                         for c in xml::children(text, &x, PART)? {
-                            if c.local == "alignment" {
-                                let attrs = xml::tag_attrs(c.tag(text), PART)?;
-                                alignment = Alignment::read(&attrs);
+                            let attrs = xml::tag_attrs(c.tag(text), PART)?;
+                            match c.local.as_str() {
+                                "alignment" => alignment = Alignment::read(&attrs),
+                                "protection" => {
+                                    let is =
+                                        |name| xml::get(&attrs, name).map(|v| is_true(Some(v)));
+                                    unlocked = is("locked") == Some(false);
+                                    formula_hidden = is("hidden") == Some(true);
+                                }
+                                _ => {}
                             }
                         }
                         let attrs = xml::tag_attrs(x.tag(text), PART)?;
@@ -520,6 +531,8 @@ impl Styles {
                             fill: num("fillId") as usize,
                             border: num("borderId") as usize,
                             alignment,
+                            unlocked,
+                            formula_hidden,
                         });
                     }
                 }
@@ -575,6 +588,8 @@ impl Styles {
             v_align: xf.alignment.v,
             wrap: xf.alignment.wrap,
             borders: self.borders.get(xf.border).copied().unwrap_or_default(),
+            unlocked: xf.unlocked,
+            formula_hidden: xf.formula_hidden,
         }
     }
 
@@ -625,6 +640,7 @@ pub(crate) fn same_style(a: &Style, b: &Style) -> bool {
         && a.fill_color == b.fill_color
         && Alignment::of(a) == Alignment::of(b)
         && a.borders == b.borders
+        && (a.unlocked, a.formula_hidden) == (b.unlocked, b.formula_hidden)
 }
 
 /// Builds the new `styles.xml` from the cell formats the sheets ask for.
@@ -748,6 +764,8 @@ impl<'a> StyleWriter<'a> {
             fill: 0,
             border: 0,
             alignment: Alignment::default(),
+            unlocked: false,
+            formula_hidden: false,
         });
         let current = &self.styles.resolved(&self.styles.style_of(&xf));
         let model = &self.styles.resolved(model);
@@ -781,6 +799,16 @@ impl<'a> StyleWriter<'a> {
         if !alignment.is_empty() {
             changes.push(("applyAlignment", Some("1".into())));
         }
+        let mut protection: Vec<(&str, Option<&str>)> = Vec::new();
+        if current.unlocked != model.unlocked {
+            protection.push(("locked", model.unlocked.then_some("0")));
+        }
+        if current.formula_hidden != model.formula_hidden {
+            protection.push(("hidden", model.formula_hidden.then_some("1")));
+        }
+        if !protection.is_empty() {
+            changes.push(("applyProtection", Some("1".into())));
+        }
         let blank =
             format!("<{p}xf numFmtId=\"0\" fontId=\"0\" fillId=\"0\" borderId=\"0\" xfId=\"0\"/>");
         let original = self.xf_text.get(base).unwrap_or(&blank);
@@ -791,20 +819,25 @@ impl<'a> StyleWriter<'a> {
         let refs: Vec<(&str, Option<&str>)> =
             changes.iter().map(|(k, v)| (*k, v.as_deref())).collect();
         let tag = xml::set_attrs(node.tag(original), &refs, PART)?;
-        if alignment.is_empty() {
+        if alignment.is_empty() && protection.is_empty() {
             return Ok(format!("{tag}{}", &original[node.tag_end..]));
         }
         let mut body = String::new();
         let children = xml::children(original, &node, PART)?;
-        let old = children.iter().find(|c| c.local == "alignment");
-        let bare = format!("<{p}alignment/>");
-        let element = xml::set_attrs(old.map_or(&bare, |c| c.tag(original)), &alignment, PART)?;
-        if !xml::tag_attrs(&element, PART)?.is_empty() {
-            body.push_str(element.trim_end_matches("/>").trim_end_matches('>'));
-            body.push_str("/>");
+        // The schema has them in this order.
+        for (name, set) in [("alignment", &alignment), ("protection", &protection)] {
+            let old = children.iter().find(|c| c.local == name);
+            let bare = format!("<{p}{name}/>");
+            let element = xml::set_attrs(old.map_or(&bare, |c| c.tag(original)), set, PART)?;
+            if !xml::tag_attrs(&element, PART)?.is_empty() {
+                body.push_str(element.trim_end_matches("/>").trim_end_matches('>'));
+                body.push_str("/>");
+            }
         }
-        for c in children.iter().filter(|c| c.local != "alignment") {
-            body.push_str(&original[c.range()]);
+        for c in &children {
+            if !matches!(c.local.as_str(), "alignment" | "protection") {
+                body.push_str(&original[c.range()]);
+            }
         }
         let open = tag.trim_end_matches("/>").trim_end_matches('>');
         Ok(if body.is_empty() {
