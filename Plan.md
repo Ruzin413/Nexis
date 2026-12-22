@@ -252,6 +252,29 @@ Rough estimates for one experienced developer (guesses, not commitments):
 2-3 months for a usable spreadsheet, 4-6 for the Word subset, at least as
 long again for PDF with rendering.
 
+### Office feature backlog
+
+Asked for on 2026-12-22: match what Microsoft Word, Excel and PowerPoint do.
+We copy what the features do, not Microsoft's names, logos or icons. In
+progress first, then in this order within each app.
+
+- In progress: AI edits in Word and PowerPoint; Excel cell formatting; Save as
+  PDF; PDF reader; chart engine; Word headers and footers in files; more Excel
+  functions.
+- Word: headers and footers on the page, page numbers; find and replace; page
+  setup (size, margins, orientation, columns); page and section breaks;
+  hyperlinks and bookmarks; table tools (insert and delete rows and columns,
+  merge, borders, shading); format painter; styles pane; footnotes; comments;
+  tracked changes; table of contents; word count; zoom; print; spelling.
+- Excel: merge cells; row heights; insert, delete, hide and freeze rows and
+  columns; sort and filter; fill handle; find and replace; charts on the
+  sheet; conditional formatting; data validation; named ranges; cell comments;
+  tables; print setup; pivot tables.
+- PowerPoint: speaker notes and presenter view; tables; charts; themes and
+  backgrounds; align, distribute and group shapes; shape fill, outline and
+  effects; slide sorter; format painter; find and replace; hyperlinks;
+  transitions; animations.
+
 ## 8. Known risks
 
 - Scope: full Word parity is beyond a solo developer or small team in any
