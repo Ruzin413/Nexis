@@ -367,6 +367,7 @@ fn suggestions_conflict_with_changed_shapes() {
 
 #[derive(Clone, Debug)]
 enum Action {
+    Look(usize, usize, u8),
     AddSlide(usize, bool),
     Duplicate(usize),
     DeleteSlide(usize),
@@ -394,6 +395,7 @@ const SNIPPETS: [&str; 5] = ["a", "नमस्ते", "क्ष ", "😀\n", 
 fn action() -> impl Strategy<Value = Action> {
     let n = || 0usize..12;
     prop_oneof![
+        (n(), n(), any::<u8>()).prop_map(|(k, j, v)| Action::Look(k, j, v)),
         (n(), any::<bool>()).prop_map(|(a, b)| Action::AddSlide(a, b)),
         n().prop_map(Action::Duplicate),
         n().prop_map(Action::DeleteSlide),
@@ -562,6 +564,52 @@ fn concrete(p: &mut Presentation, a: &Action, layouts: &[LayoutId]) -> Option<Sl
                     1 => Some(Fill::None),
                     _ => Some(Fill::Solid(Color::Rgb(u32::from(v)))),
                 },
+            }
+        }
+        Action::Look(k, j, v) => {
+            let slide = pick_slide(k)?;
+            let shape = pick_shape(p, slide, j)?;
+            let n = u32::from(v);
+            let detail = if v % 3 == 0 {
+                FillDetail::picture(if v % 2 == 0 {
+                    "/ppt/media/image1.png"
+                } else {
+                    "/missing.png"
+                })
+            } else {
+                FillDetail::gradient(
+                    Color::Rgb(n),
+                    Color::Rgb(0),
+                    GradientShape::Linear { angle: n as i32 },
+                )
+            };
+            match v % 11 {
+                0 => SlideOp::SetNotes {
+                    slide,
+                    notes: (v > 40).then(|| format!("टिप्पणी\n{v}")),
+                },
+                1 => SlideOp::fill_background(slide, detail),
+                2 => SlideOp::fill_shape(slide, shape, detail),
+                3 => SlideOp::SetShadow {
+                    slide,
+                    shape,
+                    shadow: (v > 40).then(|| ShadowSetting::On(Shadow::default())),
+                },
+                4 => SlideOp::SetTransition {
+                    slide,
+                    transition: (v > 40).then(|| Transition::new(TransitionKind::None)),
+                },
+                5 => SlideOp::SetLink {
+                    slide,
+                    shape,
+                    link: (v > 40).then(|| ShapeLink::new(LinkTarget::Slide(slide))),
+                },
+                6 | 7 => p.ungroup_shape(slide, shape).ok()?,
+                _ => {
+                    let all: Vec<ShapeId> = p.slide(slide)?.shapes.iter().map(|s| s.id).collect();
+                    let other = all[usize::from(v) % all.len()];
+                    p.group_shapes(slide, &[shape, other]).ok()?
+                }
             }
         }
         Action::Outline(k, j, on) => {

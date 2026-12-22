@@ -3,12 +3,14 @@
 //! and written back by changing only what differs from the markup it was
 //! read from.
 
+use std::collections::HashMap;
+
 use ed_model::doc::*;
 use ed_model::slides::*;
 use ed_opc::Relationship;
 
-use crate::Error;
 use crate::xml::{self, Node};
+use crate::{Error, look};
 
 /// What reading needs besides the markup: the theme and colour map for
 /// colours the model cannot hold, and the part's relationships for links.
@@ -16,6 +18,10 @@ pub(crate) struct Ctx<'a> {
     pub theme: &'a Theme,
     pub map: ColorMap,
     pub rels: &'a [Relationship],
+    /// The part `rels` belongs to.
+    pub part: &'a str,
+    /// The slides by part name, for links to them.
+    pub slides: &'a HashMap<String, SlideId>,
 }
 
 /// The element and its direct children.
@@ -618,6 +624,9 @@ pub(crate) fn read_rpr(element: &str, ctx: &Ctx) -> CharFormat {
                 let id = xml::get(&ca, "id");
                 let rel = id.and_then(|id| ctx.rels.iter().find(|r| r.id == id));
                 let action = xml::get(&ca, "action").unwrap_or("");
+                let to_slide = id
+                    .and_then(|id| look::linked_slide(id, ctx))
+                    .and_then(|s| LinkTarget::Slide(s).text_link());
                 f.link = Some(Link {
                     url: rel.filter(|r| r.external).map(|r| r.target.clone()),
                     anchor: (!action.is_empty() || rel.is_some_and(|r| !r.external)).then(|| {
@@ -626,6 +635,9 @@ pub(crate) fn read_rpr(element: &str, ctx: &Ctx) -> CharFormat {
                     }),
                     tooltip: xml::get(&ca, "tooltip").map(str::to_string),
                 });
+                if let (Some(l), Some(s)) = (&mut f.link, to_slide) {
+                    l.anchor = s.anchor;
+                }
             }
             _ => {}
         }
@@ -642,12 +654,12 @@ fn plain(f: &CharFormat) -> CharFormat {
 
 /// Character properties as an element named `name`, changed from their
 /// origin where they differ. `link_id` gives a relationship id for a new
-/// link's URL.
+/// link's address or slide.
 pub(crate) fn write_rpr(
     name: &str,
     new: &CharFormat,
     ctx: &Ctx,
-    link_id: &mut dyn FnMut(&str) -> String,
+    link_id: &mut dyn FnMut(&LinkTarget) -> Option<String>,
 ) -> Result<String, Error> {
     let (mut s, old) = match &new.origin {
         Some(o) => (rename(o, name)?, read_rpr(o, ctx)),
@@ -728,21 +740,9 @@ pub(crate) fn write_rpr(
         }
     }
     if old.link != new.link {
-        let e = match &new.link {
-            Some(Link {
-                url: Some(url),
-                tooltip,
-                ..
-            }) => {
-                let id = link_id(url);
-                let tip = tooltip
-                    .as_ref()
-                    .map(|t| format!(r#" tooltip="{}""#, xml::escape_attr(t)))
-                    .unwrap_or_default();
-                format!(r#"<a:hlinkClick r:id="{id}"{tip}/>"#)
-            }
-            _ => String::new(),
-        };
+        let target = new.link.as_ref().and_then(LinkTarget::of_text);
+        let tooltip = new.link.as_ref().and_then(|l| l.tooltip.as_deref());
+        let e = target.map_or(String::new(), |t| look::link_xml(&t, tooltip, link_id));
         s = set_children(&s, &["hlinkClick"], &e, RPR_ORDER)?;
     }
     Ok(s)
@@ -1105,7 +1105,7 @@ pub(crate) fn write_list_style(new: &ListStyle, ctx: &Ctx) -> Result<String, Err
     for (i, l) in new.levels.iter().enumerate() {
         let Some(l) = l else { continue };
         let name = format!("a:lvl{}pPr", i + 1);
-        let def = write_rpr("a:defRPr", &l.chars, ctx, &mut |_| String::new())?;
+        let def = write_rpr("a:defRPr", &l.chars, ctx, &mut |_| None)?;
         let def = (l.chars.origin.is_some() || l.chars != CharFormat::default()).then_some(def);
         s.push_str(&write_ppr(&name, &l.para, def)?);
     }

@@ -11,7 +11,7 @@ use ed_opc::{Package, Relationship, resolve_target};
 use crate::props::{self, Ctx, attrs, emu, parts, u32v};
 use crate::shapes;
 use crate::xml::{self, Node};
-use crate::{Error, OrigSlide, PptxFile, text};
+use crate::{Error, OrigSlide, PptxFile, look, notes};
 
 pub(crate) fn part_text<'a>(package: &'a Package, part: &str) -> Result<&'a str, Error> {
     let bytes = package
@@ -126,6 +126,17 @@ fn read_color_override(element: &str) -> Option<ColorMap> {
     read_color_map(o.text(element))
 }
 
+/// What a background that is not one colour holds.
+fn background_detail(element: &str, ctx: &Ctx, media_of: shapes::MediaOf) -> Option<FillDetail> {
+    let (_, children) = parts(element).ok()?;
+    let pr = child(&children, "bgPr")?.text(element);
+    let (_, fills) = parts(pr).ok()?;
+    let fill = fills
+        .iter()
+        .find(|c| props::FILLS.contains(&c.local.as_str()))?;
+    look::read_detail(fill.text(pr), ctx, media_of)
+}
+
 pub(crate) fn read_background(element: &str, ctx: &Ctx) -> Background {
     let Ok((_, children)) = parts(element) else {
         return Background::Inherit;
@@ -144,9 +155,11 @@ pub(crate) fn read_background(element: &str, ctx: &Ctx) -> Background {
 /// What a slide-like part (slide, layout, master) holds.
 pub(crate) struct SlideParts {
     pub background: Background,
+    pub background_detail: Option<FillDetail>,
     pub shapes: Vec<Shape>,
     pub color_map: Option<ColorMap>,
     pub name: String,
+    pub transition: Option<Transition>,
 }
 
 /// Reads `p:cSld` and the colour map override of a slide-like part.
@@ -161,10 +174,14 @@ pub(crate) fn read_slide_like(
     let children = xml::children(text, &root, part)?;
     let mut out = SlideParts {
         background: Background::Inherit,
+        background_detail: None,
         shapes: Vec::new(),
         color_map: None,
         name: String::new(),
+        transition: look::transition_node(text, &children)
+            .and_then(|n| look::read_transition(n.text(text))),
     };
+    let media_of = |rid: &str| media_key(ctx.rels, part, rid, package);
     if let Some(c) = child(&children, "clrMapOvr") {
         out.color_map = read_color_override(c.text(text));
     }
@@ -174,29 +191,33 @@ pub(crate) fn read_slide_like(
     out.name = xml::attr(text, c_sld, "name").unwrap_or_default();
     for c in kids(text, c_sld) {
         match c.local.as_str() {
-            "bg" => out.background = read_background(c.text(text), ctx),
+            "bg" => {
+                out.background = read_background(c.text(text), ctx);
+                if matches!(out.background, Background::Other(_)) {
+                    out.background_detail = background_detail(c.text(text), ctx, &media_of);
+                }
+            }
             "spTree" => {
                 for s in shape_nodes(text, &c)? {
-                    let id = pres.new_shape_id();
-                    let media_of = |rid: &str| media_key(ctx.rels, part, rid, package);
-                    let shape = shapes::read_shape(s.text(text), id, ctx, &media_of);
+                    let mut shape = shapes::read_shape(s.text(text), ShapeId(0), ctx, &media_of);
+                    pres.renew_shape_ids(&mut shape);
                     out.shapes.push(shape);
                 }
             }
             _ => {}
         }
     }
-    for s in &out.shapes {
-        if let ShapeKind::Picture(p) = &s.kind
-            && !pres.media.contains_key(&p.media)
-            && let Some(bytes) = package.part(&p.media)
+    let background = out.background_detail.as_ref().and_then(FillDetail::media);
+    for key in out.shapes.iter().flat_map(Shape::media).chain(background) {
+        if !pres.media.contains_key(key)
+            && let Some(bytes) = package.part(key)
         {
             let content_type = package
-                .content_type(&p.media)
+                .content_type(key)
                 .unwrap_or("application/octet-stream")
                 .to_string();
             pres.media.insert(
-                p.media.clone(),
+                key.to_string(),
                 Media {
                     content_type,
                     bytes: Arc::from(bytes),
@@ -232,6 +253,8 @@ struct Reader<'a> {
     pres: Presentation,
     layouts: HashMap<String, LayoutId>,
     masters: HashMap<String, MasterId>,
+    /// The slides to be read, by part.
+    slides: HashMap<String, SlideId>,
 }
 
 impl Reader<'_> {
@@ -254,11 +277,14 @@ impl Reader<'_> {
             theme: &theme,
             map,
             rels: &rels,
+            part,
+            slides: &self.slides,
         };
         let sp = read_slide_like(text, &ctx, part, self.package, &mut self.pres)?;
         let mut master = Master::new(theme.clone());
         master.name = sp.name;
         master.background = sp.background;
+        master.background_detail = sp.background_detail;
         master.shapes = sp.shapes;
         master.color_map = map;
         master.source = Some(Arc::from(part));
@@ -309,6 +335,8 @@ impl Reader<'_> {
             theme: &theme,
             map: m.color_map,
             rels: &rels,
+            part,
+            slides: &self.slides,
         };
         let sp = read_slide_like(text, &ctx, part, self.package, &mut self.pres)?;
         let tag = root.tag(text);
@@ -327,6 +355,9 @@ impl Reader<'_> {
             .pres
             .add_layout(layout)
             .map_err(|e| Error::Model(e.to_string()))?;
+        if let Some(d) = sp.background_detail {
+            self.pres.layout_backgrounds.insert(id, d);
+        }
         self.layouts.insert(part.to_string(), id);
         Ok(id)
     }
@@ -348,52 +379,27 @@ impl Reader<'_> {
             theme: &theme,
             map,
             rels: &rels,
+            part,
+            slides: &self.slides,
         };
         let sp = read_slide_like(text, &ctx, part, self.package, &mut self.pres)?;
         let notes = match rel_of_type(&rels, part, "/notesSlide") {
-            Some(n) if self.package.part(&n).is_some() => Some(self.notes(&n)?),
+            Some(n) if self.package.part(&n).is_some() => {
+                Some(notes::read(part_text(self.package, &n)?, &n)?)
+            }
             _ => None,
         };
         Ok(Slide {
             layout,
             background: sp.background,
+            background_detail: sp.background_detail,
             shapes: sp.shapes,
+            transition: sp.transition,
             hidden: props::toggle(xml::get(&a, "show")) == Some(false),
             notes,
             color_map: sp.color_map,
             source: Some(Arc::from(part)),
         })
-    }
-
-    /// The text of the notes placeholder.
-    fn notes(&mut self, part: &str) -> Result<String, Error> {
-        let text = part_text(self.package, part)?;
-        let theme = Theme::default();
-        let ctx = Ctx {
-            theme: &theme,
-            map: ColorMap::default(),
-            rels: &[],
-        };
-        let tree = xml::Tree::parse(text, 0..text.len(), part)?;
-        let mut out = Vec::new();
-        for n in tree.nodes.iter().filter(|n| n.local == "sp") {
-            let element = n.text(text);
-            let is_body = xml::Tree::parse(element, 0..element.len(), part)?
-                .nodes
-                .iter()
-                .any(|k| {
-                    k.local == "ph" && xml::attr(element, k, "type").as_deref() == Some("body")
-                });
-            if !is_body {
-                continue;
-            }
-            if let Ok((_, k)) = parts(element)
-                && let Some(b) = child(&k, "txBody")
-            {
-                out.push(text::read_body(b.text(element), &ctx).to_plain());
-            }
-        }
-        Ok(out.join("\n"))
     }
 }
 
@@ -418,6 +424,7 @@ pub(crate) fn read_package(
         pres: Presentation::default(),
         layouts: HashMap::new(),
         masters: HashMap::new(),
+        slides: HashMap::new(),
     };
     if let Some(sz) = child(&children, "sldSz") {
         let a = attrs(&text, sz);
@@ -426,6 +433,27 @@ pub(crate) fn read_package(
             height: emu(xml::get(&a, "cy")).unwrap_or(SlideSize::WIDESCREEN.height),
         };
         reader.pres.size = size;
+    }
+    // Links name slides, so the slides get their ids before anything is read.
+    let mut slides = Vec::new();
+    if let Some(list) = child(&children, "sldIdLst") {
+        for s in kids(&text, list) {
+            let Some(rid) = r_id(&text, &s) else { continue };
+            let Some(target) = rel_target(&rels, &main_part, &rid) else {
+                continue;
+            };
+            if package.part(&target).is_none() {
+                continue;
+            }
+            let id = reader.pres.new_slide_id();
+            reader.slides.entry(target.clone()).or_insert(id);
+            slides.push(OrigSlide {
+                id,
+                part: target,
+                number: u32v(xml::attr(&text, &s, "id").as_deref()).unwrap_or(0),
+                rel_id: rid,
+            });
+        }
     }
     if let Some(list) = child(&children, "sldMasterIdLst") {
         for m in kids(&text, list) {
@@ -448,32 +476,17 @@ pub(crate) fn read_package(
             theme: &first_theme,
             map: ColorMap::default(),
             rels: &rels,
+            part: &main_part,
+            slides: &HashMap::new(),
         };
         reader.pres.default_text = props::read_list_style(d.text(&text), &ctx);
     }
-    let mut slides = Vec::new();
-    if let Some(list) = child(&children, "sldIdLst") {
-        for s in kids(&text, list) {
-            let Some(rid) = r_id(&text, &s) else { continue };
-            let Some(target) = rel_target(&rels, &main_part, &rid) else {
-                continue;
-            };
-            if package.part(&target).is_none() {
-                continue;
-            }
-            let number = u32v(xml::attr(&text, &s, "id").as_deref()).unwrap_or(0);
-            let slide = reader.slide(&target)?;
-            let id = reader
-                .pres
-                .push_slide(slide)
-                .map_err(|e| Error::Model(e.to_string()))?;
-            slides.push(OrigSlide {
-                id,
-                part: target,
-                number,
-                rel_id: rid,
-            });
-        }
+    for s in &slides {
+        let slide = reader.slide(&s.part)?;
+        reader
+            .pres
+            .push_slide_as(s.id, slide)
+            .map_err(|e| Error::Model(e.to_string()))?;
     }
     let sections = read_sections(&text, &children, &slides);
     if let Some(s) = &sections {

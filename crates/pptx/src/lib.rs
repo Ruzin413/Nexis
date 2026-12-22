@@ -5,8 +5,11 @@
 //! - With no change, every part keeps its bytes.
 //! - An edited slide changes only its own part, and in it only the shapes
 //!   that changed; each changed shape keeps its markup except the position,
-//!   fill, outline or text that changed. Transitions, animations, comments,
-//!   notes, charts and video stay as they are.
+//!   fill, outline, shadow, link or text that changed. Animations, comments,
+//!   charts and video stay as they are.
+//! - Edited notes change the notes page's text; the first notes of a file
+//!   bring a notes master.
+//! - Links to a deleted slide are left out.
 //! - Animation steps of deleted shapes are removed, so PowerPoint has
 //!   nothing to repair.
 //! - Added, duplicated, deleted and moved slides keep the presentation
@@ -16,6 +19,8 @@
 //!
 //! See `shapes.rs` for what becomes opaque.
 
+mod look;
+mod notes;
 mod props;
 mod read;
 mod shapes;
@@ -24,6 +29,8 @@ mod text;
 mod write;
 mod xml;
 
+#[cfg(test)]
+mod look_tests;
 #[cfg(test)]
 mod tests;
 

@@ -26,6 +26,10 @@ use crate::doc::{
     Opaque, RichText, Theme, ThemeColor, ThemeFont, Underline, VerticalAlign, allowed_char,
 };
 
+mod look;
+
+pub use look::*;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct SlideId(pub u64);
 
@@ -126,6 +130,14 @@ pub enum SlideError {
     NothingToJoin(usize),
     #[error("size {0} x {1} is out of range")]
     BadSize(Emu, Emu),
+    #[error("the fill is not complete")]
+    BadFill,
+    #[error("the link is empty or holds characters a file cannot")]
+    BadLink,
+    #[error("{0} shapes are too few")]
+    TooFew(usize),
+    #[error("groups are nested too deep")]
+    TooDeep,
 }
 
 // ---------------------------------------------------------------------------
@@ -751,9 +763,16 @@ pub struct Shape {
     pub transform: Option<Transform>,
     pub placeholder: Option<Placeholder>,
     pub fill: Option<Fill>,
+    /// What `fill` holds when it is a gradient or a picture.
+    pub fill_detail: Option<FillDetail>,
     pub outline: Option<Outline>,
+    pub shadow: Option<ShadowSetting>,
     pub style: Option<ShapeStyle>,
+    /// What a click on the shape does in the slide show.
+    pub link: Option<ShapeLink>,
     pub kind: ShapeKind,
+    /// The shapes of a group, whose kind is opaque.
+    pub group: Option<Box<Group>>,
     /// The markup this shape was read from, in the source format.
     pub origin: Option<Arc<str>>,
 }
@@ -768,9 +787,13 @@ impl Shape {
             transform: None,
             placeholder: None,
             fill: None,
+            fill_detail: None,
             outline: None,
+            shadow: None,
             style: None,
+            link: None,
             kind,
+            group: None,
             origin: None,
         }
     }
@@ -836,6 +859,18 @@ impl Shape {
 
     /// Checks the shape on its own.
     pub fn check(&self) -> Result<(), SlideError> {
+        if self.depth() > MAX_GROUP_DEPTH {
+            return Err(SlideError::TooDeep);
+        }
+        if let Some(d) = &self.fill_detail {
+            d.check()?;
+        }
+        if let Some(l) = &self.link {
+            l.check()?;
+        }
+        for s in self.group.iter().flat_map(|g| &g.shapes) {
+            s.check()?;
+        }
         match &self.kind {
             ShapeKind::Auto(a) => {
                 if let Some(t) = &a.text {
@@ -898,11 +933,16 @@ impl ColorMap {
 pub struct Slide {
     pub layout: LayoutId,
     pub background: Background,
+    /// What `background` holds when it is a gradient or a picture.
+    pub background_detail: Option<FillDetail>,
     /// In drawing order: the first is at the back.
     pub shapes: Vec<Shape>,
     pub hidden: bool,
-    /// Speaker notes as plain text; read only for now.
+    /// Speaker notes as plain text, one paragraph per line; `None` when the
+    /// slide has no notes page.
     pub notes: Option<String>,
+    /// `None` when the file sets none: no effect, on a click.
+    pub transition: Option<Transition>,
     pub color_map: Option<ColorMap>,
     /// The part this slide was read from, or the slide it copies.
     pub source: Option<Arc<str>>,
@@ -913,9 +953,11 @@ impl Slide {
         Slide {
             layout,
             background: Background::Inherit,
+            background_detail: None,
             shapes: Vec::new(),
             hidden: false,
             notes: None,
+            transition: None,
             color_map: None,
             source: None,
         }
@@ -961,6 +1003,7 @@ pub struct Layout {
 pub struct Master {
     pub name: String,
     pub background: Background,
+    pub background_detail: Option<FillDetail>,
     pub shapes: Vec<Shape>,
     pub title_style: ListStyle,
     pub body_style: ListStyle,
@@ -977,6 +1020,7 @@ impl Master {
         Master {
             name: String::new(),
             background: Background::Inherit,
+            background_detail: None,
             shapes: Vec::new(),
             title_style: ListStyle::default(),
             body_style: ListStyle::default(),
@@ -1028,6 +1072,8 @@ pub struct Presentation {
     pub(crate) sections: Vec<Section>,
     pub masters: BTreeMap<MasterId, Master>,
     pub layouts: BTreeMap<LayoutId, Layout>,
+    /// The gradients and pictures of layout backgrounds.
+    pub layout_backgrounds: BTreeMap<LayoutId, FillDetail>,
     /// The presentation's default text style.
     pub default_text: ListStyle,
     /// Picture bytes by key.
@@ -1044,6 +1090,7 @@ impl PartialEq for Presentation {
             && self.sections == other.sections
             && self.masters == other.masters
             && self.layouts == other.layouts
+            && self.layout_backgrounds == other.layout_backgrounds
             && self.default_text == other.default_text
             && self.media == other.media
     }
@@ -1065,6 +1112,10 @@ impl Presentation {
     /// Makes sure ids up to `id` are never handed out.
     pub(crate) fn reserve(&mut self, id: u64) {
         self.next_id = self.next_id.max(id);
+    }
+
+    pub(crate) fn reserve_shape(&mut self, shape: &Shape) {
+        shape.visit(&mut |s| self.next_id = self.next_id.max(s.id.0));
     }
 
     /// An id no slide, shape, layout or master has used.
@@ -1102,10 +1153,16 @@ impl Presentation {
     /// be unused.
     pub fn push_slide(&mut self, slide: Slide) -> Result<SlideId, SlideError> {
         let id = self.new_slide_id();
+        self.push_slide_as(id, slide)?;
+        Ok(id)
+    }
+
+    /// Like [`Presentation::push_slide`], with an id from
+    /// [`Presentation::new_slide_id`] that links can already name.
+    pub fn push_slide_as(&mut self, id: SlideId, slide: Slide) -> Result<(), SlideError> {
         let index = self.order.len();
         let section = self.sections.len().checked_sub(1);
-        self.insert_slide(index, section, id, slide)?;
-        Ok(id)
+        self.insert_slide(index, section, id, slide)
     }
 
     /// Divides the slides into named sections, given as (name, id, number
@@ -1159,8 +1216,9 @@ impl Presentation {
         self.order.iter().position(|s| *s == id)
     }
 
+    /// A shape, also one inside a group.
     pub fn shape(&self, slide: SlideId, shape: ShapeId) -> Option<&Shape> {
-        self.slide(slide)?.shape(shape)
+        self.slide(slide)?.find_shape(shape)
     }
 
     /// The text at a location.
@@ -1192,17 +1250,31 @@ impl Presentation {
             }
             self.check_shape(s)?;
         }
+        if let Some(d) = &slide.background_detail {
+            self.check_detail(d)?;
+        }
         Ok(())
+    }
+
+    /// Checks a gradient or picture fill and that its media exists.
+    pub(crate) fn check_detail(&self, detail: &FillDetail) -> Result<(), SlideError> {
+        detail.check()?;
+        match detail.media() {
+            Some(m) if !self.media.contains_key(m) => Err(SlideError::NoMedia(m.into())),
+            _ => Ok(()),
+        }
     }
 
     pub(crate) fn check_shape(&self, shape: &Shape) -> Result<(), SlideError> {
         shape.check()?;
-        if let ShapeKind::Picture(p) = &shape.kind
-            && !self.media.contains_key(&p.media)
+        match shape
+            .media()
+            .into_iter()
+            .find(|m| !self.media.contains_key(*m))
         {
-            return Err(SlideError::NoMedia(p.media.clone()));
+            Some(m) => Err(SlideError::NoMedia(m.into())),
+            None => Ok(()),
         }
-        Ok(())
     }
 
     /// Inserts a slide; also the work of the insert operation.
@@ -1223,7 +1295,7 @@ impl Presentation {
         self.check_slide(&slide)?;
         self.reserve(id.0);
         for s in &slide.shapes {
-            self.reserve(s.id.0);
+            self.reserve_shape(s);
         }
         self.order.insert(index, id);
         self.slides.insert(id, slide);
@@ -1326,7 +1398,7 @@ impl Presentation {
         let Some(s) = self.slide(slide) else {
             return Vec::new();
         };
-        let Some(ph) = s.shape(shape).and_then(|x| x.placeholder.as_ref()) else {
+        let Some(ph) = s.find_shape(shape).and_then(|x| x.placeholder.as_ref()) else {
             return Vec::new();
         };
         let mut out = Vec::new();
@@ -1477,7 +1549,7 @@ impl Presentation {
         let Some(slide) = self.slide(loc.slide) else {
             return out;
         };
-        let Some(shape) = slide.shape(loc.shape) else {
+        let Some(shape) = slide.find_shape(loc.shape) else {
             return out;
         };
         let master = self.master_of(slide.layout);

@@ -3,6 +3,7 @@
 use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap, HashSet};
 
+use ed_model::doc::{CharFormat, Link};
 use ed_model::slides::*;
 use ed_opc::{Package, Relationship, rels_part_name, resolve_target};
 
@@ -11,7 +12,7 @@ use crate::read::{self, part_text, r_id, shape_nodes};
 use crate::shapes::{self, ShapeOut};
 use crate::text::TextOut;
 use crate::xml::{self, Node};
-use crate::{Error, OrigSlide, PptxFile, REL_BASE};
+use crate::{Error, OrigSlide, PptxFile, REL_BASE, look, notes};
 
 pub(crate) const SLIDE_CT: &str =
     "application/vnd.openxmlformats-officedocument.presentationml.slide+xml";
@@ -71,13 +72,18 @@ pub(crate) fn relative(from: &str, to: &str) -> String {
 
 /// A part name like `stem` + number + `ext` that the package does not use.
 fn unused_name(package: &Package, like: &str) -> String {
+    unused_name_but(package, like, &[])
+}
+
+/// Like [`unused_name`], also avoiding `taken`.
+fn unused_name_but(package: &Package, like: &str, taken: &[String]) -> String {
     let (dir, file) = like.rsplit_once('/').unwrap_or(("", like));
     let (stem, ext) = file.rsplit_once('.').unwrap_or((file, ""));
     let stem = stem.trim_end_matches(|c: char| c.is_ascii_digit());
     let mut n = 1;
     loop {
         let name = format!("{dir}/{stem}{n}.{ext}");
-        if package.part(&name).is_none() {
+        if package.part(&name).is_none() && !taken.contains(&name) {
             return name;
         }
         n += 1;
@@ -134,20 +140,23 @@ impl NewRels {
     }
 
     fn media(&mut self, part: &str, media: &str) -> String {
-        let target = relative(part, media);
+        self.part(part, media, "image")
+    }
+
+    /// The relationship of `part` to another part, by the end of its type.
+    fn part(&mut self, part: &str, to: &str, kind: &str) -> String {
         if let Some(id) = self.find(|r| {
             !r.external
-                && r.rel_type.ends_with("/image")
-                && resolve_target(Some(part), &r.target)
-                    .is_ok_and(|t| t.eq_ignore_ascii_case(media))
+                && r.rel_type.ends_with(&format!("/{kind}"))
+                && resolve_target(Some(part), &r.target).is_ok_and(|t| t.eq_ignore_ascii_case(to))
         }) {
             return id;
         }
         let id = self.id();
         self.added.push(Relationship {
             id: id.clone(),
-            rel_type: format!("{REL_BASE}image"),
-            target,
+            rel_type: format!("{REL_BASE}{kind}"),
+            target: relative(part, to),
             external: false,
         });
         id
@@ -158,6 +167,14 @@ struct Writer<'a> {
     file: &'a PptxFile,
     pres: &'a Presentation,
     package: Package,
+    /// The parts the slides go to.
+    parts: HashMap<SlideId, String>,
+    /// The slides as read, by part.
+    read_slides: HashMap<String, SlideId>,
+    /// The relationship to a notes master made while saving.
+    notes_master: Option<String>,
+    /// Whether parts may have lost their last use.
+    dropped: bool,
 }
 
 impl PptxFile {
@@ -167,6 +184,10 @@ impl PptxFile {
             file: self,
             pres,
             package: self.package.clone(),
+            parts: HashMap::new(),
+            read_slides: HashMap::new(),
+            notes_master: None,
+            dropped: false,
         };
         w.run()?;
         Ok(w.package.save()?)
@@ -185,22 +206,32 @@ impl Writer<'_> {
     }
 
     fn run(&mut self) -> Result<(), Error> {
+        for o in &self.file.slides {
+            self.read_slides.entry(o.part.clone()).or_insert(o.id);
+        }
+        // Links need every slide's part before the first slide is written.
         let mut parts: Vec<(SlideId, String, bool)> = Vec::new();
+        let mut taken: Vec<String> = Vec::new();
         for &id in self.pres.slide_ids() {
-            let slide = self.pres.slide(id).expect("listed");
-            match self.original(id) {
-                Some(o) => {
-                    let part = o.part.clone();
-                    if self.file.snapshot.slide(id) != Some(slide) {
-                        self.write_slide(&part, &part, slide)?;
-                    }
-                    parts.push((id, part, false));
-                }
+            let (part, new) = match self.original(id) {
+                Some(o) => (o.part.clone(), false),
                 None => {
-                    let part = unused_name(&self.package, "/ppt/slides/slide1.xml");
-                    self.new_slide_part(&part, slide)?;
-                    parts.push((id, part, true));
+                    let part = unused_name_but(&self.package, "/ppt/slides/slide1.xml", &taken);
+                    taken.push(part.clone());
+                    (part, true)
                 }
+            };
+            self.parts.insert(id, part.clone());
+            parts.push((id, part, new));
+        }
+        for (id, part, new) in &parts {
+            let slide = self.pres.slide(*id).expect("listed");
+            let live = self.without_dead_links(slide);
+            let slide = live.as_ref().unwrap_or(slide);
+            if *new {
+                self.new_slide_part(part, slide)?;
+            } else if self.file.snapshot.slide(*id) != Some(slide) {
+                self.write_slide(part, part, slide)?;
             }
         }
         let deleted: Vec<&OrigSlide> = self
@@ -219,13 +250,51 @@ impl Writer<'_> {
                 .as_slice();
         let sections_changed =
             self.file.sections.as_deref().unwrap_or(&[]) != section_list(self.pres).as_slice();
-        if reordered || sections_changed {
+        if reordered || sections_changed || self.notes_master.is_some() {
             self.write_presentation(&parts, &deleted)?;
         }
-        if !deleted.is_empty() {
+        if !deleted.is_empty() || self.dropped {
             self.remove_unreachable()?;
         }
         Ok(())
+    }
+
+    /// The slide without its links to slides that are gone, if it has any.
+    fn without_dead_links(&self, slide: &Slide) -> Option<Slide> {
+        let dead =
+            |t: &LinkTarget| matches!(t, LinkTarget::Slide(id) if !self.parts.contains_key(id));
+        let mut found = false;
+        let mut out = slide.clone();
+        let mut clear = |f: &mut CharFormat| {
+            let gone = |l: &Link| LinkTarget::of_text(l).is_some_and(|t| dead(&t));
+            if f.link.as_ref().is_some_and(gone) {
+                f.link = None;
+                found = true;
+            }
+        };
+        let mut shape_found = false;
+        for s in &mut out.shapes {
+            s.visit_mut(&mut |s| {
+                if s.link.as_ref().is_some_and(|l| dead(&l.target)) {
+                    s.link = None;
+                    shape_found = true;
+                }
+                let bodies: Vec<&mut TextBody> = match &mut s.kind {
+                    ShapeKind::Auto(a) => a.text.iter_mut().collect(),
+                    ShapeKind::Table(t) => t
+                        .rows
+                        .iter_mut()
+                        .flat_map(|r| r.cells.iter_mut().map(|c| &mut c.text))
+                        .collect(),
+                    _ => Vec::new(),
+                };
+                for p in bodies.into_iter().flat_map(|b| &mut b.paragraphs) {
+                    p.text.spans.iter_mut().for_each(|s| clear(&mut s.format));
+                    clear(&mut p.end);
+                }
+            });
+        }
+        (found || shape_found).then_some(out)
     }
 
     /// A slide part for a slide not read from the file: a copy of its
@@ -352,6 +421,8 @@ impl Writer<'_> {
             theme: &theme,
             map,
             rels: &src_rels,
+            part: base,
+            slides: &self.read_slides,
         };
         let rels = RefCell::new(NewRels {
             existing: self.package.relationships(Some(part))?,
@@ -366,20 +437,24 @@ impl Writer<'_> {
             &ctx,
             &self.file.package,
             &rels,
+            &self.parts,
         )?;
-        self.package.set_part(part, SLIDE_CT, out)?;
+        self.package.set_part(part, SLIDE_CT, out.as_str())?;
         for r in rels.into_inner().added {
             self.package.add_relationship(Some(part), r)?;
         }
         // New pictures may bring new media.
-        for s in &slide.shapes {
-            if let ShapeKind::Picture(p) = &s.kind
-                && self.package.part(&p.media).is_none()
-                && let Some(m) = self.pres.media.get(&p.media)
+        for key in slide.media() {
+            if self.package.part(key).is_none()
+                && let Some(m) = self.pres.media.get(key)
             {
                 self.package
-                    .set_part(&p.media, &m.content_type, m.bytes.to_vec())?;
+                    .set_part(key, &m.content_type, m.bytes.to_vec())?;
             }
+        }
+        self.drop_slide_links(part, &out)?;
+        if old.as_ref().and_then(|o| o.notes.as_ref()) != slide.notes.as_ref() {
+            self.write_notes(part, slide.notes.as_deref())?;
         }
         // The layout relationship follows the model.
         let layout_part = self.layout_part(slide.layout)?;
@@ -393,6 +468,104 @@ impl Writer<'_> {
             self.package.add_relationship(Some(part), r2)?;
         }
         Ok(())
+    }
+
+    /// Removes relationships to deleted slides that the markup no longer
+    /// uses, so that the slides can go.
+    fn drop_slide_links(&mut self, part: &str, markup: &str) -> Result<(), Error> {
+        for r in self.package.relationships(Some(part))? {
+            if r.external || !r.rel_type.ends_with("/slide") {
+                continue;
+            }
+            let gone = resolve_target(Some(part), &r.target).is_ok_and(|t| {
+                self.read_slides
+                    .get(&t)
+                    .is_some_and(|id| !self.parts.contains_key(id))
+            });
+            if gone && !markup.contains(&format!("\"{}\"", r.id)) {
+                self.package.remove_relationship(Some(part), &r.id)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Gives the slide in `part` these speaker notes.
+    fn write_notes(&mut self, part: &str, new: Option<&str>) -> Result<(), Error> {
+        let rels = self.package.relationships(Some(part))?;
+        let page = rels
+            .iter()
+            .filter(|r| !r.external && r.rel_type.ends_with("/notesSlide"))
+            .find_map(|r| {
+                let t = resolve_target(Some(part), &r.target).ok()?;
+                self.package.part(&t).is_some().then(|| (t, r.id.clone()))
+            });
+        match (page, new) {
+            (None, None) => {}
+            (Some((page, id)), None) => {
+                self.package.remove_relationship(Some(part), &id)?;
+                self.package.remove_part(&page);
+                self.package.remove_part(&rels_part_name(Some(&page)));
+                self.dropped = true;
+            }
+            (Some((page, _)), Some(t)) => {
+                let out = notes::edit(part_text(&self.package, &page)?, &page, t)?;
+                self.package.set_part(&page, notes::NOTES_CT, out)?;
+            }
+            (None, Some(t)) => {
+                let master = self.notes_master_part()?;
+                let page = unused_name(&self.package, "/ppt/notesSlides/notesSlide1.xml");
+                self.package
+                    .set_part(&page, notes::NOTES_CT, notes::page(t)?)?;
+                self.relate(&page, &master, "notesMaster")?;
+                self.relate(&page, part, "slide")?;
+                self.relate(part, &page, "notesSlide")?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Adds a relationship from one part to another; returns its id.
+    fn relate(&mut self, from: &str, to: &str, kind: &str) -> Result<String, Error> {
+        let id = self.package.unused_relationship_id(Some(from))?;
+        self.package.add_relationship(
+            Some(from),
+            Relationship {
+                id: id.clone(),
+                rel_type: format!("{REL_BASE}{kind}"),
+                target: relative(from, to),
+                external: false,
+            },
+        )?;
+        Ok(id)
+    }
+
+    /// The presentation's notes master, made with the first master's theme
+    /// when there is none.
+    fn notes_master_part(&mut self) -> Result<String, Error> {
+        let main = self.file.main_part.clone();
+        let rels = self.package.relationships(Some(&main))?;
+        if let Some(m) = read::rel_of_type(&rels, &main, "/notesMaster")
+            && self.package.part(&m).is_some()
+        {
+            return Ok(m);
+        }
+        let slide_master = read::rel_of_type(&rels, &main, "/slideMaster")
+            .ok_or(Error::Missing("slide master"))?;
+        let theme = read::rel_of_type(
+            &self.package.relationships(Some(&slide_master))?,
+            &slide_master,
+            "/theme",
+        )
+        .and_then(|t| self.package.part(&t).map(<[u8]>::to_vec))
+        .ok_or(Error::Missing("theme"))?;
+        let theme_part = unused_name(&self.package, "/ppt/theme/theme1.xml");
+        self.package.set_part(&theme_part, notes::THEME_CT, theme)?;
+        let master = unused_name(&self.package, "/ppt/notesMasters/notesMaster1.xml");
+        self.package
+            .set_part(&master, notes::MASTER_CT, notes::master(self.pres.size))?;
+        self.relate(&master, &theme_part, "theme")?;
+        self.notes_master = Some(self.relate(&main, &master, "notesMaster")?);
+        Ok(master)
     }
 
     fn write_presentation(
@@ -455,6 +628,8 @@ impl Writer<'_> {
         let mut edits: Vec<(std::ops::Range<usize>, String)> = Vec::new();
         match old_list {
             Some(l) => edits.push((l.range(), list)),
+            // Empty presentations have no list, and get none for notes.
+            None if parts.is_empty() => {}
             None => {
                 let after = children
                     .iter()
@@ -462,6 +637,18 @@ impl Writer<'_> {
                     .or_else(|| children.iter().find(|c| c.local == "sldMasterIdLst"));
                 let at = after.map_or(root.tag_end, |c| c.end);
                 edits.push((at..at, list));
+            }
+        }
+        if let Some(id) = &self.notes_master {
+            let list = format!(
+                r#"<p:notesMasterIdLst><p:notesMasterId r:id="{id}"/></p:notesMasterIdLst>"#
+            );
+            let masters = children.iter().find(|c| c.local == "sldMasterIdLst");
+            let at = masters.map_or(root.tag_end, |c| c.end);
+            match children.iter().find(|c| c.local == "notesMasterIdLst") {
+                Some(old) => edits.push((old.range(), list)),
+                // Before a slide list that goes to the same place.
+                None => edits.insert(0, (at..at, list)),
             }
         }
         // Custom shows lose deleted slides.
@@ -591,6 +778,7 @@ fn slide_xml(
     ctx: &Ctx,
     original: &Package,
     rels: &RefCell<NewRels>,
+    slide_parts: &HashMap<SlideId, String>,
 ) -> Result<String, Error> {
     let root = xml::root(text, part)?;
     let children = xml::children(text, &root, part)?;
@@ -615,10 +803,18 @@ fn slide_xml(
         .find(|c| c.local == "cSld")
         .ok_or_else(|| Error::Xml(format!("{part} has no cSld")))?;
     let sld_kids = xml::children(text, c_sld, part)?;
-    let old_bg = old.map_or(&Background::Inherit, |o| &o.background);
-    if *old_bg != new.background {
+    let old_bg = old.map_or((&Background::Inherit, None), |o| {
+        (&o.background, o.background_detail.as_ref())
+    });
+    let new_detail = new.background_detail.as_ref();
+    if old_bg != (&new.background, new_detail) {
         let bg = sld_kids.iter().find(|c| c.local == "bg");
+        let mut media_id = |m: &str| rels.borrow_mut().media(part, m);
         let markup = match &new.background {
+            Background::Other(_) if let Some(d) = new_detail => format!(
+                "<p:bg><p:bgPr>{}<a:effectLst/></p:bgPr></p:bg>",
+                look::detail_xml(d, &mut media_id)?
+            ),
             Background::Inherit => String::new(),
             Background::Solid(c) => format!(
                 "<p:bg><p:bgPr>{}<a:effectLst/></p:bgPr></p:bg>",
@@ -631,6 +827,19 @@ fn slide_xml(
             None => edits.push((c_sld.tag_end..c_sld.tag_end, markup)),
         }
     }
+    let old_transition = old.and_then(|o| o.transition.as_ref());
+    if old_transition != new.transition.as_ref() {
+        let node = look::transition_node(text, &children);
+        let markup = match &new.transition {
+            Some(t) => look::transition_xml(t, node.map(|n| n.text(text)))?,
+            None => String::new(),
+        };
+        let at = children
+            .iter()
+            .find(|c| c.local == "clrMapOvr")
+            .map_or(c_sld.end, |c| c.end);
+        edits.push((node.map_or(at..at, |n| n.range()), markup));
+    }
     let tree = sld_kids
         .iter()
         .find(|c| c.local == "spTree")
@@ -638,7 +847,7 @@ fn slide_xml(
     let nodes = shape_nodes(text, tree)?;
     let before_ids: HashSet<u32> = nodes
         .iter()
-        .filter_map(|n| shapes::file_id(n.text(text)))
+        .flat_map(|n| shapes::all_file_ids(n.text(text)))
         .collect();
     let tree_kids = xml::children(text, tree, part)?;
     let start = nodes.first().map(|n| n.start).unwrap_or_else(|| {
@@ -651,57 +860,110 @@ fn slide_xml(
 
     // Old shapes as read from their markup, to see what changed.
     let media_of = |rid: &str| read::media_key(ctx.rels, base, rid, original);
-    let mut used: HashSet<u32> = HashSet::new();
-    let mut next_id = new
-        .shapes
-        .iter()
-        .filter_map(|s| s.origin.as_deref().and_then(shapes::file_id))
-        .chain(before_ids.iter().copied())
-        .max()
-        .unwrap_or(1)
-        .max(1);
+    let mut writer = ShapeWriter {
+        ctx,
+        media_of: &media_of,
+        rels,
+        part,
+        slide_parts,
+        next_id: 1,
+        used: HashSet::new(),
+        before: before_ids,
+    };
+    writer.next_id = writer.before.iter().copied().max().unwrap_or(1).max(1);
+    for s in &new.shapes {
+        s.visit(&mut |s| {
+            let id = s.origin.as_deref().and_then(shapes::file_id);
+            writer.next_id = writer.next_id.max(id.unwrap_or(1));
+        });
+    }
     let mut region = String::new();
     for s in &new.shapes {
-        let old_shape = s
-            .origin
-            .as_deref()
-            .map(|o| shapes::read_shape(o, s.id, ctx, &media_of));
-        let mut link_id = |url: &str| rels.borrow_mut().link(url);
-        let mut media_id = |m: &str| rels.borrow_mut().media(part, m);
-        let mut out = ShapeOut {
-            text: TextOut {
-                ctx,
-                link_id: &mut link_id,
-            },
-            media_id: &mut media_id,
-            file_id: next_id + 1,
-        };
-        let mut markup = shapes::write_shape(old_shape.as_ref(), s, &mut out)?;
-        match shapes::file_id(&markup) {
-            Some(id) if used.insert(id) => next_id = next_id.max(id),
-            _ => {
-                next_id += 1;
-                while used.contains(&next_id) || before_ids.contains(&next_id) {
-                    next_id += 1;
-                }
-                markup = shapes::set_file_id(&markup, next_id)?;
-                used.insert(next_id);
-            }
-        }
-        region.push_str(&markup);
+        region.push_str(&writer.write(s)?);
     }
     let old_region = &text[start..end];
     if region != old_region {
         edits.push((start..end, region));
     }
     // Animation steps and build entries of shapes that are gone.
-    let gone: HashSet<u32> = before_ids.difference(&used).copied().collect();
+    let gone: HashSet<u32> = writer.before.difference(&writer.used).copied().collect();
     if !gone.is_empty()
         && let Some(timing) = children.iter().find(|c| c.local == "timing")
     {
         edits.push((timing.range(), prune_timing(timing.text(text), &gone)?));
     }
     Ok(xml::splice(text, edits))
+}
+
+/// Writes a slide's shapes, giving each its own `cNvPr` id: that of its
+/// markup when no shape before it has taken it.
+struct ShapeWriter<'a> {
+    ctx: &'a Ctx<'a>,
+    media_of: shapes::MediaOf<'a>,
+    rels: &'a RefCell<NewRels>,
+    part: &'a str,
+    slide_parts: &'a HashMap<SlideId, String>,
+    next_id: u32,
+    used: HashSet<u32>,
+    /// The ids in the slide as it was.
+    before: HashSet<u32>,
+}
+
+impl ShapeWriter<'_> {
+    fn claim(&mut self, id: Option<u32>) -> u32 {
+        if let Some(id) = id
+            && self.used.insert(id)
+        {
+            return id;
+        }
+        loop {
+            // Ids past the end start over in the gaps.
+            self.next_id = self.next_id.checked_add(1).unwrap_or(2);
+            let id = self.next_id;
+            if !self.before.contains(&id) && self.used.insert(id) {
+                return id;
+            }
+        }
+    }
+
+    fn write(&mut self, s: &Shape) -> Result<String, Error> {
+        // The shape as read from its markup, to see what changed.
+        let old = s
+            .origin
+            .as_deref()
+            .map(|o| shapes::read_shape(o, s.id, self.ctx, self.media_of));
+        let id = self.claim(s.origin.as_deref().and_then(shapes::file_id));
+        let mut inside = Vec::new();
+        for x in s.group.iter().flat_map(|g| &g.shapes) {
+            inside.push(self.write(x)?);
+        }
+        let (rels, part) = (self.rels, self.part);
+        let mut link_id = |t: &LinkTarget| match t {
+            LinkTarget::Url(url) => Some(rels.borrow_mut().link(url)),
+            LinkTarget::Slide(id) => {
+                let to = self.slide_parts.get(id)?;
+                Some(rels.borrow_mut().part(part, to, "slide"))
+            }
+            _ => None,
+        };
+        let mut media_id = |m: &str| rels.borrow_mut().media(part, m);
+        let mut out = ShapeOut {
+            text: TextOut {
+                ctx: self.ctx,
+                link_id: &mut link_id,
+            },
+            media_id: &mut media_id,
+            file_id: id,
+        };
+        let mut markup = shapes::write_shape(old.as_ref(), s, &inside, &mut out)?;
+        if shapes::file_id(&markup).is_some_and(|x| x != id) {
+            markup = shapes::set_file_id(&markup, id)?;
+        }
+        if s.group.is_none() && s.is_opaque() {
+            self.used.extend(shapes::all_file_ids(&markup));
+        }
+        Ok(markup)
+    }
 }
 
 /// `p:timing` without the steps that animate the shapes in `gone`. Empty

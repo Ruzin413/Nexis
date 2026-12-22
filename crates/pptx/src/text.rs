@@ -125,7 +125,7 @@ pub(crate) fn read_body(element: &str, ctx: &Ctx) -> TextBody {
 /// What writing text needs: reading context and new link relationships.
 pub(crate) struct TextOut<'a, 'b> {
     pub ctx: &'a Ctx<'a>,
-    pub link_id: &'b mut dyn FnMut(&str) -> String,
+    pub link_id: &'b mut dyn FnMut(&LinkTarget) -> Option<String>,
 }
 
 fn has_content(f: &CharFormat) -> bool {

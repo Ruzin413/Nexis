@@ -5,10 +5,14 @@
 //! or shapes carry the new ids, so redoing one or accepting a suggestion
 //! makes the same ids again.
 
-use crate::doc::{CharFormat, CharProp, RichText, Span};
+use crate::doc::{CharFormat, CharProp, Emu, RichText, Span};
 use crate::history::Document;
 use crate::slides::*;
 use crate::suggest::Inspect;
+
+mod arrange;
+
+pub use arrange::*;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum SlideOp {
@@ -122,6 +126,92 @@ pub enum SlideOp {
         loc: TextLoc,
         body: Option<Box<TextBody>>,
     },
+    /// Sets the speaker notes, one paragraph per line; `None` removes the
+    /// notes page.
+    SetNotes {
+        slide: SlideId,
+        notes: Option<String>,
+    },
+    /// Sets a background with what it holds; see
+    /// [`SlideOp::fill_background`].
+    SetBackgroundDetail {
+        slide: SlideId,
+        background: Background,
+        detail: Option<FillDetail>,
+    },
+    /// Sets a fill with what it holds; see [`SlideOp::fill_shape`].
+    SetFillDetail {
+        slide: SlideId,
+        shape: ShapeId,
+        fill: Option<Fill>,
+        detail: Option<FillDetail>,
+    },
+    SetShadow {
+        slide: SlideId,
+        shape: ShapeId,
+        shadow: Option<ShadowSetting>,
+    },
+    /// Removes shapes, then inserts others in order, each at its final
+    /// index: grouping and ungrouping.
+    ReplaceShapes {
+        slide: SlideId,
+        remove: Vec<ShapeId>,
+        insert: Vec<(usize, Shape)>,
+    },
+    SetTransition {
+        slide: SlideId,
+        transition: Option<Transition>,
+    },
+    SetLink {
+        slide: SlideId,
+        shape: ShapeId,
+        link: Option<ShapeLink>,
+    },
+}
+
+impl SlideOp {
+    /// Fills a slide's background with a gradient or a picture.
+    pub fn fill_background(slide: SlideId, detail: FillDetail) -> SlideOp {
+        SlideOp::SetBackgroundDetail {
+            slide,
+            background: Background::Other("".into()),
+            detail: Some(detail),
+        }
+    }
+
+    /// Fills a shape with a gradient or a picture.
+    pub fn fill_shape(slide: SlideId, shape: ShapeId, detail: FillDetail) -> SlideOp {
+        SlideOp::SetFillDetail {
+            slide,
+            shape,
+            fill: Some(Fill::Other("".into())),
+            detail: Some(detail),
+        }
+    }
+}
+
+/// A fill or background with its detail: `other` is its markup when it is
+/// one the model keeps as markup.
+fn check_fill(other: Option<&str>, detail: Option<&FillDetail>) -> Result<(), SlideError> {
+    match (other, detail) {
+        (None, Some(_)) => Err(SlideError::BadFill),
+        (Some(""), None) => Err(SlideError::BadFill),
+        _ => Ok(()),
+    }
+}
+
+fn fill_markup(fill: Option<&Fill>) -> Option<&str> {
+    match fill {
+        Some(Fill::Other(raw)) => Some(raw),
+        _ => None,
+    }
+}
+
+fn background_markup(b: &Background) -> Option<&str> {
+    match b {
+        Background::Other(raw) => Some(raw),
+        _ => None,
+    }
 }
 
 impl Document for Presentation {
@@ -150,11 +240,39 @@ impl Document for Presentation {
             }
             SlideOp::MoveSlide { id, index, section } => self.move_slide(*id, *index, *section),
             SlideOp::SetBackground { slide, background } => {
+                let s = self.slide(*slide).ok_or(SlideError::NoSlide(*slide))?;
+                // The same background again keeps what it holds.
+                let detail = (s.background == *background)
+                    .then(|| s.background_detail.clone())
+                    .flatten();
+                self.set_background(*slide, background, detail)
+            }
+            SlideOp::SetBackgroundDetail {
+                slide,
+                background,
+                detail,
+            } => self.set_background(*slide, background, detail.clone()),
+            SlideOp::SetNotes { slide, notes } => {
+                if let Some(c) = notes
+                    .iter()
+                    .flat_map(|n| n.chars())
+                    .find(|c| !slide_char(*c))
+                {
+                    return Err(SlideError::BadChar(c));
+                }
                 let s = self.slide_mut(*slide)?;
-                let old = std::mem::replace(&mut s.background, background.clone());
-                Ok(SlideOp::SetBackground {
+                let old = std::mem::replace(&mut s.notes, notes.clone());
+                Ok(SlideOp::SetNotes {
                     slide: *slide,
-                    background: old,
+                    notes: old,
+                })
+            }
+            SlideOp::SetTransition { slide, transition } => {
+                let s = self.slide_mut(*slide)?;
+                let old = std::mem::replace(&mut s.transition, transition.clone());
+                Ok(SlideOp::SetTransition {
+                    slide: *slide,
+                    transition: old,
                 })
             }
             SlideOp::SetHidden { slide, hidden } => {
@@ -222,11 +340,48 @@ impl Document for Presentation {
             }
             SlideOp::SetFill { slide, shape, fill } => {
                 let s = self.drawn_shape_mut(*slide, *shape)?;
-                let old = std::mem::replace(&mut s.fill, fill.clone());
-                Ok(SlideOp::SetFill {
+                let detail = (s.fill == *fill).then(|| s.fill_detail.clone()).flatten();
+                self.set_fill(*slide, *shape, fill, detail)
+            }
+            SlideOp::SetFillDetail {
+                slide,
+                shape,
+                fill,
+                detail,
+            } => self.set_fill(*slide, *shape, fill, detail.clone()),
+            SlideOp::SetShadow {
+                slide,
+                shape,
+                shadow,
+            } => {
+                let s = self.drawn_shape_mut(*slide, *shape)?;
+                let old = std::mem::replace(&mut s.shadow, shadow.clone());
+                Ok(SlideOp::SetShadow {
                     slide: *slide,
                     shape: *shape,
-                    fill: old,
+                    shadow: old,
+                })
+            }
+            SlideOp::ReplaceShapes {
+                slide,
+                remove,
+                insert,
+            } => self.replace_shapes(*slide, remove, insert),
+            SlideOp::SetLink { slide, shape, link } => {
+                if let Some(l) = link {
+                    l.check()?;
+                }
+                let s = self.shape_mut(*slide, *shape)?;
+                if let ShapeKind::Opaque(o) = &s.kind
+                    && matches!(o.kind.as_str(), "alternate content" | "ink" | "unknown")
+                {
+                    return Err(SlideError::NotEditable(*shape));
+                }
+                let old = std::mem::replace(&mut s.link, link.clone());
+                Ok(SlideOp::SetLink {
+                    slide: *slide,
+                    shape: *shape,
+                    link: old,
                 })
             }
             SlideOp::SetOutline {
@@ -389,6 +544,54 @@ impl Document for Presentation {
 }
 
 impl Presentation {
+    fn set_background(
+        &mut self,
+        slide: SlideId,
+        background: &Background,
+        detail: Option<FillDetail>,
+    ) -> Result<SlideOp, SlideError> {
+        check_fill(background_markup(background), detail.as_ref())?;
+        if let Some(d) = &detail {
+            self.check_detail(d)?;
+        }
+        let s = self.slide_mut(slide)?;
+        let background = std::mem::replace(&mut s.background, background.clone());
+        let detail = std::mem::replace(&mut s.background_detail, detail);
+        Ok(match detail {
+            None => SlideOp::SetBackground { slide, background },
+            detail => SlideOp::SetBackgroundDetail {
+                slide,
+                background,
+                detail,
+            },
+        })
+    }
+
+    fn set_fill(
+        &mut self,
+        slide: SlideId,
+        shape: ShapeId,
+        fill: &Option<Fill>,
+        detail: Option<FillDetail>,
+    ) -> Result<SlideOp, SlideError> {
+        check_fill(fill_markup(fill.as_ref()), detail.as_ref())?;
+        if let Some(d) = &detail {
+            self.check_detail(d)?;
+        }
+        let s = self.drawn_shape_mut(slide, shape)?;
+        let fill = std::mem::replace(&mut s.fill, fill.clone());
+        let detail = std::mem::replace(&mut s.fill_detail, detail);
+        Ok(match detail {
+            None => SlideOp::SetFill { slide, shape, fill },
+            detail => SlideOp::SetFillDetail {
+                slide,
+                shape,
+                fill,
+                detail,
+            },
+        })
+    }
+
     fn move_slide(
         &mut self,
         id: SlideId,
@@ -424,7 +627,7 @@ impl Presentation {
         if index > s.shapes.len() {
             return Err(SlideError::BadIndex(index));
         }
-        self.reserve(shape.id.0);
+        self.reserve_shape(shape);
         self.slide_mut(slide)?.shapes.insert(index, shape.clone());
         Ok(SlideOp::DeleteShape {
             slide,
@@ -436,7 +639,7 @@ impl Presentation {
         self.slide_mut(slide)?
             .shapes
             .iter_mut()
-            .find(|s| s.id == shape)
+            .find_map(|s| s.find_mut(shape))
             .ok_or(SlideError::NoShape(slide, shape))
     }
 
@@ -568,7 +771,7 @@ impl Presentation {
         let index = self.slide_index(id).ok_or(SlideError::NoSlide(id))?;
         let mut slide = self.slides[&id].clone();
         for s in &mut slide.shapes {
-            s.id = self.new_shape_id();
+            self.renew_shape_ids(s);
         }
         let new = self.new_slide_id();
         Ok(SlideOp::InsertSlide {
@@ -654,7 +857,8 @@ fn replace_spans(text: &mut RichText, start: usize, end: usize, spans: Vec<Span>
 pub enum SlideTarget {
     /// The slide order and the sections.
     Order,
-    /// A slide's own properties: layout, background, hidden, notes.
+    /// A slide's own properties: layout, background, hidden, notes,
+    /// transition.
     Slide(SlideId),
     /// The order of a slide's shapes.
     ShapeOrder(SlideId),
@@ -687,8 +891,22 @@ impl Inspect for Presentation {
                 v
             }
             SlideOp::MoveSlide { .. } => vec![T::Order],
-            SlideOp::SetBackground { slide, .. } | SlideOp::SetHidden { slide, .. } => {
+            SlideOp::SetBackground { slide, .. }
+            | SlideOp::SetBackgroundDetail { slide, .. }
+            | SlideOp::SetNotes { slide, .. }
+            | SlideOp::SetTransition { slide, .. }
+            | SlideOp::SetHidden { slide, .. } => {
                 vec![T::Slide(*slide)]
+            }
+            SlideOp::ReplaceShapes {
+                slide,
+                remove,
+                insert,
+            } => {
+                let mut v = vec![T::ShapeOrder(*slide)];
+                let ids = remove.iter().copied().chain(insert.iter().map(|x| x.1.id));
+                v.extend(ids.map(|id| T::Shape(*slide, id)));
+                v
             }
             SlideOp::InsertShape { slide, shape, .. } => {
                 vec![T::ShapeOrder(*slide), T::Shape(*slide, shape.id)]
@@ -699,6 +917,9 @@ impl Inspect for Presentation {
             SlideOp::ReorderShape { slide, .. } => vec![T::ShapeOrder(*slide)],
             SlideOp::SetTransform { slide, shape, .. }
             | SlideOp::SetFill { slide, shape, .. }
+            | SlideOp::SetFillDetail { slide, shape, .. }
+            | SlideOp::SetShadow { slide, shape, .. }
+            | SlideOp::SetLink { slide, shape, .. }
             | SlideOp::SetOutline { slide, shape, .. } => vec![T::Shape(*slide, *shape)],
             SlideOp::InsertText { at, .. }
             | SlideOp::DeleteText { at, .. }
@@ -735,3 +956,6 @@ impl Inspect for Presentation {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod arrange_tests;

@@ -4,20 +4,20 @@
 //! `p:pic` a picture, a `p:graphicFrame` holding `a:tbl` a table. Opaque,
 //! with their position where they have one: charts, SmartArt, embedded
 //! objects, groups, ink, video and audio, linked pictures, and anything in
-//! `mc:AlternateContent`.
+//! `mc:AlternateContent`. A group also has the shapes it holds.
 //!
 //! Writing starts from the shape's original markup and changes only the
-//! position, fill, outline or text that differ from it.
+//! position, fill, outline, shadow, link or text that differ from it.
 
 use std::sync::Arc;
 
 use ed_model::doc::*;
 use ed_model::slides::*;
 
-use crate::Error;
 use crate::props::{self, Ctx, attrs, emu, i32v, parts, set_children, toggle, u32v};
 use crate::text::{self, TextOut};
 use crate::xml::{self, Node};
+use crate::{Error, look};
 
 const TABLE_URI: &str = "http://schemas.openxmlformats.org/drawingml/2006/table";
 
@@ -150,7 +150,7 @@ fn style_xml(st: &ShapeStyle) -> String {
 
 /// Name, description, text box flag and placeholder from a non-visual
 /// properties element (`p:nvSpPr`, `p:nvPicPr`, ...).
-fn read_nv(element: &str, shape: &mut Shape) -> (bool, Vec<String>) {
+fn read_nv(element: &str, shape: &mut Shape, ctx: &Ctx) -> (bool, Vec<String>) {
     let mut text_box = false;
     let mut media = Vec::new();
     let Ok((_, children)) = parts(element) else {
@@ -162,6 +162,10 @@ fn read_nv(element: &str, shape: &mut Shape) -> (bool, Vec<String>) {
             "cNvPr" => {
                 shape.name = xml::get(&a, "name").unwrap_or("").to_string();
                 shape.description = xml::get(&a, "descr").unwrap_or("").to_string();
+                shape.link = kids(element, c)
+                    .iter()
+                    .find(|k| k.local == "hlinkClick")
+                    .and_then(|k| look::read_link(k.text(element), ctx));
             }
             "cNvSpPr" => text_box = toggle(xml::get(&a, "txBox")).unwrap_or(false),
             "nvPr" => {
@@ -193,7 +197,7 @@ fn read_nv(element: &str, shape: &mut Shape) -> (bool, Vec<String>) {
 }
 
 /// Transform, geometry, fill and outline from `p:spPr`.
-fn read_sp_pr(element: &str, shape: &mut Shape, ctx: &Ctx) -> Geometry {
+fn read_sp_pr(element: &str, shape: &mut Shape, ctx: &Ctx, media_of: MediaOf) -> Geometry {
     let mut geometry = Geometry::Rect;
     let Ok((_, children)) = parts(element) else {
         return geometry;
@@ -208,7 +212,11 @@ fn read_sp_pr(element: &str, shape: &mut Shape, ctx: &Ctx) -> Geometry {
             }
             "custGeom" => geometry = Geometry::Custom,
             "ln" => shape.outline = props::read_outline(t, ctx),
-            l if props::FILLS.contains(&l) => shape.fill = props::read_fill(t, ctx),
+            "effectLst" => shape.shadow = look::read_shadow(t, ctx),
+            l if props::FILLS.contains(&l) => {
+                shape.fill = props::read_fill(t, ctx);
+                shape.fill_detail = look::read_detail(t, ctx, media_of);
+            }
             _ => {}
         }
     }
@@ -230,8 +238,56 @@ fn first_xfrm(element: &str) -> Option<Transform> {
     read_xfrm(n.text(element))
 }
 
-/// Reads one element of a shape tree.
+/// Reads one element of a shape tree. The shapes in a group all get the id
+/// 0; the caller renews them.
 pub(crate) fn read_shape(element: &str, id: ShapeId, ctx: &Ctx, media_of: MediaOf) -> Shape {
+    read_at_depth(element, id, ctx, media_of, 0)
+}
+
+/// The shapes and the area of a group; `None` for one the model does not
+/// open: without a position, nested too deep, or with namespaces its shapes
+/// would lose outside it.
+fn read_group(
+    element: &str,
+    t: Option<&Transform>,
+    ctx: &Ctx,
+    media_of: MediaOf,
+    depth: usize,
+) -> Option<Group> {
+    let (root, children) = parts(element).ok()?;
+    let t = t?;
+    if depth >= MAX_GROUP_DEPTH || root.tag(element).contains("xmlns") {
+        return None;
+    }
+    let pr = child(&children, "grpSpPr")?.text(element);
+    let (_, pk) = parts(pr).ok()?;
+    let xfrm = child(&pk, "xfrm")?.text(pr);
+    let (_, xk) = parts(xfrm).ok()?;
+    let pair = |name: &str, a: &str, b: &str| {
+        let n = child(&xk, name)?;
+        let at = attrs(xfrm, n);
+        Some((emu(xml::get(&at, a))?, emu(xml::get(&at, b))?))
+    };
+    let (x, y) = pair("chOff", "x", "y").unwrap_or((t.x, t.y));
+    let (width, height) = pair("chExt", "cx", "cy").unwrap_or((t.width, t.height));
+    Some(Group {
+        x,
+        y,
+        width: width.max(0),
+        height: height.max(0),
+        shapes: group_nodes(&children)
+            .map(|c| read_at_depth(c.text(element), ShapeId(0), ctx, media_of, depth + 1))
+            .collect(),
+    })
+}
+
+fn group_nodes(children: &[Node]) -> impl Iterator<Item = &Node> {
+    children
+        .iter()
+        .filter(|n| !matches!(n.local.as_str(), "nvGrpSpPr" | "grpSpPr" | "extLst"))
+}
+
+fn read_at_depth(element: &str, id: ShapeId, ctx: &Ctx, media_of: MediaOf, depth: usize) -> Shape {
     let mut shape = Shape::new(id, "", opaque(element, "unknown"));
     shape.origin = Some(Arc::from(element));
     let Ok((root, children)) = parts(element) else {
@@ -245,8 +301,8 @@ pub(crate) fn read_shape(element: &str, id: ShapeId, ctx: &Ctx, media_of: MediaO
             for c in &children {
                 let t = c.text(element);
                 match c.local.as_str() {
-                    "nvSpPr" | "nvCxnSpPr" => text_box = read_nv(t, &mut shape).0,
-                    "spPr" => geometry = read_sp_pr(t, &mut shape, ctx),
+                    "nvSpPr" | "nvCxnSpPr" => text_box = read_nv(t, &mut shape, ctx).0,
+                    "spPr" => geometry = read_sp_pr(t, &mut shape, ctx, media_of),
                     "style" => shape.style = Some(read_style(t, ctx)),
                     "txBody" => body = Some(text::read_body(t, ctx)),
                     _ => {}
@@ -266,14 +322,14 @@ pub(crate) fn read_shape(element: &str, id: ShapeId, ctx: &Ctx, media_of: MediaO
                 let t = c.text(element);
                 match c.local.as_str() {
                     "nvPicPr" => {
-                        let (_, media) = read_nv(t, &mut shape);
+                        let (_, media) = read_nv(t, &mut shape, ctx);
                         if let Some(m) = media.first() {
                             kind = Some(m.clone());
                         }
                     }
                     "blipFill" => picture = read_blip_fill(t, media_of),
                     "spPr" => {
-                        read_sp_pr(t, &mut shape, ctx);
+                        read_sp_pr(t, &mut shape, ctx, media_of);
                     }
                     "style" => shape.style = Some(read_style(t, ctx)),
                     _ => {}
@@ -291,7 +347,7 @@ pub(crate) fn read_shape(element: &str, id: ShapeId, ctx: &Ctx, media_of: MediaO
                 let t = c.text(element);
                 match c.local.as_str() {
                     "nvGraphicFramePr" => {
-                        read_nv(t, &mut shape);
+                        read_nv(t, &mut shape, ctx);
                     }
                     "xfrm" => shape.transform = read_xfrm(t),
                     "graphic" => kind = read_graphic(t, element, ctx),
@@ -305,7 +361,7 @@ pub(crate) fn read_shape(element: &str, id: ShapeId, ctx: &Ctx, media_of: MediaO
                 let t = c.text(element);
                 match c.local.as_str() {
                     "nvGrpSpPr" => {
-                        read_nv(t, &mut shape);
+                        read_nv(t, &mut shape, ctx);
                     }
                     "grpSpPr" => {
                         let (_, k) = parts(t).unwrap_or((root.clone(), Vec::new()));
@@ -315,6 +371,8 @@ pub(crate) fn read_shape(element: &str, id: ShapeId, ctx: &Ctx, media_of: MediaO
                 }
             }
             shape.kind = opaque(element, "group");
+            let t = shape.transform;
+            shape.group = read_group(element, t.as_ref(), ctx, media_of, depth).map(Box::new);
         }
         "AlternateContent" => {
             shape.transform = first_xfrm(element);
@@ -334,7 +392,7 @@ pub(crate) fn read_shape(element: &str, id: ShapeId, ctx: &Ctx, media_of: MediaO
     shape
 }
 
-fn read_blip_fill(element: &str, media_of: MediaOf) -> Option<Picture> {
+pub(crate) fn read_blip_fill(element: &str, media_of: MediaOf) -> Option<Picture> {
     let (_, children) = parts(element).ok()?;
     let blip = child(&children, "blip")?;
     let id = xml::get(&attrs(element, blip), "embed")?.to_string();
@@ -460,12 +518,87 @@ pub(crate) fn same(a: &Shape, b: &Shape) -> bool {
     } == *b
 }
 
-/// The markup for `new`. `old` is the shape as read from `new.origin`.
+/// The markup for `new`. `old` is the shape as read from `new.origin`;
+/// `inside` is the markup of a group's shapes.
 pub(crate) fn write_shape(
     old: Option<&Shape>,
     new: &Shape,
+    inside: &[String],
     out: &mut ShapeOut,
 ) -> Result<String, Error> {
+    let s = match (&new.group, &new.origin, old) {
+        (Some(g), Some(origin), Some(old)) if old.group.is_some() => {
+            patch_group(origin, old, new, g, inside)?
+        }
+        (Some(g), ..) => generate_group(new, g, inside, out.file_id),
+        (None, ..) => write_single(old, new, out)?,
+    };
+    let old_link = new.origin.as_ref().and(old).and_then(|o| o.link.as_ref());
+    if old_link == new.link.as_ref() {
+        return Ok(s);
+    }
+    let link = new.link.as_ref().map_or(String::new(), |l| {
+        look::link_xml(&l.target, l.tooltip.as_deref(), out.text.link_id)
+    });
+    look::set_link(&s, &link)
+}
+
+fn child_area(g: &Group) -> String {
+    format!(
+        r#"<a:chOff x="{}" y="{}"/><a:chExt cx="{}" cy="{}"/>"#,
+        g.x, g.y, g.width, g.height
+    )
+}
+
+fn generate_group(shape: &Shape, g: &Group, inside: &[String], id: u32) -> String {
+    let t = shape.transform.unwrap_or_default();
+    let xfrm = xfrm_xml("a:xfrm", &t).replace("</a:xfrm>", &(child_area(g) + "</a:xfrm>"));
+    format!(
+        "<p:grpSp><p:nvGrpSpPr>{}<p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr>{xfrm}</p:grpSpPr>{}</p:grpSp>",
+        c_nv_pr(shape, id),
+        inside.concat()
+    )
+}
+
+fn patch_group(
+    origin: &str,
+    old: &Shape,
+    new: &Shape,
+    g: &Group,
+    inside: &[String],
+) -> Result<String, Error> {
+    let (root, children) = parts(origin)?;
+    let mut edits = Vec::new();
+    let nodes: Vec<&Node> = group_nodes(&children).collect();
+    if !nodes.iter().map(|n| n.text(origin)).eq(inside) {
+        let range = match (nodes.first(), nodes.last()) {
+            (Some(a), Some(b)) => a.start..b.end,
+            _ => {
+                let at = child(&children, "extLst").map_or(root.inner_end, |e| e.start);
+                at..at
+            }
+        };
+        edits.push((range, inside.concat()));
+    }
+    let area = |g: &Group| (g.x, g.y, g.width, g.height);
+    let same_area = old.group.as_deref().is_some_and(|o| area(o) == area(g));
+    if (old.transform != new.transform || !same_area)
+        && let (Some(t), Some(pr)) = (&new.transform, child(&children, "grpSpPr"))
+    {
+        let raw = pr.text(origin);
+        let (_, pk) = parts(raw)?;
+        if let Some(x) = child(&pk, "xfrm") {
+            let mut e = patch_xfrm(x.text(raw), t)?;
+            if !same_area {
+                e = set_children(&e, &["chOff", "chExt"], &child_area(g), &["off", "ext"])?;
+            }
+            edits.push((pr.range(), xml::splice(raw, vec![(x.range(), e)])));
+        }
+    }
+    Ok(xml::splice(origin, edits))
+}
+
+fn write_single(old: Option<&Shape>, new: &Shape, out: &mut ShapeOut) -> Result<String, Error> {
     let (Some(origin), Some(old)) = (&new.origin, old) else {
         return generate(new, out);
     };
@@ -487,7 +620,7 @@ pub(crate) fn write_shape(
     match pr_name.and_then(|n| child(&children, n)) {
         Some(sp_pr) => {
             let t = sp_pr.text(origin);
-            let patched = patch_sp_pr(t, old, new)?;
+            let patched = patch_sp_pr(t, old, new, out.media_id)?;
             if patched != t {
                 edits.push((sp_pr.range(), patched));
             }
@@ -552,7 +685,12 @@ const SP_PR_ORDER: &[&str] = &[
     "extLst",
 ];
 
-fn patch_sp_pr(element: &str, old: &Shape, new: &Shape) -> Result<String, Error> {
+fn patch_sp_pr(
+    element: &str,
+    old: &Shape,
+    new: &Shape,
+    media_id: &mut dyn FnMut(&str) -> String,
+) -> Result<String, Error> {
     let mut s = element.to_string();
     if old.transform != new.transform {
         let (_, children) = parts(&s)?;
@@ -564,8 +702,8 @@ fn patch_sp_pr(element: &str, old: &Shape, new: &Shape) -> Result<String, Error>
         };
         s = set_children(&s, &["xfrm"], &e, SP_PR_ORDER)?;
     }
-    if old.fill != new.fill {
-        let e = new.fill.as_ref().map(props::fill_xml).unwrap_or_default();
+    if old.fill != new.fill || old.fill_detail != new.fill_detail {
+        let e = look::fill_xml(new.fill.as_ref(), new.fill_detail.as_ref(), media_id)?;
         s = set_children(&s, props::FILLS, &e, SP_PR_ORDER)?;
     }
     if old.outline != new.outline {
@@ -580,6 +718,12 @@ fn patch_sp_pr(element: &str, old: &Shape, new: &Shape) -> Result<String, Error>
             None => String::new(),
         };
         s = set_children(&s, &["ln"], &e, SP_PR_ORDER)?;
+    }
+    if old.shadow != new.shadow {
+        let (_, children) = parts(&s)?;
+        let list = child(&children, "effectLst").map(|x| x.text(&s).to_string());
+        let e = look::write_shadow(list.as_deref(), old.shadow.as_ref(), new.shadow.as_ref())?;
+        s = set_children(&s, &["effectLst"], &e, SP_PR_ORDER)?;
     }
     Ok(s)
 }
@@ -718,7 +862,11 @@ fn c_nv_pr(shape: &Shape, id: u32) -> String {
     )
 }
 
-fn sp_pr(shape: &Shape, geometry: &str) -> Result<String, Error> {
+fn sp_pr(
+    shape: &Shape,
+    geometry: &str,
+    media_id: &mut dyn FnMut(&str) -> String,
+) -> Result<String, Error> {
     let mut s = String::from("<p:spPr>");
     if let Some(t) = &shape.transform {
         s.push_str(&xfrm_xml("a:xfrm", t));
@@ -729,12 +877,15 @@ fn sp_pr(shape: &Shape, geometry: &str) -> Result<String, Error> {
             xml::escape_attr(geometry)
         ));
     }
-    if let Some(f) = &shape.fill {
-        s.push_str(&props::fill_xml(f));
-    }
+    s.push_str(&look::fill_xml(
+        shape.fill.as_ref(),
+        shape.fill_detail.as_ref(),
+        media_id,
+    )?);
     if let Some(o) = &shape.outline {
         s.push_str(&props::write_outline(None, &Outline::default(), o)?);
     }
+    s.push_str(&look::write_shadow(None, None, shape.shadow.as_ref())?);
     s.push_str("</p:spPr>");
     Ok(s)
 }
@@ -748,7 +899,7 @@ fn generate(shape: &Shape, out: &mut ShapeOut) -> Result<String, Error> {
             "<p:cxnSp><p:nvCxnSpPr>{}<p:cNvCxnSpPr/>{}</p:nvCxnSpPr>{}{style}</p:cxnSp>",
             c_nv_pr(shape, id),
             nv_pr(shape),
-            sp_pr(shape, a.geometry.preset_name())?
+            sp_pr(shape, a.geometry.preset_name(), out.media_id)?
         ),
         ShapeKind::Auto(a) => {
             let c_nv_sp = if a.text_box {
@@ -772,25 +923,17 @@ fn generate(shape: &Shape, out: &mut ShapeOut) -> Result<String, Error> {
                 "<p:sp><p:nvSpPr>{}{c_nv_sp}{}</p:nvSpPr>{}{style}{body}</p:sp>",
                 c_nv_pr(shape, id),
                 nv_pr(shape),
-                sp_pr(shape, geometry)?
+                sp_pr(shape, geometry, out.media_id)?
             )
         }
         ShapeKind::Picture(p) => {
             let rid = (out.media_id)(&p.media);
-            let c = p.crop;
-            let crop = if c == Crop::default() {
-                String::new()
-            } else {
-                format!(
-                    r#"<a:srcRect l="{}" t="{}" r="{}" b="{}"/>"#,
-                    c.left, c.top, c.right, c.bottom
-                )
-            };
+            let crop = look::crop_xml(&p.crop);
             format!(
                 r#"<p:pic><p:nvPicPr>{}<p:cNvPicPr><a:picLocks noChangeAspect="1"/></p:cNvPicPr>{}</p:nvPicPr><p:blipFill><a:blip r:embed="{rid}"/>{crop}<a:stretch><a:fillRect/></a:stretch></p:blipFill>{}{style}</p:pic>"#,
                 c_nv_pr(shape, id),
                 nv_pr(shape),
-                sp_pr(shape, "rect")?
+                sp_pr(shape, "rect", out.media_id)?
             )
         }
         ShapeKind::Table(t) => {
@@ -843,6 +986,18 @@ fn generate(shape: &Shape, out: &mut ShapeOut) -> Result<String, Error> {
         }
         ShapeKind::Opaque(o) => o.raw.to_string(),
     })
+}
+
+/// Every `cNvPr` id in some markup.
+pub(crate) fn all_file_ids(element: &str) -> Vec<u32> {
+    let Ok(tree) = xml::Tree::parse(element, 0..element.len(), "") else {
+        return Vec::new();
+    };
+    tree.nodes
+        .iter()
+        .filter(|n| n.local == "cNvPr")
+        .filter_map(|n| u32v(xml::attr(element, n, "id").as_deref()))
+        .collect()
 }
 
 /// The `cNvPr` id of a shape's markup, if it has one.
