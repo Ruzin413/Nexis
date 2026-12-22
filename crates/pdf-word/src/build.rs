@@ -1,0 +1,1057 @@
+//! Makes the document.
+
+use std::collections::{BTreeMap, HashMap};
+use std::sync::Arc;
+
+use ed_model::doc::{
+    self, Block, BlockId, Cell, CharFormat, Color, Columns, Container, Doc, FontRef, HeaderKind,
+    HeaderPages, HeaderPlace, Image, LineSpacing, Link, Media, PageField, PageSetup, ParaFormat,
+    Paragraph, RichText, Row, SectionStart, Style as DocStyle, StyleKind, TabAlign, TabLeader,
+    TabStop, Table, Underline, VMerge, VerticalAlign,
+};
+
+use crate::flow::{Item, Placed, Section, cell_paragraphs};
+use crate::fonts::{highlight, measures};
+use crate::layout::{Line, Table as FoundTable};
+use crate::numbers::Lists;
+use crate::page::{Extras, Look, Shown};
+use crate::para::{Align, Para};
+use crate::repeat::{Counted, Headers, Repeated, split};
+use crate::styles::{Role, Style, Styles, extra, is_complex, spacing_of};
+use crate::text::{Bit, Text, Words};
+
+/// Where a link leads.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Target {
+    Address(String),
+    /// A page and the height on it, from its top.
+    Place(usize, f32),
+}
+
+pub struct Input {
+    pub sections: Vec<Section>,
+    pub placed: Vec<Placed>,
+    pub styles: Styles,
+    pub headers: [Headers; 2],
+    pub targets: Vec<Target>,
+    pub media: BTreeMap<String, Media>,
+    pub words: Words,
+    pub pages: usize,
+    pub properties: doc::Properties,
+}
+
+pub fn twips(points: f32) -> i32 {
+    // Files round to a twentieth of a point or worse.
+    ((points * 2.0).round() * 10.0).clamp(-31_000.0, 31_000.0) as i32
+}
+
+fn emu(points: f32) -> i64 {
+    (f64::from(points) * 12_700.0).round() as i64
+}
+
+fn half_points(size: f32) -> u32 {
+    (size * 2.0).round().clamp(2.0, 3276.0) as u32
+}
+
+fn align(align: Align) -> doc::Align {
+    match align {
+        Align::Left => doc::Align::Left,
+        Align::Center => doc::Align::Center,
+        Align::Right => doc::Align::Right,
+        Align::Justify => doc::Align::Justify,
+    }
+}
+
+fn style_id(role: Role) -> String {
+    match role {
+        Role::Body => "Normal".into(),
+        Role::Title => "Title".into(),
+        Role::Heading(level) => format!("Heading{level}"),
+    }
+}
+
+struct Builder {
+    doc: Doc,
+    styles: Styles,
+    targets: Vec<Target>,
+    words: Words,
+    lists: Lists,
+    /// How links look, if they are alike.
+    link_look: Option<(u32, bool)>,
+    /// The names of the places that links lead to.
+    names: HashMap<usize, String>,
+    /// The last paragraph, which the next one may still change.
+    pending: Option<Paragraph>,
+    /// The last block, and whether it is a paragraph.
+    last: Option<(BlockId, bool)>,
+}
+
+pub fn build(input: Input) -> Result<Doc, doc::DocError> {
+    let mut names: HashMap<usize, String> = HashMap::new();
+    let mut anchors: HashMap<usize, Vec<String>> = HashMap::new();
+    for (index, target) in input.targets.iter().enumerate() {
+        let Target::Place(page, y) = target else {
+            continue;
+        };
+        // The first thing below the place, or the last one above it.
+        let is_below = |placed: &Placed| (placed.page, placed.item.top() + 3.0) >= (*page, *y);
+        let at = input.placed.iter().position(is_below);
+        let at = at.unwrap_or(input.placed.len().saturating_sub(1));
+        let name = format!("_Place{}", at + 1);
+        let known = anchors.entry(at).or_default();
+        if !known.contains(&name) {
+            known.push(name.clone());
+        }
+        names.insert(index, name);
+    }
+
+    let mut builder = Builder {
+        doc: Doc::default(),
+        link_look: link_look(&input.placed),
+        styles: input.styles,
+        targets: input.targets,
+        words: input.words,
+        lists: Lists::default(),
+        names,
+        pending: None,
+        last: None,
+    };
+    builder.doc.media = input.media;
+    builder.doc.properties = input.properties;
+    builder.add_styles();
+    let pages = setups(&input.sections, &input.headers);
+    builder.body(&input.placed, &pages, &anchors)?;
+    let sections = builder.doc.sections();
+    let first = sections.first().copied().unwrap_or(doc::Section::Last);
+    for (kind, headers) in [HeaderKind::Header, HeaderKind::Footer]
+        .into_iter()
+        .zip(&input.headers)
+    {
+        let sides = input.sections.first().map_or((72.0, 540.0), |section| {
+            (section.frame.left, section.frame.right)
+        });
+        let all = [
+            (HeaderPages::Default, headers.usual.as_ref()),
+            (
+                HeaderPages::First,
+                headers.first.as_ref().and_then(Option::as_ref),
+            ),
+            (
+                HeaderPages::Even,
+                headers.even.as_ref().and_then(Option::as_ref),
+            ),
+        ];
+        for (which, repeated) in all {
+            if let Some(repeated) = repeated {
+                let place = HeaderPlace::new(first, kind, which);
+                builder.header(place, repeated, headers.offset, input.pages, sides)?;
+            }
+        }
+    }
+    let Builder { mut doc, lists, .. } = builder;
+    doc.numbering = lists.finish();
+    Ok(doc)
+}
+
+/// The page of each section.
+fn setups(sections: &[Section], [header, footer]: &[Headers; 2]) -> Vec<PageSetup> {
+    let has_first = header.first.is_some() || footer.first.is_some();
+    let has_even = header.even.is_some() || footer.even.is_some();
+    let mut out: Vec<PageSetup> = sections
+        .iter()
+        .enumerate()
+        .map(|(index, section)| {
+            let frame = &section.frame;
+            let columns = &section.columns;
+            let gap = |pair: &[(f32, f32)]| pair[1].0 - pair[0].1;
+            let first_gap = columns.windows(2).map(gap).next().unwrap_or(36.0);
+            let widths = columns.iter().map(|c| c.1 - c.0);
+            let widest = widths.clone().fold(0.0, f32::max);
+            let is_even = widths.clone().all(|w| (w - widest).abs() < 3.0);
+            let count = columns.len().clamp(1, 45);
+            let columns = if is_even {
+                Columns::equal(count as u8, twips(first_gap).max(0))
+            } else {
+                let gaps = columns.windows(2).map(gap).chain([0.0]);
+                let own: Vec<doc::Column> = widths
+                    .zip(gaps)
+                    .map(|(width, gap)| doc::Column {
+                        width: twips(width).max(1),
+                        gap: twips(gap).max(0),
+                    })
+                    .collect();
+                Columns::custom(&own).unwrap_or(Columns::equal(count as u8, 720))
+            };
+            let base = PageSetup::a4();
+            // The header starts where its first line does.
+            let edge = |repeated: Option<&Repeated>, is_header: bool| {
+                let lines = &repeated?.lines;
+                let line = if is_header {
+                    lines.first()
+                } else {
+                    lines.last()
+                }?;
+                let (height, ascent) = line
+                    .chunks
+                    .first()
+                    .and_then(|chunk| chunk.runs.first())
+                    .map_or((1.2, 0.94), |run| measures(&run.look.family));
+                Some(twips(if is_header {
+                    line.y - ascent * line.size
+                } else {
+                    frame.height - line.y - (height - ascent) * line.size
+                }))
+            };
+            let mut page = PageSetup {
+                width: (frame.width * 20.0).round() as i32,
+                height: (frame.height * 20.0).round() as i32,
+                landscape: frame.width > frame.height,
+                top: twips(frame.top),
+                right: twips(frame.width - frame.right).max(0),
+                bottom: twips(frame.height - frame.bottom),
+                left: twips(frame.left).max(0),
+                header: edge(header.usual.as_ref(), true)
+                    .unwrap_or(base.header)
+                    .max(0),
+                footer: edge(footer.usual.as_ref(), false)
+                    .unwrap_or(base.footer)
+                    .max(0),
+                first_page: has_first && index == 0,
+                even_and_odd: has_even,
+                start: if section.is_continuous && index > 0 {
+                    SectionStart::Continuous
+                } else {
+                    SectionStart::NextPage
+                },
+                columns,
+                ..base
+            };
+            let offset = if header.offset != 0 {
+                header.offset
+            } else {
+                footer.offset
+            };
+            page.first_number = u32::try_from(offset + 1)
+                .ok()
+                .filter(|n| index == 0 && *n != 1);
+            if page.is_valid() { page } else { base }
+        })
+        .collect();
+    if out.is_empty() {
+        out.push(PageSetup::a4());
+    }
+    out
+}
+
+/// How most links look: their colour, and whether they have a line below.
+fn link_look(placed: &[Placed]) -> Option<(u32, bool)> {
+    let mut counter = crate::styles::Counter::new();
+    for own in placed {
+        if let Item::Para(para) = &own.item {
+            for run in para.chunks().flat_map(|chunk| &chunk.runs) {
+                if run.extras.link.is_some() {
+                    counter.add((run.look.color, run.extras.underline), 1);
+                }
+            }
+        }
+    }
+    counter.most().filter(|look| look.0 != 0)
+}
+
+impl Builder {
+    fn add_styles(&mut self) {
+        let body = self.styles.of[&Role::Body].clone();
+        let mut normal = DocStyle::new("Normal", "Normal", StyleKind::Paragraph);
+        normal.is_default = true;
+        normal.in_gallery = true;
+        normal.para = ParaFormat {
+            space_after: Some(twips(body.after)),
+            line_spacing: Some(LineSpacing::Auto(body.spacing)),
+            ..ParaFormat::default()
+        };
+        normal.chars = style_chars(&body, None);
+        self.doc.styles.insert(normal.id.clone(), normal);
+        let id = "DefaultParagraphFont";
+        let mut font = DocStyle::new(id, "Default Paragraph Font", StyleKind::Character);
+        font.is_default = true;
+        self.doc.styles.insert(id.into(), font);
+
+        let mut roles: Vec<Role> = vec![Role::Title];
+        roles.extend((1..=9).map(Role::Heading));
+        for role in roles {
+            let name = match role {
+                Role::Title => "title".to_string(),
+                Role::Heading(level) => format!("heading {level}"),
+                Role::Body => continue,
+            };
+            let Some(mut style) = self.doc.builtin_style(&name) else {
+                continue;
+            };
+            let Some(own) = self.styles.of.get(&role) else {
+                // The next levels are there to go on with.
+                if matches!(role, Role::Heading(1..=3)) {
+                    let family = FontRef::Name(body.look.family.to_string());
+                    style.chars.font = Some(family);
+                    style.chars.font_cs = Some(FontRef::Name(body.complex.to_string()));
+                    self.doc.styles.insert(style.id.clone(), style);
+                }
+                continue;
+            };
+            style.id = style_id(role);
+            style.in_gallery = true;
+            style.para = ParaFormat {
+                space_before: Some(twips(own.before)),
+                space_after: Some(twips(own.after)),
+                line_spacing: (own.spacing != body.spacing)
+                    .then_some(LineSpacing::Auto(own.spacing)),
+                align: (own.align != Align::Left).then(|| align(own.align)),
+                outline: style.para.outline,
+                ..ParaFormat::default()
+            };
+            style.chars = style_chars(own, Some(&body));
+            self.doc.styles.insert(style.id.clone(), style);
+        }
+        if let Some((color, is_underlined)) = self.link_look {
+            let mut link = DocStyle::new("Hyperlink", "Hyperlink", StyleKind::Character);
+            link.based_on = Some(id.into());
+            link.chars.color = Some(Color::Rgb(color));
+            link.chars.underline = is_underlined.then_some(Underline::Single);
+            self.doc.styles.insert(link.id.clone(), link);
+        }
+    }
+
+    /// What `bit` has beside its style.
+    fn chars(&self, bit: &Bit, style: &Style) -> CharFormat {
+        let (look, extras) = (&*bit.look, &bit.extras);
+        let mut out = look_chars(look, style, &bit.text);
+        self.extras(&mut out, extras, look, style);
+        out
+    }
+
+    fn extras(&self, out: &mut CharFormat, extras: &Extras, look: &Look, style: &Style) {
+        if extras.underline {
+            out.underline = Some(Underline::Single);
+        }
+        if extras.strike {
+            out.strike = Some(true);
+        }
+        out.highlight = extras.highlight.and_then(highlight);
+        if extras.rise != 0 {
+            let is_raised = extras.rise > 0;
+            out.vertical = Some(if is_raised {
+                VerticalAlign::Superscript
+            } else {
+                VerticalAlign::Subscript
+            });
+            // The program makes the letters smaller itself.
+            let full = look.size / 0.65;
+            if (full - style.look.size).abs() < 1.1 {
+                (out.size, out.size_cs) = (None, None);
+            } else {
+                (out.size, out.size_cs) = (Some(half_points(full)), Some(half_points(full)));
+            }
+        }
+        let Some(link) = extras.link.map(|link| link as usize) else {
+            return;
+        };
+        out.link = match self.targets.get(link) {
+            Some(Target::Address(url)) => Some(Link {
+                url: Some(url.clone()),
+                ..Link::default()
+            }),
+            Some(Target::Place(..)) => self.names.get(&link).map(|name| Link {
+                anchor: Some(name.clone()),
+                ..Link::default()
+            }),
+            None => None,
+        };
+        if out.link.is_some() && self.link_look == Some((look.color, extras.underline)) {
+            out.style = Some("Hyperlink".into());
+            (out.color, out.underline) = (None, None);
+        }
+    }
+
+    fn body(
+        &mut self,
+        placed: &[Placed],
+        pages: &[PageSetup],
+        anchors: &HashMap<usize, Vec<String>>,
+    ) -> Result<(), doc::DocError> {
+        let mut marks = 0;
+        // The room that the paragraph above asks for below it.
+        let mut above: Option<Above> = None;
+        for (index, own) in placed.iter().enumerate() {
+            if index > 0 && own.section != placed[index - 1].section {
+                self.end_section(&pages[placed[index - 1].section])?;
+                above = None;
+            }
+            let is_new_page = index > 0
+                && own.section == placed[index - 1].section
+                && own.page > placed[index - 1].page
+                && breaks_early(placed, index);
+            match &own.item {
+                Item::Table(table) => {
+                    self.flush()?;
+                    if is_new_page {
+                        let text = RichText::plain("\u{C}", CharFormat::default());
+                        self.append(Container::Body, text, ParaFormat::default())?;
+                    }
+                    let id = self.table(table, own.sides)?;
+                    self.last = Some((id, false));
+                    above = None;
+                }
+                item => {
+                    let mut text = RichText::default();
+                    let names = anchors.get(&index).map_or(&[][..], Vec::as_slice);
+                    for name in names {
+                        marks += 1;
+                        let raw = format!("start id=\"{marks}\" name=\"{name}\"");
+                        text.push_object(mark(&raw), CharFormat::default());
+                        let raw = format!("end id=\"{marks}\"");
+                        text.push_object(mark(&raw), CharFormat::default());
+                    }
+                    if is_new_page {
+                        text.push_str("\u{C}", CharFormat::default());
+                    }
+                    let format = match item {
+                        Item::Para(para) => {
+                            let next = placed.get(index + 1).and_then(|next| match &next.item {
+                                Item::Para(para) => Some(para),
+                                _ => None,
+                            });
+                            let role = self.styles.roles[index];
+                            let (own_text, mut format) = self.para(para, role, next, own.sides);
+                            text.append(own_text);
+                            let gap = own.gap.filter(|_| !is_new_page);
+                            above = self.space(&mut format, para, role, gap, above);
+                            format
+                        }
+                        Item::Shown(shown) => {
+                            let style = &self.styles.of[&Role::Body];
+                            let (height, ascent) = measures(&style.look.family);
+                            // It stands on the line, as letters do.
+                            above = Some(Above {
+                                after: style.after,
+                                extra: (height - ascent) * style.look.size,
+                                is_single: false,
+                            });
+                            self.picture(&mut text, shown, own.sides)
+                        }
+                        Item::Table(_) => continue,
+                    };
+                    self.flush()?;
+                    text.normalize();
+                    self.pending = Some(Paragraph { text, format });
+                }
+            }
+        }
+        self.flush()?;
+        if !self.last.is_some_and(|last| last.1) {
+            self.append(Container::Body, RichText::default(), ParaFormat::default())?;
+        }
+        if let Some(page) = placed
+            .last()
+            .map(|own| &pages[own.section])
+            .or(pages.first())
+        {
+            self.doc.page = *page;
+        }
+        self.doc.page.even_and_odd = pages.iter().any(|page| page.even_and_odd);
+        Ok(())
+    }
+
+    fn append(
+        &mut self,
+        to: Container,
+        mut text: RichText,
+        format: ParaFormat,
+    ) -> Result<BlockId, doc::DocError> {
+        text.normalize();
+        self.doc
+            .append(to, Block::Paragraph(Paragraph { text, format }))
+    }
+
+    fn flush(&mut self) -> Result<(), doc::DocError> {
+        if let Some(paragraph) = self.pending.take() {
+            let id = self
+                .doc
+                .append(Container::Body, Block::Paragraph(paragraph))?;
+            self.last = Some((id, true));
+        }
+        Ok(())
+    }
+
+    fn end_section(&mut self, page: &PageSetup) -> Result<(), doc::DocError> {
+        self.flush()?;
+        let block = match self.last {
+            Some((block, true)) => block,
+            _ => self.append(Container::Body, RichText::default(), ParaFormat::default())?,
+        };
+        self.doc.add_section_break(block, *page)
+    }
+
+    /// The text of a paragraph and its format without the space around it.
+    fn para(
+        &mut self,
+        para: &Para,
+        role: Role,
+        next: Option<&Para>,
+        sides: (f32, f32),
+    ) -> (RichText, ParaFormat) {
+        let style = self.styles.of[&role].clone();
+        let mut text = Text::of(para, sides, &self.words);
+        let mut format = ParaFormat {
+            style: (role != Role::Body).then(|| style_id(role)),
+            ..ParaFormat::default()
+        };
+        let own = match para.align {
+            Align::Left if para.may_justify && self.styles.is_justified => Align::Justify,
+            own => own,
+        };
+        if own != style.align {
+            format.align = Some(align(own));
+        }
+        let (mut left, mut first) = (twips(para.left), twips(para.first));
+        if role != Role::Body {
+            self.lists.close();
+        } else if para.label.is_some() {
+            let look = para.lines[0].chunks[0].runs[0].look.clone();
+            let rest = text.bits.last().map(|bit| bit.look.clone());
+            let mut chars = CharFormat::default();
+            // Numbers that are bold when their text is not, and so on.
+            if let Some(rest) = rest {
+                if look.bold && !rest.bold {
+                    (chars.bold, chars.bold_cs) = (Some(true), Some(true));
+                }
+                if look.color != rest.color {
+                    chars.color = Some(color(look.color));
+                }
+            }
+            let is_followed = para.lines[0].chunks.len() > 1
+                || text.bits.iter().any(|bit| bit.text.contains([' ', '\t']));
+            let place = if is_followed {
+                self.lists.place(para, next, chars)
+            } else {
+                None
+            };
+            if let (Some(place), Some(label)) = (place, &para.label) {
+                text.cut(label.len);
+                format.list = Some(place.num);
+                format.list_level = Some(place.level);
+                if (left - place.left).abs() > 20 || (first - place.first).abs() > 20 {
+                    format.indent_left = Some(left);
+                    format.indent_first = Some(first);
+                }
+                (left, first) = (0, 0);
+            }
+        }
+        if format.list.is_none() && matches!(own, Align::Left | Align::Justify) {
+            format.indent_left = (left.abs() > 20).then_some(left);
+            format.indent_first = (first.abs() > 20).then_some(first);
+        }
+        let right = twips(para.right);
+        format.indent_right = (right > 20).then_some(right);
+        if text.bits.iter().any(|bit| bit.text.contains('\t')) && !text.tabs.is_empty() {
+            text.tabs.sort_by_key(|stop| stop.pos);
+            format.tabs = Some(text.tabs.as_slice().into());
+        }
+        let mut out = RichText::default();
+        for bit in &text.bits {
+            out.push_str(&bit.text, self.chars(bit, &style));
+        }
+        (out, format)
+    }
+
+    /// Sets the room above a paragraph, which is the larger one of what the
+    /// two paragraphs ask for, and its line spacing.
+    fn space(
+        &mut self,
+        format: &mut ParaFormat,
+        para: &Para,
+        role: Role,
+        gap: Option<f32>,
+        above: Option<Above>,
+    ) -> Option<Above> {
+        let style = &self.styles.of[&role];
+        let spacing = spacing_of(para, style);
+        if spacing != style.spacing {
+            format.line_spacing = Some(LineSpacing::Auto(spacing));
+        }
+        let mut before = style.before;
+        if let (Some(gap), Some(above)) = (gap, above) {
+            let mut gap = gap - above.extra;
+            if gap < -0.4 && above.is_single && above.extra > 0.0 {
+                // Too close for the spacing of the style.
+                gap += above.extra;
+                self.change(|format| format.line_spacing = Some(LineSpacing::Auto(240)));
+            }
+            let gap = if gap < 1.0 { 0.0 } else { gap };
+            let asked = above.after.max(before);
+            if gap > asked + 0.8 {
+                before = gap;
+            } else if gap < asked - 0.8 {
+                if above.after > gap + 0.8 {
+                    let after = Some(twips(gap));
+                    self.change(|format| format.space_after = after);
+                }
+                before = before.min(gap);
+            }
+        } else if let Some(gap) = gap.filter(|gap| *gap > before + 0.8) {
+            // Below a table or picture.
+            before = gap;
+        }
+        if (before - self.styles.of[&role].before).abs() > 0.8 {
+            format.space_before = Some(twips(before));
+        }
+        Some(Above {
+            after: self.styles.of[&role].after,
+            extra: extra(para, spacing),
+            is_single: para.lines.len() == 1,
+        })
+    }
+
+    /// Changes the format of the paragraph above.
+    fn change(&mut self, change: impl FnOnce(&mut ParaFormat)) {
+        if let Some(paragraph) = &mut self.pending {
+            change(&mut paragraph.format);
+        }
+    }
+
+    fn picture(&self, text: &mut RichText, shown: &Shown, sides: (f32, f32)) -> ParaFormat {
+        let area = shown.area;
+        let mut format = ParaFormat::default();
+        let Some(media) = shown
+            .picture
+            .clone()
+            .filter(|key| self.doc.media.contains_key(key))
+        else {
+            return format;
+        };
+        let room = (sides.1 - sides.0).max(36.0);
+        let scale = (room / area.width()).min(1.0);
+        let image = Image {
+            media,
+            width: emu(area.width() * scale),
+            height: emu(area.height() * scale),
+            description: doc::clean_text(&shown.text),
+            ..Image::default()
+        };
+        text.push_object(doc::Inline::Image(image), CharFormat::default());
+        let middle = (area.x0 + area.x1 - sides.0 - sides.1) / 2.0;
+        if area.x0 - sides.0 < 3.0 {
+        } else if middle.abs() < 3.0 {
+            format.align = Some(doc::Align::Center);
+        } else if (area.x1 - sides.1).abs() < 3.0 {
+            format.align = Some(doc::Align::Right);
+        } else if area.x1 < sides.1 {
+            format.indent_left = Some(twips(area.x0 - sides.0));
+        }
+        format
+    }
+
+    fn table(&mut self, found: &FoundTable, sides: (f32, f32)) -> Result<BlockId, doc::DocError> {
+        let grid = &found.grid;
+        let (columns, rows) = (grid.xs.len() - 1, grid.ys.len() - 1);
+        let mut slots = vec![usize::MAX; columns * rows];
+        for (index, cell) in grid.cells.iter().enumerate() {
+            for row in cell.rows.clone() {
+                slots[row * columns + cell.columns.start..row * columns + cell.columns.end]
+                    .fill(index);
+            }
+        }
+        let mut table = Table {
+            grid: grid
+                .xs
+                .windows(2)
+                .map(|x| twips(x[1] - x[0]).max(1))
+                .collect(),
+            rows: Vec::with_capacity(rows),
+            origin: Some(table_markup(found, sides).into()),
+        };
+        // The cells that have text, in the order of the rows.
+        let mut fill = Vec::new();
+        for row in 0..rows {
+            let mut own = Row::default();
+            let mut column = 0;
+            while column < columns {
+                let index = slots[row * columns + column];
+                let mut cell = Cell::new(self.doc.new_cell_id());
+                let Some(source) = grid.cells.get(index) else {
+                    own.cells.push(cell);
+                    column += 1;
+                    continue;
+                };
+                cell.span = source.columns.len() as u32;
+                if source.rows.len() > 1 {
+                    cell.v_merge = Some(if source.rows.start == row {
+                        VMerge::Restart
+                    } else {
+                        VMerge::Continue
+                    });
+                }
+                cell.origin = cell_markup(found, index).map(Arc::from);
+                let is_start = source.rows.start == row;
+                fill.push((cell.id, is_start.then_some(index)));
+                own.cells.push(cell);
+                column = source.columns.end;
+            }
+            own.origin = row_markup(found, row).map(Arc::from);
+            table.rows.push(own);
+        }
+        let id = self.doc.append(Container::Body, Block::Table(table))?;
+        let body = self.styles.of[&Role::Body].clone();
+        for (cell, source) in fill {
+            let to = Container::Cell(cell);
+            let Some(source) = source.filter(|index| !found.cells[*index].is_empty()) else {
+                self.append(to, RichText::default(), tight(&body))?;
+                continue;
+            };
+            let area = grid.cell_area(&grid.cells[source]);
+            let paras = cell_paragraphs(&found.cells[source], area);
+            let mut above: Option<f32> = None;
+            for (index, para) in paras.iter().enumerate() {
+                let sides = (area.x0 + 5.4, area.x1 - 5.4);
+                let (text, mut format) = self.para(para, Role::Body, paras.get(index + 1), sides);
+                let tight = tight(&body);
+                format.space_after = tight.space_after;
+                let spacing = spacing_of(para, &body);
+                format.line_spacing = if spacing == body.spacing {
+                    tight.line_spacing
+                } else {
+                    Some(LineSpacing::Auto(spacing))
+                };
+                if para.lines.len() > 1 && spacing_of(para, &body) == body.spacing {
+                    format.line_spacing = None;
+                }
+                let top = Item::Para(para.clone()).top();
+                if let Some(gap) = above.map(|above| top - above).filter(|gap| *gap > 1.0) {
+                    format.space_before = Some(twips(gap));
+                }
+                let last = &para.lines[para.lines.len() - 1];
+                above = Some(last.y + last.size * 0.26);
+                self.append(to, text, format)?;
+            }
+        }
+        Ok(id)
+    }
+
+    fn header(
+        &mut self,
+        place: HeaderPlace,
+        repeated: &Repeated,
+        offset: i64,
+        pages: usize,
+        sides: (f32, f32),
+    ) -> Result<(), doc::DocError> {
+        let style = self.styles.of[&Role::Body].clone();
+        let to = Container::Header(place);
+        for shown in &repeated.shown {
+            let mut text = RichText::default();
+            let mut format = self.picture(&mut text, shown, sides);
+            if !text.objects.is_empty() {
+                format.space_after = Some(0);
+                self.append(to, text, format)?;
+            }
+        }
+        for line in &repeated.lines {
+            let mut text = RichText::default();
+            let mut format = tight(&style);
+            let (place, tabs) = header_place(line, sides);
+            format.align = (place != Align::Left).then(|| align(place));
+            format.tabs = (!tabs.is_empty()).then(|| tabs.as_slice().into());
+            let mut end: Option<f32> = None;
+            for chunk in &line.chunks {
+                let is_far = end.is_some_and(|end| chunk.x0 - end > chunk.size * 1.6);
+                if is_far {
+                    text.push_str("\t", CharFormat::default());
+                } else if end.is_some() {
+                    text.push_str(" ", CharFormat::default());
+                }
+                end = Some(chunk.x1);
+                for run in &chunk.runs {
+                    let counted = |value| repeated.counted(value, offset, pages);
+                    for (part, counted) in split(run, counted) {
+                        let bit = Bit {
+                            text: part,
+                            look: run.look.clone(),
+                            extras: run.extras,
+                        };
+                        let chars = self.chars(&bit, &style);
+                        match counted {
+                            Some(Counted::Page) => {
+                                text.push_object(PageField::Page.inline(), chars)
+                            }
+                            Some(Counted::Pages) => {
+                                text.push_object(PageField::PageCount.inline(), chars);
+                            }
+                            None => text.push_str(&bit.text, chars),
+                        }
+                    }
+                }
+            }
+            self.append(to, text, format)?;
+        }
+        Ok(())
+    }
+}
+
+/// What the paragraph above leaves below it.
+#[derive(Clone, Copy)]
+struct Above {
+    after: f32,
+    extra: f32,
+    is_single: bool,
+}
+
+/// Lines that stand close together, whatever the style says.
+fn tight(style: &Style) -> ParaFormat {
+    ParaFormat {
+        space_after: (style.after > 0.4).then_some(0),
+        line_spacing: (style.spacing != 240).then_some(LineSpacing::Auto(240)),
+        ..ParaFormat::default()
+    }
+}
+
+/// Where the text of a header stands, and its tabs.
+fn header_place(line: &Line, sides: (f32, f32)) -> (Align, Vec<TabStop>) {
+    let center = (sides.0 + sides.1) / 2.0;
+    let mut parts: Vec<(f32, f32)> = Vec::new();
+    for chunk in &line.chunks {
+        match parts.last_mut() {
+            Some(last) if chunk.x0 - last.1 <= chunk.size * 1.6 => last.1 = chunk.x1,
+            _ => parts.push((chunk.x0, chunk.x1)),
+        }
+    }
+    let place = |part: &(f32, f32)| {
+        if part.0 - sides.0 < 3.0 {
+            Align::Left
+        } else if ((part.0 + part.1) / 2.0 - center).abs() < 6.0 {
+            Align::Center
+        } else if (part.1 - sides.1).abs() < 6.0 {
+            Align::Right
+        } else {
+            Align::Left
+        }
+    };
+    if let [part] = parts.as_slice() {
+        return (place(part), Vec::new());
+    }
+    let stops = parts.iter().skip(1).map(|part| {
+        let (align, at) = match place(part) {
+            Align::Center => (TabAlign::Center, center),
+            Align::Right => (TabAlign::Right, sides.1),
+            _ => (TabAlign::Left, part.0),
+        };
+        TabStop {
+            pos: twips(at - sides.0).max(1),
+            align,
+            leader: TabLeader::None,
+        }
+    });
+    let mut stops: Vec<TabStop> = stops.collect();
+    stops.dedup_by_key(|stop| stop.pos);
+    (Align::Left, stops)
+}
+
+fn mark(raw: &str) -> doc::Inline {
+    doc::Inline::Opaque(doc::Opaque {
+        kind: doc::BOOKMARK.into(),
+        text: String::new(),
+        raw: raw.into(),
+    })
+}
+
+fn color(rgb: u32) -> Color {
+    if rgb == 0 {
+        Color::Auto
+    } else {
+        Color::Rgb(rgb)
+    }
+}
+
+fn style_chars(style: &Style, under: Option<&Style>) -> CharFormat {
+    let look = &style.look;
+    let size = Some(half_points(look.size));
+    let is = |own: bool, under: bool| (own != under).then_some(own);
+    let bold = is(look.bold, under.is_some_and(|under| under.look.bold));
+    let italic = is(look.italic, under.is_some_and(|under| under.look.italic));
+    CharFormat {
+        font: Some(FontRef::Name(look.family.to_string())),
+        font_east_asia: Some(FontRef::Name(look.family.to_string())),
+        font_cs: Some(FontRef::Name(style.complex.to_string())),
+        size,
+        size_cs: size,
+        bold,
+        bold_cs: bold,
+        italic,
+        italic_cs: italic,
+        color: (under.map_or(0, |under| under.look.color) != look.color).then(|| color(look.color)),
+        ..CharFormat::default()
+    }
+}
+
+/// What letters have beside their style.
+fn look_chars(look: &Look, style: &Style, text: &str) -> CharFormat {
+    let mut out = CharFormat::default();
+    let base = &style.look;
+    let has_complex = text.chars().any(is_complex);
+    let has_plain = text.chars().any(|c| c.is_alphanumeric() && !is_complex(c));
+    let has_none = !has_complex && !has_plain;
+    let name = || Some(FontRef::Name(look.family.to_string()));
+    // Spaces and signs take what is around them.
+    let is_blank = text.trim().is_empty();
+    if has_plain && look.family != base.family
+        || has_none && !is_blank && look.family != base.family && look.family != style.complex
+    {
+        out.font = name();
+        out.font_east_asia = name();
+    }
+    if has_complex && look.family != style.complex {
+        out.font_cs = name();
+    }
+    if half_points(look.size) != half_points(base.size) {
+        out.size = Some(half_points(look.size));
+        out.size_cs = out.size;
+    }
+    if look.bold != base.bold {
+        (out.bold, out.bold_cs) = (Some(look.bold), Some(look.bold));
+    }
+    if look.italic != base.italic {
+        (out.italic, out.italic_cs) = (Some(look.italic), Some(look.italic));
+    }
+    if look.color != base.color && !is_blank {
+        out.color = Some(color(look.color));
+    }
+    out
+}
+
+/// Whether the page above ends though there was room for what comes next.
+fn breaks_early(placed: &[Placed], index: usize) -> bool {
+    let above = &placed[index - 1];
+    let Some(rest) = above.rest else { return false };
+    let mut need = 0.0;
+    for next in &placed[index..placed.len().min(index + 3)] {
+        match &next.item {
+            Item::Para(para) => {
+                let count = para.lines.len();
+                let own = if count <= 3 { count } else { 2 };
+                let pitch = para.pitch.unwrap_or(para.lines[0].size * 1.4);
+                need += own as f32 * pitch + next.gap.unwrap_or(0.0).max(0.0);
+                // A heading stays with the text below it.
+                let is_short = count == 1 && para.lines[0].x1 < next.sides.1 - 40.0;
+                if !is_short {
+                    break;
+                }
+            }
+            Item::Table(table) => {
+                need += table.grid.ys[1] - table.grid.ys[0];
+                break;
+            }
+            Item::Shown(shown) => {
+                need += shown.area.height() * 1.1 + 4.0;
+                break;
+            }
+        }
+    }
+    rest > need + 24.0
+}
+
+const TABLE: &str = "<w:tblCellMar><w:left w:w=\"108\" w:type=\"dxa\"/>\
+    <w:right w:w=\"108\" w:type=\"dxa\"/></w:tblCellMar><w:tblLook w:val=\"04A0\"/>";
+
+fn table_markup(found: &FoundTable, sides: (f32, f32)) -> String {
+    let borders = match found.grid.line {
+        Some((width, color)) => {
+            let size = (width * 8.0).round().clamp(2.0, 96.0);
+            let color = if color == 0 {
+                "auto".into()
+            } else {
+                format!("{color:06X}")
+            };
+            let border = |side| {
+                format!(
+                    "<w:{side} w:val=\"single\" w:sz=\"{size}\" w:space=\"0\" w:color=\"{color}\"/>"
+                )
+            };
+            ["top", "left", "bottom", "right", "insideH", "insideV"]
+                .map(border)
+                .concat()
+        }
+        None => String::new(),
+    };
+    let borders = if borders.is_empty() {
+        borders
+    } else {
+        format!("<w:tblBorders>{borders}</w:tblBorders>")
+    };
+    let grid = &found.grid;
+    let width: i32 = grid.xs.windows(2).map(|x| twips(x[1] - x[0]).max(1)).sum();
+    let indent = twips(grid.xs[0] - sides.0);
+    let columns: String = grid
+        .xs
+        .windows(2)
+        .map(|x| format!("<w:gridCol w:w=\"{}\"/>", twips(x[1] - x[0]).max(1)))
+        .collect();
+    format!(
+        "<w:tbl><w:tblPr><w:tblW w:w=\"{width}\" w:type=\"dxa\"/>\
+         <w:tblInd w:w=\"{indent}\" w:type=\"dxa\"/>{borders}\
+         <w:tblLayout w:type=\"fixed\"/>{TABLE}</w:tblPr>\
+         <w:tblGrid>{columns}</w:tblGrid></w:tbl>"
+    )
+}
+
+/// The first and the last edge of the text in a cell.
+fn text_edges(lines: &[Line]) -> Option<(f32, f32)> {
+    let (first, last) = (lines.first()?, lines.last()?);
+    Some((first.y - first.size * 0.95, last.y + last.size * 0.27))
+}
+
+fn cell_markup(found: &FoundTable, index: usize) -> Option<String> {
+    let cell = &found.grid.cells[index];
+    let mut out = String::new();
+    if found.grid.line.is_some() && cell.lines.contains(&false) {
+        let sides = ["top", "left", "bottom", "right"]
+            .into_iter()
+            .zip(cell.lines);
+        let missing = sides.filter(|(_, is_there)| !is_there);
+        let missing: String = missing
+            .map(|(side, _)| format!("<w:{side} w:val=\"nil\"/>"))
+            .collect();
+        out += &format!("<w:tcBorders>{missing}</w:tcBorders>");
+    }
+    if let Some(color) = cell.fill {
+        out += &format!("<w:shd w:val=\"clear\" w:color=\"auto\" w:fill=\"{color:06X}\"/>");
+    }
+    if let Some((top, bottom)) = text_edges(&found.cells[index]) {
+        let area = found.grid.cell_area(cell);
+        let (above, below) = (top - area.y0, area.y1 - bottom);
+        if above > 4.0 && (above - below).abs() < 3.0 && found.is_ruled {
+            out += "<w:vAlign w:val=\"center\"/>";
+        } else if above > 6.0 && below < 3.0 && found.is_ruled {
+            out += "<w:vAlign w:val=\"bottom\"/>";
+        }
+    }
+    (!out.is_empty()).then(|| format!("<w:tc><w:tcPr>{out}</w:tcPr></w:tc>"))
+}
+
+fn row_markup(found: &FoundTable, row: usize) -> Option<String> {
+    let grid = &found.grid;
+    let height = grid.ys[row + 1] - grid.ys[row];
+    let own = grid.cells.iter().zip(&found.cells);
+    let own = own.filter(|(cell, _)| cell.rows == (row..row + 1));
+    let heights = own
+        .filter_map(|(_, lines)| text_edges(lines))
+        .map(|(a, b)| b - a);
+    let text = heights.fold(8.0, f32::max);
+    let mut out = String::new();
+    if found.is_ruled && height > text + 6.0 {
+        out += &format!(
+            "<w:trHeight w:val=\"{}\" w:hRule=\"atLeast\"/>",
+            twips(height)
+        );
+    }
+    if row == 0 && found.has_heading {
+        out += "<w:tblHeader/>";
+    }
+    (!out.is_empty()).then(|| format!("<w:tr><w:trPr>{out}</w:trPr></w:tr>"))
+}

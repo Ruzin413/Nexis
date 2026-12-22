@@ -95,11 +95,11 @@ pub(crate) fn in_control(xml: &str, tree: &Tree, i: usize, w: &W) -> Option<Wate
     if !tree.nodes[run].is(w.p(), "r") {
         return None;
     }
-    let mut pict = tree.nodes[run].children.iter();
-    let pict = pict.clone().find(|k| tree.nodes[**k].is(w.p(), "pict"))?;
-    let known = |k: &Tree, n: usize| k.nodes[n].is(w.p(), "rPr") || n == *pict;
-    let alone = tree.nodes[run].children.iter().all(|k| known(tree, *k));
-    alone.then(|| read(xml, tree, *pict)).flatten()
+    let held = &tree.nodes[run].children;
+    let pict = *held.iter().find(|k| tree.nodes[**k].is(w.p(), "pict"))?;
+    let known = |k: &usize| *k == pict || tree.nodes[*k].is(w.p(), "rPr");
+    let alone = held.iter().all(known);
+    alone.then(|| read(xml, tree, pict)).flatten()
 }
 
 /// The `w:pict` of a watermark on pages of this size.

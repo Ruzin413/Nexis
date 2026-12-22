@@ -374,10 +374,7 @@ impl Doc {
                     }
                     continue;
                 }
-                "SEQ" => values.sequences.get(&i).cloned(),
-                "REF" => values.reference(f),
-                "PAGEREF" => values.page(f),
-                _ => None,
+                _ => values.new.get(&i).cloned(),
             };
             if let Some(new) = new {
                 done = order.key(f.end);
@@ -716,8 +713,11 @@ impl Doc {
                 });
                 let Some(level) = level else { continue };
                 let text = match heading {
-                    Some(h) => h.text,
-                    None => p.text.shown(0..p.text.len()).trim().to_string(),
+                    Some(h) if !values.results.contains_key(&b) => h.text,
+                    _ => {
+                        let all = values.text(Pos::new(b, 0), Pos::new(b, p.text.len()));
+                        all.unwrap_or_default().trim().to_string()
+                    }
                 };
                 found.push((b, level.clamp(1, 9), text));
             }
@@ -1032,9 +1032,9 @@ fn free_name(prefix: &str, bookmarks: &[Bookmark]) -> String {
 struct Values<'a> {
     doc: &'a Doc,
     bookmarks: HashMap<String, (Pos, Pos)>,
-    /// By index in the list of fields.
-    sequences: HashMap<usize, String>,
-    /// The same by paragraph: (from, to, new text) of each result.
+    /// Of numbers and references, by index in the list of fields.
+    new: HashMap<usize, String>,
+    /// The same by paragraph: (from, to, new text) of each result, in order.
     results: HashMap<BlockId, Vec<(usize, usize, String)>>,
     labels: std::cell::OnceCell<HashMap<BlockId, String>>,
     pages: PageLabels<'a>,
@@ -1042,8 +1042,16 @@ struct Values<'a> {
 
 impl<'a> Values<'a> {
     fn new(doc: &'a Doc, fields: &[Field], bookmarks: &[Bookmark], pages: PageLabels<'a>) -> Self {
-        let mut results: HashMap<_, Vec<_>> = HashMap::new();
-        let mut sequences = HashMap::new();
+        let bookmarks = bookmarks.iter();
+        let bookmarks = bookmarks.map(|b| (b.name.to_lowercase(), (b.start, b.end)));
+        let mut values = Values {
+            doc,
+            bookmarks: bookmarks.collect(),
+            new: HashMap::new(),
+            results: HashMap::new(),
+            labels: std::cell::OnceCell::new(),
+            pages,
+        };
         for (i, n) in doc.sequences(fields) {
             let args = fields[i].args();
             let hidden = args.switch('h').is_some() && args.switch('*').is_none();
@@ -1051,27 +1059,32 @@ impl<'a> Values<'a> {
                 true => String::new(),
                 false => format_number(n, &number_format(&args)),
             };
-            sequences.insert(i, text);
+            values.set(i, &fields[i], text);
         }
-        for (i, f) in fields.iter().enumerate() {
-            if let Some(text) = sequences.get(&i)
-                && f.start.block == f.end.block
-            {
-                let from = if f.simple { f.start } else { f.result };
-                let new = (from.offset, f.end.offset, text.clone());
-                results.entry(f.start.block).or_default().push(new);
+        // What a reference shows can be in the text that another one shows
+        // or in a table: first those that depend on nothing.
+        for name in ["PAGEREF", "REF"] {
+            for (i, f) in fields.iter().enumerate().filter(|(_, f)| f.name() == name) {
+                let text = match name {
+                    "REF" => values.reference(f),
+                    _ => values.page(f),
+                };
+                if let Some(text) = text {
+                    values.set(i, f, text);
+                }
             }
         }
-        let bookmarks = bookmarks.iter();
-        let bookmarks = bookmarks.map(|b| (b.name.to_lowercase(), (b.start, b.end)));
-        Values {
-            doc,
-            bookmarks: bookmarks.collect(),
-            sequences,
-            results,
-            labels: std::cell::OnceCell::new(),
-            pages,
+        values
+    }
+
+    fn set(&mut self, i: usize, f: &Field, text: String) {
+        if f.start.block == f.end.block {
+            let from = if f.simple { f.start } else { f.result };
+            let all = self.results.entry(f.start.block).or_default();
+            let at = all.partition_point(|(a, _, _)| *a < from.offset);
+            all.insert(at, (from.offset, f.end.offset, text.clone()));
         }
+        self.new.insert(i, text);
     }
 
     fn labels(&self) -> &HashMap<BlockId, String> {

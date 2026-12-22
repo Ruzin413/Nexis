@@ -8,8 +8,9 @@ use ed_model::slides::{
 };
 use ed_text::Shaper;
 
+pub use ed_editor::frame::crop_to;
+
 use crate::editor::SlideEditor;
-use crate::shapes::{Handle, resize};
 
 /// How a shape and its text look, to put on others.
 #[derive(Clone, Debug, PartialEq)]
@@ -229,62 +230,4 @@ impl<S: Shaper> SlideEditor<S> {
             _ => None,
         }
     }
-}
-
-/// A crop handle of a picture dragged by `(dx, dy)` slide pixels: its new
-/// box and crop. The picture itself stays where it is, and the box does not
-/// leave it.
-pub fn crop_to(from: Transform, crop: Crop, handle: Handle, dx: f32, dy: f32) -> (Transform, Crop) {
-    use Handle as H;
-    // The whole picture's size, from the part that shows.
-    let part = |a: i32, b: i32| ((100_000 - a - b) as f64 / 100_000.0).max(0.001);
-    let whole_w = from.width as f64 / part(crop.left, crop.right);
-    let whole_h = from.height as f64 / part(crop.top, crop.bottom);
-    if whole_w <= 0.0 || whole_h <= 0.0 {
-        return (from, crop);
-    }
-    let to = resize(from, handle, dx, dy, false);
-    // Dragged past the other side: as if to it.
-    let gone = |flipped: bool, size: i64| if flipped { 0 } else { size };
-    let width = gone(to.flip_h != from.flip_h, to.width);
-    let height = gone(to.flip_v != from.flip_v, to.height);
-    let cut = |size: i64, was: i64, whole: f64| ((was - size) as f64 / whole * 100_000.0) as i32;
-    // At least a hundredth of the picture stays.
-    let side = |old: i32, other: i32, cut: i32| (old + cut).clamp(old.min(0), 99_000 - other);
-    let mut new = crop;
-    let x = cut(width, from.width, whole_w);
-    let y = cut(height, from.height, whole_h);
-    match handle {
-        H::W | H::NW | H::SW => new.left = side(crop.left, crop.right, x),
-        H::E | H::NE | H::SE => new.right = side(crop.right, crop.left, x),
-        _ => {}
-    }
-    match handle {
-        H::N | H::NW | H::NE => new.top = side(crop.top, crop.bottom, y),
-        H::S | H::SW | H::SE => new.bottom = side(crop.bottom, crop.top, y),
-        _ => {}
-    }
-    // The box again, from the crop that was allowed.
-    let len = |whole: f64, a: i32, b: i32| whole * part(a, b);
-    let dw = len(whole_w, new.left, new.right) - from.width as f64;
-    let dh = len(whole_h, new.top, new.bottom) - from.height as f64;
-    let px = |v: f64| v as f32 / crate::EMU_PER_PX;
-    let lx = if new.left != crop.left {
-        -px(dw)
-    } else {
-        px(dw)
-    };
-    let ly = if new.top != crop.top { -px(dh) } else { px(dh) };
-    // `resize` takes the drag in the slide's axes.
-    let lx = if from.flip_h { -lx } else { lx };
-    let ly = if from.flip_v { -ly } else { ly };
-    let (sin, cos) = (from.rotation as f32 / 60_000.0).to_radians().sin_cos();
-    let to = resize(
-        from,
-        handle,
-        lx * cos - ly * sin,
-        lx * sin + ly * cos,
-        false,
-    );
-    (to, new)
 }

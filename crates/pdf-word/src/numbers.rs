@@ -64,11 +64,18 @@ impl Lists {
                 && match (&open.kind, &label.mark) {
                     (Kind::Bullet(a), Mark::Bullet(b)) => a == b,
                     (
-                        Kind::Number { format, before, after, last },
-                        Mark::Number { values, before: b, after: a },
-                    ) => {
-                        before == b && after == a && values.contains(&(format.clone(), last + 1))
-                    }
+                        Kind::Number {
+                            format,
+                            before,
+                            after,
+                            last,
+                        },
+                        Mark::Number {
+                            values,
+                            before: b,
+                            after: a,
+                        },
+                    ) => before == b && after == a && values.contains(&(format.clone(), last + 1)),
                     _ => false,
                 }
         });
@@ -93,7 +100,11 @@ impl Lists {
                 }
                 Kind::Bullet(*c)
             }
-            Mark::Number { values, before, after } => {
+            Mark::Number {
+                values,
+                before,
+                after,
+            } => {
                 let follows = |number: &(NumFormat, u32)| {
                     let next = next.and_then(|next| next.label.as_ref());
                     let next = next.map(|label| &label.mark);
@@ -116,7 +127,12 @@ impl Lists {
         let level = self.open.last().map_or(0, |open| (open.level + 1).min(8));
         let mut made = match &kind {
             Kind::Bullet(c) => Level::new(NumFormat::Bullet, &c.to_string()),
-            Kind::Number { format, before, after, last } => Level {
+            Kind::Number {
+                format,
+                before,
+                after,
+                last,
+            } => Level {
                 start: *last,
                 ..Level::new(format.clone(), &format!("{before}%{}{after}", level + 1))
             },
@@ -127,12 +143,12 @@ impl Lists {
             ..ParaFormat::default()
         };
         made.chars = chars;
-        let num = match self.open.last() {
+        let num = match self.open.last().map(|open| open.num) {
             // The same list goes on with another level, unless it has one of
             // another kind already.
-            Some(parent) if self.fits(parent.num, level, &made) => {
-                self.set(parent.num, level, made);
-                parent.num
+            Some(parent) if self.fits(parent, level, &made) => {
+                self.set(parent, level, made);
+                parent
             }
             _ => self.add(level, made),
         };
@@ -167,9 +183,11 @@ impl Lists {
     fn add(&mut self, level: u8, made: Level) -> u32 {
         // Lists of bullets that are alike are one.
         if made.format == NumFormat::Bullet {
-            let same = self.numbering.abstracts.iter().find(|(_, list)| {
-                list.levels[usize::from(level)] == made
-            });
+            let same = self
+                .numbering
+                .abstracts
+                .iter()
+                .find(|(_, list)| list.levels[usize::from(level)] == made);
             if let Some((num, _)) = same {
                 return *num;
             }
@@ -196,8 +214,13 @@ impl Lists {
     /// Fills the levels that nothing uses, so that an editor can go on.
     pub fn finish(mut self) -> Numbering {
         for list in self.numbering.abstracts.values_mut() {
-            let first = list.levels.iter().find(|level| level.format != NumFormat::None);
-            let Some(first) = first.cloned() else { continue };
+            let first = list
+                .levels
+                .iter()
+                .find(|level| level.format != NumFormat::None);
+            let Some(first) = first.cloned() else {
+                continue;
+            };
             for (index, level) in list.levels.iter_mut().enumerate() {
                 if level.format != NumFormat::None {
                     continue;

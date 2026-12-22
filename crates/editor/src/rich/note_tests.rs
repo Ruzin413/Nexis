@@ -201,29 +201,22 @@ fn check_pages(e: &mut Ed, body: usize, notes: &[(&str, usize)]) -> Vec<Vec<(i32
 #[test]
 fn a_footnote_taller_than_the_room_left_goes_on_on_the_next_page() {
     let mut e = editor(doc(120));
-    // Body 30 is far down the first page.
-    let id = note(&mut e, 30, NoteKind::Footnote, &lines("Long", 30));
-    let pages = check_pages(&mut e, 120, &[("Long", 30)]);
+    // Body 29 is far down the first page.
+    let id = note(&mut e, 30, NoteKind::Footnote, &lines("Long", 18));
+    let pages = check_pages(&mut e, 120, &[("Long", 18)]);
     let on = |p: usize, text: &str| pages[p].iter().any(|l| l.1.starts_with(text));
-    let on_all: Vec<_> = pages
-        .iter()
-        .map(|p| (p.first(), p.last(), p.len()))
-        .collect();
-    assert!(
-        on(0, "Body 30") && on(0, "Long 0.") && on(1, "Long 29.") && !on(2, "Long"),
-        "{on_all:?}"
-    );
-    // Both pages have as much of it as there is room for.
+    assert!(on(0, "Body 29") && on(0, "Long 0.") && on(1, "Long 17.") && !on(2, "Long"));
+    // It ends at the bottom of both; less than a line may stay free.
     let last = pages[0].iter().map(|l| l.0).max().unwrap();
     assert!(last > 1005, "{last}");
-    let last = pages[1].iter().find(|l| l.1 == "Long 29.").unwrap().0;
-    assert!(last > 1005, "{last}");
+    let last = pages[1].iter().find(|l| l.1 == "Long 17.").unwrap().0;
+    assert!(last > 985, "{last}");
     // What is on the second page can be edited there.
     e.close_header();
     e.set_viewport(1163.0);
     e.scroll_by(-1e9);
     e.scroll_by(1143.0);
-    let y = pages[1].iter().find(|l| l.1 == "Long 29.").unwrap().0 as f32;
+    let y = pages[1].iter().find(|l| l.1 == "Long 17.").unwrap().0 as f32;
     // A page and the space above it are 1143 px.
     e.click(
         Point {
@@ -234,7 +227,7 @@ fn a_footnote_taller_than_the_room_left_goes_on_on_the_next_page() {
     );
     assert_eq!(e.note_open(), Some(id));
     e.type_text(" End");
-    assert_eq!(find(&mut e, "Long 29. End").len(), 1);
+    assert_eq!(find(&mut e, "Long 17. End").len(), 1);
     // Without its beginning it fits on the page it is referred to on.
     e.undo();
     e.close_header();
@@ -245,19 +238,19 @@ fn a_footnote_taller_than_the_room_left_goes_on_on_the_next_page() {
 
 #[test]
 fn long_footnotes_take_several_pages_and_the_text_goes_on() {
-    let mut e = editor(doc(200));
+    let mut e = editor(doc(400));
     note(&mut e, 2, NoteKind::Footnote, &lines("First", 200));
     note(&mut e, 3, NoteKind::Footnote, &lines("Second", 4));
     note(&mut e, 90, NoteKind::Footnote, &lines("Third", 70));
     let notes = [("First", 200), ("Second", 4), ("Third", 70)];
-    let pages = check_pages(&mut e, 200, &notes);
-    for page in &pages {
-        assert!(page.iter().any(|l| l.1.starts_with("Body")));
-    }
+    let pages = check_pages(&mut e, 400, &notes);
+    // While it goes on it fills pages of its own, as in Word.
+    let alone = |p: &&Vec<(i32, String)>| p.iter().all(|l| l.1.starts_with("First"));
+    assert_eq!(pages.iter().filter(alone).count(), 4);
     // A note at the very end needs pages of its own.
-    note(&mut e, 199, NoteKind::Footnote, &lines("Last", 150));
+    note(&mut e, 399, NoteKind::Footnote, &lines("Last", 150));
     let notes = [("First", 200), ("Second", 4), ("Third", 70), ("Last", 150)];
-    let more = check_pages(&mut e, 200, &notes);
+    let more = check_pages(&mut e, 400, &notes);
     assert!(more.len() > pages.len());
 }
 

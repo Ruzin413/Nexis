@@ -10,6 +10,13 @@ Read `Plan.md` first. It is the source of truth for what we build and why.
 - Public types already in `render`, `text`, `editor` and `model` are contracts
   other agents code against. Add to them if you own the crate; do not rename or
   change what exists.
+- Who builds what is in `Plan.md`, section 7, "Ribbon, tab by tab". New work goes
+  into new files of your own; a file of somebody else gets only the `mod` line,
+  match arm or call you need. Need more there? Write to its owner
+  (`t3_thread_send`), and answer quickly when somebody writes to you.
+- New crate: write `src/lib.rs` before `Cargo.toml`, or all builds stop.
+- Real Word, Excel and PowerPoint: use a process you started yourself and close
+  only that one. Never touch a window you did not open.
 - Keep the tree compiling: everybody builds on your crate. When you add a field
   or variant to a public type, make the small changes other crates need for it
   (a match arm, `..Default::default()`) in the same step; that is the one edit
@@ -36,6 +43,10 @@ runs each one's tests from that build. A build agent keeps it running.
     start; `python tools/check.py example ed-ui preview` does it for an example.
   - `python tools/check.py test ed-formula --only speed -- --include-ignored --nocapture`
     measures while nothing else is running.
+  - A crate of others that does not compile now is replaced by its last version
+    that did; the answer says so. ed-app, ed-model, ed-ui and ed-xlsx are divided
+    by author. If the queue takes the wrong part for yours, add
+    `--mine sheet|formula|slides|word|docx|pdf|view|ai`.
   - `python tools/check.py status` shows the last result of every crate.
 - Collect your changes and ask once for a finished piece, not after every edit.
   Run the question in the background and go on writing; the answer covers the
@@ -52,7 +63,8 @@ runs each one's tests from that build. A build agent keeps it running.
 - Engine crates have no UI dependency.
 - Parsers get untrusted files: return errors, never panic, no unbounded
   allocation from a length field, and add a proptest that feeds random bytes.
-- No `unsafe`. Simple and direct; comments only for what the code cannot say.
+- No `unsafe`, except for the Windows printing calls in one file of
+  `crates/print`. Simple and direct; comments only for what the code cannot say.
 - Tests must check behaviour against known-good values, not against the code's
   own output.
 

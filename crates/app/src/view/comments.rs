@@ -5,7 +5,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use ed_editor::rich::{CommentCard, CommentText, Selection, author_color};
 use ed_model::doc::CommentId;
-use ed_ui::prompt::{Prompt, Submitted};
+use ed_ui::prompt::{NewLine, Prompt, Submit, Submitted};
 use ed_ui::theme::{self, rgb};
 use gpui::{
     AnyElement, App, AppContext, AvailableSpace, Bounds, ContentMask, Context, Div, Element,
@@ -19,19 +19,23 @@ use super::{DocumentView, PageGeometry, SCROLLBAR_WIDTH};
 actions!(word_card, [CardClose]);
 
 pub fn key_bindings() -> Vec<KeyBinding> {
-    vec![KeyBinding::new(
-        "escape",
-        CardClose,
-        Some("WordCard > Prompt"),
-    )]
+    let c = Some("WordCard > Prompt");
+    vec![
+        KeyBinding::new("escape", CardClose, c),
+        // As in Word: Enter begins a line, Ctrl+Enter is done.
+        KeyBinding::new("enter", NewLine, c),
+        KeyBinding::new("ctrl-enter", Submit, c),
+    ]
 }
 
-pub(super) const CARD: f32 = 250.0;
+/// Width of a card where there is room, and at least.
+const CARD: f32 = 250.0;
+const NARROW_CARD: f32 = 170.0;
 /// Between the page and the cards, and between two cards.
 const GAP: f32 = 8.0;
-/// How much of the page's empty left margin may go out of view to make
-/// room for the cards.
-const LEFT_SPARE: f32 = 70.0;
+/// How much of each empty margin of the page the cards may take: the left
+/// one goes out of view, the right one goes under them.
+const SPARE: f32 = 80.0;
 const DAY: i64 = 86_400;
 
 /// What is being written.
@@ -249,14 +253,16 @@ impl DocumentView {
 
     /// The page's left edge from the view's, when `free` is all the width
     /// there is and cards are beside a page `page` wide.
+    /// How wide cards are beside a page `page` wide in a view `free` wide.
+    fn card_width(&self, free: f32, page: f32) -> f32 {
+        let left = free - (page - 2.0 * SPARE * self.zoom) - 2.0 * GAP;
+        left.clamp(NARROW_CARD, CARD)
+    }
+
     pub(super) fn left_with_cards(&self, free: f32, page: f32) -> f32 {
-        let need = page + CARD + 2.0 * GAP;
+        let need = page + self.card_width(free, page) + 2.0 * GAP;
         let left = (free - need) / 2.0;
-        left.max(
-            (free - need)
-                .max(-LEFT_SPARE * self.zoom)
-                .min(super::PAGE_GAP),
-        )
+        left.max((free - need).max(-SPARE * self.zoom).min(super::PAGE_GAP))
     }
 
     fn name_line(&self, note: &CommentText, now: i64) -> Div {
@@ -606,7 +612,9 @@ impl Element for CommentLayer {
         }
         let page = self.view.read(cx).page_geometry()?;
         let mut cards = self.view.update(cx, |v, cx| v.card_elements(cx));
-        let right = bounds.origin.x + bounds.size.width - px(SCROLLBAR_WIDTH + CARD + GAP);
+        let free = bounds.size.width.as_f32() - SCROLLBAR_WIDTH;
+        let wide = self.view.read(cx).card_width(free, page.page_width);
+        let right = bounds.origin.x + px(free - wide - GAP);
         let left = page.origin.x + px(page.page_width + GAP);
         // In a narrow window only the open card covers the text.
         if right < page.origin.x + px(page.page_width * 0.75) {
@@ -614,7 +622,7 @@ impl Element for CommentLayer {
         }
         let x = left.min(right).max(bounds.origin.x + px(GAP));
         let room = size(
-            AvailableSpace::Definite(px(CARD)),
+            AvailableSpace::Definite(px(wide)),
             AvailableSpace::MinContent,
         );
         window.with_content_mask(Some(ContentMask { bounds }), |window| {

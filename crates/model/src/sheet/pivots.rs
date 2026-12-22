@@ -273,3 +273,55 @@ impl Pivot {
             && self.fields.iter().all(source)
     }
 }
+
+impl CacheColumn {
+    /// Whether its numbers are dates, going by their format.
+    pub fn has_dates(&self) -> bool {
+        let mut chars = self.format.chars();
+        let mut inside = None;
+        while let Some(c) = chars.next() {
+            match (inside, c) {
+                (Some(end), c) if c == end => inside = None,
+                (Some(_), _) => {}
+                (None, '"') => inside = Some('"'),
+                (None, '[') => inside = Some(']'),
+                (None, '\\' | '_' | '*') => {
+                    chars.next();
+                }
+                (None, 'y' | 'Y' | 'm' | 'M' | 'd' | 'D' | 'h' | 'H' | 's' | 'S') => return true,
+                _ => {}
+            }
+        }
+        false
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn formats_of_dates() {
+        let dates = |format: &str| {
+            let column = CacheColumn {
+                format: format.to_owned(),
+                ..CacheColumn::default()
+            };
+            column.has_dates()
+        };
+        for code in ["yyyy-mm-dd", "m/d/yy h:mm", "[$-409]mmm", "hh:mm"] {
+            assert!(dates(code), "{code}");
+        }
+        for code in [
+            "",
+            "General",
+            "0.00",
+            "\"day\" 0",
+            "[Red]0",
+            "0\\d",
+            "#,##0_m",
+        ] {
+            assert!(!dates(code), "{code}");
+        }
+    }
+}

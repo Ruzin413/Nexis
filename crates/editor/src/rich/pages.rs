@@ -412,6 +412,7 @@ impl<S: Shaper> Core<S> {
                     start: PAGE_GAP as f64,
                     first_margins: p.first_page.then_some(margins[1]),
                     even_margins: even_pages.then_some(margins[2]),
+                    lowered: 0.0,
                     numbers: p.first_number.map_or(1, i64::from),
                     foot: Foot::default(),
                     note: None,

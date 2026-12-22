@@ -7,8 +7,8 @@ use gpui::{
     ElementInputHandler, Entity, EntityInputHandler, EventEmitter, FocusHandle, Focusable,
     GlobalElementId, InspectorElementId, KeyBinding, LayoutId, MouseButton, MouseDownEvent,
     MouseMoveEvent, MouseUpEvent, Pixels, Point, SharedString, Style, TextAlign, TextRun,
-    UTF16Selection, UnderlineStyle, Window, WrappedLine, div, fill, point, prelude::*, px,
-    relative, rgb, rgba, size,
+    TextStyle, UTF16Selection, UnderlineStyle, Window, WrappedLine, div, fill, point, prelude::*,
+    px, relative, rgb, rgba, size,
 };
 
 use crate::edit::LineEdit;
@@ -200,8 +200,7 @@ impl Field {
         }
     }
 
-    fn shape(&self, width: Option<Pixels>, window: &Window) -> Vec<WrappedLine> {
-        let style = window.text_style();
+    fn shape(&self, width: Option<Pixels>, style: &TextStyle, window: &Window) -> Vec<WrappedLine> {
         let empty = self.line.text.is_empty();
         let text: SharedString = match empty {
             true => self.placeholder.clone(),
@@ -344,15 +343,12 @@ impl Render for Field {
             .cursor(CursorStyle::IBeam)
             .w_full()
             .px_1p5()
-            .py_0p5()
+            .py_1()
             .border_1()
             .border_color(rgb(border))
             .rounded_sm()
             .bg(rgb(theme::SURFACE))
             .overflow_hidden()
-            .when(self.line.multi, |d| {
-                d.min_h(px(90.)).max_h(px(220.)).overflow_y_scroll()
-            })
             .line_height(px(20.))
             .text_size(px(13.))
             .when(self.line.multi, |d| {
@@ -458,13 +454,14 @@ impl Element for FieldText {
         let mut style = Style::default();
         style.size.width = relative(1.).into();
         let field = self.0.clone();
+        // Measuring happens later, when the styles around this are gone.
+        let (text, line_height) = (window.text_style(), window.line_height());
         let layout = window.request_measured_layout(style, move |known, available, window, cx| {
             let width = known.width.or(match available.width {
                 AvailableSpace::Definite(w) => Some(w),
                 _ => None,
             });
-            let line_height = window.line_height();
-            let lines = field.read(cx).shape(width, window);
+            let lines = field.read(cx).shape(width, &text, window);
             let height = lines
                 .iter()
                 .fold(px(0.), |h, l| h + l.size(line_height).height)
@@ -485,7 +482,7 @@ impl Element for FieldText {
     ) {
         let line_height = window.line_height();
         self.0.update(cx, |f, _| {
-            f.lines = f.shape(Some(bounds.size.width), window);
+            f.lines = f.shape(Some(bounds.size.width), &window.text_style(), window);
             f.bounds = Some(bounds);
             f.line_height = line_height;
             f.shift = px(0.);

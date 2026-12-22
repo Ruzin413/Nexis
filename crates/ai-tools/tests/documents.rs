@@ -525,7 +525,7 @@ fn many_changes_in_one_call() {
     }
     let bills = &doc.paragraph(bills).unwrap().format;
     assert_eq!(
-        (bills.style.as_deref(), bills.align),
+        (bills.style.as_deref(), bills.align.clone()),
         (Some("H1"), Some(Align::Center))
     );
 }
@@ -853,8 +853,8 @@ fn bad_slide_arguments_are_explained() {
 // ---------------------------------------------------------------------------
 // Anything at all
 
-const WORD_NAMES: [&str; 8] = ed_ai_tools::word::WORD_TOOL_NAMES;
-const SLIDE_NAMES: [&str; 7] = ed_ai_tools::slides::SLIDE_TOOL_NAMES;
+const WORD_NAMES: [&str; 14] = ed_ai_tools::word::WORD_TOOL_NAMES;
+const SLIDE_NAMES: [&str; 13] = ed_ai_tools::slides::SLIDE_TOOL_NAMES;
 
 const KEYS: [&str; 26] = [
     "changes",

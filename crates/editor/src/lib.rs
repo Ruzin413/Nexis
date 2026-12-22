@@ -13,7 +13,9 @@
 //! edit holds only the text it removed.
 
 mod fenwick;
+pub mod frame;
 mod layout;
+pub mod picture;
 pub mod rich;
 #[cfg(test)]
 mod tests;

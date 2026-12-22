@@ -875,27 +875,26 @@ impl SheetView {
                     d.push(Draw::Quad(frame, p.clip));
                 }
             }
-            if self.drawings.picked == Some(p.index) {
+        }
+        // The handles stay in sight when another drawing covers the picked one.
+        for p in placed {
+            if self.drawings.picked != Some(p.index) {
+                continue;
+            }
+            let mut mark = |b: Bounds<Pixels>, round: Pixels, inside: Hsla| {
                 let frame = quad(
                     b,
-                    px(0.),
-                    gpui::transparent_black(),
+                    round,
+                    inside,
                     px(1.),
                     color(theme::EXCEL),
                     BorderStyle::Solid,
                 );
                 d.push(Draw::Quad(frame, p.clip));
-                for b in self.handles_of(p) {
-                    let handle = quad(
-                        b,
-                        px(4.),
-                        color(theme::SURFACE),
-                        px(1.),
-                        color(theme::EXCEL),
-                        BorderStyle::Solid,
-                    );
-                    d.push(Draw::Quad(handle, p.clip));
-                }
+            };
+            mark(self.shown_area(p), px(0.), gpui::transparent_black());
+            for b in self.handles_of(p) {
+                mark(b, px(4.), color(theme::SURFACE));
             }
         }
     }
@@ -1052,6 +1051,8 @@ impl SheetView {
                 }
             }
         }
+        // What lies under a chart can be neither seen nor clicked.
+        out.retain(|(_, b)| self.drawing_at(b.center()).is_none());
         out
     }
 

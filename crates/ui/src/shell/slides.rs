@@ -1,38 +1,49 @@
-//! Ribbon controls only the presentation has: shape styles, arranging, and
-//! the Design tab.
+//! What the presentation's ribbon tabs share: their order, their lists, and
+//! the groups on Home only a presentation has. Each other tab has a file of
+//! its own, `slides_insert.rs` and so on.
 
 use gpui::{Context, Div, SharedString, Stateful, div, prelude::*, px};
 
-use super::{Menu, SHAPE_COLORS, Shell, big, column, enable, group, icon, labelled};
+use super::{Menu, SHAPE_COLORS, Shell, column, enable, group, icon, labelled};
 use crate::actions::{
     COLOR_THEMES, EffectStart, FONT_THEMES, NewShape, ShapeAlign, ShapeEffect, Side, SlideCommand,
     SlideState, SlideTransition, TableCommand,
 };
 use crate::theme::{self, rgb};
 
-/// Places of the tabs in the ribbon; the Animations tab only presentations
-/// have, so it comes after those of [`super::TABS`].
+/// Places of the tabs in the ribbon; those only presentations have come after
+/// those of [`super::TABS`].
 const INSERT_TAB: usize = 2;
 const DESIGN_TAB: usize = 3;
 const TRANSITIONS_TAB: usize = 4;
 const VIEW_TAB: usize = 5;
 const ANIMATIONS_TAB: usize = 6;
+const SHOW_TAB: usize = 7;
+const REVIEW_TAB: usize = 8;
 
 /// The presentation's tabs, in the order shown.
-pub(super) const TABS: [(usize, &str); 7] = [
+const TABS: [(usize, &str); 9] = [
     (0, "File"),
     (1, "Home"),
     (INSERT_TAB, "Insert"),
     (DESIGN_TAB, "Design"),
     (TRANSITIONS_TAB, "Transitions"),
     (ANIMATIONS_TAB, "Animations"),
+    (SHOW_TAB, "Slide Show"),
+    (REVIEW_TAB, "Review"),
     (VIEW_TAB, "View"),
 ];
+
+/// The tabs that can do something.
+pub(super) fn tabs() -> Vec<(usize, &'static str)> {
+    let shown = |t: &(usize, &str)| t.0 != REVIEW_TAB || super::slides_review::READY;
+    TABS.into_iter().filter(shown).collect()
+}
 
 /// What the presentation's ribbon shows.
 #[derive(Default)]
 pub(super) struct Ribbon {
-    state: SlideState,
+    pub(super) state: SlideState,
     /// Rows and columns under the mouse in the Table list.
     table: (usize, usize),
 }
@@ -117,7 +128,7 @@ const STARTS: [(EffectStart, &str); 3] = [
     (EffectStart::AfterPrevious, "After previous"),
 ];
 
-fn seconds(ms: u32) -> String {
+pub(super) fn seconds(ms: u32) -> String {
     format!("{} s", ms as f32 / 1000.0)
 }
 
@@ -326,7 +337,7 @@ impl Shell {
     }
 
     /// A labelled button that opens a list.
-    fn slide_menu(
+    pub(super) fn slide_menu(
         &self,
         id: &'static str,
         name: &str,
@@ -338,7 +349,7 @@ impl Shell {
     }
 
     /// The same, greyed out unless `can`.
-    fn slide_menu_if(
+    pub(super) fn slide_menu_if(
         &self,
         can: bool,
         id: &'static str,
@@ -359,7 +370,7 @@ impl Shell {
     }
 
     /// A labelled button for a command, shown pressed when `on`.
-    fn slide_button(
+    pub(super) fn slide_button(
         &self,
         id: &'static str,
         name: &str,
@@ -379,339 +390,10 @@ impl Shell {
             DESIGN_TAB => self.design_ribbon(bar, cx),
             TRANSITIONS_TAB => self.transitions_ribbon(bar, cx),
             ANIMATIONS_TAB => self.animations_ribbon(bar, cx),
+            SHOW_TAB => self.slide_show_ribbon(bar, cx),
+            REVIEW_TAB => self.slide_review_ribbon(bar, cx),
             _ => self.slide_view_ribbon(bar, cx),
         }
-    }
-
-    fn slide_insert_ribbon(&self, bar: Div, cx: &mut Context<Self>) -> Div {
-        use SlideCommand as C;
-        let s = &self.slide_ribbon.state;
-        let table = Menu::Slides(SlideMenu::Table);
-        let tables = div()
-            .flex()
-            .gap_1()
-            .child(
-                column()
-                    .child(big(
-                        "insert-table",
-                        "table",
-                        "Table",
-                        Some(self.toggle_menu(table, cx)),
-                    ))
-                    .children(self.menu_list(table, cx)),
-            )
-            .child(self.slide_menu_if(
-                s.in_table,
-                "edit-table",
-                "table",
-                "Rows & Columns",
-                SlideMenu::TableEdit,
-                cx,
-            ));
-        let pictures = div()
-            .flex()
-            .gap_1()
-            .child(big(
-                "picture-file",
-                "image",
-                "Picture",
-                Some(self.slide(C::Picture, cx)),
-            ))
-            .child(self.slide_button(
-                "crop",
-                "scissors",
-                "Crop",
-                (s.picture_selected, s.cropping),
-                C::ToggleCrop,
-                cx,
-            ));
-        let shape = |id, name: &str, label, shape, cx: &mut Context<Self>| {
-            self.slide_button(id, name, label, (true, false), C::Insert(shape), cx)
-        };
-        let shapes = div()
-            .flex()
-            .gap_1()
-            .child(big(
-                "text-box",
-                "type",
-                "Text Box",
-                Some(self.slide(C::Insert(NewShape::TextBox), cx)),
-            ))
-            .child(
-                column()
-                    .gap_0p5()
-                    .child(shape(
-                        "shape-rect",
-                        "rectangle-horizontal",
-                        "Rectangle",
-                        NewShape::Rect,
-                        cx,
-                    ))
-                    .child(shape(
-                        "shape-round",
-                        "rectangle-rounded",
-                        "Rounded",
-                        NewShape::RoundRect,
-                        cx,
-                    )),
-            )
-            .child(
-                column()
-                    .gap_0p5()
-                    .child(shape(
-                        "shape-ellipse",
-                        "circle",
-                        "Ellipse",
-                        NewShape::Ellipse,
-                        cx,
-                    ))
-                    .child(shape("shape-line-new", "minus", "Line", NewShape::Line, cx)),
-            );
-        let link = big(
-            "link",
-            "external-link",
-            "Link",
-            s.can_link.then(|| self.slide(C::EditLink, cx)),
-        );
-        bar.child(group("Tables", tables))
-            .child(group("Pictures", pictures))
-            .child(group("Shapes", shapes))
-            .child(group("Links", link))
-    }
-
-    fn transitions_ribbon(&self, bar: Div, cx: &mut Context<Self>) -> Div {
-        use SlideCommand as C;
-        use SlideTransition as T;
-        let s = self.slide_ribbon.state.clone();
-        let button = |id, name: &str, label, t, cx: &mut Context<Self>| {
-            self.slide_button(
-                id,
-                name,
-                label,
-                (true, s.transition == t),
-                C::Transition(t),
-                cx,
-            )
-        };
-        let side = |chosen: bool, name: &str| {
-            if chosen {
-                format!("{name} \u{2713}")
-            } else {
-                name.to_string()
-            }
-        };
-        let kinds = div()
-            .flex()
-            .gap_1()
-            .child(
-                column()
-                    .gap_0p5()
-                    .child(button("transition-none", "x", "None", T::None, cx))
-                    .child(button("transition-fade", "circle", "Fade", T::Fade, cx)),
-            )
-            .child(
-                column()
-                    .gap_0p5()
-                    .child(button(
-                        "transition-black",
-                        "square",
-                        "Fade Through Black",
-                        T::FadeThroughBlack,
-                        cx,
-                    ))
-                    .child(self.slide_menu(
-                        "transition-push",
-                        "panel-right",
-                        side(matches!(s.transition, T::Push(_)), "Push"),
-                        SlideMenu::Push,
-                        cx,
-                    )),
-            )
-            .child(self.slide_menu(
-                "transition-wipe",
-                "paintbrush",
-                side(matches!(s.transition, T::Wipe(_)), "Wipe"),
-                SlideMenu::Wipe,
-                cx,
-            ));
-        let after = match s.after {
-            Some(ms) => format!("After {}", seconds(ms)),
-            None => "By itself: no".to_string(),
-        };
-        let timing = div()
-            .flex()
-            .gap_1()
-            .child(
-                column()
-                    .gap_0p5()
-                    .child(self.slide_menu(
-                        "transition-time",
-                        "history",
-                        format!("Duration {}", seconds(s.transition_time)),
-                        SlideMenu::TransitionTime,
-                        cx,
-                    ))
-                    .child(self.slide_button(
-                        "transition-all",
-                        "layout-template",
-                        "Apply To All",
-                        (true, false),
-                        C::TransitionToAll,
-                        cx,
-                    )),
-            )
-            .child(
-                column()
-                    .gap_0p5()
-                    .child(self.slide_button(
-                        "advance-click",
-                        if s.on_click { "check" } else { "square" },
-                        "On Mouse Click",
-                        (true, s.on_click),
-                        C::AdvanceOnClick(!s.on_click),
-                        cx,
-                    ))
-                    .child(self.slide_menu(
-                        "advance-after",
-                        "history",
-                        after,
-                        SlideMenu::After,
-                        cx,
-                    )),
-            );
-        bar.child(group("Transition to This Slide", kinds))
-            .child(group("Timing", timing))
-    }
-
-    fn animations_ribbon(&self, bar: Div, cx: &mut Context<Self>) -> Div {
-        let s = self.slide_ribbon.state.clone();
-        let effects = column()
-            .gap_0p5()
-            .child(self.slide_menu_if(
-                s.shape_selected,
-                "entrance",
-                "play",
-                "Entrance",
-                SlideMenu::Entrance,
-                cx,
-            ))
-            .child(self.slide_menu_if(
-                s.shape_selected,
-                "exit",
-                "eye-off",
-                "Exit",
-                SlideMenu::Exit,
-                cx,
-            ));
-        let animated = s.animation.is_some();
-        let (start, time) = s.animation.unwrap_or((EffectStart::OnClick, 500));
-        let start = STARTS.iter().find(|x| x.0 == start).map_or("", |x| x.1);
-        let timing = column()
-            .gap_0p5()
-            .child(self.slide_menu_if(
-                animated,
-                "animation-start",
-                "play",
-                format!("Start: {start}"),
-                SlideMenu::Start,
-                cx,
-            ))
-            .child(self.slide_menu_if(
-                animated,
-                "animation-time",
-                "history",
-                format!("Duration {}", seconds(time)),
-                SlideMenu::AnimationTime,
-                cx,
-            ));
-        let order = column()
-            .gap_0p5()
-            .child(self.slide_button(
-                "animation-pane",
-                "panel-right",
-                "Animation Pane",
-                (true, s.animation_pane),
-                SlideCommand::ToggleAnimationPane,
-                cx,
-            ))
-            .child(self.slide_button(
-                "animation-remove",
-                "trash-2",
-                "Remove",
-                (animated, false),
-                SlideCommand::RemoveAnimation,
-                cx,
-            ));
-        bar.child(group("Animation", effects))
-            .child(group("Timing", timing))
-            .child(group("Order", order))
-    }
-
-    fn slide_view_ribbon(&self, bar: Div, cx: &mut Context<Self>) -> Div {
-        use SlideCommand as C;
-        let s = self.slide_ribbon.state.clone();
-        let button = |id, name: &str, label, on, command, cx: &mut Context<Self>| {
-            self.slide_button(id, name, label, (true, on), command, cx)
-        };
-        let views = column()
-            .gap_0p5()
-            .child(button(
-                "view-sorter",
-                "layout-template",
-                "Slide Sorter",
-                s.sorter,
-                C::ToggleSorter,
-                cx,
-            ))
-            .child(button(
-                "view-notes",
-                "file-text",
-                "Notes",
-                s.notes,
-                C::ToggleNotes,
-                cx,
-            ));
-        let show = column()
-            .gap_0p5()
-            .child(button(
-                "view-grid",
-                "borders",
-                "Grid",
-                s.grid,
-                C::ToggleGrid,
-                cx,
-            ))
-            .child(button(
-                "view-guides",
-                "align-middle",
-                "Guides",
-                s.guides,
-                C::ToggleGuides,
-                cx,
-            ));
-        let play = |id, label, from_current, cx: &mut Context<Self>| {
-            button(id, "play", label, false, C::Show { from_current }, cx)
-        };
-        let slide_show = div()
-            .flex()
-            .gap_1()
-            .child(
-                column()
-                    .gap_0p5()
-                    .child(play("view-show", "From Beginning", false, cx))
-                    .child(play("view-show-current", "From This Slide", true, cx)),
-            )
-            .child(button(
-                "view-presenter",
-                "presentation",
-                "Presenter View",
-                s.presenter,
-                C::TogglePresenter,
-                cx,
-            ));
-        bar.child(group("Views", views))
-            .child(group("Show", show))
-            .child(group("Slide Show", slide_show))
     }
 
     /// Find, replace and the format painter, on Home.
@@ -751,36 +433,6 @@ impl Shell {
         group("Shapes", div().flex().gap_1().child(left).child(right))
     }
 
-    fn design_ribbon(&self, bar: Div, cx: &mut Context<Self>) -> Div {
-        let themes = column()
-            .gap_0p5()
-            .child(self.slide_menu(
-                "theme-colors",
-                "paintbrush",
-                "Colours",
-                SlideMenu::Colors,
-                cx,
-            ))
-            .child(self.slide_menu("theme-fonts", "type", "Fonts", SlideMenu::Fonts, cx));
-        let background = column()
-            .gap_0p5()
-            .child(self.slide_menu(
-                "background",
-                "paint-bucket",
-                "This Slide",
-                SlideMenu::Background,
-                cx,
-            ))
-            .child(self.slide_menu(
-                "background-all",
-                "layout-template",
-                "All Slides",
-                SlideMenu::BackgroundAll,
-                cx,
-            ));
-        bar.child(group("Themes", themes))
-            .child(group("Background", background))
-    }
 }
 
 #[cfg(test)]

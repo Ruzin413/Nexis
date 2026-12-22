@@ -109,6 +109,7 @@ fn conversation(kind: &str) -> ChatState {
                 Entry::User("Write everything".into()),
                 Entry::CutOff("The answer stops here because it reached the longest one the model may give.".into()),
                 Entry::User("Again".into()),
+                thought(false),
                 Entry::Error("Today's free OpenRouter requests are used up (429). They start again tomorrow at 05:45.".into()),
                 Entry::NeedsSharing("OpenRouter found no service for this model that promises not to keep or learn from what you send. Most free models need that to be allowed.".into()),
             ];
@@ -117,6 +118,8 @@ fn conversation(kind: &str) -> ChatState {
             state.entries = round.iter().cycle().take(4000).cloned().collect();
             state.entries.push(Entry::Assistant("".into()));
             state.running = true;
+            state.activity =
+                Some("Too many requests for the moment. Trying again in 12 s (2 of 3)".into());
         }
         _ => {
             state.entries = round.to_vec();

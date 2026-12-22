@@ -35,6 +35,10 @@ pub enum BarKind {
     Replace,
     Link,
     Count,
+    /// The number a list starts with.
+    StartAt,
+    NewStyle,
+    RenameStyle,
 }
 
 pub(super) struct Bar {
@@ -83,6 +87,17 @@ fn grouped(n: usize) -> String {
     out
 }
 
+/// A list's first number, in digits of either script.
+fn number(text: &str) -> Option<u32> {
+    let digit = |c: char| match c {
+        '\u{966}'..='\u{96f}' => char::from_digit(c as u32 - 0x966, 10),
+        c => Some(c),
+    };
+    let digits: String = text.trim().chars().filter_map(digit).collect();
+    // The most that Word takes.
+    digits.parse().ok().filter(|n| *n <= 32767)
+}
+
 impl DocumentView {
     /// Opens the bar, or turns the open one into this kind.
     pub(super) fn open_bar(&mut self, kind: BarKind, window: &mut Window, cx: &mut Context<Self>) {
@@ -95,6 +110,12 @@ impl DocumentView {
                 let linked = !link.address.is_empty();
                 let hints = ["Text to show", "Web or e-mail address"];
                 (hints, [link.text, link.address], linked)
+            }
+            BarKind::StartAt => (["Number", ""], Default::default(), false),
+            BarKind::NewStyle => (["Name of the style", ""], Default::default(), false),
+            BarKind::RenameStyle => {
+                let name = e.para_state().style.map_or(String::new(), |s| s.1);
+                (["Name of the style", ""], [name, String::new()], false)
             }
             _ => {
                 let chosen = Some(e.selected_text())
@@ -197,7 +218,7 @@ impl DocumentView {
     fn switch_box(&mut self, _: &BarSwitch, w: &mut Window, cx: &mut Context<Self>) {
         let Some(b) = &self.bar else { return };
         let first = b.first.focus_handle(cx);
-        if b.kind != BarKind::Find && first.is_focused(w) {
+        if matches!(b.kind, BarKind::Link | BarKind::Replace) && first.is_focused(w) {
             w.focus(&b.second.focus_handle(cx), cx);
         } else {
             w.focus(&first, cx);
@@ -208,6 +229,8 @@ impl DocumentView {
         let Some(b) = &self.bar else { return };
         match b.kind {
             BarKind::Link => self.apply_link(w, cx),
+            BarKind::StartAt => self.start_list_at(w, cx),
+            BarKind::NewStyle | BarKind::RenameStyle => self.apply_name(w, cx),
             BarKind::Replace if b.second.focus_handle(cx).is_focused(w) => self.replace_one(w, cx),
             _ => self.find_again(true, w, cx),
         }
@@ -231,6 +254,38 @@ impl DocumentView {
             b.note = "Not a web or e-mail address".into();
             cx.notify();
         }
+    }
+
+    fn start_list_at(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(b) = &mut self.bar else { return };
+        match number(b.first.read(cx).text()) {
+            Some(n) => {
+                self.word_edit(w, cx, |e| {
+                    e.restart_list(n);
+                });
+                self.close_bar(w, cx);
+            }
+            None => {
+                b.note = "A number from 0 to 32767".into();
+                cx.notify();
+            }
+        }
+    }
+
+    fn apply_name(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(b) = &self.bar else { return };
+        let (kind, name) = (b.kind, b.first.read(cx).text().to_string());
+        if self.name_style(kind, &name, w, cx) {
+            self.close_bar(w, cx);
+        } else if let Some(b) = &mut self.bar {
+            b.note = "Another name, please: this one is taken or has a comma".into();
+            cx.notify();
+        }
+    }
+
+    /// Text that changes no longer has the counts in the bar.
+    pub(super) fn drop_counts(&mut self) {
+        self.bar.take_if(|b| b.kind == BarKind::Count);
     }
 
     fn remove_link(&mut self, w: &mut Window, cx: &mut Context<Self>) {
@@ -289,6 +344,7 @@ impl DocumentView {
                 .w(px(wide))
                 .px_1p5()
                 .py_0p5()
+                .h(px(26.))
                 .border_1()
                 .border_color(rgb(theme::BORDER))
                 .rounded_sm()
@@ -333,6 +389,20 @@ impl DocumentView {
                     button("link-remove", "Remove link", false)
                         .on_click(cx.listener(|v, _, w, cx| v.remove_link(w, cx)))
                 })),
+            BarKind::StartAt => bar.child("Start at").child(field(first, 100.0)).child(
+                button("start-apply", "Apply", false)
+                    .on_click(cx.listener(|v, _, w, cx| v.start_list_at(w, cx))),
+            ),
+            BarKind::NewStyle | BarKind::RenameStyle => {
+                let label = match kind {
+                    BarKind::NewStyle => "New style like this paragraph",
+                    _ => "Rename the style",
+                };
+                bar.child(label).child(field(first, 240.0)).child(
+                    button("name-apply", "Apply", false)
+                        .on_click(cx.listener(|v, _, w, cx| v.apply_name(w, cx))),
+                )
+            }
             BarKind::Count => {
                 let rows = [
                     ("Pages", counts.pages),
@@ -419,7 +489,16 @@ impl Bar {
 
 #[cfg(test)]
 mod tests {
-    use super::grouped;
+    use super::{grouped, number};
+
+    #[test]
+    fn a_list_starts_with_a_number_in_either_script() {
+        assert_eq!(number(" 12 "), Some(12));
+        assert_eq!(number("१२"), Some(12));
+        assert_eq!(number("40000"), None);
+        assert_eq!(number("two"), None);
+        assert_eq!(number(""), None);
+    }
 
     #[test]
     fn numbers_are_grouped_by_thousands() {

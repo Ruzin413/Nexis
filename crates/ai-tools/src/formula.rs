@@ -580,4 +580,113 @@ mod tests {
         );
         assert_eq!(rewrite_formula("not a (formula", "Data", &renamed), None);
     }
+
+    /// The operations of the model with the real rewriting of formulas.
+    #[test]
+    fn formulas_follow_their_table() {
+        use ed_model::history::History;
+        use ed_model::sheet_ops::{SheetOp, change_table, edit_cells, rename_table};
+
+        let mut wb = Workbook::default();
+        for name in ["Data", "Report"] {
+            wb.sheets.push(Sheet {
+                name: name.to_owned(),
+                ..Sheet::default()
+            });
+        }
+        let put = |s: &mut Sheet, row: u32, col: u32, value: CellValue, formula: Option<&str>| {
+            let cell = Cell {
+                value,
+                formula: formula.map(str::to_owned),
+                ..Cell::default()
+            };
+            s.cells.insert(CellRef { row, col }, cell);
+        };
+        let data = &mut wb.sheets[0];
+        for (col, name) in (0..).zip(["Item", "Qty", "Double"]) {
+            put(data, 0, col, CellValue::Text(name.to_owned()), None);
+        }
+        for row in 1..3 {
+            let number = CellValue::Number(f64::from(row));
+            put(data, row, 1, number.clone(), None);
+            put(data, row, 2, number, Some("Sales[@Qty]*2"));
+        }
+        let mut t = Table {
+            id: 1,
+            name: "Sales".to_owned(),
+            range: ed_model::sheet::CellRange {
+                top: 0,
+                left: 0,
+                bottom: 2,
+                right: 2,
+            },
+            header: true,
+            columns: vec![column(1, "Item"), column(2, "Qty"), column(3, "Double")],
+            ..Table::default()
+        };
+        t.columns[2].formula = Some("Sales[@Qty]*2".to_owned());
+        data.tables = vec![t];
+        let sum = "SUM(Sales[Qty])+Data!$B$3";
+        put(&mut wb.sheets[1], 0, 0, CellValue::Empty, Some(sum));
+
+        let original = wb.clone();
+        let mut history = History::new();
+        let formula = |wb: &Workbook, sheet: usize, row, col| {
+            let cell = wb.sheets[sheet].cells.get(&CellRef { row, col });
+            cell.and_then(|c| c.formula.clone()).unwrap_or_default()
+        };
+        let mut steps = Vec::new();
+        let mut run = |wb: &mut Workbook, ops: &[SheetOp]| {
+            history.apply_ops(wb, "edit", ops).unwrap();
+            steps.push(wb.clone());
+        };
+
+        let op = rename_table(&wb, 0, 1, "बिक्री", rewrite_formula).unwrap();
+        run(&mut wb, &[op]);
+        assert_eq!(formula(&wb, 1, 0, 0), "SUM(बिक्री[Qty])+Data!$B$3");
+        assert_eq!(formula(&wb, 0, 2, 2), "बिक्री[@Qty]*2");
+
+        // Another header typed into its cell.
+        let header = Cell {
+            value: CellValue::Text("No. [1]".to_owned()),
+            ..Cell::default()
+        };
+        let at = CellRef { row: 0, col: 1 };
+        let edit = edit_cells(&wb, 0, vec![(at, Some(header))], rewrite_formula);
+        run(&mut wb, &edit.typed);
+        assert_eq!(formula(&wb, 1, 0, 0), "SUM(बिक्री[No. '[1']])+Data!$B$3");
+        assert_eq!(formula(&wb, 0, 1, 2), "बिक्री[@[No. '[1']]]*2");
+
+        // A row typed below: the table grows and calculates its column.
+        let typed = Cell {
+            value: CellValue::Number(7.0),
+            ..Cell::default()
+        };
+        let at = CellRef { row: 3, col: 1 };
+        let edit = edit_cells(&wb, 0, vec![(at, Some(typed))], rewrite_formula);
+        run(&mut wb, &edit.typed);
+        run(&mut wb, &edit.auto);
+        assert_eq!(wb.sheets[0].tables[0].range.bottom, 3);
+        assert_eq!(formula(&wb, 0, 3, 2), "बिक्री[@[No. '[1']]]*2");
+        assert_eq!(
+            Source::new(&wb).evaluate("SUM(बिक्री[No. '[1']])", 1, at, NOW),
+            CellValue::Number(10.0)
+        );
+
+        let rename = |t: &mut Table| t.columns[1].name = "Qty".to_owned();
+        let op = change_table(&wb, 0, 1, rewrite_formula, rename).unwrap();
+        run(&mut wb, &[op]);
+        assert_eq!(formula(&wb, 1, 0, 0), "SUM(बिक्री[Qty])+Data!$B$3");
+
+        let gone = SheetOp::delete(0, Axis::Cols, 1, 1).rewriting(rewrite_formula);
+        run(&mut wb, &[gone]);
+        assert_eq!(wb.sheets[0].tables[0].columns.len(), 2);
+        assert_eq!(formula(&wb, 0, 1, 1), "#REF!*2");
+        assert!(!formula(&wb, 1, 0, 0).contains("Qty"));
+
+        for before in steps.iter().rev().skip(1).chain([&original]) {
+            history.undo(&mut wb).unwrap();
+            assert_eq!(&wb, before);
+        }
+    }
 }

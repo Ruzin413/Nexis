@@ -1,12 +1,18 @@
 //! Connects the spreadsheet view to the window's buttons and status bar.
 
+mod data;
+mod formula;
+mod page;
+
 use ed_grid::format::general_number;
 use ed_grid::{
     Book, BorderEdges, ChartKind, Dir, ListPainter, Merge, RuleStart, SelectionInfo, SheetView,
 };
 use ed_model::sheet::{Border, BorderLine, DEFAULT_FONT_SIZE, HAlign, Style, VAlign};
 use ed_model::sheet_ops::Axis;
-use ed_ui::actions::{AutoSum, Bold, Copy, Cut, EditState, Italic, Paste, Percent, Redo, Undo};
+use ed_ui::actions::{
+    AutoSum, Bold, Copy, Cut, EditState, Italic, ObjectCommand, Paste, Percent, Redo, Undo,
+};
 use ed_ui::{
     BorderChoice, CellVAlign, ChartChoice, FormatCommand, FormatState, MergeChoice, ParaAlign,
     RuleChoice, SheetCommand, SheetFormat,
@@ -88,7 +94,11 @@ impl SheetPane {
 
     /// The active cell's formatting, for the ribbon.
     pub fn format_state(&self, cx: &App) -> SheetFormat {
-        ribbon_format(&self.sheet.read(cx).selection_info().style)
+        let sheet = self.sheet.read(cx);
+        SheetFormat {
+            object: sheet.has_drawing(),
+            ..ribbon_format(&sheet.selection_info().style)
+        }
     }
 
     /// Formatting from the buttons the three ribbons share.
@@ -146,6 +156,13 @@ impl SheetPane {
 
     /// Commands only the spreadsheet ribbon has.
     pub fn command(&mut self, command: SheetCommand, cx: &mut Context<Self>) {
+        // What has a file of its own does its own work.
+        let command = match command {
+            SheetCommand::Page(c) => return page::run(self, c, cx),
+            SheetCommand::Formula(c) => return formula::run(self, c, cx),
+            SheetCommand::Data(c) => return data::run(self, c, cx),
+            command => command,
+        };
         let sheet = self.sheet.clone();
         sheet.update(cx, |s, cx| match command {
             SheetCommand::VAlign(v) => {
@@ -207,6 +224,10 @@ impl SheetPane {
             SheetCommand::NextNote { back } => s.next_note(back, cx),
             SheetCommand::FillDown => s.fill_into_selection(Dir::Down, cx),
             SheetCommand::FillRight => s.fill_into_selection(Dir::Right, cx),
+            SheetCommand::Object(ObjectCommand::ToFront) => s.order_drawing(true, cx),
+            SheetCommand::Object(ObjectCommand::ToBack) => s.order_drawing(false, cx),
+            SheetCommand::Object(ObjectCommand::Delete) => s.delete_drawing(cx),
+            SheetCommand::Page(_) | SheetCommand::Formula(_) | SheetCommand::Data(_) => {}
         });
     }
 
@@ -257,6 +278,7 @@ fn ribbon_format(style: &Style) -> SheetFormat {
         wrap: style.wrap,
         fill: style.fill_color,
         number_format: style.number_format.clone(),
+        object: false,
     }
 }
 

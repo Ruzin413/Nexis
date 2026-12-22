@@ -362,6 +362,7 @@ fn run_shell(doc: Doc, options: Options) {
                 let focus = document.focus_handle(cx);
                 let state = document.read(cx).edit_state();
                 let format = document.read(cx).format_state();
+                let catalog = document.update(cx, |d, _| d.word_catalog());
                 let word = document.read(cx).word_state();
                 let status = document.update(cx, |d, _| d.page_status());
                 shell.update(cx, |shell, cx| {
@@ -369,6 +370,7 @@ fn run_shell(doc: Doc, options: Options) {
                     shell.set_document_focus(focus);
                     shell.set_document_state(state, cx);
                     shell.set_document_format(format, cx);
+                    shell.set_word_catalog(catalog, cx);
                     shell.set_word_state(word, cx);
                     if let Some(status) = status {
                         shell.set_document_status(status, cx);
@@ -431,6 +433,7 @@ fn run_shell(doc: Doc, options: Options) {
                 .detach();
                 let weak = shell.downgrade();
                 cx.observe(&document, move |document, cx| {
+                    let catalog = document.update(cx, |d, _| d.word_catalog());
                     let (state, format, word) = {
                         let d = document.read(cx);
                         (d.edit_state(), d.format_state(), d.word_state())
@@ -438,6 +441,7 @@ fn run_shell(doc: Doc, options: Options) {
                     let status = document.update(cx, |d, _| d.page_status());
                     weak.update(cx, |shell, cx| {
                         shell.set_document_state(state, cx);
+                        shell.set_word_catalog(catalog, cx);
                         shell.set_word_state(word, cx);
                         shell.set_document_format(format, cx);
                         if let Some(status) = status {

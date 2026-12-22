@@ -88,10 +88,14 @@ fn sheet_json(wb: &Workbook, sheet: &Sheet) -> Value {
     if let Some(filter) = &sheet.filter {
         add("filter", json!(cell_range_name(&filter.range)));
     }
+    let charts = crate::tools::chart::charts_json(sheet);
+    if !charts.is_empty() {
+        add("charts", json!(charts));
+    }
     for (name, count) in [
         ("conditional_formats", sheet.rules.len()),
         ("data_validations", sheet.validations.len()),
-        ("drawings_and_charts", sheet.drawings.len()),
+        ("drawings", sheet.drawings.len() - charts.len()),
         ("comments", sheet.comments.len()),
     ] {
         if count > 0 {

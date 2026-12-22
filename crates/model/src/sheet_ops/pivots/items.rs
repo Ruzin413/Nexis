@@ -40,11 +40,18 @@ impl Items {
             .map(|v| group_of(f.group, steps.as_ref(), v, date1904))
             .collect();
 
+        let grouped = f.group != PivotGroup::None;
+        let dates = !grouped && column.has_dates();
         let mut order: Vec<(Key, &CellValue)> = Vec::new();
         let mut seen: HashMap<Identity, ()> = HashMap::new();
         for g in &groups {
             if seen.insert(Identity::of(g), ()).is_none() {
-                order.push((Key::of(g, f.group), g));
+                let mut key = Key::of(g, dates);
+                if grouped && *g == CellValue::Empty {
+                    // Before the groups of numbers.
+                    key.kind = 0;
+                }
+                order.push((key, g));
             }
         }
         order.sort_by(|a, b| a.0.cmp(&b.0));
@@ -76,7 +83,13 @@ impl Items {
             .collect();
         let has_blank = column.items.contains(&CellValue::Empty);
         let labels = values.iter();
-        let labels = labels.map(|v| label(v, f.group, steps.as_ref(), has_blank));
+        let first = column.items.iter().filter_map(|v| match v {
+            CellValue::Number(n) => Some(*n),
+            _ => None,
+        });
+        let first = first.min_by(f64::total_cmp);
+        let first = first.and_then(|n| date(n, date1904));
+        let labels = labels.map(|v| label(v, f.group, steps.as_ref(), has_blank, first));
         let format = match f.group {
             PivotGroup::None => column.format.clone(),
             _ => String::new(),
@@ -107,24 +120,14 @@ pub(super) fn groups(pivot: &Pivot, field: usize, date1904: bool) -> Vec<(CellVa
                 steps.label(f64::NEG_INFINITY, blank),
             ),
         });
-        // Whole numbers can start one more group than the bounds need.
-        let last = match steps.given.1 {
-            true => steps.end,
-            false => steps.end.min(steps.limit()),
-        };
         let mut i = 0.0;
-        while i < MAX_GROUPS && (i == 0.0 || steps.start + i * steps.step <= last) {
+        while i < steps.count().min(MAX_GROUPS) {
             let start = steps.start + i * steps.step;
-            if start == steps.limit() && !steps.whole {
-                break;
-            }
             out.push((number(start), steps.label(start, blank)));
             i += 1.0;
         }
-        out.push((
-            number(f64::INFINITY),
-            format!(">{}", tidy(steps.start + i * steps.step)),
-        ));
+        let end = f64::INFINITY;
+        out.push((number(end), steps.label(end, blank)));
         return out;
     }
     let dates = items.iter().filter_map(|v| match v {
@@ -137,10 +140,8 @@ pub(super) fn groups(pivot: &Pivot, field: usize, date1904: bool) -> Vec<(CellVa
         return out;
     };
     let short = |(y, m, d): (i64, u32, u32)| format!("{m}/{d}/{y}");
-    out.push(match blank {
-        true => (CellValue::Empty, BLANK.to_owned()),
-        false => (number(f64::NEG_INFINITY), format!("<{}", short(first))),
-    });
+    // Blank cells are in there, whatever its name says.
+    out.push((number(f64::NEG_INFINITY), format!("<{}", short(first))));
     let list: Vec<f64> = match f.group {
         PivotGroup::None | PivotGroup::Steps { .. } => return Vec::new(),
         PivotGroup::Years => (first.0..=last.0).map(|y| y as f64).collect(),
@@ -152,9 +153,11 @@ pub(super) fn groups(pivot: &Pivot, field: usize, date1904: bool) -> Vec<(CellVa
             (1..).zip(days).flat_map(month).collect()
         }
     };
-    let name = |n: f64| plain_text(&label(&number(n), f.group, None, blank));
+    let name = |n: f64| plain_text(&label(&number(n), f.group, None, blank, None));
     out.extend(list.into_iter().map(|n| (number(n), name(n))));
-    let after = date(end + 1.0, date1904).unwrap_or(last);
+    // With a time of day it is the last moment, else the day after.
+    let after = if end.fract() == 0.0 { end + 1.0 } else { end };
+    let after = date(after, date1904).unwrap_or(last);
     out.push((number(f64::INFINITY), format!(">{}", short(after))));
     out
 }
@@ -200,7 +203,7 @@ impl Identity {
     }
 }
 
-/// Sorts numbers, then text, logical values, errors and blanks.
+/// Sorts numbers, then text, logical values, dates, errors and blanks.
 struct Key {
     kind: u8,
     number: f64,
@@ -208,16 +211,13 @@ struct Key {
 }
 
 impl Key {
-    fn of(v: &CellValue, group: PivotGroup) -> Key {
-        let grouped = group != PivotGroup::None;
+    fn of(v: &CellValue, dates: bool) -> Key {
         let (kind, number, text) = match v {
-            // Among groups the blanks come first.
-            CellValue::Empty if grouped => (0, 0.0, String::new()),
-            CellValue::Number(n) => (1, *n, String::new()),
+            CellValue::Number(n) => (if dates { 4 } else { 1 }, *n, String::new()),
             CellValue::Text(t) => (2, 0.0, sort_key(t)),
             CellValue::Bool(b) => (3, f64::from(u8::from(*b)), String::new()),
-            CellValue::Error(e) => (4, 0.0, e.clone()),
-            CellValue::Empty => (5, 0.0, String::new()),
+            CellValue::Error(e) => (5, 0.0, e.clone()),
+            CellValue::Empty => (6, 0.0, String::new()),
         };
         Key { kind, number, text }
     }
@@ -300,10 +300,13 @@ impl Steps {
         })
     }
 
+    fn count(&self) -> f64 {
+        ((self.end - self.start) / self.step).ceil().max(1.0)
+    }
+
     /// Where the last group ends.
     fn limit(&self) -> f64 {
-        let count = ((self.end - self.start) / self.step).ceil().max(1.0);
-        self.start + count * self.step
+        self.start + self.count() * self.step
     }
 
     fn group(&self, n: f64) -> CellValue {
@@ -314,9 +317,8 @@ impl Steps {
             return CellValue::Number(f64::INFINITY);
         }
         let mut i = ((n - self.start) / self.step).floor();
-        // The largest number belongs to the last group, unless numbers are
-        // whole: there 40 starts a group after 30-39.
-        if n == self.limit() && !self.whole {
+        // The largest number belongs to the last group: 30-40 after 20-29.
+        if n == self.limit() {
             i -= 1.0;
         }
         CellValue::Number(self.start + i * self.step)
@@ -328,11 +330,12 @@ impl Steps {
             return format!("<{}{blank}", self.start);
         }
         if start == f64::INFINITY {
-            return format!(">{}", self.limit());
+            return format!(">{}", tidy(self.limit()));
         }
         let end = start + self.step;
+        let closed = end == self.limit() && end == self.end;
         match self.whole {
-            true => format!("{start}-{}", end - 1.0),
+            true => format!("{start}-{}", if closed { end } else { end - 1.0 }),
             false => format!("{}-{}", tidy(start), tidy(end)),
         }
     }
@@ -353,7 +356,11 @@ fn group_of(group: PivotGroup, steps: Option<&Steps>, v: &CellValue, date1904: b
         };
     }
     let (CellValue::Number(n), false) = (v, group == PivotGroup::None) else {
-        return v.clone();
+        // Blanks among dates are in the group before the first.
+        return match v {
+            CellValue::Empty if group != PivotGroup::None => CellValue::Number(f64::NEG_INFINITY),
+            _ => v.clone(),
+        };
     };
     let Some((year, month, day)) = date(*n, date1904) else {
         return CellValue::Error("#NUM!".to_owned());
@@ -393,10 +400,21 @@ pub(super) fn date(serial: f64, date1904: bool) -> Option<(i64, u32, u32)> {
     Some((yoe + era * 400 + i64::from(month <= 2), month, day))
 }
 
-fn label(v: &CellValue, group: PivotGroup, steps: Option<&Steps>, has_blank: bool) -> CellValue {
+/// `first` is the first day among dates.
+fn label(
+    v: &CellValue,
+    group: PivotGroup,
+    steps: Option<&Steps>,
+    has_blank: bool,
+    first: Option<(i64, u32, u32)>,
+) -> CellValue {
     let CellValue::Number(n) = v else {
         return v.clone();
     };
+    if steps.is_none() && *n == f64::NEG_INFINITY {
+        let (y, m, d) = first.unwrap_or_default();
+        return CellValue::Text(format!("<{m}/{d}/{y}"));
+    }
     let month = |m: f64| MONTHS.get(m as usize - 1).copied().unwrap_or_default();
     CellValue::Text(match group {
         PivotGroup::None => return v.clone(),

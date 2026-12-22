@@ -2,6 +2,7 @@
 //! dependency. Units are logical pixels, y grows downwards.
 
 mod layer;
+pub mod shape;
 
 pub use layer::{Blend, Gradient, GradientLine, Layer, path_bounds, rect_path};
 

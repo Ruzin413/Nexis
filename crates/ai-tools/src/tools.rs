@@ -13,6 +13,11 @@
 //! not accepted (such as cells on a proposed new sheet) is refused as a
 //! conflict instead of being applied wrongly.
 
+mod arrange;
+pub(crate) mod chart;
+mod errors;
+mod rules;
+
 use std::collections::{BTreeMap, BTreeSet};
 
 use ed_ai_client::{ToolCall, ToolDefinition, ToolExecutor};
@@ -37,7 +42,10 @@ use crate::cell_format::{
 use crate::content::{around_json, workbook_json};
 use crate::formula::{Source, check_formula, rewrite_formula};
 use crate::prompt::FileView;
+use crate::recalc::{Place, Settled, settle};
 
+/// Most results of formulas in one answer.
+const MAX_TOLD: usize = 30;
 /// Most cells one `set_cells` call may set.
 pub const MAX_SET_CELLS: usize = 2_000;
 /// Most cells one formatting or clearing call may change.
@@ -214,6 +222,15 @@ impl<'a> Tools<'a> {
             "delete_columns" => self.columns(call.args()?, false),
             "add_sheet" => self.add_sheet(call.args()?),
             "rename_sheet" => self.rename_sheet(call.args()?),
+            "fill_formulas" => self.fill_formulas(call.args()?),
+            "sort_range" => self.sort_range(call.args()?),
+            "filter_range" => self.filter_range(call.args()?),
+            "arrange_sheet" => self.arrange_sheet(call.args()?),
+            "define_names" => self.define_names(call.args()?),
+            "conditional_format" => self.conditional_format(call.args()?),
+            "validate_cells" => self.validate_cells(call.args()?),
+            "explain_errors" => self.explain_errors(call.args()?),
+            "insert_charts" => self.insert_charts(call.args()?),
             _ => Err(call.unknown(&TOOL_NAMES)),
         }
     }
@@ -282,6 +299,10 @@ impl<'a> Tools<'a> {
         out.insert("cells".into(), json!(content.len()));
         let formulas = content.iter().filter(|(_, c)| c.formula.is_some()).count();
         out.insert("formulas".into(), json!(formulas));
+        let charts = chart::charts_json(sheet);
+        if !charts.is_empty() {
+            out.insert("charts".into(), json!(charts));
+        }
 
         let mut rows: Vec<u32> = content.iter().map(|(p, _)| p.row).collect();
         rows.dedup();
@@ -578,7 +599,7 @@ impl<'a> Tools<'a> {
         let mut ops = Vec::new();
         let mut formulas = Vec::new();
         let mut overwritten = Vec::new();
-        let mut values = Vec::new();
+        let mut places = Vec::new();
         let mut looks_like_number = Vec::new();
         let mut dates = Vec::new();
         let (mut last_row, mut last_col) = (start.first.row, start.first.col);
@@ -624,14 +645,9 @@ impl<'a> Tools<'a> {
                     }),
                     Input::Formula(text) => {
                         let formula = check_formula(&text, wb).map_err(|e| place() + &e)?;
-                        let value = source.evaluate(&formula, sheet, at, self.now);
-                        formulas.push(json!({
-                            "cell": cell_name(at),
-                            "formula": format!("={formula}"),
-                            "value": value_json(&value, OUTLINE_TEXT_CHARS),
-                        }));
+                        formulas.push(((sheet, at), formula.clone()));
                         Some(Cell {
-                            value,
+                            value: CellValue::Empty,
                             formula: Some(formula),
                             style,
                             ..Cell::default()
@@ -639,8 +655,8 @@ impl<'a> Tools<'a> {
                     }
                 };
                 let value = cell.as_ref().map_or(CellValue::Empty, |c| c.value.clone());
-                source.set(sheet, at, value.clone());
-                values.push((at, value));
+                source.set(sheet, at, value);
+                places.push((sheet, at));
                 if let Some(old) = old.filter(|old| has_content(old))
                     && cell.as_ref() != Some(old)
                 {
@@ -660,6 +676,18 @@ impl<'a> Tools<'a> {
         if ops.is_empty() {
             return Err("Nothing to set: rows held no values.".to_owned());
         }
+        let settled = settle(&mut source, wb, &formulas, &places, self.now);
+        let mut values = Vec::new();
+        for op in &mut ops {
+            if let SheetOp::SetCell { at, cell, .. } = op {
+                let value = source.shown((sheet, *at));
+                if let Some(cell) = cell.as_mut().filter(|c| c.formula.is_some()) {
+                    cell.value = value.clone();
+                }
+                values.push((*at, value));
+            }
+        }
+        let results = formula_results(&source, &formulas);
         let cells = ops.len();
         if !args.formats.is_empty() || !dates.is_empty() {
             let mut styler = Styler::new(wb)?;
@@ -701,9 +729,8 @@ impl<'a> Tools<'a> {
                 looks_like_number.join(", ")
             ));
         }
-        if !formulas.is_empty() {
-            details["formulas"] = Value::Array(formulas);
-        }
+        add_results(&mut details, results);
+        add_settled(&mut details, &self.scratch, &settled);
         if !overwritten.is_empty() {
             details["overwrites"] = Value::Array(overwritten);
         }
@@ -1222,7 +1249,7 @@ struct RenameSheetArgs {
     new_name: String,
 }
 
-pub const TOOL_NAMES: [&str; 12] = [
+pub const TOOL_NAMES: [&str; 21] = [
     "get_outline",
     "read_range",
     "find",
@@ -1235,6 +1262,15 @@ pub const TOOL_NAMES: [&str; 12] = [
     "delete_columns",
     "add_sheet",
     "rename_sheet",
+    "fill_formulas",
+    "sort_range",
+    "filter_range",
+    "arrange_sheet",
+    "define_names",
+    "conditional_format",
+    "validate_cells",
+    "explain_errors",
+    "insert_charts",
 ];
 
 pub(crate) fn object(properties: Value, required: &[&str]) -> Value {
@@ -1253,18 +1289,17 @@ pub fn definitions() -> Vec<ToolDefinition> {
     let range = json!({"type": "string", "description": ADDRESS});
     let sheet = json!({"type": "string", "description": "Sheet name. Default: the active sheet."});
     let count = json!({"type": "integer", "minimum": 1, "maximum": MAX_BAND, "description": "How many. Default 1."});
-    let edit = " Only proposes the change: the user reviews it and accepts or rejects it.";
     let formats = json!({"type": "array", "items": format_schema(range.clone())});
     vec![
         ToolDefinition::function(
             "get_outline",
-            "Outline of the workbook: sheets, used ranges, header rows, a few sample rows and counts.",
+            "Not needed for a file given complete. Outline of the workbook: sheets, used ranges, header rows, a few sample rows and counts.",
             object(json!({}), &[]),
         ),
         ToolDefinition::function(
             "read_range",
             format!(
-                "Read the non-empty cells of a range, row by row. Returns at most {MAX_READ_CELLS} cells and says how to read the rest."
+                "Not needed for a file given complete. Read the non-empty cells of a range, row by row. Returns at most {MAX_READ_CELLS} cells and says how to read the rest."
             ),
             object(
                 json!({
@@ -1292,7 +1327,7 @@ pub fn definitions() -> Vec<ToolDefinition> {
         ToolDefinition::function(
             "set_cells",
             format!(
-                "Set a block of cells, row by row, from a start cell, and with it the formats and column widths it needs. At most {MAX_SET_CELLS} cells per call.{edit}"
+                "Set a block of cells, row by row, from a start cell, and with it the formats and column widths it needs. At most {MAX_SET_CELLS} cells per call."
             ),
             object(
                 json!({
@@ -1310,14 +1345,12 @@ pub fn definitions() -> Vec<ToolDefinition> {
         ),
         ToolDefinition::function(
             "clear_range",
-            format!("Empty the cells of a range. Formatting stays.{edit}"),
+            "Empty the cells of a range. Formatting stays.",
             object(json!({"range": range}), &["range"]),
         ),
         ToolDefinition::function(
             "format_range",
-            format!(
-                "Format ranges: number format, font, colours, alignment, wrapping, borders and column widths. Give only what should change, and all ranges in one call.{edit}"
-            ),
+            "Format ranges: number format, font, colours, alignment, wrapping, borders and column widths. Give only what should change, and all ranges in one call.",
             object(
                 json!({"formats": formats, "column_widths": widths_schema()}),
                 &["formats"],
@@ -1325,9 +1358,7 @@ pub fn definitions() -> Vec<ToolDefinition> {
         ),
         ToolDefinition::function(
             "insert_rows",
-            format!(
-                "Insert empty rows before a row; rows below move down and formulas adjust.{edit}"
-            ),
+            "Insert empty rows before a row; rows below move down and formulas adjust.",
             object(
                 json!({"sheet": sheet, "row": {"type": "integer", "minimum": 1, "description": "Row number the new rows start at."}, "count": count}),
                 &["row"],
@@ -1335,7 +1366,7 @@ pub fn definitions() -> Vec<ToolDefinition> {
         ),
         ToolDefinition::function(
             "delete_rows",
-            format!("Delete rows; rows below move up.{edit}"),
+            "Delete rows; rows below move up.",
             object(
                 json!({"sheet": sheet, "row": {"type": "integer", "minimum": 1, "description": "First row number to delete."}, "count": count}),
                 &["row"],
@@ -1343,9 +1374,7 @@ pub fn definitions() -> Vec<ToolDefinition> {
         ),
         ToolDefinition::function(
             "insert_columns",
-            format!(
-                "Insert empty columns before a column; columns to the right move right and formulas adjust.{edit}"
-            ),
+            "Insert empty columns before a column; columns to the right move right and formulas adjust.",
             object(
                 json!({"sheet": sheet, "column": {"type": "string", "description": "Column letters the new columns start at, such as C."}, "count": count}),
                 &["column"],
@@ -1353,7 +1382,7 @@ pub fn definitions() -> Vec<ToolDefinition> {
         ),
         ToolDefinition::function(
             "delete_columns",
-            format!("Delete columns; columns to the right move left.{edit}"),
+            "Delete columns; columns to the right move left.",
             object(
                 json!({"sheet": sheet, "column": {"type": "string", "description": "First column to delete, such as C."}, "count": count}),
                 &["column"],
@@ -1361,7 +1390,7 @@ pub fn definitions() -> Vec<ToolDefinition> {
         ),
         ToolDefinition::function(
             "add_sheet",
-            format!("Add an empty sheet.{edit}"),
+            "Add an empty sheet.",
             object(
                 json!({
                     "name": {"type": "string", "description": "Up to 31 characters, without : \\ / ? * [ ]."},
@@ -1372,11 +1401,220 @@ pub fn definitions() -> Vec<ToolDefinition> {
         ),
         ToolDefinition::function(
             "rename_sheet",
-            format!("Rename a sheet; formulas that refer to it are updated.{edit}"),
+            "Rename a sheet; formulas that refer to it are updated.",
             object(
                 json!({"sheet": {"type": "string", "description": "Current sheet name."}, "new_name": {"type": "string"}}),
                 &["sheet", "new_name"],
             ),
         ),
+        ToolDefinition::function(
+            "fill_formulas",
+            "Fill ranges with a formula, such as a whole column. Write it for the first cell; addresses move along as when copying, except those with $.",
+            object(
+                json!({"fills": list(
+                    json!({"range": text("Cells to fill, without the header: E2:E120."), "formula": text("Formula for the first cell: =C2*D2.")}),
+                    &["range", "formula"],
+                )}),
+                &["fills"],
+            ),
+        ),
+        ToolDefinition::function(
+            "sort_range",
+            "Sort the rows of a table; formulas move with their rows.",
+            object(
+                json!({
+                    "range": text("All columns of the table, with the header: A1:F40."),
+                    "by": list(
+                        json!({"column": text("Column letter or header."), "descending": {"type": "boolean"}}),
+                        &["column"],
+                    ),
+                    "header": {"type": "boolean", "description": "Whether the first row is a header. Default: found out."},
+                    "only_these_columns": {"type": "boolean", "description": "Sort even if columns next to the range hold data."},
+                }),
+                &["range", "by"],
+            ),
+        ),
+        ToolDefinition::function(
+            "filter_range",
+            "Show only the rows of a table that meet all conditions; the others are hidden, not deleted.",
+            object(
+                json!({
+                    "range": text("The table with its header: A1:F40."),
+                    "conditions": list(
+                        json!({
+                            "column": text("Column letter or header."),
+                            "keep": {"type": "string", "enum": ["equal", "not_equal", "greater", "greater_or_equal", "less", "less_or_equal", "between", "contains", "not_contains", "begins", "ends", "top", "bottom", "above_average", "below_average", "blank", "not_blank"]},
+                            "value": {"type": ["string", "number", "array"], "description": "Number, text or date as YYYY-MM-DD; for equal also a list; for top and bottom how many."},
+                            "value2": {"type": ["string", "number"], "description": "Upper end of between."},
+                        }),
+                        &["column", "keep"],
+                    ),
+                    "remove": {"type": "boolean", "description": "Take the filter away and show all rows."},
+                }),
+                &["range"],
+            ),
+        ),
+        ToolDefinition::function(
+            "arrange_sheet",
+            "Merge cells, freeze panes, set row heights, hide or show rows and columns.",
+            object(
+                json!({
+                    "sheet": sheet,
+                    "merge": texts("Ranges, each to become one cell: A1:F1."),
+                    "unmerge": texts("Ranges."),
+                    "freeze_rows": {"type": "integer", "minimum": 0, "description": "Rows at the top that stay in view; 0 for none."},
+                    "freeze_columns": {"type": "integer", "minimum": 0},
+                    "row_heights": list(
+                        json!({"rows": text("2 or 2:10."), "height": {"type": ["number", "string"], "description": "In points, or \"auto\"."}}),
+                        &["rows", "height"],
+                    ),
+                    "hide": texts("Rows or columns: 5:8, C:E."),
+                    "show": texts("Rows or columns."),
+                }),
+                &[],
+            ),
+        ),
+        ToolDefinition::function(
+            "define_names",
+            "Name ranges or values for use in formulas; an existing name gets the new meaning.",
+            object(
+                json!({"names": list(
+                    json!({"name": text("Letters, digits and _, no spaces: Tax_rate."), "refers_to": text("Sheet1!B2:B9, or a value such as =0.13.")}),
+                    &["name", "refers_to"],
+                )}),
+                &["names"],
+            ),
+        ),
+        ToolDefinition::function(
+            "conditional_format",
+            "Format cells by their values, now and when they change.",
+            object(
+                json!({
+                    "rules": list(
+                        json!({
+                            "range": range,
+                            "when": {"type": "string", "enum": ["equal", "not_equal", "greater", "greater_or_equal", "less", "less_or_equal", "between", "not_between", "contains", "not_contains", "begins", "ends", "duplicate", "unique", "top", "bottom", "top_percent", "bottom_percent", "above_average", "below_average", "blank", "not_blank", "error", "formula", "color_scale", "data_bar", "icons"]},
+                            "value": {"type": ["string", "number"], "description": "Number, text, date as YYYY-MM-DD or formula with =. For top and bottom how many. For formula one that is true, written for the first cell: =$C2>100 formats whole rows."},
+                            "value2": {"type": ["string", "number"], "description": "Upper end of between."},
+                            "fill_color": text("#RRGGBB. Default: dark red on light red."),
+                            "font_color": text("#RRGGBB."),
+                            "bold": {"type": "boolean"},
+                        }),
+                        &["range", "when"],
+                    ),
+                    "clear": texts("Ranges to take conditional formatting from."),
+                }),
+                &[],
+            ),
+        ),
+        ToolDefinition::function(
+            "validate_cells",
+            "Limit what may be typed into cells, such as a drop-down list.",
+            object(
+                json!({"rules": list(
+                    json!({
+                        "range": range,
+                        "allow": {"type": "string", "enum": ["list", "whole", "decimal", "date", "text_length", "formula", "anything"]},
+                        "values": {"type": "array", "items": {"type": ["string", "number"]}, "description": "Choices of a list."},
+                        "list_range": text("Or the cells that hold the choices."),
+                        "min": {"type": ["string", "number"]},
+                        "max": {"type": ["string", "number"]},
+                        "formula": text("True for what is allowed, written for the first cell."),
+                        "message": text("Shown when something else is typed."),
+                    }),
+                    &["range", "allow"],
+                )}),
+                &["rules"],
+            ),
+        ),
+        ToolDefinition::function(
+            "explain_errors",
+            "Why cells show #N/A, #DIV/0!, #VALUE! and the like: the cell the error starts in, the part of its formula that fails, the values and the closest matches of a lookup. Call it before repairing a formula.",
+            object(
+                json!({"range": {"type": "string", "description": "Default: the whole workbook."}}),
+                &[],
+            ),
+        ),
+        ToolDefinition::function(
+            "insert_charts",
+            "Make charts of cells, or delete charts. They follow the cells when these change.",
+            chart::schema(),
+        ),
     ]
+}
+
+/// What new formulas give, errors first, and how many are not told.
+fn formula_results(source: &Source<'_>, formulas: &[(Place, String)]) -> (Vec<Value>, usize) {
+    let mut all: Vec<(&(Place, String), CellValue)> =
+        formulas.iter().map(|f| (f, source.shown(f.0))).collect();
+    if all.len() > MAX_TOLD {
+        all.sort_by_key(|(_, value)| !matches!(value, CellValue::Error(_)));
+    }
+    let more = all.len().saturating_sub(MAX_TOLD);
+    let told = all.into_iter().take(MAX_TOLD);
+    let told = told.map(|(((_, at), formula), value)| {
+        json!({
+            "cell": cell_name(*at),
+            "formula": format!("={formula}"),
+            "value": value_json(&value, OUTLINE_TEXT_CHARS),
+        })
+    });
+    (told.collect(), more)
+}
+
+fn add_results(details: &mut Value, (told, more): (Vec<Value>, usize)) {
+    if told.is_empty() {
+        return;
+    }
+    if more > 0 {
+        let errors = told
+            .last()
+            .is_some_and(|f| f["value"].as_str().is_some_and(|v| v.starts_with('#')));
+        details["more_formulas"] = json!(match errors {
+            true => format!("{more} more, which may show errors too"),
+            false => format!("{more} more, all without an error"),
+        });
+    }
+    details["formulas"] = Value::Array(told);
+}
+
+/// Other cells that will show something else once a proposal is accepted.
+fn add_settled(details: &mut Value, wb: &Workbook, settled: &Settled) {
+    let name = |(sheet, at): Place| {
+        let range = Range {
+            sheet,
+            first: at,
+            last: at,
+        };
+        range_name(wb, &range)
+    };
+    if !settled.others.is_empty() {
+        let told = settled.others.iter().take(MAX_TOLD);
+        let told: Map<String, Value> = told
+            .map(|(at, value)| (name(*at), value_json(value, OUTLINE_TEXT_CHARS)))
+            .collect();
+        details["other_formulas_will_show"] = Value::Object(told);
+        if settled.others.len() > MAX_TOLD {
+            details["more_other_formulas"] = json!(settled.others.len() - MAX_TOLD);
+        }
+    }
+    if !settled.circular.is_empty() {
+        let cells: Vec<String> = settled.circular.iter().take(10).map(|p| name(*p)).collect();
+        details["circular"] = json!(format!(
+            "{} depend on themselves and show 0. Correct them.",
+            cells.join(", ")
+        ));
+    }
+}
+
+fn text(description: &str) -> Value {
+    json!({"type": "string", "description": description})
+}
+
+fn texts(description: &str) -> Value {
+    json!({"type": "array", "items": {"type": "string"}, "description": description})
+}
+
+fn list(properties: Value, required: &[&str]) -> Value {
+    json!({"type": "array", "items": object(properties, required)})
 }

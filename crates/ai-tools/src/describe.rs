@@ -81,6 +81,18 @@ pub fn describe_call(name: &str, arguments: &str) -> String {
             Some(sheet) => format!("Preparing to rename a sheet to \u{201c}{sheet}\u{201d}"),
             None => "Preparing to rename a sheet".to_owned(),
         },
+        "fill_formulas" => "Preparing formulas".to_owned(),
+        "sort_range" => match text("range") {
+            Some(range) => format!("Preparing to sort {range}"),
+            None => "Preparing to sort".to_owned(),
+        },
+        "filter_range" => "Preparing a filter".to_owned(),
+        "arrange_sheet" => "Preparing the layout of the sheet".to_owned(),
+        "define_names" => "Preparing names".to_owned(),
+        "conditional_format" => "Preparing conditional formatting".to_owned(),
+        "validate_cells" => "Preparing limits for entries".to_owned(),
+        "insert_charts" => "Preparing a chart".to_owned(),
+        "explain_errors" => "Looking for the cause of errors".to_owned(),
         _ => "Working".to_owned(),
     }
 }
@@ -116,7 +128,23 @@ pub fn describe_word_call(name: &str, arguments: &str) -> String {
             "Preparing the style of {}",
             some(count("blocks").max(styled), "a paragraph", "paragraphs")
         ),
-        "format_text" => "Preparing formatting".to_owned(),
+        "format_text" | "change_styles" => "Preparing formatting".to_owned(),
+        "replace_everywhere" => match args["find"].as_str() {
+            Some(find) if !find.trim().is_empty() => {
+                format!(
+                    "Preparing to replace \u{201c}{}\u{201d}",
+                    short(find.trim())
+                )
+            }
+            _ => "Preparing to replace words".to_owned(),
+        },
+        "insert_table" => "Preparing a table".to_owned(),
+        "change_table" => "Preparing changes to a table".to_owned(),
+        "set_header_footer" => "Preparing a header or footer".to_owned(),
+        "add_notes" => format!(
+            "Preparing {}",
+            some(count("changes"), "a comment", "comments")
+        ),
         _ => "Working".to_owned(),
     }
 }
@@ -140,6 +168,12 @@ pub fn describe_slides_call(name: &str, arguments: &str) -> String {
         },
         "set_text" | "replace_text" => "Preparing new text for a slide".to_owned(),
         "delete_slide" => "Preparing to delete a slide".to_owned(),
+        "add_shapes" => "Preparing shapes for a slide".to_owned(),
+        "change_shapes" => "Preparing changes to shapes".to_owned(),
+        "format_text" => "Preparing formatting".to_owned(),
+        "edit_slides" => "Preparing the look of slides".to_owned(),
+        "move_slides" => "Preparing to move slides".to_owned(),
+        "set_theme" => "Preparing colours and fonts".to_owned(),
         _ => "Working".to_owned(),
     }
 }

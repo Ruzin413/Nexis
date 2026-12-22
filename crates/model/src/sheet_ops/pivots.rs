@@ -446,18 +446,18 @@ pub fn update_pivot(
 
     let mut styles = Styles::new(wb);
     let looks = old.map(|i| Followed::new(&s.pivots[i], &pivot));
+    let followed = |row, col| {
+        let from = looks.as_ref()?.place(row, col)?;
+        s.cells.get(&from).map(|c| c.style)
+    };
     let mut new: HashMap<CellRef, Cell> = HashMap::with_capacity(cells.len());
     for c in cells {
         let at = CellRef {
             row: pivot.range.top.wrapping_add(c.row),
             col: pivot.range.left + c.col,
         };
-        let before = looks.as_ref().and_then(|l| l.place(c.row, c.col));
-        let before = before.and_then(|at| s.cells.get(&at));
-        let style = match before.filter(|b| b.style != StyleId::default()) {
-            Some(b) => b.style,
-            None => styles.of(c.format, c.indent),
-        };
+        let before = followed(c.row, c.col).filter(|b| *b != StyleId::default());
+        let style = before.unwrap_or_else(|| styles.of(c.format, c.indent));
         let cell = Cell {
             value: c.value,
             style,
@@ -491,7 +491,22 @@ pub fn update_pivot(
                 new.remove(at);
             }
             Some(_) => {}
-            None if own || !blank => set.push((*at, None)),
+            None if own || !blank => {
+                // A blank cell of the pivot table keeps its formatting too.
+                let (row, col) = (
+                    at.row.wrapping_sub(pivot.range.top),
+                    at.col.wrapping_sub(pivot.range.left),
+                );
+                let style = followed(row, col).filter(|_| own && full.contains(*at));
+                let style = style.filter(|s| *s != StyleId::default());
+                let cell_now = style.map(|style| Cell {
+                    style,
+                    ..Cell::default()
+                });
+                if cell_now.as_ref() != Some(cell) {
+                    set.push((*at, cell_now));
+                }
+            }
             None => {}
         }
     }

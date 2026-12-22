@@ -405,26 +405,6 @@ fn read_records(
     Ok(records)
 }
 
-/// Whether numbers with this format are dates.
-fn is_date_format(code: &str) -> bool {
-    let mut chars = code.chars();
-    let mut inside = None;
-    while let Some(c) = chars.next() {
-        match (inside, c) {
-            (Some(end), c) if c == end => inside = None,
-            (Some(_), _) => {}
-            (None, '"') => inside = Some('"'),
-            (None, '[') => inside = Some(']'),
-            (None, '\\' | '_' | '*') => {
-                chars.next();
-            }
-            (None, 'y' | 'Y' | 'm' | 'M' | 'd' | 'D' | 'h' | 'H' | 's' | 'S') => return true,
-            _ => {}
-        }
-    }
-    false
-}
-
 /// A value as an element, `<n v="5"/>`.
 fn value_xml(v: &CellValue, dates: bool, date1904: bool, out: &mut String) {
     let (kind, text) = match v {
@@ -442,6 +422,12 @@ fn value_xml(v: &CellValue, dates: bool, date1904: bool, out: &mut String) {
     out.push_str(" v=\"");
     out.push_str(&text);
     out.push_str("\"/>");
+}
+
+/// Where Excel says that dates end: the day after the last, or the last moment
+/// if it has a time of day.
+fn after(max: f64) -> f64 {
+    if max.fract() == 0.0 { max + 1.0 } else { max }
 }
 
 /// What Excel wants to know about the values of a field in advance.
@@ -476,6 +462,9 @@ fn describe(column: &CacheColumn, dates: bool, date1904: bool) -> String {
         }
         set("containsDate", "1");
     }
+    if blank && !text && !numbers {
+        set("containsNonDate", "0");
+    }
     if !text && (numbers || blank) {
         set("containsString", "0");
     }
@@ -488,8 +477,7 @@ fn describe(column: &CacheColumn, dates: bool, date1904: bool) -> String {
     if numbers && dates {
         let day = |n: f64| iso(n, date1904).unwrap_or_default();
         set("minDate", &day(min));
-        // Excel gives the day after for the last one.
-        set("maxDate", &day(max.floor() + 1.0));
+        set("maxDate", &day(after(max)));
     } else if numbers {
         set("containsNumber", "1");
         if whole {
@@ -510,7 +498,7 @@ fn as_dates(column: &CacheColumn, date1904: bool) -> bool {
         CellValue::Number(n) => iso(*n, date1904).is_some() && *n >= 0.0,
         _ => true,
     };
-    is_date_format(&column.format) && column.items.iter().all(day)
+    column.has_dates() && column.items.iter().all(day)
 }
 
 /// The parts for the records of `pivot`: the definition and the records.
@@ -681,8 +669,8 @@ fn group_xml(pivot: &Pivot, field: usize, base: usize, date1904: bool) -> String
             out += &format!(" {name}=\"{}\"", xml::number(n));
         }
     } else {
-        let day = |n: f64| iso(n.floor(), date1904).unwrap_or_default();
-        let (start, end) = (day(min), day(max + 1.0));
+        let day = |n: f64| iso(n, date1904).unwrap_or_default();
+        let (start, end) = (day(min.floor()), day(after(max)));
         out += &format!(" groupBy=\"{unit}\" startDate=\"{start}\" endDate=\"{end}\"");
     }
     let groups = pivot.groups(field, date1904);
@@ -709,24 +697,6 @@ mod tests {
         }
         for bad in ["", "2024", "2024-13-01", "x-y-z", "2024-03-05Tx"] {
             assert_eq!(serial(bad, false), None, "{bad}");
-        }
-    }
-
-    #[test]
-    fn formats_of_dates() {
-        for code in ["yyyy-mm-dd", "m/d/yy h:mm", "[$-409]mmm", "hh:mm"] {
-            assert!(is_date_format(code), "{code}");
-        }
-        for code in [
-            "",
-            "General",
-            "0.00",
-            "\"day\" 0",
-            "[Red]0",
-            "0\\d",
-            "#,##0_m",
-        ] {
-            assert!(!is_date_format(code), "{code}");
         }
     }
 }

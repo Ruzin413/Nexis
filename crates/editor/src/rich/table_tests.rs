@@ -262,6 +262,28 @@ fn shading_lines_and_designs_are_painted() {
 }
 
 #[test]
+fn a_merged_cell_has_one_colour_in_a_banded_table() {
+    let mut e = with_table(4, 2);
+    e.set_cursor_visible(false);
+    choose(&mut e, (1, 0), (2, 0));
+    assert!(e.merge_cells());
+    assert!(e.set_table_design(TableDesign::Green));
+    let colours = |e: &mut Ed, left: bool| -> Vec<u32> {
+        let mut all = fills(e);
+        all.sort_by_key(|f| f.1[1]);
+        let edge = all.iter().map(|f| f.1[0]).min().unwrap();
+        let side = all.iter().filter(|f| (f.1[0] == edge) == left);
+        side.map(|f| f.0).collect()
+    };
+    let (left, right) = (colours(&mut e, true), colours(&mut e, false));
+    // Heading, the merged cell in rows 1 and 2, and row 3.
+    assert_eq!(left.len(), 4);
+    assert_eq!(left[1], left[2]);
+    // Rows 1 and 3 are banded, row 2 is not.
+    assert_eq!(right.len(), 3);
+}
+
+#[test]
 fn dragging_a_line_moves_width_between_two_columns() {
     let mut e = with_table(2, 3);
     let b = at(&mut e, 0, 1);

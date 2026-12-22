@@ -91,6 +91,7 @@ pub fn load(store: &Store, chat_id: i64) -> Result<Vec<Message>, String> {
                 .and_then(ToolCall::list_from_json)
                 .unwrap_or_default(),
             tool_call_id: r.tool_call_id,
+            thinking: ed_ai_client::Thinking::default(),
         })
         .collect())
 }

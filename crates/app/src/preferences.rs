@@ -72,15 +72,14 @@ pub fn save(store: &mut Store, p: &Preferences) -> Result<(), String> {
     })
 }
 
-/// A new Word document in the font and size chosen. Devanagari text keeps
-/// its own font, as the chosen one may not have it.
+/// A new Word document in the font and size chosen. The font is the
+/// theme's, which text and headings refer to. Devanagari text keeps its
+/// own font, as the chosen one may not have it.
 pub fn blank_word(p: &Preferences) -> Doc {
-    use ed_model::doc::FontRef;
     let mut doc = ed_docx::blank();
+    doc.theme.major.latin = p.font.to_string();
+    doc.theme.minor.latin = p.font.to_string();
     let chars = &mut doc.defaults.chars;
-    let font = Some(FontRef::Name(p.font.to_string()));
-    chars.font = font.clone();
-    chars.font_east_asia = font;
     // In half points.
     let size = Some((p.size * 2.0).round() as u32);
     chars.size = size;
@@ -93,6 +92,7 @@ pub fn is_blank(doc: &Doc) -> bool {
     doc.body().len() == 1 && {
         let mut blank = ed_docx::blank();
         blank.defaults = doc.defaults.clone();
+        blank.theme = doc.theme.clone();
         blank == *doc
     }
 }
@@ -167,14 +167,18 @@ mod tests {
             ..Preferences::default()
         });
         let shown = |doc: &Doc| {
-            let c = doc.defaults.chars.clone();
-            (c.font, c.size, c.size_cs, c.font_cs)
+            let c = &doc.defaults.chars;
+            let fonts = [&doc.theme.major, &doc.theme.minor];
+            let fonts = fonts.map(|f| (f.latin.clone(), f.cs.clone()));
+            (c.size, c.size_cs, c.font.clone(), fonts)
         };
-        use ed_model::doc::FontRef::Name;
-        let (font, size, size_cs, font_cs) = shown(&doc);
-        assert_eq!(font, Some(Name("Arial".into())));
-        assert_eq!((size, size_cs), (Some(21), Some(21)));
-        assert_eq!(font_cs, Some(Name("Noto Sans Devanagari".into())));
+        use ed_model::doc::{FontRef, ThemeFont};
+        let arial = || ("Arial".to_owned(), "Noto Sans Devanagari".to_owned());
+        let themed = Some(FontRef::Theme(ThemeFont::MinorHAnsi));
+        assert_eq!(
+            shown(&doc),
+            (Some(21), Some(21), themed, [arial(), arial()])
+        );
         use crate::files::word_file::{WordFile, read_docx};
         let bytes = WordFile::new().snapshot(&doc).encode().unwrap();
         let (read, _) = read_docx(&bytes).unwrap();

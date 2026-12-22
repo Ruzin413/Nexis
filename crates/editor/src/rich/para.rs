@@ -4,7 +4,9 @@
 
 use std::sync::Arc;
 
-use ed_model::doc::{Align, LineSpacing, OBJECT, ParaFormat, TabAlign, TabLeader, TabStop, Twips};
+use ed_model::doc::{
+    Align, LabelEnd, LineSpacing, OBJECT, ParaFormat, TabAlign, TabLeader, TabStop, Twips,
+};
 use ed_text::{Glyph, RunStyle, ShapedText, Shaper, StyledRun};
 
 use super::notes::{NOTE_GAP, NoteLines, fit_with_notes};
@@ -29,6 +31,9 @@ pub struct Pages {
     /// where they differ.
     pub first_margins: Option<(f64, f64)>,
     pub even_margins: Option<(f64, f64)>,
+    /// Room at the top of the text for a table's repeated rows, which is
+    /// part of the top margins here.
+    pub lowered: f64,
     /// A page's number less its index.
     pub numbers: i64,
     /// The footnotes of the last page that has some.
@@ -73,6 +78,7 @@ impl Pages {
         start: 0.0,
         first_margins: None,
         even_margins: None,
+        lowered: 0.0,
         numbers: 1,
         foot: Foot {
             page: 0,
@@ -147,10 +153,11 @@ impl Pages {
         self.page_bottom(p) - self.foot_on(p).held + slack
     }
 
-    /// The most of a page's text that notes from the pages before it take.
+    /// The most of a page that notes from the pages before it take: all of
+    /// it, as in Word. The text goes on after them.
     fn most_foot(&self, p: usize) -> f64 {
-        // Not less for the header rows of a table.
-        (self.height - self.margins(p).1) * 0.45
+        let (top, bottom) = self.margins(p);
+        (self.height - (top - self.lowered) - bottom - NOTE_GAP).max(NOTE_GAP)
     }
 
     /// The footnotes of page `p` as far as they are known.
@@ -178,20 +185,28 @@ impl Pages {
 
     /// Where a box `h` tall starting at `y` goes: `y`, unless it would
     /// cross the bottom of the text, then the top of the next page. A box
-    /// already at the top of a page stays, however tall.
+    /// already at the top of a page stays, however tall, unless notes from
+    /// the pages before take its place.
     pub fn fit(&self, y: f64, h: f64) -> f64 {
         if !self.height.is_finite() {
             return y;
         }
-        let p = self.page_of(y);
-        let top = self.text_top(p);
-        if y < top - 1e-6 {
-            return top;
-        }
-        if y + h > self.text_bottom(p) + 1e-6 && y > top + 1e-6 {
-            self.text_top(p + 1)
-        } else {
-            y
+        let mut pages = *self;
+        let mut p = self.page_of(y);
+        let mut at = y;
+        loop {
+            let top = pages.text_top(p);
+            at = at.max(top);
+            let carried = pages.foot.page < p && pages.foot_on(p).held > 0.0;
+            let free = at <= top + 1e-6 && !carried;
+            if free || at + h <= pages.text_bottom(p) + 1e-6 {
+                return at;
+            }
+            if pages.foot.page < p {
+                pages.foot = pages.foot_on(p);
+            }
+            p += 1;
+            at = pages.text_top(p);
         }
     }
 }
@@ -232,6 +247,13 @@ pub struct Label {
     pub shaped: ShapedText,
     pub style: RunStyle,
     pub paint: Paint,
+    /// Width of a space.
+    space: f32,
+}
+
+fn shape(shaper: &impl Shaper, text: &str, style: RunStyle) -> ShapedText {
+    let len = text.len();
+    shaper.shape_runs(text, &[StyledRun { len, style }])
 }
 
 /// Paragraph formatting in pixels, as layout uses it.
@@ -246,6 +268,31 @@ pub struct Geometry {
     pub spacing: LineSpacing,
     /// From left to right; after the last there is one every half inch.
     pub tabs: Arc<[TabStop]>,
+    /// How the list label stands before the text.
+    pub label: LabelPlace,
+}
+
+/// Where a list label stands and what follows it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LabelPlace {
+    /// Left, centre or right of where the first line starts.
+    pub align: Align,
+    pub end: LabelEnd,
+}
+
+impl Default for LabelPlace {
+    fn default() -> Self {
+        LabelPlace {
+            align: Align::Left,
+            end: LabelEnd::Tab,
+        }
+    }
+}
+
+impl Default for Geometry {
+    fn default() -> Self {
+        Geometry::of(&ParaFormat::default())
+    }
 }
 
 impl Geometry {
@@ -259,6 +306,7 @@ impl Geometry {
             after: twips(f.space_after.unwrap_or(0).max(0)),
             spacing: f.line_spacing.unwrap_or(LineSpacing::Auto(240)),
             tabs: f.tabs.clone().unwrap_or_default(),
+            label: LabelPlace::default(),
         }
     }
 
@@ -328,7 +376,7 @@ impl ParaLayout {
         geometry: Geometry,
         width: f32,
     ) -> Self {
-        let mut shaped = shaper.shape_runs(text, runs);
+        let shaped = shaper.shape_runs(text, runs);
         // Markers have no height to go by.
         let tall = |r: &&ed_text::ShapedRun| r.ascent + r.descent > 0.0;
         let last = shaped.runs.last().filter(tall);
@@ -346,15 +394,13 @@ impl ParaLayout {
         };
         let mark_extents = last.unwrap_or((mark_shaped.ascent, mark_shaped.descent));
         let label = label.filter(|l| !l.is_empty()).map(|l| Label {
-            shaped: shaper.shape_runs(
-                &l,
-                &[StyledRun {
-                    len: l.len(),
-                    style: mark.0,
-                }],
-            ),
+            shaped: shape(shaper, &l, mark.0),
             style: mark.0,
             paint: mark.1.clone(),
+            space: match geometry.label.end {
+                LabelEnd::Space => shape(shaper, " ", mark.0).width,
+                _ => 0.0,
+            },
         });
         // Offsets right after a marker.
         let markers: Vec<usize> = runs
@@ -445,23 +491,28 @@ impl ParaLayout {
     /// Where the first line's text starts, after the list label.
     fn first_left(&self) -> f32 {
         let g = &self.geometry;
-        let first = g.left + g.first;
-        match &self.label {
-            None => first.max(0.0),
-            Some(label) => {
-                let end = first + label.shaped.width;
-                if g.left > end + 2.0 {
-                    g.left
-                } else {
-                    // The next default tab stop after the label.
-                    ((end + 2.0) / TAB_STOP).floor() * TAB_STOP + TAB_STOP
-                }
-            }
+        let Some(label) = &self.label else {
+            return (g.left + g.first).max(0.0);
+        };
+        let end = self.label_x() + label.shaped.width;
+        match g.label.end {
+            // The hanging indent is a tab stop too.
+            LabelEnd::Tab if g.left > end + 2.0 => g.left,
+            LabelEnd::Tab => twips(g.next_tab(end + 1.5).pos),
+            LabelEnd::Space => end + label.space,
+            LabelEnd::Nothing => end,
         }
     }
 
     pub fn label_x(&self) -> f32 {
-        (self.geometry.left + self.geometry.first).max(0.0)
+        let g = &self.geometry;
+        let width = self.label.as_ref().map_or(0.0, |l| l.shaped.width);
+        let before = match g.label.align {
+            Align::Right => width,
+            Align::Center => width / 2.0,
+            _ => 0.0,
+        };
+        (g.left + g.first - before).max(0.0)
     }
 
     /// Greedy wrapping at line-break opportunities that are also cursor

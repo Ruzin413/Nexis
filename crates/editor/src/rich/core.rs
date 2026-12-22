@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use ed_model::doc::{
     Block, BlockId, CharFormat, Container, Doc, DocError, HeaderPlace, NoteId, ParaProp, Paragraph,
-    Pos, VMerge,
+    Pos, Theme, VMerge,
 };
 use ed_model::doc_ops::DocOp;
 use ed_model::history::Document;
@@ -16,7 +16,7 @@ use super::find::Find;
 use super::look::{TableLook, Under};
 use super::notes::Placed;
 use super::pages::{Anchor, Editing, Flow, Part};
-use super::para::{Foot, Geometry, Pages, ParaLayout};
+use super::para::{Foot, Geometry, LabelPlace, Pages, ParaLayout};
 use super::review::{Comments, NoteLabels, Reviewer};
 use super::runs::{self, FontCache, Shown};
 use super::table::TableGeom;
@@ -107,6 +107,10 @@ pub struct Core<S: Shaper> {
     pub(crate) headers_changed: bool,
     /// Counts changes to the geometry of any sheet.
     pub(crate) sheets_rev: u64,
+    /// Counts changes to styles and to the theme.
+    pub(crate) styles_rev: u64,
+    /// Colours and fonts that are being tried, not in the document.
+    pub(crate) shown_theme: Option<Box<Theme>>,
     pub(crate) labels_changed: bool,
     pub(crate) find: Option<Find>,
     pub(crate) reviewer: Reviewer,
@@ -185,6 +189,8 @@ impl<S: Shaper> Core<S> {
             header_heights: HashMap::new(),
             headers_changed: false,
             sheets_rev: 0,
+            styles_rev: 0,
+            shown_theme: None,
             labels_changed: false,
             find: None,
             reviewer: Reviewer::default(),
@@ -217,6 +223,8 @@ impl<S: Shaper> Core<S> {
             let _ = doc.append(Container::Body, Block::Paragraph(Paragraph::default()));
         }
         self.doc = doc;
+        self.styles_rev += 1;
+        self.shown_theme = None;
         self.body = None;
         self.editing = None;
         self.story = Container::Body;
@@ -757,11 +765,20 @@ impl<S: Shaper> Core<S> {
                 self.labels_changed |= !self.labels.is_empty()
                     || self.table_paras(*table).iter().any(|b| self.in_list(*b));
             }
-            DocOp::SetStyle { .. }
-            | DocOp::SetDefaults(_)
-            | DocOp::SetTheme(_)
-            | DocOp::SetAbstractNum { .. }
-            | DocOp::SetNum { .. } => self.touch_all(),
+            DocOp::SetStyle { .. } | DocOp::SetDefaults(_) | DocOp::SetTheme(_) => {
+                self.styles_rev += 1;
+                self.touch_all();
+            }
+            // Paragraphs that get a new list are laid out for that.
+            DocOp::SetAbstractNum { .. } | DocOp::SetNum { .. }
+                if matches!(
+                    inverse,
+                    DocOp::SetAbstractNum { def: None, .. } | DocOp::SetNum { def: None, .. }
+                ) =>
+            {
+                self.labels_changed = true;
+            }
+            DocOp::SetAbstractNum { .. } | DocOp::SetNum { .. } => self.touch_all(),
             DocOp::SetPage(_) => self.headers_changed = true,
             DocOp::SetMedia { .. } | DocOp::SetProperties(_) => {}
         }
@@ -1080,6 +1097,16 @@ impl<S: Shaper> Core<S> {
         shown: (usize, usize),
         under: Option<&Under>,
     ) {
+        self.with_shown_theme(|c| c.lay_out_para(id, width, shown, under));
+    }
+
+    fn lay_out_para(
+        &mut self,
+        id: BlockId,
+        width: f32,
+        shown: (usize, usize),
+        under: Option<&Under>,
+    ) {
         if let Some(l) = self.layouts.get_mut(&id) {
             if l.wrap_width != width {
                 let text = self.doc.paragraph(id).map_or("", |p| p.text.text.as_str());
@@ -1115,6 +1142,15 @@ impl<S: Shaper> Core<S> {
         } else {
             built.mark.clone()
         };
+        let mut geometry = Geometry::of(&resolved);
+        let level = resolved.list_level.unwrap_or(0);
+        let level = resolved.list.and_then(|n| self.doc.list_level(n, level));
+        if let Some(level) = level.filter(|_| label.is_some()) {
+            geometry.label = LabelPlace {
+                align: level.align.clone(),
+                end: level.end,
+            };
+        }
         let mut layout = ParaLayout::new(
             &self.shaper,
             &p.text.text,
@@ -1122,7 +1158,7 @@ impl<S: Shaper> Core<S> {
             built.paints,
             mark,
             label,
-            Geometry::of(&resolved),
+            geometry,
             width,
         );
         if layout.label.is_some() {

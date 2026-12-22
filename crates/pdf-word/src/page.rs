@@ -122,6 +122,8 @@ pub struct Shown {
     pub area: Area,
     /// Key of the picture, or `None` for a drawing of lines and curves.
     pub picture: Option<String>,
+    /// Alternative text.
+    pub text: String,
 }
 
 #[derive(Default)]
@@ -432,6 +434,7 @@ impl Sheet {
             self.shown.push(Shown {
                 area,
                 picture: key.filter(|_| !cut).cloned(),
+                text: String::new(),
             });
         }
     }
@@ -527,6 +530,7 @@ impl Sheet {
                     self.shown.push(Shown {
                         area,
                         picture: None,
+                        text: String::new(),
                     });
                 }
             }
@@ -689,6 +693,7 @@ impl Sheet {
                 .map(|area| Shown {
                     area,
                     picture: None,
+                    text: String::new(),
                 })
                 .collect();
         }
@@ -763,6 +768,7 @@ impl Sheet {
         let groups = groups.into_iter().map(|area| Shown {
             area,
             picture: None,
+            text: String::new(),
         });
         pictures.extend(groups);
         self.shown = pictures;

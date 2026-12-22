@@ -30,6 +30,7 @@ mod raster;
 mod resources;
 mod security;
 mod shading;
+mod spelling;
 mod tables;
 mod text;
 mod view;

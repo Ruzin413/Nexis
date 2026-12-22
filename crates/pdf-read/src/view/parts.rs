@@ -2,6 +2,7 @@
 //! lines, areas and pictures around it.
 
 use super::*;
+use crate::spelling::{is_devanagari, reorder};
 use crate::text::{ActualText, TextGlyph, TextRun, find_actual_text};
 
 /// What a page shows. All positions are in points from the top left corner
@@ -47,6 +48,7 @@ impl Renderer {
     pub fn parts(&mut self, index: usize) -> Result<PageParts, Error> {
         let mut text = Vec::new();
         let view = self.draw(index, 1.0, Some(&mut text))?;
+        reorder(&mut text);
         Ok(PageParts { text, view })
     }
 }
@@ -142,7 +144,14 @@ impl Drawer<'_> {
         let mut actual = self.marked.iter_mut().filter_map(|m| m.actual.as_mut());
         match actual.next() {
             Some(actual) => part.run.text.push_str(actual.take()),
-            None => part.run.text.push_str(&font.codes.text(shown.code)),
+            None => {
+                let text = font.codes.text(shown.code);
+                let source = self.renderer.source.as_ref();
+                let is_ours = |c| is_devanagari(c) || c == '\u{FFFD}';
+                let is_asked = font.is_spelled() || text.contains(is_ours);
+                let spelled = is_asked.then(|| font.spelled(shown, source));
+                part.run.text.push_str(spelled.flatten().unwrap_or(&text));
+            }
         }
         let added = part.run.text.len() - from;
         self.decoded = self.decoded.checked_sub(added).ok_or(Stop)?;

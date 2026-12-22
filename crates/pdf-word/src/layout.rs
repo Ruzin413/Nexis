@@ -25,6 +25,8 @@ pub struct Chunk {
     pub first_word: f32,
     /// Where the second word starts: behind the label of a list.
     pub second_word: Option<f32>,
+    /// The number of its paragraph in the structure of the file, below zero
+    /// in a table.
     pub mark: Option<i64>,
     pub is_artifact: bool,
 }
@@ -66,6 +68,11 @@ pub struct Band {
 }
 
 impl Chunk {
+    /// Whether there is a space between it and text that ends at `end`.
+    pub fn is_apart(&self, end: f32) -> bool {
+        self.x0 - end > self.size * 0.15
+    }
+
     pub fn text(&self) -> String {
         self.runs.iter().map(|run| run.text.as_str()).collect()
     }
@@ -74,11 +81,13 @@ impl Chunk {
 impl Line {
     pub fn text(&self) -> String {
         let mut out = String::new();
+        let mut end = 0.0;
         for chunk in &self.chunks {
-            if !out.is_empty() {
+            if !out.is_empty() && chunk.is_apart(end) {
                 out.push(' ');
             }
             out.push_str(&chunk.text());
+            end = chunk.x1;
         }
         out
     }
@@ -90,6 +99,12 @@ impl Line {
             x1: self.x1,
             y1: self.y + self.size * 0.25,
         }
+    }
+
+    /// The paragraph that it is in, if the file says so. The label of a list
+    /// may have a number of its own.
+    pub fn mark(&self) -> Option<i64> {
+        self.chunks.iter().rev().find_map(|chunk| chunk.mark)
     }
 
     pub fn is_artifact(&self) -> bool {
@@ -502,6 +517,10 @@ fn aligned(lines: &[Line]) -> Option<(usize, Vec<(f32, f32)>)> {
     let mut full = 0;
     let mut most = 0;
     for (index, line) in lines.iter().enumerate().take(5000) {
+        // The file says that this is no table.
+        if line.mark().is_some_and(|mark| mark > 0) {
+            break;
+        }
         let parts = line.parts();
         if index == 0 && parts.len() < 2 {
             return None;

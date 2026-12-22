@@ -437,7 +437,7 @@ impl<'a> Writer<'a> {
         };
         let mut before: HashMap<BlockId, String> = HashMap::new();
         let mut at_end = String::new();
-        let mut marks: Option<HashSet<&str>> = None;
+        let mut marks: Option<(HashSet<&str>, HashSet<Anchor>)> = None;
         for (k, id) in orig.iter().enumerate() {
             if self.doc.story(*id) == Some(self.story) {
                 continue;
@@ -448,7 +448,15 @@ impl<'a> Writer<'a> {
                 // Its markers may have gone on into another paragraph.
                 let marks = marks.get_or_insert_with(|| self.markers());
                 let nodes = xml::elements(&lead, 0..lead.len(), "markers")?;
-                let there = nodes.iter().filter(|n| marks.contains(n.text(&lead)));
+                // A new comment can have the number of one that is gone.
+                let there = nodes.iter().filter(|n| {
+                    let anchor = id_of(&lead, n).and_then(|id| match n.local.as_str() {
+                        "commentRangeStart" => Some(Anchor::CommentStart(CommentId(id))),
+                        "commentRangeEnd" => Some(Anchor::CommentEnd(CommentId(id))),
+                        _ => None,
+                    });
+                    marks.0.contains(n.text(&lead)) || anchor.is_some_and(|a| marks.1.contains(&a))
+                });
                 let there = there.map(|n| (n.range(), String::new())).collect();
                 lead = xml::splice(&lead, there);
             }
@@ -479,8 +487,9 @@ impl<'a> Writer<'a> {
         Ok(())
     }
 
-    /// The markup of every marker in the text of this story.
-    fn markers(&self) -> HashSet<&'a str> {
+    /// The markup of every marker in the text of this story, and the
+    /// anchors in it.
+    fn markers(&self) -> (HashSet<&'a str>, HashSet<Anchor>) {
         let doc: &'a Doc = self.doc;
         let blocks = doc.blocks_within(self.story).into_iter();
         let objects = blocks.filter_map(|b| doc.paragraph(b));
@@ -489,7 +498,11 @@ impl<'a> Writer<'a> {
             Inline::Opaque(o) if o.is_marker() => Some(&*o.raw),
             _ => None,
         });
-        raw.collect()
+        let raw = raw.collect();
+        let blocks = doc.blocks_within(self.story).into_iter();
+        let objects = blocks.filter_map(|b| doc.paragraph(b));
+        let anchors = objects.flat_map(|p| p.text.objects.iter().filter_map(Inline::anchor));
+        (raw, anchors.collect())
     }
 
     /// The tags of content controls that were read through and cannot stay:

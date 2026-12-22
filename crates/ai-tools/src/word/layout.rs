@@ -2,16 +2,18 @@
 //! comments and notes, the look of styles, and changes to the whole text.
 
 use ed_model::doc::{
-    AbstractNum, Align, Block, BlockId, Cell, CellId, CharFormat, CharProp, Color, CommentInfo,
-    Container, Doc, FontRef, Fragment, HeaderKind, HeaderPages, HeaderPlace, LineSpacing,
-    ListPreset, NoteKind, Num, NumFormat, PageField, ParaFormat, ParaProp, Paragraph, Pos,
-    RichText, Row, Table, Twips,
+    AbstractNum, Align, Block, BlockId, COLOR_SETS, Cell, CellId, CharFormat, CharProp, Color,
+    CommentInfo, Container, Doc, FONT_SETS, FontRef, Fragment, HeaderKind, HeaderPages,
+    HeaderPlace, LineSpacing, ListPreset, NoteKind, Num, NumFormat, PageField, ParaFormat,
+    ParaProp, Paragraph, Pos, RichText, Row, Table, Twips,
 };
 use ed_model::doc_ops::{DocOp, RowContent};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
-use super::{AlignArg, MAX_CHANGES, MAX_MATCHES, WordTools, changes, check_count, no_block, text_ops};
+use super::{
+    AlignArg, MAX_CHANGES, MAX_MATCHES, WordTools, changes, check_count, no_block, text_ops,
+};
 use crate::cell_format::parse_color;
 use crate::rewrite::{apply_edits, checked_text, fresh_ids, occurrences, replace_found, short};
 use crate::tools::object;
@@ -35,7 +37,7 @@ pub(super) enum ListArg {
 impl ListArg {
     pub const NAMES: [&'static str; 4] = ["bullet", "number", "nepali_number", "none"];
 
-    fn preset(self) -> Option<ListPreset> {
+    pub fn preset(self) -> Option<ListPreset> {
         match self {
             ListArg::Bullet => Some(ListPreset::Bullets),
             ListArg::Number => Some(ListPreset::Numbers),
@@ -103,7 +105,12 @@ pub(super) fn list_like(doc: &Doc, id: BlockId, kind: ListArg) -> Option<u32> {
 }
 
 /// Puts a paragraph into the list `num`, or out of any for `None`.
-pub(super) fn list_props(doc: &Doc, format: &ParaFormat, num: Option<u32>, level: u8) -> Vec<ParaProp> {
+pub(super) fn list_props(
+    doc: &Doc,
+    format: &ParaFormat,
+    num: Option<u32>,
+    level: u8,
+) -> Vec<ParaProp> {
     match num {
         Some(num) => vec![
             ParaProp::List(Some(num)),
@@ -370,7 +377,10 @@ impl WordTools<'_> {
             if like.iter().any(|c| c.v_merge.is_some()) {
                 return Err("The row beside the new ones has cells merged over several rows, so rows cannot be added there.".into());
             }
-            let looks: Vec<CellLook> = like.iter().map(|c| CellLook::of(&self.scratch, c)).collect();
+            let looks: Vec<CellLook> = like
+                .iter()
+                .map(|c| CellLook::of(&self.scratch, c))
+                .collect();
             for (i, texts) in new.rows.iter().enumerate() {
                 if texts.len() > looks.len() {
                     return Err(format!(
@@ -399,7 +409,10 @@ impl WordTools<'_> {
             if gone.len() == rows {
                 return Err("This would delete every row. To delete the table, use delete_blocks with its id.".into());
             }
-            if gone.iter().any(|r| table.rows[*r].cells.iter().any(|c| c.v_merge.is_some())) {
+            if gone
+                .iter()
+                .any(|r| table.rows[*r].cells.iter().any(|c| c.v_merge.is_some()))
+            {
                 return Err("One of these rows has cells merged over several rows and cannot be deleted here.".into());
             }
             let new = args.insert_rows.as_ref();
@@ -412,7 +425,9 @@ impl WordTools<'_> {
             what.push(counted("delete", gone.len(), "row"));
         }
         if column_changes && !table.is_simple() {
-            return Err("This table has merged cells, so its columns cannot be changed here.".into());
+            return Err(
+                "This table has merged cells, so its columns cannot be changed here.".into(),
+            );
         }
         let total: Twips = table.grid.iter().sum();
         let mut grid = table.grid.clone();
@@ -495,7 +510,11 @@ impl WordTools<'_> {
 
     /// The first text in a table, which tells the user which one is meant.
     fn table_name(&self, table: &Table) -> Option<String> {
-        let blocks = table.rows.iter().flat_map(|r| &r.cells).flat_map(|c| &c.blocks);
+        let blocks = table
+            .rows
+            .iter()
+            .flat_map(|r| &r.cells)
+            .flat_map(|c| &c.blocks);
         let texts = blocks.filter_map(|b| self.scratch.paragraph(*b));
         let mut texts = texts.map(|p| short(&p.text.text, 30));
         texts.find(|t| !t.is_empty())
@@ -518,7 +537,11 @@ impl WordTools<'_> {
         // The style of what is there, or Word's own.
         let old = self.headers_text(kind);
         let style = |doc: &Doc| {
-            let word = if kind == HeaderKind::Header { "header" } else { "footer" };
+            let word = if kind == HeaderKind::Header {
+                "header"
+            } else {
+                "footer"
+            };
             doc.style_named(word).map(|s| s.id.clone())
         };
         let format = ParaFormat {
@@ -740,16 +763,46 @@ impl WordTools<'_> {
             };
             for (old, _) in &mut blocks.blocks {
                 let new = BlockId(ids.next());
-                blocks.top.iter_mut().filter(|t| *t == old).for_each(|t| *t = new);
+                blocks
+                    .top
+                    .iter_mut()
+                    .filter(|t| *t == old)
+                    .for_each(|t| *t = new);
                 *old = new;
             }
         }
     }
 
     pub(super) fn change_styles(&mut self, args: LooksArgs) -> Result<Value, String> {
-        check_count(args.changes.len(), MAX_CHANGES)?;
+        if args.changes.len() > MAX_CHANGES {
+            return Err(format!("One call changes at most {MAX_CHANGES} styles."));
+        }
         let mut ops: Vec<DocOp> = Vec::new();
         let mut names = Vec::new();
+        let old = &self.scratch.theme;
+        let mut theme = old.clone();
+        if let Some(name) = &args.theme_colors {
+            let names = COLOR_SETS.map(|s| s.0);
+            let (name, colors) = COLOR_SETS[named("theme_colors", name, &names)?];
+            theme = theme.with_colors(name, colors);
+        }
+        if let Some(name) = &args.theme_fonts {
+            let names = FONT_SETS.map(|s| s.0);
+            let (name, headings, text) = FONT_SETS[named("theme_fonts", name, &names)?];
+            theme = theme.with_fonts(name, headings, text);
+        }
+        if theme != *old {
+            ops.push(DocOp::SetTheme(Box::new(theme)));
+            names.push("the theme".to_owned());
+        }
+        // Before the changes to styles, which build on it.
+        if let Some(on) = args.number_headings {
+            let made = self.headings_numbered(on);
+            if !made.is_empty() {
+                names.push("the numbers of headings".to_owned());
+            }
+            ops.extend(made);
+        }
         for look in &args.changes {
             let (id, name) = self.style_or_builtin(&look.style, &mut ops)?;
             let pending = ops.iter().rev().find_map(|op| match op {
@@ -760,7 +813,11 @@ impl WordTools<'_> {
             let mut new = old.ok_or_else(|| format!("There is no style '{name}'."))?;
             let mut chars = Vec::new();
             for (value, plain, complex) in [
-                (look.bold, CharProp::Bold as fn(_) -> _, CharProp::BoldCs as fn(_) -> _),
+                (
+                    look.bold,
+                    CharProp::Bold as fn(_) -> _,
+                    CharProp::BoldCs as fn(_) -> _,
+                ),
                 (look.italic, CharProp::Italic, CharProp::ItalicCs),
             ] {
                 if value.is_some() {
@@ -795,7 +852,9 @@ impl WordTools<'_> {
                 para.push(ParaProp::LineSpacing(Some(line_spacing(lines)?)));
             }
             if chars.is_empty() && para.is_empty() {
-                return Err(format!("Say what should change in the style {name}, such as size."));
+                return Err(format!(
+                    "Say what should change in the style {name}, such as size."
+                ));
             }
             chars.iter().for_each(|p| new.chars.apply(p));
             para.iter().for_each(|p| new.para.apply(p));
@@ -811,11 +870,42 @@ impl WordTools<'_> {
             }
         }
         if ops.is_empty() {
-            return Err("The styles already look so. Nothing was proposed.".into());
+            let given = !args.changes.is_empty()
+                || args.theme_colors.is_some()
+                || args.theme_fonts.is_some()
+                || args.number_headings.is_some();
+            return Err(match given {
+                true => "The styles already look so. Nothing was proposed.".into(),
+                false => {
+                    "Give changes to styles, theme_colors, theme_fonts or number_headings.".into()
+                }
+            });
         }
         let label = format!("Change the look of {}", short(&names.join(", "), 80));
         let note = "All paragraphs of these styles change, except where they have formatting of their own.";
         self.propose(label, ops, Vec::new(), json!({ "note": note }))
+    }
+
+    fn headings_numbered(&self, on: bool) -> Vec<DocOp> {
+        let doc = &self.scratch;
+        let style = |level: usize| doc.style_named(&format!("heading {level}"));
+        if on {
+            let used = (1..=9).rev().find(|l| style(*l).is_some());
+            let mut levels = ListPreset::Headings.levels();
+            levels.truncate(used.unwrap_or(0).max(3));
+            return doc.number_headings(levels);
+        }
+        let numbered = (1..=9).filter_map(style);
+        let plain = numbered.filter(|s| s.para.list.is_some()).map(|s| {
+            let mut new = s.clone();
+            new.para.list = None;
+            new.para.list_level = None;
+            DocOp::SetStyle {
+                id: s.id.clone(),
+                style: Some(new),
+            }
+        });
+        plain.collect()
     }
 
     /// Comments and notes, headers and footers, for reading.
@@ -883,7 +973,9 @@ fn position(field: &str, at: usize, count: usize) -> Result<usize, String> {
 /// Rows or columns counted from 1, as sorted places from 0.
 fn positions(field: &str, all: &[usize], count: usize) -> Result<Vec<usize>, String> {
     if let Some(wrong) = all.iter().find(|n| **n == 0 || **n > count) {
-        return Err(format!("{field}: there is no {wrong}. They count from 1 to {count}."));
+        return Err(format!(
+            "{field}: there is no {wrong}. They count from 1 to {count}."
+        ));
     }
     let mut all: Vec<usize> = all.iter().map(|n| n - 1).collect();
     all.sort_unstable();
@@ -914,7 +1006,9 @@ fn column_widths(texts: &[Vec<String>], total: Twips) -> Vec<Twips> {
 /// The ids of the paragraphs in each cell of a row.
 fn row_json(row: &Row) -> Value {
     let cells = row.cells.iter();
-    cells.map(|c| json!(c.blocks.first().map(|b| b.0))).collect()
+    cells
+        .map(|c| json!(c.blocks.first().map(|b| b.0)))
+        .collect()
 }
 
 fn cells_json(table: &Table) -> Value {
@@ -926,9 +1020,12 @@ fn with_page_fields(line: &str) -> RichText {
     let mut out = RichText::default();
     let mut rest = line;
     while let Some(i) = rest.find("{page") {
-        let field = [("{page}", PageField::Page), ("{pages}", PageField::PageCount)]
-            .into_iter()
-            .find(|(name, _)| rest[i..].starts_with(name));
+        let field = [
+            ("{page}", PageField::Page),
+            ("{pages}", PageField::PageCount),
+        ]
+        .into_iter()
+        .find(|(name, _)| rest[i..].starts_with(name));
         let Some((name, field)) = field else {
             out.push_str(&rest[..i + 1], CharFormat::default());
             rest = &rest[i + 1..];
@@ -1098,7 +1195,11 @@ struct NoteArgs {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct LooksArgs {
+    #[serde(default)]
     changes: Vec<LookArgs>,
+    theme_colors: Option<String>,
+    theme_fonts: Option<String>,
+    number_headings: Option<bool>,
 }
 
 #[derive(Deserialize)]
@@ -1114,6 +1215,14 @@ struct LookArgs {
     space_before: Option<f64>,
     space_after: Option<f64>,
     line_spacing: Option<f64>,
+}
+
+/// The place of a name in a list, whatever its case.
+fn named(field: &str, name: &str, all: &[&str]) -> Result<usize, String> {
+    let same = |n: &&str| n.eq_ignore_ascii_case(name.trim());
+    all.iter()
+        .position(|n| same(&n))
+        .ok_or_else(|| format!("{field} is one of: {}.", all.join(", ")))
 }
 
 /// Name, description and arguments of the tools in this file.
@@ -1194,7 +1303,7 @@ pub(super) fn schemas() -> Vec<(&'static str, String, Value)> {
         (
             "change_styles",
             "Change how paragraph styles look, which changes every paragraph that has them: the best way to give the whole document another look. Normal is the style of body text.".into(),
-            changes(
+            with_more(changes(
                 json!({
                     "style": {"type": "string", "description": "Name of a paragraph style."},
                     "font": {"type": "string"},
@@ -1208,9 +1317,22 @@ pub(super) fn schemas() -> Vec<(&'static str, String, Value)> {
                     "line_spacing": {"type": "number", "description": "In lines, such as 1.15."},
                 }),
                 &["style"],
-            ),
+            )),
         ),
     ]
+}
+
+/// The arguments of `change_styles` beside the list of styles.
+fn with_more(mut schema: Value) -> Value {
+    let colors = COLOR_SETS.map(|s| s.0);
+    let fonts = FONT_SETS.map(|s| s.0);
+    let more = &mut schema["properties"];
+    more["theme_colors"] = json!({"type": "string", "enum": colors, "description": "Colours of the whole document that have no colour of their own."});
+    more["theme_fonts"] =
+        json!({"type": "string", "enum": fonts, "description": "Fonts of headings and text."});
+    more["number_headings"] = json!({"type": "boolean", "description": "Number the headings 1, 1.1, 1.1.1, or stop that."});
+    schema["required"] = json!([]);
+    schema
 }
 
 #[cfg(test)]

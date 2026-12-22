@@ -363,9 +363,11 @@ impl SheetView {
                 .on_click(cx.listener(move |v, _, _, cx| v.press_extra(which, cx)))
         });
         let buttons = row.buttons.iter().map(|&(name, which)| {
-            div()
-                .id(("form-button", which))
-                .px_1()
+            let button = div().id(("form-button", which)).px_1().min_w(px(20.));
+            if name.is_empty() {
+                return button;
+            }
+            button
                 .text_color(rgb(theme::EXCEL))
                 .cursor_pointer()
                 .hover(|s| s.opacity(0.7))

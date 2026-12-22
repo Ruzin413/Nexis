@@ -30,9 +30,7 @@ pub(super) struct ExplainArgs {
     range: Option<String>,
 }
 
-const LOOKUPS: [&str; 6] = [
-    "VLOOKUP", "HLOOKUP", "XLOOKUP", "LOOKUP", "MATCH", "XMATCH",
-];
+const LOOKUPS: [&str; 6] = ["VLOOKUP", "HLOOKUP", "XLOOKUP", "LOOKUP", "MATCH", "XMATCH"];
 
 type Place = (usize, CellRef);
 
@@ -100,7 +98,16 @@ impl Tools<'_> {
     }
 
     fn formula_at(&self, (sheet, at): Place) -> Option<Expr> {
-        parse(self.scratch.sheets.get(sheet)?.cells.get(&at)?.formula.as_ref()?).ok()
+        parse(
+            self.scratch
+                .sheets
+                .get(sheet)?
+                .cells
+                .get(&at)?
+                .formula
+                .as_ref()?,
+        )
+        .ok()
     }
 
     fn value_of(&self, (sheet, at): Place) -> CellValue {
@@ -400,7 +407,12 @@ impl Tools<'_> {
                 .take(MAX_SEARCHED)
         };
         let text = shown(&value);
-        let tidy = |t: &str| t.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase();
+        let tidy = |t: &str| {
+            t.split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+                .to_lowercase()
+        };
         for (at, c) in cells() {
             let there = self.name((area.sheet, at));
             if c.value == value {
@@ -458,7 +470,15 @@ fn shown(value: &CellValue) -> String {
 fn has_variables(name: &str) -> bool {
     let name = name.trim_start_matches("_XLFN.");
     let all = [
-        "LET", "LAMBDA", "MAP", "REDUCE", "SCAN", "BYROW", "BYCOL", "MAKEARRAY", "()",
+        "LET",
+        "LAMBDA",
+        "MAP",
+        "REDUCE",
+        "SCAN",
+        "BYROW",
+        "BYCOL",
+        "MAKEARRAY",
+        "()",
     ];
     all.contains(&name)
 }

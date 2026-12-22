@@ -16,11 +16,14 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::{
-    MAX_EDIT_CELLS, OUTLINE_TEXT_CHARS, Tools, cells_in, clip, has_content, iso_date, used_extent,
-    value_json,
+    MAX_EDIT_CELLS, OUTLINE_TEXT_CHARS, Tools, add_settled, cells_in, clip, has_content, iso_date,
+    used_extent, value_json,
 };
-use crate::address::{Range, area_name, cell_name, parse_range, quote_sheet, range_name, sheet_arg};
+use crate::address::{
+    Range, area_name, cell_name, parse_range, quote_sheet, range_name, sheet_arg,
+};
 use crate::formula::{Source, check_formula, rewrite_formula};
+use crate::recalc::{Place, settle};
 
 const MAX_ITEMS: usize = 200;
 
@@ -427,9 +430,11 @@ impl FilterBy {
                 },
                 [] => return Err("value is an empty list.".to_owned()),
                 all => {
-                    let text = |v: &&Value| match v {
+                    let text = |v: &&Value| {
+                        match v {
                         Value::String(t) if iso_date(t, date1904).is_none() => Ok(t.clone()),
                         _ => Err("More than two values must be texts. For numbers and dates use between.".to_owned()),
+                    }
                     };
                     Criteria::Values {
                         shown: all.iter().map(text).collect::<Result<_, _>>()?,
@@ -511,7 +516,13 @@ impl FilterBy {
         };
         let ends = |bottom: bool| {
             let mut all: Vec<f64> = numbers().collect();
-            all.sort_by(|a, b| if bottom { a.total_cmp(b) } else { b.total_cmp(a) });
+            all.sort_by(|a, b| {
+                if bottom {
+                    a.total_cmp(b)
+                } else {
+                    b.total_cmp(a)
+                }
+            });
             let count = number(value).unwrap_or(1.0).max(1.0) as usize;
             all.get(count.min(all.len()).saturating_sub(1)).copied()
         };
@@ -593,6 +604,7 @@ impl Tools<'_> {
         let mut source = Source::new(wb);
         let mut cells: BTreeMap<(usize, CellRef), Cell> = BTreeMap::new();
         let mut filled = Vec::new();
+        let mut ranges = Vec::new();
         let mut names = Vec::new();
         let mut overwritten = Vec::new();
         for fill in &args.fills {
@@ -619,8 +631,6 @@ impl Tools<'_> {
                 ));
             }
             let first = check_formula(text, wb).map_err(|e| format!("{name}: {e}"))?;
-            let (mut errors, mut last) = (Vec::new(), json!(null));
-            let mut first_shown = json!(null);
             for row in range.first.row..=range.last.row {
                 for col in range.first.col..=range.last.col {
                     let at = CellRef { row, col };
@@ -630,27 +640,12 @@ impl Tools<'_> {
                     };
                     let formula =
                         rewrite_formula(&first, &sheet.name, &by).unwrap_or_else(|| first.clone());
-                    let value = source.evaluate(&formula, range.sheet, at, self.now);
-                    source.set(range.sheet, at, value.clone());
-                    if matches!(value, CellValue::Error(_)) {
-                        errors.push(cell_name(at));
-                    }
                     let old = sheet.cells.get(&at).filter(|c| has_content(c));
                     if old.is_some_and(|c| c.formula.is_none()) {
                         overwritten.push(cell_name(at));
                     }
-                    if at == range.first || at == range.last {
-                        last = json!({
-                            "cell": cell_name(at),
-                            "formula": format!("={formula}"),
-                            "value": value_json(&value, OUTLINE_TEXT_CHARS),
-                        });
-                        if at == range.first {
-                            first_shown = last.clone();
-                        }
-                    }
                     let cell = Cell {
-                        value,
+                        value: CellValue::Empty,
                         formula: Some(formula),
                         style: sheet.style_at(at),
                         ..Cell::default()
@@ -658,14 +653,43 @@ impl Tools<'_> {
                     cells.insert((range.sheet, at), cell);
                 }
             }
-            let mut one = json!({"range": name, "first": first_shown, "last": last});
+            ranges.push(range);
+            names.push(name);
+        }
+        let formulas: Vec<(Place, String)> = cells
+            .iter()
+            .filter_map(|(at, c)| Some((*at, c.formula.clone()?)))
+            .collect();
+        let places: Vec<Place> = cells.keys().copied().collect();
+        let settled = settle(&mut source, wb, &formulas, &places, self.now);
+        for (at, cell) in &mut cells {
+            cell.value = source.shown(*at);
+        }
+        for (range, name) in ranges.iter().zip(&names) {
+            let told = |at: CellRef| {
+                let cell = cells.get(&(range.sheet, at));
+                cell.map(|c| {
+                    json!({
+                        "cell": cell_name(at),
+                        "formula": format!("={}", c.formula.as_deref().unwrap_or_default()),
+                        "value": value_json(&c.value, OUTLINE_TEXT_CHARS),
+                    })
+                })
+            };
+            let mut one =
+                json!({"range": name, "first": told(range.first), "last": told(range.last)});
+            let within = cells.range((range.sheet, range.first)..=(range.sheet, range.last));
+            let errors: Vec<String> = within
+                .filter(|((_, at), c)| {
+                    range.contains(*at) && matches!(c.value, CellValue::Error(_))
+                })
+                .map(|((_, at), _)| cell_name(*at))
+                .collect();
             if !errors.is_empty() {
                 one["cells_with_errors"] = json!(errors.len());
-                errors.truncate(10);
-                one["first_errors"] = json!(errors);
+                one["first_errors"] = json!(errors.iter().take(10).collect::<Vec<_>>());
             }
             filled.push(one);
-            names.push(name);
         }
         let count = cells.len();
         let ops = cells
@@ -678,6 +702,7 @@ impl Tools<'_> {
             [] => String::new(),
         };
         let mut details = json!({"cells": count, "filled": filled});
+        add_settled(&mut details, wb, &settled);
         if !overwritten.is_empty() {
             details["overwrites_values"] = json!(overwritten.len());
             overwritten.truncate(10);
@@ -1094,9 +1119,8 @@ impl Tools<'_> {
                 return Err(format!("'{name}' is already the name of a table."));
             }
             let formula = self.name_formula(name, &new.refers_to)?;
-            let same = |n: &DefinedName| {
-                n.sheet.is_none() && n.name.to_lowercase() == name.to_lowercase()
-            };
+            let same =
+                |n: &DefinedName| n.sheet.is_none() && n.name.to_lowercase() == name.to_lowercase();
             let mut one = json!({"name": name, "refers_to": format!("={formula}")});
             match names.iter_mut().find(|n| same(n)) {
                 Some(old) => {

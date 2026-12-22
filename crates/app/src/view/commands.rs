@@ -4,14 +4,16 @@
 use std::time::{Duration, Instant};
 
 use ed_editor::rich::{
-    BorderPen, Brush, CellBorders, DocEditor, SetupScope, TableDesign, TablePart, VAlign,
+    BULLETS, BorderPen, Brush, CellBorders, DocEditor, ListChoice, MULTILEVELS, NUMBERINGS,
+    SetupScope, TableDesign, TablePart, VAlign,
 };
-use ed_model::doc::{HeaderKind, NoteKind, PageField, SectionStart};
-use ed_ui::actions::{CellLines, CellVAlign, SectionBreak, WordTable, WordTableState};
+use ed_model::doc::{COLOR_SETS, FONT_SETS, HeaderKind, NoteKind, PageField, SectionStart};
+use ed_ui::actions::{CellLines, CellVAlign, SectionBreak, WordList, WordTable, WordTableState};
 use ed_ui::{WordCommand, WordState};
 use gpui::{Context, KeyBinding, Window, actions, prelude::*};
 
 use super::bar::BarKind;
+use super::styles::ThemeSet;
 use super::{AppShaper, CONTEXT, Doc, DocumentView};
 
 actions!(
@@ -30,6 +32,16 @@ actions!(
         CopyFormat,
         PasteFormat,
         CellTab,
+        BulletList,
+        NormalStyle,
+        Heading1,
+        Heading2,
+        Heading3,
+        StylePane,
+        Promote,
+        Demote,
+        IndentMore,
+        IndentLess,
     ]
 );
 
@@ -49,6 +61,16 @@ pub fn key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("ctrl-shift-c", CopyFormat, c),
         KeyBinding::new("ctrl-shift-v", PasteFormat, c),
         KeyBinding::new("ctrl-tab", CellTab, c),
+        KeyBinding::new("ctrl-shift-l", BulletList, c),
+        KeyBinding::new("ctrl-shift-n", NormalStyle, c),
+        KeyBinding::new("ctrl-alt-1", Heading1, c),
+        KeyBinding::new("ctrl-alt-2", Heading2, c),
+        KeyBinding::new("ctrl-alt-3", Heading3, c),
+        KeyBinding::new("ctrl-alt-shift-s", StylePane, c),
+        KeyBinding::new("alt-shift-left", Promote, c),
+        KeyBinding::new("alt-shift-right", Demote, c),
+        KeyBinding::new("ctrl-m", IndentMore, c),
+        KeyBinding::new("ctrl-shift-m", IndentLess, c),
     ]
 }
 
@@ -115,6 +137,35 @@ fn table(e: &mut DocEditor<AppShaper>, command: WordTable) {
     };
 }
 
+fn place(mut names: impl Iterator<Item = &'static str>, name: &str) -> Option<usize> {
+    names.position(|n| n == name)
+}
+
+fn list(e: &mut DocEditor<AppShaper>, command: WordList) {
+    let choice = match command {
+        WordList::Bullet(i) => BULLETS.get(i).map(|b| ListChoice::Bullet(b)),
+        WordList::Number(i) => NUMBERINGS
+            .get(i)
+            .map(|(c, end)| ListChoice::Number(*c, end)),
+        WordList::Levels(i) => MULTILEVELS.get(i).map(|p| ListChoice::Levels(*p)),
+        WordList::Remove => return e.remove_list(),
+        WordList::Restart => {
+            e.restart_list(1);
+            return;
+        }
+        WordList::Continue => {
+            e.continue_list();
+            return;
+        }
+        WordList::Headings { devanagari } => return e.number_headings(devanagari),
+        // Asked for in the bar.
+        WordList::StartAt => None,
+    };
+    if let Some(choice) = choice {
+        e.set_list(choice);
+    }
+}
+
 impl DocumentView {
     /// Carries out a command only the Word ribbon has.
     pub fn word_command(
@@ -129,6 +180,16 @@ impl DocumentView {
             C::Replace => return self.open_bar(BarKind::Replace, window, cx),
             C::Link => return self.open_bar(BarKind::Link, window, cx),
             C::WordCount => return self.open_bar(BarKind::Count, window, cx),
+            C::List(WordList::StartAt) => return self.open_bar(BarKind::StartAt, window, cx),
+            C::Style(i) => return self.use_style(i, window, cx),
+            C::NewStyle => return self.open_bar(BarKind::NewStyle, window, cx),
+            C::StylePane => {
+                self.styles.pane = !self.styles.pane;
+                return cx.notify();
+            }
+            C::TryColors(i) => return self.try_theme(Some(ThemeSet::Colors(i)), cx),
+            C::TryFonts(i) => return self.try_theme(Some(ThemeSet::Fonts(i)), cx),
+            C::EndTry => return self.try_theme(None, cx),
             C::NewComment => return self.draft_comment(window, cx),
             C::NextComment | C::PreviousComment => {
                 let found = self
@@ -151,6 +212,20 @@ impl DocumentView {
                 e.insert_table(rows, columns);
             }
             C::Table(command) => table(e, command),
+            C::List(command) => list(e, command),
+            C::UpdateStyle => {
+                e.update_style();
+            }
+            C::ThemeColors(_) | C::ThemeFonts(_) => {
+                let set = match command {
+                    C::ThemeColors(i) => ThemeSet::Colors(i),
+                    C::ThemeFonts(i) => ThemeSet::Fonts(i),
+                    _ => return,
+                };
+                if let Some(theme) = set.of(e.theme()) {
+                    e.set_theme(theme);
+                }
+            }
             C::ToggleTracking => e.set_tracking(!e.is_tracking()),
             C::Accept | C::Reject => {
                 e.settle_here(command == C::Accept);
@@ -200,6 +275,12 @@ impl DocumentView {
             | C::Replace
             | C::Link
             | C::WordCount
+            | C::Style(_)
+            | C::NewStyle
+            | C::StylePane
+            | C::TryColors(_)
+            | C::TryFonts(_)
+            | C::EndTry
             | C::NewComment
             | C::NextComment
             | C::PreviousComment
@@ -237,6 +318,12 @@ impl DocumentView {
             landscape: turned,
             margins: [page.top, page.bottom, page.left, page.right],
             zoom: (self.zoom * 100.0).round() as u16,
+            list: Some(e.list_state()).filter(|l| l.on).map(|l| l.numbered),
+            numbered_headings: e.headings_numbered(),
+            style: self.style_here(),
+            style_pane: self.styles.pane,
+            colors: place(COLOR_SETS.iter().map(|s| s.0), &e.theme().color_name),
+            fonts: place(FONT_SETS.iter().map(|s| s.0), &e.theme().font_name),
         }
     }
 
@@ -328,7 +415,7 @@ impl DocumentView {
                 })))*
             };
         }
-        commands!(Find Replace ToggleTracking NewComment Footnote Endnote UpdateFields)
+        commands!(Find Replace StylePane ToggleTracking NewComment Footnote Endnote UpdateFields)
             .on_action(cx.listener(|v, _: &EditLink, w, cx| {
                 v.word_command(WordCommand::Link, w, cx);
             }))
@@ -337,5 +424,55 @@ impl DocumentView {
             .on_action(cx.listener(Self::copy_format))
             .on_action(cx.listener(Self::paste_format))
             .on_action(cx.listener(Self::cell_tab))
+            .on_action(cx.listener(|v, _: &NormalStyle, w, cx| v.style_named("Normal", w, cx)))
+            .on_action(cx.listener(|v, _: &Heading1, w, cx| v.style_named("Heading 1", w, cx)))
+            .on_action(cx.listener(|v, _: &Heading2, w, cx| v.style_named("Heading 2", w, cx)))
+            .on_action(cx.listener(|v, _: &Heading3, w, cx| v.style_named("Heading 3", w, cx)))
+            .on_action(cx.listener(|v, _: &BulletList, w, cx| {
+                v.word_edit(w, cx, |e| e.toggle_bullets());
+            }))
+            .on_action(cx.listener(|v, _: &Promote, w, cx| {
+                v.word_edit(w, cx, |e| e.promote(true));
+            }))
+            .on_action(cx.listener(|v, _: &IndentMore, w, cx| {
+                v.word_edit(w, cx, |e| e.indent(true));
+            }))
+            .on_action(cx.listener(|v, _: &IndentLess, w, cx| {
+                v.word_edit(w, cx, |e| e.indent(false));
+            }))
+            .on_action(cx.listener(|v, _: &Demote, w, cx| {
+                v.word_edit(w, cx, |e| e.promote(false));
+            }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use ed_ui::actions;
+
+    use super::*;
+
+    /// The ribbon names what the editor offers by its place.
+    #[test]
+    fn the_lists_of_the_ribbon_are_those_of_the_editor() {
+        assert_eq!(actions::BULLETS.map(|b| b.0), BULLETS);
+        let shaper = AppShaper(Box::new(ed_text::TextShaper::bundled().unwrap()));
+        let mut e = DocEditor::new(shaper, Default::default());
+        let label = |e: &DocEditor<AppShaper>| {
+            let id = e.doc().body()[0];
+            e.doc().list_label(id).unwrap()
+        };
+        for (i, name) in actions::NUMBERINGS.iter().enumerate() {
+            list(&mut e, WordList::Number(i));
+            assert_eq!(name.split("  ").next().unwrap(), label(&e));
+        }
+        for (i, name) in actions::MULTILEVELS.iter().enumerate() {
+            list(&mut e, WordList::Levels(i));
+            for (level, name) in (0..).zip(name.split("   ")) {
+                e.set_level(level);
+                assert_eq!(name, label(&e));
+            }
+            e.set_level(0);
+        }
     }
 }

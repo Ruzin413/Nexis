@@ -29,7 +29,7 @@ const EDIT: [Item; 4] = [
     None,
 ];
 
-fn items(menu: ContextMenu, merged: bool, note: bool) -> Vec<Item> {
+fn items(menu: ContextMenu, merged: bool, note: bool, filter: bool) -> Vec<Item> {
     let mut out = EDIT.to_vec();
     let rest: &[Item] = match menu {
         ContextMenu::Drawing => {
@@ -76,11 +76,13 @@ fn items(menu: ContextMenu, merged: bool, note: bool) -> Vec<Item> {
             Some(("Show only rows with this value", |v, cx| {
                 v.filter_by_active(cx)
             })),
-            Some(("Take the filter away", |v, cx| v.remove_filter(cx))),
         ],
     };
     out.extend(rest);
     if menu == ContextMenu::Cells {
+        if filter {
+            out.push(Some(("Take the filter away", |v, cx| v.remove_filter(cx))));
+        }
         out.push(None);
         match note {
             false => out.push(Some(("New note…", |v, cx| v.edit_note(cx)))),
@@ -154,7 +156,8 @@ impl SheetView {
             .merges_in(self.sheet, self.rect())
             .next()
             .is_some();
-        let rows = items(menu, merged, self.has_note())
+        let filter = self.book.filter(self.sheet).is_some();
+        let rows = items(menu, merged, self.has_note(), filter)
             .into_iter()
             .enumerate()
             .map(|(i, item)| {

@@ -153,7 +153,9 @@ impl Tools<'_> {
     fn rule_kind(&self, args: &RuleArgs) -> Result<RuleKind, String> {
         if let Some(op) = relation(args.when) {
             let two = matches!(op, Relation::Between | Relation::NotBetween);
-            let b = two.then(|| self.operand(&args.value2, "value2")).transpose()?;
+            let b = two
+                .then(|| self.operand(&args.value2, "value2"))
+                .transpose()?;
             return Ok(RuleKind::Compare {
                 op,
                 a: self.operand(&args.value, "value")?,
@@ -259,10 +261,14 @@ impl Tools<'_> {
         let mut names = Vec::new();
         for text in &args.clear {
             let range = parse_range(text, wb, self.default_sheet)?;
-            let rules = changed[range.sheet]
-                .get_or_insert_with(|| wb.sheets[range.sheet].rules.clone());
+            let rules =
+                changed[range.sheet].get_or_insert_with(|| wb.sheets[range.sheet].rules.clone());
             let area = cell_range(&range);
-            if !rules.iter().flat_map(|r| &r.ranges).any(|r| r.intersects(&area)) {
+            if !rules
+                .iter()
+                .flat_map(|r| &r.ranges)
+                .any(|r| r.intersects(&area))
+            {
                 return Err(format!(
                     "{} has no conditional formatting to clear.",
                     range_name(wb, &range)
@@ -303,8 +309,8 @@ impl Tools<'_> {
             if let Some(fill) = look.fill_color {
                 shown["fill_color"] = json!(format!("#{fill:06X}"));
             }
-            let rules = changed[range.sheet]
-                .get_or_insert_with(|| wb.sheets[range.sheet].rules.clone());
+            let rules =
+                changed[range.sheet].get_or_insert_with(|| wb.sheets[range.sheet].rules.clone());
             // A new rule goes before the old ones, as in Excel; those of one
             // call keep their order.
             let at = args.rules[..i]
@@ -325,7 +331,12 @@ impl Tools<'_> {
             done.push(shown);
         }
         let ops = self.part_ops(changed, SheetPart::Rules);
-        self.finish("Conditional formatting", &names, ops, json!({"rules": done}))
+        self.finish(
+            "Conditional formatting",
+            &names,
+            ops,
+            json!({"rules": done}),
+        )
     }
 
     fn part_ops<T>(
@@ -397,9 +408,7 @@ impl Tools<'_> {
             Allow::Date => Allowed::Date(bounds()?),
             Allow::TextLength => Allowed::TextLength(bounds()?),
             Allow::Formula => match rule.formula.as_deref().map(str::trim) {
-                Some(f) if f.starts_with('=') => {
-                    Allowed::Custom(check_formula(f, &self.scratch)?)
-                }
+                Some(f) if f.starts_with('=') => Allowed::Custom(check_formula(f, &self.scratch)?),
                 _ => {
                     return Err(
                         "formula must hold a formula for the first cell of the range, such as =LEN(A2)=5."
@@ -414,9 +423,7 @@ impl Tools<'_> {
                         return Err("list_range must be one column or one row.".to_owned());
                     }
                     let sheet = &self.scratch.sheets[list.sheet].name;
-                    let corner = |at: CellRef| {
-                        format!("${}${}", column_name(at.col), at.row + 1)
-                    };
+                    let corner = |at: CellRef| format!("${}${}", column_name(at.col), at.row + 1);
                     let text = format!(
                         "'{}'!{}:{}",
                         sheet.replace('\'', "''"),

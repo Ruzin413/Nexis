@@ -15,7 +15,7 @@ pub mod theme;
 pub use actions::{
     BorderChoice, CellVAlign, ChartChoice, EditState, FormatCommand, FormatState, MergeChoice,
     NewShape, ParaAlign, RuleChoice, SheetCommand, SheetFormat, SlideCommand, SlideState,
-    StyleName, WordCommand, WordState,
+    StyleName, WordCatalog, WordCommand, WordState,
 };
 pub use icons::Icons;
 pub use shell::{

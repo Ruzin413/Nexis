@@ -294,6 +294,113 @@ progress first, then in this order within each app.
   effects; slide sorter; format painter; find and replace; hyperlinks;
   transitions; animations.
 
+### Ribbon, tab by tab
+
+Asked for on 2026-12-22: fill Insert, Layout and Review of Word, Excel and
+PowerPoint as in Office, before any more AI work; then everything else here;
+then the AI features again. ✓ works already, ~ in progress, no mark: to do.
+The name in brackets is the agent that builds it. Within a tab the order is
+the order of work.
+
+What every button needs:
+
+- It does its work in the real window, as one undo step, on English and
+  Devanagari, and stays fast on a large file.
+- It survives saving and opening, here and in the real Office app without a
+  repair message, and we read what Office wrote.
+- The same place, shortcut and plain name as in Office, so that people find
+  it, but no product names of Microsoft: Pivot Table, Fancy Text, Diagram. A
+  tooltip says name and shortcut.
+- It appears only once it works. Grey means: not for this selection. Nowhere
+  "Nothing here yet".
+- Think how it can be better than Office's: fewer clicks, a live preview, a
+  plain sentence instead of an error code, no window that blocks the page.
+
+**Shared by all three**
+
+- [shared] A ribbon that fits every window width: groups shrink, then turn
+  into one button with a drop-down, as in Office; tooltips; keyboard (Alt).
+- [shared] One dialog and one side pane for everybody; pickers for symbols,
+  date and time, colours (theme, standard, recent, any), shapes, icons, chart
+  kinds, links.
+- [shapes] `ed-shapes`: all preset shapes of the file formats with their
+  handles and text areas, own drawn shapes, bent text for Fancy Text; then
+  icons and Diagrams.
+- [shapes] `ed-math`: equations, from Office files and typed.
+- [spell] `ed-spell`: spelling for English and Nepali, simple grammar,
+  AutoCorrect, own words, thesaurus.
+- [print] Print with preview, for all four kinds of file.
+
+**Word**
+
+- Insert: Cover Page [docx], Blank Page [word], Page Break ✓, Table ✓,
+  Pictures, Shapes, Icons, Diagram, Chart [docx ~], Link ✓, Bookmark,
+  Cross-reference [refs], Comment ✓, Header ✓, Footer ✓, Page Number: place
+  and format [word], Text Box, Fancy Text, Drop Cap, Signature Line [docx],
+  Quick Parts (saved pieces, document properties, fields), Date & Time, Symbol
+  [refs], Equation [shapes]
+- Layout: Margins ✓ and own margins, Orientation ✓, Size ✓ and own size,
+  Columns with a line between, Breaks ✓ plus column and text wrapping, Line
+  Numbers, Hyphenation, Indent left and right, Spacing before and after
+  [word]; Position, Wrap Text, Bring Forward, Send Backward, Selection Pane,
+  Align, Group, Rotate [docx]
+- Review: Spelling & Grammar, Thesaurus, Word Count ✓, Read Aloud, Check
+  Accessibility, Language; Comments ✓, Show Comments; Track Changes ✓, All /
+  Simple / No Markup / Original, what to show, list of all changes; Accept ✓,
+  Reject ✓; Compare and Combine two files; Restrict Editing [refs]
+- References: Table of Contents ✓, Footnote ✓, Endnote ✓ and their options;
+  Caption, Table of Figures, Cross-reference; Citations and Bibliography;
+  Index [refs]
+- Design: themes, colours, fonts, style sets, paragraph spacing; Watermark,
+  Page Colour, Page Borders [docx]
+- View: Read, Print Layout ✓, Web, Outline, Draft; Ruler, Gridlines,
+  Navigation Pane; Zoom ✓, One Page, Several Pages, Page Width; Split [word]
+- Home: lists, style gallery and pane, format painter ~, paragraph and tab
+  dialogs, borders and shading, sort, change case, show marks [word]
+- Tabs that come with a selection: Table ✓ [word], Picture, Shape, Chart
+  [docx], Header & Footer [word], Equation [shapes]
+
+**Excel** (tabs: Home, Insert, Page Layout, Formulas, Data, Review, View)
+
+- Insert: Pivot Table ~, Table ~ [formula]; Pictures, Shapes, Icons, Text Box,
+  Fancy Text, Diagram, Charts ~ of every kind and recommended ones, Pivot
+  Chart, Sparklines [sheet]; Slicer, Timeline [formula]; Link, Comment, Note ✓,
+  Symbol [sheet]; Header & Footer [print]; Equation [shapes]
+- Page Layout: Margins, Orientation, Size, Print Area, Breaks, Background,
+  Print Titles; Scale to Fit; Gridlines and Headings on screen and on paper;
+  Themes [print]; Bring Forward, Send Backward, Selection Pane, Align, Group,
+  Rotate [sheet]
+- Review: Spelling, Thesaurus, Workbook Statistics, Check Accessibility;
+  Comments with replies, Notes ✓; Protect Sheet, Protect Workbook, Allow Edit
+  Ranges [sheet]
+- Formulas: Insert Function with help for each argument, the function library
+  by kind, AutoSum ✓; Names ✓, Define, Use in Formula, Create from Selection;
+  Trace Precedents and Dependents, Show Formulas, Error Checking, Evaluate
+  Formula, Watch Window; Calculation Options [formula]
+- Data: From Text/CSV; Sort ✓, Filter ✓ [sheet], Advanced; Text to Columns,
+  Flash Fill, Remove Duplicates, Validation ✓, Consolidate; Goal Seek,
+  Scenarios, Data Table; Group, Ungroup, Subtotal [formula]
+- View: Normal, Page Break Preview, Page Layout [print]; Gridlines, Headings,
+  Formula Bar; Zoom, 100%, Zoom to Selection; Freeze ✓, Split, New Window
+  [sheet]
+
+**PowerPoint**
+
+- Insert: New Slide with the layouts [slides]; Table ✓, Pictures ✓, Shapes
+  (all), Icons, Diagram, Link ✓, Action, Comment, Text Box ✓, Header & Footer,
+  Date & Time, Slide Number, Fancy Text, Symbol, Video, Audio [deck]; Chart
+  [slides ~]; Equation [shapes]
+- Review (new): Spelling, Thesaurus, Check Accessibility, Language; New
+  Comment, Delete, Previous, Next, Show Comments; Compare [deck]
+- Home: Layout, Reset, Sections [deck]
+- Design: Themes ~, variants, Slide Size, Format Background ✓ [slides]
+- Transitions ~, Animations ~; Slide Show (new): From Beginning ✓, From Current
+  ✓, Custom Show, Set Up, Hide Slide ✓, Rehearse Timings, Presenter View ✓
+  [slides]
+- View: Normal ✓, Outline, Slide Sorter ✓, Notes Page, Reading View; Slide
+  Master, Handout Master, Notes Master; Ruler, Gridlines ✓, Guides ✓; Zoom, Fit
+  [deck]
+
 ## 8. Known risks
 
 - Scope: full Word parity is beyond a solo developer or small team in any

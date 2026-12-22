@@ -13,6 +13,7 @@ use crate::slides::*;
 use crate::suggest::Inspect;
 
 mod arrange;
+mod headers;
 
 pub use arrange::*;
 
@@ -191,6 +192,8 @@ pub enum SlideOp {
         master: MasterId,
         theme: Box<Theme>,
     },
+    /// Whether title slides go without date, footer and number.
+    SetNoTitleFooters(bool),
 }
 
 impl SlideOp {
@@ -617,6 +620,10 @@ impl Document for Presentation {
                 })
             }
             SlideOp::SetText { loc, body } => self.set_text(*loc, body.as_deref()),
+            SlideOp::SetNoTitleFooters(on) => Ok(SlideOp::SetNoTitleFooters(std::mem::replace(
+                &mut self.no_title_footers,
+                *on,
+            ))),
         }
     }
 }
@@ -974,7 +981,7 @@ impl Inspect for Presentation {
                 }
                 v
             }
-            SlideOp::MoveSlide { .. } => vec![T::Order],
+            SlideOp::MoveSlide { .. } | SlideOp::SetNoTitleFooters(_) => vec![T::Order],
             SlideOp::SetBackground { slide, .. }
             | SlideOp::SetBackgroundDetail { slide, .. }
             | SlideOp::SetNotes { slide, .. }

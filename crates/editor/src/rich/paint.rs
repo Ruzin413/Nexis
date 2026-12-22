@@ -68,6 +68,10 @@ impl Layers {
 
 impl<S: Shaper> Core<S> {
     pub(crate) fn display_list(&mut self) -> DisplayList {
+        self.with_shown_theme(Self::paint_view)
+    }
+
+    fn paint_view(&mut self) -> DisplayList {
         self.settle();
         self.refresh_comments();
         let top = self.view_top();

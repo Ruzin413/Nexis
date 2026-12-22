@@ -92,7 +92,8 @@ impl Document {
         out
     }
 
-    fn page_indexes(&self) -> PageIndexes {
+    /// The index of each page by its object number, for references to pages.
+    pub fn page_indexes(&self) -> HashMap<u32, usize> {
         let pages = self.pages().iter().enumerate();
         pages
             .filter_map(|(index, page)| Some((page.object.as_reference()?.number, index)))

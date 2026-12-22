@@ -75,7 +75,7 @@ pub fn paragraphs(lines: Vec<Line>, sides: (f32, f32), pitches: &Pitches) -> Vec
     let mut out = Vec::new();
     let mut starts = vec![0];
     let mut start = 0;
-    let mut edge = right_edge(&lines, sides.1);
+    let mut edge = right_edge(&lines, sides);
     let mut last_label = None;
     for index in 1..lines.len() {
         if index == start + 1 {
@@ -84,7 +84,7 @@ pub fn paragraphs(lines: Vec<Line>, sides: (f32, f32), pitches: &Pitches) -> Vec
         if !goes_on(&lines, start, index, (sides.0, edge), pitches, &last_label) {
             starts.push(index);
             start = index;
-            edge = right_edge(&lines[index..], sides.1);
+            edge = right_edge(&lines[index..], sides);
         }
     }
     let mut lines = lines.into_iter();
@@ -99,8 +99,8 @@ pub fn paragraphs(lines: Vec<Line>, sides: (f32, f32), pitches: &Pitches) -> Vec
 }
 
 /// Where the lines of the paragraph that starts here have to end: before the
-/// side of the column if it is indented there.
-fn right_edge(lines: &[Line], right: f32) -> f32 {
+/// side of the column if words that had room there went to the next line.
+fn right_edge(lines: &[Line], (left, right): (f32, f32)) -> f32 {
     let Some(second) = lines.get(1) else {
         return right;
     };
@@ -117,14 +117,23 @@ fn right_edge(lines: &[Line], right: f32) -> f32 {
     }
     let lines = &lines[..count];
     let edge = lines.iter().map(|line| line.x1).fold(f32::MIN, f32::max);
-    if count < 3 || edge > right - 10.0 {
+    // The words that did not fit say how far the edge may be at most.
+    let ends = lines.windows(2).map(|pair| pair[0].x1 + needed(&pair[1]));
+    let most = ends.fold(f32::MAX, f32::min);
+    if count < 3 || most > right - 2.0 || most < edge || edge < left + (right - left) * 0.45 {
         return right;
     }
-    let is_full = |pair: &[Line]| edge - pair[0].x1 < needed(&pair[1]);
-    if lines.windows(2).all(is_full) {
-        edge
+    // Mostly the text is as far from both sides.
+    let first = lines.iter().map(|line| line.x0).fold(f32::MAX, f32::min);
+    let even = right - (first - left);
+    let nice = [36.0, 18.0, 28.35, 14.17].into_iter().find_map(|step| {
+        let steps = ((right - most) / step).ceil();
+        Some(right - steps * step).filter(|at| *at >= edge && *at <= most)
+    });
+    if even >= edge - 0.5 && even <= most && first > left + 2.0 {
+        even
     } else {
-        right
+        nice.unwrap_or(edge)
     }
 }
 
@@ -149,6 +158,9 @@ fn goes_on(
     label: &Option<Label>,
 ) -> bool {
     let (above, line) = (&lines[index - 1], &lines[index]);
+    if let (Some(a), Some(b)) = (above.mark(), line.mark()) {
+        return a == b;
+    }
     let next = lines.get(index + 1);
     let distance = line.y - above.y;
     let size = line.size.max(above.size);
@@ -234,7 +246,7 @@ fn paragraph(mut lines: Vec<Line>, (left, right): (f32, f32)) -> Para {
     let body = body.or(behind).unwrap_or(first);
     let ends: Vec<f32> = lines[..count - 1].iter().map(|line| line.x1).collect();
     let edge = ends.iter().copied().fold(f32::MIN, f32::max);
-    let same_ends = ends.iter().all(|end| (end - edge).abs() < 1.2);
+    let same_ends = ends.iter().all(|end| (end - edge).abs() < 0.7);
     let same_starts = lines[1..].iter().all(|line| (line.x0 - body).abs() < 1.5);
     let middle = |line: &Line| (line.x0 + line.x1) / 2.0;
     let center = (left + right) / 2.0;
@@ -275,8 +287,8 @@ fn paragraph(mut lines: Vec<Line>, (left, right): (f32, f32)) -> Para {
 
     let is_indented = matches!(align, Align::Left | Align::Justify);
     let mut from_right = 0.0;
-    if is_indented && count >= 3 && edge < right - 10.0 {
-        let own = right_edge(&lines, right);
+    if is_indented && count >= 3 {
+        let own = right_edge(&lines, (left, right));
         if own < right {
             from_right = right - own;
         }
@@ -323,6 +335,11 @@ impl Para {
         self.lines.extend(next.lines);
     }
 
+    /// Its number in the structure of the file.
+    pub fn mark(&self) -> Option<i64> {
+        self.lines.iter().find_map(Line::mark)
+    }
+
     pub fn chunks(&self) -> impl Iterator<Item = &Chunk> {
         self.lines.iter().flat_map(|line| &line.chunks)
     }
@@ -336,6 +353,9 @@ impl Para {
     /// this paragraph.
     pub fn goes_on_with(&self, next: &Para) -> bool {
         let (last, first) = (&self.lines[self.lines.len() - 1], &next.lines[0]);
+        if let (Some(a), Some(b)) = (last.mark(), first.mark()) {
+            return a == b;
+        }
         if !self.is_full
             || (last.size - first.size).abs() > 0.3
             || next.label.is_some() && self.label.is_some()

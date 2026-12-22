@@ -232,7 +232,7 @@ fn builds_a_budget_sheet_as_suggestions() {
     for body in &bodies {
         assert_eq!(
             body["tools"].as_array().unwrap().len(),
-            12,
+            ed_ai_tools::TOOL_NAMES.len(),
             "tools on every request"
         );
     }

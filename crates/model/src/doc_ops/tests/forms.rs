@@ -161,7 +161,7 @@ fn watermarks_are_as_large_as_words() {
     }
     let mut flat = Watermark::new("DRAFT");
     flat.diagonal = false;
-    assert_eq!(flat.extent(&page).0, 468.0);
+    assert!((flat.extent(&page).0 - 468.0).abs() < 1e-9);
     // Signs do not make a word longer: गो-प-य.
     let (w, h) = Watermark::new("गोप्य").extent(&page);
     assert!((w - h).abs() < 0.01);

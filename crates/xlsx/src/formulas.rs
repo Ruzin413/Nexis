@@ -13,6 +13,11 @@ use ed_model::sheet::{CellRef, Table, Workbook};
 
 /// The formula to show for one read from a file.
 pub(crate) fn shown(text: String) -> String {
+    let text = if text.contains("[@") {
+        escaped_at(&text)
+    } else {
+        text
+    };
     // References to tables are long in files: `Sales[[#This Row],[Qty]]`.
     if !text.contains("_xl") && !text.contains("[#This Row]") && !text.contains("[]") {
         return text;
@@ -30,6 +35,22 @@ pub(crate) fn shown(text: String) -> String {
         true => text,
         false => expr.to_formula(),
     }
+}
+
+/// In files `[@a]` is a column named `@a`; for users it is column `a` of this
+/// row, which files write as `[#This Row]`.
+fn escaped_at(text: &str) -> String {
+    let mut out = String::with_capacity(text.len() + 4);
+    let (mut quoted, mut before) = (false, ' ');
+    for c in text.chars() {
+        quoted ^= c == '"';
+        if c == '@' && before == '[' && !quoted && !out.ends_with("'[") {
+            out.push('\'');
+        }
+        out.push(c);
+        before = c;
+    }
+    out
 }
 
 const A1: CellRef = CellRef { row: 0, col: 0 };

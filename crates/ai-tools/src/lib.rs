@@ -14,6 +14,7 @@ mod describe;
 mod formula;
 pub mod pdf;
 mod prompt;
+mod recalc;
 mod rewrite;
 mod session;
 pub mod slides;

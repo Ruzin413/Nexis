@@ -1,6 +1,8 @@
 //! The built-in styles of tables and pivot tables.
 
-use super::{Border, BorderLine, Borders, CellRef, LineKind, Pivot, PivotForm, PivotLine, Table};
+use super::{
+    Border, BorderLine, Borders, CellRef, LineKind, Pivot, PivotAxis, PivotForm, PivotLine, Table,
+};
 
 /// Every style in a line: its name, then for each of its elements the number
 /// Excel gives the element and what it sets. `B` is bold; `f` and `i` are the
@@ -233,21 +235,26 @@ impl TableLooks {
                 .take_while(|l| l.kind == LineKind::GrandTotal);
             ends.count() as u32
         };
-        let total_cols = total(&layout.cols);
+        // A single value without fields above it is a total too.
+        let bare = p.values.len() <= 1 && !p.cols.iter().any(|a| matches!(a, PivotAxis::Field(_)));
+        let total_cols = match bare {
+            true => layout.cols.len() as u32,
+            false => total(&layout.cols),
+        };
         let before_totals = last_col.saturating_sub(total_cols);
         let mut add = |element: usize, rows: (u32, u32), cols: (u32, u32)| {
             self.add(&mut look, element, Place::of((row, col), rows, cols));
         };
         add(WHOLE, (0, last_row), (0, last_col));
         let body_rows = (head_rows, last_row);
-        if let (Some(_), Some(_)) = (row_line, col_line) {
-            if p.col_stripes {
+        if row_line.is_some() {
+            if p.col_stripes && col_line.is_some() {
                 let stripe = ((col - head_cols) % 2) as usize;
                 add(COL_STRIPES + stripe, body_rows, (col, col));
             }
             if p.row_stripes {
                 let stripe = ((row - head_rows) % 2) as usize;
-                add(ROW_STRIPES + stripe, (row, row), (head_cols, last_col));
+                add(ROW_STRIPES + stripe, (row, row), (0, last_col));
             }
         }
         if p.row_headers && row >= head_rows && col < head_cols {
@@ -263,8 +270,10 @@ impl TableLooks {
         }
         if let Some(line) = col_line {
             let level = (line.level % 3) as usize;
-            if line.kind == LineKind::Subtotal && row >= head_rows {
-                add(SUBTOTAL_COLS + level, body_rows, (col, col));
+            // It begins at its caption.
+            let top = captions + line.level;
+            if line.kind == LineKind::Subtotal && row >= top {
+                add(SUBTOTAL_COLS + level, (top, last_row), (col, col));
             }
             if p.col_headers && row >= captions && row < head_rows {
                 let depth = row - captions;
@@ -274,7 +283,7 @@ impl TableLooks {
                     }
                     _ => (depth, (row, row)),
                 };
-                if line.kind != LineKind::GrandTotal {
+                if line.kind != LineKind::GrandTotal && !bare {
                     add(
                         COL_HEADINGS + (level % 3) as usize,
                         rows,
@@ -300,12 +309,24 @@ impl TableLooks {
                 LineKind::Item | LineKind::Subtotal
                     if p.row_headers && p.form == PivotForm::Tabular && col + 1 < head_cols =>
                 {
-                    add(ROW_HEADINGS + (col % 3) as usize, body_rows, (col, col));
+                    // As far as the item goes that the label is for.
+                    let same = |i: Option<u32>| {
+                        let other = i.and_then(|i| layout.rows.get(i as usize));
+                        other.is_some_and(|o| {
+                            let n = col as usize + 1;
+                            (o.kind != LineKind::Subtotal || o.level > col)
+                                && o.items.get(..n) == line.items.get(..n)
+                        })
+                    };
+                    let i = row - head_rows;
+                    let above = u32::from(same(i.checked_sub(1)));
+                    let rows = (row - above, row + u32::from(same(Some(i + 1))));
+                    add(ROW_HEADINGS + (col % 3) as usize, rows, (col, col));
                 }
                 _ => {}
             }
         }
-        if col_line.is_some_and(|l| l.kind == LineKind::GrandTotal) && row >= captions {
+        if col_line.is_some_and(|l| bare || l.kind == LineKind::GrandTotal) && row >= captions {
             add(
                 LAST_COL,
                 (captions, last_row),
@@ -416,7 +437,8 @@ pub(crate) mod tests {
     use super::*;
     use crate::sheet::{CellRange, TableColumn};
 
-    /// The line between two cells: the heavier of what both say.
+    /// The line between two cells: the heavier of what both say, or the
+    /// darker of two alike.
     fn between(a: Option<Border>, b: Option<Border>) -> Option<(BorderLine, u32)> {
         let weight = |b: &Border| match b.line {
             BorderLine::Thin => 1,
@@ -424,8 +446,16 @@ pub(crate) mod tests {
             BorderLine::Double => 3,
             _ => 4,
         };
+        let light = |b: &Border| {
+            let c = b.color.unwrap_or(0);
+            (c >> 16) + (c >> 8 & 0xFF) + (c & 0xFF)
+        };
         let border = match (a, b) {
-            (Some(a), Some(b)) if weight(&a) > weight(&b) => Some(a),
+            (Some(a), Some(b))
+                if weight(&a) > weight(&b) || weight(&a) == weight(&b) && light(&a) < light(&b) =>
+            {
+                Some(a)
+            }
             (a, b) => b.or(a),
         };
         border.map(|b| (b.line, b.color.unwrap_or(0)))

@@ -132,8 +132,7 @@ pub(super) fn read(
         || on("gridDropZones", false)
         || on("pageOverThenDown", false)
         || xml::get(&attrs, "pageWrap").is_some_and(|v| v != "0")
-        || on("mergeItem", false)
-        || on("dataOnRows", false) && xml::get(&attrs, "dataPosition").is_some();
+        || on("mergeItem", false);
     if odd {
         r.lock("It has an unusual layout.");
     }
@@ -514,8 +513,19 @@ pub(super) fn write(
         ("name", Some(name.as_str())),
         ("cacheId", Some(id.as_str())),
     ];
+    // The values are the last field of their axis if nothing is said.
+    let place = |axis: &[PivotAxis]| {
+        let at = axis.iter().position(|a| *a == PivotAxis::Values);
+        at.filter(|i| i + 1 < axis.len())
+    };
+    let many = pivot.values.len() > 1;
+    let on_rows = many && pivot.rows.contains(&PivotAxis::Values);
+    let position = place(if on_rows { &pivot.rows } else { &pivot.cols });
+    let position = position.filter(|_| many).map(|i| i.to_string());
     if pivot.locked.is_none() {
         attrs.extend([
+            ("dataOnRows", on_rows.then_some("1")),
+            ("dataPosition", position.as_deref()),
             ("rowGrandTotals", (!pivot.col_total).then_some("0")),
             ("colGrandTotals", (!pivot.row_total).then_some("0")),
             ("compact", (!compact).then_some("0")),

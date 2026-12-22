@@ -176,6 +176,38 @@ fn keys_of(name: &str) -> (&'static [&'static str], &'static [&'static str]) {
         "insert_columns" | "delete_columns" => (&["column"], &["sheet", "count"]),
         "add_sheet" => (&["name"], &["position"]),
         "rename_sheet" => (&["sheet", "new_name"], &[]),
+        "fill_formulas" => (&["fills"], &[]),
+        "one fill" => (&["range", "formula"], &[]),
+        "sort_range" => (&["range", "by"], &["header", "only_these_columns"]),
+        "one key" => (&["column"], &["descending"]),
+        "filter_range" => (&["range"], &["conditions", "remove"]),
+        "one condition" => (&["column", "keep"], &["value", "value2"]),
+        "arrange_sheet" => (
+            &[],
+            &[
+                "sheet",
+                "merge",
+                "unmerge",
+                "freeze_rows",
+                "row_heights",
+                "hide",
+                "show",
+            ],
+        ),
+        "one height" => (&["lines", "height"], &[]),
+        "define_names" => (&["names"], &[]),
+        "one name" => (&["name", "refers_to"], &[]),
+        "conditional_format" => (&[], &["rules", "clear"]),
+        "validate_cells" => (&["limits"], &[]),
+        "one rule" => (
+            &["range", "when"],
+            &["value", "value2", "bold", "fill_color"],
+        ),
+        "one limit" => (
+            &["range", "allow"],
+            &["values", "list_range", "min", "max", "formula", "message"],
+        ),
+        "explain_errors" => (&[], &["range"]),
         _ => (&[], &KEYS),
     }
 }
@@ -233,6 +265,71 @@ fn value_for(key: &str) -> BoxedStrategy<Value> {
         "bold" | "italic" | "underline" | "wrap" | "match_case" | "whole_cell" => {
             any::<bool>().prop_map(Value::Bool).boxed()
         }
+        "fills" => list_of("one fill"),
+        "by" => list_of("one key"),
+        "conditions" => list_of("one condition"),
+        "row_heights" => list_of("one height"),
+        "names" => list_of("one name"),
+        "rules" => list_of("one rule"),
+        "limits" => list_of("one limit"),
+        "formula" => pick(&["=B2*2", "=SUM(B$2:B2)", "=A1", "=1/0", "=FOO(", "12"]),
+        "refers_to" => pick(&["B2:B4", "Sales!B2", "=0.13", "=B2*2", "=Sales!$B$2*2"]),
+        "keep" => pick(&[
+            "equal",
+            "not_equal",
+            "greater",
+            "less",
+            "between",
+            "contains",
+            "ends",
+            "top",
+            "bottom",
+            "above_average",
+            "blank",
+            "not_blank",
+        ]),
+        "when" => pick(&[
+            "equal",
+            "between",
+            "contains",
+            "duplicate",
+            "top",
+            "bottom_percent",
+            "above_average",
+            "blank",
+            "error",
+            "formula",
+            "color_scale",
+            "data_bar",
+            "icons",
+        ]),
+        "allow" => pick(&[
+            "list",
+            "whole",
+            "decimal",
+            "date",
+            "text_length",
+            "formula",
+            "anything",
+        ]),
+        "value" | "value2" | "min" | "max" => prop_oneof![
+            (0i64..300).prop_map(|n| json!(n)),
+            pick(&["tea", "चिया", "2026-12-16", "=B2>100", "*"]),
+        ]
+        .boxed(),
+        "values" => prop::collection::vec(leaf(), 0..4)
+            .prop_map(|v| json!(v))
+            .boxed(),
+        "merge" | "unmerge" | "clear" => prop::collection::vec(value_of_range(), 1..3)
+            .prop_map(|v| json!(v))
+            .boxed(),
+        "lines" | "hide" | "show" => pick(&["1", "2:4", "C", "A:B", "5:3", "XFD", "x"]),
+        "height" => prop_oneof![(0i64..500).prop_map(|n| json!(n)), Just(json!("auto"))].boxed(),
+        "freeze_rows" => (0i64..120).prop_map(|n| json!(n)).boxed(),
+        "list_range" => value_of_range(),
+        "header" | "only_these_columns" | "descending" | "remove" => {
+            any::<bool>().prop_map(Value::Bool).boxed()
+        }
         "row" | "count" | "position" => (0i64..30).prop_map(|n| json!(n)).boxed(),
         "rows" => prop::collection::vec(prop::collection::vec(leaf(), 1..5), 1..5)
             .prop_map(|rows| json!(rows))
@@ -240,6 +337,18 @@ fn value_for(key: &str) -> BoxedStrategy<Value> {
         _ => leaf().boxed(),
     };
     prop_oneof![6 => fitting, 1 => leaf(), 1 => value()].boxed()
+}
+
+fn value_of_range() -> BoxedStrategy<Value> {
+    pick(&[
+        "A1",
+        "A2:A3",
+        "B2:C3",
+        "D4:F6",
+        "A:A",
+        "2:2",
+        "'My Notes'!B2:C4",
+    ])
 }
 
 /// One to three objects with the keys of `name`.
@@ -254,8 +363,14 @@ fn list_of(name: &'static str) -> BoxedStrategy<Value> {
 }
 
 fn fields(keys: Vec<&'static str>) -> impl Strategy<Value = Vec<(&'static str, Value)>> {
+    // Two lists go by a name of their own above.
+    let name = |k| match k {
+        "lines" => "rows",
+        "limits" => "rules",
+        k => k,
+    };
     keys.into_iter()
-        .map(|k| value_for(k).prop_map(move |v| (k, v)))
+        .map(|k| value_for(k).prop_map(move |v| (name(k), v)))
         .collect::<Vec<_>>()
 }
 

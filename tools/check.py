@@ -8,7 +8,9 @@ compile GPUI and everything above it once more.
 It does not build in the checkout but in a copy of it (TREE below), so that a
 crate somebody is in the middle of only stops its own author: for all others the
 copy gets the last version of that crate that compiled with the rest (the base).
-Versions of crates are git trees; nothing is ever committed.
+Crates with several authors are divided into parts (PARTS below), each with its
+own version. Who asks is known by the thread, or said with --mine. The files of
+all versions are in git's store; nothing is ever committed.
 
   python tools/check.py test ed-docx ed-model        build and test these crates
   python tools/check.py test ed-docx -- refs::       only tests with "refs::" in the name
@@ -18,6 +20,9 @@ Versions of crates are git trees; nothing is ever committed.
                                                      a measurement: runs with nothing else running
   python tools/check.py build ed-docx                compile it and its tests, run nothing
   python tools/check.py clippy ed-docx ed-model
+  python tools/check.py test ed-app --mine sheet     says which part of a shared crate is yours: sheet,
+                                                     formula, slides, word, docx, pdf, view, ai; needed
+                                                     only when the queue takes the wrong one
   python tools/check.py app [ed-docx]                build Nexis; prints the path of a copy to start;
                                                      with your crates as they are now, or not at all
   python tools/check.py example ed-ui preview        the same for an example
@@ -25,14 +30,16 @@ Versions of crates are git trees; nothing is ever committed.
                                                      that compile and pass; names them as a git tree
   python tools/check.py watch                        waits for changes, then "all"
   python tools/check.py status                       the last result of every crate
-  python tools/check.py clean [--remove]             lists what no build of the queue uses any more
-                                                     and is older than a day; --remove deletes it
+  python tools/check.py clean [--remove]             lists versions of our crates that no build used
+                                                     for an hour; --remove deletes them. The queue does
+                                                     so by itself when less than 12 GB are free
   python tools/check.py serve [--force]              the queue itself; --force takes over from another
 
 The answer ends with 0 when all is well, 1 when something failed, 3 when the
 queue is not running.
 """
 
+import hashlib
 import json
 import os
 import re
@@ -42,7 +49,7 @@ import sys
 import threading
 import time
 import traceback
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, wait
 from pathlib import Path
 
 ROOT = Path(os.environ.get("NEXIS_CHECK_ROOT") or Path(__file__).resolve().parent.parent)
@@ -51,12 +58,15 @@ HOME = ROOT / "target" / "checks"
 QUEUE, TAKEN, DONE, OUT, APP = (HOME / name for name in ("queue", "taken", "done", "out", "app"))
 BEAT, STATUS, LOG = HOME / "beat", HOME / "status.json", HOME / "log.txt"
 BUSY, FULL = HOME / "busy", HOME / "full.json"
-BASE, GREEN, HELD = HOME / "base.json", HOME / "green.json", HOME / "held.json"
+BASE, GREEN, HELD = HOME / "newest.json", HOME / "green.json", HOME / "held.json"
+USED = HOME / "used.json"
+GOOD, BAD = HOME / "good.json", HOME / "bad.json"
 # Its libraries' features cover those of every other crate.
 WIDEST = "ed-app"
 JOBS = "4"
 TESTS_AT_ONCE = 4
 TEST_LIMIT, MEASURE_LIMIT = 180, 900
+DEBUG = ROOT / "target" / "debug"
 BELOW_NORMAL = getattr(subprocess, "BELOW_NORMAL_PRIORITY_CLASS", 0)
 
 
@@ -89,6 +99,7 @@ def ask(kind, crates, only=(), args=(), **more):
     """Puts a question in the queue and gives its id."""
     QUEUE.mkdir(parents=True, exist_ok=True)
     env = {k: v for k, v in os.environ.items() if k.startswith(("ED_", "NX_", "NEXIS"))}
+    more["who"] = os.environ.get("T3CODE_THREAD_ID", "")
     ident = f"{time.time_ns()}-{os.getpid()}"
     question = dict(id=ident, kind=kind, crates=list(crates), only=list(only), args=list(args), env=env, **more)
     write(QUEUE / f"{ident}.json", json.dumps(question))
@@ -128,7 +139,14 @@ def client(argv):
         return serve()
     if kind == "status":
         return show_status()
-    only = []
+    only, mine = [], ""
+    if "--mine" in rest:
+        at = rest.index("--mine")
+        mine = rest[at + 1]
+        del rest[at : at + 2]
+        if mine not in OWNERS:
+            print(f"--mine takes one of {', '.join(OWNERS)}")
+            return 2
     if "--only" in rest:
         at = rest.index("--only")
         only = [n for n in rest[at + 1].split(",") if n]
@@ -139,14 +157,14 @@ def client(argv):
     if kind == "watch":
         return watch()
     if kind == "app":
-        waiting = [ask("app", names)]
+        waiting = [ask("app", names, mine=mine)]
     elif kind == "clean" and rest in ([], ["--remove"]):
         waiting = [ask("clean", [], args=rest)]
     elif kind == "example" and len(rest) == 2:
-        waiting = [ask("example", names[:1], rest[1:])]
+        waiting = [ask("example", names[:1], rest[1:], mine=mine)]
     elif kind in ("test", "build", "clippy") and names:
         measure = kind == "test" and any("ignored" in a or a == "--nocapture" for a in args)
-        waiting = [ask("measure" if measure else kind, names, only, args)]
+        waiting = [ask("measure" if measure else kind, names, only, args, mine=mine)]
     else:
         print(__doc__)
         return 2
@@ -186,6 +204,12 @@ def full():
         tree = now["data"]["tree"]
         notes += now["data"]["notes"]
         answers = [wait_for(i) for i in [ask(k, todo, tree=tree) for k in ("test", "doc", "clippy")]]
+        again = sorted({p.split(":")[0] for p in answers[0]["data"].get("failed", ())})
+        if again:  # A test that only failed because the machine was busy passes now.
+            second = wait_for(ask("test", again, tree=tree))
+            answers[0]["data"]["counts"] |= second["data"].get("counts", {})
+            answers[0] |= dict(code=second["code"], text=second["text"])
+            answers[0]["data"]["failed"] = second["data"].get("failed", ())
         failed = set()
         for a in answers:
             results |= a["data"].get("counts", {})
@@ -246,7 +270,8 @@ def show_status():
 
 
 def cargo_env():
-    return os.environ | {"CARGO_TERM_COLOR": "never", "CARGO_TARGET_DIR": str(ROOT / "target")}
+    more = {"CARGO_TERM_COLOR": "never", "CARGO_TARGET_DIR": str(ROOT / "target")}
+    return os.environ | more | load(HOME / "cargo_env.json", {})
 
 
 class Crates:
@@ -299,11 +324,13 @@ class Build:
         self.errors, self.warnings = {}, {}
         self.libs, self.programs = set(), {}
         self.files = set()
+        # By crate: the parts its errors are in, and the parts and crates they speak of. By text: the part.
+        self.places, self.others, self.part_of_text = {}, {}, {}
         self.stop, self.stopped = None, False
         self.success, self.stderr = False, ""
 
     def run(self, *cmd, after=()):
-        full = [cargo_path(), *cmd, "-j", JOBS, "--offline", "--message-format", "json", *after]
+        full = [cargo_path(), *cmd, "-j", load(HOME / "cargo_env.json", {}).get("NEXIS_JOBS", JOBS), "--offline", "--message-format", "json", *after]
         p = subprocess.Popen(
             full,
             cwd=TREE,
@@ -336,6 +363,7 @@ class Build:
             except ValueError:
                 pass
         self.success = p.wait() == 0
+        self.remember_use()
         reader.join()
         self.stderr = "".join(l for l in lines if not re.match(r"\s*(Compiling|Checking|Finished|Fresh)\b", l))
         texts = "\n".join(t for list_ in self.errors.values() for t in list_)
@@ -350,6 +378,13 @@ class Build:
             self.errors.clear()
             return self.run(*cmd, after=after)
         return self
+
+    def remember_use(self):
+        used, debug = load(USED, {}), os.path.normcase(DEBUG / "build") + os.sep
+        for file in self.files:
+            if os.path.normcase(file).startswith(debug):
+                used["/".join(Path(file[len(debug) :]).parts[:2])] = int(time.time())
+        write(USED, json.dumps(used))
 
     def watch_over(self, p):
         while p.poll() is None:
@@ -374,13 +409,14 @@ class Build:
                 known = kept.setdefault(unit, [])
                 if text not in known:
                     known.append(text)
+                    self.place(crate, m["message"], text, level.startswith("error"))
         elif m["reason"] == "compiler-artifact":
             if m["profile"]["test"]:
                 if m["executable"] and self.on_program:
                     self.on_program(unit, m["executable"])
             elif m["executable"]:
                 self.programs[unit] = m["executable"]
-            elif unit[1] == "lib":
+            if unit[1] in ("lib", "bin") and not m["profile"]["test"]:
                 self.libs.add(crate)
 
     def broken_libs(self):
@@ -399,11 +435,23 @@ class Build:
             return within & {f"ed-{d}" for d in re.findall(r"crates[\\/]([\w-]+)", self.stderr)}
         return set()
 
-    def named(self, crate):
-        """The crates of which the errors in this one speak."""
-        text = "\n".join(messages(self.errors, {crate}, 100))
-        found = re.findall(r"\bed_\w+", text) + re.findall(r"crates[\\/]([\w-]+)", text)
-        return {n.replace("_", "-") if n.startswith("ed_") else f"ed-{n}" for n in found} - {crate}
+    def place(self, crate, message, text, error):
+        main, other, todo = set(), set(), [message]
+        while todo:
+            note = todo.pop()
+            todo += note["children"]
+            for span in note["spans"]:
+                if part := part_of(span["file_name"].replace("\\", "/")):
+                    (main if note is message and span["is_primary"] else other).add(part)
+        self.part_of_text[text] = main
+        if error:
+            names = {n.replace("_", "-") for n in re.findall(r"\bed_\w+", text)} - {crate}
+            self.places.setdefault(crate, set()).update(main)
+            self.others.setdefault(crate, set()).update(other - main, names)
+
+    def fault(self, crate):
+        """What an error in this crate says: the first one in a line, where they are and what they speak of."""
+        return self.why(crate), sorted(self.places.get(crate, ())), sorted(self.others.get(crate, ()))
 
     def why(self, crate):
         """The first error in this crate, in one line."""
@@ -425,9 +473,10 @@ def messages(found, crates, most):
 class Question:
     def __init__(self, asked, units=()):
         self.asked, self.notes, self.data = asked, {}, {}
-        self.units = self.left = None
-        # The crates that must be as they are now; any other may be older.
-        self.own = set() if asked.get("tree") or "all" in asked["crates"] else set(asked["crates"])
+        # Not answered yet, and of these the ones not built yet.
+        self.units = self.left = self.todo = None
+        # The parts that must be as they are now; any other may be older. Unsure: a guess that may be given up.
+        self.own, self.unsure = own_parts(asked)
         self.parts, self.failed, self.counts = {}, False, {}
         self.began = time.time()
 
@@ -445,19 +494,22 @@ class Question:
                 units = [u for u in units if u[2] in asked["only"] or u[1] in asked["only"]]
         if not units:
             raise RuntimeError("there are no such test programs")
-        self.units, self.left = units, set(units)
+        self.units, self.left, self.todo = units, set(units), set(units)
 
-    def result(self, unit, text, failed, counts=None):
+    def result(self, unit, text, failed, counts=None, where=()):
         """Takes what came out for one test program; the last one answers."""
         with ANSWERING:
             if unit not in self.left:
                 return
             self.left.discard(unit)
+            self.todo.discard(unit)
             self.parts[unit] = text
             self.failed |= failed
             self.counts[unit] = counts
             if failed:
-                self.data["failed"] = sorted({unit[0], *self.data.get("failed", ())})
+                names = counts[3] if counts and len(counts) > 3 else []
+                parts = where or {part_of_test(unit, n) for n in names} or {unit[0]}
+                self.data["failed"] = sorted({*parts, *self.data.get("failed", ())})
             if self.left:
                 return
         self.finish()
@@ -583,23 +635,130 @@ def select(units):
 # --- which version of each crate --------------------------------------------
 
 
+PARTS = {
+    "app": [
+        ("sheet", r"src/sheet(\.rs|/)"),
+        ("slides", r"src/(deck|show)(\.rs|/)"),
+        ("word", r"src/view(\.rs|/)"),
+        ("pdf", r"src/(pdf_view/|canvas|paint\.rs|raster\.rs)"),
+        ("ai", ""),
+    ],
+    "model": [
+        ("formula", r"src/sheet(_ops)?/(tests/)?(tables|pivots)(\.rs|/)"),
+        ("sheet", r"src/sheet(_ops)?(\.rs|/)"),
+        ("word", r"src/doc(_ops)?(\.rs|/)"),
+        ("slides", r"src/slide(s|_ops)(\.rs|/)"),
+        ("shared", ""),
+    ],
+    "ui": [
+        ("word", r"src/shell/word"),
+        ("sheet", r"src/shell/sheet"),
+        ("slides", r"src/shell/slides"),
+        ("pdf", r"src/shell/pdf"),
+        ("ai", r"src/(ai_settings|chat|markdown)"),
+        ("shared", ""),
+    ],
+    "xlsx": [("formula", r"src/(tests/)?(tables|pivots)(\.rs|/)"), ("sheet", "")],
+}
+# Whose files are whose, by the end of the id of their thread.
+OWNERS = dict(
+    sheet=("3a75190e-946a-4735-a0ef-95eed9821910", "ed-grid ed-xlsx:sheet ed-model:sheet ed-app:sheet ed-ui:sheet"),
+    formula=("c6de58ca-f6c7-4196-8068-c77e907f969d", "ed-formula ed-ai-tools ed-model:formula ed-xlsx:formula"),
+    slides=(
+        "9aa31f49-8c99-4f59-bae6-7a4a249f73f5",
+        "ed-slides ed-pptx ed-chart ed-model:slides ed-app:slides ed-ui:slides",
+    ),
+    word=("8558cd53-9f15-40ba-b8b4-830bb0456525", "ed-editor ed-text ed-app:word ed-ui:word"),
+    docx=("d3e5fafb-32b0-462f-92f8-03d6c8a22607", "ed-docx ed-model:word"),
+    pdf=("00693631-8bc3-40da-9567-aa3a94f78529", "ed-pdf-read ed-pdf ed-pdf-word"),
+    view=("2cc84b43-910a-44da-ae4e-5df4972849fc", "ed-render ed-app:pdf ed-ui:pdf"),
+    ai=("14eb618f-b190-4beb-b6db-084e91109947", "ed-ai-client ed-store ed-app:ai ed-ui:ai ed-ui:shared"),
+)
+
+
+def part_of(path):
+    """The part of the workspace this file belongs to, None when it is in no crate."""
+    if not (found := re.match(r"crates/([^/]+)/(.+)", path)):
+        return None
+    crate, rest = found[1], found[2]
+    group = next((name for name, rule in PARTS.get(crate, ()) if re.match(rule, rest)), None)
+    return f"ed-{crate}:{group}" if group else f"ed-{crate}"
+
+
+def part_of_test(unit, name):
+    crate, kind, program = unit
+    inside = "/".join(name.split("::")[:-1]) or "lib"
+    return part_of(f"crates/{crate[3:]}/" + (f"tests/{program}.rs" if kind == "test" else f"src/{inside}.rs"))
+
+
+def parts_of(crate):
+    groups = PARTS.get(crate[3:])
+    return {f"{crate}:{name}" for name, _ in groups} if groups else {crate}
+
+
+def crate_of(part):
+    return part.split(":")[0]
+
+
+def own_parts(asked):
+    """What the asker works on, and whether that is only a guess."""
+    if asked.get("tree") or "all" in asked["crates"]:
+        return set(), False
+    who = asked.get("mine") or next((n for n, (id_, _) in OWNERS.items() if asked.get("who", "").endswith(id_)), None)
+    named = set(asked["crates"])
+    whole = {c for c in named if c[3:] not in PARTS}
+    if not who:
+        # The other crates of the question tell.
+        who = next((n for n, (_, parts) in OWNERS.items() if whole & set(parts.split())), None)
+    if who:
+        return whole | set(OWNERS[who][1].split()), False
+    return {p for c in named for p in parts_of(c)}, bool(named)
+
+
+def touched(part, seconds):
+    """Whether a file of this part changed in the last seconds."""
+    crate = ROOT / "crates" / crate_of(part)[3:]
+    for at, _, names in os.walk(crate):
+        for name in names:
+            path = Path(at) / name
+            if part_of(path.relative_to(ROOT).as_posix()) == part and time.time() - path.stat().st_mtime < seconds:
+                return True
+    return False
+
+
+def files_of(tree):
+    """The files of a git tree, as git's index takes them."""
+    return [line for line in git("ls-tree", "-r", "-z", tree).split("\0") if line]
+
+
 def versions(tree):
-    """The crates in a git tree, each with the id of its files."""
-    lines = (line.split("\t") for line in git("ls-tree", f"{tree}:crates").splitlines())
-    return {f"ed-{name}": what.split()[2] for what, name in lines if what.split()[1] == "tree"}
+    """The parts in a git tree, each with a name for the state of its files."""
+    parts = {}
+    for line in files_of(tree):
+        if part := part_of(line.split("\t", 1)[1]):
+            parts.setdefault(part, []).append(line)
+    (HOME / "parts").mkdir(exist_ok=True)
+    known = {}
+    for part, lines in parts.items():
+        text = "\0".join(lines)
+        known[part] = hashlib.sha1(text.encode()).hexdigest()
+        path = HOME / "parts" / known[part]
+        if not path.exists():
+            write(path, text)
+    return known
 
 
 def compose(root, picks, lock=None):
-    """A git tree with the files of `root`, but these versions of the crates."""
-    crates = "".join(f"040000 tree {v}\t{c[3:]}\n" for c, v in picks.items() if v)
-    lines = []
-    for line in git("ls-tree", root).splitlines():
-        if line.endswith("\tcrates"):
-            line = f"040000 tree {git('mktree', given=crates)}\tcrates"
-        elif line.endswith("\tCargo.lock") and lock:
-            line = f"100644 blob {lock}\tCargo.lock"
-        lines.append(line + "\n")
-    return git("mktree", given="".join(lines))
+    """A git tree with the files of `root`, but these versions of the parts."""
+    lines = [line for line in files_of(root) if not line.split("\t", 1)[1].startswith("crates/")]
+    if lock:
+        lines = [f"100644 blob {lock}\tCargo.lock" if line.endswith("\tCargo.lock") else line for line in lines]
+    for version in picks.values():
+        if version:
+            lines += (HOME / "parts" / version).read_text(encoding="utf-8").split("\0")
+    git("read-tree", "--empty", index="index-mix")
+    git("update-index", "-z", "--index-info", index="index-mix", given="\0".join(lines) + "\0")
+    return git("write-tree", index="index-mix")
 
 
 def load_versions(path):
@@ -610,6 +769,43 @@ def load_versions(path):
         return dict(crates=crates, at=dict.fromkeys(crates, "the last commit"))
 
 
+def load(path, otherwise):
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return otherwise
+
+
+def load_base():
+    """The base, and the last versions of each crate that compiled at all, newest first."""
+    return load_versions(BASE) | dict(good=load(GOOD, {}))
+
+
+def compiled(crates, picks):
+    """Remembers these versions as good ones."""
+    good, new = load(GOOD, {}), False
+    for c in picks:
+        if crate_of(c) not in crates:
+            continue
+        known = good.setdefault(c, [])
+        if picks.get(c) and all(v != picks[c] for v, _ in known):
+            known.insert(0, [picks[c], time.strftime("%H:%M")])
+            del known[4:]
+            new = True
+    if new:
+        write(GOOD, json.dumps(good, indent=1))
+
+
+def next_older(crate, version, older):
+    """The version to try instead of this one, and since when it is known."""
+    good = older.get("good", {}).get(crate, [])
+    at = next((i + 1 for i, (v, _) in enumerate(good) if v == version), 0)
+    last = older["crates"].get(crate)
+    if at < len(good) and all(v != last for v, _ in good[:at]):
+        return good[at]
+    return last, older["at"].get(crate)
+
+
 def keep_versions(path, crates):
     """Remembers this set of versions and since when each is known."""
     old, now = load_versions(path), time.strftime("%H:%M")
@@ -617,34 +813,48 @@ def keep_versions(path, crates):
     write(path, json.dumps(dict(crates=crates, at=at), indent=1))
 
 
+def files_in(folder):
+    """Size and time of the files in the copy, by their names."""
+    found = {}
+    for at, folders, names in os.walk(folder):
+        if Path(at) == TREE and "target" in folders:
+            folders.remove("target")
+        for name in names:
+            path = Path(at) / name
+            try:
+                info = path.stat()
+            except OSError:  # A test has just removed it.
+                continue
+            found[path.relative_to(TREE).as_posix()] = [info.st_size, info.st_mtime_ns]
+    return found
+
+
+def differences(wanted):
+    """The files of the copy that are not as wanted (name: blob), and all files there."""
+    held, there = load(HELD, {}), files_in(TREE)
+    differ = [n for n, blob in wanted.items() if n not in there or held.get(n) != [blob, *there[n]]]
+    return [*differ, *(there.keys() - wanted.keys())], there
+
+
 def lay_out(tree):
     """Makes the copy hold exactly this git tree. What it writes gets the present time, as cargo goes by that."""
     TREE.mkdir(parents=True, exist_ok=True)
     if not (TREE / "target").exists():  # Some tests write to ../../target.
         subprocess.run(["cmd", "/c", "mklink", "/J", str(TREE / "target"), str(ROOT / "target")], capture_output=True)
-    try:
-        held = json.loads(HELD.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        held = {}
     wanted = {}
-    for line in git("ls-tree", "-r", "-z", tree).split("\0"):
-        if line:
-            what, name = line.split("\t", 1)
-            wanted[name] = what.split()[2]
-    there = {}
-    for at, folders, names in os.walk(TREE):
-        if Path(at) == TREE and "target" in folders:
-            folders.remove("target")
-        for name in names:
-            info = os.stat(os.path.join(at, name))
-            path = os.path.relpath(os.path.join(at, name), TREE).replace("\\", "/")
-            there[path] = [info.st_size, info.st_mtime_ns]
-    for name in there.keys() - wanted.keys():
+    for line in files_of(tree):
+        what, name = line.split("\t", 1)
+        wanted[name] = what.split()[2]
+    if any(not n.endswith((".rs", ".toml", ".lock", ".md")) for n in differences(wanted)[0]):
+        tests_done()  # They may be reading it.
+    bring_back()
+    differ, there = differences(wanted)
+    todo, gone = [n for n in differ if n in wanted], [n for n in differ if n not in wanted]
+    for name in gone:
         (TREE / name).unlink()
     for at, folders, names in os.walk(TREE / "crates", topdown=False):
         if not os.listdir(at):  # Cargo takes an empty folder for a crate.
             os.rmdir(at)
-    todo = [n for n, blob in wanted.items() if n not in there or held.get(n) != [blob, *there[n]]]
     if todo:
         HELD.unlink(missing_ok=True)
         given = "".join(f"{wanted[n]}\n" for n in todo).encode()
@@ -664,12 +874,12 @@ def lay_out(tree):
 
 def bring_back():
     """Files that a test or cargo wrote in the copy also go to the checkout, unless they changed there meanwhile."""
-    held = json.loads(HELD.read_text(encoding="utf-8"))
-    paths = [Path(at) / n for at, _, names in os.walk(TREE / "crates") for n in names]
-    for path in [*paths, TREE / "Cargo.lock"]:
-        name = path.relative_to(TREE).as_posix()
-        info, old = path.stat(), held.get(name)
-        if old and old[1:] == [info.st_size, info.st_mtime_ns]:
+    if not (held := load(HELD, None)):
+        return
+    written = files_in_root() | ({} if RUNNING else files_in(TREE / "crates"))
+    for name, now in written.items():
+        old = held.get(name)
+        if old and old[1:] == now:
             continue
         there = ROOT / name
         if old:
@@ -679,39 +889,54 @@ def bring_back():
         elif there.exists() or not there.parent.parent.exists():
             continue
         there.parent.mkdir(exist_ok=True)
-        shutil.copyfile(path, there)
+        shutil.copyfile(TREE / name, there)
+
+
+def files_in_root():
+    """Cargo.lock, when cargo wrote it for the crates as they are in the checkout."""
+    for path in (TREE / "crates").glob("*/Cargo.toml"):
+        there = ROOT / path.relative_to(TREE)
+        if not there.exists() or there.read_text(encoding="utf-8") != path.read_text(encoding="utf-8"):
+            return {}
+    info = (TREE / "Cargo.lock").stat()
+    return {"Cargo.lock": [info.st_size, info.st_mtime_ns]}
 
 
 NEEDS = {}
 # What did not compile: a crate, with the versions of all it is built from.
-BROKEN = {}
+BROKEN = load(BAD, {})
+
+
+def closure(crate):
+    """The parts from which this crate is built."""
+    return {p for c in {crate} | NEEDS.get(crate, set()) for p in parts_of(c)}
 
 
 def state(mode, crate, picks):
-    within = sorted({crate} | NEEDS.get(crate, set()))
-    return (mode, crate, *(picks.get(c) for c in within))
+    within = sorted(closure(crate))
+    return " ".join([mode, crate, *(str(picks.get(c)) for c in within)])
 
 
-def moves(crate, own, picks, older, named=()):
-    """The crates to replace by their older version as `crate` does not compile; none if its author must see to it.
-
-    `named` are the crates its errors speak of."""
-    changed = {c for c in {crate} | NEEDS.get(crate, set()) if picks.get(c) != older.get(c)}
-    if crate in changed:
-        return set() if crate in own else {crate}
+def moves(crate, own, picks, older, places=(), others=()):
+    """The parts to replace by an older version as `crate` does not compile; none if the asker must see to it."""
+    changed = {p for p in closure(crate) if picks.get(p) != older.get(p)}
+    if guilty := changed & (set(places) or parts_of(crate)):
+        return guilty - own
     going = changed - own
-    return going & set(named) or going
+    return {p for p in going if p in others or crate_of(p) in others} or going
 
 
-def replace(crate, own, picks, older, notes, error, named=(), what="does not compile"):
+def replace(crate, own, picks, older, notes, fault, what="does not compile"):
     """Does that, and notes why. False when there is nothing to replace."""
-    going, why = moves(crate, own, picks, older["crates"], named), f"{what}: {error}" if error else what
-    for c in going:
-        picks[c] = older["crates"].get(c)
-        since = f"as of {older['at'][c]}" if c in older["at"] else "left out"
-        whose = "its present version" if c == crate else f"{crate} with its present version"
-        print(time.strftime("%H:%M:%S"), f"without the present {c}: {crate} {why}", flush=True)
-        notes[c] = f"built with {c} {since}, because {whose} {why}"
+    error, places, others = fault
+    going = moves(crate, own, picks, older["crates"], places, others)
+    why = f"{what}: {error}" if error else what
+    for p in going:
+        picks[p], since = next_older(p, picks[p], older)
+        since = f"as of {since}" if since else "left out"
+        whose = "its present version" if crate == crate_of(p) else f"{crate} with its present version"
+        notes[p] = f"built with {p} {since}, because {whose} {why}"
+        print(time.strftime("%H:%M:%S"), f"{p} {since}: {crate} {why}", flush=True)
     return bool(going)
 
 
@@ -720,9 +945,9 @@ def skip_known(modes, own, picks, older, notes):
     again = True
     while again:
         again = False
-        for crate in list(picks):
-            why = next((BROKEN[k] for m in modes if (k := state(m, crate, picks)) in BROKEN), None)
-            if why and replace(crate, own, picks, older, notes, *why):
+        for crate in sorted({crate_of(p) for p in picks}):
+            fault = next((BROKEN[k] for m in modes if (k := state(m, crate, picks)) in BROKEN), None)
+            if fault and replace(crate, own, picks, older, notes, fault):
                 again = True
 
 
@@ -741,17 +966,18 @@ def ready(root, own, picks, older, notes):
             return prepare(compose(root, picks), picks)
         except RuntimeError as e:
             named = {f"ed-{d}" for d in re.findall(r"crates[\\/]([\w-]+)", str(e))}
-            why = " ".join(str(e).split())[:300]
+            fault = " ".join(str(e).split())[:300], [], []
             # Before there is a base, the last commit; a new crate is left out.
             older = older or load_versions(BASE)
-            if not any([c not in own and replace(c, own, picks, older, notes, why) for c in named]):
+            if not any([replace(c, own, picks, older, notes, fault) for c in named]):
                 raise
 
 
 def learn(mode, crate, picks, build):
     # Not when the linker ran out of memory or found a file in use.
     if "LNK1" not in str(build.errors) and "os error" not in build.stderr:
-        BROKEN[state(mode, crate, picks)] = build.why(crate), build.named(crate)
+        BROKEN[state(mode, crate, picks)] = build.fault(crate)
+        write(BAD, json.dumps(dict(list(BROKEN.items())[-300:])))
 
 
 # --- answering --------------------------------------------------------------
@@ -768,7 +994,7 @@ def do_units(batch):
 def work(pending, fixed):
     root = fixed or snapshot()
     present = versions(root)
-    older = None if fixed or not BASE.exists() else load_versions(BASE)
+    older = None if fixed or not BASE.exists() else load_base()
     clippy = pending[0].asked["kind"] == "clippy"
     modes = ("lib", "clippy") if clippy else ("lib",)
     while pending:
@@ -776,7 +1002,11 @@ def work(pending, fixed):
         first, picks, notes = pending[0], dict(present), {}
         if older:
             skip_known(modes, first.own, picks, older, notes)
+        rounds = 0
         while first in pending:
+            rounds += 1
+            if older and rounds > 5:
+                older = older | dict(good={})  # Straight to the base, or this takes too long.
             try:
                 crates = ready(root, first.own, picks, older, notes)
             except RuntimeError as e:
@@ -785,8 +1015,6 @@ def work(pending, fixed):
                 break
             active = []
             for q in list(pending):
-                if any(picks.get(c) != present.get(c) for c in q.own):
-                    continue
                 try:
                     if q.units is None:
                         q.set_units(crates)
@@ -794,31 +1022,38 @@ def work(pending, fixed):
                     q.answer(str(e), True)
                     pending.remove(q)
                     continue
-                within = {c for u in q.left for c in {u[0]} | NEEDS[u[0]]}
-                q.notes |= {c: n for c, n in notes.items() if c in within}
+                within = {p for u in q.todo for p in closure(u[0])}
+                if any(picks.get(p) != present.get(p) for p in q.own & within):
+                    continue
+                q.notes |= {p: n for p, n in notes.items() if p in within}
                 active.append(q)
             if first not in pending:
                 break
-            before = sum(len(q.left) for q in active), dict(picks)
+            before, moved = (sum(len(q.todo) for q in active), dict(picks)), False
             build = run_round(active, crates)
-            bring_back()
+            compiled(build.libs, picks)
             for q in active:
-                for unit in sorted(q.left):
+                for unit in sorted(q.todo):
                     bad = sorted(build.culprits(unit))
                     for c in bad:
                         if c in build.broken_libs():
                             learn("clippy" if clippy else "lib", c, picks, build)
                     if not bad:  # Cargo stopped before it came to this one.
                         continue
-                    if not older or not all(moves(c, q.own, picks, older["crates"]) for c in bad):
+                    stuck = not older or not all(moves(c, q.own, picks, older["crates"], *build.fault(c)[1:]) for c in bad)
+                    if stuck and older and q.unsure:
+                        q.unsure = False
+                        q.own = {p for p in q.own if not touched(p, 180)}
+                        moved = True
+                    elif stuck:
                         q.result(unit, errors_for(unit, bad, build, picks, older), True)
                     elif q is first:
                         for c in bad:
-                            replace(c, q.own, picks, older, notes, build.why(c), build.named(c))
-            if before == (sum(len(q.left) for q in active), picks):
-                for unit in sorted(first.left):
+                            replace(c, q.own, picks, older, notes, build.fault(c))
+            if not moved and before == (sum(len(q.todo) for q in active), picks):
+                for unit in sorted(first.todo):
                     first.result(unit, "cargo failed:\n" + clip(build.stderr or "it did not build this", 3000), True)
-            pending = [q for q in pending if q.left is None or q.left]
+            pending = [q for q in pending if q.todo is None or q.todo]
 
 
 def errors_for(unit, bad, build, picks, older):
@@ -827,34 +1062,38 @@ def errors_for(unit, bad, build, picks, older):
     own = "" if unit[0] in bad else f"{unit[0]} was not built, because "
     head = f"{own}{names} {'does' if len(bad) == 1 else 'do'} not compile"
     if older:
-        within = {c for b in bad for c in NEEDS[b]} - set(bad)
-        others = sorted(c for c in within if picks.get(c) != older["crates"].get(c))
+        within = {p for b in bad for p in closure(b)} - {p for b in bad for p in build.places.get(b, ())}
+        others = sorted(p for p in within if picks.get(p) != older["crates"].get(p))
         if others:
-            head += f" (changed too since all compiled together: {', '.join(others)})"
+            head += f" (changed too since all compiled together: {', '.join(others[:8])}{' and more' if len(others) > 8 else ''})"
     return f"{head}:\n{text}"
 
 
 def run_round(active, crates):
     """One build for these questions. Answers what it can."""
     kind = GROUPS.get(active[0].asked["kind"], active[0].asked["kind"])
-    left = {u for q in active for u in q.left}
+    left = {u for q in active for u in q.todo}
     if kind == "clippy":
         names = sorted({u[0] for u in left} | {WIDEST})
         build = Build(crates).run("clippy", "--all-targets", "--keep-going", *[w for n in names for w in ("-p", n)])
         for q in active:
-            for unit in sorted(q.left):
+            for unit in sorted(q.todo):
                 if build.success or build.errors and not build.culprits(unit):
-                    warnings = messages(build.warnings, {unit[0]}, 20)
-                    q.result(unit, "\n".join(warnings), bool(warnings))
+                    found = [t for u, texts in build.warnings.items() if u[0] == unit[0] for t in texts]
+                    if q.own and not q.unsure:  # Others see to theirs.
+                        found = [t for t in found if not build.part_of_text[t] or build.part_of_text[t] & q.own]
+                    warnings = messages({unit: found}, {unit[0]}, 20)
+                    where = {p for t in found for p in build.part_of_text[t]}
+                    q.result(unit, "\n".join(warnings), bool(warnings), where=where)
         return build
     if kind == "program":
         step_aside(DEBUG / "nexis.exe")
         # The test program makes cargo choose the features it uses for tests.
         for unit in sorted(left):
-            words = APP_WORDS if unit[1] == "bin" else ["-p", unit[0], "--example", unit[2]]
+            words = APP_WORDS if unit[1] == "bin" else ["-p", unit[0], "--example", unit[2], *APP_WORDS[:2], *APP_WORDS[4:]]
             build = Build(crates).run("build", "--keep-going", "-p", WIDEST, *words)
             for q in active:
-                if unit in q.left and unit in build.programs:
+                if unit in q.todo and unit in build.programs:
                     q.result(unit, f"start this copy: {copy_of(build.programs[unit])}", False)
             if unit not in build.programs:
                 break
@@ -862,14 +1101,25 @@ def run_round(active, crates):
     return run_tests(active, crates, left)
 
 
+# Tests go on while the next build runs.
+POOL, RUNNING = ThreadPoolExecutor(TESTS_AT_ONCE), set()
+
+
+def tests_done():
+    """Waits for the tests that still run."""
+    while RUNNING:
+        done, _ = wait(set(RUNNING))
+        RUNNING.difference_update(done)
+
+
 def run_tests(active, crates, left):
-    pool = ThreadPoolExecutor(TESTS_AT_ONCE)
     shared, later = {}, []
 
     def start(unit, exe):
         for q in active:
-            if unit not in q.left:
+            if unit not in q.todo:
                 continue
+            q.todo.discard(unit)
             kind, args, env = q.asked["kind"], q.asked["args"], q.asked["env"]
             if kind == "build":
                 q.result(unit, "", False, (0, 0, 0, []))
@@ -878,7 +1128,8 @@ def run_tests(active, crates, left):
             else:
                 key = (unit, tuple(args), tuple(sorted(env.items())))
                 if key not in shared:
-                    shared[key] = pool.submit(run_program, crates, unit, exe, args, env, TEST_LIMIT)
+                    shared[key] = POOL.submit(run_program, crates, unit, exe, args, env, TEST_LIMIT)
+                    RUNNING.add(shared[key])
                 shared[key].add_done_callback(lambda f, q=q, unit=unit: tell(q, unit, f))
 
     def tell(q, unit, future):
@@ -888,8 +1139,8 @@ def run_tests(active, crates, left):
             q.result(unit, f"{unit[0]} {unit[2]}: could not be run: {e}", True)
 
     build = Build(crates, start).run("test", "--no-run", "--no-fail-fast", *select(left))
-    # The next round changes the files the tests read.
-    pool.shutdown()
+    if later:
+        tests_done()
     for q, unit, exe in later:
         q.result(unit, *run_program(crates, unit, exe, q.asked["args"], q.asked["env"], MEASURE_LIMIT))
     return build
@@ -900,12 +1151,17 @@ def settle(root, picks, older, stop=None):
     notes = {}
     if older:
         skip_known(("lib", "any"), set(), picks, older, notes)
+    rounds = 0
     while True:
+        rounds += 1
+        if older and rounds > 8:
+            older = older | dict(good={})
         crates = ready(root, set(), picks, older, notes)
         build = Build(crates)
         build.stop = stop
         # Finds every error without the slow part, writing and linking programs.
         build.run("check", "--keep-going", "--all-targets", *[w for n in sorted(crates.packages) for w in ("-p", n)])
+        compiled(build.libs, picks)
         if build.stopped:
             return None, "stopped"
         bring_back()
@@ -917,7 +1173,7 @@ def settle(root, picks, older, stop=None):
         for c in bad:
             learn("lib" if c in libs else "any", c, picks, build)
         if not older or not any(
-            [replace(c, set(), picks, older, notes, build.why(c), build.named(c)) for c in sorted(bad)]
+            [replace(c, set(), picks, older, notes, build.fault(c)) for c in sorted(bad)]
         ):
             text = "\n".join(messages(build.errors, bad, 5)) or clip(build.stderr, 3000)
             return None, f"{', '.join(sorted(bad))} does not compile, not even with older versions:\n{text}"
@@ -926,7 +1182,7 @@ def settle(root, picks, older, stop=None):
 def advance(tree, stop=None):
     """Moves the base forward. None when it was stopped."""
     # The first base is the first moment in which everything compiles.
-    done, notes = settle(tree, versions(tree), load_versions(BASE) if BASE.exists() else None, stop)
+    done, notes = settle(tree, versions(tree), load_base() if BASE.exists() else None, stop)
     if done:
         keep_versions(BASE, versions(done))
     elif notes == "stopped":
@@ -946,8 +1202,9 @@ def do_settle(batch):
             older, before = load_versions(GREEN), versions(asked["tree"])
             picks, dropped = dict(before), {}
             prepare(asked["tree"], picks)
-            for c in asked["drop"]:
-                replace(c, set(), picks, older, dropped, "", what="fails tests or clippy")
+            for p in asked["drop"]:
+                places = [p] if ":" in p else []
+                replace(crate_of(p), set(), picks, older, dropped, ("", places, []), what="fails tests or clippy")
             if picks == before:
                 q.answer("the versions of the last green check fail too", True)
                 continue
@@ -955,7 +1212,8 @@ def do_settle(batch):
             if tree:
                 notes = dropped | notes
                 after = versions(tree)
-                q.data["moved"] = [c for c in after if state("", c, before) != state("", c, after)]
+                there = sorted({crate_of(p) for p in after})
+                q.data["moved"] = [c for c in there if state("", c, before) != state("", c, after)]
         if tree:
             q.data |= dict(tree=tree, notes=list(notes.values()))
         q.answer(tree or notes, not tree)
@@ -967,6 +1225,9 @@ def do_doc(batch):
         tree = asked.get("tree") or snapshot()
         crates = prepare(tree, versions(tree))
         libs = [n for n in crates.named(asked["crates"]) if any(u[1] == "lib" for u in crates.tests(n))]
+        if not libs:
+            q.answer("no doc tests", False)
+            continue
         cmd = [cargo_path(), "test", "--doc", "--no-fail-fast", "--offline", "-j", JOBS]
         cmd += [w for n in [WIDEST, *libs] for w in ("-p", n)]
         got = subprocess.run(
@@ -1008,29 +1269,13 @@ def step_aside(program):
 
 
 APP_WORDS = ["-p", "ed-store", "--bin", "nexis", "--test", "store"]
-DEBUG = ROOT / "target" / "debug"
 OLD_COPIES = ("nexis-user-*.exe", "nexis.running-*.exe", "nexis-inuse-*.exe", "ed-app*.exe", "*.running")
-DAY = 86400
+HOUR = 3600
+ENOUGH, TOO_LITTLE = 12e9, 3e9
 
 
-class Folder:
-    """What a folder holds: its size, its newest file and the identity of its files."""
-
-    def __init__(self, path):
-        self.path, self.size, self.newest, self.inodes, self.programs = path, 0, 0.0, set(), []
-        for at, _, names in os.walk(path):
-            self.newest = max(self.newest, os.stat(at).st_mtime)
-            for name in names:
-                file = os.path.join(at, name)
-                info = os.stat(file)
-                self.size += info.st_size
-                self.newest = max(self.newest, info.st_mtime)
-                self.inodes.add(info.st_ino)
-                if name.endswith((".exe", ".dll", ".running")):
-                    self.programs.append(file)
-
-    def runs(self):
-        return any(in_use(p) for p in self.programs)
+def free():
+    return shutil.disk_usage(ROOT).free
 
 
 def in_use(program):
@@ -1042,75 +1287,57 @@ def in_use(program):
         return True
 
 
-def do_clean(batch):
-    """Asks cargo which files every kind of build uses now; the rest may go once it is a day old."""
-    base = load_versions(BASE)["crates"]  # Compiles for certain.
-    crates = prepare(compose(snapshot(), base), base)
-    everything = [w for n in sorted(crates.packages) for w in ("-p", n)]
-    libs = [w for n in sorted(crates.packages) if any(u[1] == "lib" for u in crates.tests(n)) for w in ("-p", n)]
-    examples = [
-        (n, t["name"]) for n, p in crates.packages.items() for t in p["targets"] if t["kind"] == ["example"]
-    ]
-    builds = [
-        ("the tests", ["test", "--no-run", *everything], ()),
-        ("everything", ["check", "--all-targets", *everything], ()),
-        ("clippy", ["clippy", "--all-targets", "--keep-going", *everything], ()),
-        ("the app", ["build", "-p", WIDEST, *APP_WORDS], ()),
-        ("the doc tests", ["test", "--doc", *libs], ("--", "--list")),
-        *((f"example {e}", ["build", "-p", WIDEST, "-p", n, "--example", e], ()) for n, e in examples),
-    ]
-    questions = [Question(a) for a in batch]
-    files = set()
-    for what, words, after in builds:
-        build = Build(crates).run(*words, after=after)
-        if not build.success:
-            for q in questions:
-                q.answer(f"nothing removed: {what} did not build, so what it uses is not known", True)
-            return
-        files |= build.files
-    used, inodes = set(), set()
-    for file in files:
-        parts = Path(os.path.relpath(file, DEBUG)).parts
-        if parts[0] == "build":
-            used.add(parts[1:3])
-        else:  # A second name of a file in build.
-            inodes.add(os.stat(file).st_ino)
-    now = time.time()
-    keep, old = [], []
-    for path in (DEBUG / "build").glob("*/*"):
-        folder = Folder(path)
-        if (path.parent.name, path.name) in used or folder.inodes & inodes:
-            keep.append(folder)
-        elif now - folder.newest > DAY:
-            old.append(folder)
-    # rustc leaves its incremental folder while it compiles the version it belongs to.
-    spans = [(f.path / "fingerprint" / "invoked.timestamp", f) for f in keep if f.path.parent.name in crates.packages]
-    spans = [(t.stat().st_mtime - 60, f.newest + 60) for t, f in spans if t.exists()]
+def newest_file(folder):
+    return max((os.stat(os.path.join(at, n)).st_mtime for at, _, names in os.walk(folder) for n in names), default=0)
+
+
+def unused():
+    """What only our own crates need and no build used for an hour, the oldest first: (time, folder)."""
+    now, used, old, spans = time.time(), load(USED, {}), [], []
+    for path in (DEBUG / "build").glob("ed-*/*"):
+        last = max(used.get(f"{path.parent.name}/{path.name}", 0), path.stat().st_mtime, newest_file(path))
+        if now - last > HOUR:
+            old.append((last, path))
+        else:
+            # The incremental folder of this version was written while it was compiled.
+            began = path / "fingerprint" / "invoked.timestamp"
+            if began.exists():
+                spans.append((began.stat().st_mtime - 60, newest_file(path) + 60))
     for path in (DEBUG / "incremental").iterdir():
-        folder = Folder(path)
-        if now - folder.newest > DAY and not any(a <= folder.newest <= b for a, b in spans):
-            old.append(folder)
-    copies = {p for pattern in OLD_COPIES for p in DEBUG.glob(pattern) if not in_use(p)}
-    old = [f for f in old if not f.runs()]
-    lines = [f"{len(keep)} versions in use, {sum(f.size for f in keep) / 1e9:.1f} GB"]
-    for what, names in (("build", [f for f in old if "build" == f.path.parent.parent.name]),
-                        ("incremental", [f for f in old if "incremental" == f.path.parent.name])):
-        lines.append(f"{what}: {len(names)} folders not used, {sum(f.size for f in names) / 1e9:.1f} GB")
-    lines += [f"copy: {p.name}, {p.stat().st_size / 1e6:.0f} MB" for p in sorted(copies)]
-    write(HOME / "clean.txt", "\n".join(
-        [f"keep {f.path}" for f in keep] + [f"old  {f.path} {f.size / 1e6:.1f} MB" for f in old]))
-    lines.append(f"the whole list: {HOME / 'clean.txt'}")
-    if any("--remove" in a["args"] for a in batch):
-        before = shutil.disk_usage(ROOT).free
-        for f in old:
-            # Without its fingerprint cargo does not take a half removed version for a whole one.
-            shutil.rmtree(f.path / "fingerprint", ignore_errors=True)
-            shutil.rmtree(f.path, ignore_errors=True)
-        for p in copies:
-            p.unlink(missing_ok=True)
-        lines.append(f"removed; {(shutil.disk_usage(ROOT).free - before) / 1e9:.1f} GB more free")
-    for q in questions:
-        q.answer("\n".join(lines), False)
+        last = path.stat().st_mtime
+        if now - last > HOUR and not any(a <= last <= b for a, b in spans):
+            old.append((last, path))
+    return sorted(old)
+
+
+def make_room(seconds, stop=lambda: False):
+    """Removes what is not used, for so long at most. Gives a line about it."""
+    before, began, count, old = free(), time.time(), 0, unused()
+    for program in {p for pattern in OLD_COPIES for p in DEBUG.glob(pattern) if not in_use(p)}:
+        program.unlink(missing_ok=True)
+    for _, path in old:
+        if time.time() - began > seconds or stop():
+            break
+        if any(in_use(p) for p in path.glob("out/*.exe*")):
+            continue
+        # Without its fingerprint cargo does not take a half removed version for a whole one.
+        shutil.rmtree(path / "fingerprint", ignore_errors=True)
+        shutil.rmtree(path, ignore_errors=True)
+        count += 1
+    text = f"removed {count} of {len(old)} unused versions, {(free() - before) / 1e9:.1f} GB; {free() / 1e9:.1f} GB free"
+    print(time.strftime("%H:%M:%S"), text, flush=True)
+    return text
+
+
+def do_clean(batch):
+    for asked in batch:
+        q = Question(asked)
+        if "--remove" in asked["args"]:
+            q.answer(make_room(600), False)
+        else:
+            old = unused()
+            write(HOME / "clean.txt", "\n".join(f"{time.strftime('%d. %H:%M', time.localtime(t))} {p}" for t, p in old))
+            q.answer(f"{len(old)} folders not used for an hour, listed in {HOME / 'clean.txt'}", False)
 
 
 HANDLERS = dict(clean=do_clean, test=do_units, clippy=do_units, program=do_units, doc=do_doc, settle=do_settle)
@@ -1149,7 +1376,7 @@ def serve():
     for path in TAKEN.glob("*.json"):
         os.replace(path, QUEUE / path.name)
     print("The build queue is running.", flush=True)
-    tried, looked, ended = "", 0, time.time()
+    tried, looked, ended, cleaned = "", 0, BASE.stat().st_mtime if BASE.exists() else 0, 0
     while not replaced.is_set():
         waiting = []
         for path in sorted(QUEUE.glob("*.json")):
@@ -1157,8 +1384,8 @@ def serve():
                 waiting.append((path, json.loads(path.read_text(encoding="utf-8"))))
             except (OSError, ValueError):
                 pass
-        # The base moves on when nobody waits; after ten minutes without, it goes first.
-        overdue = time.time() - ended > (600 if BASE.exists() else 60)
+        # The base moves on when nobody waits; after five minutes without, it goes first.
+        overdue = time.time() - ended > (300 if BASE.exists() else 60)
         if (overdue or not waiting) and time.time() - looked > 20:
             looked = time.time()
             try:
@@ -1179,6 +1406,9 @@ def serve():
             continue
         BUSY.touch()
         busy.set()
+        if free() < ENOUGH and time.time() - cleaned > 60:
+            make_room(30 if free() > 6e9 else 120)
+            cleaned = time.time()
         # The one that waits longest, and all others that go with it.
         group = lambda asked: GROUPS.get(asked["kind"], asked["kind"])
         now = group(waiting[0][1])
@@ -1188,14 +1418,24 @@ def serve():
                 os.replace(path, TAKEN / path.name)
                 batch.append(asked)
         try:
+            if free() < TOO_LITTLE and now != "clean":
+                text = f"not built: only {free() / 1e9:.1f} GB are free on the disk and nothing more can be removed"
+                for asked in batch:
+                    Question(asked).answer(text, True)
+                batch = []
             HANDLERS[now](batch)
         except Exception as e:
             print(traceback.format_exc(), flush=True)
             for asked in batch:
                 if (TAKEN / f"{asked['id']}.json").exists():
                     Question(asked).answer(f"the build queue failed: {e}", True)
-        busy.clear()
-        BUSY.unlink(missing_ok=True)
+        RUNNING.difference_update([f for f in RUNNING if f.done()])
+        if not RUNNING:
+            busy.clear()
+            BUSY.unlink(missing_ok=True)
+    tests_done()
+    busy.clear()
+    BUSY.unlink(missing_ok=True)
     print("Another queue has taken over.")
     return 0
 

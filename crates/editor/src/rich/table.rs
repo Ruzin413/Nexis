@@ -49,6 +49,8 @@ pub(crate) struct RowGeom {
     pub reach: usize,
     /// Broken across pages.
     pub split: bool,
+    /// Then its piece on every page, top and bottom from the row's top.
+    pub pieces: Vec<(f32, f32)>,
 }
 
 #[derive(Clone, Debug)]
@@ -118,6 +120,7 @@ fn lowered(pages: Pages, by: f32) -> Pages {
         top: pages.top + by,
         first_margins: pages.first_margins.map(lower),
         even_margins: pages.even_margins.map(lower),
+        lowered: pages.lowered + by,
         ..pages
     }
 }
@@ -263,6 +266,7 @@ impl<S: Shaper> Core<S> {
                 cells,
                 reach,
                 split: false,
+                pieces: Vec::new(),
             });
         }
         // What a merged cell needs beyond its rows goes to its last row.
@@ -434,8 +438,8 @@ impl<S: Shaper> Core<S> {
         let moved = row.split || row.height != height;
         row.height = height;
         row.split = false;
-        for c in 0..g.rows[r].cells.len() {
-            align_cell(&mut g.rows, r, c, look.cells[r][c].v_align);
+        for (c, cell) in look.cells[r].iter().enumerate() {
+            align_cell(&mut g.rows, r, c, cell.v_align);
         }
         Some(moved)
     }
@@ -497,14 +501,10 @@ impl<S: Shaper> Core<S> {
                 && (too_tall || crosses && !g.look.rows[r].whole);
             let top = if may_split && self.starts_fit(&g, r, cur, pages) {
                 // The rest of the row goes on to the next page.
-                let tall = self.split_row(&mut g, r, cur, pages);
-                g.rows[r].height = tall;
-                g.rows[r].split = true;
+                self.split_row(&mut g, r, cur, pages);
                 cur
             } else if may_split && too_tall {
-                let tall = self.split_row(&mut g, r, fitted, pages);
-                g.rows[r].height = tall;
-                g.rows[r].split = true;
+                self.split_row(&mut g, r, fitted, pages);
                 fitted
             } else {
                 held.foot = with.foot;
@@ -537,7 +537,7 @@ impl<S: Shaper> Core<S> {
     }
 
     /// Lays the lines of row `r`, which starts at `top`, over the pages.
-    fn split_row(&mut self, g: &mut TableGeom, r: usize, top: f64, pages: &Pages) -> f32 {
+    fn split_row(&mut self, g: &mut TableGeom, r: usize, top: f64, pages: &Pages) {
         let mut end = top;
         for (cell, look) in g.rows[r].cells.iter_mut().zip(&g.look.cells[r]) {
             let mut y = top + look.pad[0] as f64;
@@ -550,7 +550,14 @@ impl<S: Shaper> Core<S> {
             }
             end = end.max(y + look.pad[2] as f64);
         }
-        (end - top) as f32
+        let row = &mut g.rows[r];
+        row.height = (end - top) as f32;
+        row.split = true;
+        row.pieces = (pages.page_of(top)..=pages.page_of(end))
+            .map(|p| (top.max(pages.text_top(p)), end.min(pages.text_bottom(p))))
+            .filter(|(a, b)| b > a)
+            .map(|(a, b)| ((a - top) as f32, (b - top) as f32))
+            .collect();
     }
 
     /// The paragraph of table item `i` at a point from the item's top and
@@ -667,9 +674,7 @@ impl<S: Shaper> Core<S> {
         // Whole cells are marked instead of their text.
         let sel = sel.filter(|_| chosen.is_none());
         let sel = sel.map(|(a, b)| ((a, b), (self.key(a), self.key(b))));
-        let mut held = sheet.pages;
-        held.foot = self.items[i].foot;
-        let at = (sheet.left, held);
+        let at = sheet.left;
         for r in first..g.rows.len() {
             let row = &g.rows[r];
             if item_top + row.top as f64 > view_top + vh {
@@ -686,6 +691,17 @@ impl<S: Shaper> Core<S> {
             let from = pages.page_of(view_top).max(start + 1);
             let last = pages.page_of((view_top + vh).min(end - 1.0));
             for p in from..=last {
+                // Long footnotes may leave no room for rows on a page.
+                let row = &g.rows[g.row_at((pages.page_bottom(p) - item_top) as f32)];
+                let top = pages.page_top(p) - item_top - f64::from(row.top);
+                let ends = row
+                    .pieces
+                    .iter()
+                    .map(|p| p.1)
+                    .rfind(|y| f64::from(*y) > top);
+                if f64::from(row.height) <= top || row.split && ends.is_none() {
+                    continue;
+                }
                 let mut y = pages.text_top(p);
                 for r in 0..g.look.headers {
                     self.paint_row(&g, r, y, at, view_top, None, None, false, out);
@@ -703,8 +719,8 @@ impl<S: Shaper> Core<S> {
         r: usize,
         // Absolute top of the row.
         row_top: f64,
-        // Left edge of the column, and its pages.
-        (left, pages): (f32, Pages),
+        // Left edge of the column.
+        left: f32,
         view_top: f64,
         chosen: Option<&CellRect>,
         sel: Option<((Pos, Pos), (Key, Key))>,
@@ -712,13 +728,21 @@ impl<S: Shaper> Core<S> {
         out: &mut Layers,
     ) {
         let row = &g.rows[r];
-        let pieces = pieces(row, row_top, lowered(pages, g.header));
+        let whole = [(0.0, row.height)];
+        let pieces = if row.split { &row.pieces[..] } else { &whole };
         for (cell, look) in row.cells.iter().zip(&g.look.cells[r]) {
             let x = left + g.left + cell.x;
             let selected = chosen.is_some_and(|s| s.covers(r, &cell.columns));
-            for (y0, y1) in &pieces {
-                let rect = Rect::new(x, (y0 - view_top) as f32, cell.w, (y1 - y0) as f32);
-                if let Some(fill) = look.fill {
+            // All of a merged cell has the colour of its first row.
+            let own = &g.rows[cell.owner].cells;
+            let own = own
+                .iter()
+                .position(|c| c.columns.start == cell.columns.start);
+            let fill = own.map_or(look.fill, |k| g.look.cells[cell.owner][k].fill);
+            for (y0, y1) in pieces {
+                let y = (row_top - view_top) as f32 + y0;
+                let rect = Rect::new(x, y, cell.w, y1 - y0);
+                if let Some(fill) = fill {
                     out.back.push(Paint::Rect {
                         rect,
                         color: Color((fill << 8) | 0xFF),
@@ -752,19 +776,6 @@ impl<S: Shaper> Core<S> {
             }
         }
     }
-}
-
-/// The pieces, top and bottom, a row that starts at `top` is in: one, or one
-/// on every page it goes over.
-fn pieces(row: &RowGeom, top: f64, pages: Pages) -> Vec<(f64, f64)> {
-    let bottom = top + row.height as f64;
-    if !row.split {
-        return vec![(top, bottom)];
-    }
-    (pages.page_of(top)..=pages.page_of(bottom))
-        .map(|p| (top.max(pages.text_top(p)), bottom.min(pages.text_bottom(p))))
-        .filter(|(a, b)| b > a)
-        .collect()
 }
 
 fn paint_edges(rect: Rect, edges: &[Option<Edge>; 4], out: &mut Vec<Paint>) {

@@ -441,12 +441,13 @@ mod tests {
             fixed(json!({"Block": "5", "text": "a", "after": 2})),
             json!({"changes": [{"block": 5, "text": "a"}], "after": 2})
         );
-        for unclear in [
-            json!({"block": 5}),
-            json!({"block": 5, "text": "a", "x": 1}),
-        ] {
-            assert_eq!(fixed(unclear.clone()), unclear);
-        }
+        // The error then names the field that is missing.
+        assert_eq!(
+            fixed(json!({"block": 5})),
+            json!({"changes": [{"block": 5}]})
+        );
+        let unclear = json!({"block": 5, "text": "a", "x": 1});
+        assert_eq!(fixed(unclear.clone()), unclear);
     }
 
     #[test]

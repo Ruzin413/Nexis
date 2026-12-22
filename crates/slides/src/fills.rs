@@ -298,7 +298,7 @@ fn picture(
         }
     }
     if items.is_empty() {
-        items.push(whole(cropped(frame, p.crop)));
+        items.push(whole(geom::cropped(frame, p.crop)));
     }
     let alpha = p.alpha as f32 / 100_000.0;
     if boxed && alpha >= 1.0 {
@@ -311,15 +311,6 @@ fn picture(
         blend: Default::default(),
         items,
     }));
-}
-
-/// Where the whole picture goes so that what `crop` leaves fills `frame`.
-pub(crate) fn cropped(frame: Rect, crop: ed_model::slides::Crop) -> Rect {
-    let part = |v: i32| v as f32 / 100_000.0;
-    let (l, t) = (part(crop.left), part(crop.top));
-    let w = frame.w / (1.0 - l - part(crop.right)).max(0.001);
-    let h = frame.h / (1.0 - t - part(crop.bottom)).max(0.001);
-    Rect::new(frame.x - l * w, frame.y - t * h, w, h)
 }
 
 /// Where a shadow falls from its shape, slide pixels.

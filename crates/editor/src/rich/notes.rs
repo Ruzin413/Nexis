@@ -344,9 +344,16 @@ impl<S: Shaper> Core<S> {
         if !self.has_notes(NoteKind::Footnote) {
             return Vec::new();
         }
-        self.in_body(|c| c.note_boxes(page))
+        let pages = self.page_sheet(page).pages;
+        let from = pages.page_top(page);
+        let to = from + pages.height;
+        let mut out = self.in_body(|c| c.note_boxes(page));
+        out.retain(|n| n.top < to && n.top + n.height > from);
+        out
     }
 
+    /// The footnotes on `page` and all that `page` refers to, which may
+    /// begin on later pages, below longer ones.
     fn note_boxes(&mut self, page: usize) -> Vec<NoteBox> {
         let mut chain = vec![self.page_foot(page)];
         // Back to where the notes start that go on here.
@@ -416,9 +423,6 @@ impl<S: Shaper> Core<S> {
             }
             k += 1;
         }
-        let from = sheet.pages.page_top(page);
-        let to = from + sheet.pages.height;
-        out.retain(|n| n.top < to && n.top + n.height > from);
         out
     }
 
@@ -491,7 +495,7 @@ impl<S: Shaper> Core<S> {
         let page = self.page_of(y);
         // In a table the notes are where the row ends.
         [page, page + 1].into_iter().find_map(|p| {
-            let feet = self.page_feet(p);
+            let feet = self.in_body(|c| c.note_boxes(p));
             let found = feet.into_iter().find(|n| n.id == id)?;
             Some((self.page_of(found.top), found.top, found.part))
         })

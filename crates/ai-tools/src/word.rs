@@ -9,7 +9,8 @@ use std::collections::{HashMap, HashSet};
 use ed_ai_client::{ToolCall, ToolDefinition, ToolExecutor};
 use ed_model::doc::{
     Align, Block, BlockId, CharFormat, CharProp, Color, Container, Doc, FontRef, Fragment,
-    Highlight, Inline, ParaFormat, ParaProp, Paragraph, Pos, StyleKind, Underline,
+    Highlight, Inline, PAGE_BREAK, ParaFormat, ParaProp, Paragraph, Pos, RichText, StyleKind,
+    Underline,
 };
 use ed_model::doc_ops::DocOp;
 use ed_model::history::Document;
@@ -26,6 +27,10 @@ use crate::rewrite::{
     replace_found, rewrite, short,
 };
 use crate::tools::{NoArgs, Proposal, object};
+
+mod layout;
+
+use layout::{ListArg, Lists, line_spacing, list_like, list_props, twips};
 
 /// Most characters of text in one `read_blocks` answer.
 pub const MAX_READ_CHARS: usize = 20_000;
@@ -53,7 +58,7 @@ const PREVIEW_CHARS: usize = 80;
 const NOT_ACCEPTED: &str = "Proposed only: the user has not accepted it yet, and the document is unchanged until they do. Later tools in this request see it, marked as proposed.";
 
 /// The tools, in the order they are offered.
-pub const WORD_TOOL_NAMES: [&str; 8] = [
+pub const WORD_TOOL_NAMES: [&str; 14] = [
     "get_outline",
     "read_blocks",
     "find",
@@ -62,6 +67,12 @@ pub const WORD_TOOL_NAMES: [&str; 8] = [
     "delete_blocks",
     "set_paragraph_style",
     "format_text",
+    "replace_everywhere",
+    "insert_table",
+    "change_table",
+    "set_header_footer",
+    "add_notes",
+    "change_styles",
 ];
 
 /// What the user has selected, in reading order; equal ends are a caret.
@@ -118,6 +129,12 @@ impl<'a> WordTools<'a> {
             "delete_blocks" => self.delete_blocks(call.args()?),
             "set_paragraph_style" => self.set_styles(call.args()?),
             "format_text" => self.format_texts(call.args()?),
+            "replace_everywhere" => self.replace_everywhere(call.args()?),
+            "insert_table" => self.insert_table(call.args()?),
+            "change_table" => self.change_table(call.args()?),
+            "set_header_footer" => self.set_header(call.args()?),
+            "add_notes" => self.add_notes(call.args()?),
+            "change_styles" => self.change_styles(call.args()?),
             _ => Err(call.unknown(&WORD_TOOL_NAMES)),
         }
     }
@@ -160,7 +177,11 @@ impl<'a> WordTools<'a> {
         let mut left = MAX_READ_CHARS;
         let block = |id: &BlockId| self.block_json(*id, &labels, &mut left, 0);
         let blocks: Vec<Value> = doc.body().iter().map(block).collect();
-        Some(json!({"blocks": blocks, "paragraph_styles": self.style_names()}))
+        let mut out = Map::new();
+        out.insert("blocks".into(), json!(blocks));
+        out.insert("paragraph_styles".into(), json!(self.style_names()));
+        self.surroundings(&mut out);
+        Some(Value::Object(out))
     }
 
     /// The blocks around the selection, and whether they hold all of it.
@@ -218,6 +239,7 @@ impl<'a> WordTools<'a> {
         }
         out.insert("first_blocks".into(), json!(first));
         out.insert("paragraph_styles".into(), json!(self.style_names()));
+        self.surroundings(&mut out);
         if !self.proposals.is_empty() {
             let labels: Vec<&str> = self.proposals.iter().map(|p| p.label.as_str()).collect();
             out.insert("proposed_in_this_request".into(), json!(labels));
@@ -630,10 +652,20 @@ impl<'a> WordTools<'a> {
         let mut new = p.clone();
         let mut ops = Vec::new();
         for (i, change) in &changes {
-            match edits_for(&new, change) {
-                Ok(edits) => {
+            let changed = edits_for(&new, change).and_then(|edits| {
+                let text = apply_edits(&new.text, &edits);
+                Ok((edits, taken_over(&new.text, text, &change.formatting)?))
+            });
+            match changed {
+                Ok((edits, text)) => {
                     ops.extend(text_ops(id, &new, &edits));
-                    new.text = apply_edits(&new.text, &edits);
+                    if !change.formatting.is_empty() {
+                        ops.push(DocOp::SetSpans {
+                            at: Pos::new(id, 0),
+                            spans: text.spans.clone(),
+                        });
+                    }
+                    new.text = text;
                 }
                 Err(why) => failed.push((*i, why)),
             }
@@ -680,34 +712,52 @@ impl<'a> WordTools<'a> {
             })
     }
 
-    fn insert_paragraphs(&mut self, args: InsertArgs) -> Result<Value, String> {
-        let mut new: Vec<(String, Option<String>)> = Vec::new();
-        for item in args.paragraphs {
-            let (text, style) = match item {
-                NewParagraph::Text(text) => (text, None),
-                NewParagraph::Styled(StyledText { text, style }) => (text, style),
-            };
-            let style = match style {
-                Some(name) => Some(self.style_id(&name)?.0),
-                None => None,
-            };
-            let text = checked_text(&text)?;
-            if text.contains(ed_model::doc::OBJECT) {
-                return Err("New text cannot hold the object character U+FFFC.".into());
-            }
-            let lines: Vec<&str> = text.split('\n').collect();
-            for line in &lines {
-                if lines.len() == 1 || !line.trim().is_empty() {
-                    new.push(((*line).to_owned(), style.clone()));
-                }
-            }
+    /// [`Self::style_id`], or a style that Word has built in and this
+    /// document does not have yet, with the operation that adds it.
+    fn style_or_builtin(
+        &self,
+        name: &str,
+        ops: &mut Vec<DocOp>,
+    ) -> Result<(String, String), String> {
+        let error = match self.style_id(name) {
+            Ok(found) => return Ok(found),
+            Err(e) => e,
+        };
+        // "Heading1" is heading 1.
+        let mut spaced = name.trim().to_lowercase();
+        if let Some(i) = spaced.find(|c: char| c.is_ascii_digit())
+            && !spaced[..i].ends_with(' ')
+        {
+            spaced.insert(i, ' ');
         }
-        if new.is_empty() {
-            return Err("paragraphs is empty. Give the text of at least one.".into());
+        let style = self.scratch.builtin_style(&spaced);
+        let style = style.filter(|s| s.kind == StyleKind::Paragraph);
+        let style = style.ok_or(error)?;
+        let names = (style.id.clone(), style.name.clone());
+        let known = |op: &DocOp| matches!(op, DocOp::SetStyle { id, .. } if *id == names.0);
+        if self.scratch.styles.contains_key(&names.0) {
+            return Err(format!(
+                "The style id {} is used by another style.",
+                names.0
+            ));
         }
-        check_count(new.len(), MAX_NEW_PARAGRAPHS)?;
+        if !ops.iter().any(known) {
+            ops.push(DocOp::SetStyle {
+                id: names.0.clone(),
+                style: Some(style),
+            });
+        }
+        Ok(names)
+    }
 
-        let (parent, after, neighbour) = match (args.after, args.before) {
+    /// Where something new goes: its container, the block before it, and
+    /// the block it was placed by.
+    fn place(
+        &self,
+        after: Option<u64>,
+        before: Option<u64>,
+    ) -> Result<(Container, Option<BlockId>, Option<BlockId>), String> {
+        Ok(match (after, before) {
             (Some(_), Some(_)) => return Err("Give either after or before, not both.".into()),
             (Some(id), None) => {
                 let (parent, ..) = self.siblings(BlockId(id))?;
@@ -722,57 +772,123 @@ impl<'a> WordTools<'a> {
                 let last = self.scratch.body().last().copied();
                 (Container::Body, last, last)
             }
+        })
+    }
+
+    /// A new document is one empty paragraph, whose place new text takes.
+    fn blank_document(&self, parent: Container) -> Option<DocOp> {
+        let [only] = self.scratch.body() else {
+            return None;
         };
+        let empty = self.scratch.paragraph(*only)?.text.is_empty();
+        (empty && parent == Container::Body).then_some(DocOp::DeleteBlocks {
+            first: *only,
+            count: 1,
+        })
+    }
+
+    fn insert_paragraphs(&mut self, args: InsertArgs) -> Result<Value, String> {
+        let (parent, after, neighbour) = self.place(args.after, args.before)?;
         let (para, chars) = self.look_beside(neighbour);
+        let mut ops = Vec::new();
+        let mut lists = Lists::new(&self.scratch);
+        // The list the paragraphs before are in.
+        let mut list: Option<(ListArg, u32)> = None;
+        let mut new: Vec<Paragraph> = Vec::new();
+        for item in args.paragraphs {
+            let item = match item {
+                NewParagraph::Text(text) => StyledText {
+                    text,
+                    ..StyledText::default()
+                },
+                NewParagraph::Styled(item) => item,
+            };
+            let style = match &item.style {
+                Some(name) => Some(self.style_or_builtin(name, &mut ops)?.0),
+                None => None,
+            };
+            let kind = item.list.filter(|l| *l != ListArg::None);
+            let num = match (kind, list) {
+                (None, _) => None,
+                (Some(kind), Some((last, num))) if kind == last => Some(num),
+                (Some(kind), _) => {
+                    let beside = after.filter(|_| new.is_empty());
+                    let beside = beside.and_then(|id| list_like(&self.scratch, id, kind));
+                    beside.or_else(|| Some(lists.add(kind.preset()?)))
+                }
+            };
+            list = kind.zip(num);
+            let mut format = match (style, num) {
+                (Some(style), _) => ParaFormat {
+                    style: Some(style),
+                    ..ParaFormat::default()
+                },
+                // Beside a list, plain text is not in it.
+                (None, _) => ParaFormat {
+                    list: None,
+                    list_level: None,
+                    ..para.clone()
+                },
+            };
+            if let Some(num) = num {
+                let props = list_props(&self.scratch, &format, Some(num), item.level.min(8));
+                props.iter().for_each(|p| format.apply(p));
+            } else if item.style.is_none() && item.list.is_none() {
+                format.list = para.list;
+                format.list_level = para.list_level;
+            }
+            if let Some(align) = item.align {
+                format.align = Some(align.model());
+            }
+            let text = checked_text(&item.text)?;
+            if text.contains(ed_model::doc::OBJECT) {
+                return Err("New text cannot hold the object character U+FFFC.".into());
+            }
+            let several = text.contains('\n');
+            let mut page_break = item.page_break_before;
+            for line in text.split('\n') {
+                if several && line.trim().is_empty() {
+                    continue;
+                }
+                let line = match std::mem::take(&mut page_break) {
+                    true => format!("{PAGE_BREAK}{line}"),
+                    false => line.to_owned(),
+                };
+                let mut p = Paragraph::new(&line, format.clone());
+                if item.style.is_none() {
+                    for s in &mut p.text.spans {
+                        s.format = chars.clone();
+                    }
+                }
+                new.push(p);
+            }
+        }
+        if new.is_empty() {
+            return Err("paragraphs is empty. Give the text of at least one.".into());
+        }
+        check_count(new.len(), MAX_NEW_PARAGRAPHS)?;
+        ops.extend(lists.ops);
+
         // Ids of this proposal's own, clear of any the user makes meanwhile.
         let first = fresh_ids(self.scratch.new_block_id().0);
-        let mut fragment = Fragment {
-            top: Vec::new(),
-            blocks: Vec::new(),
-        };
-        for (i, (text, style)) in new.iter().enumerate() {
-            let id = BlockId(first + i as u64);
-            let mut p = match style {
-                Some(style) => Paragraph::new(
-                    text,
-                    ParaFormat {
-                        style: Some(style.clone()),
-                        ..ParaFormat::default()
-                    },
-                ),
-                None => Paragraph::new(text, para.clone()),
-            };
-            if style.is_none() {
-                for s in &mut p.text.spans {
-                    s.format = chars.clone();
-                }
-            }
-            fragment.top.push(id);
-            fragment.blocks.push((id, Block::Paragraph(p)));
-        }
-        let ids = fragment.top.clone();
-        let mut ops = vec![DocOp::InsertBlocks {
+        let count = new.len();
+        let blocks = (first..)
+            .map(BlockId)
+            .zip(new.into_iter().map(Block::Paragraph));
+        let blocks: Vec<(BlockId, Block)> = blocks.collect();
+        let ids: Vec<BlockId> = blocks.iter().map(|(id, _)| *id).collect();
+        ops.push(DocOp::InsertBlocks {
             parent,
             after,
-            blocks: fragment,
-        }];
-        // A new document is one empty paragraph: the text takes its place.
-        if let [only] = self.scratch.body()
-            && parent == Container::Body
-            && self
-                .scratch
-                .paragraph(*only)
-                .is_some_and(|p| p.text.is_empty())
-        {
-            ops.push(DocOp::DeleteBlocks {
-                first: *only,
-                count: 1,
-            });
-        }
-        let what = if new.len() == 1 {
-            "a paragraph".to_owned()
-        } else {
-            format!("{} paragraphs", new.len())
+            blocks: Fragment {
+                top: ids.clone(),
+                blocks,
+            },
+        });
+        ops.extend(self.blank_document(parent));
+        let what = match count {
+            1 => "a paragraph".to_owned(),
+            n => format!("{n} paragraphs"),
         };
         let place = neighbour
             .and_then(|id| self.scratch.paragraph(id))
@@ -893,39 +1009,76 @@ impl<'a> WordTools<'a> {
     fn set_style(&mut self, args: StyleArgs) -> Result<Value, String> {
         let mut props = Vec::new();
         let mut what = Vec::new();
+        let mut ops = Vec::new();
         if let Some(name) = &args.style {
-            let (id, name) = self.style_id(name)?;
+            let (id, name) = self.style_or_builtin(name, &mut ops)?;
             props.push(ParaProp::Style(Some(id)));
             what.push(name);
         }
         if let Some(align) = args.align {
-            props.push(ParaProp::Align(Some(match align {
-                AlignArg::Left => Align::Left,
-                AlignArg::Center => Align::Center,
-                AlignArg::Right => Align::Right,
-                AlignArg::Justify => Align::Justify,
-            })));
+            props.push(ParaProp::Align(Some(align.model())));
             what.push(format!("{align:?}").to_lowercase());
         }
-        if props.is_empty() {
-            return Err("Give a style, an align, or both.".into());
+        if let Some(points) = args.space_before {
+            props.push(ParaProp::SpaceBefore(Some(twips("space_before", points)?)));
+            what.push(format!("{points} pt before"));
+        }
+        if let Some(points) = args.space_after {
+            props.push(ParaProp::SpaceAfter(Some(twips("space_after", points)?)));
+            what.push(format!("{points} pt after"));
+        }
+        if let Some(lines) = args.line_spacing {
+            props.push(ParaProp::LineSpacing(Some(line_spacing(lines)?)));
+            what.push(format!("{lines} lines apart"));
+        }
+        if let Some(points) = args.indent {
+            props.push(ParaProp::IndentLeft(Some(twips("indent", points)?)));
+            what.push(format!("indented by {points} pt"));
+        }
+        if let Some(list) = args.list {
+            what.push(match list {
+                ListArg::Bullet => "a bulleted list".into(),
+                ListArg::Number | ListArg::NepaliNumber => "a numbered list".into(),
+                ListArg::None => "no list".into(),
+            });
+        }
+        if args.page_break_before {
+            what.push("start on a new page".into());
+        }
+        if what.is_empty() {
+            return Err("Give a style, an align, a list or another property to change.".into());
         }
         let ids = self.paragraph_ids(&args.blocks)?;
-        let ops: Vec<DocOp> = ids
-            .iter()
-            .filter(|id| {
-                self.scratch.paragraph(**id).is_some_and(|p| {
-                    let mut new = p.format.clone();
-                    props.iter().for_each(|prop| new.apply(prop));
-                    new != p.format
-                })
-            })
-            .map(|id| DocOp::FormatParagraph {
-                block: *id,
-                props: props.clone(),
-            })
-            .collect();
-        if ops.is_empty() {
+        let mut lists = Lists::new(&self.scratch);
+        let preset = args.list.and_then(ListArg::preset);
+        let num = preset.map(|preset| lists.add(preset));
+        ops.extend(lists.ops);
+        let made = ops.len();
+        for (i, id) in ids.iter().enumerate() {
+            let Some(p) = self.scratch.paragraph(*id) else {
+                continue;
+            };
+            let mut props = props.clone();
+            if args.list.is_some() {
+                let level = args.level.unwrap_or_else(|| {
+                    let now = self.scratch.list_of(*id);
+                    now.map_or(0, |(_, level)| level)
+                });
+                let list = list_props(&self.scratch, &p.format, num, level.min(8));
+                props.splice(0..0, list);
+            }
+            let mut new = p.format.clone();
+            props.iter().for_each(|prop| new.apply(prop));
+            if new != p.format {
+                ops.push(DocOp::FormatParagraph { block: *id, props });
+            }
+            if i == 0 && args.page_break_before && !p.text.text.starts_with(PAGE_BREAK) {
+                let format = format_for(&p.text, &(0..0));
+                let at = Pos::new(*id, 0);
+                ops.push(DocOp::insert_text(at, &PAGE_BREAK.to_string(), format));
+            }
+        }
+        if ops.len() == made {
             return Err("These paragraphs already look so. Nothing was proposed.".into());
         }
         let label = format!("Set {} to {}", self.which(&ids), what.join(", "));
@@ -1067,6 +1220,35 @@ fn edits_for(p: &Paragraph, change: &TextChange) -> Result<Vec<TextEdit>, String
     Ok(edits)
 }
 
+/// `new` with the formats that some of its words take over from words of
+/// `old`.
+fn taken_over(old: &RichText, mut new: RichText, words: &[TakeOver]) -> Result<RichText, String> {
+    for TakeOver { text, like } in words {
+        let place = |all: &RichText, words: &str, which: &str| {
+            let found = occurrences(&all.text, words);
+            found.into_iter().next().ok_or_else(|| {
+                format!(
+                    "formatting: \u{201c}{}\u{201d} is not in the {which} text of the paragraph.",
+                    short(words, 60)
+                )
+            })
+        };
+        let from = place(old, like, "old")?;
+        let to = place(&new, text, "new")?;
+        let format = format_for(old, &from);
+        let mut out = new.slice(0..to.start);
+        let mut part = new.slice(to.clone());
+        part.spans
+            .iter_mut()
+            .for_each(|s| s.format = format.clone());
+        out.append(part);
+        out.append(new.slice(to.end..new.len()));
+        out.normalize();
+        new = out;
+    }
+    Ok(new)
+}
+
 /// The operations for `edits`, last first so earlier positions stay valid.
 fn text_ops(id: BlockId, p: &Paragraph, edits: &[TextEdit]) -> Vec<DocOp> {
     let mut ops = Vec::new();
@@ -1192,6 +1374,15 @@ struct TextChange {
     find: Option<String>,
     #[serde(default)]
     all: bool,
+    #[serde(default)]
+    formatting: Vec<TakeOver>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TakeOver {
+    text: String,
+    like: String,
 }
 
 #[derive(Deserialize)]
@@ -1201,11 +1392,17 @@ enum NewParagraph {
     Styled(StyledText),
 }
 
-#[derive(Deserialize)]
+#[derive(Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct StyledText {
     text: String,
     style: Option<String>,
+    align: Option<AlignArg>,
+    list: Option<ListArg>,
+    #[serde(default)]
+    level: u8,
+    #[serde(default)]
+    page_break_before: bool,
 }
 
 #[derive(Deserialize)]
@@ -1224,11 +1421,22 @@ struct BlocksArgs {
 
 #[derive(Clone, Copy, Debug, Deserialize)]
 #[serde(rename_all = "lowercase")]
-enum AlignArg {
+pub(crate) enum AlignArg {
     Left,
     Center,
     Right,
     Justify,
+}
+
+impl AlignArg {
+    pub(crate) fn model(self) -> Align {
+        match self {
+            AlignArg::Left => Align::Left,
+            AlignArg::Center => Align::Center,
+            AlignArg::Right => Align::Right,
+            AlignArg::Justify => Align::Justify,
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -1249,26 +1457,41 @@ struct StyleArgs {
     blocks: Vec<u64>,
     style: Option<String>,
     align: Option<AlignArg>,
+    list: Option<ListArg>,
+    level: Option<u8>,
+    space_before: Option<f64>,
+    space_after: Option<f64>,
+    line_spacing: Option<f64>,
+    indent: Option<f64>,
+    #[serde(default)]
+    page_break_before: bool,
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct FormatTextArgs {
-    blocks: Vec<u64>,
-    find: Option<String>,
-    bold: Option<bool>,
-    italic: Option<bool>,
-    underline: Option<bool>,
-    strike: Option<bool>,
-    size: Option<f64>,
-    font: Option<String>,
-    color: Option<String>,
-    highlight: Option<String>,
+pub(crate) struct FormatTextArgs {
+    pub blocks: Vec<u64>,
+    pub find: Option<String>,
+    pub bold: Option<bool>,
+    pub italic: Option<bool>,
+    pub underline: Option<bool>,
+    pub strike: Option<bool>,
+    pub size: Option<f64>,
+    pub font: Option<String>,
+    pub color: Option<String>,
+    pub highlight: Option<String>,
 }
 
 impl FormatTextArgs {
+    /// Whether nothing is to change.
+    pub fn is_empty(&self) -> bool {
+        let on = [self.bold, self.italic, self.underline, self.strike];
+        let texts = [&self.font, &self.color, &self.highlight];
+        on.iter().all(Option::is_none) && self.size.is_none() && texts.iter().all(|t| t.is_none())
+    }
+
     /// The properties to set and what they are in words.
-    fn props(&self) -> Result<(Vec<CharProp>, Vec<String>), String> {
+    pub fn props(&self) -> Result<(Vec<CharProp>, Vec<String>), String> {
         let mut props = Vec::new();
         let mut what = Vec::new();
         let mut say = |on: bool, name: &str| {
@@ -1309,13 +1532,9 @@ impl FormatTextArgs {
             what.push(format!("{} pt", f64::from(half) / 2.0));
         }
         if let Some(name) = &self.font {
-            let name = name.trim();
-            if name.is_empty() || name.chars().count() > 100 || name.chars().any(char::is_control) {
-                return Err("font must be a font name, such as Calibri.".into());
-            }
-            let font = Some(FontRef::Name(name.to_owned()));
-            props.push(CharProp::Font(font));
-            what.push(name.to_owned());
+            let name = layout::font_name(name)?;
+            props.push(CharProp::Font(Some(FontRef::Name(name.clone()))));
+            what.push(name);
         }
         if let Some(text) = &self.color {
             let rgb = parse_color(text)?;
@@ -1362,21 +1581,24 @@ fn highlight(name: &str) -> Result<Highlight, String> {
 
 /// The tool definitions sent with every request about a document.
 pub fn word_definitions() -> Vec<ToolDefinition> {
-    let edit = " Only proposes the change: the user reviews it and accepts or rejects it.";
     let id = |what: &str| json!({"type": "integer", "description": what});
     let ids = json!({"type": "array", "items": {"type": "integer"}, "minItems": 1, "maxItems": MAX_EDIT_BLOCKS, "description": "Block ids."});
     let flag = json!({"type": "boolean"});
+    let align = json!({"type": "string", "enum": ["left", "center", "right", "justify"]});
+    let list = json!({"type": "string", "enum": ListArg::NAMES, "description": "Neighbouring paragraphs with the same value are one list."});
+    let level = json!({"type": "integer", "minimum": 0, "maximum": 8, "description": "How deep in the list. Default 0."});
+    let points = json!({"type": "number", "description": "In points."});
     let highlights: Vec<&str> = HIGHLIGHTS.iter().map(|(n, _)| *n).collect();
-    vec![
+    let mut all = vec![
         ToolDefinition::function(
             "get_outline",
-            "Outline of the document: headings with their block ids, the first blocks in short, paragraph styles and counts.",
+            "Not needed for a file given complete. Outline of the document: headings with their block ids, the first blocks in short, paragraph styles and counts.",
             object(json!({}), &[]),
         ),
         ToolDefinition::function(
             "read_blocks",
             format!(
-                "Read paragraphs and tables with their ids, styles and full text, at most {MAX_READ_CHARS} characters at a time. Paragraphs in table cells have ids too."
+                "Not needed for a file given complete. Read paragraphs and tables with their ids, styles and full text, at most {MAX_READ_CHARS} characters at a time. Paragraphs in table cells have ids too."
             ),
             object(
                 json!({
@@ -1402,24 +1624,31 @@ pub fn word_definitions() -> Vec<ToolDefinition> {
         ),
         ToolDefinition::function(
             "replace_text",
-            format!(
-                "Change the text of paragraphs: all changes in one call. Without find, text becomes the whole paragraph; with find, only those words are replaced. Words that stay the same keep their formatting.{edit}"
-            ),
+            "Change the text of paragraphs: all changes in one call. Without find, text becomes the whole paragraph; with find, only those words are replaced. Words that stay the same keep their formatting.",
             changes(
                 json!({
                     "block": id("Id of the paragraph."),
                     "text": {"type": "string", "description": "The new text, on one line. Plain text, no Markdown."},
                     "find": {"type": "string", "description": "The exact words to replace. They must occur once, unless all is true."},
                     "all": {"type": "boolean", "description": "Replace every occurrence of find. Default false."},
+                    "formatting": {
+                        "type": "array",
+                        "description": "For a translated or rewritten paragraph with bold words, links and the like: which new words look like which old ones.",
+                        "items": object(
+                            json!({
+                                "text": {"type": "string", "description": "Exact words of the new text."},
+                                "like": {"type": "string", "description": "Exact words of the old text."},
+                            }),
+                            &["text", "like"],
+                        ),
+                    },
                 }),
                 &["block", "text"],
             ),
         ),
         ToolDefinition::function(
             "insert_paragraphs",
-            format!(
-                "Insert new paragraphs, each with its style, after or before a block, or at the end of the document. All that go to one place in one call. Without a style they look like the text beside them. For lists use a list style such as List Bullet, if the document has one.{edit}"
-            ),
+            "Insert new paragraphs, each with its style, after or before a block, or at the end of the document. All that go to one place in one call. Without a style they look like the text beside them. For points and steps use list, never typed bullets or numbers.",
             object(
                 json!({
                     "paragraphs": {
@@ -1430,7 +1659,11 @@ pub fn word_definitions() -> Vec<ToolDefinition> {
                             "type": "object",
                             "properties": {
                                 "text": {"type": "string", "description": "Plain text, no Markdown."},
-                                "style": {"type": "string", "description": "Name of a paragraph style from the outline, such as heading 1."},
+                                "style": {"type": "string", "description": "Name of a paragraph style, such as Title, heading 1, Quote or one the document has."},
+                                "align": align,
+                                "list": list,
+                                "level": level,
+                                "page_break_before": {"type": "boolean", "description": "Start on a new page."},
                             },
                             "required": ["text"],
                             "additionalProperties": false,
@@ -1444,28 +1677,31 @@ pub fn word_definitions() -> Vec<ToolDefinition> {
         ),
         ToolDefinition::function(
             "delete_blocks",
-            format!("Delete paragraphs or tables.{edit}"),
+            "Delete paragraphs or tables.",
             object(json!({"blocks": ids}), &["blocks"]),
         ),
         ToolDefinition::function(
             "set_paragraph_style",
-            format!(
-                "Give paragraphs a style, such as heading 1, an alignment, or both. One entry for each look, all in one call.{edit}"
-            ),
+            "Give paragraphs a style, such as heading 1, or make them a list, align, space or indent them. One entry for each look, all in one call.",
             changes(
                 json!({
                     "blocks": ids,
-                    "style": {"type": "string", "description": "Name of a paragraph style from the outline."},
-                    "align": {"type": "string", "enum": ["left", "center", "right", "justify"]},
+                    "style": {"type": "string", "description": "Name of a paragraph style, such as Title, heading 1, Quote or one the document has."},
+                    "align": align,
+                    "list": list,
+                    "level": level,
+                    "space_before": points,
+                    "space_after": points,
+                    "line_spacing": {"type": "number", "description": "In lines, such as 1.15."},
+                    "indent": points,
+                    "page_break_before": {"type": "boolean", "description": "Start the first of them on a new page."},
                 }),
                 &["blocks"],
             ),
         ),
         ToolDefinition::function(
             "format_text",
-            format!(
-                "Format the characters of whole paragraphs, or only of some words in them, all in one call. Prefer set_paragraph_style for headings.{edit}"
-            ),
+            "Format the characters of whole paragraphs, or only of some words in them, all in one call. Prefer set_paragraph_style for headings.",
             changes(
                 json!({
                     "blocks": ids,
@@ -1482,7 +1718,12 @@ pub fn word_definitions() -> Vec<ToolDefinition> {
                 &["blocks"],
             ),
         ),
-    ]
+    ];
+    let more = layout::schemas()
+        .into_iter()
+        .map(|(name, what, schema)| ToolDefinition::function(name, what, schema));
+    all.extend(more);
+    all
 }
 
 /// The schema of a call that takes a list of changes with these fields.

@@ -404,7 +404,7 @@ impl XlsxFile {
                     with_pivots.push((part.clone(), &self.sheets[o].pivots, &model.pivots));
                     let old = &self.sheets[o].tables;
                     let spelled = formulas.sheet(i);
-                    tables::write(&mut package, part, old, &model.tables, spelled, &mut links)?;
+                    tables::write(&mut package, part, old, model, spelled, &mut links)?;
                     let bytes = package.part(part).ok_or(Error::Missing("worksheet part"))?;
                     let text = xml::utf8(bytes, part)?;
                     let ctx = self.context(part);
@@ -442,7 +442,7 @@ impl XlsxFile {
             notes::write(&mut package, &name, &model.comments, block, &mut links)?;
             drawings::write(&mut package, &name, &model.drawings, &mut links)?;
             let spelled = formulas.sheet(i);
-            tables::write(&mut package, &name, &[], &model.tables, spelled, &mut links)?;
+            tables::write(&mut package, &name, &[], model, spelled, &mut links)?;
             with_pivots.push((name.clone(), &[], &model.pivots));
             let ctx = self.context(&name);
             let template = sheet::TEMPLATE;

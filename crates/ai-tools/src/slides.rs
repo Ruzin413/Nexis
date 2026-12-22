@@ -3,6 +3,8 @@
 //! Slides and shapes are addressed by the presentation's own ids. One
 //! request works on a copy with its own proposals applied.
 
+mod shapes;
+
 use std::collections::HashSet;
 
 use ed_ai_client::{ToolCall, ToolDefinition, ToolExecutor};
@@ -43,7 +45,7 @@ const PREVIEW_CHARS: usize = 80;
 const NOT_ACCEPTED: &str = "Proposed only: the user has not accepted it yet, and the presentation is unchanged until they do. Later tools in this request see it, marked as proposed.";
 
 /// The tools, in the order they are offered.
-pub const SLIDE_TOOL_NAMES: [&str; 7] = [
+pub const SLIDE_TOOL_NAMES: [&str; 13] = [
     "get_outline",
     "read_slide",
     "find",
@@ -51,6 +53,12 @@ pub const SLIDE_TOOL_NAMES: [&str; 7] = [
     "set_text",
     "replace_text",
     "delete_slide",
+    "add_shapes",
+    "change_shapes",
+    "format_text",
+    "edit_slides",
+    "move_slides",
+    "set_theme",
 ];
 
 /// The tools of one request: a scratch copy of the presentation and the
@@ -103,6 +111,12 @@ impl<'a> SlideTools<'a> {
             "set_text" => self.set_texts(call.args()?),
             "replace_text" => self.replace_texts(call.args()?),
             "delete_slide" => self.delete_slide(call.args()?),
+            "add_shapes" => self.add_shapes(call.args()?),
+            "change_shapes" => self.change_shapes(call.args()?),
+            "format_text" => self.format_shapes(call.args()?),
+            "edit_slides" => self.edit_slides(call.args()?),
+            "move_slides" => self.move_slides(call.args()?),
+            "set_theme" => self.set_theme(call.args()?),
             _ => Err(call.unknown(&SLIDE_TOOL_NAMES)),
         }
     }
@@ -175,6 +189,10 @@ impl<'a> SlideTools<'a> {
             })
             .collect();
         let mut out = json!({"slides": slides, "layouts": layouts});
+        if !pres.media.is_empty() {
+            let pictures: Vec<&String> = pres.media.keys().take(MAX_LAYOUTS).collect();
+            out["pictures"] = json!(pictures);
+        }
         if ids.len() > MAX_OUTLINE_SLIDES {
             out["more_slides"] = json!(ids.len() - MAX_OUTLINE_SLIDES);
         }
@@ -226,6 +244,12 @@ impl<'a> SlideTools<'a> {
         let mut out = self
             .slide_json(id, number, &mut left)
             .ok_or("There is no such slide.")?;
+        for shape in out["shapes"].as_array_mut().into_iter().flatten() {
+            let shape_id = shape["shape"].as_u64().unwrap_or_default();
+            if let Some(area) = self.area_json(id, ShapeId(shape_id)) {
+                shape["area"] = area;
+            }
+        }
         if left == 0 {
             out["note"] = json!(
                 "The slide holds more text than can be shown. Change words in it with replace_text."
@@ -1033,7 +1057,6 @@ struct ReplaceArgs {
 
 /// The tool definitions sent with every request about a presentation.
 pub fn slide_definitions() -> Vec<ToolDefinition> {
-    let edit = " Only proposes the change: the user reviews it and accepts or rejects it.";
     let slide = json!({"type": "integer", "description": "Id of the slide, from get_outline. Not its number."});
     let shape = json!({"type": "integer", "description": "Id of the shape, from read_slide."});
     let row =
@@ -1054,15 +1077,15 @@ pub fn slide_definitions() -> Vec<ToolDefinition> {
             "additionalProperties": false,
         },
     });
-    vec![
+    let mut all = vec![
         ToolDefinition::function(
             "get_outline",
-            "The slides in order with ids and titles, and the layouts for new slides with their places for text.",
+            "Not needed for a file given complete. The slides in order with ids and titles, and the layouts for new slides with their places for text.",
             object(json!({}), &[]),
         ),
         ToolDefinition::function(
             "read_slide",
-            "Read one slide: its shapes with ids, texts and tables, and the speaker notes.",
+            "Not needed for a file given complete. Read one slide: its shapes with ids, texts and tables, and the speaker notes.",
             object(json!({"slide": slide}), &["slide"]),
         ),
         ToolDefinition::function(
@@ -1080,9 +1103,7 @@ pub fn slide_definitions() -> Vec<ToolDefinition> {
         ),
         ToolDefinition::function(
             "add_slide",
-            format!(
-                "Add slides from layouts, with title, text and speaker notes filled in. All slides that follow each other in one call.{edit}"
-            ),
+            "Add slides from layouts, with title, text and speaker notes filled in. All slides that follow each other in one call.",
             object(
                 json!({
                     "slides": {
@@ -1107,9 +1128,7 @@ pub fn slide_definitions() -> Vec<ToolDefinition> {
         ),
         ToolDefinition::function(
             "set_text",
-            format!(
-                "Set the whole text of shapes or table cells, all in one call. Words that stay the same keep their formatting.{edit}"
-            ),
+            "Set the whole text of shapes or table cells, all in one call. Words that stay the same keep their formatting.",
             changes(
                 json!({"slide": slide, "shape": shape, "paragraphs": paragraphs, "row": row, "column": column}),
                 &["slide", "shape", "paragraphs"],
@@ -1117,7 +1136,7 @@ pub fn slide_definitions() -> Vec<ToolDefinition> {
         ),
         ToolDefinition::function(
             "replace_text",
-            format!("Replace some words in shapes or table cells, all in one call.{edit}"),
+            "Replace some words in shapes or table cells, all in one call.",
             changes(
                 json!({
                     "slide": slide,
@@ -1133,8 +1152,11 @@ pub fn slide_definitions() -> Vec<ToolDefinition> {
         ),
         ToolDefinition::function(
             "delete_slide",
-            format!("Delete a slide.{edit}"),
+            "Delete a slide.",
             object(json!({"slide": slide}), &["slide"]),
         ),
-    ]
+    ];
+    let more = shapes::schemas().into_iter();
+    all.extend(more.map(|(name, what, takes)| ToolDefinition::function(name, what, takes)));
+    all
 }

@@ -391,7 +391,7 @@ impl Chat {
                         d.child(
                             div().flex().child(
                                 small_button("retry", "Try again", true)
-                                    .child(icon("rotate-ccw", 12., theme::TEXT))
+                                    .child(icon("rotate-ccw", 12., theme::ON_FOCUS))
                                     .on_click(cx.listener(|_, _, _, cx| cx.emit(ChatEvent::Retry))),
                             ),
                         )
@@ -460,6 +460,8 @@ impl Chat {
         let open = self.unfolded.contains(&index);
         let title = if now {
             format!("Thinking\u{2026} {secs} s")
+        } else if secs == 0 {
+            "Thought for a moment".to_owned()
         } else {
             format!("Thought for {secs} s")
         };
@@ -695,16 +697,18 @@ impl Chat {
         if let Some(entry) = self.state.entries.get(i) {
             return space.child(self.entry(i, entry, cx)).into_any_element();
         }
-        // The thinking above says it already.
-        let thinks = matches!(
+        // The thinking or the answer that arrives above says it already.
+        let arrives = matches!(
             self.state.entries.last(),
-            Some(Entry::Thinking { now: true, .. })
+            Some(Entry::Thinking { now: true, .. } | Entry::Assistant(_))
         );
-        if !self.state.running || (thinks && self.state.activity.is_none()) {
+        if !self.state.running || (arrives && self.state.activity.is_none()) {
             return div().into_any_element();
         }
         let activity = self.state.activity.clone().unwrap_or("Thinking".into());
+        // Its own width, or a long line would not wrap.
         space
+            .w_full()
             .flex()
             .items_center()
             .gap_2()

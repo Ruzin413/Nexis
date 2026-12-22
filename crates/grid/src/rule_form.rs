@@ -663,6 +663,7 @@ impl Dialog for ManageRules {
         let count = self.rules.len();
         let row = |(i, rule): (usize, &Rule)| {
             let known = !matches!(rule.kind, RuleKind::Other { .. });
+            // An empty name keeps the place, so that the buttons line up.
             let buttons = [
                 (known, "Edit", EDIT),
                 (i > 0, "▲", UP),
@@ -671,8 +672,7 @@ impl Dialog for ManageRules {
             Row {
                 buttons: buttons
                     .into_iter()
-                    .filter(|b| b.0)
-                    .map(|(_, name, action)| (name, i * ACTIONS + action))
+                    .map(|(on, name, action)| (if on { name } else { "" }, i * ACTIONS + action))
                     .collect(),
                 remove: Some(i * ACTIONS + REMOVE),
                 ..Row::new(

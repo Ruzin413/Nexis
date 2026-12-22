@@ -124,7 +124,7 @@ mod tests {
     fn a_contents_table_has_the_pages_of_the_headings_and_leads_to_them() {
         let mut e = editor(doc(200));
         for (k, choice) in [
-            (0, crate::rich::StyleChoice::Heading1),
+            (1, crate::rich::StyleChoice::Heading1),
             (60, crate::rich::StyleChoice::Heading2),
             (150, crate::rich::StyleChoice::Heading1),
         ] {

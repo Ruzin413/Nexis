@@ -7,6 +7,7 @@
 //! point ended up.
 
 mod axes;
+mod cache;
 mod color;
 mod draw;
 mod format;
@@ -17,6 +18,7 @@ mod scale;
 mod stack;
 mod xml;
 
+pub use cache::Cache;
 pub use color::{BaseColor, ChartColor, ColorMod, Theme, ThemeSlot, default_color};
 pub use draw::{Drawing, Mark, Options, Place, draw};
 pub use ed_render::Color;

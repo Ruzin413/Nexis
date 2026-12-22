@@ -313,6 +313,62 @@ fn find_text_numbers_and_formulas() {
 }
 
 #[test]
+fn formulas_may_stand_before_what_they_use() {
+    let mut f = Fixture::new();
+    let mut tools = f.tools();
+    let result = ok(
+        &mut tools,
+        "set_cells",
+        json!({"start": "D1", "rows": [
+            ["Share", "=D2/E4"], [30, "=SUM(D2:D3)"], [10, "=E1*100"], ["Total", "=E2"],
+        ]}),
+    );
+    // 30 of 40; E1 uses E4, which uses E2.
+    let values: Vec<&Value> = result["formulas"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| &f["value"])
+        .collect();
+    assert_eq!(values, [&json!(0.75), &json!(40), &json!(75), &json!(40)]);
+    let e1 = cell(tools.scratch(), 0, "E1").unwrap();
+    assert_eq!(e1.value, CellValue::Number(0.75));
+    assert_eq!(result.get("other_formulas_will_show"), None);
+
+    let result = ok(
+        &mut tools,
+        "set_cells",
+        json!({"start": "D1", "rows": [["=E1"], [null], [null], [null], ["=D5"]]}),
+    );
+    assert!(result["circular"].as_str().unwrap().contains("D5"));
+}
+
+#[test]
+fn other_formulas_that_change_are_told() {
+    let mut f = Fixture::new();
+    let mut tools = f.tools();
+    // B5 is SUM(B2:B4) of 120, 80.5 and 42.
+    let result = ok(
+        &mut tools,
+        "set_cells",
+        json!({"start": "B2", "rows": [[100]]}),
+    );
+    assert_eq!(
+        result["other_formulas_will_show"],
+        json!({"Sales!B5": 222.5})
+    );
+    // The suggestion itself changes only the cell that was asked for.
+    let b5 = cell(tools.scratch(), 0, "B5").unwrap();
+    assert_eq!(b5.value, CellValue::Number(242.5));
+    let result = ok(
+        &mut tools,
+        "set_cells",
+        json!({"start": "A2", "rows": [["Green tea"]]}),
+    );
+    assert_eq!(result.get("other_formulas_will_show"), None);
+}
+
+#[test]
 fn set_cells_proposes_and_later_reads_see_it() {
     let mut f = Fixture::new();
     let mut tools = f.tools();
@@ -757,6 +813,39 @@ fn full_example(name: &str) -> Value {
         "insert_columns" | "delete_columns" => json!({"sheet": "Sales", "column": "B", "count": 1}),
         "add_sheet" => json!({"name": "New", "position": 1}),
         "rename_sheet" => json!({"sheet": "Sales", "new_name": "Renamed"}),
+        "fill_formulas" => json!({"fills": [{"range": "C2:C4", "formula": "=B2*2"}]}),
+        "sort_range" => json!({
+            "range": "A1:B4", "by": [{"column": "B", "descending": true}], "header": true,
+            "only_these_columns": true,
+        }),
+        "filter_range" => json!({
+            "range": "A1:B4", "remove": false,
+            "conditions": [{"column": "Amount", "keep": "between", "value": 50, "value2": 100}],
+        }),
+        "arrange_sheet" => json!({
+            "sheet": "Sales", "merge": ["D1:E1"], "unmerge": ["G1:H1"], "freeze_rows": 1,
+            "freeze_columns": 0, "row_heights": [{"rows": "1", "height": 24}],
+            "hide": ["G:G"], "show": ["9:10"],
+        }),
+        "define_names" => json!({"names": [{"name": "Rate", "refers_to": "=0.13"}]}),
+        "conditional_format" => json!({
+            "rules": [{
+                "range": "B2:B4", "when": "between", "value": 50, "value2": 100,
+                "fill_color": "#FFC7CE", "font_color": "#9C0006", "bold": true,
+            }],
+            "clear": ["A1:A4"],
+        }),
+        "validate_cells" => json!({"rules": [{
+            "range": "B2:B4", "allow": "decimal", "min": 0, "max": 500, "message": "0 to 500",
+        }]}),
+        "explain_errors" => json!({"range": "A1:B5"}),
+        "insert_charts" => json!({
+            "charts": [{
+                "kind": "bar", "labels": "A1:A4", "values": ["B1:B4"], "title": "Sales",
+                "x_title": "Item", "y_title": "Rs", "place": "D2",
+            }],
+            "delete": [], "sheet": "Sales",
+        }),
         other => panic!("no example for {other}"),
     }
 }
@@ -797,6 +886,14 @@ fn schemas_match_what_the_tools_accept() {
         let mut tools = f.tools();
         if let Err(error) = tools.call(name, &example.to_string()) {
             panic!("{name} rejected its full example: {error}");
+        }
+        // Where nothing is required, something must be given all the same.
+        if ["arrange_sheet", "conditional_format", "insert_charts"].contains(&name) {
+            assert!(
+                required.is_empty() && tools_call_fails(name, &json!({})),
+                "{name}"
+            );
+            continue;
         }
         // Only the required ones are enough.
         let least = schema["minProperties"].as_u64().unwrap_or(0) as usize;
@@ -947,7 +1044,7 @@ fn clear_meaning_in_other_words_is_understood() {
         (
             "insert_rows",
             r#"{"row": "3", "count": 2.0}"#,
-            "Insert 2 rows",
+            "Insert rows 3 to 4 on Sales",
         ),
     ];
     for (name, args, label) in cases {

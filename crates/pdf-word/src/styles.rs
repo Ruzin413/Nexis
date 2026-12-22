@@ -48,7 +48,9 @@ pub struct Outline {
 
 /// The letters alone, for comparing texts.
 pub fn squeezed(text: &str) -> String {
-    let letters = text.chars().filter(|c| !c.is_whitespace() && *c != '\u{A0}');
+    let letters = text
+        .chars()
+        .filter(|c| !c.is_whitespace() && *c != '\u{A0}');
     letters.flat_map(char::to_lowercase).collect()
 }
 
@@ -72,7 +74,10 @@ impl<T: Hash + Eq + Clone> Counter<T> {
     }
 
     pub fn most(&self) -> Option<T> {
-        let best = self.0.iter().max_by_key(|(_, (n, at))| (*n, usize::MAX - at));
+        let best = self
+            .0
+            .iter()
+            .max_by_key(|(_, (n, at))| (*n, usize::MAX - at));
         best.map(|(value, _)| value.clone())
     }
 }
@@ -140,11 +145,14 @@ fn spacing(para: &Para) -> Option<u32> {
     let height = para
         .chunks()
         .flat_map(|chunk| &chunk.runs)
+        .skip(usize::from(para.label.is_some()))
         .filter(|run| run.extras.rise == 0)
         .map(|run| measures(&run.look.family).0 * run.look.size)
         .fold(1.0, f32::max);
     let spacing = pitch / height * 240.0;
-    let usual = [240.0, 252.0, 259.0, 264.0, 276.0, 278.0, 288.0, 300.0, 312.0, 336.0, 360.0, 480.0];
+    let usual = [
+        240.0, 252.0, 259.0, 264.0, 276.0, 278.0, 288.0, 300.0, 312.0, 336.0, 360.0, 480.0,
+    ];
     let near = usual.into_iter().min_by(|a: &f32, b: &f32| {
         let far = |v: &f32| (v - spacing).abs();
         far(a).total_cmp(&far(b))
@@ -180,12 +188,18 @@ fn para(placed: &Placed) -> Option<&Para> {
     }
 }
 
-pub fn styles(placed: &[Placed], outline: &[Outline]) -> Styles {
+/// `tagged` has the levels of headings by the numbers of their paragraphs.
+pub fn styles(placed: &[Placed], outline: &[Outline], tagged: &HashMap<i64, u8>) -> Styles {
     // The look of the text.
     let mut looks = Counter::new();
     let mut complex = Counter::new();
     let mut latin = Counter::new();
-    for run in placed.iter().filter_map(para).flat_map(Para::chunks).flat_map(|c| &c.runs) {
+    for run in placed
+        .iter()
+        .filter_map(para)
+        .flat_map(Para::chunks)
+        .flat_map(|c| &c.runs)
+    {
         let count = run.text.chars().filter(|c| c.is_alphanumeric()).count();
         let key = Key {
             bold: false,
@@ -197,7 +211,11 @@ pub fn styles(placed: &[Placed], outline: &[Outline]) -> Styles {
         if hard > 0 {
             complex.add(run.look.family.clone(), hard);
         }
-        let easy = run.text.chars().filter(|c| c.is_alphabetic() && !is_complex(*c)).count();
+        let easy = run
+            .text
+            .chars()
+            .filter(|c| c.is_alphabetic() && !is_complex(*c))
+            .count();
         if easy > 0 {
             latin.add(run.look.family.clone(), easy);
         }
@@ -225,11 +243,19 @@ pub fn styles(placed: &[Placed], outline: &[Outline]) -> Styles {
             continue;
         };
         let text = para.text();
-        let named = titles.get(squeezed(&text).as_str()).copied();
+        let level = para.mark().and_then(|mark| tagged.get(&mark));
+        let level = level.map(|level| usize::from(*level) - 1);
+        let named = level.or_else(|| titles.get(squeezed(&text).as_str()).copied());
         let count = text.chars().count();
         let ratio = key.half_points as f32 / body.half_points as f32;
-        let has_link = para.chunks().flat_map(|c| &c.runs).any(|run| run.extras.link.is_some());
-        let is_bullet = para.label.as_ref().is_some_and(|l| matches!(l.mark, Mark::Bullet(_)));
+        let has_link = para
+            .chunks()
+            .flat_map(|c| &c.runs)
+            .any(|run| run.extras.link.is_some());
+        let is_bullet = para
+            .label
+            .as_ref()
+            .is_some_and(|l| matches!(l.mark, Mark::Bullet(_)));
         let is_other = ratio >= 1.08
             || ratio >= 0.95
                 && (key.bold && !body.bold
@@ -245,13 +271,19 @@ pub fn styles(placed: &[Placed], outline: &[Outline]) -> Styles {
             && para.align != Align::Justify
             && para.align != Align::Right
             && text.chars().any(char::is_alphabetic);
+        // A file that names its headings names all of them, but no titles.
+        let is_heading = is_heading && (para.mark().is_none() || ratio >= 1.5);
         if is_heading || named.is_some() && count <= 300 {
             keys[index] = Some((key, named));
         }
     }
     // Text that is all like this is no heading.
     let paras = placed.iter().filter_map(para).count();
-    if keys.iter().flatten().count() * 3 > paras * 2 && paras > 3 && titles.is_empty() {
+    if keys.iter().flatten().count() * 3 > paras * 2
+        && paras > 3
+        && titles.is_empty()
+        && tagged.is_empty()
+    {
         keys.iter_mut().for_each(|key| {
             key.take_if(|key| key.0.half_points as f32 <= body.half_points as f32 * 1.2);
         });
@@ -275,11 +307,19 @@ pub fn styles(placed: &[Placed], outline: &[Outline]) -> Styles {
         && own.len() == 1
         && Some(own[0]) == first
         && placed[own[0]].page == 0
-        && keys[own[0]].as_ref().is_some_and(|key| key.1.is_none())
     {
+        let depth = |index: usize| keys[index].as_ref().and_then(|key| key.1);
+        // Word gives titles the level of a first heading.
+        let shares = classes
+            .iter()
+            .skip(1)
+            .any(|class| depth(class.1[0]) == depth(own[0]));
         let is_centered = para(&placed[own[0]]).is_some_and(|p| p.align == Align::Center);
         let ratio = key.half_points as f32 / body.half_points as f32;
-        if classes.len() > 1 && (is_centered || has_names) || ratio >= 1.9 {
+        let is_named = depth(own[0]).is_some();
+        if classes.len() > 1 && (is_centered && !is_named || has_names && !is_named)
+            || ratio >= 1.9 && (!is_named || shares)
+        {
             roles[own[0]] = Role::Title;
             classes.remove(0);
         }
@@ -318,15 +358,48 @@ pub fn styles(placed: &[Placed], outline: &[Outline]) -> Styles {
             _ => {}
         }
     }
-    let usual = spacings.get(&Role::Body).and_then(Counter::most).unwrap_or(240);
+    let usual = spacings
+        .get(&Role::Body)
+        .and_then(Counter::most)
+        .unwrap_or(240);
     let mut befores: HashMap<Role, Counter<i32>> = HashMap::new();
     let mut afters: HashMap<Role, Counter<i32>> = HashMap::new();
     let half = |gap: f32| (gap * 2.0).round() as i32;
+    // Single lines do not show their spacing, but the room below them does:
+    // people choose whole numbers.
+    let mut votes: HashMap<Role, i32> = HashMap::new();
+    for index in 1..placed.len() {
+        if let (Some(above), Some(gap)) = (para(&placed[index - 1]), placed[index].gap)
+            && roles[index - 1] != Role::Body
+            && above.lines.len() == 1
+        {
+            let is_whole = |gap: f32| gap > -0.4 && (gap / 2.0 - (gap / 2.0).round()).abs() < 0.1;
+            let less = i32::from(is_whole(gap)) - i32::from(is_whole(gap - extra(above, usual)));
+            *votes.entry(roles[index - 1]).or_default() += less;
+        }
+    }
+    for (role, votes) in votes {
+        if votes > 0 && !spacings.contains_key(&role) {
+            spacings
+                .entry(role)
+                .or_insert_with(Counter::new)
+                .add(240, 1);
+        }
+    }
+    if let (Some(first), Some(gap)) = (placed.first(), placed.first().and_then(|own| own.gap))
+        && roles[0] != Role::Body
+        && para(first).is_some()
+    {
+        let counter = befores.entry(roles[0]).or_insert_with(Counter::new);
+        counter.add(half(gap), 1);
+    }
     let spacing_for = |role: Role| spacings.get(&role).and_then(Counter::most).unwrap_or(usual);
     for index in 1..placed.len() {
-        let (Some(above), Some(_), Some(gap)) =
-            (para(&placed[index - 1]), para(&placed[index]), placed[index].gap)
-        else {
+        let (Some(above), Some(_), Some(gap)) = (
+            para(&placed[index - 1]),
+            para(&placed[index]),
+            placed[index].gap,
+        ) else {
             continue;
         };
         let (a, b) = (roles[index - 1], roles[index]);
@@ -375,11 +448,19 @@ pub fn styles(placed: &[Placed], outline: &[Outline]) -> Styles {
             }
             before = points(&befores).unwrap_or(0.0);
         }
-        let family = if role == Role::Body { family.clone() } else { look.family.clone() };
+        let family = if role == Role::Body {
+            family.clone()
+        } else {
+            look.family.clone()
+        };
         of.insert(
             role,
             Style {
-                complex: if role == Role::Body { complex.clone() } else { family.clone() },
+                complex: if role == Role::Body {
+                    complex.clone()
+                } else {
+                    family.clone()
+                },
                 look: Look { family, ..look },
                 before,
                 after: points(&afters).unwrap_or(0.0),

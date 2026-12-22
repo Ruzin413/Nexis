@@ -211,8 +211,10 @@ fn is_plain(name: &str) -> bool {
 
 fn escape(name: &str, file: bool) -> String {
     let mut out = String::with_capacity(name.len());
-    for c in name.chars() {
-        if matches!(c, '[' | ']' | '#' | '\'') || c == '@' && !file {
+    for (i, c) in name.chars().enumerate() {
+        // Excel leaves out the one before `@` in files, which at the start
+        // would read as "this row" here.
+        if matches!(c, '[' | ']' | '#' | '\'') || c == '@' && (!file || i == 0) {
             out.push('\'');
         }
         out.push(c);

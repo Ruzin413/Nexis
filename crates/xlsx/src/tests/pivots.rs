@@ -2,7 +2,9 @@
 //! through COM; `excel-pivots*.xlsx` have one pivot table on each sheet.
 
 use ed_model::history::History;
-use ed_model::sheet::{Filter, Pivot, PivotAxis, PivotGroup, Table, TableColumn, Total, Workbook};
+use ed_model::sheet::{
+    CacheColumn, Filter, Pivot, PivotAxis, PivotGroup, Table, TableColumn, Total, Workbook,
+};
 use ed_model::sheet_ops::{
     PivotUpdate, SheetOp, StructureChange, change_table, new_pivot, refresh_all, refresh_pivot,
     remove_pivot, update_pivot,
@@ -48,6 +50,11 @@ fn canon(text: &str, node: &crate::xml::Node, out: &mut String) {
 fn sections(text: &str) -> BTreeMap<String, String> {
     let root = crate::xml::root(text, "test").unwrap();
     let mut out = BTreeMap::new();
+    let mut tag = crate::xml::tag_attrs(root.tag(text), "test").unwrap();
+    // Who refreshed the records when, and what Excel fills in itself.
+    tag.retain(|(k, _)| !k.starts_with("xmlns") && !k.starts_with("refreshed"));
+    tag.sort();
+    out.insert("root".to_owned(), format!("{tag:?}"));
     for n in crate::xml::children(text, &root, "test").unwrap() {
         let mut s = String::new();
         canon(text, &n, &mut s);
@@ -181,51 +188,38 @@ fn pivots_are_written_as_excel_writes_them() {
     let mut wrong = Vec::new();
     for name in PIVOTS {
         let bytes = data_file(name);
-        let (mut wb, file) = open(&bytes).unwrap();
-        let names: Vec<String> = wb.sheets.iter().map(|s| s.name.clone()).collect();
-        for s in wb.sheets.iter_mut().skip(1) {
+        let (original, file) = open(&bytes).unwrap();
+        let old = parts(&bytes);
+        for i in 1..original.sheets.len() {
             // The same place in other words, so that everything is written.
-            s.pivots[0].source = "Data!A1:G61".to_owned();
-        }
-        let saved = file.save(&wb).unwrap();
-        assert_consistent(&saved);
-        let (old, new) = (parts(&bytes), parts(&saved));
-        assert_eq!(
-            old.keys().collect::<Vec<_>>(),
-            new.keys().collect::<Vec<_>>()
-        );
-        for (part, old) in &old {
-            let kind = ["pivotTables/pivotTable", "pivotCacheDefinition"];
-            if part.contains("_rels") || !kind.iter().any(|k| part.contains(k)) {
-                continue;
-            }
-            let text = |b: &[u8]| std::str::from_utf8(b).unwrap().to_owned();
-            let (old, new) = (sections(&text(old)), sections(&text(&new[part])));
-            let which = part.rsplit(|c: char| !c.is_ascii_digit()).nth(1);
-            let sheet = which.and_then(|_| {
-                let digits: String = part.chars().filter(char::is_ascii_digit).collect();
-                names.get(digits.parse::<usize>().ok()?)
-            });
-            for (section, old) in &old {
-                // The names of the first and last group follow the language.
-                let tidy = |s: &str| -> String {
-                    let keep = |l: &&str| {
-                        !(l.starts_with("<s [(\"v\", \"<") || l.starts_with("<s [(\"v\", \">"))
-                    };
-                    s.lines().filter(keep).map(|l| format!("{l}\n")).collect()
-                };
-                let new = new.get(section).map_or("", String::as_str);
-                if let Some(d) = difference(&tidy(old), &tidy(new)) {
-                    wrong.push(format!("{part} ({sheet:?}) {section}: {d}"));
+            let mut wb = original.clone();
+            wb.sheets[i].pivots[0].source = "Data!A1:G61".to_owned();
+            let sheet = &wb.sheets[i].name;
+            let saved = file.save(&wb).unwrap();
+            let changed = changed_parts(&bytes, &saved);
+            assert!(!changed.is_empty(), "{sheet}");
+            let new = parts(&saved);
+            for part in &changed {
+                let part = part.as_str();
+                let kinds = ["pivotTables/pivotTable", "pivotCacheDefinition"];
+                assert!(part.contains("/pivot"), "{sheet}: {part}");
+                if part.contains("_rels") || !kinds.iter().any(|k| part.contains(k)) {
+                    continue;
+                }
+                let text = |b: &[u8]| std::str::from_utf8(b).unwrap().to_owned();
+                let (old, new) = (sections(&text(&old[part])), sections(&text(&new[part])));
+                for (section, old) in &old {
+                    let new = new.get(section).map_or("", String::as_str);
+                    if let Some(d) = difference(&tidy(old), &tidy(new)) {
+                        wrong.push(format!("{sheet} {section}: {d}"));
+                    }
+                }
+                for section in new.keys().filter(|k| !old.contains_key(*k)) {
+                    wrong.push(format!("{sheet} {section} is new"));
                 }
             }
-        }
-        let (again, _) = open(&saved).unwrap();
-        for (a, b) in again.sheets.iter().zip(&wb.sheets).skip(1) {
-            let mut b = b.pivots[0].clone();
-            b.source = "Data!$A$1:$G$61".to_owned();
-            assert_eq!(a.pivots[0].layout, b.layout, "{}", a.name);
-            assert_eq!(a.pivots[0], b, "{}", a.name);
+            let (again, _) = open(&saved).unwrap();
+            assert_eq!(again.sheets[i].pivots, original.sheets[i].pivots, "{sheet}");
         }
     }
     assert!(
@@ -234,6 +228,17 @@ fn pivots_are_written_as_excel_writes_them() {
         wrong.len(),
         wrong[..30.min(wrong.len())].join("\n")
     );
+}
+
+/// Without the names of the first and last group, which follow the language.
+fn tidy(section: &str) -> String {
+    let named = |l: &&str| {
+        ["<", ">"]
+            .iter()
+            .any(|c| l.starts_with(&format!("<s [(\"v\", \"{c}")))
+    };
+    let lines = section.lines().filter(|l| !named(l));
+    lines.map(|l| format!("{l}\n")).collect()
 }
 
 fn sample() -> Workbook {
@@ -442,7 +447,7 @@ fn with_table() -> Workbook {
         col_stripes: true,
         filter: Some(Box::new(Filter {
             range: area("A1:C5"),
-            ..Filter::default()
+            columns: BTreeMap::new(),
         })),
         ..Table::default()
     };
@@ -467,10 +472,36 @@ fn with_table() -> Workbook {
         ..Cell::default()
     };
     wb.sheets[0].cells.insert(at("C2"), cell("बिक्री[@Day]*2"));
+    let total = Cell {
+        value: text("Sum & more"),
+        ..Cell::default()
+    };
+    let totals = [
+        ("A6", total),
+        ("B6", cell("MAX(बिक्री[Day])+1")),
+        ("C6", cell("SUBTOTAL(109,बिक्री[Amount])")),
+    ];
+    for (place, cell) in totals {
+        wb.sheets[0].cells.insert(at(place), cell);
+    }
     wb.sheets[1]
         .cells
         .insert(at("A1"), cell("SUM(बिक्री)+SUM(बिक्री[#Totals])"));
     wb
+}
+
+/// Excel crashes on a total with a formula whose cell has none.
+#[test]
+fn a_total_without_its_cell_is_not_written() {
+    let mut wb = with_table();
+    wb.sheets[0].cells.remove(&at("B6"));
+    let (again, _) = open(&save_new(&wb).unwrap()).unwrap();
+    assert_eq!(again.sheets[0].tables[0].columns[1].total, Total::None);
+    let (mut wb, file) = open(&save_new(&with_table()).unwrap()).unwrap();
+    wb.sheets[0].cells.remove(&at("B6"));
+    let (again, _) = open(&file.save(&wb).unwrap()).unwrap();
+    assert_eq!(again.sheets[0].tables[0].columns[1].total, Total::None);
+    assert_eq!(again.sheets[0].tables[0].columns[2].total, Total::Sum);
 }
 
 #[test]
@@ -509,11 +540,12 @@ fn tables_are_written_and_read() {
         .unwrap();
     let bytes = package.save().unwrap();
     let (mut wb, file) = open(&bytes).unwrap();
-    let mut t = wb.sheets[0].tables[0].clone();
-    t.style = None;
-    t.columns[0].total = Total::Count;
-    let ops = change_table(&wb, 0, t, unchanged).unwrap();
-    apply(&mut wb, &ops);
+    let op = change_table(&wb, 0, 7, unchanged, |t| {
+        t.style = None;
+        t.columns[0].total = Total::Count;
+    });
+    let op = op.unwrap();
+    apply(&mut wb, &[op]);
     let saved = file.save(&wb).unwrap();
     assert_consistent(&saved);
     let xml = part_text(&saved, "/xl/tables/table1.xml");
@@ -536,6 +568,18 @@ fn tables_are_written_and_read() {
     assert!(!part_text(&saved, "/xl/worksheets/sheet1.xml").contains("tablePart"));
 }
 
+#[test]
+fn columns_with_an_at_sign_are_not_this_row() {
+    for (file, user) in [
+        ("SUM(Odd[@])", "SUM(Odd['@])"),
+        ("Odd[@a]&\"[@a]\"", "Odd['@a]&\"[@a]\""),
+        ("Odd[['[@a]:[b]]", "Odd[['[@a]:[b]]"),
+        ("Odd[[#This Row],[@a]]", "Odd[@['@a]]"),
+    ] {
+        assert_eq!(crate::formulas::shown(file.to_owned()), user);
+    }
+}
+
 /// A table on the sheet that contradicts itself stays in the file.
 #[test]
 fn a_table_that_makes_no_sense_is_kept_but_not_shown() {
@@ -553,12 +597,104 @@ fn a_table_that_makes_no_sense_is_kept_but_not_shown() {
     assert!(changed_parts(&bytes, &file.save(&wb).unwrap()).is_empty());
 }
 
+/// Columns with all kinds of values, and pivot tables with each of them in
+/// the rows.
+fn with_mixed_columns() -> Workbook {
+    let mut wb = sample();
+    let (yes, no, error) = (
+        CellValue::Bool(true),
+        CellValue::Bool(false),
+        CellValue::Error("#N/A".to_owned()),
+    );
+    let (n, t) = (CellValue::Number, text);
+    let columns = [
+        (
+            "Bool",
+            vec![yes.clone(), no.clone(), yes.clone(), CellValue::Empty],
+        ),
+        ("All", vec![yes, n(1.5), t("x"), error.clone()]),
+        (
+            "Dates",
+            vec![n(45_300.0), CellValue::Empty, n(45_400.25), n(45_300.0)],
+        ),
+        (
+            "Big",
+            vec![n(1e12), n(-3.0), n(0.1 + 0.2), CellValue::Empty],
+        ),
+        (
+            "Text",
+            vec![t("TRUE"), t(" a "), t("1"), t("_x000a_\n<&\"")],
+        ),
+        ("Mixed", vec![n(45_300.0), t("later"), n(45_301.0), no]),
+        ("Errors", vec![error, n(1.0), CellValue::Empty, n(2.0)]),
+        ("Blank", vec![CellValue::Empty; 4]),
+    ];
+    let data = &mut wb.sheets[0];
+    data.cells.clear();
+    for (col, (name, values)) in (0..).zip(&columns) {
+        let all = [t(name)].into_iter().chain(values.iter().cloned());
+        for (row, value) in (0..).zip(all) {
+            let date = row > 0 && matches!(*name, "Dates" | "Mixed");
+            let cell = Cell {
+                value,
+                style: StyleId(u32::from(date)),
+                ..Cell::default()
+            };
+            data.cells.insert(CellRef { row, col }, cell);
+        }
+    }
+    for field in 0..columns.len() as u32 {
+        let place = CellRef {
+            row: 2,
+            col: field * 4,
+        };
+        let mut p = new_pivot(&wb, "'डाटा 1'!$A$1:$H$5", place).unwrap();
+        p.rows = vec![PivotAxis::Field(field as usize)];
+        if columns[field as usize].0 == "Dates" {
+            let groups = p.group_dates(2, &[PivotGroup::Months, PivotGroup::Years]);
+            p.rows = groups.into_iter().rev().map(PivotAxis::Field).collect();
+        }
+        p.add_value(3);
+        p.add_value(4);
+        p.cols = vec![PivotAxis::Values];
+        let update = update_pivot(&wb, 1, p, show).unwrap();
+        apply(&mut wb, &update.ops);
+    }
+    wb
+}
+
+#[test]
+fn all_kinds_of_values_are_written_and_read() {
+    let wb = with_mixed_columns();
+    let bytes = save_new(&wb).unwrap();
+    assert_consistent(&bytes);
+    let (again, _) = open(&bytes).unwrap();
+    // Values of columns that nothing shows can be numbered in another order.
+    let records = |p: &Pivot| -> Vec<Vec<CellValue>> {
+        let columns = p.cache.columns.iter();
+        let value = |c: &CacheColumn, i: &u32| c.items[*i as usize].clone();
+        columns
+            .map(|c| c.index.iter().map(|i| value(c, i)).collect())
+            .collect()
+    };
+    let rest = |p: &Pivot| Pivot {
+        cache: Default::default(),
+        ..p.clone()
+    };
+    for (a, b) in again.sheets[1].pivots.iter().zip(&wb.sheets[1].pivots) {
+        assert_eq!(records(a), records(b));
+        assert_eq!(rest(a), rest(b));
+    }
+    assert_eq!(again.sheets[1].pivots.len(), 8);
+}
+
 /// Files to try in Excel, see `write_samples_for_external_check`.
 pub(super) fn samples(dir: &std::path::Path) {
     let write = |name: &str, bytes: Vec<u8>| std::fs::write(dir.join(name), bytes).unwrap();
     write("table.xlsx", save_new(&with_table()).unwrap());
     let bytes = save_new(&with_pivots()).unwrap();
     write("pivot.xlsx", bytes.clone());
+    write("mixed.xlsx", save_new(&with_mixed_columns()).unwrap());
     let (mut wb, file) = open(&bytes).unwrap();
     wb.sheets[0].cells.get_mut(&at("C2")).unwrap().value = CellValue::Number(1_000.0);
     let update = refresh_pivot(&wb, 1, 1, show).unwrap();
@@ -622,4 +758,59 @@ proptest! {
             file.save(&wb).ok();
         }
     }
+}
+
+/// `python tools/check.py test ed-xlsx -- pivots::speed --include-ignored --nocapture`
+#[test]
+#[ignore = "a measurement"]
+fn speed() {
+    let mut wb = sample();
+    for row in 1..=100_000u32 {
+        let mix = u64::from(row).wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 40;
+        let values = [
+            text(&format!("Region {}", mix % 40)),
+            CellValue::Number(45_000.0 + (mix % 1_500) as f64),
+            CellValue::Number((mix % 100_000) as f64 / 100.0),
+        ];
+        for (col, value) in (0..).zip(values) {
+            let cell = Cell {
+                value,
+                ..Cell::default()
+            };
+            wb.sheets[0].cells.insert(CellRef { row, col }, cell);
+        }
+    }
+    let time = |what: &str, f: &mut dyn FnMut()| {
+        let took = (0..5).map(|_| {
+            let start = std::time::Instant::now();
+            f();
+            start.elapsed().as_secs_f64() * 1000.0
+        });
+        println!("{what}: {:.0} ms", took.fold(f64::MAX, f64::min));
+    };
+    let plain = save_new(&wb).unwrap();
+    let source = "'डाटा 1'!$A$1:$C$100001";
+    let mut p = new_pivot(&wb, source, at("A3")).unwrap();
+    p.rows = vec![PivotAxis::Field(0)];
+    p.add_value(2);
+    let update = update_pivot(&wb, 1, p, show).unwrap();
+    apply(&mut wb, &update.ops);
+    let bytes = save_new(&wb).unwrap();
+    time("open 100,000 rows", &mut || drop(open(&plain).unwrap()));
+    time("open them with a pivot table", &mut || {
+        drop(open(&bytes).unwrap());
+    });
+    let (mut wb, file) = open(&bytes).unwrap();
+    time("save, nothing changed", &mut || {
+        file.save(&wb).unwrap();
+    });
+    wb.sheets[0].cells.get_mut(&at("C2")).unwrap().value = CellValue::Number(-1.0);
+    time("save, one cell changed", &mut || {
+        file.save(&wb).unwrap();
+    });
+    let update = refresh_pivot(&wb, 1, 1, show).unwrap();
+    apply(&mut wb, &update.ops);
+    time("save after a refresh", &mut || {
+        file.save(&wb).unwrap();
+    });
 }

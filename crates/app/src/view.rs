@@ -34,6 +34,7 @@ use crate::paint::Painter;
 mod bar;
 mod commands;
 mod comments;
+mod styles;
 
 pub const CONTEXT: &str = "Document";
 
@@ -305,6 +306,7 @@ pub struct DocumentView {
     /// Taken with Ctrl+Shift+C.
     copied_format: Option<Brush>,
     notes: comments::Notes,
+    styles: styles::Styles,
     timing: Timing,
     bench_left: Option<u32>,
 }
@@ -340,6 +342,7 @@ impl DocumentView {
             painting: None,
             copied_format: None,
             notes: Default::default(),
+            styles: styles::Styles::default(),
             timing: Timing::default(),
         }
     }
@@ -537,6 +540,7 @@ impl DocumentView {
     fn changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         window.notify_text_input_changed(&self.focus);
         self.follow = true;
+        self.drop_counts();
         cx.notify();
     }
 
@@ -951,7 +955,8 @@ impl DocumentView {
     }
 
     /// Prepaint: give the editor the element's size and take its display list.
-    fn build(&mut self, bounds: Bounds<Pixels>, focused: bool) -> DisplayList {
+    /// `pixel` is the size of one on the screen.
+    fn build(&mut self, bounds: Bounds<Pixels>, focused: bool, pixel: f32) -> DisplayList {
         let start = Instant::now();
         self.bounds = bounds;
         let viewport = (bounds.size.width.as_f32(), bounds.size.height.as_f32());
@@ -988,6 +993,12 @@ impl DocumentView {
             };
             for item in &mut list.items {
                 *item = scale.item(item);
+            }
+        }
+        // A thinner line would be gone where it falls between two pixels.
+        for item in &mut list.items {
+            if let ed_render::Item::Line { width, .. } = item {
+                *width = width.max(pixel);
             }
         }
         self.find_cards();
@@ -1090,6 +1101,7 @@ impl Focusable for DocumentView {
 impl Render for DocumentView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let bar = self.render_bar(cx);
+        let styles = self.render_styles(cx);
         let d = div()
             .key_context(CONTEXT)
             .track_focus(&self.focus)
@@ -1138,16 +1150,19 @@ impl Render for DocumentView {
         let page = div()
             .relative()
             .flex_1()
-            .min_h_0()
-            .w_full()
+            .min_w_0()
+            .h_full()
             .child(page)
             .child(comments::CommentLayer { view: cx.entity() });
-        div()
-            .size_full()
-            .flex()
-            .flex_col()
-            .children(bar)
-            .child(page)
+        div().size_full().flex().flex_col().children(bar).child(
+            div()
+                .flex()
+                .flex_1()
+                .min_h_0()
+                .w_full()
+                .child(page)
+                .children(styles),
+        )
     }
 }
 
@@ -1363,7 +1378,8 @@ impl Element for DocumentElement {
         cx: &mut App,
     ) -> (DisplayList, Option<Hitbox>) {
         let focused = self.view.read(cx).focus.is_focused(window);
-        let list = self.view.update(cx, |v, _| v.build(bounds, focused));
+        let pixel = 1.0 / window.scale_factor();
+        let list = self.view.update(cx, |v, _| v.build(bounds, focused, pixel));
         let page = self
             .view
             .read(cx)

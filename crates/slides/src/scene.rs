@@ -19,7 +19,7 @@ use ed_render::{Affine, Color, DisplayList, Item, PathCmd, Point, Rect, Scale};
 use ed_text::Shaper;
 
 use crate::Fonts;
-use crate::chart::Charts;
+use crate::chart;
 use crate::fills;
 use crate::geom;
 use crate::text::{self, Request, Source, TextBox, color, px};
@@ -216,7 +216,7 @@ impl SlideScene {
 pub struct Renderer<S: Shaper> {
     shaper: S,
     fonts: Fonts,
-    charts: Charts,
+    charts: ed_chart::Cache,
     cache: HashMap<SlideId, (u64, Rc<SlideScene>)>,
     laid_out: u64,
 }
@@ -226,7 +226,7 @@ impl<S: Shaper> Renderer<S> {
         Renderer {
             shaper,
             fonts: Fonts::default(),
-            charts: Charts::default(),
+            charts: ed_chart::Cache::default(),
             cache: HashMap::new(),
             laid_out: 0,
         }
@@ -538,7 +538,7 @@ impl<S: Shaper> Renderer<S> {
                 }
                 body.push(Item::ClippedImage {
                     clip: frame,
-                    image: fills::cropped(frame, p.crop),
+                    image: geom::cropped(frame, p.crop),
                     media: p.media.clone(),
                 });
                 let edge = geom::rect(frame);
@@ -572,7 +572,8 @@ impl<S: Shaper> Renderer<S> {
                 bx.kind = BoxKind::Opaque;
                 let chart = shape.chart.as_ref().and_then(|part| {
                     let size = (frame.w, frame.h);
-                    self.charts.draw(pres, slide, part, size, &self.shaper)
+                    let theme = chart::theme(pres, slide);
+                    self.charts.draw(&part.0, size, theme, &self.shaper)
                 });
                 if let Some(items) = &chart {
                     let to = Scale {

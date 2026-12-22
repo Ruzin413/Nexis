@@ -18,6 +18,9 @@ mod find;
 mod format;
 #[cfg(test)]
 mod header_tests;
+#[cfg(test)]
+mod list_tests;
+mod lists;
 mod look;
 mod markup;
 #[cfg(test)]
@@ -33,6 +36,9 @@ mod runs;
 mod setup;
 #[cfg(test)]
 mod speed_tests;
+#[cfg(test)]
+mod style_tests;
+mod styles;
 #[cfg(test)]
 mod tab_tests;
 mod table;
@@ -58,10 +64,12 @@ use ed_text::Shaper;
 pub use crate::Motion;
 pub use find::{FindOptions, FindState};
 pub use format::{CharState, Clip, ParaState, StyleChoice};
+pub use lists::{BULLETS, Counting, ListChoice, ListState, MULTILEVELS, NUMBERINGS};
 pub use look::VAlign;
 pub use pages::PageBox;
 pub use review::{CommentCard, CommentText, author_color, change_label};
 pub use setup::SetupScope;
+pub use styles::StyleLook;
 pub use table_design::{TableDesign, TablePart};
 pub use table_edit::{BorderPen, CellBorders, ColumnLine, TableState};
 pub use tools::{Brush, Counts, LinkState, link_address};
@@ -305,6 +313,9 @@ impl<S: Shaper> DocEditor<S> {
         let plan = self.core.plan_replace(a, b, text);
         let _ = self.run("Typing", Some(TYPING), plan);
         self.core.composition = None;
+        if text == " " {
+            self.begin_list();
+        }
     }
 
     /// Pastes or inserts text as its own undo step.

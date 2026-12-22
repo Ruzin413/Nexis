@@ -25,11 +25,10 @@ pub struct Text {
 
 /// The words of the document, for telling hyphens that belong to a word from
 /// those that only divide it.
-#[derive(Default)]
 pub struct Words {
     known: HashSet<String>,
     /// The program that made the file does not divide words.
-    pub keeps_hyphens: bool,
+    keeps_hyphens: bool,
 }
 
 fn is_hyphen(c: char) -> bool {
@@ -42,6 +41,13 @@ fn bare(word: &str) -> String {
 }
 
 impl Words {
+    pub fn new(keeps_hyphens: bool) -> Self {
+        Self {
+            known: HashSet::new(),
+            keeps_hyphens,
+        }
+    }
+
     pub fn add(&mut self, line: &Line) {
         let text = line.text();
         for word in text.split_whitespace() {
@@ -118,8 +124,11 @@ impl Text {
                     if chunk.x0 - end > chunk.size * 1.6 && !is_wide && !is_label {
                         let is_last = at + 1 == line.chunks.len();
                         let is_right = is_last && (chunk.x1 - sides.1).abs() < 2.0;
-                        out.push_tab(if is_right { chunk.x1 } else { chunk.x0 } - sides.0, is_right);
-                    } else if out.last_char() != Some(' ') {
+                        out.push_tab(
+                            if is_right { chunk.x1 } else { chunk.x0 } - sides.0,
+                            is_right,
+                        );
+                    } else if chunk.is_apart(end) && out.last_char() != Some(' ') {
                         out.push_char(' ');
                     }
                 }
@@ -133,7 +142,11 @@ impl Text {
 
     fn push_tab(&mut self, at: f32, is_right: bool) {
         self.push_char('\t');
-        let align = if is_right { TabAlign::Right } else { TabAlign::Left };
+        let align = if is_right {
+            TabAlign::Right
+        } else {
+            TabAlign::Left
+        };
         self.add_stop(at, align, TabLeader::None);
     }
 
@@ -142,7 +155,11 @@ impl Text {
         if pos <= 0 || self.tabs.len() >= 60 {
             return;
         }
-        match self.tabs.iter_mut().find(|stop| (stop.pos - pos).abs() < 40) {
+        match self
+            .tabs
+            .iter_mut()
+            .find(|stop| (stop.pos - pos).abs() < 40)
+        {
             Some(stop) => stop.leader = leader,
             None => self.tabs.push(TabStop { pos, align, leader }),
         }

@@ -157,9 +157,7 @@ impl Renderer {
 
     /// The opposite of [`Renderer::to_page`].
     pub fn to_view(&self, index: usize, scale: f64, point: [f64; 2]) -> Result<[f64; 2], Error> {
-        let page = self.document.page(index)?;
-        let (matrix, ..) = placement(&self.document, &page, scale);
-        Ok(apply(matrix, point[0], point[1]))
+        self.document.to_view(index, scale, point)
     }
 
     pub fn document(&self) -> &Arc<Document> {
@@ -241,6 +239,15 @@ impl Renderer {
                 items: drawer.canvas.items,
             },
         })
+    }
+}
+
+impl Document {
+    /// As [`Renderer::to_view`], for all who only have the document.
+    pub fn to_view(&self, index: usize, scale: f64, point: [f64; 2]) -> Result<[f64; 2], Error> {
+        let page = self.page(index)?;
+        let (matrix, ..) = placement(self, &page, scale);
+        Ok(apply(matrix, point[0], point[1]))
     }
 }
 

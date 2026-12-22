@@ -1,6 +1,8 @@
 //! Editing commands the chrome sends to whichever editor is shown. Editor
 //! views handle them; the shell dispatches them from its buttons.
 
+use gpui::SharedString;
+
 gpui::actions!(
     editor,
     [Undo, Redo, Cut, Copy, Paste, Bold, Italic, Percent, AutoSum]
@@ -130,10 +132,80 @@ pub enum WordCommand {
         whole: bool,
     },
     Section(SectionBreak),
+    List(WordList),
+    /// Place in [`WordCatalog::styles`].
+    Style(usize),
+    /// The paragraph's style takes its look.
+    UpdateStyle,
+    /// Opens the bar that asks for the name of a new style.
+    NewStyle,
+    /// Shows or hides the list of all styles beside the page.
+    StylePane,
+    /// Places in [`WordCatalog::colors`] and [`WordCatalog::fonts`].
+    ThemeColors(usize),
+    ThemeFonts(usize),
+    /// Only shows how the pages would look, until [`WordCommand::EndTry`].
+    TryColors(usize),
+    TryFonts(usize),
+    EndTry,
     WordCount,
     /// Percent.
     Zoom(u16),
 }
+
+/// Commands for the lists of a Word document.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WordList {
+    /// Place in [`BULLETS`].
+    Bullet(usize),
+    /// Place in [`NUMBERINGS`].
+    Number(usize),
+    /// Place in [`MULTILEVELS`].
+    Levels(usize),
+    Remove,
+    /// Counts from 1 again at the caret.
+    Restart,
+    /// Goes on from the list before.
+    Continue,
+    /// Opens the bar that asks for the number to start with.
+    StartAt,
+    /// Numbers for the headings, or none if they have some.
+    Headings {
+        devanagari: bool,
+    },
+}
+
+/// Bullets with their names, in the editor's order.
+pub const BULLETS: [(&str, &str); 8] = [
+    ("\u{2022}", "Dot"),
+    ("\u{25e6}", "Circle"),
+    ("\u{25aa}", "Square"),
+    ("\u{2013}", "Dash"),
+    ("\u{27a2}", "Arrow"),
+    ("\u{2713}", "Tick"),
+    ("\u{25c6}", "Diamond"),
+    ("\u{2605}", "Star"),
+];
+/// Ways to number, in the editor's order.
+pub const NUMBERINGS: [&str; 9] = [
+    "1.  2.  3.",
+    "1)  2)  3)",
+    "१.  २.  ३.",
+    "क)  ख)  ग)",
+    "a)  b)  c)",
+    "a.  b.  c.",
+    "A.  B.  C.",
+    "i.  ii.  iii.",
+    "I.  II.  III.",
+];
+/// Lists with a look for every level, in the editor's order.
+pub const MULTILEVELS: [&str; 5] = [
+    "1.   a)   i.",
+    "1.   1.1.   1.1.1.",
+    "I.   A.   1.",
+    "१.   क)   i.",
+    "१.   १.१.   १.१.१.",
+];
 
 /// How the section after a break starts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -236,6 +308,42 @@ pub struct WordState {
     pub margins: [i32; 4],
     /// Percent.
     pub zoom: u16,
+    /// Whether the list at the caret has numbers.
+    pub list: Option<bool>,
+    pub numbered_headings: bool,
+    /// The paragraph's style, as its place in [`WordCatalog::styles`].
+    pub style: Option<usize>,
+    pub style_pane: bool,
+    /// Places in the catalog's theme colours and fonts.
+    pub colors: Option<usize>,
+    pub fonts: Option<usize>,
+}
+
+/// What the Word ribbon offers beside its fixed commands.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct WordCatalog {
+    pub styles: Vec<WordStyle>,
+    /// Name and colours: two dark and light pairs, six accents, two for
+    /// links.
+    pub colors: Vec<(SharedString, [u32; 12])>,
+    /// Name, font of headings and font of text.
+    pub fonts: Vec<(SharedString, SharedString, SharedString)>,
+}
+
+/// A style with its look.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct WordStyle {
+    pub name: SharedString,
+    pub font: SharedString,
+    /// Points.
+    pub size: f32,
+    /// 0xRRGGBB; `None` for automatic.
+    pub color: Option<u32>,
+    pub bold: bool,
+    pub italic: bool,
+    pub underline: bool,
+    /// Offered in the ribbon, not only in the pane.
+    pub in_gallery: bool,
 }
 
 impl Default for WordState {
@@ -252,6 +360,12 @@ impl Default for WordState {
             landscape: false,
             margins: [0; 4],
             zoom: 100,
+            list: None,
+            numbered_headings: false,
+            style: None,
+            style_pane: false,
+            colors: None,
+            fonts: None,
         }
     }
 }
@@ -345,6 +459,22 @@ pub enum SheetCommand {
     NextNote {
         back: bool,
     },
+    /// Charts, pictures and shapes on the sheet.
+    Object(ObjectCommand),
+    /// Page Layout: paper, margins, print area.
+    Page(PageCommand),
+    /// The Formulas tab.
+    Formula(FormulaCommand),
+    /// The Data tab, beside sort, filter and validation.
+    Data(DataCommand),
+}
+
+/// For the chosen object on the sheet.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ObjectCommand {
+    ToFront,
+    ToBack,
+    Delete,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -393,6 +523,8 @@ pub struct SheetFormat {
     pub fill: Option<u32>,
     /// An Excel format code; empty for General.
     pub number_format: String,
+    /// A chart or picture is chosen.
+    pub object: bool,
 }
 
 // File commands, answered by the shell wherever the focus is.

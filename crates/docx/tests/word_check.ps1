@@ -161,6 +161,13 @@ try {
                 $count = $doc.Paragraphs.Count
                 $first = $doc.Paragraphs.Item(1).Range.Text.Trim()
                 Write-Output ("OK   {0}: {1} paragraphs, first: {2}" -f $file.Name, $count, $first)
+                for ($i = 1; $i -le $doc.ContentControls.Count; $i++) {
+                    $x = $doc.ContentControls.Item($i)
+                    $more = if ($x.Type -eq 8) { ' checked=' + $x.Checked } elseif ($x.Type -eq 6) { ' format=' + $x.DateDisplayFormat } elseif ($x.Type -in 3, 4) { ' items=' + $x.DropdownListEntries.Count } else { '' }
+                    Write-Output ("     control type={0} title=[{1}] tag=[{2}] prompt={3} locked={4}/{5}{6} [{7}]" -f $x.Type, $x.Title, $x.Tag, $x.ShowingPlaceholderText, $x.LockContents, $x.LockContentControl, $more, $x.Range.Text)
+                    # Word lists nothing else while the selection is in a locked one.
+                    $x.LockContents = $false
+                }
                 foreach ($x in $doc.Sections) {
                     $ps = $x.PageSetup
                     $cols = @($ps.TextColumns | ForEach-Object { '{0:0.#}+{1:0.#}' -f $_.Width, $_.SpaceAfter }) -join ' '
@@ -197,16 +204,21 @@ try {
                     $v = [System.__ComObject].InvokeMember('Value', 'GetProperty', $null, $item, $null)
                     if ($v) { Write-Output ("     property {0}: [{1}]" -f $p, $v) }
                 }
-                for ($i = 1; $i -le $doc.ContentControls.Count; $i++) {
-                    $x = $doc.ContentControls.Item($i)
-                    $more = if ($x.Type -eq 8) { ' checked=' + $x.Checked } elseif ($x.Type -eq 6) { ' format=' + $x.DateDisplayFormat } elseif ($x.Type -in 3, 4) { ' items=' + $x.DropdownListEntries.Count } else { '' }
-                    Write-Output ("     control type={0} title=[{1}] tag=[{2}] prompt={3} locked={4}/{5}{6} [{7}]" -f $x.Type, $x.Title, $x.Tag, $x.ShowingPlaceholderText, $x.LockContents, $x.LockContentControl, $more, $x.Range.Text)
-                }
                 foreach ($x in $doc.Sections) {
                     $b = $x.Borders
                     if ($b.Enable) { Write-Output ("     page border line={0} width={1} colour={2:X6} space={3} from={4} first={5} others={6}" -f $b.Item(-1).LineStyle, $b.Item(-1).LineWidth, $b.Item(-1).Color, $b.DistanceFromTop, $b.DistanceFrom, $b.EnableFirstPageInSection, $b.EnableOtherPagesInSection) }
                 }
                 if ($doc.Background.Fill.Visible) { Write-Output ("     background {0:X6}" -f $doc.Background.Fill.ForeColor.RGB) }
+                if ($file.Name -like 'styles*') {
+                    foreach ($x in $doc.Styles) {
+                        if ($x.BuiltIn -and $x.NameLocal -notin 'Normal', 'Heading 1', 'Title') { continue }
+                        $next = if ($x.Type -eq 1) { $x.NextParagraphStyle.NameLocal } else { '' }
+                        Write-Output ("     style {0} on [{1}] next [{2}] {3} {4} bold={5} {6:X6} gallery={7}" -f $x.NameLocal, $x.BaseStyle.NameLocal, $next, $x.Font.Name, $x.Font.Size, $x.Font.Bold, $x.Font.Color, $x.QuickStyle)
+                    }
+                    $colours = @(1..12 | ForEach-Object { '{0:X6}' -f $doc.DocumentTheme.ThemeColorScheme.Colors($_).RGB }) -join ' '
+                    $fonts = $doc.DocumentTheme.ThemeFontScheme
+                    Write-Output ("     theme {0} fonts {1} / {2}" -f $colours, $fonts.MajorFont.Item(1).Name, $fonts.MinorFont.Item(1).Name)
+                }
                 $doc.Bookmarks.ShowHidden = $true
                 for ($i = 1; $i -le $doc.Bookmarks.Count; $i++) { $b = $doc.Bookmarks.Item($i); Write-Output ("     bookmark {0}: [{1}]" -f $b.Name, $b.Range.Text) }
                 # What Word works out itself must be what the file says.

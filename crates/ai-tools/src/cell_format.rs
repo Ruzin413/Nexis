@@ -581,7 +581,7 @@ fn shown_chars(value: &CellValue, format: &str) -> f64 {
     }
 }
 
-fn is_sign(c: char) -> bool {
+pub(crate) fn is_sign(c: char) -> bool {
     matches!(c, '\u{300}'..='\u{36F}' | '\u{900}'..='\u{902}' | '\u{93A}' | '\u{93C}' | '\u{941}'..='\u{948}' | '\u{94D}' | '\u{200C}' | '\u{200D}')
 }
 

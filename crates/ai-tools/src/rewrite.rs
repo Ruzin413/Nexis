@@ -130,12 +130,26 @@ pub(crate) fn rewrite(old: &str, new: &str) -> Result<Vec<TextEdit>, String> {
     Ok(edits)
 }
 
-/// The format new text at `range` of `text` takes: that of the text it
-/// replaces, else of the character before it. New text beside a link does
+/// The format new text at `range` of `text` takes: that of most of the text
+/// it replaces, else of the character before it. New text beside a link does
 /// not join the link.
 pub(crate) fn format_for(text: &RichText, range: &Range<usize>) -> CharFormat {
     if range.start < range.end {
-        return text.format_at(range.start).cloned().unwrap_or_default();
+        let mut parts: Vec<(&CharFormat, usize)> = Vec::new();
+        let mut at = 0;
+        for span in &text.spans {
+            let covered = (at + span.len)
+                .min(range.end)
+                .saturating_sub(at.max(range.start));
+            at += span.len;
+            match parts.iter_mut().find(|(f, _)| **f == span.format) {
+                Some((_, len)) => *len += covered,
+                None => parts.push((&span.format, covered)),
+            }
+        }
+        // The first of those that cover the same.
+        let most = parts.iter().rev().max_by_key(|(_, len)| *len);
+        return most.map(|(f, _)| (*f).clone()).unwrap_or_default();
     }
     let next = text.text[range.start..]
         .chars()

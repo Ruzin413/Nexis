@@ -6,7 +6,7 @@ use std::time::Instant;
 use ed_grid::{Book, Rect, SheetView};
 use ed_model::sheet::{Cell, CellRef, CellValue, Look, Relation, Rule, RuleKind, Stop, Workbook};
 use gpui::{
-    App, AppContext, Bounds, Entity, Focusable, Window, WindowBounds, WindowOptions, point, px,
+    App, Bounds, Entity, Focusable, Window, WindowBounds, WindowOptions, point, prelude::*, px,
     size,
 };
 
@@ -124,19 +124,16 @@ fn main() {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             ..Default::default()
         };
-        let mut sheet = None;
-        let window = cx.open_window(options, |window, cx| {
+        cx.open_window(options, move |window, cx| {
             let view = cx.new(|cx| SheetView::new(large(rules), cx));
             window.focus(&view.focus_handle(cx), cx);
-            sheet = Some(view.clone());
-            view
-        });
-        if let (Ok(window), Some(sheet)) = (window, sheet) {
-            cx.defer(move |cx| {
-                let any: gpui::AnyWindowHandle = window.into();
-                let _ = any.update(cx, |_, window, cx| measure(&sheet, window, cx));
+            let sheet = view.clone();
+            window.defer(cx, move |window, cx| {
+                measure(&sheet, window, cx);
                 cx.quit();
             });
-        }
+            view
+        })
+        .detach_and_log_err(cx);
     });
 }

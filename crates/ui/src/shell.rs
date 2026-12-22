@@ -10,7 +10,7 @@ use gpui::{
 
 use crate::actions::{
     Copy, Cut, EditState, FormatCommand, FormatState, NewShape, Open, ParaAlign, Paste, Redo, Save,
-    SaveAs, SheetCommand, SheetFormat, SlideCommand, StyleName, Undo, WordCommand,
+    SaveAs, SheetCommand, SheetFormat, SlideCommand, Undo, WordCommand,
 };
 use crate::chat::{Chat, ChatEvent};
 use crate::home::{Home, HomeEvent, RecentRow, RecoveryRow, Start, recent_list};
@@ -20,7 +20,21 @@ use crate::theme::{self, rgb};
 
 mod pdf;
 mod sheet;
+mod sheet_data;
+mod sheet_formulas;
+mod sheet_home;
+mod sheet_insert;
+mod sheet_layout;
+mod sheet_review;
+mod sheet_view;
 mod slides;
+mod slides_animations;
+mod slides_design;
+mod slides_insert;
+mod slides_review;
+mod slides_show;
+mod slides_transitions;
+mod slides_view;
 mod word;
 
 pub use pdf::{PDF, Password, PdfCommand, PdfFit, PdfSide, PdfState};
@@ -803,17 +817,15 @@ impl Shell {
     /// The ribbon's tabs in the order shown, each with its number.
     fn tab_names(&self) -> Vec<(usize, &'static str)> {
         if self.kind == Kind::Presentation {
-            return slides::TABS.to_vec();
+            return slides::tabs();
         }
         if self.kind == Kind::Pdf {
             return vec![(0, TABS[0]), (1, TABS[1])];
         }
-        let name = |name: &'static str| match (self.kind, name) {
-            (Kind::Excel, "Layout") => "Formulas",
-            (Kind::Excel, "Review") => "Data",
-            _ => name,
-        };
-        let mut tabs: Vec<_> = TABS.iter().map(|n| name(n)).enumerate().collect();
+        if self.kind == Kind::Excel {
+            return sheet::TABS.to_vec();
+        }
+        let mut tabs: Vec<_> = TABS.iter().copied().enumerate().collect();
         if self.kind == Kind::Word {
             tabs.extend(self.word_table_tab());
         }
@@ -1151,11 +1163,19 @@ impl Shell {
                         .flex()
                         .gap_0p5()
                         .child(self.format_button("bullets", "list", f.bullets, F::Bullets, cx))
+                        .child(self.word_list_menu("bullet-kinds", word::WordMenu::Bullets, cx))
                         .child(self.format_button(
                             "numbers",
                             "list-ordered",
                             f.numbers,
                             F::Numbers,
+                            cx,
+                        ))
+                        .child(self.word_list_menu("number-kinds", word::WordMenu::Numbers, cx))
+                        .child(self.menu_button(
+                            "levels",
+                            "list-tree",
+                            Menu::Word(word::WordMenu::Levels),
                             cx,
                         ))
                         .child(tool_button(
@@ -1188,78 +1208,13 @@ impl Shell {
         )
     }
 
-    fn word_styles_group(&self, cx: &mut Context<Self>) -> Div {
-        let current = self.format.style.clone().unwrap_or_default().to_lowercase();
-        let card = |this: &Self,
-                    id,
-                    label: &'static str,
-                    size,
-                    color,
-                    style: StyleName,
-                    names: &[&str],
-                    cx: &mut Context<Self>| {
-            let active = names.contains(&current.as_str());
-            style_card(id, label, size, color, active)
-                .cursor_pointer()
-                .hover(|s| s.bg(rgb(theme::HOVER)))
-                .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
-                .on_click(this.format(FormatCommand::Style(style), cx))
-        };
-        group(
-            "Styles",
-            div()
-                .flex()
-                .gap_1()
-                .child(card(
-                    self,
-                    "normal",
-                    "Normal",
-                    13.,
-                    theme::TEXT,
-                    StyleName::Normal,
-                    &["normal"],
-                    cx,
-                ))
-                .child(card(
-                    self,
-                    "h1",
-                    "Heading 1",
-                    17.,
-                    theme::WORD,
-                    StyleName::Heading1,
-                    &["heading 1"],
-                    cx,
-                ))
-                .child(card(
-                    self,
-                    "h2",
-                    "Heading 2",
-                    15.,
-                    theme::WORD,
-                    StyleName::Heading2,
-                    &["heading 2"],
-                    cx,
-                ))
-                .child(card(
-                    self,
-                    "title",
-                    "Title",
-                    19.,
-                    theme::TEXT,
-                    StyleName::Title,
-                    &["title"],
-                    cx,
-                )),
-        )
-    }
-
     fn ribbon(&self, cx: &mut Context<Self>) -> Div {
         let bar = ribbon_bar();
         if self.kind == Kind::Presentation && self.tab > 1 {
             return self.slides_ribbon(bar, cx);
         }
         if self.kind == Kind::Excel && self.tab > 1 {
-            return self.sheet_ribbon(bar, self.tab, cx);
+            return self.sheet_ribbon(bar, cx);
         }
         if self.kind == Kind::Word && self.tab > 1 {
             return self.word_ribbon(bar, cx);
@@ -1685,6 +1640,7 @@ impl Shell {
 
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.word_end_try(cx);
         let root = div()
             .id("shell")
             .track_focus(&self.focus)
@@ -1885,29 +1841,6 @@ fn size_label(points: f32) -> String {
     } else {
         format!("{points}")
     }
-}
-
-fn style_card(
-    id: &'static str,
-    label: &'static str,
-    size: f32,
-    color: u32,
-    active: bool,
-) -> Stateful<Div> {
-    div()
-        .id(id)
-        .flex()
-        .items_center()
-        .justify_center()
-        .w(px(92.))
-        .h(px(50.))
-        .rounded_sm()
-        .border_1()
-        .border_color(rgb(if active { theme::WORD } else { theme::BORDER }))
-        .bg(rgb(theme::SURFACE))
-        .text_size(px(size))
-        .text_color(rgb(color))
-        .child(label)
 }
 
 /// The presentation's ribbon and area.

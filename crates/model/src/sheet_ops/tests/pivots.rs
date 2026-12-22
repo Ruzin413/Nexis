@@ -546,6 +546,103 @@ fn lines_tell_what_they_are_for() {
     assert_eq!((style.h_align, style.indent), (HAlign::Left, 1));
 }
 
+/// Groups of numbers, as Excel makes them: the last one ends with the last
+/// number when the steps come out even.
+#[test]
+fn groups_of_numbers() {
+    let all = |from: i32, to: i32| -> Vec<f64> { (from..=to).map(f64::from).collect() };
+    for (numbers, start, end, step, want, last) in [
+        (
+            all(1, 41),
+            None,
+            None,
+            10.0,
+            "1-10=10 11-20=10 21-30=10 31-41=11",
+            ">41",
+        ),
+        (
+            all(1, 40),
+            None,
+            None,
+            10.0,
+            "1-10=10 11-20=10 21-30=10 31-40=10",
+            ">41",
+        ),
+        (
+            all(0, 41),
+            None,
+            None,
+            10.0,
+            "0-9=10 10-19=10 20-29=10 30-39=10 40-49=2",
+            ">50",
+        ),
+        (
+            all(-5, 55),
+            Some(0.0),
+            Some(40.0),
+            10.0,
+            "<0=5 0-9=10 10-19=10 20-29=10 30-40=11 >40=15",
+            ">40",
+        ),
+        (
+            all(-5, 55),
+            Some(0.0),
+            Some(39.0),
+            10.0,
+            "<0=5 0-9=10 10-19=10 20-29=10 30-39=10 >40=16",
+            ">40",
+        ),
+        (
+            all(-5, 55),
+            Some(0.0),
+            Some(41.0),
+            10.0,
+            "<0=5 0-9=10 10-19=10 20-29=10 30-39=10 40-49=2 >50=14",
+            ">50",
+        ),
+        (all(1, 3), None, None, 1.0, "1-1=1 2-3=2", ">3"),
+        (vec![1.0, 1.5, 4.0], None, None, 1.0, "1-2=2 3-4=1", ">4"),
+        (
+            vec![0.5, 1.0, 2.5],
+            None,
+            None,
+            1.0,
+            "0.5-1.5=2 1.5-2.5=1",
+            ">2.5",
+        ),
+        (vec![0.0, 10.0], None, None, 10.0, "0-10=2", ">10"),
+        (vec![5.0, 5.0], None, None, 10.0, "5-14=2", ">15"),
+    ] {
+        let mut wb = data();
+        wb.sheets[0].cells.clear();
+        wb.sheets[0].cells.insert(at(0, 0), text_cell("N"));
+        for (row, n) in (1..).zip(&numbers) {
+            wb.sheets[0].cells.insert(at(row, 0), num(*n));
+        }
+        let source = format!("Data!$A$1:$A${}", numbers.len() + 1);
+        let mut p = new_pivot(&wb, &source, at(0, 0)).unwrap();
+        p.fields[0].group = PivotGroup::Steps { start, end, step };
+        assert_eq!(p.groups(0, false).last().unwrap().1, last, "{want}");
+        p.rows = vec![PivotAxis::Field(0)];
+        p.add_value(0);
+        p.values[0].summary = Summary::Count;
+        let update = update_pivot(&wb, 1, p, show).unwrap();
+        apply(&mut wb, &update.ops);
+        let cell = |row, col| match &wb.sheets[1].cells[&at(row, col)].value {
+            CellValue::Text(t) => t.clone(),
+            other => match other {
+                CellValue::Number(n) => n.to_string(),
+                other => format!("{other:?}"),
+            },
+        };
+        let rows = wb.sheets[1].pivots[0].range.bottom;
+        let shown: Vec<String> = (1..rows)
+            .map(|row| format!("{}={}", cell(row, 0), cell(row, 1)))
+            .collect();
+        assert_eq!(shown.join(" "), want);
+    }
+}
+
 /// The colours and lines of pivot tables with several styles.
 #[test]
 fn pivots_look_as_in_excel() {

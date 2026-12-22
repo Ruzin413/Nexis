@@ -3,6 +3,12 @@
 
 use super::*;
 
+fn run(doc: &mut Doc, ops: Vec<DocOp>) {
+    for op in ops {
+        doc.apply(&op).unwrap();
+    }
+}
+
 fn word_file() -> Vec<u8> {
     data_file("forms.docx")
 }

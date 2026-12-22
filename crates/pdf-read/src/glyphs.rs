@@ -1,7 +1,7 @@
 //! Outlines of the glyphs of a font, embedded in the file or in its place.
 
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use skrifa::instance::{LocationRef, Size};
 use skrifa::outline::{DrawSettings, OutlinePen};
@@ -17,6 +17,7 @@ use crate::font::{Font, Shown, SimpleEncoding};
 use crate::matrix::Matrix;
 use crate::object::{Dict, Object};
 use crate::path::{Seg, bounds};
+use crate::spelling::Spelling;
 
 const MAX_FONT: usize = 64 << 20;
 /// Characters drawn for one code of a font that is not embedded.
@@ -72,6 +73,7 @@ pub struct DrawFont {
     pub type3: Option<Type3>,
     program: Program,
     glyphs: Mutex<HashMap<u32, Option<Arc<Outline>>>>,
+    spelling: OnceLock<Option<Spelling>>,
 }
 
 enum Program {
@@ -176,6 +178,7 @@ impl DrawFont {
             type3: None,
             program: Program::None,
             glyphs: Mutex::default(),
+            spelling: OnceLock::new(),
         };
         if subtype.is_name("Type3") {
             font.type3 = Some(type3(document, dict));
@@ -229,6 +232,26 @@ impl DrawFont {
         }
         font.request = Some(request);
         font
+    }
+
+    /// The Devanagari letters of a glyph, in the order in which they are
+    /// drawn, if `source` has the whole font.
+    pub fn spelled(&self, shown: &Shown, source: Option<&FontSource>) -> Option<&str> {
+        let Program::Sfnt(file, map) = &self.program else {
+            return None;
+        };
+        let load = || {
+            let whole = source?(&self.look)?;
+            let whole = FontRef::from_index(&whole.data, whole.index).ok()?;
+            Spelling::load(&FontRef::from_index(&file.data, file.index).ok()?, &whole)
+        };
+        let spelling = self.spelling.get_or_init(load).as_ref()?;
+        spelling.get(map.get(shown.cid)?.to_u32())
+    }
+
+    /// Whether [`DrawFont::spelled`] gave letters.
+    pub fn is_spelled(&self) -> bool {
+        matches!(self.spelling.get(), Some(Some(_)))
     }
 
     /// The outline of a glyph, or `None` when it has none.

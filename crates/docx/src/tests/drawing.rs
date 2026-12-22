@@ -49,7 +49,7 @@ fn bare(o: &Inline) -> Inline {
     match &mut o {
         Inline::Image(i) => i.origin = None,
         Inline::Shape(s) => s.origin = None,
-        Inline::Opaque(_) => {}
+        _ => {}
     }
     o
 }
@@ -586,7 +586,7 @@ proptest! {
                             grow: !s.grow,
                             ..Shape::default()
                         },
-                        Inline::Opaque(_) => {}
+                        _ => {}
                     }
                     swap(&mut doc, Pos::new(id, at), o);
                 }

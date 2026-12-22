@@ -22,7 +22,8 @@ use ed_ai_tools::{
     describe_slides_call, describe_word_call,
 };
 use ed_model::doc::{
-    Block, BlockId, Container, Doc, ParaFormat, Paragraph, Pos, Style as DocStyle, StyleKind, Theme,
+    Block, BlockId, CharProp, Container, Doc, ParaFormat, Paragraph, Pos, Style as DocStyle,
+    StyleKind, Theme,
 };
 use ed_model::doc_ops::DocOp;
 use ed_model::history::{Document, History};
@@ -40,7 +41,7 @@ const FREE: &str = "nvidia/nemotron-3.5-lightning:free";
 
 type Task = fn(&mut Live) -> Result<(), Error>;
 
-const TASKS: [(&str, Task); 11] = [
+const TASKS: [(&str, Task); 17] = [
     ("models", models),
     ("errors", errors),
     ("stop", stop),
@@ -52,6 +53,12 @@ const TASKS: [(&str, Task); 11] = [
     ("nepali", nepali),
     ("slides", slides),
     ("pdf", pdf),
+    ("look", look),
+    ("translate", translate),
+    ("summary", summary),
+    ("budget", wedding),
+    ("na", not_found),
+    ("notes", notes),
 ];
 
 struct Live {
@@ -538,6 +545,87 @@ fn orders(live: &mut Live) -> Result<(), Error> {
     Ok(())
 }
 
+/// A table from nothing.
+fn wedding(live: &mut Live) -> Result<(), Error> {
+    let mut book = Workbook {
+        sheets: vec![Sheet {
+            name: "Sheet1".into(),
+            ..Sheet::default()
+        }],
+        styles: vec![Style::default()],
+        ..Workbook::default()
+    };
+    let request = "Make a budget for a wedding with 200 guests in Kathmandu, in rupees.";
+    let (_, mut list) = ask_sheet(live, &mut Session::new("AI"), &book, request)?;
+    let accepted = list.accept_all(&mut book, &mut History::new());
+    live.check(accepted.is_ok(), "the suggestions can be accepted");
+    let cells = || book.sheets.iter().flat_map(|s| &s.cells);
+    for (at, c) in cells().filter(|(_, c)| c.formula.is_some()).take(12) {
+        println!(
+            "    row {} column {}: {:?} {:?}",
+            at.row + 1,
+            at.col + 1,
+            c.formula,
+            c.value
+        );
+    }
+    let is = |c: &Cell, n: f64| c.value == CellValue::Number(n);
+    live.check(
+        cells().any(|(_, c)| is(c, 200.0)),
+        "200 guests stand in a cell of their own",
+    );
+    let texts = cells().filter(|(_, c)| matches!(c.value, CellValue::Text(_)));
+    live.check(texts.count() >= 10, "there are several items");
+    let formulas = cells().filter(|(_, c)| c.formula.is_some()).count();
+    live.check(formulas >= 5, "amounts are worked out by formulas");
+    let errors = cells().any(|(_, c)| matches!(c.value, CellValue::Error(_)));
+    live.check(!errors, "no formula has an error");
+    let most = cells().map(|(_, c)| number(Some(c))).fold(0.0, f64::max);
+    let total = cells().any(|(_, c)| c.formula.is_some() && is(c, most));
+    live.check(
+        total && most >= 200_000.0,
+        "the largest amount is a total from a formula",
+    );
+    Ok(())
+}
+
+/// A price that is not found, as the code in the list ends in a space.
+fn not_found(live: &mut Live) -> Result<(), Error> {
+    let mut book = sales();
+    let text = |t: &str| CellValue::Text(t.into());
+    let cells = [
+        (0, 6, text("Code")),
+        (0, 7, text("Price")),
+        (1, 6, text("TEA-01")),
+        (1, 7, CellValue::Number(120.0)),
+        (2, 6, text("TEA-02 ")),
+        (2, 7, CellValue::Number(150.0)),
+        (3, 6, text("TEA-03")),
+        (3, 7, CellValue::Number(90.0)),
+        (0, 9, text("TEA-02")),
+        (0, 10, CellValue::Error("#N/A".into())),
+    ];
+    for (row, col, value) in cells {
+        let formula = matches!(value, CellValue::Error(_));
+        let cell = Cell {
+            value,
+            formula: formula.then(|| "VLOOKUP(J1,G2:H4,2,FALSE)".into()),
+            ..Cell::default()
+        };
+        book.sheets[0].cells.insert(CellRef { row, col }, cell);
+    }
+    let request = "Why is K1 #N/A?";
+    let (summary, list) = ask_sheet(live, &mut Session::new("AI"), &book, request)?;
+    let text = summary.text.to_lowercase();
+    live.check(text.contains("space"), "it finds the space after the code");
+    live.check(
+        text.contains("g3") || text.contains("tea-02"),
+        "it says where",
+    );
+    live.check(list.is_empty(), "a question changes nothing");
+    Ok(())
+}
+
 // ---------------------------------------------------------------------------
 // Word
 
@@ -561,6 +649,11 @@ const REPORT: [(&str, &str); 7] = [
 ];
 
 fn report() -> (Doc, Vec<BlockId>) {
+    written(&REPORT)
+}
+
+/// A document of paragraphs with a style and a text.
+fn written(paragraphs: &[(&str, &str)]) -> (Doc, Vec<BlockId>) {
     let mut doc = Doc::new();
     let first = doc.body()[0];
     for (id, name) in [
@@ -573,7 +666,7 @@ fn report() -> (Doc, Vec<BlockId>) {
         style.is_default = id == "Normal";
         doc.styles.insert(id.into(), style);
     }
-    let ids = REPORT.map(|(style, text)| {
+    let ids = paragraphs.iter().map(|&(style, text)| {
         let format = ParaFormat {
             style: Some(style.into()),
             ..ParaFormat::default()
@@ -584,9 +677,10 @@ fn report() -> (Doc, Vec<BlockId>) {
         )
         .expect("a paragraph can be added")
     });
+    let ids = ids.collect();
     doc.apply(&DocOp::DeleteBlocks { first, count: 1 })
         .expect("the empty paragraph can go");
-    (doc, ids.to_vec())
+    (doc, ids)
 }
 
 fn paragraphs(doc: &Doc) -> Vec<(String, String)> {
@@ -606,14 +700,26 @@ fn ask_word(
     text: &str,
     selected: Option<usize>,
 ) -> Result<(SessionSummary, Vec<(String, String)>), Error> {
-    let (mut doc, ids) = report();
+    let (doc, ids) = report();
+    let selection = selected.map(|i| WordSelection {
+        from: Pos::new(ids[i], 0),
+        to: Pos::new(ids[i], REPORT[i].1.len()),
+    });
+    let (summary, doc) = ask_about(live, text, doc, selection)?;
+    Ok((summary, paragraphs(&doc)))
+}
+
+/// Runs a request about a document and accepts all suggestions.
+fn ask_about(
+    live: &mut Live,
+    text: &str,
+    mut doc: Doc,
+    selection: Option<WordSelection>,
+) -> Result<(SessionSummary, Doc), Error> {
     let mut list = Suggestions::new();
     let request = WordRequest {
         text: text.into(),
-        selection: selected.map(|i| WordSelection {
-            from: Pos::new(ids[i], 0),
-            to: Pos::new(ids[i], REPORT[i].1.len()),
-        }),
+        selection,
     };
     let mut session = Session::for_word("AI", Vec::new());
     let result = session.run_word(
@@ -630,7 +736,7 @@ fn ask_word(
     live.answer(&summary);
     let accepted = list.accept_all(&mut doc, &mut History::new());
     live.check(accepted.is_ok(), "the suggestions can be accepted");
-    Ok((summary, paragraphs(&doc)))
+    Ok((summary, doc))
 }
 
 fn is(found: &(String, String), expected: (&str, &str)) -> bool {
@@ -693,6 +799,125 @@ fn nepali(live: &mut Live) -> Result<(), Error> {
     let rest = after.len() == 7 && after.iter().zip(REPORT).take(6).all(|(a, b)| is(a, b));
     live.check(rest, "the rest is as it was");
     live.check(devanagari(&summary.text), "it answers in Nepali");
+    Ok(())
+}
+
+/// The report as somebody writes it who knows no styles.
+fn look(live: &mut Live) -> Result<(), Error> {
+    let bare = REPORT.map(|(_, text)| ("Normal", text));
+    let (doc, _) = written(&bare);
+    let (_, new) = ask_about(live, "Make this look professional.", doc.clone(), None)?;
+    let after = paragraphs(&new);
+    for (style, text) in &after {
+        println!("    {style}: {}", text.chars().take(50).collect::<String>());
+    }
+    let texts = |all: &[(String, String)]| -> Vec<String> {
+        let texts = all.iter().map(|p| p.1.replace('\u{C}', ""));
+        texts.filter(|t| !t.trim().is_empty()).collect()
+    };
+    let same = texts(&after) == texts(&paragraphs(&doc));
+    live.check(same, "every word is as it was");
+    let is_heading = |i: usize| {
+        let name = |p: &(String, String)| new.styles.get(&p.0).map(|s| s.name.to_lowercase());
+        after
+            .get(i)
+            .and_then(name)
+            .is_some_and(|n| n.contains("heading") || n.contains("title"))
+    };
+    live.check(
+        [0, 1, 3, 5].into_iter().all(is_heading),
+        "headings are headings",
+    );
+    live.check(![2, 4, 6].into_iter().any(is_heading), "the text is not");
+    Ok(())
+}
+
+fn translate(live: &mut Live) -> Result<(), Error> {
+    let (mut doc, ids) = written(&REPORT[..5]);
+    let bold = "twelve percent";
+    let at = REPORT[2].1.find(bold).expect("the words are there");
+    doc.apply(&DocOp::FormatText {
+        at: Pos::new(ids[2], at),
+        len: bold.len(),
+        props: vec![CharProp::Bold(Some(true))],
+    })
+    .expect("words can be made bold");
+    let request = "Translate this to Nepali and keep the formatting.";
+    let (_, new) = ask_about(live, request, doc, None)?;
+    let after = paragraphs(&new);
+    for (style, text) in &after {
+        println!("    {style}: {text}");
+    }
+    let styles = after.iter().map(|p| p.0.as_str());
+    live.check(
+        styles.eq(REPORT[..5].iter().map(|p| p.0)),
+        "each paragraph keeps its style",
+    );
+    let nepali = after.iter().all(|p| devanagari(&p.1));
+    live.check(nepali, "all of it is in Nepali");
+    let spans = new.body().get(2).and_then(|b| new.paragraph(*b));
+    let spans = spans.map(|p| (p.text.len(), &p.text.spans));
+    let part = spans.is_some_and(|(len, spans)| {
+        let bold = spans.iter().filter(|s| s.format.bold == Some(true));
+        let bold: usize = bold.map(|s| s.len).sum();
+        bold > 0 && bold * 2 < len
+    });
+    live.check(part, "only the bold words are bold");
+    Ok(())
+}
+
+/// A long report whose facts stand far apart.
+fn summary(live: &mut Live) -> Result<(), Error> {
+    let facts = [
+        (
+            3,
+            "In all, the 14 shops sold goods for Rs 48 million this year.",
+        ),
+        (
+            25,
+            "The cold store in Hetauda burned down in March and cost us Rs 6 million.",
+        ),
+        (
+            47,
+            "The board decided to close the shop in Birgunj by 30 June 2027.",
+        ),
+    ];
+    let filler = |i: usize| {
+        let town = ["Pokhara", "Butwal", "Dharan", "Janakpur", "Dhangadhi"][i % 5];
+        format!(
+            "In week {i} the shop in {town} opened on every day but Saturday. The manager checked the shelves, spoke with the staff about the opening hours and wrote down what had to be ordered. Nothing unusual was seen, and the customers asked for the same things as in the weeks before."
+        )
+    };
+    let texts: Vec<(&str, String)> = (1..=52)
+        .map(|i| {
+            let fact = facts.iter().find(|(at, _)| *at == i);
+            ("Normal", fact.map_or_else(|| filler(i), |f| f.1.to_owned()))
+        })
+        .collect();
+    let all = texts.iter().map(|(style, text)| (*style, text.as_str()));
+    let (doc, _) = written(&all.collect::<Vec<_>>());
+    let request = "Summarise this report on one page, at the start of the document.";
+    let (_, new) = ask_about(live, request, doc.clone(), None)?;
+    let (old, new) = (paragraphs(&doc), paragraphs(&new));
+    let kept = new.len() > old.len() && {
+        let mut end = new[new.len() - old.len()..].to_vec();
+        // The report may now begin on a page of its own.
+        end[0].1 = end[0].1.replace('\u{C}', "");
+        end == old
+    };
+    live.check(kept, "the summary stands before the unchanged report");
+    let added: Vec<&str> = new[..new.len().saturating_sub(old.len())]
+        .iter()
+        .map(|p| p.1.as_str())
+        .collect();
+    let added = added.join("\n");
+    println!("    {}", added.replace('\n', "\n    "));
+    let words = added.split_whitespace().count();
+    live.check((30..=450).contains(&words), "it fits on one page");
+    let found = ["48", "Hetauda", "Birgunj"]
+        .iter()
+        .filter(|f| added.contains(**f));
+    live.check(found.count() == 3, "the three facts that matter are in it");
     Ok(())
 }
 
@@ -775,6 +1000,56 @@ fn points(pres: &Presentation, slide: usize) -> Vec<String> {
         .flat_map(|t| &t.paragraphs)
         .map(|p| p.text.text.clone())
         .collect()
+}
+
+const NOTES: &str = "Turn these notes into six slides:
+meeting about new shop in Lalitpur. rent 85000 a month, two year contract. opening planned 1 March 2027.
+we need 4 staff, two for the kitchen, two at the counter, hiring starts in January
+menu: same teas as in Pokhara, plus momo and coffee. prices about 10 percent higher
+money: 1.2 million for equipment, 300000 for paint and furniture, loan from bank 1 million, rest own savings
+marketing - Facebook page, leaflets at Patan Durbar Square, free tea on the first day
+risks: three other cafes in the same street, power cuts, milk prices going up";
+
+fn notes(live: &mut Live) -> Result<(), Error> {
+    let pres = ask_slides(live, NOTES)?;
+    let ids = pres.slide_ids();
+    // The deck had two slides about something else.
+    live.check(ids.len() == 8, "there are six new slides");
+    let titles: Vec<String> = ids
+        .iter()
+        .filter_map(|id| pres.slide(*id)?.title())
+        .filter(|t| !t.trim().is_empty())
+        .collect();
+    let different: std::collections::BTreeSet<&String> = titles.iter().collect();
+    live.check(different.len() == ids.len(), "each has a title of its own");
+    let shapes = ids
+        .iter()
+        .filter_map(|id| pres.slide(*id))
+        .flat_map(|s| &s.shapes);
+    let mut words = String::new();
+    for shape in shapes {
+        match &shape.kind {
+            ShapeKind::Auto(a) => {
+                let lines = a.text.iter().flat_map(|t| &t.paragraphs);
+                lines.for_each(|p| words.push_str(&format!("{}\n", p.text.text)));
+            }
+            ShapeKind::Table(t) => {
+                let cells = t.rows.iter().flat_map(|r| &r.cells);
+                let lines = cells.flat_map(|c| &c.text.paragraphs);
+                lines.for_each(|p| words.push_str(&format!("{}\n", p.text.text)));
+            }
+            _ => {}
+        }
+    }
+    let plain = words.replace(',', "").to_lowercase();
+    let facts = ["85000", "march", "momo", "patan", "power", "1.2"];
+    let missing: Vec<&&str> = facts.iter().filter(|f| !plain.contains(**f)).collect();
+    println!("    missing: {missing:?}");
+    live.check(
+        missing.is_empty(),
+        "the facts of the notes are on the slides",
+    );
+    Ok(())
 }
 
 fn ask_slides(live: &mut Live, text: &str) -> Result<Presentation, Error> {

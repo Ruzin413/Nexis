@@ -2,7 +2,7 @@
 
 use std::collections::HashSet;
 
-use ed_model::sheet::{CellRef, Table, TableColumn, Total, Workbook, same_name};
+use ed_model::sheet::{CellRef, Sheet, Table, TableColumn, Total, Workbook, same_name};
 use ed_opc::Package;
 
 use crate::formulas::{SheetFormulas, shown};
@@ -176,10 +176,19 @@ pub(crate) fn write(
     package: &mut Package,
     sheet: &str,
     old: &[FileTable],
-    model: &[Table],
+    model: &Sheet,
     formulas: SheetFormulas<'_>,
     links: &mut Links,
 ) -> Result<(), Error> {
+    let lost = |t: &Table| lost_totals(model, t).next().is_some();
+    let checked: Vec<Table>;
+    let model = match model.tables.iter().any(lost) {
+        true => {
+            checked = model.tables.iter().map(|t| with_totals(model, t)).collect();
+            &checked
+        }
+        false => &model.tables,
+    };
     let kept = |t: &&FileTable| model.iter().any(|m| m.id == t.table.id);
     let gone: Vec<String> = old
         .iter()
@@ -231,6 +240,29 @@ pub(crate) fn write(
         links.push(("tableParts", element));
     }
     Ok(())
+}
+
+/// Columns whose total is a formula that its cell does not have. Excel
+/// crashes when it opens a file with one.
+fn lost_totals<'a>(sheet: &'a Sheet, t: &'a Table) -> impl Iterator<Item = usize> + 'a {
+    let columns = t.columns.iter().enumerate().filter(|_| t.totals);
+    let custom = columns.filter(|(_, c)| matches!(c.total, Total::Custom(_)));
+    let cell = |i: usize| CellRef {
+        row: t.range.bottom,
+        col: t.range.left + i as u32,
+    };
+    custom.map(|(i, _)| i).filter(move |i| {
+        let cell = sheet.cells.get(&cell(*i));
+        cell.is_none_or(|c| c.formula.is_none())
+    })
+}
+
+fn with_totals(sheet: &Sheet, t: &Table) -> Table {
+    let mut out = t.clone();
+    for i in lost_totals(sheet, t) {
+        out.columns[i].total = Total::None;
+    }
+    out
 }
 
 fn table_xml(

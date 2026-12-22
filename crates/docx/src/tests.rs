@@ -245,6 +245,8 @@ fn reads_text_formatting_and_objects() {
             "inner".into(),
             String::new(),
             "end of section one".into(),
+            // The content control around a paragraph.
+            o.to_string(),
             "last".into(),
         ]
     );
@@ -293,7 +295,7 @@ fn reads_text_formatting_and_objects() {
     let fields = doc.paragraph(find(&doc, "Page")).unwrap();
     assert_eq!(
         kinds(fields),
-        ["page number", "page count", "content control", "equation"]
+        ["page number", "page count", "control", "equation"]
     );
     let shown: Vec<&str> = fields
         .text
@@ -301,6 +303,7 @@ fn reads_text_formatting_and_objects() {
         .iter()
         .map(|o| match o {
             Inline::Opaque(o) => o.text.as_str(),
+            Inline::Control(c) => c.text.as_str(),
             _ => "",
         })
         .collect();
@@ -357,11 +360,10 @@ fn reads_text_formatting_and_objects() {
     let nested = t.rows[1].cells[0].blocks[0];
     assert_eq!(doc.table(nested).unwrap().rows.len(), 1);
 
-    // The content control between paragraphs is an opaque block.
-    let Some(Block::Opaque(sdt)) = doc.block(doc.body()[9]) else {
-        panic!("{:?}", doc.block(doc.body()[9]))
-    };
+    // The locked control around a paragraph is a field in one.
+    let sdt = doc.control_at(Pos::new(doc.body()[9], 0)).unwrap();
     assert_eq!(sdt.text, "controlled");
+    assert!(sdt.locked && sdt.fixed);
 
     assert_eq!(doc.page.width, 11906);
     assert_eq!((doc.page.left, doc.page.right), (1800, 1800));

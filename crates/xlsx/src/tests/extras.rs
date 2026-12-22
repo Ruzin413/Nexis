@@ -496,6 +496,7 @@ pub(super) fn everything() -> Workbook {
             name("कर", None, "0.13"),
             name("Total", Some(0), "SUM('My Data'!$B$2:$B$9)"),
         ],
+        ..Workbook::default()
     }
 }
 

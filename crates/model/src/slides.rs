@@ -27,9 +27,11 @@ use crate::doc::{
 };
 
 mod anim;
+mod headers;
 mod look;
 
 pub use anim::*;
+pub use headers::*;
 pub use look::*;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -1103,6 +1105,8 @@ pub struct Presentation {
     pub default_text: ListStyle,
     /// Picture bytes by key.
     pub media: BTreeMap<String, Media>,
+    /// Title slides show no date, footer and number.
+    pub no_title_footers: bool,
     next_id: u64,
 }
 
@@ -1118,6 +1122,7 @@ impl PartialEq for Presentation {
             && self.layout_backgrounds == other.layout_backgrounds
             && self.default_text == other.default_text
             && self.media == other.media
+            && self.no_title_footers == other.no_title_footers
     }
 }
 
