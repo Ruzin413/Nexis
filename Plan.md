@@ -265,6 +265,12 @@ progress first, then in this order within each app.
 - In progress: AI edits in Word and PowerPoint; Excel cell formatting; Save as
   PDF; PDF reader; chart engine; Word headers and footers in files; more Excel
   functions.
+- Whole app: a Settings page for everything, opened from the start page (top
+  right, added 2026-12-22, shows only the AI part so far) and from the editors.
+  Sections: General (start page or last file, light and dark look, language),
+  Editing (default font and size, spelling, AutoCorrect), Saving (autosave,
+  default folder), AI (services, keys, models), About (version, licences).
+  Only settings that really work are shown.
 - Word: headers and footers on the page, page numbers; find and replace; page
   setup (size, margins, orientation, columns); page and section breaks;
   hyperlinks and bookmarks; table tools (insert and delete rows and columns,
