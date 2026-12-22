@@ -5,7 +5,7 @@ use std::ops::Range;
 
 use crate::latex::{from_latex, is_latex};
 use crate::layout::{Layout, Step};
-use crate::letters::{class, Class};
+use crate::letters::{Class, class};
 use crate::linear::{from_linear, named, parsed};
 use crate::place::*;
 use crate::symbols::*;
@@ -58,8 +58,15 @@ pub enum Table {
 
 impl Editor {
     pub fn new(row: Row) -> Editor {
-        let caret = Place { path: Vec::new(), at: length(&row) };
-        Editor { row, caret, anchor: None }
+        let caret = Place {
+            path: Vec::new(),
+            at: length(&row),
+        };
+        Editor {
+            row,
+            caret,
+            anchor: None,
+        }
     }
 
     /// The row that is selected in and what of it.
@@ -72,12 +79,17 @@ impl Editor {
         let Some((path, range)) = self.selection() else {
             return Vec::new();
         };
-        row_at(&self.row, &path).map(|r| cut_out(r, range)).unwrap_or_default()
+        row_at(&self.row, &path)
+            .map(|r| cut_out(r, range))
+            .unwrap_or_default()
     }
 
     pub fn select_all(&mut self) {
         self.anchor = Some(Place::default());
-        self.caret = Place { path: Vec::new(), at: length(&self.row) };
+        self.caret = Place {
+            path: Vec::new(),
+            at: length(&self.row),
+        };
     }
 
     /// Puts the caret somewhere; with `extend` the selection goes there.
@@ -93,7 +105,10 @@ impl Editor {
 
     /// Keeps the caret on a place that is there.
     fn hold(&mut self) {
-        for place in [Some(&mut self.caret), self.anchor.as_mut()].into_iter().flatten() {
+        for place in [Some(&mut self.caret), self.anchor.as_mut()]
+            .into_iter()
+            .flatten()
+        {
             while row_at(&self.row, &place.path).is_none() {
                 place.path.pop();
             }
@@ -123,10 +138,16 @@ impl Editor {
         let to = match to {
             Move::Left => self.beside(&self.caret, false),
             Move::Right => self.beside(&self.caret, true),
-            Move::Start => Some(Place { at: 0, ..self.caret.clone() }),
+            Move::Start => Some(Place {
+                at: 0,
+                ..self.caret.clone()
+            }),
             Move::End => {
                 let at = row_at(&self.row, &self.caret.path).map_or(0, length);
-                Some(Place { at, ..self.caret.clone() })
+                Some(Place {
+                    at,
+                    ..self.caret.clone()
+                })
             }
             Move::Next => self.next_row(true),
             Move::Previous => self.next_row(false),
@@ -149,14 +170,22 @@ impl Editor {
 
     fn beside(&self, from: &Place, right: bool) -> Option<Place> {
         let row = row_at(&self.row, &from.path)?;
-        let next = if right { part_at(row, from.at) } else { part_at(row, from.at.checked_sub(1).unwrap_or(usize::MAX)) };
+        let next = if right {
+            part_at(row, from.at)
+        } else {
+            part_at(row, from.at.checked_sub(1).unwrap_or(usize::MAX))
+        };
         let Some((node, _)) = next else {
             // Out of the row, into the next one of the part or out of it.
             let mut path = from.path.clone();
             let step = path.pop()?;
             let outer = row_at(&self.row, &path)?;
             let slots = outer.get(step.node)?.slots();
-            let slot = if right { Some(step.slot + 1) } else { step.slot.checked_sub(1) };
+            let slot = if right {
+                Some(step.slot + 1)
+            } else {
+                step.slot.checked_sub(1)
+            };
             if let Some(slot) = slot.filter(|s| *s < slots.len()) {
                 let at = if right { 0 } else { length(slots[slot]) };
                 path.push(Step { slot, ..step });
@@ -167,7 +196,11 @@ impl Editor {
         };
         let slots = row[node].slots();
         if slots.is_empty() {
-            let at = if right { next_stop(row, from.at) } else { previous_stop(row, from.at) };
+            let at = if right {
+                next_stop(row, from.at)
+            } else {
+                previous_stop(row, from.at)
+            };
             return Some(Place { at, ..from.clone() });
         }
         let slot = if right { 0 } else { slots.len() - 1 };
@@ -185,14 +218,21 @@ impl Editor {
         let mut others: Vec<&(Vec<Step>, usize)> = if forward {
             all[here + 1..].iter().chain(&all[..here]).collect()
         } else {
-            all[..here].iter().rev().chain(all[here + 1..].iter().rev()).collect()
+            all[..here]
+                .iter()
+                .rev()
+                .chain(all[here + 1..].iter().rev())
+                .collect()
         };
         let empty = others.iter().position(|(_, n)| *n == 0);
         if others.is_empty() {
             return None;
         }
         let (path, at) = others.swap_remove(empty.unwrap_or(0));
-        Some(Place { path: path.clone(), at: *at })
+        Some(Place {
+            path: path.clone(),
+            at: *at,
+        })
     }
 
     /// Takes out what is selected and returns it.
@@ -207,7 +247,10 @@ impl Editor {
         let (from, to) = (split(row, range.start), split(row, range.end));
         let taken: Row = row.drain(from..to).collect();
         joined(row);
-        self.caret = Place { path, at: range.start };
+        self.caret = Place {
+            path,
+            at: range.start,
+        };
         self.drop_empty_scripts();
         taken
     }
@@ -230,13 +273,22 @@ impl Editor {
         if step.slot == 0 {
             return;
         }
-        let first = if step.slot == 1 && sub.is_some() { sub } else { sup };
+        let first = if step.slot == 1 && sub.is_some() {
+            sub
+        } else {
+            sup
+        };
         if first.as_ref().is_none_or(|r| !r.is_empty()) {
             return;
         }
         *first = None;
         let mut at = start + 1;
-        if let Kind::Script { base, sub: None, sup: None } = &mut node.kind {
+        if let Kind::Script {
+            base,
+            sub: None,
+            sup: None,
+        } = &mut node.kind
+        {
             let base = std::mem::take(base);
             at = start + length(&base);
             row.splice(step.node..=step.node, base);
@@ -265,7 +317,10 @@ impl Editor {
         let Kind::Text(t) = &mut row[node].kind else {
             let (from, to) = if forward { (at, at + 1) } else { (at - 1, at) };
             let path = self.caret.path.clone();
-            self.anchor = Some(Place { path, at: if forward { to } else { from } });
+            self.anchor = Some(Place {
+                path,
+                at: if forward { to } else { from },
+            });
             // The caret stays where the key works from.
             return Change::None;
         };
@@ -274,7 +329,10 @@ impl Editor {
             t.text.replace_range(inside..inside + len, "");
         } else {
             // Of a letter with signs around it only the last sign goes.
-            let start = t.text[..=inside].char_indices().next_back().map_or(0, |(i, _)| i);
+            let start = t.text[..=inside]
+                .char_indices()
+                .next_back()
+                .map_or(0, |(i, _)| i);
             let end = inside + 1;
             t.text.replace_range(start..end, "");
             self.caret.at = at - (end - start);
@@ -294,15 +352,26 @@ impl Editor {
             return Change::None;
         };
         let start = start_of(row, step.node);
-        let is_empty = row.get(step.node).is_some_and(|n| n.slots().iter().all(|r| r.is_empty()));
+        let is_empty = row
+            .get(step.node)
+            .is_some_and(|n| n.slots().iter().all(|r| r.is_empty()));
         if is_empty {
             row.remove(step.node);
             joined(row);
-            self.caret = Place { path: outer, at: start };
+            self.caret = Place {
+                path: outer,
+                at: start,
+            };
             return Change::Typed;
         }
-        self.anchor = Some(Place { path: outer.clone(), at: start });
-        self.caret = Place { path: outer, at: start + 1 };
+        self.anchor = Some(Place {
+            path: outer.clone(),
+            at: start,
+        });
+        self.caret = Place {
+            path: outer,
+            at: start + 1,
+        };
         Change::None
     }
 
@@ -357,7 +426,11 @@ impl Editor {
 
     /// Text from elsewhere: LaTeX or the linear form, all built.
     pub fn paste(&mut self, text: &str) {
-        let row = if is_latex(text) { from_latex(text) } else { from_linear(text.trim()) };
+        let row = if is_latex(text) {
+            from_latex(text)
+        } else {
+            from_linear(text.trim())
+        };
         self.insert(row);
     }
 
@@ -380,9 +453,21 @@ impl Editor {
         }
         if self.selection().is_some() {
             let made: Option<Kind> = match c {
-                '/' => Some(Kind::Fraction { line: FractionLine::Bar, num: Vec::new(), den: Vec::new() }),
-                '^' => Some(Kind::Script { base: Vec::new(), sub: None, sup: Some(Vec::new()) }),
-                '_' => Some(Kind::Script { base: Vec::new(), sub: Some(Vec::new()), sup: None }),
+                '/' => Some(Kind::Fraction {
+                    line: FractionLine::Bar,
+                    num: Vec::new(),
+                    den: Vec::new(),
+                }),
+                '^' => Some(Kind::Script {
+                    base: Vec::new(),
+                    sub: None,
+                    sup: Some(Vec::new()),
+                }),
+                '_' => Some(Kind::Script {
+                    base: Vec::new(),
+                    sub: Some(Vec::new()),
+                    sup: None,
+                }),
                 _ => closing(c).map(|close| Kind::Fenced {
                     open: Some(c),
                     close: Some(close),
@@ -466,7 +551,13 @@ impl Editor {
         let i = split(row, at);
         let near = i.checked_sub(1).and_then(|b| row.get(b)).or(row.get(i));
         let format = near.and_then(|n| n.format.clone());
-        row.insert(i, Node { format, ..Node::text(c) });
+        row.insert(
+            i,
+            Node {
+                format,
+                ..Node::text(c)
+            },
+        );
         joined(row);
     }
 
@@ -483,7 +574,9 @@ impl Editor {
             _ => {}
         }
         let two: String = [last, c].into_iter().collect();
-        keys(&two).filter(|(_, len)| *len == two.len()).map(|(s, _)| s)
+        keys(&two)
+            .filter(|(_, len)| *len == two.len())
+            .map(|(s, _)| s)
     }
 
     /// The signs before the caret that may belong together: back to an
@@ -499,17 +592,30 @@ impl Editor {
                 Kind::Text(t) => {
                     let is_plain = t.look == Look::default();
                     for (j, c) in t.text.char_indices() {
-                        out.push(Token { c, at: at + j, node: i, is_part: !is_plain });
+                        out.push(Token {
+                            c,
+                            at: at + j,
+                            node: i,
+                            is_part: !is_plain,
+                        });
                     }
                 }
-                _ => out.push(Token { c: '\0', at, node: i, is_part: true }),
+                _ => out.push(Token {
+                    c: '\0',
+                    at,
+                    node: i,
+                    is_part: true,
+                }),
             }
             at += units(node);
         }
         out.retain(|t| t.at < self.caret.at);
         let quotes = out.iter().filter(|t| !t.is_part && t.c == '"').count();
         if quotes > 0 {
-            let first = out.iter().position(|t| !t.is_part && t.c == '"').unwrap_or(0);
+            let first = out
+                .iter()
+                .position(|t| !t.is_part && t.c == '"')
+                .unwrap_or(0);
             return out.split_off(first);
         }
         let mut depth = 0usize;
@@ -528,8 +634,13 @@ impl Editor {
                 }
                 depth -= 1;
             } else if depth == 0 {
-                let is_end = c == ' ' || matches!(class(c), Class::Binary | Class::Relation | Class::Comma);
-                let before = i.checked_sub(1).map(|b| &out[b]).filter(|t| !t.is_part).map(|t| t.c);
+                let is_end =
+                    c == ' ' || matches!(class(c), Class::Binary | Class::Relation | Class::Comma);
+                let before = i
+                    .checked_sub(1)
+                    .map(|b| &out[b])
+                    .filter(|t| !t.is_part)
+                    .map(|t| t.c);
                 let is_sign = matches!(before, Some('^' | '_' | '/' | '¦' | '⁄' | '∕' | '\\'));
                 if is_end && !is_sign {
                     start = i + 1;
@@ -586,7 +697,10 @@ impl Editor {
             return Change::None;
         };
         // A script or a fraction still waits for its second part.
-        if region.last().is_some_and(|t| !t.is_part && matches!(t.c, '^' | '_' | '/')) {
+        if region
+            .last()
+            .is_some_and(|t| !t.is_part && matches!(t.c, '^' | '_' | '/'))
+        {
             return Change::None;
         }
         let Some(row) = row_at(&self.row, &self.caret.path) else {
@@ -600,12 +714,20 @@ impl Editor {
                 let node = &row[t.node];
                 let node = match &node.kind {
                     Kind::Text(own) => {
-                        let text = Text { text: t.c.into(), look: own.look };
-                        Node { kind: Kind::Text(text), format: node.format.clone() }
+                        let text = Text {
+                            text: t.c.into(),
+                            look: own.look,
+                        };
+                        Node {
+                            kind: Kind::Text(text),
+                            format: node.format.clone(),
+                        }
                     }
                     _ => node.clone(),
                 };
-                let Some(c) = char::from_u32(PART + parts.len() as u32).filter(|c| *c as u32 <= LAST_PART) else {
+                let Some(c) =
+                    char::from_u32(PART + parts.len() as u32).filter(|c| *c as u32 <= LAST_PART)
+                else {
                     return Change::None;
                 };
                 parts.push(node);
@@ -624,7 +746,9 @@ impl Editor {
         }
         let mut made = parsed(signs);
         // What was cut off by a bracket or an operator stays text.
-        let has_structure = made.iter().any(|n| n.as_text().is_none_or(|t| t.look != Look::default()));
+        let has_structure = made
+            .iter()
+            .any(|n| n.as_text().is_none_or(|t| t.look != Look::default()));
         put_back(&mut made, &parts);
         tidy(&mut made);
         let old = cut_out(row, start..self.caret.at);
@@ -654,7 +778,10 @@ impl Editor {
                 let rest = row.split_off(i);
                 rows.insert(step.slot + 1, rest);
                 self.caret.path = path;
-                self.caret.path.push(Step { slot: step.slot + 1, ..step });
+                self.caret.path.push(Step {
+                    slot: step.slot + 1,
+                    ..step
+                });
                 self.caret.at = 0;
                 return;
             }
@@ -757,8 +884,14 @@ impl Editor {
         each(&mut row[from..to], change);
         tidy(row);
         // Parts may have joined, but not so that they count differently.
-        self.anchor = Some(Place { path: path.clone(), at: range.start });
-        self.caret = Place { path, at: range.end };
+        self.anchor = Some(Place {
+            path: path.clone(),
+            at: range.start,
+        });
+        self.caret = Place {
+            path,
+            at: range.end,
+        };
     }
 }
 
@@ -809,9 +942,21 @@ fn split(row: &mut Row, at: usize) -> usize {
     let Kind::Text(t) = &mut row[i].kind else {
         return i;
     };
-    let inside = (0..=inside).rev().find(|n| t.text.is_char_boundary(*n)).unwrap_or(0);
-    let rest = Text { text: t.text.split_off(inside), look: t.look };
-    row.insert(i + 1, Node { kind: Kind::Text(rest), format });
+    let inside = (0..=inside)
+        .rev()
+        .find(|n| t.text.is_char_boundary(*n))
+        .unwrap_or(0);
+    let rest = Text {
+        text: t.text.split_off(inside),
+        look: t.look,
+    };
+    row.insert(
+        i + 1,
+        Node {
+            kind: Kind::Text(rest),
+            format,
+        },
+    );
     i + 1
 }
 
@@ -825,7 +970,11 @@ fn cut_out(row: &Row, range: Range<usize>) -> Row {
         if from < to {
             let mut copy = node.clone();
             if let Kind::Text(t) = &mut copy.kind {
-                t.text = t.text.get(from - start..to - start).unwrap_or_default().to_string();
+                t.text = t
+                    .text
+                    .get(from - start..to - start)
+                    .unwrap_or_default()
+                    .to_string();
             }
             out.push(copy);
         }
@@ -842,7 +991,10 @@ fn joined(row: &mut Row) {
             if t.text.is_empty() {
                 continue;
             }
-            if let Some(Node { kind: Kind::Text(last), format }) = out.last_mut()
+            if let Some(Node {
+                kind: Kind::Text(last),
+                format,
+            }) = out.last_mut()
                 && last.look == t.look
                 && *format == node.format
             {
@@ -879,7 +1031,11 @@ fn put_back(row: &mut Row, parts: &[Node]) {
             out.push(node);
             continue;
         };
-        let part = |c: char| (c as u32).checked_sub(PART).and_then(|i| parts.get(i as usize));
+        let part = |c: char| {
+            (c as u32)
+                .checked_sub(PART)
+                .and_then(|i| parts.get(i as usize))
+        };
         if !t.text.chars().any(|c| part(c).is_some()) {
             out.push(node);
             continue;
@@ -888,8 +1044,14 @@ fn put_back(row: &mut Row, parts: &[Node]) {
             match part(c) {
                 Some(p) => out.push(p.clone()),
                 None => {
-                    let text = Text { text: c.into(), look: t.look };
-                    out.push(Node { kind: Kind::Text(text), format: node.format.clone() });
+                    let text = Text {
+                        text: c.into(),
+                        look: t.look,
+                    };
+                    out.push(Node {
+                        kind: Kind::Text(text),
+                        format: node.format.clone(),
+                    });
                 }
             }
         }

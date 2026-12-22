@@ -12,6 +12,8 @@
 //! Every change is one [`History`] step that also restores the selection.
 
 mod captions;
+mod case;
+mod chapters;
 mod columns;
 #[cfg(test)]
 mod columns_tests;
@@ -22,10 +24,14 @@ mod find;
 mod format;
 #[cfg(test)]
 mod header_tests;
+mod headers;
 mod hyphens;
 #[cfg(test)]
 mod hyphens_tests;
+mod index;
 mod keep;
+#[cfg(test)]
+mod keep_tests;
 mod line_numbers;
 #[cfg(test)]
 mod line_numbers_tests;
@@ -37,11 +43,14 @@ mod markup;
 #[cfg(test)]
 mod markup_tests;
 #[cfg(test)]
+mod nepali_tests;
+#[cfg(test)]
 mod note_tests;
 mod notes;
 mod objects;
 mod objects_arrange;
 mod objects_edit;
+mod objects_form;
 mod objects_paint;
 #[cfg(test)]
 mod objects_tests;
@@ -84,15 +93,18 @@ use ed_model::doc::{
     CharFormat, Container, Doc, DocError, HeaderKind, PageField, Paragraph, Pos, RichText,
 };
 use ed_model::doc_ops::{DocOp, DocTarget};
-use ed_model::history::History;
+use ed_model::history::{Document, History};
 use ed_model::suggest::{Inspect, Proposed};
 use ed_render::{DisplayList, Point, Rect};
 use ed_text::Shaper;
 
 pub use crate::Motion;
 pub use captions::CaptionFor;
+pub use case::LetterCase;
+pub use chapters::chapter_end;
 pub use find::{FindOptions, FindState};
 pub use format::{CharState, Clip, ParaState, StyleChoice};
+pub use headers::{HeaderLook, NumberLook, NumberPlace};
 pub use hyphens::Divide;
 pub use lists::{BULLETS, Counting, ListChoice, ListState, MULTILEVELS, NUMBERINGS};
 pub use look::VAlign;
@@ -186,7 +198,13 @@ impl<S: Shaper> DocEditor<S> {
     }
 
     /// Puts another document in the editor, with an empty history.
-    pub fn set_document(&mut self, doc: Doc) {
+    pub fn set_document(&mut self, mut doc: Doc) {
+        // Dates that go with the clock; this is no change by the user.
+        for op in doc.update_dates(&self.core.reviewer.now()) {
+            if doc.apply(&op).is_err() {
+                break;
+            }
+        }
         self.core.load(doc);
         self.history = History::new();
         self.trial = None;
@@ -564,7 +582,11 @@ impl<S: Shaper> DocEditor<S> {
         let place = match self.core.header_at(page, kind) {
             Some(place) => place,
             None => {
-                let place = self.core.header_place(page, kind);
+                // Sections without one of their own show that of the first.
+                let mut place = self.core.header_place(page, kind);
+                if let Some(first) = self.core.doc.sections().first() {
+                    place.section = *first;
+                }
                 let id = self.core.doc.new_block_id();
                 let parent = Container::Header(place);
                 let op = DocOp::insert_paragraph(parent, None, id, Paragraph::default());

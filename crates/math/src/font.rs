@@ -358,7 +358,10 @@ impl<'a> Table<'a> {
             let glyphs = t.follow(0).map(|c| c.coverage()).unwrap_or_default();
             for (i, glyph) in glyphs.into_iter().take(usize::from(t.u16(2))).enumerate() {
                 use Corner::*;
-                for (j, corner) in [TopRight, TopLeft, BottomRight, BottomLeft].into_iter().enumerate() {
+                for (j, corner) in [TopRight, TopLeft, BottomRight, BottomLeft]
+                    .into_iter()
+                    .enumerate()
+                {
                     if let Some(k) = t.follow(4 + 8 * i + 2 * j) {
                         kerns.insert((glyph, corner), k.kern());
                     }
@@ -372,7 +375,11 @@ impl<'a> Table<'a> {
             };
             let glyphs = t.follow(coverage).map(|c| c.coverage()).unwrap_or_default();
             let tall = usize::from(t.u16(6));
-            let (start, count) = if is_second { (tall, usize::from(t.u16(8))) } else { (0, tall) };
+            let (start, count) = if is_second {
+                (tall, usize::from(t.u16(8)))
+            } else {
+                (0, tall)
+            };
             glyphs
                 .into_iter()
                 .take(count)

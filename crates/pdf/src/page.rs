@@ -7,12 +7,13 @@ use ed_render::{Affine, Color, FontId, Item, PathCmd, Point, Rect};
 use crate::Error;
 use crate::export::{PageMarks, TextSpan};
 use crate::font::FontEntry;
+use crate::layer::Extras;
 use crate::object::format_real_places;
 use crate::picture::Picture;
 use crate::structure::{Content, Element, Kid, Node, Role};
 
 /// Drawn where a picture is missing, as on screen.
-const MISSING_PICTURE: Color = Color(0xD8D8_D8FF);
+pub(crate) const MISSING_PICTURE: Color = Color(0xD8D8_D8FF);
 
 /// The glyphs an item holds, at any depth.
 pub(crate) fn glyph_count(item: &Item) -> usize {
@@ -71,6 +72,7 @@ pub(crate) struct PageWriter<'a> {
     pub used_fonts: BTreeSet<FontId>,
     pub used_alphas: BTreeSet<u8>,
     pub used_pictures: BTreeSet<String>,
+    pub extras: Extras,
     /// Glyphs written so far.
     pub flat: usize,
     /// How many pieces the page has that belong to elements.
@@ -116,6 +118,7 @@ impl<'a> PageWriter<'a> {
             used_fonts: BTreeSet::new(),
             used_alphas: BTreeSet::new(),
             used_pictures: BTreeSet::new(),
+            extras: Extras::default(),
             flat: 0,
             pieces: 0,
             link_nodes: BTreeMap::new(),
@@ -135,7 +138,7 @@ impl<'a> PageWriter<'a> {
         Ok(())
     }
 
-    fn end_mark(&mut self) {
+    pub(crate) fn end_mark(&mut self) {
         if self.open.take().is_some() {
             self.content.extend_from_slice(b"EMC\n");
         }
@@ -256,17 +259,14 @@ impl<'a> PageWriter<'a> {
         Mark::Element(element.0)
     }
 
-    fn items(&mut self, items: &[Item]) -> Result<(), Error> {
+    pub(crate) fn items(&mut self, items: &[Item]) -> Result<(), Error> {
         items.iter().try_for_each(|item| self.item(item))
     }
 
     fn item(&mut self, item: &Item) -> Result<(), Error> {
         let (scale, height) = (self.scale, self.height);
         match item {
-            Item::Gradient { .. } | Item::Picture { .. } | Item::Layer(_) => {
-                return self.items(&item.plain());
-            }
-            Item::Rotated { .. } | Item::Glyphs { .. } => {}
+            Item::Rotated { .. } | Item::Glyphs { .. } | Item::Layer(_) => {}
             _ => {
                 let mark = self.mark_of_item(item);
                 self.mark(mark);
@@ -355,8 +355,9 @@ impl<'a> PageWriter<'a> {
                 color,
                 glyphs,
             } => self.glyphs(*origin, *size, *color, glyphs)?,
-            // Taken apart above.
-            Item::Gradient { .. } | Item::Picture { .. } | Item::Layer(_) => {}
+            Item::Gradient { cmds, gradient } => self.gradient(cmds, gradient)?,
+            Item::Picture { media, map } => self.placed_picture(media, map)?,
+            Item::Layer(layer) => self.layer(layer, item.bounds())?,
         }
         Ok(())
     }
@@ -648,7 +649,8 @@ impl<'a> PageWriter<'a> {
         Ok(())
     }
 
-    fn path(&mut self, cmds: &[PathCmd], color: Color, stroke: Option<f32>) -> Result<(), Error> {
+    /// The path operators of an outline; empty when it has no lines.
+    pub(crate) fn outline(&self, cmds: &[PathCmd]) -> Result<String, Error> {
         let (s, page) = (self.scale, self.height);
         let at = |p: Point| -> Result<[f64; 2], Error> {
             Ok([
@@ -706,6 +708,16 @@ impl<'a> PageWriter<'a> {
             }
             pen = Some(to);
         }
+        Ok(out)
+    }
+
+    pub(crate) fn path(
+        &mut self,
+        cmds: &[PathCmd],
+        color: Color,
+        stroke: Option<f32>,
+    ) -> Result<(), Error> {
+        let out = self.outline(cmds)?;
         if out.is_empty() {
             return Ok(());
         }
@@ -716,7 +728,7 @@ impl<'a> PageWriter<'a> {
                 return Err(Error::InvalidGeometry("path width is negative"));
             }
             self.content
-                .extend_from_slice(format!("{} w\n", num(width * s)?).as_bytes());
+                .extend_from_slice(format!("{} w\n", num(width * self.scale)?).as_bytes());
             ("RG", "S")
         } else {
             ("rg", "f")
@@ -823,7 +835,7 @@ fn write_piece(
     Ok(pen)
 }
 
-fn write_color(
+pub(crate) fn write_color(
     content: &mut Vec<u8>,
     color: Color,
     operator: &str,
@@ -851,7 +863,7 @@ pub(crate) fn finite(value: f32, what: &'static str) -> Result<f64, Error> {
     }
 }
 
-fn num(value: f64) -> Result<String, Error> {
+pub(crate) fn num(value: f64) -> Result<String, Error> {
     format_real_places(value, 4)
 }
 

@@ -6,10 +6,13 @@ use crate::tree::{Look, Script, Style};
 /// The character that shows `c` in this look: letters that lean, bold ones
 /// and the like have places of their own.
 pub fn styled(c: char, look: Look) -> char {
-    use Script::*;
-    use Style::*;
+    use crate::tree::Script::*;
+    use crate::tree::Style::*;
     let style = look.style.unwrap_or(Italic);
-    let (bold, italic) = (matches!(style, Bold | BoldItalic), matches!(style, Italic | BoldItalic));
+    let (bold, italic) = (
+        matches!(style, Bold | BoldItalic),
+        matches!(style, Italic | BoldItalic),
+    );
     if look.words {
         return c;
     }
@@ -46,7 +49,11 @@ pub fn styled(c: char, look: Look) -> char {
         return found;
     }
     if c.is_ascii_alphabetic() {
-        let i = if c.is_ascii_uppercase() { c as u32 - 'A' as u32 } else { c as u32 - 'a' as u32 + 26 };
+        let i = if c.is_ascii_uppercase() {
+            c as u32 - 'A' as u32
+        } else {
+            c as u32 - 'a' as u32 + 26
+        };
         let base = match (look.script, bold, italic) {
             (Roman, false, false) => return c,
             (Roman, true, false) => 0x1D400,
@@ -123,15 +130,50 @@ pub enum Class {
 
 pub fn class(c: char) -> Class {
     match c {
-        '+' | '-' | '−' | '±' | '∓' | '×' | '÷' | '*' | '⋅' | '·' | '†' | '‡' | '¦' => Class::Binary,
-        '∖'..='∙' | '∧'..='∪' | '⊌'..='⊎' | '⊓'..='⊡' | '⋄'..='⋇' | '⋉'..='⋌' | '⋎' | '⋏' | '⋒' | '⋓' | '≀' | '◁' | '▷'
-        | '⨁'..='⨂' | '⨝' | '∔' | '∸' | '△' => {
-            if is_nary(c) { Class::Large } else { Class::Binary }
+        '+' | '-' | '−' | '±' | '∓' | '×' | '÷' | '*' | '⋅' | '·' | '†' | '‡' | '¦' => {
+            Class::Binary
+        }
+        '∖'..='∙'
+        | '∧'..='∪'
+        | '⊌'..='⊎'
+        | '⊓'..='⊡'
+        | '⋄'..='⋇'
+        | '⋉'..='⋌'
+        | '⋎'
+        | '⋏'
+        | '⋒'
+        | '⋓'
+        | '≀'
+        | '◁'
+        | '▷'
+        | '⨁'..='⨂'
+        | '⨝'
+        | '∔'
+        | '∸'
+        | '△' => {
+            if is_nary(c) {
+                Class::Large
+            } else {
+                Class::Binary
+            }
         }
         '=' | '<' | '>' | ':' => Class::Relation,
         '←'..='⇿' | '⟰'..='⟿' | '⤀'..='⥿' | '⬀'..='⬑' => Class::Relation,
-        '∈'..='∍' | '∝' | '∣'..='∦' | '∴'..='∷' | '∹'..='≿' | '⊀'..='⊋' | '⊏'..='⊒' | '⊢'..='⊣' | '⊥'..='⊸'
-        | '⋈' | '⋍' | '⋐' | '⋑' | '⋔'..='⋭' | '⩴'..='⫿' => Class::Relation,
+        '∈'..='∍'
+        | '∝'
+        | '∣'..='∦'
+        | '∴'..='∷'
+        | '∹'..='≿'
+        | '⊀'..='⊋'
+        | '⊏'..='⊒'
+        | '⊢'..='⊣'
+        | '⊥'..='⊸'
+        | '⋈'
+        | '⋍'
+        | '⋐'
+        | '⋑'
+        | '⋔'..='⋭'
+        | '⩴'..='⫿' => Class::Relation,
         ',' | ';' | '،' => Class::Comma,
         '!' => Class::Close,
         _ if is_nary(c) => Class::Large,
@@ -169,7 +211,11 @@ mod tests {
 
     #[test]
     fn letters_get_their_style() {
-        let look = |style, script| Look { style, script, ..Look::default() };
+        let look = |style, script| Look {
+            style,
+            script,
+            ..Look::default()
+        };
         let usual = Look::default();
         // From the code charts of Unicode.
         assert_eq!(styled('x', usual), '𝑥');
@@ -184,7 +230,10 @@ mod tests {
         assert_eq!(styled('x', look(Some(Style::Plain), Script::Roman)), 'x');
         assert_eq!(styled('v', look(Some(Style::Bold), Script::Roman)), '𝐯');
         assert_eq!(styled('9', look(Some(Style::Bold), Script::Roman)), '𝟗');
-        assert_eq!(styled('β', look(Some(Style::BoldItalic), Script::Roman)), '𝜷');
+        assert_eq!(
+            styled('β', look(Some(Style::BoldItalic), Script::Roman)),
+            '𝜷'
+        );
         assert_eq!(styled('R', look(None, Script::DoubleStruck)), 'ℝ');
         assert_eq!(styled('k', look(None, Script::DoubleStruck)), '𝕜');
         assert_eq!(styled('L', look(None, Script::Script)), 'ℒ');
@@ -194,10 +243,24 @@ mod tests {
     #[test]
     fn signs_have_their_class() {
         let all = [
-            ('+', Class::Binary), ('∘', Class::Binary), ('∪', Class::Binary), ('=', Class::Relation), ('≤', Class::Relation),
-            ('→', Class::Relation), ('∈', Class::Relation), ('∑', Class::Large), ('⋃', Class::Large), ('∫', Class::Large),
-            ('(', Class::Open), ('⟩', Class::Close), (',', Class::Comma), ('x', Class::Usual), ('∞', Class::Usual), ('∂', Class::Usual),
-            ('∀', Class::Usual), ('∅', Class::Usual),
+            ('+', Class::Binary),
+            ('∘', Class::Binary),
+            ('∪', Class::Binary),
+            ('=', Class::Relation),
+            ('≤', Class::Relation),
+            ('→', Class::Relation),
+            ('∈', Class::Relation),
+            ('∑', Class::Large),
+            ('⋃', Class::Large),
+            ('∫', Class::Large),
+            ('(', Class::Open),
+            ('⟩', Class::Close),
+            (',', Class::Comma),
+            ('x', Class::Usual),
+            ('∞', Class::Usual),
+            ('∂', Class::Usual),
+            ('∀', Class::Usual),
+            ('∅', Class::Usual),
         ];
         for (c, wanted) in all {
             assert_eq!(class(c), wanted, "{c}");

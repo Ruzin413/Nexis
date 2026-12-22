@@ -7,8 +7,8 @@ use ed_ui::actions::InsertCommand;
 use ed_ui::prompt::Prompt;
 use ed_ui::theme;
 use gpui::{
-    AnyElement, AppContext, Context, Div, ElementId, Entity, Focusable, KeyBinding, MouseButton,
-    SharedString, Stateful, Subscription, Window, actions, div, prelude::*, px as gpx, rgb,
+    AnyElement, Context, Div, ElementId, Entity, Focusable, KeyBinding, MouseButton, Stateful,
+    Window, actions, div, prelude::*, px as gpx, rgb,
 };
 
 use super::SlidesView;
@@ -162,6 +162,7 @@ impl SlidesView {
                     cx,
                 );
             }
+            InsertCommand::Action => self.ask_action(w, cx),
             InsertCommand::Symbol(text) => {
                 let r = self.editor.paste_text(&text, None);
                 self.report(r, w, cx);

@@ -1303,6 +1303,7 @@ fn write_samples_for_external_check() {
             save_new(&drawing::with_chart()).unwrap(),
         ),
         ("shapes-edited.docx", drawing::edited()),
+        ("shapes-looks.docx", drawing::looks()),
         ("styles.docx", styles::made_here()),
         ("forms.docx", save_new(&forms::made_here()).unwrap()),
         ("forms-edited.docx", forms::edited()),

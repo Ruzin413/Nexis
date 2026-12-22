@@ -501,6 +501,9 @@ pub fn style_of<S: Shaper>(
             italic,
             size,
             object: None,
+            // Scripts such as Devanagari are always set with all their rules.
+            kern: complex || (eff.kern > 0 && eff.size >= eff.kern),
+            ligatures: complex || eff.ligatures,
         },
         Paint {
             color,

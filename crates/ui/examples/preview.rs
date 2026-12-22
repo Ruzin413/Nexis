@@ -183,7 +183,7 @@ fn paragraph() -> Dialog {
             [
                 Row::new(
                     "Alignment",
-                    Input::choice("align", ["Left", "Centre", "Right", "Justified"], 0),
+                    Input::choice("align", ["Left", "Center", "Right", "Justified"], 0),
                 ),
                 Row::heading("Indentation"),
                 Row::new("Left", Input::length("left", 0.0).range(0.0, 1584.0)),

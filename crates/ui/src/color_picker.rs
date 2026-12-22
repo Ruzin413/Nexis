@@ -492,11 +492,11 @@ impl Render for ColorPicker {
             .text_size(px(13.))
             .text_color(rgb(theme::TEXT))
             .children(clear)
-            .child(heading("Colours of the theme"))
+            .child(heading("Colors of the theme"))
             .child(row(first, cx))
             .child(div().h(px(3.)))
             .children(theme_rows)
-            .child(heading("Standard colours"))
+            .child(heading("Standard colors"))
             .child(standard)
             .when_some(recent, |d, r| d.child(heading("Used last")).child(r))
             .child(
@@ -520,7 +520,7 @@ impl Render for ColorPicker {
                         12.,
                         theme::MUTED,
                     ))
-                    .child("Any other colour")
+                    .child("Any other color")
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.mixing = !this.mixing;
                         cx.notify();

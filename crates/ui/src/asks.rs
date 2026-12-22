@@ -270,7 +270,8 @@ fn answer(
     }
 }
 
-fn browse(_: &mut Form, window: &mut Window, cx: &mut Context<Form>) {
+/// Asks for a file, for the field "file".
+pub fn browse(_: &mut Form, window: &mut Window, cx: &mut Context<Form>) {
     let paths = cx.prompt_for_paths(PathPromptOptions {
         files: true,
         directories: false,

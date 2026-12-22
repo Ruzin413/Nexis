@@ -6,17 +6,22 @@
 //! ones. [`write`] makes a part and [`update`] changes one. [`draw`] lays the chart out as a display list and says where each
 //! point ended up.
 
+mod apart;
 mod axes;
 mod cache;
 mod color;
 mod draw;
+mod extras;
 mod format;
 mod ink;
 mod kinds;
 mod model;
 mod read;
+mod round;
 mod scale;
+mod space;
 mod stack;
+mod trend;
 mod write;
 mod xml;
 
@@ -44,6 +49,8 @@ pub enum Error {
 
 #[cfg(test)]
 mod draw_tests;
+#[cfg(test)]
+mod kinds_tests;
 #[cfg(test)]
 mod read_tests;
 #[cfg(test)]

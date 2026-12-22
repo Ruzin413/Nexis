@@ -206,6 +206,8 @@ impl Transition {
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum LinkTarget {
     Url(String),
+    /// A file, by its path as the user gave it.
+    File(String),
     /// A slide; the link stays with it when slides move, and is left out of
     /// a saved file when the slide is deleted.
     Slide(SlideId),
@@ -214,7 +216,7 @@ pub enum LinkTarget {
     FirstSlide,
     LastSlide,
     EndShow,
-    /// Anything else, such as a macro or a file, as its markup.
+    /// Anything else, such as a macro, as its markup.
     Other(Arc<str>),
 }
 
@@ -305,8 +307,10 @@ impl ShapeLink {
     /// Whether a file can hold the address and the tooltip.
     pub fn check(&self) -> Result<(), SlideError> {
         let url = match &self.target {
-            LinkTarget::Url(u) if u.trim().is_empty() => return Err(SlideError::BadLink),
-            LinkTarget::Url(u) => u.as_str(),
+            LinkTarget::Url(u) | LinkTarget::File(u) if u.trim().is_empty() => {
+                return Err(SlideError::BadLink);
+            }
+            LinkTarget::Url(u) | LinkTarget::File(u) => u.as_str(),
             _ => "",
         };
         let tip = self.tooltip.as_deref().unwrap_or("");

@@ -32,7 +32,7 @@ fn style(family: FamilyId, bold: bool, italic: bool, size: f32) -> RunStyle {
         bold,
         italic,
         size,
-        object: None,
+        ..RunStyle::new(size)
     }
 }
 
@@ -346,4 +346,29 @@ proptest! {
         let sum: f32 = s.clusters.iter().map(|c| c.advance).sum();
         prop_assert!(close(sum, s.width));
     }
+}
+
+#[test]
+fn letters_are_kerned_and_joined_only_when_asked() {
+    let width = |text: &str, kern, ligatures| {
+        let style = RunStyle {
+            kern,
+            ligatures,
+            ..style(CARLITO, false, false, 2048.0)
+        };
+        shaper().shape_runs(text, &[run(text.len(), style)]).width
+    };
+    // The advances of Carlito's glyphs, 2048 to the em: T 998, o 1080.
+    assert_eq!(width("To", false, false), 998.0 + 1080.0);
+    assert!(width("To", true, false) < 2078.0);
+    // Joined, "ffi" is one glyph.
+    let glyphs = |ligatures| {
+        let style = RunStyle {
+            ligatures,
+            ..style(CARLITO, false, false, 20.0)
+        };
+        let shaped = shaper().shape_runs("ffi", &[run(3, style)]);
+        shaped.glyphs.len()
+    };
+    assert_eq!((glyphs(true), glyphs(false)), (1, 3));
 }

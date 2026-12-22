@@ -17,7 +17,7 @@ use crate::settings::Section;
 use crate::theme::{self, rgb};
 
 /// What a file says about itself, as the user can change it.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct FileProperties {
     pub title: String,
     pub subject: String,
@@ -199,7 +199,7 @@ impl Shell {
             .when(self.file_part.print.is_some(), |d| {
                 d.child(page("file-print", "printer", "Print", Page::Print, cx))
             })
-            .when(matches!(self.kind, Kind::Word | Kind::Presentation), |d| {
+            .when(self.kind != Kind::Pdf, |d| {
                 d.child(page(
                     "file-export",
                     "external-link",

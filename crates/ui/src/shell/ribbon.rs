@@ -23,6 +23,8 @@
 //!     )
 //! ```
 
+mod walk;
+
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -96,6 +98,8 @@ impl From<SheetCommand> for Act {
         Act::Sheet(command)
     }
 }
+
+pub use walk::Step;
 
 /// What opens below a button.
 #[derive(Clone)]
@@ -735,6 +739,9 @@ fn two_lines(label: &str, width: impl Fn(&str) -> f32) -> (String, Option<String
     let whole = width(label);
     let best = label
         .match_indices(' ')
+        // Of two that are as wide, the one with the longer first line: the
+        // arrow stands on the second.
+        .rev()
         .map(|(i, _)| (&label[..i], &label[i + 1..]))
         .min_by(|a, b| {
             let wide = |p: &(&str, &str)| width(p.0).max(width(p.1));
@@ -1453,6 +1460,12 @@ impl Shell {
         });
     }
 
+    /// Buttons say what they are while no list is open: a tooltip would lie
+    /// over it.
+    fn tips(&self) -> bool {
+        self.ribbon.drop.is_none()
+    }
+
     /// Opens the button's list when it is pressed, unless this same press
     /// has closed it.
     fn press(
@@ -1553,11 +1566,13 @@ impl Shell {
                 if split { look } else { arrow(look) }
             }
         };
-        let look = look.tooltip(tip(
-            button.label.clone(),
-            button.keys.clone(),
-            button.help.clone(),
-        ));
+        let look = look.when(!group_open && self.tips(), |d| {
+            d.tooltip(tip(
+                button.label.clone(),
+                button.keys.clone(),
+                button.help.clone(),
+            ))
+        });
         let look = if live {
             look.hover(|s| s.bg(rgb(theme::HOVER)))
                 .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
@@ -1657,11 +1672,13 @@ impl Shell {
                     .child(field.value.clone()),
             )
             .child(icon("chevron-down", 10., theme::MUTED))
-            .tooltip(tip(
-                button.label.clone(),
-                button.keys.clone(),
-                button.help.clone(),
-            ));
+            .when(self.tips(), |d| {
+                d.tooltip(tip(
+                    button.label.clone(),
+                    button.keys.clone(),
+                    button.help.clone(),
+                ))
+            });
         let look = if live {
             look.hover(|s| s.bg(rgb(theme::HOVER)))
                 .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
@@ -2004,8 +2021,14 @@ impl Shell {
     pub fn fold_ribbon(&mut self, folded: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.close_drops(window, cx);
         self.ribbon.folded = folded;
+        crate::habits::change(|h| h.ribbon_folded = folded, cx);
         self.ribbon.peek = false;
         cx.notify();
+    }
+
+    /// Whether a list or picker of the ribbon is open.
+    pub fn drop_is_open(&self) -> bool {
+        self.ribbon.drop.is_some() || self.menu.is_some()
     }
 
     pub fn ribbon_is_folded(&self) -> bool {
@@ -2540,7 +2563,7 @@ mod tests {
             ("P", "Paste"),
             ("", "Pictures"),
             ("", "Page"),
-            ("FC", "Colour"),
+            ("FC", "Color"),
             ("F", "Font"),
             ("", "यो"),
             ("", "Pig"),

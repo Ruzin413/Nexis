@@ -8,6 +8,7 @@ use ed_render::{DisplayList, FontId};
 use crate::Error;
 use crate::file::PdfFile;
 use crate::font::{FontEntry, embed_font};
+use crate::layer::Extras;
 use crate::meta::{self, Properties};
 use crate::navigation::{
     Bookmark, Link, PageLabels, Pages, Place, Target, page_labels, write_bookmarks,
@@ -70,6 +71,7 @@ struct Page {
     fonts: BTreeSet<FontId>,
     alphas: BTreeSet<u8>,
     pictures: BTreeSet<String>,
+    extras: Extras,
     links: Vec<Link>,
 }
 
@@ -269,6 +271,7 @@ impl PdfExport {
         let content = std::mem::take(&mut writer.content);
         let (fonts, alphas) = (writer.used_fonts, writer.used_alphas);
         let (pictures, link_nodes) = (writer.used_pictures, writer.link_nodes);
+        let extras = writer.extras;
         let mut link_texts = writer.link_texts;
         if let Err(error) = written {
             self.nodes.truncate(known.len());
@@ -334,6 +337,7 @@ impl PdfExport {
             fonts,
             alphas,
             pictures,
+            extras,
             links,
         });
         Ok(())
@@ -436,6 +440,7 @@ impl PdfExport {
             if !images.is_empty() {
                 resources.push(entry("XObject", Object::Dict(images)));
             }
+            let resources = page.extras.embed(&mut file, resources)?;
             let mut dict = vec![
                 entry("Type", name("Page")),
                 entry("Parent", Object::Reference(pages_ref)),
@@ -448,7 +453,7 @@ impl PdfExport {
                         Object::Real(tidy(page.height)),
                     ]),
                 ),
-                entry("Resources", Object::Dict(resources)),
+                entry("Resources", resources),
                 entry("Contents", Object::Reference(content_ref)),
             ];
             if !page.links.is_empty() {

@@ -24,7 +24,11 @@ fn square(x: f32, y: f32, w: f32, h: f32) -> Piece {
 }
 
 fn line(pieces: Vec<Piece>, baseline: f32) -> TextLine {
-    TextLine { pieces, baseline }
+    TextLine {
+        pieces,
+        baseline,
+        descent: 0.0,
+    }
 }
 
 #[test]

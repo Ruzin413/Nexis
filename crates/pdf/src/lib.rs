@@ -68,6 +68,7 @@ pub mod crypt;
 pub mod export;
 pub mod file;
 mod font;
+mod layer;
 mod meta;
 mod navigation;
 pub mod object;

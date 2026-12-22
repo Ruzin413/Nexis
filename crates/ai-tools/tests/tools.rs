@@ -1,7 +1,7 @@
 use ed_ai_tools::{TOOL_NAMES, Tools, definitions};
 use ed_formula::DateTime;
 use ed_model::history::History;
-use ed_model::sheet::{Cell, CellRef, CellValue, Sheet, Style, StyleId, Workbook};
+use ed_model::sheet::{Cell, CellRange, CellRef, CellValue, Sheet, Style, StyleId, Workbook};
 use ed_model::suggest::Suggestions;
 use serde_json::{Value, json};
 
@@ -884,7 +884,19 @@ fn schemas_match_what_the_tools_accept() {
 
         // Every property in the schema is accepted.
         let mut f = Fixture::new();
+        f.original.sheets[0].merges = vec![CellRange {
+            top: 0,
+            left: 6,
+            bottom: 0,
+            right: 7,
+        }];
         let mut tools = f.tools();
+        if name == "conditional_format" {
+            // So that there is something to clear.
+            let mut rule = example["rules"][0].clone();
+            rule["range"] = json!("A1:A4");
+            ok(&mut tools, name, json!({"rules": [rule]}));
+        }
         if let Err(error) = tools.call(name, &example.to_string()) {
             panic!("{name} rejected its full example: {error}");
         }

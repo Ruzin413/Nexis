@@ -4,23 +4,21 @@
 //! place. They are drawn after it: their own text takes the place of what is
 //! in [`Core`]'s fields.
 
-use ed_model::doc::{BlockId, Container, Inline, Place, Pos, Shape, ShapeFill, ShapeLine, Wrap};
-use ed_render::shape::{preset, turned_bounds, uncropped};
-use ed_render::{Affine, Blend, Color, Item, Layer, PathCmd, Point, Rect, Scale, rect_path};
+use ed_model::doc::{BlockId, Container, Inline, Place, Pos, Shape, Wrap};
+use ed_render::shape::{turned_bounds, uncropped};
+use ed_render::{Affine, Blend, Color, Item, Layer, Point, Rect, Scale, rect_path};
 use ed_text::Shaper;
 
 use super::core::Core;
 use super::objects::{Float, box_area, extent, frame_in};
+use super::objects_form::{draw_shape, dress};
 use super::pages::Place as Editing;
 use super::paint::Layers;
-use super::runs::emu;
 
 /// How much of an object shows while another part of the document is edited.
 const FADED: f32 = 0.5;
 /// Instead of a picture that cannot be drawn.
 const EMPTY: Color = Color(0xE4E4E4FF);
-/// A gradient or pattern that is not drawn yet.
-const OTHER_FILL: Color = Color(0xDDE3EAFF);
 
 /// What is over what: objects behind the text, in its lines, and on it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -119,7 +117,8 @@ impl<S: Shaper> Core<S> {
         let mut objects = std::mem::take(&mut out.objects);
         objects.sort_by_key(|o| o.depth);
         for o in objects {
-            let Some(object) = self.object(o.at).cloned() else {
+            let object = self.object(o.at).filter(|o| !o.is_hidden());
+            let Some(object) = object.cloned() else {
                 continue;
             };
             let (_, _, degrees, flip) = extent(&object).unwrap_or_default();
@@ -189,9 +188,10 @@ impl<S: Shaper> Core<S> {
                         media: i.media.clone(),
                     });
                 }
+                items = dress(&self.doc, i, frame, (degrees, flip), items);
             }
             Inline::Shape(s) => {
-                self.draw_form(s, frame, &mut items);
+                draw_shape(&self.doc, s, frame, (degrees, flip), &mut items);
                 upright = self.draw_text(s, frame, view_top, shown);
             }
             _ => {}
@@ -250,34 +250,6 @@ impl<S: Shaper> Core<S> {
             accents: [a1, a2, a3, a4, a5, a6],
             link,
             followed_link: visited,
-        }
-    }
-
-    /// The outline of a shape, filled and drawn.
-    fn draw_form(&self, s: &Shape, frame: Rect, out: &mut Vec<Item>) {
-        let (cmds, closed) =
-            preset(&s.form, frame, &[]).unwrap_or_else(|| (rect_path(frame), true));
-        let fill = match &s.fill {
-            ShapeFill::None => None,
-            ShapeFill::Solid(c) => Some(rgb(self.doc.color_rgb(c))),
-            ShapeFill::Other => Some(OTHER_FILL),
-        };
-        if let Some(color) = fill.filter(|_| closed) {
-            out.push(Item::Path {
-                cmds: cmds.clone(),
-                color,
-                stroke: None,
-            });
-        }
-        out.extend(s.line.as_ref().map(|l| self.draw_line(l, cmds)));
-    }
-
-    fn draw_line(&self, l: &ShapeLine, cmds: Vec<PathCmd>) -> Item {
-        Item::Path {
-            cmds,
-            color: rgb(self.doc.color_rgb(&l.color)),
-            // As wide as a file says 0 is drawn: the thinnest there is.
-            stroke: Some(emu(l.width).clamp(0.5, 500.0)),
         }
     }
 

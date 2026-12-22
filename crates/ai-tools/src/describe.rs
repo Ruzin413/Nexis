@@ -173,7 +173,7 @@ pub fn describe_slides_call(name: &str, arguments: &str) -> String {
         "format_text" => "Preparing formatting".to_owned(),
         "edit_slides" => "Preparing the look of slides".to_owned(),
         "move_slides" => "Preparing to move slides".to_owned(),
-        "set_theme" => "Preparing colours and fonts".to_owned(),
+        "set_theme" => "Preparing colors and fonts".to_owned(),
         _ => "Working".to_owned(),
     }
 }

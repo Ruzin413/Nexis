@@ -6,8 +6,8 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use ed_model::doc::{
-    Align, COLUMN_BREAK, LINE_BREAK, LabelEnd, LineSpacing, OBJECT, PAGE_BREAK, ParaFormat,
-    TabAlign, TabLeader, TabStop, Twips, is_break,
+    Align, COLUMN_BREAK, LINE_BREAK, LabelEnd, LineSpacing, OBJECT, ParaFormat, TabAlign,
+    TabLeader, TabStop, Twips, is_break,
 };
 use ed_text::{Glyph, RunStyle, ShapedText, Shaper, StyledRun};
 
@@ -745,7 +745,9 @@ impl ParaLayout {
             if forced.is_some_and(|f| b > f) {
                 break;
             }
-            if self.stops.binary_search(&b).is_err() {
+            // After a line break a new line starts, also where only hidden
+            // text follows and the cursor has no place of its own.
+            if forced != Some(b) && self.stops.binary_search(&b).is_err() {
                 continue;
             }
             let visible = s + visible(&text[s..b]);

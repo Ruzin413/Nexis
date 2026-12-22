@@ -1,14 +1,16 @@
 //! What helps placing things on the slide: grid, guides, cropping, the
 //! format painter, and what the ribbon needs to know.
 
+use std::sync::LazyLock;
+
 use ed_model::slides::{
     AnimationEffect, AnimationKind, AnimationStart, Crop, Edge, FillDetail, MoveDirection,
     SlideError, Transform, Transition, TransitionKind,
 };
 use ed_render::{Affine, Color, Item, Layer, Point, Rect};
-use ed_slides::{Handle, TableEdit, px};
+use ed_slides::{Handle, NewShape, TableEdit, px};
 use ed_ui::SlideState;
-use ed_ui::actions::{EffectStart, ShapeEffect, Side, SlideTransition, TableCommand};
+use ed_ui::actions::{EffectStart, ShapeEffect, Side, SlideTheme, SlideTransition, TableCommand};
 use gpui::{Context, PathPromptOptions, Window};
 
 use super::{Geometry, SlidesView};
@@ -89,6 +91,20 @@ pub(super) fn table_edit(t: TableCommand) -> TableEdit {
     }
 }
 
+/// The slide editor's themes as the ribbon shows them.
+fn themes() -> &'static [SlideTheme] {
+    use ed_slides::looks::{COLOR_THEMES, FONT_THEMES, THEMES};
+    static ALL: LazyLock<Vec<SlideTheme>> = LazyLock::new(|| {
+        let theme = |(colors, fonts): &(usize, usize)| SlideTheme {
+            name: COLOR_THEMES[*colors].0,
+            colors: COLOR_THEMES[*colors].1,
+            font: FONT_THEMES[*fonts].1,
+        };
+        THEMES.iter().map(theme).collect()
+    });
+    &ALL
+}
+
 impl SlidesView {
     /// What the ribbon shows as chosen.
     pub fn slide_state(&self) -> SlideState {
@@ -103,7 +119,13 @@ impl SlidesView {
             };
             (start, a.duration)
         });
+        let built = e.built_in();
         SlideState {
+            themes: themes(),
+            theme: built.theme,
+            colors: built.colors,
+            fonts: built.fonts,
+            hidden: e.is_hidden(e.current()),
             transition: t.map_or(SlideTransition::None, |t| shown(&t.kind)),
             transition_time: t.map_or(700, |t| t.duration),
             on_click: t.is_none_or(|t| t.on_click),
@@ -124,6 +146,7 @@ impl SlidesView {
             animation,
             review: self.review_state(),
             insert: self.insert_state(),
+            pages: self.page_state(),
         }
     }
 

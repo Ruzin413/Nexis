@@ -4,7 +4,7 @@ use ed_render::{Color, Item, PathCmd, Point, Rect};
 use ed_text::{FamilyId, RunStyle, ShapedText, Shaper, StyledRun};
 
 use crate::color::{ChartColor, Theme, ThemeSlot};
-use crate::model::{Fill, Shape, TextStyle};
+use crate::model::{Dash, Fill, Shape, TextStyle};
 
 /// Logical pixels in a point.
 pub(crate) const PT: f32 = 96.0 / 72.0;
@@ -213,6 +213,15 @@ impl<S: Shaper + ?Sized> Ink<'_, S> {
         }
     }
 
+    /// A line of straight pieces, broken up as `dash` says.
+    pub fn dashed(&mut self, cmds: Vec<PathCmd>, color: Option<Color>, width: f32, dash: Dash) {
+        let cmds = match dash {
+            Dash::Solid => cmds,
+            _ => broken(&cmds, dash, width),
+        };
+        self.path(cmds, color, Some(width));
+    }
+
     /// A box with the fill and border of `shape`.
     pub fn boxed(&mut self, r: Rect, shape: &Shape, fill: Option<Color>, line: Option<Color>) {
         let fill = self.fill(&shape.fill, fill);
@@ -221,6 +230,73 @@ impl<S: Shaper + ?Sized> Ink<'_, S> {
         let width = shape.line_width.unwrap_or(0.75) * PT;
         self.path(outline(r), line, Some(width));
     }
+}
+
+/// More dashes than this and a line stays whole.
+const MAX_DASHES: f32 = 20_000.0;
+
+fn broken(cmds: &[PathCmd], dash: Dash, width: f32) -> Vec<PathCmd> {
+    // Drawn and left out in turn, in widths of the line.
+    let pattern: &[f32] = match dash {
+        Dash::Solid => return cmds.to_vec(),
+        Dash::RoundDot => &[1.0, 1.0],
+        Dash::SquareDot => &[3.0, 1.0],
+        Dash::Dash => &[4.0, 3.0],
+        Dash::DashDot => &[4.0, 3.0, 1.0, 3.0],
+        Dash::LongDash => &[8.0, 3.0],
+        Dash::LongDashDot => &[8.0, 3.0, 1.0, 3.0],
+        Dash::LongDashDotDot => &[8.0, 3.0, 1.0, 3.0, 1.0, 3.0],
+    };
+    let unit = width.max(0.75);
+    let far = |a: Point, b: Point| (b.x - a.x).hypot(b.y - a.y);
+    let mut from = Point::default();
+    let mut length = 0.0;
+    for c in cmds {
+        match c {
+            PathCmd::MoveTo(p) => from = *p,
+            PathCmd::LineTo(p) => {
+                length += far(from, *p);
+                from = *p;
+            }
+            _ => return cmds.to_vec(),
+        }
+    }
+    if length / (pattern.iter().sum::<f32>() * unit) > MAX_DASHES {
+        return cmds.to_vec();
+    }
+    let mut out = Vec::new();
+    let (mut step, mut left) = (0, pattern[0] * unit);
+    for c in cmds {
+        let to = match c {
+            PathCmd::MoveTo(p) => {
+                (step, left) = (0, pattern[0] * unit);
+                out.push(PathCmd::MoveTo(*p));
+                from = *p;
+                continue;
+            }
+            PathCmd::LineTo(p) => *p,
+            _ => continue,
+        };
+        let whole = far(from, to);
+        let mut done = 0.0;
+        while whole - done > left {
+            done += left;
+            let t = done / whole;
+            let p = Point::new(from.x + (to.x - from.x) * t, from.y + (to.y - from.y) * t);
+            out.push(match step % 2 {
+                0 => PathCmd::LineTo(p),
+                _ => PathCmd::MoveTo(p),
+            });
+            step = (step + 1) % pattern.len();
+            left = pattern[step] * unit;
+        }
+        left -= whole - done;
+        if step % 2 == 0 {
+            out.push(PathCmd::LineTo(to));
+        }
+        from = to;
+    }
+    out
 }
 
 /// The width of each piece of text that cannot be broken.

@@ -52,7 +52,7 @@ fn bookmark_name(typed: &str) -> Result<String, SharedString> {
 }
 
 impl DocumentView {
-    fn shows_devanagari(&self) -> bool {
+    pub(super) fn shows_devanagari(&self) -> bool {
         let Some(e) = self.word() else { return false };
         let at = e.selection().head.block;
         let text = e.doc().paragraph(at).map(|p| p.text.text.as_str());
@@ -368,7 +368,7 @@ mod tests {
             ("", "Write"),
             ("2nd", "begins"),
             ("a!", "letters"),
-            (&"a".repeat(50), "long"),
+            ("a".repeat(50).as_str(), "long"),
         ] {
             assert!(bookmark_name(bad).unwrap_err().contains(says), "{bad}");
         }

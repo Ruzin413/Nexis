@@ -51,7 +51,7 @@ fn toggle(c: &mut Chart, part: ChartPart) {
     let now = looks(c);
     match part {
         ChartPart::Title if now.title => c.title = None,
-        ChartPart::Title => edit::set_title(c, "Title"),
+        ChartPart::Title => edit::set_title(c, "Chart Title"),
         ChartPart::Labels => {
             for s in c.plots.iter_mut().flat_map(|p| &mut p.series) {
                 s.point_labels.clear();

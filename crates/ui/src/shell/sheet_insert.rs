@@ -140,7 +140,7 @@ impl Shell {
                         .big()
                         .letters("E")
                         .help(
-                            "Titles, axes, colours, a second axis and the cells, beside the chart.",
+                            "Titles, axes, colors, a second axis and the cells, beside the chart.",
                         )
                         .does(does(ChartCommand::Edit)),
                 )
@@ -148,7 +148,7 @@ impl Shell {
                     Button::new("chart-switch", "switch-rows", "Switch Rows and Columns")
                         .big()
                         .letters("W")
-                        .help("Rows become the coloured series, or columns again.")
+                        .help("Rows become the colored series, or columns again.")
                         .does(does(ChartCommand::SwitchRows)),
                 ),
             Group::new("chart-parts", "Show", "list-checks")
@@ -185,7 +185,7 @@ impl Shell {
                 .item(
                     Button::new("chart-legend", "list", "Legend")
                         .letters("N")
-                        .help("What each colour stands for.")
+                        .help("What each color stands for.")
                         .drop(move |_, _| {
                             Choices::new(places.map(|(place, name)| {
                                 Entry::new(name)

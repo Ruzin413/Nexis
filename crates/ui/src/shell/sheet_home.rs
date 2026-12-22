@@ -4,11 +4,12 @@ use super::ribbon::{Act, Button, Choices, Entry, Field, Group};
 use super::sheet::{BORDERS, CELL_FILLS, NUMBER_FORMATS, entries, number_format_name};
 use super::{COLORS, FONTS, SIZES, Shell, size_label};
 use crate::actions::{
-    AutoSum, CellVAlign, FormatCommand, MergeChoice, ParaAlign, Percent, RuleChoice, SheetCommand,
+    AutoSum, CellVAlign, Copy, Cut, FormatCommand, MergeChoice, ParaAlign, Paste, Percent,
+    RuleChoice, SheetCommand, SheetPasteCommand, SheetTabCommand, SheetTabState,
 };
 
 const MERGES: [(SheetCommand, &str); 4] = [
-    (SheetCommand::Merge(MergeChoice::Center), "Merge and centre"),
+    (SheetCommand::Merge(MergeChoice::Center), "Merge & Center"),
     (SheetCommand::Merge(MergeChoice::Across), "Merge across"),
     (SheetCommand::Merge(MergeChoice::One), "Merge cells"),
     (SheetCommand::Merge(MergeChoice::Unmerge), "Unmerge cells"),
@@ -42,69 +43,122 @@ const SORTS: [(SheetCommand, &str); 7] = [
     (SheetCommand::ClearFilter, "Take the filter away"),
 ];
 
-const RULES: [(SheetCommand, &str); 15] = [
-    (SheetCommand::NewRule(RuleChoice::Greater), "Greater than…"),
-    (SheetCommand::NewRule(RuleChoice::Less), "Less than…"),
-    (SheetCommand::NewRule(RuleChoice::Between), "Between…"),
-    (SheetCommand::NewRule(RuleChoice::Equal), "Equal to…"),
-    (
-        SheetCommand::NewRule(RuleChoice::Text),
-        "Text that contains…",
-    ),
-    (SheetCommand::NewRule(RuleChoice::Dates), "A date…"),
-    (
-        SheetCommand::NewRule(RuleChoice::Duplicates),
-        "Duplicate values…",
-    ),
-    (SheetCommand::NewRule(RuleChoice::Top), "Top 10…"),
-    (SheetCommand::NewRule(RuleChoice::Bottom), "Bottom 10…"),
-    (
-        SheetCommand::NewRule(RuleChoice::AboveAverage),
-        "Above the average…",
-    ),
-    (
-        SheetCommand::NewRule(RuleChoice::BelowAverage),
-        "Below the average…",
-    ),
-    (SheetCommand::NewRule(RuleChoice::Formula), "By a formula…"),
-    (SheetCommand::ManageRules, "All rules of this sheet…"),
-    (
-        SheetCommand::ClearRules { whole_sheet: false },
-        "Clear from these cells",
-    ),
-    (
-        SheetCommand::ClearRules { whole_sheet: true },
-        "Clear from the whole sheet",
-    ),
-];
+/// The entries of Conditional Formatting, by heading.
+type Rules = (&'static str, &'static [(SheetCommand, &'static str)]);
 
 const RED: u32 = 0xf8696b;
 const YELLOW: u32 = 0xffeb84;
 const GREEN: u32 = 0x63be7b;
-const SCALES: [(SheetCommand, &str); 13] = [
-    (SheetCommand::DataBars(0x638ec6), "Blue data bars"),
-    (SheetCommand::DataBars(0x63c384), "Green data bars"),
-    (SheetCommand::DataBars(0xffb628), "Orange data bars"),
+const BLUE_BAR: u32 = 0x638ec6;
+const GREEN_BAR: u32 = 0x63c384;
+const ORANGE_BAR: u32 = 0xffb628;
+
+const RULES: [Rules; 6] = [
     (
-        SheetCommand::ColorScale(&[RED, YELLOW, GREEN]),
-        "Red to yellow to green",
+        "Highlight Cells Rules",
+        &[
+            (SheetCommand::NewRule(RuleChoice::Greater), "Greater than…"),
+            (SheetCommand::NewRule(RuleChoice::Less), "Less than…"),
+            (SheetCommand::NewRule(RuleChoice::Between), "Between…"),
+            (SheetCommand::NewRule(RuleChoice::Equal), "Equal to…"),
+            (
+                SheetCommand::NewRule(RuleChoice::Text),
+                "Text that contains…",
+            ),
+            (
+                SheetCommand::NewRule(RuleChoice::Dates),
+                "A date occurring…",
+            ),
+            (
+                SheetCommand::NewRule(RuleChoice::Duplicates),
+                "Duplicate values…",
+            ),
+        ],
     ),
     (
-        SheetCommand::ColorScale(&[GREEN, YELLOW, RED]),
-        "Green to yellow to red",
+        "Top/Bottom Rules",
+        &[
+            (SheetCommand::NewRule(RuleChoice::Top), "Top 10…"),
+            (SheetCommand::NewRule(RuleChoice::Bottom), "Bottom 10…"),
+            (
+                SheetCommand::NewRule(RuleChoice::AboveAverage),
+                "Above average…",
+            ),
+            (
+                SheetCommand::NewRule(RuleChoice::BelowAverage),
+                "Below average…",
+            ),
+        ],
     ),
-    (SheetCommand::ColorScale(&[0xffffff, RED]), "White to red"),
     (
-        SheetCommand::ColorScale(&[0xffffff, GREEN]),
-        "White to green",
+        "Data Bars",
+        &[
+            (SheetCommand::DataBars(BLUE_BAR), "Blue"),
+            (SheetCommand::DataBars(GREEN_BAR), "Green"),
+            (SheetCommand::DataBars(ORANGE_BAR), "Orange"),
+        ],
     ),
-    (SheetCommand::IconSet("3Arrows"), "Arrows"),
-    (SheetCommand::IconSet("3TrafficLights1"), "Traffic lights"),
-    (SheetCommand::IconSet("3Symbols"), "Check, mark and cross"),
-    (SheetCommand::IconSet("3Flags"), "Flags"),
-    (SheetCommand::IconSet("5Rating"), "Ratings"),
-    (SheetCommand::IconSet("5Quarters"), "Quarters"),
+    (
+        "Color Scales",
+        &[
+            (
+                SheetCommand::ColorScale(&[RED, YELLOW, GREEN]),
+                "Red to yellow to green",
+            ),
+            (
+                SheetCommand::ColorScale(&[GREEN, YELLOW, RED]),
+                "Green to yellow to red",
+            ),
+            (SheetCommand::ColorScale(&[0xffffff, RED]), "White to red"),
+            (
+                SheetCommand::ColorScale(&[0xffffff, GREEN]),
+                "White to green",
+            ),
+        ],
+    ),
+    (
+        "Icon Sets",
+        &[
+            (SheetCommand::IconSet("3Arrows"), "Arrows"),
+            (SheetCommand::IconSet("3TrafficLights1"), "Traffic lights"),
+            (SheetCommand::IconSet("3Symbols"), "Check, mark and cross"),
+            (SheetCommand::IconSet("3Flags"), "Flags"),
+            (SheetCommand::IconSet("5Rating"), "Ratings"),
+            (SheetCommand::IconSet("5Quarters"), "Quarters"),
+        ],
+    ),
+    (
+        "Rules",
+        &[
+            (
+                SheetCommand::NewRule(RuleChoice::Formula),
+                "New rule with a formula…",
+            ),
+            (SheetCommand::ManageRules, "Manage rules…"),
+            (
+                SheetCommand::ClearRules { whole_sheet: false },
+                "Clear rules from these cells",
+            ),
+            (
+                SheetCommand::ClearRules { whole_sheet: true },
+                "Clear rules from the whole sheet",
+            ),
+        ],
+    ),
 ];
+
+fn rule_choices() -> Choices {
+    Choices::new(RULES.iter().flat_map(|(name, list)| {
+        let entries = list.iter().map(|(command, label)| {
+            let entry = Entry::new(*label).does(command.clone());
+            match command {
+                SheetCommand::DataBars(color) => entry.swatch(Some(*color)),
+                _ => entry,
+            }
+        });
+        std::iter::once(Entry::heading(*name)).chain(entries)
+    }))
+}
 
 const FILLS: [(SheetCommand, &str); 2] = [
     (SheetCommand::FillDown, "Fill down (Ctrl+D)"),
@@ -114,7 +168,7 @@ const FILLS: [(SheetCommand, &str); 2] = [
 impl Shell {
     pub(super) fn sheet_home_groups(&self) -> Vec<Group> {
         vec![
-            self.clipboard_group(),
+            self.sheet_clipboard_group(),
             self.sheet_font_group().last_to_fold(),
             self.sheet_alignment_group(),
             self.sheet_number_group(),
@@ -122,6 +176,59 @@ impl Shell {
             sheet_cells_group(),
             sheet_editing_group(),
         ]
+    }
+
+    fn sheet_clipboard_group(&self) -> Group {
+        use SheetPasteCommand as P;
+        let painting = self.sheet_format.painting;
+        Group::new("clipboard", "Clipboard", "clipboard-paste")
+            .item(
+                Button::new("paste", "clipboard-paste", "Paste")
+                    .big()
+                    .letters("V")
+                    .keys("Ctrl+V")
+                    .help("Put in what you copied or cut last.")
+                    .does(Act::send(Paste))
+                    .drop(|shell, _| {
+                        let copied = shell.sheet_format.copied;
+                        let entry = |name: &'static str, p| {
+                            Entry::new(name)
+                                .enabled(copied)
+                                .does(SheetCommand::Paste(p))
+                        };
+                        Choices::new([
+                            Entry::new("Paste").keys("Ctrl+V").does(Act::send(Paste)),
+                            entry("Values", P::Values).keys("Ctrl+Shift+V"),
+                            entry("Formulas", P::Formulas),
+                            entry("Formats", P::Formats),
+                            entry("Transpose", P::Transposed),
+                            entry("Link", P::Link),
+                            Entry::line(),
+                            entry("Paste Special…", P::Ask).keys("Ctrl+Alt+V"),
+                        ])
+                    }),
+            )
+            .item(
+                Button::new("cut", "scissors", "Cut")
+                    .letters("X")
+                    .keys("Ctrl+X")
+                    .help("Take the selection out, to paste it somewhere else.")
+                    .does(Act::send(Cut)),
+            )
+            .item(
+                Button::new("copy", "copy", "Copy")
+                    .letters("C")
+                    .keys("Ctrl+C")
+                    .help("Copy the selection, to paste it somewhere else.")
+                    .does(Act::send(Copy)),
+            )
+            .item(
+                Button::new("painter", "paintbrush", "Format Painter")
+                    .letters("FP")
+                    .on(painting)
+                    .help("Give the cells you select next the look of these.")
+                    .does(SheetCommand::Paste(P::Painter)),
+            )
     }
 
     fn sheet_font_group(&self) -> Group {
@@ -204,9 +311,9 @@ impl Shell {
                         )
                     })
                     .into(),
-                Button::new("fill", "paint-bucket", "Fill Colour")
+                Button::new("fill", "paint-bucket", "Fill Color")
                     .letters("H")
-                    .help("The colour behind the text.")
+                    .help("The color behind the text.")
                     .color(self.sheet_format.fill)
                     .drop(|shell, _| {
                         let now = shell.sheet_format.fill;
@@ -218,9 +325,9 @@ impl Shell {
                         }))
                     })
                     .into(),
-                Button::new("color", "font-color", "Font Colour")
+                Button::new("color", "font-color", "Font Color")
                     .letters("FC")
-                    .help("The colour of the text.")
+                    .help("The color of the text.")
                     .color(f.color)
                     .drop(|shell, _| {
                         let now = shell.sheet_format.text.color;
@@ -261,8 +368,18 @@ impl Shell {
                 ],
                 vec![
                     align("left", "align-left", "Left", "AL", ParaAlign::Left),
-                    align("center", "align-center", "Centre", "AC", ParaAlign::Center),
+                    align("center", "align-center", "Center", "AC", ParaAlign::Center),
                     align("right", "align-right", "Right", "AR", ParaAlign::Right),
+                    Button::new("indent-less", "indent-less", "Decrease Indent")
+                        .letters("5")
+                        .help("Move the text back toward the edge of the cell.")
+                        .does(FormatCommand::Indent(false))
+                        .into(),
+                    Button::new("indent-more", "indent-more", "Increase Indent")
+                        .letters("6")
+                        .help("Move the text away from the edge of the cell.")
+                        .does(FormatCommand::Indent(true))
+                        .into(),
                 ],
             ])
             .item(
@@ -273,7 +390,7 @@ impl Shell {
                     .does(SheetCommand::Wrap),
             )
             .item(
-                Button::new("merge", "table-cells-merge", "Merge")
+                Button::new("merge", "table-cells-merge", "Merge & Center")
                     .letters("M")
                     .help("Make one cell of several.")
                     .does(SheetCommand::Merge(MergeChoice::Center))
@@ -313,42 +430,77 @@ impl Shell {
 fn sheet_styles_group(table: Button) -> Group {
     Group::new("sheet-styles", "Styles", "list-checks")
         .item(
-            Button::new("rules", "list-checks", "Rules")
+            Button::new("rules", "data-bars", "Conditional Formatting")
                 .letters("L")
-                .help("Colour cells by what is in them: above a number, a text, a date.")
-                .drop(|_, _| entries(&RULES)),
-        )
-        .item(
-            Button::new("scales", "data-bars", "Bars and Colours")
-                .letters("LS")
-                .help("Bars, colours and icons that show the size of a number.")
-                .drop(|_, _| entries(&SCALES)),
+                .help("Colors, bars and icons that depend on what is in the cells.")
+                .drop(|_, _| rule_choices()),
         )
         .item(table)
 }
 
+fn tab_entry(command: SheetTabCommand, name: &'static str) -> Entry {
+    Entry::new(name).does(SheetCommand::Tabs(command))
+}
+
+/// Entries for cells, then those for the whole sheet.
+fn cell_choices(cells: &'static [(SheetCommand, &'static str)], sheet: Vec<Entry>) -> Choices {
+    let cells = cells.iter();
+    let cells = cells.map(|(command, name)| Entry::new(*name).does(command.clone()));
+    Choices::new(cells.chain([Entry::line()]).chain(sheet))
+}
+
+fn sheet_entries(now: &SheetTabState) -> Vec<Entry> {
+    use SheetTabCommand as T;
+    let mut out = vec![
+        tab_entry(T::Rename, "Rename sheet"),
+        tab_entry(T::Duplicate, "Duplicate sheet"),
+        tab_entry(T::Place, "Move or copy sheet…"),
+        tab_entry(T::Hide, "Hide sheet").enabled(now.others),
+        tab_entry(T::Unhide, "Unhide sheet…").enabled(now.hidden),
+        Entry::heading("Tab Color"),
+    ];
+    let none = std::iter::once((None, "No Color"));
+    let colors = none.chain(now.colors.iter().map(|(c, name)| (Some(*c), *name)));
+    out.extend(colors.map(|(color, name)| {
+        tab_entry(T::Color(color), name)
+            .swatch(color)
+            .on(now.color == color)
+    }));
+    out
+}
+
 fn sheet_cells_group() -> Group {
     use SheetCommand as C;
+    use SheetTabCommand as T;
     Group::new("cells", "Cells", "table")
         .item(
             Button::new("cells-insert", "rows-insert", "Insert")
                 .letters("I")
                 .help("New rows above the selection.")
                 .does(C::InsertRows)
-                .drop(|_, _| entries(&CELLS[..2])),
+                .drop(|_, _| {
+                    let sheet = tab_entry(T::Insert, "Insert sheet").keys("Shift+F11");
+                    cell_choices(&CELLS[..2], vec![sheet])
+                }),
         )
         .item(
             Button::new("cells-delete", "rows-delete", "Delete")
                 .letters("D")
                 .help("Delete the selected rows.")
                 .does(C::DeleteRows)
-                .drop(|_, _| entries(&CELLS[2..4])),
+                .drop(|shell, _| {
+                    let others = shell.sheet_format.tabs.others;
+                    let sheet = tab_entry(T::Delete, "Delete sheet").enabled(others);
+                    cell_choices(&CELLS[2..4], vec![sheet])
+                }),
         )
         .item(
-            Button::new("cells-format", "rows-3", "Rows and Columns")
+            Button::new("cells-format", "rows-3", "Format")
                 .letters("O")
-                .help("Hide, show and fit rows and columns.")
-                .drop(|_, _| entries(&CELLS[4..])),
+                .help("Hide, show and fit rows and columns; name, move and color the sheet.")
+                .drop(|shell, _| {
+                    cell_choices(&CELLS[4..], sheet_entries(&shell.sheet_format.tabs))
+                }),
         )
 }
 

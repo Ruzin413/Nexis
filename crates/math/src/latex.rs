@@ -38,11 +38,17 @@ pub fn from_latex(text: &str) -> Row {
 pub fn is_latex(text: &str) -> bool {
     let t = text.trim();
     let has_name = t.match_indices('\\').any(|(i, _)| {
-        let name: String = t[i + 1..].chars().take_while(char::is_ascii_alphabetic).collect();
+        let name: String = t[i + 1..]
+            .chars()
+            .take_while(char::is_ascii_alphabetic)
+            .collect();
         symbol(&name).is_some()
             || is_function(&name)
-            || ["frac", "sqrt", "begin", "left", "mathrm", "mathbb", "mathbf", "text", "vec", "hat", "overline"]
-                .contains(&name.as_str())
+            || [
+                "frac", "sqrt", "begin", "left", "mathrm", "mathbb", "mathbf", "text", "vec",
+                "hat", "overline",
+            ]
+            .contains(&name.as_str())
     });
     let is_wrapped = t.len() > 2 && t.starts_with('$') && t.ends_with('$');
     has_name || is_wrapped || (t.contains("^{") || t.contains("_{")) && t.contains('}')
@@ -112,11 +118,16 @@ impl Parser {
     }
 
     fn is_at(&self, ends: &[Word]) -> bool {
-        self.peek().is_none_or(|w| ends.contains(w) || *w == Word::Close)
+        self.peek()
+            .is_none_or(|w| ends.contains(w) || *w == Word::Close)
     }
 
     fn node(&self, text: impl Into<String>) -> Node {
-        Kind::Text(Text { text: text.into(), look: self.look }).into()
+        Kind::Text(Text {
+            text: text.into(),
+            look: self.look,
+        })
+        .into()
     }
 
     /// Reads until one of `ends` or a closing brace.
@@ -126,7 +137,14 @@ impl Parser {
             if self.eat(&Word::Name("over".into())) {
                 let den = self.row(ends);
                 let num = std::mem::take(&mut out);
-                out.push(Kind::Fraction { line: FractionLine::Bar, num, den }.into());
+                out.push(
+                    Kind::Fraction {
+                        line: FractionLine::Bar,
+                        num,
+                        den,
+                    }
+                    .into(),
+                );
                 break;
             }
             if self.is_at(ends) {
@@ -226,31 +244,68 @@ impl Parser {
         if let Some(op) = one_sign(&base).filter(|c| is_nary(*c)) {
             let limits = limits.unwrap_or(!crate::omml::is_integral(op));
             let body = self.body(ends);
-            return vec![Kind::Nary { op, limits, sub, sup, body }.into()];
+            return vec![
+                Kind::Nary {
+                    op,
+                    limits,
+                    sub,
+                    sup,
+                    body,
+                }
+                .into(),
+            ];
         }
         let name = match base.as_slice() {
-            [n] => n.as_text().filter(|t| t.look.style == Some(Style::Plain) && is_function(&t.text)),
+            [n] => n
+                .as_text()
+                .filter(|t| t.look.style == Some(Style::Plain) && is_function(&t.text)),
             _ => None,
         };
         if let Some(name) = name.map(|t| t.text.clone()) {
             let mut named = base;
             if (has_limits(&name) || limits == Some(true)) && sub.is_some() {
                 let limit = sub.take().unwrap_or_default();
-                named = vec![Kind::Limit { upper: false, base: named, limit }.into()];
+                named = vec![
+                    Kind::Limit {
+                        upper: false,
+                        base: named,
+                        limit,
+                    }
+                    .into(),
+                ];
             }
             if sub.is_some() || sup.is_some() {
-                named = vec![Kind::Script { base: named, sub, sup }.into()];
+                named = vec![
+                    Kind::Script {
+                        base: named,
+                        sub,
+                        sup,
+                    }
+                    .into(),
+                ];
             }
             let body = self.body(ends);
             return vec![Kind::Function { name: named, body }.into()];
         }
-        if let [Node { kind: Kind::Group { over, .. }, .. }] = base.as_slice()
+        if let [
+            Node {
+                kind: Kind::Group { over, .. },
+                ..
+            },
+        ] = base.as_slice()
             && (sub.is_some() || sup.is_some())
         {
             // The words at a brace.
             let upper = *over;
             let limit = if upper { sup.or(sub) } else { sub.or(sup) };
-            return vec![Kind::Limit { upper, base, limit: limit.unwrap_or_default() }.into()];
+            return vec![
+                Kind::Limit {
+                    upper,
+                    base,
+                    limit: limit.unwrap_or_default(),
+                }
+                .into(),
+            ];
         }
         if base.is_empty() && sub.is_some() && sup.is_some() && !self.is_at(ends) {
             let base = self.atom(ends);
@@ -269,10 +324,15 @@ impl Parser {
         self.skip();
         while !self.is_at(ends) {
             let stops = match self.peek() {
-                Some(Word::Sign(c)) => is_operator(plain(*c)) && *c != '|' && !out.is_empty() || *c == '&',
+                Some(Word::Sign(c)) => {
+                    is_operator(plain(*c)) && *c != '|' && !out.is_empty() || *c == '&'
+                }
                 Some(Word::Name(n)) => {
-                    matches!(n.as_str(), "\\" | "right" | "over" | "middle" | "," | "quad" | "qquad")
-                        || symbol(n).is_some_and(|c| is_operator(c) && !matches!(c, '×' | '⋅')) && !out.is_empty()
+                    matches!(
+                        n.as_str(),
+                        "\\" | "right" | "over" | "middle" | "," | "quad" | "qquad"
+                    ) || symbol(n).is_some_and(|c| is_operator(c) && !matches!(c, '×' | '⋅'))
+                        && !out.is_empty()
                 }
                 _ => false,
             };
@@ -321,7 +381,8 @@ impl Parser {
             }
             Word::Sign(c) => {
                 self.at += 1;
-                self.bracketed(c, ends).unwrap_or_else(|| vec![self.node(plain(c))])
+                self.bracketed(c, ends)
+                    .unwrap_or_else(|| vec![self.node(plain(c))])
             }
             Word::Name(name) => {
                 self.at += 1;
@@ -404,7 +465,15 @@ impl Parser {
 
     fn named(&mut self, name: &str, ends: &[Word]) -> Row {
         let fraction = |line, num, den| Node::from(Kind::Fraction { line, num, den });
-        let accent = |p: &mut Self, mark| vec![Kind::Accent { mark, base: p.argument() }.into()];
+        let accent = |p: &mut Self, mark| {
+            vec![
+                Kind::Accent {
+                    mark,
+                    base: p.argument(),
+                }
+                .into(),
+            ]
+        };
         match name {
             "frac" | "dfrac" | "tfrac" | "cfrac" => {
                 let (num, den) = (self.argument(), self.argument());
@@ -412,7 +481,11 @@ impl Parser {
             }
             "binom" | "dbinom" | "tbinom" => {
                 let (num, den) = (self.argument(), self.argument());
-                vec![fenced(Some('('), Some(')'), vec![fraction(FractionLine::None, num, den)])]
+                vec![fenced(
+                    Some('('),
+                    Some(')'),
+                    vec![fraction(FractionLine::None, num, den)],
+                )]
             }
             "sqrt" => {
                 self.skip();
@@ -422,7 +495,13 @@ impl Parser {
                     self.eat(&Word::Sign(']'));
                     row
                 });
-                vec![Kind::Root { degree, body: self.argument() }.into()]
+                vec![
+                    Kind::Root {
+                        degree,
+                        body: self.argument(),
+                    }
+                    .into(),
+                ]
             }
             "left" => {
                 let open = self.bracket();
@@ -437,12 +516,25 @@ impl Parser {
                     }
                     separator = self.bracket();
                 }
-                let close = if self.eat(&right) { self.bracket() } else { None };
-                vec![Kind::Fenced { open, close, separator, grows: true, items }.into()]
+                let close = if self.eat(&right) {
+                    self.bracket()
+                } else {
+                    None
+                };
+                vec![
+                    Kind::Fenced {
+                        open,
+                        close,
+                        separator,
+                        grows: true,
+                        items,
+                    }
+                    .into(),
+                ]
             }
-            "big" | "Big" | "bigg" | "Bigg" | "bigl" | "bigr" | "Bigl" | "Bigr" | "biggl" | "biggr" | "Biggl"
-            | "Biggr" | "displaystyle" | "textstyle" | "scriptstyle" | "limits" | "nolimits" | "nonumber"
-            | "notag" | "right" | "middle" => Vec::new(),
+            "big" | "Big" | "bigg" | "Bigg" | "bigl" | "bigr" | "Bigl" | "Bigr" | "biggl"
+            | "biggr" | "Biggl" | "Biggr" | "displaystyle" | "textstyle" | "scriptstyle"
+            | "limits" | "nolimits" | "nonumber" | "notag" | "right" | "middle" => Vec::new(),
             "text" | "textrm" | "mbox" | "textnormal" | "textit" | "textbf" => {
                 let words = self.words();
                 vec![Node::words(words)]
@@ -477,21 +569,68 @@ impl Parser {
             "grave" => accent(self, '\u{300}'),
             "breve" => accent(self, '\u{306}'),
             "check" => accent(self, '\u{30C}'),
-            "overline" => vec![Kind::Bar { over: true, base: self.argument() }.into()],
-            "underline" => vec![Kind::Bar { over: false, base: self.argument() }.into()],
-            "overbrace" => vec![Kind::Group { mark: '⏞', over: true, base: self.argument() }.into()],
-            "underbrace" => vec![Kind::Group { mark: '⏟', over: false, base: self.argument() }.into()],
+            "overline" => vec![
+                Kind::Bar {
+                    over: true,
+                    base: self.argument(),
+                }
+                .into(),
+            ],
+            "underline" => vec![
+                Kind::Bar {
+                    over: false,
+                    base: self.argument(),
+                }
+                .into(),
+            ],
+            "overbrace" => vec![
+                Kind::Group {
+                    mark: '⏞',
+                    over: true,
+                    base: self.argument(),
+                }
+                .into(),
+            ],
+            "underbrace" => vec![
+                Kind::Group {
+                    mark: '⏟',
+                    over: false,
+                    base: self.argument(),
+                }
+                .into(),
+            ],
             "overset" | "stackrel" | "underset" => {
                 let (limit, base) = (self.argument(), self.argument());
-                vec![Kind::Limit { upper: name != "underset", base, limit }.into()]
+                vec![
+                    Kind::Limit {
+                        upper: name != "underset",
+                        base,
+                        limit,
+                    }
+                    .into(),
+                ]
             }
             "boxed" => {
                 let base = self.argument();
-                vec![Kind::Boxed { hidden: [false; 4], strikes: [false; 4], base }.into()]
+                vec![
+                    Kind::Boxed {
+                        hidden: [false; 4],
+                        strikes: [false; 4],
+                        base,
+                    }
+                    .into(),
+                ]
             }
             "phantom" => {
                 let base = self.argument();
-                vec![Kind::Phantom { shown: false, none: [false; 3], base }.into()]
+                vec![
+                    Kind::Phantom {
+                        shown: false,
+                        none: [false; 3],
+                        base,
+                    }
+                    .into(),
+                ]
             }
             "begin" => self.environment(),
             "end" => {
@@ -524,12 +663,23 @@ impl Parser {
             "lvert" | "rvert" => vec![sign('|')],
             "lVert" | "rVert" => vec![sign('‖')],
             _ if is_function(name) => {
-                let look = Look { style: Some(Style::Plain), ..Look::default() };
-                vec![Kind::Text(Text { text: name.into(), look }).into()]
+                let look = Look {
+                    style: Some(Style::Plain),
+                    ..Look::default()
+                };
+                vec![
+                    Kind::Text(Text {
+                        text: name.into(),
+                        look,
+                    })
+                    .into(),
+                ]
             }
             _ => match symbol(name) {
                 Some(c) => vec![self.node(c)],
-                None if name.chars().count() == 1 && !name.starts_with(|c: char| c.is_ascii_alphabetic()) => {
+                None if name.chars().count() == 1
+                    && !name.starts_with(|c: char| c.is_ascii_alphabetic()) =>
+                {
                     vec![self.node(name)]
                 }
                 None => vec![Node::words(format!("\\{name}"))],
@@ -551,7 +701,11 @@ impl Parser {
                 }
             }
         }
-        let ends = [Word::Sign('&'), Word::Name("\\".into()), Word::Name("end".into())];
+        let ends = [
+            Word::Sign('&'),
+            Word::Name("\\".into()),
+            Word::Name("end".into()),
+        ];
         let mut rows: Vec<Vec<Row>> = vec![Vec::new()];
         loop {
             let cell = self.row(&ends);
@@ -578,7 +732,19 @@ impl Parser {
         if rows.len() > 1 && rows.last().is_some_and(|r| r.iter().all(Vec::is_empty)) {
             rows.pop();
         }
-        if matches!(kind, "aligned" | "align" | "split" | "gathered" | "gather" | "equation" | "eqnarray" | "alignat" | "alignedat" | "multline") {
+        if matches!(
+            kind,
+            "aligned"
+                | "align"
+                | "split"
+                | "gathered"
+                | "gather"
+                | "equation"
+                | "eqnarray"
+                | "alignat"
+                | "alignedat"
+                | "multline"
+        ) {
             let line = |cells: Vec<Row>| {
                 let mut out = Vec::new();
                 for (i, cell) in cells.into_iter().enumerate() {
@@ -599,7 +765,14 @@ impl Parser {
         for r in &mut rows {
             r.resize(count, Vec::new());
         }
-        columns.resize(count, if kind == "cases" { Align::Left } else { Align::Center });
+        columns.resize(
+            count,
+            if kind == "cases" {
+                Align::Left
+            } else {
+                Align::Center
+            },
+        );
         let matrix = Kind::Matrix { columns, rows }.into();
         let (open, close) = match kind {
             "pmatrix" => ('(', Some(')')),
@@ -617,7 +790,7 @@ impl Parser {
 /// Signs as an equation has them.
 fn plain(c: char) -> char {
     match c {
-        '-' => '−',
+        '-' => '-',
         '*' => '∗',
         c => c,
     }
@@ -751,7 +924,13 @@ fn write_node(out: &mut String, n: &Node) {
             }
             group(out, body);
         }
-        Kind::Nary { op, limits, sub, sup, body } => {
+        Kind::Nary {
+            op,
+            limits,
+            sub,
+            sup,
+            body,
+        } => {
             write_sign(out, *op);
             if *limits == crate::omml::is_integral(*op) {
                 out.push_str(if *limits { "\\limits" } else { "\\nolimits" });
@@ -759,7 +938,13 @@ fn write_node(out: &mut String, n: &Node) {
             write_scripts(out, sub.as_ref(), sup.as_ref());
             write_row(out, body);
         }
-        Kind::Fenced { open, close, separator, items, .. } => {
+        Kind::Fenced {
+            open,
+            close,
+            separator,
+            items,
+            ..
+        } => {
             write_bracket(out, "\\left", *open);
             for (i, item) in items.iter().enumerate() {
                 if i > 0 {
@@ -774,7 +959,13 @@ fn write_node(out: &mut String, n: &Node) {
             write_row(out, body);
         }
         Kind::Limit { upper, base, limit } => {
-            let is_brace = matches!(base.as_slice(), [Node { kind: Kind::Group { .. }, .. }]);
+            let is_brace = matches!(
+                base.as_slice(),
+                [Node {
+                    kind: Kind::Group { .. },
+                    ..
+                }]
+            );
             let is_name = matches!(base.as_slice(), [Node { kind: Kind::Text(t), .. }] if has_limits(&t.text));
             if is_brace || is_name && !upper {
                 let text = to_latex(base);
@@ -809,11 +1000,19 @@ fn write_node(out: &mut String, n: &Node) {
             };
             command(out, name, base);
         }
-        Kind::Bar { over, base } => command(out, if *over { "overline" } else { "underline" }, base),
-        Kind::Group { over, base, .. } => command(out, if *over { "overbrace" } else { "underbrace" }, base),
+        Kind::Bar { over, base } => {
+            command(out, if *over { "overline" } else { "underline" }, base)
+        }
+        Kind::Group { over, base, .. } => {
+            command(out, if *over { "overbrace" } else { "underbrace" }, base)
+        }
         Kind::Matrix { columns, rows } => {
             let is_plain = columns.iter().all(|a| *a == Align::Center);
-            out.push_str(if is_plain { "\\begin{matrix}" } else { "\\begin{array}{" });
+            out.push_str(if is_plain {
+                "\\begin{matrix}"
+            } else {
+                "\\begin{array}{"
+            });
             if !is_plain {
                 out.extend(columns.iter().map(|a| match a {
                     Align::Left => 'l',
@@ -833,7 +1032,11 @@ fn write_node(out: &mut String, n: &Node) {
                     write_row(out, cell);
                 }
             }
-            out.push_str(if is_plain { "\\end{matrix}" } else { "\\end{array}" });
+            out.push_str(if is_plain {
+                "\\end{matrix}"
+            } else {
+                "\\end{array}"
+            });
         }
         Kind::Lines(rows) => {
             out.push_str("\\begin{aligned}");

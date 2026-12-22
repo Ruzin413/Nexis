@@ -105,7 +105,7 @@ fn dates_and_times() {
 }
 
 #[test]
-fn sections_and_colours() {
+fn sections_and_colors() {
     let f = format_number(-5.0, "#,##0;[Red](#,##0)", false);
     assert_eq!(f.text.as_deref(), Some("(5)"));
     assert_eq!(f.color, Some(0xff0000));

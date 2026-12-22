@@ -241,7 +241,12 @@ impl Book {
             .map(|i| format!("Chart {i}"))
             .find(|n| !taken(n))
             .unwrap_or_default();
-        list.push(SheetDrawing::new(name, anchor, DrawingKind::Chart(part)));
+        list.push(SheetDrawing {
+            name,
+            anchor,
+            kind: DrawingKind::Chart(part),
+            source: None,
+        });
         let index = list.len() - 1;
         let done = self.set_part("Insert chart", sheet, SheetPart::Drawings(list));
         done.map_err(|e| e.to_string())?;

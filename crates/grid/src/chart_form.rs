@@ -36,7 +36,7 @@ const COLORS: [(Option<Tint>, &str); 13] = [
     (None, "Automatic"),
     (Some(Tint::Accent(0)), "Blue"),
     (Some(Tint::Accent(1)), "Orange"),
-    (Some(Tint::Accent(2)), "Grey"),
+    (Some(Tint::Accent(2)), "Gray"),
     (Some(Tint::Accent(3)), "Gold"),
     (Some(Tint::Accent(4)), "Light blue"),
     (Some(Tint::Accent(5)), "Green"),
@@ -48,7 +48,7 @@ const COLORS: [(Option<Tint>, &str); 13] = [
     (Some(Tint::Fixed(0x000000FF)), "Black"),
 ];
 
-/// A colour of the theme, or 0xRRGGBBAA.
+/// A color of the theme, or 0xRRGGBBAA.
 #[derive(Clone, Copy)]
 enum Tint {
     Accent(u8),
@@ -240,7 +240,7 @@ fn typed(text: &str, what: &str) -> Result<Option<f64>, String> {
     }
 }
 
-/// The fill of a series that shows its colour.
+/// The fill of a series that shows its color.
 fn color_of(s: &ed_chart::Series, line: bool) -> &Fill {
     if line { &s.shape.line } else { &s.shape.fill }
 }
@@ -556,6 +556,7 @@ impl EditChart {
                     fill: s.shape.line.clone(),
                     line: s.shape.line.clone(),
                     line_width: None,
+                    ..Shape::default()
                 },
             });
         }
@@ -589,6 +590,7 @@ pub(crate) fn thin_line(share: f32) -> Shape {
         fill: Fill::Auto,
         line: Fill::Solid(color),
         line_width: Some(0.75),
+        ..Shape::default()
     }
 }
 
@@ -651,7 +653,7 @@ impl Dialog for EditChart {
                 out.push(first);
                 out.push(Row::new("Name", [NAME]));
                 if !is_round(c) {
-                    out.push(Row::new("Colour", [COLOR]));
+                    out.push(Row::new("Color", [COLOR]));
                 }
                 if edit::shares(c).is_some() {
                     out.push(Row::new("Drawn as", [DRAWN_AS]));

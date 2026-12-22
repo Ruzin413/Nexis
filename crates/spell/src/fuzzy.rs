@@ -67,7 +67,11 @@ impl<C: Costs> Search<'_, C> {
                 let cost = self.rows[self.word.len()][self.typed.len()];
                 if cost <= self.limit {
                     let word = self.word.clone();
-                    self.found.push(Match { word, value: label & 0x7F, cost });
+                    self.found.push(Match {
+                        word,
+                        value: label & 0x7F,
+                        cost,
+                    });
                 }
                 return;
             }
@@ -98,7 +102,11 @@ impl<C: Costs> Search<'_, C> {
         for j in 1..=self.typed.len() {
             let typed = self.typed[j - 1];
             let typed_before = if j > 1 { self.typed[j - 2] } else { 0 };
-            let replaced = if typed == label { 0 } else { self.costs.replaced(typed, label) };
+            let replaced = if typed == label {
+                0
+            } else {
+                self.costs.replaced(typed, label)
+            };
             let mut cost = above[j - 1].saturating_add(replaced);
             cost = cost.min(above[j].saturating_add(missing));
             cost = cost.min(row[j - 1].saturating_add(self.costs.extra(typed_before, typed)));
@@ -140,7 +148,10 @@ mod tests {
         let dawg = Dawg::new(build(words.to_vec()).leak());
         let cost = |typed: &str, word: &str| {
             let found = search(&dawg, typed.as_bytes(), &Plain, 30);
-            found.iter().find(|m| m.word == word.as_bytes()).map(|m| m.cost)
+            found
+                .iter()
+                .find(|m| m.word == word.as_bytes())
+                .map(|m| m.cost)
         };
         assert_eq!(cost("the", "the"), Some(0));
         assert_eq!(cost("teh", "the"), Some(10));

@@ -63,7 +63,10 @@ pub fn write_display(display: &Display, format: &str) -> String {
             Align::Center => "center",
             Align::Right => "right",
         };
-        let _ = write!(out, r#"<m:oMathParaPr><m:jc m:val="{name}"/></m:oMathParaPr>"#);
+        let _ = write!(
+            out,
+            r#"<m:oMathParaPr><m:jc m:val="{name}"/></m:oMathParaPr>"#
+        );
     }
     for row in &display.equations {
         out += &write(row, format);
@@ -155,7 +158,12 @@ fn node(e: &Element) -> Node {
             close: sign("endChr", ')'),
             separator: sign("sepChr", '|'),
             grows: flag("grow").unwrap_or(true),
-            items: e.children.iter().filter(|c| c.name == "e").map(row).collect(),
+            items: e
+                .children
+                .iter()
+                .filter(|c| c.name == "e")
+                .map(row)
+                .collect(),
         },
         "func" => Kind::Function {
             name: part("fName"),
@@ -180,9 +188,13 @@ fn node(e: &Element) -> Node {
             base: part("e"),
         },
         "m" => matrix(e, properties),
-        "eqArr" => {
-            Kind::Lines(e.children.iter().filter(|c| c.name == "e").map(row).collect())
-        }
+        "eqArr" => Kind::Lines(
+            e.children
+                .iter()
+                .filter(|c| c.name == "e")
+                .map(row)
+                .collect(),
+        ),
         "borderBox" => Kind::Boxed {
             hidden: ["hideTop", "hideBot", "hideLeft", "hideRight"]
                 .map(|n| flag(n).unwrap_or(false)),
@@ -208,7 +220,14 @@ fn matrix(e: &Element, properties: Option<&Element>) -> Kind {
         .children
         .iter()
         .filter(|c| c.name == "mr")
-        .map(|r| r.children.iter().filter(|c| c.name == "e").take(MOST).map(row).collect())
+        .map(|r| {
+            r.children
+                .iter()
+                .filter(|c| c.name == "e")
+                .take(MOST)
+                .map(row)
+                .collect()
+        })
         .collect();
     let count = rows.iter().map(Vec::len).max().unwrap_or(0).max(1);
     for r in &mut rows {
@@ -313,7 +332,13 @@ fn write_node(out: &mut String, n: &Node, other: &str) {
         escaped(&mut value, &c.map(String::from).unwrap_or_default());
         format!(r#"<m:{name} m:val="{value}"/>"#)
     };
-    let on = |name: &str, is_on: bool| if is_on { format!(r#"<m:{name} m:val="1"/>"#) } else { String::new() };
+    let on = |name: &str, is_on: bool| {
+        if is_on {
+            format!(r#"<m:{name} m:val="1"/>"#)
+        } else {
+            String::new()
+        }
+    };
     match &n.kind {
         Kind::Text(t) => {
             out.push_str("<m:r>");
@@ -395,7 +420,13 @@ fn write_node(out: &mut String, n: &Node, other: &str) {
             slot(out, "e", body);
             out.push_str("</m:rad>");
         }
-        Kind::Nary { op, limits, sub, sup, body } => {
+        Kind::Nary {
+            op,
+            limits,
+            sub,
+            sup,
+            body,
+        } => {
             let place = if *limits { "undOvr" } else { "subSup" };
             let properties = format!(
                 r#"{}<m:limLoc m:val="{place}"/>{}{}"#,
@@ -409,9 +440,19 @@ fn write_node(out: &mut String, n: &Node, other: &str) {
             slot(out, "e", body);
             out.push_str("</m:nary>");
         }
-        Kind::Fenced { open, close, separator, grows, items } => {
+        Kind::Fenced {
+            open,
+            close,
+            separator,
+            grows,
+            items,
+        } => {
             let mut properties = String::new();
-            for (name, c, usual) in [("begChr", open, '('), ("sepChr", separator, '|'), ("endChr", close, ')')] {
+            for (name, c, usual) in [
+                ("begChr", open, '('),
+                ("sepChr", separator, '|'),
+                ("endChr", close, ')'),
+            ] {
                 if *c != Some(usual) {
                     properties += &sign(name, *c);
                 }
@@ -493,8 +534,21 @@ fn write_node(out: &mut String, n: &Node, other: &str) {
             }
             out.push_str("</m:eqArr>");
         }
-        Kind::Boxed { hidden, strikes, base } => {
-            let names = ["hideTop", "hideBot", "hideLeft", "hideRight", "strikeH", "strikeV", "strikeBLTR", "strikeTLBR"];
+        Kind::Boxed {
+            hidden,
+            strikes,
+            base,
+        } => {
+            let names = [
+                "hideTop",
+                "hideBot",
+                "hideLeft",
+                "hideRight",
+                "strikeH",
+                "strikeV",
+                "strikeBLTR",
+                "strikeTLBR",
+            ];
             let set = names.iter().zip(hidden.iter().chain(strikes));
             let properties: String = set.map(|(n, s)| on(n, *s)).collect();
             start(out, "borderBox", &properties);

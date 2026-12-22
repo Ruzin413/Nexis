@@ -7,8 +7,10 @@ use ed_text::{ShapedText, Shaper};
 
 use crate::axes::{Frame, Group, draw_group};
 use crate::color::{Theme, ThemeSlot, default_color};
+use crate::extras::trend_name;
 use crate::ink::{Font, Ink, PT, arc, outline, polygon};
 use crate::model::*;
+use crate::{round, space};
 
 /// Data labels past this many are not drawn.
 const MAX_DATA_LABELS: usize = 5000;
@@ -150,7 +152,7 @@ pub(crate) fn inset(r: Rect, left: f32, top: f32, right: f32, bottom: f32) -> Re
     )
 }
 
-fn center(r: Rect) -> Point {
+pub(crate) fn center(r: Rect) -> Point {
     Point::new(r.x + r.w / 2.0, r.y + r.h / 2.0)
 }
 
@@ -219,7 +221,15 @@ impl<S: Shaper + ?Sized> Ctx<'_, S> {
             if matches!(plot.kind, PlotKind::Unsupported(_)) {
                 continue;
             }
-            let round = matches!(plot.kind, PlotKind::Pie { .. } | PlotKind::Doughnut { .. });
+            if matches!(plot.kind, PlotKind::Surface { .. }) {
+                let bands = space::surface_bands(self, plot);
+                out.extend(bands.into_iter().map(|(t, c)| (t, Key::Box(c))));
+                continue;
+            }
+            let round = matches!(
+                plot.kind,
+                PlotKind::Pie { .. } | PlotKind::Doughnut { .. } | PlotKind::OfPie { .. }
+            );
             if round || varied(plot) {
                 let Some(s) = plot.series.first() else {
                     continue;
@@ -237,13 +247,28 @@ impl<S: Shaper + ?Sized> Ctx<'_, S> {
                     None => format!("Series{}", i + 1),
                 };
                 let key = match plot.kind {
-                    PlotKind::Line { .. } | PlotKind::Scatter { .. } => {
+                    PlotKind::Line { .. } if plot.three_d => Key::Box(self.series_fill(s)),
+                    PlotKind::Line { .. }
+                    | PlotKind::Scatter { .. }
+                    | PlotKind::Stock
+                    | PlotKind::Radar { filled: false, .. } => {
                         let (line, width) = self.series_line(plot, s);
                         Key::Line(line, width, self.marker(plot, s, None))
                     }
                     _ => Key::Box(self.series_fill(s)),
                 };
                 out.push((name, key));
+            }
+        }
+        // After all series, as Office has them.
+        for plot in &self.chart.plots {
+            for (i, s) in plot.series.iter().enumerate().take(MAX_LEGEND) {
+                for t in &s.trends {
+                    let own = s.name.as_ref().map(|n| n.text.clone());
+                    let own = own.unwrap_or_else(|| format!("Series{}", i + 1));
+                    let (color, width) = self.trend_line(plot, s, t);
+                    out.push((trend_name(t, &own), Key::Line(color, width, None)));
+                }
             }
         }
         out.truncate(MAX_LEGEND);
@@ -357,17 +382,28 @@ impl<S: Shaper + ?Sized> Ctx<'_, S> {
     fn plots(&mut self, area: Rect, inner: bool) -> Rect {
         let chart = self.chart;
         let mut groups: Vec<Group> = Vec::new();
+        let mut radars = Vec::new();
         let mut out = area;
         for (i, p) in chart.plots.iter().enumerate() {
             match p.kind {
                 PlotKind::Unsupported(_) => {}
+                PlotKind::Pie { start } if p.three_d => space::pie(self, i, area, start),
                 PlotKind::Pie { start } => self.pie(i, area, start, None),
+                PlotKind::OfPie { .. } => round::of_pie(self, i, area),
+                PlotKind::Radar { .. } => radars.push(i),
+                // One with depth has the chart for itself.
+                _ if space::has_depth(p) => {
+                    out = space::draw(self, i, area);
+                }
                 PlotKind::Doughnut { start, hole } => self.pie(i, area, start, Some(hole)),
                 _ => match groups.iter_mut().find(|g| g.axes == p.axes) {
                     Some(g) => g.plots.push(i),
                     None => groups.push(Group::new(chart, i)),
                 },
             }
+        }
+        if !radars.is_empty() {
+            out = round::radars(self, &radars, area);
         }
         // Two sets of axes is all a chart can have.
         groups.truncate(2);
@@ -425,10 +461,18 @@ impl<S: Shaper + ?Sized> Ctx<'_, S> {
     pub fn series_line(&self, plot: &Plot, s: &Series) -> (Option<Color>, f32) {
         let auto = match plot.kind {
             PlotKind::Scatter { lines: false, .. } => None,
+            PlotKind::Bubble { .. } | PlotKind::Bar { .. } => self.series_fill(s),
             _ => Some(default_color(s.index).resolve(self.ink.theme)),
         };
         let width = s.shape.line_width.unwrap_or(2.25) * PT;
         (self.ink.fill(&s.shape.line, auto), width)
+    }
+
+    /// Colour and width of a trend line.
+    pub fn trend_line(&self, plot: &Plot, s: &Series, t: &Trend) -> (Option<Color>, f32) {
+        let own = self.series_line(plot, s).0.or_else(|| self.series_fill(s));
+        let width = t.shape.line_width.unwrap_or(1.5) * PT;
+        (self.ink.fill(&t.shape.line, own), width)
     }
 
     /// The marker of a series, or of its point `i`.
@@ -447,7 +491,7 @@ impl<S: Shaper + ?Sized> Ctx<'_, S> {
         let point = i.and_then(|i| s.points.get(&i));
         let own = point.and_then(|p| p.marker.as_ref()).or(s.marker.as_ref());
         let on = match plot.kind {
-            PlotKind::Line { markers, .. } => markers,
+            PlotKind::Line { markers, .. } | PlotKind::Radar { markers, .. } => markers,
             PlotKind::Scatter { .. } => true,
             _ => false,
         };
@@ -537,6 +581,11 @@ impl<S: Shaper + ?Sized> Ctx<'_, S> {
             if spec.value {
                 let code = format.or(s.values.format.as_deref()).unwrap_or("General");
                 parts.push((self.options.format)(s.values.number(i)?, code));
+            }
+            if spec.size
+                && let Some(v) = s.sizes.as_ref().and_then(|d| d.number(i))
+            {
+                parts.push((self.options.format)(v, format.unwrap_or("General")));
             }
             if spec.percent
                 && let Some(share) = share
@@ -643,24 +692,16 @@ impl<S: Shaper + ?Sized> Ctx<'_, S> {
                 let Some((text, font, position)) = self.data_label(plot, s, i, Some(share)) else {
                     continue;
                 };
-                let half = (text.width * mid.sin().abs()
-                    + (text.ascent + text.descent) * mid.cos().abs())
-                    / 2.0;
-                let fits = sweep * outer * 0.65 > text.width.max(text.ascent * 1.5)
-                    && text.width < outer * 0.8;
-                let r = match position {
-                    _ if hole > 0.0 || rings > 1 => (inner + outer) / 2.0,
-                    Some(LabelPosition::Center) => outer / 2.0,
-                    Some(LabelPosition::InsideEnd) => outer - half - 4.0,
-                    None | Some(LabelPosition::BestFit) if fits => outer * 0.65,
-                    _ => outer + half + 4.0,
+                let r = match hole > 0.0 || rings > 1 {
+                    true => (inner + outer) / 2.0,
+                    false => round::pie_label(&text, position, mid, sweep, outer),
                 };
                 self.put_label(out(r, c), text, font);
             }
         }
     }
 
-    fn slice(
+    pub fn slice(
         &mut self,
         plot: &Plot,
         s: &Series,
@@ -698,7 +739,9 @@ impl<S: Shaper + ?Sized> Ctx<'_, S> {
 /// Whether each point has a colour, and a legend entry, of its own.
 pub(crate) fn varied(plot: &Plot) -> bool {
     match plot.kind {
-        PlotKind::Pie { .. } | PlotKind::Doughnut { .. } => plot.vary_colors,
+        PlotKind::Pie { .. } | PlotKind::Doughnut { .. } | PlotKind::OfPie { .. } => {
+            plot.vary_colors
+        }
         PlotKind::Bar { .. } => plot.vary_colors && plot.series.len() == 1,
         _ => false,
     }

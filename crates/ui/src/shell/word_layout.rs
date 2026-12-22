@@ -107,7 +107,7 @@ fn setup(s: WordState, whole: bool) -> Group {
                 .drop(move |_, _| columns(s, whole)),
         )
         .more(
-            "Page setup: margins, paper and headers",
+            "Margins, paper, and where headers and sections begin.",
             dialog(LayoutDialog::Page(0)),
         )
 }
@@ -322,7 +322,13 @@ type Side = fn(i32) -> ParaSpace;
 
 fn paragraph(s: WordState) -> Group {
     let space = s.layout.space;
-    let field = |id, label: &'static str, letters, help, now: Option<i32>, points, side: Side| {
+    let field = |id,
+                 label: &'static str,
+                 letters: &'static str,
+                 help: &'static str,
+                 now: Option<i32>,
+                 points,
+                 side: Side| {
         let show = move |twips: i32| match points {
             true => Unit::Point.show(f64::from(twips) / 20.0),
             false => length(twips),
@@ -411,7 +417,7 @@ fn paragraph(s: WordState) -> Group {
             ],
         ])
         .more(
-            "Paragraph: indents, spacing and pagination",
+            "Indents, spacing, and what stays together on a page.",
             dialog(LayoutDialog::Paragraph),
         )
 }

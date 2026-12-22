@@ -3,8 +3,8 @@
 
 use ed_render::{FontId, Glyph, PathCmd, Point, Rect};
 
-use crate::font::{Construction, Corner, MathFont, Metrics, C};
-use crate::letters::{class, space, styled, Class};
+use crate::font::{C, Construction, Corner, MathFont, Metrics};
+use crate::letters::{Class, class, space, styled};
 use crate::tree::*;
 
 /// What is nested deeper takes no room.
@@ -112,7 +112,10 @@ pub fn layout(row: &Row, settings: &Settings) -> Layout {
         formats: Vec::new(),
         format: 0,
     };
-    let s = Style { level: u8::from(!settings.display), cramped: false };
+    let s = Style {
+        level: u8::from(!settings.display),
+        cramped: false,
+    };
     let made = match settings.width {
         Some(width) => l.broken(row, s, width),
         None => l.row(row, s),
@@ -130,20 +133,32 @@ struct Style {
 
 impl Style {
     fn cramped(self) -> Style {
-        Style { cramped: true, ..self }
+        Style {
+            cramped: true,
+            ..self
+        }
     }
 
     fn script(self) -> Style {
-        Style { level: (self.level + 2).clamp(2, 3), cramped: self.cramped }
+        Style {
+            level: (self.level + 2).clamp(2, 3),
+            cramped: self.cramped,
+        }
     }
 
     /// In a fraction.
     fn part(self) -> Style {
-        Style { level: (self.level + 1).min(3), cramped: self.cramped }
+        Style {
+            level: (self.level + 1).min(3),
+            cramped: self.cramped,
+        }
     }
 
     fn cell(self) -> Style {
-        Style { level: self.level.max(1), ..self }
+        Style {
+            level: self.level.max(1),
+            ..self
+        }
     }
 }
 
@@ -166,22 +181,51 @@ struct Made {
 }
 
 enum Part {
-    Glyph { glyph: u32, font: FontId, size: f32, format: usize },
-    Rule { w: f32, h: f32, format: usize },
-    Stroke { to: Vec<Point>, width: f32, format: usize },
-    Empty { w: f32, h: f32 },
-    Stop { row: usize, at: usize },
-    Row { row: usize, w: f32, ascent: f32, descent: f32 },
+    Glyph {
+        glyph: u32,
+        font: FontId,
+        size: f32,
+        format: usize,
+    },
+    Rule {
+        w: f32,
+        h: f32,
+        format: usize,
+    },
+    Stroke {
+        to: Vec<Point>,
+        width: f32,
+        format: usize,
+    },
+    Empty {
+        w: f32,
+        h: f32,
+    },
+    Stop {
+        row: usize,
+        at: usize,
+    },
+    Row {
+        row: usize,
+        w: f32,
+        ascent: f32,
+        descent: f32,
+    },
 }
 
 impl Made {
     fn put(&mut self, x: f32, y: f32, other: Made) {
         let moved = other.parts.into_iter();
-        self.parts.extend(moved.map(|(p, part)| (Point::new(p.x + x, p.y + y), part)));
+        self.parts
+            .extend(moved.map(|(p, part)| (Point::new(p.x + x, p.y + y), part)));
     }
 
     fn rule(&mut self, r: Rect, format: usize) {
-        let part = Part::Rule { w: r.w, h: r.h, format };
+        let part = Part::Rule {
+            w: r.w,
+            h: r.h,
+            format,
+        };
         self.parts.push((Point::new(r.x, r.y), part));
     }
 
@@ -258,18 +302,43 @@ impl Layouter<'_> {
             formats: self.formats,
             ..Layout::default()
         };
-        let row = |(path, size): (Vec<Step>, f32)| RowBox { path, size, ..RowBox::default() };
+        let row = |(path, size): (Vec<Step>, f32)| RowBox {
+            path,
+            size,
+            ..RowBox::default()
+        };
         out.rows = self.rows.into_iter().map(row).collect();
         for (p, part) in made.parts {
             match part {
-                Part::Glyph { glyph, font, size, format } => {
-                    let fits = |r: &&mut Run| r.origin.y == p.y && r.size == size && r.format == format;
+                Part::Glyph {
+                    glyph,
+                    font,
+                    size,
+                    format,
+                } => {
+                    let fits =
+                        |r: &&mut Run| r.origin.y == p.y && r.size == size && r.format == format;
                     if let Some(run) = out.runs.last_mut().filter(fits) {
-                        run.glyphs.push(Glyph { font, id: glyph, x: p.x - run.origin.x, y: 0.0 });
+                        run.glyphs.push(Glyph {
+                            font,
+                            id: glyph,
+                            x: p.x - run.origin.x,
+                            y: 0.0,
+                        });
                         continue;
                     }
-                    let glyphs = vec![Glyph { font, id: glyph, x: 0.0, y: 0.0 }];
-                    out.runs.push(Run { origin: p, size, glyphs, format });
+                    let glyphs = vec![Glyph {
+                        font,
+                        id: glyph,
+                        x: 0.0,
+                        y: 0.0,
+                    }];
+                    out.runs.push(Run {
+                        origin: p,
+                        size,
+                        glyphs,
+                        format,
+                    });
                 }
                 Part::Rule { w, h, format } => {
                     let rect = Rect::new(p.x, p.y, w, h);
@@ -279,16 +348,29 @@ impl Layouter<'_> {
                     let mut path = vec![PathCmd::MoveTo(p)];
                     let points = to.iter().map(|q| Point::new(p.x + q.x, p.y + q.y));
                     path.extend(points.map(PathCmd::LineTo));
-                    out.strokes.push(Stroke { path, width, format });
+                    out.strokes.push(Stroke {
+                        path,
+                        width,
+                        format,
+                    });
                 }
                 Part::Empty { w, h } => out.empty.push(Rect::new(p.x, p.y - h, w, h)),
                 Part::Stop { row, at } => out.rows[row].stops.push((at, p)),
-                Part::Row { row, w, ascent, descent } => {
+                Part::Row {
+                    row,
+                    w,
+                    ascent,
+                    descent,
+                } => {
                     let rect = &mut out.rows[row].rect;
                     let (x, y) = (p.x, p.y - ascent);
                     let new = Rect::new(x, y, w, ascent + descent);
                     // A row on several lines has several.
-                    *rect = if rect.h == 0.0 { new } else { union(*rect, new) };
+                    *rect = if rect.h == 0.0 {
+                        new
+                    } else {
+                        union(*rect, new)
+                    };
                 }
             }
         }
@@ -317,7 +399,10 @@ impl Layouter<'_> {
             match lines.last_mut() {
                 Some(line) if line.width + piece.lead + piece.width <= width => append(line, piece),
                 Some(_) => {
-                    let mut line = Made { width: indent, ..Made::default() };
+                    let mut line = Made {
+                        width: indent,
+                        ..Made::default()
+                    };
                     append(&mut line, Made { lead: 0.0, ..piece });
                     lines.push(line);
                 }
@@ -359,10 +444,21 @@ impl Layouter<'_> {
         if row.is_empty() {
             let (w, h) = (0.5 * em, 0.66 * em);
             let edge = 0.06 * em;
-            let mut out = Made { width: w + 2.0 * edge, ascent: h, ..Made::default() };
-            out.parts.push((Point::new(edge, 0.0), Part::Empty { w, h }));
-            out.parts.push((Point::new(edge, 0.0), Part::Stop { row: id, at: 0 }));
-            let part = Part::Row { row: id, w: out.width, ascent: h, descent: 0.2 * em };
+            let mut out = Made {
+                width: w + 2.0 * edge,
+                ascent: h,
+                ..Made::default()
+            };
+            out.parts
+                .push((Point::new(edge, 0.0), Part::Empty { w, h }));
+            out.parts
+                .push((Point::new(edge, 0.0), Part::Stop { row: id, at: 0 }));
+            let part = Part::Row {
+                row: id,
+                w: out.width,
+                ascent: h,
+                descent: 0.2 * em,
+            };
             out.parts.push((Point::new(0.0, 0.0), part));
             return vec![out];
         }
@@ -385,7 +481,13 @@ impl Layouter<'_> {
                 }
                 kind => {
                     let made = self.node(i, kind, s);
-                    atoms.push(Atom { made, at, stops: vec![(0, 0.0)], slanted: false, is_mark: false });
+                    atoms.push(Atom {
+                        made,
+                        at,
+                        stops: vec![(0, 0.0)],
+                        slanted: false,
+                        is_mark: false,
+                    });
                     at += 1;
                 }
             }
@@ -401,16 +503,27 @@ impl Layouter<'_> {
             let atom = &mut atoms[i];
             let made = std::mem::take(&mut atom.made);
             if atom.is_mark {
-                piece.parts.push((Point::new(piece.width, 0.0), Part::Stop { row: id, at: atom.at }));
+                piece.parts.push((
+                    Point::new(piece.width, 0.0),
+                    Part::Stop {
+                        row: id,
+                        at: atom.at,
+                    },
+                ));
                 out.push(std::mem::take(&mut piece));
                 continue;
             }
             let (left, right) = (made.left(), made.right());
             let before = last.map_or(0.0, |class| {
                 let (n, also) = space(class, left);
-                if also || s.level < 2 { n * em / 18.0 } else { 0.0 }
+                if also || s.level < 2 {
+                    n * em / 18.0
+                } else {
+                    0.0
+                }
             });
-            let may_break = matches!(left, Class::Binary | Class::Relation) && !piece.parts.is_empty();
+            let may_break =
+                matches!(left, Class::Binary | Class::Relation) && !piece.parts.is_empty();
             if cut == Cut::Breaks && may_break {
                 out.push(std::mem::take(&mut piece));
                 piece.lead = before;
@@ -419,7 +532,13 @@ impl Layouter<'_> {
             }
             for (n, x) in &atom.stops {
                 let p = Point::new(piece.width + x, 0.0);
-                piece.parts.push((p, Part::Stop { row: id, at: atom.at + n }));
+                piece.parts.push((
+                    p,
+                    Part::Stop {
+                        row: id,
+                        at: atom.at + n,
+                    },
+                ));
             }
             piece.ascent = piece.ascent.max(made.ascent);
             piece.descent = piece.descent.max(made.descent);
@@ -440,7 +559,9 @@ impl Layouter<'_> {
             piece.put(x, 0.0, made);
             last = Some(right);
         }
-        piece.parts.push((Point::new(piece.width, 0.0), Part::Stop { row: id, at }));
+        piece
+            .parts
+            .push((Point::new(piece.width, 0.0), Part::Stop { row: id, at }));
         out.push(piece);
         for piece in &mut out {
             let part = Part::Row {
@@ -466,17 +587,35 @@ impl Layouter<'_> {
             let at = start + i;
             let next = chars.peek().map(|(_, c)| *c);
             if c == '&' && cut == Cut::Marks {
-                atoms.push(Atom { made: Made::default(), at, stops: Vec::new(), slanted: false, is_mark: true });
+                atoms.push(Atom {
+                    made: Made::default(),
+                    at,
+                    stops: Vec::new(),
+                    slanted: false,
+                    is_mark: true,
+                });
                 before = Some(c);
                 continue;
             }
             if let Some(w) = blank(c) {
                 let width = match c {
-                    ' ' | '\u{A0}' => self.font.glyph(' ').map_or(0.25, |g| self.font.metrics(g).advance),
+                    ' ' | '\u{A0}' => self
+                        .font
+                        .glyph(' ')
+                        .map_or(0.25, |g| self.font.metrics(g).advance),
                     _ => w,
                 };
-                let made = Made { width: width * em, ..Made::default() };
-                atoms.push(Atom { made, at, stops: vec![(0, 0.0)], slanted: false, is_mark: false });
+                let made = Made {
+                    width: width * em,
+                    ..Made::default()
+                };
+                atoms.push(Atom {
+                    made,
+                    at,
+                    stops: vec![(0, 0.0)],
+                    slanted: false,
+                    is_mark: false,
+                });
                 before = Some(c);
                 continue;
             }
@@ -512,7 +651,9 @@ impl Layouter<'_> {
                 made: made.with(class, class),
                 at,
                 stops: if is_mark { Vec::new() } else { vec![(0, 0.0)] },
-                slanted: shown != c && self.font.italic_correction(glyph) >= 0.0 && c.is_alphabetic(),
+                slanted: shown != c
+                    && self.font.italic_correction(glyph) >= 0.0
+                    && c.is_alphabetic(),
                 is_mark: false,
             });
             before = Some(c);
@@ -532,7 +673,12 @@ impl Layouter<'_> {
             ..Made::default()
         };
         for g in shaped.glyphs {
-            let part = Part::Glyph { glyph: g.id, font: g.font, size: em, format: self.format };
+            let part = Part::Glyph {
+                glyph: g.id,
+                font: g.font,
+                size: em,
+                format: self.format,
+            };
             made.parts.push((Point::new(g.x, g.y), part));
         }
         let mut stops = shaped.stops;
@@ -541,12 +687,23 @@ impl Layouter<'_> {
         if stops.first().is_none_or(|(n, _)| *n != 0) {
             stops.insert(0, (0, 0.0));
         }
-        Atom { made, at, stops, slanted: false, is_mark: false }
+        Atom {
+            made,
+            at,
+            stops,
+            slanted: false,
+            is_mark: false,
+        }
     }
 
     fn glyph(&self, glyph: u32, em: f32) -> Made {
         let m = self.font.metrics(glyph);
-        let part = Part::Glyph { glyph, font: self.id, size: em, format: self.format };
+        let part = Part::Glyph {
+            glyph,
+            font: self.id,
+            size: em,
+            format: self.format,
+        };
         Made {
             width: m.advance * em,
             ascent: m.ascent * em,
@@ -567,8 +724,15 @@ impl Layouter<'_> {
     fn large(&self, glyph: u32, s: Style) -> Made {
         let em = self.em(s);
         let least = self.font.constants.display_operator_min_height.max(1.0);
-        let forms = self.font.taller(glyph).map(|c| c.variants.as_slice()).unwrap_or_default();
-        let found = forms.iter().find(|(_, size)| *size >= least).or(forms.last());
+        let forms = self
+            .font
+            .taller(glyph)
+            .map(|c| c.variants.as_slice())
+            .unwrap_or_default();
+        let found = forms
+            .iter()
+            .find(|(_, size)| *size >= least)
+            .or(forms.last());
         let made = self.glyph(found.map_or(glyph, |(g, _)| *g), em);
         self.centred(made, s)
     }
@@ -584,7 +748,9 @@ impl Layouter<'_> {
     fn tall(&self, c: char, height: f32, s: Style) -> Made {
         let em = self.em(s);
         let Some(glyph) = self.font.glyph(c) else {
-            return self.shaped(c.encode_utf8(&mut [0; 4]), 0, Look::default(), s).made;
+            return self
+                .shaped(c.encode_utf8(&mut [0; 4]), 0, Look::default(), s)
+                .made;
         };
         let usual = self.glyph(glyph, em);
         if usual.height() >= height {
@@ -631,7 +797,11 @@ impl Layouter<'_> {
             times = (times + more as usize).min(MAX_PARTS / b.max(1));
         }
         let of = |p: &crate::font::AssemblyPart| if p.extends { times } else { 1 };
-        let parts: Vec<_> = forms.parts.iter().flat_map(|p| std::iter::repeat_n(*p, of(p))).collect();
+        let parts: Vec<_> = forms
+            .parts
+            .iter()
+            .flat_map(|p| std::iter::repeat_n(*p, of(p)))
+            .collect();
         let joints = parts.len().saturating_sub(1).max(1);
         let over = least + ((length(times) - size) / joints as f32).max(0.0);
         let mut out = Made::default();
@@ -642,7 +812,12 @@ impl Layouter<'_> {
                 at -= over.min(most);
             }
             let m = self.font.metrics(p.glyph);
-            let part = Part::Glyph { glyph: p.glyph, font: self.id, size: em, format: self.format };
+            let part = Part::Glyph {
+                glyph: p.glyph,
+                font: self.id,
+                size: em,
+                format: self.format,
+            };
             let place = if upright {
                 Point::new(0.0, -(at + m.descent) * em)
             } else {
@@ -652,8 +827,16 @@ impl Layouter<'_> {
             if upright {
                 out.width = out.width.max(m.advance * em);
             } else {
-                out.ascent = if i == 0 { m.ascent * em } else { out.ascent.max(m.ascent * em) };
-                out.descent = if i == 0 { m.descent * em } else { out.descent.max(m.descent * em) };
+                out.ascent = if i == 0 {
+                    m.ascent * em
+                } else {
+                    out.ascent.max(m.ascent * em)
+                };
+                out.descent = if i == 0 {
+                    m.descent * em
+                } else {
+                    out.descent.max(m.descent * em)
+                };
             }
             at += p.advance;
         }
@@ -690,7 +873,9 @@ impl Layouter<'_> {
             }
             Kind::Script { base, sub, sup } => {
                 let base = self.slot(i, 0, base, s);
-                let sub = sub.as_ref().map(|r| self.slot(i, 1, r, s.script().cramped()));
+                let sub = sub
+                    .as_ref()
+                    .map(|r| self.slot(i, 1, r, s.script().cramped()));
                 let slot = 1 + usize::from(sub.is_some());
                 let sup = sup.as_ref().map(|r| self.slot(i, slot, r, s.script()));
                 self.scripts(base, sub, sup, s)
@@ -715,18 +900,29 @@ impl Layouter<'_> {
                 out
             }
             Kind::Root { degree, body } => {
-                let small = Style { level: 3, cramped: true };
+                let small = Style {
+                    level: 3,
+                    cramped: true,
+                };
                 let degree = degree.as_ref().map(|d| self.slot(i, 0, d, small));
                 let body = self.slot(i, usize::from(degree.is_some()), body, s.cramped());
                 self.root(degree, body, s)
             }
-            Kind::Nary { op, limits, sub, sup, body } => {
+            Kind::Nary {
+                op,
+                limits,
+                sub,
+                sup,
+                body,
+            } => {
                 let sign = match self.font.glyph(*op) {
                     Some(g) if s.level == 0 => self.large(g, s),
                     Some(g) => self.glyph(g, em),
                     None => self.tall(*op, 0.0, s),
                 };
-                let below = sub.as_ref().map(|r| self.slot(i, 0, r, s.script().cramped()));
+                let below = sub
+                    .as_ref()
+                    .map(|r| self.slot(i, 0, r, s.script().cramped()));
                 let slot = usize::from(below.is_some());
                 let above = sup.as_ref().map(|r| self.slot(i, slot, r, s.script()));
                 let slot = slot + usize::from(above.is_some());
@@ -738,7 +934,13 @@ impl Layouter<'_> {
                 };
                 self.beside(sign, body, s)
             }
-            Kind::Fenced { open, close, separator, grows, items } => {
+            Kind::Fenced {
+                open,
+                close,
+                separator,
+                grows,
+                items,
+            } => {
                 let slots = items.iter().enumerate();
                 let items: Vec<Made> = slots.map(|(n, r)| self.slot(i, n, r, s)).collect();
                 self.fenced([*open, *separator, *close], *grows, items, s)
@@ -752,8 +954,15 @@ impl Layouter<'_> {
                 let base = self.slot(i, 0, base, s);
                 let limit = self.slot(i, 1, limit, s.script());
                 let classes = base.classes;
-                let (below, above) = if *upper { (None, Some(limit)) } else { (Some(limit), None) };
-                Made { classes, ..self.limits(base, below, above, s) }
+                let (below, above) = if *upper {
+                    (None, Some(limit))
+                } else {
+                    (Some(limit), None)
+                };
+                Made {
+                    classes,
+                    ..self.limits(base, below, above, s)
+                }
             }
             Kind::Accent { mark, base } => {
                 let base = self.slot(i, 0, base, s.cramped());
@@ -763,7 +972,12 @@ impl Layouter<'_> {
                 let mut base = self.slot(i, 0, base, if *over { s.cramped() } else { s });
                 base.width += base.italic;
                 let w = base.width;
-                let mut out = Made { width: w, ascent: base.ascent, descent: base.descent, ..Made::default() };
+                let mut out = Made {
+                    width: w,
+                    ascent: base.ascent,
+                    descent: base.descent,
+                    ..Made::default()
+                };
                 if *over {
                     let rule = self.c(s, C::OverbarRule);
                     let y = base.ascent + self.c(s, C::OverbarGap) + rule;
@@ -805,14 +1019,23 @@ impl Layouter<'_> {
                 }
                 self.lines(cells, s)
             }
-            Kind::Boxed { hidden, strikes, base } => {
+            Kind::Boxed {
+                hidden,
+                strikes,
+                base,
+            } => {
                 let base = self.slot(i, 0, base, s);
                 self.boxed(*hidden, *strikes, base, s)
             }
             Kind::Phantom { shown, none, base } => {
                 let mut made = self.slot(i, 0, base, s);
                 if !shown {
-                    let stays = |p: &(Point, Part)| matches!(p.1, Part::Stop { .. } | Part::Row { .. } | Part::Empty { .. });
+                    let stays = |p: &(Point, Part)| {
+                        matches!(
+                            p.1,
+                            Part::Stop { .. } | Part::Row { .. } | Part::Empty { .. }
+                        )
+                    };
                     made.parts.retain(stays);
                 }
                 let [width, above, below] = *none;
@@ -834,7 +1057,11 @@ impl Layouter<'_> {
     /// An operator or the name of a function, and what it is of.
     fn beside(&self, sign: Made, body: Made, s: Style) -> Made {
         let (n, also) = space(Class::Large, body.left());
-        let gap = if also || s.level < 2 { n * self.em(s) / 18.0 } else { 0.0 };
+        let gap = if also || s.level < 2 {
+            n * self.em(s) / 18.0
+        } else {
+            0.0
+        };
         let right = body.right();
         let mut out = sign;
         out.width += out.italic;
@@ -912,18 +1139,28 @@ impl Layouter<'_> {
     }
 
     /// How far scripts go down and up.
-    fn script_shifts(&self, base: &Made, sub: Option<&Made>, sup: Option<&Made>, s: Style) -> (f32, f32) {
+    fn script_shifts(
+        &self,
+        base: &Made,
+        sub: Option<&Made>,
+        sup: Option<&Made>,
+        s: Style,
+    ) -> (f32, f32) {
         let (mut down, mut up) = (0.0f32, 0.0f32);
         let is_letter = base.single.is_some() && base.height() < 1.2 * self.em(s);
         if let Some(sub) = sub {
-            down = self.c(s, C::SubDown).max(sub.ascent - self.c(s, C::SubTopMax));
+            down = self
+                .c(s, C::SubDown)
+                .max(sub.ascent - self.c(s, C::SubTopMax));
             if !is_letter {
                 down = down.max(base.descent + self.c(s, C::SubDropMin));
             }
         }
         if let Some(sup) = sup {
             let usual = if s.cramped { C::SupUpCramped } else { C::SupUp };
-            up = self.c(s, usual).max(sup.descent + self.c(s, C::SupBottomMin));
+            up = self
+                .c(s, usual)
+                .max(sup.descent + self.c(s, C::SupBottomMin));
             if !is_letter {
                 up = up.max(base.ascent - self.c(s, C::SupDropMax));
             }
@@ -963,8 +1200,12 @@ impl Layouter<'_> {
         let kern = |script: &Made, corner: Corner, other: Corner, heights: [f32; 2], shift: f32| {
             let inner = self.em(s.script());
             let at = |h: f32| {
-                let own = base.single.map_or(0.0, |g| self.font.kern(g, corner, h / em) * em);
-                let its = script.single.map_or(0.0, |g| self.font.kern(g, other, (h - shift) / inner) * inner);
+                let own = base
+                    .single
+                    .map_or(0.0, |g| self.font.kern(g, corner, h / em) * em);
+                let its = script.single.map_or(0.0, |g| {
+                    self.font.kern(g, other, (h - shift) / inner) * inner
+                });
                 own + its
             };
             at(heights[0]).max(at(heights[1]))
@@ -980,7 +1221,9 @@ impl Layouter<'_> {
         }
         if let Some(sup) = sup {
             let heights = [up - sup.descent, base.ascent];
-            let x = base.width + base.italic + kern(&sup, Corner::TopRight, Corner::BottomLeft, heights, up);
+            let x = base.width
+                + base.italic
+                + kern(&sup, Corner::TopRight, Corner::BottomLeft, heights, up);
             width = width.max(x + sup.width + sup.italic);
             out.ascent = out.ascent.max(up + sup.ascent);
             out.descent = out.descent.max(sup.descent - up);
@@ -994,7 +1237,13 @@ impl Layouter<'_> {
     /// Something above and below.
     fn limits(&self, base: Made, below: Option<Made>, above: Option<Made>, s: Style) -> Made {
         let lean = base.italic / 2.0;
-        let middle = (base.width + if base.single.is_some() { 0.0 } else { base.italic }) / 2.0;
+        let middle = (base.width
+            + if base.single.is_some() {
+                0.0
+            } else {
+                base.italic
+            })
+            / 2.0;
         let mut left = 0.0f32;
         let mut right = base.width;
         let above_x = above.as_ref().map(|m| middle + lean - m.width / 2.0);
@@ -1031,7 +1280,14 @@ impl Layouter<'_> {
         let em = self.em(s);
         body.width += body.italic;
         let rule = self.c(s, C::RadicalRule);
-        let mut gap = self.c(s, if s.level == 0 { C::RadicalGapDisplay } else { C::RadicalGap });
+        let mut gap = self.c(
+            s,
+            if s.level == 0 {
+                C::RadicalGapDisplay
+            } else {
+                C::RadicalGap
+            },
+        );
         // The sign covers at least a letter, so that roots beside each other
         // are alike.
         let (ascent, descent) = (body.ascent.max(0.5 * em), body.descent.max(0.0));
@@ -1068,7 +1324,11 @@ impl Layouter<'_> {
         let above = items.iter().map(|m| m.ascent).fold(0.0, f32::max) - axis;
         let below = items.iter().map(|m| m.descent).fold(0.0, f32::max) + axis;
         // It may stay a little smaller than what is in it.
-        let height = if grows { 2.0 * above.max(below) * 0.92 } else { 0.0 };
+        let height = if grows {
+            2.0 * above.max(below) * 0.92
+        } else {
+            0.0
+        };
         let [open, separator, close] = signs.map(|c| c.map(|c| self.tall(c, height, s)));
         let mut out = open.unwrap_or_default();
         out.single = None;
@@ -1084,15 +1344,29 @@ impl Layouter<'_> {
                     Class::Usual | Class::Open | Class::Close => 0.17 * self.em(s),
                     _ => 0.0,
                 };
-                append(&mut out, Made { lead: gap, ..self.tall(c, height, s) });
+                append(
+                    &mut out,
+                    Made {
+                        lead: gap,
+                        ..self.tall(c, height, s)
+                    },
+                );
                 out.width += gap.max(0.17 * self.em(s));
             }
         }
         if let Some(close) = close {
             append(&mut out, close);
         }
-        let left = if signs[0].is_some() { Class::Open } else { Class::Usual };
-        let right = if signs[2].is_some() { Class::Close } else { Class::Usual };
+        let left = if signs[0].is_some() {
+            Class::Open
+        } else {
+            Class::Usual
+        };
+        let right = if signs[2].is_some() {
+            Class::Close
+        } else {
+            Class::Usual
+        };
         out.with(left, right)
     }
 
@@ -1111,7 +1385,11 @@ impl Layouter<'_> {
                 let m: Metrics = self.font.metrics(g);
                 (m.right - m.left) * em
             };
-            let fitting = forms.variants.iter().rev().find(|(g, _)| ink(*g) <= base.width);
+            let fitting = forms
+                .variants
+                .iter()
+                .rev()
+                .find(|(g, _)| ink(*g) <= base.width);
             let is_whole = fitting.is_some_and(|(g, _)| ink(*g) > 0.9 * base.width);
             if let Some((g, _)) = fitting {
                 sign = self.glyph(*g, em);
@@ -1127,8 +1405,13 @@ impl Layouter<'_> {
         };
         let x = at - sign.accent.unwrap_or(sign.width / 2.0);
         // Signs from here on stand below.
-        let is_below = matches!(mark, '\u{316}'..='\u{319}' | '\u{323}'..='\u{333}' | '\u{20EC}'..='\u{20EF}');
-        let up = if is_below { -base.descent } else { base.ascent - base.ascent.min(self.c(s, C::AccentBase)) };
+        let is_below =
+            matches!(mark, '\u{316}'..='\u{319}' | '\u{323}'..='\u{333}' | '\u{20EC}'..='\u{20EF}');
+        let up = if is_below {
+            -base.descent
+        } else {
+            base.ascent - base.ascent.min(self.c(s, C::AccentBase))
+        };
         let mut out = Made {
             width: base.width,
             ascent: base.ascent.max(up + sign.ascent),
@@ -1147,17 +1430,28 @@ impl Layouter<'_> {
     fn group(&self, mark: char, over: bool, mut base: Made, is_arrow: bool, s: Style) -> Made {
         base.width += std::mem::take(&mut base.italic);
         let em = self.em(s);
-        let least = if is_arrow { base.width + 0.6 * em } else { base.width };
+        let least = if is_arrow {
+            base.width + 0.6 * em
+        } else {
+            base.width
+        };
         let Some(sign) = self.wide(mark, least, s) else {
             return base;
         };
         let width = base.width.max(sign.width);
         let (x, sx) = ((width - base.width) / 2.0, (width - sign.width) / 2.0);
-        let mut out = Made { width, ..Made::default() };
+        let mut out = Made {
+            width,
+            ..Made::default()
+        };
         if is_arrow {
             // The arrow keeps its place in the line; the words go to it.
             let gap = 0.12 * em;
-            let y = if over { sign.descent + gap + base.ascent } else { -(sign.ascent + gap + base.descent) };
+            let y = if over {
+                sign.descent + gap + base.ascent
+            } else {
+                -(sign.ascent + gap + base.descent)
+            };
             out.ascent = sign.ascent.max(base.ascent - y);
             out.descent = sign.descent.max(base.descent + y);
             out.put(sx, 0.0, sign);
@@ -1247,7 +1541,12 @@ impl Layouter<'_> {
         let sizes: Vec<(f32, f32)> = rows.iter().map(|r| size_of(r)).collect();
         let (at, ascent, descent) = self.stacked(&sizes, s);
         let width = widths.iter().sum::<f32>();
-        let mut out = Made { width, ascent, descent, ..Made::default() };
+        let mut out = Made {
+            width,
+            ascent,
+            descent,
+            ..Made::default()
+        };
         for (row, y) in rows.into_iter().zip(at) {
             let mut x = 0.0;
             for (i, piece) in row.into_iter().enumerate() {
@@ -1267,11 +1566,20 @@ impl Layouter<'_> {
     fn boxed(&self, hidden: [bool; 4], strikes: [bool; 4], base: Made, s: Style) -> Made {
         let em = self.em(s);
         let rule = self.c(s, C::FractionRule);
-        let edge = if hidden.iter().all(|h| *h) { 0.0 } else { 0.15 * em };
+        let edge = if hidden.iter().all(|h| *h) {
+            0.0
+        } else {
+            0.15 * em
+        };
         let w = base.width + base.italic + 2.0 * edge;
         let (ascent, descent) = (base.ascent + edge, base.descent + edge);
         let h = ascent + descent;
-        let mut out = Made { width: w, ascent, descent, ..Made::default() };
+        let mut out = Made {
+            width: w,
+            ascent,
+            descent,
+            ..Made::default()
+        };
         let sides = [
             Rect::new(0.0, -ascent, w, rule),
             Rect::new(0.0, descent - rule, w, rule),
@@ -1286,7 +1594,10 @@ impl Layouter<'_> {
         out.put(edge, 0.0, base);
         let [level, upright, rising, falling] = strikes;
         if level {
-            out.rule(Rect::new(0.0, (descent - ascent - rule) / 2.0, w, rule), self.format);
+            out.rule(
+                Rect::new(0.0, (descent - ascent - rule) / 2.0, w, rule),
+                self.format,
+            );
         }
         if upright {
             out.rule(Rect::new((w - rule) / 2.0, -ascent, rule, h), self.format);
@@ -1296,7 +1607,11 @@ impl Layouter<'_> {
             (falling, Point::new(0.0, -ascent), Point::new(w, h)),
         ] {
             if is_there {
-                let part = Part::Stroke { to: vec![to], width: rule, format: self.format };
+                let part = Part::Stroke {
+                    to: vec![to],
+                    width: rule,
+                    format: self.format,
+                };
                 out.parts.push((from, part));
             }
         }
@@ -1311,12 +1626,25 @@ fn union(a: Rect, b: Rect) -> Rect {
 }
 
 fn size_of(row: &[Made]) -> (f32, f32) {
-    row.iter().fold((0.0, 0.0), |(a, d), m| (m.ascent.max(a), m.descent.max(d)))
+    row.iter()
+        .fold((0.0, 0.0), |(a, d), m| (m.ascent.max(a), m.descent.max(d)))
 }
 
 fn raised(made: Made, up: f32) -> Made {
-    let mut out = Made { parts: Vec::new(), ascent: made.ascent + up, descent: made.descent - up, ..made };
-    out.put(0.0, -up, Made { parts: made.parts, ..Made::default() });
+    let mut out = Made {
+        parts: Vec::new(),
+        ascent: made.ascent + up,
+        descent: made.descent - up,
+        ..made
+    };
+    out.put(
+        0.0,
+        -up,
+        Made {
+            parts: made.parts,
+            ..Made::default()
+        },
+    );
     out
 }
 
@@ -1336,11 +1664,17 @@ fn operators(atoms: &mut [Atom]) {
         if atoms[i].is_mark {
             continue;
         }
-        let next = atoms[i + 1..].iter().find(|a| !a.is_mark).map(|a| a.made.left());
+        let next = atoms[i + 1..]
+            .iter()
+            .find(|a| !a.is_mark)
+            .map(|a| a.made.left());
         let made = &mut atoms[i].made;
         if made.left() == Class::Binary {
             use Class::*;
-            let starts = matches!(before, None | Some(Binary | Large | Relation | Open | Comma));
+            let starts = matches!(
+                before,
+                None | Some(Binary | Large | Relation | Open | Comma)
+            );
             let ends = matches!(next, None | Some(Relation | Close | Comma));
             if starts || ends {
                 made.classes = Some((Usual, Usual));

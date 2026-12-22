@@ -113,6 +113,7 @@ fn numbers_in_the_middle_of_a_long_text_are_right() {
         let b = e.doc().body()[1501];
         e.set_viewport(200.0);
         e.select_range(Pos::new(b, 0), Pos::new(b, 0));
+        e.core.reveal();
         let mut seen = 0;
         let texts: Vec<(i32, String)> = e
             .display_list()

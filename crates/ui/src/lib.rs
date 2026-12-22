@@ -9,6 +9,7 @@ pub mod colors;
 mod controls;
 pub mod dialog;
 pub mod fonts;
+pub mod habits;
 pub mod home;
 pub mod icons;
 mod markdown;

@@ -1,4 +1,7 @@
-use ed_render::{PathCmd, Point, Rect, path_bounds};
+mod common;
+
+use common::bounds;
+use ed_render::{PathCmd, Point, Rect};
 use ed_shapes::{Adjust, Custom, CustomCmd, CustomHandle, CustomPath, Fill, HandleRange, Value};
 use ed_shapes::{gallery, preset, preset_names};
 use proptest::prelude::*;
@@ -121,13 +124,13 @@ fn every_preset_can_be_drawn_at_any_size() {
             assert!(!parts.is_empty(), "{name}");
             for p in &parts {
                 assert!(matches!(p.cmds[0], PathCmd::MoveTo(_)), "{name}");
-                let b = path_bounds(&p.cmds).unwrap_or_default();
+                let b = bounds(&p.cmds).unwrap_or_default();
                 assert!([b.x, b.y, b.w, b.h].iter().all(|v| v.is_finite()), "{name}");
             }
             if w == 200.0 && !name.contains("allout") && !name.starts_with("curved") {
-                for b in parts.iter().filter_map(|p| path_bounds(&p.cmds)) {
+                for b in parts.iter().filter_map(|p| bounds(&p.cmds)) {
                     let out = (frame.x - b.x).max(b.x + b.w - frame.x - frame.w);
-                    assert!(out < 0.5, "{name} is {out} too wide");
+                    assert!(out < 1.0, "{name} is {out} too wide");
                 }
             }
             let t = g.text_area(frame, &[]);

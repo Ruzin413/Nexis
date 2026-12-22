@@ -79,6 +79,12 @@ impl<S: Shaper> SlideEditor<S> {
         Ok(id)
     }
 
+    /// The colours a chart gets on the current slide.
+    pub fn chart_theme(&self) -> Theme {
+        let slide = self.deck.view.slide.unwrap_or(SlideId(0));
+        theme(&self.deck.pres, slide)
+    }
+
     /// The chart that is selected, if it is the only thing.
     pub fn selected_chart(&self) -> Option<&Shape> {
         let [id] = self.deck.view.shapes[..] else {

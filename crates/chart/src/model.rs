@@ -62,6 +62,53 @@ pub struct Shape {
     pub fill: Fill,
     pub line: Fill,
     pub line_width: Option<f32>,
+    pub dash: Dash,
+}
+
+/// How a line is broken up. The names are those of Office.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum Dash {
+    #[default]
+    Solid,
+    RoundDot,
+    SquareDot,
+    Dash,
+    DashDot,
+    LongDash,
+    LongDashDot,
+    LongDashDotDot,
+}
+
+/// From where a 3-D chart is seen.
+#[derive(Clone, Copy, Debug, PartialEq, Default)]
+pub struct View3d {
+    /// Degrees from above.
+    pub tilt: f32,
+    /// Degrees around it.
+    pub turn: f32,
+    /// The front keeps its shape; only the depth leans.
+    pub right_angles: bool,
+}
+
+impl View3d {
+    /// How Office shows a new chart; None for one without depth.
+    pub fn usual(p: &Plot) -> Option<View3d> {
+        let (tilt, turn, right_angles) = match p.kind {
+            PlotKind::Surface { .. } if !p.three_d => (90.0, 0.0, false),
+            PlotKind::Bubble { .. } => return None,
+            _ if !p.three_d => return None,
+            PlotKind::Pie { .. } => (30.0, 0.0, false),
+            PlotKind::Bar { .. } | PlotKind::Area { .. } | PlotKind::Line { .. } => {
+                (15.0, 20.0, !p.deep)
+            }
+            _ => (15.0, 20.0, false),
+        };
+        Some(View3d {
+            tilt,
+            turn,
+            right_angles,
+        })
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Default)]
@@ -356,7 +403,7 @@ pub struct UpDown {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Plot {
     pub kind: PlotKind,
-    /// The file asks for a 3-D look; it is drawn flat.
+    /// Drawn with depth.
     pub three_d: bool,
     /// The file has the series one behind the other.
     pub deep: bool,
@@ -465,6 +512,8 @@ pub struct Chart {
     pub plot_shape: Shape,
     pub plot_layout: ManualLayout,
     pub table: Option<DataTable>,
+    /// None: as [`View3d::usual`] has it.
+    pub view: Option<View3d>,
     pub style: TextStyle,
 }
 

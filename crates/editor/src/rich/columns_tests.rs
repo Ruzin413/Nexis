@@ -6,10 +6,10 @@ use ed_render::Item;
 use super::header_tests::doc;
 use super::*;
 
-type Ed = DocEditor<ed_text::FakeShaper>;
+pub(super) type Ed = DocEditor<ed_text::FakeShaper>;
 
 /// Paragraphs "Body 0" and so on, without the empty one of a new document.
-fn text(n: usize) -> Ed {
+pub(super) fn text(n: usize) -> Ed {
     let mut e = super::header_tests::editor(doc(n));
     let first = Pos::new(e.doc().body()[0], 0);
     e.select_range(first, first);
@@ -19,9 +19,9 @@ fn text(n: usize) -> Ed {
 }
 
 /// A piece of text on paper: page, left edge, baseline and what it says.
-type Piece = (usize, i32, i32, String);
+pub(super) type Piece = (usize, i32, i32, String);
 
-fn pieces(e: &mut Ed) -> Vec<Piece> {
+pub(super) fn pieces(e: &mut Ed) -> Vec<Piece> {
     e.lay_out_all();
     let mut out = Vec::new();
     for (p, page) in e.page_list().iter().enumerate() {
@@ -100,11 +100,12 @@ fn the_columns_of_a_section_that_goes_on_below_are_equally_long() {
     let third = 96 + (2.0 * step).round() as usize;
     // 20 lines: 7, 7 and 6.
     assert_eq!((xs(second), xs(third)), (7, 6));
-    // The last section goes on right below the longest column.
+    // The last section goes on right below the longest column, without the
+    // space of 8 pt after its last paragraph, as measured in Word.
     let line = find(&all, "Body 1").2 - find(&all, "Body 0").2;
     let (last, next) = (find(&all, "Body 11").2, find(&all, "Body 25"));
     assert_eq!((next.0, next.1), (0, 96));
-    assert!((next.2 - last - line).abs() <= 1, "{last} {next:?}");
+    assert!((next.2 - last - (line - 11)).abs() <= 1, "{last} {next:?}");
 
     // One line more in the section moves what is below by at most a line.
     let b = e.doc().body()[8];
@@ -158,6 +159,9 @@ fn the_arrow_keys_go_from_column_to_column() {
     let body = e.doc().body().to_vec();
     let at = Pos::new(body[one - 1], 4);
     e.select_range(at, at);
+    // Both ends of the column are in view.
+    e.set_viewport(1300.0);
+    e.core.reveal();
     let from = e.caret_box();
     e.move_cursor(Motion::Down, false);
     assert_eq!(e.selection().head, Pos::new(body[one], 4));
@@ -195,7 +199,12 @@ fn columns_can_have_their_own_widths_and_a_line_between() {
     assert!(narrow.len() > 20 && wide.len() > 20);
     assert!(wide.iter().all(|p| p.1 == 96 + 240));
     let words = |v: &[&Piece]| v.iter().map(|p| p.3.matches("word").count()).max();
-    assert!(words(&wide).unwrap() > words(&narrow).unwrap() * 3 / 2);
+    let (w, n) = (words(&wide), words(&narrow));
+    assert!(
+        w.unwrap() > n.unwrap() * 3 / 2,
+        "{w:?} {n:?} {:?}",
+        &all[..30]
+    );
     // Nothing is lost where the width changes.
     let count: usize = all.iter().map(|p| p.3.matches("word").count()).sum();
     assert_eq!(count, 1200);

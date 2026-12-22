@@ -160,6 +160,7 @@ fn paragraphs_come_go_and_move() {
     let old = body(&[
         "Alpha one",
         "Beta two",
+        "Zeta six",
         "Gamma three words here",
         "Delta four",
         "End",
@@ -167,6 +168,7 @@ fn paragraphs_come_go_and_move() {
     let new = body(&[
         "Gamma three words here",
         "Alpha one",
+        "Zeta six",
         "Delta four",
         "New text",
         "End",

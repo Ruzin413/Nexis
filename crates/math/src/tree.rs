@@ -169,12 +169,23 @@ impl From<Kind> for Node {
 impl Node {
     pub fn text(text: impl Into<String>) -> Node {
         let look = Look::default();
-        Kind::Text(Text { text: text.into(), look }).into()
+        Kind::Text(Text {
+            text: text.into(),
+            look,
+        })
+        .into()
     }
 
     pub fn words(text: impl Into<String>) -> Node {
-        let look = Look { words: true, ..Look::default() };
-        Kind::Text(Text { text: text.into(), look }).into()
+        let look = Look {
+            words: true,
+            ..Look::default()
+        };
+        Kind::Text(Text {
+            text: text.into(),
+            look,
+        })
+        .into()
     }
 
     pub fn as_text(&self) -> Option<&Text> {
@@ -249,7 +260,10 @@ pub fn tidy(row: &mut Row) {
             if t.text.is_empty() {
                 continue;
             }
-            if let Some(Node { kind: Kind::Text(last), format }) = out.last_mut()
+            if let Some(Node {
+                kind: Kind::Text(last),
+                format,
+            }) = out.last_mut()
                 && last.look == t.look
                 && *format == node.format
             {

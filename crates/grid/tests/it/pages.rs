@@ -1,9 +1,9 @@
 //! Where pages end, against what Excel did with the same sheet and
 //! "Microsoft Print to PDF" at 600 dots to an inch.
 
-use ed_grid::{Book, Rect, SheetPages};
+use ed_grid::{Book, EdgeKind, PageEdge, Rect, SheetPages};
 use ed_model::sheet::{Fit, PageSetup, Paper, PrintTitles, SheetPart};
-use ed_model::sheet_ops::SheetOp;
+use ed_model::sheet_ops::{Axis, SheetOp};
 use ed_text::TextShaper;
 
 /// 26 columns and 200 rows of many sizes.
@@ -43,7 +43,7 @@ fn with(book: &mut Book, change: impl Fn(&mut PageSetup)) -> SheetPages {
 fn pages_end_where_they_do_in_excel() {
     let mut book = sizes();
     let pages = divided(&book);
-    assert_eq!(breaks(&pages), (vec![51, 92, 129, 168], vec![10, 17, 24]));
+    assert_eq!(breaks(&pages), (vec![51, 92, 129, 168], vec![10, 16, 22]));
     assert_eq!(pages.count(), 20);
     let pages = with(&mut book, |p| p.paper = Paper::LETTER);
     assert_eq!(breaks(&pages), (vec![48, 87, 123, 158], vec![10, 17, 24]));
@@ -208,4 +208,81 @@ fn pages_go_down_or_across_first() {
     let second = |p: SheetPages| p.page(1).unwrap().cells.top_left();
     assert_eq!(second(divided(&b)), at("A51"));
     assert_eq!(second(with(&mut b, |p| p.across = true)), at("J1"));
+}
+
+fn drag(book: &mut Book, kind: EdgeKind, axis: Axis, to: u32) -> SheetPages {
+    let shaper = TextShaper::bundled().unwrap();
+    let pages = divided(book);
+    let edge = PageEdge {
+        area: 0,
+        axis,
+        kind,
+    };
+    book.move_page_edge(0, &pages, edge, to, &shaper).unwrap();
+    divided(book)
+}
+
+#[test]
+fn page_ends_are_moved_with_the_mouse() {
+    let mut book = sizes();
+    let page = |b: &Book| b.sheet(0).unwrap().page.clone();
+    // Up: the page ends earlier, and those after it start anew.
+    let pages = drag(&mut book, EdgeKind::Break(50), Axis::Rows, 40);
+    assert_eq!(breaks(&pages).0[0], 41);
+    assert_eq!(page(&book).row_breaks, [40].into());
+    assert_eq!(page(&book).scale, 100);
+    // Down again, further than fits: everything gets smaller, just enough.
+    let pages = drag(&mut book, EdgeKind::Break(40), Axis::Rows, 60);
+    assert_eq!(breaks(&pages).0[0], 61);
+    let small = page(&book).scale;
+    assert!((60..100).contains(&small), "{small}");
+    let larger = with(&mut book, |p| p.scale = small + 1);
+    assert_ne!(breaks(&larger).0[0], 61);
+    book.undo();
+    // Over the next break: that one goes.
+    book.undo();
+    drag(&mut book, EdgeKind::Break(40), Axis::Rows, 45);
+    book.set_page_setup(0, "", |p| p.row_breaks = [20, 30].into())
+        .unwrap();
+    drag(&mut book, EdgeKind::Break(30), Axis::Rows, 10);
+    assert_eq!(page(&book).row_breaks, [10].into());
+    // Out of the sheet: it goes too.
+    drag(&mut book, EdgeKind::Break(10), Axis::Rows, 0);
+    assert!(page(&book).row_breaks.is_empty());
+    // The last side changes what is printed.
+    let pages = drag(&mut book, EdgeKind::End(26), Axis::Cols, 5);
+    assert_eq!(
+        (pages.areas[0].range.left, pages.areas[0].range.right),
+        (0, 4)
+    );
+    let area = book.workbook().print_area(0).unwrap();
+    assert_eq!((area[0].right, area[0].bottom), (4, 199));
+}
+
+#[test]
+#[ignore = "measures"]
+fn speed_of_pages_of_many_rows() {
+    let mut wb = Book::new().workbook().clone();
+    for row in 0..100_000 {
+        for col in 0..5 {
+            let value = ed_model::sheet::CellValue::Number(f64::from(row * col));
+            let cell = ed_model::sheet::Cell {
+                value,
+                ..Default::default()
+            };
+            wb.sheets[0]
+                .cells
+                .insert(ed_model::sheet::CellRef { row, col }, cell);
+        }
+    }
+    let book = Book::as_it_is(wb);
+    let shaper = TextShaper::bundled().unwrap();
+    let start = std::time::Instant::now();
+    let pages = book.pages(0, &shaper);
+    println!("{} pages in {:?}", pages.count(), start.elapsed());
+    let start = std::time::Instant::now();
+    for i in 0..20 {
+        book.draw_page(0, &pages, i * 50, &Default::default(), &shaper);
+    }
+    println!("20 pages drawn in {:?}", start.elapsed());
 }

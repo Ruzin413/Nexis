@@ -94,7 +94,7 @@ fn choose_background(pane: &mut SheetPane, cx: &mut Context<SheetPane>) {
         let Ok(Ok(Some(paths))) = chosen.await else {
             return;
         };
-        let read = cx.background_spawn(async move {
+        let read = cx.background_executor().spawn(async move {
             let path = paths.first()?;
             let size = std::fs::metadata(path).ok()?.len();
             let bytes = (size <= MAX_BACKGROUND).then(|| std::fs::read(path).ok())??;

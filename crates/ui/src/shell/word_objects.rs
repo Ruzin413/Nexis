@@ -1,11 +1,13 @@
 //! The tabs that come with a selected picture, shape, text box or chart.
 
 use super::Shell;
+use super::pickers;
 use super::ribbon::{Button, Choices, Entry, Group};
 use crate::actions::{
     ObjectAlign as A, ObjectKind, ObjectOrder as O, ObjectWrap, WordCommand,
     WordObjectCommand as C, WordObjectState,
 };
+use crate::color_picker::{Colors, Picked};
 
 fn act(command: C) -> WordCommand {
     WordCommand::Object(command)
@@ -150,38 +152,41 @@ pub(super) fn arrange_group(s: Option<WordObjectState>) -> Group {
         )
 }
 
-/// The standard colours.
-const STANDARD: [u32; 8] = [
-    0xC00000, 0xFF0000, 0xFFC000, 0xFFFF00, 0x92D050, 0x00B050, 0x0070C0, 0x7030A0,
-];
+fn size_group() -> Group {
+    Group::new("object-size", "Size", "square-arrow-out-down-right")
+        .item(
+            Button::new("object-details", "settings", "Size and Place")
+                .big()
+                .letters("SZ")
+                .help("Give the width, height and turn as numbers.")
+                .does(act(C::Details)),
+        )
+        .item(
+            Button::new("object-alt", "accessibility", "Alt Text")
+                .big()
+                .letters("AT")
+                .help("Say in words what is shown, for people who cannot see it.")
+                .does(act(C::AltText)),
+        )
+}
 
 fn paint(id: &'static str, icon: &'static str, name: &'static str, fill: bool) -> Button {
-    let command = move |color| match fill {
-        true => C::Fill(color),
-        false => C::Outline(color),
+    let command = move |paint| match fill {
+        true => C::Fill(paint),
+        false => C::Outline(paint),
     };
-    Button::new(id, icon, name).drop(move |shell, _| {
-        let s = object(shell);
-        let now = s.and_then(|s| if fill { s.fill } else { s.outline });
-        let theme = s.map_or([0; 12], |s| s.theme);
-        let color = |c: u32| {
-            Entry::new(format!("#{c:06X}"))
-                .swatch(Some(c))
-                .on(now == Some(c))
-                .does(act(command(Some(c))))
-        };
-        let none = Entry::new(if fill { "No fill" } else { "No outline" })
-            .swatch(None)
-            .on(now.is_none())
-            .does(act(command(None)));
-        Choices::new(
-            [none, Entry::heading("Theme")]
-                .into_iter()
-                .chain(theme[..10].iter().map(|c| color(*c)))
-                .chain([Entry::heading("Standard")])
-                .chain(STANDARD.map(color)),
-        )
-    })
+    Button::new(id, icon, name).opens(pickers::colors(
+        move |shell| {
+            let s = object(shell);
+            let now = s.map_or_else(Default::default, |s| if fill { s.fill } else { s.outline });
+            let theme = s.map_or(crate::colors::OFFICE, |s| s.theme);
+            Colors::new(theme, now).clear(if fill { "No fill" } else { "No outline" })
+        },
+        move |picked| match picked {
+            Picked::Choose(paint) => Some(act(command(paint)).into()),
+            Picked::Try(_) | Picked::Leave => None,
+        },
+    ))
 }
 
 impl Shell {
@@ -203,7 +208,9 @@ impl Shell {
             ObjectKind::Chart => Vec::new(),
             _ => vec![shape_group(s)],
         };
-        own.into_iter().chain([arrange_group(Some(s))]).collect()
+        own.into_iter()
+            .chain([arrange_group(Some(s)), size_group()])
+            .collect()
     }
 }
 
@@ -237,13 +244,22 @@ fn shape_group(s: WordObjectState) -> Group {
         .item(
             paint("shape-fill", "paint-bucket", "Fill", true)
                 .letters("SF")
-                .help("The colour inside the shape.")
+                .help("The color inside the shape.")
                 .enabled(!line),
         )
         .item(
             paint("shape-outline", "pen-line", "Outline", false)
                 .letters("SO")
-                .help("The colour of the line around the shape."),
+                .help("The color of the line around the shape."),
+        )
+        .item(
+            Button::new("shape-change", "refresh", "Change Shape")
+                .letters("EN")
+                .help("Give the shape another form; its text and colors stay.")
+                .enabled(!line)
+                .opens(pickers::shapes(false, |pick| {
+                    act(C::ChangeShape(pick.preset)).into()
+                })),
         )
         .item(
             Button::new("shape-weight", "minus", "Weight")

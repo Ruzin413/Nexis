@@ -66,7 +66,7 @@ const UNSEEN: [&str; 8] = [
 ];
 
 /// The character formatting that a paragraph style replaces.
-fn char_props(f: &CharFormat) -> [CharProp; 14] {
+fn char_props(f: &CharFormat) -> [CharProp; 16] {
     use CharProp as P;
     [
         P::Bold(f.bold),
@@ -83,6 +83,8 @@ fn char_props(f: &CharFormat) -> [CharProp; 14] {
         P::SizeCs(f.size_cs),
         P::Color(f.color.clone()),
         P::Vertical(f.vertical),
+        P::Kern(f.kern),
+        P::Ligatures(f.ligatures),
     ]
 }
 

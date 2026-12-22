@@ -341,7 +341,10 @@ proptest! {
         };
         prop_assert_eq!(pages(&mut e), pages(&mut fresh));
         while e.undo() {}
-        prop_assert_eq!(e.doc(), &first);
+        // Whether changes are tracked is a setting, which undo leaves alone.
+        let mut last = e.doc().clone();
+        last.tracking = first.tracking;
+        prop_assert_eq!(&last, &first);
     }
 }
 

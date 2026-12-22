@@ -6,7 +6,7 @@ use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 
 use ed_model::sheet::{Border, BorderLine, CellRef, CellValue, HAlign, Style as CellStyle, VAlign};
-use ed_model::sheet_ops::{MAX_COLS, MAX_ROWS};
+use ed_model::sheet_ops::{Axis, MAX_COLS, MAX_ROWS};
 use gpui::{
     App, BorderStyle, Bounds, ContentMask, Corners, CursorStyle, DispatchPhase, Element, ElementId,
     ElementInputHandler, Entity, Font, GlobalElementId, Hitbox, HitboxBehavior, Hsla,
@@ -21,6 +21,8 @@ use crate::edit::LineEdit;
 use crate::filter::FilterColumn;
 use crate::format::{Align, general_number};
 use crate::nav::{Dir, Rect, has_content};
+use crate::pages_view::PageEdge;
+use crate::ranges::lines;
 use crate::rules::with_look;
 use crate::view::{Button, Drag, HEADER_H, ROW_H, SheetView, Target, theme};
 
@@ -130,12 +132,12 @@ impl Layout {
         last.or(self.cols.first()).map_or(0, |c| c.0)
     }
 
-    fn col(&self, col: u32) -> Option<(f32, f32)> {
+    pub(crate) fn col(&self, col: u32) -> Option<(f32, f32)> {
         let i = self.cols.binary_search_by_key(&col, |c| c.0).ok()?;
         Some((self.cols[i].1, self.cols[i].2))
     }
 
-    fn row(&self, row: u32) -> Option<(f32, f32)> {
+    pub(crate) fn row(&self, row: u32) -> Option<(f32, f32)> {
         let i = self.rows.binary_search_by_key(&row, |r| r.0).ok()?;
         Some((self.rows[i].1, self.rows[i].2))
     }
@@ -147,7 +149,7 @@ impl Layout {
         Some(self.abs(x, y, w, h))
     }
 
-    fn abs(&self, x: f32, y: f32, w: f32, h: f32) -> Bounds<Pixels> {
+    pub(crate) fn abs(&self, x: f32, y: f32, w: f32, h: f32) -> Bounds<Pixels> {
         Bounds::new(
             self.bounds.origin + point(px(x), px(y)),
             size(px(w.max(0.0)), px(h.max(0.0))),
@@ -157,7 +159,7 @@ impl Layout {
     /// A rectangle's bounds, running past the edges where it continues off
     /// screen, or `None` when none of it is visible. Only right for the
     /// layout of one pane.
-    fn rect_bounds(&self, r: Rect) -> Option<Bounds<Pixels>> {
+    pub(crate) fn rect_bounds(&self, r: Rect) -> Option<Bounds<Pixels>> {
         // The visible lines in `a..=b`: where they start and end.
         let span = |lines: &[(u32, f32, f32)], from: u32, a: u32, b: u32| {
             let far = 10_000.0;
@@ -415,16 +417,21 @@ pub(crate) fn dashes(pattern: &[f32], len: f32) -> Vec<(f32, f32)> {
     out
 }
 
-fn color(c: u32) -> Hsla {
+pub(crate) fn color(c: u32) -> Hsla {
     rgb(c).into()
 }
 
-fn rect_quad(d: &mut Vec<Draw>, b: Bounds<Pixels>, c: impl Into<Hsla>, clip: Bounds<Pixels>) {
+pub(crate) fn rect_quad(
+    d: &mut Vec<Draw>,
+    b: Bounds<Pixels>,
+    c: impl Into<Hsla>,
+    clip: Bounds<Pixels>,
+) {
     d.push(Draw::Quad(fill(b, c.into()), clip));
 }
 
 /// A small triangle that points down in the middle of `b`.
-fn triangle(d: &mut Vec<Draw>, b: Bounds<Pixels>, c: Hsla, clip: Bounds<Pixels>) {
+pub(crate) fn triangle(d: &mut Vec<Draw>, b: Bounds<Pixels>, c: Hsla, clip: Bounds<Pixels>) {
     let m = b.center();
     let mut path = PathBuilder::fill();
     path.move_to(m + point(px(-4.), px(-2.)));
@@ -434,6 +441,16 @@ fn triangle(d: &mut Vec<Draw>, b: Bounds<Pixels>, c: Hsla, clip: Bounds<Pixels>)
     if let Ok(path) = path.build() {
         d.push(Draw::Path(path, c, clip));
     }
+}
+
+/// A line of text in the font of the window.
+pub(crate) fn plain_line(
+    window: &Window,
+    text: &str,
+    font_size: f32,
+    c: impl Into<Hsla>,
+) -> ShapedLine {
+    shape(window, text, font(UI_FONT), font_size, c.into())
 }
 
 fn shape(window: &Window, text: &str, f: Font, font_size: f32, c: Hsla) -> ShapedLine {
@@ -855,9 +872,11 @@ impl SheetView {
 
     /// Everything the grid shows, in painting order.
     fn grid_frame(&mut self, bounds: Bounds<Pixels>, window: &Window) -> Vec<Draw> {
+        self.find_pages();
         let l = self.compute_layout(bounds, window);
         let mut d = Vec::new();
         rect_quad(&mut d, bounds, color(theme::SURFACE), bounds);
+        self.background(&l, &mut d);
         if l.cols.is_empty() || l.rows.is_empty() {
             self.layout = Some(l);
             return d;
@@ -889,6 +908,7 @@ impl SheetView {
             );
         }
         self.buttons = self.find_buttons(&l);
+        self.draw_arrows(&l, &mut d);
         self.draw_buttons(&l, &mut d);
         self.headers(&l, window, &mut d);
         self.cell_editor(&l, window, &mut d);
@@ -974,6 +994,10 @@ impl SheetView {
 
         // Selection tint, leaving the active cell clear.
         let sel = self.rect();
+        let others = self.others();
+        for b in others.iter().filter_map(|r| l.rect_bounds(*r)) {
+            rect_quad(d, b, rgba(0x2173_4622), clip);
+        }
         if !self.is_single()
             && let Some(b) = l.rect_bounds(sel)
         {
@@ -1000,6 +1024,7 @@ impl SheetView {
         self.borders(l, d);
         self.cell_texts(l, window, d);
         self.pending_texts(l, window, d);
+        self.page_marks(l, window, d);
 
         // The array that the active cell is part of.
         if let Some((_, area)) = self.book.array_at(sheet, self.sel.active)
@@ -1034,7 +1059,15 @@ impl SheetView {
         {
             frame(b, BorderStyle::Dashed);
         }
-        if let Some(b) = l.rect_bounds(sel) {
+        // Among several ranges only the active cell has a frame.
+        let framed = match others.is_empty() {
+            true => sel,
+            false => {
+                let merged = self.book.merge_at(sheet, self.sel.active);
+                merged.unwrap_or(Rect::cell(self.sel.active))
+            }
+        };
+        if let Some(b) = l.rect_bounds(framed) {
             let one = px(1.);
             frame(
                 Bounds::new(b.origin - point(one, one), b.size + size(one, one)),
@@ -1059,7 +1092,8 @@ impl SheetView {
             return out;
         }
         let r = self.sel.rect();
-        if !r.full_rows() && !r.full_cols() && !matches!(self.drag, Drag::Cells) {
+        let one = self.others().is_empty();
+        if one && !r.full_rows() && !r.full_cols() && !matches!(self.drag, Drag::Cells) {
             // The last row and column of the selection that show.
             let last = CellRef {
                 row: r.bottom,
@@ -1106,6 +1140,7 @@ impl SheetView {
             }
         }
         self.table_corners(l, &mut out);
+        self.trace_buttons(l, &mut out);
         // What lies under a chart can be neither seen nor clicked.
         out.retain(|(_, b)| self.drawing_at(b.center()).is_none());
         out
@@ -1135,6 +1170,7 @@ impl SheetView {
                     d.push(Draw::Quad(frame, clip));
                     triangle(d, b, color(theme::HEADER_TEXT), clip);
                 }
+                Button::Trace(_) => self.draw_trace_button(b, d, clip),
                 Button::Table(_) => {
                     let (low, right) = (b.bottom() - px(2.), b.right() - px(2.));
                     let c = color(theme::EXCEL);
@@ -1165,7 +1201,7 @@ impl SheetView {
         }
     }
 
-    /// The colour behind a cell: from its rules, or its own.
+    /// The color behind a cell: from its rules, or its own.
     fn fill_of(&self, at: CellRef) -> Option<u32> {
         let effect = self.book.effect(self.sheet, at);
         let look = effect.and_then(|e| e.look.fill_color);
@@ -1472,7 +1508,15 @@ impl SheetView {
         let Area { x, y, w, h } = area;
         let effect = self.book.effect(self.sheet, at);
         let effect = effect.as_deref();
-        let shown = self.book.shown_with(self.sheet, at, effect);
+        let shown = match self.book.formula_shown(self.sheet, at) {
+            Some(formula) => crate::format::Shown {
+                text: Some(formula),
+                align: Align::Left,
+                color: None,
+                general: None,
+            },
+            None => self.book.shown_with(self.sheet, at, effect),
+        };
         let style = self.book.drawn_style(self.sheet, at);
         let style = &*with_look(&style, effect);
         let text_color = style.font_color.or(shown.color).unwrap_or(theme::TEXT);
@@ -1509,7 +1553,9 @@ impl SheetView {
                 return;
             }
         }
-        if let Some((text, width)) = self.wrapped_text(at, style, w + indent, zoom) {
+        let wrapped = self.wrapped_text(at, style, w + indent, zoom);
+        let formulas = self.screen().is_some_and(|s| s.formulas);
+        if let Some((text, width)) = wrapped.filter(|_| !formulas) {
             let lines = cf.wrap(window, &text, width, text_color);
             let line_h = cf.line_h();
             let text_h = lines.len() as f32 * line_h + 2.0;
@@ -1617,6 +1663,14 @@ impl SheetView {
         }
         let all = l.bounds;
         let sel = self.rect();
+        let col_groups = lines(&self.rects(), Axis::Cols);
+        let row_groups = lines(&self.rects(), Axis::Rows);
+        let within = |groups: &[(u32, u32)], i: u32| {
+            let after = groups.partition_point(|g| g.0 <= i);
+            after > 0 && groups[after - 1].1 >= i
+        };
+        let cols_on = |col| within(&col_groups, col);
+        let rows_on = |row| within(&row_groups, row);
         let hidden_mark = color(theme::MUTED);
         let header_font = font(UI_FONT);
         // Column headers: letters, or the names of a table whose header
@@ -1629,7 +1683,7 @@ impl SheetView {
             all,
         );
         for &(col, x, w) in &l.cols {
-            let on = (sel.left..=sel.right).contains(&col);
+            let on = cols_on(col);
             let b = l.abs(x, 0.0, w, l.header_h);
             if on {
                 let shade = if sel.full_cols() {
@@ -1684,7 +1738,7 @@ impl SheetView {
             all,
         );
         for &(row, y, h) in &l.rows {
-            let on = (sel.top..=sel.bottom).contains(&row);
+            let on = rows_on(row);
             let b = l.abs(0.0, y, l.header_w, h);
             if on {
                 let shade = if sel.full_rows() {
@@ -1942,6 +1996,8 @@ pub(crate) struct GridElement {
     pub buttons: Vec<(Button, Hitbox)>,
     /// Charts and pictures, then the handles of the selected one.
     pub drawings: Vec<(Edge, Hitbox)>,
+    /// Ends of pages in Page Break Preview.
+    pub page_edges: Vec<(PageEdge, Hitbox)>,
 }
 
 impl Element for GridElement {
@@ -1958,6 +2014,7 @@ impl Element for GridElement {
     ) -> (Vec<Draw>, Hitbox) {
         let draws = self.view.update(cx, |v, cx| {
             v.load_pictures(cx);
+            v.load_background(cx);
             v.grid_frame(bounds, window)
         });
         let hitbox = window.insert_hitbox(bounds, HitboxBehavior::Normal);
@@ -1987,6 +2044,9 @@ impl Element for GridElement {
         let (edges, places): (Vec<_>, Vec<_>) = drawings.into_iter().unzip();
         self.drawings = edges.into_iter().zip(boxes(places)).collect();
         self.row_borders = boxes(row_borders);
+        let ends = self.view.read(cx).page_edges();
+        let (edges, places): (Vec<_>, Vec<_>) = ends.into_iter().unzip();
+        self.page_edges = edges.into_iter().zip(boxes(places)).collect();
         (draws, hitbox)
     }
 
@@ -2025,11 +2085,14 @@ impl Element for GridElement {
         for (edge, b) in &self.drawings {
             window.set_cursor_style(edge.cursor(), b);
         }
+        for (edge, b) in &self.page_edges {
+            window.set_cursor_style(edge.cursor(), b);
+        }
         for (button, b) in &self.buttons {
             let style = match button {
                 Button::Fill => CursorStyle::Crosshair,
                 Button::Table(_) => CursorStyle::ResizeUpLeftDownRight,
-                Button::Filter(_) | Button::List => CursorStyle::PointingHand,
+                Button::Filter(_) | Button::List | Button::Trace(_) => CursorStyle::PointingHand,
             };
             window.set_cursor_style(style, b);
         }

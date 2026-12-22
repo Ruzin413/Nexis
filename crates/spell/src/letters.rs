@@ -44,3 +44,40 @@ pub fn plain(c: char) -> char {
         _ => c.to_ascii_lowercase(),
     }
 }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Case {
+    Lower,
+    /// Only the first letter is a capital.
+    First,
+    Upper,
+    Mixed,
+}
+
+pub fn case_of(word: &str) -> Case {
+    let mut upper = 0;
+    let mut lower = 0;
+    let mut first = false;
+    for (i, c) in word.chars().filter(|c| c.is_alphabetic()).enumerate() {
+        if c.is_uppercase() {
+            upper += 1;
+            first |= i == 0;
+        } else {
+            lower += 1;
+        }
+    }
+    match (upper, lower) {
+        (0, _) => Case::Lower,
+        (1, 1..) if first => Case::First,
+        (_, 0) => Case::Upper,
+        _ => Case::Mixed,
+    }
+}
+
+pub fn capital(word: &str) -> String {
+    let mut chars = word.chars();
+    match chars.next() {
+        Some(first) => first.to_uppercase().chain(chars).collect(),
+        None => String::new(),
+    }
+}

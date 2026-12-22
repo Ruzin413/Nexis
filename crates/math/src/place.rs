@@ -84,7 +84,11 @@ pub fn row_at<'a>(row: &'a Row, path: &[Step]) -> Option<&'a Row> {
 pub fn row_at_mut<'a>(row: &'a mut Row, path: &[Step]) -> Option<&'a mut Row> {
     let mut row = row;
     for step in path {
-        row = row.get_mut(step.node)?.slots_mut().into_iter().nth(step.slot)?;
+        row = row
+            .get_mut(step.node)?
+            .slots_mut()
+            .into_iter()
+            .nth(step.slot)?;
     }
     Some(row)
 }
@@ -92,7 +96,12 @@ pub fn row_at_mut<'a>(row: &'a mut Row, path: &[Step]) -> Option<&'a mut Row> {
 /// The row that holds both places, and what is between them there: a part
 /// that holds one of them counts whole.
 pub fn between(row: &Row, a: &Place, b: &Place) -> (Vec<Step>, Range<usize>) {
-    let common = a.path.iter().zip(&b.path).take_while(|(a, b)| a == b).count();
+    let common = a
+        .path
+        .iter()
+        .zip(&b.path)
+        .take_while(|(a, b)| a == b)
+        .count();
     let path = a.path[..common].to_vec();
     let Some(row) = row_at(row, &path) else {
         return (Vec::new(), 0..0);
@@ -112,8 +121,16 @@ impl RowBox {
     fn stop(&self, at: usize) -> Option<Point> {
         // On a break the place is the start of the new line.
         let found = self.stops.iter().rev().find(|(n, _)| *n == at);
-        let before = || self.stops.iter().filter(|(n, _)| *n < at).max_by_key(|(n, _)| *n);
-        found.or_else(before).or(self.stops.first()).map(|(_, p)| *p)
+        let before = || {
+            self.stops
+                .iter()
+                .filter(|(n, _)| *n < at)
+                .max_by_key(|(n, _)| *n)
+        };
+        found
+            .or_else(before)
+            .or(self.stops.first())
+            .map(|(_, p)| *p)
     }
 
     fn letter(&self, p: Point, w: f32) -> Rect {
@@ -149,8 +166,16 @@ impl Layout {
         let mut lines: Vec<f32> = row.stops.iter().map(|(_, p)| p.y).collect();
         lines.dedup();
         for y in lines.into_iter().filter(|y| (first.y..=last.y).contains(y)) {
-            let left = if y == first.y { first.x } else { row.stops_on(y).fold(f32::MAX, f32::min) };
-            let right = if y == last.y { last.x } else { row.rect.x + row.rect.w };
+            let left = if y == first.y {
+                first.x
+            } else {
+                row.stops_on(y).fold(f32::MAX, f32::min)
+            };
+            let right = if y == last.y {
+                last.x
+            } else {
+                row.rect.x + row.rect.w
+            };
             out.push(row.letter(Point::new(left, y), (right - left).max(0.0)));
         }
         out
@@ -172,32 +197,57 @@ impl Layout {
         let Some(row) = nearest else {
             return Place::default();
         };
-        let to = |q: &Point| (4.0 * (q.y - p.y).abs() * f32::from(row.is_broken()), (q.x - p.x).abs());
+        let to = |q: &Point| {
+            (
+                4.0 * (q.y - p.y).abs() * f32::from(row.is_broken()),
+                (q.x - p.x).abs(),
+            )
+        };
         let at = row.stops.iter().min_by(|a, b| {
             let (a, b) = (to(&a.1), to(&b.1));
             a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1))
         });
-        Place { path: row.path.clone(), at: at.map_or(0, |(at, _)| *at) }
+        Place {
+            path: row.path.clone(),
+            at: at.map_or(0, |(at, _)| *at),
+        }
     }
 
     /// The place above or below, or None where the equation ends.
     pub fn vertical(&self, from: &Place, up: bool) -> Option<Place> {
         let row = self.row(&from.path)?;
         let here = row.stop(from.at)?;
-        let is_there = |y: f32| if up { y < here.y - 0.01 } else { y > here.y + 0.01 };
+        let is_there = |y: f32| {
+            if up {
+                y < here.y - 0.01
+            } else {
+                y > here.y + 0.01
+            }
+        };
         // First within the innermost part, then further out.
         for depth in (0..=from.path.len()).rev() {
-            let rows = self.rows.iter().filter(|r| r.path.starts_with(&from.path[..depth]));
+            let rows = self
+                .rows
+                .iter()
+                .filter(|r| r.path.starts_with(&from.path[..depth]));
             let stops = rows.flat_map(|r| {
                 // Another row of the same part, or another line of this one.
-                r.stops.iter().filter(|(_, p)| is_there(p.y)).map(move |(at, p)| (r, *at, *p))
+                r.stops
+                    .iter()
+                    .filter(|(_, p)| is_there(p.y))
+                    .map(move |(at, p)| (r, *at, *p))
             });
             let best = stops.min_by(|a, b| {
                 let far = |p: Point| (p.y - here.y).abs() * 2.0 + (p.x - here.x).abs();
-                far(a.2).total_cmp(&far(b.2)).then(b.0.path.len().cmp(&a.0.path.len()))
+                far(a.2)
+                    .total_cmp(&far(b.2))
+                    .then(b.0.path.len().cmp(&a.0.path.len()))
             });
             if let Some((r, at, _)) = best {
-                return Some(Place { path: r.path.clone(), at });
+                return Some(Place {
+                    path: r.path.clone(),
+                    at,
+                });
             }
         }
         None
@@ -210,6 +260,9 @@ impl RowBox {
     }
 
     fn stops_on(&self, y: f32) -> impl Iterator<Item = f32> {
-        self.stops.iter().filter(move |(_, p)| p.y == y).map(|(_, p)| p.x)
+        self.stops
+            .iter()
+            .filter(move |(_, p)| p.y == y)
+            .map(|(_, p)| p.x)
     }
 }

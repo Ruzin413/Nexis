@@ -196,6 +196,11 @@ impl DocumentView {
     }
 
     /// F3: the next place of what was looked for last.
+    /// The bar that finds text is open.
+    pub(super) fn is_finding(&self) -> bool {
+        self.bar.as_ref().is_some_and(Bar::finds)
+    }
+
     pub(super) fn find_again(&mut self, forward: bool, w: &mut Window, cx: &mut Context<Self>) {
         let (text, options) = self.finding.clone();
         if text.is_empty() {

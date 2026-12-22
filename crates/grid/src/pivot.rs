@@ -1,7 +1,9 @@
 //! Pivot tables in the book. The model works them out; here they become undo
 //! steps, with columns wide enough to read them.
 
-use ed_model::sheet::{Cell, CellRange, CellRef, CellValue, Pivot, Sheet, Style, same_name};
+use ed_model::sheet::{
+    Cell, CellRange, CellRef, CellValue, Pivot, Sheet, SheetPart, Style, same_name,
+};
 use ed_model::sheet_ops::{
     PivotUpdate, SheetOp, ShowFn, create_table, new_pivot, refresh_all, refresh_pivot,
     remove_pivot, update_pivot,

@@ -16,7 +16,7 @@ use ed_ui::{WordCommand, WordState};
 use gpui::{Context, KeyBinding, Window, actions, prelude::*};
 
 use super::bar::BarKind;
-use super::{AppShaper, CONTEXT, Doc, DocumentView, layout};
+use super::{AppShaper, CONTEXT, Doc, DocumentView, headers, layout};
 
 actions!(
     document,
@@ -33,6 +33,7 @@ actions!(
         UpdateFields,
         EditBookmark,
         InsertDate,
+        MarkEntry,
         CopyFormat,
         PasteFormat,
         CellTab,
@@ -66,6 +67,7 @@ pub fn key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("f9", UpdateFields, c),
         KeyBinding::new("ctrl-shift-f5", EditBookmark, c),
         KeyBinding::new("alt-shift-d", InsertDate, c),
+        KeyBinding::new("alt-shift-x", MarkEntry, c),
         KeyBinding::new("ctrl-shift-c", CopyFormat, c),
         KeyBinding::new("ctrl-shift-v", PasteFormat, c),
         KeyBinding::new("ctrl-tab", CellTab, c),
@@ -190,6 +192,7 @@ impl DocumentView {
             C::FormatPainter => return self.take_brush(cx),
             C::Layout(command) => return self.layout_command(command, window, cx),
             C::View(command) => return self.view_command(command, window, cx),
+            C::HeaderFooter(command) => return self.header_command(command, window, cx),
             C::Review(command) => return self.review_command(command, window, cx),
             C::Refs(command) => return self.refs_command(command, window, cx),
             C::Design(command) => return self.design_command(command, window, cx),
@@ -221,6 +224,7 @@ impl DocumentView {
             | C::StylePane
             | C::Layout(_)
             | C::View(_)
+            | C::HeaderFooter(_)
             | C::Review(_)
             | C::Refs(_)
             | C::Object(_)
@@ -283,10 +287,13 @@ impl DocumentView {
             numbered_headings: e.headings_numbered(),
             style: self.style_here(),
             style_pane: self.styles.pane,
+            navigation: self.navigation.is_some(),
             colors: place(COLOR_SETS.iter().map(|s| s.0), &e.theme().color_name),
             fonts: place(FONT_SETS.iter().map(|s| s.0), &e.theme().font_name),
             object: self.object_state(),
             layout: layout::state(e, &page),
+            header: headers::state(e),
+            numbered: e.has_page_numbers(),
         }
     }
 
@@ -376,12 +383,20 @@ impl DocumentView {
             UpdateFields => C::Refs(RefsCommand::UpdateFields),
             EditBookmark => C::Refs(RefsCommand::Bookmark),
             InsertDate => C::Refs(RefsCommand::DateTime),
+            MarkEntry => C::Refs(RefsCommand::MarkEntry),
         )
         .on_action(cx.listener(|v, _: &EditLink, w, cx| {
             v.word_command(WordCommand::Link, w, cx);
         }))
         .on_action(cx.listener(|v, _: &FindNext, w, cx| v.find_again(true, w, cx)))
-        .on_action(cx.listener(|v, _: &FindPrevious, w, cx| v.find_again(false, w, cx)))
+        .on_action(cx.listener(|v, _: &FindPrevious, w, cx| {
+            if v.is_finding() {
+                v.find_again(false, w, cx);
+            } else {
+                // Its other use, as in Word.
+                v.word_edit(w, cx, |e| e.next_case());
+            }
+        }))
         .on_action(cx.listener(Self::copy_format))
         .on_action(cx.listener(Self::paste_format))
         .on_action(cx.listener(Self::cell_tab))

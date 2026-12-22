@@ -15,6 +15,8 @@ use crate::suggest::Inspect;
 mod arrange;
 mod comments;
 mod headers;
+mod masters;
+mod sections;
 
 pub use arrange::*;
 
@@ -221,6 +223,15 @@ pub enum SlideOp {
     },
     /// Whether title slides go without date, footer and number.
     SetNoTitleFooters(bool),
+    /// The slide's layout and nothing else; see
+    /// [`Presentation::layout_ops`].
+    SetLayout {
+        slide: SlideId,
+        layout: LayoutId,
+    },
+    /// Every section, in order. Together they hold all slides, or there are
+    /// none.
+    SetSections(Vec<Section>),
 }
 
 impl SlideOp {
@@ -708,6 +719,17 @@ impl Document for Presentation {
                 })
             }
             SlideOp::SetText { loc, body } => self.set_text(*loc, body.as_deref()),
+            SlideOp::SetSections(all) => self.replace_sections(all),
+            SlideOp::SetLayout { slide, layout } => {
+                if !self.layouts.contains_key(layout) {
+                    return Err(SlideError::NoLayout(*layout));
+                }
+                let s = self.slide_mut(*slide)?;
+                Ok(SlideOp::SetLayout {
+                    slide: *slide,
+                    layout: std::mem::replace(&mut s.layout, *layout),
+                })
+            }
             SlideOp::SetNoTitleFooters(on) => Ok(SlideOp::SetNoTitleFooters(std::mem::replace(
                 &mut self.no_title_footers,
                 *on,
@@ -1070,13 +1092,16 @@ impl Inspect for Presentation {
                 }
                 v
             }
-            SlideOp::MoveSlide { .. } | SlideOp::SetNoTitleFooters(_) => vec![T::Order],
+            SlideOp::MoveSlide { .. } | SlideOp::SetNoTitleFooters(_) | SlideOp::SetSections(_) => {
+                vec![T::Order]
+            }
             SlideOp::SetBackground { slide, .. }
             | SlideOp::SetBackgroundDetail { slide, .. }
             | SlideOp::SetNotes { slide, .. }
             | SlideOp::SetComments { slide, .. }
             | SlideOp::SetAnimations { slide, .. }
             | SlideOp::SetTransition { slide, .. }
+            | SlideOp::SetLayout { slide, .. }
             | SlideOp::SetHidden { slide, .. } => {
                 vec![T::Slide(*slide)]
             }

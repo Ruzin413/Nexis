@@ -43,18 +43,23 @@ use gpui::{
 use crate::paint::Painter;
 use crate::view::{AppShaper, next_size, normalize_newlines};
 
+mod actions;
 mod bar;
+mod chart;
 mod form;
 mod insert;
 mod panes;
 mod review;
+mod sections;
 mod sorter;
 mod tools;
 
 use bar::{Bar, BarKind};
+use chart::Charts;
 use insert::Insert;
 use panes::Notes;
 use review::Review;
+use sections::Sections;
 use sorter::Sorter;
 use tools::{Guide, PictureFor};
 
@@ -211,6 +216,7 @@ pub fn key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("shift-f3", FindBefore, c),
     ]);
     v.extend(bar::key_bindings());
+    v.extend(chart::key_bindings());
     v.extend(insert::key_bindings());
     v.extend(review::key_bindings());
     v.extend(panes::key_bindings());
@@ -268,27 +274,6 @@ impl Geometry {
             STRIP - NUMBERS - 16.0,
             self.thumb_h,
         )
-    }
-
-    /// Height of all `count` thumbnails.
-    pub fn strip_height(&self, count: usize) -> f32 {
-        STRIP_TOP * 2.0 + count as f32 * self.stride()
-    }
-
-    /// The thumbnail at `p`, if any.
-    pub fn thumb_at(&self, p: Point, scroll: f32, count: usize) -> Option<usize> {
-        if p.x >= STRIP {
-            return None;
-        }
-        let i = ((p.y + scroll - STRIP_TOP) / self.stride()).floor();
-        (i >= 0.0 && (i as usize) < count).then_some(i as usize)
-    }
-
-    /// The gap between thumbnails nearest to `y`, 0 to `count`: where a
-    /// dragged slide goes.
-    pub fn gap_at(&self, y: f32, scroll: f32, count: usize) -> usize {
-        let g = ((y + scroll - STRIP_TOP + THUMB_GAP / 2.0) / self.stride()).round();
-        (g.max(0.0) as usize).min(count)
     }
 
     /// From element pixels to slide pixels.
@@ -416,9 +401,11 @@ pub struct SlidesView {
     painting: Option<Format>,
     /// The last format copied with its key.
     kept_format: Option<Format>,
+    charts: Charts,
     insert: Insert,
     dialog_focus: FocusHandle,
     review: Review,
+    sections: Sections,
 }
 
 fn new_shape(s: ed_ui::NewShape) -> NewShape {
@@ -487,9 +474,11 @@ impl SlidesView {
             cropping: false,
             painting: None,
             kept_format: None,
+            charts: Charts::default(),
             insert: Insert::default(),
             dialog_focus: cx.focus_handle(),
             review: Review::default(),
+            sections: Sections::default(),
         }
     }
 
@@ -505,6 +494,7 @@ impl SlidesView {
     pub fn set_presentation(&mut self, pres: Presentation, cx: &mut Context<Self>) {
         insert::set_clock();
         self.insert.close();
+        self.charts = Charts::default();
         self.review.reset();
         self.editor.set_presentation(pres);
         self.strip_scroll = 0.0;
@@ -593,11 +583,6 @@ impl SlidesView {
         self.editor.status()
     }
 
-    /// Layout names for the New slide list.
-    pub fn layout_names(&self) -> Vec<String> {
-        self.editor.layouts().into_iter().map(|(_, n)| n).collect()
-    }
-
     /// Whether the slide show is to open the presenter view.
     pub fn wants_presenter(&self) -> bool {
         self.presenter
@@ -608,6 +593,7 @@ impl SlidesView {
             self.cropping = false;
         }
         self.sync_notes(cx);
+        self.sync_numbers();
         self.recheck(cx);
         window.notify_text_input_changed(&self.focus);
         cx.notify();
@@ -622,9 +608,13 @@ impl SlidesView {
 
     /// Carries out a command of the presentation ribbon.
     pub fn command(&mut self, command: SlideCommand, window: &mut Window, cx: &mut Context<Self>) {
+        if let SlideCommand::Chart(c) = command {
+            return self.chart_command(c, window, cx);
+        }
         window.focus(&self.focus, cx);
         let e = &mut self.editor;
         let r = match command {
+            SlideCommand::Chart(_) => return,
             SlideCommand::NewSlide(i) => match e.layouts().get(i) {
                 Some((layout, _)) => e.add_slide(*layout),
                 None => Ok(()),
@@ -660,6 +650,7 @@ impl SlidesView {
             SlideCommand::Table(t) => e.edit_table(tools::table_edit(t)),
             SlideCommand::Place(c) => return self.insert_command(c, window, cx),
             SlideCommand::Review(c) => return self.review_command(c, window, cx),
+            SlideCommand::Page(c) => return self.page_command(c, window, cx),
             SlideCommand::EditLink => {
                 self.open_bar(BarKind::Link, window, cx);
                 return;
@@ -735,6 +726,7 @@ impl SlidesView {
             SlideCommand::BackgroundGradient { from, to, all } => {
                 e.fill_background(down(from, to), all)
             }
+            SlideCommand::Theme(i) => e.set_built_in(i),
             SlideCommand::ThemeColors(i) => e.set_color_theme(i),
             SlideCommand::ThemeFonts(i) => e.set_font_theme(i),
             SlideCommand::Show { from_current } => {
@@ -1222,7 +1214,10 @@ impl SlidesView {
         let count = self.editor.slide_count();
         if at.x < STRIP {
             self.strip_active = true;
-            if let Some(i) = g.thumb_at(at, self.strip_scroll, count) {
+            if self.press_section(&g, at, ev.click_count, window, cx) {
+                return;
+            }
+            if let Some(i) = self.strip(&g).thumb_at(at, self.strip_scroll) {
                 self.editor.go_to(i);
                 self.followed = Some(i);
                 self.press = Some(Press::Thumb {
@@ -1397,6 +1392,12 @@ impl SlidesView {
                 } else if self.editing() {
                     self.editor.end_text();
                 }
+                if ev.click_count >= 2 && self.chart_chosen() {
+                    self.press = None;
+                    self.changed(window, cx);
+                    self.open_numbers(window, cx);
+                    return;
+                }
                 self.press = Some(start_move);
             }
         }
@@ -1441,7 +1442,7 @@ impl SlidesView {
                     from,
                     y,
                     dragging: true,
-                    gap: g.gap_at(at.y, self.strip_scroll, self.editor.slide_count()),
+                    gap: self.drop_gap(&g, at.y),
                 }
             }
             Press::Text(loc) => {
@@ -1574,7 +1575,7 @@ impl SlidesView {
                 dragging: true,
                 gap,
                 ..
-            } => self.editor.move_slide(drop_index(from, gap)),
+            } => self.drop_slide(from, gap),
             Press::Move {
                 moving: true,
                 dx,
@@ -1656,7 +1657,7 @@ impl SlidesView {
 
     fn scroll_strip(&mut self, dy: f32) {
         let Some(g) = self.geometry else { return };
-        let max = (g.strip_height(self.editor.slide_count()) - g.height).max(0.0);
+        let max = (self.strip(&g).height() - g.height).max(0.0);
         self.strip_scroll = (self.strip_scroll + dy).clamp(0.0, max);
     }
 
@@ -1695,7 +1696,10 @@ impl SlidesView {
             return;
         }
         self.followed = Some(cur);
-        let r = g.thumb(cur, self.strip_scroll);
+        self.unfold(cur);
+        let Some(r) = self.strip(g).thumb(cur, self.strip_scroll) else {
+            return;
+        };
         if r.y < 0.0 {
             self.strip_scroll += r.y - STRIP_TOP;
         } else if r.y + r.h > g.height {
@@ -1761,14 +1765,12 @@ impl SlidesView {
     }
 
     fn thumbnails(&mut self, g: &Geometry, layers: &mut Layers) {
-        let count = self.editor.slide_count();
         let cur = self.editor.current();
-        let h = g.height;
-        for i in 0..count {
-            let r = g.thumb(i, self.strip_scroll);
-            if r.y + r.h < 0.0 || r.y > h {
+        let strip = self.strip(g);
+        for i in strip.seen(self.strip_scroll, g.height) {
+            let Some(r) = strip.thumb(i, self.strip_scroll) else {
                 continue;
-            }
+            };
             let frame = if i == cur {
                 Rect::new(r.x - 3.0, r.y - 3.0, r.w + 6.0, r.h + 6.0)
             } else {
@@ -1811,12 +1813,9 @@ impl SlidesView {
             ..
         }) = self.press
         {
-            let y = g.thumb(gap, self.strip_scroll).y - THUMB_GAP / 2.0;
-            layers.open().push(Item::Rect {
-                rect: Rect::new(NUMBERS - 4.0, y - 1.5, STRIP - NUMBERS - 8.0, 3.0),
-                color: ACCENT,
-            });
+            self.drop_mark(g, gap, layers);
         }
+        self.section_heads(g, layers);
     }
 
     /// Frames of the selected shapes and the handles of a single one.
@@ -2164,9 +2163,11 @@ impl Render for SlidesView {
                     .children(self.render_animations(cx))
                     .children(self.render_review(cx)),
             )
+            .children(self.render_numbers(cx))
             .children(self.render_notes(cx))
             .relative()
             .children(self.render_dialog(cx))
+            .children(self.render_kinds(cx))
     }
 }
 
@@ -2366,22 +2367,6 @@ mod tests {
         let p = Point::new(400.0, 100.0);
         let back = g.to_element().point(g.to_slide(p));
         assert!((back.x - p.x).abs() < 1e-3 && (back.y - p.y).abs() < 1e-3);
-    }
-
-    #[test]
-    fn thumbnails_are_found_and_gaps_chosen() {
-        let g = Geometry::new(1000.0, 600.0, 1280.0, 720.0);
-        let t1 = g.thumb(1, 0.0);
-        let inside = Point::new(t1.x + 5.0, t1.y + 5.0);
-        assert_eq!(g.thumb_at(inside, 0.0, 5), Some(1));
-        assert_eq!(g.thumb_at(inside, 0.0, 1), None);
-        assert_eq!(g.thumb_at(Point::new(500.0, t1.y + 5.0), 0.0, 5), None);
-        // Scrolled by one thumbnail, the same place shows the next one.
-        assert_eq!(g.thumb_at(inside, g.thumb_h + THUMB_GAP, 5), Some(2));
-        // Gaps: above the first, between 1 and 2, below the last.
-        assert_eq!(g.gap_at(0.0, 0.0, 5), 0);
-        assert_eq!(g.gap_at(t1.y + t1.h + THUMB_GAP / 2.0, 0.0, 5), 2);
-        assert_eq!(g.gap_at(10_000.0, 0.0, 5), 5);
     }
 
     #[test]

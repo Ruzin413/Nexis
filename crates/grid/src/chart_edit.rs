@@ -262,7 +262,7 @@ pub(crate) fn mix(c: &mut Chart, how: &[Share]) {
     }
 }
 
-/// The looks one kind of drawing has and another does not; the colour stays.
+/// The looks one kind of drawing has and another does not; the color stays.
 fn dress(s: &mut Series, drawn: DrawnAs) {
     use ed_chart::Fill;
     let color = match (&s.shape.fill, &s.shape.line) {
@@ -290,6 +290,11 @@ fn dress(s: &mut Series, drawn: DrawnAs) {
 /// else the chart has, such as titles, stays.
 pub(crate) fn take_series(c: &mut Chart, new: Chart) {
     let old: Vec<Series> = series(c).into_iter().cloned().collect();
+    // What every series shows, those that are new show too.
+    let labels = match old.iter().all(|s| s.labels.is_some()) {
+        true => old.first().and_then(|s| s.labels.clone()),
+        false => None,
+    };
     let dressed = |s: Series| match old.iter().find(|o| o.index == s.index) {
         Some(o) => Series {
             index: s.index,
@@ -301,7 +306,10 @@ pub(crate) fn take_series(c: &mut Chart, new: Chart) {
             point_labels: Default::default(),
             ..o.clone()
         },
-        None => s,
+        None => Series {
+            labels: labels.clone(),
+            ..s
+        },
     };
     let lone = c.plots.len() == 1;
     let mut left: Vec<Series> = new.plots.into_iter().flat_map(|p| p.series).collect();
@@ -431,5 +439,26 @@ mod tests {
         assert_eq!(s.values.formula.as_deref(), Some("B9"));
         assert_eq!(s.shape.fill, red);
         assert_eq!(title_of(&c), "Mine");
+    }
+
+    #[test]
+    fn more_series_show_the_labels_all_had() {
+        let mut c = chart(Kind::Column(Stacking::Beside));
+        let new = c.clone();
+        remove_series(&mut c, 0);
+        let value = ed_chart::Labels {
+            value: true,
+            ..Default::default()
+        };
+        for i in 0..2 {
+            series_mut(&mut c, i).unwrap().labels = Some(value.clone());
+        }
+        take_series(&mut c, new.clone());
+        assert!(series(&c).iter().all(|s| s.labels == Some(value.clone())));
+        // With labels on some only, a new one has none.
+        remove_series(&mut c, 2);
+        series_mut(&mut c, 0).unwrap().labels = None;
+        take_series(&mut c, new);
+        assert_eq!(series(&c)[2].labels, None);
     }
 }

@@ -8,10 +8,10 @@ use std::sync::Arc;
 
 use ed_formula::date::ymd_from_serial;
 use ed_formula::{
-    CellAddr, CellSource, CellStore, DateTime, DependencyGraph, ErrorKind, Expr, RecalcOptions,
-    StructuralChange, TableInfo, Value, apply_structural_change, delete_sheet, delete_table,
-    delete_table_columns, is_array_formula_with_names, parse, rename_sheet, rename_table,
-    rename_table_column, shift_relative,
+    Area, CellAddr, CellSource, CellStore, DateTime, DependencyGraph, ErrorKind, Expr,
+    RecalcOptions, RecalcReport, StructuralChange, TableInfo, Value, apply_structural_change,
+    delete_sheet, delete_table, delete_table_columns, is_array_formula_with_names, parse,
+    rename_sheet, rename_table, rename_table_column, shift_relative,
 };
 use ed_model::history::{Document, History, Transaction};
 use ed_model::sheet::{
@@ -26,11 +26,13 @@ use ed_model::sheet_ops::{
 use ed_model::suggest::{Inspect, Proposed};
 
 use crate::charts::ChartCache;
+use crate::clip::shift_formula;
 use crate::entry::{Entry, EntryError, edit_text, parse_entry};
 use crate::format::{is_general, show};
 use crate::nav::{Rect, has_content};
 use crate::rules::{RuleCache, move_formulas};
 use crate::table::{Looks, TableIndex, put_cells};
+use crate::trace_names::Stale;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum BookError {
@@ -551,10 +553,11 @@ pub struct Book {
     merge_reach: Vec<Vec<u32>>,
     /// Counts changes of any kind.
     version: u64,
-    stats: std::cell::RefCell<Option<(u64, usize, Rect, Stats)>>,
+    stats: std::cell::RefCell<Option<(u64, usize, Vec<Rect>, Stats)>>,
     rules: std::cell::RefCell<RuleCache>,
     pub(crate) charts: std::cell::RefCell<ChartCache>,
     pub(crate) looks: Looks,
+    pub(crate) stale: Stale,
 }
 
 impl Default for Book {
@@ -584,7 +587,17 @@ impl Book {
     }
 
     /// Like [`Book::from_workbook`], with the clock TODAY and NOW read.
-    pub fn with_clock(mut wb: Workbook, clock: fn() -> DateTime) -> Self {
+    pub fn with_clock(wb: Workbook, clock: fn() -> DateTime) -> Self {
+        let mut book = Self::as_it_is(wb);
+        book.clock = clock;
+        book.rebuild_graph();
+        book.recalc(None);
+        book
+    }
+
+    /// The workbook with the values it has, nothing calculated: for a copy
+    /// that is only read, such as one that is printed.
+    pub fn as_it_is(mut wb: Workbook) -> Self {
         if wb.sheets.is_empty() {
             wb.sheets.push(Sheet {
                 name: "Sheet1".to_owned(),
@@ -604,7 +617,7 @@ impl Book {
             },
             history: History::new(),
             graph: DependencyGraph::new(),
-            clock,
+            clock: system_now,
             evaluated: Vec::new(),
             cycles: Vec::new(),
             structure: 0,
@@ -615,12 +628,11 @@ impl Book {
             rules: Default::default(),
             charts: Default::default(),
             looks: Default::default(),
+            stale: Default::default(),
         };
         book.doc.names = parse_names(&book.doc.wb);
         book.measure();
         book.index_merges();
-        book.rebuild_graph();
-        book.recalc(None);
         book
     }
 
@@ -835,6 +847,15 @@ impl Book {
         r
     }
 
+    pub(crate) fn steps(&self) -> usize {
+        self.history.steps()
+    }
+
+    /// Makes one undo step of all but the first `keep` ones.
+    pub(crate) fn join_steps(&mut self, keep: usize, label: &str) {
+        self.history.join_steps(keep, label);
+    }
+
     pub fn undo(&mut self) -> bool {
         let done = self.history.undo(&mut self.doc).unwrap_or(false);
         self.sync();
@@ -845,6 +866,58 @@ impl Book {
         let done = self.history.redo(&mut self.doc).unwrap_or(false);
         self.sync();
         done
+    }
+
+    /// Enters what was typed into `at` into the other cells of `ranges` too;
+    /// a formula reads the cells beside each.
+    pub fn repeat(
+        &mut self,
+        sheet: usize,
+        at: CellRef,
+        typed: &str,
+        ranges: &[Rect],
+    ) -> Result<(), BookError> {
+        const MOST: u64 = 2_000_000;
+        let size = |r: &Rect| u64::from(r.rows()) * u64::from(r.cols());
+        if ranges.iter().map(size).sum::<u64>() > MOST {
+            return Err(BookError::Refused("That is too many cells to fill at once"));
+        }
+        // As entered: a missing bracket is there by now.
+        let formula = self.cell(sheet, at).and_then(|c| c.formula.clone());
+        let date1904 = self.doc.wb.date1904;
+        let mut entries = Vec::new();
+        for r in ranges {
+            let merges: Vec<Rect> = self.merges_in(sheet, *r).collect();
+            let covered = |p| {
+                let mut merges = merges.iter();
+                merges.any(|m| m.contains(p) && m.top_left() != p)
+            };
+            for row in (r.top..=r.bottom).filter(|row| !self.left_out_row(sheet, *r, *row)) {
+                for col in r.left..=r.right {
+                    let p = CellRef { row, col };
+                    if p == at || covered(p) {
+                        continue;
+                    }
+                    let entry = match &formula {
+                        Some(f) => Entry::Formula(shift_formula(
+                            f,
+                            i64::from(p.row) - i64::from(at.row),
+                            i64::from(p.col) - i64::from(at.col),
+                        )),
+                        None => self.bound(sheet, p, parse_entry(typed, date1904)?)?,
+                    };
+                    entries.push((p, entry));
+                }
+            }
+        }
+        self.transact("Typing", |tx| {
+            let mut cells = Vec::with_capacity(entries.len());
+            for (p, entry) in entries {
+                cells.push((p, entered(tx, sheet, p, entry)?));
+            }
+            put_cells(tx, sheet, cells)?;
+            Ok(())
+        })
     }
 
     /// Enters typed text in a cell, as pressing Enter in Excel does.
@@ -932,12 +1005,19 @@ impl Book {
     /// Clears values and formulas in a rectangle, keeping formatting, as
     /// the Delete key does.
     pub fn clear(&mut self, sheet: usize, r: Rect) -> Result<(), BookError> {
-        let cells = self
-            .cells_in(sheet, r)
-            .filter(|(_, c)| has_content(c))
-            .filter(|(p, _)| !self.left_out_row(sheet, r, p.row))
-            .map(|(p, c)| (*p, empty_cell(self.workbook(), sheet, *p, c.style)))
-            .collect();
+        self.clear_all(sheet, &[r])
+    }
+
+    /// Clears ranges that share no cells.
+    pub fn clear_all(&mut self, sheet: usize, ranges: &[Rect]) -> Result<(), BookError> {
+        let mut cells = Vec::new();
+        for r in ranges {
+            for (p, c) in self.cells_in(sheet, *r) {
+                if has_content(c) && !self.left_out_row(sheet, *r, p.row) {
+                    cells.push((*p, empty_cell(self.workbook(), sheet, *p, c.style)));
+                }
+            }
+        }
         self.put("Clear", sheet, cells, Vec::new())
     }
 
@@ -1114,8 +1194,8 @@ impl Book {
     }
 
     pub fn remove_sheet(&mut self, sheet: usize) -> Result<(), SheetError> {
-        if self.sheet_count() <= 1 {
-            return Err(SheetError::NoSheet(sheet));
+        if !self.workbook().others_shown(sheet) {
+            return Err(SheetError::LastSheet);
         }
         let op = SheetOp::remove_sheet(sheet).rewriting(rewrite_formula);
         self.apply("Delete sheet", &[op])
@@ -1144,7 +1224,21 @@ impl Book {
         label: &str,
         change: impl Fn(&mut Style),
     ) -> Result<(), BookError> {
-        self.format_parts(sheet, label, &[(r, &change)])
+        self.format_ranges(sheet, &[r], label, change)
+    }
+
+    pub fn format_ranges(
+        &mut self,
+        sheet: usize,
+        ranges: &[Rect],
+        label: &str,
+        change: impl Fn(&mut Style),
+    ) -> Result<(), BookError> {
+        let parts: Vec<Restyle<'_>> = ranges
+            .iter()
+            .map(|r| (*r, &change as &dyn Fn(&mut Style)))
+            .collect();
+        self.format_parts(sheet, label, &parts)
     }
 
     fn format_parts(
@@ -1170,6 +1264,16 @@ impl Book {
         edges: BorderEdges,
         line: Option<Border>,
     ) -> Result<(), BookError> {
+        self.set_borders_on(sheet, &[r], edges, line)
+    }
+
+    pub fn set_borders_on(
+        &mut self,
+        sheet: usize,
+        ranges: &[Rect],
+        edges: BorderEdges,
+        line: Option<Border>,
+    ) -> Result<(), BookError> {
         let all = move |s: &mut Style| {
             s.borders = Borders {
                 left: line,
@@ -1184,66 +1288,68 @@ impl Book {
         let bottom = move |s: &mut Style| s.borders.bottom = line;
         let on = |e| edges == e || edges == BorderEdges::Outside;
         let mut parts: Vec<Restyle<'_>> = Vec::new();
-        if edges == BorderEdges::All {
-            parts.push((r, &all));
-        }
-        if on(BorderEdges::Top) {
-            parts.push((Rect { bottom: r.top, ..r }, &top));
-        }
-        if on(BorderEdges::Bottom) {
-            parts.push((Rect { top: r.bottom, ..r }, &bottom));
-        }
-        if on(BorderEdges::Left) {
-            parts.push((Rect { right: r.left, ..r }, &left));
-        }
-        if on(BorderEdges::Right) {
-            parts.push((Rect { left: r.right, ..r }, &right));
-        }
-        if line.is_none() {
-            let on = |e| on(e) || edges == BorderEdges::All;
-            if on(BorderEdges::Top) && r.top > 0 {
-                let row = r.top - 1;
-                parts.push((
-                    Rect {
-                        top: row,
-                        bottom: row,
-                        ..r
-                    },
-                    &bottom,
-                ));
+        for &r in ranges {
+            if edges == BorderEdges::All {
+                parts.push((r, &all));
             }
-            if on(BorderEdges::Bottom) && r.bottom + 1 < MAX_ROWS {
-                let row = r.bottom + 1;
-                parts.push((
-                    Rect {
-                        top: row,
-                        bottom: row,
-                        ..r
-                    },
-                    &top,
-                ));
+            if on(BorderEdges::Top) {
+                parts.push((Rect { bottom: r.top, ..r }, &top));
             }
-            if on(BorderEdges::Left) && r.left > 0 {
-                let col = r.left - 1;
-                parts.push((
-                    Rect {
-                        left: col,
-                        right: col,
-                        ..r
-                    },
-                    &right,
-                ));
+            if on(BorderEdges::Bottom) {
+                parts.push((Rect { top: r.bottom, ..r }, &bottom));
             }
-            if on(BorderEdges::Right) && r.right + 1 < MAX_COLS {
-                let col = r.right + 1;
-                parts.push((
-                    Rect {
-                        left: col,
-                        right: col,
-                        ..r
-                    },
-                    &left,
-                ));
+            if on(BorderEdges::Left) {
+                parts.push((Rect { right: r.left, ..r }, &left));
+            }
+            if on(BorderEdges::Right) {
+                parts.push((Rect { left: r.right, ..r }, &right));
+            }
+            if line.is_none() {
+                let on = |e| on(e) || edges == BorderEdges::All;
+                if on(BorderEdges::Top) && r.top > 0 {
+                    let row = r.top - 1;
+                    parts.push((
+                        Rect {
+                            top: row,
+                            bottom: row,
+                            ..r
+                        },
+                        &bottom,
+                    ));
+                }
+                if on(BorderEdges::Bottom) && r.bottom + 1 < MAX_ROWS {
+                    let row = r.bottom + 1;
+                    parts.push((
+                        Rect {
+                            top: row,
+                            bottom: row,
+                            ..r
+                        },
+                        &top,
+                    ));
+                }
+                if on(BorderEdges::Left) && r.left > 0 {
+                    let col = r.left - 1;
+                    parts.push((
+                        Rect {
+                            left: col,
+                            right: col,
+                            ..r
+                        },
+                        &right,
+                    ));
+                }
+                if on(BorderEdges::Right) && r.right + 1 < MAX_COLS {
+                    let col = r.right + 1;
+                    parts.push((
+                        Rect {
+                            left: col,
+                            right: col,
+                            ..r
+                        },
+                        &left,
+                    ));
+                }
             }
         }
         self.format_parts(sheet, "Borders", &parts)
@@ -1252,26 +1358,33 @@ impl Book {
     /// Count, sum and average of a rectangle, for the status bar.
     /// Asked for again without a change in between, it is not counted again.
     pub fn stats(&self, sheet: usize, r: Rect) -> Stats {
-        if let Some((version, of, rect, stats)) = &*self.stats.borrow()
-            && (*version, *of, *rect) == (self.version, sheet, r)
+        self.stats_of(sheet, &[r])
+    }
+
+    /// The same for ranges that share no cells.
+    pub fn stats_of(&self, sheet: usize, ranges: &[Rect]) -> Stats {
+        if let Some((version, of, counted, stats)) = &*self.stats.borrow()
+            && (*version, *of, &counted[..]) == (self.version, sheet, ranges)
         {
             return stats.clone();
         }
-        let stats = self.count_stats(sheet, r);
-        *self.stats.borrow_mut() = Some((self.version, sheet, r, stats.clone()));
+        let stats = self.count_stats(sheet, ranges);
+        let counted = ranges.to_vec();
+        *self.stats.borrow_mut() = Some((self.version, sheet, counted, stats.clone()));
         stats
     }
 
-    fn count_stats(&self, sheet: usize, r: Rect) -> Stats {
+    fn count_stats(&self, sheet: usize, ranges: &[Rect]) -> Stats {
         let mut s = Stats::default();
-        for (_, c) in self.cells_in(sheet, r) {
-            if !has_content(c) {
-                continue;
+        for r in ranges {
+            for (_, c) in self.cells_in(sheet, *r) {
+                if has_content(c) {
+                    s.add(&c.value);
+                }
             }
-            s.add(&c.value);
-        }
-        for at in self.filled_in(sheet, r) {
-            s.add(&self.value_at(sheet, at));
+            for at in self.filled_in(sheet, *r) {
+                s.add(&self.value_at(sheet, at));
+            }
         }
         s.average = (s.numbers > 0).then(|| s.sum / s.numbers as f64);
         s
@@ -1456,6 +1569,8 @@ impl Book {
             match log.as_slice() {
                 [Touch::Band { sheet, axis, at }] => {
                     let dirty = self.band_dirty(&old, *sheet, *axis, *at);
+                    // Cells that wait for a calculation are elsewhere now.
+                    self.stale.all |= !self.stale.cells.is_empty();
                     self.recalc(Some(&dirty));
                 }
                 _ => self.recalc(None),
@@ -1507,6 +1622,8 @@ impl Book {
         // calculating everything.
         if all || changed.len() > 1000 && changed.len() > self.graph.formula_cells().count() {
             self.recalc(None);
+        } else if !changed.is_empty() && self.doc.wb.manual_calc {
+            self.recalc_by_hand(&changed);
         } else if !changed.is_empty() {
             self.recalc(Some(&changed));
         }
@@ -1620,6 +1737,79 @@ impl Book {
     }
 
     fn recalc(&mut self, changed: Option<&[CellAddr]>) {
+        if changed.is_none() {
+            self.stale = Stale::default();
+        }
+        self.run_graph(|graph, store, options| match changed {
+            Some(c) => graph.recalculate(store, c, options),
+            None => graph.recalculate_all(store, options),
+        });
+    }
+
+    /// Calculates what was typed, and leaves what reads it for later.
+    fn recalc_by_hand(&mut self, changed: &[CellAddr]) {
+        let gone =
+            self.run_graph(|graph, store, options| graph.recalculate_only(store, changed, options));
+        self.stale.cells.extend(changed);
+        // Arrays that fill other cells than before, for those that read them.
+        let cells: u64 = gone.iter().map(Area::count).sum();
+        self.stale.all |= cells + self.stale.cells.len() as u64 > 10_000;
+        if !self.stale.all {
+            let cells = |a: &Area| {
+                let a = *a;
+                (0..a.rows()).flat_map(move |r| (0..a.cols()).map(move |c| a.at(r, c)))
+            };
+            self.stale.cells.extend(gone.iter().flat_map(cells));
+        }
+    }
+
+    /// Whether results wait for [`Book::calculate`]. Automatic again, they
+    /// are brought up to date. Kept with the file, but no step to undo.
+    pub fn set_by_hand(&mut self, by_hand: bool) {
+        self.doc.wb.manual_calc = by_hand;
+        if !by_hand && self.is_stale() {
+            self.calculate();
+        }
+    }
+
+    /// Calculates what changed since the last time, and what changes by
+    /// itself, such as NOW.
+    pub fn calculate(&mut self) {
+        let Stale { mut cells, all } = std::mem::take(&mut self.stale);
+        cells.sort();
+        cells.dedup();
+        self.recalc((!all).then_some(&cells));
+        self.all_seen_anew();
+    }
+
+    /// Calculates every formula.
+    pub fn calculate_all(&mut self) {
+        self.recalc(None);
+        self.all_seen_anew();
+    }
+
+    /// Calculates the formulas of one sheet, and leaves the others for later.
+    pub fn calculate_sheet(&mut self, sheet: usize) {
+        let cells = self.graph.formula_cells();
+        let mut cells: Vec<_> = cells.filter(|c| c.sheet as usize == sheet).collect();
+        cells.sort();
+        self.run_graph(|graph, store, options| graph.recalculate_only(store, &cells, options));
+        self.all_seen_anew();
+    }
+
+    /// Any value may have changed.
+    fn all_seen_anew(&mut self) {
+        self.version += 1;
+        self.rules.get_mut().reset();
+        self.charts.get_mut().reset();
+    }
+
+    /// Runs a calculation and keeps what it did. Returns the areas whose
+    /// arrays are new or gone.
+    fn run_graph(
+        &mut self,
+        f: impl FnOnce(&mut DependencyGraph, &mut dyn CellStore, &RecalcOptions) -> RecalcReport,
+    ) -> Vec<Area> {
         let options = RecalcOptions {
             now: (self.clock)(),
             date1904: self.doc.wb.date1904,
@@ -1632,10 +1822,7 @@ impl Book {
             merge_reach: &self.merge_reach,
             arrays: Vec::new(),
         };
-        let report = match changed {
-            Some(c) => self.graph.recalculate(&mut store, c, &options),
-            None => self.graph.recalculate_all(&mut store, &options),
-        };
+        let report = f(&mut self.graph, &mut store, &options);
         for a in std::mem::take(&mut store.arrays) {
             let values = self.graph.spill_area(a).map_or_else(one_cell, |area| {
                 let cells = (0..area.rows()).flat_map(|r| (0..area.cols()).map(move |c| (r, c)));
@@ -1662,6 +1849,7 @@ impl Book {
         }
         self.evaluated = report.evaluated;
         self.cycles = report.cycles;
+        report.spilled
     }
 }
 

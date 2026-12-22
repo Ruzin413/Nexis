@@ -32,8 +32,11 @@ impl<S: Shaper> Core<S> {
         }
     }
 
-    /// The lines of a paragraph item just placed that have numbers.
-    pub(crate) fn count_lines(&mut self, i: usize) {
+    /// Counts the lines of item `i`, which is placed, that have numbers.
+    pub(crate) fn count_missing(&mut self, i: usize) {
+        if self.items[i].lines.is_some() || self.story != Container::Body {
+            return;
+        }
         let part = &self.parts[self.part_index(i)];
         if part.numbers.is_none() {
             return;

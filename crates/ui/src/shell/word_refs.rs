@@ -62,7 +62,7 @@ impl Shell {
                         .big()
                         .keys("F9")
                         .letters("U")
-                        .help("Bring contents, captions and references up to date.")
+                        .help("Bring contents, captions, references, dates and the index up to date.")
                         .does(C::Refs(R::UpdateFields)),
                 ),
             Group::new("notes-group", "Footnotes", "superscript")
@@ -98,6 +98,21 @@ impl Shell {
                         .does(C::Refs(R::Figures)),
                 )
                 .item(cross_reference_button()),
+            Group::new("index-group", "Index", "index-mark")
+                .item(
+                    Button::new("mark-entry", "index-mark", "Mark Entry")
+                        .big()
+                        .keys("Alt+Shift+X")
+                        .letters("N")
+                        .help("List the selected word in the index at the end, with its pages.")
+                        .does(C::Refs(R::MarkEntry)),
+                )
+                .item(
+                    Button::new("index", "list", "Insert Index")
+                        .letters("X")
+                        .help("Put the index at the caret: everything that is marked, from A to Z.")
+                        .does(C::Refs(R::Index)),
+                ),
         ]
     }
 }

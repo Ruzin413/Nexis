@@ -348,7 +348,7 @@ pub(super) fn columns(e: &Editor) -> Ask {
         Row::wide(Input::check("line", "A line between them", now.separator))
             .when(|f| count(f) > 1),
     );
-    let selected = !e.selection().is_empty();
+    let selected = e.selection().anchor != e.selection().head;
     let section = match selected {
         true => "Selected text",
         false => "This section",
@@ -539,9 +539,9 @@ pub(super) fn hyphenation(e: &Editor) -> Ask {
 
 const ALIGNS: [(&str, Align); 4] = [
     ("Left", Align::Left),
-    ("Middle", Align::Center),
+    ("Centre", Align::Center),
     ("Right", Align::Right),
-    ("Both", Align::Justify),
+    ("Justified", Align::Justify),
 ];
 const SPACINGS: [&str; 6] = [
     "Single",
@@ -604,7 +604,7 @@ fn paragraph_props(form: &Form, old: &ed_editor::rich::ParaLook) -> Vec<ParaProp
     let left = twips(form, "left").map(|l| l - first.unwrap_or(0).min(0));
     // What the screen rounds is no change.
     let same = |a: Option<i32>, b: Option<i32>| a.zip(b).is_some_and(|(a, b)| a.abs_diff(b) < 2);
-    let mut length = |new: Option<i32>, old, prop: fn(Option<i32>) -> ParaProp| {
+    let mut length = |new: Option<i32>, old: Option<i32>, prop: fn(Option<i32>) -> ParaProp| {
         if new.is_some() && !same(new, old) {
             out.push(prop(new));
         }
@@ -618,7 +618,7 @@ fn paragraph_props(form: &Form, old: &ed_editor::rich::ParaLook) -> Vec<ParaProp
     if lines.is_some() && lines != old.spacing {
         out.push(ParaProp::LineSpacing(lines));
     }
-    let mut check = |id, old, prop: fn(Option<bool>) -> ParaProp| {
+    let mut check = |id: &str, old: Option<bool>, prop: fn(Option<bool>) -> ParaProp| {
         let new = form.check(id);
         if new.is_some() && new != old {
             out.push(prop(new));

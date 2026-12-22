@@ -3,10 +3,8 @@
 
 use crate::Language;
 use crate::dawg::{Dawg, Node};
-use crate::letters::{ACCENTED, decode, encode};
 use crate::fuzzy::{self, Costs, LONGEST};
-
-static DATA: &[u8] = include_bytes!("../data/en.dawg");
+use crate::letters::{ACCENTED, Case, capital, case_of, decode, encode};
 
 /// Values of the word list: spelled so everywhere, only in the US, only in the
 /// UK; each with 42 steps of how often the word is used. Step 0 is a word that
@@ -14,35 +12,6 @@ static DATA: &[u8] = include_bytes!("../data/en.dawg");
 pub const STEPS: u8 = 42;
 const US_ONLY: u8 = 1;
 const UK_ONLY: u8 = 2;
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Case {
-    Lower,
-    /// Only the first letter is a capital.
-    First,
-    Upper,
-    Mixed,
-}
-
-pub fn case_of(word: &str) -> Case {
-    let mut upper = 0;
-    let mut lower = 0;
-    let mut first = false;
-    for (i, c) in word.chars().filter(|c| c.is_alphabetic()).enumerate() {
-        if c.is_uppercase() {
-            upper += 1;
-            first |= i == 0;
-        } else {
-            lower += 1;
-        }
-    }
-    match (upper, lower) {
-        (0, _) => Case::Lower,
-        (1, 1..) if first => Case::First,
-        (_, 0) => Case::Upper,
-        _ => Case::Mixed,
-    }
-}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Verdict {
@@ -67,7 +36,10 @@ pub struct English {
 
 impl English {
     pub fn new(language: Language) -> Self {
-        Self { dawg: Dawg::new(DATA), language }
+        Self {
+            dawg: Dawg::new(crate::data::files().english),
+            language,
+        }
     }
 
     fn step(&self, value: u8) -> Option<u8> {
@@ -94,7 +66,10 @@ impl English {
         if verdict == Verdict::Right {
             return verdict;
         }
-        if let Some(owner) = letters.strip_suffix(b"'s").or_else(|| letters.strip_suffix(b"'S")) {
+        if let Some(owner) = letters
+            .strip_suffix(b"'s")
+            .or_else(|| letters.strip_suffix(b"'S"))
+        {
             let owner_case = case_of(&decode(owner));
             return self.whole(owner, owner_case);
         }
@@ -103,7 +78,11 @@ impl English {
             for prefix in PREFIXES {
                 if let Some(rest) = lower.strip_prefix(prefix.as_bytes())
                     && rest.len() >= 4
-                    && self.dawg.get(rest).and_then(|v| self.step(v)).is_some_and(|f| f >= 16)
+                    && self
+                        .dawg
+                        .get(rest)
+                        .and_then(|v| self.step(v))
+                        .is_some_and(|f| f >= 16)
                 {
                     return Verdict::Right;
                 }
@@ -172,8 +151,11 @@ impl English {
     /// name is a slip. Capitals do not count.
     pub fn nearest(&self, word: &str, least_used: u8) -> Option<u8> {
         let letters = encode(word)?;
-        let found = fuzzy::search(&self.dawg, &letters, &Slips { caps: letters[0].is_ascii_uppercase() }, 10);
-        let used = found.iter().filter(|m| self.step(m.value).is_some_and(|f| f >= least_used));
+        let caps = letters.first()?.is_ascii_uppercase();
+        let found = fuzzy::search(&self.dawg, &letters, &Slips { caps }, 10);
+        let used = found
+            .iter()
+            .filter(|m| self.step(m.value).is_some_and(|f| f >= least_used));
         used.map(|m| m.cost).min()
     }
 
@@ -224,10 +206,16 @@ impl English {
             let (left, right) = typed.split_at(at);
             let used = |part: &[u8]| {
                 let short = part.len() == 1 && part != b"a" && part != b"i";
-                self.dawg.get(part).and_then(|v| self.step(v)).filter(|&f| !short && f >= 24)
+                self.dawg
+                    .get(part)
+                    .and_then(|v| self.step(v))
+                    .filter(|&f| !short && f >= 24)
             };
             if let (Some(a), Some(b)) = (used(left), used(right)) {
-                add(format!("{} {}", decode(left), decode(right)), score(11, a.min(b)));
+                add(
+                    format!("{} {}", decode(left), decode(right)),
+                    score(11, a.min(b)),
+                );
             }
         }
         best.sort_by(|a, b| a.1.cmp(&b.1).then_with(|| a.0.cmp(&b.0)));
@@ -243,29 +231,66 @@ impl English {
     }
 }
 
-pub fn capital(word: &str) -> String {
-    let mut chars = word.chars();
-    match chars.next() {
-        Some(first) => first.to_uppercase().chain(chars).collect(),
-        None => String::new(),
-    }
-}
-
 /// How a word is misspelled by sound: what was typed, what is right, the cost.
 const SOUNDS: [(&str, &str, u8); 58] = [
-    ("f", "ph", 6), ("ph", "f", 7), ("f", "gh", 9), ("k", "ch", 8), ("k", "que", 8),
-    ("shun", "tion", 7), ("shun", "sion", 8), ("tion", "sion", 6), ("sion", "tion", 6),
-    ("cion", "tion", 6), ("tion", "ssion", 8), ("cian", "tion", 8), ("tian", "tion", 6),
-    ("sh", "ti", 8), ("sh", "ci", 8), ("ant", "ent", 5), ("ent", "ant", 5),
-    ("ance", "ence", 5), ("ence", "ance", 5), ("able", "ible", 5), ("ible", "able", 5),
-    ("er", "re", 6), ("el", "le", 6), ("al", "le", 7), ("ley", "ly", 7), ("ly", "lly", 5),
-    ("y", "ey", 7), ("y", "ie", 8), ("ys", "ies", 6), ("ie", "y", 8), ("ei", "ie", 5),
-    ("ie", "ei", 5), ("oo", "ou", 7), ("u", "ou", 7), ("ow", "ou", 7), ("ou", "ow", 7),
-    ("ee", "ea", 6), ("ea", "ee", 6), ("ay", "ai", 7), ("ai", "ei", 7), ("i", "igh", 8),
-    ("ite", "ight", 7), ("aut", "aught", 8), ("ot", "ought", 9), ("n", "kn", 7),
-    ("r", "wr", 8), ("w", "wh", 5), ("s", "ps", 9), ("s", "sc", 6), ("k", "ck", 6),
-    ("c", "ck", 6), ("x", "cks", 9), ("kw", "qu", 7), ("j", "dge", 9), ("ge", "dge", 6),
-    ("ch", "tch", 6), ("us", "ous", 6), ("yze", "ize", 7),
+    ("f", "ph", 6),
+    ("ph", "f", 7),
+    ("f", "gh", 9),
+    ("k", "ch", 8),
+    ("k", "que", 8),
+    ("shun", "tion", 7),
+    ("shun", "sion", 8),
+    ("tion", "sion", 6),
+    ("sion", "tion", 6),
+    ("cion", "tion", 6),
+    ("tion", "ssion", 8),
+    ("cian", "tion", 8),
+    ("tian", "tion", 6),
+    ("sh", "ti", 8),
+    ("sh", "ci", 8),
+    ("ant", "ent", 5),
+    ("ent", "ant", 5),
+    ("ance", "ence", 5),
+    ("ence", "ance", 5),
+    ("able", "ible", 5),
+    ("ible", "able", 5),
+    ("er", "re", 6),
+    ("el", "le", 6),
+    ("al", "le", 7),
+    ("ley", "ly", 7),
+    ("ly", "lly", 5),
+    ("y", "ey", 7),
+    ("y", "ie", 8),
+    ("ys", "ies", 6),
+    ("ie", "y", 8),
+    ("ei", "ie", 5),
+    ("ie", "ei", 5),
+    ("oo", "ou", 7),
+    ("u", "ou", 7),
+    ("ow", "ou", 7),
+    ("ou", "ow", 7),
+    ("ee", "ea", 6),
+    ("ea", "ee", 6),
+    ("ay", "ai", 7),
+    ("ai", "ei", 7),
+    ("i", "igh", 8),
+    ("ite", "ight", 7),
+    ("aut", "aught", 8),
+    ("ot", "ought", 9),
+    ("n", "kn", 7),
+    ("r", "wr", 8),
+    ("w", "wh", 5),
+    ("s", "ps", 9),
+    ("s", "sc", 6),
+    ("k", "ck", 6),
+    ("c", "ck", 6),
+    ("x", "cks", 9),
+    ("kw", "qu", 7),
+    ("j", "dge", 9),
+    ("ge", "dge", 6),
+    ("ch", "tch", 6),
+    ("us", "ous", 6),
+    ("yze", "ize", 7),
 ];
 
 fn sounds(typed: &[u8]) -> Vec<(Vec<u8>, u8)> {
@@ -324,7 +349,9 @@ fn alike(a: u8, b: u8) -> bool {
         b"ck", b"cs", b"sz", b"gj", b"fv", b"mn", b"dt", b"bp", b"qk", b"xs", b"iy", b"uw", b"vw",
         b"gk",
     ];
-    PAIRS.iter().any(|p| p[0] == a && p[1] == b || p[1] == a && p[0] == b)
+    PAIRS
+        .iter()
+        .any(|p| p[0] == a && p[1] == b || p[1] == a && p[0] == b)
 }
 
 impl Costs for Slips {
@@ -332,7 +359,11 @@ impl Costs for Slips {
         let (a, b) = (plain(typed), plain(right));
         if a == b {
             // Another case or an accent.
-            return if right.is_ascii_uppercase() && self.caps { 0 } else { 2 };
+            return if right.is_ascii_uppercase() && self.caps {
+                0
+            } else {
+                2
+            };
         }
         let cost = if is_vowel(a) && is_vowel(b) {
             7
@@ -343,7 +374,11 @@ impl Costs for Slips {
         } else {
             12
         };
-        cost + if right.is_ascii_uppercase() && !self.caps { 2 } else { 0 }
+        cost + if right.is_ascii_uppercase() && !self.caps {
+            2
+        } else {
+            0
+        }
     }
 
     fn missing(&self, before: u8, right: u8) -> u8 {

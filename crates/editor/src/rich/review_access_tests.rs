@@ -2,7 +2,7 @@
 
 use ed_model::doc::{
     Align, Block, CharFormat, CharProp, Color, Container, Doc, Highlight, Image, Inline, Link,
-    ParaFormat, Paragraph, Placement, Pos, RichText, Shape, ShapeFill, VMerge,
+    Media, ParaFormat, Paragraph, Placement, Pos, RichText, Shape, ShapeFill, VMerge,
 };
 use ed_model::history::Document;
 use ed_text::FakeShaper;
@@ -66,6 +66,11 @@ fn an_ordinary_document_has_nothing_to_mend() {
 #[test]
 fn pictures_get_a_description_and_go_into_the_text() {
     let mut doc = Doc::new();
+    let picture = Media {
+        content_type: "image/png".into(),
+        bytes: vec![0; 4].into(),
+    };
+    doc.media.insert("image1.png".into(), picture);
     let mut text = RichText::plain("Our team ", CharFormat::default());
     let image = Image {
         media: "image1.png".into(),
@@ -90,6 +95,14 @@ fn pictures_get_a_description_and_go_into_the_text() {
     e.undo();
     e.undo();
     assert_eq!(kinds(&e).len(), 2);
+    // One that only decorates needs neither.
+    let found = e.access_findings();
+    assert_eq!(e.make_decorative(Some(&found[1])), 0);
+    assert_eq!(e.make_decorative(Some(&found[0])), 1);
+    assert_eq!(kinds(&e), []);
+    e.undo();
+    assert_eq!(e.make_decorative(None), 1);
+    assert_eq!(kinds(&e), []);
 }
 
 #[test]

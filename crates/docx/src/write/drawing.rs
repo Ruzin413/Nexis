@@ -28,10 +28,11 @@ impl<'a> Writer<'a> {
             let picture = format!(
                 "<pic:pic xmlns:pic=\"{PIC_NS}\"><pic:nvPicPr>\
 <pic:cNvPr id=\"0\" name=\"Picture {n}\" descr=\"{descr}\"/><pic:cNvPicPr/></pic:nvPicPr>\
-<pic:blipFill><a:blip{decl} {r}:embed=\"{id}\"/>{}<a:stretch><a:fillRect/></a:stretch></pic:blipFill>\
-<pic:spPr>{}<a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom></pic:spPr></pic:pic>",
+<pic:blipFill><a:blip{decl} {r}:embed=\"{id}\">{}</a:blip>{}<a:stretch><a:fillRect/></a:stretch></pic:blipFill>\
+<pic:spPr>{}</pic:spPr></pic:pic>",
+                tone(&i.tone),
                 src_rect(&i.crop),
-                new_xfrm(&frame),
+                Look::from(i).parts(&frame).concat(),
             );
             new_drawing(&tag, &frame, n, "Picture", PIC_NS, &picture)?
         };
@@ -81,6 +82,14 @@ impl<'a> Writer<'a> {
         patch.frame(holder, content, &was, &now)?;
         if view.crop(content) != i.crop {
             patch.crop(content, &i.crop);
+        }
+        if let Some(blip) = blip {
+            let mut old = Image::default();
+            view.dress(content, &mut old);
+            if old.tone != i.tone {
+                patch.tone(blip, &i.tone);
+            }
+            patch.look(content, &now, (&old).into(), i.into(), old.form != i.form)?;
         }
         let out = patch.done();
         Ok(Some(if was.placement == now.placement {

@@ -157,6 +157,26 @@ impl<D: Document> History<D> {
         self.redo.last().map(|s| s.label.as_str())
     }
 
+    /// How many steps [`History::undo`] can undo.
+    pub fn steps(&self) -> usize {
+        self.undo.len()
+    }
+
+    /// Makes one step of all but the first `keep` steps.
+    pub fn join_steps(&mut self, keep: usize, label: impl Into<String>) {
+        if self.undo.len() <= keep {
+            return;
+        }
+        let joined = self.undo.split_off(keep);
+        let id = joined.last().map_or(0, |s| s.id);
+        self.undo.push(Step {
+            id,
+            label: label.into(),
+            ops: joined.into_iter().rev().flat_map(|s| s.ops).collect(),
+        });
+        self.merging = None;
+    }
+
     /// Records the current state as the saved one.
     pub fn mark_saved(&mut self) {
         self.saved = Some(self.top_id());
@@ -320,6 +340,27 @@ mod tests {
         assert!(h.redo(&mut doc).unwrap());
         assert_eq!(doc, Slots(vec![2, 3, 0, 0]));
         assert!(!h.redo(&mut doc).unwrap());
+    }
+
+    #[test]
+    fn steps_join_into_one() {
+        let (mut doc, mut h) = setup();
+        let start = doc.clone();
+        h.apply(&mut doc, "a", &Set(0, 7)).unwrap();
+        let after_a = doc.clone();
+        h.apply(&mut doc, "b", &Set(0, 8)).unwrap();
+        h.apply(&mut doc, "c", &Set(0, 9)).unwrap();
+        let end = doc.clone();
+        h.join_steps(5, "nothing");
+        assert_eq!(h.steps(), 3);
+        h.join_steps(1, "b and c");
+        assert_eq!((h.steps(), h.undo_label()), (2, Some("b and c")));
+        assert!(h.undo(&mut doc).unwrap());
+        assert_eq!(doc, after_a);
+        assert!(h.redo(&mut doc).unwrap());
+        assert_eq!(doc, end);
+        assert!(h.undo(&mut doc).unwrap() && h.undo(&mut doc).unwrap());
+        assert_eq!(doc, start);
     }
 
     #[test]

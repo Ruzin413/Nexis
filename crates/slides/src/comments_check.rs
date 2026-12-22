@@ -456,7 +456,7 @@ impl<S: Shaper> SlideEditor<S> {
                 }
             }
         }
-        self.edit("Text colour", None, ops, |_, v| v.clone())
+        self.edit("Text Color", None, ops, |_, v| v.clone())
     }
 
     /// The alternative text of the one selected shape.

@@ -3,6 +3,7 @@
 use std::collections::HashMap;
 
 use ed_model::doc::{BlockId, Container, Doc, Pos};
+use ed_model::doc_ops::DocOp;
 use ed_text::Shaper;
 
 use super::DocEditor;
@@ -51,6 +52,22 @@ impl<S: Shaper> DocEditor<S> {
         title: Option<&str>,
         code: &str,
     ) -> bool {
+        self.insert_list(label, |doc, after, page| {
+            doc.insert_toc(after, title, code, page).ok().map(|m| m.1)
+        })
+    }
+
+    /// Puts a list with pages, which `make` creates after a block of the
+    /// body, at the caret.
+    pub(crate) fn insert_list(
+        &mut self,
+        label: &str,
+        make: impl FnOnce(
+            &mut Doc,
+            Option<BlockId>,
+            &dyn Fn(Pos) -> Option<String>,
+        ) -> Option<Vec<DocOp>>,
+    ) -> bool {
         self.close_header();
         let at = self.core.ordered().0;
         let doc = &self.core.doc;
@@ -67,8 +84,7 @@ impl<S: Shaper> DocEditor<S> {
         self.lay_out_all();
         let labels = self.core.page_labels();
         let page = |p: Pos| labels.get(&p.block).cloned();
-        let made = self.core.doc.insert_toc(after, title, code, &page);
-        let Ok((_, ops)) = made else {
+        let Some(ops) = make(&mut self.core.doc, after, &page) else {
             return false;
         };
         let after = self.core.sel;
@@ -109,6 +125,10 @@ impl<S: Shaper> DocEditor<S> {
     }
 
     fn refresh_fields(&mut self, label: &str) {
+        let dates = self.core.doc.update_dates(&self.moment());
+        if !self.refresh_step(label, dates) {
+            return;
+        }
         // A table that gets longer moves the headings once more.
         for _ in 0..2 {
             self.lay_out_all();
@@ -116,16 +136,30 @@ impl<S: Shaper> DocEditor<S> {
             let page = |p: Pos| labels.get(&p.block).cloned();
             let ops = self.core.doc.update_fields(&page);
             if ops.is_empty() {
-                return;
+                break;
             }
-            let plan = Plan {
-                then: ops,
-                ..Plan::new(Vec::new(), self.core.sel)
-            };
-            if self.run(label, Some(CONTENTS), plan).is_err() {
+            if !self.refresh_step(label, ops) {
                 return;
             }
         }
+        // The index last, as it stands behind what it lists.
+        self.lay_out_all();
+        let labels = self.core.page_labels();
+        let page = |p: Pos| labels.get(&p.block).cloned();
+        let index = self.core.doc.update_index(&page);
+        self.refresh_step(label, index);
+    }
+
+    /// One of several steps that are undone together.
+    fn refresh_step(&mut self, label: &str, ops: Vec<DocOp>) -> bool {
+        if ops.is_empty() {
+            return true;
+        }
+        let plan = Plan {
+            then: ops,
+            ..Plan::new(Vec::new(), self.core.sel)
+        };
+        self.run(label, Some(CONTENTS), plan).is_ok()
     }
 }
 

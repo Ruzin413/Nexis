@@ -198,10 +198,11 @@ impl<S: Shaper> Core<S> {
             width: 1.0,
             color: HEADER_EDGE,
         });
-        let (label, y) = match kind {
-            HeaderKind::Header => ("Header", y + 13.0),
-            HeaderKind::Footer => ("Footer", y - 5.0),
+        let y = match kind {
+            HeaderKind::Header => y + 13.0,
+            HeaderKind::Footer => y - 5.0,
         };
+        let label = self.header_label(page, kind);
         out.text.push(Item::Glyphs {
             origin: Point {
                 x: sheet.x + 8.0,
@@ -209,7 +210,7 @@ impl<S: Shaper> Core<S> {
             },
             size: 11.0,
             color: HEADER_EDGE,
-            glyphs: self.shaper.shape(label, 11.0).glyphs,
+            glyphs: self.shaper.shape(&label, 11.0).glyphs,
         });
     }
 

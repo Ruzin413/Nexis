@@ -88,7 +88,7 @@ const FUNCTIONS: &[&str] = &[
 const KEYS: &[(&str, char)] = &[
     ("<->", '↔'), ("<=>", '⇔'), ("...", '…'), ("->", '→'), ("<-", '←'), ("=>", '⇒'), ("<=", '≤'), (">=", '≥'),
     ("!=", '≠'), ("/=", '≠'), ("+-", '±'), ("-+", '∓'), ("~=", '≅'), ("~~", '≈'), ("<<", '≪'), (">>", '≫'),
-    (":=", '≔'), ("-", '−'), ("*", '∗'),
+    (":=", '≔'),
 ];
 
 /// The sign of this name.
@@ -137,8 +137,7 @@ pub fn keys(text: &str) -> Option<(char, usize)> {
 
 /// Signs of sums, products, integrals.
 pub fn is_nary(c: char) -> bool {
-    matches!(c, '∑' | '∏' | '∐' | '⋀'..='⋃' | '⨀'..='⨆' | '⨉')
-        || crate::omml::is_integral(c)
+    matches!(c, '∑' | '∏' | '∐' | '⋀'..='⋃' | '⨀'..='⨆' | '⨉') || crate::omml::is_integral(c)
 }
 
 /// The bracket that belongs to an opening one.
@@ -168,7 +167,27 @@ pub fn is_accent(c: char) -> bool {
 
 /// Signs between two parts of an equation: they end what is above a line.
 pub fn is_operator(c: char) -> bool {
-    matches!(c, '+' | '−' | '-' | '=' | '<' | '>' | '±' | '∓' | '×' | '÷' | '⋅' | '∗' | '*' | ',' | ';' | ':' | '!' | '|' | '‖' | '¬')
-        || matches!(c, '←'..='⇿' | '⟰'..='⟿' | '∈'..='∍' | '∣'..='∪' | '∴'..='⊿' | '⋄'..='⋭' | '⊎'..='⊗')
-            && !matches!(c, '∅' | '∇' | '∆')
+    matches!(
+        c,
+        '+' | '−'
+            | '-'
+            | '='
+            | '<'
+            | '>'
+            | '±'
+            | '∓'
+            | '×'
+            | '÷'
+            | '⋅'
+            | '∗'
+            | '*'
+            | ','
+            | ';'
+            | ':'
+            | '!'
+            | '|'
+            | '‖'
+            | '¬'
+    ) || matches!(c, '←'..='⇿' | '⟰'..='⟿' | '∈'..='∍' | '∣'..='∪' | '∴'..='⊿' | '⋄'..='⋭' | '⊎'..='⊗')
+        && !matches!(c, '∅' | '∇' | '∆')
 }

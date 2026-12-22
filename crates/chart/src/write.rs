@@ -172,10 +172,6 @@ fn chart_element(old: Old<Chart>, c: &Chart) -> String {
         "showDLblsOverMax",
         "extLst",
     ];
-    let deep = |c: &Chart| {
-        let view = c.plots.iter().find_map(view_3d);
-        view.unwrap_or_default()
-    };
     rebuild("c:chart", old.map(|o| o.0), &ORDER, |name| match name {
         // A chart of one named series has a title without saying so.
         "title" => part(
@@ -188,8 +184,8 @@ fn chart_element(old: Old<Chart>, c: &Chart) -> String {
             |o| o.title.is_some() == c.title.is_some(),
             || on(name, c.title.is_none()),
         ),
-        "view3D" => part(old, |o| deep(o) == deep(c), || deep(c)),
-        "floor" | "sideWall" | "backWall" if deep(c).is_empty() => Is(String::new()),
+        "view3D" => part(old, |o| view_3d(o) == view_3d(c), || view_3d(c)),
+        "floor" | "sideWall" | "backWall" if view_3d(c).is_empty() => Is(String::new()),
         "plotArea" => {
             let old = old.and_then(|(n, o)| Some((n.child("plotArea")?, o)));
             Is(plot_area(old, c))
@@ -219,20 +215,18 @@ fn chart_element(old: Old<Chart>, c: &Chart) -> String {
     })
 }
 
-/// How a 3-D chart is looked at, as Office has it for a new one.
-fn view_3d(p: &Plot) -> Option<String> {
-    let (x, y, flat) = match p.kind {
-        PlotKind::Surface { .. } if !p.three_d => (90, 0, false),
-        PlotKind::Bubble { .. } => return None,
-        _ if !p.three_d => return None,
-        PlotKind::Pie { .. } => (30, 0, false),
-        PlotKind::Bar { .. } | PlotKind::Area { .. } | PlotKind::Line { .. } => (15, 20, true),
-        _ => (15, 20, false),
+/// How a 3-D chart is looked at; empty for a flat one.
+fn view_3d(c: &Chart) -> String {
+    let Some(usual) = c.plots.iter().find_map(View3d::usual) else {
+        return String::new();
     };
-    Some(format!(
-        "<c:view3D><c:rotX val=\"{x}\"/><c:rotY val=\"{y}\"/><c:rAngAx val=\"{}\"/></c:view3D>",
-        u8::from(flat)
-    ))
+    let v = c.view.unwrap_or(usual);
+    format!(
+        "<c:view3D>{}{}{}</c:view3D>",
+        val("rotX", v.tilt.round()),
+        val("rotY", v.turn.round()),
+        on("rAngAx", v.right_angles)
+    )
 }
 
 fn plot_area(old: Old<Chart>, c: &Chart) -> String {
@@ -703,12 +697,12 @@ fn data(name: &str, d: &Data, numbers: bool) -> String {
     let numeric =
         numbers || (has(|c| matches!(c, Cell::Number(_))) && !has(|c| matches!(c, Cell::Text(_))));
     let mut cache = String::new();
-    if numeric {
-        let code = d.format.as_deref().unwrap_or("General");
+    let levels = d.levels > 1 && d.formula.is_some();
+    if let (true, false, Some(code)) = (numeric, levels, &d.format) {
         let _ = write!(cache, "<c:formatCode>{}</c:formatCode>", escape(code));
     }
     cache += &val("ptCount", d.cells.len());
-    if d.levels > 1 {
+    if levels {
         cache.push_str("<c:lvl>");
     }
     for (i, c) in d.cells.iter().enumerate() {
@@ -719,10 +713,10 @@ fn data(name: &str, d: &Data, numbers: bool) -> String {
         };
         let _ = write!(cache, "<c:pt idx=\"{i}\"><c:v>{v}</c:v></c:pt>");
     }
-    if d.levels > 1 {
+    if levels {
         cache.push_str("</c:lvl>");
     }
-    let kind = match (numeric, d.levels > 1) {
+    let kind = match (numeric, levels) {
         (_, true) => "multiLvlStr",
         (true, _) => "num",
         _ => "str",
@@ -1277,7 +1271,7 @@ fn shape(old: Old<Shape>, s: &Shape) -> String {
     rebuild("c:spPr", old.map(|o| o.0), &ORDER, |name| match name {
         "ln" => part(
             old,
-            |o| (&o.line, o.line_width) == (&s.line, s.line_width),
+            |o| (&o.line, o.line_width, o.dash) == (&s.line, s.line_width, s.dash),
             || line(old, s),
         ),
         name if FILLS.contains(&name) => fills(old, |o| &o.fill, &s.fill, name),
@@ -1295,7 +1289,7 @@ fn fills(old: Old<Shape>, of: impl Fn(&Shape) -> &Fill, new: &Fill, name: &str) 
 }
 
 fn line(old: Old<Shape>, s: &Shape) -> String {
-    if s.line == Fill::Auto && s.line_width.is_none() {
+    if s.line == Fill::Auto && s.line_width.is_none() && s.dash == Dash::Solid {
         return String::new();
     }
     const ORDER: [&str; 14] = [
@@ -1317,6 +1311,8 @@ fn line(old: Old<Shape>, s: &Shape) -> String {
     let old = old.and_then(|(n, o)| Some((n.child("ln")?, o)));
     let inner = rebuild("a:ln", old.map(|o| o.0), &ORDER, |name| match name {
         name if FILLS.contains(&name) => fills(old, |o| &o.line, &s.line, name),
+        "custDash" => part(old, |o| o.dash == s.dash, String::new),
+        "prstDash" => part(old, |o| o.dash == s.dash, || dash(s.dash)),
         "round" if old.is_none() && s.line_width.is_some() => Is("<a:round/>".into()),
         _ => Keep,
     });
@@ -1329,6 +1325,20 @@ fn line(old: Old<Shape>, s: &Shape) -> String {
         format!(" w=\"{}\" cap=\"rnd\"", (w * 12700.0).round())
     });
     format!("<a:ln{width}>{body}</a:ln>")
+}
+
+fn dash(d: Dash) -> String {
+    let name = match d {
+        Dash::Solid => return String::new(),
+        Dash::RoundDot => "sysDot",
+        Dash::SquareDot => "sysDash",
+        Dash::Dash => "dash",
+        Dash::DashDot => "dashDot",
+        Dash::LongDash => "lgDash",
+        Dash::LongDashDot => "lgDashDot",
+        Dash::LongDashDotDot => "lgDashDotDot",
+    };
+    format!("<a:prstDash val=\"{name}\"/>")
 }
 
 fn fill(f: &Fill) -> String {

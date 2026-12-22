@@ -1546,7 +1546,11 @@ pub(crate) fn read_page(sect: &str, w: &W, part: &str) -> Result<PageSetup, Erro
                 };
                 page.line_numbers = Some(n).filter(LineNumbers::is_valid);
             }
-            "pgNumType" => page.first_number = props::uint(xml::get(&attrs, "start")),
+            "pgNumType" => {
+                page.first_number = props::uint(xml::get(&attrs, "start"));
+                let name = xml::get(&attrs, "fmt");
+                page.number_format = name.map_or(PageNumbers::Decimal, page_numbers);
+            }
             "cols" => {
                 let mut own = Vec::new();
                 if xml::get(&attrs, "equalWidth").is_some_and(|v| !props::toggle(Some(v))) {
@@ -1679,4 +1683,27 @@ fn section_start(name: Option<&str>) -> SectionStart {
 pub(crate) fn section_start_name(start: SectionStart) -> &'static str {
     let found = SECTION_STARTS.iter().find(|(_, s)| *s == start);
     found.map_or("nextPage", |(n, _)| n)
+}
+
+/// `w:fmt` of page numbers, but for the usual one.
+pub(crate) const PAGE_NUMBERS: [(PageNumbers, &str); 11] = [
+    (PageNumbers::DecimalZero, "decimalZero"),
+    (PageNumbers::Dashes, "numberInDash"),
+    (PageNumbers::UpperRoman, "upperRoman"),
+    (PageNumbers::LowerRoman, "lowerRoman"),
+    (PageNumbers::UpperLetter, "upperLetter"),
+    (PageNumbers::LowerLetter, "lowerLetter"),
+    (PageNumbers::Ordinal, "ordinal"),
+    (PageNumbers::Words, "cardinalText"),
+    (PageNumbers::Devanagari, "hindiNumbers"),
+    (PageNumbers::DevanagariLetters, "hindiVowels"),
+    (PageNumbers::DevanagariWords, "hindiCounting"),
+];
+
+fn page_numbers(name: &str) -> PageNumbers {
+    let known = PAGE_NUMBERS.iter().find(|n| n.1 == name).map(|n| n.0);
+    match name {
+        "decimal" => PageNumbers::Decimal,
+        _ => known.unwrap_or(PageNumbers::Other),
+    }
 }

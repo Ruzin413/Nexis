@@ -370,7 +370,8 @@ impl SheetView {
                                 .gap_2()
                                 .children(extras)
                                 .child(div().flex_1())
-                                .child(cancel)
+                                // What only tells something has nothing to cancel.
+                                .when(form.dialog.confirm() != "Close", |d| d.child(cancel))
                                 .child(ok),
                         ),
                 ),
@@ -581,8 +582,6 @@ impl SheetView {
         self.filter_menu = None;
         self.list = None;
         self.name_box = None;
-        self.pivots.items = None;
-        self.pivots.chip = None;
     }
 
     /// Moves the focus where the last command asked for.

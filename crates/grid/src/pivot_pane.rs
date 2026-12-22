@@ -66,7 +66,9 @@ fn chips(p: &Pivot, area: PivotArea) -> Vec<String> {
         PivotArea::Columns => axis(&p.cols),
         PivotArea::Filters => {
             let fields = p.filters.iter();
-            fields.map(|f| p.fields[*f].shown_name().to_owned()).collect()
+            fields
+                .map(|f| p.fields[*f].shown_name().to_owned())
+                .collect()
         }
         PivotArea::Values => p.values.iter().map(|v| v.name.clone()).collect(),
     }
@@ -256,11 +258,18 @@ impl SheetView {
         }
         let wanted = self.pivots.search.as_ref().filter(|_| many);
         let search = wanted.map(|(f, _)| f.clone());
-        let wanted = search.as_ref().map(|f| f.read(cx).text().trim().to_lowercase());
+        let wanted = search
+            .as_ref()
+            .map(|f| f.read(cx).text().trim().to_lowercase());
         let wanted = wanted.unwrap_or_default();
         // The groups of a date stand below it.
         let mut order: Vec<usize> = Vec::new();
-        for (i, _) in p.fields.iter().enumerate().filter(|(_, f)| f.base.is_none()) {
+        for (i, _) in p
+            .fields
+            .iter()
+            .enumerate()
+            .filter(|(_, f)| f.base.is_none())
+        {
             order.push(i);
             let groups = p.fields.iter().enumerate();
             order.extend(groups.filter(|(_, f)| f.base == Some(i)).map(|(i, _)| i));
@@ -327,7 +336,11 @@ impl SheetView {
                 cx.new(|_| Ghost(ghost.clone()))
             })
             .on_click(cx.listener(move |v, _, _, cx| {
-                let label = if on { "Take a field out" } else { "Add a field" };
+                let label = if on {
+                    "Take a field out"
+                } else {
+                    "Add a field"
+                };
                 v.edit_pivot(label, cx, |p, date1904| match on {
                     true => p.drop_field(i),
                     false => p.place_field(i, date1904),
@@ -540,7 +553,13 @@ mod tests {
     #[test]
     fn what_is_dragged_goes_where_it_is_dropped() {
         let mut p = pivot();
-        move_to(&mut p, Dragged::Field(2), PivotArea::Values, usize::MAX, false);
+        move_to(
+            &mut p,
+            Dragged::Field(2),
+            PivotArea::Values,
+            usize::MAX,
+            false,
+        );
         move_to(&mut p, Dragged::Field(3), PivotArea::Values, 0, false);
         assert_eq!(p.values.iter().map(|v| v.field).collect::<Vec<_>>(), [3, 2]);
         assert_eq!(chips(&p, PivotArea::Columns), ["Σ Values"]);
@@ -556,7 +575,10 @@ mod tests {
         move_to(&mut p, names, PivotArea::Filters, 0, false);
         assert_eq!(chips(&p, PivotArea::Columns), ["Σ Values"]);
         move_to(&mut p, names, PivotArea::Rows, 1, false);
-        assert_eq!(chips(&p, PivotArea::Rows), ["Region", "Σ Values", "Product"]);
+        assert_eq!(
+            chips(&p, PivotArea::Rows),
+            ["Region", "Σ Values", "Product"]
+        );
         // A value dragged to the filters is no value any more.
         let value = Dragged::Chip(PivotArea::Values, 0);
         move_to(&mut p, value, PivotArea::Filters, 0, false);

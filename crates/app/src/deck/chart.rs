@@ -39,7 +39,9 @@ const MOST_POINTS: usize = 100;
 
 actions!(
     slide_charts,
-    [KindLeft, KindRight, KindUp, KindDown, KindGroup, KindOk, KindClose]
+    [
+        KindLeft, KindRight, KindUp, KindDown, KindGroup, KindOk, KindClose
+    ]
 );
 
 pub fn key_bindings() -> Vec<KeyBinding> {
@@ -129,6 +131,14 @@ fn workbook(rows: &[Vec<charts::Cell>]) -> Workbook {
     }
 }
 
+/// A new chart with the numbers it begins with, and their workbook.
+fn begin(kind: Kind) -> Result<(String, Vec<u8>), ed_xlsx::Error> {
+    let rows = kind.sample();
+    let chart = kind.chart(&Table::from_rows(&rows, "Sheet1"), &LOOK);
+    let data = ed_xlsx::save_new(&workbook(&rows))?;
+    Ok((charts::write(&chart), data))
+}
+
 /// The picture of a chart without what is too small to read.
 fn picture(mut c: Chart, theme: charts::Theme, shaper: &impl ed_text::Shaper) -> DisplayList {
     c.title = None;
@@ -198,8 +208,8 @@ impl SlidesView {
         charts::read(&part.0).ok()
     }
 
-    /// Whether the selected shape is a chart whose parts can change.
-    pub fn chart_chosen(&self) -> bool {
+    /// Whether the selected shape is a chart.
+    pub(super) fn chart_chosen(&self) -> bool {
         self.editor.selected_chart().is_some()
     }
 
@@ -278,16 +288,14 @@ impl SlidesView {
             self.change_chart(|c| *c = kind.apply(&old, &LOOK), w, cx);
             return;
         }
-        let rows = kind.sample();
-        let chart = kind.chart(&Table::from_rows(&rows, "Sheet1"), &LOOK);
-        let data = match ed_xlsx::save_new(&workbook(&rows)) {
-            Ok(d) => d,
+        let (chart, data) = match begin(kind) {
+            Ok(new) => new,
             Err(e) => {
                 eprintln!("the numbers of the chart could not be written: {e}");
                 return;
             }
         };
-        let r = self.editor.insert_chart(&charts::write(&chart), data);
+        let r = self.editor.insert_chart(&chart, data);
         let done = r.is_ok();
         self.report(r.map(|_| ()), w, cx);
         if done {
@@ -362,7 +370,7 @@ impl SlidesView {
                 .rounded_sm()
                 .border_1()
                 .border_color(rgb(if i == g.chosen {
-                    theme::ACCENT
+                    theme::POWERPOINT
                 } else {
                     theme::BORDER
                 }))
@@ -458,7 +466,7 @@ impl SlidesView {
     // ---- The numbers ----
 
     /// Opens the small sheet for the selected chart.
-    fn open_numbers(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn open_numbers(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         self.charts.problem = None;
         let (Some(slide), Some(shape)) =
             (self.editor.current_slide(), self.editor.selected_chart())
@@ -585,10 +593,11 @@ impl SlidesView {
             .border_t_1()
             .border_color(rgb(theme::BORDER));
         if let Some(problem) = self.charts.problem {
-            let close = button("chart-problem", "OK", false).on_click(cx.listener(|v, _, _, cx| {
-                v.charts.problem = None;
-                cx.notify();
-            }));
+            let close =
+                button("chart-problem", "OK", false).on_click(cx.listener(|v, _, _, cx| {
+                    v.charts.problem = None;
+                    cx.notify();
+                }));
             return Some(base.child(bar.child(div().flex_1().child(problem)).child(close)));
         }
         let n = self.charts.numbers.as_ref()?;
@@ -598,7 +607,12 @@ impl SlidesView {
         };
         let bar = bar
             .child(div().flex_1().child("The numbers of the chart"))
-            .child(act("chart-kind", "Kind of Chart", SlideChartCommand::Kind, cx))
+            .child(act(
+                "chart-kind",
+                "Kind of Chart",
+                SlideChartCommand::Kind,
+                cx,
+            ))
             .child(act(
                 "chart-parts",
                 "Titles, Axes and Series",
@@ -613,3 +627,7 @@ impl SlidesView {
         )
     }
 }
+
+#[cfg(test)]
+#[path = "chart_tests.rs"]
+mod tests;

@@ -293,7 +293,7 @@ impl SheetView {
             for (end, text) in [&set.header, &set.footer].into_iter().enumerate() {
                 for (i, part) in split(text).iter().enumerate() {
                     let hint = match (which, end, i) {
-                        (0, 0, _) => ["Left", "Centre", "Right"][i],
+                        (0, 0, _) => ["Left", "Center", "Right"][i],
                         (0, 1, 1) => "Page [Page] of [Pages]",
                         _ => "",
                     };
@@ -391,7 +391,7 @@ struct MarginFields;
 
 impl Dialog for MarginFields {
     fn title(&self) -> SharedString {
-        "Margins in centimetres".into()
+        "Margins in centimeters".into()
     }
 
     fn rows(&self, _: &[Control]) -> Vec<Row> {
@@ -399,8 +399,8 @@ impl Dialog for MarginFields {
             Row::new("Left and right", [0, 1]),
             Row::new("Top and bottom", [2, 3]),
             Row::new("Header and footer", [4, 5]),
-            Row::new("Centre across the page", [6]),
-            Row::new("Centre down the page", [7]),
+            Row::new("Center across the page", [6]),
+            Row::new("Center down the page", [7]),
         ]
     }
 
@@ -532,7 +532,7 @@ impl Headers {
 
 impl Dialog for Headers {
     fn title(&self) -> SharedString {
-        "Header and footer: left, centre, right".into()
+        "Header and footer: left, center, right".into()
     }
 
     fn rows(&self, controls: &[Control]) -> Vec<Row> {

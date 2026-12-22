@@ -50,6 +50,14 @@ runs each one's tests from that build. A build agent keeps it running.
     that they fall to you. If the queue takes the wrong part for yours, add
     `--mine sheet|formula|slides|deck|word|docx|refs|spell|pdf|view|ai`.
   - `python tools/check.py status` shows the last result of every crate.
+- Every two minutes the queue compiles all files as they are now, without being
+  asked. When they compile, that is the version everybody builds on. When not,
+  `target/checks/errors.txt` lists the errors by owner: look there first. An
+  error that stays in your file for five minutes is sent to you. So leave your
+  files compiling after every edit: new code first, its `mod` line or call last.
+- All tests run by themselves on the newest version that compiles; you hear only
+  of tests of yours that newly fail. Ask for tests by name (`-- name`) while you
+  work: they build less and go first.
 - Collect your changes and ask once for a finished piece, not after every edit.
   Run the question in the background and go on writing; the answer covers the
   files as they are when the build starts, so leave them compiling.

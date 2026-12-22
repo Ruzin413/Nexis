@@ -1,9 +1,7 @@
 //! What the Layout tab does: paper, margins, columns, breaks, line numbers,
 //! hyphenation and the space around paragraphs.
 
-use std::sync::Arc;
-
-use ed_editor::rich::{Divide, DocEditor, SetupScope};
+use ed_editor::rich::{DocEditor, SetupScope};
 use ed_model::doc::{
     Column, Columns, Hyphenation, LineNumbers, LineRestart, PageSetup, ParaProp, SectionStart,
 };
@@ -16,19 +14,6 @@ use super::{AppShaper, DocumentView, layout_dialogs};
 
 /// Between columns, unless the user says something else.
 pub(super) const GAP: i32 = 708;
-
-/// Where words can be divided, by the rules of the language they are in.
-pub(super) fn divider() -> Divide {
-    use ed_spell::{Language, hyphenate};
-    Arc::new(|word| {
-        let nepali = word.chars().any(|c| ('\u{900}'..='\u{97f}').contains(&c));
-        let language = match nepali {
-            true => Language::Nepali,
-            false => Language::EnglishUs,
-        };
-        hyphenate(word, language, Default::default())
-    })
-}
 
 pub(super) fn scope(whole: bool) -> SetupScope {
     match whole {
@@ -217,15 +202,5 @@ mod tests {
         let left = columns(ColumnKind::Left, &page);
         let widths: Vec<_> = left.own().unwrap().iter().map(|c| c.width).collect();
         assert_eq!(widths, [2772, 5546]);
-    }
-
-    #[test]
-    fn words_of_both_languages_are_divided() {
-        let divide = divider();
-        assert_eq!(divide("hyphenation"), [2, 6]);
-        assert!(!divide("विश्वविद्यालय").is_empty());
-        for at in divide("विश्वविद्यालय") {
-            assert!("विश्वविद्यालय".is_char_boundary(at));
-        }
     }
 }

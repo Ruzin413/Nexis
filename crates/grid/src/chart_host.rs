@@ -73,7 +73,7 @@ impl Book {
             index,
             whole: false,
         };
-        h.whole = self.table_of(&h).is_some_and(|(used, all)| used == all);
+        h.whole = self.chart_table(&h).is_some_and(|(used, all)| used == all);
         Some((self, h))
     }
 
@@ -94,7 +94,7 @@ impl Book {
     }
 
     /// The cells the chart uses, and the table around them.
-    fn table_of(&self, h: &HostedChart) -> Option<(Rect, Rect)> {
+    fn chart_table(&self, h: &HostedChart) -> Option<(Rect, Rect)> {
         let (sheet, used) = self.chart_cells_used(h.sheet, h.index)?;
         let all = self.region(sheet, used.top_left());
         (sheet == h.sheet).then_some((used, all))
@@ -103,7 +103,7 @@ impl Book {
     /// Lets the chart show a table that has grown or shrunk. Says whether
     /// that changed it.
     pub fn follow_table(&mut self, h: &mut HostedChart) -> bool {
-        let Some((used, all)) = self.table_of(h) else {
+        let Some((used, all)) = self.chart_table(h) else {
             return false;
         };
         if used == all || !h.whole || all.top_left() != used.top_left() {
@@ -120,7 +120,8 @@ impl Book {
         };
         let mut c = Chart::clone(&chart);
         take_series(&mut c, new);
-        self.change_chart(h.sheet, h.index, "Chart cells", c).is_ok()
+        self.change_chart(h.sheet, h.index, "Chart cells", c)
+            .is_ok()
     }
 }
 
@@ -186,7 +187,10 @@ mod tests {
         let chart = book.hosted_chart(&h).unwrap();
         let series = &chart.plots[0].series;
         assert_eq!(series.len(), 3);
-        assert_eq!(series[0].values.formula.as_deref(), Some("Sheet1!$B$2:$B$6"));
+        assert_eq!(
+            series[0].values.formula.as_deref(),
+            Some("Sheet1!$B$2:$B$6")
+        );
         assert_eq!(series[0].values.cells[4], Cell::Number(7.0));
         let names = series[0].categories.as_ref().unwrap();
         assert_eq!(names.cells[4], Cell::Text("काठमाडौँ".into()));

@@ -52,7 +52,28 @@ impl Doc {
             }
             return Some(s);
         }
+        if let Some(n) = numbered("index ") {
+            s = style(&format!("Index{n}"), &format!("index {n}"));
+            s.para.space_after = Some(0);
+            s.para.line_spacing = Some(LineSpacing::Auto(240));
+            s.para.indent_left = Some(220 * Twips::from(n));
+            s.para.indent_first = Some(-220);
+            return Some(s);
+        }
         match name.as_str() {
+            "index heading" => {
+                s = style("IndexHeading", "index heading");
+                s.para.space_before = Some(160);
+                s.para.keep_next = Some(true);
+                (s.chars.bold, s.chars.bold_cs) = (Some(true), Some(true));
+            }
+            // Unlike Word's own, which leaves this to the author: the first
+            // line hangs out, as the usual styles for sources want it.
+            "bibliography" => {
+                s = style("Bibliography", "Bibliography");
+                s.para.indent_left = Some(720);
+                s.para.indent_first = Some(-720);
+            }
             "caption" => {
                 s = style("Caption", "caption");
                 s.para.space_after = Some(200);

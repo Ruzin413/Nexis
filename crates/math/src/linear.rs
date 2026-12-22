@@ -15,7 +15,11 @@ pub fn from_linear(text: &str) -> Row {
 }
 
 pub(crate) fn parsed(text: Vec<char>) -> Row {
-    let mut p = Parser { text, at: 0, depth: 0 };
+    let mut p = Parser {
+        text,
+        at: 0,
+        depth: 0,
+    };
     let mut row = p.row(&[]);
     while p.at < p.text.len() {
         // A bracket that nothing opened.
@@ -86,8 +90,13 @@ pub(crate) fn sign(c: char) -> Node {
 
 /// Joins the letters of a sign with what stands before it.
 fn push(row: &mut Row, node: Node) {
-    if let (Some(Node { kind: Kind::Text(last), format: None }), Kind::Text(t)) =
-        (row.last_mut(), &node.kind)
+    if let (
+        Some(Node {
+            kind: Kind::Text(last),
+            format: None,
+        }),
+        Kind::Text(t),
+    ) = (row.last_mut(), &node.kind)
         && last.look == t.look
     {
         last.text.push_str(&t.text);
@@ -172,14 +181,28 @@ impl Parser {
             }
             self.at += 1;
             let den = bare(self.operand(inside, ends));
-            let fraction: Node = Kind::Fraction { line, num: bare(left), den }.into();
+            let fraction: Node = Kind::Fraction {
+                line,
+                num: bare(left),
+                den,
+            }
+            .into();
             left = vec![match c {
                 '⒞' => fenced(Some('('), Some(')'), vec![fraction]),
                 _ => fraction,
             }];
         }
         // The space that ended the last part is not shown.
-        if self.at > 0 && self.peek() == Some(' ') && !matches!(left.last(), None | Some(Node { kind: Kind::Text(_), .. })) {
+        if self.at > 0
+            && self.peek() == Some(' ')
+            && !matches!(
+                left.last(),
+                None | Some(Node {
+                    kind: Kind::Text(_),
+                    ..
+                })
+            )
+        {
             self.at += 1;
         }
         left
@@ -190,7 +213,10 @@ impl Parser {
     fn operand(&mut self, inside: Inside, ends: &[char]) -> Row {
         let mut out: Row = Vec::new();
         while let Some(c) = self.peek() {
-            if ends.contains(&c) || is_closing(c) || matches!(c, '/' | '¦' | '⁄' | '∕' | '⒞' | '┤' | '&' | '@' | '▒') {
+            if ends.contains(&c)
+                || is_closing(c)
+                || matches!(c, '/' | '¦' | '⁄' | '∕' | '⒞' | '┤' | '&' | '@' | '▒')
+            {
                 break;
             }
             if c == ' ' {
@@ -235,7 +261,11 @@ impl Parser {
     fn before(&mut self, ends: &[char]) -> Row {
         let from = self.at;
         let (sub, sup) = self.both(Inside::Nothing, ends);
-        if self.eat(' ') && self.peek().is_some_and(|c| !ends.contains(&c) && !is_closing(c)) {
+        if self.eat(' ')
+            && self
+                .peek()
+                .is_some_and(|c| !ends.contains(&c) && !is_closing(c))
+        {
             let base = self.atom(ends);
             if !base.is_empty() {
                 let (sub, sup) = (sub.unwrap_or_default(), sup.unwrap_or_default());
@@ -275,7 +305,9 @@ impl Parser {
     /// What follows a base: scripts, accents, limits, a function's argument.
     fn scripts(&mut self, mut base: Row, inside: Inside, ends: &[char]) -> Row {
         let nary = one_sign(&base).filter(|c| is_nary(*c));
-        let name = one_text(&base).filter(|t| is_function(t)).map(str::to_string);
+        let name = one_text(&base)
+            .filter(|t| is_function(t))
+            .map(str::to_string);
         let mut limits = None;
         let (mut sub, mut sup) = (None, None);
         loop {
@@ -292,17 +324,36 @@ impl Parser {
                     let limit = bare(self.script(Inside::Nothing, ends));
                     if nary.is_some() {
                         limits = Some(true);
-                        if c == '┬' { sub = Some(limit) } else { sup = Some(limit) }
+                        if c == '┬' {
+                            sub = Some(limit)
+                        } else {
+                            sup = Some(limit)
+                        }
                     } else {
-                        base = vec![Kind::Limit { upper: c == '┴', base: bare(base), limit }.into()];
+                        base = vec![
+                            Kind::Limit {
+                                upper: c == '┴',
+                                base: bare(base),
+                                limit,
+                            }
+                            .into(),
+                        ];
                     }
                 }
                 Some(c) if is_accent(c) && nary.is_none() => {
                     self.at += 1;
-                    base = vec![Kind::Accent { mark: c, base: bare(base) }.into()];
+                    base = vec![
+                        Kind::Accent {
+                            mark: c,
+                            base: bare(base),
+                        }
+                        .into(),
+                    ];
                 }
                 // Primes are part of the letter: x′^2.
-                Some(c @ ('\'' | '′' | '″' | '‴')) if sub.is_none() && sup.is_none() && nary.is_none() => {
+                Some(c @ ('\'' | '′' | '″' | '‴'))
+                    if sub.is_none() && sup.is_none() && nary.is_none() =>
+                {
                     self.at += 1;
                     push(&mut base, sign(if c == '\'' { '′' } else { c }));
                 }
@@ -316,17 +367,49 @@ impl Parser {
                 self.eat(' ');
             }
             let body = bare_group(self.term(inside, ends));
-            return vec![Kind::Nary { op, limits, sub, sup, body }.into()];
+            return vec![
+                Kind::Nary {
+                    op,
+                    limits,
+                    sub,
+                    sup,
+                    body,
+                }
+                .into(),
+            ];
         }
         if let Some(name) = name {
-            let upright = Look { style: Some(Style::Plain), ..Look::default() };
-            let mut named: Row = vec![Kind::Text(Text { text: name.clone(), look: upright }).into()];
+            let upright = Look {
+                style: Some(Style::Plain),
+                ..Look::default()
+            };
+            let mut named: Row = vec![
+                Kind::Text(Text {
+                    text: name.clone(),
+                    look: upright,
+                })
+                .into(),
+            ];
             if has_limits(&name) && sub.is_some() {
                 let limit = sub.take().unwrap_or_default();
-                named = vec![Kind::Limit { upper: false, base: named, limit }.into()];
+                named = vec![
+                    Kind::Limit {
+                        upper: false,
+                        base: named,
+                        limit,
+                    }
+                    .into(),
+                ];
             }
             if sub.is_some() || sup.is_some() {
-                named = vec![Kind::Script { base: named, sub, sup }.into()];
+                named = vec![
+                    Kind::Script {
+                        base: named,
+                        sub,
+                        sup,
+                    }
+                    .into(),
+                ];
             }
             if !self.eat('\u{2061}') {
                 self.eat(' ');
@@ -368,8 +451,17 @@ impl Parser {
                 // A sign without its meaning.
                 Some(c) if !c.is_alphanumeric() => {
                     self.at += 1;
-                    let look = Look { literal: true, ..Look::default() };
-                    vec![Kind::Text(Text { text: c.into(), look }).into()]
+                    let look = Look {
+                        literal: true,
+                        ..Look::default()
+                    };
+                    vec![
+                        Kind::Text(Text {
+                            text: c.into(),
+                            look,
+                        })
+                        .into(),
+                    ]
                 }
                 _ => vec![sign(c)],
             },
@@ -387,7 +479,13 @@ impl Parser {
                     if self.eat('&') {
                         let body = self.row(&[]);
                         if self.eat(')') {
-                            return vec![Kind::Root { degree: Some(first), body }.into()];
+                            return vec![
+                                Kind::Root {
+                                    degree: Some(first),
+                                    body,
+                                }
+                                .into(),
+                            ];
                         }
                     }
                     self.at = start;
@@ -397,12 +495,23 @@ impl Parser {
             }
             '¯' | '▁' => {
                 let base = bare(self.factor(ends));
-                vec![Kind::Bar { over: c == '¯', base }.into()]
+                vec![
+                    Kind::Bar {
+                        over: c == '¯',
+                        base,
+                    }
+                    .into(),
+                ]
             }
             '⏞' | '⏟' | '⏜' | '⏝' | '⎴' | '⎵' => {
                 let base = bare(self.factor(ends));
                 let over = matches!(c, '⏞' | '⏜' | '⎴');
-                let group: Node = Kind::Group { mark: c, over, base }.into();
+                let group: Node = Kind::Group {
+                    mark: c,
+                    over,
+                    base,
+                }
+                .into();
                 // What stands at the brace goes over or under it.
                 let limit = match self.peek() {
                     Some('^') if over => true,
@@ -411,15 +520,36 @@ impl Parser {
                 };
                 self.at += usize::from(limit);
                 let limit = bare(self.script(if over { Inside::Sup } else { Inside::Sub }, ends));
-                vec![Kind::Limit { upper: over, base: vec![group], limit }.into()]
+                vec![
+                    Kind::Limit {
+                        upper: over,
+                        base: vec![group],
+                        limit,
+                    }
+                    .into(),
+                ]
             }
             '▭' => {
                 let base = bare(self.factor(ends));
-                vec![Kind::Boxed { hidden: [false; 4], strikes: [false; 4], base }.into()]
+                vec![
+                    Kind::Boxed {
+                        hidden: [false; 4],
+                        strikes: [false; 4],
+                        base,
+                    }
+                    .into(),
+                ]
             }
             '⟡' => {
                 let base = bare(self.factor(ends));
-                vec![Kind::Phantom { shown: false, none: [false; 3], base }.into()]
+                vec![
+                    Kind::Phantom {
+                        shown: false,
+                        none: [false; 3],
+                        base,
+                    }
+                    .into(),
+                ]
             }
             '■' | '█' | '⒨' | '⒱' | '⒩' | 'ⓢ' | 'Ⓢ' | 'Ⓒ' if self.peek() == Some('(') => {
                 self.table(c).unwrap_or_else(|| {
@@ -441,7 +571,16 @@ impl Parser {
                     self.at += usize::from(c.is_some());
                     c
                 };
-                vec![Kind::Fenced { open, close, separator: Some('|'), grows: true, items }.into()]
+                vec![
+                    Kind::Fenced {
+                        open,
+                        close,
+                        separator: Some('|'),
+                        grows: true,
+                        items,
+                    }
+                    .into(),
+                ]
             }
             '|' | '‖' => {
                 let mut inner = ends.to_vec();
@@ -476,24 +615,41 @@ impl Parser {
                     let row = items.into_iter().flatten().collect();
                     return vec![fenced(None, None, row)];
                 }
-                vec![Kind::Fenced { open: Some(c), close, separator: Some('|'), grows: true, items }.into()]
+                vec![
+                    Kind::Fenced {
+                        open: Some(c),
+                        close,
+                        separator: Some('|'),
+                        grows: true,
+                        items,
+                    }
+                    .into(),
+                ]
             }
             _ if c.is_ascii_digit() => {
                 while let Some(n) = self.peek() {
                     let is_part = n.is_ascii_digit()
-                        || matches!(n, '.' | ',') && self.text.get(self.at + 1).is_some_and(char::is_ascii_digit);
+                        || matches!(n, '.' | ',')
+                            && self.text.get(self.at + 1).is_some_and(char::is_ascii_digit);
                     if !is_part {
                         break;
                     }
                     self.at += 1;
                 }
-                vec![Node::text(self.text[from..self.at].iter().collect::<String>())]
+                vec![Node::text(
+                    self.text[from..self.at].iter().collect::<String>(),
+                )]
             }
             _ if c.is_ascii_alphabetic() => {
-                let letters = self.text[from..].iter().take_while(|c| c.is_ascii_alphabetic());
+                let letters = self.text[from..]
+                    .iter()
+                    .take_while(|c| c.is_ascii_alphabetic());
                 let name: String = letters.take(8).collect();
                 let next = self.text.get(from + name.len());
-                let is_applied = matches!(next, Some(' ' | '(' | '_' | '^' | '\u{2061}' | '⁡' | '┬' | '├' | '[' | '|' | '√'));
+                let is_applied = matches!(
+                    next,
+                    Some(' ' | '(' | '_' | '^' | '\u{2061}' | '⁡' | '┬' | '├' | '[' | '|' | '√')
+                );
                 let starts = from == 0 || !self.text[from - 1].is_ascii_alphabetic();
                 if starts && is_applied && is_function(&name) {
                     self.at = from + name.len();
@@ -504,15 +660,25 @@ impl Parser {
             _ => {
                 // Marks of Devanagari and others stay with their letter.
                 while let Some(n) = self.peek() {
-                    let is_word = !n.is_ascii() && n.is_alphabetic() && !c.is_ascii() && c.is_alphabetic() && c >= '\u{900}' && c < '\u{2000}';
-                    let is_mark = ('\u{900}'..'\u{E00}').contains(&n) || matches!(n, '\u{200C}' | '\u{200D}');
+                    let is_word = !n.is_ascii()
+                        && n.is_alphabetic()
+                        && !c.is_ascii()
+                        && c.is_alphabetic()
+                        && c >= '\u{900}'
+                        && c < '\u{2000}';
+                    let is_mark =
+                        ('\u{900}'..'\u{E00}').contains(&n) || matches!(n, '\u{200C}' | '\u{200D}');
                     if !(is_word || is_mark && c >= '\u{900}' && c < '\u{2000}') {
                         break;
                     }
                     self.at += 1;
                 }
                 let text: String = self.text[from..self.at].iter().collect();
-                if text.chars().nth(1).is_some() { vec![Node::words(text)] } else { vec![sign(c)] }
+                if text.chars().nth(1).is_some() {
+                    vec![Node::words(text)]
+                } else {
+                    vec![sign(c)]
+                }
             }
         }
     }
@@ -549,7 +715,11 @@ impl Parser {
                     cell.extend(self.row(ends));
                 }
             }
-            while cell.last().and_then(Node::as_text).is_some_and(|t| t.text == " ") {
+            while cell
+                .last()
+                .and_then(Node::as_text)
+                .is_some_and(|t| t.text == " ")
+            {
                 cell.pop();
             }
             rows.last_mut()?.push(cell);
@@ -565,14 +735,24 @@ impl Parser {
             self.at += 1;
         }
         if is_lines {
-            return Some(vec![Kind::Lines(rows.into_iter().flatten().collect()).into()]);
+            return Some(vec![
+                Kind::Lines(rows.into_iter().flatten().collect()).into(),
+            ]);
         }
         let count = rows.iter().map(Vec::len).max()?;
         for r in &mut rows {
             r.resize(count, Vec::new());
         }
-        let align = if kind == 'Ⓒ' { Align::Left } else { Align::Center };
-        let matrix = Kind::Matrix { columns: vec![align; count], rows }.into();
+        let align = if kind == 'Ⓒ' {
+            Align::Left
+        } else {
+            Align::Center
+        };
+        let matrix = Kind::Matrix {
+            columns: vec![align; count],
+            rows,
+        }
+        .into();
         let (open, close) = match kind {
             '⒨' => ('(', Some(')')),
             'ⓢ' => ('[', Some(']')),
@@ -588,16 +768,25 @@ impl Parser {
 
 pub(crate) fn fenced(open: Option<char>, close: Option<char>, row: Row) -> Node {
     let separator = Some('|');
-    Kind::Fenced { open, close, separator, grows: true, items: vec![row] }.into()
+    Kind::Fenced {
+        open,
+        close,
+        separator,
+        grows: true,
+        items: vec![row],
+    }
+    .into()
 }
 
 /// Without the brackets that only held it together.
 fn bare(mut row: Row) -> Row {
-    let is_held = |n: &Node| {
-        matches!(&n.kind, Kind::Fenced { open: Some('(') | None, close: Some(')') | None, items, .. } if items.len() == 1)
-    };
+    let is_held = |n: &Node| matches!(&n.kind, Kind::Fenced { open: Some('(') | None, close: Some(')') | None, items, .. } if items.len() == 1);
     if row.len() == 1 && is_held(&row[0]) {
-        if let Some(Node { kind: Kind::Fenced { mut items, .. }, .. }) = row.pop() {
+        if let Some(Node {
+            kind: Kind::Fenced { mut items, .. },
+            ..
+        }) = row.pop()
+        {
             return items.pop().unwrap_or_default();
         }
     }
@@ -607,7 +796,17 @@ fn bare(mut row: Row) -> Row {
 /// Without brackets that do not show: those one sees stay.
 fn bare_group(row: Row) -> Row {
     match row.as_slice() {
-        [Node { kind: Kind::Fenced { open: None, close: None, .. }, .. }] => bare(row),
+        [
+            Node {
+                kind:
+                    Kind::Fenced {
+                        open: None,
+                        close: None,
+                        ..
+                    },
+                ..
+            },
+        ] => bare(row),
         _ => row,
     }
 }
@@ -636,9 +835,19 @@ pub fn to_linear(row: &Row) -> String {
 fn write_row(out: &mut String, row: &Row) {
     for (i, n) in row.iter().enumerate() {
         write_node(out, n);
-        let next = row.get(i + 1).and_then(Node::as_text).and_then(|t| t.text.chars().next());
+        let next = row
+            .get(i + 1)
+            .and_then(Node::as_text)
+            .and_then(|t| t.text.chars().next());
         // A space ends a structure where something would join it.
-        let is_open = !matches!(n.kind, Kind::Text(_) | Kind::Fenced { .. } | Kind::Matrix { .. } | Kind::Lines(_) | Kind::Unknown(_));
+        let is_open = !matches!(
+            n.kind,
+            Kind::Text(_)
+                | Kind::Fenced { .. }
+                | Kind::Matrix { .. }
+                | Kind::Lines(_)
+                | Kind::Unknown(_)
+        );
         if is_open && i + 1 < row.len() && next.is_none_or(|c| !is_operator(c)) {
             out.push(' ');
         }
@@ -652,7 +861,8 @@ fn held(out: &mut String, row: &Row) {
             Kind::Text(t) if t.look.words => true,
             Kind::Text(t) => {
                 t.text.chars().all(|c| c.is_ascii_digit())
-                    || t.text.chars().count() == 1 && t.text.chars().all(|c| !is_operator(c) && c != ' ')
+                    || t.text.chars().count() == 1
+                        && t.text.chars().all(|c| !is_operator(c) && c != ' ')
             }
             _ => false,
         },
@@ -697,10 +907,17 @@ fn write_node(out: &mut String, n: &Node) {
         Kind::Script { base, sub, sup } => {
             // One letter needs no bracket, and neither does a bracket.
             match base.as_slice() {
-                [Node { kind: Kind::Fenced { .. }, .. }] => write_row(out, base),
+                [
+                    Node {
+                        kind: Kind::Fenced { .. },
+                        ..
+                    },
+                ] => write_row(out, base),
                 [] => out.push_str("〖〗"),
                 _ if one_sign(base).is_some() => write_row(out, base),
-                _ if one_text(base).is_some_and(|t| t.chars().all(|c| c.is_ascii_digit())) => write_row(out, base),
+                _ if one_text(base).is_some_and(|t| t.chars().all(|c| c.is_ascii_digit())) => {
+                    write_row(out, base)
+                }
                 _ if one_text(base).is_some_and(is_function) => write_row(out, base),
                 _ => {
                     out.push('〖');
@@ -719,14 +936,23 @@ fn write_node(out: &mut String, n: &Node) {
             out.push('√');
             held(out, body);
         }
-        Kind::Root { degree: Some(d), body } => {
+        Kind::Root {
+            degree: Some(d),
+            body,
+        } => {
             out.push_str("√(");
             write_row(out, d);
             out.push('&');
             write_row(out, body);
             out.push(')');
         }
-        Kind::Nary { op, limits, sub, sup, body } => {
+        Kind::Nary {
+            op,
+            limits,
+            sub,
+            sup,
+            body,
+        } => {
             out.push(*op);
             let is_usual = *limits != crate::omml::is_integral(*op);
             for (row, [side, over]) in [(sub, ['_', '┬']), (sup, ['^', '┴'])] {
@@ -745,9 +971,13 @@ fn write_node(out: &mut String, n: &Node) {
                 }
             }
         }
-        Kind::Fenced { open, close, items, .. } => {
+        Kind::Fenced {
+            open, close, items, ..
+        } => {
             match open {
-                Some(c) if closing(*c).is_some() || matches!(c, '|' | '‖') && close == open => out.push(*c),
+                Some(c) if closing(*c).is_some() || matches!(c, '|' | '‖') && close == open => {
+                    out.push(*c)
+                }
                 None if close.is_none() => out.push('〖'),
                 Some(c) => out.extend(['├', *c]),
                 None => out.push_str("├ "),
@@ -759,7 +989,9 @@ fn write_node(out: &mut String, n: &Node) {
                 write_row(out, item);
             }
             match close {
-                Some(c) if is_closing(*c) || matches!(c, '|' | '‖') && close == open => out.push(*c),
+                Some(c) if is_closing(*c) || matches!(c, '|' | '‖') && close == open => {
+                    out.push(*c)
+                }
                 None if open.is_none() => out.push('〗'),
                 Some(c) => out.extend(['┤', *c]),
                 None => out.push_str("┤ "),
@@ -767,7 +999,17 @@ fn write_node(out: &mut String, n: &Node) {
         }
         Kind::Function { name, body } => {
             match name.as_slice() {
-                [Node { kind: Kind::Limit { upper: false, base, limit }, .. }] => {
+                [
+                    Node {
+                        kind:
+                            Kind::Limit {
+                                upper: false,
+                                base,
+                                limit,
+                            },
+                        ..
+                    },
+                ] => {
                     write_row(out, base);
                     out.push('_');
                     held(out, limit);

@@ -87,6 +87,8 @@ fn reads_how_sections_start_and_their_columns() {
     assert_eq!((pages[1].columns.count, pages[1].columns.gap), (2, 500));
     assert!(pages[1].columns.separator && !pages[2].columns.separator);
     assert_eq!(pages[1].first_number, Some(7));
+    assert_eq!(pages[1].number_format, PageNumbers::LowerRoman);
+    assert_eq!(pages[0].number_format, PageNumbers::Decimal);
     let own = pages[2].columns.own().unwrap();
     let own: Vec<_> = own.iter().map(|c| (c.width, c.gap)).collect();
     assert_eq!(own, [(2000, 300), (3000, 400), (3326, 0)]);
@@ -197,6 +199,7 @@ fn made() -> Doc {
         landscape: true,
         start: SectionStart::OddPage,
         first_number: Some(5),
+        number_format: PageNumbers::Devanagari,
         ..doc.page
     };
     doc.apply(&DocOp::SetPage(page)).unwrap();
@@ -390,4 +393,32 @@ fn line_numbers_breaks_and_hyphenation() {
         (back.page.line_numbers, back.hyphenation),
         (Some(numbers), hyphens)
     );
+}
+
+#[test]
+fn page_numbers_change_one_thing_at_a_time() {
+    let old = r#"<w:pgNumType w:fmt="lowerRoman" w:start="7" w:chapStyle="1"/>"#;
+    let mut p = Package::open(&sample()).unwrap();
+    let name = "/word/document.xml";
+    let xml =
+        part_text(&sample(), name).replace(r#"<w:pgNumType w:fmt="lowerRoman" w:start="7"/>"#, old);
+    assert!(xml.contains(old));
+    let kind = p.content_type(name).unwrap().to_string();
+    p.set_part(name, &kind, xml.into_bytes()).unwrap();
+    let bytes = p.save().unwrap();
+    let with = |change: fn(&mut PageSetup)| {
+        let (mut doc, file) = open(&bytes).unwrap();
+        let two = doc.sections()[1];
+        let mut page = *doc.section_page(two).unwrap();
+        change(&mut page);
+        let op = doc.set_section_page(two, page).unwrap();
+        doc.apply(&op).unwrap();
+        part_text(&reopen(&file, &doc), name)
+    };
+    let xml = with(|p| p.number_format = PageNumbers::Dashes);
+    assert!(xml.contains(r#"<w:pgNumType w:fmt="numberInDash" w:start="7" w:chapStyle="1"/>"#));
+    let xml = with(|p| p.number_format = PageNumbers::Decimal);
+    assert!(xml.contains(r#"<w:pgNumType w:start="7" w:chapStyle="1"/>"#));
+    let xml = with(|p| p.first_number = Some(1));
+    assert!(xml.contains(r#"<w:pgNumType w:fmt="lowerRoman" w:start="1" w:chapStyle="1"/>"#));
 }

@@ -434,6 +434,11 @@ pub struct CharFormat {
     pub color: Option<Color>,
     pub highlight: Option<Highlight>,
     pub vertical: Option<VerticalAlign>,
+    /// Half-points: text of this size and larger moves pairs of letters such
+    /// as "To" closer together. 0 for none.
+    pub kern: Option<u32>,
+    /// Whether letters such as "fi" may join.
+    pub ligatures: Option<bool>,
     /// Not inherited from styles.
     pub link: Option<Link>,
     /// Tracked: who inserted this text. Not inherited, like the next two.
@@ -465,6 +470,8 @@ pub enum CharProp {
     Color(Option<Color>),
     Highlight(Option<Highlight>),
     Vertical(Option<VerticalAlign>),
+    Kern(Option<u32>),
+    Ligatures(Option<bool>),
     Link(Option<Link>),
     Inserted(Option<Arc<Revision>>),
     Deleted(Option<Arc<Revision>>),
@@ -492,6 +499,8 @@ impl CharProp {
             P::Color(_) => P::Color(f.color.clone()),
             P::Highlight(_) => P::Highlight(f.highlight),
             P::Vertical(_) => P::Vertical(f.vertical),
+            P::Kern(_) => P::Kern(f.kern),
+            P::Ligatures(_) => P::Ligatures(f.ligatures),
             P::Link(_) => P::Link(f.link.clone()),
             P::Inserted(_) => P::Inserted(f.inserted.clone()),
             P::Deleted(_) => P::Deleted(f.deleted.clone()),
@@ -520,6 +529,8 @@ impl CharFormat {
             P::Color(v) => self.color = v,
             P::Highlight(v) => self.highlight = v,
             P::Vertical(v) => self.vertical = v,
+            P::Kern(v) => self.kern = v,
+            P::Ligatures(v) => self.ligatures = v,
             P::Link(v) => self.link = v,
             P::Inserted(v) => self.inserted = v,
             P::Deleted(v) => self.deleted = v,
@@ -551,6 +562,8 @@ impl CharFormat {
             color: pick(&self.color, &over.color),
             highlight: pick(&self.highlight, &over.highlight),
             vertical: pick(&self.vertical, &over.vertical),
+            kern: pick(&self.kern, &over.kern),
+            ligatures: pick(&self.ligatures, &over.ligatures),
             link: self.link.clone(),
             inserted: self.inserted.clone(),
             deleted: self.deleted.clone(),
@@ -1300,6 +1313,8 @@ pub struct PageSetup {
     pub columns: Columns,
     /// The number of the section's first page; `None` counts on.
     pub first_number: Option<u32>,
+    /// How the numbers of the section's pages are written.
+    pub number_format: PageNumbers,
     pub borders: PageBorders,
     pub line_numbers: Option<LineNumbers>,
     /// The colour of the paper on the screen, 0xRRGGBB; Word prints it only
@@ -1327,6 +1342,7 @@ impl PageSetup {
             start: SectionStart::NextPage,
             columns: Columns::equal(1, 708),
             first_number: None,
+            number_format: PageNumbers::default(),
             borders: PageBorders::default(),
             line_numbers: None,
             background: None,
@@ -1911,6 +1927,9 @@ impl Doc {
             },
             highlight: f.highlight.and_then(Highlight::rgb),
             vertical: f.vertical.unwrap_or(VerticalAlign::Baseline),
+            // Word joins and kerns no letters unless it is asked to.
+            kern: f.kern.unwrap_or(0),
+            ligatures: f.ligatures.unwrap_or(false),
             link: f.link.clone(),
         }
     }
@@ -1952,5 +1971,8 @@ pub struct EffectiveChar {
     pub color: Option<u32>,
     pub highlight: Option<u32>,
     pub vertical: VerticalAlign,
+    /// See [`CharFormat::kern`].
+    pub kern: u32,
+    pub ligatures: bool,
     pub link: Option<Link>,
 }

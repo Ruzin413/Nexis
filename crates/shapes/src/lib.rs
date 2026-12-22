@@ -27,6 +27,7 @@ mod gallery;
 mod geometry;
 mod icons;
 mod line;
+mod paint;
 mod presets;
 mod reader;
 
@@ -36,4 +37,5 @@ pub use gallery::{Group, Preset, gallery, label};
 pub use geometry::{Adjust, Fill, Geometry, Outline, Site};
 pub use icons::{Icon, IconPaths, find_icons, icon, icon_groups, icons};
 pub use line::{Dash, EndKind, EndSize, Ended, LineEnd, dashes, with_ends};
+pub use paint::{Way, gradient, see_through, shadow, stroke};
 pub use presets::{preset, preset_names, warp, warp_names};

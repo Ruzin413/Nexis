@@ -23,7 +23,7 @@ pub enum RefKind {
 }
 
 /// The words of a text without what objects take, cut to a line.
-fn line(text: &str) -> String {
+pub(super) fn line(text: &str) -> String {
     let mut out = String::new();
     let words = text.split(|c: char| c.is_whitespace() || c == OBJECT);
     for w in words.filter(|w| !w.is_empty()) {
@@ -131,7 +131,11 @@ impl<S: Shaper> DocEditor<S> {
     pub fn add_bookmark(&mut self, name: &str) -> bool {
         let (a, b) = self.core.ordered();
         let ops = self.core.doc.insert_bookmark(name, a, b);
-        ops.is_ok_and(|ops| self.apply_ops("Bookmark", ops).is_ok())
+        if !ops.is_ok_and(|ops| self.apply_ops("Bookmark", ops).is_ok()) {
+            return false;
+        }
+        // The same text stays selected, without the marks around it.
+        a == b || self.go_to_bookmark(name)
     }
 
     /// Takes a bookmark away; its text stays.
@@ -314,6 +318,7 @@ mod tests {
     use super::super::StyleChoice;
     use super::super::header_tests::{doc, editor};
     use super::*;
+    use ed_model::history::Document;
 
     type Ed = DocEditor<ed_text::FakeShaper>;
 
@@ -409,5 +414,16 @@ mod tests {
         assert_eq!(e.doc().fields()[0].name(), "DATE");
         e.undo();
         assert!(e.doc().fields().is_empty() && shown(&e, 0).starts_with(&year));
+        // One of an older document shows today's date once that is open.
+        let mut old = e.doc().clone();
+        let at = Pos::new(old.body()[0], 0);
+        let ops = old.insert_field(at, r#"DATE \@ "yyyy""#, "1999 ");
+        ops.unwrap()
+            .iter()
+            .for_each(|op| drop(old.apply(op).unwrap()));
+        assert!(old.paragraph(at.block).unwrap().text.text.contains("1999"));
+        e.set_document(old);
+        assert!(!shown(&e, 0).contains("1999"));
+        assert!(!e.can_undo());
     }
 }

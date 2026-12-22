@@ -17,7 +17,9 @@ pub fn icon_form(name: &str) -> Option<Form> {
     let paths = ed_shapes::icon(name)?.paths(Rect::new(0.0, 0.0, SIZE, SIZE));
     let mut out: Vec<Vec<Vec<Point>>> = Vec::new();
     for (points, closed) in loops(&paths.lines) {
-        out.push(outline(&points, closed, paths.width / 2.0));
+        for (piece, closed) in uncrossed(points, closed) {
+            out.push(outline(&piece, closed, paths.width / 2.0));
+        }
     }
     let filled = loops(&paths.fills).into_iter().map(|l| l.0);
     let filled: Vec<Vec<Point>> = filled.collect();
@@ -97,6 +99,39 @@ fn loops(cmds: &[PathCmd]) -> Vec<(Vec<Point>, bool)> {
     out
 }
 
+/// Whether two pieces of lines cross, not only touch.
+fn cross(a: [Point; 2], b: [Point; 2]) -> bool {
+    let side = |p: Point, q: Point, r: Point| (q.x - p.x) * (r.y - p.y) - (q.y - p.y) * (r.x - p.x);
+    side(a[0], a[1], b[0]) * side(a[0], a[1], b[1]) < 0.0
+        && side(b[0], b[1], a[0]) * side(b[0], b[1], a[1]) < 0.0
+}
+
+/// A line in pieces of which none crosses itself: PowerPoint leaves a hole
+/// where one outline covers a place twice.
+fn uncrossed(mut points: Vec<Point>, closed: bool) -> Vec<(Vec<Point>, bool)> {
+    if closed && let Some(first) = points.first() {
+        points.push(*first);
+    }
+    let mut out = Vec::new();
+    let mut start = 0;
+    for i in 1..points.len() {
+        let now = [points[i - 1], points[i]];
+        let before = points[start..i].windows(2);
+        if before.into_iter().any(|w| cross([w[0], w[1]], now)) {
+            out.push((points[start..i].to_vec(), false));
+            start = i - 1;
+        }
+    }
+    if start == 0 {
+        if closed {
+            points.pop();
+        }
+        return vec![(points, closed)];
+    }
+    out.push((points[start..].to_vec(), false));
+    out
+}
+
 /// What a pen of twice the radius `r` with a round tip draws along `points`:
 /// one loop, or for a closed line one outside and one inside.
 fn outline(points: &[Point], closed: bool, r: f32) -> Vec<Vec<Point>> {
@@ -104,12 +139,29 @@ fn outline(points: &[Point], closed: bool, r: f32) -> Vec<Vec<Point>> {
         return vec![round(*only, r, 0.0, 360.0 - STEP)];
     }
     let back: Vec<Point> = points.iter().rev().copied().collect();
-    if closed && points.len() > 2 {
-        return vec![side(points, true, r), side(&back, true, r)];
+    let closed = closed && points.len() > 2;
+    let mut out = match closed {
+        true => vec![side(points, true, r), side(&back, true, r)],
+        false => vec![[side(points, false, r), side(&back, false, r)].concat()],
+    };
+    // In a narrow bend a side runs over the line itself: what the pen covers
+    // is no edge.
+    let mut line = points.to_vec();
+    if closed {
+        line.push(points[0]);
     }
-    let mut out = side(points, false, r);
-    out.extend(side(&back, false, r));
-    vec![out]
+    for edge in &mut out {
+        edge.retain(|p| line.windows(2).all(|w| distance(*p, w[0], w[1]) > 0.97 * r));
+    }
+    out.retain(|edge| edge.len() > 2);
+    out
+}
+
+fn distance(p: Point, a: Point, b: Point) -> f32 {
+    let (dx, dy) = (b.x - a.x, b.y - a.y);
+    let along = ((p.x - a.x) * dx + (p.y - a.y) * dy) / (dx * dx + dy * dy).max(1e-6);
+    let t = along.clamp(0.0, 1.0);
+    (p.x - a.x - t * dx).hypot(p.y - a.y - t * dy)
 }
 
 fn round(c: Point, r: f32, from: f32, sweep: f32) -> Vec<Point> {
@@ -201,6 +253,28 @@ mod tests {
         assert!((area(&ring[1]) + 6400.0).abs() < 1.0, "{}", area(&ring[1]));
         let outside = 10_000.0 + 4000.0 + 0.974 * std::f32::consts::PI * 100.0;
         assert!((area(&ring[0]) - outside).abs() < 3.0);
+    }
+
+    #[test]
+    fn the_outline_of_an_icon_does_not_cross_itself() {
+        let mut crossed = Vec::new();
+        for icon in ed_shapes::icons() {
+            let form = icon_form(icon.name).unwrap();
+            let g = &form.custom.unwrap().geometry;
+            for part in g.outlines(Rect::new(0.0, 0.0, 2400.0, 2400.0), &[]) {
+                for (mut points, _) in loops(&part.cmds) {
+                    points.push(points[0]);
+                    let edges: Vec<[Point; 2]> = points.windows(2).map(|w| [w[0], w[1]]).collect();
+                    let twice = |i: usize| edges[..i].iter().any(|e| cross(*e, edges[i]));
+                    if (0..edges.len()).any(twice) {
+                        crossed.push(icon.name);
+                    }
+                }
+            }
+        }
+        crossed.dedup();
+        // Those that remain have a bend narrower than the pen.
+        assert!(crossed.len() < 30, "{} {crossed:?}", crossed.len());
     }
 
     #[test]

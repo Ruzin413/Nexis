@@ -43,7 +43,7 @@ impl Reader<'_> {
             return Ok(None);
         };
         let f: Frame = view.frame(holder, content);
-        Ok(Some(Inline::Image(Image {
+        let mut image = Image {
             media,
             width: f.width,
             height: f.height,
@@ -51,9 +51,17 @@ impl Reader<'_> {
             rotation: f.rotation,
             flip: f.flip,
             placement: f.placement,
+            name: f.name,
             description: f.description,
+            decorative: f.decorative,
+            hidden: f.hidden,
             origin: Some(Arc::from(raw)),
-        })))
+            ..Image::default()
+        };
+        if kind == "picture" {
+            view.dress(content, &mut image);
+        }
+        Ok(Some(Inline::Image(image)))
     }
 
     /// Takes the part of a relationship into the document. Returns its key.

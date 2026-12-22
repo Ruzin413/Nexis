@@ -7,8 +7,9 @@ use ed_model::sheet::{
 };
 use ed_model::sheet_ops::{PivotArea, PivotItem, PivotSpot};
 use gpui::{
-    Bounds, Context, Entity, Focusable, IntoElement, Pixels, Point, SharedString, Subscription,
-    Window, anchored, deferred, div, point, prelude::*, px, rgb, size, uniform_list,
+    BorderStyle, Bounds, Context, Entity, Focusable, IntoElement, Pixels, Point, SharedString,
+    Subscription, Window, anchored, deferred, div, point, prelude::*, px, quad, rgb, size,
+    uniform_list,
 };
 
 use crate::book::{Book, BookError};
@@ -16,7 +17,7 @@ use crate::field::{Field, FieldEvent};
 use crate::form::{Control, Dialog, Row, button, check_box, checked, choice, chosen, text};
 use crate::format::show;
 use crate::menu::{Item, popup};
-use crate::paint::Layout;
+use crate::paint::{Draw, Layout, color, rect_quad, triangle};
 use crate::pivot::{PivotDone, PivotPlace};
 use crate::view::{Button, SheetView, short_message, theme};
 
@@ -515,7 +516,8 @@ impl SheetView {
         match self.active_field() {
             Some(f) => self.open_group(f, cx),
             None => {
-                self.message = Some("Select a date or a number in the rows or columns first".into());
+                self.message =
+                    Some("Select a date or a number in the rows or columns first".into());
                 self.done(cx);
             }
         }
@@ -560,7 +562,12 @@ impl SheetView {
             _ => (None, None, nice_step(min, max)),
         };
         let number = |n: Option<f64>| n.map_or(String::new(), |n| n.to_string());
-        let hint = |n: f64| format!("{n}, the {} number", if n == min { "smallest" } else { "largest" });
+        let hint = |n: f64| {
+            format!(
+                "{n}, the {} number",
+                if n == min { "smallest" } else { "largest" }
+            )
+        };
         let controls = vec![
             self.new_field(&by.to_string(), "Such as 10", cx),
             self.new_field(&number(start), &hint(min), cx),
@@ -694,9 +701,7 @@ impl SheetView {
                         PivotSpot::RowNames(Some(a)) | PivotSpot::ColumnNames(Some(a)) => {
                             a != PivotAxis::Values
                         }
-                        PivotSpot::RowNames(None) => {
-                            p.rows.iter().any(|a| *a != PivotAxis::Values)
-                        }
+                        PivotSpot::RowNames(None) => p.rows.iter().any(|a| *a != PivotAxis::Values),
                         PivotSpot::ColumnNames(None) => {
                             p.cols.iter().any(|a| *a != PivotAxis::Values)
                         }
@@ -749,6 +754,43 @@ impl SheetView {
         }
     }
 
+    pub(crate) fn draw_pivot_button(
+        &self,
+        at: CellRef,
+        b: Bounds<Pixels>,
+        d: &mut Vec<Draw>,
+        clip: Bounds<Pixels>,
+    ) {
+        let framed = |back: u32, border: u32, round: f32| {
+            let style = BorderStyle::Solid;
+            let frame = quad(b, px(round), color(back), px(1.), color(border), style);
+            Draw::Quad(frame, clip)
+        };
+        match self.pivot_mark(at) {
+            PivotMark::Arrow(on) => {
+                let (back, mark) = match on {
+                    true => (theme::EXCEL, theme::SURFACE),
+                    false => (theme::SURFACE, theme::HEADER_TEXT),
+                };
+                d.push(framed(back, theme::BORDER, 2.0));
+                triangle(d, b, color(mark), clip);
+            }
+            PivotMark::Box { folded } => {
+                d.push(framed(theme::SURFACE, theme::HEADER_TEXT, 1.0));
+                let c = b.center();
+                let long = b.size.width * 0.5;
+                let mut line = |w: Pixels, h: Pixels| {
+                    let at = c - point(w / 2.0, h / 2.0);
+                    rect_quad(d, Bounds::new(at, size(w, h)), color(theme::TEXT), clip);
+                };
+                line(long, px(1.));
+                if folded {
+                    line(px(1.), long);
+                }
+            }
+        }
+    }
+
     /// Whether the box in a cell opens a folded group, or its arrow stands
     /// for a filter that is on.
     pub(crate) fn pivot_mark(&self, at: CellRef) -> PivotMark {
@@ -788,12 +830,7 @@ impl SheetView {
     }
 
     /// A button of a pivot table was pressed.
-    pub(crate) fn press_pivot(
-        &mut self,
-        at: CellRef,
-        pos: Point<Pixels>,
-        cx: &mut Context<Self>,
-    ) {
+    pub(crate) fn press_pivot(&mut self, at: CellRef, pos: Point<Pixels>, cx: &mut Context<Self>) {
         self.go(at, false);
         if let PivotMark::Box { .. } = self.pivot_mark(at) {
             return self.fold_at(at, cx);
@@ -845,9 +882,12 @@ impl SheetView {
         }
         out.push(None);
         out.push(Some(match self.pivots.closed {
-            true => ("Show the fields", |v: &mut SheetView, cx: &mut Context<SheetView>| {
-                v.toggle_pivot_fields(cx);
-            }),
+            true => (
+                "Show the fields",
+                |v: &mut SheetView, cx: &mut Context<SheetView>| {
+                    v.toggle_pivot_fields(cx);
+                },
+            ),
             false => ("Hide the fields", |v, cx| v.toggle_pivot_fields(cx)),
         }));
         out.push(Some(("Delete the pivot table", |v, cx| v.delete_pivot(cx))));
@@ -974,12 +1014,8 @@ impl SheetView {
         };
         // What the search found is what is wanted.
         let search = m.listed.len() < m.items.len();
-        let kept: std::collections::HashSet<usize> = m
-            .listed
-            .iter()
-            .copied()
-            .filter(|&i| m.on[i])
-            .collect();
+        let kept: std::collections::HashSet<usize> =
+            m.listed.iter().copied().filter(|&i| m.on[i]).collect();
         let shows = |i: usize| kept.contains(&i) || (!search && m.on[i]);
         if !(0..m.items.len()).any(shows) {
             self.message = Some("At least one item must show".into());
@@ -1016,10 +1052,7 @@ impl SheetView {
         cx.notify();
     }
 
-    pub(crate) fn render_items(
-        &self,
-        cx: &mut Context<Self>,
-    ) -> Option<impl IntoElement + use<>> {
+    pub(crate) fn render_items(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
         let m = self.pivots.items.as_ref()?;
         let p = self.active_pivot()?;
         let item = |id: SharedString, label: SharedString, on: bool| {
@@ -1056,7 +1089,10 @@ impl SheetView {
         let now = p.fields[m.field].sort;
         let mut sorts: Vec<(String, PivotSort)> = Vec::new();
         if on_axis {
-            let by = |descending, by_value| PivotSort { descending, by_value };
+            let by = |descending, by_value| PivotSort {
+                descending,
+                by_value,
+            };
             sorts.push(("Sort A to Z, smallest first".into(), by(false, None)));
             sorts.push(("Sort Z to A, largest first".into(), by(true, None)));
             for (i, v) in p.values.iter().enumerate().take(4) {
@@ -1369,7 +1405,9 @@ impl Dialog for GroupDates {
             .map(|(_, u)| u)
             .collect();
         let field = self.field;
-        view.edit_pivot("Group", cx, |p, date1904| regroup(p, field, &units, date1904));
+        view.edit_pivot("Group", cx, |p, date1904| {
+            regroup(p, field, &units, date1904)
+        });
         Ok(())
     }
 }
@@ -1416,7 +1454,9 @@ impl Dialog for GroupNumbers {
         }
         let group = PivotGroup::Steps { start, end, step };
         let field = self.field;
-        view.edit_pivot("Group", cx, |p, date1904| regroup(p, field, &[group], date1904));
+        view.edit_pivot("Group", cx, |p, date1904| {
+            regroup(p, field, &[group], date1904)
+        });
         Ok(())
     }
 }

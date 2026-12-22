@@ -31,10 +31,10 @@ impl Shell {
             ]),
             Group::new("zoom", "Zoom", "search")
                 .item(
-                    Button::new("zoom-choice", "search", format!("{}%", now.zoom))
+                    Button::new("zoom-choice", "search", "Zoom")
                         .big()
                         .letters("Q")
-                        .help("How large the sheet is shown. Ctrl and the wheel do it too.")
+                        .help("How large the sheet is shown. Ctrl and the mouse wheel do it too.")
                         .drop(|shell, _| {
                             let now = shell.sheet_format.view.zoom;
                             Choices::new(ZOOMS.map(|z| {

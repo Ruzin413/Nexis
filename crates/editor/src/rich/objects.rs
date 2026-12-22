@@ -13,12 +13,13 @@ use ed_model::doc::{
     BlockId, BoxId, Container, FromX, FromY, Inline, OBJECT, Place, Placement, Pos, Shape, Wrap,
     WrapSide,
 };
-use ed_render::shape::{preset, text_area, turned_bounds};
+use ed_render::shape::turned_bounds;
 use ed_render::{Affine, PathCmd, Point, Rect};
 use ed_text::{ObjectBox, Shaper};
 
 use super::core::{Core, Geom};
 use super::notes::NoteLines;
+use super::objects_form::{outlines, text_area};
 use super::objects_wrap::{Sides, Zone, outline};
 use super::pages::{Anchor, Flow, Sheet};
 use super::para::{Pages, ParaLayout};
@@ -26,7 +27,7 @@ use super::runs::emu;
 
 /// Rounds in which text and the objects beside it are placed again until
 /// neither moves.
-const ROUNDS: usize = 4;
+const ROUNDS: usize = 8;
 /// Straight pieces a curve of an outline is cut into.
 const FLAT: usize = 8;
 /// The size of the square an outline in a file is given in.
@@ -68,6 +69,10 @@ pub(crate) struct Floats {
     /// Paragraphs that go to the page after this one with their object: it
     /// would push them there.
     bumped: HashMap<BlockId, usize>,
+    /// Items whose objects reach up into text that pushes the item, and the
+    /// object with it, further down each time it makes room. That text does
+    /// not go around them.
+    restless: HashSet<BlockId>,
     /// Text before the item placed last has to go around other objects.
     changed: bool,
     pulling: bool,
@@ -122,6 +127,7 @@ impl Floats {
     /// The document is another one now, though maybe only a little.
     pub fn after_op(&mut self) {
         self.bumped.clear();
+        self.restless.clear();
     }
 }
 
@@ -268,7 +274,8 @@ fn wrap_outline(object: &Inline, frame: Rect) -> Option<Vec<Point>> {
         let Inline::Shape(s) = object else {
             return None;
         };
-        points = flatten(&preset(&s.form, frame, &[])?.0);
+        let parts = outlines(&s.form, &s.adjusts, frame);
+        points = parts.iter().flat_map(|p| flatten(&p.cmds)).collect();
     }
     let center = Point::new(frame.x + frame.w / 2.0, frame.y + frame.h / 2.0);
     let turn = Affine::rotation(center, degrees, flip[0], flip[1]);
@@ -490,7 +497,8 @@ impl<S: Shaper> Core<S> {
                 let by = if f.follows { top - home.top } else { 0.0 };
                 // One of a later item that moves with it is below this one,
                 // unless it reaches up.
-                if j > i && f.follows && zone.top >= home.top - 0.01 {
+                let below = zone.top >= home.top - 0.01;
+                if j > i && f.follows && (below || self.floats.restless.contains(anchor)) {
                     continue;
                 }
                 if zone.bottom + by > y && !out.iter().any(|z: &Zone| *z == *zone) {
@@ -523,6 +531,8 @@ impl<S: Shaper> Core<S> {
         let others = self.zones_for(i, y);
         self.items[i].around.clone_from(&others);
         let mut zones: Vec<Zone> = others.iter().map(|z| z.moved(-sheet.left, 0.0)).collect();
+        // A column narrower than the widest one.
+        zones.extend(self.lane_zones(i, y));
         let shared = zones.len();
         let text = self.para_text(id).to_string();
         let mut l = self.layouts.remove(&id)?;
@@ -743,7 +753,10 @@ impl<S: Shaper> Core<S> {
         let home = self.floats.homes.get(&id);
         let on = home.into_iter().flat_map(|h| &h.floats).map(|f| f.page);
         let start = on.fold(page, usize::min);
-        for _ in 0..ROUNDS {
+        for round in 0.. {
+            if round == ROUNDS {
+                self.floats.restless.insert(id);
+            }
             let first = match self.story {
                 Container::Body => (self.strip_top(start) - self.base()).max(0.0),
                 _ => 0.0,
@@ -758,7 +771,7 @@ impl<S: Shaper> Core<S> {
                 self.items[i].placed = None;
                 self.floats.changed = true;
             }
-            if !std::mem::take(&mut self.floats.changed) {
+            if !std::mem::take(&mut self.floats.changed) || round > ROUNDS {
                 break;
             }
         }
@@ -918,7 +931,7 @@ fn first_page(l: &ParaLayout, y: f64, pages: &Pages) -> usize {
 
 /// Where text goes in a shape: inside its outline and the room it leaves.
 pub(crate) fn box_area(s: &Shape, frame: Rect) -> Rect {
-    let area = text_area(&s.form, frame, &[]);
+    let area = text_area(s, frame);
     let [left, top, right, bottom] = s.insets.map(|e| emu(e).clamp(0.0, 2_000.0));
     Rect::new(
         area.x + left,

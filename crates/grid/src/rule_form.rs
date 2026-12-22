@@ -35,7 +35,7 @@ const KINDS: [&str; 11] = [
     "Largest or smallest",
     "Average",
     "Formula",
-    "Colour scale",
+    "Color scale",
     "Data bar",
     "Icons",
 ];
@@ -101,7 +101,7 @@ const AVERAGES: [(bool, bool, u32, &str); 8] = [
     (true, false, 2, "2 standard deviations below"),
 ];
 
-/// The looks Excel offers, with its colours.
+/// The looks Excel offers, with its colors.
 fn looks() -> [(&'static str, Look); 8] {
     let ink = |font, fill| Look {
         font_color: font,
@@ -147,7 +147,7 @@ fn looks() -> [(&'static str, Look); 8] {
             },
         ),
         (
-            "Struck through, grey",
+            "Struck through, gray",
             Look {
                 strike: Some(true),
                 font_color: Some(0x7f7f7f),
@@ -162,7 +162,7 @@ const YELLOW: u32 = 0xffeb84;
 const GREEN: u32 = 0x63be7b;
 const WHITE: u32 = 0xffffff;
 
-/// Colour scales from the lowest to the highest value.
+/// Color scales from the lowest to the highest value.
 const SCALES: [(&str, &[u32]); 8] = [
     ("Red, yellow, green", &[RED, YELLOW, GREEN]),
     ("Green, yellow, red", &[GREEN, YELLOW, RED]),
@@ -185,11 +185,11 @@ const BARS: [(&str, u32); 6] = [
 
 const ICON_SETS: [(&str, &str); 20] = [
     ("3Arrows", "3 arrows"),
-    ("3ArrowsGray", "3 grey arrows"),
+    ("3ArrowsGray", "3 gray arrows"),
     ("4Arrows", "4 arrows"),
-    ("4ArrowsGray", "4 grey arrows"),
+    ("4ArrowsGray", "4 gray arrows"),
     ("5Arrows", "5 arrows"),
-    ("5ArrowsGray", "5 grey arrows"),
+    ("5ArrowsGray", "5 gray arrows"),
     ("3Triangles", "3 triangles"),
     ("3TrafficLights1", "3 traffic lights"),
     ("3TrafficLights2", "3 traffic lights, framed"),
@@ -499,7 +499,7 @@ impl EditRule {
                 RuleKind::Formula(as_formula(&format!("={typed}"), date1904)?)
             }
             SCALE => match &self.old {
-                // Stops set in another program stay with their colours.
+                // Stops set in another program stay with their colors.
                 Some((_, old)) if self.same_choice(view, controls, SCALE_IS, old) => {
                     old.kind.clone()
                 }
@@ -592,7 +592,7 @@ impl Dialog for EditRule {
             AVERAGE => rows.push(Row::new("Values", [AVERAGE_IS])),
             FORMULA => rows.push(Row::new("Is true", [CONDITION])),
             SCALE => rows.push(Row::new("Low to high", [SCALE_IS])),
-            BAR => rows.push(Row::new("Colour", [BAR_IS])),
+            BAR => rows.push(Row::new("Color", [BAR_IS])),
             _ => rows.push(Row::new("Set", [ICONS_ARE])),
         }
         if kind < SCALE {
@@ -776,7 +776,7 @@ fn describe(kind: &RuleKind) -> String {
         RuleKind::Error(false) => BLANKS[3].into(),
         RuleKind::Dates(name) => format!("Date: {}", named(&DATES, name)),
         RuleKind::Formula(f) => format!("={f}"),
-        RuleKind::Scale(_) => "Colour scale".into(),
+        RuleKind::Scale(_) => "Color scale".into(),
         RuleKind::Bar { .. } => "Data bar".into(),
         RuleKind::Icons { set, .. } => format!("Icons: {}", named(&ICON_SETS, set)),
         RuleKind::Other { .. } => "A rule made in another program".into(),
@@ -846,7 +846,7 @@ impl SheetView {
         };
         let [(_, look), ..] = looks();
         let rule = Rule {
-            ranges: vec![self.rect().into()],
+            ranges: self.rects().into_iter().map(Into::into).collect(),
             kind,
             look,
             stop: false,
@@ -865,9 +865,10 @@ impl SheetView {
     }
 
     fn add_rule(&mut self, kind: RuleKind, cx: &mut Context<Self>) {
-        self.formatting(cx, |book, sheet, r| {
+        let ranges = self.rects().into_iter().map(Into::into).collect();
+        self.formatting(cx, |book, sheet, _| {
             let rule = Rule {
-                ranges: vec![r.into()],
+                ranges,
                 kind,
                 look: Look::default(),
                 stop: false,
@@ -876,7 +877,7 @@ impl SheetView {
         });
     }
 
-    /// Colours the selected cells from the lowest to the highest value.
+    /// Colors the selected cells from the lowest to the highest value.
     pub fn add_scale(&mut self, colors: &[u32], cx: &mut Context<Self>) {
         self.add_rule(scale(colors), cx);
     }
@@ -899,8 +900,12 @@ impl SheetView {
 
     /// Takes the rules off the selected cells, or off the whole sheet.
     pub fn clear_rules(&mut self, all: bool, cx: &mut Context<Self>) {
-        self.formatting(cx, |book, sheet, r| {
-            book.clear_rules(sheet, if all { Rect::whole_sheet() } else { r })
+        if all {
+            let whole = Rect::whole_sheet();
+            return self.formatting(cx, |book, sheet, _| book.clear_rules(sheet, whole));
+        }
+        self.on_each("Clear rules", cx, |book, sheet, r| {
+            book.clear_rules(sheet, r)
         });
     }
 }

@@ -14,7 +14,7 @@ use ed_ui::settings::{About, Preferences, SettingsEvent};
 use ed_ui::theme;
 use ed_ui::{FileCommand, Kind, Password, Shell, ShellEvent};
 use gpui::{
-    AsyncWindowContext, Context, Entity, PathPromptOptions, PromptLevel, Subscription, Task,
+    App, AsyncWindowContext, Context, Entity, PathPromptOptions, PromptLevel, Subscription, Task,
     WeakEntity, Window,
 };
 
@@ -30,6 +30,7 @@ use super::word_file::{self, WordFile};
 use crate::ai::panel::Assistant;
 use crate::ai::saved::{ago, now_ms};
 use crate::deck::SlidesView;
+use crate::habits::Kept;
 use crate::pdf_export;
 use crate::pdf_view::PdfView;
 use crate::pdf_view::file::{PdfFile, Refused};
@@ -123,6 +124,8 @@ pub struct Files {
     /// Copies left by sessions that crashed, offered on the start page.
     left: Vec<Left>,
     prefs: Preferences,
+    /// What the data store has of this.
+    kept: Kept,
     /// The run before this one ended in a crash.
     crashed: bool,
     /// A command is running; others are ignored until it ends.
@@ -169,14 +172,19 @@ impl Files {
                     _ => {}
                 },
             ),
-            cx.subscribe_in(&sheet, window, |this, _, event: &SheetEvent, window, cx| {
-                if *event == SheetEvent::Changed {
-                    if this.sheet.read(cx).book().is_modified() {
-                        this.sheet_copies.timer.changed(now_ms());
+            cx.subscribe_in(
+                &sheet,
+                window,
+                |this, sheet, event: &SheetEvent, window, cx| {
+                    if *event == SheetEvent::Changed {
+                        if this.sheet.read(cx).book().is_modified() {
+                            this.sheet_copies.timer.changed(now_ms());
+                        }
+                        this.update_title(window, cx);
                     }
-                    this.update_title(window, cx);
-                }
-            }),
+                    crate::sheet::answer(sheet, event, window, cx);
+                },
+            ),
             cx.observe_in(&document, window, |this, document, window, cx| {
                 let (changes, modified) = document
                     .read(cx)
@@ -245,6 +253,7 @@ impl Files {
             slides_changes: 0,
             left,
             prefs,
+            kept: Kept::now(cx),
             crashed,
             working: false,
             closing: false,
@@ -374,6 +383,7 @@ impl Files {
         if self.closing {
             return true;
         }
+        self.keep_habits(cx);
         if guard::questions(Leave::CloseWindow, self.work(cx)).is_empty() {
             self.closed();
             return true;
@@ -479,6 +489,7 @@ impl Files {
     /// Writes recovery copies when due, and drops them once the changes
     /// are saved or undone.
     fn tick(&mut self, cx: &mut Context<Self>) {
+        self.keep_habits(cx);
         while let Ok(problem) = self.autosaver.problems.try_recv() {
             self.shell
                 .update(cx, |s, cx| s.set_notice(Some(problem.into()), cx));
@@ -499,6 +510,17 @@ impl Files {
             } else if !modified && copies.copy.is_some() {
                 self.drop_copy(kind);
             }
+        }
+    }
+
+    /// Saves what was used last, if that has changed.
+    fn keep_habits(&mut self, cx: &App) {
+        let now = Kept::now(cx);
+        if now != self.kept
+            && let Ok(mut store) = self.store.try_lock()
+        {
+            now.save(&mut store);
+            self.kept = now;
         }
     }
 
@@ -1245,6 +1267,41 @@ async fn save(
     }
 }
 
+/// The sheets that go into the PDF: the one that shows, or all with content
+/// when the user wants that. `None` when the user cancels.
+async fn sheets_for_pdf(
+    this: &WeakEntity<Files>,
+    cx: &mut AsyncWindowContext,
+) -> Option<Vec<usize>> {
+    let (shown, filled) = this
+        .update(cx, |this, cx| {
+            if !this.sheet.update(cx, |view, cx| view.commit_edit(cx)) {
+                return None;
+            }
+            let view = this.sheet.read(cx);
+            let sheets = view.book().workbook().sheets.iter().enumerate();
+            let filled = sheets.filter(|(_, s)| !s.cells.is_empty() || !s.drawings.is_empty());
+            let filled: Vec<_> = filled.map(|(i, _)| i).collect();
+            Some((view.sheet_index(), filled))
+        })
+        .ok()??;
+    if filled.iter().all(|&i| i == shown) {
+        return Some(vec![shown]);
+    }
+    let answer = ask(
+        cx,
+        PromptLevel::Info,
+        "Which sheets go into the PDF?",
+        "Every sheet starts on a page of its own.",
+        &["This sheet", "All sheets", "Cancel"],
+    );
+    match answer.await? {
+        0 => Some(vec![shown]),
+        1 => Some(filled),
+        _ => None,
+    }
+}
+
 /// Writes the document or the slides to a PDF file. What is open keeps its
 /// own file, name and unsaved state.
 async fn save_pdf(this: &WeakEntity<Files>, cx: &mut AsyncWindowContext) -> Option<()> {
@@ -1256,9 +1313,13 @@ async fn save_pdf(this: &WeakEntity<Files>, cx: &mut AsyncWindowContext) -> Opti
             (home, kind, current, this.name(kind))
         })
         .ok()?;
-    if home || matches!(kind, Kind::Excel | Kind::Pdf) {
+    if home || kind == Kind::Pdf {
         return Some(());
     }
+    let sheets = match kind {
+        Kind::Excel => sheets_for_pdf(this, cx).await?,
+        _ => Vec::new(),
+    };
     let suggested = pdf_name(&name);
     let title = suggested
         .strip_suffix(".pdf")
@@ -1278,6 +1339,18 @@ async fn save_pdf(this: &WeakEntity<Files>, cx: &mut AsyncWindowContext) -> Opti
                 .ok()?;
             cx.background_executor()
                 .spawn(async move { pdf_export::slides(&pres, &title) })
+                .await
+        }
+        Kind::Excel => {
+            let book = this
+                .update(cx, |this, cx| this.sheet.read(cx).book().workbook().clone())
+                .ok()?;
+            let folder = current.as_deref().and_then(Path::parent);
+            let folder = folder.map_or(String::new(), |f| {
+                format!("{}{}", f.display(), std::path::MAIN_SEPARATOR)
+            });
+            cx.background_executor()
+                .spawn(async move { pdf_export::sheets(book, &sheets, &title, (name, folder)) })
                 .await
         }
         _ => {

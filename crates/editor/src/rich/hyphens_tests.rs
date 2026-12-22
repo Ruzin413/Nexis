@@ -87,6 +87,16 @@ fn long_words_are_divided_at_the_ends_of_lines() {
 }
 
 #[test]
+fn words_in_capitals_are_divided_only_if_wanted() {
+    let mut e = with(&"ABCDEFGHIJKLMNOPQRSTUVWX ".repeat(40));
+    let any = |e: &mut Ed| lines(e).iter().any(|l| l.0.ends_with('-'));
+    for caps in [false, true] {
+        e.set_hyphenation(Hyphenation { caps, ..auto(0) });
+        assert_eq!(any(&mut e), caps);
+    }
+}
+
+#[test]
 fn hyphens_in_a_row_are_limited_and_a_paragraph_can_do_without() {
     let mut e = with(&"abcdefghijklmnopqrstuvwx ".repeat(60));
     let rows = |e: &mut Ed| -> usize {
@@ -107,7 +117,7 @@ fn hyphens_in_a_row_are_limited_and_a_paragraph_can_do_without() {
 #[test]
 fn a_soft_hyphen_shows_only_where_the_line_ends() {
     let mut text = "word ".repeat(200);
-    text.push_str("begin\u{AD}ning ");
+    text.push_str("begin\u{AD}ninglessly ");
     let mut e = with(&text);
     let shown = |e: &mut Ed| lines(e).iter().filter(|l| l.0.ends_with('-')).count();
     // Moved letter by letter, the word meets the end of a line somewhere.

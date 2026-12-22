@@ -419,14 +419,21 @@ impl Item {
         }
     }
 
-    fn fade(&mut self, alpha: f32) {
+    /// Lets the item show through; pictures stay as they are.
+    pub fn fade(&mut self, alpha: f32) {
         match self {
             Item::Rect { color, .. }
             | Item::Line { color, .. }
             | Item::Glyphs { color, .. }
             | Item::Path { color, .. } => *color = faded(*color, alpha),
             Item::Rotated { items, .. } => items.iter_mut().for_each(|item| item.fade(alpha)),
-            _ => {}
+            Item::Gradient { gradient, .. } => {
+                for (_, color) in &mut gradient.stops {
+                    *color = faded(*color, alpha);
+                }
+            }
+            Item::Layer(layer) => layer.alpha *= alpha.clamp(0.0, 1.0),
+            Item::Image { .. } | Item::ClippedImage { .. } | Item::Picture { .. } => {}
         }
     }
 }

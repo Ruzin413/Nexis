@@ -1,0 +1,271 @@
+# name | kind | what it does | in Nepali | other words people search for | argument:help | ...
+# [argument] can be left out; "..." or "...2" at the end: the last one or two go on.
+# name | =other name: an older name for the same function.
+SUM|Math|Adds up numbers.|संख्याहरू जोड्छ।|total add plus जोड जम्मा|number1:Numbers to add, or cells that have them|[number2]:More numbers or cells|...
+SUMIF|Math|Adds up the numbers whose cells meet one condition.|एउटा सर्त मिल्ने संख्या मात्र जोड्छ।|conditional total add when जोड सर्त|range:The cells to test|criteria:What to look for, such as ">100" or "Apple"|[sum_range]:The cells to add, when they are not the tested ones
+SUMIFS|Math|Adds up the numbers that meet several conditions.|धेरै सर्त मिल्ने संख्या जोड्छ।|conditional total add several जोड सर्त|sum_range:The cells to add|criteria_range1:The cells to test|criteria1:What to look for in them, such as ">100"|...2
+SUMPRODUCT|Math|Multiplies cells side by side and adds up the results.|सँगैका कोष गुणन गरी जोड्छ।|multiply add weighted गुणन जोड|array1:The first cells|[array2]:Cells of the same size to multiply them with|...
+SUBTOTAL|Math|A total of the rows that a filter leaves in view, without other subtotals.|फिल्टरले देखाएका पंक्तिको मात्र जम्मा।|filtered visible total जम्मा फिल्टर|function_num:Which total: 9 sum, 1 average, 2 count, 4 largest, 5 smallest; 100 more leaves out hidden rows|ref1:The cells|[ref2]:More cells|...
+AGGREGATE|Math|A total that can leave out errors and hidden rows.|त्रुटि र लुकेका पंक्ति छोडेर हिसाब गर्छ।|ignore errors hidden total त्रुटि|function_num:Which total: 9 sum, 1 average, 2 count, 4 largest, 5 smallest, 14 k-th largest|options:What to leave out: 5 hidden rows, 6 errors, 7 both|ref1:The cells|[ref2]:More cells, or the k of the k-th largest|...
+PRODUCT|Math|Multiplies numbers.|संख्याहरू गुणन गर्छ।|multiply times गुणन|number1:Numbers to multiply, or cells that have them|[number2]:More numbers or cells|...
+ROUND|Math|Rounds a number to so many decimals.|संख्यालाई तोकिएको दशमलवसम्म मिलाउँछ।|decimals nearest दशमलव|number:The number|num_digits:How many decimals; 0 for whole numbers, -2 for hundreds
+ROUNDUP|Math|Rounds a number up, away from zero.|संख्यालाई माथितिर मिलाउँछ।|decimals up दशमलव|number:The number|num_digits:How many decimals; 0 for whole numbers
+ROUNDDOWN|Math|Rounds a number down, toward zero.|संख्यालाई तलतिर मिलाउँछ।|decimals down cut दशमलव|number:The number|num_digits:How many decimals; 0 for whole numbers
+INT|Math|The next whole number down.|तलको पूर्ण संख्या दिन्छ।|integer whole floor पूर्णाङ्क|number:The number
+TRUNC|Math|Cuts off the decimals.|दशमलव भाग हटाउँछ।|truncate decimals cut दशमलव|number:The number|[num_digits]:How many decimals to keep; none when left out
+MOD|Math|What is left over from a division.|भाग गर्दा बाँकी रहने संख्या।|remainder modulo शेष भाग|number:The number to divide|divisor:What to divide it by
+QUOTIENT|Math|The whole part of a division.|भागफलको पूर्ण भाग।|divide whole भाग|numerator:The number to divide|denominator:What to divide it by
+ABS|Math|A number without its minus sign.|ऋण चिन्ह बिनाको संख्या।|absolute positive|number:The number
+SIGN|Math|1 for a number above zero, -1 below, 0 for zero.|संख्या धन, ऋण वा शून्य हो भन्छ।|positive negative|number:The number
+SQRT|Math|The square root of a number.|वर्गमूल निकाल्छ।|root वर्गमूल|number:The number, not below zero
+POWER|Math|A number raised to a power.|संख्याको घात निकाल्छ।|exponent घात|number:The number|power:How often it is multiplied by itself
+EXP|Math|The number e raised to a power.|e को घात निकाल्छ।|exponential|number:The power
+LN|Math|The natural logarithm of a number.|प्राकृतिक लघुगणक।|log|number:A number above zero
+LOG|Math|The logarithm of a number to any base.|कुनै पनि आधारको लघुगणक।|logarithm|number:A number above zero|[base]:The base; 10 when left out
+LOG10|Math|The logarithm of a number to base 10.|आधार १० को लघुगणक।|logarithm|number:A number above zero
+MROUND|Math|Rounds to the nearest multiple of a number.|नजिकको गुणजमा मिलाउँछ।|multiple nearest गुणज|number:The number|multiple:The step, such as 5 or 0.25
+CEILING|Math|Rounds up to a multiple of a number.|माथिको गुणजमा मिलाउँछ।|multiple up गुणज|number:The number|significance:The step, such as 5 or 0.25
+FLOOR|Math|Rounds down to a multiple of a number.|तलको गुणजमा मिलाउँछ।|multiple down गुणज|number:The number|significance:The step, such as 5 or 0.25
+CEILING.MATH|Math|Rounds up to a multiple, with a choice for numbers below zero.|माथिको गुणजमा मिलाउँछ।|multiple up|number:The number|[significance]:The step; 1 when left out|[mode]:Anything but 0 rounds numbers below zero away from zero
+FLOOR.MATH|Math|Rounds down to a multiple, with a choice for numbers below zero.|तलको गुणजमा मिलाउँछ।|multiple down|number:The number|[significance]:The step; 1 when left out|[mode]:Anything but 0 rounds numbers below zero toward zero
+EVEN|Math|Rounds up to the next even number.|माथिको जोर संख्या।|round जोर|number:The number
+ODD|Math|Rounds up to the next odd number.|माथिको बिजोर संख्या।|round बिजोर|number:The number
+SUMSQ|Math|Adds up the squares of numbers.|संख्याका वर्ग जोड्छ।|squares वर्ग|number1:Numbers, or cells that have them|[number2]:More numbers or cells|...
+FACT|Math|The factorial: 5 gives 5×4×3×2×1.|फ्याक्टोरियल निकाल्छ।|factorial|number:A whole number, not below zero
+COMBIN|Math|How many ways there are to choose some items out of many.|केही वस्तु छान्ने तरिकाको संख्या।|combinations choose संयोजन|number:How many items there are|number_chosen:How many are chosen
+COMBINA|Math|Ways to choose items when one can be chosen again.|दोहोर्‍याउन मिल्ने छनोटको संख्या।|combinations repeat|number:How many items there are|number_chosen:How many are chosen
+PERMUT|Statistical|Ways to arrange some items out of many, where the order counts.|क्रम गनिने छनोटको संख्या।|permutations order क्रमचय|number:How many items there are|number_chosen:How many are arranged
+GCD|Math|The largest number that divides all of them.|महत्तम समापवर्तक।|greatest common divisor मस|number1:Whole numbers, or cells that have them|[number2]:More numbers or cells|...
+LCM|Math|The smallest number that all of them divide.|लघुत्तम समापवर्त्य।|least common multiple लस|number1:Whole numbers, or cells that have them|[number2]:More numbers or cells|...
+ROMAN|Math|A number in Roman numerals.|संख्यालाई रोमन अङ्कमा लेख्छ।|numerals रोमन|number:A whole number from 0 to 3999|[form]:How short: 0 classic to 4 shortest
+ARABIC|Math|The number that Roman numerals stand for.|रोमन अङ्कको संख्या दिन्छ।|roman numerals|text:Roman numerals, such as "XIV"
+BASE|Math|A number written in another base, such as binary.|अर्को आधारमा संख्या लेख्छ।|binary hex convert|number:A whole number, not below zero|radix:The base, 2 to 36|[min_length]:Zeros in front up to this length
+DECIMAL|Math|The number that a text in another base stands for.|अर्को आधारको संख्या बदल्छ।|binary hex convert|text:The digits, such as "FF"|radix:Their base, 2 to 36
+PI|Math|The number pi, 3.14159…|पाइको मान।|circle वृत्त
+SIN|Math|The sine of an angle.|कोणको साइन।|trigonometry angle|number:The angle in radians
+COS|Math|The cosine of an angle.|कोणको कोसाइन।|trigonometry angle|number:The angle in radians
+TAN|Math|The tangent of an angle.|कोणको ट्यान्जेन्ट।|trigonometry angle|number:The angle in radians
+ASIN|Math|The angle that has this sine.|साइनबाट कोण।|arcsine angle|number:The sine, -1 to 1
+ACOS|Math|The angle that has this cosine.|कोसाइनबाट कोण।|arccosine angle|number:The cosine, -1 to 1
+ATAN|Math|The angle that has this tangent.|ट्यान्जेन्टबाट कोण।|arctangent angle|number:The tangent
+ATAN2|Math|The angle of a line from the origin to a point.|बिन्दुतिरको कोण।|arctangent angle point|x_num:How far right the point is|y_num:How far up it is
+SINH|Math|The hyperbolic sine of a number.|हाइपरबोलिक साइन।|trigonometry|number:The number
+COSH|Math|The hyperbolic cosine of a number.|हाइपरबोलिक कोसाइन।|trigonometry|number:The number
+TANH|Math|The hyperbolic tangent of a number.|हाइपरबोलिक ट्यान्जेन्ट।|trigonometry|number:The number
+DEGREES|Math|Turns radians into degrees.|रेडियनलाई डिग्रीमा बदल्छ।|angle convert डिग्री|angle:The angle in radians
+RADIANS|Math|Turns degrees into radians.|डिग्रीलाई रेडियनमा बदल्छ।|angle convert डिग्री|angle:The angle in degrees
+RAND|Math|A random number from 0 up to 1, new at every calculation.|० देखि १ बीचको जुनसुकै संख्या।|random chance|
+RANDBETWEEN|Math|A random whole number between two numbers.|दुई संख्याबीचको जुनसुकै संख्या।|random dice chance|bottom:The smallest it can be|top:The largest it can be
+RANDARRAY|Math|Fills cells with random numbers.|कोषहरू जुनसुकै संख्याले भर्छ।|random fill|[rows]:How many rows; 1 when left out|[columns]:How many columns; 1 when left out|[min]:The smallest number; 0 when left out|[max]:The largest number; 1 when left out|[integer]:TRUE for whole numbers
+SEQUENCE|Math|Fills cells with numbers in order, such as 1, 2, 3.|क्रमैले संख्या भर्छ।|series list numbers क्रम|rows:How many rows|[columns]:How many columns; 1 when left out|[start]:The first number; 1 when left out|[step]:How much each is larger; 1 when left out
+SUMXMY2|Math|Adds up the squares of the differences of two lists.|दुई सूचीको फरकको वर्ग जोड्छ।|squares difference|array_x:The first numbers|array_y:As many others
+SUMX2MY2|Math|Adds up the differences of the squares of two lists.|दुई सूचीको वर्गको फरक जोड्छ।|squares difference|array_x:The first numbers|array_y:As many others
+SUMX2PY2|Math|Adds up the squares of two lists.|दुई सूचीका वर्ग जोड्छ।|squares|array_x:The first numbers|array_y:As many others
+MMULT|Math|Multiplies two matrices.|दुई म्याट्रिक्स गुणन गर्छ।|matrix|array1:The first matrix|array2:The second, with as many rows as the first has columns
+MDETERM|Math|The determinant of a matrix.|म्याट्रिक्सको डिटर्मिनेन्ट।|matrix|array:A square of numbers
+MINVERSE|Math|The inverse of a matrix.|म्याट्रिक्सको व्युत्क्रम।|matrix|array:A square of numbers
+AVERAGE|Statistical|The average of numbers.|संख्याहरूको औसत।|mean औसत|number1:Numbers, or cells that have them|[number2]:More numbers or cells|...
+AVERAGEIF|Statistical|The average of the cells that meet one condition.|सर्त मिल्ने संख्याको औसत।|mean conditional औसत सर्त|range:The cells to test|criteria:What to look for, such as ">100" or "Apple"|[average_range]:The cells to average, when they are not the tested ones
+AVERAGEIFS|Statistical|The average of the cells that meet several conditions.|धेरै सर्त मिल्ने संख्याको औसत।|mean conditional औसत सर्त|average_range:The cells to average|criteria_range1:The cells to test|criteria1:What to look for in them, such as ">100"|...2
+AVERAGEA|Statistical|The average where text counts as 0 and TRUE as 1.|पाठलाई ० मानेर औसत।|mean text|value1:Values, or cells that have them|[value2]:More values or cells|...
+COUNT|Statistical|Counts the cells with numbers.|संख्या भएका कोष गन्छ।|how many numbers गन्ती|value1:The cells to count|[value2]:More cells|...
+COUNTA|Statistical|Counts the cells that are not empty.|खाली नभएका कोष गन्छ।|how many filled गन्ती|value1:The cells to count|[value2]:More cells|...
+COUNTBLANK|Statistical|Counts the empty cells.|खाली कोष गन्छ।|how many empty गन्ती खाली|range:The cells to count
+COUNTIF|Statistical|Counts the cells that meet one condition.|सर्त मिल्ने कोष गन्छ।|how many conditional गन्ती सर्त|range:The cells to count|criteria:What to look for, such as ">100" or "Apple"
+COUNTIFS|Statistical|Counts the rows that meet several conditions.|धेरै सर्त मिल्ने पंक्ति गन्छ।|how many conditional गन्ती सर्त|criteria_range1:The cells to test|criteria1:What to look for in them, such as ">100"|...2
+MAX|Statistical|The largest number.|सबैभन्दा ठूलो संख्या।|highest biggest maximum ठूलो|number1:Numbers, or cells that have them|[number2]:More numbers or cells|...
+MIN|Statistical|The smallest number.|सबैभन्दा सानो संख्या।|lowest least minimum सानो|number1:Numbers, or cells that have them|[number2]:More numbers or cells|...
+MAXIFS|Statistical|The largest number that meets conditions.|सर्त मिल्ने सबैभन्दा ठूलो संख्या।|highest conditional ठूलो सर्त|max_range:The cells to choose from|criteria_range1:The cells to test|criteria1:What to look for in them, such as ">100"|...2
+MINIFS|Statistical|The smallest number that meets conditions.|सर्त मिल्ने सबैभन्दा सानो संख्या।|lowest conditional सानो सर्त|min_range:The cells to choose from|criteria_range1:The cells to test|criteria1:What to look for in them, such as ">100"|...2
+MAXA|Statistical|The largest value, where text counts as 0 and TRUE as 1.|पाठलाई ० मानेर ठूलो मान।|highest text|value1:Values, or cells that have them|[value2]:More values or cells|...
+MINA|Statistical|The smallest value, where text counts as 0 and TRUE as 1.|पाठलाई ० मानेर सानो मान।|lowest text|value1:Values, or cells that have them|[value2]:More values or cells|...
+MEDIAN|Statistical|The number in the middle when all are in order.|क्रममा राख्दा बीचको संख्या।|middle मध्यिका|number1:Numbers, or cells that have them|[number2]:More numbers or cells|...
+MODE.SNGL|Statistical|The number that comes most often.|धेरै पटक आउने संख्या।|most common frequent बहुलक|number1:Numbers, or cells that have them|[number2]:More numbers or cells|...
+MODE|=MODE.SNGL
+LARGE|Statistical|The second, third or k-th largest number.|दोस्रो, तेस्रो ठूलो संख्या।|top highest ranking ठूलो|array:The cells to choose from|k:Which one: 1 for the largest, 2 for the next
+SMALL|Statistical|The second, third or k-th smallest number.|दोस्रो, तेस्रो सानो संख्या।|bottom lowest ranking सानो|array:The cells to choose from|k:Which one: 1 for the smallest, 2 for the next
+RANK.EQ|Statistical|The place of a number among others, 1 for the first.|संख्याको स्थान कति हो भन्छ।|position place order स्थान|number:The number|ref:The cells it is ranked among|[order]:0 or nothing: the largest is first; 1: the smallest
+RANK|=RANK.EQ
+RANK.AVG|Statistical|The place of a number, where equal ones share the average place.|बराबर भए औसत स्थान दिन्छ।|position place order स्थान|number:The number|ref:The cells it is ranked among|[order]:0 or nothing: the largest is first; 1: the smallest
+STDEV.S|Statistical|How far numbers spread around their average, for a sample.|नमुनाको मानक विचलन।|standard deviation spread विचलन|number1:Numbers, or cells that have them|[number2]:More numbers or cells|...
+STDEV|=STDEV.S
+STDEV.P|Statistical|How far numbers spread around their average, when these are all of them.|सम्पूर्णको मानक विचलन।|standard deviation spread विचलन|number1:Numbers, or cells that have them|[number2]:More numbers or cells|...
+STDEVP|=STDEV.P
+STDEVA|Statistical|The standard deviation where text counts as 0 and TRUE as 1.|पाठसहितको मानक विचलन।|spread text|value1:Values, or cells that have them|[value2]:More values or cells|...
+VAR.S|Statistical|The variance of a sample.|नमुनाको प्रसरण।|variance spread|number1:Numbers, or cells that have them|[number2]:More numbers or cells|...
+VAR|=VAR.S
+VAR.P|Statistical|The variance when these are all the numbers.|सम्पूर्णको प्रसरण।|variance spread|number1:Numbers, or cells that have them|[number2]:More numbers or cells|...
+VARP|=VAR.P
+VARA|Statistical|The variance where text counts as 0 and TRUE as 1.|पाठसहितको प्रसरण।|spread text|value1:Values, or cells that have them|[value2]:More values or cells|...
+PERCENTILE.INC|Statistical|The number that this share of the numbers is below.|यति प्रतिशत संख्या यसभन्दा तल छन्।|percent share प्रतिशत|array:The numbers|k:The share, 0 to 1, such as 0.9 for 90%
+PERCENTILE|=PERCENTILE.INC
+PERCENTILE.EXC|Statistical|Like PERCENTILE.INC, without the ends 0 and 1.|दुई छेउ बाहेकको प्रतिशतक।|percent share प्रतिशत|array:The numbers|k:The share, between 0 and 1
+QUARTILE.INC|Statistical|The number at a quarter, half or three quarters.|चौथाइ भागको संख्या।|quarter चौथाइ|array:The numbers|quart:0 smallest, 1 first quarter, 2 middle, 3 third quarter, 4 largest
+QUARTILE|=QUARTILE.INC
+QUARTILE.EXC|Statistical|Like QUARTILE.INC, without the ends.|दुई छेउ बाहेकको चौथाइ।|quarter चौथाइ|array:The numbers|quart:1 first quarter, 2 middle, 3 third quarter
+PERCENTRANK.INC|Statistical|Which share of the numbers is below this one.|यो संख्याभन्दा तल कति प्रतिशत छन्।|percent position प्रतिशत|array:The numbers|x:The number to place|[significance]:How many digits; 3 when left out
+PERCENTRANK|=PERCENTRANK.INC
+PERCENTRANK.EXC|Statistical|Like PERCENTRANK.INC, never quite 0 or 1.|दुई छेउ बाहेकको प्रतिशत स्थान।|percent position प्रतिशत|array:The numbers|x:The number to place|[significance]:How many digits; 3 when left out
+TRIMMEAN|Statistical|The average without the largest and smallest part.|छेउका संख्या छोडेर औसत।|mean outliers औसत|array:The numbers|percent:The share to leave out, half at each end, such as 0.2
+GEOMEAN|Statistical|The geometric mean, for growth rates.|गुणोत्तर औसत।|average growth औसत|number1:Numbers above zero, or cells that have them|[number2]:More numbers or cells|...
+HARMEAN|Statistical|The harmonic mean, for speeds and rates.|हरात्मक औसत।|average speed औसत|number1:Numbers above zero, or cells that have them|[number2]:More numbers or cells|...
+AVEDEV|Statistical|The average distance from the average.|औसतबाट औसत दूरी।|spread deviation|number1:Numbers, or cells that have them|[number2]:More numbers or cells|...
+DEVSQ|Statistical|Adds up the squared distances from the average.|औसतबाट दूरीका वर्ग जोड्छ।|spread squares|number1:Numbers, or cells that have them|[number2]:More numbers or cells|...
+CORREL|Statistical|How closely two lists go together, from -1 to 1.|दुई सूचीको सम्बन्ध कति नजिक छ।|correlation relation सम्बन्ध|array1:The first numbers|array2:As many others
+PEARSON|=CORREL
+RSQ|Statistical|How well a straight line fits two lists, from 0 to 1.|सिधा रेखा कति मिल्छ।|r squared fit trend|known_ys:The numbers that depend|known_xs:The numbers they depend on
+COVARIANCE.P|Statistical|The covariance of two lists, when these are all the numbers.|दुई सूचीको सहप्रसरण।|covariance|array1:The first numbers|array2:As many others
+COVAR|=COVARIANCE.P
+COVARIANCE.S|Statistical|The covariance of two lists, for a sample.|नमुनाको सहप्रसरण।|covariance|array1:The first numbers|array2:As many others
+SLOPE|Statistical|How steep the straight line through the points is.|रेखाको ढलान।|trend line regression ढलान|known_ys:The numbers that depend|known_xs:The numbers they depend on
+INTERCEPT|Statistical|Where the straight line through the points crosses zero.|रेखाले शून्यमा काट्ने ठाउँ।|trend line regression|known_ys:The numbers that depend|known_xs:The numbers they depend on
+FORECAST.LINEAR|Statistical|Guesses a number from a straight line through known ones.|थाहा भएका संख्याबाट अनुमान।|predict trend future अनुमान|x:What to guess for, such as next year|known_ys:The numbers that depend|known_xs:The numbers they depend on
+FORECAST|=FORECAST.LINEAR
+STEYX|Statistical|How far the points are from the straight line, on average.|रेखाबाट औसत दूरी।|error trend regression|known_ys:The numbers that depend|known_xs:The numbers they depend on
+FREQUENCY|Statistical|Counts how many numbers fall in each step.|प्रत्येक समूहमा कति संख्या छन् गन्छ।|histogram bins groups गन्ती|data_array:The numbers|bins_array:The upper end of each step
+NORM.DIST|Statistical|The normal distribution at a number.|सामान्य वितरण।|bell curve probability|x:The number|mean:The average|standard_dev:The standard deviation|cumulative:TRUE for the share up to x, FALSE for the height of the curve
+NORMDIST|=NORM.DIST
+NORM.INV|Statistical|The number up to which this share of a normal distribution lies.|सामान्य वितरणको उल्टो।|bell curve probability|probability:The share, between 0 and 1|mean:The average|standard_dev:The standard deviation
+NORMINV|=NORM.INV
+NORM.S.DIST|Statistical|The standard normal distribution, with average 0 and deviation 1.|मानक सामान्य वितरण।|bell curve probability z|z:The number|cumulative:TRUE for the share up to z, FALSE for the height of the curve
+NORMSDIST|Statistical|The share of the standard normal distribution up to a number.|मानक सामान्य वितरणको भाग।|bell curve probability z|z:The number
+NORM.S.INV|Statistical|The number up to which this share of the standard normal distribution lies.|मानक सामान्य वितरणको उल्टो।|bell curve probability z|probability:The share, between 0 and 1
+NORMSINV|=NORM.S.INV
+STANDARDIZE|Statistical|How many standard deviations a number is from the average.|औसतबाट कति विचलन टाढा।|z score|x:The number|mean:The average|standard_dev:The standard deviation
+IF|Logical|Gives one result when something is true, and another when it is not.|सर्त मिले एउटा, नमिले अर्को नतिजा।|condition choose when else यदि सर्त|logical_test:What to check, such as A1>10|value_if_true:The result when it is so|[value_if_false]:The result when it is not
+IFS|Logical|Checks conditions in order and gives the result of the first that is true.|पहिलो मिल्ने सर्तको नतिजा दिन्छ।|conditions several nested यदि सर्त|logical_test1:What to check first, such as A1>90|value_if_true1:The result when it is so|...2
+IFERROR|Logical|Gives another result in place of any error.|त्रुटि भए अर्को नतिजा दिन्छ।|error hide catch त्रुटि|value:The formula to try|value_if_error:What to show when it fails
+IFNA|Logical|Gives another result when nothing was found (#N/A).|नभेटिए अर्को नतिजा दिन्छ।|error missing not found त्रुटि|value:The formula to try|value_if_na:What to show when nothing was found
+AND|Logical|TRUE when all conditions are true.|सबै सर्त मिले TRUE।|all both conditions सबै र|logical1:A condition, such as A1>10|[logical2]:More conditions|...
+OR|Logical|TRUE when at least one condition is true.|एउटा मात्र सर्त मिले पनि TRUE।|any either conditions वा|logical1:A condition, such as A1>10|[logical2]:More conditions|...
+XOR|Logical|TRUE when an odd number of conditions is true.|बिजोर संख्याका सर्त मिले TRUE।|exclusive or|logical1:A condition, such as A1>10|[logical2]:More conditions|...
+NOT|Logical|Turns TRUE into FALSE and FALSE into TRUE.|सत्यलाई असत्य बनाउँछ।|opposite reverse उल्टो|logical:The condition to turn round
+SWITCH|Logical|Compares a value with a list and gives the result that belongs to it.|सूचीमा मिल्ने मानको नतिजा दिन्छ।|case choose match|expression:The value to compare|value1:A value it may have|result1:The result for that value|[default_or_value2]:The result when nothing fits, or the next value|...
+TRUE|Logical|The value TRUE.|TRUE मान।|yes सत्य
+FALSE|Logical|The value FALSE.|FALSE मान।|no असत्य
+LET|Logical|Gives names to parts of a formula, to write them once.|सूत्रका भागलाई नाम दिन्छ।|variable name|name1:A name of your choice|name_value1:What it stands for|calculation_or_name2:The formula that uses the names, or another name|...
+LAMBDA|Logical|A function of your own, made from a formula.|आफ्नै फङ्सन बनाउँछ।|custom function|parameter_or_calculation:Names of what it takes, and at last the formula|...
+MAP|Logical|Does the same with every cell of a range.|प्रत्येक कोषमा एउटै काम गर्छ।|each every|array1:The cells|lambda_or_array2:A LAMBDA with one name for each range, or more cells|...
+REDUCE|Logical|Goes through cells and gathers one result.|सबै कोष हेरेर एउटा नतिजा बनाउँछ।|accumulate gather|initial_value:What to begin with|array:The cells|lambda:A LAMBDA of the result so far and the next cell
+SCAN|Logical|Like REDUCE, and shows every result on the way, such as a running total.|बीचका सबै नतिजा देखाउँछ।|running total accumulate|initial_value:What to begin with|array:The cells|lambda:A LAMBDA of the result so far and the next cell
+MAKEARRAY|Logical|Fills cells with the results of a LAMBDA.|LAMBDA का नतिजाले कोष भर्छ।|fill grid|rows:How many rows|columns:How many columns|lambda:A LAMBDA of the row and the column number
+BYROW|Logical|One result for each row.|प्रत्येक पंक्तिको एउटा नतिजा।|each row पंक्ति|array:The cells|lambda:A LAMBDA of a row, such as LAMBDA(r,SUM(r))
+BYCOL|Logical|One result for each column.|प्रत्येक स्तम्भको एउटा नतिजा।|each column स्तम्भ|array:The cells|lambda:A LAMBDA of a column, such as LAMBDA(c,SUM(c))
+XLOOKUP|Lookup|Finds a value in one range and gives what stands beside it in another.|एउटा सूचीमा खोजेर अर्कोको मान दिन्छ।|find search match vlookup खोज|lookup_value:What to look for|lookup_array:Where to look|return_array:What to give back, as many cells|[if_not_found]:What to show when it is not there|[match_mode]:0 exact, -1 or next smaller, 1 or next larger, 2 with * and ?|[search_mode]:1 from the first, -1 from the last
+VLOOKUP|Lookup|Finds a value in the first column and gives a cell of the same row.|पहिलो स्तम्भमा खोजेर त्यही पंक्तिको मान दिन्छ।|find search match table खोज|lookup_value:What to look for in the first column|table_array:The table|col_index_num:Which column of the table to give back, 1 for the first|[range_lookup]:FALSE for an exact match; TRUE or nothing takes the next smaller one in a sorted table
+HLOOKUP|Lookup|Finds a value in the first row and gives a cell of the same column.|पहिलो पंक्तिमा खोजेर त्यही स्तम्भको मान दिन्छ।|find search match table खोज|lookup_value:What to look for in the first row|table_array:The table|row_index_num:Which row of the table to give back, 1 for the first|[range_lookup]:FALSE for an exact match; TRUE or nothing takes the next smaller one in a sorted table
+LOOKUP|Lookup|Finds a value in a sorted range and gives the one beside it.|क्रम मिलेको सूचीमा खोज्छ।|find search sorted खोज|lookup_value:What to look for|lookup_vector:Where to look, sorted from the smallest|[result_vector]:What to give back, as many cells
+MATCH|Lookup|The place of a value in a range, 1 for the first.|सूचीमा मानको स्थान।|find position search स्थान खोज|lookup_value:What to look for|lookup_array:Where to look|[match_type]:0 for an exact match; 1 or nothing the next smaller, -1 the next larger, in a sorted range
+XMATCH|Lookup|The place of a value in a range, exact unless you say otherwise.|सूचीमा मानको स्थान।|find position search स्थान खोज|lookup_value:What to look for|lookup_array:Where to look|[match_mode]:0 exact, -1 or next smaller, 1 or next larger, 2 with * and ?|[search_mode]:1 from the first, -1 from the last
+INDEX|Lookup|The cell at a row and column of a range.|पंक्ति र स्तम्भ नम्बरको मान।|position get cell|array:The cells|row_num:Which row, 1 for the first; 0 for all|[column_num]:Which column, 1 for the first; 0 for all|[area_num]:Which range, when there are several
+CHOOSE|Lookup|Gives the first, second or another of several values.|नम्बर अनुसार एउटा मान छान्छ।|pick number|index_num:Which one, 1 for the first|value1:The first value|[value2]:More values|...
+FILTER|Lookup|The rows that meet a condition.|सर्त मिल्ने पंक्ति मात्र देखाउँछ।|rows only where छान्ने सर्त|array:The rows to choose from|include:The condition, such as B2:B20>100|[if_empty]:What to show when no row fits
+SORT|Lookup|Puts rows in order.|पंक्तिलाई क्रममा राख्छ।|order arrange क्रम|array:The rows|[sort_index]:By which column; 1 when left out|[sort_order]:1 smallest first, -1 largest first|[by_col]:TRUE to sort columns
+SORTBY|Lookup|Puts rows in the order of another range.|अर्को सूची अनुसार क्रममा राख्छ।|order arrange क्रम|array:The rows|by_array1:As many cells to go by|[sort_order1]:1 smallest first, -1 largest first|...2
+UNIQUE|Lookup|Every value once.|दोहोरिएका हटाएर एक पटक मात्र देखाउँछ।|distinct duplicates remove दोहोरिएका|array:The cells|[by_col]:TRUE to compare columns|[exactly_once]:TRUE for only those that are there just once
+TRANSPOSE|Lookup|Turns rows into columns.|पंक्तिलाई स्तम्भ बनाउँछ।|rotate swap turn|array:The cells
+VSTACK|Lookup|Puts ranges below each other.|सूचीहरू एकमाथि अर्को राख्छ।|append combine join|array1:The first cells|[array2]:The ones below|...
+HSTACK|Lookup|Puts ranges beside each other.|सूचीहरू सँगसँगै राख्छ।|append combine join|array1:The first cells|[array2]:The ones to the right|...
+TAKE|Lookup|The first or last rows or columns of a range.|सुरु वा अन्त्यका पंक्ति मात्र लिन्छ।|first last top|array:The cells|rows:How many rows; -2 for the last two|[columns]:How many columns; -2 for the last two
+DROP|Lookup|A range without its first or last rows or columns.|सुरु वा अन्त्यका पंक्ति हटाउँछ।|skip remove without|array:The cells|rows:How many rows to leave out; -1 for the last|[columns]:How many columns to leave out; -1 for the last
+OFFSET|Lookup|The cells so many rows and columns away from others.|यति पंक्ति र स्तम्भ परको कोष।|move away dynamic range|reference:Where to start|rows:How many rows down, or up below zero|cols:How many columns right, or left below zero|[height]:How many rows high|[width]:How many columns wide
+INDIRECT|Lookup|The cell whose address is in a text.|पाठमा लेखिएको ठेगानाको कोष।|address text reference ठेगाना|ref_text:The address, such as "B"&A1|[a1]:FALSE for addresses like R1C1
+ROW|Lookup|The number of a row.|पंक्तिको नम्बर।|line number पंक्ति|[reference]:The cell; this one when left out
+COLUMN|Lookup|The number of a column, 1 for A.|स्तम्भको नम्बर।|number स्तम्भ|[reference]:The cell; this one when left out
+ROWS|Lookup|How many rows a range has.|कति पंक्ति छन् गन्छ।|count height पंक्ति|array:The cells
+COLUMNS|Lookup|How many columns a range has.|कति स्तम्भ छन् गन्छ।|count width स्तम्भ|array:The cells
+ADDRESS|Lookup|Writes the address of a cell from its row and column number.|कोषको ठेगाना लेख्छ।|cell reference text ठेगाना|row_num:The row|column_num:The column, 1 for A|[abs_num]:1 $A$1, 2 A$1, 3 $A1, 4 A1|[a1]:FALSE for addresses like R1C1|[sheet_text]:A sheet to put in front
+AREAS|Lookup|How many separate ranges there are.|कति छुट्टै क्षेत्र छन्।|count ranges|reference:The ranges, in brackets
+HYPERLINK|Lookup|A link to a web page, file or cell.|वेब पेज वा फाइलको लिङ्क।|url web link लिङ्क|link_location:Where it goes, such as "https://example.com"|[friendly_name]:What the cell shows
+FORMULATEXT|Lookup|Shows the formula of another cell as text.|अर्को कोषको सूत्र देखाउँछ।|show formula सूत्र|reference:The cell with the formula
+CONCAT|Text|Joins texts and cells.|पाठहरू जोड्छ।|join combine merge जोड|text1:Texts, or cells that have them|[text2]:More texts or cells|...
+CONCATENATE|Text|Joins texts.|पाठहरू जोड्छ।|join combine merge जोड|text1:The first text|[text2]:The next text|...
+TEXTJOIN|Text|Joins texts with something between them, such as a comma.|बीचमा चिन्ह राखेर पाठ जोड्छ।|join combine comma list जोड|delimiter:What goes between them, such as ", "|ignore_empty:TRUE to leave out empty cells|text1:Texts, or cells that have them|...
+TEXTSPLIT|Text|Splits a text into cells.|पाठलाई टुक्रा पारेर कोषमा राख्छ।|separate comma divide टुक्रा|text:The text|col_delimiter:What separates the columns, such as ","|[row_delimiter]:What separates the rows|[ignore_empty]:TRUE to leave out empty pieces|[match_mode]:1 to take capital and small letters as the same|[pad_with]:What fills cells that have no piece
+TEXTBEFORE|Text|The part of a text before something.|तोकिएको भन्दा अगाडिको पाठ।|left until extract अगाडि|text:The text|delimiter:What it ends at, such as "@"|[instance_num]:The how manieth one; -1 for the last|[match_mode]:1 to take capital and small letters as the same|[match_end]:1 to take the end of the text as one too|[if_not_found]:What to show when it is not there
+TEXTAFTER|Text|The part of a text after something.|तोकिएको भन्दा पछाडिको पाठ।|right since extract पछाडि|text:The text|delimiter:What it begins after, such as "@"|[instance_num]:The how manieth one; -1 for the last|[match_mode]:1 to take capital and small letters as the same|[match_end]:1 to take the start of the text as one too|[if_not_found]:What to show when it is not there
+LEFT|Text|The first characters of a text.|पाठका सुरुका अक्षर।|begin start first extract सुरु|text:The text|[num_chars]:How many; 1 when left out
+RIGHT|Text|The last characters of a text.|पाठका अन्त्यका अक्षर।|end last extract अन्त्य|text:The text|[num_chars]:How many; 1 when left out
+MID|Text|Characters from the middle of a text.|पाठको बीचका अक्षर।|middle substring extract बीच|text:The text|start_num:Where to begin, 1 for the first|num_chars:How many
+LEN|Text|How many characters a text has.|पाठमा कति अक्षर छन्।|length count characters लम्बाइ|text:The text
+FIND|Text|Where a text stands in another; capital and small letters differ.|पाठ कहाँ छ खोज्छ, ठूला साना अक्षर फरक।|position search खोज|find_text:What to look for|within_text:The text to look in|[start_num]:Where to begin; 1 when left out
+SEARCH|Text|Where a text stands in another, with * and ? for any letters.|पाठ कहाँ छ खोज्छ।|position find खोज|find_text:What to look for|within_text:The text to look in|[start_num]:Where to begin; 1 when left out
+SUBSTITUTE|Text|Replaces a text by another.|पाठ फेरेर अर्को राख्छ।|replace change swap फेर|text:The text|old_text:What to replace|new_text:What to put there|[instance_num]:Which one; all when left out
+REPLACE|Text|Replaces the characters at a place.|तोकिएको ठाउँका अक्षर फेर्छ।|change position फेर|old_text:The text|start_num:Where to begin, 1 for the first|num_chars:How many to take away|new_text:What to put there
+TRIM|Text|Takes away needless spaces.|अनावश्यक खाली ठाउँ हटाउँछ।|spaces clean खाली|text:The text
+CLEAN|Text|Takes away line breaks and other hidden characters.|नदेखिने अक्षर हटाउँछ।|line breaks nonprinting|text:The text
+UPPER|Text|Turns letters into capitals.|सबै ठूला अक्षर बनाउँछ।|uppercase capital ठूला|text:The text
+LOWER|Text|Turns letters into small ones.|सबै साना अक्षर बनाउँछ।|lowercase small साना|text:The text
+PROPER|Text|A capital at the start of each word.|प्रत्येक शब्दको पहिलो अक्षर ठूलो।|capitalize title names|text:The text
+TEXT|Text|A number or date as text in a format.|संख्या वा मितिलाई ढाँचामा पाठ बनाउँछ।|format date number ढाँचा|value:The number or date|format_text:The format, such as "0.00" or "d mmmm yyyy"
+VALUE|Text|The number that a text shows.|पाठलाई संख्या बनाउँछ।|convert number|text:The text, such as "1,200"
+NUMBERVALUE|Text|The number that a text shows, with other signs for decimals.|अर्को चिन्ह भएको पाठलाई संख्या बनाउँछ।|convert number comma|text:The text, such as "1.200,50"|[decimal_separator]:The sign before the decimals|[group_separator]:The sign between the thousands
+FIXED|Text|A number as text with so many decimals.|तोकिएको दशमलवसहित पाठ।|decimals format|number:The number|[decimals]:How many decimals; 2 when left out|[no_commas]:TRUE to leave out the thousands separators
+DOLLAR|Text|A number as text with a currency sign.|मुद्रा चिन्हसहित पाठ।|currency money मुद्रा|number:The number|[decimals]:How many decimals; 2 when left out
+EXACT|Text|TRUE when two texts are the same, capitals included.|दुई पाठ ठ्याक्कै उस्तै भए TRUE।|compare same equal तुलना|text1:The first text|text2:The other
+REPT|Text|Repeats a text.|पाठ दोहोर्‍याउँछ।|repeat times दोहोर|text:The text|number_times:How often
+CHAR|Text|The character with a code, such as 10 for a line break.|कोडको अक्षर।|code line break|number:The code, 1 to 255
+CODE|Text|The code of the first character.|पहिलो अक्षरको कोड।|character ascii|text:The text
+UNICHAR|Text|The character with a Unicode number.|युनिकोड नम्बरको अक्षर।|code symbol unicode|number:The number, such as 2325 for क
+UNICODE|Text|The Unicode number of the first character.|पहिलो अक्षरको युनिकोड नम्बर।|code character|text:The text
+T|Text|The value when it is text, otherwise nothing.|पाठ भए मात्र दिन्छ।|only text|value:The value
+TODAY|Date|Today's date.|आजको मिति।|now current date आज मिति
+NOW|Date|Today's date with the time.|अहिलेको मिति र समय।|current time अहिले समय
+DATE|Date|A date from a year, month and day.|वर्ष, महिना र दिनबाट मिति बनाउँछ।|make मिति|year:The year, such as 2026|month:The month, 1 to 12|day:The day
+TIME|Date|A time from hours, minutes and seconds.|घण्टा, मिनेट र सेकेन्डबाट समय।|clock make समय|hour:The hours|minute:The minutes|second:The seconds
+YEAR|Date|The year of a date.|मितिको वर्ष।|वर्ष|serial_number:The date
+MONTH|Date|The month of a date, 1 to 12.|मितिको महिना।|महिना|serial_number:The date
+DAY|Date|The day of a date, 1 to 31.|मितिको गते।|गते दिन|serial_number:The date
+WEEKDAY|Date|The day of the week as a number.|हप्ताको कुन दिन हो, नम्बरमा।|monday sunday बार हप्ता|serial_number:The date|[return_type]:1 or nothing: Sunday is 1; 2: Monday is 1
+HOUR|Date|The hour of a time, 0 to 23.|समयको घण्टा।|clock घण्टा|serial_number:The time
+MINUTE|Date|The minutes of a time.|समयको मिनेट।|clock मिनेट|serial_number:The time
+SECOND|Date|The seconds of a time.|समयको सेकेन्ड।|clock सेकेन्ड|serial_number:The time
+DAYS|Date|How many days there are between two dates.|दुई मितिबीच कति दिन।|between difference दिन|end_date:The later date|start_date:The earlier date
+DATEDIF|Date|Whole years, months or days between two dates, such as an age.|दुई मितिबीच कति वर्ष, महिना वा दिन।|age between difference उमेर|start_date:The earlier date|end_date:The later date|unit:"Y" years, "M" months, "D" days
+DAYS360|Date|Days between two dates in a year of 360 days.|३६० दिने वर्षमा दुई मितिबीचका दिन।|between accounting|start_date:The earlier date|end_date:The later date|[method]:TRUE for the European way
+YEARFRAC|Date|The part of a year between two dates.|दुई मितिबीच वर्षको कति भाग।|fraction interest|start_date:The earlier date|end_date:The later date|[basis]:How days are counted: 0 months of 30 days, 1 real days
+EDATE|Date|The date so many months later.|यति महिनापछिको मिति।|add months later due महिना|start_date:The date to begin with|months:How many months; below zero for earlier
+EOMONTH|Date|The last day of a month, so many months later.|महिनाको अन्तिम दिन।|end month last महिना|start_date:The date to begin with|months:How many months later; 0 for the same month
+NETWORKDAYS|Date|Working days between two dates, without Saturdays and Sundays.|दुई मितिबीचका काम गर्ने दिन।|business workdays count काम|start_date:The first day|end_date:The last day|[holidays]:Cells with days off
+WORKDAY|Date|The date so many working days later.|यति कार्यदिनपछिको मिति।|business due deadline काम|start_date:The date to begin with|days:How many working days; below zero for earlier|[holidays]:Cells with days off
+WEEKNUM|Date|The number of the week in the year.|वर्षको कुन हप्ता।|calendar हप्ता|serial_number:The date|[return_type]:1 or nothing: weeks begin on Sunday; 2: on Monday; 21: as in ISO
+ISOWEEKNUM|Date|The number of the week as calendars in Europe count it.|ISO अनुसार वर्षको हप्ता।|calendar europe हप्ता|date:The date
+DATEVALUE|Date|The date that a text shows.|पाठलाई मिति बनाउँछ।|convert text मिति|date_text:The text, such as "24 Dec 2026"
+TIMEVALUE|Date|The time that a text shows.|पाठलाई समय बनाउँछ।|convert text समय|time_text:The text, such as "14:30"
+PMT|Financial|The payment for each month of a loan.|ऋणको मासिक किस्ता।|loan mortgage instalment emi किस्ता ऋण|rate:The interest for each period, such as 6%/12|nper:How many payments|pv:What is borrowed|[fv]:What is left at the end; 0 when left out|[type]:1 when paid at the start of each period
+IPMT|Financial|The interest in one payment of a loan.|एउटा किस्तामा कति ब्याज।|loan interest ब्याज|rate:The interest for each period|per:Which payment, 1 for the first|nper:How many payments|pv:What is borrowed|[fv]:What is left at the end|[type]:1 when paid at the start of each period
+PPMT|Financial|What one payment of a loan pays back.|एउटा किस्तामा कति सावाँ।|loan principal सावाँ|rate:The interest for each period|per:Which payment, 1 for the first|nper:How many payments|pv:What is borrowed|[fv]:What is left at the end|[type]:1 when paid at the start of each period
+CUMIPMT|Financial|The interest paid over several payments.|धेरै किस्ताको जम्मा ब्याज।|loan interest total ब्याज|rate:The interest for each period|nper:How many payments|pv:What is borrowed|start_period:The first payment to count|end_period:The last one|type:0 when paid at the end of each period, 1 at the start
+CUMPRINC|Financial|What several payments of a loan pay back.|धेरै किस्ताको जम्मा सावाँ।|loan principal total सावाँ|rate:The interest for each period|nper:How many payments|pv:What is borrowed|start_period:The first payment to count|end_period:The last one|type:0 when paid at the end of each period, 1 at the start
+PV|Financial|What payments to come are worth today.|भविष्यका भुक्तानीको आजको मूल्य।|present value loan मूल्य|rate:The interest for each period|nper:How many payments|pmt:Each payment|[fv]:What is there at the end|[type]:1 when paid at the start of each period
+FV|Financial|What savings grow to.|बचत बढेर कति हुन्छ।|future value savings बचत|rate:The interest for each period|nper:How many payments|pmt:Each payment, below zero for what you pay in|[pv]:What is there now|[type]:1 when paid at the start of each period
+NPER|Financial|How many payments a loan takes.|ऋण तिर्न कति किस्ता लाग्छ।|periods loan how long किस्ता|rate:The interest for each period|pmt:Each payment|pv:What is borrowed|[fv]:What is left at the end|[type]:1 when paid at the start of each period
+RATE|Financial|The interest of a loan for each period.|ऋणको ब्याज दर।|interest loan ब्याज दर|nper:How many payments|pmt:Each payment, below zero for what you pay|pv:What is borrowed|[fv]:What is left at the end|[type]:1 when paid at the start of each period|[guess]:About what it may be
+NPV|Financial|What a row of future amounts is worth today.|भविष्यका रकमको आजको मूल्य।|net present value investment लगानी|rate:The interest for each period|value1:The amounts, in order|[value2]:More amounts|...
+IRR|Financial|The yearly return of an investment.|लगानीको प्रतिफल दर।|internal rate return investment लगानी|values:The amounts, with what was paid below zero|[guess]:About what it may be
+XNPV|Financial|What amounts on certain dates are worth today.|मिति अनुसारका रकमको आजको मूल्य।|net present value dates|rate:The yearly interest|values:The amounts|dates:The date of each
+XIRR|Financial|The yearly return of amounts on certain dates.|मिति अनुसारका रकमको प्रतिफल दर।|internal rate return dates|values:The amounts, with what was paid below zero|dates:The date of each|[guess]:About what it may be
+EFFECT|Financial|The real yearly interest when it is added several times a year.|वास्तविक वार्षिक ब्याज दर।|effective interest compound ब्याज|nominal_rate:The yearly interest as it is named|npery:How often a year it is added
+NOMINAL|Financial|The interest as it is named, from the real yearly one.|नामको वार्षिक ब्याज दर।|interest compound ब्याज|effect_rate:The real yearly interest|npery:How often a year it is added
+SLN|Financial|What something loses in value each year, always the same.|प्रत्येक वर्ष बराबर ह्रास।|depreciation straight ह्रास|cost:What it cost|salvage:What it is worth at the end|life:How many years it is used
+SYD|Financial|Loss in value that is larger in the first years.|सुरुका वर्षमा बढी ह्रास।|depreciation ह्रास|cost:What it cost|salvage:What it is worth at the end|life:How many years it is used|per:Which year
+DB|Financial|Loss in value by the same share each year.|प्रत्येक वर्ष उही प्रतिशत ह्रास।|depreciation declining ह्रास|cost:What it cost|salvage:What it is worth at the end|life:How many years it is used|period:Which year|[month]:Months in the first year; 12 when left out
+DDB|Financial|Loss in value at double speed in the first years.|दोब्बर दरले ह्रास।|depreciation double declining ह्रास|cost:What it cost|salvage:What it is worth at the end|life:How many years it is used|period:Which year|[factor]:How fast; 2 when left out
+ISBLANK|Information|TRUE when a cell is empty.|कोष खाली भए TRUE।|empty check खाली|value:The cell
+ISNUMBER|Information|TRUE when a value is a number.|संख्या भए TRUE।|check संख्या|value:The value or cell
+ISTEXT|Information|TRUE when a value is text.|पाठ भए TRUE।|check पाठ|value:The value or cell
+ISNONTEXT|Information|TRUE when a value is not text.|पाठ नभए TRUE।|check|value:The value or cell
+ISLOGICAL|Information|TRUE when a value is TRUE or FALSE.|TRUE वा FALSE भए TRUE।|check boolean|value:The value or cell
+ISERROR|Information|TRUE when a value is an error.|त्रुटि भए TRUE।|check wrong त्रुटि|value:The value or cell
+ISERR|Information|TRUE for any error but #N/A.|#N/A बाहेकको त्रुटि भए TRUE।|check wrong त्रुटि|value:The value or cell
+ISNA|Information|TRUE when a value is #N/A.|#N/A भए TRUE।|check missing not found|value:The value or cell
+ISREF|Information|TRUE when it is a cell or range.|कोषको ठेगाना भए TRUE।|check reference|value:What to check
+ISFORMULA|Information|TRUE when a cell has a formula.|कोषमा सूत्र भए TRUE।|check सूत्र|reference:The cell
+ISEVEN|Information|TRUE when a number is even.|जोर संख्या भए TRUE।|check जोर|number:The number
+ISODD|Information|TRUE when a number is odd.|बिजोर संख्या भए TRUE।|check बिजोर|number:The number
+NA|Information|The error #N/A, for a value that is missing.|#N/A त्रुटि दिन्छ।|missing not available
+N|Information|A value as a number: TRUE is 1, text is 0.|मानलाई संख्या बनाउँछ।|convert number|value:The value
+TYPE|Information|What kind a value is: 1 number, 2 text, 4 TRUE or FALSE, 16 error, 64 several.|मान कुन प्रकारको हो।|kind check|value:The value
+ERROR.TYPE|Information|The number of an error.|त्रुटिको नम्बर।|kind त्रुटि|error_val:The cell with the error
+CELL|Information|Something about a cell, such as its address or format.|कोषबारे जानकारी।|address format about|info_type:What to tell, such as "address", "row" or "type"|[reference]:The cell
+INFO|Information|Something about the program, such as the number of sheets.|कार्यक्रमबारे जानकारी।|about system|type_text:What to tell, such as "numfile"

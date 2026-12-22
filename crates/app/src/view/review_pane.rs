@@ -8,7 +8,7 @@ use ed_editor::rich::{Markup, ReviewEntry, ReviewWhat, author_color};
 use ed_ui::pane::{self, Pane};
 use ed_ui::theme::{self, rgb};
 use gpui::{
-    AnyElement, App, Context, Entity, FocusHandle, Focusable, FontWeight, MouseButton,
+    AnyElement, App, Context, Div, Entity, FocusHandle, Focusable, FontWeight, MouseButton,
     ScrollStrategy, SharedString, Stateful, Subscription, UniformListScrollHandle, Window, div,
     prelude::*, px, uniform_list,
 };

@@ -159,6 +159,23 @@ impl AccessPane {
         cx.notify();
     }
 
+    /// Of one picture without a description, or of all.
+    fn make_decorative(
+        &mut self,
+        f: Option<&AccessFinding>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.asked = None;
+        self.document.update(cx, |v, cx| {
+            v.word_edit(w, cx, |e| {
+                e.make_decorative(f);
+            });
+        });
+        self.refresh(true, cx);
+        cx.notify();
+    }
+
     fn render_kind(
         &self,
         kind: AccessKind,
@@ -171,6 +188,12 @@ impl AccessPane {
                 .flex_none()
                 .on_click(cx.listener(move |v, _, w, cx| v.fix_all(kind, w, cx)))
         });
+        let pictures = can_edit && kind == AccessKind::NoDescription && found.len() > 1;
+        let decorative = pictures.then(|| {
+            button("all-decorative", "All decorative", false)
+                .flex_none()
+                .on_click(cx.listener(|v, _, w, cx| v.make_decorative(None, w, cx)))
+        });
         let head = div()
             .flex()
             .items_center()
@@ -182,7 +205,8 @@ impl AccessPane {
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(format!("{} ({})", kind.title(), grouped(found.len()))),
             )
-            .children(all);
+            .children(all)
+            .children(decorative);
         let rows = found.iter().take(LISTED);
         let rows = rows.map(|(i, f)| self.render_finding(*i, f, can_edit, cx));
         let rows: Vec<_> = rows.collect();
@@ -224,6 +248,17 @@ impl AccessPane {
                 .on_click(cx.listener(move |v, _, w, cx| {
                     cx.stop_propagation();
                     v.mend(&mend, w, cx);
+                }))
+        });
+        // A picture that says nothing needs no words.
+        let skip = (can_edit && on && f.kind == AccessKind::NoDescription).then(|| {
+            let f = f.clone();
+            button(("decorative", i), "Only decorative", false)
+                .flex_none()
+                .text_size(px(11.))
+                .on_click(cx.listener(move |v, _, w, cx| {
+                    cx.stop_propagation();
+                    v.make_decorative(Some(&f), w, cx);
                 }))
         });
         let answer =
@@ -278,6 +313,7 @@ impl AccessPane {
                     .children(fix),
             )
             .children(answer)
+            .children(skip.map(|b| div().flex().child(b)))
     }
 }
 

@@ -529,7 +529,12 @@ pub fn room(page: &PageSetup) -> (u32, u32) {
     let (w, h) = page.page_size();
     let m = &page.margins;
     let dots = |points: f64, a: f64, b: f64| ((points / 72.0 - a - b) * DOTS).max(1.0) as u32;
-    (dots(w, m.left, m.right), dots(h, m.top, m.bottom))
+    // The line at the right edge needs a dot: Excel does not fill 4120 of
+    // 4120.6 dots.
+    (
+        dots(w, m.left, m.right).saturating_sub(1),
+        dots(h, m.top, m.bottom),
+    )
 }
 
 /// Lines of one area, ready to be divided.
@@ -543,6 +548,14 @@ impl Book {
     /// How the sheet is divided into pages. Without pages there is nothing
     /// to print.
     pub fn pages(&self, sheet: usize, shaper: &dyn Shaper) -> SheetPages {
+        match self.sheet(sheet) {
+            Some(s) => self.pages_with(sheet, &s.page, shaper),
+            None => SheetPages::default(),
+        }
+    }
+
+    /// The pages as they would be with another page setup.
+    pub fn pages_with(&self, sheet: usize, page: &PageSetup, shaper: &dyn Shaper) -> SheetPages {
         let Some(s) = self.sheet(sheet) else {
             return SheetPages::default();
         };
@@ -566,7 +579,6 @@ impl Book {
                 cols: sizes.cols(range.left, range.right),
             })
             .collect();
-        let page = &s.page;
         let room = room(page);
         let divided = |scale: f64, by_hand: bool| -> Vec<PageArea> {
             let breaks = |axis| Some(page.breaks(axis)).filter(|_| by_hand);

@@ -1,4 +1,4 @@
-//! Makes a PDF of a Word document or a presentation. Everything is laid out
+//! Makes a PDF of a Word document, a presentation or sheets. Everything is laid out
 //! anew by the code that draws the screen, so what is open stays untouched
 //! and this can run away from the window's thread.
 
@@ -8,7 +8,9 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use ed_editor::rich::DocEditor;
+use ed_grid::{Book, PageAbout};
 use ed_model::doc::{Doc, Media, OBJECT};
+use ed_model::sheet::Workbook;
 use ed_model::slides::Presentation;
 use ed_pdf::{PdfExport, Picture, TextSpan};
 use ed_render::{DisplayList, FontId, Item, PathCmd, Rect, Scale};
@@ -55,6 +57,79 @@ pub fn slides(pres: &Presentation, title: &str) -> Result<Vec<u8>, String> {
         return Err("Every slide is hidden, so there is nothing to put in a PDF.".into());
     }
     out.finish()
+}
+
+/// The sheets with these numbers as a PDF, on the pages their page setup
+/// gives, numbered through. `file` and `folder` are for headers that name
+/// them.
+pub fn sheets(
+    workbook: Workbook,
+    which: &[usize],
+    title: &str,
+    (file, folder): (String, String),
+) -> Result<Vec<u8>, String> {
+    let texts = RefCell::default();
+    let shaper = Recorder::new(&texts)?;
+    let mut out = Pages::new(title)?;
+    let book = Book::as_it_is(workbook);
+    let divided: Vec<_> = which.iter().map(|&s| (s, book.pages(s, &shaper))).collect();
+    let mut about = PageAbout {
+        file,
+        folder,
+        first: Some(1),
+        total: Some(divided.iter().map(|(_, p)| p.count()).sum()),
+    };
+    for (sheet, pages) in &divided {
+        for index in 0..pages.count() {
+            let Some(page) = book.draw_page(*sheet, pages, index, &about, &shaper) else {
+                continue;
+            };
+            let media = page.media.into_iter().filter_map(|(key, bytes)| {
+                let content_type = content_type(&bytes)?.to_owned();
+                Some((
+                    key,
+                    Media {
+                        content_type,
+                        bytes,
+                    },
+                ))
+            });
+            let paper = Rect::new(0.0, 0.0, page.width, page.height);
+            out.add(paper, page.list.items, &media.collect(), &texts.borrow())?;
+        }
+        about.first = about.first.map(|n| n + pages.count() as i64);
+    }
+    if out.count == 0 {
+        return Err("There is nothing on the sheet, so there is nothing to put in a PDF.".into());
+    }
+    out.finish()
+}
+
+/// The kind of a picture, by how its file starts.
+pub(crate) fn content_type(bytes: &[u8]) -> Option<&'static str> {
+    Some(match bytes {
+        [0x89, b'P', b'N', b'G', ..] => "image/png",
+        [0xFF, 0xD8, 0xFF, ..] => "image/jpeg",
+        [b'G', b'I', b'F', b'8', ..] => "image/gif",
+        [b'B', b'M', ..] => "image/bmp",
+        [
+            b'R',
+            b'I',
+            b'F',
+            b'F',
+            _,
+            _,
+            _,
+            _,
+            b'W',
+            b'E',
+            b'B',
+            b'P',
+            ..,
+        ] => "image/webp",
+        [b'I', b'I', 42, 0, ..] | [b'M', b'M', 0, 42, ..] => "image/tiff",
+        _ => return None,
+    })
 }
 
 /// The PDF being put together.
@@ -110,7 +185,9 @@ impl Pages {
     fn add_pictures(&mut self, items: &[Item], media: &BTreeMap<String, Media>) {
         for item in items {
             match item {
-                Item::Image { media: key, .. } | Item::ClippedImage { media: key, .. } => {
+                Item::Image { media: key, .. }
+                | Item::ClippedImage { media: key, .. }
+                | Item::Picture { media: key, .. } => {
                     if self.pictures.insert(key.clone())
                         && let Some(picture) = media.get(key).and_then(picture)
                     {
@@ -118,6 +195,7 @@ impl Pages {
                     }
                 }
                 Item::Rotated { items, .. } => self.add_pictures(items, media),
+                Item::Layer(layer) => self.add_pictures(&layer.items, media),
                 _ => {}
             }
         }
@@ -280,6 +358,9 @@ fn plain(items: Vec<Item>, texts: &Texts, at: &mut usize, spans: &mut Vec<TextSp
             }
             Item::Rotated { items, .. } => {
                 *items = plain(std::mem::take(items), texts, at, spans);
+            }
+            Item::Layer(layer) => {
+                layer.items = plain(std::mem::take(&mut layer.items), texts, at, spans);
             }
             _ => {}
         }
@@ -552,6 +633,27 @@ mod tests {
         let hidden = true;
         pres.apply(&SlideOp::SetHidden { slide, hidden }).unwrap();
         assert!(slides(&pres, "none").is_err());
+    }
+
+    #[test]
+    fn sheets_get_the_pages_of_their_page_setup() {
+        let (wb, _) = ed_xlsx::open(&data("grid/tests/data/pages.xlsx")).unwrap();
+        let names = || ("Pages.xlsx".to_owned(), "C:\\".to_owned());
+        let book = Book::as_it_is(wb.clone());
+        let shaper = TextShaper::bundled().unwrap();
+        let count_of = |s| book.pages(s, &shaper).count();
+        let one = sheets(wb.clone(), &[0], "one", names()).unwrap();
+        sample("sheet.pdf", &one);
+        assert_eq!(count(&one, PAGE), count_of(0));
+        assert!(count_of(0) > 10);
+        let all: Vec<usize> = (0..wb.sheets.len()).collect();
+        let pdf = sheets(wb, &all, "all", names()).unwrap();
+        sample("sheets.pdf", &pdf);
+        assert_eq!(
+            count(&pdf, PAGE),
+            all.iter().map(|&s| count_of(s)).sum::<usize>()
+        );
+        assert!(sheets(Workbook::default(), &[0], "none", names()).is_err());
     }
 
     #[test]

@@ -20,7 +20,7 @@ pub struct Shown {
     /// negative date: the cell is filled with `#`.
     pub text: Option<String>,
     pub align: Align,
-    /// 0xRRGGBB from a colour in the format, such as `[Red]`.
+    /// 0xRRGGBB from a color in the format, such as `[Red]`.
     pub color: Option<u32>,
     /// A number in General format, which may be shortened to fit its column
     /// with [`general_number`].
@@ -80,7 +80,7 @@ pub fn kind(code: &str) -> Kind {
     }
 }
 
-/// Shows a cell value: numbers right, text left, booleans and errors centred.
+/// Shows a cell value: numbers right, text left, booleans and errors centered.
 pub fn show(value: &CellValue, code: &str, date1904: bool) -> Shown {
     let shown = |text: String, align| Shown {
         text: Some(text),

@@ -14,8 +14,10 @@ use crate::doc::*;
 use super::DocOp;
 
 mod dates;
+mod index;
 
 pub use dates::{ENGLISH_DATES, NEPALI_DATES, date_code, format_moment};
+pub use index::IndexMark;
 
 const MARK: usize = OBJECT.len_utf8();
 
@@ -616,9 +618,31 @@ impl Doc {
         let entries = self.toc_entries(&kind, &fields, &mut bookmarks, &mut names, &values);
         let mut ops: Vec<DocOp> = Vec::new();
         let lines = self.toc_lines(&kind, &entries, &HashMap::new(), after, pages, &mut ops);
+        let blocks = self.field_blocks(title, code, lines, &mut ops);
+        let first = blocks.top[0];
+        // The headings first: nothing of theirs has moved yet.
+        let order = Order::new(self);
+        names.sort_by_key(|(at, _)| std::cmp::Reverse(order.key(*at)));
+        ops.extend(names.into_iter().map(|(_, op)| op));
+        ops.push(DocOp::InsertBlocks {
+            parent: Container::Body,
+            after,
+            blocks,
+        });
+        Ok((first, ops))
+    }
+
+    /// New paragraphs for a field whose result is `lines`, below a title.
+    fn field_blocks(
+        &mut self,
+        title: Option<&str>,
+        code: &str,
+        lines: Vec<(ParaFormat, RichText)>,
+        ops: &mut Vec<DocOp>,
+    ) -> Fragment {
         let mut out = Vec::new();
         if let Some(title) = title {
-            let style = self.need_style("TOC Heading", &mut ops);
+            let style = self.need_style("TOC Heading", ops);
             let format = ParaFormat {
                 style,
                 ..ParaFormat::default()
@@ -643,17 +667,7 @@ impl Doc {
             blocks.top.push(id);
             blocks.blocks.push((id, Block::Paragraph(p)));
         }
-        let first = blocks.top[0];
-        // The headings first: nothing of theirs has moved yet.
-        let order = Order::new(self);
-        names.sort_by_key(|(at, _)| std::cmp::Reverse(order.key(*at)));
-        ops.extend(names.into_iter().map(|(_, op)| op));
-        ops.push(DocOp::InsertBlocks {
-            parent: Container::Body,
-            after,
-            blocks,
-        });
-        Ok((first, ops))
+        blocks
     }
 
     /// What a table of contents lists. Bookmarks that are missing go to
@@ -925,6 +939,26 @@ impl Doc {
             return None;
         }
 
+        self.replace_lines(f, lines, new_ids, &mut ops)?;
+        Some(ops)
+    }
+
+    /// Puts `lines` in place of a result of one or more paragraphs.
+    /// `new_ids` counts the ids taken for the same transaction.
+    fn replace_lines(
+        &self,
+        f: &Field,
+        lines: Vec<(ParaFormat, RichText)>,
+        new_ids: &mut u64,
+        ops: &mut Vec<DocOp>,
+    ) -> Option<()> {
+        let parent = self.parent(f.start.block)?;
+        if self.parent(f.end.block) != Some(parent) {
+            return None;
+        }
+        let siblings = self.children(parent)?;
+        let first = self.index_of(f.start.block)?;
+        let last = self.index_of(f.end.block)?;
         let mut new_id = || {
             *new_ids += 1;
             self.unused_block_id(BlockId(*new_ids))
@@ -999,7 +1033,7 @@ impl Doc {
                 blocks,
             });
         }
-        Some(ops)
+        Some(())
     }
 
     /// The id of a style, which `ops` make if the document lacks it.

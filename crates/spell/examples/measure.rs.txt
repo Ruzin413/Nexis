@@ -4,6 +4,8 @@
 //!     measure pairs  <file> <language>   lines "wrong<tab>right"
 //!     measure alarms <text> <language>   problems per 1,000 words of clean text
 //!     measure speed  <text> <language>
+//!
+//! A fourth argument is a folder with other data files than the built-in ones.
 
 use std::collections::HashMap;
 use std::fs;
@@ -13,10 +15,18 @@ use ed_spell::{Checker, Language, ProblemKind};
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let [what, file, tag] = &args[..] else {
-        println!("measure slips|pairs|alarms|speed <file> <language>");
+    let [what, file, tag, folder @ ..] = &args[..] else {
+        println!("measure slips|pairs|alarms|speed <file> <language> [<data>]");
         return;
     };
+    if let Some(folder) = folder.first() {
+        let read = |name: &str| &*fs::read(format!("{folder}/{name}")).expect("data").leak();
+        ed_spell::data::replace(ed_spell::data::Files {
+            english: read("en.dawg"),
+            nepali: read("ne.dawg"),
+            nepali_verbs: read("ne-verbs.dawg"),
+        });
+    }
     let language = Language::from_tag(tag).expect("language");
     let text = String::from_utf8_lossy(&fs::read(file).expect("file")).into_owned();
     match what.as_str() {

@@ -30,7 +30,7 @@ pub(super) const TABS: [(usize, &str); 8] = [
     (VIEW_TAB, "View"),
 ];
 
-/// Fill colours offered for cells.
+/// Fill colors offered for cells.
 pub const CELL_FILLS: [(Option<u32>, &str); 11] = [
     (None, "No fill"),
     (Some(0xFFFF00), "Yellow"),
@@ -38,7 +38,7 @@ pub const CELL_FILLS: [(Option<u32>, &str); 11] = [
     (Some(0xFCE4D6), "Light orange"),
     (Some(0xE2EFDA), "Light green"),
     (Some(0xDDEBF7), "Light blue"),
-    (Some(0xD9D9D9), "Light grey"),
+    (Some(0xD9D9D9), "Light gray"),
     (Some(0xFFC000), "Orange"),
     (Some(0x92D050), "Green"),
     (Some(0x00B0F0), "Blue"),
@@ -171,8 +171,8 @@ impl Shell {
 
     /// What the cells take.
     pub(super) fn sheet_entries_group(&self) -> Group {
-        Group::new("entries", "Entries", "list-checks").item(
-            Button::new("validation", "list-checks", "Allow Only")
+        Group::new("entries", "Data Tools", "list-checks").item(
+            Button::new("validation", "list-checks", "Data Validation")
                 .big()
                 .letters("V")
                 .help("Say what may be typed here: a list, a number, a date.")
@@ -180,7 +180,7 @@ impl Shell {
         )
     }
 
-    /// Order of the charts and pictures on the sheet; grey while none is
+    /// Order of the charts and pictures on the sheet; gray while none is
     /// chosen.
     pub(super) fn sheet_arrange_group(&self) -> Group {
         let chosen = self.sheet_format.object;

@@ -62,7 +62,8 @@ impl ParaLayout {
             };
             let mut on = *pages;
             let at = self.fit_line(&mut on, cur, h + more, line.start..line.end);
-            if at > cur + 1e-6 && k > first.0 {
+            // Notes fill the room that was counted for them line by line.
+            if at > cur + 1e-6 && k > first.0 && pages.note.is_none() {
                 let from = self.break_before(k, first.0, pages);
                 let (j, top, state) = if from == first.0 { first } else { before };
                 let page = state.page_of(top);
@@ -133,12 +134,13 @@ impl ParaLayout {
     /// above them.
     fn head_height(&self) -> f32 {
         let n = self.lines.len();
-        let lines = match () {
-            _ if self.geometry.keep_lines => n,
-            _ if !self.geometry.widows => 1,
-            // Three lines can only be broken so that one is alone.
-            _ if n <= 3 => n,
-            _ => 2,
+        // Three lines can only be broken so that one is alone.
+        let lines = if self.geometry.keep_lines || self.geometry.widows && n <= 3 {
+            n
+        } else if self.geometry.widows {
+            2
+        } else {
+            1
         };
         self.lead()
             + self.lines[..lines.min(n)]
@@ -237,6 +239,7 @@ impl<S: Shaper> Core<S> {
             match self.doc.block(id) {
                 Some(Block::Paragraph(_)) => {
                     let shown = self.items[j].shown.unwrap_or((1, 1));
+                    let new = !self.layouts.contains_key(&id);
                     self.ensure_para(id, sheet.column, shown, None);
                     let next = self.item_id(j + 1);
                     let ties = self.space_between(id, self.item_id(j - 1), next, above);
@@ -252,6 +255,10 @@ impl<S: Shaper> Core<S> {
                     let goes_on = l.geometry.keep_next && !l.unseen;
                     (l.above, l.after) = (old, old_after);
                     above = ties.after;
+                    if new && self.has_page_field(id) {
+                        // Which page it is on is not known yet.
+                        self.layouts.remove(&id);
+                    }
                     need += if goes_on { all } else { head };
                     if !goes_on {
                         break;

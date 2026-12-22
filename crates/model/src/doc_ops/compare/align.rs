@@ -361,7 +361,9 @@ mod tests {
         let mut sorted = words.to_vec();
         sorted.sort_unstable();
         Item {
-            key: words.iter().fold(7, |h, w| h * 1_000_003 + u64::from(*w)),
+            key: words
+                .iter()
+                .fold(7, |h: u64, w| h.wrapping_mul(1_000_003) + u64::from(*w)),
             sort: 0,
             blank: words.is_empty(),
             words: sorted,

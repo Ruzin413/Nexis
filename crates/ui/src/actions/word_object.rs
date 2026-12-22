@@ -1,14 +1,17 @@
 //! Pictures, shapes and text boxes of a Word document: what can be done with
 //! them, and what the ribbon shows of the selected one.
 
+use crate::colors::Paint;
+use crate::shape_picker::Pick;
+
 /// Pictures, shapes, text boxes and charts of a Word document.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WordObjectCommand {
     /// Asks for picture files and puts them at the caret.
     Pictures,
     TextBox,
-    /// The next drag on the page draws this shape; its name in the file.
-    Draw(&'static str),
+    /// The next drag on the page draws this shape.
+    Draw(Pick),
     /// `None`: in the line, like a letter.
     Wrap(Option<ObjectWrap>),
     /// One of the nine places on the page, from 0 at the left and top to 2.
@@ -28,11 +31,13 @@ pub enum WordObjectCommand {
     /// Type in the shape.
     EditText,
     ChangeShape(&'static str),
-    /// 0xRRGGBB, `None` for none.
-    Fill(Option<u32>),
-    Outline(Option<u32>),
+    Fill(Paint),
+    Outline(Paint),
     /// Thickness of the outline, in eighths of a point.
     Weight(u16),
+    /// Size, place and alternative text in a dialog.
+    Details,
+    AltText,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -113,8 +118,8 @@ pub struct WordObjectState {
     pub kind: ObjectKind,
     pub wrap: Option<ObjectWrap>,
     pub cropping: bool,
-    pub fill: Option<u32>,
-    pub outline: Option<u32>,
+    pub fill: Paint,
+    pub outline: Paint,
     /// Eighths of a point.
     pub weight: u16,
     /// The colours of the document's theme.

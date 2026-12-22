@@ -96,7 +96,13 @@ impl Files {
                 facts.push(fact("Sheets", grouped(sheets as u64)));
             }
             Kind::Presentation => {
-                let slides = self.slides.read(cx).editor().pres().slide_ids().len();
+                let slides = self
+                    .slides
+                    .read(cx)
+                    .editor()
+                    .presentation()
+                    .slide_ids()
+                    .len();
                 facts.push(fact("Slides", grouped(slides as u64)));
             }
             Kind::Pdf => {}

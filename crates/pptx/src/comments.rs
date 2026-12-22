@@ -776,9 +776,10 @@ fn write_authors(
     );
     match part {
         Some(part) => {
-            let text = part_text(package, &part)?;
-            let edited = match xml::root(text, &part) {
-                Ok(root) if root.inner_end > root.tag_end => {
+            // A damaged list must not keep the file from being saved.
+            let old = part_text(package, &part).and_then(|t| Ok((t, xml::root(t, &part)?)));
+            let edited = match old {
+                Ok((text, root)) if root.inner_end > root.tag_end => {
                     xml::splice(text, vec![(root.inner_end..root.inner_end, ids.added)])
                 }
                 _ => new,

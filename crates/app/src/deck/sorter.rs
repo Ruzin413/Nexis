@@ -119,7 +119,7 @@ impl SlidesView {
     }
 
     /// The slides chosen in the sorter that are still there.
-    fn sorted(&self) -> Vec<SlideId> {
+    pub(super) fn sorted(&self) -> Vec<SlideId> {
         let pres = self.editor.presentation();
         let chosen = self.sorter.iter().flat_map(|s| &s.selected);
         chosen

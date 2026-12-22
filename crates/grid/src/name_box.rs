@@ -120,6 +120,8 @@ impl Book {
 /// Lists the names of the workbook.
 struct Names {
     list: Vec<DefinedName>,
+    /// The first one shown, of those that are not hidden.
+    from: usize,
 }
 
 const EDIT: usize = 0;
@@ -127,6 +129,8 @@ const GO: usize = 1;
 const REMOVE: usize = 2;
 const ACTIONS: usize = 3;
 const NEW: usize = usize::MAX;
+const BACK: usize = usize::MAX - 1;
+const ON: usize = usize::MAX - 2;
 /// Most names the dialog shows at once.
 const SHOWN: usize = 12;
 
@@ -140,7 +144,10 @@ impl Dialog for Names {
     fn title(&self) -> SharedString {
         match self.shown().count() {
             0 => "This workbook has no names yet".into(),
-            n if n > SHOWN => format!("The first {SHOWN} of {n} names").into(),
+            n if n > SHOWN => {
+                let last = (self.from + SHOWN).min(n);
+                format!("Names {} to {last} of {n}", self.from + 1).into()
+            }
             _ => "Names in this workbook".into(),
         }
     }
@@ -151,11 +158,18 @@ impl Dialog for Names {
             remove: Some(i * ACTIONS + REMOVE),
             ..Row::new(format!("{}  ·  ={}", n.name, n.formula), [])
         };
-        self.shown().take(SHOWN).map(row).collect()
+        self.shown().skip(self.from).take(SHOWN).map(row).collect()
     }
 
     fn extras(&self) -> Vec<(&'static str, usize)> {
-        vec![("New name…", NEW)]
+        let mut out = vec![("New name…", NEW)];
+        if self.from > 0 {
+            out.push(("Previous", BACK));
+        }
+        if self.shown().count() > self.from + SHOWN {
+            out.push(("Next", ON));
+        }
+        out
     }
 
     fn press(
@@ -170,10 +184,20 @@ impl Dialog for Names {
             view.open_name(cx);
             return false;
         }
+        if which == BACK || which == ON {
+            self.from = match which {
+                BACK => self.from.saturating_sub(SHOWN),
+                _ => self.from + SHOWN,
+            };
+            return false;
+        }
         let i = which / ACTIONS;
         match which % ACTIONS {
             REMOVE => {
                 self.list.remove(i);
+                if self.shown().count() <= self.from {
+                    self.from = self.from.saturating_sub(SHOWN);
+                }
                 false
             }
             EDIT => {
@@ -272,7 +296,7 @@ impl SheetView {
     pub fn open_names(&mut self, cx: &mut Context<Self>) {
         if self.finish_edit(cx) {
             let list = self.book.names().to_vec();
-            self.open_form(Names { list }, Vec::new(), cx);
+            self.open_form(Names { list, from: 0 }, Vec::new(), cx);
         }
     }
 

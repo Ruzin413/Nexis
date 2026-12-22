@@ -283,3 +283,21 @@ pub fn shift_relative(expr: &mut Expr, rows: i64, cols: i64) {
         r.target = target.unwrap_or(RefTarget::Invalid);
     });
 }
+
+/// Calls `f` on an expression and on every part of it, from left to right.
+pub fn visit_parts<'e>(expr: &'e Expr, f: &mut dyn FnMut(&'e Expr)) {
+    f(expr);
+    match expr {
+        Expr::Paren(x) | Expr::Unary(_, x) | Expr::Percent(x) => visit_parts(x, f),
+        Expr::Binary { first, rest } => {
+            visit_parts(first, f);
+            rest.iter().for_each(|(_, x)| visit_parts(x, f));
+        }
+        Expr::Range(a, b) => {
+            visit_parts(a, f);
+            visit_parts(b, f);
+        }
+        Expr::Call { args, .. } => args.iter().for_each(|x| visit_parts(x, f)),
+        _ => {}
+    }
+}

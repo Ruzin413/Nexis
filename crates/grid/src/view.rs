@@ -7,8 +7,8 @@ use ed_model::sheet::{Border, CellRef, Frozen, Style};
 use ed_model::sheet_ops::{Axis, MAX_COLS, MAX_ROW_HEIGHT, MAX_ROWS};
 use gpui::{
     App, Bounds, ClipboardItem, Context, EntityInputHandler, EventEmitter, FocusHandle, Focusable,
-    FontWeight, KeyBinding, MouseButton, MouseDownEvent, Pixels, Point, ShapedLine, Size,
-    UTF16Selection, Window, actions, div, prelude::*, px, rgb,
+    KeyBinding, MouseButton, MouseDownEvent, Pixels, Point, ShapedLine, Size, UTF16Selection,
+    Window, actions, div, prelude::*, px, rgb,
 };
 
 use crate::book::{Book, BookError, BorderEdges, Stats};
@@ -25,9 +25,9 @@ use crate::form::{Form, NextFocus};
 use crate::menu::ContextMenu;
 use crate::name_box::NameBox;
 use crate::nav::{Dir, Rect, Selection};
-use crate::paint::{
-    BarElement, GridElement, Layout, MAX_ROW_H, RowHeights, TabEditElement, zoomed,
-};
+use crate::paint::{BarElement, GridElement, Layout, MAX_ROW_H, RowHeights, zoomed};
+use crate::paste::{PasteSpecial, PasteWhat};
+use crate::ranges::lines;
 use crate::shape::Merge;
 use crate::validate_form::ListMenu;
 
@@ -61,7 +61,7 @@ pub(crate) mod theme {
 pub(crate) const HEADER_H: f32 = 22.0;
 pub(crate) const ROW_H: f32 = 20.0;
 const BAR_H: f32 = 30.0;
-const TABS_H: f32 = 30.0;
+pub(crate) const TABS_H: f32 = 30.0;
 pub use crate::book::DEFAULT_COL_WIDTH as DEFAULT_WIDTH;
 
 /// Column width in pixels from the width in a file: characters of Calibri 11,
@@ -93,8 +93,10 @@ macro_rules! sheet_actions {
                 KeyBinding::new("ctrl-h", Replace, Some(AREA)),
                 KeyBinding::new("f3", FindNext, Some(AREA)),
                 KeyBinding::new("shift-f3", FindBefore, Some(AREA)),
+                KeyBinding::new("alt-shift-f1", InsertSheet, Some(CONTEXT)),
             ]);
             crate::field::bind_keys(cx);
+            crate::trace_names::bind_keys(cx, CONTEXT);
         }
     };
 }
@@ -116,6 +118,7 @@ sheet_actions! {
     Find "ctrl-f"; Replace "ctrl-h"; FindNext "f3"; FindBefore "shift-f3";
     FillDown "ctrl-d"; FillRight "ctrl-r"; ToggleFilter "ctrl-shift-l";
     OpenList "alt-down"; EditNote "shift-f2"; OpenNames "ctrl-f3"; NewTable "ctrl-t"; TotalRow "ctrl-shift-t"; GoTo "f5"; GoToToo "ctrl-g"; InsertChart "alt-f1";
+    SheetBefore "ctrl-pageup"; SheetAfter "ctrl-pagedown"; InsertSheet "shift-f11"; PasteAsk "ctrl-alt-v"; PasteValues "ctrl-shift-v";
 }
 
 /// What the view tells its parent.
@@ -125,6 +128,16 @@ pub enum SheetEvent {
     SelectionChanged,
     /// The workbook changed: an edit, undo or redo.
     Changed,
+    /// Someone wants to choose from [`SheetView::chart_tiles`].
+    ChartGallery,
+    /// Someone wants to move or copy the sheet shown, with
+    /// [`SheetView::place_sheet`].
+    PlaceSheet,
+    /// Someone wants to choose hidden sheets for [`SheetView::show_sheets`].
+    HiddenSheets,
+    /// Someone wants to choose what to paste, for
+    /// [`SheetView::paste_special`].
+    PasteSpecial,
 }
 
 /// A cell with a suggested change that is not accepted yet. The grid tints
@@ -149,6 +162,8 @@ pub struct SelectionInfo {
     pub name: String,
     pub active: CellRef,
     pub rect: Rect,
+    /// Every selected range; `rect` is the last one.
+    pub ranges: Vec<Rect>,
     pub stats: Stats,
     /// The rows a filter shows, while it leaves some out.
     pub records: Option<Records>,
@@ -223,6 +238,8 @@ pub(crate) enum Drag {
         from: Point<Pixels>,
         by: Point<Pixels>,
     },
+    /// Moving the end of a page in Page Break Preview.
+    Page(crate::pages_view::PageDrag),
 }
 
 /// A small button drawn in the grid.
@@ -234,14 +251,14 @@ pub(crate) enum Button {
     Fill,
     /// At the corner of the table with this id, for its size.
     Table(u32),
-    /// In this cell of a pivot table: folds a group, or chooses items.
-    Pivot(CellRef),
+    /// At the end of this arrow, for cells on another sheet.
+    Trace(usize),
     /// Beside the active cell, for the list it chooses from.
     List,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
-struct Place {
+pub(crate) struct Place {
     sel: Selection,
     top: u32,
     left: u32,
@@ -263,12 +280,16 @@ pub struct SheetView {
     pub(crate) book: Book,
     pub(crate) sheet: usize,
     pub(crate) sel: Selection,
+    pub(crate) others: crate::ranges::Others,
     pub(crate) top: u32,
     pub(crate) left: u32,
-    places: Vec<Place>,
+    pub(crate) places: Vec<Place>,
+    pub(crate) tabs: crate::tabs::TabBar,
     scroll_rest: Point<f32>,
     pub(crate) edit: Option<Editing>,
     pub(crate) clip: Option<Clip>,
+    /// What the format painter puts on the next cells selected.
+    painter: Option<Clip>,
     pub(crate) message: Option<String>,
     pub(crate) focus: FocusHandle,
     pub(crate) layout: Option<Layout>,
@@ -308,9 +329,10 @@ pub struct SheetView {
     pub(crate) author: String,
     pub(crate) focus_next: NextFocus,
     pub(crate) paper: crate::page_layout::PageView,
+    pub(crate) paged: crate::pages_view::PagesShown,
     /// Cells the open dialog is about.
     pub(crate) marks: Vec<Rect>,
-    pub(crate) pivots: crate::pivot_view::Pivots,
+    pub(crate) traces: crate::trace::Traces,
 }
 
 impl EventEmitter<SheetEvent> for SheetView {}
@@ -324,16 +346,20 @@ impl Focusable for SheetView {
 impl SheetView {
     pub fn new(book: Book, cx: &mut Context<Self>) -> Self {
         let places = vec![Place::default(); book.sheet_count()];
+        let tabs = crate::tabs::TabBar::of(&book);
         SheetView {
+            sheet: book.shown_sheet(0),
             book,
-            sheet: 0,
             sel: Selection::default(),
+            others: Default::default(),
             top: 0,
             left: 0,
             places,
+            tabs,
             scroll_rest: Point::default(),
             edit: None,
             clip: None,
+            painter: None,
             message: None,
             focus: cx.focus_handle(),
             layout: None,
@@ -362,7 +388,9 @@ impl SheetView {
             author: String::new(),
             focus_next: None,
             paper: Default::default(),
+            paged: Default::default(),
             marks: Vec::new(),
+            traces: Default::default(),
         }
     }
 
@@ -384,14 +412,16 @@ impl SheetView {
     pub fn set_book(&mut self, book: Book, cx: &mut Context<Self>) {
         self.places = vec![Place::default(); book.sheet_count()];
         self.reveal = None;
+        self.sheet = book.shown_sheet(0);
+        self.tabs = crate::tabs::TabBar::of(&book);
         self.book = book;
-        self.sheet = 0;
         self.sel = Selection::default();
         self.top = 0;
         self.left = 0;
         self.scroll_rest = Point::default();
         self.edit = None;
         self.clip = None;
+        self.painter = None;
         self.message = None;
         self.drag = Drag::None;
         self.resize_width = None;
@@ -431,7 +461,8 @@ impl SheetView {
 
     /// One cell is selected; a merged cell counts as one.
     pub(crate) fn is_single(&self) -> bool {
-        self.sel.is_cell() || self.book.merge_at(self.sheet, self.sel.active) == Some(self.rect())
+        let cell = || self.book.merge_at(self.sheet, self.sel.active) == Some(self.rect());
+        self.others().is_empty() && (self.sel.is_cell() || cell())
     }
 
     pub(crate) fn frozen(&self) -> Frozen {
@@ -442,6 +473,7 @@ impl SheetView {
 
     pub fn selection_info(&self) -> SelectionInfo {
         let rect = self.rect();
+        let ranges = self.rects();
         let style = self.book.cell_style(self.sheet, self.sel.active);
         SelectionInfo {
             sheet: self.sheet,
@@ -450,10 +482,11 @@ impl SheetView {
                 .sheet(self.sheet)
                 .map(|s| s.name.clone())
                 .unwrap_or_default(),
-            name: rect.name(),
+            name: crate::ranges::name(&ranges),
             active: self.sel.active,
             rect,
-            stats: self.book.stats(self.sheet, rect),
+            stats: self.book.stats_of(self.sheet, &ranges),
+            ranges,
             records: self.book.records_at(self.sheet, self.sel.active),
             bold: style.bold,
             italic: style.italic,
@@ -533,7 +566,46 @@ impl SheetView {
         self.copy_or_cut(true, cx);
     }
 
+    /// Whether cells copied here are on the clipboard, for a choice of what
+    /// to paste.
+    pub fn has_copied(&self) -> bool {
+        self.clip.as_ref().is_some_and(|c| !c.cut)
+    }
+
+    /// Pastes copied cells in the way `how` says. Text from another program
+    /// is only text.
+    pub fn paste_special(&mut self, how: PasteSpecial, cx: &mut Context<Self>) {
+        self.paste_by(cx, |book, sheet, clip, dest| {
+            book.paste_special(sheet, clip, dest, how)
+        });
+    }
+
+    /// Pastes formulas that show the copied cells.
+    pub fn paste_link(&mut self, cx: &mut Context<Self>) {
+        self.paste_by(cx, Book::paste_link);
+    }
+
     pub fn paste(&mut self, cx: &mut Context<Self>) {
+        self.paste_by(cx, Book::paste_clip);
+    }
+
+    /// Asks the window for the dialog with every way to paste.
+    pub fn ask_to_paste(&mut self, cx: &mut Context<Self>) {
+        if !self.finish_edit(cx) {
+            return;
+        }
+        match self.has_copied() {
+            true => cx.emit(SheetEvent::PasteSpecial),
+            false => self.message = Some("Copy cells first, then choose what to paste.".into()),
+        }
+        self.done(cx);
+    }
+
+    fn paste_by(
+        &mut self,
+        cx: &mut Context<Self>,
+        put: impl FnOnce(&mut Book, usize, &Clip, Rect) -> Result<Rect, BookError>,
+    ) {
         let text = cx.read_from_clipboard().and_then(|i| i.text());
         if let Some(e) = &mut self.edit {
             if let Some(t) = text {
@@ -551,7 +623,7 @@ impl SheetView {
                 if clip.cut {
                     self.clip = None;
                 }
-                self.book.paste_clip(self.sheet, &clip, dest)
+                put(&mut self.book, self.sheet, &clip, dest)
             }
             _ => self.book.paste_text(self.sheet, &text, dest),
         };
@@ -601,7 +673,10 @@ impl SheetView {
         line: Option<Border>,
         cx: &mut Context<Self>,
     ) {
-        self.formatting(cx, |book, sheet, r| book.set_borders(sheet, r, edges, line));
+        let ranges = self.rects();
+        self.formatting(cx, |book, sheet, _| {
+            book.set_borders_on(sheet, &ranges, edges, line)
+        });
     }
 
     /// AutoSum: one cell gets a proposed SUM to confirm with Enter; a range
@@ -625,51 +700,63 @@ impl SheetView {
                 point: None,
             });
         } else {
-            let r = self.rect();
-            match self.book.autosum_rect(self.sheet, r) {
-                Ok(_) => self.after_book_change(cx),
-                Err(e) => self.message = Some(short_message(&e)),
-            }
+            self.on_each("AutoSum", cx, |book, sheet, r| {
+                book.autosum_rect(sheet, r).map(|_| ())
+            });
         }
         self.done(cx);
     }
 
     pub fn insert_rows(&mut self, cx: &mut Context<Self>) {
-        let r = self.rect();
-        self.structural(cx, |b, s| Ok(b.insert(s, Axis::Rows, r.top, r.rows())?));
+        let rows = lines(&self.rects(), Axis::Rows);
+        self.on_lines("Insert rows", rows, cx, |b, s, first, last| {
+            Ok(b.insert(s, Axis::Rows, first, last - first + 1)?)
+        });
     }
 
     /// Deletes the selected rows, but for those the filter leaves out.
     pub fn delete_rows(&mut self, cx: &mut Context<Self>) {
-        let r = self.rect();
-        self.structural(cx, |b, s| b.delete_shown_rows(s, r.top, r.bottom));
+        let rows = lines(&self.rects(), Axis::Rows);
+        self.on_lines("Delete rows", rows, cx, |b, s, first, last| {
+            b.delete_shown_rows(s, first, last)
+        });
     }
 
     pub fn insert_cols(&mut self, cx: &mut Context<Self>) {
-        let r = self.rect();
-        self.structural(cx, |b, s| Ok(b.insert(s, Axis::Cols, r.left, r.cols())?));
+        let cols = lines(&self.rects(), Axis::Cols);
+        self.on_lines("Insert columns", cols, cx, |b, s, first, last| {
+            Ok(b.insert(s, Axis::Cols, first, last - first + 1)?)
+        });
     }
 
     pub fn delete_cols(&mut self, cx: &mut Context<Self>) {
-        let r = self.rect();
-        self.structural(cx, |b, s| Ok(b.delete(s, Axis::Cols, r.left, r.cols())?));
+        let cols = lines(&self.rects(), Axis::Cols);
+        self.on_lines("Delete columns", cols, cx, |b, s, first, last| {
+            Ok(b.delete(s, Axis::Cols, first, last - first + 1)?)
+        });
     }
 
     /// Hides the selected rows or columns, or shows the hidden ones among
     /// and right beside them.
     pub fn set_hidden(&mut self, axis: Axis, hide: bool, cx: &mut Context<Self>) {
-        let r = self.rect();
-        let (mut first, mut last) = match axis {
-            Axis::Rows => (r.top, r.bottom),
-            Axis::Cols => (r.left, r.right),
+        let all = lines(&self.rects(), axis);
+        let label = match (axis, hide) {
+            (Axis::Rows, true) => "Hide rows",
+            (Axis::Rows, false) => "Unhide rows",
+            (Axis::Cols, true) => "Hide columns",
+            (Axis::Cols, false) => "Unhide columns",
         };
-        if !hide && first == last {
-            // A row or column next to a gap opens the gap.
-            first = first.saturating_sub(1);
-            last = (last + 1).min(axis.limit() - 1);
-        }
         self.formatting(cx, |book, sheet, _| {
-            book.set_hidden(sheet, axis, first, last, hide)
+            book.as_one(label, |book| {
+                all.iter().try_for_each(|&(mut first, mut last)| {
+                    if !hide && first == last {
+                        // A row or column next to a gap opens the gap.
+                        first = first.saturating_sub(1);
+                        last = (last + 1).min(axis.limit() - 1);
+                    }
+                    book.set_hidden(sheet, axis, first, last, hide)
+                })
+            })
         });
         if hide {
             // Stay on a cell that shows.
@@ -686,8 +773,8 @@ impl SheetView {
             return self.unmerge(cx);
         }
         let mut lost = 0;
-        self.formatting(cx, |book, sheet, r| {
-            lost = book.merge(sheet, r, how)?;
+        self.on_each("Merge cells", cx, |book, sheet, r| {
+            lost += book.merge(sheet, r, how)?;
             Ok(())
         });
         if lost > 0 {
@@ -699,7 +786,7 @@ impl SheetView {
     }
 
     pub fn unmerge(&mut self, cx: &mut Context<Self>) {
-        self.formatting(cx, |book, sheet, r| book.unmerge(sheet, r));
+        self.on_each("Unmerge cells", cx, |book, sheet, r| book.unmerge(sheet, r));
     }
 
     /// Freezes the rows above and the columns left of the active cell.
@@ -721,23 +808,9 @@ impl SheetView {
 
     /// Gives the selected rows the height their content needs.
     pub fn fit_rows(&mut self, cx: &mut Context<Self>) {
-        self.formatting(cx, |book, sheet, r| {
+        self.on_each("Row height", cx, |book, sheet, r| {
             book.set_row_height(sheet, r.top, r.bottom, None)
         });
-    }
-
-    pub fn add_sheet(&mut self, cx: &mut Context<Self>) {
-        if !self.finish_edit(cx) {
-            return;
-        }
-        match self.book.add_sheet() {
-            Ok(i) => {
-                self.after_book_change(cx);
-                self.set_sheet(i, cx);
-            }
-            Err(e) => self.message = Some(e.to_string()),
-        }
-        self.done(cx);
     }
 
     pub fn set_sheet(&mut self, sheet: usize, cx: &mut Context<Self>) {
@@ -750,10 +823,7 @@ impl SheetView {
         self.save_place();
         self.reveal = None;
         self.sheet = sheet;
-        let p = self.places.get(sheet).copied().unwrap_or_default();
-        self.sel = p.sel;
-        self.top = p.top;
-        self.left = p.left;
+        self.load_place();
         self.done(cx);
     }
 
@@ -777,12 +847,17 @@ impl SheetView {
         self.done(cx);
     }
 
-    fn save_place(&mut self) {
+    pub(crate) fn save_place(&mut self) {
         if self.places.len() < self.book.sheet_count() {
             self.places
                 .resize(self.book.sheet_count(), Place::default());
         }
-        if let Some(p) = self.places.get_mut(self.sheet) {
+        self.save_place_as(self.sheet);
+    }
+
+    /// Keeps where the view is now as the place in `sheet`.
+    pub(crate) fn save_place_as(&mut self, sheet: usize) {
+        if let Some(p) = self.places.get_mut(sheet) {
             *p = Place {
                 sel: self.sel,
                 top: self.top,
@@ -791,16 +866,15 @@ impl SheetView {
         }
     }
 
+    /// Goes where the view was last in the sheet it shows.
+    pub(crate) fn load_place(&mut self) {
+        let p = self.places.get(self.sheet).copied().unwrap_or_default();
+        (self.sel, self.top, self.left) = (p.sel, p.top, p.left);
+    }
+
     pub(crate) fn after_book_change(&mut self, cx: &mut Context<Self>) {
+        self.follow_sheets();
         let count = self.book.sheet_count();
-        self.places.resize(count, Place::default());
-        if self.sheet >= count {
-            self.sheet = count - 1;
-            let p = self.places[self.sheet];
-            self.sel = p.sel;
-            self.top = p.top;
-            self.left = p.left;
-        }
         if let Some(Editing {
             target: Target::SheetName(i),
             ..
@@ -810,6 +884,7 @@ impl SheetView {
             self.edit = None;
         }
         self.heights = RowHeights::default();
+        self.traces.follow(&self.book);
         cx.emit(SheetEvent::Changed);
         cx.notify();
     }
@@ -817,6 +892,7 @@ impl SheetView {
     /// Emits a selection event when needed and redraws.
     pub(crate) fn done(&mut self, cx: &mut Context<Self>) {
         let now = (self.sheet, self.sel);
+        self.drop_others();
         if now != self.notified {
             self.notified = now;
             self.drawings.picked = None;
@@ -827,7 +903,10 @@ impl SheetView {
     }
 
     fn format(&mut self, cx: &mut Context<Self>, label: &str, f: impl Fn(&mut Style)) {
-        self.formatting(cx, |book, sheet, r| book.format_range(sheet, r, label, f));
+        let ranges = self.rects();
+        self.formatting(cx, |book, sheet, _| {
+            book.format_ranges(sheet, &ranges, label, f)
+        });
     }
 
     pub(crate) fn formatting(
@@ -844,6 +923,24 @@ impl SheetView {
         }
         self.after_book_change(cx);
         self.done(cx);
+    }
+
+    /// Runs `f` for sorted groups of rows or columns, the last ones first so
+    /// that it does not move the others, as one undo step.
+    fn on_lines(
+        &mut self,
+        label: &str,
+        groups: Vec<(u32, u32)>,
+        cx: &mut Context<Self>,
+        mut f: impl FnMut(&mut Book, usize, u32, u32) -> Result<(), BookError>,
+    ) {
+        self.structural(cx, |book, sheet| match groups[..] {
+            [(first, last)] => f(book, sheet, first, last),
+            _ => book.as_one(label, |book| {
+                let mut back = groups.iter().rev();
+                back.try_for_each(|&(first, last)| f(book, sheet, first, last))
+            }),
+        });
     }
 
     pub(crate) fn structural(
@@ -874,6 +971,10 @@ impl SheetView {
                     e.line.insert("");
                 }
             }
+            return self.done(cx);
+        }
+        if !self.others().is_empty() {
+            self.message = Some("Copy one range at a time.".into());
             return self.done(cx);
         }
         let clip = copy(&self.book, self.sheet, self.rect(), cut);
@@ -1044,13 +1145,19 @@ impl SheetView {
         if s.hidden_cols.contains(col) {
             return 0.0;
         }
-        width_px(s.col_widths.get(&col).copied().unwrap_or(DEFAULT_WIDTH))
+        // Formulas need more room than their results.
+        let times = if s.screen.formulas { 2.0 } else { 1.0 };
+        times * width_px(s.col_widths.get(&col).copied().unwrap_or(DEFAULT_WIDTH))
     }
 
     /// Goes to `to`, or to the merged cell it lies in.
     pub(crate) fn go(&mut self, to: CellRef, extend: bool) {
         let merged = self.book.merge_at(self.sheet, to).filter(|_| !extend);
-        self.sel.go(merged.map_or(to, |m| m.top_left()), extend);
+        let to = merged.map_or(to, |m| m.top_left());
+        match extend {
+            true => self.resizing(|v| v.sel.go(to, true)),
+            false => self.sel.go(to, false),
+        }
     }
 
     fn moved(&mut self, extend: bool, cx: &mut Context<Self>) {
@@ -1064,9 +1171,6 @@ impl SheetView {
     }
 
     fn arrow(&mut self, dir: Dir, ctrl: bool, extend: bool, cx: &mut Context<Self>) {
-        if self.gallery_step(dir, ctrl, cx) {
-            return;
-        }
         match dir {
             Dir::Up | Dir::Down if self.list_step(dir == Dir::Down, cx) => return,
             _ => self.list = None,
@@ -1103,9 +1207,6 @@ impl SheetView {
     }
 
     fn advance(&mut self, dir: Dir, cx: &mut Context<Self>) {
-        if self.gallery_choose(None, cx) {
-            return;
-        }
         if matches!(dir, Dir::Up | Dir::Down) && self.list_choose(None, cx) {
             return;
         }
@@ -1125,6 +1226,9 @@ impl SheetView {
     /// Enter and Tab: to the next visible cell, inside the selection when it
     /// has several.
     fn advance_cell(&mut self, dir: Dir) {
+        if !self.others().is_empty() {
+            return self.advance_among(dir);
+        }
         if self.is_single() {
             if self.advance_in_table(dir) {
                 return;
@@ -1215,8 +1319,8 @@ impl SheetView {
         if self.has_drawing() {
             return self.delete_drawing(cx);
         }
-        let r = self.rect();
-        if let Err(e) = self.book.clear(self.sheet, r) {
+        let ranges = self.rects();
+        if let Err(e) = self.book.clear_all(self.sheet, &ranges) {
             self.message = Some(short_message(&e));
         }
         self.after_book_change(cx);
@@ -1252,10 +1356,12 @@ impl SheetView {
 
     fn escape(&mut self, cx: &mut Context<Self>) {
         let panel = self.menu.is_some() || self.form.is_some() || self.filter_menu.is_some();
-        if panel || self.list.is_some() || self.gallery.is_some() {
+        if panel || self.list.is_some() {
             self.close_panels();
         } else if self.edit.is_some() {
             self.cancel_edit();
+        } else if self.painter.take().is_some() {
+            // The mouse only selects again.
         } else if self.drawings.picked.take().is_some() {
             // Back to the cells.
         } else if self.find.take().is_none() {
@@ -1325,7 +1431,7 @@ impl SheetView {
 
     /// The cell under `pos`, clamped to the grid, scrolling one step when
     /// the pointer is past an edge during a drag.
-    fn cell_toward(&mut self, pos: Point<Pixels>) -> CellRef {
+    pub(crate) fn cell_toward(&mut self, pos: Point<Pixels>) -> CellRef {
         let Some(l) = &self.layout else {
             return self.sel.corner;
         };
@@ -1397,12 +1503,12 @@ impl SheetView {
             return self.done(cx);
         }
         if let Hit::Cell(at) = hit
-            && self.try_point(at, e.modifiers.shift)
+            && self.try_point(at, e.modifiers.shift, e.modifiers.control)
         {
             self.drag = Drag::Point;
             return self.done(cx);
         }
-        if matches!(hit, Hit::Outside) {
+        if matches!(hit, Hit::Outside) || self.take_page_edge(e.position, cx) {
             return;
         }
         if let Hit::ColBorder(col) = hit {
@@ -1437,6 +1543,7 @@ impl SheetView {
             return;
         }
         let shift = e.modifiers.shift;
+        let more = e.modifiers.control && !shift && e.click_count < 2;
         self.drawings.picked = None;
         match hit {
             Hit::Drawing(index, edge) => {
@@ -1469,18 +1576,14 @@ impl SheetView {
                 }
             }
             Hit::Button(Button::List) => return self.open_list(cx),
-            Hit::Button(Button::Pivot(at)) => {
-                let button = self.buttons.iter().find(|b| b.0 == Button::Pivot(at));
-                let pos = button.map_or(e.position, |(_, b)| b.bottom_left());
-                return self.press_pivot(at, pos, cx);
-            }
+            Hit::Button(Button::Trace(i)) => return self.press_trace(i, cx),
             Hit::Button(Button::Filter(column)) => {
                 let button = self.buttons.iter().find(|b| b.0 == Button::Filter(column));
                 let pos = button.map_or(e.position, |(_, b)| b.bottom_left());
                 return self.open_filter(column, pos, cx);
             }
             Hit::Cell(at) => {
-                if e.click_count >= 2 && !shift && self.pivot_opened(at, cx) {
+                if e.click_count >= 2 && !shift && self.follow_arrow(e.position, cx) {
                     return;
                 }
                 if e.click_count >= 2 && !shift {
@@ -1488,18 +1591,30 @@ impl SheetView {
                     self.start_edit(Mode::Edit, None, false);
                     self.drag = Drag::None;
                 } else {
-                    self.sel.go(at, shift);
+                    match (more, shift) {
+                        (true, _) => self.one_more(Some(at), |v| v.sel.go(at, false)),
+                        (_, true) => self.resizing(|v| v.sel.go(at, true)),
+                        _ => self.sel.go(at, false),
+                    }
                     self.drag = Drag::Cells;
                 }
             }
             Hit::Col(col) => {
                 let from = if shift { self.sel.anchor.col } else { col };
-                self.select_cols(from, col);
+                match (more, shift) {
+                    (true, _) => self.one_more(None, |v| v.select_cols(from, col)),
+                    (_, true) => self.resizing(|v| v.select_cols(from, col)),
+                    _ => self.select_cols(from, col),
+                }
                 self.drag = Drag::Cols;
             }
             Hit::Row(row) => {
                 let from = if shift { self.sel.anchor.row } else { row };
-                self.select_rows(from, row);
+                match (more, shift) {
+                    (true, _) => self.one_more(None, |v| v.select_rows(from, row)),
+                    (_, true) => self.resizing(|v| v.select_rows(from, row)),
+                    _ => self.select_rows(from, row),
+                }
                 self.drag = Drag::Rows;
             }
             Hit::Corner => self.sel.select_rect(Rect::whole_sheet()),
@@ -1565,7 +1680,8 @@ impl SheetView {
     }
 
     /// Clicking a cell while typing a formula inserts its reference.
-    fn try_point(&mut self, at: CellRef, extend: bool) -> bool {
+    /// With `more` it adds one, after a comma.
+    fn try_point(&mut self, at: CellRef, extend: bool, more: bool) -> bool {
         let Some(e) = &mut self.edit else {
             return false;
         };
@@ -1576,6 +1692,10 @@ impl SheetView {
             return false;
         };
         let name = self.book.pointed(self.sheet, host, Rect::cell(at));
+        if more && let Some((range, _)) = e.point.take() {
+            e.line.go(range.end, false);
+            e.line.insert(",");
+        }
         match &e.point {
             Some((range, anchor)) => {
                 let range = range.clone();
@@ -1611,10 +1731,11 @@ impl SheetView {
         }
         match self.drag {
             Drag::None => {}
+            Drag::Page(drag) => self.drag_page_edge(drag, pos, cx),
             Drag::Cells => {
                 let at = self.cell_toward(pos);
                 if at != self.sel.corner {
-                    self.sel.corner = at;
+                    self.resizing(|v| v.sel.corner = at);
                     self.done(cx);
                 }
             }
@@ -1633,18 +1754,14 @@ impl SheetView {
             }
             Drag::Rows => {
                 let at = self.cell_toward(pos);
-                self.sel.corner = CellRef {
-                    row: at.row,
-                    col: MAX_COLS - 1,
-                };
+                let (row, col) = (at.row, MAX_COLS - 1);
+                self.resizing(|v| v.sel.corner = CellRef { row, col });
                 self.done(cx);
             }
             Drag::Cols => {
                 let at = self.cell_toward(pos);
-                self.sel.corner = CellRef {
-                    row: MAX_ROWS - 1,
-                    col: at.col,
-                };
+                let (row, col) = (MAX_ROWS - 1, at.col);
+                self.resizing(|v| v.sel.corner = CellRef { row, col });
                 self.done(cx);
             }
             Drag::Resize {
@@ -1737,6 +1854,10 @@ impl SheetView {
             self.drag = Drag::None;
             return self.drop_drawing(index, edge, by, cx);
         }
+        if let Drag::Page(drag) = self.drag {
+            self.drag = Drag::None;
+            return self.drop_page_edge(drag, cx);
+        }
         if let Drag::Table { id, to } = self.drag {
             self.drag = Drag::None;
             return self.resize_table(id, to, cx);
@@ -1750,7 +1871,8 @@ impl SheetView {
             && w != start_w
         {
             let (first, last) = self.lines_to_size(Axis::Cols, col);
-            let chars = width_chars(w);
+            let formulas = self.formulas_show();
+            let chars = width_chars(if formulas { w / 2.0 } else { w });
             let width = ((chars - DEFAULT_WIDTH).abs() > 0.005).then_some(chars);
             let result = match chars > 0.0 {
                 true => self.book.set_col_widths(self.sheet, first, last, width),
@@ -1777,8 +1899,55 @@ impl SheetView {
                 self.after_book_change(cx);
             }
         }
+        let selected = matches!(self.drag, Drag::Cells | Drag::Rows | Drag::Cols);
         self.drag = Drag::None;
+        if selected {
+            self.range_done();
+            self.done(cx);
+        }
+        if selected && let Some(from) = self.painter.take() {
+            self.paint_on_selection(&from, cx);
+        }
         cx.notify();
+    }
+
+    /// Takes the format of the selected cells for the cells selected next,
+    /// or lets go of it.
+    pub fn paint_format(&mut self, cx: &mut Context<Self>) {
+        if !self.finish_edit(cx) {
+            return;
+        }
+        self.painter = match self.painter {
+            Some(_) => None,
+            None => Some(copy(&self.book, self.sheet, self.rect(), false)),
+        };
+        cx.notify();
+    }
+
+    pub(crate) fn forget_painter(&mut self) {
+        self.painter = None;
+    }
+
+    /// The format painter holds a format.
+    pub fn is_painting(&self) -> bool {
+        self.painter.is_some()
+    }
+
+    fn paint_on_selection(&mut self, from: &Clip, cx: &mut Context<Self>) {
+        let how = PasteSpecial {
+            what: PasteWhat::Formats,
+            ..PasteSpecial::default()
+        };
+        let done = self.book.paste_special(self.sheet, from, self.rect(), how);
+        match done {
+            Ok(area) => {
+                self.sel.select_rect(area);
+                self.sel.active = area.top_left();
+            }
+            Err(e) => self.message = Some(short_message(&e)),
+        }
+        self.after_book_change(cx);
+        self.done(cx);
     }
 
     /// Double click on a column border: width to fit the widest content.
@@ -1883,29 +2052,6 @@ impl SheetView {
         cx.notify();
     }
 
-    fn tab_mouse_down(
-        &mut self,
-        sheet: usize,
-        e: &MouseDownEvent,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        window.focus(&self.focus, cx);
-        if self
-            .edit
-            .as_ref()
-            .is_some_and(|ed| ed.target == Target::SheetName(sheet))
-        {
-            return;
-        }
-        if e.click_count >= 2 {
-            self.set_sheet(sheet, cx);
-            self.rename_sheet(sheet, cx);
-        } else {
-            self.set_sheet(sheet, cx);
-        }
-    }
-
     // Text input
 
     fn input_line(&mut self) -> Option<&mut LineEdit> {
@@ -1933,11 +2079,15 @@ impl SheetView {
             .child(self.render_name_box(cx))
             .child(
                 div()
+                    .id("insert-function")
                     .flex_none()
                     .px_3()
                     .italic()
                     .text_color(rgb(theme::MUTED))
-                    .child("fx"),
+                    .cursor_pointer()
+                    .hover(|s| s.text_color(rgb(theme::EXCEL)))
+                    .child("fx")
+                    .on_click(cx.listener(|v, _, _, cx| v.insert_function(None, cx))),
             )
             .child(
                 div()
@@ -1947,74 +2097,6 @@ impl SheetView {
                     .border_l_1()
                     .border_color(rgb(theme::BORDER))
                     .child(BarElement { view: cx.entity() }),
-            )
-    }
-
-    fn render_tabs(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let count = self.book.sheet_count();
-        let tabs = (0..count).map(|i| {
-            let name = self
-                .book
-                .sheet(i)
-                .map(|s| s.name.clone())
-                .unwrap_or_default();
-            let active = i == self.sheet;
-            let renaming = self
-                .edit
-                .as_ref()
-                .is_some_and(|e| e.target == Target::SheetName(i));
-            let tab = div()
-                .id(("sheet-tab", i))
-                .flex()
-                .items_center()
-                .h_full()
-                .px_3()
-                .border_b_2()
-                .border_color(rgb(if active { theme::EXCEL } else { theme::RIBBON }))
-                .when(active, |d| {
-                    d.bg(rgb(theme::SURFACE))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(rgb(theme::EXCEL))
-                })
-                .cursor_pointer()
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(move |this, e: &MouseDownEvent, window, cx| {
-                        this.tab_mouse_down(i, e, window, cx)
-                    }),
-                );
-            if renaming {
-                tab.child(
-                    div()
-                        .w(px(120.))
-                        .h(px(20.))
-                        .child(TabEditElement { view: cx.entity() }),
-                )
-            } else {
-                tab.child(name)
-            }
-        });
-        div()
-            .flex()
-            .flex_none()
-            .items_center()
-            .h(px(TABS_H))
-            .px_2()
-            .gap_1()
-            .bg(rgb(theme::RIBBON))
-            .border_t_1()
-            .border_color(rgb(theme::BORDER))
-            .children(tabs)
-            .child(
-                div()
-                    .id("add-sheet")
-                    .px_2()
-                    .text_size(px(16.))
-                    .text_color(rgb(theme::MUTED))
-                    .cursor_pointer()
-                    .hover(|s| s.text_color(rgb(theme::EXCEL)))
-                    .child("+")
-                    .on_click(cx.listener(|this, _, _, cx| this.add_sheet(cx))),
             )
     }
 }
@@ -2050,7 +2132,7 @@ impl Render for SheetView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.move_focus(window, cx);
         self.look_at_form(window, cx);
-        self.fit_selection(window);
+        self.fit_selection(window, cx);
         // Set again by whichever element paints the caret this frame.
         self.caret_line = None;
         let message = self.message.clone();
@@ -2099,8 +2181,7 @@ impl Render for SheetView {
             .on_action(cx.listener(|v, _: &Enter, _, cx| v.advance(Dir::Down, cx)))
             .on_action(cx.listener(|v, _: &ShiftEnter, _, cx| v.advance(Dir::Up, cx)))
             .on_action(cx.listener(|v, _: &CtrlEnter, _, cx| {
-                v.finish_edit(cx);
-                v.done(cx)
+                v.enter_everywhere(cx);
             }))
             .on_action(cx.listener(|v, _: &Tab, _, cx| v.advance(Dir::Right, cx)))
             .on_action(cx.listener(|v, _: &ShiftTab, _, cx| v.advance(Dir::Left, cx)))
@@ -2130,6 +2211,21 @@ impl Render for SheetView {
             .on_action(cx.listener(|v, _: &GoTo, _, cx| v.open_name_box(cx)))
             .on_action(cx.listener(|v, _: &GoToToo, _, cx| v.open_name_box(cx)))
             .on_action(cx.listener(|v, _: &EditNote, _, cx| v.edit_note(cx)))
+            .on_action(cx.listener(|v, _: &SheetBefore, _, cx| v.step_sheet(false, cx)))
+            .on_action(cx.listener(|v, _: &SheetAfter, _, cx| v.step_sheet(true, cx)))
+            .on_action(cx.listener(|v, _: &InsertSheet, _, cx| v.insert_sheet(cx)))
+            .on_action(cx.listener(|v, _: &PasteAsk, _, cx| v.ask_to_paste(cx)))
+            .on_action(cx.listener(|v, _: &PasteValues, _, cx| {
+                let what = PasteWhat::Values;
+                v.paste_special(
+                    PasteSpecial {
+                        what,
+                        ..Default::default()
+                    },
+                    cx,
+                );
+            }))
+            .map(|d| self.formula_keys(d, cx))
             .when(self.formula_bar, |d| d.child(self.render_bar(cx)))
             .when_some(message, |d, m| {
                 d.child(
@@ -2143,19 +2239,16 @@ impl Render for SheetView {
                         .child(m),
                 )
             })
-            .child(
-                div()
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_hidden()
-                    .child(GridElement {
-                        view: cx.entity(),
-                        borders: Vec::new(),
-                        row_borders: Vec::new(),
-                        buttons: Vec::new(),
-                        drawings: Vec::new(),
-                    }),
-            )
+            .child(div().flex_1().min_h_0().flex().overflow_hidden().child(
+                div().flex_1().min_w_0().h_full().child(GridElement {
+                    view: cx.entity(),
+                    borders: Vec::new(),
+                    row_borders: Vec::new(),
+                    buttons: Vec::new(),
+                    drawings: Vec::new(),
+                    page_edges: Vec::new(),
+                }),
+            ))
             .child(self.render_tabs(cx));
         div()
             .key_context(AREA)
@@ -2172,10 +2265,9 @@ impl Render for SheetView {
             .children(find)
             .children(self.render_form(cx))
             .children(self.render_menu(cx))
-            .children(self.render_items(cx))
+            .children(self.render_typing_help())
             .children(self.render_filter(cx))
             .children(self.render_list(cx))
-            .children(self.render_gallery(cx))
             .children(self.render_prompt())
             .children(self.render_note())
     }

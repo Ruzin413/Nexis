@@ -336,7 +336,7 @@ fn an_unsupported_chart_says_so() {
     assert_eq!(show(&c).marks.len(), 1);
 }
 
-fn finite(items: &[Item]) -> bool {
+pub(crate) fn finite(items: &[Item]) -> bool {
     let p = |p: &Point| p.x.abs() <= 2e6 && p.y.abs() <= 2e6;
     let r = |r: &Rect| p(&Point::new(r.x, r.y)) && r.w.abs() <= 2e6 && r.h.abs() <= 2e6;
     items.iter().all(|i| match i {

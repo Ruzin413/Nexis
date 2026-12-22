@@ -39,13 +39,16 @@ mod sheet_view;
 mod slides;
 mod slides_animations;
 mod slides_design;
+mod slides_gallery;
 mod slides_insert;
 mod slides_review;
+mod slides_sections;
 mod slides_show;
 mod slides_transitions;
 mod slides_view;
 mod word;
 mod word_design;
+mod word_header;
 mod word_home;
 mod word_insert;
 mod word_layout;
@@ -107,14 +110,13 @@ pub const SHAPE_COLORS: [(Option<u32>, &str); 10] = [
     (Some(0xC00000), "Dark red"),
     (Some(0x7030A0), "Purple"),
     (Some(0xFFFFFF), "White"),
-    (Some(0x7F7F7F), "Grey"),
+    (Some(0x7F7F7F), "Gray"),
     (Some(0x000000), "Black"),
 ];
 
 /// A drop-down list open under a ribbon field.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Menu {
-    Layout,
     Slides(slides::SlideMenu),
     Fill,
     Outline,
@@ -150,16 +152,16 @@ pub const COLORS: [(Option<u32>, &str); 9] = [
     (Some(0x0070C0), "Blue"),
     (Some(0x002060), "Dark blue"),
     (Some(0x7030A0), "Purple"),
-    (Some(0x7F7F7F), "Grey"),
+    (Some(0x7F7F7F), "Gray"),
 ];
 /// Highlight colours, as Word's highlight palette has them.
 pub const HIGHLIGHTS: [(Option<u32>, &str); 6] = [
-    (None, "No colour"),
+    (None, "No color"),
     (Some(0xFFFF00), "Yellow"),
     (Some(0x00FF00), "Bright green"),
     (Some(0x00FFFF), "Turquoise"),
     (Some(0xFF00FF), "Pink"),
-    (Some(0xC0C0C0), "Grey"),
+    (Some(0xC0C0C0), "Gray"),
 ];
 pub const SPACINGS: [f32; 4] = [1.0, 1.15, 1.5, 2.0];
 /// Paragraph spacing choices: label, points before, points after.
@@ -267,8 +269,6 @@ pub struct Shell {
     slides: Pane,
     slides_title: SharedString,
     slides_modified: bool,
-    /// Names of the layouts a new slide can take.
-    layouts: Vec<SharedString>,
     /// The PDF view and its bar.
     pdf: pdf::PdfPart,
     slide_ribbon: slides::Ribbon,
@@ -331,7 +331,6 @@ impl Shell {
             slides: Pane::default(),
             slides_title: "Presentation1".into(),
             slides_modified: false,
-            layouts: Vec::new(),
             pdf: pdf::PdfPart::new(cx),
             slide_ribbon: Default::default(),
             word_ribbon: Default::default(),
@@ -341,6 +340,7 @@ impl Shell {
             dialogs: dialog::layer(window, cx),
             _keys: ribbon::keys(window, cx),
         };
+        shell.ribbon.folded = crate::habits::habits(cx).ribbon_folded;
         match kind {
             Some(kind) => shell.set_kind(kind, cx),
             None => shell.show_home(window, cx),
@@ -500,14 +500,6 @@ impl Shell {
             self.slides_title = title;
             self.slides_modified = modified;
             self.update_chat_document(cx);
-            cx.notify();
-        }
-    }
-
-    /// The layouts the New slide list offers.
-    pub fn set_slide_layouts(&mut self, layouts: Vec<SharedString>, cx: &mut Context<Self>) {
-        if self.layouts != layouts {
-            self.layouts = layouts;
             cx.notify();
         }
     }
@@ -734,7 +726,7 @@ impl Shell {
             Kind::Word => (
                 self.document_title.clone(),
                 [
-                    "Summarise this document",
+                    "Summarize this document",
                     "What are the main points?",
                     "Make the selected text shorter",
                 ],
@@ -750,7 +742,7 @@ impl Shell {
             Kind::Presentation => (
                 self.slides_title.clone(),
                 [
-                    "Summarise these slides",
+                    "Summarize these slides",
                     "Which slide is the most crowded?",
                     "Suggest a better title for each slide",
                 ],
@@ -758,7 +750,7 @@ impl Shell {
             Kind::Pdf => (
                 self.pdf.title.clone(),
                 [
-                    "Summarise this file",
+                    "Summarize this file",
                     "What are the main points, with page numbers?",
                     "What does the page I am reading say?",
                 ],
@@ -1080,7 +1072,7 @@ impl Shell {
                     .enumerate()
                     .map(|(i, (label, command))| entry(i, label, false, command, None))
                     .collect(),
-                Menu::Layout | Menu::Fill | Menu::Outline => self.slide_entries(menu, cx),
+                Menu::Fill | Menu::Outline => self.slide_entries(menu, cx),
                 Menu::Slides(m) => self.slide_menu_entries(m, cx),
                 Menu::PdfZoom => self.pdf_zooms(cx),
                 Menu::Word(m) => self.word_entries(m, cx),
@@ -1250,9 +1242,7 @@ impl Shell {
                 }),
             ]),
             Kind::Presentation => home.extend([
-                Group::old("slides", "Slides", "presentation", |s, cx| {
-                    s.slides_group(cx)
-                }),
+                self.slide_page_group(),
                 Group::old("font-group", "Font", "type", |s, cx| s.word_font_group(cx))
                     .last_to_fold(),
                 Group::old("paragraph", "Paragraph", "align-left", |s, cx| {
@@ -1331,7 +1321,7 @@ impl Shell {
         // Made before there was `ribbon`: what does not fit can be scrolled.
         let bar = ribbon_bar().flex_none().min_w_full();
         let bar = match self.kind {
-            Kind::Presentation => self.slides_ribbon(bar, cx),
+            Kind::Presentation => bar,
             Kind::Word | Kind::Excel | Kind::Pdf => self.word_ribbon(bar, cx),
         };
         div()
@@ -1809,7 +1799,7 @@ impl Shell {
         }))
     }
 
-    /// Entries of the New slide, Fill and Outline lists.
+    /// Entries of the Fill and Outline lists.
     fn slide_entries(&self, menu: Menu, cx: &mut Context<Self>) -> Vec<Stateful<Div>> {
         let entry = |this: &Self,
                      id: usize,
@@ -1839,22 +1829,6 @@ impl Shell {
             )
         };
         match menu {
-            Menu::Layout => self
-                .layouts
-                .clone()
-                .into_iter()
-                .enumerate()
-                .map(|(i, name)| {
-                    entry(
-                        self,
-                        i,
-                        name.to_string(),
-                        SlideCommand::NewSlide(i),
-                        None,
-                        cx,
-                    )
-                })
-                .collect(),
             Menu::Fill | Menu::Outline => SHAPE_COLORS
                 .iter()
                 .enumerate()
@@ -1869,47 +1843,6 @@ impl Shell {
                 .collect(),
             _ => Vec::new(),
         }
-    }
-
-    fn slides_group(&self, cx: &mut Context<Self>) -> Div {
-        group(
-            "Slides",
-            div()
-                .flex()
-                .gap_1()
-                .child(
-                    column()
-                        .child(big(
-                            "new-slide",
-                            "layout-template",
-                            "New Slide",
-                            Some(self.toggle_menu(Menu::Layout, cx)),
-                        ))
-                        .children(self.menu_list(Menu::Layout, cx)),
-                )
-                .child(
-                    column()
-                        .gap_0p5()
-                        .child(labelled(
-                            "duplicate-slide",
-                            "copy-plus",
-                            "Duplicate",
-                            Some(self.slide(SlideCommand::Duplicate, cx)),
-                        ))
-                        .child(labelled(
-                            "delete-slide",
-                            "trash-2",
-                            "Delete",
-                            Some(self.slide(SlideCommand::Delete, cx)),
-                        )),
-                )
-                .child(column().gap_0p5().child(labelled(
-                    "hide-slide",
-                    "eye-off",
-                    "Hide",
-                    Some(self.slide(SlideCommand::Hide, cx)),
-                ))),
-        )
     }
 
     fn slides_paragraph_group(&self, cx: &mut Context<Self>) -> Div {

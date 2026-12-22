@@ -79,6 +79,14 @@ impl Reader {
             self.plot_area(area, &mut out);
             out.table = area.child("dTable").map(data_table);
         }
+        out.view = chart.child("view3D").map(|v| {
+            let turn = |name, usual| v.num(name).unwrap_or(usual).clamp(-360.0, 360.0) as f32;
+            View3d {
+                tilt: turn("rotX", 0.0),
+                turn: turn("rotY", 0.0),
+                right_angles: v.flag("rAngAx").unwrap_or(true),
+            }
+        });
         out.title = chart.child("title").map(title);
         let removed = chart.flag("autoTitleDeleted").unwrap_or(false);
         let mut series = out.plots.iter().flat_map(|p| &p.series);
@@ -666,6 +674,16 @@ fn shape(n: &Node) -> Shape {
         line_width: line
             .and_then(|l| number(&l.attr("w")?))
             .map(|w| (w / 12700.0).clamp(0.0, 1584.0) as f32),
+        dash: match line.and_then(|l| l.val("prstDash")).as_deref() {
+            Some("sysDot") => Dash::RoundDot,
+            Some("dot" | "sysDash") => Dash::SquareDot,
+            Some("dash") => Dash::Dash,
+            Some("dashDot" | "sysDashDot") => Dash::DashDot,
+            Some("lgDash") => Dash::LongDash,
+            Some("lgDashDot") => Dash::LongDashDot,
+            Some("lgDashDotDot" | "sysDashDotDot") => Dash::LongDashDotDot,
+            _ => Dash::Solid,
+        },
     }
 }
 

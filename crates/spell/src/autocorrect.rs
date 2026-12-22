@@ -5,8 +5,9 @@ use std::ops::Range;
 use std::sync::{Arc, LazyLock};
 
 use crate::check::english;
-use crate::english::{Case, Verdict, capital, case_of};
+use crate::english::Verdict;
 use crate::grammar::is_abbreviation;
+use crate::letters::{Case, capital, case_of};
 use crate::nepali::rules::normalise;
 use crate::token::{is_devanagari, is_joiner, is_latin};
 use crate::{Language, RunLanguage};
@@ -179,7 +180,9 @@ impl AutoCorrect {
 }
 
 fn own_form(word: &str) -> String {
-    normalise(word.trim()).replace('\u{2019}', "'").to_lowercase()
+    normalise(word.trim())
+        .replace('\u{2019}', "'")
+        .to_lowercase()
 }
 
 struct Typing<'a> {
@@ -194,7 +197,13 @@ struct Typing<'a> {
 }
 
 fn change(range: Range<usize>, text: impl Into<String>, rule: Rule) -> Option<Correction> {
-    Some(Correction { range, text: text.into(), rule, superscript: None, turn_off_caps_lock: false })
+    Some(Correction {
+        range,
+        text: text.into(),
+        rule,
+        superscript: None,
+        turn_off_caps_lock: false,
+    })
 }
 
 impl Typing<'_> {
@@ -228,15 +237,24 @@ impl Typing<'_> {
         }
         if self.on(Rule::Symbols) {
             const SIGNS: [(&str, &str); 9] = [
-                ("(c)", "©"), ("(C)", "©"), ("(r)", "®"), ("(R)", "®"), ("(tm)", "™"), ("(TM)", "™"),
-                ("<->", "↔"), ("-->", "→"), ("...", "…"),
+                ("(c)", "©"),
+                ("(C)", "©"),
+                ("(r)", "®"),
+                ("(R)", "®"),
+                ("(tm)", "™"),
+                ("(TM)", "™"),
+                ("<->", "↔"),
+                ("-->", "→"),
+                ("...", "…"),
             ];
             for (signs, with) in SIGNS {
                 if let Some(start) = self.text.strip_suffix(signs).map(str::len) {
                     // f(c), and the fourth dot of a row.
                     let before = self.text[..start].chars().next_back();
-                    if signs.starts_with('(') && before.is_some_and(char::is_alphanumeric)
-                        && signs.len() < 4 || before == Some('.')
+                    if signs.starts_with('(')
+                        && before.is_some_and(char::is_alphanumeric)
+                        && signs.len() < 4
+                        || before == Some('.')
                     {
                         return None;
                     }
@@ -259,12 +277,17 @@ impl Typing<'_> {
         let opens = match last {
             None => true,
             Some(c) => {
-                c.is_whitespace() || matches!(c, '(' | '[' | '{' | '“' | '‘' | '—' | '–' | '/' | '=')
+                c.is_whitespace()
+                    || matches!(c, '(' | '[' | '{' | '“' | '‘' | '—' | '–' | '/' | '=')
             }
         };
         if last.is_some_and(|c| c.is_ascii_digit()) {
             // 6" is six inches, unless a quotation is open.
-            let (open, close) = if double { ('“', '”') } else { ('‘', '’') };
+            let (open, close) = if double {
+                ('“', '”')
+            } else {
+                ('‘', '’')
+            };
             let open = self.before.matches(open).count() > self.before.matches(close).count();
             if !open {
                 return None;
@@ -281,7 +304,10 @@ impl Typing<'_> {
     /// Changes to the word that the typed character ends.
     fn word(&mut self) -> Option<Correction> {
         let ends = self.typed.is_whitespace()
-            || matches!(self.typed, '.' | ',' | ';' | ':' | '!' | '?' | ')' | ']' | '।' | '…' | '|')
+            || matches!(
+                self.typed,
+                '.' | ',' | ';' | ':' | '!' | '?' | ')' | ']' | '।' | '…' | '|'
+            )
             || matches!(self.typed, '"' | '\'' | '”' | '’' | '/' | '-' | '–' | '—');
         if !ends || self.before.is_empty() {
             return None;
@@ -292,29 +318,32 @@ impl Typing<'_> {
         if chunk == self.before.len() {
             return None;
         }
-        self.number(chunk).or_else(|| self.pair(chunk)).or_else(|| self.dash(chunk)).or_else(|| {
-            let start = self.before.rfind(|c| !is_part(c)).map_or(0, |at| {
-                at + self.before[at..].chars().next().map_or(1, char::len_utf8)
-            });
-            // A dot, a slash or the like inside: an address or a file name.
-            let lead = &self.before[chunk..start];
-            if start == self.before.len()
-                || lead.contains(['.', '@', '\\', '_', '#', '=', '&', '<', '$'])
-                || lead.contains("//")
-                || matches!(self.typed, '/' | '-') && lead.contains('/')
-            {
-                return None;
-            }
-            let word = &self.before[start..];
-            if self.own.never.contains(&own_form(word)) {
-                return None;
-            }
-            if word.chars().any(is_devanagari) {
-                self.nepali(start, word)
-            } else {
-                self.latin(start, word)
-            }
-        })
+        self.number(chunk)
+            .or_else(|| self.pair(chunk))
+            .or_else(|| self.dash(chunk))
+            .or_else(|| {
+                let start = self.before.rfind(|c| !is_part(c)).map_or(0, |at| {
+                    at + self.before[at..].chars().next().map_or(1, char::len_utf8)
+                });
+                // A dot, a slash or the like inside: an address or a file name.
+                let lead = &self.before[chunk..start];
+                if start == self.before.len()
+                    || lead.contains(['.', '@', '\\', '_', '#', '=', '&', '<', '$'])
+                    || lead.contains("//")
+                    || matches!(self.typed, '/' | '-') && lead.contains('/')
+                {
+                    return None;
+                }
+                let word = &self.before[start..];
+                if self.own.never.contains(&own_form(word)) {
+                    return None;
+                }
+                if word.chars().any(is_devanagari) {
+                    self.nepali(start, word)
+                } else {
+                    self.latin(start, word)
+                }
+            })
     }
 
     fn number(&self, chunk: usize) -> Option<Correction> {
@@ -382,7 +411,9 @@ impl Typing<'_> {
             }
             let key = own_form(word);
             let own = self.own.pairs.get(&key).map(String::as_str);
-            let Some(with) = own.or_else(|| BUILT_IN.get(key.as_str()).copied()) else { continue };
+            let Some(with) = own.or_else(|| BUILT_IN.get(key.as_str()).copied()) else {
+                continue;
+            };
             if self.own.never.contains(&key) || own_form(with) == key && own.is_some() {
                 return None;
             }
@@ -391,7 +422,11 @@ impl Typing<'_> {
                 Case::Upper if word.chars().count() > 1 => with.to_uppercase(),
                 _ => with.to_owned(),
             };
-            let with = if word.contains('’') { with.replace('\'', "’") } else { with };
+            let with = if word.contains('’') {
+                with.replace('\'', "’")
+            } else {
+                with
+            };
             if with != word {
                 return change(start..self.before.len(), with, Rule::Replace);
             }
@@ -422,7 +457,8 @@ impl Typing<'_> {
                 let digit = |c: Option<char>| c.is_some_and(char::is_numeric);
                 let (a, b) = (first.chars().next_back(), word.chars().next());
                 let sum = digit(a) && digit(b);
-                if (letter(a) || matches!(a, Some(')' | '”' | ',' | '’'))) && letter(b) && !sum {
+                if (letter(a) || matches!(a, Some(')' | '”' | ',' | '’'))) && letter(b) && !sum
+                {
                     return change(first.len() + 1..left.len(), "–", Rule::Dashes);
                 }
             }
@@ -476,8 +512,12 @@ impl Typing<'_> {
             Case::Lower => {
                 // i.e. and e.g. are not the end of the word yet.
                 let single = letters == 1;
-                if self.on(Rule::Names) && !(single && matches!(self.typed, '.' | ')' | '-' | '/')) {
-                    if matches!(word, "i" | "i'm" | "i’m" | "i'll" | "i’ll" | "i've" | "i’ve" | "i'd" | "i’d") {
+                if self.on(Rule::Names) && !(single && matches!(self.typed, '.' | ')' | '-' | '/'))
+                {
+                    if matches!(
+                        word,
+                        "i" | "i'm" | "i’m" | "i'll" | "i’ll" | "i've" | "i’ve" | "i'd" | "i’d"
+                    ) {
                         return change(range, capital(word), Rule::Names);
                     }
                     if letters >= 4
@@ -489,7 +529,8 @@ impl Typing<'_> {
                     }
                 }
                 let rule = self.sentence_starts(start)?;
-                if !self.on(rule) || single && word != "a" || matches!(self.typed, '/' | '\'' | '’') {
+                if !self.on(rule) || single && word != "a" || matches!(self.typed, '/' | '\'' | '’')
+                {
                     return None;
                 }
                 change(range, capital(word), rule)
@@ -527,16 +568,28 @@ impl Typing<'_> {
         if self.on(Rule::NepaliEndings) {
             // The wrong ending, the right one, and what the word must not be.
             for (wrong, right) in ENDINGS {
-                let Some(at) = word.rfind(wrong) else { continue };
+                let Some(at) = word.rfind(wrong) else {
+                    continue;
+                };
                 let stem = &word[..at];
                 let rest = &word[at + wrong.len()..];
-                if stem.chars().count() < 2 || !after_plural(rest) || *wrong != "हरु" && !rest.is_empty() {
+                if stem.chars().count() < 2
+                    || !after_plural(rest)
+                    || *wrong != "हरु" && !rest.is_empty()
+                {
                     continue;
                 }
-                return change(start..end, [stem, right, rest].concat(), Rule::NepaliEndings);
+                return change(
+                    start..end,
+                    [stem, right, rest].concat(),
+                    Rule::NepaliEndings,
+                );
             }
         }
-        if self.typed == '.' && self.on(Rule::FullStop) && VERBS_AT_END.contains(&normalise(word).as_str()) {
+        if self.typed == '.'
+            && self.on(Rule::FullStop)
+            && VERBS_AT_END.contains(&normalise(word).as_str())
+        {
             return change(end..end + 1, "।", Rule::FullStop);
         }
         None
@@ -565,9 +618,46 @@ const ENDINGS: &[(&str, &str)] = &[
 
 /// A full stop after these ends a sentence and is no abbreviation.
 const VERBS_AT_END: [&str; 40] = [
-    "छ", "छन्", "छु", "छौं", "छैन", "छैनन्", "हो", "होइन", "हुन्", "थियो", "थिए", "थिएन", "भयो", "भए",
-    "भएन", "हुन्छ", "हुँदैन", "हुनेछ", "गर्छ", "गर्छन्", "गर्छु", "गर्यो", "गरे", "गरेन", "गर्दैन", "गर्नेछ", "रह्यो",
-    "आयो", "गयो", "दियो", "लियो", "भन्यो", "भने", "बताए", "पर्छ", "पर्यो", "सक्छ", "सकिन्छ", "गरिन्छ", "गरियो",
+    "छ",
+    "छन्",
+    "छु",
+    "छौं",
+    "छैन",
+    "छैनन्",
+    "हो",
+    "होइन",
+    "हुन्",
+    "थियो",
+    "थिए",
+    "थिएन",
+    "भयो",
+    "भए",
+    "भएन",
+    "हुन्छ",
+    "हुँदैन",
+    "हुनेछ",
+    "गर्छ",
+    "गर्छन्",
+    "गर्छु",
+    "गर्यो",
+    "गरे",
+    "गरेन",
+    "गर्दैन",
+    "गर्नेछ",
+    "रह्यो",
+    "आयो",
+    "गयो",
+    "दियो",
+    "लियो",
+    "भन्यो",
+    "भने",
+    "बताए",
+    "पर्छ",
+    "पर्यो",
+    "सक्छ",
+    "सकिन्छ",
+    "गरिन्छ",
+    "गरियो",
 ];
 
 static BUILT_IN: LazyLock<HashMap<&'static str, &'static str>> = LazyLock::new(|| {

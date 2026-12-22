@@ -8,15 +8,17 @@ use std::ops::Range;
 use std::path::PathBuf;
 
 use gpui::{
-    App, Context, Div, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, KeyBinding,
-    MouseButton, SharedString, Stateful, Window, actions, div, img, prelude::*, px, uniform_list,
+    App, Context, DismissEvent, Div, Entity, EventEmitter, FocusHandle, Focusable, FontWeight,
+    KeyBinding, MouseButton, SharedString, Stateful, Subscription, Window, actions, anchored,
+    deferred, div, img, prelude::*, px, uniform_list,
 };
 
 use crate::ai_settings::{AiSettings, ServiceEvent};
 use crate::controls::{check, choice, heading, icon_button, label, muted, small_button};
+use crate::fonts::{FontPicker, Picked};
 use crate::icons::{LOGO, icon};
-use crate::shell::FONTS;
 use crate::theme::{self, Look, rgb};
+use crate::units::{self, Unit};
 
 actions!(settings, [OpenSettings, CloseSettings]);
 
@@ -39,6 +41,14 @@ pub const COPY_TIMES: [(u32, &str); 4] = [
     (600, "Every 10 minutes"),
 ];
 
+/// Units that lengths are shown in. Every box takes the others too.
+pub const LENGTHS: [(Unit, &str); 4] = [
+    (Unit::Cm, "Centimeters"),
+    (Unit::Mm, "Millimeters"),
+    (Unit::Inch, "Inches"),
+    (Unit::Point, "Points"),
+];
+
 /// What the user chose.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Preferences {
@@ -51,6 +61,8 @@ pub struct Preferences {
     pub font: SharedString,
     /// In points.
     pub size: f32,
+    /// One of [`LENGTHS`].
+    pub unit: Unit,
     /// Keep recovery copies of unsaved work.
     pub copies: bool,
     /// One of [`COPY_TIMES`].
@@ -67,6 +79,7 @@ impl Default for Preferences {
             dark_pages: false,
             font: "Carlito".into(),
             size: 11.0,
+            unit: Unit::Cm,
             copies: true,
             copy_secs: 0,
             folder: None,
@@ -117,6 +130,8 @@ pub struct Settings {
     now: Preferences,
     about: About,
     ai: Entity<AiSettings>,
+    /// The list of fonts, while it is open.
+    fonts: Option<(Entity<FontPicker>, [Subscription; 2])>,
 }
 
 impl EventEmitter<SettingsEvent> for Settings {}
@@ -135,6 +150,7 @@ impl Settings {
             now: Preferences::default(),
             about: About::default(),
             ai: cx.new(AiSettings::new),
+            fonts: None,
         }
     }
 
@@ -147,6 +163,7 @@ impl Settings {
     }
 
     pub fn set_preferences(&mut self, now: Preferences, cx: &mut Context<Self>) {
+        units::set_lengths(now.unit);
         self.now = now;
         cx.notify();
     }
@@ -159,6 +176,7 @@ impl Settings {
     /// Goes to a part, and puts the keyboard where that part takes it.
     pub fn show(&mut self, section: Section, window: &mut Window, cx: &mut Context<Self>) {
         self.section = section;
+        self.fonts = None;
         let focus = match section {
             Section::Ai => self.ai.focus_handle(cx),
             _ => self.focus.clone(),
@@ -171,6 +189,7 @@ impl Settings {
         let mut next = self.now.clone();
         change(&mut next);
         if next != self.now {
+            units::set_lengths(next.unit);
             self.now = next.clone();
             cx.emit(SettingsEvent::Changed(next));
             cx.notify();
@@ -240,7 +259,7 @@ impl Settings {
                             ),
                         )
                         .child(muted(
-                            "Without this, pages stay white like paper. Dark pages change only what you see: files, prints and PDFs keep their colours. Spreadsheets and slides stay light for now.",
+                            "Without this, pages stay white like paper. Dark pages change only what you see: files, prints and PDFs keep their colors. Spreadsheets and slides stay light for now.",
                         ))
                     }),
             )
@@ -249,13 +268,7 @@ impl Settings {
     fn editing(&self, cx: &mut Context<Self>) -> Div {
         let p = &self.now;
         part("Editing")
-            .child(setting("Font of new Word documents").child(self.choices(
-                "font",
-                FONTS.map(|f| (SharedString::from(f), f.into())),
-                &p.font,
-                |p, v| p.font = v,
-                cx,
-            )))
+            .child(setting("Font of new Word documents").child(self.font(cx)))
             .child(
                 setting("Size of new Word documents, in points")
                     .child(self.choices(
@@ -269,6 +282,96 @@ impl Settings {
                         "Documents you already have keep their own font and size.",
                     )),
             )
+            .child(
+                setting("Show lengths in")
+                    .child(self.choices(
+                        "unit",
+                        LENGTHS.map(|(unit, name)| (unit, name.into())),
+                        &p.unit,
+                        |p, v| p.unit = v,
+                        cx,
+                    ))
+                    .child(muted(
+                        "For margins, indents and sizes. You can type any unit in a box, such as 2 cm or 0.5 in.",
+                    )),
+            )
+    }
+
+    /// The font with the list of all fonts below it.
+    fn font(&self, cx: &mut Context<Self>) -> Div {
+        let name = self.now.font.clone();
+        let button = div()
+            .id("font")
+            .flex()
+            .items_center()
+            .justify_between()
+            .w(px(320.))
+            .h(px(32.))
+            .px_3()
+            .rounded_md()
+            .border_1()
+            .border_color(rgb(theme::BORDER))
+            .bg(rgb(theme::SURFACE))
+            .cursor_pointer()
+            .hover(|s| s.bg(rgb(theme::HOVER)))
+            .child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .text_size(px(16.))
+                    .font_family(name.clone())
+                    .child(name),
+            )
+            .child(icon("chevron-down", 14., theme::MUTED))
+            .on_click(cx.listener(|this, _, window, cx| this.open_fonts(window, cx)));
+        div()
+            .child(button)
+            .when_some(self.fonts.as_ref(), |d, (picker, _)| {
+                d.child(
+                    deferred(
+                        anchored().snap_to_window_with_margin(px(8.)).child(
+                            div()
+                                .mt_1()
+                                .rounded_md()
+                                .border_1()
+                                .border_color(rgb(theme::BORDER))
+                                .bg(rgb(theme::PANEL))
+                                .shadow_lg()
+                                .occlude()
+                                .child(picker.clone())
+                                .on_mouse_down_out(cx.listener(|this, _, window, cx| {
+                                    this.close_fonts(window, cx);
+                                })),
+                        ),
+                    )
+                    .with_priority(1),
+                )
+            })
+    }
+
+    fn open_fonts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let now = self.now.font.clone();
+        let picker = cx.new(|cx| FontPicker::new(now, None, window, cx));
+        let watch = [
+            cx.subscribe(&picker, |this, _, picked: &Picked, cx| {
+                if let Picked::Choose(font) = picked {
+                    let font = font.clone();
+                    this.change(|p| p.font = font, cx);
+                }
+            }),
+            cx.subscribe_in(&picker, window, |this, _, _: &DismissEvent, window, cx| {
+                this.close_fonts(window, cx);
+            }),
+        ];
+        window.focus(&picker.focus_handle(cx), cx);
+        self.fonts = Some((picker, watch));
+        cx.notify();
+    }
+
+    fn close_fonts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.fonts = None;
+        window.focus(&self.focus, cx);
+        cx.notify();
     }
 
     fn saving(&self, cx: &mut Context<Self>) -> Div {
@@ -361,13 +464,13 @@ impl Settings {
                     .flex_1()
                     .min_h_0()
                     .child(muted(format!(
-                        "{} parts by other people, with their licences.",
+                        "{} parts by other people, with their licenses.",
                         about.licences.len()
                     )))
                     .when(about.has_texts, |d| {
                         d.child(
                             div().flex().child(
-                                small_button("licence-texts", "Open the full licence texts", false)
+                                small_button("licence-texts", "Open the full license texts", false)
                                     .on_click(cx.listener(|_, _, _, cx| {
                                         cx.emit(SettingsEvent::LicenceTexts)
                                     })),
@@ -386,7 +489,7 @@ impl Settings {
                             .bg(rgb(theme::SURFACE))
                             .child(
                                 uniform_list(
-                                    "licences",
+                                    "licenses",
                                     about.licences.len(),
                                     cx.processor(|this, range: Range<usize>, _, _| {
                                         this.about.licences[range]

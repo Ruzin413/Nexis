@@ -16,7 +16,7 @@ use crate::icons::icon;
 use crate::prompt::{Prompt, SelectAll, Submit, Submitted};
 use crate::theme::{self, rgb};
 
-/// The colour of the window while a PDF file is shown.
+/// The color of the window while a PDF file is shown.
 pub const PDF: u32 = theme::PDF;
 
 /// A password on its way to a file; never printed.

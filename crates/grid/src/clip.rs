@@ -10,9 +10,10 @@ use ed_model::sheet_ops::{MAX_COLS, MAX_ROWS, SheetOp};
 use crate::book::{Book, BookError};
 use crate::format::general_number;
 use crate::nav::Rect;
+use crate::paste::{Extras, PasteSpecial};
 
 /// Most cells a tiled paste writes; beyond it the block is pasted once.
-const MAX_PASTE_CELLS: u64 = 200_000;
+pub(crate) const MAX_PASTE_CELLS: u64 = 200_000;
 
 /// Cells copied or cut inside the app.
 #[derive(Clone, Debug, PartialEq)]
@@ -29,6 +30,7 @@ pub struct Clip {
     pub cut: bool,
     /// The row each row of `cells` came from, when the filter left some out.
     rows: Option<Vec<u32>>,
+    pub(crate) extras: Extras,
 }
 
 impl Clip {
@@ -38,8 +40,37 @@ impl Clip {
         shown.unwrap_or(self.rect.rows())
     }
 
+    /// How many rows and columns a paste fills.
+    pub(crate) fn size(&self) -> (u32, u32) {
+        (self.height(), self.rect.cols())
+    }
+
+    /// The notes with rows as columns, for a paste of notes only.
+    pub(crate) fn turned(&self) -> Clip {
+        let (rows, cols) = self.size();
+        let (bottom, right) = (self.rect.top + cols - 1, self.rect.left + rows - 1);
+        Clip {
+            sheet: self.sheet,
+            rect: Rect {
+                bottom,
+                right,
+                ..self.rect
+            },
+            cells: Vec::new(),
+            notes: self
+                .notes
+                .iter()
+                .map(|(r, c, n)| (*c, *r, n.clone()))
+                .collect(),
+            text: String::new(),
+            cut: false,
+            rows: None,
+            extras: Extras::default(),
+        }
+    }
+
     /// The row that row `offset` of `cells` came from.
-    fn source_row(&self, offset: u32) -> u32 {
+    pub(crate) fn source_row(&self, offset: u32) -> u32 {
         let row = self.rows.as_ref().and_then(|r| r.get(offset as usize));
         row.copied().unwrap_or(self.rect.top + offset)
     }
@@ -119,6 +150,7 @@ pub fn copy(book: &Book, sheet: usize, rect: Rect, cut: bool) -> Clip {
         notes,
         text: to_tsv(&lines),
         cut,
+        extras: Extras::of(book, sheet, rect, rows.as_deref()),
         rows,
     }
 }
@@ -255,6 +287,7 @@ impl Book {
     pub fn paste_clip(&mut self, sheet: usize, clip: &Clip, dest: Rect) -> Result<Rect, BookError> {
         let rows = clip.height();
         let cols = clip.rect.cols();
+        let dest = self.paste_target(sheet, clip, dest);
         let once = paste_area(Rect::cell(dest.top_left()), rows, cols);
         let tiled = paste_area(dest, rows, cols);
         let too_many = u64::from(tiled.rows() / rows)
@@ -305,6 +338,7 @@ impl Book {
             }
             row = row.saturating_add(rows);
         }
+        ops.extend(self.pasted_parts(sheet, clip, area, PasteSpecial::default())?);
         ops.extend(self.pasted_notes(sheet, clip, area));
         let label = if clip.cut { "Move" } else { "Paste" };
         self.put(label, sheet, cells, ops)?;
@@ -313,7 +347,7 @@ impl Book {
 
     /// The operations that bring the notes of `clip` to `area`, in place of
     /// those there.
-    fn pasted_notes(&self, sheet: usize, clip: &Clip, area: Rect) -> Vec<SheetOp> {
+    pub(crate) fn pasted_notes(&self, sheet: usize, clip: &Clip, area: Rect) -> Vec<SheetOp> {
         let mut out = Vec::new();
         let Some(s) = self.sheet(sheet) else {
             return out;

@@ -9,7 +9,6 @@ use super::ribbon::Act;
 use super::word_design::DesignMenu;
 use super::word_home::HomeMenu;
 use super::word_table::TableMenu;
-use super::word_view::ViewMenu;
 use super::{Click, Menu, Shell, ShellEvent, big, button, column, enable, icon};
 use crate::actions::{WordCatalog, WordCommand, WordState};
 use crate::theme::{self, rgb};
@@ -24,6 +23,8 @@ const VIEW_TAB: usize = 7;
 const TABLE_TAB: usize = 8;
 /// Only while a picture or shape is selected.
 const OBJECT_TAB: usize = 9;
+/// Only while a header or footer is edited.
+const HEADER_TAB: usize = 10;
 
 /// The tabs that are always there, in the order shown.
 const TABS: [(usize, &str); 8] = [
@@ -48,6 +49,8 @@ pub(super) struct Ribbon {
     pub catalog: Rc<WordCatalog>,
     /// The pages are shown with a theme that the mouse is over.
     pub trying: bool,
+    /// The tab shown before the header was opened.
+    pub before_header: usize,
 }
 
 impl Ribbon {
@@ -64,7 +67,6 @@ pub(super) enum WordMenu {
     NewTable,
     Home(HomeMenu),
     Design(DesignMenu),
-    View(ViewMenu),
     Table(TableMenu),
 }
 
@@ -108,8 +110,10 @@ impl Shell {
             INSERT_TAB => Some(self.word_insert_groups()),
             LAYOUT_TAB => Some(self.word_layout_groups()),
             OBJECT_TAB => Some(self.word_object_groups()),
+            HEADER_TAB => Some(self.word_header_groups()),
             REFS_TAB => Some(self.word_refs_groups()),
             REVIEW_TAB => Some(self.word_review_groups()),
+            VIEW_TAB => Some(self.word_view_groups()),
             _ => None,
         }
     }
@@ -117,7 +121,17 @@ impl Shell {
     /// What is chosen in the Word document, for its ribbon.
     pub fn set_word_state(&mut self, state: WordState, cx: &mut Context<Self>) {
         if self.word_ribbon.state != state {
-            self.word_ribbon.state = state;
+            let before = std::mem::replace(&mut self.word_ribbon.state, state);
+            match (before.header, state.header) {
+                (None, Some(_)) => {
+                    self.word_ribbon.before_header = self.tab;
+                    self.tab = HEADER_TAB;
+                }
+                (Some(_), None) if self.tab == HEADER_TAB => {
+                    self.tab = self.word_ribbon.before_header;
+                }
+                _ => {}
+            }
             // The tab went with what it was for.
             if !self.word_tabs().iter().any(|t| t.0 == self.tab) {
                 self.tab = 1;
@@ -130,7 +144,10 @@ impl Shell {
     pub(super) fn word_tabs(&self) -> Vec<(usize, &'static str)> {
         let table = self.word_ribbon.state.table.map(|_| (TABLE_TAB, "Table"));
         let object = self.word_object_tab().map(|name| (OBJECT_TAB, name));
-        TABS.into_iter().chain(table).chain(object).collect()
+        let header = self.word_ribbon.state.header;
+        let header = header.map(|_| (HEADER_TAB, "Header & Footer"));
+        let there = TABS.into_iter().chain(table).chain(object);
+        there.chain(header).collect()
     }
 
     pub(super) fn word(&self, command: WordCommand, cx: &mut Context<Self>) -> Click {
@@ -153,7 +170,6 @@ impl Shell {
             WordMenu::Home(HomeMenu::Styles) => return self.word_style_entries(cx),
             WordMenu::Home(menu) => self.home_menu_items(menu),
             WordMenu::Design(menu) => return self.word_theme_entries(menu, cx),
-            WordMenu::View(menu) => self.view_menu_items(menu),
             WordMenu::Table(menu) => self.table_menu_items(menu),
         };
         // Lists where something is chosen have a tick for it.
@@ -248,7 +264,6 @@ impl Shell {
     pub(super) fn word_ribbon(&self, bar: Div, cx: &mut Context<Self>) -> Div {
         match self.tab {
             DESIGN_TAB => self.word_design_tab(bar, cx),
-            VIEW_TAB => self.word_view_tab(bar, cx),
             _ => self.word_table_ribbon(bar, cx),
         }
     }

@@ -1176,6 +1176,7 @@ version = "0.0.1"
 dependencies = [
  "ed-model",
  "ed-opc",
+ "ed-shapes",
  "proptest",
  "quick-xml 0.42.0",
  "thiserror",
@@ -1189,6 +1190,7 @@ dependencies = [
  "ed-docx",
  "ed-model",
  "ed-render",
+ "ed-shapes",
  "ed-text",
  "proptest",
 ]
@@ -1297,6 +1299,13 @@ dependencies = [
  "ed-shapes",
  "proptest",
  "quick-xml 0.42.0",
+ "thiserror",
+]
+
+[[package]]
+name = "ed-print"
+version = "0.0.1"
+dependencies = [
  "thiserror",
 ]
 

@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::sync::LazyLock;
 
 use crate::Language;
-use crate::english::{Case, case_of};
+use crate::letters::{Case, case_of};
 use crate::token::{is_apostrophe, is_devanagari, is_joiner};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -19,7 +19,11 @@ pub struct Hyphenation {
 
 impl Default for Hyphenation {
     fn default() -> Self {
-        Self { before: 2, after: 3, capitals: true }
+        Self {
+            before: 2,
+            after: 3,
+            capitals: true,
+        }
     }
 }
 
@@ -52,7 +56,11 @@ struct Patterns {
 
 impl Patterns {
     fn read(tex: &'static str) -> Self {
-        let mut patterns = Self { votes: HashMap::new(), longest: 0, exceptions: HashMap::new() };
+        let mut patterns = Self {
+            votes: HashMap::new(),
+            longest: 0,
+            exceptions: HashMap::new(),
+        };
         let mut part = "";
         for line in tex.lines() {
             let line = line.split('%').next().unwrap_or_default();
@@ -103,7 +111,11 @@ impl Patterns {
             if c == '\u{ad}' {
                 continue;
             }
-            let c = if is_apostrophe(c) { '\'' } else { crate::letters::plain(c) };
+            let c = if is_apostrophe(c) {
+                '\''
+            } else {
+                crate::letters::plain(c)
+            };
             if !c.is_ascii_alphabetic() && c != '\'' {
                 return Vec::new();
             }
@@ -132,7 +144,10 @@ impl Patterns {
         // best[i + 1] is the gap before letter i.
         let first = options.before.max(1);
         let last = (count + 1).saturating_sub(options.after.max(1));
-        (first..last).filter(|&i| best[i + 1] % 2 == 1).map(|i| offsets[i]).collect()
+        (first..last)
+            .filter(|&i| best[i + 1] % 2 == 1)
+            .map(|i| offsets[i])
+            .collect()
     }
 }
 
@@ -148,7 +163,8 @@ fn syllables(word: &str, options: Hyphenation) -> Vec<usize> {
         if !is_devanagari(c) && !is_joiner(c) {
             return Vec::new();
         }
-        let base = matches!(c, 'अ'..='ह' | 'ऄ' | 'ॐ' | '\u{958}'..='\u{961}' | '\u{972}'..='\u{97f}');
+        let base =
+            matches!(c, 'अ'..='ह' | 'ऄ' | 'ॐ' | '\u{958}'..='\u{961}' | '\u{972}'..='\u{97f}');
         if (base && !joined) || groups.is_empty() {
             groups.push(at);
         }
@@ -156,7 +172,8 @@ fn syllables(word: &str, options: Hyphenation) -> Vec<usize> {
     }
     let bare = |i: usize| {
         let end = groups.get(i + 1).copied().unwrap_or(word.len());
-        word[groups[i]..end].chars().nth(1).is_none() && !word[groups[i]..].starts_with(['अ', 'आ', 'इ', 'ई', 'उ', 'ऊ', 'ए', 'ऐ', 'ओ', 'औ'])
+        word[groups[i]..end].chars().nth(1).is_none()
+            && !word[groups[i]..].starts_with(['अ', 'आ', 'इ', 'ई', 'उ', 'ऊ', 'ए', 'ऐ', 'ओ', 'औ'])
     };
     let halant = |i: usize| {
         let end = groups.get(i + 1).copied().unwrap_or(word.len());
@@ -188,7 +205,13 @@ mod tests {
     #[test]
     fn english_breaks_are_those_of_tex() {
         // What TeX itself gives with these patterns (The TeXbook, appendix H).
-        for right in ["hy-phen-ation", "con-cate-na-tion", "su-per-cal-ifrag-ilis-tic", "ta-ble", "present"] {
+        for right in [
+            "hy-phen-ation",
+            "con-cate-na-tion",
+            "su-per-cal-ifrag-ilis-tic",
+            "ta-ble",
+            "present",
+        ] {
             assert_eq!(shown(&right.replace('-', ""), Language::EnglishUs), right);
         }
         // Division by sound in the US, by origin in the UK.
@@ -201,7 +224,10 @@ mod tests {
 
     #[test]
     fn capitals_can_be_left_whole() {
-        let options = Hyphenation { capitals: false, ..Hyphenation::default() };
+        let options = Hyphenation {
+            capitals: false,
+            ..Hyphenation::default()
+        };
         assert!(hyphenate("HYPHENATION", Language::EnglishUs, options).is_empty());
         assert!(!hyphenate("Hyphenation", Language::EnglishUs, options).is_empty());
         assert!(!hyphenate("HYPHENATION", Language::EnglishUs, Hyphenation::default()).is_empty());
@@ -211,11 +237,29 @@ mod tests {
     fn nepali_breaks_between_syllables() {
         assert_eq!(shown("काठमाडौँ", Language::Nepali), "काठ-माडौँ");
         assert_eq!(shown("घर", Language::Nepali), "घर");
-        for word in ["विद्यार्थीहरूलाई", "राष्ट्रिय", "गर्‍यो", "स्वतन्त्रता", "कार्यक्रम", "संविधानसभा"] {
-            for at in hyphenate(word, Language::Nepali, Hyphenation { before: 1, after: 1, capitals: true }) {
+        for word in [
+            "विद्यार्थीहरूलाई",
+            "राष्ट्रिय",
+            "गर्‍यो",
+            "स्वतन्त्रता",
+            "कार्यक्रम",
+            "संविधानसभा",
+        ] {
+            for at in hyphenate(
+                word,
+                Language::Nepali,
+                Hyphenation {
+                    before: 1,
+                    after: 1,
+                    capitals: true,
+                },
+            ) {
                 let next = word[at..].chars().next().unwrap();
                 assert!(matches!(next, 'अ'..='ह'), "{word}: {next}");
-                assert!(!word[..at].ends_with(['्', '\u{200d}', '\u{200c}']), "{word} at {at}");
+                assert!(
+                    !word[..at].ends_with(['्', '\u{200d}', '\u{200c}']),
+                    "{word} at {at}"
+                );
             }
         }
     }

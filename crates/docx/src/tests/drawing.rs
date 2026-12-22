@@ -2,6 +2,8 @@
 
 use super::*;
 use crate::DocxFile;
+use ed_model::slides::{Gradient, GradientShape, GradientStop, LineEnds, Shadow};
+use ed_shapes::{Dash, EndKind, EndSize, LineEnd};
 
 fn word_file() -> (Vec<u8>, Doc, DocxFile) {
     let bytes = data_file("shapes.docx");
@@ -84,6 +86,7 @@ fn reads_the_shapes_of_word() {
     let red = ShapeLine {
         color: Color::Rgb(0xFF_0000),
         width: 3 * PT,
+        ..ShapeLine::default()
     };
     assert_eq!(line.line, Some(red));
     assert_eq!(line.text, None);
@@ -107,6 +110,7 @@ fn reads_the_shapes_of_word() {
     let edge = ShapeLine {
         color: theme(ThemeColor::Accent1, Some(38)),
         width: PT,
+        ..ShapeLine::default()
     };
     assert_eq!(round.line, Some(edge));
     assert_eq!(round.text_color, Some(theme(ThemeColor::Light1, None)));
@@ -230,6 +234,7 @@ fn a_shape_gets_another_look() {
     s.line = Some(ShapeLine {
         color: Color::Rgb(0x12_3456),
         width: 2 * PT,
+        ..ShapeLine::default()
     });
     s.rotation = 0;
     s.flip = [true, false];
@@ -349,9 +354,11 @@ fn new_shapes_are_read_back() {
         assert_eq!(a.offset, b.offset);
         match (x, y) {
             (Inline::Shape(x), Inline::Shape(y)) => {
+                assert!(!y.name.is_empty());
                 let bare = |s: &Shape| Shape {
                     origin: None,
                     text: None,
+                    name: String::new(),
                     ..s.clone()
                 };
                 assert_eq!(bare(x), bare(y));
@@ -362,8 +369,10 @@ fn new_shapes_are_read_back() {
             }
             (Inline::Image(x), Inline::Image(y)) => {
                 assert_eq!(doc.media[&x.media], again.media[&y.media]);
+                assert!(y.name.starts_with("Picture "));
                 let x = Image {
                     media: y.media.clone(),
+                    name: y.name.clone(),
                     ..x.clone()
                 };
                 assert_eq!(
@@ -381,6 +390,160 @@ fn new_shapes_are_read_back() {
     assert!(header.contains(r#"prst="rect""#) && !header.contains("no such form"));
     let same = file.save(&again).unwrap();
     assert!(changed_parts(&saved, &same).is_empty());
+}
+
+/// Everything a picture and a shape can be given.
+fn dressed(image: &mut Image, shape: &mut Shape) {
+    let accent = Color::Theme {
+        color: ThemeColor::Accent2,
+        tint: Some(102),
+        shade: None,
+    };
+    let arrow = LineEnd {
+        kind: EndKind::Stealth,
+        width: EndSize::Large,
+        length: EndSize::Small,
+    };
+    let shadow = Shadow {
+        color: accent.clone(),
+        alpha: 60_000,
+        blur: 5 * PT,
+        distance: 4 * PT,
+        direction: 45 * 60_000,
+    };
+    image.name = "The \"dot\"".into();
+    image.decorative = true;
+    image.line = Some(ShapeLine {
+        color: accent.clone(),
+        width: 3 * PT,
+        dash: Dash::SysDash,
+        ..ShapeLine::default()
+    });
+    image.form = Some("ellipse".into());
+    image.tone = Tone {
+        bright: 20_000,
+        contrast: -30_000,
+        gray: true,
+    };
+    image.shadow = Some(shadow.clone());
+    shape.name = "यो बाकस".into();
+    shape.description = "a sign".into();
+    shape.decorative = true;
+    shape.hidden = true;
+    shape.form = "rightArrow".into();
+    shape.adjusts = vec![("adj1".into(), 30_000), ("adj2".into(), 70_000)];
+    let stop = |position, color, alpha| GradientStop {
+        position,
+        color,
+        alpha,
+    };
+    shape.fill = ShapeFill::Gradient(Gradient {
+        stops: vec![
+            stop(0, accent, 100_000),
+            stop(100_000, Color::Rgb(0xFF), 50_000),
+        ],
+        shape: GradientShape::Linear { angle: 5_400_000 },
+    });
+    shape.line = Some(ShapeLine {
+        dash: Dash::LongDashDot,
+        ends: LineEnds {
+            start: arrow,
+            end: LineEnd::default(),
+        },
+        ..ShapeLine::default()
+    });
+    shape.shadow = Some(shadow);
+}
+
+/// The first picture and the first shape.
+fn pair(doc: &Doc) -> [(Pos, Inline); 2] {
+    let all = objects(doc);
+    let first = |f: fn(&Inline) -> bool| all.iter().find(|o| f(&o.1)).unwrap().clone();
+    [
+        first(|o| matches!(o, Inline::Image(_))),
+        first(|o| matches!(o, Inline::Shape(_))),
+    ]
+}
+
+#[test]
+fn looks_are_written_kept_and_taken_away() {
+    let (_, word, kept) = word_file();
+    let new = made_here();
+    let made = open(&save_new(&new).unwrap()).unwrap();
+    // In a file of Word and in one made here.
+    for (mut doc, file) in [(word, kept), made] {
+        let [(at, a), (to, b)] = pair(&doc);
+        let (Inline::Image(image), Inline::Shape(shape)) = (&a, &b) else {
+            panic!()
+        };
+        let (mut i, mut s) = (image.clone(), shape.clone());
+        dressed(&mut i, &mut s);
+        swap(&mut doc, at, Inline::Image(i.clone()));
+        swap(&mut doc, to, Inline::Shape(s.clone()));
+        let saved = file.save(&doc).unwrap();
+        let (mut again, file) = open(&saved).unwrap();
+        let [x, y] = pair(&again).map(|o| bare(&o.1));
+        assert_eq!(x, bare(&Inline::Image(i)));
+        let boxed = |o: &Inline| match o {
+            Inline::Shape(s) => Shape {
+                text: None,
+                origin: None,
+                ..s.clone()
+            },
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(boxed(&y), boxed(&Inline::Shape(s)));
+        let xml = part_text(&saved, "/word/document.xml");
+        assert_eq!(
+            xml.matches("C183D7F6-B498-43B3-948B-1728B52AA6E4").count(),
+            2
+        );
+        // Saved again without a change, nothing changes.
+        assert!(changed_parts(&saved, &file.save(&again).unwrap()).is_empty());
+        // And back to what it was.
+        let [(_, x), (_, y)] = pair(&again);
+        swap(&mut again, at, with_origin(&a, &x));
+        swap(&mut again, to, with_origin(&b, &y));
+        let saved = file.save(&again).unwrap();
+        let (last, _) = open(&saved).unwrap();
+        let [x, y] = pair(&last).map(|o| bare(&o.1));
+        assert_eq!(x, bare(&a));
+        assert_eq!(boxed(&y), boxed(&b));
+        let xml = part_text(&saved, "/word/document.xml");
+        assert!(!xml.contains("C183D7F6") && !xml.contains("a:lum "));
+    }
+}
+
+/// `like`, as it is after it was read from the file that `now` is in.
+fn with_origin(like: &Inline, now: &Inline) -> Inline {
+    match (like.clone(), now.clone()) {
+        (Inline::Image(a), Inline::Image(b)) => Inline::Image(Image {
+            origin: b.origin,
+            media: b.media,
+            ..a
+        }),
+        (Inline::Shape(a), Inline::Shape(b)) => Inline::Shape(Shape {
+            origin: b.origin,
+            text: b.text,
+            ..a
+        }),
+        other => panic!("{other:?}"),
+    }
+}
+
+/// For a look at them in Word.
+pub(super) fn looks() -> Vec<u8> {
+    let (doc, file) = open(&save_new(&made_here()).unwrap()).unwrap();
+    let mut doc = doc;
+    let [(at, a), (to, b)] = pair(&doc);
+    let (Inline::Image(mut i), Inline::Shape(mut s)) = (a, b) else {
+        panic!()
+    };
+    dressed(&mut i, &mut s);
+    s.hidden = false;
+    swap(&mut doc, at, Inline::Image(i));
+    swap(&mut doc, to, Inline::Shape(s));
+    file.save(&doc).unwrap()
 }
 
 /// A bar chart, as small as Word takes it.

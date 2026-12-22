@@ -141,7 +141,7 @@ pub(crate) enum Face {
     Blank,
 }
 
-fn picture_format(bytes: &[u8]) -> Option<ImageFormat> {
+pub(crate) fn picture_format(bytes: &[u8]) -> Option<ImageFormat> {
     Some(match bytes {
         [0x89, b'P', b'N', b'G', ..] => ImageFormat::Png,
         [0xff, 0xd8, ..] => ImageFormat::Jpeg,
@@ -393,7 +393,7 @@ impl SheetView {
     pub(crate) fn face(&mut self, index: usize, w: f32, h: f32) -> Option<Face> {
         let sheet = self.sheet;
         match &self.book.drawings(sheet).get(index)?.kind {
-            DrawingKind::Other | DrawingKind::Shape(_) => None,
+            DrawingKind::Other => None,
             DrawingKind::Picture(bytes) => {
                 let key = (bytes.as_ptr() as usize, bytes.len());
                 let image = self.drawings.pictures.get(&key).cloned().flatten();

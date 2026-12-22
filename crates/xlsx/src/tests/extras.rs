@@ -715,3 +715,20 @@ fn functions_nobody_knows_yet_keep_their_prefix() {
     assert_eq!(shown("_xlfn.SINGLE(A1:A3)*A1:A3"), "@A1:A3*A1:A3");
     assert_eq!(shown("_xlfn.(broken"), "_xlfn.(broken");
 }
+
+#[test]
+fn a_workbook_calculated_by_hand_stays_one() {
+    let mut wb = newer_functions(&NEWER);
+    wb.manual_calc = true;
+    let bytes = save_new(&wb).unwrap();
+    assert!(part_text(&bytes, "/xl/workbook.xml").contains("calcMode=\"manual\""));
+    let (mut again, file) = open(&bytes).unwrap();
+    assert!(again.manual_calc);
+    // Unchanged, nothing is written; automatic again, the word goes.
+    let same = part_text(&file.save(&again).unwrap(), "/xl/workbook.xml");
+    assert_eq!(same, part_text(&bytes, "/xl/workbook.xml"));
+    again.manual_calc = false;
+    let text = part_text(&file.save(&again).unwrap(), "/xl/workbook.xml");
+    assert!(!text.contains("calcMode"), "{text}");
+    assert!(text.contains("<calcPr"));
+}

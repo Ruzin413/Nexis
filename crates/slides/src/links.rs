@@ -73,7 +73,7 @@ pub fn parse_link(input: &str, pres: &Presentation) -> Result<LinkTarget, String
 /// How [`parse_link`] takes a link, for editing it.
 pub fn link_text(target: &LinkTarget, pres: &Presentation) -> String {
     match target {
-        LinkTarget::Url(u) => u.clone(),
+        LinkTarget::Url(u) | LinkTarget::File(u) => u.clone(),
         LinkTarget::Slide(id) => pres
             .slide_index(*id)
             .map_or(String::new(), |i| format!("slide {}", i + 1)),

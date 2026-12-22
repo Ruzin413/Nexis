@@ -24,7 +24,8 @@ mod track;
 mod track_table;
 
 pub use refs::{
-    ENGLISH_DATES, NEPALI_DATES, PageLabels, RefShows, RefTarget, date_code, format_moment,
+    ENGLISH_DATES, IndexMark, NEPALI_DATES, PageLabels, RefShows, RefTarget, date_code,
+    format_moment,
 };
 
 /// A row with the content of its cells.

@@ -5,10 +5,10 @@ use std::sync::Arc;
 use ed_model::doc::Color;
 use ed_model::slides::*;
 
-use crate::Error;
 use crate::props::{self, Ctx, attrs, emu, i32v, parts, set_children, u32v};
 use crate::shapes::{MediaOf, read_blip_fill};
 use crate::xml::{self, Node};
+use crate::{Error, actions};
 
 const MC: &str = "http://schemas.openxmlformats.org/markup-compatibility/2006";
 const P14: &str = "http://schemas.microsoft.com/office/powerpoint/2010/main";
@@ -428,8 +428,12 @@ pub(crate) fn read_link(element: &str, ctx: &Ctx) -> Option<ShapeLink> {
     let url = ctx
         .rels
         .iter()
-        .find(|r| r.id == id && r.external && action.is_empty())
-        .map(|r| LinkTarget::Url(r.target.clone()));
+        .find(|r| r.id == id && r.external)
+        .and_then(|r| match action {
+            "" => Some(LinkTarget::Url(r.target.clone())),
+            a if actions::opens_file(a) => Some(LinkTarget::File(actions::path_of(&r.target))),
+            _ => None,
+        });
     let link = ShapeLink {
         target: url
             .or_else(|| linked_slide(id, ctx).map(LinkTarget::Slide))
@@ -453,7 +457,7 @@ pub(crate) fn link_xml(
 ) -> String {
     let (id, action) = match target {
         LinkTarget::Other(raw) => return raw.to_string(),
-        LinkTarget::Url(_) | LinkTarget::Slide(_) => match rel_id(target) {
+        LinkTarget::Url(_) | LinkTarget::File(_) | LinkTarget::Slide(_) => match rel_id(target) {
             Some(id) => (id, None),
             None => return String::new(),
         },
@@ -461,6 +465,7 @@ pub(crate) fn link_xml(
     };
     let action = match target {
         LinkTarget::Slide(_) => Some("ppaction://hlinksldjump"),
+        LinkTarget::File(_) => Some(actions::OPEN_FILE),
         _ => action,
     };
     let mut s = format!(r#"<a:hlinkClick r:id="{}""#, xml::escape_attr(&id));

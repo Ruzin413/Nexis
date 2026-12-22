@@ -59,7 +59,8 @@ impl Dawg {
     }
 
     pub fn walk(&self, node: Node, word: &[u8]) -> Option<Node> {
-        word.iter().try_fold(node, |node, &label| self.child(node, label))
+        word.iter()
+            .try_fold(node, |node, &label| self.child(node, label))
     }
 
     /// The value of a word that ends at this node.
@@ -95,14 +96,12 @@ pub fn build(mut words: Vec<(Vec<u8>, u8)>) -> Vec<u8> {
     let mut last: Vec<u8> = Vec::new();
 
     // Nodes are written children first; the root is moved to the front below.
-    fn close(
-        node: Open,
-        out: &mut Vec<u32>,
-        known: &mut HashMap<Vec<(u8, u32)>, u32>,
-    ) -> u32 {
+    fn close(mut node: Open, out: &mut Vec<u32>, known: &mut HashMap<Vec<(u8, u32)>, u32>) -> u32 {
         if node.edges.is_empty() {
             return 0;
         }
+        // The value of a word was closed before the letters that follow it.
+        node.edges.sort_unstable();
         if let Some(&at) = known.get(&node.edges) {
             return at;
         }
@@ -149,7 +148,11 @@ pub fn build(mut words: Vec<(Vec<u8>, u8)>) -> Vec<u8> {
     }
     for edge in out {
         // The target of a value means nothing; keep it 0 so that files repeat.
-        let moved = if edge as u8 >= 0x80 { edge } else { edge + (shift << 9) };
+        let moved = if edge as u8 >= 0x80 {
+            edge
+        } else {
+            edge + (shift << 9)
+        };
         bytes.extend_from_slice(&moved.to_le_bytes());
     }
     assert!(bytes.len() / 4 < 1 << 23, "too many edges for 23 bits");
@@ -164,7 +167,9 @@ mod tests {
     fn finds_exactly_the_words_put_in() {
         let list = ["cat", "cats", "car", "dog", "dogs", "do", "a"];
         let words = list.iter().enumerate();
-        let words = words.map(|(i, w)| (w.as_bytes().to_vec(), i as u8)).collect();
+        let words = words
+            .map(|(i, w)| (w.as_bytes().to_vec(), i as u8))
+            .collect();
         let dawg = Dawg::new(build(words).leak());
         for (i, word) in list.iter().enumerate() {
             assert_eq!(dawg.get(word.as_bytes()), Some(i as u8), "{word}");

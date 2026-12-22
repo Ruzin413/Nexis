@@ -67,7 +67,7 @@ impl Paint {
         match self {
             Paint::Clear => "None".into(),
             Paint::Theme { slot, tint } => {
-                let name = SLOTS.get(usize::from(slot)).unwrap_or(&"Theme colour");
+                let name = SLOTS.get(usize::from(slot)).unwrap_or(&"Theme color");
                 match tint {
                     0 => (*name).into(),
                     1.. => format!("{name}, {tint}% lighter"),
