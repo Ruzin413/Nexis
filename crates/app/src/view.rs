@@ -11,10 +11,11 @@ use std::{
     time::{Duration, Instant},
 };
 
-use ed_editor::rich::{Clip, DocEditor, StyleChoice};
+use ed_editor::rich::{AcceptError, Clip, DocEditor, StyleChoice};
 use ed_editor::{Edit, Editor, Motion};
-use ed_model::doc::{Align, Highlight};
+use ed_model::doc::{Align, BlockId, Highlight, Pos};
 use ed_model::history::History;
+use ed_model::suggest::Proposed;
 use ed_render::DisplayList;
 use ed_text::Shaper;
 use ed_ui::actions::{Bold, Copy, Cut, Italic, Paste, Redo, Undo};
@@ -291,15 +292,6 @@ impl DocumentView {
         }
     }
 
-    /// The document's text, for the AI.
-    pub fn text(&self) -> String {
-        match &self.doc {
-            Doc::Word(e) => e.text(),
-            Doc::Editor(e) => e.text(),
-            Doc::Fixed(..) => String::new(),
-        }
-    }
-
     /// The Word page's editor.
     pub fn word(&self) -> Option<&DocEditor<AppShaper>> {
         match &self.doc {
@@ -327,6 +319,47 @@ impl DocumentView {
         }
         self.history = History::new();
         cx.notify();
+    }
+
+    /// Applies suggested operations as one undo step, or says in plain
+    /// words why the document was left as it is.
+    pub fn accept_proposed(
+        &mut self,
+        label: &str,
+        ops: &[&Proposed<ed_model::doc::Doc>],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        let Some(e) = self.word_mut() else {
+            return Err("There is no document to change.".into());
+        };
+        let result = e.accept_proposed(label, ops);
+        self.changed(window, cx);
+        result.map_err(|e| match e {
+            AcceptError::Conflict(_) => {
+                "Not accepted: the text changed since this was suggested.".to_owned()
+            }
+            AcceptError::Failed(e) => format!("Not accepted: {e}."),
+        })
+    }
+
+    /// Selects the paragraph `block` and scrolls to it. Returns false when
+    /// there is none.
+    pub fn show_block(
+        &mut self,
+        block: BlockId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(e) = self.word_mut() else {
+            return false;
+        };
+        let Some(len) = e.doc().paragraph(block).map(|p| p.text.len()) else {
+            return false;
+        };
+        e.select_range(Pos::new(block, 0), Pos::new(block, len));
+        self.selection_changed(window, cx);
+        true
     }
 
     /// For the title strip, ribbon and status bar.

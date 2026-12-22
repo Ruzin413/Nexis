@@ -588,18 +588,16 @@ impl Shell {
         cx.notify();
     }
 
-    /// Tells the chat which document it is about. The Word chat has no
-    /// editing tools yet, so it offers no edits.
+    /// Tells the chat which document it is about.
     fn update_chat_document(&mut self, cx: &mut Context<Self>) {
-        let (name, suggestions, can_edit) = match self.kind {
+        let (name, suggestions) = match self.kind {
             Kind::Word => (
                 self.document_title.clone(),
                 [
                     "Summarise this document",
                     "What are the main points?",
-                    "Which sentences are unclear?",
+                    "Make the selected text shorter",
                 ],
-                false,
             ),
             Kind::Excel => (
                 self.sheet_title.clone(),
@@ -608,7 +606,6 @@ impl Shell {
                     "Add a totals row",
                     "Find numbers that disagree",
                 ],
-                true,
             ),
             Kind::Presentation => (
                 self.slides_title.clone(),
@@ -617,11 +614,10 @@ impl Shell {
                     "Which slide is the most crowded?",
                     "Suggest a better title for each slide",
                 ],
-                false,
             ),
         };
         self.chat.update(cx, |chat, cx| {
-            chat.set_document(name, suggestions, can_edit, cx)
+            chat.set_document(name, suggestions, true, cx)
         });
     }
 

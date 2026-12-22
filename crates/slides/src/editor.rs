@@ -9,10 +9,11 @@
 use std::rc::Rc;
 
 use ed_model::history::{Document, History, Transaction};
-use ed_model::slide_ops::SlideOp;
+use ed_model::slide_ops::{SlideOp, SlideTarget};
 use ed_model::slides::{
     LayoutId, PlaceholderKind, Presentation, ShapeId, ShapeKind, SlideError, SlideId, TextPos,
 };
+use ed_model::suggest::{Inspect, Proposed};
 use ed_render::{DisplayList, Point};
 use ed_text::Shaper;
 
@@ -51,6 +52,17 @@ impl Document for Deck {
             DeckOp::View(v) => Ok(DeckOp::View(std::mem::replace(&mut self.view, v.clone()))),
         }
     }
+}
+
+/// Why suggested operations were not applied. The presentation is
+/// unchanged.
+#[derive(Debug, thiserror::Error)]
+pub enum AcceptError {
+    /// This content is not what the suggestion was based on any more.
+    #[error("the presentation changed since this was suggested")]
+    Conflict(SlideTarget),
+    #[error(transparent)]
+    Failed(#[from] SlideError),
 }
 
 pub struct SlideEditor<S: Shaper> {
@@ -198,6 +210,54 @@ impl<S: Shaper> SlideEditor<S> {
         if r.is_ok() {
             self.changes += 1;
             self.repair_view();
+        }
+        r
+    }
+
+    /// Applies suggested operations as one undo step, comparing the content
+    /// each was based on with the presentation as it is by then. On a
+    /// conflict or an error nothing changes. Shows the last slide added.
+    pub fn accept_proposed(
+        &mut self,
+        label: &str,
+        ops: &[&Proposed<Presentation>],
+    ) -> Result<(), AcceptError> {
+        let before = self.deck.view.clone();
+        self.history.end_merge();
+        let r = self.history.transact(&mut self.deck, label, |tx| {
+            tx.apply(&DeckOp::View(before.clone()))?;
+            let mut added = None;
+            for p in ops {
+                for change in &p.changes {
+                    if !Presentation::same(&change.old, &tx.doc().pres.read(&change.target)) {
+                        return Err(AcceptError::Conflict(change.target.clone()));
+                    }
+                }
+                tx.apply(&DeckOp::Slide(Box::new(p.op.clone())))?;
+                if let SlideOp::InsertSlide { id, .. } = &p.op {
+                    added = Some(*id);
+                }
+            }
+            let added = added.filter(|id| tx.doc().pres.slide(*id).is_some());
+            let view = match added {
+                Some(_) => View {
+                    slide: added,
+                    ..View::default()
+                },
+                // The text under the caret may be another now.
+                None => View {
+                    text: None,
+                    ..before.clone()
+                },
+            };
+            tx.apply(&DeckOp::View(view))?;
+            Ok(())
+        });
+        self.history.end_merge();
+        if r.is_ok() {
+            self.changes += 1;
+            self.repair_view();
+            self.reset_typing();
         }
         r
     }

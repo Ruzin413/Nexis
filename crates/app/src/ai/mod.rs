@@ -6,6 +6,7 @@
 pub mod convo;
 pub mod fake;
 pub mod keys;
+pub mod pages;
 pub mod panel;
 pub mod review;
 pub mod runner;

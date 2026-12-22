@@ -23,8 +23,9 @@ mod tests;
 use std::ops::Range;
 
 use ed_model::doc::{Doc, DocError, Pos};
-use ed_model::doc_ops::DocOp;
+use ed_model::doc_ops::{DocOp, DocTarget};
 use ed_model::history::History;
+use ed_model::suggest::{Inspect, Proposed};
 use ed_render::{DisplayList, Point, Rect};
 use ed_text::Shaper;
 
@@ -54,6 +55,20 @@ pub struct Selection {
 pub enum EdOp {
     Doc(Box<DocOp>),
     Select(Selection),
+}
+
+/// Why suggested operations were not applied. The document is unchanged.
+#[derive(Debug)]
+pub enum AcceptError {
+    /// This content is not what the suggestion was based on any more.
+    Conflict(DocTarget),
+    Failed(DocError),
+}
+
+impl From<DocError> for AcceptError {
+    fn from(e: DocError) -> Self {
+        AcceptError::Failed(e)
+    }
 }
 
 // Undo merge keys: consecutive edits with the same key join one step.
@@ -190,6 +205,39 @@ impl<S: Shaper> DocEditor<S> {
         self.history.end_merge();
         let r = self.run(label, None, Plan { ops, after });
         self.history.end_merge();
+        r
+    }
+
+    /// Applies suggested operations as one undo step, comparing the content
+    /// each was based on with the document as it is by then. On a conflict
+    /// or an error nothing changes.
+    pub fn accept_proposed(
+        &mut self,
+        label: &str,
+        ops: &[&Proposed<Doc>],
+    ) -> Result<(), AcceptError> {
+        let before = self.core.sel;
+        self.core.composition = None;
+        self.history.end_merge();
+        let r = self.history.transact(&mut self.core, label, |tx| {
+            tx.apply(&EdOp::Select(before))?;
+            for p in ops {
+                for change in &p.changes {
+                    if !Doc::same(&change.old, &tx.doc().doc.read(&change.target)) {
+                        return Err(AcceptError::Conflict(change.target.clone()));
+                    }
+                }
+                tx.apply(&EdOp::Doc(Box::new(p.op.clone())))?;
+            }
+            let after = tx.doc().sel;
+            tx.apply(&EdOp::Select(after))?;
+            Ok(())
+        });
+        self.changes += u64::from(r.is_ok());
+        self.core.pending = None;
+        self.core.goal_x = None;
+        self.core.upstream = false;
+        self.core.reveal();
         r
     }
 

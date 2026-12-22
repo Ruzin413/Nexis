@@ -4,14 +4,21 @@ use std::cell::RefCell;
 use std::sync::atomic::AtomicBool;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use ed_ai_client::{ApiKey, Config, Error, Message, ToolCall, ToolExecutor, Usage};
+use ed_ai_client::{ApiKey, Config, Error, Message, ToolCall, ToolDefinition, ToolExecutor, Usage};
 use ed_formula::DateTime;
+use ed_model::doc::Doc;
 use ed_model::sheet::{CellRef, Workbook};
+use ed_model::slides::{Presentation, ShapeId, SlideId};
 use ed_model::suggest::Suggestions;
 
 use crate::address::{Range, range_name};
-use crate::prompt::{SYSTEM_PROMPT, request_message};
+use crate::prompt::{
+    SLIDES_SYSTEM_PROMPT, SYSTEM_PROMPT, WORD_SYSTEM_PROMPT, request_message,
+    slides_request_message, word_request_message,
+};
+use crate::slides::{SlideTools, slide_definitions};
 use crate::tools::{Proposal, Tools, definitions};
+use crate::word::{WordSelection, WordTools, word_definitions};
 
 /// The cells the user has selected.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -40,6 +47,22 @@ impl Request {
     }
 }
 
+/// One request about a Word document.
+#[derive(Clone, Debug)]
+pub struct WordRequest {
+    pub text: String,
+    pub selection: Option<WordSelection>,
+}
+
+/// One request about a presentation.
+#[derive(Clone, Debug)]
+pub struct SlidesRequest {
+    pub text: String,
+    /// The slide shown, and the shapes selected on it.
+    pub slide: Option<SlideId>,
+    pub shapes: Vec<ShapeId>,
+}
+
 /// What happens during a request, in order.
 #[derive(Clone, Debug, PartialEq)]
 pub enum SessionEvent {
@@ -64,7 +87,7 @@ pub struct SessionSummary {
     pub proposed: Vec<Proposal>,
 }
 
-/// A conversation about one workbook. Earlier requests and answers are kept
+/// A conversation about one file. Earlier requests and answers are kept
 /// and sent again with each new request.
 pub struct Session {
     messages: Vec<Message>,
@@ -76,6 +99,31 @@ impl Session {
     pub fn new(author: impl Into<String>) -> Self {
         Self {
             messages: vec![Message::system(SYSTEM_PROMPT)],
+            author: author.into(),
+        }
+    }
+
+    /// A conversation about a Word document, for [`Session::run_word`].
+    pub fn for_word(author: impl Into<String>, earlier: Vec<Message>) -> Self {
+        Self::with_prompt(WORD_SYSTEM_PROMPT, author, earlier)
+    }
+
+    /// A conversation about a presentation, for [`Session::run_slides`].
+    pub fn for_slides(author: impl Into<String>, earlier: Vec<Message>) -> Self {
+        Self::with_prompt(SLIDES_SYSTEM_PROMPT, author, earlier)
+    }
+
+    /// `earlier` may hold the system prompt it was saved with, which is
+    /// replaced: the app may have learned to do more since.
+    fn with_prompt(prompt: &str, author: impl Into<String>, earlier: Vec<Message>) -> Self {
+        let mut messages = vec![Message::system(prompt)];
+        messages.extend(
+            earlier
+                .into_iter()
+                .filter(|m| m.role != ed_ai_client::Role::System),
+        );
+        Self {
+            messages,
             author: author.into(),
         }
     }
@@ -145,9 +193,81 @@ impl Session {
             &request.text,
         )));
 
+        self.exchange(config, key, &definitions(), &mut tools, on_event, cancel)
+    }
+
+    /// Runs one request about `doc`, a copy of the user's document, as
+    /// [`Session::run`] does for a workbook.
+    #[allow(clippy::too_many_arguments)]
+    pub fn run_word(
+        &mut self,
+        config: &Config,
+        key: &ApiKey,
+        doc: Doc,
+        suggestions: &mut Suggestions<Doc>,
+        request: &WordRequest,
+        on_event: &mut dyn FnMut(SessionEvent),
+        cancel: &AtomicBool,
+    ) -> Result<SessionSummary, Error> {
+        let mut tools = WordTools::new(doc, suggestions, &self.author);
+        let selection = request.selection.as_ref().map(|s| tools.selection_json(s));
+        self.messages.push(Message::user(word_request_message(
+            &tools.outline(12),
+            &selection.unwrap_or_default(),
+            &request.text,
+        )));
+        self.exchange(
+            config,
+            key,
+            &word_definitions(),
+            &mut tools,
+            on_event,
+            cancel,
+        )
+    }
+
+    /// Runs one request about `pres`, a copy of the user's presentation, as
+    /// [`Session::run`] does for a workbook.
+    #[allow(clippy::too_many_arguments)]
+    pub fn run_slides(
+        &mut self,
+        config: &Config,
+        key: &ApiKey,
+        pres: Presentation,
+        suggestions: &mut Suggestions<Presentation>,
+        request: &SlidesRequest,
+        on_event: &mut dyn FnMut(SessionEvent),
+        cancel: &AtomicBool,
+    ) -> Result<SessionSummary, Error> {
+        let mut tools = SlideTools::new(pres, suggestions, &self.author);
+        self.messages.push(Message::user(slides_request_message(
+            &tools.outline(),
+            &tools.place_json(request.slide, &request.shapes),
+            &request.text,
+        )));
+        self.exchange(
+            config,
+            key,
+            &slide_definitions(),
+            &mut tools,
+            on_event,
+            cancel,
+        )
+    }
+
+    /// Sends the conversation and runs tools until the model answers.
+    fn exchange(
+        &mut self,
+        config: &Config,
+        key: &ApiKey,
+        definitions: &[ToolDefinition],
+        tools: &mut dyn Toolbox,
+        on_event: &mut dyn FnMut(SessionEvent),
+        cancel: &AtomicBool,
+    ) -> Result<SessionSummary, Error> {
         let events = RefCell::new(on_event);
         let mut executor = Executor {
-            tools: &mut tools,
+            tools: &mut *tools,
             events: &events,
         };
         let mut forward = |event: ed_ai_client::Event| {
@@ -161,7 +281,7 @@ impl Session {
             config,
             key,
             &mut self.messages,
-            &definitions(),
+            definitions,
             &mut executor,
             &mut forward,
             cancel,
@@ -170,22 +290,46 @@ impl Session {
             text: summary.text,
             usage: summary.usage,
             tool_rounds: summary.tool_rounds,
-            proposed: tools.proposals().to_vec(),
+            proposed: tools.made().to_vec(),
         })
     }
 }
 
-struct Executor<'t, 'a, 'e, 'f> {
-    tools: &'t mut Tools<'a>,
+/// The tools of one request, whatever kind of file they work on.
+trait Toolbox: ToolExecutor {
+    /// Suggestions made so far, oldest first.
+    fn made(&self) -> &[Proposal];
+}
+
+impl Toolbox for Tools<'_> {
+    fn made(&self) -> &[Proposal] {
+        self.proposals()
+    }
+}
+
+impl Toolbox for WordTools<'_> {
+    fn made(&self) -> &[Proposal] {
+        self.proposals()
+    }
+}
+
+impl Toolbox for SlideTools<'_> {
+    fn made(&self) -> &[Proposal] {
+        self.proposals()
+    }
+}
+
+struct Executor<'t, 'e, 'f> {
+    tools: &'t mut dyn Toolbox,
     events: &'e RefCell<&'f mut dyn FnMut(SessionEvent)>,
 }
 
-impl ToolExecutor for Executor<'_, '_, '_, '_> {
+impl ToolExecutor for Executor<'_, '_, '_> {
     fn execute(&mut self, call: &ToolCall) -> Result<String, String> {
         (self.events.borrow_mut())(SessionEvent::ToolCall(call.clone()));
-        let before = self.tools.proposals().len();
+        let before = self.tools.made().len();
         let result = self.tools.execute(call);
-        for proposal in &self.tools.proposals()[before..] {
+        for proposal in &self.tools.made()[before..] {
             (self.events.borrow_mut())(SessionEvent::Proposed(proposal.clone()));
         }
         result

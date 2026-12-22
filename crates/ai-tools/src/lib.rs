@@ -1,23 +1,33 @@
-//! Spreadsheet tools for the AI: their JSON schemas, their execution
-//! against `ed_model`, and a [`Session`] that runs them through
+//! Tools for the AI on spreadsheets, documents and presentations: their JSON
+//! schemas, their execution against `ed_model`, and a [`Session`] that runs them through
 //! `ed_ai_client`. See Plan.md, section 6.
 //!
 //! Reading tools run at once. Editing tools only add suggestions; the user's
-//! workbook changes only when the app accepts one. How a request sees its own
+//! file changes only when the app accepts one. How a request sees its own
 //! proposals is described in [`tools`].
 
 mod address;
 mod describe;
 mod formula;
 mod prompt;
+mod rewrite;
 mod session;
+pub mod slides;
 pub mod tools;
+pub mod word;
 
 pub use address::{
     Range, area_name, cell_name, find_sheet, parse_cell, parse_range, quote_sheet, range_name,
 };
-pub use describe::describe_call;
+pub use describe::{describe_call, describe_slides_call, describe_word_call};
 pub use formula::{check_formula, rewrite_formula};
-pub use prompt::{SYSTEM_PROMPT, request_message, request_text};
-pub use session::{Request, Selection, Session, SessionEvent, SessionSummary, utc_now};
+pub use prompt::{
+    SLIDES_SYSTEM_PROMPT, SYSTEM_PROMPT, WORD_SYSTEM_PROMPT, request_message, request_text,
+};
+pub use rewrite::{TextEdit, diff_words};
+pub use session::{
+    Request, Selection, Session, SessionEvent, SessionSummary, SlidesRequest, WordRequest, utc_now,
+};
+pub use slides::{SlideTools, slide_definitions};
 pub use tools::{Proposal, TOOL_NAMES, Tools, definitions};
+pub use word::{WordSelection, WordTools, word_definitions};

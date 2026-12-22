@@ -82,6 +82,64 @@ pub fn describe_call(name: &str, arguments: &str) -> String {
     }
 }
 
+/// Describes a tool call about a Word document.
+pub fn describe_word_call(name: &str, arguments: &str) -> String {
+    let args: Value = serde_json::from_str(arguments).unwrap_or(Value::Null);
+    let count = |key: &str| args.get(key).and_then(Value::as_array).map_or(0, Vec::len);
+    let some = |n: usize, one: &str, many: &str| match n {
+        0 | 1 => one.to_owned(),
+        n => format!("{n} {many}"),
+    };
+    match name {
+        "get_outline" => "Looking over the document".to_owned(),
+        "read_blocks" => "Reading the document".to_owned(),
+        "find" => searching(&args),
+        "replace_text" => "Preparing new text for a paragraph".to_owned(),
+        "insert_paragraphs" => format!(
+            "Preparing {}",
+            some(count("paragraphs"), "a new paragraph", "new paragraphs")
+        ),
+        "delete_blocks" => format!(
+            "Preparing to delete {}",
+            some(count("blocks"), "a paragraph", "paragraphs")
+        ),
+        "set_paragraph_style" => format!(
+            "Preparing the style of {}",
+            some(count("blocks"), "a paragraph", "paragraphs")
+        ),
+        "format_text" => "Preparing formatting".to_owned(),
+        _ => "Working".to_owned(),
+    }
+}
+
+/// Describes a tool call about a presentation.
+pub fn describe_slides_call(name: &str, arguments: &str) -> String {
+    let args: Value = serde_json::from_str(arguments).unwrap_or(Value::Null);
+    match name {
+        "get_outline" => "Looking over the slides".to_owned(),
+        "read_slide" => "Reading a slide".to_owned(),
+        "find" => searching(&args),
+        "add_slide" => match args.get("title").and_then(Value::as_str) {
+            Some(title) if !title.trim().is_empty() => {
+                format!("Preparing a slide \u{201c}{}\u{201d}", short(title.trim()))
+            }
+            _ => "Preparing a slide".to_owned(),
+        },
+        "set_text" | "replace_text" => "Preparing new text for a slide".to_owned(),
+        "delete_slide" => "Preparing to delete a slide".to_owned(),
+        _ => "Working".to_owned(),
+    }
+}
+
+fn searching(args: &Value) -> String {
+    match args.get("query").and_then(Value::as_str) {
+        Some(q) if !q.trim().is_empty() => {
+            format!("Searching for \u{201c}{}\u{201d}", short(q.trim()))
+        }
+        _ => "Searching".to_owned(),
+    }
+}
+
 /// At most [`MAX_PART`] characters on one line.
 fn short(text: &str) -> String {
     let line: String = text

@@ -6,11 +6,14 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::thread;
 
-use ed_ai_client::{
-    ApiKey, Config, Error, Event, Message, ModelInfo, RunSummary, ToolCall, Usage, list_models,
+use ed_ai_client::{ApiKey, Config, Error, ModelInfo, Usage, list_models};
+use ed_ai_tools::{
+    Proposal, Request, Session, SessionEvent, SessionSummary, SlidesRequest, WordRequest,
+    describe_call, describe_slides_call, describe_word_call,
 };
-use ed_ai_tools::{Proposal, Request, Session, SessionEvent, SessionSummary, describe_call};
+use ed_model::doc::Doc;
 use ed_model::sheet::Workbook;
+use ed_model::slides::Presentation;
 use ed_model::suggest::Suggestions;
 
 /// What a request needs, moved to its thread.
@@ -21,19 +24,29 @@ pub enum Job {
         request: Request,
     },
     Word {
-        messages: Vec<Message>,
+        session: Session,
+        doc: Box<Doc>,
+        request: WordRequest,
+    },
+    Slides {
+        session: Session,
+        pres: Box<Presentation>,
+        request: SlidesRequest,
     },
 }
 
-pub enum Done {
-    Sheet {
-        session: Session,
-        suggestions: Suggestions<Workbook>,
-        result: Result<SessionSummary, Error>,
-    },
-    Word {
-        result: Result<RunSummary, Error>,
-    },
+/// How a request ended.
+pub struct Done {
+    pub session: Session,
+    pub suggestions: Suggested,
+    pub result: Result<SessionSummary, Error>,
+}
+
+/// What a request suggested.
+pub enum Suggested {
+    Sheet(Suggestions<Workbook>),
+    Word(Suggestions<Doc>),
+    Slides(Suggestions<Presentation>),
 }
 
 pub enum RunEvent {
@@ -76,54 +89,81 @@ fn run(job: Job, config: &Config, key: &ApiKey, tx: &Sender<RunEvent>, cancel: &
     let send = |event| {
         let _ = tx.send(event);
     };
+    let forward = |describe: fn(&str, &str) -> String| {
+        move |event| {
+            send(match event {
+                SessionEvent::Text(t) => RunEvent::Text(t),
+                SessionEvent::ToolCall(c) => {
+                    RunEvent::Tool(describe(&c.function.name, &c.function.arguments))
+                }
+                SessionEvent::Proposed(p) => RunEvent::Proposed(p),
+                SessionEvent::Usage(u) => RunEvent::Usage(u),
+            })
+        }
+    };
     let done = match job {
         Job::Sheet {
             mut session,
             workbook,
             request,
         } => {
-            let mut suggestions = Suggestions::new();
+            let mut list = Suggestions::new();
             let result = session.run(
                 config,
                 key,
                 workbook,
-                &mut suggestions,
+                &mut list,
                 &request,
-                &mut |event| {
-                    send(match event {
-                        SessionEvent::Text(t) => RunEvent::Text(t),
-                        SessionEvent::ToolCall(c) => {
-                            RunEvent::Tool(describe_call(&c.function.name, &c.function.arguments))
-                        }
-                        SessionEvent::Proposed(p) => RunEvent::Proposed(p),
-                        SessionEvent::Usage(u) => RunEvent::Usage(u),
-                    })
-                },
+                &mut forward(describe_call),
                 cancel,
             );
-            Done::Sheet {
+            Done {
                 session,
-                suggestions,
+                suggestions: Suggested::Sheet(list),
                 result,
             }
         }
-        Job::Word { mut messages } => {
-            let mut no_tools = |_: &ToolCall| Err("There are no tools.".to_owned());
-            let result = ed_ai_client::run(
+        Job::Word {
+            mut session,
+            doc,
+            request,
+        } => {
+            let mut list = Suggestions::new();
+            let result = session.run_word(
                 config,
                 key,
-                &mut messages,
-                &[],
-                &mut no_tools,
-                &mut |event| {
-                    send(match event {
-                        Event::Text(t) => RunEvent::Text(t),
-                        Event::Usage(u) => RunEvent::Usage(u),
-                    })
-                },
+                *doc,
+                &mut list,
+                &request,
+                &mut forward(describe_word_call),
                 cancel,
             );
-            Done::Word { result }
+            Done {
+                session,
+                suggestions: Suggested::Word(list),
+                result,
+            }
+        }
+        Job::Slides {
+            mut session,
+            pres,
+            request,
+        } => {
+            let mut list = Suggestions::new();
+            let result = session.run_slides(
+                config,
+                key,
+                *pres,
+                &mut list,
+                &request,
+                &mut forward(describe_slides_call),
+                cancel,
+            );
+            Done {
+                session,
+                suggestions: Suggested::Slides(list),
+                result,
+            }
         }
     };
     send(RunEvent::Done(Box::new(done)));

@@ -1166,7 +1166,7 @@ impl StyleChange {
 }
 
 /// `#RRGGBB`, or `none` to remove the colour.
-fn parse_color(text: &str) -> Result<Option<u32>, String> {
+pub(crate) fn parse_color(text: &str) -> Result<Option<u32>, String> {
     let text = text.trim();
     if text.eq_ignore_ascii_case("none") {
         return Ok(None);
@@ -1186,14 +1186,14 @@ fn parse_color(text: &str) -> Result<Option<u32>, String> {
 // ---------------------------------------------------------------------------
 // Arguments and schemas
 
-fn parse_args<T: DeserializeOwned>(tool: &str, args: Value) -> Result<T, String> {
+pub(crate) fn parse_args<T: DeserializeOwned>(tool: &str, args: Value) -> Result<T, String> {
     let args = if args.is_null() { json!({}) } else { args };
     serde_json::from_value(args).map_err(|e| format!("Bad arguments for {tool}: {e}."))
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct NoArgs {}
+pub(crate) struct NoArgs {}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -1303,7 +1303,7 @@ pub const TOOL_NAMES: [&str; 12] = [
     "rename_sheet",
 ];
 
-fn object(properties: Value, required: &[&str]) -> Value {
+pub(crate) fn object(properties: Value, required: &[&str]) -> Value {
     json!({
         "type": "object",
         "properties": properties,

@@ -398,3 +398,46 @@ fn going_to_the_current_slide_clears_selection_and_text_editing() {
     e.go_to(1);
     assert!(e.selected_shapes().is_empty());
 }
+
+#[test]
+fn accepted_suggestions_are_one_undo_step_and_conflicts_change_nothing() {
+    use crate::editor::AcceptError;
+    use ed_model::slide_ops::{SlideOp, SlideTarget};
+    use ed_model::slides::{TextBody, TextLoc};
+    use ed_model::suggest::{Proposed, Suggestions};
+
+    let mut e = SlideEditor::new(FakeShaper, file());
+    let before = titles(e.presentation());
+    let first = e.presentation().slide_ids()[0];
+    let shape = e.presentation().slide(first).unwrap().shapes[0].id;
+    let mut copy = e.presentation().clone();
+    let set = SlideOp::SetText {
+        loc: TextLoc::shape(first, shape),
+        body: Some(Box::new(TextBody::plain("नमस्ते"))),
+    };
+    let mut list = Suggestions::new();
+    let layout = e.layouts()[1].0;
+    let add = copy.add_slide(layout, 4).unwrap();
+    let id = list
+        .propose(&mut copy, "Change", "AI", vec![set, add])
+        .unwrap();
+    let ops: Vec<&Proposed<Presentation>> = list.get(id).unwrap().ops().iter().collect();
+
+    e.accept_proposed("Change", &ops).unwrap();
+    assert_eq!(titles(e.presentation())[0], "नमस्ते");
+    // The new slide is shown.
+    assert_eq!(e.status(), "Slide 5 of 5");
+    assert!(e.undo());
+    assert_eq!(titles(e.presentation()), before);
+    assert_eq!(e.status(), "Slide 1 of 4");
+    assert!(!e.can_undo());
+
+    // An edit since then is not overwritten, and nothing is half applied.
+    e.duplicate_slide().unwrap();
+    let now = e.presentation().clone();
+    match e.accept_proposed("Change", &ops) {
+        Err(AcceptError::Conflict(at)) => assert_eq!(at, SlideTarget::Order),
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(e.presentation(), &now);
+}

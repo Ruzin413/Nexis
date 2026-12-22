@@ -2,24 +2,31 @@
 //! and the suggestions it made. Works without a window.
 
 use ed_ai_client::{Error, Message, Provider, Role, Usage};
-use ed_ai_tools::{Request, Selection, Session, request_text};
+use ed_ai_tools::{
+    Request, Selection, Session, SlidesRequest, WordRequest, WordSelection, request_text,
+};
 use ed_grid::Book;
+use ed_model::doc::Doc;
+use ed_model::slides::{Presentation, ShapeId, SlideId};
 use ed_ui::Kind;
 use ed_ui::chat::{ChatState, Entry};
 
+use super::pages::PageReview;
 use super::review::Review;
-use super::runner::{Done, Job, RunEvent};
+use super::runner::{Done, Job, RunEvent, Suggested};
 use super::settings::{dollars, explain};
-use super::word::{self, SLIDES_SYSTEM_PROMPT, WORD_SYSTEM_PROMPT, group_digits};
+use super::word::{group_digits, kind_of_prompt};
 
 /// Longest chat title, in characters.
 const TITLE_CHARS: usize = 60;
 
-enum Engine {
-    /// `None` while a request has it.
-    Sheet(Option<Session>),
-    /// Questions as typed and answers, without the system prompt.
-    Word(Vec<Message>),
+/// A session about the kind of file `kind` is, going on from `messages`.
+fn session_for(kind: Kind, messages: Vec<Message>) -> Session {
+    match kind {
+        Kind::Excel => Session::resume("", messages),
+        Kind::Word => Session::for_word("", messages),
+        Kind::Presentation => Session::for_slides("", messages),
+    }
 }
 
 enum Item {
@@ -41,7 +48,7 @@ struct Running {
     open_text: Option<usize>,
     /// The session's messages before the request, to go back to if it fails.
     before: Vec<Message>,
-    batch: Option<usize>,
+    batch: usize,
     usage: Usage,
     stopping: bool,
 }
@@ -59,9 +66,13 @@ pub struct Conversation {
     pub kind: Kind,
     /// The chat in the store, once something was saved.
     pub chat_id: Option<i64>,
-    engine: Engine,
+    /// `None` while a request has it.
+    session: Option<Session>,
     items: Vec<Item>,
+    /// The suggestions; only the one for `kind` is used.
     pub review: Review,
+    pub word_review: PageReview<Doc>,
+    pub slides_review: PageReview<Presentation>,
     running: Option<Running>,
     /// The text of a failed request and its item, to send again.
     retry: Option<(String, usize)>,
@@ -71,16 +82,14 @@ pub struct Conversation {
 
 impl Conversation {
     pub fn new(kind: Kind) -> Self {
-        let engine = match kind {
-            Kind::Excel => Engine::Sheet(Some(Session::new(""))),
-            Kind::Word | Kind::Presentation => Engine::Word(Vec::new()),
-        };
         Self {
             kind,
             chat_id: None,
-            engine,
+            session: Some(session_for(kind, Vec::new())),
             items: Vec::new(),
             review: Review::default(),
+            word_review: PageReview::default(),
+            slides_review: PageReview::default(),
             running: None,
             retry: None,
             used: None,
@@ -109,19 +118,11 @@ impl Conversation {
 
     /// Which page a saved conversation belongs to, from its system prompt.
     pub fn kind_of(messages: &[Message]) -> Kind {
-        match messages.first() {
-            Some(m)
-                if m.role == Role::System && m.content.as_deref() == Some(WORD_SYSTEM_PROMPT) =>
-            {
-                Kind::Word
-            }
-            Some(m)
-                if m.role == Role::System && m.content.as_deref() == Some(SLIDES_SYSTEM_PROMPT) =>
-            {
-                Kind::Presentation
-            }
-            _ => Kind::Excel,
-        }
+        messages
+            .first()
+            .filter(|m| m.role == Role::System)
+            .and_then(|m| m.content.as_deref())
+            .map_or(Kind::Excel, kind_of_prompt)
     }
 
     /// A saved conversation, ready to continue. `cost` is what it cost so
@@ -150,21 +151,14 @@ impl Conversation {
                 dollars(cost)
             )));
         }
-        let engine = match kind {
-            Kind::Excel => Engine::Sheet(Some(Session::resume("", messages))),
-            Kind::Word | Kind::Presentation => Engine::Word(
-                messages
-                    .into_iter()
-                    .filter(|m| matches!(m.role, Role::User | Role::Assistant))
-                    .collect(),
-            ),
-        };
         Self {
             kind,
             chat_id: Some(chat_id),
-            engine,
+            session: Some(session_for(kind, messages)),
             items,
             review: Review::default(),
+            word_review: PageReview::default(),
+            slides_review: PageReview::default(),
             running: None,
             retry: None,
             used,
@@ -180,6 +174,33 @@ impl Conversation {
         self.retry.as_ref().map(|(text, _)| text.clone())
     }
 
+    /// The session for a new request about a file of `kind`.
+    fn take_session(&mut self, kind: Kind, author: &str) -> Result<Session, String> {
+        if kind != self.kind {
+            return Err("This chat belongs to another page.".into());
+        }
+        let session = self.session.take_if(|_| self.running.is_none());
+        let Some(mut session) = session else {
+            return Err("Wait for the answer, or stop it first.".into());
+        };
+        session.set_author(author);
+        Ok(session)
+    }
+
+    fn start(&mut self, text: &str, retry: bool, session: &Session, batch: usize) {
+        let from = self.start_items(text, retry);
+        self.running = Some(Running {
+            text: text.to_owned(),
+            from,
+            activity: None,
+            open_text: None,
+            before: session.messages().to_vec(),
+            batch,
+            usage: Usage::default(),
+            stopping: false,
+        });
+    }
+
     /// Starts a request about the spreadsheet. `retry` sends the failed
     /// request again in place.
     pub fn begin_sheet(
@@ -190,32 +211,12 @@ impl Conversation {
         selection: Option<Selection>,
         author: &str,
     ) -> Result<Job, String> {
-        let Engine::Sheet(slot) = &mut self.engine else {
-            return Err("This chat belongs to the Word page.".into());
-        };
-        if self.running.is_some() {
-            return Err("Wait for the answer, or stop it first.".into());
-        }
-        let Some(mut session) = slot.take() else {
-            return Err("Wait for the answer, or stop it first.".into());
-        };
-        session.set_author(author);
-        let before = session.messages().to_vec();
+        let session = self.take_session(Kind::Excel, author)?;
         let workbook = book.workbook().clone();
         let batch = self
             .review
             .open_batch(workbook.clone(), book.structure_version());
-        let from = self.start_items(text, retry);
-        self.running = Some(Running {
-            text: text.to_owned(),
-            from,
-            activity: None,
-            open_text: None,
-            before,
-            batch: Some(batch),
-            usage: Usage::default(),
-            stopping: false,
-        });
+        self.start(text, retry, &session, batch);
         Ok(Job::Sheet {
             session,
             workbook,
@@ -227,32 +228,52 @@ impl Conversation {
         })
     }
 
-    /// Starts a question about the Word document's text.
-    pub fn begin_word(&mut self, text: &str, retry: bool, document: &str) -> Result<Job, String> {
-        let Engine::Word(history) = &self.engine else {
-            return Err("This chat belongs to the spreadsheet.".into());
-        };
-        if self.running.is_some() {
-            return Err("Wait for the answer, or stop it first.".into());
-        }
-        let slides = self.kind == Kind::Presentation;
-        let (messages, shortened) = word::wire_messages_for(slides, history, document, text);
-        let from = self.start_items(text, retry);
-        if shortened {
-            let (sent, _) = word::limit(document, word::MAX_DOCUMENT_CHARS);
-            self.items.push(Item::Note(word::shortened_note(sent)));
-        }
-        self.running = Some(Running {
-            text: text.to_owned(),
-            from,
-            activity: None,
-            open_text: None,
-            before: Vec::new(),
-            batch: None,
-            usage: Usage::default(),
-            stopping: false,
-        });
-        Ok(Job::Word { messages })
+    /// Starts a request about the Word document, as
+    /// [`Conversation::begin_sheet`] does for a spreadsheet.
+    pub fn begin_word(
+        &mut self,
+        text: &str,
+        retry: bool,
+        doc: &Doc,
+        selection: Option<WordSelection>,
+        author: &str,
+    ) -> Result<Job, String> {
+        let session = self.take_session(Kind::Word, author)?;
+        let batch = self.word_review.open_batch(doc.clone());
+        self.start(text, retry, &session, batch);
+        Ok(Job::Word {
+            session,
+            doc: Box::new(doc.clone()),
+            request: WordRequest {
+                text: text.to_owned(),
+                selection,
+            },
+        })
+    }
+
+    /// Starts a request about the presentation. `slide` is the one shown,
+    /// `shapes` those selected on it.
+    pub fn begin_slides(
+        &mut self,
+        text: &str,
+        retry: bool,
+        pres: &Presentation,
+        slide: Option<SlideId>,
+        shapes: Vec<ShapeId>,
+        author: &str,
+    ) -> Result<Job, String> {
+        let session = self.take_session(Kind::Presentation, author)?;
+        let batch = self.slides_review.open_batch(pres.clone());
+        self.start(text, retry, &session, batch);
+        Ok(Job::Slides {
+            session,
+            pres: Box::new(pres.clone()),
+            request: SlidesRequest {
+                text: text.to_owned(),
+                slide,
+                shapes,
+            },
+        })
     }
 
     /// Adds the user's message, or for a retry clears what the failed
@@ -299,10 +320,12 @@ impl Conversation {
                 r.open_text = None;
             }
             RunEvent::Proposed(p) => {
-                if let Some(batch) = r.batch {
-                    let card = self.review.add(batch, p.id, &p.label);
-                    self.items.push(Item::Card(card));
-                }
+                let card = match self.kind {
+                    Kind::Excel => self.review.add(r.batch, p.id, &p.label),
+                    Kind::Word => self.word_review.add(r.batch, p.id, &p.label),
+                    Kind::Presentation => self.slides_review.add(r.batch, p.id, &p.label),
+                };
+                self.items.push(Item::Card(card));
                 r.open_text = None;
             }
             RunEvent::Usage(u) => r.usage.add(&u),
@@ -311,7 +334,8 @@ impl Conversation {
     }
 
     /// The request ended. Returns what to save when it succeeded.
-    /// `service` is where it went, to name it in errors.
+    /// `service` is where it went, to name it in errors. Suggestions about
+    /// a document or slides must then be checked against it as it is now.
     pub fn finish(&mut self, done: Done, book: &Book, service: &Provider) -> Option<Saved> {
         let running = self.running.take()?;
         let first_save = self.chat_id.is_none();
@@ -319,58 +343,32 @@ impl Conversation {
             || self.items[running.from..]
                 .iter()
                 .any(|i| matches!(i, Item::Assistant(_)));
-        let (result, saved) = match done {
-            Done::Sheet {
-                session,
-                suggestions,
-                result,
-            } => {
-                if let Some(batch) = running.batch {
-                    for card in self.review.fill(batch, suggestions, book) {
-                        self.items.push(Item::Card(card));
-                    }
-                }
-                let saved = match &result {
-                    Ok(summary) => {
-                        let start = if first_save { 0 } else { running.before.len() };
-                        let messages =
-                            session.messages()[start.min(session.messages().len())..].to_vec();
-                        self.engine = Engine::Sheet(Some(session));
-                        Some((summary.text.clone(), summary.usage, messages))
-                    }
-                    Err(_) => {
-                        self.engine =
-                            Engine::Sheet(Some(Session::resume("", running.before.clone())));
-                        None
-                    }
-                };
-                (result.map(|_| ()), saved)
+        let Done {
+            session,
+            suggestions,
+            result,
+        } = done;
+        let batch = running.batch;
+        let cards = match suggestions {
+            Suggested::Sheet(list) => self.review.fill(batch, list, book),
+            Suggested::Word(list) => self.word_review.fill(batch, list),
+            Suggested::Slides(list) => self.slides_review.fill(batch, list),
+        };
+        self.items.extend(cards.into_iter().map(Item::Card));
+        let saved = match &result {
+            Ok(summary) => {
+                let start = if first_save { 0 } else { running.before.len() };
+                let messages = session.messages()[start.min(session.messages().len())..].to_vec();
+                self.session = Some(session);
+                Some((summary.text.clone(), summary.usage, messages))
             }
-            Done::Word { result, .. } => {
-                let saved = match &result {
-                    Ok(summary) => {
-                        let exchange = vec![
-                            Message::user(running.text.clone()),
-                            Message::assistant(summary.text.clone()),
-                        ];
-                        if let Engine::Word(history) = &mut self.engine {
-                            history.extend(exchange.iter().cloned());
-                        }
-                        let mut messages = Vec::new();
-                        if first_save {
-                            let slides = self.kind == Kind::Presentation;
-                            messages.push(Message::system(word::system_prompt(slides)));
-                        }
-                        messages.extend(exchange);
-                        Some((summary.text.clone(), summary.usage, messages))
-                    }
-                    Err(_) => None,
-                };
-                (result.map(|_| ()), saved)
+            Err(_) => {
+                self.session = Some(session_for(self.kind, running.before.clone()));
+                None
             }
         };
         match result {
-            Ok(()) => {
+            Ok(_) => {
                 let (answer, usage, messages) = saved?;
                 if !streamed && !answer.trim().is_empty() {
                     self.items.push(Item::Assistant(answer));
@@ -394,7 +392,7 @@ impl Conversation {
             }
             Err(Error::ToolsRefused { .. }) => {
                 self.items.push(Item::Refused(format!(
-                    "This model cannot edit files: {} refused a request that offered it tools. Choose another model, or ask a question that needs no changes.",
+                    "This model cannot edit files: {} refused a request that offered it tools. Choose another model.",
                     service.name
                 )));
                 self.retry = Some((running.text, running.from));
@@ -413,9 +411,7 @@ impl Conversation {
         let Some(r) = self.running.take() else {
             return;
         };
-        if let Engine::Sheet(slot) = &mut self.engine {
-            *slot = Some(Session::resume("", r.before));
-        }
+        self.session = Some(session_for(self.kind, r.before));
         self.items.push(Item::Error(message.to_owned()));
         self.retry = Some((r.text, r.from));
     }
@@ -425,20 +421,44 @@ impl Conversation {
         self.items.push(Item::Error(text.into()));
     }
 
+    /// Cards that can be accepted now.
+    fn acceptable(&self) -> usize {
+        match self.kind {
+            Kind::Excel => self.review.acceptable(),
+            Kind::Word => self.word_review.acceptable(),
+            Kind::Presentation => self.slides_review.acceptable(),
+        }
+    }
+
+    /// A card, followed by the proposed text where the card's rows are too
+    /// narrow to read it.
+    fn card_entries(&self, id: u64) -> Vec<Entry> {
+        let (card, preview) = match self.kind {
+            Kind::Excel => (self.review.card(id), None),
+            Kind::Word => (self.word_review.card(id), self.word_review.preview(id)),
+            Kind::Presentation => (self.slides_review.card(id), self.slides_review.preview(id)),
+        };
+        card.map(Entry::Card)
+            .into_iter()
+            .chain(preview.map(|t| Entry::Note(format!("Proposed text:\n{t}").into())))
+            .collect()
+    }
+
     /// What the panel shows. `model` is the chosen model's name.
     pub fn view(&self, model: &str) -> ChatState {
         let entries = self
             .items
             .iter()
-            .filter_map(|item| {
-                Some(match item {
+            .flat_map(|item| {
+                let entry = match item {
                     Item::User(t) => Entry::User(t.clone().into()),
                     Item::Assistant(t) => Entry::Assistant(t.clone().into()),
                     Item::Note(t) => Entry::Note(t.clone().into()),
                     Item::Error(t) => Entry::Error(t.clone().into()),
                     Item::Refused(t) => Entry::Refused(t.clone().into()),
-                    Item::Card(id) => Entry::Card(self.review.card(*id)?),
-                })
+                    Item::Card(id) => return self.card_entries(*id),
+                };
+                vec![entry]
             })
             .collect();
         ChatState {
@@ -452,7 +472,7 @@ impl Conversation {
                 }
             }),
             can_retry: self.retry.is_some(),
-            pending: self.review.acceptable(),
+            pending: self.acceptable(),
             model: model.to_owned().into(),
             switch: Vec::new(),
             offer: None,

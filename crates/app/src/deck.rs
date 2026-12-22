@@ -15,8 +15,12 @@ use std::ops::Range;
 
 use ed_editor::Motion;
 use ed_model::doc::{Align, Emu};
-use ed_model::slides::{Presentation, Shape, ShapeId, SlideError, Spacing, TextLoc, Transform};
+use ed_model::slides::{
+    Presentation, Shape, ShapeId, SlideError, SlideId, Spacing, TextLoc, Transform,
+};
+use ed_model::suggest::Proposed;
 use ed_render::{Affine, Color, DisplayList, Item, PathCmd, Point, Rect, Scale};
+use ed_slides::editor::AcceptError;
 use ed_slides::{
     BoxKind, EMU_PER_PX, Handle, NewShape, SlideEditor, TextClip, px,
     shapes::{handles, resize, rotation_towards, snap},
@@ -377,6 +381,35 @@ impl SlidesView {
         self.press = None;
         self.inserting = None;
         cx.notify();
+    }
+
+    /// Applies suggested operations as one undo step, or says in plain
+    /// words why the presentation was left as it is.
+    pub fn accept_proposed(
+        &mut self,
+        label: &str,
+        ops: &[&Proposed<Presentation>],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        let result = self.editor.accept_proposed(label, ops);
+        self.changed(window, cx);
+        result.map_err(|e| match e {
+            AcceptError::Conflict(_) => {
+                "Not accepted: the slides changed since this was suggested.".to_owned()
+            }
+            AcceptError::Failed(e) => format!("Not accepted: {e}."),
+        })
+    }
+
+    /// Shows a slide. Returns false when there is none with this id.
+    pub fn show_slide(&mut self, id: SlideId, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(index) = self.editor.presentation().slide_index(id) else {
+            return false;
+        };
+        self.editor.go_to(index);
+        self.changed(window, cx);
+        true
     }
 
     /// A slide show the view asked for, starting at this slide.

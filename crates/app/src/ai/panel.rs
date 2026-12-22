@@ -6,7 +6,7 @@ use std::sync::mpsc::{Receiver, TryRecvError};
 use std::time::Duration;
 
 use ed_ai_client::{ApiKey, Error, KeyNeed, ModelInfo, Provider};
-use ed_ai_tools::Selection;
+use ed_ai_tools::{Selection, WordSelection};
 use ed_grid::{SheetEvent, SheetView};
 use ed_store::Store;
 use ed_ui::chat::{
@@ -86,6 +86,10 @@ pub struct Assistant {
     excel: Slot,
     word: Slot,
     slides: Slot,
+    /// The state of the document and the slides that their suggestions were
+    /// last compared with.
+    word_seen: u64,
+    slides_seen: u64,
     /// The spreadsheet's file, so its chats are linked to it.
     sheet_path: Option<String>,
     /// The last chat about that file, offered while the chat is empty.
@@ -118,6 +122,8 @@ impl Assistant {
                     this.sheet_changed(cx);
                 }
             }),
+            cx.observe(&document, |this, _, cx| this.word_changed(cx)),
+            cx.observe(&deck, |this, _, cx| this.slides_changed(cx)),
             cx.subscribe(shell, |this, _, event: &ShellEvent, cx| {
                 if let ShellEvent::KindChanged(kind) = *event {
                     this.kind = kind;
@@ -143,6 +149,8 @@ impl Assistant {
             excel: Slot::new(Kind::Excel),
             word: Slot::new(Kind::Word),
             slides: Slot::new(Kind::Presentation),
+            word_seen: 0,
+            slides_seen: 0,
             sheet_path: None,
             offer: None,
             polling: false,
@@ -456,29 +464,108 @@ impl Assistant {
                 }
                 self.show_history(cx);
             }
+            // A refusal is shown on the card itself.
             ChatEvent::Accept(card) => {
-                // A refusal is shown on the card itself.
-                let review = &mut self.excel.convo.review;
-                let _ = self.sheet.update(cx, |view, cx| {
-                    view.update_book(cx, |book| review.accept(*card, book))
-                });
+                let _ = self.accept(*card, window, cx);
             }
             ChatEvent::AcceptAll => {
-                let review = &mut self.excel.convo.review;
-                let result = self.sheet.update(cx, |view, cx| {
-                    view.update_book(cx, |book| review.accept_all(book))
-                });
-                if let Err(e) = result {
-                    self.excel.convo.note_error(e);
+                if let Err(e) = self.accept_all(window, cx) {
+                    self.slot().convo.note_error(e);
                 }
             }
             ChatEvent::Reject(card) => {
-                let book = self.sheet.read(cx).book();
-                self.excel.convo.review.reject(*card, book);
+                match self.kind {
+                    Kind::Excel => {
+                        let book = self.sheet.read(cx).book();
+                        self.excel.convo.review.reject(*card, book);
+                    }
+                    Kind::Word => self.word.convo.word_review.reject(*card),
+                    Kind::Presentation => self.slides.convo.slides_review.reject(*card),
+                }
+                self.check_pages(cx);
             }
-            ChatEvent::RejectAll => self.excel.convo.review.reject_all(),
-            ChatEvent::ShowCard(card) => {
-                if let Some((sheet, rect)) = self.excel.convo.review.area(*card) {
+            ChatEvent::RejectAll => match self.kind {
+                Kind::Excel => self.excel.convo.review.reject_all(),
+                Kind::Word => self.word.convo.word_review.reject_all(),
+                Kind::Presentation => self.slides.convo.slides_review.reject_all(),
+            },
+            ChatEvent::ShowCard(card) => self.show_card(*card, window, cx),
+        }
+        self.refresh(cx);
+    }
+
+    fn accept(
+        &mut self,
+        card: u64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        match self.kind {
+            Kind::Excel => {
+                let review = &mut self.excel.convo.review;
+                return self.sheet.update(cx, |view, cx| {
+                    view.update_book(cx, |book| review.accept(card, book))
+                });
+            }
+            Kind::Word => {
+                let review = &mut self.word.convo.word_review;
+                self.document.update(cx, |view, cx| {
+                    review.accept(card, |label, ops| {
+                        view.accept_proposed(label, ops, window, cx)
+                    })
+                })?;
+            }
+            Kind::Presentation => {
+                let review = &mut self.slides.convo.slides_review;
+                self.deck.update(cx, |view, cx| {
+                    review.accept(card, |label, ops| {
+                        view.accept_proposed(label, ops, window, cx)
+                    })
+                })?;
+            }
+        }
+        self.check_pages(cx);
+        Ok(())
+    }
+
+    fn accept_all(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Result<(), String> {
+        match self.kind {
+            Kind::Excel => {
+                let review = &mut self.excel.convo.review;
+                self.sheet.update(cx, |view, cx| {
+                    view.update_book(cx, |book| review.accept_all(book))
+                })?;
+            }
+            Kind::Word => {
+                let review = &mut self.word.convo.word_review;
+                self.document.update(cx, |view, cx| {
+                    let Some(doc) = view.word().map(|e| e.doc().clone()) else {
+                        return Ok(0);
+                    };
+                    review.accept_all(&doc, |label, ops| {
+                        view.accept_proposed(label, ops, window, cx)
+                    })
+                })?;
+            }
+            Kind::Presentation => {
+                let review = &mut self.slides.convo.slides_review;
+                self.deck.update(cx, |view, cx| {
+                    let pres = view.editor().presentation().clone();
+                    review.accept_all(&pres, |label, ops| {
+                        view.accept_proposed(label, ops, window, cx)
+                    })
+                })?;
+            }
+        }
+        self.check_pages(cx);
+        Ok(())
+    }
+
+    /// Goes to what a card changes.
+    fn show_card(&mut self, card: u64, window: &mut Window, cx: &mut Context<Self>) {
+        match self.kind {
+            Kind::Excel => {
+                if let Some((sheet, rect)) = self.excel.convo.review.area(card) {
                     self.sheet.update(cx, |view, cx| {
                         if sheet < view.book().sheet_count() {
                             view.set_sheet(sheet, cx);
@@ -487,8 +574,47 @@ impl Assistant {
                     });
                 }
             }
+            Kind::Word => {
+                let places = self.word.convo.word_review.places(card);
+                self.document.update(cx, |view, cx| {
+                    places.into_iter().any(|b| view.show_block(b, window, cx))
+                });
+            }
+            Kind::Presentation => {
+                let places = self.slides.convo.slides_review.places(card);
+                self.deck.update(cx, |view, cx| {
+                    places.into_iter().any(|s| view.show_slide(s, window, cx))
+                });
+            }
         }
-        self.refresh(cx);
+    }
+
+    /// Compares the suggestions on the document and the slides with what
+    /// they are now. Returns whether a card changed.
+    fn check_pages(&mut self, cx: &Context<Self>) -> bool {
+        let mut changed = false;
+        if let Some(e) = self.document.read(cx).word() {
+            self.word_seen = e.changes();
+            changed |= self.word.convo.word_review.check(e.doc());
+        }
+        let deck = self.deck.read(cx).editor();
+        self.slides_seen = deck.changes();
+        changed |= self.slides.convo.slides_review.check(deck.presentation());
+        changed
+    }
+
+    fn word_changed(&mut self, cx: &mut Context<Self>) {
+        let now = self.document.read(cx).word().map(|e| e.changes());
+        if now.is_some_and(|n| n != self.word_seen) && self.check_pages(cx) {
+            self.refresh(cx);
+        }
+    }
+
+    fn slides_changed(&mut self, cx: &mut Context<Self>) {
+        let now = self.deck.read(cx).editor().changes();
+        if now != self.slides_seen && self.check_pages(cx) {
+            self.refresh(cx);
+        }
     }
 
     fn slot_of(&mut self, kind: Kind) -> &mut Slot {
@@ -591,6 +717,7 @@ impl Assistant {
         self.slot()
             .convo
             .use_service(&provider.id, &config.model, &label);
+        let author = format!("AI ({})", config.model);
         let job = match self.kind {
             Kind::Excel => {
                 let view = self.sheet.read(cx);
@@ -603,18 +730,30 @@ impl Assistant {
                         col: info.rect.right,
                     },
                 };
-                let author = format!("AI ({})", config.model);
                 self.excel
                     .convo
                     .begin_sheet(text, retry, view.book(), Some(selection), &author)
             }
-            Kind::Word => {
-                let document = self.document.read(cx).text();
-                self.word.convo.begin_word(text, retry, &document)
-            }
+            Kind::Word => match self.document.read(cx).word() {
+                Some(e) => {
+                    let (from, to) = e.selection_range();
+                    let selection = Some(WordSelection { from, to });
+                    self.word
+                        .convo
+                        .begin_word(text, retry, e.doc(), selection, &author)
+                }
+                None => Err("There is no document to work on.".to_owned()),
+            },
             Kind::Presentation => {
-                let text_of_slides = self.deck.read(cx).editor().text();
-                self.slides.convo.begin_word(text, retry, &text_of_slides)
+                let e = self.deck.read(cx).editor();
+                self.slides.convo.begin_slides(
+                    text,
+                    retry,
+                    e.presentation(),
+                    e.current_slide(),
+                    e.view().shapes.clone(),
+                    &author,
+                )
             }
         };
         match job {
@@ -699,6 +838,7 @@ impl Assistant {
     /// keep reading.
     fn poll(&mut self, cx: &mut Context<Self>) -> bool {
         let mut changed = false;
+        let mut finished = false;
         for kind in Kind::ALL {
             loop {
                 let slot = match kind {
@@ -721,6 +861,7 @@ impl Assistant {
                 changed = true;
                 match event {
                     RunEvent::Done(done) => {
+                        finished = true;
                         slot.run = None;
                         let (provider, model) = slot
                             .target
@@ -749,6 +890,9 @@ impl Assistant {
                     other => slot.convo.on_event(other),
                 }
             }
+        }
+        if finished {
+            self.check_pages(cx);
         }
         for list in self.lists.values_mut() {
             if let ModelList::Loading(rx) = list {

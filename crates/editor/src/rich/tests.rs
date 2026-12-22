@@ -975,3 +975,67 @@ fn table_cells_are_laid_out_side_by_side_and_edited() {
     undo_all(&mut e);
     assert_eq!(e.doc().paragraph(pb).unwrap().text.text, "b");
 }
+
+// ---- Suggestions ----
+
+#[test]
+fn accepted_suggestions_are_one_undo_step_and_conflicts_change_nothing() {
+    use ed_model::doc_ops::DocTarget;
+    use ed_model::suggest::{Proposed, Suggestions};
+
+    let mut e = editor(&["Hello world", "नमस्ते", "end"]);
+    let (a, b) = (para(&e, 0), para(&e, 1));
+    let new = BlockId(5_000_000);
+    let mut list = Suggestions::new();
+    let mut copy = e.doc().clone();
+    let id = list
+        .propose(
+            &mut copy,
+            "Change",
+            "AI",
+            vec![
+                DocOp::DeleteText {
+                    at: Pos::new(a, 0),
+                    len: 5,
+                },
+                DocOp::insert_text(Pos::new(a, 0), "Goodbye", CharFormat::default()),
+                DocOp::insert_paragraph(
+                    Container::Body,
+                    Some(a),
+                    new,
+                    Paragraph::new("नयाँ", ParaFormat::default()),
+                ),
+                DocOp::DeleteBlocks { first: b, count: 1 },
+            ],
+        )
+        .unwrap();
+    let ops: Vec<&Proposed<Doc>> = list.get(id).unwrap().ops().iter().collect();
+
+    // The caret is in the paragraph that goes away.
+    e.select_range(Pos::new(b, 3), Pos::new(b, 3));
+    let changes = e.changes();
+    e.accept_proposed("Change", &ops).unwrap();
+    assert_eq!(texts(&e), ["Goodbye world", "नयाँ", "end"]);
+    assert!(e.changes() > changes);
+    assert!(e.doc().paragraph(caret(&e).block).is_some());
+    e.display_list();
+    assert!(e.undo());
+    assert_eq!(texts(&e), ["Hello world", "नमस्ते", "end"]);
+    assert_eq!(caret(&e), Pos::new(b, 3));
+    assert!(!e.can_undo());
+    assert!(e.redo());
+    assert_eq!(texts(&e), ["Goodbye world", "नयाँ", "end"]);
+    e.undo();
+
+    // An edit since then is not overwritten.
+    e.select_range(Pos::new(b, 0), Pos::new(b, 0));
+    e.type_text("ए ");
+    let before = e.doc().clone();
+    match e.accept_proposed("Change", &ops) {
+        Err(AcceptError::Conflict(DocTarget::Block(at))) => assert_eq!(at, b),
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(e.doc(), &before);
+    e.undo();
+    assert_eq!(texts(&e), ["Hello world", "नमस्ते", "end"]);
+}

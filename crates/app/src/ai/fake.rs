@@ -2,6 +2,9 @@
 //! window without a key or a network (`nexis --fake-ai`). It lists three
 //! models and answers every spreadsheet request the same way: it reads a
 //! range, proposes a small table with a total, then says what it proposed.
+//! In a document it reads the text, proposes to change the first paragraph
+//! that has any, and to add a heading and a paragraph at the end; in a
+//! presentation, to change the first slide's first text and to add a slide.
 //! It speaks the OpenAI format under `/api/v1/chat/completions` and
 //! Anthropic's under `/api/v1/messages`; under `/custom/` its model list
 //! says nothing about tools, as many servers' lists do not.
@@ -11,6 +14,8 @@ use std::net::{TcpListener, TcpStream};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
+
+use ed_ai_client::serde_json::{Value, from_str, json};
 
 /// Longest request body read, in bytes.
 const MAX_BODY: usize = 8 * 1024 * 1024;
@@ -86,39 +91,137 @@ const PLAIN_MODELS: &str = r#"{"object":"list","data":[
 {"id":"office-small","object":"model","owned_by":"office"}
 ]}"#;
 
-/// Tool results sent since the user's last question, in an Anthropic
-/// request body.
-fn anthropic_results(body: &str) -> usize {
-    use ed_ai_client::serde_json::Value;
-    let Ok(value) = ed_ai_client::serde_json::from_str::<Value>(body) else {
-        return 0;
+/// What the model does next: call a tool, or answer.
+enum Step {
+    Tool(&'static str, Value),
+    Say([&'static str; 2]),
+}
+
+/// The next step of the script for a request body that offers tools.
+fn step(body: &str, results: &[Value]) -> Step {
+    let offers = |name: &str| body.contains(&format!("\"name\":\"{name}\""));
+    let mut steps = if offers("insert_paragraphs") {
+        word_steps(results)
+    } else if offers("add_slide") {
+        slide_steps(results)
+    } else {
+        vec![
+            Step::Tool("read_range", json!({"range": "A1:D20"})),
+            Step::Tool(
+                "set_cells",
+                json!({"start": "A1", "rows": from_str::<Value>(TABLE_ROWS).unwrap_or_default()}),
+            ),
+            Step::Say([
+                "I proposed a small table ",
+                "with a total in B4. Review it and accept or reject it.",
+            ]),
+        ]
     };
-    let Some(messages) = value.get("messages").and_then(Value::as_array) else {
-        return 0;
+    let at = results.len().min(steps.len() - 1);
+    steps.swap_remove(at)
+}
+
+/// The paragraph the fake adds to a document.
+pub const NEW_PARAGRAPH: &str = "यो परीक्षणका लागि थपिएको अनुच्छेद हो। This paragraph is a test.";
+
+fn word_steps(results: &[Value]) -> Vec<Step> {
+    let mut steps = vec![Step::Tool("read_blocks", json!({}))];
+    let blocks = results.first().and_then(|r| r["blocks"].as_array());
+    let written = blocks
+        .into_iter()
+        .flatten()
+        .find(|b| b["text"].as_str().is_some_and(|t| !t.trim().is_empty()));
+    if let Some(b) = written {
+        let text = format!("{} (revised)", b["text"].as_str().unwrap_or_default());
+        steps.push(Step::Tool(
+            "replace_text",
+            json!({"block": b["id"], "text": text}),
+        ));
+    }
+    steps.push(Step::Tool(
+        "insert_paragraphs",
+        json!({"paragraphs": [{"text": "Summary", "style": "heading 1"}, {"text": NEW_PARAGRAPH}]}),
+    ));
+    steps.push(Step::Say([
+        "I proposed changes to the text. ",
+        "Review them and accept or reject them.",
+    ]));
+    steps
+}
+
+fn slide_steps(results: &[Value]) -> Vec<Step> {
+    let mut steps = vec![Step::Tool("get_outline", json!({}))];
+    let first = results.first().map(|r| &r["slides"][0]["id"]);
+    if let Some(slide) = first.filter(|id| id.is_u64()) {
+        steps.push(Step::Tool("read_slide", json!({"slide": slide})));
+        let text = |s: &Value| s["paragraphs"][0].as_str().map(str::to_owned);
+        let shapes = results.get(1).and_then(|r| r["shapes"].as_array());
+        let written = shapes
+            .into_iter()
+            .flatten()
+            .find_map(|s| Some((s, text(s).filter(|t| !t.trim().is_empty())?)));
+        if let Some((shape, text)) = written {
+            steps.push(Step::Tool(
+                "replace_text",
+                json!({"slide": slide, "shape": shape["shape"], "find": text,
+                       "text": format!("{text} (revised)"), "all": true}),
+            ));
+        }
+    }
+    let layouts = results.first().and_then(|r| r["layouts"].as_array());
+    let has = |l: &Value, place: &str| {
+        l["places"]
+            .as_array()
+            .is_some_and(|p| p.iter().any(|x| x == place))
     };
-    let blocks = |m: &Value| -> Vec<String> {
-        m.get("content")
-            .and_then(Value::as_array)
-            .map(|blocks| {
-                blocks
-                    .iter()
-                    .filter_map(|b| b.get("type").and_then(Value::as_str).map(str::to_owned))
-                    .collect()
-            })
-            .unwrap_or_default()
+    let layout = layouts
+        .into_iter()
+        .flatten()
+        .find(|l| has(l, "title") && (has(l, "content") || has(l, "text")));
+    if let Some(layout) = layout {
+        steps.push(Step::Tool(
+            "add_slide",
+            json!({"layout": layout["id"], "title": "अर्को कदम",
+                   "content": [[{"text": "First step"}, {"text": "Second step"}]]}),
+        ));
+    }
+    steps.push(Step::Say([
+        "I proposed changes to the slides. ",
+        "Review them and accept or reject them.",
+    ]));
+    steps
+}
+
+/// The results of the tools called since the user's last question. Both
+/// formats are read; a result that is not JSON, such as an error, is null.
+fn results(body: &str) -> Vec<Value> {
+    let body: Value = from_str(body).unwrap_or_default();
+    let messages = body["messages"].as_array().cloned().unwrap_or_default();
+    let blocks = |m: &Value, kind: &str| -> Vec<Value> {
+        let all = m["content"].as_array().cloned().unwrap_or_default();
+        all.into_iter().filter(|b| b["type"] == kind).collect()
     };
     let question = messages
         .iter()
         .rposition(|m| {
-            m.get("role").and_then(Value::as_str) == Some("user")
-                && blocks(m).iter().any(|t| t == "text")
+            m["role"] == "user" && (m["content"].is_string() || !blocks(m, "text").is_empty())
         })
         .unwrap_or(0);
-    messages[question..]
-        .iter()
-        .flat_map(blocks)
-        .filter(|t| t == "tool_result")
-        .count()
+    let read = |content: &Value| {
+        let text = content
+            .as_str()
+            .or_else(|| content[0]["text"].as_str())
+            .unwrap_or_default();
+        from_str(text).unwrap_or_default()
+    };
+    let mut out = Vec::new();
+    for m in &messages[question.min(messages.len())..] {
+        if m["role"] == "tool" {
+            out.push(read(&m["content"]));
+        }
+        out.extend(blocks(m, "tool_result").iter().map(|b| read(&b["content"])));
+    }
+    out
 }
 
 /// The same script in Anthropic's events.
@@ -158,17 +261,14 @@ fn anthropic_reply(body: &str) -> Vec<String> {
             "It read the document text but cannot change the document.",
         ]);
     }
-    match anthropic_results(body) {
-        0 => tool("toolu_1", "read_range", r#"{"range":"A1:D20"}"#),
-        1 => tool(
-            "toolu_2",
-            "set_cells",
-            &format!(r#"{{"start":"A1","rows":{TABLE_ROWS}}}"#),
+    let results = results(body);
+    match step(body, &results) {
+        Step::Tool(name, args) => tool(
+            &format!("toolu_{}", results.len() + 1),
+            name,
+            &args.to_string(),
         ),
-        _ => text(&[
-            "I proposed a small table ",
-            "with a total in B4. Review it and accept or reject it.",
-        ]),
+        Step::Say(parts) => text(&parts),
     }
 }
 
@@ -214,19 +314,12 @@ fn reply(body: &str) -> Vec<String> {
             "It read the document text but cannot change the document.",
         ]);
     }
-    let last_user = body.rfind("\"role\":\"user\"").unwrap_or(0);
-    let tool_results = body[last_user..].matches("\"role\":\"tool\"").count();
-    match tool_results {
-        0 => tool_round("c1", "read_range", r#"{"range":"A1:D20"}"#),
-        1 => tool_round(
-            "c2",
-            "set_cells",
-            &format!(r#"{{"start":"A1","rows":{TABLE_ROWS}}}"#),
-        ),
-        _ => text_answer(&[
-            "I proposed a small table ",
-            "with a total in B4. Review it and accept or reject it.",
-        ]),
+    let results = results(body);
+    match step(body, &results) {
+        Step::Tool(name, args) => {
+            tool_round(&format!("c{}", results.len() + 1), name, &args.to_string())
+        }
+        Step::Say(parts) => text_answer(&parts),
     }
 }
 
