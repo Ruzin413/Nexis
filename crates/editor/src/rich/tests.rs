@@ -441,10 +441,10 @@ fn lines_wrap_inside_the_margins_and_pages_break() {
     let line_lens: Vec<usize> = l.lines.iter().map(|l| l.end - l.start).collect();
     assert_eq!(line_lens[0], 80, "eight words of ten characters");
     assert!(l.lines.iter().all(|line| line.left == 0.0));
-    let column = e.core.column;
+    let column = e.core.sheet(0).column;
     assert!((column - 9026.0 / 15.0).abs() < 0.01);
     // Every line sits inside the text area of its page.
-    let pages = e.core.pages;
+    let pages = e.core.sheet(0).pages;
     let mut seen_pages = std::collections::BTreeSet::new();
     for i in 0..e.core.items.len() {
         e.core.ensure_item(i);
@@ -897,7 +897,7 @@ fn page_size_and_margins_come_from_the_document() {
     e.set_viewport(900.0);
     let list = e.display_list();
     assert_eq!(e.page_width(), 1056.0);
-    assert!((e.core.column - 960.0).abs() < 0.01);
+    assert!((e.core.sheet(0).column - 960.0).abs() < 0.01);
     let first = para(&e, 0);
     let (x, y) = e.core.origin(first);
     assert_eq!(x, 48.0);
@@ -912,7 +912,7 @@ fn page_size_and_margins_come_from_the_document() {
     e.apply_ops("Page", vec![DocOp::SetPage(a4)]).unwrap();
     e.display_list();
     assert!((e.page_width() - 11906.0 / 15.0).abs() < 0.01);
-    assert!((e.core.column - (11906.0 - 2880.0 - 1440.0) / 15.0).abs() < 0.01);
+    assert!((e.core.sheet(0).column - (11906.0 - 2880.0 - 1440.0) / 15.0).abs() < 0.01);
     e.undo();
     e.display_list();
     assert_eq!(e.page_width(), 1056.0);

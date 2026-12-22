@@ -3,8 +3,8 @@
 
 use std::ops::Range;
 
-use ed_model::sheet::{Border, CellRef, Style};
-use ed_model::sheet_ops::{Axis, MAX_COLS, MAX_ROWS};
+use ed_model::sheet::{Border, CellRef, Frozen, Style};
+use ed_model::sheet_ops::{Axis, MAX_COLS, MAX_ROW_HEIGHT, MAX_ROWS};
 use gpui::{
     App, ClipboardItem, Context, EntityInputHandler, EventEmitter, FocusHandle, Focusable,
     FontWeight, KeyBinding, MouseButton, MouseDownEvent, Pixels, Point, ShapedLine, Size,
@@ -15,8 +15,10 @@ use crate::book::{Book, BookError, BorderEdges, Stats};
 use crate::clip::{Clip, copy};
 use crate::edit::LineEdit;
 use crate::entry::EntryError;
-use crate::nav::{Dir, Rect, Selection, last_cell};
-use crate::paint::{BarElement, GridElement, Layout, RowHeights, TabEditElement};
+use crate::menu::ContextMenu;
+use crate::nav::{Dir, Rect, Selection, jump, last_cell};
+use crate::paint::{BarElement, GridElement, Layout, MAX_ROW_H, RowHeights, TabEditElement};
+use crate::shape::Merge;
 
 pub const CONTEXT: &str = "SheetView";
 
@@ -26,6 +28,7 @@ pub(crate) mod theme {
     pub const RIBBON: u32 = 0xf5f5f5;
     pub const BORDER: u32 = 0xd4d4d4;
     pub const GRID_LINE: u32 = 0xe1e1e1;
+    pub const FREEZE_LINE: u32 = 0x7a7a7a;
     pub const HEADER_TEXT: u32 = 0x444444;
     pub const HEADER_ACTIVE: u32 = 0xcfe8d9;
     pub const TEXT: u32 = 0x242424;
@@ -180,6 +183,12 @@ pub(crate) enum Drag {
         start_x: f32,
         start_w: f32,
     },
+    /// Resizing a row: the row, the pointer's start y and height.
+    ResizeRow {
+        row: u32,
+        start_y: f32,
+        start_h: f32,
+    },
     Bar,
 }
 
@@ -195,6 +204,7 @@ pub(crate) enum Hit {
     Col(u32),
     ColBorder(u32),
     Row(u32),
+    RowBorder(u32),
     Cell(CellRef),
     Outside,
 }
@@ -215,6 +225,10 @@ pub struct SheetView {
     pub(crate) drag: Drag,
     /// Width in pixels of the column being resized.
     pub(crate) resize_width: Option<(u32, f32)>,
+    /// Height in pixels of the row being resized.
+    pub(crate) resize_height: Option<(u32, f32)>,
+    /// The right-click menu and where it opened.
+    pub(crate) menu: Option<(ContextMenu, Point<Pixels>)>,
     /// The line holding the caret and where it was painted, for the input
     /// method and for clicks.
     pub(crate) caret_line: Option<(ShapedLine, Point<Pixels>)>,
@@ -254,6 +268,8 @@ impl SheetView {
             layout: None,
             drag: Drag::None,
             resize_width: None,
+            resize_height: None,
+            menu: None,
             caret_line: None,
             bar_line: None,
             notified: (0, Selection::default()),
@@ -293,6 +309,8 @@ impl SheetView {
         self.message = None;
         self.drag = Drag::None;
         self.resize_width = None;
+        self.resize_height = None;
+        self.menu = None;
         self.pending.clear();
         self.after_book_change(cx);
         self.done(cx);
@@ -318,8 +336,24 @@ impl SheetView {
         self.sel
     }
 
+    /// The selected cells, merged cells whole.
+    pub(crate) fn rect(&self) -> Rect {
+        self.book.with_merges(self.sheet, self.sel.rect())
+    }
+
+    /// One cell is selected; a merged cell counts as one.
+    pub(crate) fn is_single(&self) -> bool {
+        self.sel.is_cell() || self.book.merge_at(self.sheet, self.sel.active) == Some(self.rect())
+    }
+
+    pub(crate) fn frozen(&self) -> Frozen {
+        self.book
+            .sheet(self.sheet)
+            .map_or(Default::default(), |s| s.frozen)
+    }
+
     pub fn selection_info(&self) -> SelectionInfo {
-        let rect = self.sel.rect();
+        let rect = self.rect();
         let style = self.book.cell_style(self.sheet, self.sel.active);
         SelectionInfo {
             sheet: self.sheet,
@@ -418,7 +452,7 @@ impl SheetView {
             return self.done(cx);
         }
         let Some(text) = text else { return };
-        let dest = self.sel.rect();
+        let dest = self.rect();
         let same = |a: &str, b: &str| a.replace("\r\n", "\n") == b.replace("\r\n", "\n");
         let result = match &self.clip {
             Some(clip) if same(&clip.text, &text) => {
@@ -485,7 +519,7 @@ impl SheetView {
         if !self.finish_edit(cx) {
             return;
         }
-        if self.sel.is_cell() {
+        if self.is_single() {
             let text = self.book.autosum_formula(self.sheet, self.sel.active);
             let mut line = LineEdit::new(text.clone());
             // Select the proposed range so typing or pointing replaces it.
@@ -500,7 +534,8 @@ impl SheetView {
                 point: None,
             });
         } else {
-            match self.book.autosum_rect(self.sheet, self.sel.rect()) {
+            let r = self.rect();
+            match self.book.autosum_rect(self.sheet, r) {
                 Ok(_) => self.after_book_change(cx),
                 Err(e) => self.message = Some(short_message(&e)),
             }
@@ -509,23 +544,95 @@ impl SheetView {
     }
 
     pub fn insert_rows(&mut self, cx: &mut Context<Self>) {
-        let r = self.sel.rect();
-        self.structural(cx, |b, s| b.insert(s, Axis::Rows, r.top, r.rows()));
+        let r = self.rect();
+        self.structural(cx, |b, s| Ok(b.insert(s, Axis::Rows, r.top, r.rows())?));
     }
 
+    /// Deletes the selected rows, but for those the filter leaves out.
     pub fn delete_rows(&mut self, cx: &mut Context<Self>) {
-        let r = self.sel.rect();
-        self.structural(cx, |b, s| b.delete(s, Axis::Rows, r.top, r.rows()));
+        let r = self.rect();
+        self.structural(cx, |b, s| b.delete_shown_rows(s, r.top, r.bottom));
     }
 
     pub fn insert_cols(&mut self, cx: &mut Context<Self>) {
-        let r = self.sel.rect();
-        self.structural(cx, |b, s| b.insert(s, Axis::Cols, r.left, r.cols()));
+        let r = self.rect();
+        self.structural(cx, |b, s| Ok(b.insert(s, Axis::Cols, r.left, r.cols())?));
     }
 
     pub fn delete_cols(&mut self, cx: &mut Context<Self>) {
-        let r = self.sel.rect();
-        self.structural(cx, |b, s| b.delete(s, Axis::Cols, r.left, r.cols()));
+        let r = self.rect();
+        self.structural(cx, |b, s| Ok(b.delete(s, Axis::Cols, r.left, r.cols())?));
+    }
+
+    /// Hides the selected rows or columns, or shows the hidden ones among
+    /// and right beside them.
+    pub fn set_hidden(&mut self, axis: Axis, hide: bool, cx: &mut Context<Self>) {
+        let r = self.rect();
+        let (mut first, mut last) = match axis {
+            Axis::Rows => (r.top, r.bottom),
+            Axis::Cols => (r.left, r.right),
+        };
+        if !hide && first == last {
+            // A row or column next to a gap opens the gap.
+            first = first.saturating_sub(1);
+            last = (last + 1).min(axis.limit() - 1);
+        }
+        self.formatting(cx, |book, sheet, _| {
+            book.set_hidden(sheet, axis, first, last, hide)
+        });
+        if hide {
+            // Stay on a cell that shows.
+            let at = self.book.visible(self.sheet, self.sel.active, Dir::Down);
+            self.sel = Selection::at(at);
+            self.done(cx);
+        }
+    }
+
+    /// Merges the selected cells, or splits them when they are merged.
+    pub fn merge(&mut self, how: Merge, cx: &mut Context<Self>) {
+        let r = self.rect();
+        if self.book.merges_in(self.sheet, r).next() == Some(r) {
+            return self.unmerge(cx);
+        }
+        let mut lost = 0;
+        self.formatting(cx, |book, sheet, r| {
+            lost = book.merge(sheet, r, how)?;
+            Ok(())
+        });
+        if lost > 0 {
+            let s = if lost == 1 { "cell" } else { "cells" };
+            self.message = Some(format!(
+                "Merging kept the first value and removed {lost} other {s}. Ctrl+Z brings them back."
+            ));
+        }
+    }
+
+    pub fn unmerge(&mut self, cx: &mut Context<Self>) {
+        self.formatting(cx, |book, sheet, r| book.unmerge(sheet, r));
+    }
+
+    /// Freezes the rows above and the columns left of the active cell.
+    pub fn freeze_at_selection(&mut self, cx: &mut Context<Self>) {
+        let at = self.sel.active;
+        let (rows, cols) = match self.sel.rect() {
+            r if r.full_rows() => (r.top, 0),
+            r if r.full_cols() => (0, r.left),
+            // From A1 there is nothing above: keep the header row.
+            _ if at.row == 0 && at.col == 0 => (1, 0),
+            _ => (at.row, at.col),
+        };
+        self.freeze(rows, cols, cx);
+    }
+
+    pub fn freeze(&mut self, rows: u32, cols: u32, cx: &mut Context<Self>) {
+        self.formatting(cx, |book, sheet, _| book.freeze(sheet, rows, cols));
+    }
+
+    /// Gives the selected rows the height their content needs.
+    pub fn fit_rows(&mut self, cx: &mut Context<Self>) {
+        self.formatting(cx, |book, sheet, r| {
+            book.set_row_height(sheet, r.top, r.bottom, None)
+        });
     }
 
     pub fn add_sheet(&mut self, cx: &mut Context<Self>) {
@@ -630,7 +737,7 @@ impl SheetView {
         self.formatting(cx, |book, sheet, r| book.format_range(sheet, r, label, f));
     }
 
-    fn formatting(
+    pub(crate) fn formatting(
         &mut self,
         cx: &mut Context<Self>,
         f: impl FnOnce(&mut Book, usize, Rect) -> Result<(), BookError>,
@@ -638,17 +745,18 @@ impl SheetView {
         if !self.finish_edit(cx) {
             return;
         }
-        if let Err(e) = f(&mut self.book, self.sheet, self.sel.rect()) {
+        let r = self.rect();
+        if let Err(e) = f(&mut self.book, self.sheet, r) {
             self.message = Some(short_message(&e));
         }
         self.after_book_change(cx);
         self.done(cx);
     }
 
-    fn structural(
+    pub(crate) fn structural(
         &mut self,
         cx: &mut Context<Self>,
-        f: impl FnOnce(&mut Book, usize) -> Result<(), ed_model::sheet_ops::SheetError>,
+        f: impl FnOnce(&mut Book, usize) -> Result<(), BookError>,
     ) {
         if !self.finish_edit(cx) {
             return;
@@ -658,7 +766,7 @@ impl SheetView {
                 self.clip = None;
                 self.message = None;
             }
-            Err(e) => self.message = Some(e.to_string()),
+            Err(e) => self.message = Some(short_message(&e)),
         }
         self.after_book_change(cx);
         self.done(cx);
@@ -675,7 +783,7 @@ impl SheetView {
             }
             return self.done(cx);
         }
-        let clip = copy(&self.book, self.sheet, self.sel.rect(), cut);
+        let clip = copy(&self.book, self.sheet, self.rect(), cut);
         cx.write_to_clipboard(ClipboardItem::new_string(clip.text.clone()));
         self.clip = Some(clip);
         self.done(cx);
@@ -769,10 +877,16 @@ impl SheetView {
 
     /// Scrolls so that `at` is on screen.
     pub(crate) fn scroll_to(&mut self, at: CellRef) {
-        if at.row < self.top {
-            self.top = at.row;
+        let frozen = self.frozen();
+        if at.row >= frozen.rows {
+            if at.row < self.top {
+                self.top = at.row;
+            }
+            self.reveal = Some(at.row);
         }
-        self.reveal = Some(at.row);
+        if at.col < frozen.cols {
+            return;
+        }
         if at.col < self.left {
             self.left = at.col;
             return;
@@ -789,7 +903,7 @@ impl SheetView {
             // Fit as many columns as possible ending with `at`.
             let mut left = at.col;
             let mut used = self.col_px(at.col);
-            while left > 0 && used + self.col_px(left - 1) <= avail {
+            while left > frozen.cols && used + self.col_px(left - 1) <= avail {
                 left -= 1;
                 used += self.col_px(left);
             }
@@ -803,12 +917,19 @@ impl SheetView {
         {
             return w;
         }
-        let chars = self
-            .book
-            .sheet(self.sheet)
-            .and_then(|s| s.col_widths.get(&col).copied())
-            .unwrap_or(DEFAULT_WIDTH);
-        width_px(chars)
+        let Some(s) = self.book.sheet(self.sheet) else {
+            return 0.0;
+        };
+        if s.hidden_cols.contains(col) {
+            return 0.0;
+        }
+        width_px(s.col_widths.get(&col).copied().unwrap_or(DEFAULT_WIDTH))
+    }
+
+    /// Goes to `to`, or to the merged cell it lies in.
+    pub(crate) fn go(&mut self, to: CellRef, extend: bool) {
+        let merged = self.book.merge_at(self.sheet, to).filter(|_| !extend);
+        self.sel.go(merged.map_or(to, |m| m.top_left()), extend);
     }
 
     fn moved(&mut self, extend: bool, cx: &mut Context<Self>) {
@@ -837,10 +958,19 @@ impl SheetView {
                 return;
             }
         }
-        let cells = &self.book.sheet(self.sheet).map(|s| &s.cells);
-        if let Some(cells) = cells {
-            self.sel.arrow(cells, dir, ctrl, extend);
-        }
+        let from = if extend {
+            self.sel.corner
+        } else {
+            self.sel.active
+        };
+        let to = match self.book.sheet(self.sheet) {
+            Some(s) if ctrl => {
+                let to = jump(&s.cells, from, dir);
+                self.book.visible(self.sheet, to, dir)
+            }
+            _ => self.book.step(self.sheet, from, dir, 1),
+        };
+        self.go(to, extend);
         self.moved(extend, cx);
     }
 
@@ -853,9 +983,30 @@ impl SheetView {
             return;
         }
         if !renaming {
-            self.sel.advance(dir);
+            self.advance_cell(dir);
         }
         self.moved(false, cx);
+    }
+
+    /// Enter and Tab: to the next visible cell, inside the selection when it
+    /// has several.
+    fn advance_cell(&mut self, dir: Dir) {
+        if self.is_single() {
+            let to = self.book.step(self.sheet, self.sel.active, dir, 1);
+            return self.go(to, false);
+        }
+        let active = self.sel.active;
+        self.sel.select_rect(self.rect());
+        self.sel.active = active;
+        for _ in 0..1000 {
+            self.sel.advance(dir);
+            let at = self.sel.active;
+            let shown = self.book.visible(self.sheet, at, dir) == at;
+            let merged = self.book.merge_at(self.sheet, at);
+            if shown && merged.is_none_or(|m| m.top_left() == at) {
+                break;
+            }
+        }
     }
 
     fn page(&mut self, down: bool, extend: bool, cx: &mut Context<Self>) {
@@ -863,12 +1014,18 @@ impl SheetView {
             return;
         }
         let rows = self.rows_on_screen();
-        self.sel.page(down, rows, extend);
-        self.top = if down {
-            (self.top + rows).min(MAX_ROWS - rows.min(MAX_ROWS))
+        let dir = if down { Dir::Down } else { Dir::Up };
+        let from = if extend {
+            self.sel.corner
         } else {
-            self.top.saturating_sub(rows)
+            self.sel.active
         };
+        self.go(self.book.step(self.sheet, from, dir, rows), extend);
+        let top = CellRef {
+            row: self.top,
+            col: MAX_COLS - 1,
+        };
+        self.top = self.book.step(self.sheet, top, dir, rows).row;
         self.moved(extend, cx);
     }
 
@@ -887,7 +1044,8 @@ impl SheetView {
                 },
                 col: 0,
             };
-            self.sel.go(to, extend);
+            let to = self.book.visible(self.sheet, to, Dir::Right);
+            self.go(to, extend);
             self.moved(extend, cx);
         }
     }
@@ -901,9 +1059,15 @@ impl SheetView {
                 .sheet(self.sheet)
                 .map_or(CellRef { row: 0, col: 0 }, |s| last_cell(&s.cells))
         } else {
-            CellRef { row: 0, col: 0 }
+            // With frozen panes, the first cell that scrolls.
+            let Frozen { rows, cols } = self.frozen();
+            CellRef {
+                row: rows,
+                col: cols,
+            }
         };
-        self.sel = Selection::at(to);
+        let to = self.book.visible(self.sheet, to, Dir::Down);
+        self.go(to, false);
         self.moved(false, cx);
     }
 
@@ -913,7 +1077,8 @@ impl SheetView {
             e.point = None;
             return self.done(cx);
         }
-        if let Err(e) = self.book.clear(self.sheet, self.sel.rect()) {
+        let r = self.rect();
+        if let Err(e) = self.book.clear(self.sheet, r) {
             self.message = Some(short_message(&e));
         }
         self.after_book_change(cx);
@@ -945,7 +1110,8 @@ impl SheetView {
     }
 
     fn escape(&mut self, cx: &mut Context<Self>) {
-        if self.edit.is_some() {
+        if self.menu.take().is_some() {
+        } else if self.edit.is_some() {
             self.cancel_edit();
         } else {
             self.clip = None;
@@ -993,6 +1159,11 @@ impl SheetView {
         }
         let row = l.row_at(y);
         if x < l.header_w {
+            for &(row, ry, h) in &l.rows {
+                if (y - (ry + h)).abs() <= 2.0 {
+                    return Hit::RowBorder(row);
+                }
+            }
             return Hit::Row(row);
         }
         Hit::Cell(CellRef {
@@ -1016,19 +1187,23 @@ impl SheetView {
         let mut row = l.row_at(y.clamp(HEADER_H, h - 1.0));
         let mut col = l.col_at(x.clamp(l.header_w, w - 1.0));
         let (last_row, last_col) = (l.last_full_row(), l.last_full_col());
+        let frozen = self.frozen();
+        let (sheet, at) = (self.sheet, |row, col| CellRef { row, col });
+        let next = |a: CellRef, dir| self.book.visible(sheet, a, dir);
         if y >= h && last_row + 1 < MAX_ROWS {
-            self.top += 1;
-            row = last_row + 1;
-        } else if y < HEADER_H && self.top > 0 {
-            self.top -= 1;
-            row = self.top;
+            row = next(at(last_row + 1, 0), Dir::Down).row;
+            self.top = next(at(self.top + 1, 0), Dir::Down).row;
+        } else if y < HEADER_H && self.top > frozen.rows {
+            row = next(at(self.top - 1, 0), Dir::Up).row;
+            self.top = row;
         }
+        let next = |a: CellRef, dir| self.book.visible(sheet, a, dir);
         if x >= w && last_col + 1 < MAX_COLS {
-            self.left += 1;
-            col = last_col + 1;
-        } else if x < l.header_w && self.left > 0 {
-            self.left -= 1;
-            col = self.left;
+            col = next(at(0, last_col + 1), Dir::Right).col;
+            self.left = next(at(0, self.left + 1), Dir::Right).col;
+        } else if x < l.header_w && self.left > frozen.cols {
+            col = next(at(0, self.left - 1), Dir::Left).col;
+            self.left = col;
         }
         CellRef { row, col }
     }
@@ -1040,10 +1215,21 @@ impl SheetView {
         cx: &mut Context<Self>,
     ) {
         window.focus(&self.focus, cx);
+        self.menu = None;
+        if e.button == MouseButton::Right {
+            return self.open_menu(e.position, cx);
+        }
         if e.button != MouseButton::Left {
             return;
         }
-        let hit = self.hit(e.position);
+        let hit = match self.hit(e.position) {
+            // A merged cell is hit anywhere in it.
+            Hit::Cell(at) if !e.modifiers.shift => {
+                let merged = self.book.merge_at(self.sheet, at);
+                Hit::Cell(merged.map_or(at, |m| m.top_left()))
+            }
+            hit => hit,
+        };
         if let Hit::Cell(at) = hit
             && let Some(edit) = &mut self.edit
             && edit.target == Target::Cell(at)
@@ -1080,6 +1266,21 @@ impl SheetView {
             }
             return cx.notify();
         }
+        if let Hit::RowBorder(row) = hit {
+            if e.click_count >= 2 {
+                let (first, last) = self.lines_to_size(Axis::Rows, row);
+                self.set_row_height(first, last, None, cx);
+            } else {
+                let start_h = self.row_px(row, window);
+                self.drag = Drag::ResizeRow {
+                    row,
+                    start_y: f32::from(e.position.y),
+                    start_h,
+                };
+                self.resize_height = Some((row, start_h));
+            }
+            return cx.notify();
+        }
         if !self.finish_edit(cx) {
             return;
         }
@@ -1106,12 +1307,39 @@ impl SheetView {
                 self.drag = Drag::Rows;
             }
             Hit::Corner => self.sel.select_rect(Rect::whole_sheet()),
-            Hit::ColBorder(_) | Hit::Outside => {}
+            Hit::ColBorder(_) | Hit::RowBorder(_) | Hit::Outside => {}
         }
         self.done(cx);
     }
 
-    fn select_cols(&mut self, from: u32, to: u32) {
+    /// The rows or columns a drag of the border of `i` sizes: all selected
+    /// ones when it is among them.
+    fn lines_to_size(&self, axis: Axis, i: u32) -> (u32, u32) {
+        let r = self.sel.rect();
+        let (whole, first, last) = match axis {
+            Axis::Rows => (r.full_rows(), r.top, r.bottom),
+            Axis::Cols => (r.full_cols(), r.left, r.right),
+        };
+        if whole && (first..=last).contains(&i) {
+            (first, last)
+        } else {
+            (i, i)
+        }
+    }
+
+    fn set_row_height(
+        &mut self,
+        first: u32,
+        last: u32,
+        height: Option<f64>,
+        cx: &mut Context<Self>,
+    ) {
+        let result = self.book.set_row_height(self.sheet, first, last, height);
+        self.message = result.err().map(|e| short_message(&e));
+        self.after_book_change(cx);
+    }
+
+    pub(crate) fn select_cols(&mut self, from: u32, to: u32) {
         let active = CellRef {
             row: self.top,
             col: from,
@@ -1126,7 +1354,7 @@ impl SheetView {
         };
     }
 
-    fn select_rows(&mut self, from: u32, to: u32) {
+    pub(crate) fn select_rows(&mut self, from: u32, to: u32) {
         self.sel = Selection {
             active: CellRef {
                 row: from,
@@ -1226,6 +1454,15 @@ impl SheetView {
                 self.resize_width = Some((col, w));
                 cx.notify();
             }
+            Drag::ResizeRow {
+                row,
+                start_y,
+                start_h,
+            } => {
+                let h = (start_h + f32::from(pos.y) - start_y).clamp(0.0, MAX_ROW_H);
+                self.resize_height = Some((row, h));
+                cx.notify();
+            }
             Drag::Bar => {
                 if let (Some(e), Some((line, origin))) = (&mut self.edit, &self.bar_line) {
                     let i = line.closest_index_for_x(pos.x - origin.x);
@@ -1237,13 +1474,37 @@ impl SheetView {
     }
 
     pub(crate) fn mouse_up(&mut self, cx: &mut Context<Self>) {
-        if let Drag::Resize { col, .. } = self.drag
+        if let Drag::Resize { col, start_w, .. } = self.drag
             && let Some((_, w)) = self.resize_width.take()
+            && w != start_w
         {
+            let (first, last) = self.lines_to_size(Axis::Cols, col);
             let chars = width_chars(w);
             let width = ((chars - DEFAULT_WIDTH).abs() > 0.005).then_some(chars);
-            let _ = self.book.set_col_width(self.sheet, col, width);
+            let result = match chars > 0.0 {
+                true => self.book.set_col_widths(self.sheet, first, last, width),
+                false => self
+                    .book
+                    .set_hidden(self.sheet, Axis::Cols, first, last, true),
+            };
+            self.message = result.err().map(|e| short_message(&e));
             self.after_book_change(cx);
+        }
+        if let Drag::ResizeRow { row, start_h, .. } = self.drag
+            && let Some((_, h)) = self.resize_height.take()
+            && h != start_h
+        {
+            let (first, last) = self.lines_to_size(Axis::Rows, row);
+            let points = (f64::from(h) * 0.75).min(MAX_ROW_HEIGHT);
+            if points >= 0.75 {
+                self.set_row_height(first, last, Some(points), cx);
+            } else {
+                let hidden = self
+                    .book
+                    .set_hidden(self.sheet, Axis::Rows, first, last, true);
+                self.message = hidden.err().map(|e| short_message(&e));
+                self.after_book_change(cx);
+            }
         }
         self.drag = Drag::None;
         cx.notify();
@@ -1285,13 +1546,16 @@ impl SheetView {
         }
         self.scroll_rest.y -= dy;
         self.scroll_rest.x -= dx;
+        let frozen = self.frozen();
         while self.scroll_rest.y >= ROW_H {
             self.scroll_rest.y -= ROW_H;
-            self.top = (self.top + 1).min(MAX_ROWS - 1);
+            let next = self.next_row(self.top + 1);
+            self.top = if next < MAX_ROWS { next } else { self.top };
         }
         while self.scroll_rest.y <= -ROW_H {
             self.scroll_rest.y += ROW_H;
-            self.top = self.top.saturating_sub(1);
+            let before = self.top.checked_sub(1).and_then(|r| self.row_before(r));
+            self.top = before.unwrap_or(0).max(frozen.rows);
         }
         loop {
             let w = self.col_px(self.left).max(16.0);
@@ -1300,7 +1564,7 @@ impl SheetView {
                 self.left = (self.left + 1).min(MAX_COLS - 1);
             } else if self.scroll_rest.x <= -w {
                 self.scroll_rest.x += w;
-                if self.left == 0 {
+                if self.left <= frozen.cols {
                     self.scroll_rest.x = 0.0;
                     break;
                 }
@@ -1309,7 +1573,7 @@ impl SheetView {
                 break;
             }
         }
-        if self.top == 0 && self.scroll_rest.y < 0.0 {
+        if self.top <= frozen.rows && self.scroll_rest.y < 0.0 {
             self.scroll_rest.y = 0.0;
         }
         cx.notify();
@@ -1384,8 +1648,8 @@ impl SheetView {
     }
 
     fn render_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let name = if matches!(self.drag, Drag::Cells) && !self.sel.is_cell() {
-            let r = self.sel.rect();
+        let name = if matches!(self.drag, Drag::Cells) && !self.is_single() {
+            let r = self.rect();
             format!("{}R x {}C", r.rows(), r.cols())
         } else {
             crate::nav::cell_name(self.sel.active)
@@ -1499,7 +1763,7 @@ impl SheetView {
 }
 
 /// One line for the message under the formula bar.
-fn short_message(e: &BookError) -> String {
+pub(crate) fn short_message(e: &BookError) -> String {
     let s = e.to_string();
     match s.split_once(" at byte ") {
         Some((head, _)) => head.to_owned(),
@@ -1598,8 +1862,10 @@ impl Render for SheetView {
                     .child(GridElement {
                         view: cx.entity(),
                         borders: Vec::new(),
+                        row_borders: Vec::new(),
                     }),
             )
+            .children(self.render_menu(cx))
             .child(self.render_tabs(cx))
     }
 }
@@ -1702,7 +1968,7 @@ impl EntityInputHandler for SheetView {
             // Not editing yet: the candidate window goes by the active cell.
             _ => {
                 let l = self.layout.as_ref()?;
-                let b = l.cell_bounds(self.sel.active)?;
+                let b = self.shown_bounds(l, self.sel.active)?;
                 Some(gpui::Bounds::new(
                     b.origin,
                     Size {

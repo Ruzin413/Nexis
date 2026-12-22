@@ -7,9 +7,15 @@ pub mod book;
 pub mod clip;
 pub mod edit;
 pub mod entry;
+mod fill;
+mod filter;
+mod find;
 pub mod format;
+mod menu;
 pub mod nav;
 mod paint;
+mod shape;
+mod sort;
 pub mod view;
 
 pub use book::{
@@ -17,6 +23,10 @@ pub use book::{
 };
 pub use clip::Clip;
 pub use entry::{Entry, EntryError, parse_entry};
+pub use filter::Choice;
+pub use find::{Query, Replaced};
 pub use format::{Align, Shown};
 pub use nav::{Dir, Rect, Selection};
+pub use shape::Merge;
+pub use sort::SortKey;
 pub use view::{PendingCell, SelectionInfo, SheetEvent, SheetView, bind_keys};

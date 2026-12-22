@@ -3,8 +3,8 @@
 use std::collections::HashMap;
 
 use ed_formula::{
-    CellAddr, CellSource, CellStore, DateTime, DependencyGraph, EvalContext, Expr, RecalcOptions,
-    RecalcReport, RefTarget, Value, evaluate, parse,
+    Array, CellAddr, CellSource, CellStore, DateTime, DependencyGraph, EvalContext, Expr,
+    RecalcOptions, RecalcReport, RefTarget, Value, evaluate, evaluate_array, parse,
 };
 
 pub const NOW: DateTime = DateTime {
@@ -144,6 +144,17 @@ impl Book {
     /// Evaluates a formula as if typed into Sheet1!Z1000.
     pub fn eval(&self, text: &str) -> Value {
         self.eval_at(text, CellAddr::new(0, 999, 25))
+    }
+
+    /// All the values a formula returns, as if typed into Sheet1!Z1000.
+    pub fn eval_array(&self, text: &str) -> Array {
+        let expr = parse(text).unwrap_or_else(|e| panic!("{text}: {e}"));
+        let ctx = EvalContext {
+            cell: CellAddr::new(0, 999, 25),
+            now: NOW,
+            date1904: self.store.date1904,
+        };
+        evaluate_array(&expr, &self.store, &ctx)
     }
 
     pub fn eval_at(&self, text: &str, cell: CellAddr) -> Value {

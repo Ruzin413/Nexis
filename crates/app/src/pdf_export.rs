@@ -11,7 +11,7 @@ use ed_editor::rich::DocEditor;
 use ed_model::doc::{Doc, Media, OBJECT};
 use ed_model::slides::Presentation;
 use ed_pdf::{PdfExport, Picture, TextSpan};
-use ed_render::{Color, DisplayList, FontId, Item, PathCmd, Rect, Scale};
+use ed_render::{DisplayList, FontId, Item, PathCmd, Rect, Scale};
 use ed_slides::Renderer;
 use ed_text::{BUNDLED, FontMatch, SYNTHETIC_SLANT, ShapedText, Shaper, StyledRun, TextShaper};
 
@@ -27,23 +27,11 @@ pub fn word(doc: Doc, title: &str) -> Result<Vec<u8>, String> {
     let media = doc.media.clone();
     let mut editor = DocEditor::new(Recorder::new(&texts)?, doc);
     editor.set_cursor_visible(false);
-    // Lays out the whole document, so that no position is an estimate.
-    editor.set_viewport(1e9);
-    editor.scroll_by(0.0);
-    let mut from = 0.0;
-    loop {
-        // The next page is less than a gap away.
-        let (list, top) = view(&mut editor, from, 400.0);
-        let Some(sheet) = sheets(&list).find(|s| top + f64::from(s.y) >= from - 0.5) else {
-            break;
-        };
-        let page_top = top + f64::from(sheet.y);
-        let (list, top) = view(&mut editor, page_top, sheet.h);
-        let page = sheets(&list)
-            .find(|s| (top + f64::from(s.y) - page_top).abs() < 1.0)
-            .ok_or("a page could not be laid out")?;
-        out.add(page, page_items(list, page), &media, &texts.borrow())?;
-        from = page_top + f64::from(sheet.h);
+    editor.lay_out_all();
+    for page in editor.page_list() {
+        let paper = Rect::new(0.0, 0.0, page.width, page.height);
+        let items = editor.print_page(&page).items;
+        out.add(paper, items, &media, &texts.borrow())?;
     }
     out.finish()
 }
@@ -67,72 +55,6 @@ pub fn slides(pres: &Presentation, title: &str) -> Result<Vec<u8>, String> {
         return Err("Every slide is hidden, so there is nothing to put in a PDF.".into());
     }
     out.finish()
-}
-
-/// What `editor` shows `height` pixels from `y` on, and where that starts.
-fn view<S: Shaper>(editor: &mut DocEditor<S>, y: f64, height: f32) -> (DisplayList, f64) {
-    editor.set_viewport(height);
-    editor.scroll_by((y - editor.scroll_offset()) as f32);
-    let list = editor.display_list();
-    (list, editor.scroll_offset())
-}
-
-/// The sheets of paper in the editor's display list: white, on a rectangle
-/// one pixel larger all round, which is their edge.
-fn sheets(list: &DisplayList) -> impl Iterator<Item = Rect> + '_ {
-    (1..list.items.len()).filter_map(|i| sheet_at(&list.items, i))
-}
-
-fn sheet_at(items: &[Item], i: usize) -> Option<Rect> {
-    let (Item::Rect { rect: edge, .. }, Item::Rect { rect, color }) =
-        (items.get(i.checked_sub(1)?)?, items.get(i)?)
-    else {
-        return None;
-    };
-    let near = |a: f32, b: f32| (a - b).abs() < 0.01;
-    let is = *color == Color(0xFFFF_FFFF)
-        && near(edge.x, rect.x - 1.0)
-        && near(edge.y, rect.y - 1.0)
-        && near(edge.w, rect.w + 2.0)
-        && near(edge.h, rect.h + 2.0);
-    is.then_some(*rect)
-}
-
-/// What lies on `page`, without the paper itself.
-fn page_items(list: DisplayList, page: Rect) -> Vec<Item> {
-    let paper: BTreeSet<usize> = (1..list.items.len())
-        .filter(|&i| sheet_at(&list.items, i).is_some())
-        .flat_map(|i| [i - 1, i])
-        .collect();
-    let on_page = |top: f32, bottom: f32| bottom >= page.y && top <= page.y + page.h;
-    list.items
-        .into_iter()
-        .enumerate()
-        .filter(|(i, item)| {
-            !paper.contains(i)
-                && match item {
-                    Item::Rect { rect: r, .. }
-                    | Item::Image { rect: r, .. }
-                    | Item::ClippedImage { clip: r, .. } => on_page(r.y, r.y + r.h),
-                    Item::Line { from, to, .. } => on_page(from.y.min(to.y), from.y.max(to.y)),
-                    Item::Glyphs { origin, .. } => on_page(origin.y, origin.y),
-                    Item::Rotated { center, .. } => on_page(center.y, center.y),
-                    Item::Path { cmds, .. } => {
-                        let ys = cmds.iter().filter_map(|c| match c {
-                            PathCmd::MoveTo(p)
-                            | PathCmd::LineTo(p)
-                            | PathCmd::QuadTo(_, p)
-                            | PathCmd::CubicTo(_, _, p) => Some(p.y),
-                            PathCmd::Close => None,
-                        });
-                        let (top, bottom) =
-                            ys.fold((f32::MAX, f32::MIN), |(a, b), y| (a.min(y), b.max(y)));
-                        on_page(top, bottom)
-                    }
-                }
-        })
-        .map(|(_, item)| item)
-        .collect()
 }
 
 /// The PDF being put together.
@@ -405,6 +327,7 @@ mod tests {
     use std::path::PathBuf;
 
     use ed_model::history::Document;
+    use ed_render::Color;
     use ed_model::slide_ops::SlideOp;
 
     use super::*;

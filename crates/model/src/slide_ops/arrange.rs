@@ -57,9 +57,9 @@ impl Presentation {
             if out.iter().any(|(x, _)| x == id) {
                 continue;
             }
-            s.shape(*id).ok_or(SlideError::NoShape(slide, *id))?;
+            s.find_shape(*id).ok_or(SlideError::NoShape(slide, *id))?;
             let t = self
-                .shape_transform(slide, *id)
+                .placed_transform(slide, *id)
                 .ok_or(SlideError::NotEditable(*id))?;
             out.push((*id, t));
         }
@@ -80,7 +80,7 @@ impl Presentation {
             ArrangeIn::Selection => around(&boxes),
             ArrangeIn::Slide => [0, 0, self.size.width, self.size.height],
         };
-        let mut ops = Vec::new();
+        let mut moves = Vec::new();
         for ((shape, place), x) in places.iter().zip(&boxes) {
             let middle = |from: Emu, to: Emu, size: Emu| {
                 ((i128::from(from) + i128::from(to) - i128::from(size)) / 2) as Emu
@@ -93,9 +93,9 @@ impl Presentation {
                 AlignShapes::Middle => (0, middle(t, b, x.height).saturating_sub(x.y)),
                 AlignShapes::Bottom => (0, b.saturating_sub(x.y.saturating_add(x.height))),
             };
-            ops.extend(moved(slide, *shape, place, dx, dy));
+            moves.extend(moved(*shape, place, dx, dy));
         }
-        Ok(ops)
+        self.place_shapes(slide, &moves)
     }
 
     /// Makes the gaps between shapes equal. Within the selection the outer
@@ -147,7 +147,7 @@ impl Presentation {
         let space = i128::from(to) - i128::from(from) - sizes;
         let gaps = places.len() as i128 - 1;
         let mut before = 0i128;
-        let mut ops = Vec::new();
+        let mut moves = Vec::new();
         for (i, (shape, place, b)) in places.iter().enumerate() {
             let (at, size) = along(b);
             let target = i128::from(from) + before + space * i as i128 / gaps;
@@ -157,9 +157,9 @@ impl Presentation {
                 Axis::Horizontal => (d, 0),
                 Axis::Vertical => (0, d),
             };
-            ops.extend(moved(slide, *shape, place, dx, dy));
+            moves.extend(moved(*shape, place, dx, dy));
         }
-        Ok(ops)
+        self.place_shapes(slide, &moves)
     }
 
     /// Puts shapes into a new group in front of where the frontmost of them
@@ -251,6 +251,98 @@ impl Presentation {
         })
     }
 
+    /// Puts shapes where `places` says, in slide coordinates. A shape in a
+    /// group moves within it, and the group's box grows or shrinks to fit.
+    pub fn place_shapes(
+        &self,
+        slide: SlideId,
+        places: &[(ShapeId, Transform)],
+    ) -> Result<Vec<SlideOp>, SlideError> {
+        let s = self.slide(slide).ok_or(SlideError::NoSlide(slide))?;
+        let mut ops = Vec::new();
+        let mut groups: Vec<Shape> = Vec::new();
+        for (id, t) in places {
+            if t.width < 0 || t.height < 0 {
+                return Err(SlideError::BadSize(t.width, t.height));
+            }
+            let top = s.outermost(*id).ok_or(SlideError::NoShape(slide, *id))?;
+            if top.id == *id {
+                ops.push(SlideOp::SetTransform {
+                    slide,
+                    shape: *id,
+                    transform: Some(*t),
+                });
+                continue;
+            }
+            let i = match groups.iter().position(|g| g.id == top.id) {
+                Some(i) => i,
+                None => {
+                    groups.push(top.clone());
+                    groups.len() - 1
+                }
+            };
+            place_inside(&mut groups[i], *id, t);
+        }
+        ops.extend(groups.into_iter().map(|g| replace_with(s, slide, vec![g])));
+        Ok(ops)
+    }
+
+    /// Removes shapes. A group left with one shape becomes that shape, and
+    /// one left with none goes too.
+    pub fn delete_shapes(
+        &self,
+        slide: SlideId,
+        shapes: &[ShapeId],
+    ) -> Result<Vec<SlideOp>, SlideError> {
+        fn prune(mut x: Shape, gone: &[ShapeId]) -> Option<Shape> {
+            if gone.contains(&x.id) {
+                return None;
+            }
+            let Some(g) = &mut x.group else {
+                return Some(x);
+            };
+            let before = g.shapes.len();
+            g.shapes = std::mem::take(&mut g.shapes)
+                .into_iter()
+                .filter_map(|s| prune(s, gone))
+                .collect();
+            if g.shapes.len() < 2 && g.shapes.len() < before {
+                return x.ungrouped()?.pop();
+            }
+            refit(&mut x);
+            Some(x)
+        }
+        let s = self.slide(slide).ok_or(SlideError::NoSlide(slide))?;
+        let mut ops = Vec::new();
+        let mut done: Vec<ShapeId> = Vec::new();
+        for id in shapes {
+            let top = s.outermost(*id).ok_or(SlideError::NoShape(slide, *id))?;
+            if done.contains(&top.id) {
+                continue;
+            }
+            done.push(top.id);
+            if shapes.contains(&top.id) {
+                ops.push(SlideOp::DeleteShape {
+                    slide,
+                    shape: top.id,
+                });
+                continue;
+            }
+            ops.push(match prune(top.clone(), shapes) {
+                Some(left) => SlideOp::ReplaceShapes {
+                    slide,
+                    remove: vec![top.id],
+                    insert: vec![(index_after(s, top.id, &done, shapes), left)],
+                },
+                None => SlideOp::DeleteShape {
+                    slide,
+                    shape: top.id,
+                },
+            });
+        }
+        Ok(ops)
+    }
+
     /// The work of [`SlideOp::ReplaceShapes`].
     pub(super) fn replace_shapes(
         &mut self,
@@ -305,14 +397,83 @@ impl Presentation {
     }
 }
 
-fn moved(slide: SlideId, shape: ShapeId, t: &Transform, dx: Emu, dy: Emu) -> Option<SlideOp> {
-    (dx != 0 || dy != 0).then(|| SlideOp::SetTransform {
-        slide,
-        shape,
-        transform: Some(Transform {
+fn moved(shape: ShapeId, t: &Transform, dx: Emu, dy: Emu) -> Option<(ShapeId, Transform)> {
+    (dx != 0 || dy != 0).then(|| {
+        let to = Transform {
             x: t.x.saturating_add(dx),
             y: t.y.saturating_add(dy),
             ..*t
-        }),
+        };
+        (shape, to)
     })
+}
+
+/// Operation that puts changed copies of top-level shapes in their place.
+fn replace_with(s: &Slide, slide: SlideId, shapes: Vec<Shape>) -> SlideOp {
+    SlideOp::ReplaceShapes {
+        slide,
+        remove: shapes.iter().map(|x| x.id).collect(),
+        insert: shapes
+            .into_iter()
+            .map(|x| (s.shape_index(x.id).unwrap_or(0), x))
+            .collect(),
+    }
+}
+
+/// Index of a shape once those of `done` that are deleted outright are gone.
+fn index_after(s: &Slide, id: ShapeId, done: &[ShapeId], gone: &[ShapeId]) -> usize {
+    s.shapes
+        .iter()
+        .take_while(|x| x.id != id)
+        .filter(|x| !(done.contains(&x.id) && gone.contains(&x.id)))
+        .count()
+}
+
+/// Gives the shape `id` inside `outer` the place `to`, in the space `outer`
+/// is in, and fits every group around it. False when it is not in there.
+fn place_inside(outer: &mut Shape, id: ShapeId, to: &Transform) -> bool {
+    if outer.id == id {
+        outer.transform = Some(*to);
+        return true;
+    }
+    let (Some(t), Some(group)) = (outer.transform, outer.group.as_deref_mut()) else {
+        return false;
+    };
+    let inner = t.unmap_child(group, to);
+    if !group.shapes.iter_mut().any(|s| place_inside(s, id, &inner)) {
+        return false;
+    }
+    refit(outer);
+    true
+}
+
+/// Fits a group's box to its shapes, which stay where they show.
+fn refit(outer: &mut Shape) {
+    let (Some(t), Some(group)) = (outer.transform, outer.group.as_deref_mut()) else {
+        return;
+    };
+    let boxes: Vec<Transform> = group
+        .shapes
+        .iter()
+        .filter_map(|s| Some(s.transform?.bounds()))
+        .collect();
+    if boxes.is_empty() {
+        return;
+    }
+    let [l, top, r, b] = around(&boxes);
+    let extent = Transform::new(l, top, r.saturating_sub(l), b.saturating_sub(top));
+    if (extent.x, extent.y, extent.width, extent.height)
+        == (group.x, group.y, group.width, group.height)
+    {
+        return;
+    }
+    let placed = t.map_child(group, &extent);
+    outer.transform = Some(Transform {
+        rotation: t.rotation,
+        flip_h: t.flip_h,
+        flip_v: t.flip_v,
+        ..placed
+    });
+    (group.x, group.y, group.width, group.height) =
+        (extent.x, extent.y, extent.width, extent.height);
 }

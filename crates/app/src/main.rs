@@ -3,6 +3,7 @@
 #![windows_subsystem = "windows"]
 
 mod ai;
+mod crash;
 mod deck;
 mod files;
 mod options;
@@ -11,6 +12,7 @@ mod pdf_export;
 mod raster;
 mod sheet;
 mod show;
+mod startup;
 mod stress;
 mod view;
 
@@ -20,7 +22,7 @@ use ed_render::{Color, DisplayList, Item, Point, Rect};
 use ed_text::{FakeShaper, Shaper, TextShaper};
 use ed_ui::{Icons, Kind, Shell};
 use gpui::{
-    App, AppContext, Bounds, Focusable, TaskExt, TitlebarOptions, WindowBounds, WindowOptions, px,
+    App, AppContext, Bounds, Focusable, TitlebarOptions, WindowBounds, WindowOptions, px,
     size,
 };
 
@@ -28,7 +30,7 @@ use ai::keys::{MemoryKeys, SystemKeys};
 use ai::panel::{Assistant, Setup};
 use deck::SlidesView;
 use files::window::Files;
-use options::{FakeAi, Options, Start};
+use options::{Crash, FakeAi, Options, Start};
 use sheet::SheetPane;
 use view::{AppShaper, Doc, DocumentView};
 
@@ -88,13 +90,25 @@ fn fixed_display_list(shaper: &dyn Shaper, font_size: f32) -> DisplayList {
 }
 
 fn main() {
-    let options = match options::parse(std::env::args().skip(1)) {
+    // `args` would panic on a file name that is not valid Unicode.
+    let args = std::env::args_os().skip(1);
+    let options = match options::parse(args.map(|a| a.to_string_lossy().into_owned())) {
         Ok(o) => o,
         Err(e) => {
-            eprintln!("{e}\n{}", options::USAGE);
-            std::process::exit(2);
+            eprintln!("{}", options::USAGE);
+            crash::bad_options(&e);
         }
     };
+    if options.startup_times {
+        startup::measure();
+    }
+    crash::install(data_dir(&options).as_deref(), options.attempt);
+    crash::wait_before(options.attempt);
+    if options.crash == Some(Crash::Start)
+        || (options.crash == Some(Crash::Once) && options.attempt == 1)
+    {
+        panic!("failed to initialize graphics: {}", "asked for by --crash");
+    }
     let bare = options.start == Start::Bare;
     let font_size = options
         .font_size
@@ -120,6 +134,7 @@ fn main() {
         };
         Doc::Editor(Box::new(Editor::new(shaper(), &text, font_size)))
     };
+    startup::step("document made");
     if bare {
         run_bare(doc, options);
     } else {
@@ -161,13 +176,25 @@ fn data_dir(options: &Options) -> Option<std::path::PathBuf> {
     }
 }
 
+/// The AI's settings and chats, and why they cannot be kept, if they cannot.
+fn ai_store(options: &Options) -> (ed_store::Store, Option<String>) {
+    match (data_dir(options), options.fake_ai) {
+        (None, Some(_)) => (
+            ed_store::Store::in_memory().expect("in-memory store"),
+            None,
+        ),
+        (dir, _) => ai::settings::open_store_at(dir.map(|d| d.join(ai::settings::STORE_FILE))),
+    }
+}
+
 /// Where the AI connects and keeps the keys and settings. With `--fake-ai`
 /// nothing real is touched: local fake servers answer, and memory or
 /// `--data-dir` holds the rest.
-fn ai_setup(options: &Options) -> Setup {
+fn ai_setup(
+    options: &Options,
+    (mut store, store_problem): (ed_store::Store, Option<String>),
+) -> Setup {
     let Some(fake) = options.fake_ai else {
-        let path = data_dir(options).map(|d| d.join(ai::settings::STORE_FILE));
-        let (store, store_problem) = ai::settings::open_store_at(path);
         return Setup {
             keys: Box::new(SystemKeys),
             store,
@@ -176,24 +203,14 @@ fn ai_setup(options: &Options) -> Setup {
         };
     };
     let server = ai::fake::start(std::time::Duration::from_millis(150));
-    let (base, store_problem) = match server {
+    let (base, server_problem) = match server {
         Ok(server) => (server.base, None),
         Err(e) => (
             "http://127.0.0.1:9/api/v1".to_owned(),
             Some(format!("The fake server did not start: {e}")),
         ),
     };
-    let (mut store, store_problem) = match data_dir(options) {
-        Some(dir) => {
-            let (store, problem) =
-                ai::settings::open_store_at(Some(dir.join(ai::settings::STORE_FILE)));
-            (store, problem.or(store_problem))
-        }
-        None => (
-            ed_store::Store::in_memory().expect("in-memory store"),
-            store_problem,
-        ),
-    };
+    let store_problem = store_problem.or(server_problem);
     let keys = match fake {
         FakeAi::Ready => {
             let _ = ai::settings::set_model_for(&mut store, "openrouter", "fake/careful", None);
@@ -241,11 +258,21 @@ fn ai_setup(options: &Options) -> Setup {
 
 /// The start page, ribbon and chat, with the document on the Word page.
 fn run_shell(doc: Doc, options: Options) {
-    let setup = ai_setup(&options);
-    let file_setup = files::Setup::open(data_dir(&options).as_deref());
+    // The stores open while the graphics card gets ready. The first one
+    // reads the whole file to look for damage, which takes time once it
+    // holds big recovery copies.
+    let stores = {
+        let options = options.clone();
+        std::thread::spawn(move || {
+            let first = ai_store(&options);
+            let files = files::Setup::open(data_dir(&options).as_deref(), first.1.is_none());
+            (first, files)
+        })
+    };
     let open = options.open.clone();
     let ask = options.ask.clone();
     let ai_settings = options.ai_settings;
+    let crash = options.crash;
     let kind = match options.start {
         Start::Word => Some(Kind::Word),
         Start::Excel => Some(Kind::Excel),
@@ -254,6 +281,7 @@ fn run_shell(doc: Doc, options: Options) {
     gpui_platform::application()
         .with_assets(Icons)
         .run(move |cx: &mut App| {
+            startup::step("graphics ready");
             ed_ui::init(cx);
             ed_grid::bind_keys(cx);
             cx.bind_keys(view::key_bindings());
@@ -275,7 +303,18 @@ fn run_shell(doc: Doc, options: Options) {
                 }),
                 ..Default::default()
             };
-            cx.open_window(window_options, move |window, cx| {
+            let opened = cx.open_window(window_options, move |window, cx| {
+                startup::step("window made");
+                let (ai_store, file_setup) = match stores.join() {
+                    Ok(stores) => stores,
+                    Err(panic) => std::panic::resume_unwind(panic),
+                };
+                let setup = ai_setup(&options, ai_store);
+                startup::step("stores opened");
+                window.on_next_frame(|_, _| {
+                    crash::started();
+                    startup::step("first frame shown");
+                });
                 let document = cx.new(|cx| DocumentView::new(doc, options, true, cx));
                 let sheet = cx.new(SheetPane::new);
                 let sheet_view = sheet.read(cx).view();
@@ -365,6 +404,7 @@ fn run_shell(doc: Doc, options: Options) {
                 })
                 .detach();
                 let target = document.clone();
+                let document_to_crash = document.clone();
                 let deck = slides.clone();
                 let cells = sheet.clone();
                 cx.subscribe(&shell, move |_, command: &ed_ui::SheetCommand, cx| {
@@ -376,6 +416,10 @@ fn run_shell(doc: Doc, options: Options) {
                         &shell,
                         cx,
                         move |shell, event: &ed_ui::ShellEvent, window, cx| {
+                            if let ed_ui::ShellEvent::Word(command) = event {
+                                target.update(cx, |d, cx| d.word_command(*command, window, cx));
+                                window.focus(&target.read(cx).focus_handle(cx), cx);
+                            }
                             if let ed_ui::ShellEvent::Slides(command) = event {
                                 deck.update(cx, |d, cx| d.command(command.clone(), window, cx));
                             }
@@ -441,11 +485,51 @@ fn run_shell(doc: Doc, options: Options) {
                     let chat = shell.read(cx).chat();
                     chat.update(cx, |chat, cx| chat.open_settings(window, cx));
                 }
+                if let Some(crash @ (Crash::Open | Crash::Edited)) = crash {
+                    crash_on_purpose(crash, document_to_crash, cx);
+                }
+                startup::step("views made");
                 shell
-            })
-            .detach_and_log_err(cx);
+            });
+            end_without_a_window(opened, cx);
             cx.activate(true);
         });
+}
+
+/// Without its window the app would go on running where nobody sees it.
+fn end_without_a_window<V: 'static>(
+    opened: gpui::Task<gpui::Result<gpui::WindowHandle<V>>>,
+    cx: &mut App,
+) {
+    cx.spawn(async move |_| {
+        if let Err(e) = opened.await {
+            crash::window_failed(&format!("{e:#}"));
+        }
+    })
+    .detach();
+}
+
+/// For `--crash` and `--crash=edited`: panics where a real bug would, in the
+/// running app.
+fn crash_on_purpose(crash: Crash, document: gpui::Entity<DocumentView>, cx: &mut App) {
+    let wait = if crash == Crash::Edited {
+        document.update(cx, |d, cx| {
+            if let Some(word) = d.word_mut() {
+                word.type_text("Recovered नमस्ते");
+            }
+            cx.notify();
+        });
+        6
+    } else {
+        1
+    };
+    cx.spawn(async move |cx| {
+        cx.background_executor()
+            .timer(std::time::Duration::from_secs(wait))
+            .await;
+        panic!("asked for by --crash");
+    })
+    .detach();
 }
 
 /// The document alone, filling the window: for measuring.
@@ -462,12 +546,13 @@ fn run_bare(doc: Doc, options: Options) {
             }),
             ..Default::default()
         };
-        cx.open_window(window_options, move |window, cx| {
+        let opened = cx.open_window(window_options, move |window, cx| {
+            window.on_next_frame(|_, _| crash::started());
             let view = cx.new(|cx| DocumentView::new(doc, options, false, cx));
             window.focus(&view.focus_handle(cx), cx);
             view
-        })
-        .detach_and_log_err(cx);
+        });
+        end_without_a_window(opened, cx);
         cx.activate(true);
     });
 }

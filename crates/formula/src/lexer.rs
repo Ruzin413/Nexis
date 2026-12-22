@@ -16,7 +16,14 @@ pub(crate) enum Tok {
     Sheet(String),
     LParen,
     RParen,
+    LBrace,
+    RBrace,
     Comma,
+    Semicolon,
+    /// `#` right after a reference: the cells it spilled into.
+    Hash,
+    /// `@`, implicit intersection.
+    At,
     Colon,
     Percent,
     Op(BinaryOp),
@@ -98,6 +105,11 @@ pub(crate) fn tokenize(src: &str) -> Result<Vec<(Tok, usize)>, ParseError> {
                     rest.get(..e.as_str().len())
                         .is_some_and(|p| p.eq_ignore_ascii_case(e.as_str()))
                 }) else {
+                    if matches!(out.last(), Some((Tok::Word(_), _))) {
+                        chars.next();
+                        out.push((Tok::Hash, pos));
+                        continue;
+                    }
                     return err("unknown error value", pos);
                 };
                 for _ in 0..kind.as_str().len() {
@@ -158,7 +170,11 @@ pub(crate) fn tokenize(src: &str) -> Result<Vec<(Tok, usize)>, ParseError> {
                 let tok = match c {
                     '(' => Tok::LParen,
                     ')' => Tok::RParen,
+                    '{' => Tok::LBrace,
+                    '}' => Tok::RBrace,
                     ',' => Tok::Comma,
+                    ';' => Tok::Semicolon,
+                    '@' => Tok::At,
                     ':' => Tok::Colon,
                     '%' => Tok::Percent,
                     '+' => Tok::Op(BinaryOp::Add),

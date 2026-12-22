@@ -362,7 +362,7 @@ impl<S: Shaper> SlideEditor<S> {
 
     /// Where a shape of the current slide is, inherited or its own.
     pub fn transform_of(&self, id: ShapeId) -> Option<Transform> {
-        self.deck.pres.shape_transform(self.deck.view.slide?, id)
+        self.deck.pres.placed_transform(self.deck.view.slide?, id)
     }
 
     fn keep_selection(
@@ -383,20 +383,22 @@ impl<S: Shaper> SlideEditor<S> {
             }
             return Ok(());
         }
-        let mut ops = Vec::new();
-        for id in self.deck.view.shapes.clone() {
-            if let Some(t) = self.transform_of(id) {
-                ops.push(SlideOp::SetTransform {
-                    slide,
-                    shape: id,
-                    transform: Some(Transform {
-                        x: t.x + dx,
-                        y: t.y + dy,
-                        ..t
-                    }),
-                });
-            }
-        }
+        let places: Vec<(ShapeId, Transform)> = self
+            .deck
+            .view
+            .shapes
+            .iter()
+            .filter_map(|id| {
+                let t = self.transform_of(*id)?;
+                let to = Transform {
+                    x: t.x + dx,
+                    y: t.y + dy,
+                    ..t
+                };
+                Some((*id, to))
+            })
+            .collect();
+        let ops = self.deck.pres.place_shapes(slide, &places)?;
         if !nudge {
             self.history.end_merge();
         }
@@ -417,30 +419,19 @@ impl<S: Shaper> SlideEditor<S> {
         let Some(slide) = self.deck.view.slide else {
             return Ok(());
         };
+        let ops = self.deck.pres.place_shapes(slide, &[(id, t)])?;
         self.history.end_merge();
-        self.edit(
-            label,
-            None,
-            vec![SlideOp::SetTransform {
-                slide,
-                shape: id,
-                transform: Some(t),
-            }],
-            self.keep_selection(),
-        )
+        self.edit(label, None, ops, self.keep_selection())
     }
 
     pub fn delete_shapes(&mut self) -> Result<(), SlideError> {
         let Some(slide) = self.deck.view.slide else {
             return Ok(());
         };
-        let ops: Vec<SlideOp> = self
+        let ops = self
             .deck
-            .view
-            .shapes
-            .iter()
-            .map(|id| SlideOp::DeleteShape { slide, shape: *id })
-            .collect();
+            .pres
+            .delete_shapes(slide, &self.deck.view.shapes)?;
         self.history.end_merge();
         self.edit("Delete", None, ops, |_, v| View {
             shapes: Vec::new(),
@@ -540,22 +531,23 @@ impl<S: Shaper> SlideEditor<S> {
         self.edit("Outline", None, ops, self.keep_selection())
     }
 
-    /// Selected shapes whose fill and outline can change.
-    fn drawable_selected(&self) -> Vec<ShapeId> {
+    /// Selected shapes whose fill and outline can change; for a group, those
+    /// in it.
+    pub(crate) fn drawable_selected(&self) -> Vec<ShapeId> {
         let Some(slide) = self.deck.view.slide.and_then(|s| self.deck.pres.slide(s)) else {
             return Vec::new();
         };
-        self.deck
-            .view
-            .shapes
-            .iter()
-            .filter(|id| {
-                slide
-                    .shape(**id)
-                    .is_some_and(|s| matches!(s.kind, ShapeKind::Auto(_) | ShapeKind::Picture(_)))
-            })
-            .copied()
-            .collect()
+        let mut out = Vec::new();
+        for id in &self.deck.view.shapes {
+            if let Some(s) = slide.find_shape(*id) {
+                s.visit(&mut |x| {
+                    if matches!(x.kind, ShapeKind::Auto(_) | ShapeKind::Picture(_)) {
+                        out.push(x.id);
+                    }
+                });
+            }
+        }
+        out
     }
 
     /// A new shape in `rect` (slide pixels), selected; a text box starts
@@ -711,19 +703,19 @@ impl<S: Shaper> SlideEditor<S> {
             return Vec::new();
         };
         let slide_id = self.deck.view.slide.unwrap_or(ed_model::slides::SlideId(0));
-        slide
-            .shapes
-            .iter()
-            .filter(|s| self.deck.view.shapes.contains(&s.id))
-            .map(|s| {
-                let mut s = s.clone();
-                // A placeholder copied keeps the place it inherited.
-                if s.transform.is_none() {
-                    s.transform = self.deck.pres.shape_transform(slide_id, s.id);
+        let mut out = Vec::new();
+        for top in &slide.shapes {
+            top.visit(&mut |s| {
+                if self.deck.view.shapes.contains(&s.id) {
+                    let mut s = s.clone();
+                    // Its place on the slide: a placeholder may inherit it, a
+                    // shape in a group has it in the group's space.
+                    s.transform = self.deck.pres.placed_transform(slide_id, s.id);
+                    out.push(s);
                 }
-                s
-            })
-            .collect()
+            });
+        }
+        out
     }
 
     /// Pastes shapes on the current slide with new ids, moved a little when
@@ -745,13 +737,12 @@ impl<S: Shaper> SlideEditor<S> {
         let mut ops = Vec::new();
         let mut ids = Vec::new();
         for shape in shapes {
-            if let ShapeKind::Picture(p) = &shape.kind
-                && !self.deck.pres.media.contains_key(&p.media)
-            {
+            let known = |m: &&str| self.deck.pres.media.contains_key(*m);
+            if !shape.media().iter().all(known) {
                 continue;
             }
             let mut x = shape.clone();
-            x.id = self.deck.pres.new_shape_id();
+            self.deck.pres.renew_shape_ids(&mut x);
             x.placeholder = None;
             if let Some(t) = &mut x.transform {
                 t.x += offset;
@@ -780,9 +771,18 @@ impl<S: Shaper> SlideEditor<S> {
         let Some(scene) = self.scene(self.current()) else {
             return Vec::new();
         };
-        scene
-            .shapes
+        // For a shape in a group: the others in it, not the group's own box.
+        let groups: Vec<ShapeId> = selected
             .iter()
+            .filter_map(|id| scene.shape(*id)?.group)
+            .collect();
+        let others = scene.shapes.iter().filter(|s| !groups.contains(&s.id));
+        let inside = scene
+            .inner
+            .iter()
+            .filter(|s| s.group.is_some_and(|g| groups.contains(&g)));
+        others
+            .chain(inside)
             .filter(|s| !selected.contains(&s.id))
             .map(|s| s.frame)
             .collect()

@@ -4,7 +4,9 @@
 use super::number_format::format_value;
 use super::{FnResult, num, val};
 use crate::ast::Expr;
-use crate::coerce::{MAX_TEXT_UNITS, check_text, fold_char, parse_number, to_text, utf16_len};
+use crate::coerce::{
+    MAX_TEXT_UNITS, check_text, fold_char, join_text, parse_number, to_text, utf16_len,
+};
 use crate::eval::Eval;
 use crate::value::{ErrorKind, Value};
 
@@ -140,25 +142,29 @@ pub fn concat(ev: &Eval, args: &[Expr]) -> FnResult {
 pub fn concatenate(ev: &Eval, args: &[Expr]) -> FnResult {
     let mut out = String::new();
     for a in args {
-        push_checked(&mut out, &ev.text(a)?).map_err(|_| ErrorKind::Value)?;
+        out = join_text(out, &ev.text(a)?);
     }
     val(out)
 }
 
 pub fn textjoin(ev: &Eval, args: &[Expr]) -> FnResult {
-    let delimiter = ev.text(&args[0])?;
+    let mut delimiters = Vec::new();
+    ev.for_each(&args[..1], &mut |v, _| {
+        delimiters.push(to_text(&v)?);
+        Ok(())
+    })?;
     let ignore_empty = ev.boolean(&args[1])?;
     let mut out = String::new();
-    let mut first = true;
+    let mut joined = 0;
     ev.for_each(&args[2..], &mut |v, _| {
         let s = to_text(&v)?;
         if ignore_empty && s.is_empty() {
             return Ok(());
         }
-        if !first {
-            push_checked(&mut out, &delimiter)?;
+        if joined > 0 && !delimiters.is_empty() {
+            push_checked(&mut out, &delimiters[(joined - 1) % delimiters.len()])?;
         }
-        first = false;
+        joined += 1;
         push_checked(&mut out, &s)
     })?;
     val(out)

@@ -172,8 +172,8 @@ fn rejects_bad_input() {
         "A1:",
         "1:A",
         "Sheet1!",
-        "{1,2}",
-        "@A1",
+        "{1,2",
+        "@",
         "$A$1(2)",
     ] {
         assert!(parse(bad).is_err(), "{bad} should not parse");

@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use ed_model::sheet::{Cell, CellRef, CellValue};
+use ed_model::sheet::{Cell, CellRange, CellRef, CellValue};
 use ed_model::sheet_ops::{MAX_COLS, MAX_ROWS};
 
 /// A rectangle of cells, bounds inclusive.
@@ -14,7 +14,43 @@ pub struct Rect {
     pub right: u32,
 }
 
+impl From<CellRange> for Rect {
+    fn from(r: CellRange) -> Self {
+        Rect {
+            top: r.top,
+            left: r.left,
+            bottom: r.bottom,
+            right: r.right,
+        }
+    }
+}
+
+impl From<Rect> for CellRange {
+    fn from(r: Rect) -> Self {
+        CellRange {
+            top: r.top,
+            left: r.left,
+            bottom: r.bottom,
+            right: r.right,
+        }
+    }
+}
+
 impl Rect {
+    pub fn intersects(&self, o: &Rect) -> bool {
+        self.top <= o.bottom && o.top <= self.bottom && self.left <= o.right && o.left <= self.right
+    }
+
+    /// The smallest rectangle around both.
+    pub fn union(&self, o: &Rect) -> Rect {
+        Rect {
+            top: self.top.min(o.top),
+            left: self.left.min(o.left),
+            bottom: self.bottom.max(o.bottom),
+            right: self.right.max(o.right),
+        }
+    }
+
     pub fn cell(at: CellRef) -> Self {
         Rect {
             top: at.row,
@@ -336,32 +372,33 @@ pub fn jump(cells: &BTreeMap<CellRef, Cell>, at: CellRef, dir: Dir) -> CellRef {
 
 /// The rectangle of data around `at` bounded by empty rows and columns.
 pub fn current_region(cells: &BTreeMap<CellRef, Cell>, at: CellRef) -> Rect {
+    let row_has = |row: u32, left: u32, right: u32| {
+        let line = CellRef { row, col: left }..=CellRef { row, col: right };
+        cells.range(line).any(|(_, c)| has_content(c))
+    };
     let mut r = Rect::cell(at);
-    // Bounded: each pass grows the rectangle or stops.
+    // Each edge moves out while the line past it has data, corners
+    // included. A wider rectangle may let the other edges move again.
     loop {
-        let top = r.top.saturating_sub(1);
-        let left = r.left.saturating_sub(1);
-        let bottom = (r.bottom + 1).min(MAX_ROWS - 1);
-        let right = (r.right + 1).min(MAX_COLS - 1);
-        let mut grown = r;
-        for (p, c) in cells.range(
-            CellRef { row: top, col: 0 }..=CellRef {
-                row: bottom,
-                col: MAX_COLS,
-            },
-        ) {
-            if p.col < left || p.col > right || !has_content(c) {
-                continue;
-            }
-            grown.top = grown.top.min(p.row);
-            grown.bottom = grown.bottom.max(p.row);
-            grown.left = grown.left.min(p.col);
-            grown.right = grown.right.max(p.col);
+        let before = r;
+        let wide = |r: &Rect| (r.left.saturating_sub(1), (r.right + 1).min(MAX_COLS - 1));
+        let (left, right) = wide(&r);
+        while r.bottom + 1 < MAX_ROWS && row_has(r.bottom + 1, left, right) {
+            r.bottom += 1;
         }
-        if grown == r {
+        while r.top > 0 && row_has(r.top - 1, left, right) {
+            r.top -= 1;
+        }
+        let rows = r.top.saturating_sub(1)..=(r.bottom + 1).min(MAX_ROWS - 1);
+        while r.right + 1 < MAX_COLS && rows.clone().any(|w| row_has(w, r.right + 1, r.right + 1)) {
+            r.right += 1;
+        }
+        while r.left > 0 && rows.clone().any(|w| row_has(w, r.left - 1, r.left - 1)) {
+            r.left -= 1;
+        }
+        if r == before {
             return r;
         }
-        r = grown;
     }
 }
 

@@ -2,7 +2,10 @@
 //! the document as it is, ordered so that each operation's positions are
 //! still right after the ones before it.
 
-use ed_model::doc::{Block, BlockId, CharFormat, Container, LINE_BREAK, Pos, RichText, clean_text};
+use ed_model::doc::{
+    Block, BlockId, CharFormat, Container, Fragment, LINE_BREAK, Paragraph, Pos, RichText,
+    clean_text,
+};
 use ed_model::doc_ops::DocOp;
 use ed_text::Shaper;
 
@@ -137,7 +140,46 @@ impl<S: Shaper> Core<S> {
         let text = clean_text(text);
         let mut ops = Vec::new();
         let mut cur = p;
-        for (k, piece) in text.split(LINE_BREAK).enumerate() {
+        let pieces: Vec<&str> = text.split(LINE_BREAK).collect();
+        if let [first, middle @ .., last] = &pieces[..]
+            && !middle.is_empty()
+            && let Some(parent) = self.doc.parent(p.block)
+        {
+            // Whole paragraphs go in at once: one operation, however many.
+            let para = self.doc.paragraph(p.block);
+            let para_format = para.map(|x| x.format.clone()).unwrap_or_default();
+            let last_id = self.doc.new_block_id();
+            ops.push(DocOp::Split {
+                at: p,
+                new_id: last_id,
+                format: None,
+            });
+            let blocks: Vec<(BlockId, Block)> = middle
+                .iter()
+                .map(|piece| {
+                    let text = RichText::plain(piece, format.clone());
+                    let format = para_format.clone();
+                    let paragraph = Paragraph { text, format };
+                    (self.doc.new_block_id(), Block::Paragraph(paragraph))
+                })
+                .collect();
+            ops.push(DocOp::InsertBlocks {
+                parent,
+                after: Some(p.block),
+                blocks: Fragment {
+                    top: blocks.iter().map(|b| b.0).collect(),
+                    blocks,
+                },
+            });
+            for (at, piece) in [(p, first), (Pos::new(last_id, 0), last)] {
+                if !piece.is_empty() {
+                    let text = RichText::plain(piece, format.clone());
+                    ops.push(DocOp::InsertText { at, text });
+                }
+            }
+            return (ops, Pos::new(last_id, last.len()));
+        }
+        for (k, piece) in pieces.into_iter().enumerate() {
             if k > 0 {
                 let new_id = self.doc.new_block_id();
                 ops.push(DocOp::Split {

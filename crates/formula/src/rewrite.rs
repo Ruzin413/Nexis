@@ -1,8 +1,12 @@
 //! Reference rewriting for row and column inserts and deletes, sheet renames
 //! and deletes, and copying a formula to another cell.
 
-use crate::ast::{CellRef, Expr, LineRef, RefTarget, Reference, normalize_area, normalize_lines};
+use crate::ast::{
+    CellRef, Expr, LineRef, RefTarget, Reference, normalize_area, normalize_lines,
+    write_sheet_prefix,
+};
 use crate::coerce::text_eq;
+use crate::eval::unquoted;
 use crate::value::{ErrorKind, MAX_COLS, MAX_ROWS};
 
 /// Rows or columns inserted or deleted on one sheet. `at` is zero-based.
@@ -12,6 +16,36 @@ pub enum StructuralChange {
     DeleteRows { at: u32, count: u32 },
     InsertColumns { at: u32, count: u32 },
     DeleteColumns { at: u32, count: u32 },
+}
+
+/// Calls `f` on the sheet part of every name written as `Sheet1!Rate`.
+fn visit_names(expr: &mut Expr, f: &dyn Fn(&str, &str) -> Option<Expr>) {
+    match expr {
+        Expr::Name(n) => {
+            if let Some((sheet, name)) = n.rsplit_once('!')
+                && let Some(new) = f(&unquoted(sheet), name)
+            {
+                *expr = new;
+            }
+        }
+        Expr::Paren(x) | Expr::Unary(_, x) | Expr::Percent(x) => visit_names(x, f),
+        Expr::Binary { first, rest } => {
+            visit_names(first, f);
+            for (_, x) in rest {
+                visit_names(x, f);
+            }
+        }
+        Expr::Range(a, b) => {
+            visit_names(a, f);
+            visit_names(b, f);
+        }
+        Expr::Call { args, .. } => {
+            for a in args {
+                visit_names(a, f);
+            }
+        }
+        _ => {}
+    }
 }
 
 /// Calls `f` on every reference. A reference without a sheet that becomes
@@ -168,6 +202,13 @@ pub fn rename_sheet(expr: &mut Expr, old_name: &str, new_name: &str) {
             r.sheet = Some(new_name.to_string());
         }
     });
+    visit_names(expr, &|sheet, name| {
+        text_eq(sheet, old_name).then(|| {
+            let mut text = String::new();
+            let _ = write_sheet_prefix(&mut text, new_name);
+            Expr::Name(text + name)
+        })
+    });
 }
 
 /// Turns references to a deleted sheet into `#REF!`.
@@ -177,6 +218,9 @@ pub fn delete_sheet(expr: &mut Expr, name: &str) {
             r.sheet = None;
             r.target = RefTarget::Invalid;
         }
+    });
+    visit_names(expr, &|sheet, _| {
+        text_eq(sheet, name).then_some(Expr::Error(ErrorKind::Ref))
     });
 }
 

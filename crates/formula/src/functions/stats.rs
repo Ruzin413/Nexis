@@ -3,7 +3,7 @@ use std::collections::HashMap;
 use super::{FnResult, num};
 use crate::ast::Expr;
 use crate::coerce::parse_number;
-use crate::eval::{Eval, Operand};
+use crate::eval::{Eval, From, Operand};
 use crate::value::{ErrorKind, Value};
 
 pub fn average(ev: &Eval, args: &[Expr]) -> FnResult {
@@ -17,11 +17,12 @@ pub fn average(ev: &Eval, args: &[Expr]) -> FnResult {
 pub fn count(ev: &Eval, args: &[Expr]) -> FnResult {
     let mut n = 0u32;
     let date1904 = ev.date1904();
-    ev.for_each(args, &mut |v, in_ref| {
+    ev.for_each(args, &mut |v, from| {
+        let typed = from == From::Typed;
         let counts = match v {
             Value::Number(_) => true,
-            Value::Bool(_) | Value::Blank => !in_ref,
-            Value::Text(t) => !in_ref && parse_number(&t, date1904).is_some(),
+            Value::Bool(_) | Value::Blank => typed,
+            Value::Text(t) => typed && parse_number(&t, date1904).is_some(),
             Value::Error(_) => false,
         };
         n += u32::from(counts);
@@ -32,15 +33,15 @@ pub fn count(ev: &Eval, args: &[Expr]) -> FnResult {
 
 pub fn counta(ev: &Eval, args: &[Expr]) -> FnResult {
     let mut n = 0u32;
-    ev.for_each(args, &mut |v, in_ref| {
-        n += u32::from(!(in_ref && v == Value::Blank));
+    ev.for_each(args, &mut |v, from| {
+        n += u32::from(from != From::Cell || v != Value::Blank);
         Ok(())
     })?;
     num(f64::from(n))
 }
 
 pub fn countblank(ev: &Eval, args: &[Expr]) -> FnResult {
-    let Operand::Ref(area) = ev.eval(&args[0]) else {
+    let Operand::Ref(area) = ev.operand(&args[0]) else {
         return Err(ErrorKind::Value);
     };
     let mut filled = 0u64;
@@ -119,12 +120,13 @@ pub fn subtotal(ev: &Eval, args: &[Expr]) -> FnResult {
     let mut filled = 0u32;
     let mut error = None;
     for a in &args[1..] {
-        let area = match ev.eval(a) {
+        let area = match ev.operand(a) {
             Operand::Ref(area) => area,
             Operand::Value(Value::Error(k)) => return Err(k),
-            Operand::Value(_) => return Err(ErrorKind::Value),
+            _ => return Err(ErrorKind::Value),
         };
         let (rows, cols) = ev.extent(&area);
+        ev.charge(u64::from(rows) * u64::from(cols))?;
         for r in 0..rows {
             if visible_only && ev.src.row_hidden(area.sheet, area.first_row + r) {
                 continue;
@@ -132,7 +134,7 @@ pub fn subtotal(ev: &Eval, args: &[Expr]) -> FnResult {
             for c in 0..cols {
                 let at = area.at(r, c);
                 let v = ev.cell(at);
-                if v == Value::Blank || (ev.is_subtotal)(at) {
+                if v == Value::Blank || (ev.state.is_subtotal)(at) {
                     continue;
                 }
                 filled += 1;
@@ -190,7 +192,7 @@ pub fn small(ev: &Eval, args: &[Expr]) -> FnResult {
 /// How many values rank before the number and how many equal it.
 fn rank(ev: &Eval, args: &[Expr]) -> Result<(usize, usize), ErrorKind> {
     let x = ev.number(&args[0])?;
-    let Operand::Ref(area) = ev.eval(&args[1]) else {
+    let Operand::Ref(area) = ev.operand(&args[1]) else {
         return Err(ErrorKind::NA);
     };
     let ascending = ev.opt_number(args.get(2), 0.0)? != 0.0;

@@ -180,7 +180,16 @@ impl Files {
                 }
             }
         });
-        if let Some(problem) = setup.problem {
+        // Asked either way, so that the news is told once.
+        let crashed = crate::crash::take_mark();
+        let news = setup.problem.or_else(|| {
+            (crashed && !left.is_empty()).then(|| {
+                "Nexis closed unexpectedly last time. The work it kept is on the start page, \
+                 under \u{201c}Recover unsaved work\u{201d}."
+                    .to_owned()
+            })
+        });
+        if let Some(problem) = news {
             shell.update(cx, |s, cx| s.set_notice(Some(problem.into()), cx));
         }
         let link = SheetFile::new(sheet.read(cx).book());

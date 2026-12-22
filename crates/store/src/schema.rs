@@ -9,7 +9,9 @@ use std::collections::HashSet;
 use rusqlite::{Connection, TransactionBehavior, params};
 
 use crate::paths::path_key;
-use crate::{Result, SCHEMA_VERSION, StoreError, check_schema_version, map_sqlite};
+use crate::{
+    Result, SCHEMA_VERSION, StoreError, check_schema_version, map_sqlite, read_schema_version,
+};
 
 /// Version 1: chats, messages, settings, recent files and recovery copies.
 const V1: &str = "
@@ -160,7 +162,13 @@ const MIGRATIONS: [Step; SCHEMA_VERSION as usize] = [Step::Sql(V1), Step::Sql(V2
 ///
 /// Each transaction takes the write lock before it reads the version, so two
 /// processes opening the same new file cannot both run a migration.
+///
+/// A file already at that version is only read: waiting for the write lock
+/// here would hold up the app's start while another Nexis writes a big copy.
 pub(crate) fn migrate(conn: &mut Connection) -> Result<()> {
+    if read_schema_version(conn)? == SCHEMA_VERSION {
+        return Ok(());
+    }
     loop {
         let tx = conn
             .transaction_with_behavior(TransactionBehavior::Immediate)

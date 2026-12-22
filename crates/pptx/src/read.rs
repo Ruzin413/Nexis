@@ -47,6 +47,61 @@ const THEME_SLOTS: [&str; 12] = [
     "hlink", "folHlink",
 ];
 
+/// Theme markup with the colours and fonts that differ between `old` and
+/// `new` changed.
+pub(crate) fn patch_theme(
+    text: &str,
+    part: &str,
+    old: &Theme,
+    new: &Theme,
+) -> Result<String, Error> {
+    let tree = xml::Tree::parse(text, 0..text.len(), part)?;
+    let mut edits = Vec::new();
+    let find = |name: &str| tree.nodes.iter().position(|n| n.local == name);
+    if let Some(scheme) = find("clrScheme") {
+        for c in tree.children(scheme) {
+            let Some(slot) = THEME_SLOTS.iter().position(|s| *s == c.local) else {
+                continue;
+            };
+            if old.colors[slot] != new.colors[slot]
+                && let Some(&inner) = c.children.first()
+            {
+                let color = format!(r#"<a:srgbClr val="{:06X}"/>"#, new.colors[slot]);
+                edits.push((tree.nodes[inner].range(), color));
+            }
+        }
+    }
+    if let Some(fonts) = find("fontScheme") {
+        for (name, a, b) in [
+            ("majorFont", &old.major, &new.major),
+            ("minorFont", &old.minor, &new.minor),
+        ] {
+            let Some(group) = tree.nodes[fonts]
+                .children
+                .iter()
+                .copied()
+                .find(|c| tree.nodes[*c].local == name)
+            else {
+                continue;
+            };
+            let faces = [
+                ("latin", &a.latin, &b.latin),
+                ("ea", &a.east_asia, &b.east_asia),
+                ("cs", &a.cs, &b.cs),
+            ];
+            for (local, a, b) in faces {
+                if a != b
+                    && let Some(n) = tree.children(group).find(|n| n.local == local)
+                {
+                    let face = xml::escape_attr(b);
+                    edits.push((n.range(), format!(r#"<a:{local} typeface="{face}"/>"#)));
+                }
+            }
+        }
+    }
+    Ok(xml::splice(text, edits))
+}
+
 pub(crate) fn read_theme(text: &str) -> Theme {
     let mut theme = Theme::default();
     let Ok(tree) = xml::Tree::parse(text, 0..text.len(), "") else {

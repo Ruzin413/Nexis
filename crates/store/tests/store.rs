@@ -1053,3 +1053,29 @@ fn messages_with_the_same_time_keep_their_order() {
         .collect();
     assert_eq!(texts, ["first", "second", "third"]);
 }
+
+#[test]
+fn a_busy_file_opens_at_once() {
+    let dir = TempDir::new("busy");
+    let file = dir.db();
+    Store::open(&file)
+        .unwrap()
+        .set_setting("k", &json!(1))
+        .unwrap();
+    // Another program in the middle of a long write.
+    let other = Connection::open(&file).unwrap();
+    other
+        .execute_batch("BEGIN IMMEDIATE; UPDATE settings SET value = '2';")
+        .unwrap();
+    let start = std::time::Instant::now();
+    let first = Store::open(&file).unwrap();
+    let second = Store::open_again(&file).unwrap();
+    assert!(
+        start.elapsed().as_secs() < 2,
+        "waited {:?}",
+        start.elapsed()
+    );
+    // Both read what was last committed.
+    assert_eq!(first.get_setting("k").unwrap(), Some(json!(1)));
+    assert_eq!(second.get_setting("k").unwrap(), Some(json!(1)));
+}

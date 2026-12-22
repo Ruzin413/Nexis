@@ -7,6 +7,7 @@
 //!   that changed; each changed shape keeps its markup except the position,
 //!   fill, outline, shadow, link or text that changed. Animations, comments,
 //!   charts and video stay as they are.
+//! - Other theme colours and fonts change only the theme part.
 //! - Edited notes change the notes page's text; the first notes of a file
 //!   bring a notes master.
 //! - Links to a deleted slide are left out.

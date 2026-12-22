@@ -5,10 +5,10 @@
 use std::collections::{BTreeMap, HashMap};
 
 use ed_model::sheet::{
-    Border, BorderLine, Borders, Cell, CellRef, CellValue, HAlign, Sheet, Style, StyleId, VAlign,
-    Workbook,
+    Border, BorderLine, Borders, Cell, CellRange, CellRef, CellValue, Compare, Condition, Criteria,
+    Filter, Frozen, HAlign, PartKind, Sheet, Style, StyleId, VAlign, Workbook,
 };
-use ed_model::sheet_ops::SheetOp;
+use ed_model::sheet_ops::{MAX_ROWS, SheetOp};
 use ed_opc::{Package, Relationship, resolve_target};
 use proptest::prelude::*;
 
@@ -1147,6 +1147,7 @@ fn write_samples_for_external_check() {
     };
     let dir = std::path::Path::new(&dir);
     std::fs::write(dir.join("styled.xlsx"), save_new(&styled()).unwrap()).unwrap();
+    std::fs::write(dir.join("shaped.xlsx"), save_new(&shaped()).unwrap()).unwrap();
     let (mut wb, file) = open(&fixture()).unwrap();
     std::fs::write(dir.join("fixture.xlsx"), fixture()).unwrap();
     wb.sheets[0].cells.get_mut(&at("A1")).unwrap().value = CellValue::Number(99.0);
@@ -1279,6 +1280,160 @@ fn write_samples_for_external_check() {
     std::fs::write(dir.join("new.xlsx"), save_new(&new).unwrap()).unwrap();
 }
 
+fn area(name: &str) -> CellRange {
+    let (a, b) = name.split_once(':').unwrap();
+    let (a, b) = (at(a), at(b));
+    CellRange {
+        top: a.row,
+        left: a.col,
+        bottom: b.row,
+        right: b.col,
+    }
+}
+
+/// A sheet with everything that stands around its cells.
+fn shaped() -> Workbook {
+    let mut wb = styled();
+    let s = &mut wb.sheets[0];
+    s.merges = vec![area("A1:C1"), area("E3:E6")];
+    s.row_heights.set(1, 2, Some(30.0));
+    s.row_heights.set(40, 40, Some(12.75));
+    s.hidden_rows.set(4, 6, Some(()));
+    s.hidden_cols.set(3, 3, Some(()));
+    s.hidden_cols.set(7, 9, Some(()));
+    s.frozen = Frozen { rows: 1, cols: 2 };
+    let values = Criteria::Values {
+        shown: vec!["क & \"ख\"".into(), "7".into()],
+        blanks: true,
+    };
+    let condition = |op, value: &str| Condition {
+        op,
+        value: value.into(),
+    };
+    let custom = Criteria::Custom {
+        first: condition(Compare::GreaterOrEqual, "3"),
+        second: Some(condition(Compare::NotEqual, "*x*")),
+        both: true,
+    };
+    s.filter = Some(Box::new(Filter {
+        range: area("A2:D20"),
+        columns: [(0, values), (2, custom)].into(),
+    }));
+    wb
+}
+
+fn sheet_xml(bytes: &[u8]) -> String {
+    part_text(bytes, "/xl/worksheets/sheet1.xml")
+}
+
+#[test]
+fn what_stands_around_cells_is_written_and_read() {
+    let wb = shaped();
+    let bytes = save_new(&wb).unwrap();
+    let (back, file) = open(&bytes).unwrap();
+    for kind in PartKind::ALL {
+        assert_eq!(back.sheets[0].part(kind), wb.sheets[0].part(kind));
+    }
+    // The schema fixes this order; Excel refuses another one.
+    let xml = sheet_xml(&bytes);
+    let places: Vec<usize> = [
+        "<dimension",
+        "<sheetViews",
+        "<sheetFormatPr",
+        "<cols",
+        "<sheetData",
+        "<autoFilter",
+        "<mergeCells count=\"2\"",
+        "<pageMargins",
+    ]
+    .iter()
+    .map(|t| xml.find(t).unwrap_or_else(|| panic!("{t} in {xml}")))
+    .collect();
+    assert!(places.is_sorted(), "{places:?}");
+    assert!(xml.contains("<pane xSplit=\"2\" ySplit=\"1\" topLeftCell=\"C2\""));
+    // Nothing changed: nothing is written.
+    assert_eq!(parts(&file.save(&back).unwrap()), parts(&bytes));
+
+    // All of it taken away again.
+    let mut plain = back.clone();
+    let s = &mut plain.sheets[0];
+    s.merges.clear();
+    s.row_heights = Default::default();
+    s.hidden_rows = Default::default();
+    s.hidden_cols = Default::default();
+    s.frozen = Default::default();
+    s.filter = None;
+    let bytes = file.save(&plain).unwrap();
+    let xml = sheet_xml(&bytes);
+    for gone in ["mergeCell", "autoFilter", "<pane", "hidden", "customHeight"] {
+        assert!(!xml.contains(gone), "{gone} in {xml}");
+    }
+    assert_eq!(open(&bytes).unwrap().0.sheets, plain.sheets);
+}
+
+#[test]
+fn rows_hidden_to_the_end_of_the_sheet_stay_small() {
+    let mut wb = styled();
+    let s = &mut wb.sheets[0];
+    s.hidden_rows.set(30, MAX_ROWS - 1, Some(()));
+    s.hidden_rows.set(3, 3, Some(()));
+    s.row_heights.set(0, MAX_ROWS - 1, Some(20.0));
+    s.row_heights.set(5, 6, None);
+    let bytes = save_new(&wb).unwrap();
+    let xml = sheet_xml(&bytes);
+    assert!(xml.len() < 10_000);
+    assert!(xml.contains("zeroHeight=\"1\""));
+    let (back, file) = open(&bytes).unwrap();
+    assert_eq!(back.sheets[0].hidden_rows, wb.sheets[0].hidden_rows);
+    assert_eq!(back.sheets[0].row_heights, wb.sheets[0].row_heights);
+    // And shown again.
+    wb.sheets[0].hidden_rows = Default::default();
+    wb.sheets[0].row_heights = Default::default();
+    let bytes = file.save(&wb).unwrap();
+    assert!(!sheet_xml(&bytes).contains("zeroHeight"));
+    let (back, _) = open(&bytes).unwrap();
+    assert!(back.sheets[0].hidden_rows.is_empty() && back.sheets[0].row_heights.is_empty());
+}
+
+#[test]
+fn filters_this_program_does_not_know_keep_their_text() {
+    let top10 = "<top10 val=\"3\" filterVal=\"9\"/>";
+    let dates = "<filters><dateGroupItem year=\"2026\" dateTimeGrouping=\"year\"/></filters>";
+    let sheet = concat!(
+        "<worksheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\">",
+        "<sheetViews><sheetView tabSelected=\"1\" topLeftCell=\"A3\" workbookViewId=\"0\">",
+        "<pane ySplit=\"2\" topLeftCell=\"A9\" state=\"frozen\"/><selection pane=\"bottomLeft\"/>",
+        "</sheetView></sheetViews><cols><col min=\"2\" max=\"2\" width=\"0\" hidden=\"1\" customWidth=\"1\"/></cols>",
+        "<sheetData><row r=\"1\"><c r=\"A1\"><v>1</v></c></row></sheetData>",
+        "<autoFilter ref=\"A1:C9\"><filterColumn colId=\"0\">TOP</filterColumn>",
+        "<filterColumn colId=\"1\">DATES</filterColumn></autoFilter>",
+        "<mergeCells count=\"3\"><mergeCell ref=\"A2:B3\"/><mergeCell ref=\"B3:C4\"/>",
+        "<mergeCell ref=\"nonsense\"/></mergeCells></worksheet>"
+    );
+    let sheet = sheet.replace("TOP", top10).replace("DATES", dates);
+    let bytes = with_part("/xl/worksheets/sheet1.xml", |_| sheet.clone());
+    let (mut wb, file) = open(&bytes).unwrap();
+    let s = &mut wb.sheets[0];
+    // The two rows scrolled off above the frozen ones count as frozen.
+    assert_eq!(s.frozen, Frozen { rows: 4, cols: 0 });
+    assert_eq!(s.merges, [area("A2:B3")]);
+    assert!(s.hidden_cols.contains(1) && s.col_widths.is_empty());
+    let filter = s.filter.as_mut().unwrap();
+    assert_eq!(filter.columns[&0], Criteria::Other(top10.into()));
+    assert_eq!(filter.columns[&1], Criteria::Other(dates.into()));
+    filter.columns.insert(
+        2,
+        Criteria::Values {
+            shown: vec!["a".into()],
+            blanks: false,
+        },
+    );
+    let xml = sheet_xml(&file.save(&wb).unwrap());
+    for kept in [top10, dates, "<filter val=\"a\"/>", "A2:B3", "tabSelected"] {
+        assert!(xml.contains(kept), "{kept} in {xml}");
+    }
+}
+
 /// Overwrites bytes of a part with `junk`; `None` if the package layer
 /// itself refuses the result.
 fn corrupt_part(name: &str, offset: usize, junk: &[u8]) -> Option<Vec<u8>> {
@@ -1325,6 +1480,30 @@ proptest! {
             if let Some(s) = wb.sheets.first_mut() {
                 s.cells.insert(at("A1"), Cell { value: text("x"), ..Cell::default() });
             }
+            let _ = file.save(&wb);
+        }
+    }
+
+    #[test]
+    fn corrupted_sheet_parts_never_panic(
+        offset in any::<usize>(),
+        junk in "[0-9A-Z:<>/\" =-]{1,8}",
+    ) {
+        thread_local!(static SHAPED: Vec<u8> = save_new(&shaped()).unwrap());
+        let bytes = SHAPED.with(|b| b.clone());
+        let mut p = Package::open(&bytes).unwrap();
+        let name = "/xl/worksheets/sheet1.xml";
+        let mut data = p.part(name).unwrap().to_vec();
+        let start = offset % data.len();
+        let end = (start + junk.len()).min(data.len());
+        data.splice(start..end, junk.bytes());
+        let ct = p.content_type(name).unwrap().to_string();
+        p.set_part(name, &ct, data).unwrap();
+        if let Ok((mut wb, file)) = open(&p.save().unwrap()) {
+            let _ = file.save(&wb);
+            wb.sheets[0].frozen = Frozen { rows: 3, cols: 0 };
+            wb.sheets[0].hidden_rows.set(2, 2, Some(()));
+            wb.sheets[0].merges.clear();
             let _ = file.save(&wb);
         }
     }

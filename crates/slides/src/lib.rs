@@ -10,7 +10,9 @@
 //! cursor in the same way.
 
 pub mod editor;
+mod fills;
 pub mod geom;
+pub mod looks;
 pub mod scene;
 pub mod shapes;
 pub mod text;
@@ -18,6 +20,8 @@ pub mod textedit;
 
 #[cfg(test)]
 mod editor_tests;
+#[cfg(test)]
+mod looks_tests;
 #[cfg(test)]
 mod tests;
 

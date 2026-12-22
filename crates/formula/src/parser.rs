@@ -5,8 +5,8 @@
 //! so `-2^2` is 4 and `2^3^2` is 64.
 
 use crate::ast::{
-    BinaryOp, CellRef, Expr, LineRef, RefTarget, Reference, UnaryOp, normalize_area,
-    normalize_lines,
+    APPLY, ARRAY_CONSTANT, BinaryOp, CellRef, Expr, LineRef, RefTarget, Reference, SINGLE,
+    SPILL_RANGE, UnaryOp, normalize_area, normalize_lines, write_sheet_prefix,
 };
 use crate::lexer::{Tok, tokenize};
 use crate::value::{ErrorKind, MAX_ROWS, parse_column};
@@ -243,7 +243,17 @@ impl Parser {
     }
 
     fn range(&mut self) -> PResult<Expr> {
-        let mut e = self.primary()?;
+        if matches!(self.peek(0), Tok::At) {
+            self.pos += 1;
+            self.enter()?;
+            let e = self.range()?;
+            self.depth -= 1;
+            return Ok(Expr::Call {
+                name: SINGLE.to_string(),
+                args: vec![e],
+            });
+        }
+        let mut e = self.postfix()?;
         let mut extra = 0;
         while matches!(self.peek(0), Tok::Colon) {
             if !can_be_reference(&e) {
@@ -254,13 +264,96 @@ impl Parser {
                 return self.error("formula is nested too deeply");
             }
             self.pos += 1;
-            let rhs = self.primary()?;
+            let rhs = self.postfix()?;
             if !can_be_reference(&rhs) {
                 return self.error("`:` needs references on both sides");
             }
             e = Expr::Range(Box::new(e), Box::new(rhs));
         }
         Ok(e)
+    }
+
+    /// A part with `#` or call brackets behind it.
+    fn postfix(&mut self) -> PResult<Expr> {
+        let mut e = self.primary()?;
+        if matches!(self.peek(0), Tok::Hash) {
+            if !e.can_have_spill_mark() {
+                return self.error("`#` needs a cell in front of it");
+            }
+            self.pos += 1;
+            e = Expr::Call {
+                name: SPILL_RANGE.to_string(),
+                args: vec![e],
+            };
+        }
+        let mut extra = 0;
+        while matches!(self.peek(0), Tok::LParen) && matches!(e, Expr::Call { .. }) {
+            extra += 1;
+            if self.depth + extra > MAX_DEPTH {
+                return self.error("formula is nested too deeply");
+            }
+            self.pos += 1;
+            let mut args = vec![e];
+            self.arguments(&mut args)?;
+            e = Expr::Call {
+                name: APPLY.to_string(),
+                args,
+            };
+        }
+        Ok(e)
+    }
+
+    /// The values of an array constant, after its `{`.
+    fn array(&mut self) -> PResult<Expr> {
+        let mut args = vec![Expr::Number(0.0)];
+        let mut cols = None;
+        let mut row = 0;
+        loop {
+            let sign = match self.peek(0) {
+                Tok::Op(BinaryOp::Sub) => Some(-1.0),
+                Tok::Op(BinaryOp::Add) => Some(1.0),
+                _ => None,
+            };
+            self.pos += usize::from(sign.is_some());
+            args.push(match self.peek(0).clone() {
+                Tok::Number(raw) => {
+                    let n: f64 = raw.parse().or_else(|_| self.error("bad number"))?;
+                    if !n.is_finite() {
+                        return self.error("number is too large");
+                    }
+                    Expr::Number(n * sign.unwrap_or(1.0))
+                }
+                _ if sign.is_some() => return self.error("expected a number"),
+                Tok::Text(s) => Expr::Text(s),
+                Tok::Error(k) => Expr::Error(k),
+                Tok::Word(w) if w.eq_ignore_ascii_case("TRUE") => Expr::Bool(true),
+                Tok::Word(w) if w.eq_ignore_ascii_case("FALSE") => Expr::Bool(false),
+                _ => return self.error("an array can only hold plain values"),
+            });
+            self.pos += 1;
+            row += 1;
+            let end = match self.peek(0) {
+                Tok::Comma => {
+                    self.pos += 1;
+                    continue;
+                }
+                Tok::Semicolon => false,
+                Tok::RBrace => true,
+                _ => return self.error("expected , ; or }"),
+            };
+            if *cols.get_or_insert(row) != row {
+                return self.error("the rows of an array must be equally long");
+            }
+            self.pos += 1;
+            if end {
+                args[0] = Expr::Number(row as f64);
+                return Ok(Expr::Call {
+                    name: ARRAY_CONSTANT.to_string(),
+                    args,
+                });
+            }
+            row = 0;
+        }
     }
 
     /// Reads a cell, area, column range or row range at the current token.
@@ -320,9 +413,22 @@ impl Parser {
                         target: RefTarget::Invalid,
                     }));
                 }
-                match self.reference(Some(name)) {
-                    Some(r) => Ok(Expr::Ref(r)),
-                    None => self.error("expected a reference after the sheet name"),
+                if let Some(r) = self.reference(Some(name.clone())) {
+                    return Ok(Expr::Ref(r));
+                }
+                match self.peek(0).clone() {
+                    Tok::Word(w)
+                        if !w.contains('$')
+                            && !w.eq_ignore_ascii_case("TRUE")
+                            && !w.eq_ignore_ascii_case("FALSE")
+                            && !matches!(self.peek(1), Tok::LParen) =>
+                    {
+                        self.pos += 1;
+                        let mut text = String::new();
+                        let _ = write_sheet_prefix(&mut text, &name);
+                        Ok(Expr::Name(text + &w))
+                    }
+                    _ => self.error("expected a reference after the sheet name"),
                 }
             }
             Tok::Word(w) => {
@@ -338,6 +444,10 @@ impl Parser {
                 }
                 self.pos += 1;
                 Ok(Expr::Name(w))
+            }
+            Tok::LBrace => {
+                self.pos += 1;
+                self.array()
             }
             Tok::LParen => {
                 self.pos += 1;
@@ -360,13 +470,23 @@ impl Parser {
             return self.error("bad function name");
         }
         self.pos += 2;
-        self.enter()?;
         let mut args = Vec::new();
+        self.arguments(&mut args)?;
+        Ok(Expr::Call {
+            name: name.to_ascii_uppercase(),
+            args,
+        })
+    }
+
+    /// The arguments of a call, after its `(`.
+    fn arguments(&mut self, args: &mut Vec<Expr>) -> PResult<()> {
+        self.enter()?;
+        let given = args.len();
         if matches!(self.peek(0), Tok::RParen) {
             self.pos += 1;
         } else {
             loop {
-                if args.len() >= MAX_ARGS {
+                if args.len() - given >= MAX_ARGS {
                     return self.error("too many arguments");
                 }
                 if matches!(self.peek(0), Tok::Comma | Tok::RParen) {
@@ -385,9 +505,6 @@ impl Parser {
             }
         }
         self.depth -= 1;
-        Ok(Expr::Call {
-            name: name.to_ascii_uppercase(),
-            args,
-        })
+        Ok(())
     }
 }

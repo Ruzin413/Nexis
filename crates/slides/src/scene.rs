@@ -10,13 +10,15 @@ use std::rc::Rc;
 
 use ed_model::doc::{Color as ModelColor, Inline, ThemeColor};
 use ed_model::slides::{
-    Background, Fill, Geometry, Paint, PlaceholderKind, Presentation, Shape, ShapeId, ShapeKind,
-    SlideCell, SlideId, SlidePara, SlideTable, TextBody, TextLoc, Transform,
+    Background, Fill, FillDetail, Geometry, Paint, PlaceholderKind, Presentation, Shadow,
+    ShadowSetting, Shape, ShapeId, ShapeKind, SlideCell, SlideId, SlidePara, SlideTable, TextBody,
+    TextLoc, Transform,
 };
-use ed_render::{Affine, Color, DisplayList, Item, Point, Rect, Scale};
+use ed_render::{Affine, Color, DisplayList, Item, PathCmd, Point, Rect, Scale};
 use ed_text::Shaper;
 
 use crate::Fonts;
+use crate::fills;
 use crate::geom;
 use crate::text::{self, Request, Source, TextBox, color, px};
 
@@ -35,6 +37,8 @@ pub enum BoxKind {
     Picture,
     Table,
     Opaque,
+    /// Shapes grouped together; each is in [`SlideScene::inner`].
+    Group,
 }
 
 /// A slide's own shape as laid out.
@@ -54,9 +58,39 @@ pub struct ShapeBox {
     pub cells: Vec<TextBox>,
     /// A placeholder with no text yet.
     pub empty_placeholder: bool,
+    /// The group of the slide this shape is in, if any.
+    pub group: Option<ShapeId>,
+}
+
+/// How a shape is filled and drawn, as the model resolved it.
+#[derive(Clone, Copy)]
+struct Look<'a> {
+    /// 0xRRGGBB; for a gradient or picture, what to use if it cannot be
+    /// drawn.
+    fill: Option<u32>,
+    detail: Option<&'a FillDetail>,
+    /// Colour, and width in slide pixels.
+    outline: Option<(u32, f32)>,
+    dash: Option<&'a str>,
+    shadow: Option<&'a Shadow>,
 }
 
 impl ShapeBox {
+    fn new(id: ShapeId, t: Transform) -> Self {
+        ShapeBox {
+            id,
+            frame: Rect::new(px(t.x), px(t.y), px(t.width), px(t.height)),
+            degrees: t.rotation as f32 / 60_000.0,
+            flip_h: t.flip_h,
+            flip_v: t.flip_v,
+            kind: BoxKind::Shape,
+            text: None,
+            cells: Vec::new(),
+            empty_placeholder: false,
+            group: None,
+        }
+    }
+
     fn center(&self) -> Point {
         Point::new(
             self.frame.x + self.frame.w / 2.0,
@@ -123,16 +157,31 @@ pub struct SlideScene {
     pub prompts: Vec<(ShapeId, Vec<Item>)>,
     /// The slide's own shapes in drawing order.
     pub shapes: Vec<ShapeBox>,
+    /// The shapes inside groups, in drawing order, placed on the slide.
+    pub inner: Vec<ShapeBox>,
 }
 
 impl SlideScene {
-    /// The topmost shape at `p`.
+    /// The topmost shape at `p`; a group is there where one of its shapes
+    /// is.
     pub fn shape_at(&self, p: Point, tol: f32) -> Option<&ShapeBox> {
-        self.shapes.iter().rev().find(|s| s.hit(p, tol))
+        self.shapes.iter().rev().find(|s| match s.kind {
+            BoxKind::Group => self.inside_at(s.id, p, tol).is_some(),
+            _ => s.hit(p, tol),
+        })
     }
 
+    /// The topmost shape at `p` of those in a group.
+    pub fn inside_at(&self, group: ShapeId, p: Point, tol: f32) -> Option<&ShapeBox> {
+        self.inner
+            .iter()
+            .rev()
+            .find(|s| s.group == Some(group) && s.hit(p, tol))
+    }
+
+    /// A shape of the slide, also one inside a group.
     pub fn shape(&self, id: ShapeId) -> Option<&ShapeBox> {
-        self.shapes.iter().find(|s| s.id == id)
+        self.shapes.iter().chain(&self.inner).find(|s| s.id == id)
     }
 }
 
@@ -230,11 +279,15 @@ impl<S: Shaper> Renderer<S> {
             height: px(pres.size.height),
             ..SlideScene::default()
         };
-        let back = background_rgb(pres, slide);
+        let page = Rect::new(0.0, 0.0, scene.width, scene.height);
         scene.items.push(Item::Rect {
-            rect: Rect::new(0.0, 0.0, scene.width, scene.height),
-            color: color(back),
+            rect: page,
+            color: color(background_rgb(pres, slide)),
         });
+        if let Some(d) = pres.background_detail(slide) {
+            let path = geom::rect(page);
+            fills::fill(pres, slide, d, &path, true, false, page, &mut scene.items);
+        }
         let Some(s) = pres.slide(slide) else {
             return scene;
         };
@@ -252,41 +305,88 @@ impl<S: Shaper> Renderer<S> {
         }
         for d in decorations {
             let Some(t) = d.transform else { continue };
-            let fill = decoration_fill(pres, slide, d);
-            let outline = decoration_outline(pres, slide, d);
-            let source = Source::Decoration {
-                slide,
-                master,
-                shape: d,
-            };
-            self.draw(pres, slide, number, d, t, fill, outline, source, &mut scene);
+            let mut placed = d.clone();
+            placed.transform = Some(t);
+            for d in placed.flattened() {
+                let Some(t) = d.transform else { continue };
+                let look = Look {
+                    fill: decoration_fill(pres, slide, &d),
+                    detail: d.fill_detail.as_ref(),
+                    outline: decoration_outline(pres, slide, &d),
+                    dash: d.outline.as_ref().and_then(|o| o.dash.as_deref()),
+                    shadow: match &d.shadow {
+                        Some(ShadowSetting::On(s)) => Some(s),
+                        _ => None,
+                    },
+                };
+                let source = Source::Decoration {
+                    slide,
+                    master,
+                    shape: &d,
+                };
+                self.draw(pres, slide, number, &d, t, look, source, &mut scene);
+            }
         }
         for shape in &s.shapes {
             let Some(t) = pres.shape_transform(slide, shape.id) else {
                 continue;
             };
-            let fill = paint_rgb(
-                pres,
-                slide,
-                pres.shape_fill(slide, shape.id),
-                own_and_inherited(pres, slide, shape),
-                |x| x.fill.as_ref(),
-            );
-            let (line, width) = pres.shape_outline(slide, shape.id);
-            let outline = paint_rgb(
-                pres,
-                slide,
-                line,
-                own_and_inherited(pres, slide, shape),
-                |x| x.outline.as_ref()?.fill.as_ref(),
-            )
-            .map(|c| (c, px(width).max(0.75)));
-            let source = Source::Slide(TextLoc::shape(slide, shape.id));
-            self.draw(
-                pres, slide, number, shape, t, fill, outline, source, &mut scene,
-            );
+            if shape.group.is_none() {
+                self.draw_own(pres, slide, number, shape, t, &mut scene);
+                continue;
+            }
+            let from = scene.shapes.len();
+            for x in shape.flattened() {
+                if let Some(t) = x.transform {
+                    self.draw_own(pres, slide, number, &x, t, &mut scene);
+                }
+            }
+            for mut b in scene.shapes.split_off(from) {
+                b.group = Some(shape.id);
+                scene.inner.push(b);
+            }
+            scene.shapes.push(ShapeBox {
+                kind: BoxKind::Group,
+                ..ShapeBox::new(shape.id, t)
+            });
         }
         scene
+    }
+
+    /// Draws a shape of the slide, or of a group on it, at `t`.
+    fn draw_own(
+        &mut self,
+        pres: &Presentation,
+        slide: SlideId,
+        number: usize,
+        shape: &Shape,
+        t: Transform,
+        scene: &mut SlideScene,
+    ) {
+        let chain = || own_and_inherited(pres, slide, shape);
+        let fill = paint_rgb(
+            pres,
+            slide,
+            pres.shape_fill(slide, shape.id),
+            chain(),
+            |x| x.fill.as_ref(),
+        );
+        let (line, width) = pres.shape_outline(slide, shape.id);
+        let outline = paint_rgb(pres, slide, line, chain(), |x| {
+            x.outline.as_ref()?.fill.as_ref()
+        })
+        .map(|c| (c, px(width).max(0.75)));
+        let look = Look {
+            fill,
+            detail: pres.shape_fill_detail(slide, shape.id),
+            outline,
+            dash: chain()
+                .into_iter()
+                .find_map(|x| x.outline.as_ref()?.dash.as_deref()),
+            shadow: pres.shape_shadow(slide, shape.id),
+        };
+        let source = Source::Slide(TextLoc::shape(slide, shape.id));
+        self.draw(pres, slide, number, shape, t, look, source, scene);
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -297,24 +397,18 @@ impl<S: Shaper> Renderer<S> {
         number: usize,
         shape: &Shape,
         t: Transform,
-        fill: Option<u32>,
-        outline: Option<(u32, f32)>,
+        look: Look<'_>,
         source: Source<'_>,
         scene: &mut SlideScene,
     ) {
-        let frame = Rect::new(px(t.x), px(t.y), px(t.width), px(t.height));
         let own = matches!(source, Source::Slide(_));
-        let mut bx = ShapeBox {
-            id: shape.id,
-            frame,
-            degrees: t.rotation as f32 / 60_000.0,
-            flip_h: t.flip_h,
-            flip_v: t.flip_v,
-            kind: BoxKind::Shape,
-            text: None,
-            cells: Vec::new(),
-            empty_placeholder: false,
-        };
+        let mut bx = ShapeBox::new(shape.id, t);
+        let frame = bx.frame;
+        let Look { fill, outline, .. } = look;
+        let turned = bx.degrees.rem_euclid(360.0) != 0.0;
+        let shape_turned = turned || bx.flip_h || bx.flip_v;
+        // What casts the shadow: the filled outline, if there is one.
+        let mut solid: Option<(Vec<PathCmd>, bool)> = None;
         let mut body: Vec<Item> = Vec::new();
         let mut words: Vec<Item> = Vec::new();
         let mut prompts: Vec<Item> = Vec::new();
@@ -325,11 +419,29 @@ impl<S: Shaper> Renderer<S> {
                     bx.kind = BoxKind::Line;
                 }
                 if closed && let Some(c) = fill {
-                    body.push(fill_item(&a.geometry, frame, path.clone(), c));
+                    let boxed = matches!(a.geometry, Geometry::Rect | Geometry::Custom);
+                    let drawn = look.detail.is_some_and(|d| {
+                        fills::fill(
+                            pres,
+                            slide,
+                            d,
+                            &path,
+                            boxed && !shape_turned,
+                            shape_turned,
+                            frame,
+                            &mut body,
+                        )
+                    });
+                    if !drawn {
+                        body.push(fill_item(&a.geometry, frame, path.clone(), c));
+                    }
+                    solid = Some((path.clone(), boxed));
                 }
                 if let Some((c, w)) = outline {
                     body.push(Item::Path {
-                        cmds: path,
+                        cmds: look
+                            .dash
+                            .map_or(path.clone(), |d| fills::dashes(&path, d, w)),
                         color: color(c),
                         stroke: Some(w),
                     });
@@ -400,27 +512,22 @@ impl<S: Shaper> Renderer<S> {
                         color: color(c),
                     });
                 }
-                let c = p.crop;
-                let (l, tp, r, b) = (
-                    c.left as f32 / 100_000.0,
-                    c.top as f32 / 100_000.0,
-                    c.right as f32 / 100_000.0,
-                    c.bottom as f32 / 100_000.0,
-                );
-                let (sw, sh) = ((1.0 - l - r).max(0.001), (1.0 - tp - b).max(0.001));
-                let (iw, ih) = (frame.w / sw, frame.h / sh);
                 body.push(Item::ClippedImage {
                     clip: frame,
-                    image: Rect::new(frame.x - l * iw, frame.y - tp * ih, iw, ih),
+                    image: fills::cropped(frame, p.crop),
                     media: p.media.clone(),
                 });
+                let edge = geom::rect(frame);
                 if let Some((c, w)) = outline {
                     body.push(Item::Path {
-                        cmds: geom::rect(frame),
+                        cmds: look
+                            .dash
+                            .map_or(edge.clone(), |d| fills::dashes(&edge, d, w)),
                         color: color(c),
                         stroke: Some(w),
                     });
                 }
+                solid = Some((edge, true));
             }
             ShapeKind::Table(table) => {
                 bx.kind = BoxKind::Table;
@@ -455,10 +562,8 @@ impl<S: Shaper> Renderer<S> {
                 }
             }
         }
-        let turned = bx.degrees.rem_euclid(360.0) != 0.0;
-        let shape_turned = turned || bx.flip_h || bx.flip_v;
         let center = bx.center();
-        let wrap = |items: Vec<Item>, flips: bool| -> Vec<Item> {
+        let wrap = |items: Vec<Item>, flips: bool, center: Point| -> Vec<Item> {
             let any_turn = if flips { shape_turned } else { turned };
             if items.is_empty() || !any_turn {
                 return items;
@@ -471,10 +576,29 @@ impl<S: Shaper> Renderer<S> {
                 items,
             }]
         };
-        scene.items.extend(wrap(body, true));
-        scene.items.extend(wrap(words, false));
+        if let Some(s) = look.shadow
+            && !matches!(bx.kind, BoxKind::Table | BoxKind::Opaque)
+        {
+            // It falls the same way however the shape is turned.
+            let (dx, dy) = fills::shadow_offset(s);
+            let rgb = pres.rgb(slide, &s.color);
+            let to = Scale { s: 1.0, dx, dy };
+            let mut cast = |items: Vec<Item>, flips: bool| {
+                let moved = to.items(&items);
+                scene.items.extend(wrap(moved, flips, to.point(center)));
+            };
+            match &solid {
+                Some((path, boxed)) => cast(fills::cast(s, rgb, path, frame, *boxed), true),
+                None => {
+                    cast(fills::cast_lines(s, rgb, &body), true);
+                    cast(fills::cast_lines(s, rgb, &words), false);
+                }
+            }
+        }
+        scene.items.extend(wrap(body, true, center));
+        scene.items.extend(wrap(words, false, center));
         if !prompts.is_empty() {
-            scene.prompts.push((shape.id, wrap(prompts, false)));
+            scene.prompts.push((shape.id, wrap(prompts, false, center)));
         }
         if own {
             scene.shapes.push(bx);
@@ -672,6 +796,11 @@ fn content_key(pres: &Presentation, slide: SlideId, number: usize) -> Option<u64
     let mut h = DefaultHasher::new();
     s.hash(&mut h);
     pres.size.hash(&mut h);
+    pres.colors(slide).hash(&mut h);
+    if s.background == Background::Inherit {
+        pres.background(slide).hash(&mut h);
+        pres.background_detail(slide).hash(&mut h);
+    }
     if has_fields(s.shapes.iter()) {
         number.hash(&mut h);
     }
@@ -688,6 +817,13 @@ fn has_fields<'a>(shapes: impl Iterator<Item = &'a Shape>) -> bool {
         })
     };
     shapes.into_iter().any(|s| match &s.kind {
+        _ if s.group.is_some() => {
+            let mut found = false;
+            for x in s.group.iter().flat_map(|g| &g.shapes) {
+                found |= has_fields(std::iter::once(x));
+            }
+            found
+        }
         ShapeKind::Auto(a) => a.text.as_ref().is_some_and(body_has),
         ShapeKind::Table(t) => t
             .rows

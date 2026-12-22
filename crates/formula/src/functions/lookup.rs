@@ -4,76 +4,18 @@ use std::cmp::Ordering;
 
 use super::text::{folded, wildcard_match, wildcard_pattern};
 use super::{FnResult, branch, num, val};
+use crate::array::View;
 use crate::ast::Expr;
 use crate::coerce::{compare, num_cmp, text_eq};
-use crate::eval::{Eval, Operand};
-use crate::value::{Area, ErrorKind, Value};
+use crate::eval::Eval;
+use crate::value::{ErrorKind, Value};
 
-/// A lookup table: a reference, or a single typed-in value.
-enum Grid {
-    Area(Area),
-    Single(Value),
-}
-
-impl Grid {
-    fn new(ev: &Eval, e: &Expr) -> Result<Grid, ErrorKind> {
-        match ev.eval(e) {
-            Operand::Ref(a) => Ok(Grid::Area(a)),
-            Operand::Value(Value::Error(k)) => Err(k),
-            Operand::Value(v) => Ok(Grid::Single(v)),
-        }
-    }
-
-    fn rows(&self) -> u32 {
-        match self {
-            Grid::Area(a) => a.rows(),
-            Grid::Single(_) => 1,
-        }
-    }
-
-    fn cols(&self) -> u32 {
-        match self {
-            Grid::Area(a) => a.cols(),
-            Grid::Single(_) => 1,
-        }
-    }
-
-    /// Rows and columns worth reading; the rest is blank.
-    fn extent(&self, ev: &Eval) -> (u32, u32) {
-        match self {
-            Grid::Area(a) => ev.extent(a),
-            Grid::Single(_) => (1, 1),
-        }
-    }
-
-    fn get(&self, ev: &Eval, r: u32, c: u32) -> Value {
-        match self {
-            Grid::Area(a) => ev.cell(a.at(r, c)),
-            Grid::Single(v) => v.clone(),
-        }
-    }
-
-    /// The sub-grid of one row (`row` > 0) or all rows, likewise for columns.
-    fn slice(&self, row: Option<u32>, col: Option<u32>) -> Operand {
-        match self {
-            Grid::Area(a) => {
-                let (first_row, last_row) = row.map_or((a.first_row, a.last_row), |r| {
-                    (a.first_row + r, a.first_row + r)
-                });
-                let (first_col, last_col) = col.map_or((a.first_col, a.last_col), |c| {
-                    (a.first_col + c, a.first_col + c)
-                });
-                Operand::Ref(Area {
-                    sheet: a.sheet,
-                    first_row,
-                    first_col,
-                    last_row,
-                    last_col,
-                })
-            }
-            Grid::Single(v) => Operand::Value(v.clone()),
-        }
-    }
+/// The sub-grid of one row or all rows, likewise for columns.
+fn slice(ev: &Eval, grid: &View, row: Option<u32>, col: Option<u32>) -> FnResult {
+    let (rows, cols) = grid.size();
+    let (first_row, rows) = row.map_or((0, rows), |r| (r, 1));
+    let (first_col, cols) = col.map_or((0, cols), |c| (c, 1));
+    grid.part(ev, (first_row, first_col), (rows, cols))
 }
 
 fn same_type(a: &Value, b: &Value) -> bool {
@@ -162,7 +104,7 @@ fn search(n: u32, cell: &dyn Fn(u32) -> Value, needle: &Value, mode: Mode) -> Op
 
 fn table_lookup(ev: &Eval, args: &[Expr], vertical: bool) -> FnResult {
     let needle = needle_or_zero(ev, &args[0])?;
-    let grid = Grid::new(ev, &args[1])?;
+    let grid = View::new(ev, &args[1])?;
     let index = ev.number(&args[2])?.trunc();
     let width = if vertical { grid.cols() } else { grid.rows() };
     if index < 1.0 {
@@ -177,7 +119,8 @@ fn table_lookup(ev: &Eval, args: &[Expr], vertical: bool) -> FnResult {
     } else {
         Mode::Exact { wildcards: true }
     };
-    let (rows, cols) = grid.extent(ev);
+    let (rows, cols) = grid.extent();
+    ev.charge(u64::from(if vertical { rows } else { cols }))?;
     let found = if vertical {
         search(rows, &|i| grid.get(ev, i, 0), &needle, mode)
     } else {
@@ -201,7 +144,7 @@ pub fn hlookup(ev: &Eval, args: &[Expr]) -> FnResult {
 
 pub fn match_(ev: &Eval, args: &[Expr]) -> FnResult {
     let needle = needle_or_zero(ev, &args[0])?;
-    let grid = Grid::new(ev, &args[1])?;
+    let grid = View::new(ev, &args[1])?;
     let kind = ev.opt_number(args.get(2), 1.0)?;
     let mode = if kind > 0.0 {
         Mode::SortedAsc
@@ -210,7 +153,8 @@ pub fn match_(ev: &Eval, args: &[Expr]) -> FnResult {
     } else {
         Mode::Exact { wildcards: true }
     };
-    let (rows, cols) = grid.extent(ev);
+    let (rows, cols) = grid.extent();
+    ev.charge(u64::from(rows.max(cols)))?;
     let found = if grid.cols() == 1 {
         search(rows, &|i| grid.get(ev, i, 0), &needle, mode)
     } else if grid.rows() == 1 {
@@ -222,7 +166,7 @@ pub fn match_(ev: &Eval, args: &[Expr]) -> FnResult {
 }
 
 pub fn index(ev: &Eval, args: &[Expr]) -> FnResult {
-    let grid = Grid::new(ev, &args[0])?;
+    let grid = View::new(ev, &args[0])?;
     if let Some(area) = args.get(3)
         && ev.number(area)?.trunc() != 1.0
     {
@@ -242,7 +186,7 @@ pub fn index(ev: &Eval, args: &[Expr]) -> FnResult {
         return Err(ErrorKind::Ref);
     }
     let pick = |n: f64| (n > 0.0).then(|| n as u32 - 1);
-    Ok(grid.slice(pick(row), pick(col)))
+    slice(ev, &grid, pick(row), pick(col))
 }
 
 /// The search shared by XLOOKUP and XMATCH. The binary search modes look at
@@ -250,7 +194,7 @@ pub fn index(ev: &Eval, args: &[Expr]) -> FnResult {
 fn xfind(
     ev: &Eval,
     needle: &Value,
-    keys: &Grid,
+    keys: &View,
     match_mode: Option<&Expr>,
     search_mode: Option<&Expr>,
 ) -> Result<Option<u32>, ErrorKind> {
@@ -266,14 +210,15 @@ fn xfind(
     {
         return Err(ErrorKind::Value);
     }
-    let (rows, cols) = keys.extent(ev);
+    let (rows, cols) = keys.extent();
     let (scanned, length) = if vertical {
         (rows, keys.rows())
     } else {
         (cols, keys.cols())
     };
+    ev.charge(u64::from(scanned))?;
     let backwards = search_mode < 0.0;
-    let blank_tail = *needle == Value::Blank && scanned < length;
+    let blank_tail = *needle == Value::Blank && matches!(keys, View::Area(..)) && scanned < length;
     if blank_tail && backwards {
         return Ok(Some(length - 1));
     }
@@ -314,8 +259,8 @@ fn xfind(
 
 pub fn xlookup(ev: &Eval, args: &[Expr]) -> FnResult {
     let needle = needle(ev, &args[0])?;
-    let keys = Grid::new(ev, &args[1])?;
-    let results = Grid::new(ev, &args[2])?;
+    let keys = View::new(ev, &args[1])?;
+    let results = View::new(ev, &args[2])?;
     let vertical = keys.cols() == 1;
     let same_length = if vertical {
         keys.rows() == results.rows()
@@ -326,8 +271,8 @@ pub fn xlookup(ev: &Eval, args: &[Expr]) -> FnResult {
         return Err(ErrorKind::Value);
     }
     match xfind(ev, &needle, &keys, args.get(4), args.get(5))? {
-        Some(i) if vertical => Ok(results.slice(Some(i), None)),
-        Some(i) => Ok(results.slice(None, Some(i))),
+        Some(i) if vertical => slice(ev, &results, Some(i), None),
+        Some(i) => slice(ev, &results, None, Some(i)),
         None => match args.get(3) {
             Some(e) if *e != Expr::Missing => branch(ev, e),
             _ => Err(ErrorKind::NA),
@@ -337,7 +282,7 @@ pub fn xlookup(ev: &Eval, args: &[Expr]) -> FnResult {
 
 pub fn xmatch(ev: &Eval, args: &[Expr]) -> FnResult {
     let needle = needle(ev, &args[0])?;
-    let keys = Grid::new(ev, &args[1])?;
+    let keys = View::new(ev, &args[1])?;
     let found = xfind(ev, &needle, &keys, args.get(2), args.get(3))?;
     num(f64::from(found.ok_or(ErrorKind::NA)? + 1))
 }

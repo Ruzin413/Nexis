@@ -468,3 +468,82 @@ fn aligning_and_distributing() {
         Err(SlideError::TooFew(2))
     );
 }
+
+/// Two ellipses in a group: (100, 100, 200, 100) and (500, 300, 100, 200).
+fn grouped() -> (Presentation, SlideId, ShapeId, ShapeId, ShapeId) {
+    let Sample {
+        mut pres, slide, ..
+    } = sample();
+    let a = add(&mut pres, slide, Transform::new(100, 100, 200, 100));
+    let b = add(&mut pres, slide, Transform::new(500, 300, 100, 200));
+    let op = pres.group_shapes(slide, &[a, b]).unwrap();
+    pres.apply(&op).unwrap();
+    let group = pres.slide(slide).unwrap().outermost(a).unwrap().id;
+    (pres, slide, group, a, b)
+}
+
+#[test]
+fn a_shape_in_a_group_is_moved_where_asked_and_the_group_fits_it() {
+    let (mut pres, slide, group, a, b) = grouped();
+    let to = Transform::new(0, 100, 200, 100);
+    let ops = pres.place_shapes(slide, &[(a, to)]).unwrap();
+    assert_eq!(ops.len(), 1);
+    exact(&mut pres, &ops[0]);
+    assert_eq!(pres.placed_transform(slide, a), Some(to));
+    assert_eq!(
+        pres.placed_transform(slide, b),
+        Some(Transform::new(500, 300, 100, 200))
+    );
+    assert_eq!(at(&pres, slide, group), (0, 100, 600, 400, 0));
+}
+
+#[test]
+fn moving_inside_a_turned_mirrored_and_stretched_group_keeps_the_others() {
+    let (mut pres, slide, group, a, b) = grouped();
+    // Big numbers, so rounding to whole units does not show.
+    let turned = Transform {
+        rotation: 90 * DEG,
+        flip_h: true,
+        ..Transform::new(1_000_000, 2_000_000, 4_000_000, 1_000_000)
+    };
+    pres.apply(&SlideOp::SetTransform {
+        slide,
+        shape: group,
+        transform: Some(turned),
+    })
+    .unwrap();
+    let before = pres.placed_transform(slide, b).unwrap();
+    let mut to = pres.placed_transform(slide, a).unwrap();
+    to.x += 700_000;
+    to.y -= 300_000;
+    let ops = pres.place_shapes(slide, &[(a, to)]).unwrap();
+    exact(&mut pres, &ops[0]);
+    // A unit of the group's own space is up to 8,000 on the slide.
+    let close = |p: Transform, q: Transform| {
+        [p.x - q.x, p.y - q.y, p.width - q.width, p.height - q.height]
+            .iter()
+            .all(|d| d.abs() <= 16_000)
+            && (p.rotation, p.flip_h, p.flip_v) == (q.rotation, q.flip_h, q.flip_v)
+    };
+    let a_now = pres.placed_transform(slide, a).unwrap();
+    let b_now = pres.placed_transform(slide, b).unwrap();
+    assert!(close(a_now, to), "{a_now:?} {to:?}");
+    assert!(close(b_now, before), "{b_now:?} {before:?}");
+}
+
+#[test]
+fn deleting_from_a_group_leaves_the_rest_in_place() {
+    let (mut pres, slide, group, a, b) = grouped();
+    let ops = pres.delete_shapes(slide, &[a]).unwrap();
+    exact(&mut pres, &ops[0]);
+    // One shape is left, so there is no group any more.
+    assert!(pres.shape(slide, group).is_none());
+    assert_eq!(at(&pres, slide, b), (500, 300, 100, 200, 0));
+    assert!(pres.slide(slide).unwrap().shape(b).is_some());
+
+    let (mut pres, slide, group, a, b) = grouped();
+    for op in pres.delete_shapes(slide, &[a, b]).unwrap() {
+        exact(&mut pres, &op);
+    }
+    assert!(pres.shape(slide, group).is_none() && pres.shape(slide, b).is_none());
+}

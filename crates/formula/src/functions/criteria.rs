@@ -123,16 +123,16 @@ impl Criterion {
 }
 
 fn area_arg(ev: &Eval, e: &Expr) -> Result<Area, ErrorKind> {
-    match ev.eval(e) {
+    match ev.operand(e) {
         Operand::Ref(a) => Ok(a),
         Operand::Value(Value::Error(k)) => Err(k),
-        Operand::Value(_) => Err(ErrorKind::Value),
+        _ => Err(ErrorKind::Value),
     }
 }
 
 /// An area of the given size starting at `a`'s top-left cell, as SUMIF
 /// does with a sum range of a different size.
-fn resized(a: Area, rows: u32, cols: u32) -> Area {
+pub(crate) fn resized(a: Area, rows: u32, cols: u32) -> Area {
     Area {
         last_row: (a.first_row + rows - 1).min(MAX_ROWS - 1),
         last_col: (a.first_col + cols - 1).min(MAX_COLS - 1),
@@ -156,6 +156,7 @@ fn scan(
         scan_cols = scan_cols.max(c);
     }
     let (scan_rows, scan_cols) = (scan_rows.min(rows), scan_cols.min(cols));
+    ev.charge(u64::from(scan_rows) * u64::from(scan_cols) * tests.len() as u64)?;
     for r in 0..scan_rows {
         for c in 0..scan_cols {
             if tests

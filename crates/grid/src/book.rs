@@ -10,8 +10,8 @@ use ed_formula::{
 };
 use ed_model::history::{Document, History, Transaction};
 use ed_model::sheet::{
-    Border, Borders, Cell, CellRef, CellValue, DEFAULT_FONT_NAME, DEFAULT_FONT_SIZE, HAlign, Sheet,
-    Style, StyleId, VAlign, Workbook,
+    Border, Borders, Cell, CellRange, CellRef, CellValue, DEFAULT_FONT_NAME, DEFAULT_FONT_SIZE,
+    HAlign, PartKind, Sheet, SheetPart, Style, StyleId, VAlign, Workbook,
 };
 use ed_model::sheet_ops::{
     Axis, MAX_COLS, MAX_ROWS, SheetError, SheetOp, SheetTarget, SheetValue, StructureChange,
@@ -26,6 +26,8 @@ use crate::nav::{Rect, has_content};
 pub enum BookError {
     Entry(EntryError),
     Sheet(SheetError),
+    /// Why an edit is refused, in words for the user.
+    Refused(&'static str),
 }
 
 impl fmt::Display for BookError {
@@ -33,6 +35,7 @@ impl fmt::Display for BookError {
         match self {
             BookError::Entry(e) => e.fmt(f),
             BookError::Sheet(e) => e.fmt(f),
+            BookError::Refused(why) => f.write_str(why),
         }
     }
 }
@@ -88,14 +91,23 @@ impl From<SheetError> for AcceptError {
 #[derive(Clone, Copy, Debug)]
 enum Touch {
     Cell(usize, CellRef),
-    Band { sheet: usize, axis: Axis, at: u32 },
+    Band {
+        sheet: usize,
+        axis: Axis,
+        at: u32,
+    },
+    /// Rows changed places.
+    Order(usize, CellRange),
+    /// Rows were hidden or shown, which SUBTOTAL looks at.
+    HiddenRows,
+    Merges,
     Sheets,
     Other,
 }
 
 /// The workbook as the history sees it: every applied operation is logged.
 pub struct Tracked {
-    wb: Workbook,
+    pub(crate) wb: Workbook,
     log: Vec<Touch>,
     /// Every sheet added, removed or moved, in the order applied.
     sheet_moves: Vec<SheetMove>,
@@ -140,9 +152,13 @@ impl Document for Tracked {
             _ => {}
         }
         self.log.push(match *op {
-            SheetOp::SetCell { sheet, at, .. } | SheetOp::SetStyle { sheet, at, .. } => {
-                Touch::Cell(sheet, at)
-            }
+            SheetOp::SetCell { sheet, at, .. } => Touch::Cell(sheet, at),
+            SheetOp::Reorder { sheet, range, .. } => Touch::Order(sheet, range),
+            SheetOp::SetPart { ref part, .. } => match part.kind() {
+                PartKind::HiddenRows => Touch::HiddenRows,
+                PartKind::Merges => Touch::Merges,
+                _ => Touch::Other,
+            },
             SheetOp::Insert {
                 sheet, axis, at, ..
             } => Touch::Band { sheet, axis, at },
@@ -153,7 +169,9 @@ impl Document for Tracked {
             | SheetOp::RemoveSheet { .. }
             | SheetOp::RenameSheet { .. }
             | SheetOp::MoveSheet { .. } => Touch::Sheets,
-            SheetOp::AddStyle(_)
+            // A style is not a value: no formula sees it.
+            SheetOp::SetStyle { .. }
+            | SheetOp::AddStyle(_)
             | SheetOp::RemoveLastStyle
             | SheetOp::SetColWidth { .. }
             | SheetOp::SetBandStyle { .. } => Touch::Other,
@@ -224,22 +242,8 @@ fn from_value(v: Value) -> CellValue {
 /// the workbook, outside the history: they follow from the formulas.
 struct Store<'a> {
     wb: &'a mut Workbook,
-    extents: Vec<(u32, u32)>,
-}
-
-impl<'a> Store<'a> {
-    fn new(wb: &'a mut Workbook) -> Self {
-        let extents = wb
-            .sheets
-            .iter()
-            .map(|s| {
-                let rows = s.cells.keys().next_back().map_or(0, |p| p.row + 1);
-                let cols = s.cells.keys().map(|p| p.col + 1).max().unwrap_or(0);
-                (rows, cols)
-            })
-            .collect();
-        Store { wb, extents }
-    }
+    /// See [`Book::cols_used`].
+    cols_used: &'a [u32],
 }
 
 impl CellSource for Store<'_> {
@@ -261,7 +265,18 @@ impl CellSource for Store<'_> {
     }
 
     fn used_extent(&self, sheet: u32) -> (u32, u32) {
-        self.extents.get(sheet as usize).copied().unwrap_or((0, 0))
+        let sheet = sheet as usize;
+        let last = self.wb.sheets.get(sheet).and_then(|s| {
+            let (last, _) = s.cells.last_key_value()?;
+            Some(last.row + 1)
+        });
+        let cols = self.cols_used.get(sheet).copied().unwrap_or(0);
+        (last.unwrap_or(0), cols)
+    }
+
+    fn row_hidden(&self, sheet: u32, row: u32) -> bool {
+        let sheet = self.wb.sheets.get(sheet as usize);
+        sheet.is_some_and(|s| s.hidden_rows.contains(row))
     }
 }
 
@@ -367,6 +382,15 @@ pub struct Book {
     cycles: Vec<CellAddr>,
     /// Counts changes that move cells or sheets, undo and redo included.
     structure: u64,
+    /// Per sheet, a column past which every cell is blank. It only grows
+    /// until cells move, so an edit does not look at the other cells.
+    cols_used: Vec<u32>,
+    /// Per sheet, the largest bottom among the merged ranges up to each one:
+    /// finds the ranges at a row without going through all of them.
+    merge_reach: Vec<Vec<u32>>,
+    /// Counts changes of any kind.
+    version: u64,
+    stats: std::cell::RefCell<Option<(u64, usize, Rect, Stats)>>,
 }
 
 impl Default for Book {
@@ -417,7 +441,13 @@ impl Book {
             evaluated: Vec::new(),
             cycles: Vec::new(),
             structure: 0,
+            cols_used: Vec::new(),
+            merge_reach: Vec::new(),
+            version: 0,
+            stats: Default::default(),
         };
+        book.measure();
+        book.index_merges();
         book.rebuild_graph();
         book.recalc(None);
         book
@@ -714,6 +744,13 @@ impl Book {
             Axis::Rows => "Insert rows",
             Axis::Cols => "Insert columns",
         };
+        let height = match axis {
+            Axis::Rows => at.checked_sub(1).and_then(|i| {
+                let s = self.sheet(sheet)?;
+                s.row_heights.get(i)
+            }),
+            Axis::Cols => None,
+        };
         let mut op = SheetOp::insert(sheet, axis, at, count).rewriting(rewrite_formula);
         // New rows and columns look like the one before them, as in Excel.
         let before = at.checked_sub(1).and_then(|i| {
@@ -729,7 +766,18 @@ impl Book {
         {
             styles.extend((at..at + count).map(|i| (i, style)));
         }
-        self.apply(label, &[op])
+        let r = self.history.transact(&mut self.doc, label, |tx| {
+            tx.apply(&op)?;
+            if let Some(h) = height {
+                let mut heights = tx.doc().wb.sheets[sheet].row_heights.clone();
+                heights.set(at, at + count - 1, Some(h));
+                let part = SheetPart::RowHeights(heights);
+                tx.apply(&SheetOp::SetPart { sheet, part })?;
+            }
+            Ok(())
+        });
+        self.sync();
+        r
     }
 
     pub fn delete(
@@ -901,7 +949,19 @@ impl Book {
     }
 
     /// Count, sum and average of a rectangle, for the status bar.
+    /// Asked for again without a change in between, it is not counted again.
     pub fn stats(&self, sheet: usize, r: Rect) -> Stats {
+        if let Some((version, of, rect, stats)) = &*self.stats.borrow()
+            && (*version, *of, *rect) == (self.version, sheet, r)
+        {
+            return stats.clone();
+        }
+        let stats = self.count_stats(sheet, r);
+        *self.stats.borrow_mut() = Some((self.version, sheet, r, stats.clone()));
+        stats
+    }
+
+    fn count_stats(&self, sheet: usize, r: Rect) -> Stats {
         let mut s = Stats::default();
         for (_, c) in self.cells_in(sheet, r) {
             if !has_content(c) {
@@ -1039,44 +1099,139 @@ impl Book {
         self.graph = graph;
     }
 
+    /// Counts the used columns of every sheet.
+    fn measure(&mut self) {
+        let used = |s: &Sheet| s.cells.keys().map(|p| p.col + 1).max().unwrap_or(0);
+        self.cols_used = self.doc.wb.sheets.iter().map(used).collect();
+    }
+
+    fn index_merges(&mut self) {
+        let reach = |s: &Sheet| {
+            let mut last = 0;
+            let bottoms = s.merges.iter().map(|m| {
+                last = m.bottom.max(last);
+                last
+            });
+            bottoms.collect()
+        };
+        self.merge_reach = self.doc.wb.sheets.iter().map(reach).collect();
+    }
+
+    /// The merged ranges that touch `r`.
+    pub fn merges_in(&self, sheet: usize, r: Rect) -> impl Iterator<Item = Rect> {
+        let merges = self.sheet(sheet).map_or(&[][..], |s| &s.merges);
+        let reach = self.merge_reach.get(sheet).map_or(&[][..], |v| v);
+        let end = merges.partition_point(|m| m.top <= r.bottom);
+        (0..end)
+            .rev()
+            .take_while(move |&i| reach.get(i).is_some_and(|b| *b >= r.top))
+            .map(|i| Rect::from(merges[i]))
+            .filter(move |m| m.intersects(&r))
+    }
+
+    /// The merged range `at` belongs to.
+    pub fn merge_at(&self, sheet: usize, at: CellRef) -> Option<Rect> {
+        self.merges_in(sheet, Rect::cell(at)).next()
+    }
+
+    /// Counts changes to the workbook, undo and redo included.
+    pub fn version(&self) -> u64 {
+        self.version
+    }
+
     /// Brings the dependency graph and formula results up to date with the
     /// operations applied since the last call.
     fn sync(&mut self) {
-        let log = std::mem::take(&mut self.doc.log);
+        let mut log = std::mem::take(&mut self.doc.log);
+        if log.is_empty() {
+            return;
+        }
+        self.version += 1;
         let structural = log
             .iter()
-            .filter(|t| matches!(t, Touch::Band { .. } | Touch::Sheets))
-            .count();
-        if structural > 0 {
+            .any(|t| matches!(t, Touch::Band { .. } | Touch::Sheets));
+        if structural {
             self.structure += 1;
+            self.measure();
         }
-        if structural == 0 {
-            let mut changed = Vec::new();
-            for t in &log {
-                if let Touch::Cell(sheet, at) = *t {
-                    self.set_node(sheet, at);
-                    changed.push(CellAddr::new(sheet as u32, at.row, at.col));
+        if structural || log.iter().any(|t| matches!(t, Touch::Merges)) {
+            self.index_merges();
+        }
+        log.retain(|t| !matches!(t, Touch::Merges | Touch::Other));
+        if structural {
+            let old = std::mem::take(&mut self.graph);
+            self.rebuild_graph();
+            match log.as_slice() {
+                [Touch::Band { sheet, axis, at }] => {
+                    let dirty = self.band_dirty(&old, *sheet, *axis, *at);
+                    self.recalc(Some(&dirty));
                 }
-            }
-            changed.sort();
-            changed.dedup();
-            if !changed.is_empty() {
-                self.recalc(Some(&changed));
+                _ => self.recalc(None),
             }
             return;
         }
-        let old = std::mem::take(&mut self.graph);
-        self.rebuild_graph();
-        match log.as_slice() {
-            [
-                Touch::Band {
-                    sheet, axis, at, ..
-                },
-            ] => {
-                let dirty = self.band_dirty(&old, *sheet, *axis, *at);
-                self.recalc(Some(&dirty));
+        let mut changed = Vec::new();
+        let mut all = false;
+        for t in &log {
+            match *t {
+                Touch::Cell(sheet, at) => {
+                    if let Some(used) = self.cols_used.get_mut(sheet) {
+                        *used = (*used).max(at.col + 1);
+                    }
+                    self.set_node(sheet, at);
+                    changed.push(CellAddr::new(sheet as u32, at.row, at.col));
+                }
+                Touch::Order(sheet, range) => {
+                    self.reorder_nodes(sheet, range);
+                    all = true;
+                }
+                Touch::HiddenRows => changed.extend(self.graph.formula_cells().filter(|a| {
+                    let at = CellRef {
+                        row: a.row,
+                        col: a.col,
+                    };
+                    let cell = self.cell(a.sheet as usize, at);
+                    let text = cell.and_then(|c| c.formula.as_deref()).unwrap_or("");
+                    text.to_ascii_uppercase().contains("SUBTOTAL")
+                })),
+                _ => {}
             }
-            _ => self.recalc(None),
+        }
+        changed.sort();
+        changed.dedup();
+        // Looking up what depends on each of many cells costs more than
+        // calculating everything.
+        if all || changed.len() > 1000 && changed.len() > self.graph.formula_cells().count() {
+            self.recalc(None);
+        } else if !changed.is_empty() {
+            self.recalc(Some(&changed));
+        }
+    }
+
+    /// Follows formulas in a range whose rows changed places.
+    fn reorder_nodes(&mut self, sheet: usize, range: CellRange) {
+        let inside = |a: &CellAddr| {
+            let at = CellRef {
+                row: a.row,
+                col: a.col,
+            };
+            a.sheet as usize == sheet && range.contains(at)
+        };
+        let mut cells: Vec<CellRef> = self
+            .graph
+            .formula_cells()
+            .filter(inside)
+            .map(|a| CellRef {
+                row: a.row,
+                col: a.col,
+            })
+            .collect();
+        let new = self.cells_in(sheet, range.into());
+        cells.extend(new.filter(|(_, c)| c.formula.is_some()).map(|(p, _)| *p));
+        cells.sort();
+        cells.dedup();
+        for at in cells {
+            self.set_node(sheet, at);
         }
     }
 
@@ -1119,7 +1274,10 @@ impl Book {
             now: (self.clock)(),
             date1904: self.doc.wb.date1904,
         };
-        let mut store = Store::new(&mut self.doc.wb);
+        let mut store = Store {
+            wb: &mut self.doc.wb,
+            cols_used: &self.cols_used,
+        };
         let report = match changed {
             Some(c) => self.graph.recalculate(&mut store, c, &options),
             None => self.graph.recalculate_all(&mut store, &options),
@@ -1130,7 +1288,10 @@ impl Book {
 }
 
 /// The id of a style equal to `style`, adding it if there is none.
-fn style_id(tx: &mut Transaction<'_, Tracked>, style: &Style) -> Result<StyleId, SheetError> {
+pub(crate) fn style_id(
+    tx: &mut Transaction<'_, Tracked>,
+    style: &Style,
+) -> Result<StyleId, SheetError> {
     let styles = &tx.doc().wb.styles;
     if let Some(i) = styles.iter().position(|s| s == style) {
         return Ok(StyleId(i as u32));
@@ -1142,7 +1303,7 @@ fn style_id(tx: &mut Transaction<'_, Tracked>, style: &Style) -> Result<StyleId,
 
 /// What stays of a cell without its content: nothing, unless its format is
 /// not the one of its row or column.
-fn empty_cell(wb: &Workbook, sheet: usize, at: CellRef, style: StyleId) -> Option<Cell> {
+pub(crate) fn empty_cell(wb: &Workbook, sheet: usize, at: CellRef, style: StyleId) -> Option<Cell> {
     let band = wb.sheets.get(sheet).map(|s| s.band_style(at));
     (style != band.unwrap_or_default()).then_some(Cell {
         style,
@@ -1264,7 +1425,7 @@ fn restyle(
 
 /// Writes an entry into a cell, keeping its style and adding the number
 /// format the entry implies when the cell has none.
-fn put_entry(
+pub(crate) fn put_entry(
     tx: &mut Transaction<'_, Tracked>,
     sheet: usize,
     at: CellRef,

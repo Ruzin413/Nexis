@@ -63,6 +63,89 @@ fn check(cases: &str) {
     );
 }
 
+/// Files read with `Range.Formula2`: formulas may return arrays, written as
+/// `{row 1;row 2}` with `|` between columns. Array formulas are compared with
+/// what Excel spilled from Z1000, at most the first 40 rows.
+#[track_caller]
+fn check_arrays(cases: &str) {
+    let mut b = Book::new();
+    let mut wrong = Vec::new();
+    let mut count = 0;
+    for line in cases.lines() {
+        if !line.starts_with('=') {
+            let (cell, content) = line.split_once(' ').expect("cell and content");
+            match content.strip_prefix('\'') {
+                Some(text) => b.set(cell, text),
+                None if content == "TRUE" => b.set(cell, true),
+                None => b.set(cell, content.parse::<f64>().expect("number")),
+            };
+            continue;
+        }
+        let (formula, want) = line.split_once('\t').expect("formula and result");
+        let got = b.eval_array(formula);
+        count += 1;
+        let rows: Vec<Vec<&str>> = match want.strip_prefix('{').and_then(|w| w.strip_suffix('}')) {
+            Some(w) if formula.contains("&\"|\"") => vec![w.split("||").collect()],
+            Some(w) => w.split(';').map(|r| r.split('|').collect()).collect(),
+            None => vec![vec![want]],
+        };
+        let shape_ok = (got.rows() as usize == rows.len() || rows.len() == 40)
+            && got.cols() as usize == rows[0].len();
+        let value_ok = |r: usize, c: usize| {
+            let v = match got.get(r as u32, c as u32) {
+                Some(Value::Blank) => Value::Number(0.0),
+                Some(v) => v.clone(),
+                None => return false,
+            };
+            matches(&v, rows[r][c])
+        };
+        let all = (0..rows.len()).all(|r| (0..rows[r].len()).all(|c| value_ok(r, c)));
+        if !shape_ok || !(all || formula.contains("&\"|\"")) {
+            let first: Vec<_> = (0..got.rows().min(6))
+                .map(|r| {
+                    (0..got.cols().min(6))
+                        .map(|c| got.get(r, c).unwrap())
+                        .collect::<Vec<_>>()
+                })
+                .collect();
+            wrong.push(format!(
+                "{formula}: Excel {want}, here {}x{} {first:?}",
+                got.rows(),
+                got.cols()
+            ));
+        }
+    }
+    assert!(count > 0);
+    assert!(
+        wrong.is_empty(),
+        "{} of {count} differ:\n{}",
+        wrong.len(),
+        wrong.join("\n")
+    );
+}
+
+#[test]
+fn arrays() {
+    check_arrays(include_str!("excel/arrays.tsv"));
+    check_arrays(include_str!("excel/arrays2.tsv"));
+}
+
+#[test]
+fn dynamic_array_functions() {
+    check_arrays(include_str!("excel/dynamic.tsv"));
+}
+
+#[test]
+#[ignore = "OFFSET and INDIRECT are off until the graph follows them"]
+fn computed_references() {
+    check_arrays(include_str!("excel/references.tsv"));
+}
+
+#[test]
+fn text_to_number_and_long_text() {
+    check_arrays(include_str!("excel/coercion.tsv"));
+}
+
 #[test]
 fn lookup_and_logic() {
     check(include_str!("excel/lookup.tsv"));

@@ -1,5 +1,5 @@
 //! Excel-compatible formula engine: tokenizer and parser, evaluator with
-//! about 120 functions, dependency graph with incremental recalculation, and
+//! about 150 functions, dependency graph with incremental recalculation, and
 //! reference rewriting. See Plan.md, section 4.
 //!
 //! The crate has no dependency on the workbook model. Callers supply cell
@@ -17,10 +17,14 @@ mod parser;
 mod rewrite;
 mod value;
 
-pub use ast::{BinaryOp, CellRef, Expr, LineRef, RefTarget, Reference, UnaryOp};
+pub use array::Array;
+pub use ast::{
+    APPLY, ARRAY_CONSTANT, BinaryOp, CellRef, Expr, LineRef, RefTarget, Reference, SINGLE,
+    SPILL_RANGE, UnaryOp,
+};
 pub use coerce::{number_to_text, parse_number};
 pub use date::DateTime;
-pub use eval::{CellSource, EvalContext, evaluate};
+pub use eval::{CellSource, EvalContext, evaluate, evaluate_array};
 pub use functions::{is_supported, is_volatile};
 pub use graph::{CellStore, DependencyGraph, RecalcOptions, RecalcReport};
 pub use parser::{MAX_ARGS, MAX_DEPTH, MAX_FORMULA_LEN, ParseError, parse};

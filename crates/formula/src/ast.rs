@@ -104,7 +104,8 @@ pub enum Expr {
     Bool(bool),
     Error(ErrorKind),
     Ref(Reference),
-    /// A defined name or other identifier; evaluates to `#NAME?`.
+    /// A defined name, with its sheet in front if one was written, or a
+    /// variable of LET or LAMBDA. Evaluates to `#NAME?` if there is none.
     Name(String),
     /// An empty function argument, as in `IF(A1,,1)`.
     Missing,
@@ -119,12 +120,24 @@ pub enum Expr {
     /// The `:` operator between two expressions that are not both plain cells,
     /// such as `A1:INDEX(B:B,3)`.
     Range(Box<Expr>, Box<Expr>),
-    /// A function call; the name is stored in upper case.
+    /// A function call; the name is stored in upper case. Array constants,
+    /// `A1#`, `@A1:A9` and calling a LAMBDA in place are calls too, of
+    /// [`ARRAY_CONSTANT`], [`SPILL_RANGE`], [`SINGLE`] and [`APPLY`].
     Call {
         name: String,
         args: Vec<Expr>,
     },
 }
+
+/// `{1,2;3,4}`: the arguments are the number of columns and then the values,
+/// row by row.
+pub const ARRAY_CONSTANT: &str = "{}";
+/// `LAMBDA(x,x+1)(5)`: the arguments are the function and its arguments.
+pub const APPLY: &str = "()";
+/// `A1#`, the cells an array formula fills, under the name files use.
+pub const SPILL_RANGE: &str = "_XLFN.ANCHORARRAY";
+/// `@A1:A9`, implicit intersection, under the name files use.
+pub const SINGLE: &str = "_XLFN.SINGLE";
 
 impl Reference {
     /// The cells this reference covers, given the formula's sheet and a way
@@ -284,6 +297,27 @@ fn write_number(f: &mut impl fmt::Write, n: f64) -> fmt::Result {
     }
 }
 
+fn write_list(f: &mut fmt::Formatter<'_>, args: &[Expr]) -> fmt::Result {
+    for (i, a) in args.iter().enumerate() {
+        if i > 0 {
+            f.write_char(',')?;
+        }
+        write!(f, "{a}")?;
+    }
+    Ok(())
+}
+
+fn write_array(f: &mut fmt::Formatter<'_>, cols: usize, values: &[Expr]) -> fmt::Result {
+    f.write_char('{')?;
+    for (i, row) in values.chunks(cols).enumerate() {
+        if i > 0 {
+            f.write_char(';')?;
+        }
+        write_list(f, row)?;
+    }
+    f.write_char('}')
+}
+
 impl fmt::Display for Expr {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -308,13 +342,21 @@ impl fmt::Display for Expr {
             }
             Expr::Range(a, b) => write!(f, "{a}:{b}"),
             Expr::Call { name, args } => {
-                write!(f, "{name}(")?;
-                for (i, a) in args.iter().enumerate() {
-                    if i > 0 {
-                        f.write_char(',')?;
+                match (name.as_str(), args.as_slice()) {
+                    (ARRAY_CONSTANT, [Expr::Number(cols), values @ ..]) if *cols >= 1.0 => {
+                        return write_array(f, *cols as usize, values);
                     }
-                    write!(f, "{a}")?;
+                    (SPILL_RANGE, [a]) if a.can_have_spill_mark() => return write!(f, "{a}#"),
+                    (SINGLE, [a]) if a.is_tight() => return write!(f, "@{a}"),
+                    (APPLY, [callee, rest @ ..]) => {
+                        write!(f, "{callee}(")?;
+                        write_list(f, rest)?;
+                        return f.write_char(')');
+                    }
+                    _ => {}
                 }
+                write!(f, "{name}(")?;
+                write_list(f, args)?;
                 f.write_char(')')
             }
         }
@@ -322,6 +364,32 @@ impl fmt::Display for Expr {
 }
 
 impl Expr {
+    /// True for the parts `#` can follow.
+    pub(crate) fn can_have_spill_mark(&self) -> bool {
+        match self {
+            Expr::Ref(r) => matches!(r.target, RefTarget::Cell(_)),
+            Expr::Name(_) => true,
+            _ => false,
+        }
+    }
+
+    /// True for `A1#`.
+    #[allow(dead_code)]
+    pub(crate) fn is_spill_range(&self) -> bool {
+        matches!(self, Expr::Call { name, args } if name == SPILL_RANGE && args.len() == 1)
+    }
+
+    /// True for the parts that bind tighter than a sign, so `@` can go in
+    /// front without parentheses.
+    fn is_tight(&self) -> bool {
+        match self {
+            Expr::Unary(..) | Expr::Percent(_) | Expr::Binary { .. } | Expr::Missing => false,
+            Expr::Number(n) => n.is_sign_positive(),
+            Expr::Call { name, args } if name == SINGLE => args.len() != 1 || !args[0].is_tight(),
+            _ => true,
+        }
+    }
+
     /// Formula text without the leading `=`.
     pub fn to_formula(&self) -> String {
         self.to_string()

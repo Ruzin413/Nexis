@@ -3,7 +3,9 @@
 
 use std::collections::HashMap;
 
-use ed_model::doc::{Doc, Inline, OBJECT, ParaFormat, Paragraph, Underline, VerticalAlign};
+use ed_model::doc::{
+    Doc, Inline, OBJECT, PageField, ParaFormat, Paragraph, Underline, VerticalAlign,
+};
 use ed_text::{FontMatch, ObjectBox, RunStyle, Shaper, StyledRun};
 
 /// Points to pixels at 96 per inch.
@@ -28,6 +30,9 @@ pub enum ObjectKind {
     Image(String),
     /// Content kept whole: a grey box with this label.
     Opaque(String),
+    /// Text that is not in the document, such as a page number, drawn in
+    /// the run's format.
+    Text(ed_text::ShapedText),
 }
 
 /// How a run is painted, beside the [`RunStyle`] it was shaped with.
@@ -122,13 +127,15 @@ pub(crate) fn image_box(width: i64, height: i64, max_width: f32) -> ObjectBox {
     }
 }
 
-/// Builds the runs of `para`. `max_width` limits pictures.
+/// Builds the runs of `para`. `max_width` limits pictures; `shown` is the
+/// page number and page count its fields show.
 pub(crate) fn build<S: Shaper>(
     doc: &Doc,
     shaper: &S,
     fonts: &mut FontCache,
     para: &Paragraph,
     max_width: f32,
+    shown: (usize, usize),
 ) -> Runs {
     let text = &para.text.text;
     let mut runs: Vec<StyledRun> = Vec::new();
@@ -175,6 +182,26 @@ pub(crate) fn build<S: Shaper>(
                         image_box(img.width, img.height, max_width),
                         ObjectKind::Image(img.media.clone()),
                     ),
+                    Some(Inline::Opaque(o)) if o.page_field().is_some() => {
+                        let number = match o.page_field() {
+                            Some(PageField::PageCount) => shown.1,
+                            _ => shown.0,
+                        }
+                        .to_string();
+                        let run = StyledRun {
+                            len: number.len(),
+                            style: latin,
+                        };
+                        let shaped = shaper.shape_runs(&number, &[run]);
+                        (
+                            ObjectBox {
+                                width: shaped.width,
+                                ascent: shaped.ascent,
+                                descent: shaped.descent,
+                            },
+                            ObjectKind::Text(shaped),
+                        )
+                    }
                     Some(Inline::Opaque(o)) => {
                         let label = opaque_label(&o.kind, &o.text);
                         let size = latin.size * 0.85;

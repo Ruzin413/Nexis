@@ -72,6 +72,19 @@ pub struct FormatState {
     pub color: Option<u32>,
 }
 
+/// Commands only the Word ribbon has.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WordCommand {
+    /// Edit the header or footer of the page the caret is on.
+    Header,
+    Footer,
+    /// Back from a header or footer to the text.
+    CloseHeader,
+    PageNumber,
+    PageCount,
+    PageBreak,
+}
+
 /// Where text sits in the height of a cell.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum CellVAlign {
@@ -103,6 +116,41 @@ pub enum SheetCommand {
     /// 0xRRGGBB, or `None` for no fill.
     Fill(Option<u32>),
     Borders(BorderChoice),
+    /// An Excel format code; empty for General.
+    NumberFormat(&'static str),
+    Merge(MergeChoice),
+    InsertRows,
+    InsertColumns,
+    DeleteRows,
+    DeleteColumns,
+    HideRows,
+    UnhideRows,
+    HideColumns,
+    UnhideColumns,
+    FitRows,
+    /// Keeps what is above and left of the active cell in view.
+    FreezeHere,
+    FreezeTopRow,
+    FreezeFirstColumn,
+    Unfreeze,
+    /// Sorts the table around the selection by the active column.
+    Sort {
+        descending: bool,
+    },
+    /// Shows only the rows with the active cell's value in its column.
+    FilterByCell,
+    /// Shows every row again and takes the filter away.
+    ClearFilter,
+    FillDown,
+    FillRight,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MergeChoice {
+    Center,
+    Across,
+    One,
+    Unmerge,
 }
 
 /// Formatting of the spreadsheet's active cell, for the ribbon.
@@ -115,6 +163,8 @@ pub struct SheetFormat {
     pub wrap: bool,
     /// 0xRRGGBB; `None` for no fill.
     pub fill: Option<u32>,
+    /// An Excel format code; empty for General.
+    pub number_format: String,
 }
 
 // File commands, answered by the shell wherever the focus is.
@@ -152,6 +202,22 @@ pub enum NewShape {
     Line,
 }
 
+/// Names of the built-in colour themes, in the order of the slide editor's.
+pub const COLOR_THEMES: [&str; 6] = ["Office", "Himal", "Forest", "Sunset", "Slate", "Night"];
+/// Names of the built-in font themes, in the order of the slide editor's.
+pub const FONT_THEMES: [&str; 4] = ["Calibri", "Arial", "Cambria and Calibri", "Georgia"];
+
+/// Ways to line shapes up.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ShapeAlign {
+    Left,
+    Center,
+    Right,
+    Top,
+    Middle,
+    Bottom,
+}
+
 /// Commands of the presentation ribbon.
 #[derive(Clone, Debug, PartialEq)]
 pub enum SlideCommand {
@@ -172,6 +238,34 @@ pub enum SlideCommand {
     Fill(Option<u32>),
     /// 0xRRGGBB, or `None` for no outline.
     Outline(Option<u32>),
+    /// Fill from one 0xRRGGBB to another, top to bottom.
+    Gradient(u32, u32),
+    /// Points.
+    OutlineWidth(f32),
+    /// A dash preset by its name in the file format.
+    OutlineDash(&'static str),
+    Shadow(bool),
+    Group,
+    Ungroup,
+    AlignShapes(ShapeAlign),
+    /// Equal gaps, across or down.
+    Distribute {
+        across: bool,
+    },
+    /// 0xRRGGBB behind the slide, or `None` for the layout's background.
+    Background {
+        color: Option<u32>,
+        all: bool,
+    },
+    BackgroundGradient {
+        from: u32,
+        to: u32,
+        all: bool,
+    },
+    /// The built-in theme at this index of [`COLOR_THEMES`].
+    ThemeColors(usize),
+    /// The built-in fonts at this index of [`FONT_THEMES`].
+    ThemeFonts(usize),
     /// Full screen from the first slide, or from the current one.
     Show {
         from_current: bool,

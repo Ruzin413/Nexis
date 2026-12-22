@@ -14,7 +14,7 @@ pub mod window;
 pub mod word_file;
 
 #[cfg(test)]
-mod testdir;
+pub(crate) mod testdir;
 #[cfg(test)]
 mod tests;
 
@@ -35,11 +35,18 @@ pub struct Setup {
 
 impl Setup {
     /// Opens the store file in `data_dir`, or an in-memory store when there
-    /// is no folder or it fails.
-    pub fn open(data_dir: Option<&Path>) -> Setup {
+    /// is no folder or it fails. `checked` says that this process has just
+    /// opened the same file and found it sound.
+    pub fn open(data_dir: Option<&Path>, checked: bool) -> Setup {
         let opened = data_dir.ok_or(None::<String>).and_then(|dir| {
             std::fs::create_dir_all(dir).map_err(|e| Some(e.to_string()))?;
-            Store::open(dir.join(crate::ai::settings::STORE_FILE)).map_err(|e| Some(e.to_string()))
+            let file = dir.join(crate::ai::settings::STORE_FILE);
+            let store = if checked {
+                Store::open_again(file)
+            } else {
+                Store::open(file)
+            };
+            store.map_err(|e| Some(e.to_string()))
         });
         match opened {
             Ok(store) => Setup {

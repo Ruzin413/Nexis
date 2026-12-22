@@ -764,6 +764,73 @@ fn move_opaque(element: &str, t: &Transform) -> Result<String, Error> {
     Ok(xml::splice(element, edits))
 }
 
+/// What makes a table's grid: column widths, row heights, and each cell's
+/// spans and fill.
+#[allow(clippy::type_complexity)]
+fn grid(
+    t: &SlideTable,
+) -> (
+    &[i64],
+    Vec<(i64, Vec<(u32, u32, bool, bool, &Option<Fill>)>)>,
+) {
+    let cell = |c| {
+        let c: &SlideCell = c;
+        (c.grid_span, c.row_span, c.h_merge, c.v_merge, &c.fill)
+    };
+    let rows = t.rows.iter();
+    let rows = rows.map(|r| (r.height, r.cells.iter().map(cell).collect()));
+    (&t.columns, rows.collect())
+}
+
+/// A whole `a:tbl`, with the markup of its `a:tblPr` when that is kept.
+fn table_xml(t: &SlideTable, props: Option<&str>, out: &mut ShapeOut) -> Result<String, Error> {
+    let mut s = String::from("<a:tbl>");
+    if let Some(p) = props {
+        s.push_str(p);
+    } else {
+        s.push_str("<a:tblPr");
+        for o in &t.options {
+            s.push_str(&format!(r#" {}="1""#, xml::escape_attr(o)));
+        }
+        match &t.style {
+            Some(id) => s.push_str(&format!(
+                "><a:tableStyleId>{}</a:tableStyleId></a:tblPr>",
+                xml::escape_text(id)
+            )),
+            None => s.push_str("/>"),
+        }
+    }
+    s.push_str("<a:tblGrid>");
+    for w in &t.columns {
+        s.push_str(&format!(r#"<a:gridCol w="{w}"/>"#));
+    }
+    s.push_str("</a:tblGrid>");
+    for r in &t.rows {
+        s.push_str(&format!(r#"<a:tr h="{}">"#, r.height));
+        for c in &r.cells {
+            let mut a = String::new();
+            if c.grid_span > 1 {
+                a.push_str(&format!(r#" gridSpan="{}""#, c.grid_span));
+            }
+            if c.row_span > 1 {
+                a.push_str(&format!(r#" rowSpan="{}""#, c.row_span));
+            }
+            if c.h_merge {
+                a.push_str(r#" hMerge="1""#);
+            }
+            if c.v_merge {
+                a.push_str(r#" vMerge="1""#);
+            }
+            let body = text::write_body("a:txBody", None, None, &c.text, &mut out.text)?;
+            let fill = c.fill.as_ref().map(props::fill_xml).unwrap_or_default();
+            s.push_str(&format!("<a:tc{a}>{body}<a:tcPr>{fill}</a:tcPr></a:tc>"));
+        }
+        s.push_str("</a:tr>");
+    }
+    s.push_str("</a:tbl>");
+    Ok(s)
+}
+
 /// The changed cells' text written into the table markup: the range of the
 /// `a:tbl` element and its new text.
 fn patch_table(
@@ -772,13 +839,19 @@ fn patch_table(
     new: &SlideTable,
     out: &mut ShapeOut,
 ) -> Result<Option<(std::ops::Range<usize>, String)>, Error> {
-    if old.columns != new.columns || old.rows.len() != new.rows.len() {
-        return Ok(None);
-    }
     let tree = xml::Tree::parse(frame, 0..frame.len(), "")?;
     let Some(tbl) = tree.nodes.iter().position(|n| n.local == "tbl") else {
         return Ok(None);
     };
+    if grid(old) != grid(new) {
+        let n = &tree.nodes[tbl];
+        let props = tree
+            .children(tbl)
+            .find(|n| n.local == "tblPr")
+            .filter(|_| (&old.style, &old.options) == (&new.style, &new.options))
+            .map(|n| n.text(frame));
+        return Ok(Some((n.range(), table_xml(new, props, out)?)));
+    }
     let rows: Vec<usize> = tree.nodes[tbl]
         .children
         .iter()
@@ -939,49 +1012,13 @@ fn generate(shape: &Shape, out: &mut ShapeOut) -> Result<String, Error> {
         ShapeKind::Table(t) => {
             let tr = shape.transform.unwrap_or_default();
             let mut s = format!(
-                r#"<p:graphicFrame><p:nvGraphicFramePr>{}<p:cNvGraphicFramePr><a:graphicFrameLocks noGrp="1"/></p:cNvGraphicFramePr>{}</p:nvGraphicFramePr>{}<a:graphic><a:graphicData uri="{TABLE_URI}"><a:tbl><a:tblPr"#,
+                r#"<p:graphicFrame><p:nvGraphicFramePr>{}<p:cNvGraphicFramePr><a:graphicFrameLocks noGrp="1"/></p:cNvGraphicFramePr>{}</p:nvGraphicFramePr>{}<a:graphic><a:graphicData uri="{TABLE_URI}">"#,
                 c_nv_pr(shape, id),
                 nv_pr(shape),
                 xfrm_xml("p:xfrm", &tr)
             );
-            for o in &t.options {
-                s.push_str(&format!(r#" {}="1""#, xml::escape_attr(o)));
-            }
-            match &t.style {
-                Some(id) => s.push_str(&format!(
-                    "><a:tableStyleId>{}</a:tableStyleId></a:tblPr>",
-                    xml::escape_text(id)
-                )),
-                None => s.push_str("/>"),
-            }
-            s.push_str("<a:tblGrid>");
-            for w in &t.columns {
-                s.push_str(&format!(r#"<a:gridCol w="{w}"/>"#));
-            }
-            s.push_str("</a:tblGrid>");
-            for r in &t.rows {
-                s.push_str(&format!(r#"<a:tr h="{}">"#, r.height));
-                for c in &r.cells {
-                    let mut a = String::new();
-                    if c.grid_span > 1 {
-                        a.push_str(&format!(r#" gridSpan="{}""#, c.grid_span));
-                    }
-                    if c.row_span > 1 {
-                        a.push_str(&format!(r#" rowSpan="{}""#, c.row_span));
-                    }
-                    if c.h_merge {
-                        a.push_str(r#" hMerge="1""#);
-                    }
-                    if c.v_merge {
-                        a.push_str(r#" vMerge="1""#);
-                    }
-                    let body = text::write_body("a:txBody", None, None, &c.text, &mut out.text)?;
-                    let fill = c.fill.as_ref().map(props::fill_xml).unwrap_or_default();
-                    s.push_str(&format!("<a:tc{a}>{body}<a:tcPr>{fill}</a:tcPr></a:tc>"));
-                }
-                s.push_str("</a:tr>");
-            }
-            s.push_str("</a:tbl></a:graphicData></a:graphic></p:graphicFrame>");
+            s.push_str(&table_xml(t, None, out)?);
+            s.push_str("</a:graphicData></a:graphic></p:graphicFrame>");
             s
         }
         ShapeKind::Opaque(o) => o.raw.to_string(),

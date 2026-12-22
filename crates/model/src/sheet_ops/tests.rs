@@ -2,7 +2,7 @@ use proptest::prelude::*;
 
 use super::*;
 use crate::history::History;
-use crate::sheet::CellValue;
+use crate::sheet::{CellValue, Compare, Condition, Criteria, Filter, Frozen, Lines, Runs};
 
 fn at(row: u32, col: u32) -> CellRef {
     CellRef { row, col }
@@ -317,6 +317,7 @@ fn insert_with_content() {
         cells: vec![(at(0, 1), num(7.0))],
         widths: vec![(1, 9.0)],
         styles: vec![],
+        parts: vec![],
         formulas: Formulas::default(),
     };
     let inverse = wb.apply(&op).unwrap();
@@ -336,6 +337,7 @@ fn insert_with_content() {
         cells: vec![(at(2, 0), num(7.0))],
         widths: vec![],
         styles: vec![],
+        parts: vec![],
         formulas: Formulas::default(),
     };
     assert_eq!(
@@ -419,6 +421,7 @@ fn formula_set_list_must_name_formula_cells() {
         at: 0,
         count: 1,
         styles: vec![],
+        parts: vec![],
         formulas: set(0, at(0, 0)),
     };
     assert_eq!(
@@ -435,6 +438,7 @@ fn formula_set_list_must_name_formula_cells() {
         at: 0,
         count: 1,
         styles: vec![],
+        parts: vec![],
         formulas: set(0, at(3, 0)),
     };
     wb.apply(&op).unwrap();
@@ -525,6 +529,59 @@ fn cell_strategy() -> impl Strategy<Value = Cell> {
     })
 }
 
+fn range(top: u32, left: u32, bottom: u32, right: u32) -> CellRange {
+    CellRange {
+        top,
+        left,
+        bottom,
+        right,
+    }
+}
+
+fn lines(list: &[(u32, u32)]) -> Lines {
+    let mut l = Lines::default();
+    for &(a, b) in list {
+        l.set(a, b, Some(()));
+    }
+    l
+}
+
+fn filter(range: CellRange, column: u32) -> SheetPart {
+    let first = Condition {
+        op: Compare::Greater,
+        value: "3".into(),
+    };
+    let criteria = Criteria::Custom {
+        first,
+        second: None,
+        both: false,
+    };
+    SheetPart::Filter(Some(Box::new(Filter {
+        range,
+        columns: [(column, criteria)].into(),
+    })))
+}
+
+fn part_strategy() -> impl Strategy<Value = SheetPart> {
+    let r = (0u32..9, 0u32..6, 0u32..4, 0u32..3).prop_map(|(t, l, h, w)| range(t, l, t + h, l + w));
+    let set = prop::collection::vec((0u32..12, 0u32..4), 0..4)
+        .prop_map(|v| lines(&v.iter().map(|(a, n)| (*a, a + n)).collect::<Vec<_>>()));
+    prop_oneof![
+        prop::collection::vec(r.clone(), 0..4).prop_map(|v| SheetPart::Merges(usable_merges(v))),
+        (r.clone(), r.clone()).prop_map(|(a, b)| SheetPart::Merges(vec![a, b])),
+        (0u32..12, 0u32..4, 0u32..3).prop_map(|(a, n, h)| {
+            let mut runs = Runs::default();
+            runs.set(a, a + n, Some(f64::from(h) * 200.0));
+            SheetPart::RowHeights(runs)
+        }),
+        set.clone().prop_map(SheetPart::HiddenRows),
+        set.prop_map(SheetPart::HiddenCols),
+        (0u32..3, 0u32..3).prop_map(|(rows, cols)| SheetPart::Frozen(Frozen { rows, cols })),
+        (r, 0u32..3).prop_map(|(r, c)| filter(r, c)),
+        Just(SheetPart::Filter(None)),
+    ]
+}
+
 fn op_strategy() -> impl Strategy<Value = SheetOp> {
     let sheet = 0usize..3;
     let row = prop_oneof![6 => 0u32..10, 1 => MAX_ROWS - 3..MAX_ROWS + 1];
@@ -540,7 +597,19 @@ fn op_strategy() -> impl Strategy<Value = SheetOp> {
         0u32..4,
         any::<bool>(),
     );
+    let order = (0u32..8, 0u32..4, 0u32..4, 0usize..6).prop_flat_map(|(t, l, w, rows)| {
+        Just((0..=rows as u32).collect::<Vec<_>>())
+            .prop_shuffle()
+            .prop_map(move |from| (range(t, l, t + rows as u32, l + w), from))
+    });
     prop_oneof![
+        5 => (sheet.clone(), part_strategy()).prop_map(|(sheet, part)| SheetOp::SetPart { sheet, part }),
+        3 => (sheet.clone(), order).prop_map(|(sheet, (range, from))| SheetOp::Reorder {
+            sheet,
+            range,
+            from,
+            formulas: vec![],
+        }),
         4 => (sheet.clone(), cell_ref.clone(), prop::option::of(cell_strategy()))
             .prop_map(|(sheet, at, cell)| SheetOp::SetCell { sheet, at, cell }),
         2 => (sheet.clone(), cell_ref, 0u32..3)
@@ -600,6 +669,101 @@ fn band_styles_move_with_their_rows_and_come_back() {
 
     assert!(wb.apply(&set(MAX_COLS, 1)).is_err());
     assert!(wb.apply(&set(0, 9)).is_err());
+}
+
+#[test]
+fn parts_move_with_rows_and_columns_and_come_back() {
+    let mut wb = workbook();
+    let mut heights = Runs::default();
+    heights.set(4, 5, Some(30.0));
+    for part in [
+        SheetPart::Merges(vec![range(1, 1, 3, 2), range(6, 0, 7, 0)]),
+        SheetPart::RowHeights(heights),
+        SheetPart::HiddenRows(lines(&[(3, 4)])),
+        SheetPart::HiddenCols(lines(&[(2, 2)])),
+        filter(range(1, 1, 9, 3), 1),
+    ] {
+        wb.apply(&SheetOp::SetPart { sheet: 0, part }).unwrap();
+    }
+    let before = wb.clone();
+
+    let undo = wb.apply(&SheetOp::insert(0, Axis::Rows, 2, 2)).unwrap();
+    let s = &wb.sheets[0];
+    assert_eq!(s.merges, [range(1, 1, 5, 2), range(8, 0, 9, 0)]);
+    assert_eq!(
+        (s.row_heights.get(5), s.row_heights.get(6)),
+        (None, Some(30.0))
+    );
+    assert_eq!(s.hidden_rows, lines(&[(5, 6)]));
+    assert_eq!(s.filter.as_ref().unwrap().range, range(1, 1, 11, 3));
+    wb.apply(&undo).unwrap();
+    assert_eq!(wb, before);
+
+    // Deleting column B and one row of the second merge.
+    let undo_col = wb.apply(&SheetOp::delete(0, Axis::Cols, 1, 1)).unwrap();
+    let undo_row = wb.apply(&SheetOp::delete(0, Axis::Rows, 7, 1)).unwrap();
+    let s = &wb.sheets[0];
+    assert_eq!(s.merges, [range(1, 1, 3, 1)]);
+    assert_eq!(s.hidden_cols, lines(&[(1, 1)]));
+    let f = s.filter.as_ref().unwrap();
+    assert_eq!(f.range, range(1, 1, 8, 2));
+    assert_eq!(f.columns.keys().copied().collect::<Vec<_>>(), [0]);
+    wb.apply(&undo_row).unwrap();
+    wb.apply(&undo_col).unwrap();
+    assert_eq!(wb, before);
+
+    // Without its header row a filter goes, and its rows show.
+    let undo = wb.apply(&SheetOp::delete(0, Axis::Rows, 1, 1)).unwrap();
+    assert_eq!(wb.sheets[0].filter, None);
+    assert!(wb.sheets[0].hidden_rows.is_empty());
+    wb.apply(&undo).unwrap();
+    assert_eq!(wb, before);
+}
+
+#[test]
+fn parts_that_do_not_fit_are_refused() {
+    let mut wb = workbook();
+    let mut high = Runs::default();
+    high.set(0, 0, Some(MAX_ROW_HEIGHT + 1.0));
+    let mut past = Lines::default();
+    past.push(MAX_COLS - 1, MAX_COLS, ());
+    for part in [
+        SheetPart::Merges(vec![range(0, 0, 1, 1), range(1, 1, 2, 2)]),
+        SheetPart::Merges(vec![range(0, 0, 0, 0)]),
+        SheetPart::RowHeights(high),
+        SheetPart::HiddenCols(past),
+        filter(range(0, 0, 3, 1), 2),
+    ] {
+        let kind = part.kind();
+        let r = wb.apply(&SheetOp::SetPart { sheet: 0, part });
+        assert_eq!(r.unwrap_err(), SheetError::BadPart(kind));
+    }
+    assert_eq!(wb, workbook());
+}
+
+#[test]
+fn reorder_moves_only_the_range_and_sets_formulas() {
+    let mut wb = workbook();
+    let op = |from: Vec<u32>| SheetOp::Reorder {
+        sheet: 0,
+        range: range(0, 0, 4, 0),
+        from,
+        formulas: vec![FormulaText {
+            sheet: 0,
+            at: at(0, 0),
+            text: "A5".into(),
+        }],
+    };
+    let undo = wb.apply(&op(vec![4, 1, 2, 3, 0])).unwrap();
+    assert_eq!(formula_at(&wb, 0, at(0, 0)), Some("A5"));
+    assert_eq!(wb.sheets[0].cells[&at(4, 0)], num(1.0));
+    assert_eq!(formula_at(&wb, 0, at(2, 1)), Some("Data!A2"));
+    wb.apply(&undo).unwrap();
+    assert_eq!(wb, workbook());
+    for bad in [vec![0, 1, 2, 3], vec![0, 1, 2, 3, 3], vec![4, 1, 2, 3, 5]] {
+        assert_eq!(wb.apply(&op(bad)).unwrap_err(), SheetError::BadOrder);
+    }
+    assert_eq!(wb, workbook());
 }
 
 proptest! {

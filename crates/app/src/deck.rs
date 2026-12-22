@@ -15,8 +15,10 @@ use std::ops::Range;
 
 use ed_editor::Motion;
 use ed_model::doc::{Align, Emu};
+use ed_model::slide_ops::{AlignShapes, Axis};
 use ed_model::slides::{
-    Presentation, Shape, ShapeId, SlideError, SlideId, Spacing, TextLoc, Transform,
+    FillDetail, GradientShape, Presentation, Shape, ShapeId, SlideError, SlideId, Spacing, TextLoc,
+    Transform,
 };
 use ed_model::suggest::Proposed;
 use ed_render::{Affine, Color, DisplayList, Item, PathCmd, Point, Rect, Scale};
@@ -126,7 +128,9 @@ actions!(
         NewSlideKey,
         DuplicateKey,
         ShowFromStart,
-        ShowFromCurrent
+        ShowFromCurrent,
+        GroupKey,
+        UngroupKey
     ]
 );
 
@@ -165,6 +169,8 @@ pub fn key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("ctrl-shift-z", Redo, c),
         KeyBinding::new("ctrl-m", NewSlideKey, c),
         KeyBinding::new("ctrl-d", DuplicateKey, c),
+        KeyBinding::new("ctrl-g", GroupKey, c),
+        KeyBinding::new("ctrl-shift-g", UngroupKey, c),
         KeyBinding::new("f5", ShowFromStart, c),
         KeyBinding::new("shift-f5", ShowFromCurrent, c),
     ]);
@@ -323,6 +329,9 @@ pub struct SlidesView {
     followed: Option<usize>,
     /// The next press on the slide draws this shape.
     inserting: Option<NewShape>,
+    /// The shape inside a selected group that was pressed: selected on its
+    /// own if the button comes up without a drag.
+    enter: Option<ShapeId>,
     /// The last click was in the thumbnail strip: Delete removes slides.
     strip_active: bool,
     clip_text: Option<TextClip>,
@@ -338,6 +347,28 @@ fn new_shape(s: ed_ui::NewShape) -> NewShape {
         ed_ui::NewShape::RoundRect => NewShape::RoundRect,
         ed_ui::NewShape::Ellipse => NewShape::Ellipse,
         ed_ui::NewShape::Line => NewShape::Line,
+    }
+}
+
+/// English Metric Units per point.
+const EMU_PER_POINT: f32 = 12_700.0;
+
+/// A gradient from top to bottom.
+fn down(from: u32, to: u32) -> FillDetail {
+    use ed_model::doc::Color::Rgb;
+    let angle = 90 * 60_000;
+    FillDetail::gradient(Rgb(from), Rgb(to), GradientShape::Linear { angle })
+}
+
+fn shape_align(a: ed_ui::actions::ShapeAlign) -> AlignShapes {
+    use ed_ui::actions::ShapeAlign as A;
+    match a {
+        A::Left => AlignShapes::Left,
+        A::Center => AlignShapes::Center,
+        A::Right => AlignShapes::Right,
+        A::Top => AlignShapes::Top,
+        A::Middle => AlignShapes::Middle,
+        A::Bottom => AlignShapes::Bottom,
     }
 }
 
@@ -358,6 +389,7 @@ impl SlidesView {
             press: None,
             followed: None,
             inserting: None,
+            enter: None,
             strip_active: false,
             clip_text: None,
             clip_shapes: Vec::new(),
@@ -496,6 +528,30 @@ impl SlidesView {
             SlideCommand::SendToBack => e.restack(false),
             SlideCommand::Fill(c) => e.set_fill(c),
             SlideCommand::Outline(c) => e.set_outline(c),
+            SlideCommand::Gradient(from, to) => e.fill_with(down(from, to)),
+            SlideCommand::OutlineWidth(pt) => {
+                e.set_outline_width((pt * EMU_PER_POINT).round() as Emu)
+            }
+            SlideCommand::OutlineDash(name) => e.set_outline_dash(name),
+            SlideCommand::Shadow(on) => e.set_shadow(on.then(Default::default)),
+            SlideCommand::Group if !e.can_group() => Ok(()),
+            SlideCommand::Group => e.group(),
+            SlideCommand::Ungroup => e.ungroup(),
+            SlideCommand::AlignShapes(a) => e.align_selected(shape_align(a)),
+            SlideCommand::Distribute { .. } if e.selected_shapes().len() < 2 => Ok(()),
+            SlideCommand::Distribute { across } => e.distribute_selected(if across {
+                Axis::Horizontal
+            } else {
+                Axis::Vertical
+            }),
+            SlideCommand::Background { color, all } => {
+                e.set_background(color.map(ed_model::doc::Color::Rgb), all)
+            }
+            SlideCommand::BackgroundGradient { from, to, all } => {
+                e.fill_background(down(from, to), all)
+            }
+            SlideCommand::ThemeColors(i) => e.set_color_theme(i),
+            SlideCommand::ThemeFonts(i) => e.set_font_theme(i),
             SlideCommand::Show { from_current } => {
                 self.show = Some(if from_current { e.current() } else { 0 });
                 Ok(())
@@ -775,7 +831,14 @@ impl SlidesView {
             if self.editing() {
                 self.editor.end_text();
             } else {
-                self.editor.select_shapes(Vec::new());
+                // Out of a group first, then nothing selected.
+                let e = &self.editor;
+                let slide = e.current_slide().and_then(|s| e.presentation().slide(s));
+                let group = e.selected_shapes().first().and_then(|id| {
+                    let top = slide?.outermost(*id)?.id;
+                    (top != *id).then_some(top)
+                });
+                self.editor.select_shapes(group.into_iter().collect());
             }
         }
         self.changed(w, cx);
@@ -852,6 +915,14 @@ impl SlidesView {
 
     fn show_from_current(&mut self, _: &ShowFromCurrent, w: &mut Window, cx: &mut Context<Self>) {
         self.command(SlideCommand::Show { from_current: true }, w, cx);
+    }
+
+    fn group_key(&mut self, _: &GroupKey, w: &mut Window, cx: &mut Context<Self>) {
+        self.command(SlideCommand::Group, w, cx);
+    }
+
+    fn ungroup_key(&mut self, _: &UngroupKey, w: &mut Window, cx: &mut Context<Self>) {
+        self.command(SlideCommand::Ungroup, w, cx);
     }
 
     // ---- Clipboard ----
@@ -1030,12 +1101,25 @@ impl SlidesView {
             self.changed(window, cx);
             return;
         }
-        let Some(b) = scene.shape_at(p, tol).cloned() else {
+        self.enter = None;
+        let Some(mut b) = scene.shape_at(p, tol).cloned() else {
             self.editor.select_shapes(Vec::new());
             self.press = Some(Press::Band { start: p, now: p });
             self.changed(window, cx);
             return;
         };
+        if b.kind == BoxKind::Group
+            && !extend
+            && let Some(inner) = scene.inside_at(b.id, p, tol)
+        {
+            let selected = self.editor.selected_shapes();
+            let inside = |id: &ShapeId| scene.shape(*id).is_some_and(|s| s.group == Some(b.id));
+            if selected.contains(&b.id) {
+                self.enter = Some(inner.id);
+            } else if selected.iter().any(inside) {
+                b = inner.clone();
+            }
+        }
         let start_move = Press::Move {
             start: p,
             moving: false,
@@ -1202,6 +1286,12 @@ impl SlidesView {
                 dy,
                 ..
             } => self.editor.move_shapes(emu(dx), emu(dy), false),
+            Press::Move { moving: false, .. } => {
+                if let Some(id) = self.enter.take() {
+                    self.editor.select_shapes(vec![id]);
+                }
+                Ok(())
+            }
             Press::Resize { id, from, now, .. } if now != from => {
                 self.editor.set_transform(id, now, "Resize")
             }
@@ -1258,11 +1348,9 @@ impl SlidesView {
     fn selection_union(&mut self) -> Option<Rect> {
         let ids = self.editor.selected_shapes().to_vec();
         let scene = self.editor.scene(self.editor.current())?;
-        let frames: Vec<Rect> = scene
-            .shapes
+        let frames: Vec<Rect> = ids
             .iter()
-            .filter(|b| ids.contains(&b.id))
-            .map(|b| b.frame)
+            .filter_map(|id| Some(scene.shape(*id)?.frame))
             .collect();
         let x0 = frames.iter().map(|f| f.x).reduce(f32::min)?;
         let y0 = frames.iter().map(|f| f.y).reduce(f32::min)?;
@@ -1718,6 +1806,8 @@ impl Render for SlidesView {
             .on_action(cx.listener(Self::redo))
             .on_action(cx.listener(Self::new_slide))
             .on_action(cx.listener(Self::duplicate))
+            .on_action(cx.listener(Self::group_key))
+            .on_action(cx.listener(Self::ungroup_key))
             .on_action(cx.listener(Self::show_from_start))
             .on_action(cx.listener(Self::show_from_current))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::mouse_down))
@@ -1968,6 +2058,8 @@ mod tests {
             "escape",
             "ctrl-m",
             "ctrl-d",
+            "ctrl-g",
+            "ctrl-shift-g",
         ] {
             let want: String = gpui::Keystroke::parse(k)
                 .unwrap()

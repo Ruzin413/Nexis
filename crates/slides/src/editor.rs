@@ -276,7 +276,7 @@ impl<S: Shaper> SlideEditor<S> {
             v.text = None;
             return;
         };
-        v.shapes.retain(|id| slide.shape(*id).is_some());
+        v.shapes.retain(|id| slide.find_shape(*id).is_some());
         if let Some((a, h)) = v.text
             && (a.loc.slide != v.slide.unwrap_or(SlideId(0))
                 || pres.check_text_pos(a).is_err()

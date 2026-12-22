@@ -13,13 +13,13 @@ use std::{
 
 use ed_editor::rich::{AcceptError, Clip, DocEditor, StyleChoice};
 use ed_editor::{Edit, Editor, Motion};
-use ed_model::doc::{Align, BlockId, Highlight, Pos};
+use ed_model::doc::{Align, BlockId, HeaderKind, Highlight, PageField, Pos};
 use ed_model::history::History;
 use ed_model::suggest::Proposed;
 use ed_render::DisplayList;
 use ed_text::Shaper;
 use ed_ui::actions::{Bold, Copy, Cut, Italic, Paste, Redo, Undo};
-use ed_ui::{EditState, FormatCommand, FormatState, ParaAlign, StyleName};
+use ed_ui::{EditState, FormatCommand, FormatState, ParaAlign, StyleName, WordCommand};
 use gpui::{
     App, Bounds, ClipboardItem, ContentMask, Context, CursorStyle, Div, ElementId,
     ElementInputHandler, Entity, EntityInputHandler, FocusHandle, Focusable, GlobalElementId,
@@ -122,7 +122,9 @@ actions!(
         AlignLeft,
         AlignCenter,
         AlignRight,
-        Justify
+        Justify,
+        PageBreak,
+        CloseHeader
     ]
 );
 
@@ -134,6 +136,8 @@ pub fn key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("delete", Delete, Some(CONTEXT)),
         KeyBinding::new("enter", Newline, Some(CONTEXT)),
         KeyBinding::new("shift-enter", LineBreak, Some(CONTEXT)),
+        KeyBinding::new("ctrl-enter", PageBreak, Some(CONTEXT)),
+        KeyBinding::new("escape", CloseHeader, Some(CONTEXT)),
         KeyBinding::new("tab", Tab, Some(CONTEXT)),
         KeyBinding::new("shift-tab", BackTab, Some(CONTEXT)),
         KeyBinding::new("ctrl-b", Bold, Some(CONTEXT)),
@@ -456,6 +460,36 @@ impl DocumentView {
         self.changed(window, cx);
     }
 
+    /// Carries out a command only the Word ribbon has.
+    pub fn word_command(
+        &mut self,
+        command: WordCommand,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.word_edit(window, cx, |e| match command {
+            WordCommand::Header => e.open_header(HeaderKind::Header),
+            WordCommand::Footer => e.open_header(HeaderKind::Footer),
+            WordCommand::CloseHeader => e.close_header(),
+            WordCommand::PageNumber => e.insert_page_field(PageField::Page),
+            WordCommand::PageCount => e.insert_page_field(PageField::PageCount),
+            WordCommand::PageBreak => e.page_break(),
+        });
+    }
+
+    fn page_break(&mut self, _: &PageBreak, w: &mut Window, cx: &mut Context<Self>) {
+        self.word_edit(w, cx, |e| e.page_break());
+    }
+
+    /// Esc leaves a header or footer; elsewhere it is for others to use.
+    fn close_header(&mut self, _: &CloseHeader, w: &mut Window, cx: &mut Context<Self>) {
+        if self.word().is_some_and(|e| e.header_open().is_some()) {
+            self.word_edit(w, cx, |e| e.close_header());
+        } else {
+            cx.propagate();
+        }
+    }
+
     fn editor(&mut self) -> Option<&mut Editor<AppShaper>> {
         match &mut self.doc {
             Doc::Editor(e) => Some(e),
@@ -706,7 +740,7 @@ impl DocumentView {
         let at = self.local(ev.position);
         if let Doc::Word(e) = &mut self.doc {
             if ev.click_count >= 2 && !ev.modifiers.shift {
-                e.select_word_at(at);
+                e.double_click(at);
                 self.selecting = false;
             } else {
                 e.click(at, ev.modifiers.shift);
@@ -917,6 +951,8 @@ impl Render for DocumentView {
             .on_action(cx.listener(Self::delete))
             .on_action(cx.listener(Self::newline))
             .on_action(cx.listener(Self::line_break))
+            .on_action(cx.listener(Self::page_break))
+            .on_action(cx.listener(Self::close_header))
             .on_action(cx.listener(Self::tab))
             .on_action(cx.listener(Self::back_tab))
             .on_action(cx.listener(Self::bold))
@@ -1237,6 +1273,8 @@ mod tests {
             "ctrl-v",
             "ctrl-z",
             "ctrl-y",
+            "ctrl-enter",
+            "escape",
         ] {
             let want: String = gpui::Keystroke::parse(k)
                 .unwrap()

@@ -5,7 +5,7 @@ use crate::date::{
     add_months, date_function, days_in_month, max_serial, month_start, weekday as weekday_of,
     ymd_from_serial,
 };
-use crate::eval::{Eval, Operand};
+use crate::eval::Eval;
 use crate::value::{ErrorKind, Value};
 
 /// A date argument as a whole serial number.
@@ -121,10 +121,7 @@ fn holidays(ev: &Eval, e: Option<&Expr>) -> Result<Vec<i64>, ErrorKind> {
         }
         Ok(())
     };
-    match ev.eval(e) {
-        Operand::Ref(a) => ev.for_each_cell(&a, &mut add)?,
-        Operand::Value(v) => add(v)?,
-    }
+    ev.for_each(std::slice::from_ref(e), &mut |v, _| add(v))?;
     out.retain(|s| after_monday(*s, ev.date1904()) < 5);
     out.sort_unstable();
     out.dedup();

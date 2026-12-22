@@ -1,11 +1,13 @@
 //! Connects the spreadsheet view to the window's buttons and status bar.
 
 use ed_grid::format::general_number;
-use ed_grid::{Book, BorderEdges, SelectionInfo, SheetView};
+use ed_grid::{Book, BorderEdges, Dir, Merge, SelectionInfo, SheetView};
 use ed_model::sheet::{Border, BorderLine, DEFAULT_FONT_SIZE, HAlign, Style, VAlign};
+use ed_model::sheet_ops::Axis;
 use ed_ui::actions::{AutoSum, Bold, Copy, Cut, EditState, Italic, Paste, Percent, Redo, Undo};
 use ed_ui::{
-    BorderChoice, CellVAlign, FormatCommand, FormatState, ParaAlign, SheetCommand, SheetFormat,
+    BorderChoice, CellVAlign, FormatCommand, FormatState, MergeChoice, ParaAlign, SheetCommand,
+    SheetFormat,
 };
 use gpui::{App, Context, Entity, FocusHandle, Focusable, Window, div, prelude::*};
 
@@ -117,6 +119,29 @@ impl SheetPane {
                 let (edges, line) = border_choice(choice);
                 s.set_borders(edges, line, cx)
             }
+            SheetCommand::NumberFormat(code) => s.set_number_format(code, cx),
+            SheetCommand::Merge(MergeChoice::Center) => s.merge(Merge::Center, cx),
+            SheetCommand::Merge(MergeChoice::Across) => s.merge(Merge::Across, cx),
+            SheetCommand::Merge(MergeChoice::One) => s.merge(Merge::One, cx),
+            SheetCommand::Merge(MergeChoice::Unmerge) => s.unmerge(cx),
+            SheetCommand::InsertRows => s.insert_rows(cx),
+            SheetCommand::InsertColumns => s.insert_cols(cx),
+            SheetCommand::DeleteRows => s.delete_rows(cx),
+            SheetCommand::DeleteColumns => s.delete_cols(cx),
+            SheetCommand::HideRows => s.set_hidden(Axis::Rows, true, cx),
+            SheetCommand::UnhideRows => s.set_hidden(Axis::Rows, false, cx),
+            SheetCommand::HideColumns => s.set_hidden(Axis::Cols, true, cx),
+            SheetCommand::UnhideColumns => s.set_hidden(Axis::Cols, false, cx),
+            SheetCommand::FitRows => s.fit_rows(cx),
+            SheetCommand::FreezeHere => s.freeze_at_selection(cx),
+            SheetCommand::FreezeTopRow => s.freeze(1, 0, cx),
+            SheetCommand::FreezeFirstColumn => s.freeze(0, 1, cx),
+            SheetCommand::Unfreeze => s.freeze(0, 0, cx),
+            SheetCommand::Sort { descending } => s.sort_by_active(descending, cx),
+            SheetCommand::FilterByCell => s.filter_by_active(cx),
+            SheetCommand::ClearFilter => s.remove_filter(cx),
+            SheetCommand::FillDown => s.fill_into_selection(Dir::Down, cx),
+            SheetCommand::FillRight => s.fill_into_selection(Dir::Right, cx),
         });
     }
 
@@ -166,6 +191,7 @@ fn ribbon_format(style: &Style) -> SheetFormat {
         },
         wrap: style.wrap,
         fill: style.fill_color,
+        number_format: style.number_format.clone(),
     }
 }
 

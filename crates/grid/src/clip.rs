@@ -56,7 +56,8 @@ pub fn copy(book: &Book, sheet: usize, rect: Rect, cut: bool) -> Clip {
     }
 }
 
-fn cell_text(book: &Book, sheet: usize, at: CellRef) -> String {
+/// A cell's text as it reads, without a width to fit.
+pub(crate) fn cell_text(book: &Book, sheet: usize, at: CellRef) -> String {
     let shown = book.shown(sheet, at);
     match (shown.text, &book.cell(sheet, at).map(|c| &c.value)) {
         (Some(t), _) => t,

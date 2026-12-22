@@ -20,6 +20,24 @@ pub(crate) fn check_text(s: String) -> Result<String, ErrorKind> {
     }
 }
 
+/// Joins texts as `&` and CONCATENATE do: what goes past the longest text a
+/// cell can hold is cut off, keeping whole characters.
+pub(crate) fn join_text(mut a: String, b: &str) -> String {
+    a.push_str(b);
+    if a.len() > MAX_TEXT_UNITS && utf16_len(&a) > MAX_TEXT_UNITS {
+        let mut units = 0;
+        let end = a
+            .char_indices()
+            .find(|(_, c)| {
+                units += c.len_utf16();
+                units > MAX_TEXT_UNITS
+            })
+            .map_or(a.len(), |(i, _)| i);
+        a.truncate(end);
+    }
+    a
+}
+
 /// Mantissa digits (15, no trailing zeros) and decimal exponent of |x|.
 fn digits15(x: f64) -> (Vec<u8>, i32) {
     let s = format!("{:.14e}", x.abs());
@@ -178,7 +196,7 @@ pub(crate) fn to_bool(v: &Value) -> Result<bool, ErrorKind> {
 
 /// Reads text as a number the way Excel coerces it: `1,000`, `$5`, `50%`,
 /// `(3)`, `1e3`, and US-style dates and times such as `2/14/2008`,
-/// `2008-02-14`, `15-Apr-2011` and `4:30 PM`.
+/// `2008-02-14`, `15-Apr-2011`, `Jan 2010` and `4:30 PM`, and `1 1/2`.
 pub fn parse_number(text: &str, date1904: bool) -> Option<f64> {
     let t = text.trim_matches(' ');
     if t.is_empty() || t.len() > 255 {
@@ -186,6 +204,9 @@ pub fn parse_number(text: &str, date1904: bool) -> Option<f64> {
     }
     parse_plain(t).or_else(|| parse_date_time(t, date1904))
 }
+
+/// Largest number Excel reads above or below the line in `1 1/2`.
+const MAX_FRACTION_PART: u32 = 32_767;
 
 fn parse_plain(t: &str) -> Option<f64> {
     let mut s = t;
@@ -243,6 +264,14 @@ fn parse_plain(t: &str) -> Option<f64> {
     }
     if group.is_some_and(|g| g != 3) {
         return None;
+    }
+    if int_digits > 0
+        && let Some((top, bottom)) = s[i..].strip_prefix(' ').and_then(|f| f.split_once('/'))
+    {
+        let part = |t: &str| digits_value(t, 5).filter(|n| *n <= MAX_FRACTION_PART);
+        let fraction = f64::from(part(top)?) / f64::from(part(bottom).filter(|n| *n > 0)?);
+        let v = (clean.parse::<f64>().ok()? + fraction) / if percent { 100.0 } else { 1.0 };
+        return Some(if negative { -v } else { v });
     }
     let mut frac_digits = 0;
     if b.get(i) == Some(&b'.') {
@@ -377,7 +406,7 @@ fn month_name(s: &str) -> Option<u32> {
     let lower = s.to_ascii_lowercase();
     MONTHS
         .iter()
-        .position(|m| *m == lower || (lower.len() == 3 && m.starts_with(&lower)))
+        .position(|m| m.starts_with(&lower))
         .map(|i| i as u32 + 1)
 }
 
@@ -391,11 +420,39 @@ fn year_value(s: &str) -> Option<i64> {
     }
 }
 
+/// The first day of a month: `Jan 2010`, `1/2010`, or `Jan 40` for 1940. A
+/// last part that can be a day means the current year, which is not known here.
+fn parse_month(month: &str, year: &str, joined: bool, date1904: bool) -> Option<i64> {
+    let m = match month_name(month) {
+        Some(m) => m,
+        None if joined => digits_value(month, 2)?,
+        None => return None,
+    };
+    let y = year_value(year)?;
+    if year.len() < 4 && digits_value(year, 2)? <= days_in_month(m)? {
+        return None;
+    }
+    date::serial_from_ymd(y, m, 1, date1904)
+}
+
+/// Days a month can have at most.
+fn days_in_month(month: u32) -> Option<u32> {
+    match month {
+        2 => Some(29),
+        4 | 6 | 9 | 11 => Some(30),
+        1..=12 => Some(31),
+        _ => None,
+    }
+}
+
 fn parse_date(t: &str, date1904: bool) -> Option<i64> {
     let parts: Vec<&str> = t
         .split(['/', '-', ' ', ','])
         .filter(|p| !p.is_empty())
         .collect();
+    if let [month, year] = parts[..] {
+        return parse_month(month, year, t.contains(['/', '-']), date1904);
+    }
     if parts.len() != 3 {
         return None;
     }
@@ -403,6 +460,8 @@ fn parse_date(t: &str, date1904: bool) -> Option<i64> {
         (year_value(parts[2])?, m, digits_value(parts[0], 2)?)
     } else if let Some(m) = month_name(parts[0]) {
         (year_value(parts[2])?, m, digits_value(parts[1], 2)?)
+    } else if t.contains(' ') {
+        return None;
     } else if parts[0].len() == 4 {
         (
             year_value(parts[0])?,

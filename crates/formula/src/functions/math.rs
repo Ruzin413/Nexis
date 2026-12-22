@@ -1,5 +1,5 @@
 use super::{FnResult, num};
-use crate::array::{Array, for_each_position};
+use crate::array::{View, common_size, for_each_position};
 use crate::ast::Expr;
 use crate::coerce::round15;
 use crate::eval::Eval;
@@ -19,19 +19,19 @@ pub fn product(ev: &Eval, args: &[Expr]) -> FnResult {
 }
 
 pub fn sumproduct(ev: &Eval, args: &[Expr]) -> FnResult {
-    let ev = &Eval { array: true, ..*ev };
-    let arrays = args
+    let views = args
         .iter()
-        .map(|a| Array::new(ev, a))
+        .map(|a| View::new(ev, a))
         .collect::<Result<Vec<_>, _>>()?;
-    if arrays.iter().any(|a| a.shape() != arrays[0].shape()) {
+    if views.iter().any(|v| v.size() != views[0].size()) {
         return Err(ErrorKind::Value);
     }
+    let (size, distinct) = common_size(&views);
     let mut sum = 0.0;
-    for_each_position(ev, &arrays, &mut |r, c, times| {
+    for_each_position(ev, size, distinct, &mut |r, c, times| {
         let mut product = times as f64;
-        for a in &arrays {
-            product *= match a.get(ev, r, c) {
+        for v in &views {
+            product *= match v.get(ev, r, c) {
                 Value::Number(n) => n,
                 Value::Error(k) => return Err(k),
                 _ => 0.0,

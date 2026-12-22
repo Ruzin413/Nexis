@@ -9,7 +9,9 @@
 use std::collections::BTreeMap;
 
 use crate::history::Document;
-use crate::sheet::{Cell, CellRef, Sheet, Style, StyleId, Workbook};
+use crate::sheet::{
+    Cell, CellRange, CellRef, PartKind, Sheet, SheetPart, Style, StyleId, Workbook, usable_merges,
+};
 use crate::suggest::Inspect;
 
 /// A cell with its position.
@@ -20,6 +22,8 @@ pub const MAX_COLS: u32 = 16_384;
 /// Excel counts sheet names in UTF-16 code units.
 pub const MAX_SHEET_NAME: usize = 31;
 pub const MAX_COL_WIDTH: f64 = 255.0;
+/// Points.
+pub const MAX_ROW_HEIGHT: f64 = 409.5;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Axis {
@@ -144,6 +148,8 @@ pub enum SheetOp {
         cells: Vec<(CellRef, Cell)>,
         widths: Vec<(u32, f64)>,
         styles: Vec<(u32, StyleId)>,
+        /// Set after the change, in place of the ones that follow from it.
+        parts: Vec<SheetPart>,
         formulas: Formulas,
     },
     /// `styles` go to the last `count` rows or columns, which become free.
@@ -153,7 +159,24 @@ pub enum SheetOp {
         at: u32,
         count: u32,
         styles: Vec<(u32, StyleId)>,
+        /// Set after the change, in place of the ones that follow from it.
+        parts: Vec<SheetPart>,
         formulas: Formulas,
+    },
+    /// Replaces the merged ranges, row heights, hidden rows or columns,
+    /// frozen panes or filter.
+    SetPart {
+        sheet: usize,
+        part: SheetPart,
+    },
+    /// Puts the cells of `range` in another order of rows, as sorting does:
+    /// row `i` of the range gets what row `from[i]` had, counted from its
+    /// top. Then sets `formulas`, positions as they are after it.
+    Reorder {
+        sheet: usize,
+        range: CellRange,
+        from: Vec<u32>,
+        formulas: Vec<FormulaText>,
     },
     /// `formulas` are set after the sheet is added, on other sheets.
     AddSheet {
@@ -195,7 +218,7 @@ impl SheetOp {
     }
 
     pub fn insert(sheet: usize, axis: Axis, at: u32, count: u32) -> Self {
-        let (cells, widths, styles, formulas) = Default::default();
+        let (cells, widths, styles, parts, formulas) = Default::default();
         SheetOp::Insert {
             sheet,
             axis,
@@ -204,6 +227,7 @@ impl SheetOp {
             cells,
             widths,
             styles,
+            parts,
             formulas,
         }
     }
@@ -215,6 +239,7 @@ impl SheetOp {
             at,
             count,
             styles: Vec::new(),
+            parts: Vec::new(),
             formulas: Formulas::default(),
         }
     }
@@ -276,6 +301,10 @@ pub enum SheetError {
     ContentOutsideRange,
     #[error("column width {0} is not between 0 and 255")]
     BadWidth(f64),
+    #[error("the {0:?} do not fit the sheet")]
+    BadPart(PartKind),
+    #[error("the new order of rows does not fit the range")]
+    BadOrder,
     #[error("there is no style {0}")]
     NoStyle(u32),
     #[error("style {0} is still in use")]
@@ -416,6 +445,149 @@ fn shift_styles(
     removed
 }
 
+/// Where the lines `first..=last` are after a change; `None` when deleted.
+fn moved(
+    first: u32,
+    last: u32,
+    at: u32,
+    count: u32,
+    axis: Axis,
+    insert: bool,
+) -> Option<(u32, u32)> {
+    if insert {
+        let to = |i: u32| if i >= at { i.saturating_add(count) } else { i };
+        return (to(first) < axis.limit()).then(|| (to(first), to(last).min(axis.limit() - 1)));
+    }
+    let end = at + count;
+    let (from, to) = (
+        if first < at {
+            first
+        } else {
+            first.max(end) - count
+        },
+        if last < at {
+            last
+        } else if last < end {
+            at.checked_sub(1)?
+        } else {
+            last - count
+        },
+    );
+    (from <= to && (first < at || last >= end)).then_some((from, to))
+}
+
+/// Moves merged ranges, heights, hidden lines and the filter with the cells.
+fn shift_parts(sheet: &mut Sheet, axis: Axis, at: u32, count: u32, insert: bool) {
+    let limit = axis.limit();
+    macro_rules! shift {
+        ($runs:expr) => {
+            if insert {
+                $runs.insert_lines(at, count, limit)
+            } else {
+                $runs.delete_lines(at, count)
+            }
+        };
+    }
+    let range = |r: &CellRange| {
+        let (a, b) = match axis {
+            Axis::Rows => (r.top, r.bottom),
+            Axis::Cols => (r.left, r.right),
+        };
+        let (a, b) = moved(a, b, at, count, axis, insert)?;
+        Some(match axis {
+            Axis::Rows => CellRange {
+                top: a,
+                bottom: b,
+                ..*r
+            },
+            Axis::Cols => CellRange {
+                left: a,
+                right: b,
+                ..*r
+            },
+        })
+    };
+    if let Some(mut f) = sheet.filter.take() {
+        let old = f.range;
+        let header_gone = axis == Axis::Rows && !insert && (at..at + count).contains(&old.top);
+        match range(&old).filter(|_| !header_gone) {
+            Some(new) => {
+                if axis == Axis::Cols {
+                    f.columns = std::mem::take(&mut f.columns)
+                        .into_iter()
+                        .filter_map(|(c, k)| {
+                            let col = old.left + c;
+                            Some((moved(col, col, at, count, axis, insert)?.0 - new.left, k))
+                        })
+                        .collect();
+                }
+                f.range = new;
+                sheet.filter = Some(f);
+            }
+            // Without its filter, the rows show again.
+            None => sheet.hidden_rows.set(old.top, old.bottom, None),
+        }
+    }
+    match axis {
+        Axis::Rows => {
+            shift!(sheet.row_heights);
+            shift!(sheet.hidden_rows);
+        }
+        Axis::Cols => shift!(sheet.hidden_cols),
+    }
+    let merges = sheet.merges.iter().filter_map(range).collect();
+    sheet.merges = usable_merges(merges);
+}
+
+/// [`shift_parts`], then sets `parts`. Returns the old ones that changed.
+fn change_parts(
+    sheet: &mut Sheet,
+    axis: Axis,
+    at: u32,
+    count: u32,
+    insert: bool,
+    parts: &[SheetPart],
+) -> Vec<SheetPart> {
+    let mut old: Vec<SheetPart> = PartKind::ALL.into_iter().map(|k| sheet.part(k)).collect();
+    shift_parts(sheet, axis, at, count, insert);
+    for p in parts {
+        sheet.set_part(p.clone());
+    }
+    old.retain(|p| sheet.part(p.kind()) != *p);
+    old
+}
+
+fn check_part(part: &SheetPart) -> Result<(), SheetError> {
+    let ok = match part {
+        SheetPart::Merges(list) => usable_merges(list.clone()) == *list,
+        SheetPart::RowHeights(h) => {
+            h.is_valid(MAX_ROWS)
+                && h.runs()
+                    .iter()
+                    .all(|r| (0.0..=MAX_ROW_HEIGHT).contains(&r.value))
+        }
+        SheetPart::HiddenRows(h) => h.is_valid(MAX_ROWS),
+        SheetPart::HiddenCols(h) => h.is_valid(MAX_COLS),
+        SheetPart::Frozen(f) => f.rows < MAX_ROWS && f.cols < MAX_COLS,
+        SheetPart::Filter(None) => true,
+        SheetPart::Filter(Some(f)) => {
+            let width = f.range.right.saturating_sub(f.range.left);
+            f.range.is_valid() && f.columns.keys().all(|c| *c <= width)
+        }
+    };
+    if ok {
+        Ok(())
+    } else {
+        Err(SheetError::BadPart(part.kind()))
+    }
+}
+
+fn check_parts(sheet: &Sheet) -> Result<(), SheetError> {
+    PartKind::ALL
+        .into_iter()
+        .try_for_each(|k| check_part(&sheet.part(k)))
+}
+
 fn has_content_from(sheet: &Sheet, axis: Axis, from: u32) -> bool {
     match axis {
         Axis::Rows => sheet
@@ -448,6 +620,7 @@ impl Workbook {
                 check_width(width)?;
             }
             self.check_band_styles(sheet)?;
+            check_parts(sheet)?;
         }
         Ok(())
     }
@@ -708,10 +881,12 @@ impl Workbook {
         cells: &[(CellRef, Cell)],
         widths: &[(u32, f64)],
         styles: &[(u32, StyleId)],
+        parts: &[SheetPart],
         formulas: &Formulas,
     ) -> Result<SheetOp, SheetError> {
         self.check_sheet(sheet)?;
         let end = check_band(axis, at, count)?;
+        parts.iter().try_for_each(check_part)?;
         if has_content_from(&self.sheets[sheet], axis, axis.limit() - count) {
             return Err(SheetError::PushedOff);
         }
@@ -749,6 +924,7 @@ impl Workbook {
         target.col_widths.extend(widths.iter().copied());
         let pushed_off = shift_styles(target, axis, at, count, true);
         band_styles(target, axis).extend(styles.iter().copied());
+        let old_parts = change_parts(target, axis, at, count, true, parts);
         let name = target.name.clone();
         let change = StructureChange::Inserted {
             sheet: &name,
@@ -769,10 +945,12 @@ impl Workbook {
             at,
             count,
             styles: pushed_off,
+            parts: old_parts,
             formulas: Formulas::Set(old),
         })
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn delete(
         &mut self,
         sheet: usize,
@@ -780,10 +958,12 @@ impl Workbook {
         at: u32,
         count: u32,
         styles: &[(u32, StyleId)],
+        parts: &[SheetPart],
         formulas: &Formulas,
     ) -> Result<SheetOp, SheetError> {
         self.check_sheet(sheet)?;
         check_band(axis, at, count)?;
+        parts.iter().try_for_each(check_part)?;
         for &(index, style) in styles {
             if !(axis.limit() - count..axis.limit()).contains(&index) {
                 return Err(SheetError::ContentOutsideRange);
@@ -801,6 +981,7 @@ impl Workbook {
         let (cells, widths) = shift(target, axis, at, count, false);
         let removed_styles = shift_styles(target, axis, at, count, false);
         band_styles(target, axis).extend(styles.iter().copied());
+        let old_parts = change_parts(target, axis, at, count, false, parts);
         let name = target.name.clone();
         let change = StructureChange::Deleted {
             sheet: &name,
@@ -823,7 +1004,78 @@ impl Workbook {
             cells,
             widths,
             styles: removed_styles,
+            parts: old_parts,
             formulas: Formulas::Set(old),
+        })
+    }
+
+    fn set_part(&mut self, sheet: usize, part: &SheetPart) -> Result<SheetOp, SheetError> {
+        self.check_sheet(sheet)?;
+        check_part(part)?;
+        let part = self.sheets[sheet].set_part(part.clone());
+        Ok(SheetOp::SetPart { sheet, part })
+    }
+
+    fn reorder(
+        &mut self,
+        sheet: usize,
+        range: CellRange,
+        from: &[u32],
+        formulas: &[FormulaText],
+    ) -> Result<SheetOp, SheetError> {
+        self.check_sheet(sheet)?;
+        let rows = range.bottom.wrapping_sub(range.top).wrapping_add(1) as usize;
+        if !range.is_valid() || from.len() != rows {
+            return Err(SheetError::BadOrder);
+        }
+        // Where each row goes; every row must be named once.
+        let mut to = vec![u32::MAX; rows];
+        for (i, f) in from.iter().enumerate() {
+            match to.get_mut(*f as usize) {
+                Some(t) if *t == u32::MAX => *t = i as u32,
+                _ => return Err(SheetError::BadOrder),
+            }
+        }
+        self.check_formula_targets(formulas, |s, p| {
+            let row = match range.contains(p) && s == sheet {
+                true => range.top + from[(p.row - range.top) as usize],
+                false => p.row,
+            };
+            Some((s, CellRef { row, ..p }))
+        })?;
+
+        let cells = &mut self.sheets[sheet].cells;
+        let mut middle = cells.split_off(&CellRef {
+            row: range.top,
+            col: 0,
+        });
+        let mut below = middle.split_off(&CellRef {
+            row: range.bottom + 1,
+            col: 0,
+        });
+        let mut middle: BTreeMap<CellRef, Cell> = middle
+            .into_iter()
+            .map(|(p, c)| {
+                let row = match range.contains(p) {
+                    true => range.top + to[(p.row - range.top) as usize],
+                    false => p.row,
+                };
+                (CellRef { row, ..p }, c)
+            })
+            .collect();
+        cells.append(&mut middle);
+        cells.append(&mut below);
+        let mut old = self.set_formulas(formulas);
+        for f in &mut old {
+            if f.sheet == sheet && range.contains(f.at) {
+                f.at.row = range.top + from[(f.at.row - range.top) as usize];
+            }
+        }
+        Ok(SheetOp::Reorder {
+            sheet,
+            range,
+            from: to,
+            formulas: old,
         })
     }
 
@@ -847,6 +1099,7 @@ impl Workbook {
             check_width(width)?;
         }
         self.check_band_styles(sheet)?;
+        check_parts(sheet)?;
         self.check_formula_targets(formulas, |s, p| match s {
             s if s < index => Some((s, p)),
             s if s > index => Some((s - 1, p)),
@@ -955,16 +1208,27 @@ impl Document for Workbook {
                 cells,
                 widths,
                 styles,
+                parts,
                 formulas,
-            } => self.insert(*sheet, *axis, *at, *count, cells, widths, styles, formulas),
+            } => self.insert(
+                *sheet, *axis, *at, *count, cells, widths, styles, parts, formulas,
+            ),
             SheetOp::Delete {
                 sheet,
                 axis,
                 at,
                 count,
                 styles,
+                parts,
                 formulas,
-            } => self.delete(*sheet, *axis, *at, *count, styles, formulas),
+            } => self.delete(*sheet, *axis, *at, *count, styles, parts, formulas),
+            SheetOp::SetPart { sheet, part } => self.set_part(*sheet, part),
+            SheetOp::Reorder {
+                sheet,
+                range,
+                from,
+                formulas,
+            } => self.reorder(*sheet, *range, from, formulas),
             SheetOp::AddSheet {
                 index,
                 sheet,
@@ -1010,6 +1274,15 @@ pub enum SheetTarget {
         count: u32,
     },
     Style(u32),
+    /// The merged ranges, row heights and so on.
+    Part {
+        sheet: usize,
+        kind: PartKind,
+    },
+    Range {
+        sheet: usize,
+        range: CellRange,
+    },
 }
 
 /// The content of a [`SheetTarget`]; `None` where there is nothing.
@@ -1026,6 +1299,9 @@ pub enum SheetValue {
     },
     Style(Option<Style>),
     BandStyle(Option<StyleId>),
+    Part(Option<SheetPart>),
+    /// The cells of a range.
+    Cells(Vec<(CellRef, Cell)>),
 }
 
 impl Inspect for Workbook {
@@ -1075,6 +1351,13 @@ impl Inspect for Workbook {
                         count,
                     },
                 ]
+            }
+            SheetOp::SetPart { sheet, ref part } => {
+                let kind = part.kind();
+                vec![T::SheetName(sheet), T::Part { sheet, kind }]
+            }
+            SheetOp::Reorder { sheet, range, .. } => {
+                vec![T::SheetName(sheet), T::Range { sheet, range }]
             }
             SheetOp::AddSheet { index, .. } | SheetOp::RenameSheet { index, .. } => {
                 vec![T::SheetName(index)]
@@ -1131,6 +1414,16 @@ impl Inspect for Workbook {
                 }
                 SheetValue::Band { cells, widths }
             }
+            SheetTarget::Part { sheet: i, kind } => {
+                SheetValue::Part(sheet(i).map(|s| s.part(kind)))
+            }
+            SheetTarget::Range { sheet: i, range } => SheetValue::Cells(match sheet(i) {
+                Some(s) => band_rows(&s.cells, range.top, range.bottom.saturating_add(1))
+                    .into_iter()
+                    .filter(|(p, _)| range.contains(*p))
+                    .collect(),
+                None => Vec::new(),
+            }),
             SheetTarget::Style(i) => SheetValue::Style(self.styles.get(i as usize).cloned()),
         }
     }
@@ -1150,6 +1443,7 @@ impl Inspect for Workbook {
                     && a.col_widths == b.col_widths
                     && a.col_styles == b.col_styles
                     && a.row_styles == b.row_styles
+                    && PartKind::ALL.iter().all(|k| a.part(*k) == b.part(*k))
                     && cells(a.cells.iter(), b.cells.iter())
             }
             (
@@ -1162,6 +1456,9 @@ impl Inspect for Workbook {
                     widths: wb,
                 },
             ) => wa == wb && cells(a.iter().map(|(p, c)| (p, c)), b.iter().map(|(p, c)| (p, c))),
+            (SheetValue::Cells(a), SheetValue::Cells(b)) => {
+                cells(a.iter().map(|(p, c)| (p, c)), b.iter().map(|(p, c)| (p, c)))
+            }
             _ => then == now,
         }
     }

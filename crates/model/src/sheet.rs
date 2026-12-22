@@ -2,6 +2,13 @@
 
 use std::collections::BTreeMap;
 
+mod parts;
+
+pub use parts::{
+    CellRange, Compare, Condition, Criteria, Filter, Frozen, Lines, PartKind, Run, Runs, SheetPart,
+    usable_merges,
+};
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct CellRef {
     pub row: u32,
@@ -121,9 +128,42 @@ pub struct Sheet {
     pub col_styles: BTreeMap<u32, StyleId>,
     /// Formats of whole rows. They win over `col_styles`.
     pub row_styles: BTreeMap<u32, StyleId>,
+    /// Only heights set by hand, in points.
+    pub row_heights: Runs<f64>,
+    /// Rows hidden by hand or left out by the filter.
+    pub hidden_rows: Lines,
+    pub hidden_cols: Lines,
+    /// Sorted and apart. The top left cell holds the content.
+    pub merges: Vec<CellRange>,
+    pub frozen: Frozen,
+    pub filter: Option<Box<Filter>>,
 }
 
 impl Sheet {
+    pub fn part(&self, kind: PartKind) -> SheetPart {
+        match kind {
+            PartKind::Merges => SheetPart::Merges(self.merges.clone()),
+            PartKind::RowHeights => SheetPart::RowHeights(self.row_heights.clone()),
+            PartKind::HiddenRows => SheetPart::HiddenRows(self.hidden_rows.clone()),
+            PartKind::HiddenCols => SheetPart::HiddenCols(self.hidden_cols.clone()),
+            PartKind::Frozen => SheetPart::Frozen(self.frozen),
+            PartKind::Filter => SheetPart::Filter(self.filter.clone()),
+        }
+    }
+
+    /// Replaces a part and returns the old one.
+    pub(crate) fn set_part(&mut self, part: SheetPart) -> SheetPart {
+        use std::mem::replace;
+        match part {
+            SheetPart::Merges(v) => SheetPart::Merges(replace(&mut self.merges, v)),
+            SheetPart::RowHeights(v) => SheetPart::RowHeights(replace(&mut self.row_heights, v)),
+            SheetPart::HiddenRows(v) => SheetPart::HiddenRows(replace(&mut self.hidden_rows, v)),
+            SheetPart::HiddenCols(v) => SheetPart::HiddenCols(replace(&mut self.hidden_cols, v)),
+            SheetPart::Frozen(v) => SheetPart::Frozen(replace(&mut self.frozen, v)),
+            SheetPart::Filter(v) => SheetPart::Filter(replace(&mut self.filter, v)),
+        }
+    }
+
     /// The style of a cell at `at` that is not in `cells`.
     pub fn band_style(&self, at: CellRef) -> StyleId {
         self.row_styles

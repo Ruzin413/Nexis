@@ -993,3 +993,65 @@ fn write_looks_for_powerpoint() {
     p.apply(&op).unwrap();
     std::fs::write(dir.join("grouped.pptx"), file.save(&p).unwrap()).unwrap();
 }
+
+#[test]
+fn a_new_theme_changes_only_the_theme_part() {
+    let bytes = data_file("powerpoint.pptx");
+    let (mut p, file) = open(&bytes).unwrap();
+    let (&id, master) = p.masters.iter().next().unwrap();
+    let mut theme = master.theme.clone();
+    theme.colors[4] = 0x0F766E;
+    theme.minor.latin = "Georgia".into();
+    let op = SlideOp::SetTheme {
+        master: id,
+        theme: Box::new(theme.clone()),
+    };
+    p.apply(&op).unwrap();
+    let (q, saved) = reopen(&file, &p);
+    assert_eq!(q.masters[&id].theme, theme);
+    let changed = changed(&bytes, &saved);
+    assert_eq!(changed.len(), 1, "{changed:?}");
+    let text = text_of(&saved, &changed[0]);
+    assert!(changed[0].contains("/theme/"));
+    assert!(text.contains(r#"<a:accent1><a:srgbClr val="0F766E"/></a:accent1>"#));
+}
+
+#[test]
+fn a_table_with_another_grid_is_written() {
+    let (mut p, file) = open(&data_file("powerpoint.pptx")).unwrap();
+    let mut found = None;
+    for &id in p.slide_ids() {
+        for s in &p.slide(id).unwrap().shapes {
+            if let Some(t) = s.table() {
+                found = Some((id, s.id, t.clone()));
+            }
+        }
+    }
+    let (slide, shape, mut table) = found.expect("the file has a table");
+    let mut row = table.rows[0].clone();
+    for c in &mut row.cells {
+        *c = SlideCell::new("नयाँ");
+    }
+    table.rows.push(row);
+    p.apply(&SlideOp::SetTable {
+        slide,
+        shape,
+        table: Box::new(table.clone()),
+    })
+    .unwrap();
+    let (q, _) = reopen(&file, &p);
+    let back = q
+        .slide(slide)
+        .unwrap()
+        .shapes
+        .iter()
+        .find_map(Shape::table)
+        .unwrap()
+        .clone();
+    assert_eq!((&back.columns, &back.style), (&table.columns, &table.style));
+    let text = |t: &SlideTable| -> Vec<String> {
+        let cells = t.rows.iter().flat_map(|r| &r.cells);
+        cells.map(|c| c.text.to_plain()).collect()
+    };
+    assert_eq!(text(&back), text(&table));
+}

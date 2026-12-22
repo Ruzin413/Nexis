@@ -1,7 +1,7 @@
 use super::{FnResult, branch, val};
 use crate::ast::Expr;
 use crate::coerce::compare;
-use crate::eval::{Eval, Operand};
+use crate::eval::{Eval, From, Operand};
 use crate::value::{ErrorKind, Value};
 
 pub fn if_(ev: &Eval, args: &[Expr]) -> FnResult {
@@ -32,10 +32,8 @@ fn if_error_kind(ev: &Eval, args: &[Expr], catches: fn(ErrorKind) -> bool) -> Fn
     let v = ev.deref(op.clone());
     match v {
         Value::Error(k) if catches(k) => branch(ev, &args[1]),
-        _ => Ok(match op {
-            Operand::Ref(_) => Operand::Value(v),
-            op => op,
-        }),
+        _ if op.is_many() && ev.array => Ok(op),
+        _ => Ok(Operand::Value(v)),
     }
 }
 
@@ -50,12 +48,12 @@ pub fn ifna(ev: &Eval, args: &[Expr]) -> FnResult {
 fn fold_logical(ev: &Eval, args: &[Expr], and: bool) -> FnResult {
     let mut seen = false;
     let mut acc = and;
-    ev.for_each(args, &mut |v, in_ref| {
+    ev.for_each(args, &mut |v, from| {
         let b = match v {
             Value::Bool(b) => b,
             Value::Number(n) => n != 0.0,
             Value::Error(k) => return Err(k),
-            _ if in_ref => return Ok(()),
+            _ if from != From::Typed => return Ok(()),
             Value::Blank => false,
             Value::Text(t) if t.eq_ignore_ascii_case("TRUE") => true,
             Value::Text(t) if t.eq_ignore_ascii_case("FALSE") => false,

@@ -156,6 +156,17 @@ impl Area {
             && (self.first_col..=self.last_col).contains(&addr.col)
     }
 
+    /// The smallest area holding both, on the sheet of the first.
+    pub(crate) fn hull(&self, other: &Area) -> Area {
+        Area {
+            sheet: self.sheet,
+            first_row: self.first_row.min(other.first_row),
+            first_col: self.first_col.min(other.first_col),
+            last_row: self.last_row.max(other.last_row),
+            last_col: self.last_col.max(other.last_col),
+        }
+    }
+
     /// The cell at an offset from the top-left corner.
     pub fn at(&self, row_offset: u32, col_offset: u32) -> CellAddr {
         CellAddr {

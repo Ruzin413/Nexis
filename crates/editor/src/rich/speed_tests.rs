@@ -1,0 +1,86 @@
+//! Times on 10,000 paragraphs with the real shaper. Run with
+//! `cargo test -p ed-editor speed -- --ignored --nocapture`.
+
+use std::time::{Duration, Instant};
+
+use ed_model::doc::Pos;
+use ed_text::TextShaper;
+
+use super::*;
+
+const PARAGRAPHS: usize = 10_000;
+
+fn long_document() -> Doc {
+    let mut doc = ed_docx::blank();
+    for i in 0..PARAGRAPHS {
+        let text = format!(
+            "Paragraph {i} with some words in it, long enough to need a second line \
+             on the page, and नेपाली अक्षरहरू पनि छन् so that both scripts are shaped."
+        );
+        let p = Paragraph::new(&text, Default::default());
+        doc.append(Container::Body, ed_model::doc::Block::Paragraph(p))
+            .unwrap();
+    }
+    doc
+}
+
+fn report(name: &str, mut times: Vec<Duration>) {
+    times.sort();
+    let ms = |d: Duration| d.as_secs_f64() * 1000.0;
+    eprintln!(
+        "{name}: median {:.2} ms, worst {:.2} ms",
+        ms(times[times.len() / 2]),
+        ms(times[times.len() - 1])
+    );
+}
+
+fn timed(n: usize, mut f: impl FnMut(usize)) -> Vec<Duration> {
+    (0..n)
+        .map(|i| {
+            let t = Instant::now();
+            f(i);
+            t.elapsed()
+        })
+        .collect()
+}
+
+#[test]
+#[ignore = "takes a while; for measuring"]
+fn speed_on_ten_thousand_paragraphs() {
+    let doc = long_document();
+    let t = Instant::now();
+    let mut e = DocEditor::new(TextShaper::bundled().unwrap(), doc);
+    e.set_viewport(900.0);
+    e.display_list();
+    eprintln!("open: {:?}", t.elapsed());
+    let middle = e.doc().body()[PARAGRAPHS / 2];
+    e.select_range(Pos::new(middle, 10), Pos::new(middle, 10));
+    e.display_list();
+    let frame = |e: &mut DocEditor<TextShaper>| {
+        e.display_list();
+        e.page_info();
+        e.char_state();
+        e.para_state();
+    };
+    report(
+        "typing",
+        timed(100, |_| {
+            e.type_text("a");
+            frame(&mut e);
+        }),
+    );
+    report(
+        "enter",
+        timed(20, |_| {
+            e.newline();
+            frame(&mut e);
+        }),
+    );
+    report(
+        "scrolling",
+        timed(200, |_| {
+            e.scroll_by(97.0);
+            frame(&mut e);
+        }),
+    );
+}

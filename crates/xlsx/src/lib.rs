@@ -11,6 +11,7 @@
 //! sheet operations that the user applies, or let [`XlsxFile::save`] match
 //! by name.
 
+mod parts;
 mod refs;
 mod sheet;
 mod strings;

@@ -8,16 +8,19 @@
 
 use std::collections::HashMap;
 
-use crate::ast::Expr;
+use crate::ast::{Expr, Reference};
 use crate::date::DateTime;
-use crate::eval::{CellSource, EvalContext, evaluate_cell};
-use crate::functions::is_volatile;
+use crate::eval::{CellSource, EvalContext, State, evaluate_cell, find_name, relative_to};
+use crate::functions::{is_supported, is_volatile, resized, sums_resized, uses_position};
 use crate::value::{Area, CellAddr, Value};
 
 /// Ranges with at most this many cells get one edge per cell.
 const EXPAND_CELLS: u64 = 16;
 /// Ranges at most this wide are indexed per column.
 const COLUMN_SPLIT: u32 = 16;
+
+/// Most names one formula reaches through each other.
+const MAX_NAMES: usize = 200;
 
 /// Read and write access to cell values, implemented by the caller.
 pub trait CellStore: CellSource {
@@ -61,6 +64,8 @@ struct Flags {
     volatile: bool,
     /// Calls SUBTOTAL, so other subtotals leave the cell out.
     subtotal: bool,
+    /// Uses defined names, or variables that may be names.
+    names: bool,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -71,57 +76,103 @@ pub struct DependencyGraph {
     wide: HashMap<u32, Vec<(Area, CellAddr)>>,
 }
 
-fn static_area(e: &Expr, sheet: u32, sheet_index: &dyn Fn(&str) -> Option<u32>) -> Option<Area> {
-    match e {
-        Expr::Ref(r) => r.area(sheet, sheet_index),
-        Expr::Paren(inner) => static_area(inner, sheet, sheet_index),
-        _ => None,
-    }
+/// Finds the areas a formula reads.
+struct Collector<'a> {
+    cell: CellAddr,
+    sheet_index: &'a dyn Fn(&str) -> Option<u32>,
+    names: Option<&'a dyn CellSource>,
+    /// Definitions gone through already, so names in a circle end.
+    seen: Vec<&'a Expr>,
+    in_name: bool,
+    areas: Vec<Area>,
+    flags: Flags,
 }
 
-fn collect(
-    e: &Expr,
-    sheet: u32,
-    sheet_index: &dyn Fn(&str) -> Option<u32>,
-    out: &mut Vec<Area>,
-    flags: &mut Flags,
-) {
-    match e {
-        Expr::Ref(r) => out.extend(r.area(sheet, sheet_index)),
-        Expr::Paren(x) | Expr::Unary(_, x) | Expr::Percent(x) => {
-            collect(x, sheet, sheet_index, out, flags)
-        }
-        Expr::Binary { first, rest } => {
-            collect(first, sheet, sheet_index, out, flags);
-            for (_, x) in rest {
-                collect(x, sheet, sheet_index, out, flags);
+impl<'a> Collector<'a> {
+    fn area(&self, e: &Expr) -> Option<Area> {
+        match e {
+            Expr::Ref(r) if self.in_name => {
+                let moved = Reference {
+                    sheet: r.sheet.clone(),
+                    target: relative_to(r.target, self.cell),
+                };
+                moved.area(self.cell.sheet, self.sheet_index)
             }
+            Expr::Ref(r) => r.area(self.cell.sheet, self.sheet_index),
+            Expr::Paren(inner) => self.area(inner),
+            _ => None,
         }
-        Expr::Range(a, b) => {
-            collect(a, sheet, sheet_index, out, flags);
-            collect(b, sheet, sheet_index, out, flags);
-            if let (Some(x), Some(y)) = (
-                static_area(a, sheet, sheet_index),
-                static_area(b, sheet, sheet_index),
-            ) && x.sheet == y.sheet
-            {
-                out.push(Area {
-                    sheet: x.sheet,
-                    first_row: x.first_row.min(y.first_row),
-                    first_col: x.first_col.min(y.first_col),
-                    last_row: x.last_row.max(y.last_row),
-                    last_col: x.last_col.max(y.last_col),
-                });
+    }
+
+    fn name(&mut self, name: &str) {
+        self.flags.names = true;
+        let Some(source) = self.names else { return };
+        let Some(definition) = find_name(source, self.cell.sheet, name) else {
+            return;
+        };
+        if self.seen.iter().any(|e| std::ptr::eq(*e, definition)) {
+            return;
+        }
+        self.seen.push(definition);
+        let outer = std::mem::replace(&mut self.in_name, true);
+        // Names defined by other names nest as deep as there are names.
+        if self.seen.len() <= MAX_NAMES {
+            self.collect(definition);
+        }
+        self.in_name = outer;
+    }
+
+    fn collect(&mut self, e: &Expr) {
+        match e {
+            Expr::Ref(_) => {
+                let area = self.area(e);
+                self.areas.extend(area);
             }
-        }
-        Expr::Call { name, args } => {
-            flags.volatile |= is_volatile(name);
-            flags.subtotal |= name.eq_ignore_ascii_case("SUBTOTAL");
-            for a in args {
-                collect(a, sheet, sheet_index, out, flags);
+            Expr::Name(n) => self.name(n),
+            Expr::Paren(x) | Expr::Unary(_, x) | Expr::Percent(x) => self.collect(x),
+            Expr::Binary { first, rest } => {
+                self.collect(first);
+                for (_, x) in rest {
+                    self.collect(x);
+                }
             }
+            Expr::Range(a, b) => {
+                // Either side is a cell of one of the areas it names, so the
+                // whole range lies between them.
+                let start = self.areas.len();
+                self.collect(a);
+                self.collect(b);
+                let mut hulls: Vec<Area> = Vec::new();
+                for a in &self.areas[start..] {
+                    match hulls.iter_mut().find(|h| h.sheet == a.sheet) {
+                        Some(h) => *h = h.hull(a),
+                        None => hulls.push(*a),
+                    }
+                }
+                self.areas.extend(hulls);
+            }
+            Expr::Call { name, args } => {
+                self.flags.volatile |= is_volatile(name);
+                self.flags.subtotal |= name.eq_ignore_ascii_case("SUBTOTAL");
+                if !is_supported(name) {
+                    self.name(name);
+                }
+                for a in args {
+                    if !(uses_position(name) && self.area(a).is_some()) {
+                        self.collect(a);
+                    }
+                }
+                // SUMIF sums as many cells as it tests, whatever the size given.
+                if sums_resized(name)
+                    && let [tested, _, summed] = args.as_slice()
+                    && let (Some(tested), Some(summed)) = (self.area(tested), self.area(summed))
+                {
+                    self.areas
+                        .push(resized(summed, tested.rows(), tested.cols()));
+                }
+            }
+            _ => {}
         }
-        _ => {}
     }
 }
 
@@ -138,10 +189,58 @@ impl DependencyGraph {
         expr: Expr,
         sheet_index: &dyn Fn(&str) -> Option<u32>,
     ) {
+        self.link_formula(cell, expr, sheet_index, None);
+    }
+
+    /// Like [`DependencyGraph::set_formula`], and follows the defined names
+    /// of `source` to the cells they stand for. Call
+    /// [`DependencyGraph::names_changed`] when a definition changes.
+    pub fn set_formula_with_names(&mut self, cell: CellAddr, expr: Expr, source: &dyn CellSource) {
+        self.link_formula(cell, expr, &|name| source.sheet_index(name), Some(source));
+    }
+
+    /// Follows all defined names anew after one is added, changed or removed.
+    /// Returns the formulas that use names, to be passed to
+    /// [`DependencyGraph::recalculate`] as changed.
+    pub fn names_changed(&mut self, source: &dyn CellSource) -> Vec<CellAddr> {
+        let mut cells: Vec<CellAddr> = self
+            .nodes
+            .iter()
+            .filter(|(_, n)| n.flags.names)
+            .map(|(c, _)| *c)
+            .collect();
+        cells.sort();
+        for &cell in &cells {
+            if let Some(expr) = self.remove_formula(cell) {
+                self.set_formula_with_names(cell, expr, source);
+            }
+        }
+        cells
+    }
+
+    fn link_formula(
+        &mut self,
+        cell: CellAddr,
+        expr: Expr,
+        sheet_index: &dyn Fn(&str) -> Option<u32>,
+        names: Option<&dyn CellSource>,
+    ) {
         self.remove_formula(cell);
-        let mut precedents = Vec::new();
-        let mut flags = Flags::default();
-        collect(&expr, cell.sheet, sheet_index, &mut precedents, &mut flags);
+        let mut collector = Collector {
+            cell,
+            sheet_index,
+            names,
+            seen: Vec::new(),
+            in_name: false,
+            areas: Vec::new(),
+            flags: Flags::default(),
+        };
+        collector.collect(&expr);
+        let Collector {
+            areas: mut precedents,
+            flags,
+            ..
+        } = collector;
         precedents.sort();
         precedents.dedup();
         for a in &precedents {
@@ -344,9 +443,9 @@ impl DependencyGraph {
                 now: options.now,
                 date1904: options.date1904,
             };
-            let value = evaluate_cell(&node.expr, &*store, &ctx, &|c| {
-                self.nodes.get(&c).is_some_and(|n| n.flags.subtotal)
-            });
+            let subtotal = |c| self.nodes.get(&c).is_some_and(|n| n.flags.subtotal);
+            let state = State::new(&subtotal, &|_| None);
+            let value = evaluate_cell(&node.expr, &*store, &ctx, &state);
             store.set_value(cell, value);
             report.evaluated.push(cell);
         }

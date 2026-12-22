@@ -426,6 +426,59 @@ impl Transform {
     }
 }
 
+impl Transform {
+    /// The opposite of [`Transform::map_child`]: the place in the space of
+    /// `group` of a shape that shows at `placed`.
+    pub fn unmap_child(&self, group: &Group, placed: &Transform) -> Transform {
+        let scale = |to: Emu, from: Emu| {
+            if from <= 0 || to <= 0 || from == to {
+                1.0
+            } else {
+                to as f64 / from as f64
+            }
+        };
+        let (sx, sy) = (
+            scale(self.width, group.width),
+            scale(self.height, group.height),
+        );
+        let turn = self.rotation.rem_euclid(FULL_TURN);
+        let mut rotation = i64::from(placed.rotation) - i64::from(turn);
+        let (s, c) = (f64::from(turn) / 60_000.0).to_radians().sin_cos();
+        let cx =
+            placed.x as f64 + placed.width as f64 / 2.0 - (self.x as f64 + self.width as f64 / 2.0);
+        let cy = placed.y as f64 + placed.height as f64 / 2.0
+            - (self.y as f64 + self.height as f64 / 2.0);
+        let mut dx = cx * c + cy * s;
+        let mut dy = cy * c - cx * s;
+        if self.flip_h {
+            dx = -dx;
+            rotation = -rotation;
+        }
+        if self.flip_v {
+            dy = -dy;
+            rotation = -rotation;
+        }
+        let rotation = rotation.rem_euclid(i64::from(FULL_TURN)) as i32;
+        let (kw, kh) = if on_side(rotation) {
+            (sy, sx)
+        } else {
+            (sx, sy)
+        };
+        let (w, h) = (placed.width as f64 / kw, placed.height as f64 / kh);
+        let mx = group.x as f64 + group.width as f64 / 2.0 + dx / sx;
+        let my = group.y as f64 + group.height as f64 / 2.0 + dy / sy;
+        Transform {
+            x: near(mx - w / 2.0),
+            y: near(my - h / 2.0),
+            width: near(w),
+            height: near(h),
+            rotation,
+            flip_h: placed.flip_h != self.flip_h,
+            flip_v: placed.flip_v != self.flip_v,
+        }
+    }
+}
+
 impl Shape {
     /// The shapes of a group placed on the slide, as after ungrouping; a
     /// group inside stays a group. `None` for anything but a group.
@@ -506,6 +559,11 @@ impl Slide {
         self.shapes.iter().find_map(|s| s.find(id))
     }
 
+    /// The shape of the slide itself that `id` is or is inside of.
+    pub fn outermost(&self, id: ShapeId) -> Option<&Shape> {
+        self.shapes.iter().find(|s| s.find(id).is_some())
+    }
+
     /// The media the slide's shapes and background use.
     pub fn media(&self) -> Vec<&str> {
         let own = self.background_detail.as_ref().and_then(FillDetail::media);
@@ -519,6 +577,22 @@ impl Presentation {
     /// Gives a copied shape, and everything in it, ids of its own.
     pub fn renew_shape_ids(&mut self, shape: &mut Shape) {
         shape.visit_mut(&mut |s| s.id = self.new_shape_id());
+    }
+
+    /// Where a shape shows on the slide, also when it is inside a group.
+    pub fn placed_transform(&self, slide: SlideId, shape: ShapeId) -> Option<Transform> {
+        fn within(at: &Shape, id: ShapeId, placed: Transform) -> Option<Transform> {
+            if at.id == id {
+                return Some(placed);
+            }
+            let group = at.group.as_deref()?;
+            group
+                .shapes
+                .iter()
+                .find_map(|s| within(s, id, placed.map_child(group, &s.transform?)))
+        }
+        let top = self.slide(slide)?.outermost(shape)?;
+        within(top, shape, self.shape_transform(slide, top.id)?)
     }
 
     /// The gradient or picture of the background that shows (see

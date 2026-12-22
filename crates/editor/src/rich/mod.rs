@@ -14,15 +14,20 @@
 mod core;
 mod edit;
 mod format;
+#[cfg(test)]
+mod header_tests;
+mod pages;
 mod paint;
 mod para;
 mod runs;
+#[cfg(test)]
+mod speed_tests;
 #[cfg(test)]
 mod tests;
 
 use std::ops::Range;
 
-use ed_model::doc::{Doc, DocError, Pos};
+use ed_model::doc::{Container, Doc, DocError, HeaderKind, PageField, Paragraph, Pos, RichText};
 use ed_model::doc_ops::{DocOp, DocTarget};
 use ed_model::history::History;
 use ed_model::suggest::{Inspect, Proposed};
@@ -31,6 +36,7 @@ use ed_text::Shaper;
 
 pub use crate::Motion;
 pub use format::{CharState, Clip, ParaState, StyleChoice};
+pub use pages::PageBox;
 
 /// Paragraph layout and run styles, shared with the slide editor: shaping
 /// by runs, wrapping, alignment, list labels, cursor stops and hit tests.
@@ -81,6 +87,8 @@ pub struct DocEditor<S: Shaper> {
     history: History<Core<S>>,
     /// Counts changes to the document, for noticing them from outside.
     changes: u64,
+    /// [`DocEditor::changes`] right after opening made a header.
+    made_header: Option<u64>,
 }
 
 impl<S: Shaper> DocEditor<S> {
@@ -89,6 +97,7 @@ impl<S: Shaper> DocEditor<S> {
             core: Core::new(shaper, doc),
             history: History::new(),
             changes: 0,
+            made_header: None,
         }
     }
 
@@ -312,6 +321,25 @@ impl<S: Shaper> DocEditor<S> {
         let _ = self.run("Line break", None, Plan::at(ops, after));
     }
 
+    /// Ctrl+Enter: what follows goes on the next page. A header has only
+    /// one page.
+    pub fn page_break(&mut self) {
+        if self.core.editing.is_some() {
+            return;
+        }
+        self.history.end_merge();
+        let (a, b) = self.core.ordered();
+        let format = self.core.typing_format(a);
+        let mut ops = self.core.delete_range(a, b);
+        let text = ed_model::doc::PAGE_BREAK.to_string();
+        let after = Pos::new(a.block, a.offset + text.len());
+        ops.push(DocOp::InsertText {
+            at: a,
+            text: RichText::plain(&text, format),
+        });
+        let _ = self.run("Page break", None, Plan::at(ops, after));
+    }
+
     // ---- Selection and movement ----
 
     pub fn selection(&self) -> Selection {
@@ -359,6 +387,145 @@ impl<S: Shaper> DocEditor<S> {
         self.core.upstream = up;
     }
 
+    /// A double click: selects the word, or goes to the header or footer
+    /// that was clicked, or back to the text from one. A header that is not
+    /// there yet is made.
+    pub fn double_click(&mut self, at: Point) {
+        self.core.settle();
+        let y = self.core.view_top() + at.y as f64;
+        let space = self.core.header_space(y);
+        let editing = self.core.editing.map(|e| (e.page, e.place.kind));
+        if space == editing {
+            return self.select_word_at(at);
+        }
+        match space {
+            Some((page, kind)) => self.edit_header(page, kind),
+            None => self.close_header(),
+        }
+        self.click(at, false);
+    }
+
+    /// The header or footer being edited.
+    pub fn header_open(&self) -> Option<HeaderKind> {
+        self.core.editing.map(|e| e.place.kind)
+    }
+
+    /// Edits the header or footer of the page the caret is on.
+    pub fn open_header(&mut self, kind: HeaderKind) {
+        let page = self.page_info().0 - 1;
+        self.edit_header(page, kind);
+        self.core.reveal();
+    }
+
+    fn edit_header(&mut self, page: usize, kind: HeaderKind) {
+        self.close_header();
+        let place = match self.core.header_at(page, kind) {
+            Some(place) => place,
+            None => {
+                let place = self.core.header_place(page, kind);
+                let id = self.core.doc.new_block_id();
+                let parent = Container::Header(place);
+                let op = DocOp::insert_paragraph(parent, None, id, Paragraph::default());
+                let after = self.core.sel;
+                let label = match kind {
+                    HeaderKind::Header => "Header",
+                    HeaderKind::Footer => "Footer",
+                };
+                self.history.end_merge();
+                let plan = Plan {
+                    ops: vec![op],
+                    after,
+                };
+                if self.run(label, None, plan).is_err() {
+                    return;
+                }
+                self.made_header = Some(self.changes);
+                place
+            }
+        };
+        self.core.enter_header(place, page);
+        self.history.end_merge();
+    }
+
+    /// Goes back from a header or footer to the text. One that was made by
+    /// opening it and got no text is taken away again.
+    pub fn close_header(&mut self) {
+        if self.core.editing.is_none() {
+            return;
+        }
+        self.core.leave_header();
+        self.history.end_merge();
+        if self.made_header.take() == Some(self.changes) {
+            let _ = self.history.undo(&mut self.core);
+            self.core.sync();
+        }
+    }
+
+    /// Inserts the page number or the number of pages at the caret. It
+    /// stays right by itself.
+    pub fn insert_page_field(&mut self, field: PageField) {
+        self.history.end_merge();
+        let (a, b) = self.core.ordered();
+        let format = self.core.typing_format(a);
+        let mut ops = self.core.delete_range(a, b);
+        let mut text = RichText::default();
+        text.push_object(field.inline(), format);
+        let after = Pos::new(a.block, a.offset + text.len());
+        ops.push(DocOp::InsertText { at: a, text });
+        let _ = self.run("Page number", None, Plan::at(ops, after));
+    }
+
+    // ---- Pages ----
+
+    /// Every sheet of paper, in order. Pages far from what was shown are
+    /// estimates until [`DocEditor::lay_out_all`].
+    pub fn page_list(&mut self) -> Vec<PageBox> {
+        self.core.settle();
+        (0..self.core.pages_total())
+            .map(|p| {
+                let sheet = self.core.page_sheet(p);
+                PageBox {
+                    x: sheet.x,
+                    y: self.core.page_top(p),
+                    width: sheet.width,
+                    height: sheet.pages.height as f32,
+                }
+            })
+            .collect()
+    }
+
+    /// Lays out the whole document, so that no page is an estimate.
+    pub fn lay_out_all(&mut self) {
+        self.core.sync();
+        self.core.in_body(|c| {
+            // Page fields that show the page count may change it.
+            for _ in 0..2 {
+                (0..c.items.len()).for_each(|i| c.ensure_item(i));
+            }
+        });
+    }
+
+    /// What is printed on `page`, from the paper's top left corner, without
+    /// the paper, the caret and the selection.
+    pub fn print_page(&mut self, page: &PageBox) -> DisplayList {
+        let height = self.core.view_height;
+        let offset = self.core.view_top();
+        self.core.printing = true;
+        self.core.view_height = page.height;
+        self.core.scroll_by(page.y - offset);
+        let to_page = ed_render::Scale {
+            s: 1.0,
+            dx: -page.x,
+            dy: (self.core.view_top() - page.y) as f32,
+        };
+        let list = self.core.display_list();
+        self.core.printing = false;
+        self.core.view_height = height;
+        DisplayList {
+            items: to_page.items(&list.items),
+        }
+    }
+
     pub fn select_word_at(&mut self, at: Point) {
         self.core.settle();
         let y = self.core.view_top() + at.y as f64;
@@ -401,7 +568,7 @@ impl<S: Shaper> DocEditor<S> {
     }
 
     pub fn word_count(&self) -> usize {
-        self.core.words
+        self.core.body_words()
     }
 
     // ---- Input method, in UTF-16 offsets over the whole text ----
@@ -517,7 +684,7 @@ impl<S: Shaper> DocEditor<S> {
 
     /// Width of a page in pixels.
     pub fn page_width(&self) -> f32 {
-        self.core.page_width
+        self.core.page_width()
     }
 
     pub fn scroll_by(&mut self, dy: f32) {
@@ -544,7 +711,7 @@ impl<S: Shaper> DocEditor<S> {
     pub fn page_info(&mut self) -> (usize, usize) {
         let (_, y, _) = self.core.caret(self.core.sel.head, self.core.upstream);
         let total = self.core.pages_total();
-        ((self.core.pages.page_of(y) + 1).min(total), total)
+        ((self.core.page_of(y) + 1).min(total), total)
     }
 
     /// Paragraphs shaped since the document was loaded.

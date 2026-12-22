@@ -19,6 +19,13 @@ pub struct Pages {
     pub height: f64,
     pub top: f64,
     pub bottom: f64,
+    /// Index of the first page, and its absolute top.
+    pub first: usize,
+    pub start: f64,
+    /// Top and bottom margins of the first page and of even-numbered pages,
+    /// where they differ.
+    pub first_margins: Option<(f64, f64)>,
+    pub even_margins: Option<(f64, f64)>,
 }
 
 impl Pages {
@@ -28,22 +35,33 @@ impl Pages {
         height: f64::INFINITY,
         top: 0.0,
         bottom: 0.0,
+        first: 0,
+        start: 0.0,
+        first_margins: None,
+        even_margins: None,
     };
 
     pub fn stride(&self) -> f64 {
         self.height + self.gap
     }
 
-    /// The page `y` is on or above, counting the gap above a page as its.
+    fn margins(&self, p: usize) -> (f64, f64) {
+        self.first_margins
+            .filter(|_| p == self.first)
+            .or(self.even_margins.filter(|_| p % 2 == 1))
+            .unwrap_or((self.top, self.bottom))
+    }
+
+    /// The page `y` is on, or the one above it between pages.
     pub fn page_of(&self, y: f64) -> usize {
         if !self.height.is_finite() {
             return 0;
         }
-        let p = ((y - self.gap) / self.stride()).floor();
+        let p = ((y - self.start) / self.stride()).floor();
         if p.is_finite() && p > 0.0 {
-            p.min(1e9) as usize
+            self.first + p.min(1e9) as usize
         } else {
-            0
+            self.first
         }
     }
 
@@ -51,15 +69,15 @@ impl Pages {
         if !self.height.is_finite() {
             return 0.0;
         }
-        self.gap + p as f64 * self.stride()
+        self.start + p.saturating_sub(self.first) as f64 * self.stride()
     }
 
     pub fn text_top(&self, p: usize) -> f64 {
-        self.page_top(p) + self.top
+        self.page_top(p) + self.margins(p).0
     }
 
     pub fn text_bottom(&self, p: usize) -> f64 {
-        self.page_top(p) + self.height - self.bottom
+        self.page_top(p) + self.height - self.margins(p).1
     }
 
     /// Where a box `h` tall starting at `y` goes: `y`, unless it would

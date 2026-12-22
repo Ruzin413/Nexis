@@ -49,6 +49,28 @@ pub struct Options {
     pub data_dir: Option<PathBuf>,
     /// A file to open when the window opens.
     pub open: Option<PathBuf>,
+    /// Which try to start this is, counting from 1. See [`crate::crash`].
+    pub attempt: u32,
+    /// For testing [`crate::crash`]: fail on purpose.
+    pub crash: Option<Crash>,
+    /// Print how long the steps up to the first drawn window took.
+    pub startup_times: bool,
+}
+
+/// Given by Nexis to itself when it starts again after a failed start.
+pub const ATTEMPT_OPTION: &str = "--attempt=";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Crash {
+    /// Panic a second after the window opened.
+    Open,
+    /// The same, after typing into the Word document and leaving autosave
+    /// time to keep a copy.
+    Edited,
+    /// Fail like a missing graphics device, on the first try only.
+    Once,
+    /// The same on every try.
+    Start,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -74,6 +96,9 @@ impl Default for Options {
             ask: None,
             data_dir: None,
             open: None,
+            attempt: 1,
+            crash: None,
+            startup_times: false,
         }
     }
 }
@@ -95,7 +120,8 @@ For testing the AI chat without a key or a network:
   --fake-ai[=empty] answer from a local fake server; key and settings stay in memory
                     (=empty starts without a key or model)
   --ask=TEXT        with --fake-ai, send TEXT when the window opens
-  --ai-settings     with --fake-ai, open the AI settings when the window opens";
+  --ai-settings     with --fake-ai, open the AI settings when the window opens
+  --startup-times   print how long each step up to the first drawn window took";
 
 pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Options, String> {
     let mut o = Options::default();
@@ -112,7 +138,10 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Options, String>
             || arg.starts_with("--fake-ai")
             || arg.starts_with("--ask=")
             || arg == "--ai-settings"
-            || arg.starts_with("--data-dir="));
+            || arg.starts_with("--data-dir=")
+            || arg.starts_with(ATTEMPT_OPTION)
+            || arg == "--startup-times"
+            || arg.starts_with("--crash"));
         let (name, value) = match arg.split_once('=') {
             Some((n, v)) => (n, Some(v)),
             None => (arg.as_str(), None),
@@ -134,6 +163,14 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Options, String>
             ("--ask", Some(text)) if !text.trim().is_empty() => o.ask = Some(text.to_owned()),
             ("--ai-settings", None) => o.ai_settings = true,
             ("--data-dir", Some(dir)) if !dir.is_empty() => o.data_dir = Some(PathBuf::from(dir)),
+            ("--attempt", Some(n)) => {
+                o.attempt = n.parse().map_err(|_| format!("bad attempt: {arg}"))?;
+            }
+            ("--startup-times", None) => o.startup_times = true,
+            ("--crash", None) => o.crash = Some(Crash::Open),
+            ("--crash", Some("edited")) => o.crash = Some(Crash::Edited),
+            ("--crash", Some("once")) => o.crash = Some(Crash::Once),
+            ("--crash", Some("start")) => o.crash = Some(Crash::Start),
             ("--stress", None) => o.stress = true,
             ("--timing", None) => o.timing = true,
             ("--fixed", None) => o.fixed = true,
@@ -242,6 +279,17 @@ mod tests {
         assert_eq!(o.data_dir, Some(PathBuf::from(r"D:\test data")));
         // Neither turns the start page into the measuring window.
         assert_eq!(o.start, Start::Home);
+    }
+
+    #[test]
+    fn start_and_crash_options_keep_the_start_page() {
+        let o = p(&["--crash=once", "--attempt=2", "--startup-times"]).unwrap();
+        assert_eq!((o.crash, o.attempt), (Some(Crash::Once), 2));
+        assert!(o.startup_times);
+        assert_eq!(o.start, Start::Home);
+        assert_eq!(p(&["--crash"]).unwrap().crash, Some(Crash::Open));
+        assert!(p(&["--crash=never"]).is_err());
+        assert!(p(&["--attempt=x"]).is_err());
     }
 
     #[test]

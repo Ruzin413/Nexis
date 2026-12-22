@@ -21,7 +21,7 @@ pub(crate) fn xml_error(part: &str, e: impl std::fmt::Display) -> Error {
 }
 
 /// An element found in a document, by byte offsets into it.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub(crate) struct Node {
     /// Local name, without prefix.
     pub local: String,
@@ -37,6 +37,21 @@ pub(crate) struct Node {
 }
 
 impl Node {
+    /// An element whose start tag is `start..end`; its own end is set when
+    /// the end tag is found.
+    pub fn new(e: &BytesStart<'_>, start: usize, end: usize, empty: bool) -> Node {
+        let (local, prefix) = names(e);
+        Node {
+            local,
+            prefix,
+            start,
+            tag_end: end,
+            inner_end: end,
+            end,
+            empty,
+        }
+    }
+
     pub fn tag<'a>(&self, xml: &'a str) -> &'a str {
         &xml[self.start..self.tag_end]
     }

@@ -3,7 +3,7 @@
 use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap, HashSet};
 
-use ed_model::doc::{CharFormat, Link};
+use ed_model::doc::{CharFormat, Link, Theme};
 use ed_model::slides::*;
 use ed_opc::{Package, Relationship, rels_part_name, resolve_target};
 
@@ -234,6 +234,14 @@ impl Writer<'_> {
                 self.write_slide(part, part, slide)?;
             }
         }
+        for (id, m) in &self.pres.masters {
+            let before = self.file.snapshot.masters.get(id);
+            if let (Some(before), Some(part)) = (before, &m.source)
+                && before.theme != m.theme
+            {
+                self.write_theme(part, &before.theme, &m.theme)?;
+            }
+        }
         let deleted: Vec<&OrigSlide> = self
             .file
             .slides
@@ -256,6 +264,16 @@ impl Writer<'_> {
         if !deleted.is_empty() || self.dropped {
             self.remove_unreachable()?;
         }
+        Ok(())
+    }
+
+    /// Writes the colours and fonts that changed into a master's theme part.
+    fn write_theme(&mut self, master: &str, old: &Theme, new: &Theme) -> Result<(), Error> {
+        let rels = self.package.relationships(Some(master))?;
+        let part = read::rel_of_type(&rels, master, "/theme").ok_or(Error::Missing("theme"))?;
+        let text = part_text(&self.package, &part)?;
+        let edited = read::patch_theme(text, &part, old, new)?;
+        self.package.set_part(&part, notes::THEME_CT, edited)?;
         Ok(())
     }
 

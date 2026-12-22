@@ -5,7 +5,7 @@
 //! or shapes carry the new ids, so redoing one or accepting a suggestion
 //! makes the same ids again.
 
-use crate::doc::{CharFormat, CharProp, Emu, RichText, Span};
+use crate::doc::{CharFormat, CharProp, Emu, RichText, Span, Theme};
 use crate::history::Document;
 use crate::slides::*;
 use crate::suggest::Inspect;
@@ -166,6 +166,18 @@ pub enum SlideOp {
         slide: SlideId,
         shape: ShapeId,
         link: Option<ShapeLink>,
+    },
+    /// Replaces a table's grid: rows, columns and cells.
+    SetTable {
+        slide: SlideId,
+        shape: ShapeId,
+        table: Box<SlideTable>,
+    },
+    /// Gives a master, and every slide made from it, other theme colours
+    /// and fonts.
+    SetTheme {
+        master: MasterId,
+        theme: Box<Theme>,
     },
 }
 
@@ -382,6 +394,34 @@ impl Document for Presentation {
                     slide: *slide,
                     shape: *shape,
                     link: old,
+                })
+            }
+            SlideOp::SetTable {
+                slide,
+                shape,
+                table,
+            } => {
+                table.check()?;
+                let s = self.shape_mut(*slide, *shape)?;
+                let ShapeKind::Table(now) = &mut s.kind else {
+                    return Err(SlideError::NotEditable(*shape));
+                };
+                let old = std::mem::replace(now, (**table).clone());
+                Ok(SlideOp::SetTable {
+                    slide: *slide,
+                    shape: *shape,
+                    table: Box::new(old),
+                })
+            }
+            SlideOp::SetTheme { master, theme } => {
+                let m = self
+                    .masters
+                    .get_mut(master)
+                    .ok_or(SlideError::NoMaster(*master))?;
+                let old = std::mem::replace(&mut m.theme, (**theme).clone());
+                Ok(SlideOp::SetTheme {
+                    master: *master,
+                    theme: Box::new(old),
                 })
             }
             SlideOp::SetOutline {
@@ -920,7 +960,20 @@ impl Inspect for Presentation {
             | SlideOp::SetFillDetail { slide, shape, .. }
             | SlideOp::SetShadow { slide, shape, .. }
             | SlideOp::SetLink { slide, shape, .. }
+            | SlideOp::SetTable { slide, shape, .. }
             | SlideOp::SetOutline { slide, shape, .. } => vec![T::Shape(*slide, *shape)],
+            // It changes how every slide of the master looks.
+            SlideOp::SetTheme { master, .. } => {
+                let of_master = |id: &&SlideId| {
+                    let layout = self.slide(**id).and_then(|s| self.layouts.get(&s.layout));
+                    layout.is_some_and(|l| l.master == *master)
+                };
+                self.order
+                    .iter()
+                    .filter(of_master)
+                    .map(|id| T::Slide(*id))
+                    .collect()
+            }
             SlideOp::InsertText { at, .. }
             | SlideOp::DeleteText { at, .. }
             | SlideOp::FormatText { at, .. }

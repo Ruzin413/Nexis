@@ -48,7 +48,12 @@ pub fn ellipse(r: Rect) -> Vec<PathCmd> {
 
 /// PowerPoint's default corner: a sixth of the shorter side.
 pub fn round_rect(r: Rect) -> Vec<PathCmd> {
-    let rad = r.w.min(r.h) * 0.166_67;
+    rounded(r, r.w.min(r.h) * 0.166_67)
+}
+
+/// A box with corners of radius `rad`, at most half the shorter side.
+pub fn rounded(r: Rect, rad: f32) -> Vec<PathCmd> {
+    let rad = rad.clamp(0.0, r.w.min(r.h).max(0.0) / 2.0);
     let k = rad * (1.0 - KAPPA);
     let (x0, y0, x1, y1) = (r.x, r.y, r.x + r.w, r.y + r.h);
     vec![

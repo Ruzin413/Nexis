@@ -51,24 +51,33 @@ impl Store {
     /// [`StoreError::Corrupt`] and is also left untouched.
     pub fn open(path: impl AsRef<Path>) -> Result<Store> {
         let conn = Connection::open(path).map_err(map_sqlite)?;
-        Store::configure(conn)
+        Store::configure(conn, true)
+    }
+
+    /// Opens a second connection to a file this process has just opened with
+    /// [`Store::open`], without reading every page for damage again.
+    pub fn open_again(path: impl AsRef<Path>) -> Result<Store> {
+        let conn = Connection::open(path).map_err(map_sqlite)?;
+        Store::configure(conn, false)
     }
 
     /// Opens a store that lives only in memory. Useful for tests and for a
     /// first run before the real file is available.
     pub fn in_memory() -> Result<Store> {
         let conn = Connection::open_in_memory().map_err(map_sqlite)?;
-        Store::configure(conn)
+        Store::configure(conn, false)
     }
 
-    fn configure(mut conn: Connection) -> Result<Store> {
+    fn configure(mut conn: Connection, check: bool) -> Result<Store> {
         conn.busy_timeout(BUSY_TIMEOUT).map_err(map_sqlite)?;
 
         // Everything up to the migration only reads: a file we cannot read,
         // one from a newer build or one with damaged pages must be refused
         // before anything writes to it.
         check_schema_version(read_schema_version(&conn)?)?;
-        check_integrity(&conn)?;
+        if check {
+            check_integrity(&conn)?;
+        }
 
         conn.pragma_update(None, "foreign_keys", "ON")
             .map_err(map_sqlite)?;
