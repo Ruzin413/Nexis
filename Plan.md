@@ -254,9 +254,9 @@ long again for PDF with rendering.
 
 ### Office feature backlog
 
-The goal is to be better than Word in every way; matching it is the floor. For
+The goal is to be better than Microsoft Office in every way; matching it is the floor. For
 each feature, ask how ours can be faster, take fewer clicks, use AI well, handle
-Devanagari properly and never lose work, and compare with real Word.
+Devanagari properly and never lose work, and compare with the real Office apps.
 
 Asked for on 2026-12-22: match what Microsoft Word, Excel and PowerPoint do.
 We copy what the features do, not Microsoft's names, logos or icons. In
