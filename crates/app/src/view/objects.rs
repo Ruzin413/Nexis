@@ -4,10 +4,15 @@
 use ed_editor::frame::{Handle, handles};
 use ed_editor::rich::{DocEditor, Drag, ObjectSort, ObjectState, Order, Side};
 use ed_model::doc::{Color as DocColor, Inline, Place, Shape, ShapeFill, ThemeColor, Wrap};
+use ed_model::slides::LineEnds;
 use ed_render::{Affine, Color, Item, PathCmd, Point, Rect};
+use ed_shapes::{EndKind, LineEnd};
 use ed_ui::actions::{
     ObjectAlign, ObjectKind, ObjectOrder, ObjectWrap, WordObjectCommand, WordObjectState,
 };
+use ed_ui::colors::Paint;
+use ed_ui::dialog::{Dialog, Input, Row};
+use ed_ui::shape_picker::Pick;
 use gpui::{
     ClipboardEntry, ClipboardItem, Context, CursorStyle, ExternalPaths, MouseDownEvent,
     MouseMoveEvent, PathPromptOptions, Window,
@@ -42,7 +47,7 @@ enum Held {
     Object,
     Handle(Handle),
     /// Draws a new shape.
-    Pen(&'static str),
+    Pen(Pen),
 }
 
 #[derive(Clone, Copy)]
@@ -60,7 +65,19 @@ pub(super) struct Mouse {
     /// The handles cut the selected picture.
     cropping: bool,
     /// The next drag draws this shape.
-    pen: Option<&'static str>,
+    pen: Option<Pen>,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Pen {
+    TextBox,
+    Shape(Pick),
+}
+
+impl Pen {
+    fn is_line(self) -> bool {
+        matches!(self, Pen::Shape(p) if p.is_line())
+    }
 }
 
 impl Mouse {
@@ -139,15 +156,19 @@ fn between(a: Point, b: Point, even: bool) -> Rect {
 }
 
 /// A new shape as Word draws it: filled with the first accent colour.
-fn new_shape(form: &str) -> Shape {
+fn new_shape(pick: Pick) -> Shape {
     let accent = |shade| DocColor::Theme {
         color: ThemeColor::Accent1,
         tint: None,
         shade,
     };
-    let line = form == "line";
+    let line = pick.is_line();
+    let [start, end] = pick.arrows.map(|on| LineEnd {
+        kind: if on { EndKind::Triangle } else { EndKind::None },
+        ..LineEnd::default()
+    });
     Shape {
-        form: form.to_string(),
+        form: pick.preset.to_string(),
         width: 1_440_000,
         height: if line { 0 } else { 1_080_000 },
         fill: match line {
@@ -157,6 +178,7 @@ fn new_shape(form: &str) -> Shape {
         line: Some(ed_model::doc::ShapeLine {
             color: accent((!line).then_some(128)),
             width: 12_700,
+            ends: LineEnds { start, end },
             ..Default::default()
         }),
         text_color: Some(DocColor::Theme {
@@ -166,6 +188,63 @@ fn new_shape(form: &str) -> Shape {
         }),
         text_place: Place::Center,
         ..Shape::default()
+    }
+}
+
+/// The colour of the document for one chosen in the ribbon.
+fn doc_color(paint: Paint) -> Option<DocColor> {
+    use ThemeColor as T;
+    const SLOTS: [ThemeColor; 12] = [
+        T::Text1,
+        T::Background1,
+        T::Text2,
+        T::Background2,
+        T::Accent1,
+        T::Accent2,
+        T::Accent3,
+        T::Accent4,
+        T::Accent5,
+        T::Accent6,
+        T::Hyperlink,
+        T::FollowedHyperlink,
+    ];
+    // Lighter by 40 percent keeps 60 percent of the colour.
+    let part = |percent: u8| {
+        let keep = f32::from(100 - percent.min(100)) / 100.0;
+        Some((keep * 255.0).round() as u8)
+    };
+    Some(match paint {
+        Paint::Clear => return None,
+        Paint::Rgb(c) => DocColor::Rgb(c),
+        Paint::Theme { slot, tint } => DocColor::Theme {
+            color: *SLOTS.get(usize::from(slot))?,
+            tint: if tint > 0 {
+                part(tint.unsigned_abs())
+            } else {
+                None
+            },
+            shade: if tint < 0 {
+                part(tint.unsigned_abs())
+            } else {
+                None
+            },
+        },
+    })
+}
+
+fn paint(color: &DocColor) -> Paint {
+    let percent = |keep: u8| 100 - (f32::from(keep) / 2.55).round() as i8;
+    match color {
+        DocColor::Auto => Paint::Rgb(0),
+        DocColor::Rgb(c) => Paint::Rgb(*c),
+        DocColor::Theme { color, tint, shade } => Paint::Theme {
+            slot: color.slot() as u8,
+            tint: match (tint, shade) {
+                (Some(t), _) => percent(*t),
+                (None, Some(s)) => -percent(*s),
+                (None, None) => 0,
+            },
+        },
     }
 }
 
@@ -228,8 +307,8 @@ impl DocumentView {
         let Some(e) = self.word_mut() else {
             return false;
         };
-        let held = if let Some(form) = pen {
-            Held::Pen(form)
+        let held = if let Some(pen) = pen {
+            Held::Pen(pen)
         } else if let Some(h) = handle {
             Held::Handle(h)
         } else if let Some(pos) = e.object_under(at) {
@@ -322,12 +401,10 @@ impl DocumentView {
             return false;
         };
         let label = match p.held {
-            Held::Pen(form) => {
-                let drawn = p.moved.then(|| match form {
-                    "line" => between(p.from, p.now, false),
-                    _ => between(p.from, p.now, even),
-                });
-                self.draw_shape(form, drawn, (p.from, p.now), window, cx);
+            Held::Pen(pen) => {
+                let even = even && !pen.is_line();
+                let drawn = p.moved.then(|| between(p.from, p.now, even));
+                self.draw_shape(pen, drawn, (p.from, p.now), window, cx);
                 return true;
             }
             _ if !p.moved => return true,
@@ -344,24 +421,24 @@ impl DocumentView {
 
     fn draw_shape(
         &mut self,
-        form: &'static str,
+        pen: Pen,
         drawn: Option<Rect>,
         (from, to): (Point, Point),
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         self.word_edit(window, cx, |e| {
-            if form == TEXT_BOX {
+            let Pen::Shape(pick) = pen else {
                 let frame = drawn.or(Some(Rect::new(from.x, from.y, 192.0, 72.0)));
                 e.insert_shape(Shape::default(), frame, Some(""));
                 return;
-            }
-            let mut shape = new_shape(form);
+            };
+            let mut shape = new_shape(pick);
             let frame = drawn.unwrap_or_else(|| {
                 let (w, h) = (shape.width as f32 / 9525.0, shape.height as f32 / 9525.0);
                 Rect::new(from.x, from.y, w, h)
             });
-            if form == "line" {
+            if pick.is_line() {
                 shape.flip = [to.x < from.x, to.y < from.y];
             }
             e.insert_shape(shape, Some(frame), None);
@@ -404,23 +481,30 @@ impl DocumentView {
     pub(super) fn object_marks(&self, items: &mut Vec<Item>) {
         let thin = 1.0 / self.zoom;
         if let Some(Press {
-            held: Held::Pen(form),
+            held: Held::Pen(pen),
             from,
             now,
             moved: true,
         }) = self.objects.press
         {
-            let cmds = match form {
-                "line" => vec![PathCmd::MoveTo(from), PathCmd::LineTo(now)],
-                _ => frame(
-                    between(from, now, false),
-                    &Affine::rotation(from, 0.0, false, false),
-                ),
+            let r = between(from, now, false);
+            let name = match pen {
+                Pen::TextBox => "rect",
+                Pen::Shape(p) => p.preset,
             };
-            items.push(Item::Path {
-                cmds,
+            let outlines = ed_shapes::preset(name).map(|g| g.outlines(r, &[]));
+            let parts = outlines.into_iter().flatten().filter(|p| p.stroke);
+            let outline = parts.map(|p| Item::Path {
+                cmds: p.cmds,
                 color: SELECT,
                 stroke: Some(thin),
+            });
+            items.push(Item::Rotated {
+                center: Point::new(r.x + r.w / 2.0, r.y + r.h / 2.0),
+                degrees: 0.0,
+                flip_h: pen.is_line() && now.x < from.x,
+                flip_v: pen.is_line() && now.y < from.y,
+                items: outline.collect(),
             });
             return;
         }
@@ -589,17 +673,19 @@ impl DocumentView {
             C::Pictures => return self.ask_pictures(Use::Insert, window, cx),
             C::Replace => return self.ask_pictures(Use::Replace, window, cx),
             C::TextBox => {
-                self.objects.pen = Some(TEXT_BOX);
+                self.objects.pen = Some(Pen::TextBox);
                 return cx.notify();
             }
-            C::Draw(form) => {
-                self.objects.pen = Some(form);
+            C::Draw(pick) => {
+                self.objects.pen = Some(Pen::Shape(pick));
                 return cx.notify();
             }
             C::Crop => {
                 self.objects.cropping = !self.objects.cropping;
                 return cx.notify();
             }
+            C::Details => return self.object_details(window, cx),
+            C::AltText => return self.object_words(window, cx),
             _ => {}
         }
         self.word_edit(window, cx, |e| {
@@ -614,12 +700,12 @@ impl DocumentView {
         let (fill, line) = match object {
             Inline::Shape(s) => (
                 match &s.fill {
-                    ShapeFill::Solid(c) => Some(e.theme().color_rgb(c)),
-                    _ => None,
+                    ShapeFill::Solid(c) => paint(c),
+                    _ => Paint::Clear,
                 },
                 s.line.as_ref(),
             ),
-            _ => (None, None),
+            _ => (Paint::Clear, None),
         };
         let wrap = object.placement().map(|p| p.wrap);
         Some(WordObjectState {
@@ -633,15 +719,88 @@ impl DocumentView {
             wrap: wrap.and_then(|w| WRAPS.iter().find(|p| p.1 == w).map(|p| p.0)),
             cropping: self.objects.cropping,
             fill,
-            outline: line.map(|l| e.theme().color_rgb(&l.color)),
+            outline: line.map_or(Paint::Clear, |l| paint(&l.color)),
             weight: line.map_or(0, |l| (l.width * 8 / 12_700).clamp(0, 65_535) as u16),
             theme: e.theme().colors,
         })
     }
-}
 
-/// The pen for a text box: no name of a shape.
-const TEXT_BOX: &str = "";
+    fn object_details(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((w, h)) = self.word().and_then(|e| e.object_size()) else {
+            return;
+        };
+        let turn = match self.word().and_then(|e| e.selected_object()) {
+            Some(Inline::Image(i)) => i.rotation,
+            Some(Inline::Shape(s)) => s.rotation,
+            _ => 0,
+        };
+        let turn = f64::from(turn) / 60_000.0;
+        let view = cx.entity();
+        Dialog::new("Size")
+            .rows([
+                Row::new(
+                    "Width",
+                    Input::length("width", f64::from(w)).range(0.0, 1584.0),
+                ),
+                Row::new(
+                    "Height",
+                    Input::length("height", f64::from(h)).range(0.0, 1584.0),
+                ),
+                Row::wide(Input::check("ratio", "Keep the proportions", true)),
+                Row::new(
+                    "Turned by",
+                    Input::number("turn", turn).range(-360.0, 360.0).step(15.0),
+                ),
+            ])
+            .on_ok(move |form, window, cx| {
+                let new = |id, old: f32| {
+                    let v = form.number(id)? as f32;
+                    ((v - old).abs() > 0.05).then_some(v)
+                };
+                let (width, height) = (new("width", w), new("height", h));
+                let ratio = form.is_on("ratio");
+                let by = form.number("turn").unwrap_or(turn) - turn;
+                view.update(cx, |v, cx| {
+                    v.word_edit(window, cx, |e| {
+                        if width.is_some() || height.is_some() {
+                            e.resize_object(width, height, ratio);
+                        }
+                        if by.abs() >= 0.5 {
+                            e.turn_object(by.round() as i32);
+                        }
+                    });
+                });
+                Ok(())
+            })
+            .open(window, cx);
+    }
+
+    fn object_words(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let words = match self.word().and_then(|e| e.selected_object()) {
+            Some(Inline::Image(i)) => i.description.clone(),
+            Some(Inline::Shape(s)) => s.description.clone(),
+            _ => return,
+        };
+        let view = cx.entity();
+        Dialog::new("Alternative Text")
+            .rows([
+                Row::note(
+                    "Say in one or two sentences what is shown. It is read aloud to people who cannot see it.",
+                ),
+                Row::wide(Input::text("words", words).lines(4)),
+            ])
+            .on_ok(move |form, window, cx| {
+                let words = form.text("words").trim().to_string();
+                view.update(cx, |v, cx| {
+                    v.word_edit(window, cx, |e| {
+                        e.describe_object(&words);
+                    });
+                });
+                Ok(())
+            })
+            .open(window, cx);
+    }
+}
 
 #[derive(Clone, Copy, PartialEq)]
 enum Use {
@@ -682,11 +841,11 @@ fn change(e: &mut Word, command: WordObjectCommand) -> bool {
         C::Reset => e.reset_picture(),
         C::EditText => e.edit_shape_text(),
         C::ChangeShape(form) => e.reshape_object(form),
-        C::Fill(paint) => e.fill_object(paint.map(DocColor::Rgb)),
-        C::Outline(paint) => e.outline_object(paint.map(DocColor::Rgb)),
+        C::Fill(paint) => e.fill_object(doc_color(paint)),
+        C::Outline(paint) => e.outline_object(doc_color(paint)),
         C::Weight(eighths) => e.outline_width(i64::from(eighths) * 12_700 / 8),
         // Done before.
-        C::Pictures | C::Replace | C::TextBox | C::Draw(_) | C::Crop => {
+        C::Pictures | C::Replace | C::TextBox | C::Draw(_) | C::Crop | C::Details | C::AltText => {
             false
         }
     }
@@ -695,6 +854,30 @@ fn change(e: &mut Word, command: WordObjectCommand) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn colours_survive_the_ribbon() {
+        for p in [
+            Paint::Rgb(0x12_34_56),
+            Paint::Theme { slot: 4, tint: 0 },
+            Paint::Theme { slot: 5, tint: 40 },
+            Paint::Theme { slot: 9, tint: -25 },
+            Paint::Theme { slot: 1, tint: -5 },
+        ] {
+            assert_eq!(paint(&doc_color(p).unwrap()), p);
+        }
+        assert_eq!(doc_color(Paint::Clear), None);
+        // Word writes 60 percent lighter as tint 66 in hexadecimal.
+        let lighter = doc_color(Paint::Theme { slot: 4, tint: 60 });
+        assert!(matches!(
+            lighter,
+            Some(DocColor::Theme {
+                tint: Some(0x66),
+                shade: None,
+                ..
+            })
+        ));
+    }
 
     #[test]
     fn a_box_is_drawn_from_any_corner() {

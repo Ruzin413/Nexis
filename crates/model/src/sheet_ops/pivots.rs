@@ -674,9 +674,9 @@ impl Followed {
     }
 }
 
-type LineKey = (LineKind, u32, Vec<items::Identity>);
+type LineKey = (LineKind, u32, u32, Vec<items::Identity>);
 
 fn key(line: &PivotLine) -> LineKey {
     let items = line.items.iter().map(items::Identity::of);
-    (line.kind, line.value, items.collect())
+    (line.kind, line.level, line.value, items.collect())
 }

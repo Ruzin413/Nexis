@@ -20,6 +20,8 @@ impl DocumentView {
             R::DateTime => return self.ask_date(window, cx),
             R::Caption => return self.ask_caption(window, cx),
             R::Figures => return self.ask_figures(window, cx),
+            R::MarkEntry => return self.ask_index_mark(window, cx),
+            R::Index => return self.ask_index(window, cx),
             _ => {}
         }
         self.word_edit(window, cx, |e| match command {
@@ -35,7 +37,7 @@ impl DocumentView {
             RefsCommand::UpdateFields => e.update_fields(),
             RefsCommand::Symbol(c) => e.type_text(c.encode_utf8(&mut [0; 4])),
             // Done above.
-            R::Bookmark | R::CrossReference | R::DateTime | R::Caption | R::Figures => {}
+            _ => {}
         });
     }
 }

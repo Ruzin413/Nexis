@@ -71,9 +71,12 @@ fn warps_to_compare() {
         for row in rows {
             let f: Vec<&str> = row.split_whitespace().collect();
             if f[0] == "L" {
+                // Arial reaches 0.905 up and 0.212 down.
+                let first = lines.first().map_or(number(f[1]), |l| l.baseline);
                 lines.push(TextLine {
                     pieces: Vec::new(),
                     baseline: number(f[1]),
+                    descent: first * 0.212 / 0.905,
                 });
                 continue;
             }

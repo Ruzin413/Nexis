@@ -265,7 +265,10 @@ impl Dialog for Validate {
         _: usize,
         cx: &mut Context<SheetView>,
     ) -> bool {
-        view.formatting(cx, |book, sheet, r| book.set_validation(sheet, r, None));
+        let ranges = view.rects();
+        view.formatting(cx, |book, sheet, _| {
+            book.set_validation_on(sheet, &ranges, None)
+        });
         true
     }
 
@@ -278,8 +281,8 @@ impl Dialog for Validate {
         let v = self.read(view, controls, cx)?;
         // A rule that allows all and says nothing is none.
         let v = Some(v).filter(|v| v.kind != Allowed::Any || v.prompt.is_some());
-        let r = view.rect();
-        let result = view.book.set_validation(view.sheet, r, v);
+        let ranges = view.rects();
+        let result = view.book.set_validation_on(view.sheet, &ranges, v);
         result.map_err(|e| short_message(&e))?;
         view.after_book_change(cx);
         Ok(())

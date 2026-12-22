@@ -372,8 +372,12 @@ impl<S: Shaper> Core<S> {
             return Vec::new();
         }
         let pages = self.strip_sheet(start.page).pages;
-        let mut y = pages.page_bottom(start.page) - (start.foot.held - NOTE_GAP).max(0.0);
-        y += (start.before.held - NOTE_GAP).max(0.0);
+        // Where the notes a page refers to begin, below those from before.
+        let begin = |p: &PageFoot| {
+            let above = (p.before.held - NOTE_GAP).max(0.0);
+            pages.page_bottom(p.page) - (p.foot.held - NOTE_GAP).max(0.0) + above
+        };
+        let mut y = begin(start);
         let skipped = if start.page < page { start.whole } else { 0 };
         y += start.notes[..skipped].iter().map(|n| n.1).sum::<f64>();
         let sheet = self.strip_sheet(page);
@@ -382,6 +386,11 @@ impl<S: Shaper> Core<S> {
         while k < chain.len() && chain[k].page <= page {
             let (on, whole) = (chain[k].page, chain[k].whole);
             let notes = chain[k].notes.clone();
+            // The same place whichever page is asked for: the room for notes
+            // from before is not exactly what they take.
+            if k > 0 && chain[k].before.over <= 0.0 {
+                y = begin(&chain[k]);
+            }
             for (n, (id, _)) in notes.into_iter().enumerate() {
                 if k == 0 && n < skipped {
                     continue;

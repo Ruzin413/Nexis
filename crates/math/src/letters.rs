@@ -6,8 +6,8 @@ use crate::tree::{Look, Script, Style};
 /// The character that shows `c` in this look: letters that lean, bold ones
 /// and the like have places of their own.
 pub fn styled(c: char, look: Look) -> char {
-    use Script::*;
-    use Style::*;
+    use crate::tree::Script::*;
+    use crate::tree::Style::*;
     let style = look.style.unwrap_or(Italic);
     let (bold, italic) = (
         matches!(style, Bold | BoldItalic),

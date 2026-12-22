@@ -100,6 +100,8 @@ fn char_props(f: &CharFormat) -> Vec<CharProp> {
         CharProp::Color(f.color),
         CharProp::Highlight(f.highlight),
         CharProp::Vertical(f.vertical),
+        CharProp::Kern(f.kern),
+        CharProp::Ligatures(f.ligatures),
     ]
 }
 

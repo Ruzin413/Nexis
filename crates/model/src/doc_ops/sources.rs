@@ -32,9 +32,7 @@ fn initial(name: &str) -> Option<String> {
     let first = chars.next().filter(|c| c.is_alphanumeric())?;
     let mut out: String = first.to_uppercase().collect();
     if is_devanagari(first) {
-        let sign = |c: char| {
-            matches!(c, '\u{900}'..='\u{903}' | '\u{93A}'..='\u{94F}' | '\u{962}' | '\u{963}')
-        };
+        let sign = |c: char| matches!(c, '\u{900}'..='\u{903}' | '\u{93A}'..='\u{94F}' | '\u{962}' | '\u{963}');
         while let Some(c) = chars.next_if(|c| sign(*c)) {
             out.push(c);
             // A consonant without its vowel is one letter with the next.
@@ -134,7 +132,11 @@ fn stop(s: &str) -> String {
 }
 
 fn joined(parts: &[String], by: &str) -> String {
-    let parts: Vec<&str> = parts.iter().map(|p| p.as_str()).filter(|p| !p.is_empty()).collect();
+    let parts: Vec<&str> = parts
+        .iter()
+        .map(|p| p.as_str())
+        .filter(|p| !p.is_empty())
+        .collect();
     parts.join(by)
 }
 
@@ -167,7 +169,11 @@ fn ordinal(edition: &str) -> String {
 
 fn link(s: &Source) -> String {
     let doi = clean(&s.doi);
-    match doi.trim_start_matches("https://doi.org/").trim_start_matches("doi:").trim() {
+    match doi
+        .trim_start_matches("https://doi.org/")
+        .trim_start_matches("doi:")
+        .trim()
+    {
         "" => clean(&s.url),
         doi => format!("https://doi.org/{doi}"),
     }
@@ -332,7 +338,10 @@ fn apa(s: &Source, year: &str) -> Styled {
     };
     let mut out = Vec::new();
     let title = match s.kind {
-        SourceKind::Book => stop(&format!("{title}{}", around(&[edition.clone(), volume.clone()]))),
+        SourceKind::Book => stop(&format!(
+            "{title}{}",
+            around(&[edition.clone(), volume.clone()])
+        )),
         SourceKind::Film => stop(&format!("{title} [Film]")),
         SourceKind::Interview => stop(&format!("{title} [Interview]")),
         _ => stop(&title),
@@ -400,10 +409,17 @@ fn mla(s: &Source) -> Styled {
         _ => clean(&s.date.year),
     };
     let publisher = clean(&s.publisher);
-    let publisher = if publisher == clean(&s.group) { String::new() } else { publisher };
+    let publisher = if publisher == clean(&s.group) {
+        String::new()
+    } else {
+        publisher
+    };
     let address = link(s);
     let address = match s.doi.trim().is_empty() {
-        true => address.trim_start_matches("https://").trim_start_matches("http://").to_string(),
+        true => address
+            .trim_start_matches("https://")
+            .trim_start_matches("http://")
+            .to_string(),
         false => address,
     };
     let rest = joined(
@@ -462,11 +478,18 @@ fn chicago(s: &Source, year: &str) -> Styled {
             out.push(stop(&joined(&[at, pages], ": ")));
         }
         SourceKind::PeriodicalArticle => {
-            out.push(stop(&joined(&[italic(&s.within), month_day(&s.date), pages], ", ")));
+            out.push(stop(&joined(
+                &[italic(&s.within), month_day(&s.date), pages],
+                ", ",
+            )));
         }
         SourceKind::BookSection | SourceKind::ConferencePaper => {
             let within = joined(
-                &[italic(&s.within), editors_after(s, CiteStyle::Chicago), pages],
+                &[
+                    italic(&s.within),
+                    editors_after(s, CiteStyle::Chicago),
+                    pages,
+                ],
                 ", ",
             );
             if !within.is_empty() {
@@ -488,7 +511,11 @@ fn chicago(s: &Source, year: &str) -> Styled {
             let editors = editors_after(s, CiteStyle::Chicago);
             let mut chars = editors.chars();
             let first = chars.next().map(|c| c.to_uppercase().to_string());
-            out.push(stop(&format!("{}{}", first.unwrap_or_default(), chars.as_str())));
+            out.push(stop(&format!(
+                "{}{}",
+                first.unwrap_or_default(),
+                chars.as_str()
+            )));
             out.extend([edition, stop(&place)]);
         }
     }
@@ -499,7 +526,8 @@ fn chicago(s: &Source, year: &str) -> Styled {
 /// The parts of `s` with whether they are in italics.
 fn pieces(s: &str) -> impl Iterator<Item = (&str, bool)> {
     let all = s.split('*').enumerate();
-    all.map(|(i, part)| (part, i % 2 == 1)).filter(|p| !p.0.is_empty())
+    all.map(|(i, part)| (part, i % 2 == 1))
+        .filter(|p| !p.0.is_empty())
 }
 
 fn rich(s: &str) -> RichText {
@@ -527,7 +555,11 @@ fn years(sources: &[&Source], style: CiteStyle) -> HashMap<String, String> {
         all.sort_by_key(|s| clean(&s.title).to_lowercase());
         let apart = all.len() > 1 && !who.is_empty() && style != CiteStyle::Mla;
         for (i, s) in all.iter().enumerate() {
-            let known = if year.is_empty() { "n.d.".to_string() } else { year.clone() };
+            let known = if year.is_empty() {
+                "n.d.".to_string()
+            } else {
+                year.clone()
+            };
             let letter = char::from(b'a' + (i % 26) as u8);
             let shown = match (apart, year.is_empty()) {
                 (false, _) => known,
@@ -589,7 +621,9 @@ fn one_citation(c: &Cited, style: CiteStyle, years: &HashMap<String, String>) ->
     };
     let year = match c.no_year {
         true => "",
-        false => years.get(&c.source.tag.to_lowercase()).map_or("n.d.", |y| y),
+        false => years
+            .get(&c.source.tag.to_lowercase())
+            .map_or("n.d.", |y| y),
     };
     let pages = c.pages.as_deref().map(page_range).unwrap_or_default();
     let volume = c.volume.as_deref().map(clean).unwrap_or_default();
@@ -640,14 +674,21 @@ impl Doc {
         for f in fields.iter().filter(|f| f.name() == "CITATION") {
             let args = f.args();
             let more = args.switches.iter().filter(|s| s.0 == 'm').map(|s| &s.1);
-            out.extend(args.words.iter().take(1).chain(more).map(|t| t.to_lowercase()));
+            out.extend(
+                args.words
+                    .iter()
+                    .take(1)
+                    .chain(more)
+                    .map(|t| t.to_lowercase()),
+            );
         }
         out
     }
 
     /// Whether the text cites a source.
     pub fn cites(&self, tag: &str) -> bool {
-        self.cited_tags(&self.fields()).contains(&tag.to_lowercase())
+        self.cited_tags(&self.fields())
+            .contains(&tag.to_lowercase())
     }
 
     fn citation(&self, args: &FieldArgs, years: &HashMap<String, String>) -> Option<Styled> {

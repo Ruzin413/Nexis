@@ -97,6 +97,7 @@ mod eval;
 mod file_text;
 mod functions;
 mod graph;
+mod guide;
 mod lexer;
 mod order;
 mod parser;
@@ -115,9 +116,14 @@ pub use eval::{CellSource, EvalContext, evaluate, evaluate_array};
 pub use file_text::{FileFormula, to_file_formula, without_file_prefixes};
 pub use functions::{is_array_formula, is_array_formula_with_names, is_supported, is_volatile};
 pub use graph::{CellStore, DependencyGraph, RecalcOptions, RecalcReport};
+pub use guide::{
+    ArgumentGuide, FunctionGuide, FunctionKind, argument_at, function_guide, function_guides,
+    search_functions,
+};
 pub use parser::{MAX_ARGS, MAX_DEPTH, MAX_FORMULA_LEN, ParseError, parse};
 pub use rewrite::{
     StructuralChange, apply_structural_change, delete_sheet, rename_sheet, shift_relative,
+    visit_parts,
 };
 pub use tables::{
     TableColumns, TableError, TableInfo, TableRef, TableRows, bind_tables, delete_table,

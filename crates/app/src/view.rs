@@ -35,12 +35,16 @@ mod bar;
 mod commands;
 mod comments;
 mod design;
+mod headers;
 mod layout;
 mod layout_dialogs;
+mod layout_hyphens;
+mod navigation;
 mod objects;
 mod protect;
 mod refs;
 mod refs_dialogs;
+mod refs_index;
 mod review;
 mod review_access;
 mod review_pane;
@@ -324,6 +328,7 @@ pub struct DocumentView {
     copied_format: Option<Brush>,
     notes: comments::Notes,
     styles: styles::Styles,
+    navigation: Option<Entity<navigation::NavigationPane>>,
     protecting: Option<protect::Asking>,
     review_pane: WeakEntity<review_pane::ReviewPane>,
     access_pane: WeakEntity<review_access::AccessPane>,
@@ -338,6 +343,7 @@ impl DocumentView {
             let name = std::env::var("USERNAME").unwrap_or_default();
             e.set_author(if name.is_empty() { "Author" } else { &name });
             e.set_local_offset(review::local_ahead() as i32);
+            e.set_divider(layout_hyphens::divider());
         }
         Self {
             focus: cx.focus_handle(),
@@ -366,6 +372,7 @@ impl DocumentView {
             copied_format: None,
             notes: Default::default(),
             styles: styles::Styles::default(),
+            navigation: None,
             protecting: None,
             review_pane: WeakEntity::new_invalid(),
             access_pane: WeakEntity::new_invalid(),
@@ -1221,6 +1228,7 @@ impl Render for DocumentView {
                     .flex_1()
                     .min_h_0()
                     .w_full()
+                    .children(self.navigation.clone())
                     .child(page)
                     .children(styles),
             )

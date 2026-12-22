@@ -1327,7 +1327,7 @@ fn with_more(mut schema: Value) -> Value {
     let colors = COLOR_SETS.map(|s| s.0);
     let fonts = FONT_SETS.map(|s| s.0);
     let more = &mut schema["properties"];
-    more["theme_colors"] = json!({"type": "string", "enum": colors, "description": "Colours of the whole document that have no colour of their own."});
+    more["theme_colors"] = json!({"type": "string", "enum": colors, "description": "Colors of the whole document that have no color of their own."});
     more["theme_fonts"] =
         json!({"type": "string", "enum": fonts, "description": "Fonts of headings and text."});
     more["number_headings"] = json!({"type": "boolean", "description": "Number the headings 1, 1.1, 1.1.1, or stop that."});

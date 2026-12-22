@@ -22,7 +22,7 @@ use crate::nav::{Rect, has_content};
 /// What the rules change in a cell.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Effect {
-    /// The fill colour of a scale is in here too.
+    /// The fill color of a scale is in here too.
     pub look: Look,
     pub bar: Option<Bar>,
     pub icon: Option<Icon>,
@@ -199,10 +199,16 @@ impl RuleCache {
 }
 
 /// The cells as they show, for formulas that are not in a cell themselves.
-struct Seen<'a> {
+pub(crate) struct Seen<'a> {
     book: &'a Book,
     /// A value about to be entered, in place of what the cell has.
     typed: Option<(CellAddr, Value)>,
+}
+
+impl<'a> Seen<'a> {
+    pub fn of(book: &'a Book) -> Self {
+        Seen { book, typed: None }
+    }
 }
 
 impl CellSource for Seen<'_> {
@@ -300,7 +306,7 @@ pub(crate) fn with_look<'a>(style: &'a Style, effect: Option<&Effect>) -> Cow<'a
     })
 }
 
-/// `part` of the way from one colour to the other.
+/// `part` of the way from one color to the other.
 fn mix(a: u32, b: u32, part: f64) -> u32 {
     let channel = |shift: u32| {
         let (a, b) = (f64::from(a >> shift & 0xff), f64::from(b >> shift & 0xff));
@@ -319,7 +325,7 @@ impl Book {
         evaluate(e, &seen, &self.context(sheet, at))
     }
 
-    fn context(&self, sheet: usize, at: CellRef) -> EvalContext {
+    pub(crate) fn context(&self, sheet: usize, at: CellRef) -> EvalContext {
         EvalContext {
             cell: CellAddr::new(sheet as u32, at.row, at.col),
             now: self.now(),

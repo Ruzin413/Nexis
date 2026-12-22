@@ -9,6 +9,7 @@
 //! ([`ed_editor::rich::text`]), so both editors wrap, align and place the
 //! cursor in the same way.
 
+pub mod actions;
 pub mod anim;
 mod chart;
 pub mod comments;
@@ -24,8 +25,10 @@ pub mod geom;
 pub mod headers;
 pub mod links;
 pub mod looks;
+pub mod masters;
 pub mod painter;
 pub mod scene;
+pub mod sections;
 pub mod shapes;
 pub mod table;
 pub mod text;

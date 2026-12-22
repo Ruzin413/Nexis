@@ -102,7 +102,8 @@ fn other_types_are_named_not_refused() {
         br#"<c:chartSpace><c:chart><c:plotArea><c:radarChart><c:ser><c:val><c:numRef><c:f>S!A1:A3</c:f></c:numRef></c:val></c:ser></c:radarChart></c:plotArea></c:chart></c:chartSpace>"#,
     )
     .unwrap();
-    assert_eq!(c.unsupported().collect::<Vec<_>>(), ["radarChart"]);
+    assert!(matches!(c.plots[0].kind, PlotKind::Radar { .. }));
+    assert_eq!(c.unsupported().count(), 0);
     assert_eq!(c.references()[0].formula, "S!A1:A3");
     let c = read(
         br#"<cx:chartSpace><cx:chart><cx:plotArea><cx:plotAreaRegion><cx:series layoutId="waterfall"/></cx:plotAreaRegion></cx:plotArea></cx:chart></cx:chartSpace>"#,

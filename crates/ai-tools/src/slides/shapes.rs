@@ -981,7 +981,7 @@ impl SlideTools<'_> {
         };
         if let (Some(c), Some(text)) = (color, &args.color) {
             props.push(CharProp::Color(Some(c.unwrap_or(Color::Auto))));
-            did.push(format!("colour {}", short(text, 20)));
+            did.push(format!("color {}", short(text, 20)));
         }
         if props.is_empty() && args.align.is_none() {
             return Err("Give at least one thing to change, such as bold, size or align.".into());
@@ -1074,13 +1074,13 @@ impl SlideTools<'_> {
             (Some(one), Some(two)) => {
                 did.push("background");
                 let (Some(a), Some(b)) = (slide_color(one)?, slide_color(two)?) else {
-                    return Err("A gradient needs two colours.".into());
+                    return Err("A gradient needs two colors.".into());
                 };
                 Some((Some(a), Some(b)))
             }
             (None, Some(_)) => {
                 return Err(
-                    "background2 is the second colour of a gradient; give background too.".into(),
+                    "background2 is the second color of a gradient; give background too.".into(),
                 );
             }
         };
@@ -1204,7 +1204,7 @@ impl SlideTools<'_> {
 
     pub(super) fn set_theme(&mut self, args: ThemeArgs) -> Result<Value, String> {
         if args.accents.len() > 6 {
-            return Err("There are 6 accent colours; give at most 6.".into());
+            return Err("There are 6 accent colors; give at most 6.".into());
         }
         let mut colors: Vec<(usize, u32)> = Vec::new();
         let main = [&args.dark, &args.light, &args.dark2, &args.light2];
@@ -1213,7 +1213,7 @@ impl SlideTools<'_> {
             .filter_map(|(slot, c)| Some((slot, c.as_ref()?)));
         for (slot, text) in given.chain((4..).zip(&args.accents)) {
             let color =
-                parse_color(text)?.ok_or("A theme colour cannot be none. Give it as #RRGGBB.")?;
+                parse_color(text)?.ok_or("A theme color cannot be none. Give it as #RRGGBB.")?;
             colors.push((slot, color));
         }
         let font = |name: &Option<String>| match name.as_deref().map(str::trim) {
@@ -1244,7 +1244,7 @@ impl SlideTools<'_> {
             let (dark, light) = (brightness(theme.colors[0]), brightness(theme.colors[1]));
             if !colors.is_empty() && (dark - light).abs() < 0.4 {
                 return Err(
-                    "dark and light are too alike to read text in one on the other. Choose a darker and a lighter colour."
+                    "dark and light are too alike to read text in one on the other. Choose a darker and a lighter color."
                         .into(),
                 );
             }
@@ -1260,18 +1260,18 @@ impl SlideTools<'_> {
             });
         }
         if ops.is_empty() {
-            return Err("Give at least one new colour or font for the theme.".into());
+            return Err("Give at least one new color or font for the theme.".into());
         }
         let mut did = Vec::new();
         if !colors.is_empty() {
-            did.push("colours");
+            did.push("colors");
         }
         if heading.is_some() || body.is_some() {
             did.push("fonts");
         }
         let label = format!("Change the {} of the theme", did.join(" and "));
         let note =
-            json!({"note": "All slides follow, except where a colour or font was set by hand."});
+            json!({"note": "All slides follow, except where a color or font was set by hand."});
         self.propose(label, ops, Vec::new(), note)
     }
 }
@@ -1490,7 +1490,7 @@ pub(super) fn schemas() -> Vec<(&'static str, String, Value)> {
         ),
         (
             "change_shapes",
-            "Move, resize, recolour or delete shapes, or give a table new rows.".into(),
+            "Move, resize, recolor or delete shapes, or give a table new rows.".into(),
             changes(
                 json!({
                     "slide": slide,
@@ -1530,7 +1530,7 @@ pub(super) fn schemas() -> Vec<(&'static str, String, Value)> {
                 json!({
                     "slides": {"type": "array", "items": {"type": "integer"}, "description": "Ids. Default: all slides."},
                     "background": color,
-                    "background2": text("Second colour, for a gradient from top to bottom."),
+                    "background2": text("Second color, for a gradient from top to bottom."),
                     "transition": {"type": "string", "enum": ["none", "fade", "push", "wipe"]},
                     "hidden": {"type": "boolean", "description": "Left out of the show."},
                     "notes": text("Speaker notes, for one slide."),
@@ -1551,14 +1551,14 @@ pub(super) fn schemas() -> Vec<(&'static str, String, Value)> {
         ),
         (
             "set_theme",
-            "Change the colours and fonts of the whole presentation at once.".into(),
+            "Change the colors and fonts of the whole presentation at once.".into(),
             object(
                 json!({
                     "dark": text("Text on light backgrounds, #RRGGBB."),
                     "light": text("Light backgrounds, #RRGGBB."),
                     "dark2": text("#RRGGBB."),
                     "light2": text("#RRGGBB."),
-                    "accents": {"type": "array", "items": {"type": "string"}, "description": "Up to 6 colours, #RRGGBB."},
+                    "accents": {"type": "array", "items": {"type": "string"}, "description": "Up to 6 colors, #RRGGBB."},
                     "heading_font": {"type": "string"},
                     "body_font": {"type": "string"},
                 }),

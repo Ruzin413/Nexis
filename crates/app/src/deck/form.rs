@@ -79,6 +79,8 @@ impl SlidesView {
         };
         SlideInsertState {
             shape: !e.form_targets().is_empty(),
+            chart: self.chart_chosen(),
+            action: !e.selected_shapes().is_empty(),
             line: line(),
         }
     }

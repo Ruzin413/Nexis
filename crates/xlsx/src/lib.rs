@@ -24,6 +24,7 @@ mod rules;
 mod sheet;
 mod strings;
 mod styles;
+mod tab;
 mod tables;
 mod workbook;
 mod xml;
@@ -33,7 +34,7 @@ mod tests;
 
 use std::collections::BTreeMap;
 
-use ed_model::sheet::{CellRange, Sheet, Style, Workbook};
+use ed_model::sheet::{CellRange, Sheet, SheetState, Style, Workbook};
 use ed_model::sheet_ops::{SheetError, SheetOp};
 use ed_opc::{Package, Relationship, resolve_target};
 use thiserror::Error;
@@ -98,6 +99,7 @@ impl SheetOrigins {
 #[derive(Clone, Debug)]
 struct OriginalSheet {
     name: String,
+    state: SheetState,
     rel_id: String,
     /// The worksheet part; `None` for a chart sheet or other kind, which
     /// the model shows as an empty sheet and is never rewritten.
@@ -119,6 +121,7 @@ pub struct XlsxFile {
     styles_part: Option<String>,
     baseline_styles: Vec<Style>,
     date1904: bool,
+    manual_calc: bool,
     names: Vec<workbook::FileName>,
     pivot_caches: Vec<FileCache>,
 }
@@ -220,6 +223,7 @@ pub fn open(bytes: &[u8]) -> Result<(Workbook, XlsxFile), Error> {
             .as_deref()
             .map(|name| pivots::read(&package, name, &mut pivot_caches, &format, info.date1904));
         sheet_pivots.push(list.transpose()?.unwrap_or_default());
+        sheet.tab.state = s.state;
         let filter = sheet.filter.as_ref().map(|f| f.range);
         model_sheets.push(sheet);
         sheets.push(OriginalSheet {
@@ -227,6 +231,7 @@ pub fn open(bytes: &[u8]) -> Result<(Workbook, XlsxFile), Error> {
             tables: Vec::new(),
             pivots: Vec::new(),
             name: s.name.clone(),
+            state: s.state,
             rel_id: s.rel_id.clone(),
             part,
         });
@@ -235,6 +240,7 @@ pub fn open(bytes: &[u8]) -> Result<(Workbook, XlsxFile), Error> {
         sheets: model_sheets,
         styles: baseline_styles.clone(),
         date1904: info.date1904,
+        manual_calc: info.manual_calc,
         names: workbook::model_names(&info.names, info.sheets.len()),
         theme: styles.palette.model_theme(),
     };
@@ -255,6 +261,7 @@ pub fn open(bytes: &[u8]) -> Result<(Workbook, XlsxFile), Error> {
         styles_part,
         baseline_styles,
         date1904: info.date1904,
+        manual_calc: info.manual_calc,
         names: info.names,
         pivot_caches,
     };
@@ -302,6 +309,7 @@ impl XlsxFile {
             styles,
             styles_part: Some("/xl/styles.xml".into()),
             date1904: false,
+            manual_calc: false,
             names: Vec::new(),
             pivot_caches: Vec::new(),
         })
@@ -429,6 +437,7 @@ impl XlsxFile {
                 entries.push(workbook::Entry {
                     original,
                     name: model.name.clone(),
+                    state: model.tab.state,
                     new_rel: None,
                 });
                 continue;
@@ -477,6 +486,7 @@ impl XlsxFile {
             entries.push(workbook::Entry {
                 original: None,
                 name: model.name.clone(),
+                state: model.tab.state,
                 new_rel: Some(id),
             });
         }
@@ -539,7 +549,10 @@ impl XlsxFile {
         let renamed = entries
             .iter()
             .any(|e| e.original.is_some_and(|o| self.sheets[o].name != e.name));
-        let structure = !in_order || renamed;
+        let hidden = entries
+            .iter()
+            .any(|e| e.original.is_some_and(|o| self.sheets[o].state != e.state));
+        let structure = !in_order || renamed || hidden;
         let names_changed = workbook.names != workbook::model_names(&self.names, self.sheets.len());
         let recalc = cells_changed || !removed.is_empty() || renamed || names_changed;
         let filters: BTreeMap<usize, Option<CellRange>> = workbook
@@ -553,8 +566,9 @@ impl XlsxFile {
             })
             .collect();
         let date_changed = workbook.date1904 != self.date1904;
+        let calc_changed = workbook.manual_calc != self.manual_calc;
 
-        if structure || recalc || date_changed || !filters.is_empty() {
+        if structure || recalc || date_changed || calc_changed || !filters.is_empty() {
             let text = xml::utf8(
                 package
                     .part(&wb_part)
@@ -568,6 +582,7 @@ impl XlsxFile {
                 structure,
                 recalc,
                 date1904: date_changed.then_some(workbook.date1904),
+                manual_calc: calc_changed.then_some(workbook.manual_calc),
                 names: &workbook.names,
                 formulas: &formulas,
                 file_names: &self.names,

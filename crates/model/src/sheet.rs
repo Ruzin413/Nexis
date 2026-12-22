@@ -11,6 +11,7 @@ mod page_setup;
 mod parts;
 mod pivots;
 mod rules;
+mod tab;
 mod tables;
 
 pub use drawing::{Anchor, ChartPart, Corner, DrawingKind, EMU_PER_POINT, SheetDrawing};
@@ -34,6 +35,7 @@ pub use rules::{
     Validation, cut_ranges, origin,
 };
 
+pub use tab::{SheetState, SheetTab};
 pub(crate) use tables::free_name;
 pub use tables::{DEFAULT_TABLE_STYLE, Table, TableColumn, Total, escaped, same_name};
 
@@ -182,6 +184,7 @@ pub struct Sheet {
     pub pivots: Vec<Pivot>,
     pub page: PageSetup,
     pub screen: Screen,
+    pub tab: SheetTab,
 }
 
 impl Sheet {
@@ -201,6 +204,7 @@ impl Sheet {
             PartKind::Pivots => SheetPart::Pivots(self.pivots.clone()),
             PartKind::PageSetup => SheetPart::PageSetup(Box::new(self.page.clone())),
             PartKind::Screen => SheetPart::Screen(self.screen.clone()),
+            PartKind::Tab => SheetPart::Tab(self.tab),
         }
     }
 
@@ -222,6 +226,7 @@ impl Sheet {
             SheetPart::Pivots(v) => SheetPart::Pivots(replace(&mut self.pivots, v)),
             SheetPart::PageSetup(v) => SheetPart::PageSetup(Box::new(replace(&mut self.page, *v))),
             SheetPart::Screen(v) => SheetPart::Screen(replace(&mut self.screen, v)),
+            SheetPart::Tab(v) => SheetPart::Tab(replace(&mut self.tab, v)),
         }
     }
 
@@ -249,6 +254,8 @@ pub struct Workbook {
     pub styles: Vec<Style>,
     /// Dates count from 1904 instead of 1900.
     pub date1904: bool,
+    /// Formulas wait until the user asks for their results.
+    pub manual_calc: bool,
     pub names: Vec<DefinedName>,
     /// What the styles of tables take their colours from.
     pub theme: Theme,

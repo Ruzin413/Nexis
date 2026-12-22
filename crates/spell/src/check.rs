@@ -3,8 +3,9 @@ use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::sync::{Arc, LazyLock, Mutex};
 
-use crate::english::{Case, English, Verdict, case_of};
+use crate::english::{English, Verdict};
 use crate::grammar;
+use crate::letters::{Case, case_of};
 use crate::nepali::Nepali;
 use crate::nepali::rules::normalise;
 use crate::token::{Script, Word, is_apostrophe, words};
@@ -86,7 +87,11 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { english: Language::EnglishUs, off: Vec::new(), strict_nepali: false }
+        Self {
+            english: Language::EnglishUs,
+            off: Vec::new(),
+            strict_nepali: false,
+        }
     }
 }
 
@@ -105,14 +110,21 @@ static UK: LazyLock<English> = LazyLock::new(|| English::new(Language::EnglishUk
 static NEPALI: LazyLock<Nepali> = LazyLock::new(Nepali::default);
 
 pub(crate) fn english(language: Language) -> &'static English {
-    if language == Language::EnglishUk { &UK } else { &US }
+    if language == Language::EnglishUk {
+        &UK
+    } else {
+        &US
+    }
 }
 
 const MANY_NAMES: usize = 20_000;
 
 impl Checker {
     pub fn new(settings: Settings) -> Self {
-        Self { settings: Arc::new(settings), ..Self::default() }
+        Self {
+            settings: Arc::new(settings),
+            ..Self::default()
+        }
     }
 
     pub fn settings(&self) -> &Settings {
@@ -121,7 +133,11 @@ impl Checker {
 
     /// The same checker with other settings; keeps the user's words.
     pub fn with_settings(&self, settings: Settings) -> Self {
-        Self { settings: Arc::new(settings), own: self.own.clone(), names: Arc::default() }
+        Self {
+            settings: Arc::new(settings),
+            own: self.own.clone(),
+            names: Arc::default(),
+        }
     }
 
     /// Adds words that are right from now on, "Add to dictionary" as well as
@@ -130,7 +146,12 @@ impl Checker {
     /// stores the words and gives them in again at the next start.
     pub fn add_words<S: AsRef<str>>(&mut self, words: impl IntoIterator<Item = S>) {
         let own = Arc::make_mut(&mut self.own);
-        own.extend(words.into_iter().map(|word| own_form(word.as_ref())).filter(|w| !w.is_empty()));
+        own.extend(
+            words
+                .into_iter()
+                .map(|word| own_form(word.as_ref()))
+                .filter(|w| !w.is_empty()),
+        );
     }
 
     pub fn remove_word(&mut self, word: &str) {
@@ -179,10 +200,15 @@ impl Checker {
         if nepali {
             return NEPALI.suggest(word, MOST);
         }
-        let language = if language.is_english() { language } else { self.settings.english };
+        let language = if language.is_english() {
+            language
+        } else {
+            self.settings.english
+        };
         let mut out = english(language).suggest(word, MOST);
         if word.contains('\u{2019}') {
-            out.iter_mut().for_each(|w| *w = w.replace('\'', "\u{2019}"));
+            out.iter_mut()
+                .for_each(|w| *w = w.replace('\'', "\u{2019}"));
         }
         out
     }
@@ -191,7 +217,11 @@ impl Checker {
         match script {
             Script::Devanagari => NEPALI.is_right(word, self.settings.strict_nepali),
             Script::Latin => {
-                let language = if language.is_english() { language } else { self.settings.english };
+                let language = if language.is_english() {
+                    language
+                } else {
+                    self.settings.english
+                };
                 english(language).verdict(word) == Verdict::Right
             }
             Script::Other => true,
@@ -209,7 +239,11 @@ impl Checker {
             RunLanguage::Other => return None,
         };
         match word.script {
-            Script::Latin => Some(given.filter(|l| l.is_english()).unwrap_or(self.settings.english)),
+            Script::Latin => Some(
+                given
+                    .filter(|l| l.is_english())
+                    .unwrap_or(self.settings.english),
+            ),
             Script::Devanagari => Some(Language::Nepali),
             Script::Other => None,
         }
@@ -231,7 +265,8 @@ impl Checker {
             return true;
         }
         // At the start of a sentence or in capitals.
-        matches!(case_of(base), Case::First | Case::Upper) && self.own.contains(&base.to_lowercase())
+        matches!(case_of(base), Case::First | Case::Upper)
+            && self.own.contains(&base.to_lowercase())
     }
 
     fn word_problem(
@@ -245,13 +280,23 @@ impl Checker {
         let typed = &text[word.range.clone()];
         let problem = |kind, message: String, suggestions| {
             let range = word.range.clone();
-            Some(Problem { range, kind, language, message: message.into(), suggestions })
+            Some(Problem {
+                range,
+                kind,
+                language,
+                message: message.into(),
+                suggestions,
+            })
         };
         if language == Language::Nepali {
             if NEPALI.is_right(typed, self.settings.strict_nepali) || self.is_own(typed) {
                 return None;
             }
-            return problem(ProblemKind::Spelling, format!("“{typed}” is not in the dictionary."), Vec::new());
+            return problem(
+                ProblemKind::Spelling,
+                format!("“{typed}” is not in the dictionary."),
+                Vec::new(),
+            );
         }
         let english = english(language);
         match english.verdict(typed) {
@@ -263,7 +308,11 @@ impl Checker {
                 }
                 let suggestions = english.suggest(typed, 3);
                 let first = suggestions.first()?;
-                problem(ProblemKind::Capitals, format!("Usually written “{first}”."), suggestions)
+                problem(
+                    ProblemKind::Capitals,
+                    format!("Usually written “{first}”."),
+                    suggestions,
+                )
             }
             Verdict::Unknown => {
                 if part_of_compound(text, words, at, english) {
@@ -279,7 +328,11 @@ impl Checker {
                 if !slip {
                     return None;
                 }
-                problem(ProblemKind::Spelling, format!("“{typed}” is not in the dictionary."), Vec::new())
+                problem(
+                    ProblemKind::Spelling,
+                    format!("“{typed}” is not in the dictionary."),
+                    Vec::new(),
+                )
             }
         }
     }
@@ -330,10 +383,11 @@ pub(crate) fn starts_sentence(text: &str, words: &[Word], at: usize) -> bool {
 /// Pieces of hyphenated words that are no words alone: `co-operate`.
 fn part_of_compound(text: &str, words: &[Word], at: usize, english: &English) -> bool {
     const PIECES: [&str; 44] = [
-        "co", "pre", "re", "un", "ex", "sub", "mid", "de", "pro", "trans", "intra", "infra", "poly",
-        "mono", "tri", "bi", "di", "quasi", "proto", "post", "hetero", "homo", "psycho", "socio",
-        "politico", "franco", "anglo", "indo", "sino", "afro", "euro", "tibeto", "austro", "non",
-        "ultra", "hydro", "thermo", "photo", "agri", "ethno", "techno", "macro", "bio", "en",
+        "co", "pre", "re", "un", "ex", "sub", "mid", "de", "pro", "trans", "intra", "infra",
+        "poly", "mono", "tri", "bi", "di", "quasi", "proto", "post", "hetero", "homo", "psycho",
+        "socio", "politico", "franco", "anglo", "indo", "sino", "afro", "euro", "tibeto", "austro",
+        "non", "ultra", "hydro", "thermo", "photo", "agri", "ethno", "techno", "macro", "bio",
+        "en",
     ];
     let word = &words[at];
     let typed = text[word.range.clone()].to_lowercase();

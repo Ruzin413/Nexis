@@ -194,3 +194,27 @@ fn an_edit_lays_out_only_its_slide() {
     println!("one move and its frame: {:?}", start.elapsed() / 100);
     assert_eq!(e.renderer().laid_out() - before, 100);
 }
+
+#[test]
+fn a_built_in_theme_is_one_step_and_is_known_again() {
+    let mut e = editor();
+    e.set_built_in(3).unwrap();
+    let now = e.built_in();
+    assert_eq!(
+        (now.theme, now.colors, now.fonts),
+        (Some(3), Some(3), Some(3))
+    );
+    let slide = e.current_slide().unwrap();
+    let theme = e.presentation().colors(slide).unwrap().0;
+    assert_eq!(
+        (theme.colors[4], &*theme.major.latin),
+        (0xD6453D, "Georgia")
+    );
+    // Other fonts with the same colors are no built-in theme.
+    e.set_font_theme(1).unwrap();
+    let now = e.built_in();
+    assert_eq!((now.theme, now.colors, now.fonts), (None, Some(3), Some(1)));
+    e.undo();
+    e.undo();
+    assert_ne!(e.built_in().theme, Some(3));
+}

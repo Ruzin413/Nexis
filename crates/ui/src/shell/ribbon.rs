@@ -23,6 +23,8 @@
 //!     )
 //! ```
 
+mod walk;
+
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -96,6 +98,8 @@ impl From<SheetCommand> for Act {
         Act::Sheet(command)
     }
 }
+
+pub use walk::Step;
 
 /// What opens below a button.
 #[derive(Clone)]
@@ -503,6 +507,7 @@ impl Field {
 pub enum Small {
     Button(Button),
     Field(Field),
+    Number(super::number::Number),
 }
 
 impl From<Button> for Small {
@@ -734,6 +739,9 @@ fn two_lines(label: &str, width: impl Fn(&str) -> f32) -> (String, Option<String
     let whole = width(label);
     let best = label
         .match_indices(' ')
+        // Of two that are as wide, the one with the longer first line: the
+        // arrow stands on the second.
+        .rev()
         .map(|(i, _)| (&label[..i], &label[i + 1..]))
         .min_by(|a, b| {
             let wide = |p: &(&str, &str)| width(p.0).max(width(p.1));
@@ -770,6 +778,7 @@ fn small_width(small: &Small, width: impl Fn(&str) -> f32) -> f32 {
     match small {
         Small::Button(b) => line_width(b, false, width),
         Small::Field(f) => f.width,
+        Small::Number(n) => n.full_width(width),
     }
 }
 
@@ -979,6 +988,8 @@ pub(super) struct Ribbon {
     folds: Vec<&'static str>,
     /// Where the lower half begins of the big button under the mouse.
     lower_half: Option<Pixels>,
+    /// The boxes for numbers that were drawn once.
+    pub(super) numbers: HashMap<SharedString, super::number::NumberBox>,
     /// Widths of the groups made before there was this module.
     old: HashMap<&'static str, f32>,
 }
@@ -1004,6 +1015,7 @@ impl Default for Ribbon {
             shown: Vec::new(),
             folds: Vec::new(),
             lower_half: None,
+            numbers: HashMap::new(),
             old: HashMap::new(),
         }
     }
@@ -1040,8 +1052,16 @@ fn measure_all(names: &mut HashMap<SharedString, f32>, groups: &[Group], window:
     for g in groups {
         one(&g.label);
         for item in &g.items {
-            if let Item::Button(b) = item {
-                one(&b.label);
+            match item {
+                Item::Button(b) => one(&b.label),
+                Item::Rows(rows) => {
+                    for small in rows.iter().flatten() {
+                        if let Small::Number(n) = small {
+                            one(&n.button.label);
+                        }
+                    }
+                }
+                _ => {}
             }
         }
     }
@@ -1387,6 +1407,15 @@ impl Shell {
                                         self.control(b, Size::Icon, false, width, &place, row, cx)
                                     }
                                     Small::Field(f) => self.field(f, &place, row, cx),
+                                    Small::Number(n) => {
+                                        self.spot(&n.button, &place, row);
+                                        let id: SharedString = n.button.id.into();
+                                        let marked = self.ribbon.cursor.as_ref() == Some(&id);
+                                        let letters = self
+                                            .letters_of(&id, place.inside)
+                                            .map(|l| letters_mark(&l));
+                                        self.number(n, letters, marked, window, cx)
+                                    }
                                 });
                             }
                             across = across.max(smalls.len());
@@ -1429,6 +1458,12 @@ impl Shell {
             act: button.act.clone(),
             drop: button.drop.clone(),
         });
+    }
+
+    /// Buttons say what they are while no list is open: a tooltip would lie
+    /// over it.
+    fn tips(&self) -> bool {
+        self.ribbon.drop.is_none()
     }
 
     /// Opens the button's list when it is pressed, unless this same press
@@ -1531,11 +1566,13 @@ impl Shell {
                 if split { look } else { arrow(look) }
             }
         };
-        let look = look.tooltip(tip(
-            button.label.clone(),
-            button.keys.clone(),
-            button.help.clone(),
-        ));
+        let look = look.when(!group_open && self.tips(), |d| {
+            d.tooltip(tip(
+                button.label.clone(),
+                button.keys.clone(),
+                button.help.clone(),
+            ))
+        });
         let look = if live {
             look.hover(|s| s.bg(rgb(theme::HOVER)))
                 .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
@@ -1635,11 +1672,13 @@ impl Shell {
                     .child(field.value.clone()),
             )
             .child(icon("chevron-down", 10., theme::MUTED))
-            .tooltip(tip(
-                button.label.clone(),
-                button.keys.clone(),
-                button.help.clone(),
-            ));
+            .when(self.tips(), |d| {
+                d.tooltip(tip(
+                    button.label.clone(),
+                    button.keys.clone(),
+                    button.help.clone(),
+                ))
+            });
         let look = if live {
             look.hover(|s| s.bg(rgb(theme::HOVER)))
                 .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
@@ -1982,8 +2021,14 @@ impl Shell {
     pub fn fold_ribbon(&mut self, folded: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.close_drops(window, cx);
         self.ribbon.folded = folded;
+        crate::habits::change(|h| h.ribbon_folded = folded, cx);
         self.ribbon.peek = false;
         cx.notify();
+    }
+
+    /// Whether a list or picker of the ribbon is open.
+    pub fn drop_is_open(&self) -> bool {
+        self.ribbon.drop.is_some() || self.menu.is_some()
     }
 
     pub fn ribbon_is_folded(&self) -> bool {
@@ -1994,6 +2039,9 @@ impl Shell {
         self.close_drops(window, cx);
         self.ribbon.peek = self.ribbon.folded && !(self.ribbon.peek && self.tab == tab);
         self.tab = tab;
+        if tab == 0 {
+            self.show_file_page(super::file_page::Page::Info, window, cx);
+        }
         cx.notify();
     }
 }
@@ -2515,7 +2563,7 @@ mod tests {
             ("P", "Paste"),
             ("", "Pictures"),
             ("", "Page"),
-            ("FC", "Colour"),
+            ("FC", "Color"),
             ("F", "Font"),
             ("", "यो"),
             ("", "Pig"),

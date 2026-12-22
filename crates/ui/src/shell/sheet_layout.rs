@@ -124,7 +124,7 @@ fn setup_group(s: &PageState) -> Group {
                             .does(page(PageCommand::Margins(sides)))
                     });
                     let own = Entry::new("Your own margins...")
-                        .help("Margins in centimetres, and the sheet in the middle of the page.")
+                        .help("Margins in centimeters, and the sheet in the middle of the page.")
                         .does(page(PageCommand::OpenMargins));
                     Choices::new(list.into_iter().chain([Entry::line(), own]))
                 }),
@@ -312,16 +312,16 @@ fn icon(id: &'static str, name: &'static str, label: &'static str) -> Small {
 }
 
 fn options_group(s: &PageState) -> Group {
-    Group::new("sheet-paper", "On Paper", "gridlines")
+    Group::new("sheet-paper", "Sheet Options", "gridlines")
         .item(
-            Button::new("print-gridlines", "gridlines", "Gridlines")
+            Button::new("print-gridlines", "gridlines", "Print Gridlines")
                 .letters("PG")
                 .help("Print the lines between the cells.")
                 .on(s.gridlines)
                 .does(page(PageCommand::PrintGridlines(!s.gridlines))),
         )
         .item(
-            Button::new("print-headings", "hash", "Headings")
+            Button::new("print-headings", "hash", "Print Headings")
                 .letters("PH")
                 .help("Print the row numbers and column letters.")
                 .on(s.headings)

@@ -1,5 +1,5 @@
 //! Conditional formatting. The expected cells are those the real Excel
-//! coloured for the same rules.
+//! colored for the same rules.
 
 use ed_grid::{Bar, Book, Rect};
 use ed_model::sheet::{CellRef, Look, Relation, Rule, RuleKind, Stop, TextTest};
@@ -37,7 +37,7 @@ fn fill(b: &Book, row: u32) -> Option<u32> {
     b.effect(0, at(row, 0)).and_then(|e| e.look.fill_color)
 }
 
-/// The rows that get the rule's colour, counted from 1 as in Excel.
+/// The rows that get the rule's color, counted from 1 as in Excel.
 fn colored(b: &Book) -> Vec<u32> {
     (1..=14).filter(|r| fill(b, r - 1) == Some(RED)).collect()
 }
@@ -133,7 +133,7 @@ fn scales_mix_colors_as_excel_does() {
     b.set_rules(0, vec![rule(three)]).unwrap();
     let seen = [0x49b600, 0x25da00, 0x00ff00, 0x0000ff, 0xff0000].map(Some);
     assert_eq!(fills(&b, &[1, 2, 3, 6, 12]), seen);
-    // All alike get the colour of the largest.
+    // All alike get the color of the largest.
     let mut b = Book::new();
     b.enter(0, at(0, 0), "7").unwrap();
     b.enter(0, at(1, 0), "7").unwrap();

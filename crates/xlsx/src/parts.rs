@@ -5,7 +5,7 @@ use std::ops::Range;
 
 use ed_model::sheet::{
     CellRange, CellRef, Compare, Condition, Criteria, DateGroup, Filter, Frozen, Lines, PageSetup,
-    Runs, Screen, Sheet, usable_merges,
+    Runs, Screen, Sheet, SheetTab, usable_merges,
 };
 use ed_model::sheet_ops::{MAX_COLS, MAX_ROW_HEIGHT, MAX_ROWS};
 
@@ -17,6 +17,7 @@ use crate::refs;
 use crate::rules::{self, Rules};
 use crate::sheet::{Context, Layout};
 use crate::styles::StyleWriter;
+use crate::tab;
 use crate::xml::{self, Node, escape_attr};
 
 /// The order the schema gives a worksheet's children.
@@ -77,6 +78,8 @@ pub(crate) struct Parts {
     pub filter: Option<Box<Filter>>,
     pub page: PageSetup,
     pub screen: Screen,
+    /// Its state is in the workbook part.
+    pub tab: SheetTab,
     pub rules: Rules,
 }
 
@@ -182,6 +185,7 @@ pub(crate) fn read(text: &str, layout: &mut Layout, ctx: &Context<'_>) -> Result
     };
     layout.parts.rules = reader.read(layout)?;
     (layout.parts.page, layout.parts.screen) = page_setup::read(text, &layout.top, part)?;
+    layout.parts.tab.color = tab::color(text, &layout.top, ctx.palette, part)?;
     if let Some(node) = top(layout, "mergeCells") {
         let mut list = Vec::new();
         for m in xml::children(text, node, part)? {
@@ -456,16 +460,16 @@ pub(crate) fn patch(
         put(name, new);
     }
     let new_panes = layout.parts.frozen != model.frozen;
-    if new_panes || !page_setup::same_view(&layout.parts.screen, &model.screen) {
+    let selected = !model.tab.is_shown()
+        && top(layout, "sheetViews").is_some_and(|n| text[n.range()].contains(" tabSelected="));
+    if new_panes || selected || !page_setup::same_view(&layout.parts.screen, &model.screen) {
         let views = match top(layout, "sheetViews").filter(|_| !new_panes) {
             Some(node) => text[node.range()].to_owned(),
             None => views_xml(text, layout, model, part)?,
         };
         let frozen = model.frozen != Frozen::default();
-        put(
-            "sheetViews",
-            page_setup::views(&views, &model.screen, frozen, part)?,
-        );
+        let views = page_setup::views(&views, &model.screen, frozen, part)?;
+        put("sheetViews", tab::unselected(views, &model.tab));
     }
     page_setup::patch(text, layout, model, part, &mut put)?;
     if layout.parts.filter != model.filter {

@@ -18,7 +18,7 @@ use ed_model::slides::{Crop, Shape};
 use crate::props::{self, Ctx, attrs, emu, i32v, parts, set_children, toggle, u32v};
 use crate::text::{self, TextOut};
 use crate::xml::{self, Node};
-use crate::{Error, comments, form, look};
+use crate::{Error, comments, form, look, masters};
 
 const TABLE_URI: &str = "http://schemas.openxmlformats.org/drawingml/2006/table";
 
@@ -549,6 +549,10 @@ pub(crate) fn write_shape(
     let s = match old.is_some_and(|o| o.description == new.description) {
         true => s,
         false => comments::set_description(s, &new.description)?,
+    };
+    let s = match (old.and_then(|o| o.placeholder.as_ref()), &new.placeholder) {
+        (Some(a), Some(b)) if a != b => masters::set_placeholder(s, b)?,
+        _ => s,
     };
     let old_link = new.origin.as_ref().and(old).and_then(|o| o.link.as_ref());
     if old_link == new.link.as_ref() {

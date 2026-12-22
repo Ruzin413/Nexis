@@ -3,15 +3,12 @@
 use std::borrow::Cow;
 
 use ed_formula::{Expr, Value, parse, shift_relative};
-use ed_model::sheet::{
-    Allowed, CellRef, CellValue, Relation, SheetPart, Validation, cut_ranges, origin,
-};
+use ed_model::sheet::{Allowed, CellRef, CellValue, Relation, Validation, origin};
 
 use crate::book::{Book, BookError};
 use crate::clip::cell_text;
 use crate::entry::{Entry, parse_entry};
 use crate::nav::Rect;
-use crate::rules::move_formulas;
 
 /// Most entries a drop-down list shows.
 const MAX_LIST: usize = 32_767;
@@ -244,22 +241,7 @@ impl Book {
         r: Rect,
         v: Option<Validation>,
     ) -> Result<(), BookError> {
-        let Some(s) = self.sheet(sheet) else {
-            return Ok(());
-        };
-        let mut list = s.validations.clone();
-        for old in &mut list {
-            let from = origin(&old.ranges);
-            cut_ranges(&mut old.ranges, r.into());
-            let to = origin(&old.ranges);
-            move_formulas(old.formulas_mut(), from, to);
-        }
-        list.retain(|v| !v.ranges.is_empty());
-        list.extend(v.map(|v| Validation {
-            ranges: vec![r.into()],
-            ..v
-        }));
-        self.set_part("Data validation", sheet, SheetPart::Validations(list))
+        self.set_validation_on(sheet, &[r], v)
     }
 
     /// The different texts of the filled cells right above and below `at`,

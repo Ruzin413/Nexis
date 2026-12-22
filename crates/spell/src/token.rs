@@ -81,13 +81,15 @@ fn chunk_words(text: &str, chunk: Range<usize>, out: &mut Vec<Word>) {
         }
         let kind = script(c);
         let mut end = start;
+        // 3rd, 2x4, २०७७मा: what follows a digit belongs to the number.
+        let number = c.is_numeric();
         let mut digit = false;
         while let Some(&(at, c)) = chars.peek() {
             let inside = if is_apostrophe(c) {
                 let next = part[at + c.len_utf8()..].chars().next();
                 kind == Script::Latin && next.is_some_and(is_latin)
             } else {
-                is_mark(c) || is_word_char(c) && (script(c) == kind || c.is_numeric())
+                is_mark(c) || is_word_char(c) && (number || script(c) == kind || c.is_numeric())
             };
             if !inside {
                 break;
@@ -112,8 +114,10 @@ fn chunk_words(text: &str, chunk: Range<usize>, out: &mut Vec<Word>) {
 /// Links, addresses, paths, file names and pieces of code.
 fn is_code(chunk: &str) -> bool {
     let inner = chunk.trim_matches(|c: char| {
-        matches!(c, '(' | ')' | '[' | ']' | '"' | '\'' | '“' | '”' | '‘' | '’')
-            || matches!(c, ',' | ';' | ':' | '!' | '?' | '.' | '।' | '…')
+        matches!(
+            c,
+            '(' | ')' | '[' | ']' | '"' | '\'' | '“' | '”' | '‘' | '’'
+        ) || matches!(c, ',' | ';' | ':' | '!' | '?' | '.' | '।' | '…')
     });
     if inner.is_empty() {
         return false;
@@ -123,7 +127,9 @@ fn is_code(chunk: &str) -> bool {
         || inner.contains("::")
         || inner.contains("()")
         || inner.starts_with(['#', '$', '%', '/', '-'])
-        || inner.get(..4).is_some_and(|start| start.eq_ignore_ascii_case("www."))
+        || inner
+            .get(..4)
+            .is_some_and(|start| start.eq_ignore_ascii_case("www."))
     {
         return !inner.chars().all(|c| is_devanagari(c) || c == '-');
     }
@@ -160,8 +166,14 @@ mod tests {
 
     #[test]
     fn words_and_their_marks_stay_together() {
-        assert_eq!(kept("Don’t stop, it's well-known."), ["Don’t", "stop", "it's", "well", "known"]);
-        assert_eq!(kept("the dogs' 'quoted' words"), ["the", "dogs", "quoted", "words"]);
+        assert_eq!(
+            kept("Don’t stop, it's well-known."),
+            ["Don’t", "stop", "it's", "well", "known"]
+        );
+        assert_eq!(
+            kept("the dogs' 'quoted' words"),
+            ["the", "dogs", "quoted", "words"]
+        );
         assert_eq!(kept("नेपालमा ५ जना र्‍यो।"), ["नेपालमा", "जना", "र्‍यो"]);
         assert_eq!(kept("Wordमा file"), ["Word", "मा", "file"]);
         assert_eq!(kept("and/or"), ["and", "or"]);

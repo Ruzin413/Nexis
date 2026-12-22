@@ -152,7 +152,11 @@ fn trends_errors_and_tables_read_back() {
             show_equation: true,
             show_fit: false,
             name: Some("रेखा".into()),
-            shape: Shape::default(),
+            shape: Shape {
+                line_width: Some(1.5),
+                dash: Dash::RoundDot,
+                ..Shape::default()
+            },
         });
     }
     s.errors = vec![ErrorBars {

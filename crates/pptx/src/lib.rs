@@ -20,12 +20,14 @@
 //!
 //! See `shapes.rs` for what becomes opaque.
 
+mod actions;
 mod anim;
 mod charts;
 mod comments;
 mod form;
 mod headers;
 mod look;
+mod masters;
 mod notes;
 mod props;
 mod read;
@@ -43,6 +45,8 @@ mod charts_tests;
 mod form_tests;
 #[cfg(test)]
 mod look_tests;
+#[cfg(test)]
+mod masters_tests;
 #[cfg(test)]
 mod tests;
 

@@ -21,7 +21,7 @@ fn the_records_of_a_result_add_up_to_it() {
         "rows=Region\tcols=Product\tvalues=Sum:Amount\topts=tabular",
         "rows=Region,Product\tcols=Years\tvalues=Sum:Amount\topts=mqy:Date,outline",
         "rows=Months\tcols=Region\tvalues=Sum:Amount\topts=mqy:Date,hide:Region:East",
-        "rows=Units\tfilters=Region:West\tvalues=Sum:Amount\topts=steps:Units:0:20:5",
+        "rows=Code\tfilters=Region:West\tvalues=Sum:Amount\topts=steps:Code:0:20:5",
         "rows=Region\tcols=Product\tvalues=Sum:Amount,Count:Amount\topts=valuesonrows",
         "values=Sum:Amount",
     ] {
@@ -41,20 +41,18 @@ fn the_records_of_a_result_add_up_to_it() {
                 if lines.0.value == 1 || lines.1.value == 1 || blank_head {
                     continue;
                 }
-                let sum: f64 = found
-                    .rows
-                    .iter()
-                    .filter_map(|r| match r[4] {
-                        CellValue::Number(n) => Some(n),
-                        _ => None,
-                    })
-                    .sum();
+                let numbers = found.rows.iter().filter_map(|r| match r[4] {
+                    CellValue::Number(n) => Some(n),
+                    _ => None,
+                });
+                let sum: f64 = numbers.clone().sum();
                 match cell {
                     Some(CellValue::Number(n)) => {
                         assert!((n - sum).abs() < 1e-6, "{spec} {row},{col}: {n} {sum}");
                         checked += 1;
                     }
-                    None => assert!(found.rows.is_empty(), "{spec} {row},{col}"),
+                    // One record of the source has no amount.
+                    None => assert_eq!(numbers.count(), 0, "{spec} {row},{col}"),
                     other => panic!("{spec}: {other:?}"),
                 }
             }

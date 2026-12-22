@@ -125,8 +125,8 @@ fn about(kind: &IssueKind) -> (&'static str, &'static str, &'static str) {
         ),
         IssueKind::LowContrast { .. } => (
             "Text is hard to read",
-            "Its colour is too close to what is behind it.",
-            "Change colour",
+            "Its color is too close to what is behind it.",
+            "Change color",
         ),
         IssueKind::ReadingOrder => (
             "Reading order",

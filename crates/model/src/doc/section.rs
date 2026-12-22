@@ -402,3 +402,49 @@ impl Hyphenation {
         (0..=31680).contains(&self.zone) && self.limit <= 32767
     }
 }
+
+/// How page numbers are written: the formats of [`NumFormat`] that count.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
+pub enum PageNumbers {
+    #[default]
+    Decimal,
+    /// 01, 02, ...
+    DecimalZero,
+    /// - 1 -, - 2 -, ...
+    Dashes,
+    UpperRoman,
+    LowerRoman,
+    UpperLetter,
+    LowerLetter,
+    /// 1st, 2nd, ...
+    Ordinal,
+    /// One, Two, ...
+    Words,
+    /// Devanagari digits: १, २, ...
+    Devanagari,
+    /// क, ख, ग, ...
+    DevanagariLetters,
+    /// एक, दो, ...
+    DevanagariWords,
+    /// Another one, which stays in the file; shown as decimal.
+    Other,
+}
+
+impl PageNumbers {
+    pub fn format(self) -> NumFormat {
+        match self {
+            PageNumbers::Decimal | PageNumbers::Other => NumFormat::Decimal,
+            PageNumbers::DecimalZero => NumFormat::DecimalZero,
+            PageNumbers::Dashes => NumFormat::Other("numberInDash".into()),
+            PageNumbers::UpperRoman => NumFormat::UpperRoman,
+            PageNumbers::LowerRoman => NumFormat::LowerRoman,
+            PageNumbers::UpperLetter => NumFormat::UpperLetter,
+            PageNumbers::LowerLetter => NumFormat::LowerLetter,
+            PageNumbers::Ordinal => NumFormat::Ordinal,
+            PageNumbers::Words => NumFormat::Other("cardinalText".into()),
+            PageNumbers::Devanagari => NumFormat::Devanagari,
+            PageNumbers::DevanagariLetters => NumFormat::Other("hindiVowels".into()),
+            PageNumbers::DevanagariWords => NumFormat::Other("hindiCounting".into()),
+        }
+    }
+}

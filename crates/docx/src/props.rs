@@ -416,6 +416,8 @@ pub(crate) fn read_rpr(element: &str, w: &W, part: &str) -> Result<CharFormat, E
             }
             "sz" => f.size = uint(val),
             "szCs" => f.size_cs = uint(val),
+            "kern" => f.kern = uint(val),
+            "ligatures" => f.ligatures = val.map(|v| v != "none"),
             "highlight" => f.highlight = val.and_then(|v| lookup(HIGHLIGHTS, v)),
             "u" => f.underline = val.map(underline),
             "vertAlign" => {
@@ -662,6 +664,9 @@ pub(crate) fn write_rpr(f: &CharFormat, w: &W, doc: &Doc) -> Result<String, Erro
     }
     if f.size_cs != was.size_cs {
         edits.push(("szCs", opt_val(w, f.size_cs)));
+    }
+    if f.kern != was.kern {
+        edits.push(("kern", opt_val(w, f.kern)));
     }
     if f.highlight != was.highlight {
         edits.push((

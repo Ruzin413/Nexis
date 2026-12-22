@@ -107,7 +107,7 @@ fn setup(s: WordState, whole: bool) -> Group {
                 .drop(move |_, _| columns(s, whole)),
         )
         .more(
-            "Page setup: margins, paper and headers",
+            "Margins, paper, and where headers and sections begin.",
             dialog(LayoutDialog::Page(0)),
         )
 }
@@ -417,7 +417,7 @@ fn paragraph(s: WordState) -> Group {
             ],
         ])
         .more(
-            "Paragraph: indents, spacing and pagination",
+            "Indents, spacing, and what stays together on a page.",
             dialog(LayoutDialog::Paragraph),
         )
 }

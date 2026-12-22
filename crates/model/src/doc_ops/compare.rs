@@ -169,10 +169,24 @@ impl<'a> Words<'a> {
         let para = doc.paragraph(id)?;
         let text = para.text.text.as_str();
         let objects: Vec<usize> = para.text.objects_at().map(|(at, _)| at).collect();
+        let mut sum = 0;
+        let ends = para.text.spans.iter().map(|s| {
+            sum += s.len;
+            sum
+        });
+        let ends: Vec<usize> = ends.collect();
+        // A tracked change ends a word: a new one stands right after the
+        // one it replaces.
+        let tracked = |f: &CharFormat| (f.inserted.is_some(), f.deleted.is_some());
+        let cuts = para.text.spans.windows(2).zip(&ends);
+        let cuts = cuts.filter(|(s, _)| tracked(&s[0].format) != tracked(&s[1].format));
+        let mut cuts = cuts.map(|(_, end)| *end).peekable();
         let mut tokens = Vec::new();
         let (mut at, mut from, mut object) = (0, 0, 0);
         while at < text.len() {
+            while cuts.next_if(|c| *c <= at).is_some() {}
             let end = piece_end(text, at);
+            let end = cuts.peek().map_or(end, |c| end.min(*c));
             let word = if objects.get(object) == Some(&at) {
                 let o = &para.text.objects[object];
                 object += 1;
@@ -195,15 +209,10 @@ impl<'a> Words<'a> {
             });
             (at, from) = (end, end);
         }
-        let mut sum = 0;
-        let ends = para.text.spans.iter().map(|s| {
-            sum += s.len;
-            sum
-        });
         Some(Text {
             id,
             para,
-            ends: ends.collect(),
+            ends,
             objects,
             tokens,
         })

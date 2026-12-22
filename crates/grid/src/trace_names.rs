@@ -1,0 +1,423 @@
+//! The rest of the Formulas tab around the cells: formulas shown in place of
+//! results, names in formulas and from labels, totals other than the sum,
+//! and calculating by hand.
+
+use ed_formula::CellAddr;
+use ed_model::sheet::{CellRef, CellValue, name_problem};
+use gpui::{Context, SharedString, Window, actions};
+
+use crate::book::Book;
+use crate::charts::sheet_area;
+use crate::edit::LineEdit;
+use crate::form::{Control, Dialog, Row, checked};
+use crate::nav::Rect;
+use crate::view::{Editing, Mode, SheetView, Target, short_message};
+
+actions!(
+    sheet_formulas,
+    [
+        InsertFunction,
+        ShowFormulas,
+        ToPrecedents,
+        ToDependents,
+        RemoveArrows,
+        NamesFromSelection,
+        CalculateNow,
+        CalculateSheet,
+        CalculateAll
+    ]
+);
+
+pub(crate) fn bind_keys(cx: &mut gpui::App, context: &str) {
+    use gpui::KeyBinding as Key;
+    let on = Some(context);
+    cx.bind_keys([
+        Key::new("shift-f3", InsertFunction, on),
+        Key::new("ctrl-`", ShowFormulas, on),
+        Key::new("ctrl-[", ToPrecedents, on),
+        Key::new("ctrl-]", ToDependents, on),
+        Key::new("ctrl-shift-f3", NamesFromSelection, on),
+        Key::new("f9", CalculateNow, on),
+        Key::new("shift-f9", CalculateSheet, on),
+        Key::new("ctrl-alt-f9", CalculateAll, on),
+    ]);
+}
+
+/// What calculating by hand left for later.
+#[derive(Default)]
+pub(crate) struct Stale {
+    pub cells: Vec<CellAddr>,
+    pub all: bool,
+}
+
+/// What the Formulas tab shows of the sheet.
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct FormulaState {
+    pub shows_formulas: bool,
+    pub arrows: bool,
+    pub by_hand: bool,
+    /// Something changed since the last calculation by hand.
+    pub stale: bool,
+    /// The names that a formula on this sheet can use.
+    pub names: Vec<String>,
+}
+
+/// Where the labels are that become names.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub struct Labels {
+    pub top: bool,
+    pub left: bool,
+    pub bottom: bool,
+    pub right: bool,
+}
+
+/// A name made from a label: what a name cannot have becomes an underscore.
+fn name_from(label: &str) -> Option<String> {
+    let taken = |c: char| c.is_whitespace() || c.is_ascii_punctuation() && !"_.\\?".contains(c);
+    let mut name: String = label
+        .trim()
+        .chars()
+        .map(|c| if taken(c) { '_' } else { c })
+        .collect();
+    if name.is_empty() {
+        return None;
+    }
+    if name_problem(&name).is_some() {
+        name.insert(0, '_');
+    }
+    name_problem(&name).is_none().then_some(name)
+}
+
+impl Book {
+    /// The formula of a cell with `=`, while the sheet shows formulas.
+    pub(crate) fn formula_shown(&self, sheet: usize, at: CellRef) -> Option<String> {
+        let s = self.sheet(sheet).filter(|s| s.screen.formulas)?;
+        let formula = s.cells.get(&at)?.formula.as_ref()?;
+        Some(format!("={formula}"))
+    }
+
+    /// Which edges of a range look like labels for the rest.
+    pub fn labels_guess(&self, sheet: usize, r: Rect) -> Labels {
+        let is_text = |at| matches!(*self.value_at(sheet, at), CellValue::Text(_));
+        let row = |row| (r.left..=r.right).filter(move |&col| is_text(CellRef { row, col }));
+        let col = |col| (r.top..=r.bottom).filter(move |&row| is_text(CellRef { row, col }));
+        // The corner may be empty, and may belong to either.
+        let (wide, high) = (r.cols() as usize, r.rows() as usize);
+        let top = high > 1 && wide < 1000 && row(r.top).count() + 1 >= wide.max(2);
+        let left = wide > 1 && high < 100_000 && col(r.left).count() + 1 >= high.max(2);
+        Labels {
+            top,
+            left,
+            ..Labels::default()
+        }
+    }
+
+    /// Names the rows and columns of a range after their labels. Returns how
+    /// many names there are, those that were there and changed included.
+    pub fn names_from_labels(
+        &mut self,
+        sheet: usize,
+        r: Rect,
+        labels: Labels,
+    ) -> Result<usize, String> {
+        let Some(s) = self.sheet(sheet) else {
+            return Ok(0);
+        };
+        let Labels {
+            top,
+            left,
+            bottom,
+            right,
+        } = labels;
+        let edges = [(top, bottom, r.rows()), (left, right, r.cols())];
+        if edges.iter().any(|e| u32::from(e.0) + u32::from(e.1) >= e.2) {
+            return Err("Select the labels together with the cells they name".into());
+        }
+        let inner = Rect {
+            top: r.top + u32::from(top),
+            left: r.left + u32::from(left),
+            bottom: r.bottom - u32::from(bottom),
+            right: r.right - u32::from(right),
+        };
+        let label = |row, col| match &*self.value_at(sheet, CellRef { row, col }) {
+            CellValue::Text(t) => name_from(t),
+            CellValue::Number(n) => name_from(&n.to_string()),
+            _ => None,
+        };
+        let mut found: Vec<(String, Rect)> = Vec::new();
+        for (on, row) in [(top, r.top), (bottom, r.bottom)] {
+            let cols = (inner.left..=inner.right).filter(|_| on);
+            found.extend(cols.filter_map(|col| {
+                let cells = Rect {
+                    left: col,
+                    right: col,
+                    ..inner
+                };
+                Some((label(row, col)?, cells))
+            }));
+        }
+        for (on, col) in [(left, r.left), (right, r.right)] {
+            let last = inner.bottom.min(self.extent(sheet).0);
+            let rows = (inner.top..=last).filter(|_| on);
+            found.extend(rows.filter_map(|row| {
+                let cells = Rect {
+                    top: row,
+                    bottom: row,
+                    ..inner
+                };
+                Some((label(row, col)?, cells))
+            }));
+        }
+        if found.is_empty() {
+            return Err("There are no labels at these edges".into());
+        }
+        let mut list = self.names().to_vec();
+        let mut places: std::collections::HashMap<String, usize> = list
+            .iter()
+            .enumerate()
+            .filter(|(_, n)| n.sheet.is_none())
+            .map(|(i, n)| (n.name.to_lowercase(), i))
+            .collect();
+        let count = found.len();
+        for (name, cells) in found {
+            let formula = sheet_area(&s.name, cells);
+            let new = list.len();
+            let i = *places.entry(name.to_lowercase()).or_insert(new);
+            match list.get_mut(i) {
+                Some(n) => n.formula = formula,
+                None => list.push(ed_model::sheet::DefinedName {
+                    name,
+                    sheet: None,
+                    formula,
+                    hidden: false,
+                }),
+            }
+        }
+        self.set_names("Names from labels", list)
+            .map_err(|e| short_message(&e))?;
+        Ok(count)
+    }
+
+    pub fn calculates_by_hand(&self) -> bool {
+        self.workbook().manual_calc
+    }
+
+    /// Whether something waits for [`Book::calculate`].
+    pub fn is_stale(&self) -> bool {
+        self.stale.all || !self.stale.cells.is_empty()
+    }
+}
+
+struct FromLabels {
+    cells: Rect,
+}
+
+impl Dialog for FromLabels {
+    fn title(&self) -> SharedString {
+        format!("Names for {}, from the labels in the", self.cells.name()).into()
+    }
+
+    fn rows(&self, _: &[Control]) -> Vec<Row> {
+        let names = ["Top row", "Left column", "Bottom row", "Right column"];
+        let rows = names.into_iter().enumerate();
+        rows.map(|(i, name)| Row::new(name, [i])).collect()
+    }
+
+    fn confirm(&self) -> &'static str {
+        "Create"
+    }
+
+    fn apply(
+        &self,
+        view: &mut SheetView,
+        controls: &[Control],
+        cx: &mut Context<SheetView>,
+    ) -> Result<(), String> {
+        let [top, left, bottom, right] = std::array::from_fn(|i| checked(controls, i));
+        let labels = Labels {
+            top,
+            left,
+            bottom,
+            right,
+        };
+        if labels == Labels::default() {
+            return Err("Tick where the labels are".into());
+        }
+        view.book
+            .names_from_labels(view.sheet, self.cells, labels)?;
+        view.after_book_change(cx);
+        Ok(())
+    }
+}
+
+impl SheetView {
+    pub fn formula_state(&self) -> FormulaState {
+        let seen = |n: &&ed_model::sheet::DefinedName| {
+            !n.hidden && n.sheet.is_none_or(|s| s == self.sheet)
+        };
+        let names = self.book.names().iter().filter(seen);
+        FormulaState {
+            shows_formulas: self.formulas_show(),
+            arrows: self.has_arrows(),
+            by_hand: self.book.calculates_by_hand(),
+            stale: self.book.is_stale(),
+            names: names.take(200).map(|n| n.name.clone()).collect(),
+        }
+    }
+
+    pub(crate) fn formulas_show(&self) -> bool {
+        let sheet = self.book.sheet(self.sheet);
+        sheet.is_some_and(|s| s.screen.formulas)
+    }
+
+    pub fn toggle_formulas(&mut self, cx: &mut Context<Self>) {
+        if self.finish_edit(cx) {
+            self.change_screen("Show formulas", |s| s.formulas = !s.formulas, cx);
+            self.scroll_to(self.sel.active);
+        }
+    }
+
+    /// Puts text into the formula being typed, or begins one with it.
+    pub fn insert_in_formula(&mut self, text: &str, cx: &mut Context<Self>) {
+        match &mut self.edit {
+            Some(e) if matches!(e.target, Target::Cell(_)) => {
+                if e.line.text.is_empty() {
+                    e.line.insert("=");
+                }
+                e.line.insert(text);
+                e.point = None;
+            }
+            _ => {
+                if !self.finish_edit(cx) {
+                    return;
+                }
+                self.start_edit(Mode::Enter, Some(&format!("={text}")), false);
+            }
+        }
+        self.focus_next = Some(self.focus.clone());
+        self.done(cx);
+    }
+
+    /// Like AutoSum, with another function, such as `AVERAGE`.
+    pub fn auto_total(&mut self, function: &str, cx: &mut Context<Self>) {
+        if !self.is_single() || !self.finish_edit(cx) {
+            if !self.is_single() {
+                self.message =
+                    Some("Select the one cell that is to show the result, then try again".into());
+                self.done(cx);
+            }
+            return;
+        }
+        let sum = self.book.autosum_formula(self.sheet, self.sel.active);
+        let text = sum.replacen("SUM", function, 1);
+        let mut line = LineEdit::new(text.clone());
+        if let (Some(open), Some(close)) = (text.find('('), text.rfind(')')) {
+            line.sel = open + 1..close;
+        }
+        self.edit = Some(Editing {
+            target: Target::Cell(self.sel.active),
+            line,
+            mode: Mode::Enter,
+            in_bar: false,
+            point: None,
+        });
+        self.done(cx);
+    }
+
+    /// Asks for a name for the selected cells.
+    pub fn define_name(&mut self, cx: &mut Context<Self>) {
+        if self.finish_edit(cx) {
+            self.open_name(cx);
+        }
+    }
+
+    /// Asks where the labels are, with a good guess ticked.
+    pub fn open_names_from_labels(&mut self, cx: &mut Context<Self>) {
+        if !self.finish_edit(cx) {
+            return;
+        }
+        let r = self.rect();
+        if r.is_cell() {
+            self.message = Some("Select the labels together with the cells they name".into());
+            return self.done(cx);
+        }
+        let guess = self.book.labels_guess(self.sheet, r);
+        let on = [guess.top, guess.left, guess.bottom, guess.right];
+        let controls = on.into_iter().map(Control::Check).collect();
+        self.open_form(FromLabels { cells: r }, controls, cx);
+    }
+
+    /// Whether formulas wait for F9.
+    pub fn calculate_by_hand(&mut self, by_hand: bool, cx: &mut Context<Self>) {
+        if self.finish_edit(cx) {
+            self.book.set_by_hand(by_hand);
+            self.after_book_change(cx);
+            self.done(cx);
+        }
+    }
+
+    pub fn calculate(&mut self, everything: bool, cx: &mut Context<Self>) {
+        if self.finish_edit(cx) {
+            match everything {
+                true => self.book.calculate_all(),
+                false => self.book.calculate(),
+            }
+            self.after_book_change(cx);
+            self.done(cx);
+        }
+    }
+
+    pub fn calculate_sheet(&mut self, cx: &mut Context<Self>) {
+        if self.finish_edit(cx) {
+            self.book.calculate_sheet(self.sheet);
+            self.after_book_change(cx);
+            self.done(cx);
+        }
+    }
+
+    /// The keys of the Formulas tab.
+    pub(crate) fn formula_keys<E: gpui::InteractiveElement>(
+        &self,
+        e: E,
+        cx: &mut Context<Self>,
+    ) -> E {
+        type Do = fn(&mut SheetView, &mut Context<SheetView>);
+        fn on<A: gpui::Action, E: gpui::InteractiveElement>(
+            e: E,
+            f: Do,
+            cx: &mut Context<SheetView>,
+        ) -> E {
+            e.on_action(cx.listener(move |v, _: &A, _: &mut Window, cx| f(v, cx)))
+        }
+        // While something is looked for, the key goes back, as before.
+        let insert: Do = |v, cx| match v.find.is_some() {
+            true => v.find_next(true, cx),
+            false => v.insert_function(None, cx),
+        };
+        let e = on::<InsertFunction, _>(e, insert, cx);
+        let e = on::<ShowFormulas, _>(e, |v, cx| v.toggle_formulas(cx), cx);
+        let e = on::<ToPrecedents, _>(e, |v, cx| v.go_along(true, cx), cx);
+        let e = on::<ToDependents, _>(e, |v, cx| v.go_along(false, cx), cx);
+        let e = on::<RemoveArrows, _>(e, |v, cx| v.remove_arrows(cx), cx);
+        let e = on::<NamesFromSelection, _>(e, |v, cx| v.open_names_from_labels(cx), cx);
+        let e = on::<CalculateNow, _>(e, |v, cx| v.calculate(false, cx), cx);
+        let e = on::<CalculateSheet, _>(e, |v, cx| v.calculate_sheet(cx), cx);
+        on::<CalculateAll, _>(e, |v, cx| v.calculate(true, cx), cx)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn labels_become_names() {
+        let name = |s: &str| name_from(s).unwrap();
+        assert_eq!(name(" Net sales "), "Net_sales");
+        assert_eq!(name("Q1"), "_Q1");
+        assert_eq!(name("2024"), "_2024");
+        assert_eq!(name("Tax (%)"), "Tax____");
+        assert_eq!(name("बिक्री मूल्य"), "बिक्री_मूल्य");
+        assert_eq!(name_from("  "), None);
+    }
+}

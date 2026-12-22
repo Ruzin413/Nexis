@@ -43,7 +43,7 @@ enum Mark {
     Cross,
 }
 
-/// Shape and colour of the icon at `place`, 0 for the lowest values.
+/// Shape and color of the icon at `place`, 0 for the lowest values.
 fn shape_of(set: &str, place: usize) -> (Shape, u32) {
     let count = set.chars().next().and_then(|c| c.to_digit(10)).unwrap_or(3) as usize;
     let top = count.saturating_sub(1);
@@ -104,7 +104,7 @@ pub(crate) struct Outline {
     pub color: u32,
     /// Width of the line, in parts of the icon's size; `None` is filled.
     pub stroke: Option<f32>,
-    /// A circle, and the colour of its edge.
+    /// A circle, and the color of its edge.
     round: Option<u32>,
 }
 

@@ -191,10 +191,12 @@ impl Tile {
 /// The shapes by group, with the places of the first of each.
 fn shapes(lines: bool, query: &str) -> Vec<(&'static str, Vec<Pick>)> {
     let query = query.trim().to_lowercase();
-    let fits = |p: &Pick| {
-        let label = p.label().to_lowercase();
+    // By its name, that of its group, and what others call it.
+    let fits = |p: &Pick, group: Group| {
+        let known = format!("{} {}", p.label(), group.label()).to_lowercase();
+        let other = p.preset.to_lowercase();
         let mut words = query.split_whitespace();
-        words.all(|q| label.split([' ', '-', ',']).any(|w| w.starts_with(q)))
+        words.all(|q| known.split([' ', '-', ',']).any(|w| w.starts_with(q)) || other.contains(q))
     };
     let mut out = Vec::new();
     for group in Group::ALL {
@@ -208,7 +210,7 @@ fn shapes(lines: bool, query: &str) -> Vec<(&'static str, Vec<Pick>)> {
                 .map(|p| Pick::plain(p.name))
                 .collect(),
         };
-        let all: Vec<Pick> = all.into_iter().filter(fits).collect();
+        let all: Vec<Pick> = all.into_iter().filter(|p| fits(p, group)).collect();
         if !all.is_empty() {
             out.push((group.label(), all));
         }
@@ -644,6 +646,8 @@ mod tests {
         };
         assert_eq!(found("elbow dou"), ["Elbow Double Arrow"]);
         assert!(found("cube").contains(&"Cube"));
+        assert_eq!(found("donut").len(), 1);
+        assert_eq!(found("flowchart").len(), 28);
         assert!(found("zzz").is_empty());
     }
 

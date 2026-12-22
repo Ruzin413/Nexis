@@ -225,12 +225,14 @@ fn close_gap(levels: &mut [u8], at: usize) {
         Some(b) => levels[b],
         None => return,
     };
-    let gap = levels[at].saturating_sub(before + 1);
+    let mut top = levels[at];
     for l in &mut levels[at..] {
-        if *l <= before {
+        top = top.min(*l);
+        let gap = top.saturating_sub(before + 1);
+        if gap == 0 {
             break;
         }
-        *l = l.saturating_sub(gap).max(before + 1);
+        *l -= gap;
     }
 }
 
@@ -277,7 +279,10 @@ impl<'a> Search<'a> {
 
     fn paragraph(&mut self, block: BlockId, p: &Paragraph, story: Container) {
         for (at, o) in p.text.objects_at() {
+            // A decorative one is passed over by those who hear the text.
             let (description, what, floating) = match o {
+                Inline::Image(i) if i.decorative => continue,
+                Inline::Shape(s) if s.decorative && s.text.is_none() => continue,
                 Inline::Image(i) => (&i.description, "Picture", i.placement.is_some()),
                 // Text in a shape is read, and a line says nothing.
                 Inline::Shape(s) if s.text.is_none() && !s.form.contains("line") => {
@@ -651,6 +656,21 @@ impl<S: Shaper> Core<S> {
         Some(self.swap_table(id, t, fresh))
     }
 
+    /// The changes that make pictures and shapes decorative.
+    fn decorative_ops(&self, found: &[AccessFinding]) -> Option<Vec<DocOp>> {
+        let mut ops = Vec::new();
+        for f in found.iter().rev() {
+            let mut object = self.doc.object_at(f.start)?.clone();
+            match &mut object {
+                Inline::Image(i) => i.decorative = true,
+                Inline::Shape(s) => s.decorative = true,
+                _ => return None,
+            }
+            ops.extend(self.doc.replace_object(f.start, object).ok()?);
+        }
+        Some(ops)
+    }
+
     /// The changes that mend all of `found`, which are of one kind.
     fn mend_ops(&mut self, found: &[AccessFinding], text: &str) -> Option<Vec<DocOp>> {
         let kind = found.first()?.kind;
@@ -856,13 +876,32 @@ impl<S: Shaper> DocEditor<S> {
         };
         self.core.settle();
         let ops = self.core.mend_ops(found, text);
+        self.mend_with(kind.fix(), ops)
+    }
+
+    /// Says of pictures and shapes without a description that they only
+    /// decorate, so that they need none: of `these`, or of all of them.
+    pub fn make_decorative(&mut self, these: Option<&AccessFinding>) -> usize {
+        let mut found = self.access_findings();
+        found.retain(|f| {
+            f.kind == AccessKind::NoDescription && these.is_none_or(|these| these == f)
+        });
+        self.core.settle();
+        let ops = self.core.decorative_ops(&found);
+        match self.mend_with("Decorative", ops) {
+            true => found.len(),
+            false => 0,
+        }
+    }
+
+    fn mend_with(&mut self, label: &str, ops: Option<Vec<DocOp>>) -> bool {
         let Some(ops) = ops.filter(|ops| !ops.is_empty()) else {
             return false;
         };
         self.core.composition = None;
         self.history.end_merge();
         let after = self.core.sel;
-        let done = self.run(kind.fix(), None, Plan::new(ops, after)).is_ok();
+        let done = self.run(label, None, Plan::new(ops, after)).is_ok();
         self.history.end_merge();
         done
     }

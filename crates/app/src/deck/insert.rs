@@ -162,6 +162,7 @@ impl SlidesView {
                     cx,
                 );
             }
+            InsertCommand::Action => self.ask_action(w, cx),
             InsertCommand::Symbol(text) => {
                 let r = self.editor.paste_text(&text, None);
                 self.report(r, w, cx);

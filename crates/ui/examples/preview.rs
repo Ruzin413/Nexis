@@ -2,7 +2,7 @@
 //! `cargo run -p ed-ui --example preview [word|excel] [dark] [general|editing|saving|ai|about]`
 //! `chat` shows a made-up conversation, `failed` ones that ended early, and
 //! `long` one of 4,000 entries whose last answer goes on arriving.
-//! `dialog`, `link`, `date` and `pane` show those, `powerpoint` that
+//! `dialog`, `link`, `date`, `pane` and `info` show those, `powerpoint` that
 //! ribbon, and a number makes the window that wide.
 
 #![windows_subsystem = "windows"]
@@ -18,6 +18,7 @@ use ed_ui::colors::{OFFICE, Paint};
 use ed_ui::dialog::{Dialog, Input, Row};
 use ed_ui::pane::{self, Pane};
 use ed_ui::settings::{About, Preferences, Section};
+use ed_ui::shell::file_page::{FileInfo, FileProperties, VersionRow};
 use ed_ui::symbols::SymbolPicker;
 use ed_ui::theme::{self, Look};
 use ed_ui::{Icons, Kind, Shell};
@@ -182,7 +183,7 @@ fn paragraph() -> Dialog {
             [
                 Row::new(
                     "Alignment",
-                    Input::choice("align", ["Left", "Centre", "Right", "Justified"], 0),
+                    Input::choice("align", ["Left", "Center", "Right", "Justified"], 0),
                 ),
                 Row::heading("Indentation"),
                 Row::new("Left", Input::length("left", 0.0).range(0.0, 1584.0)),
@@ -255,7 +256,7 @@ fn paragraph() -> Dialog {
         })
 }
 
-fn show(sample: &str, _shell: Entity<Shell>, window: &mut Window, cx: &mut App) {
+fn show(sample: &str, shell: Entity<Shell>, window: &mut Window, cx: &mut App) {
     match sample {
         "dialog" => {
             paragraph().open(window, cx);
@@ -288,7 +289,31 @@ fn show(sample: &str, _shell: Entity<Shell>, window: &mut Window, cx: &mut App) 
                 pane::show(Pane::new(id, title, icon, view, cx), window, cx);
             }
         }
-        _ => {}
+        _ => shell.update(cx, |shell, cx| {
+            shell.set_file_info(
+                FileInfo {
+                    name: "Plan for 2027.docx".into(),
+                    folder: "C:\\Papers\\नेपाल".into(),
+                    facts: vec![
+                        ("Size".into(), "24 KB".into()),
+                        ("Words".into(), "1,204".into()),
+                    ],
+                    properties: Some(FileProperties {
+                        title: "Plan".into(),
+                        ..Default::default()
+                    }),
+                    versions: (0..4)
+                        .map(|id| VersionRow {
+                            id,
+                            when: "Yesterday, 14:05".into(),
+                            size: "23 KB".into(),
+                        })
+                        .collect(),
+                },
+                cx,
+            );
+            shell.show_info(window, cx);
+        }),
     }
 }
 
@@ -315,7 +340,7 @@ fn main() {
     .find(|(name, _)| has(name))
     .map(|(_, part)| part);
     let wide: f32 = args.iter().find_map(|a| a.parse().ok()).unwrap_or(1280.);
-    let sample = ["dialog", "link", "date", "pane"]
+    let sample = ["dialog", "link", "date", "pane", "info"]
         .into_iter()
         .find(|k| has(k));
     gpui_platform::application()

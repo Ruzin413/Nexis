@@ -173,7 +173,9 @@ impl SheetView {
     /// Deletes the notes of the selected cells.
     pub fn delete_notes(&mut self, cx: &mut Context<Self>) {
         self.hovered = None;
-        self.formatting(cx, |book, sheet, r| book.clear_notes(sheet, r));
+        self.on_each("Delete notes", cx, |book, sheet, r| {
+            book.clear_notes(sheet, r)
+        });
     }
 
     /// Goes to the next cell with a note, row by row, and round again.

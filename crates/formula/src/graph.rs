@@ -794,6 +794,21 @@ impl DependencyGraph {
         self.run(store, dirty, run)
     }
 
+    /// Recomputes these formulas but not those that read them, for a workbook
+    /// that is calculated by hand.
+    pub fn recalculate_only(
+        &mut self,
+        store: &mut dyn CellStore,
+        cells: &[CellAddr],
+        options: &RecalcOptions,
+    ) -> RecalcReport {
+        let mut dirty = Dirty::default();
+        for &c in cells.iter().filter(|c| self.nodes.contains_key(c)) {
+            dirty.add(c);
+        }
+        self.run(store, dirty, Run::new(options))
+    }
+
     /// Recomputes every formula.
     pub fn recalculate_all(
         &mut self,

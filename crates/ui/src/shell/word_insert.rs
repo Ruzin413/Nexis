@@ -1,33 +1,11 @@
 //! The Insert tab: what can be put into the text or on the page.
 
-use super::ribbon::{Button, Choices, Entry, Group, OldMenu, Opens};
+use super::pickers;
+use super::ribbon::{Button, Group, OldMenu, Opens};
 use super::word::WordMenu;
 use super::word_refs::{bookmark_button, cross_reference_button, date_button, symbols_group};
 use super::{Menu, Shell};
 use crate::actions::{ReviewCommand, WordCommand as C, WordObjectCommand as O};
-
-/// Shapes to draw: their names in the file and here.
-const SHAPES: [(&str, &str); 15] = [
-    ("line", "Line"),
-    ("rect", "Rectangle"),
-    ("roundRect", "Rounded Rectangle"),
-    ("ellipse", "Oval"),
-    ("triangle", "Triangle"),
-    ("rtTriangle", "Right Triangle"),
-    ("diamond", "Diamond"),
-    ("hexagon", "Hexagon"),
-    ("rightArrow", "Right Arrow"),
-    ("leftArrow", "Left Arrow"),
-    ("upArrow", "Up Arrow"),
-    ("downArrow", "Down Arrow"),
-    ("star5", "Star"),
-    ("heart", "Heart"),
-    ("wedgeRoundRectCallout", "Speech Bubble"),
-];
-
-pub(super) fn shape_choices(act: fn(&'static str) -> O) -> Choices {
-    Choices::new(SHAPES.map(|(form, name)| Entry::new(name).does(C::Object(act(form)))))
-}
 
 impl Shell {
     pub(super) fn word_insert_groups(&self) -> Vec<Group> {
@@ -40,7 +18,8 @@ impl Shell {
                     .letters("B")
                     .help("End this page here and go on at the top of the next.")
                     .does(C::PageBreak),
-            ),
+            )
+            .item(super::word_header::blank_page()),
             Group::new("tables", "Tables", "table").item(
                 Button::new("word-table", "table", "Table")
                     .big()
@@ -61,8 +40,8 @@ impl Shell {
                     Button::new("shapes", "square", "Shapes")
                         .big()
                         .letters("SH")
-                        .help("Choose a shape and draw it on the page.")
-                        .drop(|_, _| shape_choices(O::Draw)),
+                        .help("Lines, boxes, arrows, stars and more. Drag on the page to draw one.")
+                        .opens(pickers::shapes(true, |pick| C::Object(O::Draw(pick)).into())),
                 ),
             Group::new("links", "Links", "external-link").item(
                 Button::new("word-link", "external-link", "Link")
@@ -83,40 +62,7 @@ impl Shell {
                     .enabled(s.can_comment)
                     .does(C::Review(ReviewCommand::NewComment)),
             ),
-            Group::new("header-footer", "Header & Footer", "align-top")
-                .item(
-                    Button::new("header", "align-top", "Header")
-                        .big()
-                        .letters("H")
-                        .help("Write what stands at the top of every page.")
-                        .does(C::Header),
-                )
-                .item(
-                    Button::new("footer", "align-bottom", "Footer")
-                        .big()
-                        .letters("O")
-                        .help("Write what stands at the bottom of every page.")
-                        .does(C::Footer),
-                )
-                .item(
-                    Button::new("page-number", "list-ordered", "Page Number")
-                        .letters("NU")
-                        .help("The number of the page, at the caret.")
-                        .does(C::PageNumber),
-                )
-                .item(
-                    Button::new("page-count", "copy", "Number of Pages")
-                        .letters("NP")
-                        .help("How many pages the document has, at the caret.")
-                        .does(C::PageCount),
-                )
-                .item(
-                    Button::new("close-header", "check", "Back to Text")
-                        .keys("Esc")
-                        .letters("NC")
-                        .help("Go on with the text of the page.")
-                        .does(C::CloseHeader),
-                ),
+            super::word_header::insert_group(&s),
             Group::new("insert-text", "Text", "type").item(
                 Button::new("text-box", "type", "Text Box")
                     .big()

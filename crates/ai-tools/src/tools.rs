@@ -1350,7 +1350,7 @@ pub fn definitions() -> Vec<ToolDefinition> {
         ),
         ToolDefinition::function(
             "format_range",
-            "Format ranges: number format, font, colours, alignment, wrapping, borders and column widths. Give only what should change, and all ranges in one call.",
+            "Format ranges: number format, font, colors, alignment, wrapping, borders and column widths. Give only what should change, and all ranges in one call.",
             object(
                 json!({"formats": formats, "column_widths": widths_schema()}),
                 &["formats"],

@@ -280,7 +280,9 @@ impl<S: Shaper> Play<S> {
                 self.nav.last();
             }
             LinkTarget::EndShow => return Step::Close,
-            LinkTarget::Url(_) | LinkTarget::Other(_) => return self.nav.here(),
+            LinkTarget::Url(_) | LinkTarget::File(_) | LinkTarget::Other(_) => {
+                return self.nav.here();
+            }
         }
         self.enter(from, false, now);
         self.nav.here()

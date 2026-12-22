@@ -14,7 +14,7 @@ use ed_ui::settings::{About, Preferences, SettingsEvent};
 use ed_ui::theme;
 use ed_ui::{FileCommand, Kind, Password, Shell, ShellEvent};
 use gpui::{
-    AsyncWindowContext, Context, Entity, PathPromptOptions, PromptLevel, Subscription, Task,
+    App, AsyncWindowContext, Context, Entity, PathPromptOptions, PromptLevel, Subscription, Task,
     WeakEntity, Window,
 };
 
@@ -30,6 +30,7 @@ use super::word_file::{self, WordFile};
 use crate::ai::panel::Assistant;
 use crate::ai::saved::{ago, now_ms};
 use crate::deck::SlidesView;
+use crate::habits::Kept;
 use crate::pdf_export;
 use crate::pdf_view::PdfView;
 use crate::pdf_view::file::{PdfFile, Refused};
@@ -37,6 +38,7 @@ use crate::preferences;
 use crate::view::DocumentView;
 
 mod compare;
+mod info;
 
 /// The name of a workbook that was never saved.
 const UNTITLED: &str = "Book1";
@@ -122,6 +124,8 @@ pub struct Files {
     /// Copies left by sessions that crashed, offered on the start page.
     left: Vec<Left>,
     prefs: Preferences,
+    /// What the data store has of this.
+    kept: Kept,
     /// The run before this one ended in a crash.
     crashed: bool,
     /// A command is running; others are ignored until it ends.
@@ -168,14 +172,19 @@ impl Files {
                     _ => {}
                 },
             ),
-            cx.subscribe_in(&sheet, window, |this, _, event: &SheetEvent, window, cx| {
-                if *event == SheetEvent::Changed {
-                    if this.sheet.read(cx).book().is_modified() {
-                        this.sheet_copies.timer.changed(now_ms());
+            cx.subscribe_in(
+                &sheet,
+                window,
+                |this, sheet, event: &SheetEvent, window, cx| {
+                    if *event == SheetEvent::Changed {
+                        if this.sheet.read(cx).book().is_modified() {
+                            this.sheet_copies.timer.changed(now_ms());
+                        }
+                        this.update_title(window, cx);
                     }
-                    this.update_title(window, cx);
-                }
-            }),
+                    crate::sheet::answer(sheet, event, window, cx);
+                },
+            ),
             cx.observe_in(&document, window, |this, document, window, cx| {
                 let (changes, modified) = document
                     .read(cx)
@@ -244,6 +253,7 @@ impl Files {
             slides_changes: 0,
             left,
             prefs,
+            kept: Kept::now(cx),
             crashed,
             working: false,
             closing: false,
@@ -373,6 +383,7 @@ impl Files {
         if self.closing {
             return true;
         }
+        self.keep_habits(cx);
         if guard::questions(Leave::CloseWindow, self.work(cx)).is_empty() {
             self.closed();
             return true;
@@ -478,6 +489,7 @@ impl Files {
     /// Writes recovery copies when due, and drops them once the changes
     /// are saved or undone.
     fn tick(&mut self, cx: &mut Context<Self>) {
+        self.keep_habits(cx);
         while let Ok(problem) = self.autosaver.problems.try_recv() {
             self.shell
                 .update(cx, |s, cx| s.set_notice(Some(problem.into()), cx));
@@ -498,6 +510,17 @@ impl Files {
             } else if !modified && copies.copy.is_some() {
                 self.drop_copy(kind);
             }
+        }
+    }
+
+    /// Saves what was used last, if that has changed.
+    fn keep_habits(&mut self, cx: &App) {
+        let now = Kept::now(cx);
+        if now != self.kept
+            && let Ok(mut store) = self.store.try_lock()
+        {
+            now.save(&mut store);
+            self.kept = now;
         }
     }
 
@@ -698,6 +721,7 @@ impl Files {
         cx: &mut Context<Self>,
     ) -> Result<(), SaveError> {
         let before = self.path(kind).map(Path::to_path_buf);
+        self.keep_version(target);
         match kind {
             Kind::Excel => {
                 let link = &mut self.link;
@@ -756,7 +780,14 @@ async fn run(this: &WeakEntity<Files>, command: FileCommand, cx: &mut AsyncWindo
         FileCommand::Home => home(this, cx).await,
         FileCommand::Restore(id) => restore(this, id, cx).await,
         FileCommand::DiscardRecovery(id) => discard(this, id, cx).await,
-        FileCommand::RemoveRecent(_) => Some(()),
+        FileCommand::ShowInfo => this.update(cx, |this, cx| this.show_info(cx)).ok(),
+        FileCommand::SetProperties(to) => this
+            .update(cx, |this, cx| this.set_properties(*to, cx))
+            .ok(),
+        FileCommand::OpenVersion { id, copy } => info::open_version(this, id, copy, cx).await,
+        FileCommand::NewFrom => info::new_from(this, cx).await,
+        FileCommand::ShowInFolder(path) => cx.update(|_, cx| cx.reveal_path(&path)).ok(),
+        FileCommand::RemoveRecent(_) | FileCommand::ShowPrint => Some(()),
     };
 }
 

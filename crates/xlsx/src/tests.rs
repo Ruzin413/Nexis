@@ -21,6 +21,7 @@ const REL: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relatio
 mod extras;
 mod page_setup;
 mod pivots;
+mod tabs;
 
 fn at(name: &str) -> CellRef {
     crate::refs::parse_cell(name).unwrap()

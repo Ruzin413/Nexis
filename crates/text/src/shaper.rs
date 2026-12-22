@@ -5,7 +5,8 @@ use std::ops::Range;
 use std::sync::Mutex;
 
 use harfrust::{
-    Buffer, BufferFlags, ClusterLevel, Direction, Script, ShapeOptions, ShapePlan, ShaperFont,
+    Buffer, BufferFlags, ClusterLevel, Direction, Feature, Script, ShapeOptions, ShapePlan,
+    ShaperFont, Tag,
 };
 use icu_properties::{
     CodePointSetData, CodePointSetDataBorrowed, props::DefaultIgnorableCodePoint,
@@ -48,7 +49,7 @@ pub struct TextShaper {
 
 struct Scratch {
     buffer: Buffer,
-    plans: HashMap<(usize, Option<Script>), ShapePlan>,
+    plans: HashMap<(usize, Option<Script>, Rules), ShapePlan>,
 }
 
 /// A stretch of text shaped in one call: whole graphemes, one font, one script.
@@ -67,7 +68,11 @@ struct Part<'a> {
     range: Range<usize>,
     order: &'a [usize],
     size: f32,
+    rules: Rules,
 }
+
+/// Whether letters are kerned, and whether they join.
+type Rules = (bool, bool);
 
 /// What [`TextShaper::shape_part`] made with one font.
 struct FontPart {
@@ -77,6 +82,14 @@ struct FontPart {
     ascent: f32,
     descent: f32,
 }
+
+/// The features to turn off: none, kerning, joining, both.
+const OFF: [&[&[u8; 4]]; 4] = [
+    &[],
+    &[b"kern"],
+    &[b"liga", b"clig"],
+    &[b"kern", b"liga", b"clig"],
+];
 
 /// One glyph of a run, scaled, y down.
 struct RawGlyph {
@@ -210,6 +223,7 @@ impl TextShaper {
             range,
             order,
             size,
+            rules,
         } = part;
         let fonts = self.fonts.all();
         let mut made = Vec::new();
@@ -224,7 +238,7 @@ impl TextShaper {
                     text,
                     text_range.clone(),
                     run.font,
-                    run.script,
+                    (run.script, rules),
                     scale,
                 )
                 .unwrap_or_default();
@@ -248,7 +262,7 @@ impl TextShaper {
         text: &str,
         range: Range<usize>,
         font: usize,
-        script: Option<Script>,
+        (script, rules): (Option<Script>, Rules),
         scale: f32,
     ) -> Option<Vec<RawGlyph>> {
         let loaded = &self.fonts.all()[font];
@@ -271,8 +285,19 @@ impl TextShaper {
             buffer.push(c as u32, u32::try_from(range.start + at).ok()?);
         }
 
-        let plan = plans.entry((font, script)).or_insert_with(|| {
-            ShapePlan::new(&loaded.font, Direction::LeftToRight, script, None, &[])
+        let features = OFF[usize::from(!rules.0) + 2 * usize::from(!rules.1)];
+        let plan = plans.entry((font, script, rules)).or_insert_with(|| {
+            let features: Vec<Feature> = features
+                .iter()
+                .map(|t| Feature::new(Tag::new(t), 0, ..))
+                .collect();
+            ShapePlan::new(
+                &loaded.font,
+                Direction::LeftToRight,
+                script,
+                None,
+                &features,
+            )
         });
         let shaper_font = ShaperFont::new(&loaded.font);
         harfrust::shape(&shaper_font, buffer, ShapeOptions::new().plan(Some(plan))).ok()?;
@@ -400,6 +425,7 @@ impl Shaper for TextShaper {
             range: 0..count,
             order: &order,
             size,
+            rules: (true, true),
         };
         let made = self.shape_part(&mut scratch, &mut out, part);
         let mut used: Vec<usize> = made.iter().map(|m| m.font).collect();
@@ -475,6 +501,7 @@ impl Shaper for TextShaper {
                         range: g..end,
                         order: &order,
                         size,
+                        rules: (style.kern, style.ligatures),
                     };
                     for m in self.shape_part(&mut scratch, &mut out, part) {
                         out.ascent = out.ascent.max(m.ascent);

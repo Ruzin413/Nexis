@@ -5,9 +5,14 @@ mod sheet_chart;
 mod sheet_data;
 mod sheet_formula;
 mod sheet_page;
+mod sheet_paste;
+mod sheet_tabs;
 mod sheet_view;
+mod slides_chart;
 mod slides_insert;
 mod slides_review;
+mod slides_sections;
+mod word_header;
 mod word_layout;
 mod word_object;
 mod word_refs;
@@ -17,13 +22,18 @@ use gpui::SharedString;
 
 pub use sheet_chart::{ChartCommand, ChartState, LegendPlace};
 pub use sheet_data::DataCommand;
-pub use sheet_formula::FormulaCommand;
+pub use sheet_formula::{FormulaCommand, FormulasState, FunctionLibrary, FunctionShelf};
 pub use sheet_page::{PageCommand, PageState, SheetPageView};
+pub use sheet_paste::SheetPasteCommand;
+pub use sheet_tabs::{SheetTabCommand, SheetTabState};
 pub use sheet_view::{SheetViewCommand, SheetViewState};
 
 use crate::shell::{SheetTable, StyleTiles, TableCommand as SheetTableCommand};
+pub use slides_chart::SlideChartCommand;
 pub use slides_insert::{InsertCommand, SlideInsertState};
 pub use slides_review::{SlideReviewCommand, SlideReviewPane, SlideReviewState};
+pub use slides_sections::{SectionCommand, SlideLayoutPicture, SlidePageCommand, SlidePageState};
+pub use word_header::{HeaderCommand, HeaderPages, HeaderState, NUMBER_LOOKS, NumberPlace};
 pub use word_layout::{
     ColumnKind, LayoutCommand, LayoutDialog, LayoutState, LineCount, ParaSpace, SectionBreak,
 };
@@ -129,6 +139,7 @@ pub enum WordCommand {
     CloseHeader,
     PageNumber,
     PageCount,
+    HeaderFooter(HeaderCommand),
     PageBreak,
     /// Opens the bar that edits the link at the caret.
     Link,
@@ -151,6 +162,16 @@ pub enum WordCommand {
 pub enum ViewCommand {
     /// Percent.
     Zoom(u16),
+    Fit(PageFit),
+    /// Shows or hides the list of headings.
+    Navigation,
+}
+
+/// What fills the window.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PageFit {
+    Page,
+    Width,
 }
 
 /// The look of the whole document, on the Design tab.
@@ -311,6 +332,10 @@ pub struct WordState {
     pub landscape: bool,
     pub margins: [i32; 4],
     pub layout: LayoutState,
+    /// The header or footer being edited.
+    pub header: Option<HeaderState>,
+    /// There are lines with nothing but a page number.
+    pub numbered: bool,
     /// Percent.
     pub zoom: u16,
     /// Whether the list at the caret has numbers.
@@ -319,6 +344,8 @@ pub struct WordState {
     /// The paragraph's style, as its place in [`WordCatalog::styles`].
     pub style: Option<usize>,
     pub style_pane: bool,
+    /// The list of headings is open.
+    pub navigation: bool,
     /// Places in the catalog's theme colours and fonts.
     pub colors: Option<usize>,
     pub fonts: Option<usize>,
@@ -365,6 +392,8 @@ impl Default for WordState {
             can_note: true,
             painting: false,
             layout: LayoutState::default(),
+            header: None,
+            numbered: false,
             paper: (0, 0),
             landscape: false,
             margins: [0; 4],
@@ -373,6 +402,7 @@ impl Default for WordState {
             numbered_headings: false,
             style: None,
             style_pane: false,
+            navigation: false,
             colors: None,
             fonts: None,
             object: None,
@@ -471,6 +501,10 @@ pub enum SheetCommand {
     },
     Chart(ChartCommand),
     View(SheetViewCommand),
+    /// Whole sheets and their tabs.
+    Tabs(SheetTabCommand),
+    /// Ways to paste, and the format painter.
+    Paste(SheetPasteCommand),
     /// Charts, pictures and shapes on the sheet.
     Object(ObjectCommand),
     /// Page Layout: paper, margins, print area.
@@ -541,6 +575,12 @@ pub struct SheetFormat {
     pub object: bool,
     pub chart: Option<ChartState>,
     pub view: SheetViewState,
+    pub tabs: SheetTabState,
+    /// Cells are copied, for a choice of what to paste.
+    pub copied: bool,
+    /// The format painter holds a format.
+    pub painting: bool,
+    pub formulas: FormulasState,
     /// The active cell has a note.
     pub note: bool,
     /// The table of the active cell.
@@ -598,8 +638,16 @@ pub enum NewShape {
     Line,
 }
 
-/// Names of the built-in colour themes, in the order of the slide editor's.
-pub const COLOR_THEMES: [&str; 6] = ["Office", "Himal", "Forest", "Sunset", "Slate", "Night"];
+/// A theme built into the slide editor.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SlideTheme {
+    pub name: &'static str,
+    /// 0xRRGGBB: two for text and background, two more, six accents, links.
+    pub colors: [u32; 12],
+    /// Of the headings.
+    pub font: &'static str,
+}
+
 /// Names of the built-in font themes, in the order of the slide editor's.
 pub const FONT_THEMES: [&str; 4] = ["Calibri", "Arial", "Cambria and Calibri", "Georgia"];
 
@@ -667,6 +715,13 @@ pub enum TableCommand {
 /// What the presentation ribbon shows as chosen.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct SlideState {
+    pub themes: &'static [SlideTheme],
+    /// The built-in theme, colors and fonts the presentation has.
+    pub theme: Option<usize>,
+    pub colors: Option<usize>,
+    pub fonts: Option<usize>,
+    /// The slide is left out of the show.
+    pub hidden: bool,
     pub transition: SlideTransition,
     /// Milliseconds.
     pub transition_time: u32,
@@ -692,6 +747,7 @@ pub struct SlideState {
     pub animation: Option<(EffectStart, u32)>,
     pub review: SlideReviewState,
     pub insert: SlideInsertState,
+    pub pages: SlidePageState,
 }
 
 /// Commands of the presentation ribbon.
@@ -718,6 +774,7 @@ pub enum SlideCommand {
     Table(TableCommand),
     /// Header & Footer, fields and symbols.
     Place(InsertCommand),
+    Chart(SlideChartCommand),
     /// Comments and checks.
     Review(SlideReviewCommand),
     /// Opens the bar that edits the link of what is selected.
@@ -746,6 +803,8 @@ pub enum SlideCommand {
     /// A new slide from the layout at this index of the list the shell was
     /// given.
     NewSlide(usize),
+    /// The layout and the sections of slides.
+    Page(SlidePageCommand),
     Duplicate,
     Delete,
     /// Hide the current slide from the slide show, or show it again.
@@ -784,7 +843,9 @@ pub enum SlideCommand {
         to: u32,
         all: bool,
     },
-    /// The built-in theme at this index of [`COLOR_THEMES`].
+    /// Colors and fonts of the theme at this index of [`SlideState::themes`].
+    Theme(usize),
+    /// The same without the fonts.
     ThemeColors(usize),
     /// The built-in fonts at this index of [`FONT_THEMES`].
     ThemeFonts(usize),

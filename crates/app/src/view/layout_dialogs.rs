@@ -539,9 +539,9 @@ pub(super) fn hyphenation(e: &Editor) -> Ask {
 
 const ALIGNS: [(&str, Align); 4] = [
     ("Left", Align::Left),
-    ("Middle", Align::Center),
+    ("Centre", Align::Center),
     ("Right", Align::Right),
-    ("Both", Align::Justify),
+    ("Justified", Align::Justify),
 ];
 const SPACINGS: [&str; 6] = [
     "Single",

@@ -19,7 +19,7 @@ impl ShowMarkup {
         (
             ShowMarkup::All,
             "All Markup",
-            "Every change in the colour of the person who made it.",
+            "Every change in the color of the person who made it.",
         ),
         (
             ShowMarkup::Simple,

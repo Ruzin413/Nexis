@@ -276,7 +276,27 @@ impl ShowWindow {
         })
     }
 
-    fn click(&mut self, ev: &MouseDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+    /// Opens a file that a shape leads to. A presentation from somebody else
+    /// must not start anything by itself, so the user is asked.
+    fn open_file(&self, path: String, window: &mut Window, cx: &mut Context<Self>) {
+        let answer = window.prompt(
+            gpui::PromptLevel::Warning,
+            "Open this file?",
+            Some(&format!(
+                "{path}\n\nThe presentation wants to open it. Open only files you know."
+            )),
+            &["Open", "Cancel"],
+            cx,
+        );
+        cx.spawn(async move |_, cx| {
+            if let Ok(0) = answer.await {
+                cx.update(|cx| cx.open_with_system(std::path::Path::new(&path)));
+            }
+        })
+        .detach();
+    }
+
+    fn click(&mut self, ev: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         if ev.button == MouseButton::Right {
             return self.step(cx, |p, now| p.prev(now));
         }
@@ -286,6 +306,7 @@ impl ShowWindow {
                     cx.open_url(&url);
                 }
             }
+            Some(LinkTarget::File(path)) => self.open_file(path, window, cx),
             Some(LinkTarget::Other(_)) => {}
             Some(target) => self.step(cx, move |p, now| p.follow(&target, now)),
             None => {

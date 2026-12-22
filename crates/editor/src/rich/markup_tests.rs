@@ -92,7 +92,7 @@ fn text_of_the_other_version_takes_no_room() {
     let ids = e.doc().body().to_vec();
     // A tab and a line break that go must leave nothing behind.
     e.select_range(Pos::new(ids[0], 6), Pos::new(ids[0], 206));
-    e.type_text("new text");
+    e.type_text("new text ");
     let at = "नमस्ते ".len();
     e.select_range(Pos::new(ids[1], at), Pos::new(ids[1], at + "संसार".len()));
     e.type_text("नेपाल");

@@ -5,11 +5,14 @@ use std::rc::Rc;
 
 use ed_chart::{Chart, KINDS, Kind, Look};
 use ed_render::DisplayList;
-use gpui::{Bounds, Context, IntoElement, Pixels, Window, canvas, div, prelude::*, px, rgb};
+use gpui::{
+    AnyElement, App, Bounds, Context, FocusHandle, IntoElement, KeyDownEvent, Pixels, Window,
+    canvas, div, prelude::*, px, rgb,
+};
 
 use crate::charts::LOOK;
 use crate::nav::{Dir, Rect};
-use crate::view::{SheetView, theme};
+use crate::view::{SheetEvent, SheetView, theme};
 
 /// A picture's size, and pictures in a row.
 const PICTURE: (f32, f32) = (150.0, 96.0);
@@ -39,12 +42,9 @@ pub(crate) struct Gallery {
     problem: Option<String>,
 }
 
-/// The groups by their place in the gallery.
-fn group_name(group: usize) -> &'static str {
-    match group.checked_sub(1) {
-        None => "Recommended",
-        Some(i) => KINDS.get(i).map_or("", |k| k.0),
-    }
+/// The groups of the gallery.
+pub fn chart_groups() -> impl Iterator<Item = &'static str> {
+    std::iter::once("Recommended").chain(KINDS.iter().map(|k| k.0))
 }
 
 /// Without what is too small to read.
@@ -96,8 +96,8 @@ impl SheetView {
             chosen: 0,
             problem: None,
         });
-        self.focus_next = Some(self.focus.clone());
-        self.show_group(group, cx);
+        self.show_chart_group(group, cx);
+        cx.emit(SheetEvent::ChartGallery);
     }
 
     /// The gallery for a new chart, or for the one that is selected.
@@ -107,7 +107,7 @@ impl SheetView {
         self.open_chart_kinds(chosen, group, cx);
     }
 
-    fn show_group(&mut self, group: usize, cx: &mut Context<Self>) {
+    pub fn show_chart_group(&mut self, group: usize, cx: &mut Context<Self>) {
         let Some(mut g) = self.gallery.take() else {
             return;
         };
@@ -156,19 +156,10 @@ impl SheetView {
         self.done(cx);
     }
 
-    /// An arrow key in the gallery. False when it is not open.
-    pub(crate) fn gallery_step(&mut self, dir: Dir, ctrl: bool, cx: &mut Context<Self>) -> bool {
+    fn gallery_step(&mut self, dir: Dir, cx: &mut Context<Self>) {
         let Some(g) = &mut self.gallery else {
-            return false;
+            return;
         };
-        if ctrl {
-            let group = match dir {
-                Dir::Up | Dir::Left => g.group.saturating_sub(1),
-                Dir::Down | Dir::Right => g.group + 1,
-            };
-            self.show_group(group, cx);
-            return true;
-        }
         let last = g.tiles.len().saturating_sub(1);
         g.chosen = match dir {
             Dir::Left => g.chosen.saturating_sub(1),
@@ -178,18 +169,16 @@ impl SheetView {
             Dir::Down => g.chosen,
         };
         cx.notify();
-        true
     }
 
     /// Takes a chart of the gallery, the marked one unless `which` says.
-    /// False when it is not open.
-    pub(crate) fn gallery_choose(&mut self, which: Option<usize>, cx: &mut Context<Self>) -> bool {
+    fn gallery_choose(&mut self, which: Option<usize>, cx: &mut Context<Self>) {
         let Some(g) = self.gallery.take() else {
-            return false;
+            return;
         };
+        self.focus_next = Some(self.focus.clone());
         let Some(tile) = g.tiles.get(which.unwrap_or(g.chosen)) else {
-            self.done(cx);
-            return true;
+            return self.done(cx);
         };
         match g.change {
             None => self.insert_chart(tile.kind, cx),
@@ -206,31 +195,53 @@ impl SheetView {
                 self.done(cx);
             }
         }
-        true
     }
 
-    pub(crate) fn render_gallery(
-        &self,
-        cx: &mut Context<Self>,
-    ) -> Option<impl IntoElement + use<>> {
+    /// The name of the open gallery and its place among [`chart_groups`].
+    pub fn chart_gallery(&self) -> Option<(&'static str, usize)> {
         let g = self.gallery.as_ref()?;
-        let groups = (0..=KINDS.len()).map(|i| {
-            div()
-                .id(("chart-group", i))
-                .px_2()
-                .py_1()
-                .rounded_sm()
-                .cursor_pointer()
-                .when(i == g.group, |d| d.bg(rgb(theme::HEADER_ACTIVE)))
-                .hover(|s| s.bg(rgb(theme::RIBBON)))
-                .child(group_name(i))
-                .on_click(cx.listener(move |v, _, _, cx| v.show_group(i, cx)))
-        });
-        let groups: Vec<_> = groups.collect();
+        let name = match g.change {
+            Some(_) => "Change Chart Type",
+            None => "Insert Chart",
+        };
+        Some((name, g.group))
+    }
+
+    pub fn close_chart_gallery(&mut self, cx: &mut Context<Self>) {
+        self.gallery = None;
+        self.done(cx);
+    }
+
+    /// Takes the marked chart, or says why there is none.
+    pub fn take_chart(&mut self, cx: &mut Context<Self>) -> Result<(), String> {
+        let problem = self.gallery.as_ref().and_then(|g| g.problem.clone());
+        match problem {
+            Some(problem) => Err(problem),
+            None => {
+                self.gallery_choose(None, cx);
+                Ok(())
+            }
+        }
+    }
+
+    /// The charts of the group shown. A click takes one and calls `taken`;
+    /// the arrow keys move the mark while `focus` has the keyboard.
+    pub fn chart_tiles(
+        &self,
+        focus: &FocusHandle,
+        taken: impl Fn(&mut Window, &mut App) + 'static,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let Some(g) = &self.gallery else {
+            return div().into_any_element();
+        };
+        let (view, taken) = (cx.entity(), Rc::new(taken));
         let tiles = g.tiles.iter().enumerate().map(|(i, t)| {
             let on = i == g.chosen;
+            let (view, taken) = (view.clone(), taken.clone());
             div()
                 .id(("chart-kind", i))
+                .flex_none()
                 .w(px(PICTURE.0 + 14.0))
                 .p_1p5()
                 .rounded_sm()
@@ -238,7 +249,11 @@ impl SheetView {
                 .border_color(rgb(if on { theme::EXCEL } else { theme::BORDER }))
                 .cursor_pointer()
                 .hover(|s| s.border_color(rgb(theme::EXCEL)))
-                .child(self.picture(t.picture.clone()))
+                .child(
+                    div()
+                        .bg(rgb(theme::SURFACE))
+                        .child(self.picture(t.picture.clone())),
+                )
                 .child(
                     div()
                         .pt_1()
@@ -248,89 +263,46 @@ impl SheetView {
                         .text_center()
                         .child(t.name),
                 )
-                .on_click(cx.listener(move |v, _, _, cx| {
-                    v.gallery_choose(Some(i), cx);
-                }))
+                .on_click(move |_, window, cx| {
+                    view.update(cx, |v, cx| {
+                        v.gallery_choose(Some(i), cx);
+                    });
+                    taken(window, cx);
+                })
         });
         let tiles: Vec<_> = tiles.collect();
-        let title = match g.change {
-            Some(_) => "Draw this chart as",
-            None => "Insert a chart",
-        };
-        let hint = match (&g.problem, g.change) {
-            (Some(problem), _) => problem.clone(),
-            (None, None) => format!("From {}", g.cells.name()),
-            (None, Some(_)) => String::new(),
-        };
-        Some(
-            div()
-                .absolute()
-                .top(px(48.))
-                .left_0()
-                .right_0()
-                .flex()
-                .justify_center()
-                .child(
-                    div()
-                        .id("chart-gallery")
-                        .occlude()
-                        .p_3()
-                        .flex()
-                        .flex_col()
-                        .gap_2()
-                        .rounded_md()
-                        .border_1()
-                        .border_color(rgb(theme::BORDER))
-                        .bg(rgb(theme::SURFACE))
-                        .shadow_lg()
-                        .on_mouse_down_out(cx.listener(|v, _, _, cx| {
-                            v.gallery = None;
-                            v.done(cx);
-                        }))
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap_3()
-                                .child(
-                                    div()
-                                        .text_size(px(15.))
-                                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                                        .child(title),
-                                )
-                                .child(div().text_color(rgb(theme::MUTED)).child(hint)),
-                        )
-                        .child(
-                            div()
-                                .flex()
-                                .gap_3()
-                                .child(
-                                    div()
-                                        .flex()
-                                        .flex_col()
-                                        .flex_none()
-                                        .w(px(112.))
-                                        .children(groups),
-                                )
-                                .child(
-                                    div()
-                                        .flex()
-                                        .flex_wrap()
-                                        .content_start()
-                                        .gap_2()
-                                        .w(px((PICTURE.0 + 22.0) * ACROSS as f32))
-                                        .h(px(300.))
-                                        .children(tiles),
-                                ),
-                        ),
-                ),
-        )
+        let problem = g.problem.clone().map(|p| div().p_2().child(p));
+        div()
+            .id("chart-kinds")
+            .track_focus(focus)
+            .on_key_down(cx.listener(|v, e: &KeyDownEvent, _, cx| {
+                let dir = match e.keystroke.key.as_str() {
+                    "up" => Dir::Up,
+                    "down" => Dir::Down,
+                    "left" => Dir::Left,
+                    "right" => Dir::Right,
+                    _ => return,
+                };
+                cx.stop_propagation();
+                v.gallery_step(dir, cx);
+            }))
+            .flex()
+            .flex_wrap()
+            .content_start()
+            .gap_2()
+            .flex_1()
+            .min_w_0()
+            .h(px(312.))
+            .overflow_y_scroll()
+            .children(problem)
+            .children(tiles)
+            .into_any_element()
     }
 
     /// A display list as an element of its own.
     fn picture(&self, list: Option<Rc<DisplayList>>) -> impl IntoElement + use<> {
         let painter = self.drawings.painter.clone();
-        let paint = move |b: Bounds<Pixels>, _: (), window: &mut Window, cx: &mut gpui::App| {
+        let paint = move |b: Bounds<Pixels>, _: (), window: &mut Window, cx: &mut App| {
             if let (Some(list), Some(painter)) = (&list, &painter) {
                 painter.borrow_mut().paint(list, b.origin, window, cx);
             }

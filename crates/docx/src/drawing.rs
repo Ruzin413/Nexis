@@ -1182,10 +1182,9 @@ impl<'a> Patch<'a> {
             rest.push_str(&format!("{open}{others}</{}>", xml::tag_name(&open)));
         }
         let new = match rest.as_str() {
-            "" => tag,
+            "" if node.empty => tag,
             r => format!("{}{r}</{}>", xml::open_tag(&tag), xml::tag_name(&tag)),
         };
-        // Without children the tag was the whole element.
         self.replace(node.range(), new);
         Ok(())
     }

@@ -1,4 +1,7 @@
-use ed_render::{PathCmd, Point, Rect, path_bounds};
+mod common;
+
+use common::bounds;
+use ed_render::{PathCmd, Point, Rect};
 use ed_shapes::{find_icons, icon, icon_groups, icons};
 
 #[test]
@@ -11,7 +14,7 @@ fn every_icon_lies_in_its_square() {
         assert_eq!(p.width, 2.0);
         let all = [p.lines, p.fills].concat();
         assert!(!all.is_empty(), "{}", i.name);
-        let b = path_bounds(&all).unwrap();
+        let b = bounds(&all).unwrap();
         // The line itself is one unit wide on each side.
         let inside = b.x >= 112.9 && b.x + b.w <= 135.1 && b.y >= 0.9 && b.y + b.h <= 23.1;
         assert!(inside, "{}: {b:?}", i.name);

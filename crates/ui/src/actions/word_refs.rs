@@ -19,4 +19,8 @@ pub enum RefsCommand {
     Caption,
     /// Asks which captions to list, and puts the table at the caret.
     Figures,
+    /// Asks what the index is to list for the selected words.
+    MarkEntry,
+    /// Puts the index at the caret.
+    Index,
 }

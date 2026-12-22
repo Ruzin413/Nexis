@@ -6,8 +6,7 @@ use std::path::PathBuf;
 use ed_ai_client::serde_json::{Value, json};
 use ed_model::doc::Doc;
 use ed_store::Store;
-use ed_ui::settings::{COPY_TIMES, NEW_SIZES, Preferences};
-use ed_ui::shell::FONTS;
+use ed_ui::settings::{COPY_TIMES, LENGTHS, NEW_SIZES, Preferences};
 use ed_ui::theme::Look;
 
 /// All of them are one entry in the store.
@@ -18,6 +17,9 @@ const LOOKS: [(Look, &str); 3] = [
     (Look::Dark, "dark"),
     (Look::System, "system"),
 ];
+
+/// The longest name of a font that Windows knows is 31 characters.
+const LONGEST_FONT: usize = 100;
 
 /// Anything missing, odd or from another version is as it is by default.
 pub fn load(store: &Store) -> Preferences {
@@ -33,15 +35,20 @@ pub fn load(store: &Store) -> Preferences {
             .find(|(_, name)| *name == look)
             .map_or(usual.look, |(look, _)| *look),
         dark_pages: flag("dark_pages", usual.dark_pages),
-        font: FONTS
-            .iter()
-            .find(|f| **f == font)
-            .map_or(usual.font, |f| (*f).into()),
+        font: match font.trim() {
+            "" => usual.font,
+            f if f.len() > LONGEST_FONT || f.contains(char::is_control) => usual.font,
+            f => f.to_owned().into(),
+        },
         size: saved["size"]
             .as_f64()
             .map(|s| s as f32)
             .filter(|s| NEW_SIZES.contains(s))
             .unwrap_or(usual.size),
+        unit: LENGTHS
+            .iter()
+            .find(|(unit, _)| saved["unit"].as_str() == Some(unit.word()))
+            .map_or(usual.unit, |(unit, _)| *unit),
         copies: flag("copies", usual.copies),
         copy_secs: saved["copy_secs"]
             .as_u64()
@@ -63,6 +70,7 @@ pub fn save(store: &mut Store, p: &Preferences) -> Result<(), String> {
         "dark_pages": p.dark_pages,
         "font": p.font.as_ref(),
         "size": p.size,
+        "unit": p.unit.word(),
         "copies": p.copies,
         "copy_secs": p.copy_secs,
         "folder": p.folder.as_ref().map(|f| f.to_string_lossy()),
@@ -111,6 +119,7 @@ mod tests {
             dark_pages: true,
             font: "Times New Roman".into(),
             size: 10.5,
+            unit: ed_ui::units::Unit::Inch,
             copies: false,
             copy_secs: 300,
             folder: Some(PathBuf::from("C:\\काम\\Letters")),

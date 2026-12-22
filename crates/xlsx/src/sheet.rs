@@ -759,6 +759,7 @@ pub(crate) fn read(text: &str, ctx: &Context<'_>, name: String) -> Result<Sheet,
         filter: layout.parts.filter,
         page: layout.parts.page,
         screen: layout.parts.screen,
+        tab: layout.parts.tab,
         rules,
         validations,
         ..Sheet::default()

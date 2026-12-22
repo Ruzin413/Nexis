@@ -649,7 +649,10 @@ mod tests {
         let all: Vec<usize> = (0..wb.sheets.len()).collect();
         let pdf = sheets(wb, &all, "all", names()).unwrap();
         sample("sheets.pdf", &pdf);
-        assert_eq!(count(&pdf, PAGE), all.iter().map(|&s| count_of(s)).sum::<usize>());
+        assert_eq!(
+            count(&pdf, PAGE),
+            all.iter().map(|&s| count_of(s)).sum::<usize>()
+        );
         assert!(sheets(Workbook::default(), &[0], "none", names()).is_err());
     }
 

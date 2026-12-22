@@ -448,7 +448,7 @@ impl Pen<'_> {
     fn fills(&mut self, pane: &Pane, merges: &[(Rect, Frame)]) {
         let book = self.book;
         for &(row, y, h) in &pane.rows {
-            // Cells of one colour side by side are one piece, without seams.
+            // Cells of one color side by side are one piece, without seams.
             let mut open: Option<(Frame, u32)> = None;
             for &(col, x, w) in &pane.cols {
                 let at = CellRef { row, col };
@@ -1286,7 +1286,7 @@ fn mix(c: u32, with: u32, part: f64) -> u32 {
     channel(16) | channel(8) | channel(0)
 }
 
-/// The colour of a data bar on paper: that of its middle on the screen.
+/// The color of a data bar on paper: that of its middle on the screen.
 fn pale(c: u32) -> u32 {
     mix(c, 0xFFFFFF, 0.3)
 }

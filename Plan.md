@@ -309,8 +309,9 @@ What every button needs:
 - It survives saving and opening, here and in the real Office app without a
   repair message, and we read what Office wrote.
 - The same place, shortcut and plain name as in Office, so that people find
-  it, but no product names of Microsoft: Pivot Table, Fancy Text, Diagram. A
-  tooltip says name and shortcut.
+  it (Conditional Formatting, Data Validation, Name Manager), but no product
+  names of Microsoft: Pivot Table, Fancy Text, Diagram. American spelling as
+  there: Colors, Center, Summarize. A tooltip says name and shortcut.
 - It appears only once it works. Grey means: not for this selection. Nowhere
   "Nothing here yet".
 - Think how it can be better than Office's: fewer clicks, a live preview, a

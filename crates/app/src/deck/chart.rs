@@ -131,6 +131,14 @@ fn workbook(rows: &[Vec<charts::Cell>]) -> Workbook {
     }
 }
 
+/// A new chart with the numbers it begins with, and their workbook.
+fn begin(kind: Kind) -> Result<(String, Vec<u8>), ed_xlsx::Error> {
+    let rows = kind.sample();
+    let chart = kind.chart(&Table::from_rows(&rows, "Sheet1"), &LOOK);
+    let data = ed_xlsx::save_new(&workbook(&rows))?;
+    Ok((charts::write(&chart), data))
+}
+
 /// The picture of a chart without what is too small to read.
 fn picture(mut c: Chart, theme: charts::Theme, shaper: &impl ed_text::Shaper) -> DisplayList {
     c.title = None;
@@ -280,16 +288,14 @@ impl SlidesView {
             self.change_chart(|c| *c = kind.apply(&old, &LOOK), w, cx);
             return;
         }
-        let rows = kind.sample();
-        let chart = kind.chart(&Table::from_rows(&rows, "Sheet1"), &LOOK);
-        let data = match ed_xlsx::save_new(&workbook(&rows)) {
-            Ok(d) => d,
+        let (chart, data) = match begin(kind) {
+            Ok(new) => new,
             Err(e) => {
                 eprintln!("the numbers of the chart could not be written: {e}");
                 return;
             }
         };
-        let r = self.editor.insert_chart(&charts::write(&chart), data);
+        let r = self.editor.insert_chart(&chart, data);
         let done = r.is_ok();
         self.report(r.map(|_| ()), w, cx);
         if done {
@@ -621,3 +627,7 @@ impl SlidesView {
         )
     }
 }
+
+#[cfg(test)]
+#[path = "chart_tests.rs"]
+mod tests;

@@ -22,6 +22,8 @@ pub enum InsertCommand {
     /// Puts arrows at the start and the end of the selected lines, or takes
     /// them off.
     Arrows([bool; 2]),
+    /// Asks what a click on the selected shapes does in the slide show.
+    Action,
 }
 
 /// What of the Insert tab fits the selection.
@@ -29,6 +31,10 @@ pub enum InsertCommand {
 pub struct SlideInsertState {
     /// A shape that can get another form.
     pub shape: bool,
+    /// A chart whose kind and numbers can change.
+    pub chart: bool,
+    /// Something a click can be set for.
+    pub action: bool,
     /// The arrows of the selected line.
     pub line: Option<[bool; 2]>,
 }

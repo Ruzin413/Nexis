@@ -25,6 +25,7 @@ use gpui::{
 };
 
 use crate::controls::icon_button;
+use crate::habits::{self, habits};
 use crate::icons::icon;
 use crate::shell::Kind;
 use crate::theme::{self, rgb};
@@ -102,10 +103,11 @@ pub fn side(window: &Window, cx: &mut App) -> Entity<Side> {
     if let Some(side) = cx.default_global::<Sides>().0.get(&id) {
         return side.clone();
     }
+    let width = habits(cx).side_width;
     let side = cx.new(|_| Side {
         kind: Kind::Word,
         files: HashMap::new(),
-        width: 340.,
+        width,
         bounds: Bounds::default(),
         dragging: false,
     });
@@ -405,6 +407,8 @@ impl Side {
                                         MouseButton::Left,
                                         cx.listener(|side, _: &MouseUpEvent, _, cx| {
                                             side.dragging = false;
+                                            let width = side.width;
+                                            habits::change(|h| h.side_width = width, cx);
                                             cx.notify();
                                         }),
                                     ),

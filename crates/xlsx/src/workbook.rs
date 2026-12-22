@@ -3,11 +3,12 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use ed_model::sheet::{CellRange, CellRef, DefinedName};
+use ed_model::sheet::{CellRange, CellRef, DefinedName, SheetState};
 
 use crate::Error;
 use crate::formulas::{self, Formulas};
 use crate::refs;
+use crate::tab;
 use crate::xml::{self, Node};
 
 pub(crate) const PART: &str = "workbook.xml";
@@ -50,11 +51,13 @@ pub(crate) const ORDER: &[&str] = &[
 #[derive(Clone, Debug)]
 pub(crate) struct SheetRef {
     pub name: String,
+    pub state: SheetState,
     pub rel_id: String,
 }
 
 pub(crate) struct Info {
     pub date1904: bool,
+    pub manual_calc: bool,
     pub sheets: Vec<SheetRef>,
     pub names: Vec<FileName>,
 }
@@ -63,6 +66,7 @@ pub(crate) fn read(text: &str) -> Result<Info, Error> {
     let root = xml::root(text, PART)?;
     let mut info = Info {
         date1904: false,
+        manual_calc: false,
         sheets: Vec::new(),
         names: Vec::new(),
     };
@@ -84,11 +88,16 @@ pub(crate) fn read(text: &str) -> Result<Info, Error> {
                         .ok_or_else(|| Error::Xml(format!("{PART}: sheet {name:?} has no r:id")))?;
                     info.sheets.push(SheetRef {
                         name: name.to_string(),
+                        state: tab::state(&attrs),
                         rel_id: rel_id.to_string(),
                     });
                 }
             }
             "definedNames" => info.names = read_names(text, &child)?,
+            "calcPr" => {
+                let attrs = xml::tag_attrs(child.tag(text), PART)?;
+                info.manual_calc = xml::get(&attrs, "calcMode") == Some("manual");
+            }
             _ => {}
         }
     }
@@ -100,6 +109,7 @@ pub(crate) struct Entry {
     /// Index among the file's sheets, for one that was there.
     pub original: Option<usize>,
     pub name: String,
+    pub state: SheetState,
     /// Relationship Id of a new sheet.
     pub new_rel: Option<String>,
 }
@@ -111,6 +121,7 @@ pub(crate) struct Changes<'a> {
     pub structure: bool,
     pub recalc: bool,
     pub date1904: Option<bool>,
+    pub manual_calc: Option<bool>,
     pub names: &'a [DefinedName],
     pub formulas: &'a Formulas<'a>,
     pub file_names: &'a [FileName],
@@ -161,7 +172,10 @@ pub(crate) fn patch(text: &str, changes: &Changes<'_>) -> Result<Option<String>,
                     let old: usize = xml::get(&attrs, name)?.trim().parse().ok()?;
                     Some(moved.get(&old).copied().unwrap_or(0).to_string())
                 };
-                let active = remap("activeTab");
+                let active = remap("activeTab").and_then(|a| a.parse().ok()).unwrap_or(0);
+                let active = tab::active(changes.entries, active);
+                let active = (active > 0 || xml::get(&attrs, "activeTab").is_some())
+                    .then(|| active.to_string());
                 let first = remap("firstSheet");
                 let mut set: Vec<(&str, Option<&str>)> = Vec::new();
                 if active.is_some() {
@@ -188,15 +202,23 @@ pub(crate) fn patch(text: &str, changes: &Changes<'_>) -> Result<Option<String>,
         }
     }
 
-    if changes.recalc {
+    if changes.recalc || changes.manual_calc.is_some() {
+        let mut set = Vec::new();
+        if changes.recalc {
+            set.push(("fullCalcOnLoad", Some("1")));
+        }
+        if let Some(manual) = changes.manual_calc {
+            set.push(("calcMode", manual.then_some("manual")));
+        }
         match find("calcPr") {
             Some(node) => {
-                let tag = xml::set_attrs(node.tag(text), &[("fullCalcOnLoad", Some("1"))], PART)?;
+                let tag = xml::set_attrs(node.tag(text), &set, PART)?;
                 edits.push((node.start..node.tag_end, tag));
             }
             None => {
                 let at = xml::insert_at(&root, &children, ORDER, "calcPr");
-                edits.push((at..at, format!("<{p}calcPr fullCalcOnLoad=\"1\"/>")));
+                let tag = xml::set_attrs(&format!("<{p}calcPr/>"), &set, PART)?;
+                edits.push((at..at, tag));
             }
         }
     }
@@ -292,18 +314,25 @@ fn sheets_xml(
             .and_then(|o| Some((originals.get(o)?, changes.original_names.get(o)?)));
         match original {
             Some((node, old)) => {
-                if *old == e.name {
+                let state = tab::state(&xml::tag_attrs(node.tag(text), PART)?);
+                if *old == e.name && state == e.state {
                     out.push_str(&text[node.range()]);
                 } else {
-                    let tag = xml::set_attrs(node.tag(text), &[("name", Some(&e.name))], PART)?;
+                    let mut set = vec![("name", Some(e.name.as_str()))];
+                    if state != e.state {
+                        set.push(("state", tab::state_name(e.state)));
+                    }
+                    let tag = xml::set_attrs(node.tag(text), &set, PART)?;
                     out.push_str(&tag);
                     out.push_str(&text[node.tag_end..node.end]);
                 }
             }
             None => {
                 max_id += 1;
+                let state = tab::state_name(e.state);
+                let state = state.map_or(String::new(), |s| format!(" state=\"{s}\""));
                 out.push_str(&format!(
-                    "<{p}sheet name=\"{}\" sheetId=\"{max_id}\"{declare} {id_attr}=\"{}\"/>",
+                    "<{p}sheet name=\"{}\" sheetId=\"{max_id}\"{state}{declare} {id_attr}=\"{}\"/>",
                     xml::escape_attr(&e.name),
                     xml::escape_attr(e.new_rel.as_deref().unwrap_or_default())
                 ));

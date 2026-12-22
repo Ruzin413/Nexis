@@ -198,6 +198,15 @@ impl Book {
         if from.iter().enumerate().all(|(i, f)| i as u32 == *f) {
             return Ok(());
         }
+        Ok(self.apply("Sort", &self.reordered(sheet, data, from))?)
+    }
+
+    /// The steps that put the rows of `data` in another order: `from` has the
+    /// place in `data` that each row comes from.
+    pub(crate) fn reordered(&self, sheet: usize, data: Rect, from: Vec<u32>) -> Vec<SheetOp> {
+        let Some(s) = self.sheet(sheet) else {
+            return Vec::new();
+        };
         // An array over several rows is worked out anew where it is, so its
         // values follow the rows they are made from.
         let arrays = self.cells_in(sheet, data).filter(|(at, c)| {
@@ -241,7 +250,7 @@ impl Book {
         });
         let back = arrays.into_iter();
         ops.extend(back.map(|(at, c)| SheetOp::set_cell(sheet, at, c)));
-        Ok(self.apply("Sort", &ops)?)
+        ops
     }
 }
 

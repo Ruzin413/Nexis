@@ -1,10 +1,9 @@
-//! Not in the module tree yet: waits for `ed_spell::hyphenate`.
+//! Where words can be divided, by the rules of their language.
 
 use std::sync::Arc;
 
 use ed_editor::rich::Divide;
 
-/// Where words can be divided, by the rules of the language they are in.
 pub(super) fn divider() -> Divide {
     use ed_spell::{Language, hyphenate};
     Arc::new(|word: &str| {

@@ -14,8 +14,8 @@ use ed_opc::{Package, Relationship, resolve_target};
 use crate::headers::{Refs, references};
 use crate::props::{self, Edit, W};
 use crate::read::{
-    BORDER_SIDES, OrigBlock, Wrapper, border_line_name, border_pages_name, field_format_run, id_of,
-    read_grid, read_page, read_tcpr, section_start_name,
+    BORDER_SIDES, OrigBlock, PAGE_NUMBERS, Wrapper, border_line_name, border_pages_name,
+    field_format_run, id_of, read_grid, read_page, read_tcpr, section_start_name,
 };
 use crate::xml;
 use crate::{DocxFile, Error, REL_BASE, REL_NS, Source};
@@ -411,9 +411,16 @@ impl<'a> Writer<'a> {
             };
             edits.push(("lnNumType", edit));
         }
+        let mut numbers = Vec::new();
+        if p.number_format != was.number_format && p.number_format != PageNumbers::Other {
+            let name = PAGE_NUMBERS.iter().find(|n| n.0 == p.number_format);
+            numbers.push((w.q("fmt"), name.map(|n| n.1.to_string())));
+        }
         if p.first_number != was.first_number {
-            let start = p.first_number.map(|n| n.to_string());
-            edits.push(("pgNumType", Edit::Attrs(vec![(w.q("start"), start)], true)));
+            numbers.push((w.q("start"), p.first_number.map(|n| n.to_string())));
+        }
+        if !numbers.is_empty() {
+            edits.push(("pgNumType", Edit::Attrs(numbers, true)));
         }
         if p.borders != was.borders {
             edits.push(("pgBorders", borders(base, &p.borders, &was.borders, w)?));

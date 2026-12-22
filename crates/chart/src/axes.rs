@@ -1,9 +1,12 @@
 //! Charts with two axes: columns, bars, lines, areas and scatter.
 
-use ed_render::{Color, Point, Rect};
+use ed_render::{Color, PathCmd, Point, Rect};
 use ed_text::{ShapedText, Shaper};
 
 use crate::draw::{Ctx, Mark, Place, inset};
+use crate::extras::{
+    Reach, Table, beside, bubble_room, bubbles, fits_and_errors, joins, trend_ends,
+};
 use crate::ink::{Font, PT, clip_band, clipped_line, polygon, pt};
 use crate::model::*;
 use crate::scale::{Limits, Scale};
@@ -11,6 +14,7 @@ use crate::stack::{Span, bar_slot, spans};
 
 const AXIS_LINE: Color = Color(0xBFBFBFFF);
 const GRID_LINE: Color = Color(0xD9D9D9FF);
+const MINOR_LINE: Color = Color(0xF2F2F2FF);
 /// Between the axis and its labels.
 const GAP: f32 = 5.0;
 const TICK: f32 = 4.0;
@@ -19,23 +23,24 @@ const TICK: f32 = 4.0;
 pub(crate) struct Group {
     pub axes: Vec<String>,
     pub plots: Vec<usize>,
-    x: Axis,
-    y: Axis,
+    pub x: Axis,
+    pub y: Axis,
     /// Categories run up the side.
-    horizontal: bool,
+    pub horizontal: bool,
     /// The X axis measures values.
-    scatter: bool,
+    pub scatter: bool,
     /// Points sit in the middle of their category.
     between: bool,
     /// Number of categories.
-    n: usize,
+    pub n: usize,
     percent: bool,
-    limits: Limits,
+    pub limits: Limits,
     x_range: Option<(f64, f64)>,
-    y_range: Option<(f64, f64)>,
-    spans: Vec<Vec<Vec<Span>>>,
+    pub y_range: Option<(f64, f64)>,
+    /// By plot and series.
+    plot_spans: Vec<Vec<Vec<Span>>>,
     xs: Scale,
-    ys: Scale,
+    pub ys: Scale,
 }
 
 fn widen(range: &mut Option<(f64, f64)>, v: f64) {
@@ -43,14 +48,14 @@ fn widen(range: &mut Option<(f64, f64)>, v: f64) {
 }
 
 /// X values of a scatter series; numbered when it has none or they are text.
-fn x_value(s: &Series, i: usize, numbered: bool) -> Option<f64> {
+pub(crate) fn x_value(s: &Series, i: usize, numbered: bool) -> Option<f64> {
     match &s.categories {
         Some(d) if !numbered => d.number(i),
         _ => Some(i as f64 + 1.0),
     }
 }
 
-fn numbered(s: &Series) -> bool {
+pub(crate) fn numbered(s: &Series) -> bool {
     s.categories
         .as_ref()
         .is_none_or(|d| d.cells.is_empty() || d.cells.iter().any(|c| matches!(c, Cell::Text(_))))
@@ -95,7 +100,7 @@ impl Group {
             limits: Limits::default(),
             x_range: None,
             y_range: None,
-            spans: Vec::new(),
+            plot_spans: Vec::new(),
             xs: unit.clone(),
             ys: unit,
         }
@@ -103,10 +108,12 @@ impl Group {
 
     /// Works out what the plots need shown.
     pub fn measure(&mut self, chart: &Chart) {
-        let plots = || self.plots.iter().map(|i| &chart.plots[*i]);
+        let which = self.plots.clone();
+        let plots = || which.iter().map(|i| &chart.plots[*i]);
         let mut bars = false;
         let (mut zero, mut percent, mut areas) = (false, true, true);
-        self.scatter = plots().all(|p| matches!(p.kind, PlotKind::Scatter { .. }));
+        self.scatter =
+            plots().all(|p| matches!(p.kind, PlotKind::Scatter { .. } | PlotKind::Bubble { .. }));
         for p in plots() {
             let mut split = false;
             let mut gaps = true;
@@ -157,7 +164,17 @@ impl Group {
                     }
                 }
             }
-            self.spans.push(spans);
+            for (s, spans) in p.series.iter().zip(&spans) {
+                self.make_room(s, spans);
+            }
+            if let PlotKind::Bubble { scale, .. } = p.kind {
+                let room = bubble_room(scale);
+                for r in [&mut self.x_range, &mut self.y_range].into_iter().flatten() {
+                    let more = (r.1 - r.0) * room;
+                    *r = (r.0 - more, r.1 + more);
+                }
+            }
+            self.plot_spans.push(spans);
         }
         self.percent = percent;
         self.between = bars || self.y.between.unwrap_or(!areas);
@@ -172,8 +189,37 @@ impl Group {
         };
     }
 
+    /// Room for the error bars and trend lines of a series.
+    fn make_room(&mut self, s: &Series, spans: &[Span]) {
+        for bars in s.errors.iter().filter(|b| !b.across) {
+            let reach = Reach::new(bars, &s.values);
+            for (i, span) in spans.iter().enumerate() {
+                if let (Some(v), Some((_, to))) = (s.values.number(i), span) {
+                    let (lo, hi) = reach.of(i, v, *to);
+                    if lo.is_finite() && hi.is_finite() {
+                        widen(&mut self.y_range, lo);
+                        widen(&mut self.y_range, hi);
+                    }
+                }
+            }
+        }
+        for (x, y) in trend_ends(s, self.scatter) {
+            widen(&mut self.y_range, y);
+            if self.scatter {
+                widen(&mut self.x_range, x);
+            } else {
+                self.n = self.n.max((x - 0.5).clamp(0.0, 1e5).ceil() as usize);
+            }
+        }
+    }
+
+    /// The spans of the series of its first plot.
+    pub fn spans(&self) -> &[Vec<Span>] {
+        self.plot_spans.first().map_or(&[], Vec::as_slice)
+    }
+
     /// Where along the X axis category (or X value) `v` lies, 0 to 1.
-    fn x_at(&self, v: f64) -> Option<f64> {
+    pub fn x_at(&self, v: f64) -> Option<f64> {
         let f = if self.scatter {
             self.xs.at(v)?
         } else if self.between {
@@ -186,13 +232,13 @@ impl Group {
         Some(if self.x.reversed { 1.0 - f } else { f })
     }
 
-    fn y_at(&self, v: f64) -> Option<f64> {
+    pub fn y_at(&self, v: f64) -> Option<f64> {
         let f = self.ys.at(v)?;
         Some(if self.y.reversed { 1.0 - f } else { f })
     }
 
     /// The place of shares of both axes, in pixels.
-    fn place(&self, r: Rect, x: f64, y: f64) -> (f64, f64) {
+    pub fn place(&self, r: Rect, x: f64, y: f64) -> (f64, f64) {
         let (across, up) = if self.horizontal { (y, x) } else { (x, y) };
         (
             r.x as f64 + across * r.w as f64,
@@ -201,7 +247,7 @@ impl Group {
     }
 
     /// Where the X axis crosses the Y axis, as a value.
-    fn base(&self) -> f64 {
+    pub fn base(&self) -> f64 {
         crossing(self.x.crosses, &self.ys)
     }
 }
@@ -234,6 +280,7 @@ struct View {
     title: Option<(Vec<ShapedText>, Font, f32)>,
     ticks: Vec<f64>,
     grid: Vec<f64>,
+    minor: Vec<f64>,
 }
 
 pub(crate) struct Frame {
@@ -244,17 +291,39 @@ pub(crate) struct Frame {
 impl Frame {
     /// Finds the plot area that leaves room for the axis labels.
     pub fn fit<S: Shaper + ?Sized>(
-        cx: &Ctx<S>,
+        cx: &mut Ctx<S>,
         groups: &mut [Group],
         area: Rect,
         inner: bool,
     ) -> Frame {
         let mut plot = area;
+        let mut area = area;
+        // The table takes the place of the names of the categories.
+        let table = cx.chart.table.as_ref().filter(|_| {
+            let level = |g: &Group| !g.horizontal && !g.scatter && g.n > 0;
+            !inner && groups.first().is_some_and(level)
+        });
+        let table = table.map(|spec| {
+            let table = Table::new(cx, spec, &groups[0].plots);
+            groups[0].between = true;
+            groups[0].x.labels = TickLabels::None;
+            area.h = (area.h - table.height()).max(area.h * 0.3);
+            plot = area;
+            table
+        });
         if !inner {
             for _ in 0..3 {
                 let views = views(cx, groups, plot, area);
                 plot = shrink(area, plot, &views);
+                if let Some(t) = &table {
+                    let left = (area.x + t.side).max(plot.x);
+                    plot.w = (plot.w - (left - plot.x)).max(1.0);
+                    plot.x = left;
+                }
             }
+        }
+        if let Some(t) = &table {
+            t.draw(cx, &groups[0], plot);
         }
         Frame {
             plot,
@@ -352,6 +421,7 @@ fn view<S: Shaper + ?Sized>(
 
     let (mut labels, mut angle, mut ticks) = (Vec::new(), 0.0, Vec::new());
     let mut grid = Vec::new();
+    let mut minor = Vec::new();
     if is_y || g.scatter {
         let format = value_format(cx.chart, g, &axis, is_y);
         let (range, limits) = if is_y {
@@ -392,6 +462,16 @@ fn view<S: Shaper + ?Sized>(
             let size = if level { widest + 8.0 } else { line };
             let every = ((size / spacing.max(1e-3)).ceil() as usize).max(1);
             grid = values.iter().filter_map(|v| at(*v)).collect();
+            let scale = if is_y { &g.ys } else { &g.xs };
+            if axis.minor_gridlines.is_some() && scale.log.is_none() {
+                let step = axis.minor_unit.filter(|u| *u > 0.0 && *u <= scale.step);
+                let step = step.unwrap_or(scale.step / 5.0);
+                let count = (scale.max - scale.min) / step;
+                if count < length as f64 / 3.0 {
+                    let all = (0..=count.floor() as usize).map(|k| scale.min + k as f64 * step);
+                    minor = all.filter_map(at).collect();
+                }
+            }
             if shown {
                 let both = values.iter().zip(texts).step_by(every);
                 labels = both.filter_map(|(v, t)| Some((at(*v)?, vec![t]))).collect();
@@ -472,10 +552,11 @@ fn view<S: Shaper + ?Sized>(
         title,
         ticks,
         grid,
+        minor,
     }
 }
 
-fn value_format(chart: &Chart, g: &Group, axis: &Axis, is_y: bool) -> String {
+pub(crate) fn value_format(chart: &Chart, g: &Group, axis: &Axis, is_y: bool) -> String {
     let own = axis.format.as_deref();
     if is_y && g.percent && (axis.format_linked || own.is_none()) {
         return "0%".into();
@@ -584,10 +665,15 @@ pub(crate) fn draw_group<S: Shaper + ?Sized>(cx: &mut Ctx<S>, groups: &[Group], 
     let plot = frame.plot;
     for (g, [x, y]) in groups.iter().zip(&frame.views) {
         for (v, axis) in [(x, &g.x), (y, &g.y)] {
-            if let Some(shape) = &axis.major_gridlines {
-                let color = cx.ink.fill(&shape.line, Some(GRID_LINE));
+            let sets = [
+                (&axis.minor_gridlines, &v.minor, MINOR_LINE),
+                (&axis.major_gridlines, &v.grid, GRID_LINE),
+            ];
+            for (shape, grid, color) in sets {
+                let Some(shape) = shape else { continue };
+                let color = cx.ink.fill(&shape.line, Some(color));
                 let width = shape.line_width.unwrap_or(0.75) * PT;
-                for at in v.grid.iter().filter(|f| (-1e-6..=1.000_001).contains(*f)) {
+                for at in grid.iter().filter(|f| (-1e-6..=1.000_001).contains(*f)) {
                     let at = *at as f32;
                     let (a, b) = if v.level {
                         let x = plot.x + at * plot.w;
@@ -596,7 +682,11 @@ pub(crate) fn draw_group<S: Shaper + ?Sized>(cx: &mut Ctx<S>, groups: &[Group], 
                         let y = plot.y + (1.0 - at) * plot.h;
                         (Point::new(plot.x, y), Point::new(plot.x + plot.w, y))
                     };
-                    cx.ink.line(a, b, width, color);
+                    let line = vec![PathCmd::MoveTo(a), PathCmd::LineTo(b)];
+                    match shape.dash {
+                        Dash::Solid => cx.ink.line(a, b, width, color),
+                        dash => cx.ink.dashed(line, color, width, dash),
+                    }
                 }
             }
         }
@@ -604,16 +694,23 @@ pub(crate) fn draw_group<S: Shaper + ?Sized>(cx: &mut Ctx<S>, groups: &[Group], 
     for g in groups {
         // Areas lie under bars, and lines over both.
         for rank in 0..3 {
-            for (p, spans) in g.plots.iter().zip(&g.spans) {
+            for (p, spans) in g.plots.iter().zip(&g.plot_spans) {
                 match cx.chart.plots[*p].kind {
                     PlotKind::Area { .. } if rank == 0 => areas(cx, g, plot, *p, spans),
                     PlotKind::Bar { .. } if rank == 1 => bars(cx, g, plot, *p, spans),
-                    PlotKind::Line { .. } | PlotKind::Scatter { .. } if rank == 2 => {
+                    PlotKind::Line { .. } | PlotKind::Scatter { .. } | PlotKind::Stock
+                        if rank == 2 =>
+                    {
+                        joins(cx, g, plot, *p, spans);
                         lines(cx, g, plot, *p, spans)
                     }
+                    PlotKind::Bubble { .. } if rank == 2 => bubbles(cx, g, plot, *p),
                     _ => {}
                 }
             }
+        }
+        for (p, spans) in g.plots.iter().zip(&g.plot_spans) {
+            fits_and_errors(cx, g, plot, *p, spans);
         }
     }
     for (g, [x, y]) in groups.iter().zip(&frame.views) {
@@ -909,8 +1006,8 @@ fn lines<S: Shaper + ?Sized>(
             } else {
                 run
             };
-            cx.ink
-                .path(clipped_line(&thinned(run), r), color, Some(width));
+            let line = clipped_line(&thinned(run), r);
+            cx.ink.dashed(line, color, width, s.shape.dash);
         }
         for (i, p) in points.iter().enumerate() {
             let Some((x, y)) = *p else { continue };
@@ -934,15 +1031,8 @@ fn lines<S: Shaper + ?Sized>(
                 continue;
             };
             let away = marker.map_or(0.0, |m| m.size / 2.0) + 3.0;
-            let dx = text.width / 2.0 + away;
-            let dy = (text.ascent + text.descent) / 2.0 + away;
-            let at = match position {
-                Some(LabelPosition::Center) => at,
-                Some(LabelPosition::Left) => Point::new(at.x - dx, at.y),
-                Some(LabelPosition::Above) => Point::new(at.x, at.y - dy),
-                Some(LabelPosition::Below) => Point::new(at.x, at.y + dy),
-                _ => Point::new(at.x + dx, at.y),
-            };
+            let size = (text.width, text.ascent + text.descent);
+            let at = beside(at, position, away, size);
             cx.put_label(at, text, font);
         }
     }

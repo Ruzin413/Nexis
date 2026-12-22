@@ -153,21 +153,30 @@ impl Reader<'_> {
     }
 
     fn product(&mut self) -> Option<f64> {
-        let mut v = self.number()?;
+        // "2 cm * 3" is three times 2 cm, and "1/2 in" half an inch: one unit
+        // is for all of it, wherever it stands.
+        let (mut v, mut factor) = self.number()?;
         while let Some(sign) = self.take(&['*', '\u{d7}', '/', '\u{f7}']) {
-            // "2 cm * 3" is three times 2 cm; the 3 has no unit of its own.
-            let b = self.number()?;
+            let (b, second) = self.number()?;
+            if factor.is_some() && second.is_some() {
+                return None;
+            }
+            factor = factor.or(second);
             v = if matches!(sign, '*' | '\u{d7}') {
                 v * b
             } else {
                 v / b
             };
         }
-        // "1/2 in": the unit comes after the whole fraction.
-        Some(v * self.factor()?)
+        // "(1 + 2) in"
+        if factor.is_none() {
+            factor = self.factor()?;
+        }
+        Some(v * factor.unwrap_or(1.0))
     }
 
-    fn number(&mut self) -> Option<f64> {
+    /// A number, and what its unit multiplies it with if it has one.
+    fn number(&mut self) -> Option<(f64, Option<f64>)> {
         if self.depth > 20 {
             return None;
         }
@@ -177,10 +186,13 @@ impl Reader<'_> {
                 '(' => {
                     let v = self.sum()?;
                     self.take(&[')'])?;
-                    v
+                    (v, None)
                 }
                 '+' => self.number()?,
-                _ => -self.number()?,
+                _ => {
+                    let (v, factor) = self.number()?;
+                    (-v, factor)
+                }
             };
             self.depth -= 1;
             return Some(v);
@@ -202,12 +214,12 @@ impl Reader<'_> {
             return None;
         }
         self.rest = &self.rest[end..];
-        Some(digits.parse::<f64>().ok()? * self.factor()?)
+        Some((digits.parse().ok()?, self.factor()?))
     }
 
     /// Reads a unit if there is one: what the number before it is multiplied
-    /// with to be in the unit of the box.
-    fn factor(&mut self) -> Option<f64> {
+    /// with to be in the unit of the box. `None` for one that does not fit.
+    fn factor(&mut self) -> Option<Option<f64>> {
         let rest = self.rest.trim_start();
         let lower = rest.to_lowercase();
         let found = WORDS
@@ -216,7 +228,7 @@ impl Reader<'_> {
             .filter(|(_, w)| lower.starts_with(w))
             .max_by_key(|(_, w)| w.len());
         let Some((unit, word)) = found else {
-            return Some(1.0);
+            return Some(None);
         };
         let after = rest.get(word.len()..)?;
         if word.ends_with(char::is_alphabetic) && after.starts_with(char::is_alphabetic) {
@@ -224,9 +236,9 @@ impl Reader<'_> {
         }
         self.rest = after;
         if unit == self.unit {
-            return Some(1.0);
+            return Some(Some(1.0));
         }
-        Some(unit.points()? / self.unit.points()?)
+        Some(Some(unit.points()? / self.unit.points()?))
     }
 }
 
@@ -266,6 +278,9 @@ mod tests {
         close("1 in + 1 cm", Unit::Cm, 3.54);
         close("(21 - 2 * 2.5) / 2", Unit::Cm, 8.0);
         close("2 * 3 cm", Unit::Cm, 6.0);
+        close("(1 + 2) / 2 in", Unit::Point, 108.0);
+        close("(1/4) in", Unit::Point, 18.0);
+        close("-1/2 in", Unit::Point, -36.0);
     }
 
     #[test]
@@ -275,6 +290,7 @@ mod tests {
         ] {
             assert_eq!(read(text, Unit::Degree), None, "{text:?}");
         }
+        assert_eq!(read("2 cm * 3 cm", Unit::Cm), None);
         assert_eq!(read(&"(".repeat(100_000), Unit::Cm), None);
         assert_eq!(read(&"-".repeat(100_000), Unit::Cm), None);
     }

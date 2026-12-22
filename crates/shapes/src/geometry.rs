@@ -365,7 +365,10 @@ impl Geometry {
     }
 
     fn drag_polar(&self, h: &Handle, to: Point, frame: Rect, now: &mut [f64]) {
-        for range in [h.second, h.first, h.second, h.first] {
+        let centre = Point::new(frame.x + frame.w / 2.0, frame.y + frame.h / 2.0);
+        let angle = |p: Point| (p.y - centre.y).atan2(p.x - centre.x);
+        let far = (to.x - centre.x).hypot(to.y - centre.y);
+        for (range, is_angle) in [(h.second, true), (h.first, false)].repeat(4) {
             let Some((i, lo, hi)) = self.limits(range, frame, now) else {
                 continue;
             };
@@ -373,7 +376,13 @@ impl Geometry {
             let mut cost = |x: f64| {
                 now[i] = x;
                 let p = h.place(&self.values(frame, now), frame);
-                f64::from((p.x - to.x).hypot(p.y - to.y))
+                // The angle is that of the mouse, however far out it is.
+                f64::from(if is_angle {
+                    let turn = angle(p) - angle(to);
+                    far * turn.sin().atan2(turn.cos()).abs()
+                } else {
+                    (p.x - to.x).hypot(p.y - to.y)
+                })
             };
             let still = cost(start);
             let (reached, x) = lowest(lo, hi, cost);

@@ -579,9 +579,20 @@ impl Doc {
                 });
             }
             let mut at = 0;
+            let mut objects = p.text.objects_at().peekable();
             for span in &p.text.spans {
                 let (a, b) = (at.max(s.from), (at + span.len).min(s.to));
                 at += span.len;
+                // A comment inside a change does not make two of it.
+                let mut markers = 0;
+                while let Some((_, o)) = objects.next_if(|(i, _)| *i < at) {
+                    markers += usize::from(o.is_marker());
+                }
+                let f = &span.format;
+                let plain = f.inserted.is_none() && f.deleted.is_none() && f.change.is_none();
+                if plain && markers * OBJECT.len_utf8() == span.len {
+                    continue;
+                }
                 if a < b {
                     c.add(
                         &span.format,

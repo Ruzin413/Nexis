@@ -1,73 +1,105 @@
 //! The View tab: how the document is shown.
 
-use gpui::{Context, Div, div, prelude::*};
+use super::Shell;
+use super::ribbon::{Button, Choices, Entry, Group};
+use crate::actions::{PageFit, ViewCommand as V, WordCommand as C, WordState};
 
-use super::word::{Entry, WordMenu};
-use super::{Shell, column, group};
-use crate::actions::{ViewCommand, WordCommand};
+const ZOOMS: [u16; 9] = [50, 75, 90, 100, 125, 150, 200, 300, 500];
 
-const ZOOMS: [u16; 8] = [50, 75, 90, 100, 125, 150, 200, 300];
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum ViewMenu {
-    Zoom,
+/// The next round number above or below `zoom`.
+fn step(zoom: u16, up: bool) -> u16 {
+    match up {
+        true => (zoom / 10 * 10 + 10).min(500),
+        false => (zoom.div_ceil(10) * 10).saturating_sub(10).max(20),
+    }
 }
 
 impl Shell {
-    pub(super) fn view_menu_items(&self, menu: ViewMenu) -> Vec<Entry> {
-        use WordCommand as C;
+    pub(super) fn word_view_groups(&self) -> Vec<Group> {
         let s = self.word_ribbon.state;
-        match menu {
-            ViewMenu::Zoom => ZOOMS
-                .iter()
-                .map(|z| {
-                    (
-                        format!("{z}%").into(),
-                        C::View(ViewCommand::Zoom(*z)),
-                        s.zoom == *z,
-                        None,
-                    )
-                })
-                .collect(),
-        }
+        vec![show(s), zoom(s)]
     }
+}
 
-    pub(super) fn word_view_tab(&self, bar: Div, cx: &mut Context<Self>) -> Div {
-        use WordCommand as C;
-        let zoom = self.word_ribbon.state.zoom;
-        let step = |up: bool| match up {
-            true => (zoom / 10 * 10 + 10).min(500),
-            false => (zoom.div_ceil(10) * 10).saturating_sub(10).max(20),
-        };
-        let button = |id, name: &str, label, z: u16, cx: &mut Context<Self>| {
-            self.word_button(
-                id,
-                name,
-                label,
-                (true, false),
-                C::View(ViewCommand::Zoom(z)),
-                cx,
+fn show(s: WordState) -> Group {
+    Group::new("show", "Show", "panel-left").item(
+        Button::new("navigation", "panel-left", "Navigation Pane")
+            .big()
+            .letters("K")
+            .on(s.navigation)
+            .help("The headings beside the page. A click goes to one, and dragging one moves its whole chapter.")
+            .does(C::View(V::Navigation)),
+    )
+}
+
+fn zoom(s: WordState) -> Group {
+    let button = |id, icon, name, command| Button::new(id, icon, name).does(C::View(command));
+    let fit = |id, icon, name, letters, help: &'static str, fit| {
+        button(id, icon, name, V::Fit(fit))
+            .letters(letters)
+            .help(help)
+    };
+    Group::new("zoom", "Zoom", "search")
+        .item(
+            Button::new("zoom-list", "search", format!("Zoom {}%", s.zoom))
+                .big()
+                .letters("Q")
+                .help("How large the page is shown. Ctrl and the mouse wheel do the same.")
+                .drop(move |_, _| {
+                    Choices::new(ZOOMS.map(|z| {
+                        Entry::new(format!("{z}%"))
+                            .on(s.zoom == z)
+                            .does(C::View(V::Zoom(z)))
+                    }))
+                }),
+        )
+        .item(
+            button("zoom-100", "zoom-100", "Actual Size", V::Zoom(100))
+                .big()
+                .letters("J")
+                .help("As large as on paper."),
+        )
+        .items([
+            button("zoom-in", "plus", "Zoom In", V::Zoom(step(s.zoom, true)))
+                .letters("I")
+                .help("Show the page larger."),
+            button(
+                "zoom-out",
+                "minus",
+                "Zoom Out",
+                V::Zoom(step(s.zoom, false)),
             )
-        };
-        let zooms = div()
-            .flex()
-            .gap_1()
-            .child(
-                column()
-                    .child(button("zoom-in", "plus", "Zoom In", step(true), cx))
-                    .child(button("zoom-out", "minus", "Zoom Out", step(false), cx)),
-            )
-            .child(
-                column()
-                    .child(self.word_menu(
-                        "zoom-list",
-                        "search",
-                        format!("{zoom}%"),
-                        WordMenu::View(ViewMenu::Zoom),
-                        cx,
-                    ))
-                    .child(button("zoom-100", "file-text", "Actual Size", 100, cx)),
-            );
-        bar.child(group("Zoom", zooms))
+            .letters("O")
+            .help("Show the page smaller."),
+        ])
+        .split()
+        .items([
+            fit(
+                "one-page",
+                "fit-height",
+                "One Page",
+                "1",
+                "The whole page in the window.",
+                PageFit::Page,
+            ),
+            fit(
+                "page-width",
+                "fit-width",
+                "Page Width",
+                "W",
+                "As large as the window is wide.",
+                PageFit::Width,
+            ),
+        ])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn steps_go_to_round_numbers() {
+        assert_eq!([100, 104, 500].map(|z| step(z, true)), [110, 110, 500]);
+        assert_eq!([100, 104, 20].map(|z| step(z, false)), [90, 100, 20]);
     }
 }

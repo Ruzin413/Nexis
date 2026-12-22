@@ -109,7 +109,7 @@ impl SheetView {
         cx.notify();
     }
 
-    pub(crate) fn fit_selection(&mut self, window: &Window) {
+    pub(crate) fn fit_selection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !std::mem::take(&mut self.fit_zoom) {
             return;
         }
@@ -142,6 +142,8 @@ impl SheetView {
         }
         let percent = fitting(zoom, (width + 2.0, height + 2.0), room);
         self.book.set_zoom(self.sheet, percent);
+        // The ribbon and the status bar are drawn before the sheet.
+        cx.on_next_frame(window, |_, _, cx| cx.notify());
         if !r.full_cols() {
             self.top = r.top;
         }

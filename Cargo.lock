@@ -1148,6 +1148,7 @@ dependencies = [
  "ed-render",
  "ed-shapes",
  "ed-slides",
+ "ed-spell",
  "ed-store",
  "ed-text",
  "ed-ui",
@@ -1298,6 +1299,13 @@ dependencies = [
  "ed-shapes",
  "proptest",
  "quick-xml 0.42.0",
+ "thiserror",
+]
+
+[[package]]
+name = "ed-print"
+version = "0.0.1"
+dependencies = [
  "thiserror",
 ]
 

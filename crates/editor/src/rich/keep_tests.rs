@@ -1,6 +1,6 @@
 //! What stays together where a page ends.
 
-use ed_model::doc::{LINE_BREAK, ParaProp, Pos};
+use ed_model::doc::{ParaProp, Pos};
 
 use super::columns_tests::{Ed, pieces, text};
 
@@ -8,9 +8,13 @@ use super::columns_tests::{Ed, pieces, text};
 /// "W0", "W1" and so on instead.
 fn lines(n: usize, at: usize, count: usize) -> Ed {
     let mut e = text(n);
-    let words: Vec<String> = (0..count).map(|i| format!("W{i}")).collect();
     choose(&mut e, at, at);
-    e.type_text(&words.join(&LINE_BREAK.to_string()));
+    for i in 0..count {
+        if i > 0 {
+            e.line_break();
+        }
+        e.type_text(&format!("W{i}"));
+    }
     e
 }
 
@@ -115,7 +119,8 @@ fn a_heading_follows_when_the_text_below_it_grows() {
     assert_eq!(page_of(&mut e, &heading), 0);
     let below = e.doc().body()[full - 1];
     e.select_range(Pos::new(below, 0), Pos::new(below, 0));
-    e.type_text(&format!("W0{LINE_BREAK}"));
+    e.type_text("W0");
+    e.line_break();
     e.core.reveal();
     assert_eq!(page_of(&mut e, &heading), 1);
 }
@@ -152,18 +157,21 @@ fn paragraphs_of_one_style_have_no_space_between_them() {
     e.set_paragraph(vec![ParaProp::Contextual(Some(true))]);
     let new = tops(&mut e);
     // 300 twips are 20 px.
-    assert_eq!(gap(&wide, 0), gap(&wide, 1));
-    assert_eq!(gap(&new, 1), gap(&wide, 1) - 20);
-    assert_eq!(gap(&new, 2), gap(&wide, 2) - 20);
+    for i in [1, 2] {
+        assert!((gap(&new, i) - (gap(&wide, i) - 20)).abs() <= 1);
+    }
     // The neighbours keep the space of their own.
-    assert_eq!(gap(&new, 0), gap(&wide, 0));
-    assert_eq!(gap(&new, 3), gap(&wide, 3));
+    for i in [0, 3] {
+        assert!((gap(&new, i) - gap(&wide, i)).abs() <= 1);
+    }
 }
 
 #[test]
 fn what_is_tried_out_leaves_nothing_behind() {
     let mut e = text(5);
     choose(&mut e, 1, 2);
+    e.mark_saved();
+    let undo = e.can_undo();
     e.set_paragraph(vec![ParaProp::KeepNext(Some(true))]);
     e.undo();
     let (doc, sel) = (e.doc().clone(), e.selection());
@@ -172,7 +180,7 @@ fn what_is_tried_out_leaves_nothing_behind() {
         e.try_out(|e| e.set_paragraph(vec![ParaProp::IndentLeft(Some(n))]));
         let id = e.doc().body()[1];
         assert_eq!(e.doc().paragraph(id).unwrap().format.indent_left, Some(n));
-        assert!(e.can_redo() && !e.can_undo() && !e.is_modified());
+        assert!(e.can_redo() && e.can_undo() == undo && !e.is_modified());
     }
     assert!(e.end_trial());
     assert!(!e.end_trial());

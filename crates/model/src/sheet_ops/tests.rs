@@ -992,4 +992,5 @@ proptest! {
 }
 
 mod pivots;
+mod sheets;
 mod tables;

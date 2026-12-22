@@ -352,6 +352,12 @@ fn find(name: &str) -> Option<&'static Def> {
     }
 }
 
+/// Every function with the fewest and the most arguments it takes.
+#[cfg(test)]
+pub(crate) fn limits() -> impl Iterator<Item = (&'static str, usize, usize)> {
+    DEFS.iter().map(|d| (d.name, d.min, d.max))
+}
+
 /// True for functions that must recompute on every recalculation.
 pub fn is_volatile(name: &str) -> bool {
     let base = base_name(name);

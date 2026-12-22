@@ -677,7 +677,7 @@ pub(crate) fn parse_color(text: &str) -> Result<Option<u32>, String> {
         3 if digits && text.starts_with('#') => hex.chars().flat_map(|c| [c, c]).collect(),
         _ => {
             return Err(format!(
-                "'{text}' is not a colour. Use #RRGGBB, such as #FF0000 for red, or none."
+                "'{text}' is not a color. Use #RRGGBB, such as #FF0000 for red, or none."
             ));
         }
     };

@@ -200,6 +200,7 @@ fn hair_line() -> Shape {
         fill: Fill::Auto,
         line: Fill::Solid(grey(0.15)),
         line_width: Some(0.75),
+        ..Shape::default()
     }
 }
 
@@ -394,6 +395,7 @@ impl Kind {
             fill: Fill::Auto,
             line: Fill::Solid(grey(0.65)),
             line_width: Some(0.75),
+            ..Shape::default()
         };
         let boxes = || UpDown {
             gap: 150.0,
@@ -539,6 +541,7 @@ impl Kind {
                             fill: Fill::None,
                             line: Fill::None,
                             line_width: None,
+                            ..Shape::default()
                         },
                         false => line,
                     },
@@ -595,6 +598,16 @@ impl Kind {
                 plots.push(p);
             }
         }
+        if matches!(self, Kind::Stock | Kind::StockVolume)
+            && let Some(close) = plots.last_mut().and_then(|p| p.series.last_mut())
+        {
+            // Without boxes a tick shows where a day ended.
+            close.marker = Some(Marker {
+                symbol: MarkerSymbol::Shape(Symbol::Dot),
+                size: Some(7.0),
+                shape: Shape::default(),
+            });
+        }
         let text = |size: f32| TextStyle {
             size: Some(size),
             bold: Some(false),
@@ -610,6 +623,7 @@ impl Kind {
                 fill: Fill::None,
                 line: Fill::None,
                 line_width: None,
+                ..Shape::default()
             },
         };
         Chart {
@@ -626,6 +640,7 @@ impl Kind {
                 ..Legend::default()
             }),
             axes: self.axes(&plots, look),
+            view: plots.iter().find_map(View3d::usual),
             plots,
             shape: boxed,
             style: TextStyle {
@@ -902,7 +917,7 @@ impl Plot {
 }
 
 /// A column's letters in a sheet, from 0.
-fn letters(mut col: usize) -> String {
+pub(crate) fn letters(mut col: usize) -> String {
     let mut out = Vec::new();
     loop {
         out.push(b'A' + (col % 26) as u8);

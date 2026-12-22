@@ -28,6 +28,8 @@ pub(crate) struct Hyphens {
     zone: f32,
     /// Most lines in a row with a hyphen; 0 for any number.
     limit: u32,
+    /// Words in capitals are divided too.
+    caps: bool,
     /// The hyphen in the look of every run, and where the run ends.
     dashes: Vec<(usize, ShapedText)>,
     /// Lines with a hyphen right before the one being made.
@@ -114,7 +116,8 @@ impl ParaLayout {
             }
         }
         let (at, word) = word(text.get(from..next)?);
-        if word.is_empty() || word.contains(SOFT_HYPHEN) {
+        let capitals = |w: &str| w == w.to_uppercase() && w != w.to_lowercase();
+        if word.is_empty() || word.contains(SOFT_HYPHEN) || !h.caps && capitals(word) {
             return None;
         }
         divide(word)
@@ -175,6 +178,7 @@ impl<S: Shaper> Core<S> {
             divide,
             zone: twips(all.zone),
             limit: all.limit,
+            caps: all.caps,
             dashes: dashes.collect(),
             before: 0,
         };

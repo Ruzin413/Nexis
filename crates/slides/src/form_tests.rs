@@ -105,7 +105,7 @@ fn lines_get_heads_and_icons_fill() {
 }
 
 #[test]
-fn a_ring_has_a_hole_and_a_cube_has_shades() {
+fn a_cube_has_a_light_top_and_a_dark_side() {
     let mut e = editor();
     let slide = e.current_slide().unwrap();
     let id = e
@@ -120,20 +120,23 @@ fn a_ring_has_a_hole_and_a_cube_has_shades() {
     let keep = e.keep_selection();
     e.edit("Fill", None, vec![op], keep).unwrap();
     let scene = e.scene(0).unwrap();
-    let colors: Vec<u32> = scene
-        .items
-        .iter()
-        .filter_map(|i| match i {
+    let face = |rgb: u32| {
+        let found = scene.items.iter().find_map(|i| match i {
             Item::Path {
+                cmds,
                 color,
                 stroke: None,
-                ..
-            } => Some(color.0 >> 8),
+            } if color.0 >> 8 == rgb => ed_render::path_bounds(cmds),
             _ => None,
-        })
-        .collect();
-    // The front, the top a fifth nearer white, the side a fifth darker.
-    assert_eq!(colors, [0x64C832, 0x83D35B, 0x50A028]);
+        });
+        let b = found.unwrap_or_else(|| panic!("nothing is {rgb:06X}"));
+        [b.x, b.y, b.w, b.h].map(f32::round)
+    };
+    // A quarter deep: the front, the top a fifth nearer white, and the side a
+    // fifth darker.
+    assert_eq!(face(0x64C832), [100.0, 125.0, 75.0, 75.0]);
+    assert_eq!(face(0x83D35B), [100.0, 100.0, 100.0, 25.0]);
+    assert_eq!(face(0x50A028), [175.0, 100.0, 25.0, 100.0]);
 }
 
 #[test]

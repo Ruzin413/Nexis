@@ -19,6 +19,7 @@ use crate::drawings::picture_type;
 use crate::links::{self, Links};
 use crate::parts::is_true;
 use crate::sheet::Layout;
+use crate::tab;
 use crate::workbook::RELS_NS;
 use crate::xml::{self, Node, escape_attr, escape_text};
 
@@ -218,10 +219,12 @@ pub(crate) fn patch(
     let tag = |name: &str| node(name).map_or(format!("<{p}{name}/>"), |n| closed(n.tag(text)));
     let flag = |on: bool| on.then_some("1");
 
-    if old.fit.on != new.fit.on {
+    let color = model.tab.color;
+    let color = (layout.parts.tab.color != color).then(|| tab::element(p, color));
+    if old.fit.on != new.fit.on || color.is_some() {
         put(
             "sheetPr",
-            sheet_pr(text, node("sheetPr"), p, new.fit.on, part)?,
+            sheet_pr(text, node("sheetPr"), p, new.fit.on, color, part)?,
         );
     }
     let options = |s: &PageSetup| (s.center_x, s.center_y, s.headings, s.gridlines);
@@ -296,18 +299,25 @@ fn sheet_pr(
     node: Option<&Node>,
     p: &str,
     fit: bool,
+    color: Option<String>,
     part: &str,
 ) -> Result<String, Error> {
     let new = format!("<{p}pageSetUpPr fitToPage=\"1\"/>");
     let Some(node) = node else {
+        let color = color.unwrap_or_default();
         return Ok(match fit {
-            true => format!("<{p}sheetPr>{new}</{p}sheetPr>"),
-            false => String::new(),
+            true => format!("<{p}sheetPr>{color}{new}</{p}sheetPr>"),
+            false if color.is_empty() => String::new(),
+            false => format!("<{p}sheetPr>{color}</{p}sheetPr>"),
         });
     };
-    let mut inner = String::new();
+    // The color comes first.
+    let mut inner = color.clone().unwrap_or_default();
     let mut found = false;
     for c in xml::children(text, node, part)? {
+        if c.local == "tabColor" && color.is_some() {
+            continue;
+        }
         if c.local == "pageSetUpPr" {
             found = true;
             let changes = [("fitToPage", fit.then_some("1"))];

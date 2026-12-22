@@ -1,4 +1,7 @@
-use ed_render::{PathCmd, Point, path_bounds};
+mod common;
+
+use common::bounds;
+use ed_render::{PathCmd, Point};
 use ed_shapes::{Dash, EndKind, EndSize, LineEnd, dashes, with_ends};
 use proptest::prelude::*;
 
@@ -41,7 +44,7 @@ fn heads_have_the_size_of_office() {
     ];
     for (width, kind, w, l, back, past, wide) in all {
         let made = with_ends(&LINE, width, LineEnd::default(), end(kind, w, l));
-        let b = path_bounds(&made.heads[0]).unwrap();
+        let b = bounds(&made.heads[0]).unwrap();
         let near = |a: f32, b: f32| (a - b).abs() < 0.45;
         assert!(near(200.0 - b.x, back), "{kind:?} {w:?} {l:?}: {b:?}");
         assert!(near(b.x + b.w - 200.0, past), "{kind:?} {w:?} {l:?}: {b:?}");
@@ -62,7 +65,7 @@ fn a_head_at_the_start_points_the_other_way() {
         end(EndKind::Triangle, EndSize::Medium, EndSize::Medium),
         LineEnd::default(),
     );
-    let b = path_bounds(&made.heads[0]).unwrap();
+    let b = bounds(&made.heads[0]).unwrap();
     assert_eq!((b.x.round(), (b.x + b.w).round()), (0.0, 12.0));
     assert!(matches!(made.line[0], PathCmd::MoveTo(q) if q.x > 1.0));
     assert_eq!(made.line[1], PathCmd::LineTo(p(200.0, 0.0)));
@@ -77,11 +80,12 @@ fn closed_shapes_have_no_heads() {
 }
 
 fn pieces(path: &[PathCmd]) -> Vec<(f32, f32)> {
+    let round = |x: f32| (x * 1000.0).round() / 1000.0;
     let mut out: Vec<(f32, f32)> = Vec::new();
     for c in path {
         match c {
-            PathCmd::MoveTo(p) => out.push((p.x, p.x)),
-            PathCmd::LineTo(p) => out.last_mut().unwrap().1 = p.x,
+            PathCmd::MoveTo(p) => out.push((round(p.x), round(p.x))),
+            PathCmd::LineTo(p) => out.last_mut().unwrap().1 = round(p.x),
             _ => panic!(),
         }
     }

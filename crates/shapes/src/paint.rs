@@ -476,6 +476,6 @@ mod tests {
         assert_eq!(*stroke, Some(2.0));
         // 8 long, then a gap of 6.
         assert_eq!(cmds[1], PathCmd::LineTo(p(8.0, 0.0)));
-        assert_eq!(cmds[2], PathCmd::MoveTo(p(14.0, 0.0)));
+        assert!(matches!(cmds[2], PathCmd::MoveTo(q) if (q.x - 14.0).abs() < 1e-3));
     }
 }

@@ -1248,9 +1248,11 @@ impl<S: Shaper> Core<S> {
         let ties = self.ties(i);
         if self.items[i].placed == Some((y, self.sheets_rev, foot, ties)) && self.same_objects(i, y)
         {
+            self.count_missing(i);
             return;
         }
         self.place_item(i, y, foot);
+        self.count_missing(i);
         // Page fields may change without the item moving.
         if self.items[i].shown.is_none() {
             // It may only now have been laid out.
@@ -1385,7 +1387,7 @@ impl<S: Shaper> Core<S> {
         };
         self.heights.set(i, height as f64);
         if self.story == Container::Body {
-            self.count_lines(i);
+            self.items[i].lines = None;
         }
         if part + 1 < self.parts.len() && !self.balancing {
             self.place_parts(part + 1, false);

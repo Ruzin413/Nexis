@@ -1539,7 +1539,7 @@ impl FormatTextArgs {
         if let Some(text) = &self.color {
             let rgb = parse_color(text)?;
             props.push(CharProp::Color(Some(rgb.map_or(Color::Auto, Color::Rgb))));
-            what.push(rgb.map_or("automatic colour".into(), |c| format!("colour #{c:06X}")));
+            what.push(rgb.map_or("automatic color".into(), |c| format!("color #{c:06X}")));
         }
         if let Some(name) = &self.highlight {
             let h = highlight(name)?;
@@ -1585,7 +1585,7 @@ pub fn word_definitions() -> Vec<ToolDefinition> {
     let ids = json!({"type": "array", "items": {"type": "integer"}, "minItems": 1, "maxItems": MAX_EDIT_BLOCKS, "description": "Block ids."});
     let flag = json!({"type": "boolean"});
     let align = json!({"type": "string", "enum": ["left", "center", "right", "justify"]});
-    let list = json!({"type": "string", "enum": ListArg::NAMES, "description": "Neighbouring paragraphs with the same value are one list."});
+    let list = json!({"type": "string", "enum": ListArg::NAMES, "description": "Neighboring paragraphs with the same value are one list."});
     let level = json!({"type": "integer", "minimum": 0, "maximum": 8, "description": "How deep in the list. Default 0."});
     let points = json!({"type": "number", "description": "In points."});
     let highlights: Vec<&str> = HIGHLIGHTS.iter().map(|(n, _)| *n).collect();

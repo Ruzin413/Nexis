@@ -8,7 +8,7 @@ use crate::nav::{Dir, Rect, has_content, step};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Merge {
-    /// One cell with its text centred.
+    /// One cell with its text centered.
     Center,
     /// One cell for each row.
     Across,
@@ -55,7 +55,7 @@ impl Book {
             .map(|(p, c)| (*p, c.clone()))
             .collect();
         let label = if how == Merge::Center {
-            "Merge and centre"
+            "Merge and center"
         } else {
             "Merge cells"
         };

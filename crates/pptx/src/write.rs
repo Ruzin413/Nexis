@@ -12,7 +12,9 @@ use crate::read::{self, part_text, r_id, shape_nodes};
 use crate::shapes::{self, ShapeOut};
 use crate::text::TextOut;
 use crate::xml::{self, Node};
-use crate::{Error, OrigSlide, PptxFile, REL_BASE, anim, charts, comments, headers, look, notes};
+use crate::{
+    Error, OrigSlide, PptxFile, REL_BASE, actions, anim, charts, comments, headers, look, notes,
+};
 
 pub(crate) const SLIDE_CT: &str =
     "application/vnd.openxmlformats-officedocument.presentationml.slide+xml";
@@ -1025,6 +1027,7 @@ impl ShapeWriter<'_> {
         let (rels, part) = (self.rels, self.part);
         let mut link_id = |t: &LinkTarget| match t {
             LinkTarget::Url(url) => Some(rels.borrow_mut().link(url)),
+            LinkTarget::File(path) => Some(rels.borrow_mut().link(&actions::target_of(path))),
             LinkTarget::Slide(id) => {
                 let to = self.slide_parts.get(id)?;
                 Some(rels.borrow_mut().part(part, to, "slide"))

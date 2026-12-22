@@ -77,7 +77,10 @@ impl Person {
     /// People as typed: `Rai, Asha; Smith, John A.` or `Asha Rai and John
     /// A. Smith`.
     pub fn list(text: &str) -> Vec<Person> {
-        let text = text.replace('\n', ";").replace(" & ", ";").replace(" र ", ";");
+        let text = text
+            .replace('\n', ";")
+            .replace(" & ", ";")
+            .replace(" र ", ";");
         let text = text.replace(" and ", ";");
         let mut out = Vec::new();
         for name in text.split(';') {
@@ -151,17 +154,21 @@ impl CiteStyle {
 
 impl Doc {
     pub fn source(&self, tag: &str) -> Option<&Source> {
-        self.sources.iter().find(|s| s.tag.eq_ignore_ascii_case(tag))
+        self.sources
+            .iter()
+            .find(|s| s.tag.eq_ignore_ascii_case(tag))
     }
 
     /// A tag for a new source that no other one has: three letters of the
     /// author and two digits of the year.
     pub fn new_source_tag(&self, s: &Source) -> String {
         let who = s.authors.first().map(|p| p.last.as_str());
-        let who = who.filter(|w| !w.is_empty()).unwrap_or(match s.group.as_str() {
-            "" => &s.title,
-            group => group,
-        });
+        let who = who
+            .filter(|w| !w.is_empty())
+            .unwrap_or(match s.group.as_str() {
+                "" => &s.title,
+                group => group,
+            });
         // Codes of fields are easiest with plain letters.
         let mut tag: String = who
             .chars()

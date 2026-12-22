@@ -4,8 +4,10 @@ mod charts;
 mod data;
 mod formulas;
 mod page_layout;
+mod paste;
 mod screen;
 mod tables;
+mod tabs;
 
 use ed_grid::format::general_number;
 use ed_grid::{
@@ -60,6 +62,26 @@ fn chart_kind(kind: ChartChoice) -> ChartKind {
     }
 }
 
+/// As far as Excel goes.
+const MAX_INDENT: u32 = 250;
+
+/// Does what the sheet asks of its window.
+pub(crate) fn answer(
+    sheet: &Entity<SheetView>,
+    event: &ed_grid::SheetEvent,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    use ed_grid::SheetEvent as E;
+    match event {
+        E::ChartGallery => charts::open_gallery(sheet, window, cx),
+        E::PlaceSheet => tabs::open_place(sheet, window, cx),
+        E::HiddenSheets => tabs::open_hidden(sheet, window, cx),
+        E::PasteSpecial => paste::open(sheet, window, cx),
+        E::SelectionChanged | E::Changed => {}
+    }
+}
+
 /// The sheet, answering the commands the ribbon and title strip send.
 pub struct SheetPane {
     sheet: Entity<SheetView>,
@@ -108,6 +130,10 @@ impl SheetPane {
             page: page_layout::state(sheet),
             chart: charts::state(sheet),
             view: screen::state(sheet),
+            tabs: tabs::state(sheet),
+            copied: sheet.has_copied(),
+            painting: sheet.is_painting(),
+            formulas: formulas::state(sheet),
             note: sheet.has_note(),
             table_styles: self.tiles.of(sheet, table.as_ref()),
             table,
@@ -155,12 +181,25 @@ impl SheetPane {
                     s.format_selection("Font", |c| c.font_name = Some(name.clone()), cx)
                 }
                 FormatCommand::Color(color) => {
-                    s.format_selection("Font colour", |c| c.font_color = color, cx)
+                    s.format_selection("Font color", |c| c.font_color = color, cx)
                 }
+                FormatCommand::Indent(more) => s.format_selection(
+                    "Indent",
+                    |c| {
+                        c.indent = match more {
+                            true => (c.indent + 1).min(MAX_INDENT),
+                            false => c.indent.saturating_sub(1),
+                        };
+                        // An indent needs a side to start from.
+                        if c.indent > 0 && !matches!(c.h_align, HAlign::Left | HAlign::Right) {
+                            c.h_align = HAlign::Left;
+                        }
+                    },
+                    cx,
+                ),
                 FormatCommand::Highlight(_)
                 | FormatCommand::Bullets
                 | FormatCommand::Numbers
-                | FormatCommand::Indent(_)
                 | FormatCommand::Style(_)
                 | FormatCommand::LineSpacing(_)
                 | FormatCommand::ParaSpacing(..) => {}
@@ -175,6 +214,8 @@ impl SheetPane {
             SheetCommand::Chart(c) => return charts::run(self, c, cx),
             SheetCommand::View(c) => return screen::run(self, c, cx),
             SheetCommand::Page(c) => return page_layout::run(self, c, cx),
+            SheetCommand::Tabs(c) => return tabs::run(self, c, cx),
+            SheetCommand::Paste(c) => return paste::run(self, c, cx),
             SheetCommand::Formula(c) => return formulas::run(self, c, cx),
             SheetCommand::Data(c) => return data::run(self, c, cx),
             SheetCommand::Table(c) => return tables::run(self, c, cx),
@@ -195,7 +236,7 @@ impl SheetPane {
                 s.format_selection("Wrap text", |c| c.wrap = wrap, cx)
             }
             SheetCommand::Fill(color) => {
-                s.format_selection("Fill colour", |c| c.fill_color = color, cx)
+                s.format_selection("Fill color", |c| c.fill_color = color, cx)
             }
             SheetCommand::Borders(choice) => {
                 let (edges, line) = border_choice(choice);
@@ -246,6 +287,8 @@ impl SheetPane {
             SheetCommand::Object(ObjectCommand::Delete) => s.delete_drawing(cx),
             SheetCommand::Chart(_)
             | SheetCommand::View(_)
+            | SheetCommand::Tabs(_)
+            | SheetCommand::Paste(_)
             | SheetCommand::Page(_)
             | SheetCommand::Formula(_)
             | SheetCommand::Data(_)
@@ -254,7 +297,8 @@ impl SheetPane {
     }
 
     pub fn status(&self, cx: &App) -> String {
-        status_text(&self.sheet.read(cx).selection_info())
+        let sheet = self.sheet.read(cx);
+        status_text(&sheet.selection_info()) + &formulas::hint(sheet)
     }
 }
 
@@ -359,7 +403,7 @@ fn status_text(info: &SelectionInfo) -> String {
     if let Some(r) = info.records {
         text += &format!("    {} of {} records found", r.shown, r.all);
     }
-    let single = info.rect.rows() == 1 && info.rect.cols() == 1;
+    let single = info.ranges.len() < 2 && info.rect.is_cell();
     if single {
         return text;
     }
@@ -458,6 +502,7 @@ mod tests {
             name: rect.name(),
             active: rect.top_left(),
             rect,
+            ranges: vec![rect],
             stats: book.stats(0, rect),
             records: None,
             bold: false,

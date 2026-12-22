@@ -3,7 +3,7 @@
 use super::ribbon::{Button, Choices, Entry, Group, OldMenu, Opens};
 use super::slides::SlideMenu;
 use super::{Menu, Shell, pickers};
-use crate::actions::{InsertCommand, NewShape, SlideCommand};
+use crate::actions::{InsertCommand, NewShape, SlideChartCommand as Chart, SlideCommand};
 
 /// A list made before there was [`super::ribbon`].
 fn old(menu: SlideMenu) -> Opens {
@@ -58,13 +58,13 @@ impl Shell {
                 Button::new("icons", "star", "Icons")
                     .big()
                     .letters("NC")
-                    .help("Small pictures that take the colours of the slides.")
+                    .help("Small pictures that take the colors of the slides.")
                     .opens(pickers::icons(|name| C::Place(I::Icon(name)).into())),
             )
             .item(
                 Button::new("change-shape", "refresh", "Change Shape")
                     .letters("ES")
-                    .help("Give the selected shape another form; its text and colours stay.")
+                    .help("Give the selected shape another form; its text and colors stay.")
                     .enabled(s.insert.shape)
                     .opens(pickers::shapes(false, |pick| {
                         C::Place(I::ChangeShape(pick.preset)).into()
@@ -90,15 +90,46 @@ impl Shell {
                         ])
                     }),
             );
-        let links = Group::new("links", "Links", "external-link").item(
-            Button::new("link", "external-link", "Link")
-                .big()
-                .keys("Ctrl+K")
-                .letters("I")
-                .help("Link the selected text or shape to a web page, an address or a slide.")
-                .enabled(s.can_link)
-                .does(C::EditLink),
-        );
+        let charts = Group::new("charts", "Charts", "chart-column")
+            .item(
+                Button::new("chart", "chart-column", "Chart")
+                    .big()
+                    .letters("C")
+                    .help("Columns, lines, pies and more, with their numbers in a small sheet.")
+                    .does(C::Chart(Chart::Insert)),
+            )
+            .item(
+                Button::new("chart-kind", "chart-line", "Kind of Chart")
+                    .letters("CK")
+                    .help("Draw the selected chart as another kind; its numbers stay.")
+                    .enabled(s.insert.chart)
+                    .does(C::Chart(Chart::Kind)),
+            )
+            .item(
+                Button::new("chart-numbers", "table", "Edit Data")
+                    .letters("CD")
+                    .help("The numbers of the selected chart in a small sheet below the slide.")
+                    .enabled(s.insert.chart)
+                    .does(C::Chart(Chart::Numbers)),
+            );
+        let links = Group::new("links", "Links", "external-link")
+            .item(
+                Button::new("link", "external-link", "Link")
+                    .big()
+                    .keys("Ctrl+K")
+                    .letters("I")
+                    .help("Link the selected text or shape to a web page, an address or a slide.")
+                    .enabled(s.can_link)
+                    .does(C::EditLink),
+            )
+            .item(
+                Button::new("action", "play", "Action")
+                    .big()
+                    .letters("K")
+                    .help("What a click on the shape does in the slide show.")
+                    .enabled(s.insert.action)
+                    .does(C::Place(I::Action)),
+            );
         let comments = Group::new("comments", "Comments", "message-square-plus").item(
             Button::new("insert-comment", "message-square-plus", "Comment")
                 .big()
@@ -140,6 +171,6 @@ impl Shell {
                     .enabled(s.editing)
                     .opens(pickers::symbols(|text| C::Place(I::Symbol(text)).into())),
             );
-        vec![tables, pictures, shapes, links, comments, text]
+        vec![tables, pictures, shapes, charts, links, comments, text]
     }
 }

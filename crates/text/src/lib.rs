@@ -59,6 +59,10 @@ pub struct RunStyle {
     pub size: f32,
     /// Every grapheme of the run is this box instead of glyphs.
     pub object: Option<ObjectBox>,
+    /// Pairs such as "To" stand closer together.
+    pub kern: bool,
+    /// Letters such as "fi" may join.
+    pub ligatures: bool,
 }
 
 impl RunStyle {
@@ -69,6 +73,8 @@ impl RunStyle {
             italic: false,
             size,
             object: None,
+            kern: true,
+            ligatures: true,
         }
     }
 }

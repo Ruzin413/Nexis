@@ -62,7 +62,8 @@ impl ParaLayout {
             };
             let mut on = *pages;
             let at = self.fit_line(&mut on, cur, h + more, line.start..line.end);
-            if at > cur + 1e-6 && k > first.0 {
+            // Notes fill the room that was counted for them line by line.
+            if at > cur + 1e-6 && k > first.0 && pages.note.is_none() {
                 let from = self.break_before(k, first.0, pages);
                 let (j, top, state) = if from == first.0 { first } else { before };
                 let page = state.page_of(top);

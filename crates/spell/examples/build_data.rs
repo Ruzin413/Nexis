@@ -40,9 +40,14 @@ fn count(raw: &Path) {
             .filter(|path| !path.ends_with("c7.txt") && !path.ends_with("ic3.txt"))
             .collect();
         let parts: Vec<Counts> = std::thread::scope(|scope| {
-            let threads: Vec<_> =
-                files.iter().map(|file| scope.spawn(move || count_file(file, script))).collect();
-            threads.into_iter().map(|t| t.join().expect("counting")).collect()
+            let threads: Vec<_> = files
+                .iter()
+                .map(|file| scope.spawn(move || count_file(file, script)))
+                .collect();
+            threads
+                .into_iter()
+                .map(|t| t.join().expect("counting"))
+                .collect()
         });
         let mut all = Counts::new();
         for (word, (total, inside)) in parts.into_iter().flatten() {
@@ -50,8 +55,10 @@ fn count(raw: &Path) {
             entry.0 += total;
             entry.1 += inside;
         }
-        let mut lines: Vec<String> =
-            all.iter().map(|(word, (total, inside))| format!("{word}\t{total}\t{inside}")).collect();
+        let mut lines: Vec<String> = all
+            .iter()
+            .map(|(word, (total, inside))| format!("{word}\t{total}\t{inside}"))
+            .collect();
         lines.sort();
         println!("{folder}: {} different words", lines.len());
         fs::write(raw.join(format!("{folder}.counts")), lines.join("\n")).expect("counts");
@@ -74,7 +81,9 @@ fn count_file(path: &Path, script: Script) -> Counts {
             let typed = &line[word.range];
             let word = match script {
                 Script::Devanagari => rules::normalise(typed),
-                _ => letters::encode(typed).map(|w| letters::decode(&w)).unwrap_or_default(),
+                _ => letters::encode(typed)
+                    .map(|w| letters::decode(&w))
+                    .unwrap_or_default(),
             };
             if !word.is_empty() {
                 let entry = out.entry(word).or_default();
@@ -91,7 +100,10 @@ fn read_counts(path: &Path) -> Counts {
     let line = |line: &str| {
         let mut parts = line.split('\t');
         let word = parts.next()?.to_owned();
-        Some((word, (parts.next()?.parse().ok()?, parts.next()?.parse().ok()?)))
+        Some((
+            word,
+            (parts.next()?.parse().ok()?, parts.next()?.parse().ok()?),
+        ))
     };
     text.lines().filter_map(line).collect()
 }
@@ -107,7 +119,10 @@ impl Neighbours {
         for (word, count) in words {
             let word: Vec<char> = word.chars().collect();
             for short in shorter(&word) {
-                without_one.entry(short).or_default().push((word.clone(), count));
+                without_one
+                    .entry(short)
+                    .or_default()
+                    .push((word.clone(), count));
             }
         }
         Self { without_one }
@@ -130,8 +145,9 @@ impl Neighbours {
 
 /// The word itself and the word without each one of its letters.
 fn shorter(word: &[char]) -> Vec<Vec<char>> {
-    let mut out: Vec<Vec<char>> =
-        (0..word.len()).map(|i| [&word[..i], &word[i + 1..]].concat()).collect();
+    let mut out: Vec<Vec<char>> = (0..word.len())
+        .map(|i| [&word[..i], &word[i + 1..]].concat())
+        .collect();
     out.push(word.to_vec());
     out.dedup();
     out
@@ -172,8 +188,14 @@ fn english(raw: &Path, data: &Path) {
     let mut variants: HashMap<String, (bool, bool)> = HashMap::new();
     for file in fs::read_dir(&folder).expect("SCOWL") {
         let path = file.expect("file").path();
-        let name = path.file_name().expect("name").to_string_lossy().into_owned();
-        let Some((list, level)) = name.split_once('.') else { continue };
+        let name = path
+            .file_name()
+            .expect("name")
+            .to_string_lossy()
+            .into_owned();
+        let Some((list, level)) = name.split_once('.') else {
+            continue;
+        };
         let level: u32 = level.parse().expect("level");
         let (kind, sort) = list.split_once('-').expect("kind");
         if sort == "roman-numerals" || sort == "hacker" {
@@ -190,7 +212,9 @@ fn english(raw: &Path, data: &Path) {
         let bytes = fs::read(&path).expect("list");
         let text: String = bytes.iter().map(|&b| b as char).collect();
         for word in text.lines().filter(|w| !w.ends_with("'s")) {
-            let Some(word) = letters::encode(word).map(|w| letters::decode(&w)) else { continue };
+            let Some(word) = letters::encode(word).map(|w| letters::decode(&w)) else {
+                continue;
+            };
             if level > 70 {
                 rare.insert(word);
             } else if variant {
@@ -203,7 +227,10 @@ fn english(raw: &Path, data: &Path) {
             }
         }
     }
-    for line in fs::read_to_string(data.join("en-extra.txt")).expect("en-extra.txt").lines() {
+    for line in fs::read_to_string(data.join("en-extra.txt"))
+        .expect("en-extra.txt")
+        .lines()
+    {
         let line = line.split('#').next().unwrap_or_default();
         for word in line.split_whitespace() {
             words.entry(word.to_owned()).or_insert((true, true, 60));
@@ -216,28 +243,38 @@ fn english(raw: &Path, data: &Path) {
         if !word.starts_with(|c: char| c.is_lowercase()) {
             return own;
         }
-        let capital = word[..1].to_uppercase() + &word[1..];
-        own + counts.get(&capital).map_or(0, |c| c.0 - c.1)
+        own + counts.get(&letters::capital(word)).map_or(0, |c| c.0 - c.1)
     };
 
     // Words the lists do not have, when the texts have them often enough and
     // they are not a slip in a common word.
-    let known: Vec<(String, u32)> =
-        words.keys().map(|w| (w.to_lowercase(), count(w))).filter(|w| w.1 > 100).collect();
+    let known: Vec<(String, u32)> = words
+        .keys()
+        .map(|w| (w.to_lowercase(), count(w)))
+        .filter(|w| w.1 > 100)
+        .collect();
     let near = Neighbours::new(known.iter().map(|(w, n)| (w.as_str(), *n)));
     let mut added: Vec<(String, u32)> = Vec::new();
     for (word, &(total, inside)) in &counts {
         let lower = word.to_lowercase();
         let small = counts.get(&lower).map_or(0, |c| c.0);
-        let letters = word.chars().count();
-        if words.contains_key(word) || variants.contains_key(word) || word.contains('\'') || letters < 2 {
+        let length = word.chars().count();
+        if words.contains_key(word)
+            || variants.contains_key(word)
+            || word.contains('\'')
+            || length < 2
+        {
             continue;
         }
-        let capital = word.starts_with(char::is_uppercase) && lower[1..] == word[1..];
+        let capital = letters::case_of(word) == letters::Case::First;
         let enough = if *word == lower {
-            if rare.contains(word) { total >= 6 } else { total >= 40 }
+            if rare.contains(word) {
+                total >= 6
+            } else {
+                total >= 40
+            }
         } else if capital {
-            letters > 2
+            length > 2
                 && !words.contains_key(&lower)
                 && inside >= if rare.contains(word) { 4 } else { 10 }
                 && inside > small * 6
@@ -247,7 +284,13 @@ fn english(raw: &Path, data: &Path) {
         if !enough {
             continue;
         }
-        let ratio = if capital { 150 } else if rare.contains(word) { 300 } else { 60 };
+        let ratio = if capital {
+            150
+        } else if rare.contains(word) {
+            300
+        } else {
+            60
+        };
         if near.best(&lower) < total * ratio {
             added.push((word.clone(), total));
         }
@@ -255,7 +298,11 @@ fn english(raw: &Path, data: &Path) {
     added.sort_by_key(|(word, total)| (std::cmp::Reverse(*total), word.clone()));
     let list: Vec<String> = added.iter().map(|(w, n)| format!("{w}\t{n}")).collect();
     fs::write(raw.join("en.added"), list.join("\n")).expect("list");
-    println!("{} words from the lists, {} from the texts", words.len(), added.len());
+    println!(
+        "{} words from the lists, {} from the texts",
+        words.len(),
+        added.len()
+    );
 
     let mut entries: Vec<(Vec<u8>, u8)> = Vec::new();
     let mut put = |word: &str, place: u8, step: u8| {
@@ -264,12 +311,27 @@ fn english(raw: &Path, data: &Path) {
         }
     };
     for (word, &(us, uk, level)) in &words {
-        let place = if us && uk { BOTH } else if us { US } else { UK };
+        let place = if us && uk {
+            BOTH
+        } else if us {
+            US
+        } else {
+            UK
+        };
         let lower = word.to_lowercase();
         let hidden = NEVER_OFFER.iter().any(|bad| lower.starts_with(bad))
-            && !["cocktail", "cockpit", "cockroach", "cocker", "dickens", "analy", "analog", "retarda"]
-                .iter()
-                .any(|good| lower.starts_with(good));
+            && ![
+                "cocktail",
+                "cockpit",
+                "cockroach",
+                "cocker",
+                "dickens",
+                "analy",
+                "analog",
+                "retarda",
+            ]
+            .iter()
+            .any(|good| lower.starts_with(good));
         let step = match count(word) {
             _ if hidden => 0,
             0 => 1 + u8::from(level <= 50),
@@ -279,7 +341,17 @@ fn english(raw: &Path, data: &Path) {
     }
     for (word, &(us, uk)) in &variants {
         if !words.contains_key(word) {
-            put(word, if us && uk { BOTH } else if us { US } else { UK }, 0);
+            put(
+                word,
+                if us && uk {
+                    BOTH
+                } else if us {
+                    US
+                } else {
+                    UK
+                },
+                0,
+            );
         }
     }
     for (word, total) in &added {
@@ -292,8 +364,10 @@ fn english(raw: &Path, data: &Path) {
 }
 
 fn nepali(raw: &Path, data: &Path) {
-    let mut counts: HashMap<String, u32> =
-        read_counts(&raw.join("ne.counts")).into_iter().map(|(w, c)| (w, c.0)).collect();
+    let mut counts: HashMap<String, u32> = read_counts(&raw.join("ne.counts"))
+        .into_iter()
+        .map(|(w, c)| (w, c.0))
+        .collect();
     let is_word = |w: &str| {
         let first = w.chars().next();
         let mut before = ' ';
@@ -301,7 +375,8 @@ fn nepali(raw: &Path, data: &Path) {
             && w.chars().all(|c| {
                 // Two vowel signs, or a sign on a halant, are never right.
                 let sign = |c| matches!(c, 'ा'..='ौ');
-                let bad = sign(before) && (sign(c) || c == '्') || before == '्' && (sign(c) || c == '्');
+                let bad =
+                    sign(before) && (sign(c) || c == '्') || before == '्' && (sign(c) || c == '्');
                 before = c;
                 !bad
             })
@@ -310,11 +385,19 @@ fn nepali(raw: &Path, data: &Path) {
 
     // Google's lexicon was made by people for a voice: its spellings count.
     let lexicon = fs::read_to_string(raw.join("lexicon.tsv")).expect("lexicon.tsv");
-    let lexicon = lexicon.lines().filter(|l| !l.starts_with('#')).filter_map(|l| l.split('\t').next());
+    let lexicon = lexicon
+        .lines()
+        .filter(|l| !l.starts_with('#'))
+        .filter_map(|l| l.split('\t').next());
     let extra = fs::read_to_string(data.join("ne-extra.txt")).expect("ne-extra.txt");
-    let extra = extra.lines().flat_map(|l| l.split('#').next().unwrap_or_default().split_whitespace());
-    let trusted: HashSet<String> =
-        lexicon.chain(extra).map(rules::normalise).filter(|w| is_word(w)).collect();
+    let extra = extra
+        .lines()
+        .flat_map(|l| l.split('#').next().unwrap_or_default().split_whitespace());
+    let trusted: HashSet<String> = lexicon
+        .chain(extra)
+        .map(rules::normalise)
+        .filter(|w| is_word(w))
+        .collect();
     for word in &trusted {
         *counts.entry(word.clone()).or_default() += 1;
     }
@@ -363,8 +446,11 @@ fn nepali(raw: &Path, data: &Path) {
         let most = groups.entry(rules::sound_key(word)).or_default();
         *most = (*most).max(total);
     }
-    let common: Vec<(&str, u32)> =
-        totals.iter().filter(|w| *w.1 >= 200).map(|(w, n)| (w.as_str(), *n)).collect();
+    let common: Vec<(&str, u32)> = totals
+        .iter()
+        .filter(|w| *w.1 >= 200)
+        .map(|(w, n)| (w.as_str(), *n))
+        .collect();
     let near = Neighbours::new(common.into_iter());
     let mut right: HashMap<String, u32> = HashMap::new();
     let mut refused: Vec<(String, u32)> = Vec::new();
@@ -414,8 +500,10 @@ fn nepali(raw: &Path, data: &Path) {
         .map(|((stem, kind), total)| (stem, kind, total))
         .collect();
     verbs.sort();
-    let list: Vec<String> =
-        verbs.iter().map(|(stem, kind, n)| format!("{stem}\t{kind:?}\t{n}")).collect();
+    let list: Vec<String> = verbs
+        .iter()
+        .map(|(stem, kind, n)| format!("{stem}\t{kind:?}\t{n}"))
+        .collect();
     fs::write(raw.join("ne.verbs"), list.join("\n")).expect("list");
     refused.sort_by_key(|(word, total)| (std::cmp::Reverse(*total), word.clone()));
     let list: Vec<String> = refused.iter().map(|(w, n)| format!("{w}\t{n}")).collect();
@@ -423,17 +511,26 @@ fn nepali(raw: &Path, data: &Path) {
     let mut list: Vec<String> = right.iter().map(|(w, n)| format!("{w}\t{n}")).collect();
     list.sort();
     fs::write(raw.join("ne.right"), list.join("\n")).expect("list");
-    println!("{} words, {} verbs, {} refused", right.len(), verbs.len(), refused.len());
+    println!(
+        "{} words, {} verbs, {} refused",
+        right.len(),
+        verbs.len(),
+        refused.len()
+    );
 
     let step = |count: u32| (f64::from(count).log2() * 5.0 + 2.0).clamp(1.0, 127.0) as u8;
-    let words = right.iter().filter_map(|(w, &n)| Some((rules::encode(w)?, step(n))));
+    let words = right
+        .iter()
+        .filter_map(|(w, &n)| Some((rules::encode(w)?, step(n))));
     let bytes = dawg::build(words.filter(|w| w.0.len() <= 40).collect());
     println!("ne.dawg: {} bytes", bytes.len());
     fs::write(data.join("ne.dawg"), bytes).expect("ne.dawg");
     // One stem can belong to two kinds: a bit for each.
     let mut kinds: HashMap<Vec<u8>, u8> = HashMap::new();
     for (stem, kind, _) in &verbs {
-        *kinds.entry(rules::encode(stem).expect("letters")).or_default() |= 1 << *kind as u8;
+        *kinds
+            .entry(rules::encode(stem).expect("letters"))
+            .or_default() |= 1 << *kind as u8;
     }
     let bytes = dawg::build(kinds.into_iter().collect());
     println!("ne-verbs.dawg: {} bytes", bytes.len());
@@ -451,10 +548,18 @@ struct Synset {
 
 fn thesaurus(raw: &Path, data: &Path) {
     let folder = raw.join("wordnet");
-    let list = dawg::Dawg::new(fs::read(data.join("en.dawg")).expect("run `english` first").leak());
+    let list = dawg::Dawg::new(
+        fs::read(data.join("en.dawg"))
+            .expect("run `english` first")
+            .leak(),
+    );
     let used = |word: &str| {
         word.split([' ', '-'])
-            .map(|part| letters::encode(part).and_then(|w| list.get(&w)).map_or(0, |v| v % 42))
+            .map(|part| {
+                letters::encode(part)
+                    .and_then(|w| list.get(&w))
+                    .map_or(0, |v| v % 42)
+            })
             .min()
             .unwrap_or(0)
     };
@@ -475,7 +580,9 @@ fn thesaurus(raw: &Path, data: &Path) {
             let at = 4 + count * 2;
             let pointers: usize = fields[at].parse().expect("count of pointers");
             for i in 0..pointers {
-                let [sign, offset, target, ends] = fields[at + 1 + i * 4..][..4] else { continue };
+                let [sign, offset, target, ends] = fields[at + 1 + i * 4..][..4] else {
+                    continue;
+                };
                 let target = format!("{}{offset}", if target == "s" { "a" } else { target });
                 let end = |text: &str| usize::from_str_radix(text, 16).expect("word number");
                 match sign {
@@ -494,7 +601,14 @@ fn thesaurus(raw: &Path, data: &Path) {
                 about.truncate(cut);
                 about = about.trim_end_matches([';', ',', ' ']).to_owned() + "…";
             }
-            let synset = Synset { part, words, about, similar, broader, opposites };
+            let synset = Synset {
+                part,
+                words,
+                about,
+                similar,
+                broader,
+                opposites,
+            };
             synsets.insert(format!("{part}{}", fields[0]), synset);
         }
     }
@@ -502,19 +616,25 @@ fn thesaurus(raw: &Path, data: &Path) {
     let mut senses: HashMap<String, Vec<(u32, String)>> = HashMap::new();
     let text = fs::read_to_string(folder.join("index.sense")).expect("index.sense");
     for line in text.lines() {
-        let [key, offset, number, met] = line.split(' ').collect::<Vec<_>>()[..] else { continue };
+        let [key, offset, number, met] = line.split(' ').collect::<Vec<_>>()[..] else {
+            continue;
+        };
         let (word, sense) = key.split_once('%').expect("sense key");
         let part = ['n', 'v', 'a', 'r', 'a'][sense[..1].parse::<usize>().expect("part") - 1];
         let met: u32 = met.parse().expect("count");
         let number: u32 = number.parse().expect("number");
         let order = met * 100 + 100 - number.min(99);
-        senses.entry(word.replace('_', " ")).or_default().push((order, format!("{part}{offset}")));
+        senses
+            .entry(word.replace('_', " "))
+            .or_default()
+            .push((order, format!("{part}{offset}")));
     }
 
     let offer = |words: &[String], own: &[String], most: usize| {
         let mut out: Vec<&String> = Vec::new();
         for word in words {
-            if used(word) > 0 && !own.contains(word) && !out.contains(&word) && !word.contains('|') {
+            if used(word) > 0 && !own.contains(word) && !out.contains(&word) && !word.contains('|')
+            {
                 out.push(word);
             }
         }
@@ -533,7 +653,10 @@ fn thesaurus(raw: &Path, data: &Path) {
         }
         let own = offer(&synset.words, &[], 14);
         let of = |keys: &[String]| -> Vec<String> {
-            keys.iter().filter_map(|key| synsets.get(key)).flat_map(|s| s.words.clone()).collect()
+            keys.iter()
+                .filter_map(|key| synsets.get(key))
+                .flat_map(|s| s.words.clone())
+                .collect()
         };
         let near = [of(&synset.similar), of(&synset.broader)].concat();
         let near = offer(&near, &synset.words, 10);
@@ -545,22 +668,30 @@ fn thesaurus(raw: &Path, data: &Path) {
         if opposites.is_empty() {
             // `torrid` is like hot, and so against cold.
             let around = synset.similar.iter().filter_map(|key| synsets.get(key));
-            opposites = around.flat_map(|s| s.opposites.iter().filter_map(opposite)).collect();
+            opposites = around
+                .flat_map(|s| s.opposites.iter().filter_map(opposite))
+                .collect();
         }
         let opposites = offer(&opposites, &synset.words, 6);
         if !own.contains('|') && near.is_empty() && opposites.is_empty() {
             continue;
         }
-        lines.push(format!("{}\t{}\t{own}\t{near}\t{opposites}", synset.part, synset.about));
+        lines.push(format!(
+            "{}\t{}\t{own}\t{near}\t{opposites}",
+            synset.part, synset.about
+        ));
         ids.insert(key, lines.len());
     }
     let mut words: Vec<String> = Vec::new();
     let mut known: HashSet<&str> = HashSet::new();
     for (word, list) in &mut senses {
         list.sort_by_key(|(met, key)| (std::cmp::Reverse(*met), key.clone()));
-        let list: Vec<String> =
-            list.iter().filter_map(|(_, key)| ids.get(key.as_str())).map(|id| id.to_string()).collect();
-        if !list.is_empty() && used(word) + used(&(word[..1].to_uppercase() + &word[1..])) > 0 {
+        let list: Vec<String> = list
+            .iter()
+            .filter_map(|(_, key)| ids.get(key.as_str()))
+            .map(|id| id.to_string())
+            .collect();
+        if !list.is_empty() && used(word) + used(&letters::capital(word)) > 0 {
             known.insert(word);
             words.push(format!("{word}\t{}", list.join(",")));
         }
@@ -569,7 +700,9 @@ fn thesaurus(raw: &Path, data: &Path) {
     for file in ["verb", "noun", "adj", "adv"] {
         let text = fs::read_to_string(folder.join(format!("{file}.exc"))).expect("exceptions");
         for line in text.lines() {
-            let Some((form, base)) = line.split_once(' ') else { continue };
+            let Some((form, base)) = line.split_once(' ') else {
+                continue;
+            };
             let base = base.split(' ').next().unwrap_or(base);
             if known.contains(base) && !known.contains(form) && irregular.insert(form.to_owned()) {
                 words.push(format!("{form}\t={base}"));
@@ -577,8 +710,19 @@ fn thesaurus(raw: &Path, data: &Path) {
         }
     }
     words.sort_by(|a, b| a.split('\t').next().cmp(&b.split('\t').next()));
-    let text = format!("{}\n{}\n{}\n", lines.len(), lines.join("\n"), words.join("\n"));
+    let text = format!(
+        "{}\n{}\n{}\n",
+        lines.len(),
+        lines.join("\n"),
+        words.join("\n")
+    );
     let packed = miniz_oxide::deflate::compress_to_vec_zlib(text.as_bytes(), 10);
-    println!("{} meanings, {} words, {} bytes, packed {}", lines.len(), words.len(), text.len(), packed.len());
+    println!(
+        "{} meanings, {} words, {} bytes, packed {}",
+        lines.len(),
+        words.len(),
+        text.len(),
+        packed.len()
+    );
     fs::write(data.join("en-thesaurus.z"), packed).expect("en-thesaurus.z");
 }

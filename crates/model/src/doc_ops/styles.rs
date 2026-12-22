@@ -23,6 +23,8 @@ fn char_props() -> Vec<CharProp> {
         Color(None),
         Highlight(None),
         Vertical(None),
+        Kern(None),
+        Ligatures(None),
     ]
 }
 

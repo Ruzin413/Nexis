@@ -854,6 +854,9 @@ pub fn create_table(
             ops.push(set(sheet, at, Some(new)));
         }
     }
+    if header {
+        find_formulas(s, &mut t, rewrite);
+    }
     let mut tables = s.tables.clone();
     if !header {
         shift_table_rows(&mut tables, range.top);
@@ -861,6 +864,29 @@ pub fn create_table(
     tables.push(t);
     ops.push(change(sheet, tables, rewrite));
     Ok(ops)
+}
+
+/// Gives the columns whose cells all have the same formula, seen from their
+/// own row, that formula, so that new rows get it too.
+fn find_formulas(s: &Sheet, t: &mut Table, rewrite: RewriteFn) {
+    let data = t.data();
+    for (col, column) in (data.left..=data.right).zip(&mut t.columns) {
+        let formula = |row| {
+            let cell = s.cells.get(&CellRef { row, col })?;
+            // A formula over several cells belongs to them alone.
+            cell.formula.as_ref().filter(|_| cell.spill.is_none())
+        };
+        let Some(first) = formula(data.top) else {
+            continue;
+        };
+        let same = |row| {
+            let rows = i64::from(row) - i64::from(data.top);
+            formula(row).is_some_and(|f| copied(rewrite, &s.name, first, rows) == *f)
+        };
+        if (data.top + 1..=data.bottom).all(same) {
+            column.formula = Some(first.clone());
+        }
+    }
 }
 
 /// Where tables are after one row is inserted at `at`.

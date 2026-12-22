@@ -70,6 +70,18 @@ pub const FONT_THEMES: [(&str, &str, &str); 4] = [
     ("Georgia", "Georgia", "Georgia"),
 ];
 
+/// Built-in themes: a place in [`COLOR_THEMES`], whose name they have, and
+/// one in [`FONT_THEMES`].
+pub const THEMES: [(usize, usize); 6] = [(0, 0), (1, 1), (2, 2), (3, 3), (4, 1), (5, 0)];
+
+/// Which built-in theme, colors and fonts a presentation has.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Built {
+    pub theme: Option<usize>,
+    pub colors: Option<usize>,
+    pub fonts: Option<usize>,
+}
+
 impl<S: Shaper> SlideEditor<S> {
     /// Applies `ops` as one undo step with the selection kept.
     fn change(&mut self, label: &str, ops: Vec<SlideOp>) -> Result<(), SlideError> {
@@ -291,6 +303,38 @@ impl<S: Shaper> SlideEditor<S> {
             });
         }
         self.change(label, ops)
+    }
+
+    /// What the current slide's theme has of the built-in ones.
+    pub fn built_in(&self) -> Built {
+        let pres = &self.deck.pres;
+        let slide = self.deck.view.slide.unwrap_or(SlideId(0));
+        let Some((t, _)) = pres.colors(slide) else {
+            return Built::default();
+        };
+        let colors = COLOR_THEMES.iter().position(|c| c.1 == t.colors);
+        let fonts = (FONT_THEMES.iter())
+            .position(|f| (f.1, f.2) == (t.major.latin.as_str(), t.minor.latin.as_str()));
+        let same = |x: &(usize, usize)| (Some(x.0), Some(x.1)) == (colors, fonts);
+        Built {
+            theme: THEMES.iter().position(same),
+            colors,
+            fonts,
+        }
+    }
+
+    /// Gives every slide the colours and fonts of [`THEMES`] at `index`.
+    pub fn set_built_in(&mut self, index: usize) -> Result<(), SlideError> {
+        let Some((colors, fonts)) = THEMES.get(index) else {
+            return Ok(());
+        };
+        let (_, colors) = &COLOR_THEMES[*colors];
+        let (_, major, minor) = FONT_THEMES[*fonts];
+        self.change_theme("Theme", |t| {
+            t.colors = *colors;
+            t.major.latin = major.to_string();
+            t.minor.latin = minor.to_string();
+        })
     }
 
     /// Gives every slide the colours of [`COLOR_THEMES`] at `index`.

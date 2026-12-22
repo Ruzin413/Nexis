@@ -67,6 +67,10 @@ BUSY, FULL = HOME / "busy", HOME / "full.json"
 BASE, GREEN, HELD = HOME / "newest.json", HOME / "green.json", HOME / "held.json"
 USED = HOME / "used.json"
 HOLD = HOME / "hold"
+# What the present files do not compile with, for all to read; and messages for the build agent to pass on.
+ERRORS, STANDING, TELL = HOME / "errors.txt", HOME / "errors.json", HOME / "tell"
+FAILING, CHECKED = HOME / "failing.json", HOME / "checked.json"
+LOOK_EVERY, TEST_EVERY, TEST_IDLE = 120, 2400, 900
 GOOD, BAD, SETS = HOME / "good.json", HOME / "bad.json", HOME / "sets.json"
 # Its libraries' features cover those of every other crate.
 WIDEST = "ed-app"
@@ -351,6 +355,25 @@ class Crates:
         return seen
 
 
+def asker_gone(asked):
+    """Whether the process that asked has ended, or its id belongs to a younger one."""
+    if asked.get("auto"):
+        return False
+    at, pid = asked["id"].split("-")
+    k = ctypes.windll.kernel32
+    k.OpenProcess.restype = ctypes.c_void_p
+    handle = k.OpenProcess(0x1000, False, int(pid))
+    if not handle:
+        return k.GetLastError() == 87  # There is no such process.
+    try:
+        times = [ctypes.c_uint64() for _ in range(4)]
+        k.GetProcessTimes(ctypes.c_void_p(handle), *map(ctypes.byref, times))
+        began, ended = (t.value for t in times[:2])
+        return ended != 0 or began / 1e7 - 11644473600 > int(at) / 1e9
+    finally:
+        k.CloseHandle(ctypes.c_void_p(handle))
+
+
 def kill(p):
     subprocess.run(["taskkill", "/F", "/T", "/PID", str(p.pid)], capture_output=True)
 
@@ -529,6 +552,31 @@ def messages(found, crates, most):
     return shown
 
 
+def named(asked):
+    """The parts of test names somebody asks for."""
+    if asked["kind"] != "test":
+        return []
+    return [a for a in asked["args"] if not a.startswith("-")]
+
+
+def may_have(unit, names):
+    """Whether this test program may have a test with such a name, by a look at its files."""
+    crate, kind, program = unit
+    folder = TREE / "crates" / crate[3:]
+    if kind == "test":
+        files = [folder / "tests" / f"{program}.rs", *(folder / "tests" / program).rglob("*.rs")]
+    else:
+        files = [*(folder / "src").rglob("*.rs")]
+    # The last piece of a name is a function or a module.
+    pieces = [[w for w in n.split("::") if w][-1:] or [n] for n in names]
+    words = [re.escape(w[0]) for w in pieces]
+    wanted = re.compile(rf"\b(?:fn|mod) \w*(?:{'|'.join(words)})")
+    for file in files:
+        if any(w[0] in file.stem for w in pieces) or wanted.search(read_or(file)):
+            return True
+    return False
+
+
 class Question:
     def __init__(self, asked, units=()):
         self.asked, self.notes, self.data = asked, {}, {}
@@ -551,6 +599,8 @@ class Question:
             units = [u for c in crates.named(asked["crates"]) for u in crates.tests(c)]
             if asked["only"]:
                 units = [u for u in units if u[2] in asked["only"] or u[1] in asked["only"]]
+            elif named(asked):
+                units = [u for u in units if may_have(u, named(asked))] or units
         if not units:
             raise RuntimeError("there are no such test programs")
         self.units, self.left, self.todo = units, set(units), set(units)
@@ -594,7 +644,10 @@ class Question:
         verdict = "FAILED" if failed else "ok"
         head = f"{asked['kind']} {names}: {verdict} (waited {waited:.0f} s, took {took:.0f} s)"
         text = "\n".join([head, *self.notes.values(), text]).replace(str(TREE), str(ROOT))
-        write(DONE / f"{asked['id']}.json", json.dumps(dict(code=int(failed), text=text, data=self.data)))
+        if asked.get("auto"):
+            tested(text)
+        else:
+            write(DONE / f"{asked['id']}.json", json.dumps(dict(code=int(failed), text=text, data=self.data)))
         with (HOME / "answers.txt").open("a", encoding="utf-8") as kept:
             kept.write(f"=== {time.strftime('%H:%M:%S')} {clip(text, 1500)}\n")
         with LOG.open("a", encoding="utf-8") as log:
@@ -709,14 +762,14 @@ PARTS = {
         ("ai", ""),
     ],
     "ui": [
-        ("refs", r"src/shell/word_(review|refs)"),
-        ("docx", r"src/shell/word_(insert|design|objects)"),
-        ("word", r"src/shell/word"),
-        ("view", r"src/shell/(pdf|print|sheet_layout)"),
-        ("formula", r"src/shell/sheet_(formulas|data)"),
-        ("sheet", r"src/shell/sheet"),
-        ("deck", r"src/shell/slides_(insert|review|view)"),
-        ("slides", r"src/shell/slides"),
+        ("refs", r"src/(shell|actions)/word_(review|refs)"),
+        ("docx", r"src/(shell|actions)/word_(insert|design|object)"),
+        ("word", r"src/(shell|actions)/word"),
+        ("view", r"src/(shell|actions)/(pdf|print|sheet_layout|sheet_page)"),
+        ("formula", r"src/(shell|actions)/sheet_(formula|data)"),
+        ("sheet", r"src/(shell|actions)/sheet"),
+        ("deck", r"src/(shell|actions)/slides_(insert|review|view|sections)"),
+        ("slides", r"src/(shell|actions)/slides"),
         ("ai", r"src/(ai_settings|chat|markdown)"),
         ("shared", ""),
     ],
@@ -1183,7 +1236,8 @@ def do_units(batch):
 def work(pending, fixed):
     root = fixed or snapshot()
     present = versions(root)
-    older = None if fixed or not BASE.exists() else load_base()
+    # The base is minutes old, so what does not compile goes straight back to it.
+    older = None if fixed or not BASE.exists() else load_base() | dict(good={})
     clippy = pending[0].asked["kind"] == "clippy"
     modes = ("lib", "clippy") if clippy else ("lib",)
     while pending:
@@ -1194,8 +1248,11 @@ def work(pending, fixed):
         rounds = 0
         while first in pending:
             rounds += 1
-            if older and rounds > 5:
-                older = older | dict(good={})  # Straight to the base, or this takes too long.
+            if older and rounds == 3:  # No long search: all but the asker's parts as in the base.
+                for p in picks.keys() | older["crates"].keys():
+                    if p not in first.own and picks.get(p) != older["crates"].get(p):
+                        picks[p] = older["crates"].get(p)
+                        notes[p] = f"built with {p} as of {older['at'].get(p) or 'before it was new'}, to answer sooner"
             try:
                 crates = ready(root, first.own, picks, older, notes)
             except RuntimeError as e:
@@ -1414,6 +1471,58 @@ def do_present(batch):
         look_at([asked for asked in batch if asked.get("tree") == tree], tree or snapshot())
 
 
+def tell(who, text):
+    """Leaves a message that the build agent sends."""
+    TELL.mkdir(exist_ok=True)
+    write(TELL / f"{who.replace(':', '-')}-{time.time_ns()}.txt", text)
+
+
+def stand(by_owner):
+    """An error that stays in a file for five minutes is told to its owner, once."""
+    known, now = load(STANDING, {}), time.time()
+    found = {}
+    for who, errors in by_owner.items():
+        for e in errors:  # Without the line, which moves.
+            key = f"{who} {re.sub(r':[0-9]+:[0-9]+:', ':', e, count=1)}"
+            found[key] = known.get(key) or dict(first=now, told=False)
+            found[key] |= dict(who=who, text=e)
+    due = {}
+    for e in found.values():
+        if not e["told"] and now - e["first"] > 300:
+            e["told"] = True
+            due.setdefault(e["who"], []).append(e["text"])
+    write(STANDING, json.dumps(found))
+    for who, texts in due.items():
+        tell(who, "does not compile for more than five minutes:\n" + "\n".join(texts[:12]))
+
+
+def tested(text):
+    """All tests of the base ran: who has new failures, and is it better than before?"""
+    now, unit = {}, None
+    for line in text.splitlines():
+        if m := re.match(r"(ed-[\w-]+)(?: (\S+))?: \d+ passed", line):
+            crate, program = m[1], m[2]
+            unit = (crate, "lib" if program in (None, "nexis") else "test", program or "")
+        elif unit and (m := re.match(r"  FAILED (\S+)", line)):
+            part = part_of_test(unit, m[1])
+            whose = next((n for n in OWNERS if part in owned(n)), part)
+            now[f"{unit[0]} {unit[2]} {m[1]}"] = whose
+        elif m := re.match(r"(ed-[\w-]+)[^:]*: (stopped after|ended with code)", line):
+            now[line[:160]] = next((n for n in OWNERS if m[1] in owned(n)), m[1])
+    before = load(FAILING, None)
+    tree = load(CHECKED, {}).get("tree")
+    if before is not None:
+        fresh = {}
+        for name, whose in now.items():
+            if name not in before["tests"]:
+                fresh.setdefault(whose, []).append(name)
+        for whose, names in fresh.items():
+            tell(whose, "newly failing tests:\n" + "\n".join(sorted(names)[:20]))
+    if before is None or not now or len(now) < len(before["tests"]):
+        tell("lead", f"tree {tree}: {len(now)} tests fail")
+    write(FAILING, json.dumps(dict(tests=now, tree=tree, at=time.strftime("%d. %H:%M"))))
+
+
 def look_at(batch, tree):
     picks = versions(tree)
     crates = ready(tree, set(), picks, dict(crates={}, good={}, at={}), notes := {})
@@ -1427,6 +1536,7 @@ def look_at(batch, tree):
             whose = next((n for n in OWNERS if part in owned(n)), part)
             at = re.search(r"--> (\S+)", text)
             by_owner.setdefault(whose, []).append(f"{at[1] if at else part}: {text.splitlines()[0][:220]}")
+    stand(by_owner)
     waiting = sorted(set(crates.packages) - build.libs)
     lines = [f"{who}:\n" + "\n".join(f"  {e}" for e in sorted(set(errors))) for who, errors in sorted(by_owner.items())]
     text = "\n".join([*notes.values(), *lines])
@@ -1436,6 +1546,7 @@ def look_at(batch, tree):
         text = "\n".join([f"The present files compile and are the base now: tree {tree}", *notes.values()])
     else:
         text = f"{text or clip(build.stderr, 3000)}\nNot built (these, or what they need): {' '.join(waiting)}"
+    write(ERRORS, f"{time.strftime('%H:%M:%S')} {text}\n".replace(str(TREE), str(ROOT)))
     for asked in batch:
         Question(asked).answer(text, not build.success)
 
@@ -1629,46 +1740,46 @@ def serve():
     for path in TAKEN.glob("*.json"):
         os.replace(path, QUEUE / path.name)
     print("The build queue is running.", flush=True)
-    shown = 0
-    tried, looked, ended, cleaned = "", 0, BASE.stat().st_mtime if BASE.exists() else 0, 0
+    tried, looked, cleaned = "", 0, 0
+    checked = CHECKED.stat().st_mtime if CHECKED.exists() else 0
     while not replaced.is_set():
         waiting = []
         for path in sorted(QUEUE.glob("*.json")):
             try:
-                waiting.append((path, json.loads(path.read_text(encoding="utf-8"))))
+                asked = json.loads(path.read_text(encoding="utf-8"))
+                if asker_gone(asked):
+                    path.unlink()
+                else:
+                    waiting.append((path, asked))
             except (OSError, ValueError):
                 pass
         # With the file "hold" there, all but looks at the present files and work on a named tree has to wait.
         hold = HOLD.exists()
         if hold:
             waiting = [w for w in waiting if w[1]["kind"] == "present" or w[1].get("tree")]
-        # A look at the present files is quick and goes first, but not again and again.
-        first = [w for w in waiting if w[1]["kind"] == "present"] if hold or time.time() - shown > 180 else []
-        waiting.sort(key=lambda w: w not in first)
-        # The base moves on when nobody waits; after five minutes without, it goes first.
-        overdue = time.time() - ended > (300 if BASE.exists() else 60)
-        overdue &= not first and not hold
-        if (overdue or not waiting and not hold) and time.time() - looked > 20:
-            looked = time.time()
+        now = time.time()
+        # Tests asked for by name are quick: before the others, unless one has waited for five minutes.
+        waits = lambda w: now - int(w[1]["id"].split("-")[0]) / 1e9
+        waiting.sort(key=lambda w: (waits(w) < 300, not named(w[1])))
+        # Every two minutes the present files are compiled as they are, if any has changed.
+        if not hold and now - looked > LOOK_EVERY:
             try:
                 if (tree := snapshot()) != tried:
-                    SIGN[0] = time.time()
+                    SIGN[0] = now
                     BUSY.touch()
                     busy.set()
-                    # While others wait it gets a minute, not more.
-                    most = 60 if overdue else 0
-                    stop = lambda: (
-                        replaced.is_set() or time.time() - looked > most and any(QUEUE.glob("*.json"))
-                    )
-                    if advance(tree, stop) is not None:
-                        tried, ended = tree, time.time()
-                    elif overdue:
-                        ended = time.time()
+                    look_at([], tree)
+                    tried = tree
             except Exception:
                 print(traceback.format_exc(), flush=True)
-                tried, ended = tree, time.time()
-            busy.clear()
-            BUSY.unlink(missing_ok=True)
+            looked = time.time()
+            continue
+        # All tests of the base, when it is new and nobody waits, or it is long ago.
+        base, ago = load(BASE, {}).get("tree"), now - checked
+        if not hold and base and base != load(CHECKED, {}).get("tree") and ago > (TEST_EVERY if waiting else TEST_IDLE):
+            checked = now
+            write(CHECKED, json.dumps(dict(tree=base)))
+            ask("test", ["all"], tree=base, auto=True)
             continue
         if not waiting:
             time.sleep(0.3)
@@ -1682,10 +1793,9 @@ def serve():
         # The one that waits longest, and all others that go with it.
         group = lambda asked: GROUPS.get(asked["kind"], asked["kind"])
         now = group(waiting[0][1])
-        shown = time.time() if now == "present" else shown
         batch = []
         for path, asked in waiting:
-            if group(asked) == now:
+            if group(asked) == now and bool(named(asked)) >= bool(named(waiting[0][1])):
                 os.replace(path, TAKEN / path.name)
                 batch.append(asked)
         try:

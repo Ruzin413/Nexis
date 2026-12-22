@@ -28,6 +28,9 @@ pub struct Piece {
 pub struct TextLine {
     pub pieces: Vec<Piece>,
     pub baseline: f32,
+    /// How far its font reaches below the baseline. Text on a single line
+    /// hangs over it by that much, as in Office.
+    pub descent: f32,
 }
 
 /// The outlines of the text in `frame`, by line and piece as given. `align`
@@ -66,12 +69,24 @@ pub fn bend(
         return out;
     }
     let pairs: Vec<&[Rail]> = rails.chunks_exact(2).collect();
+    // How far the letters of all lines reach over and under the baseline.
+    let reach = |of: fn(&TextLine, Rect) -> f32| {
+        let all = lines.iter().flat_map(|l| ink(l).map(move |r| of(l, r)));
+        all.fold(f32::NEG_INFINITY, f32::max)
+    };
+    let rise = reach(|l, r| l.baseline - r.y);
+    let fall = reach(|l, r| r.y + r.h - l.baseline);
     for (pair, lines) in pairs.iter().zip(shared(lines, pairs.len())) {
         let Some(own) = lines.iter().flat_map(ink).reduce(joined) else {
             out.extend(lines.iter().map(|l| vec![Vec::new(); l.pieces.len()]));
             continue;
         };
-        let space = Rect::new(ink_box.x, own.y, ink_box.w, own.h);
+        let mut space = Rect::new(ink_box.x, own.y, ink_box.w, own.h);
+        if pairs.len() > 1 {
+            // Letters get the same height in all of them.
+            space.y = lines[0].baseline - rise;
+            space.h = lines[lines.len() - 1].baseline + fall - space.y;
+        }
         out.extend(lines.iter().map(|l| {
             let bent = |p: &Piece| between(pair, space, &p.cmds);
             l.pieces.iter().map(bent).collect()
@@ -128,7 +143,7 @@ fn along(rail: &Rail, line: &TextLine, down: f32, align: f32) -> Vec<Vec<PathCmd
         let (p, (dx, dy)) = rail.at(u);
         Point::new(p.x + dx * x - dy * y, p.y + dy * x + dx * y)
     };
-    let height = |y: f32| (y - line.baseline) * scale + down;
+    let height = |y: f32| (y - line.baseline + line.descent) * scale + down;
     let one = |piece: &Piece| {
         if piece.bends {
             let to = |p: Point| beside(place(p.x), 0.0, height(p.y));

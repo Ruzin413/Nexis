@@ -16,12 +16,14 @@ use crate::sheet::{
 use crate::suggest::Inspect;
 
 mod pivots;
+mod sheets;
 mod tables;
 
 pub use pivots::{
     PivotArea, PivotItem, PivotRecords, PivotSpot, PivotUpdate, ShowFn, new_pivot, refresh_all,
     refresh_pivot, remove_pivot, update_pivot,
 };
+pub use sheets::{copy_sheet, free_copy_name};
 pub use tables::{
     Refusal, TableChange, TableEdit, add_table_row, change_table, create_table, delete_rows,
     edit_cells, free_table_name, inserted_rows, rename_table, resize_table, set_total, show_header,
@@ -336,6 +338,8 @@ pub enum SheetError {
     BadWidth(f64),
     #[error("the {0:?} do not fit the sheet")]
     BadPart(PartKind),
+    #[error("a workbook needs a sheet that can be seen")]
+    LastSheet,
     #[error("the new order of rows does not fit the range")]
     BadOrder,
     #[error("there is no style {0}")]
@@ -771,7 +775,7 @@ fn check_part(part: &SheetPart) -> Result<(), SheetError> {
         SheetPart::Tables(list) => tables::tables_fit(list),
         SheetPart::Pivots(list) => list.iter().all(Pivot::is_valid),
         SheetPart::PageSetup(p) => p.is_valid(),
-        SheetPart::Screen(_) => true,
+        SheetPart::Screen(_) | SheetPart::Tab(_) => true,
     };
     if ok {
         Ok(())
@@ -1311,6 +1315,12 @@ impl Workbook {
         check_part(part)?;
         if let SheetPart::Tables(list) = part {
             self.check_table_names(Some(sheet), list)?;
+        }
+        if let SheetPart::Tab(tab) = part
+            && !tab.is_shown()
+            && !self.others_shown(sheet)
+        {
+            return Err(SheetError::LastSheet);
         }
         let part = self.sheets[sheet].set_part(part.clone());
         Ok(SheetOp::SetPart { sheet, part })

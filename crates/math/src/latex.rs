@@ -790,7 +790,7 @@ impl Parser {
 /// Signs as an equation has them.
 fn plain(c: char) -> char {
     match c {
-        '-' => '−',
+        '-' => '-',
         '*' => '∗',
         c => c,
     }

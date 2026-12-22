@@ -16,6 +16,7 @@ pub(crate) enum ContextMenu {
     Rows,
     Cols,
     Drawing,
+    Tab,
 }
 
 pub(crate) type Command = fn(&mut SheetView, &mut Context<SheetView>);
@@ -33,6 +34,7 @@ const EDIT: [Item; 4] = [
 fn items(menu: ContextMenu, merged: bool, note: bool, filter: bool, more: Vec<Item>) -> Vec<Item> {
     let mut out = EDIT.to_vec();
     let rest: &[Item] = match menu {
+        ContextMenu::Tab => return more,
         ContextMenu::Drawing => {
             return vec![
                 Some(("Change the chart…", |v, cx| v.open_chart(cx))),
@@ -98,7 +100,7 @@ fn items(menu: ContextMenu, merged: bool, note: bool, filter: bool, more: Vec<It
                 "Unmerge cells",
                 |v: &mut SheetView, cx: &mut Context<SheetView>| v.unmerge(cx),
             ),
-            false => ("Merge and centre", |v, cx| v.merge(Merge::Center, cx)),
+            false => ("Merge and center", |v, cx| v.merge(Merge::Center, cx)),
         }));
     }
     out
@@ -110,23 +112,25 @@ impl SheetView {
         if matches!(hit, Hit::Outside) || !self.finish_edit(cx) {
             return;
         }
-        let r = self.rect();
+        let all = self.rects();
         // Outside the selection, the click selects first.
         let menu = match hit {
             Hit::Row(row) | Hit::RowBorder(row) => {
-                if !r.full_rows() || !(r.top..=r.bottom).contains(&row) {
+                let on = |r: &Rect| r.full_rows() && (r.top..=r.bottom).contains(&row);
+                if !all.iter().any(on) {
                     self.select_rows(row, row);
                 }
                 ContextMenu::Rows
             }
             Hit::Col(col) | Hit::ColBorder(col) => {
-                if !r.full_cols() || !(r.left..=r.right).contains(&col) {
+                let on = |r: &Rect| r.full_cols() && (r.left..=r.right).contains(&col);
+                if !all.iter().any(on) {
                     self.select_cols(col, col);
                 }
                 ContextMenu::Cols
             }
             Hit::Cell(at) => {
-                if !r.contains(at) {
+                if !all.iter().any(|r| r.contains(at)) {
                     self.go(at, false);
                 }
                 match self.rect() {
@@ -160,7 +164,14 @@ impl SheetView {
             .is_some();
         let of = self.book.filter_for(self.sheet, self.sel.active);
         let filter = self.book.filter_of(self.sheet, of).is_some();
-        let more = self.table_items();
+        let more = match menu {
+            ContextMenu::Tab => {
+                let others = self.book.workbook().others_shown(self.sheet);
+                crate::tabs::menu_items(others, !self.book.hidden_sheets().is_empty())
+            }
+            _ => self.table_items(),
+        };
+        let colors = (menu == ContextMenu::Tab).then(|| self.render_tab_colors(cx));
         let rows = items(menu, merged, self.has_note(), filter, more)
             .into_iter()
             .enumerate()
@@ -190,6 +201,7 @@ impl SheetView {
         let list = popup()
             .min_w(px(200.))
             .children(rows)
+            .children(colors)
             .on_mouse_down_out(cx.listener(|v, _, _, cx| {
                 v.menu = None;
                 cx.notify();
@@ -199,7 +211,8 @@ impl SheetView {
 
     /// Deletes what the selected cells hold, as the Delete key does.
     pub fn clear_selection(&mut self, cx: &mut Context<Self>) {
-        self.formatting(cx, |book, sheet, r| book.clear(sheet, r));
+        let ranges = self.rects();
+        self.formatting(cx, |book, sheet, _| book.clear_all(sheet, &ranges));
     }
 
     /// Selects `at` and brings it into view.

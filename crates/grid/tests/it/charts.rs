@@ -250,3 +250,88 @@ fn a_chart_changes_its_type_title_and_legend() {
     ));
     assert!(c.title.is_none());
 }
+
+#[test]
+fn recommended_charts_suit_the_cells() {
+    use ed_chart::{Kind as K, Stacking::Beside};
+    let first = |rows: &[&[&str]]| {
+        let (b, r) = book(rows);
+        let all = b.recommended_charts(0, r).unwrap();
+        assert!((3..=5).contains(&all.len()), "{all:?}");
+        for (i, kind) in all.iter().enumerate() {
+            assert!(!all[..i].contains(kind), "{kind:?} twice");
+        }
+        all
+    };
+    // Parts of a whole.
+    let shares = first(&[&["", "Sold"], &["चाय", "5"], &["Coffee", "3"]]);
+    assert!(shares.contains(&K::Pie));
+    // Parts of a whole cannot be below zero.
+    let losses = first(&[&["", "Won"], &["a", "5"], &["b", "-3"], &["c", "1"]]);
+    assert!(!losses.contains(&K::Pie) && !losses.contains(&K::Doughnut));
+    // Time runs from left to right.
+    let days = first(&[
+        &["Day", "Sold"],
+        &["2026-01-01", "5"],
+        &["2026-01-02", "3"],
+        &["2026-01-03", "4"],
+    ]);
+    assert_eq!(days[0], K::Line(Beside));
+    // A share beside large amounts needs an axis of its own.
+    let mixed = first(&[
+        &["", "Sales", "Share"],
+        &["a", "50000", "0.1"],
+        &["b", "70000", "0.2"],
+        &["c", "60000", "0.3"],
+    ]);
+    assert_eq!(mixed[0], K::ColumnLineSecond);
+    // Long names read best beside bars.
+    let long = first(&[
+        &["", "People"],
+        &["Department of agriculture", "5"],
+        &["Department of education", "3"],
+        &["Department of public health", "4"],
+    ]);
+    assert_eq!(long[0], K::Bar(Beside));
+}
+
+#[test]
+fn every_kind_of_chart_comes_back_from_a_file() {
+    // Enough numbers for each kind: the largest takes five columns.
+    let (mut b, r) = book(&[
+        &["Day", "Volume", "Open", "High", "Low", "Close"],
+        &["Mon", "900", "10", "14", "9", "12"],
+        &["मंगल", "700", "12", "15", "11", "14"],
+        &["Wed", "800", "14", "16", "12", "13"],
+        &["Thu", "950", "13", "18", "13", "17"],
+    ]);
+    let narrow = |right| Rect { right, ..r };
+    let mut kinds = Vec::new();
+    for (_, group) in ed_chart::KINDS {
+        for &(kind, name) in group {
+            // As many columns as the kind asks for, five or less.
+            let made = (1..=5).rev().any(|right| {
+                let place = Anchor::Sheet {
+                    x: (kinds.len() as i64 % 4) * 4_600_000,
+                    y: 1_200_000 + (kinds.len() as i64 / 4) * 2_800_000,
+                    width: 4_500_000,
+                    height: 2_700_000,
+                };
+                b.add_chart(0, narrow(right), kind, place).is_ok()
+            });
+            assert!(made, "no {name}");
+            kinds.push((kind, name));
+        }
+    }
+    let bytes = ed_xlsx::save_new(b.workbook()).unwrap();
+    if let Ok(dir) = std::env::var("ED_GRID_SAMPLES") {
+        std::fs::write(std::path::Path::new(&dir).join("kinds.xlsx"), &bytes).unwrap();
+    }
+    let (wb, _) = ed_xlsx::open(&bytes).unwrap();
+    let back = Book::from_workbook(wb);
+    for (i, (kind, name)) in kinds.into_iter().enumerate() {
+        let c = back.chart(0, i).expect(name);
+        assert_eq!(ed_chart::Kind::of(&c), Some(kind), "{name}");
+        assert_eq!(series(&c), series(&b.chart(0, i).unwrap()), "{name}");
+    }
+}

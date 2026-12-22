@@ -31,6 +31,7 @@ mod comments;
 mod form;
 mod headers;
 mod look;
+mod sections;
 
 pub use anim::*;
 pub use comments::*;
@@ -1716,6 +1717,8 @@ impl Presentation {
             }),
             highlight: f.highlight.and_then(Highlight::rgb),
             vertical: f.vertical.unwrap_or(VerticalAlign::Baseline),
+            kern: f.kern.unwrap_or(1),
+            ligatures: f.ligatures.unwrap_or(true),
             link: f.link.clone(),
         }
     }

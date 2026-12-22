@@ -3,14 +3,11 @@
 
 pub mod rules;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use crate::dawg::{Dawg, Node};
 use crate::fuzzy::{self, Costs};
 use rules::{Conjugation, TOLERATED, decode, encode, normalise};
-
-static WORDS: &[u8] = include_bytes!("../../data/ne.dawg");
-static VERBS: &[u8] = include_bytes!("../../data/ne-verbs.dawg");
 
 #[derive(Clone, Copy)]
 pub struct Nepali {
@@ -20,7 +17,11 @@ pub struct Nepali {
 
 impl Default for Nepali {
     fn default() -> Self {
-        Self { words: Dawg::new(WORDS), verbs: Dawg::new(VERBS) }
+        let files = crate::data::files();
+        Self {
+            words: Dawg::new(files.nepali),
+            verbs: Dawg::new(files.nepali_verbs),
+        }
     }
 }
 
@@ -60,7 +61,9 @@ impl Nepali {
                 return false;
             };
             node = next;
-            let Some(kinds) = self.verbs.value(node) else { continue };
+            let Some(kinds) = self.verbs.value(node) else {
+                continue;
+            };
             // Every letter of the Devanagari block has three bytes.
             let ending = &form[(at + 1) * 3..];
             let fits = |kind: Conjugation| {
@@ -106,7 +109,9 @@ impl Nepali {
             false
         });
         for (stem, rest) in parts {
-            let Some(letters) = encode(&stem) else { continue };
+            let Some(letters) = encode(&stem) else {
+                continue;
+            };
             let limit = match letters.len() {
                 0..=2 => 8,
                 3 | 4 => 12,
@@ -208,6 +213,7 @@ const ALIKE_GROUPS: &[(&str, &str, u8)] = &[
 /// The word with up to three such mix-ups put right.
 fn sound_variants(word: &str) -> Vec<(String, u8)> {
     let mut out: Vec<(String, u8)> = vec![(word.to_owned(), 0)];
+    let mut known: HashSet<String> = HashSet::from([word.to_owned()]);
     let mut from = 0;
     for _ in 0..3 {
         let to = out.len();
@@ -217,7 +223,7 @@ fn sound_variants(word: &str) -> Vec<(String, u8)> {
                 let mut put = |len: usize, with: &str, more: u8| {
                     if out.len() < 1500 {
                         let text = [&base[..at], with, &base[at + len..]].concat();
-                        if !out.iter().any(|(known, _)| *known == text) {
+                        if known.insert(text.clone()) {
                             out.push((text, cost + more));
                         }
                     }
@@ -282,7 +288,9 @@ impl Costs for Slips {
     fn replaced(&self, typed: u8, right: u8) -> u8 {
         let letter = |label: u8| char::from_u32(0x900 + u32::from(label)).unwrap_or(' ');
         let (a, b) = (letter(typed), letter(right));
-        let alike = ALIKE.iter().find(|p| p.0 == a && p.1 == b || p.0 == b && p.1 == a);
+        let alike = ALIKE
+            .iter()
+            .find(|p| p.0 == a && p.1 == b || p.0 == b && p.1 == a);
         match alike {
             Some(pair) => pair.2,
             None if sign(typed) && sign(right) => 9,

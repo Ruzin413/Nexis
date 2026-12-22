@@ -141,7 +141,7 @@ pub(crate) enum Face {
     Blank,
 }
 
-fn picture_format(bytes: &[u8]) -> Option<ImageFormat> {
+pub(crate) fn picture_format(bytes: &[u8]) -> Option<ImageFormat> {
     Some(match bytes {
         [0x89, b'P', b'N', b'G', ..] => ImageFormat::Png,
         [0xff, 0xd8, ..] => ImageFormat::Jpeg,
