@@ -23,7 +23,9 @@ mod drawing;
 mod headers;
 mod numbering;
 mod props;
+mod protect;
 mod read;
+mod settings;
 mod stories;
 mod styles;
 mod template;
@@ -39,7 +41,9 @@ use std::collections::BTreeMap;
 use std::ops::Range;
 use std::sync::Arc;
 
-use ed_model::doc::{Container, Defaults, Doc, Numbering, PageSetup, Properties, Style, Theme};
+use ed_model::doc::{
+    Container, Defaults, Doc, Hyphenation, Numbering, PageSetup, Properties, Style, Theme,
+};
 use ed_opc::{Package, Relationship, resolve_target};
 use thiserror::Error;
 
@@ -118,6 +122,8 @@ pub struct DocxFile {
     /// The name of the theme part, if there is one, and the theme.
     theme: (Option<String>, Theme),
     page: PageSetup,
+    hyphenation: Hyphenation,
+    protect: protect::Protect,
     properties: Properties,
     /// The `w:background` in front of the body.
     background: Option<Range<usize>>,
@@ -229,6 +235,14 @@ fn read_package(package: Package, main_part: String) -> Result<(Doc, DocxFile), 
         && let Ok(w) = w_prefix(t, part)
     {
         page.even_and_odd = headers::even_and_odd(t, &w, part).unwrap_or(false);
+        (doc.hyphenation, doc.adds_spacing) = settings::read(t, &w, part).unwrap_or_default();
+    }
+    let mut protect = protect::Protect::default();
+    if let Some(part) = &settings
+        && let Ok(t) = part_text(part)
+        && let Ok(w) = w_prefix(t, part)
+    {
+        protect = protect::read(t, &w, part, &mut doc).unwrap_or_default();
     }
     let background = nodes_before(&text, &root, &body, &w, &main_part)?;
     if let Some(part) = &settings
@@ -244,6 +258,7 @@ fn read_package(package: Package, main_part: String) -> Result<(Doc, DocxFile), 
     doc.page = page;
     doc.properties = docprops::read(&package)?;
     let properties = doc.properties.clone();
+    let hyphenation = doc.hyphenation;
     doc.page_origin = sect_pr.clone().map(|r| Arc::from(&text[r]));
     let mut reader = read::Reader::new(&text, w.clone(), &main_part, &rels, &package, &mut doc);
     let trailing = reader.container(Container::Body, &content, body.tag_end, content_end)?;
@@ -274,6 +289,8 @@ fn read_package(package: Package, main_part: String) -> Result<(Doc, DocxFile), 
         numbering,
         theme,
         page,
+        hyphenation,
+        protect,
         properties,
         background,
         package,

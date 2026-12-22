@@ -5,8 +5,8 @@
 use std::time::Instant;
 
 use ed_model::doc::{
-    Align, Block, BlockId, CharFormat, Container, Doc, Inline, OBJECT, Opaque, ParaFormat,
-    Paragraph, Pos, RichText,
+    Align, Block, BlockId, CharFormat, Container, Doc, Inline, LineSpacing, OBJECT, Opaque,
+    ParaFormat, ParaProp, Paragraph, Pos, RichText,
 };
 use ed_model::doc_ops::DocOp;
 use ed_model::history::Document;
@@ -842,7 +842,12 @@ fn pictures_are_drawn_at_their_size() {
     let l = e.core.layout(first).unwrap();
     assert!(l.lines[0].height >= 48.0);
     // A picture wider than the column is scaled to fit it.
-    let b = runs::image_box(914_400 * 10, 914_400, 600.0);
+    let wide = Inline::Image(ed_model::doc::Image {
+        width: 914_400 * 10,
+        height: 914_400,
+        ..Default::default()
+    });
+    let b = super::objects::object_box(&wide, 600.0);
     assert_eq!((b.width, b.ascent), (600.0, 60.0));
 }
 
@@ -1037,4 +1042,61 @@ fn accepted_suggestions_are_one_undo_step_and_conflicts_change_nothing() {
     assert_eq!(e.doc(), &before);
     e.undo();
     assert_eq!(texts(&e), ["Hello world", "नमस्ते", "end"]);
+}
+
+/// Measured in Word with one line 14.4 pt tall: see the numbers.
+#[test]
+fn spacing_between_and_inside_paragraphs_is_as_in_word() {
+    let mut e = editor(&["a", "b", "c", "d"]);
+    let ids: Vec<BlockId> = e.doc().body().to_vec();
+    let set = |block, props| DocOp::FormatParagraph { block, props };
+    let plain = |id: &BlockId| {
+        let props = vec![
+            ParaProp::SpaceBefore(Some(0)),
+            ParaProp::SpaceAfter(Some(0)),
+            ParaProp::LineSpacing(Some(LineSpacing::Auto(240))),
+        ];
+        set(*id, props)
+    };
+    e.apply_ops("", ids.iter().map(plain).collect()).unwrap();
+    let tops = |e: &mut DocEditor<FakeShaper>| -> Vec<f32> {
+        e.display_list();
+        let top = |id: &BlockId| {
+            let i = e.core.item_of(*id).unwrap();
+            let y = e.core.item_top(i) - e.core.item_top(0);
+            y as f32 + e.core.layouts[id].lines[0].top
+        };
+        ids.iter().map(top).collect()
+    };
+    let near = |a: f32, b: f32| assert!((a - b).abs() < 0.01, "{a} {b}");
+    let line = tops(&mut e)[1];
+    // 10 pt after and 24 pt before are 24 pt, 32 px.
+    e.apply_ops(
+        "",
+        vec![
+            set(ids[1], vec![ParaProp::SpaceAfter(Some(200))]),
+            set(ids[2], vec![ParaProp::SpaceBefore(Some(480))]),
+        ],
+    )
+    .unwrap();
+    near(tops(&mut e)[2], 2.0 * line + 32.0);
+    // The larger one may be the one after.
+    e.apply_ops("", vec![set(ids[1], vec![ParaProp::SpaceAfter(Some(960))])])
+        .unwrap();
+    near(tops(&mut e)[2], 2.0 * line + 64.0);
+    // Double spacing leaves the text where it is, with room below it.
+    let base = |e: &DocEditor<FakeShaper>| e.core.layouts[&ids[0]].lines[0].baseline;
+    let single = base(&e);
+    let spacing = |s| vec![set(ids[0], vec![ParaProp::LineSpacing(Some(s))])];
+    e.apply_ops("", spacing(LineSpacing::Auto(480))).unwrap();
+    near(tops(&mut e)[1], 2.0 * line);
+    near(base(&e), single);
+    // At least 60 pt: the room is above. Exactly 60 pt: four fifths.
+    e.apply_ops("", spacing(LineSpacing::AtLeast(1200)))
+        .unwrap();
+    near(tops(&mut e)[1], 80.0);
+    near(base(&e), 80.0 - (line - single));
+    e.apply_ops("", spacing(LineSpacing::Exact(1200))).unwrap();
+    tops(&mut e);
+    near(base(&e), 64.0);
 }

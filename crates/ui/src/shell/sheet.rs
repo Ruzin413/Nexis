@@ -1,11 +1,9 @@
 //! The ribbon of a spreadsheet: its tabs, and what they share. Every tab has
 //! a file of its own beside this one.
 
-use gpui::{Context, Div, Stateful, div, prelude::*, px};
-
-use super::{Menu, Shell, big, column, enable, group, icon, labelled};
+use super::Shell;
+use super::ribbon::{Button, Choices, Entry, Group};
 use crate::actions::{BorderChoice, ObjectCommand, SheetCommand};
-use crate::theme::{self, rgb};
 
 /// Places of the tabs. The first ones are those of [`super::TABS`], so that
 /// Home stays Home when another file comes to the front.
@@ -15,6 +13,10 @@ const REVIEW_TAB: usize = 4;
 const VIEW_TAB: usize = 5;
 const FORMULAS_TAB: usize = 6;
 const DATA_TAB: usize = 7;
+/// Only while the active cell is in a table.
+const TABLE_TAB: usize = 8;
+/// Only while a chart is chosen.
+const CHART_TAB: usize = 9;
 
 /// The spreadsheet's tabs, in the order shown.
 pub(super) const TABS: [(usize, &str); 8] = [
@@ -27,30 +29,6 @@ pub(super) const TABS: [(usize, &str); 8] = [
     (REVIEW_TAB, "Review"),
     (VIEW_TAB, "View"),
 ];
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum SheetMenu {
-    Fill,
-    Borders,
-    NumberFormat,
-    /// Any list of commands, see [`Shell::sheet_menu`].
-    List(List),
-}
-
-/// The entries of a drop-down list; the id of its button tells it apart.
-#[derive(Clone, Copy, Debug)]
-pub(super) struct List {
-    id: &'static str,
-    entries: &'static [(SheetCommand, &'static str)],
-}
-
-impl PartialEq for List {
-    fn eq(&self, other: &Self) -> bool {
-        self.id == other.id
-    }
-}
-
-impl Eq for List {}
 
 /// Fill colours offered for cells.
 pub const CELL_FILLS: [(Option<u32>, &str); 11] = [
@@ -67,7 +45,7 @@ pub const CELL_FILLS: [(Option<u32>, &str); 11] = [
     (Some(0xFF0000), "Red"),
 ];
 
-const BORDERS: [(BorderChoice, &str); 8] = [
+pub(super) const BORDERS: [(BorderChoice, &str); 8] = [
     (BorderChoice::Bottom, "Bottom border"),
     (BorderChoice::Top, "Top border"),
     (BorderChoice::Left, "Left border"),
@@ -105,213 +83,132 @@ pub(super) fn number_format_name(code: &str) -> &'static str {
     }
 }
 
+/// A list of commands by their names.
+pub(super) fn entries(list: &'static [(SheetCommand, &'static str)]) -> Choices {
+    Choices::new(
+        list.iter()
+            .map(|(command, name)| Entry::new(*name).does(command.clone())),
+    )
+}
+
 impl Shell {
-    pub(super) fn sheet_entries(
-        &self,
-        menu: SheetMenu,
-        cx: &mut Context<Self>,
-    ) -> Vec<Stateful<Div>> {
-        let entry = |id: usize, chosen: bool, swatch: Option<Option<u32>>, label: &'static str| {
-            div()
-                .id(("sheet-menu-entry", id))
-                .flex()
-                .items_center()
-                .gap_2()
-                .px_2()
-                .py_0p5()
-                .rounded_sm()
-                .when(chosen, |d| d.bg(rgb(theme::HOVER)))
-                .children(swatch.map(|c| {
-                    div()
-                        .size(px(14.))
-                        .border_1()
-                        .border_color(rgb(theme::BORDER))
-                        .bg(rgb(c.unwrap_or(theme::SURFACE)))
-                }))
-                .child(label)
-        };
-        let list: Vec<(Stateful<Div>, SheetCommand)> = match menu {
-            SheetMenu::NumberFormat => NUMBER_FORMATS
-                .iter()
-                .enumerate()
-                .map(|(i, (code, name))| {
-                    let chosen = number_format_name(&self.sheet_format.number_format) == *name;
-                    (
-                        entry(i, chosen, None, name),
-                        SheetCommand::NumberFormat(code),
-                    )
-                })
-                .collect(),
-            SheetMenu::List(list) => list
-                .entries
-                .iter()
-                .enumerate()
-                .map(|(i, (command, name))| (entry(i, false, None, name), command.clone()))
-                .collect(),
-            SheetMenu::Fill => CELL_FILLS
-                .iter()
-                .enumerate()
-                .map(|(i, (c, name))| {
-                    let chosen = self.sheet_format.fill == *c;
-                    (entry(i, chosen, Some(*c), name), SheetCommand::Fill(*c))
-                })
-                .collect(),
-            SheetMenu::Borders => BORDERS
-                .iter()
-                .enumerate()
-                .map(|(i, (b, name))| (entry(i, false, None, name), SheetCommand::Borders(*b)))
-                .collect(),
-        };
-        list.into_iter()
-            .map(|(row, command)| {
-                let click = self.sheet_command(command, cx);
-                enable(row, Some(click), rgb(theme::HOVER))
-            })
-            .collect()
+    /// The spreadsheet's tabs, with those of what is chosen.
+    pub(super) fn sheet_tabs(&self) -> Vec<(usize, &'static str)> {
+        let f = &self.sheet_format;
+        let table = f.table.as_ref().map(|_| (TABLE_TAB, "Table"));
+        let chart = f.chart.map(|_| (CHART_TAB, "Chart"));
+        TABS.into_iter().chain(table).chain(chart).collect()
     }
 
-    /// A named button that opens a drop-down list: what each entry
-    /// sends, and its name.
-    pub(super) fn sheet_menu(
-        &self,
-        id: &'static str,
-        name: &str,
-        label: &'static str,
-        list: &'static [(SheetCommand, &'static str)],
-        cx: &mut Context<Self>,
-    ) -> Div {
-        let menu = Menu::Sheet(SheetMenu::List(List { id, entries: list }));
-        let button = labelled(id, name, label, Some(self.toggle_menu(menu, cx)));
-        column()
-            .child(button.child(icon("chevron-down", 12., theme::MUTED)))
-            .children(self.menu_list(menu, cx))
-    }
-
-    /// A button that sends one command.
-    pub(super) fn sheet_button(
-        &self,
-        id: &'static str,
-        name: &str,
-        label: &'static str,
-        command: SheetCommand,
-        cx: &mut Context<Self>,
-    ) -> Stateful<Div> {
-        labelled(id, name, label, Some(self.sheet_command(command, cx)))
-    }
-
-    /// The tabs after Home.
-    pub(super) fn sheet_ribbon(&self, bar: Div, cx: &mut Context<Self>) -> Div {
+    pub(super) fn sheet_groups(&self) -> Vec<Group> {
         match self.tab {
-            INSERT_TAB => self.sheet_insert_ribbon(bar, cx),
-            LAYOUT_TAB => self.sheet_layout_ribbon(bar, cx),
-            FORMULAS_TAB => self.sheet_formulas_ribbon(bar, cx),
-            DATA_TAB => self.sheet_data_ribbon(bar, cx),
-            REVIEW_TAB => self.sheet_review_ribbon(bar, cx),
-            _ => self.sheet_view_ribbon(bar, cx),
+            1 => self.sheet_home_groups(),
+            INSERT_TAB => self.sheet_insert_groups(),
+            LAYOUT_TAB => self.sheet_layout_groups(),
+            FORMULAS_TAB => self.sheet_formulas_groups(),
+            DATA_TAB => self.sheet_data_groups(),
+            REVIEW_TAB => self.sheet_review_groups(),
+            TABLE_TAB => self.sheet_table_groups(),
+            CHART_TAB => self.sheet_chart_groups(),
+            _ => self.sheet_view_groups(),
         }
     }
 
-    pub(super) fn sheet_sort_group(&self, cx: &mut Context<Self>) -> Div {
+    pub(super) fn sheet_sort_group(&self) -> Group {
         use SheetCommand as C;
-        let sort = div()
-            .flex()
-            .gap_1()
-            .child(big(
-                "sort-by",
-                "list-ordered",
-                "Sort",
-                Some(self.sheet_command(C::OpenSort, cx)),
-            ))
-            .child(
-                column()
-                    .gap_0p5()
-                    .child(self.sheet_button(
-                        "sort-up",
-                        "arrow-down-a-z",
-                        "A to Z",
-                        C::Sort { descending: false },
-                        cx,
-                    ))
-                    .child(self.sheet_button(
-                        "sort-down",
-                        "arrow-down-z-a",
-                        "Z to A",
-                        C::Sort { descending: true },
-                        cx,
-                    )),
-            );
-        group("Sort", sort)
+        Group::new("sort-group", "Sort", "list-ordered")
+            .item(
+                Button::new("sort-by", "list-ordered", "Sort")
+                    .big()
+                    .letters("SS")
+                    .help("Put the rows in order by one or more columns.")
+                    .does(C::OpenSort),
+            )
+            .item(
+                Button::new("sort-up", "arrow-down-a-z", "A to Z")
+                    .letters("SA")
+                    .help("Smallest first, by the column of this cell.")
+                    .does(C::Sort { descending: false }),
+            )
+            .item(
+                Button::new("sort-down", "arrow-down-z-a", "Z to A")
+                    .letters("SD")
+                    .help("Largest first, by the column of this cell.")
+                    .does(C::Sort { descending: true }),
+            )
     }
 
-    pub(super) fn sheet_filter_group(&self, cx: &mut Context<Self>) -> Div {
+    pub(super) fn sheet_filter_group(&self) -> Group {
         use SheetCommand as C;
-        let filter = div()
-            .flex()
-            .gap_1()
-            .child(big(
-                "filter",
-                "funnel",
-                "Filter",
-                Some(self.sheet_command(C::ToggleFilter, cx)),
-            ))
-            .child(
-                column()
-                    .gap_0p5()
-                    .child(self.sheet_button(
-                        "filter-cell",
-                        "check",
-                        "By this value",
-                        C::FilterByCell,
-                        cx,
-                    ))
-                    .child(self.sheet_button(
-                        "filter-again",
-                        "rotate-ccw",
-                        "Filter again",
-                        C::ReapplyFilter,
-                        cx,
-                    )),
-            );
-        group("Filter", filter)
+        Group::new("filter-group", "Filter", "funnel")
+            .item(
+                Button::new("filter", "funnel", "Filter")
+                    .big()
+                    .letters("T")
+                    .keys("Ctrl+Shift+L")
+                    .help("Buttons in the heading that choose which rows show.")
+                    .does(C::ToggleFilter),
+            )
+            .item(
+                Button::new("filter-cell", "check", "By This Value")
+                    .letters("TV")
+                    .help("Show only the rows that have the value of this cell.")
+                    .does(C::FilterByCell),
+            )
+            .item(
+                Button::new("filter-again", "rotate-ccw", "Filter Again")
+                    .letters("Y")
+                    .help("Look at the rows again after cells changed.")
+                    .does(C::ReapplyFilter),
+            )
+            .item(
+                Button::new("filter-clear", "x", "Clear")
+                    .letters("C")
+                    .help("Show every row again.")
+                    .does(C::ClearFilter),
+            )
     }
 
     /// What the cells take.
-    pub(super) fn sheet_entries_group(&self, cx: &mut Context<Self>) -> Div {
-        let click = self.sheet_command(SheetCommand::Validation, cx);
-        group(
-            "Entries",
-            big("validation", "list-checks", "Allow only", Some(click)),
+    pub(super) fn sheet_entries_group(&self) -> Group {
+        Group::new("entries", "Entries", "list-checks").item(
+            Button::new("validation", "list-checks", "Allow Only")
+                .big()
+                .letters("V")
+                .help("Say what may be typed here: a list, a number, a date.")
+                .does(SheetCommand::Validation),
         )
     }
 
     /// Order of the charts and pictures on the sheet; grey while none is
     /// chosen.
-    pub(super) fn sheet_arrange_group(&self, cx: &mut Context<Self>) -> Div {
+    pub(super) fn sheet_arrange_group(&self) -> Group {
         let chosen = self.sheet_format.object;
-        let button = |id, icon, label, command, cx: &mut Context<Self>| {
-            let click = chosen.then(|| self.sheet_command(SheetCommand::Object(command), cx));
-            big(id, icon, label, click)
+        let button = |id, icon, label, letters, help: &'static str, command| {
+            Button::new(id, icon, label)
+                .big()
+                .letters(letters)
+                .help(help)
+                .enabled(chosen)
+                .does(SheetCommand::Object(command))
         };
-        group(
-            "Arrange",
-            div()
-                .flex()
-                .gap_1()
-                .child(button(
-                    "object-front",
-                    "bring-to-front",
-                    "Bring to Front",
-                    ObjectCommand::ToFront,
-                    cx,
-                ))
-                .child(button(
-                    "object-back",
-                    "send-to-back",
-                    "Send to Back",
-                    ObjectCommand::ToBack,
-                    cx,
-                )),
-        )
+        Group::new("arrange", "Arrange", "bring-to-front")
+            .item(button(
+                "object-front",
+                "bring-to-front",
+                "Bring to Front",
+                "AF",
+                "Lay the chosen object over the others.",
+                ObjectCommand::ToFront,
+            ))
+            .item(button(
+                "object-back",
+                "send-to-back",
+                "Send to Back",
+                "AE",
+                "Lay the chosen object under the others.",
+                ObjectCommand::ToBack,
+            ))
     }
 }
 
@@ -337,7 +234,16 @@ mod tests {
         let names = TABS.map(|t| t.1);
         assert_eq!(
             names,
-            ["File", "Home", "Insert", "Page Layout", "Formulas", "Data", "Review", "View"]
+            [
+                "File",
+                "Home",
+                "Insert",
+                "Page Layout",
+                "Formulas",
+                "Data",
+                "Review",
+                "View"
+            ]
         );
     }
 }

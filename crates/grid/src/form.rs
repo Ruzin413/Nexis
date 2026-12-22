@@ -38,6 +38,20 @@ pub(crate) trait Dialog: 'static {
     /// A list or check mark changed.
     fn changed(&mut self, _view: &SheetView, _controls: &mut Vec<Control>, _which: usize) {}
 
+    /// Something in the form changed: shows on the sheet what it would do.
+    fn preview(
+        &mut self,
+        _view: &mut SheetView,
+        _controls: &mut Vec<Control>,
+        _cx: &mut Context<SheetView>,
+    ) {
+    }
+
+    /// Whether it opens at the right, for what is to stay in sight.
+    fn beside(&self) -> bool {
+        false
+    }
+
     /// An extra button was pressed. `true` closes the form.
     fn press(
         &mut self,
@@ -47,6 +61,12 @@ pub(crate) trait Dialog: 'static {
         _cx: &mut Context<SheetView>,
     ) -> bool {
         false
+    }
+
+    /// The boxes that take cells: what is selected while the dialog is open
+    /// goes into the one the caret was in last.
+    fn ranges(&self) -> &'static [usize] {
+        &[]
     }
 
     /// Does it, or says what is wrong.
@@ -84,6 +104,8 @@ pub(crate) struct Form {
     /// The list that is open.
     open: Option<usize>,
     error: Option<String>,
+    /// The box the caret was in last.
+    current: Option<usize>,
     _watch: Vec<Subscription>,
 }
 
@@ -177,6 +199,7 @@ impl SheetView {
             controls,
             open: None,
             error: None,
+            current: None,
             _watch: Vec::new(),
         };
         let first = form.fields().next();
@@ -197,6 +220,7 @@ impl SheetView {
 
     pub(crate) fn close_form(&mut self, cx: &mut Context<Self>) {
         self.form = None;
+        self.drawings.preview = None;
         self.focus_next = Some(self.focus.clone());
         self.done(cx);
     }
@@ -216,12 +240,10 @@ impl SheetView {
                     cx.notify();
                 }
             }
-            FieldEvent::Changed => {
-                if let Some(form) = &mut self.form {
-                    form.error = None;
-                }
-                cx.notify();
-            }
+            FieldEvent::Changed => self.with_form(cx, |view, form, cx| {
+                form.dialog.preview(view, &mut form.controls, cx);
+                false
+            }),
             FieldEvent::Arrow { .. } => {}
         }
     }
@@ -267,7 +289,7 @@ impl SheetView {
     }
 
     fn set_control(&mut self, i: usize, to: usize, cx: &mut Context<Self>) {
-        self.with_form(cx, |view, form, _| {
+        self.with_form(cx, |view, form, cx| {
             match form.controls.get_mut(i) {
                 Some(Control::Choice { chosen, .. }) => *chosen = to,
                 Some(Control::Check(on)) => *on = to != 0,
@@ -275,6 +297,7 @@ impl SheetView {
             }
             form.open = None;
             form.dialog.changed(view, &mut form.controls, i);
+            form.dialog.preview(view, &mut form.controls, cx);
             false
         });
     }
@@ -310,12 +333,15 @@ impl SheetView {
                 .left_0()
                 .right_0()
                 .flex()
-                .justify_center()
+                .map(|d| match form.dialog.beside() {
+                    true => d.justify_end().pr_4(),
+                    false => d.justify_center(),
+                })
                 .child(
                     div()
                         .id("sheet-form")
                         .occlude()
-                        .w(px(460.))
+                        .w(px(if form.dialog.beside() { 380. } else { 460. }))
                         .p_4()
                         .flex()
                         .flex_col()
@@ -509,13 +535,54 @@ impl SheetView {
         deferred(anchored().snap_to_window().child(list)).with_priority(2)
     }
 
+    /// Remembers which box has the caret, and marks the cells in the boxes
+    /// that take some.
+    pub(crate) fn look_at_form(&mut self, window: &Window, cx: &Context<Self>) {
+        self.marks.clear();
+        let Some(form) = &mut self.form else { return };
+        for &i in form.dialog.ranges() {
+            let Some(Control::Text(f)) = form.controls.get(i) else {
+                continue;
+            };
+            if f.focus_handle(cx).is_focused(window) {
+                form.current = Some(i);
+            }
+            let cells = self.book.cells_named(self.sheet, f.read(cx).text());
+            let here = cells.filter(|(sheet, _)| *sheet == self.sheet);
+            self.marks.extend(here.map(|(_, r)| r));
+        }
+        let focused = form
+            .fields_at()
+            .find(|(_, f)| f.focus_handle(cx).is_focused(window))
+            .map(|(at, _)| at);
+        self.paper.field = focused.or(self.paper.field);
+        if focused.is_some_and(|at| !form.dialog.ranges().contains(&at)) {
+            form.current = None;
+        }
+    }
+
+    /// Puts the selected cells into the box of the dialog that takes some.
+    pub(crate) fn pick_for_form(&mut self, cx: &mut Context<Self>) {
+        let name = self.rect().name();
+        let Some(form) = &self.form else { return };
+        let Some(i) = form.current else { return };
+        if let Some(Control::Text(f)) = form.controls.get(i) {
+            f.update(cx, |f, cx| f.set_text(&name, cx));
+            self.focus_next = Some(f.focus_handle(cx));
+        }
+    }
+
     /// Closes what floats over the sheet, the find bar aside.
     pub(crate) fn close_panels(&mut self) {
+        self.gallery = None;
+        self.drawings.preview = None;
         self.menu = None;
         self.form = None;
         self.filter_menu = None;
         self.list = None;
         self.name_box = None;
+        self.pivots.items = None;
+        self.pivots.chip = None;
     }
 
     /// Moves the focus where the last command asked for.
@@ -530,6 +597,14 @@ impl Form {
     fn fields(&self) -> impl Iterator<Item = Entity<Field>> {
         self.controls.iter().filter_map(|c| match c {
             Control::Text(f) => Some(f.clone()),
+            _ => None,
+        })
+    }
+
+    fn fields_at(&self) -> impl Iterator<Item = (usize, &Entity<Field>)> {
+        let all = self.controls.iter().enumerate();
+        all.filter_map(|(i, c)| match c {
+            Control::Text(f) => Some((i, f)),
             _ => None,
         })
     }

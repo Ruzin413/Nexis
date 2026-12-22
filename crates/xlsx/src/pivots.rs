@@ -307,6 +307,7 @@ pub(crate) fn write(
     }
     for (sheet, before, p, slot) in jobs {
         let id = slots[slot].id;
+        let listed = slots[slot].listed.as_slice();
         let Some(cache_part) = slots[slot].part.clone() else {
             continue;
         };
@@ -314,13 +315,13 @@ pub(crate) fn write(
             Some(b) => {
                 let text = xml::utf8(package.part(&b.part).unwrap_or_default(), &b.part)?;
                 let old = Some((text, &b.pivot));
-                let new = definition::write(old, p, id, format_id, date1904, &b.part)?;
+                let new = definition::write(old, p, id, listed, format_id, date1904, &b.part)?;
                 replace(package, &b.part, TABLE_CT, new)?;
                 b.part.clone()
             }
             None => {
                 let part = links::free_name(package, "/xl/pivotTables/pivotTable", ".xml");
-                let new = definition::write(None, p, id, format_id, date1904, &part)?;
+                let new = definition::write(None, p, id, listed, format_id, date1904, &part)?;
                 package.set_part(&part, TABLE_CT, new)?;
                 links::link(package, sheet, &part, "pivotTable")?;
                 part

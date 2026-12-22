@@ -148,7 +148,15 @@ fn gradient(
     let overlap = if solid { OVERLAP } else { 0.0 };
     // From the centre out: ring `i` is the shape within region `i + 1` but
     // not within region `i`.
-    let poly = flatten(path);
+    // An outline of several loops, such as a ring, cuts out what is drawn
+    // for its box.
+    let moves = |c: &&PathCmd| matches!(c, PathCmd::MoveTo(_));
+    let clipped = path.iter().filter(moves).count() > 1;
+    let poly = match clipped {
+        true => flatten(&geom::rect(frame)),
+        false => flatten(path),
+    };
+    let mut rings = Vec::new();
     let n = band_count(&stops, frame.w.min(frame.h) / 2.0);
     let region = |t: f32| -> Vec<Point> {
         if t <= 0.0 {
@@ -169,7 +177,17 @@ fn gradient(
     for i in 0..n {
         let (t0, t1) = (i as f32 / n as f32, (i + 1) as f32 / n as f32);
         let color = color_at(&stops, (t0 + t1) / 2.0);
-        push_ring(&region(t1), &region(t0 - shrink), color, out);
+        push_ring(&region(t1), &region(t0 - shrink), color, &mut rings);
+    }
+    if clipped {
+        out.push(Item::Layer(Layer {
+            clip: Some(path.to_vec()),
+            alpha: 1.0,
+            blend: Default::default(),
+            items: rings,
+        }));
+    } else {
+        out.append(&mut rings);
     }
 }
 
@@ -383,64 +401,6 @@ pub(crate) fn cast_lines(s: &Shadow, rgb: u32, items: &[Item]) -> Vec<Item> {
     out
 }
 
-/// An outline in dashes, as pieces to stroke; the whole outline when the
-/// pattern is solid or unknown.
-pub(crate) fn dashes(path: &[PathCmd], name: &str, width: f32) -> Vec<PathCmd> {
-    // In line widths, as the file format defines the presets.
-    let pattern: &[f32] = match name {
-        "dot" | "sysDot" => &[1.0, if name == "dot" { 3.0 } else { 1.0 }],
-        "dash" => &[4.0, 3.0],
-        "sysDash" => &[3.0, 1.0],
-        "lgDash" => &[8.0, 3.0],
-        "dashDot" => &[4.0, 3.0, 1.0, 3.0],
-        "sysDashDot" => &[3.0, 1.0, 1.0, 1.0],
-        "lgDashDot" => &[8.0, 3.0, 1.0, 3.0],
-        "sysDashDotDot" => &[3.0, 1.0, 1.0, 1.0, 1.0, 1.0],
-        "lgDashDotDot" => &[8.0, 3.0, 1.0, 3.0, 1.0, 3.0],
-        _ => return path.to_vec(),
-    };
-    let mut points = flatten(path);
-    if matches!(path.last(), Some(PathCmd::Close)) && !points.is_empty() {
-        points.push(points[0]);
-    }
-    let total: f32 = points
-        .windows(2)
-        .map(|w| (w[1].x - w[0].x).hypot(w[1].y - w[0].y))
-        .sum();
-    let unit = width.max(0.75);
-    // A very long thin outline stays solid rather than thousands of pieces.
-    if total / (pattern.iter().sum::<f32>() * unit) > 2_000.0 {
-        return path.to_vec();
-    }
-    let mut out = Vec::new();
-    let (mut k, mut left, mut on) = (0, pattern[0] * unit, true);
-    if let Some(p) = points.first() {
-        out.push(PathCmd::MoveTo(*p));
-    }
-    for w in points.windows(2) {
-        let (a, b) = (w[0], w[1]);
-        let len = (b.x - a.x).hypot(b.y - a.y);
-        let at = |s: f32| Point::new(a.x + (b.x - a.x) * s / len, a.y + (b.y - a.y) * s / len);
-        let mut done = 0.0;
-        while len - done > left {
-            done += left;
-            out.push(if on {
-                PathCmd::LineTo(at(done))
-            } else {
-                PathCmd::MoveTo(at(done))
-            });
-            on = !on;
-            k = (k + 1) % pattern.len();
-            left = pattern[k] * unit;
-        }
-        left -= len - done;
-        if on && len > done {
-            out.push(PathCmd::LineTo(b));
-        }
-    }
-    out
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -479,6 +439,7 @@ mod tests {
 
     #[test]
     fn dashes_leave_gaps_of_the_named_size() {
+        use crate::form::dashes;
         // A 100 px line, 2 px wide: dash 8, gap 6. Pieces start at 0, 14,
         // ... 98, eight of them.
         let line = [PathCmd::MoveTo(p(0.0, 0.0)), PathCmd::LineTo(p(100.0, 0.0))];

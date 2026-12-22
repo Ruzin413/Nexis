@@ -819,8 +819,9 @@ fn full_example(name: &str) -> Value {
             "only_these_columns": true,
         }),
         "filter_range" => json!({
-            "range": "A1:B4", "remove": false,
+            "range": "A1:B4",
             "conditions": [{"column": "Amount", "keep": "between", "value": 50, "value2": 100}],
+            "remove": false,
         }),
         "arrange_sheet" => json!({
             "sheet": "Sales", "merge": ["D1:E1"], "unmerge": ["G1:H1"], "freeze_rows": 1,

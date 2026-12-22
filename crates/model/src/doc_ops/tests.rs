@@ -6,6 +6,7 @@ use super::*;
 use crate::history::History;
 use crate::suggest::{SuggestError, Suggestions};
 
+mod compare;
 mod drawing;
 mod forms;
 mod lists;

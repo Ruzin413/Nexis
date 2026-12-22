@@ -13,6 +13,7 @@ use crate::slides::*;
 use crate::suggest::Inspect;
 
 mod arrange;
+mod comments;
 mod headers;
 
 pub use arrange::*;
@@ -129,6 +130,11 @@ pub enum SlideOp {
         loc: TextLoc,
         body: Option<Box<TextBody>>,
     },
+    /// Gives a slide this list of comments.
+    SetComments {
+        slide: SlideId,
+        comments: Vec<Comment>,
+    },
     /// Sets the speaker notes, one paragraph per line; `None` removes the
     /// notes page.
     SetNotes {
@@ -179,6 +185,27 @@ pub enum SlideOp {
         slide: SlideId,
         shape: ShapeId,
         link: Option<ShapeLink>,
+    },
+    /// Another outline for an ordinary shape, or other adjust values.
+    SetForm {
+        slide: SlideId,
+        shape: ShapeId,
+        geometry: Geometry,
+        form: Form,
+    },
+    /// The text that stands for a shape for those who cannot see it.
+    SetDescription {
+        slide: SlideId,
+        shape: ShapeId,
+        text: String,
+    },
+    /// Gives a chart another look or other numbers. `chart` is its part in
+    /// the file and `data` the workbook behind it.
+    SetChart {
+        slide: SlideId,
+        shape: ShapeId,
+        chart: Option<ChartPart>,
+        data: Option<ChartPart>,
     },
     /// Replaces a table's grid: rows, columns and cells.
     SetTable {
@@ -292,6 +319,17 @@ impl Document for Presentation {
                 Ok(SlideOp::SetNotes {
                     slide: *slide,
                     notes: old,
+                })
+            }
+            SlideOp::SetComments { slide, comments } => {
+                if let Some(c) = comments::bad_char(comments) {
+                    return Err(SlideError::BadChar(c));
+                }
+                let s = self.slide_mut(*slide)?;
+                let old = std::mem::replace(&mut s.comments, comments.clone());
+                Ok(SlideOp::SetComments {
+                    slide: *slide,
+                    comments: old,
                 })
             }
             SlideOp::SetAnimations { slide, animations } => {
@@ -435,6 +473,56 @@ impl Document for Presentation {
                     slide: *slide,
                     shape: *shape,
                     link: old,
+                })
+            }
+            SlideOp::SetForm {
+                slide,
+                shape,
+                geometry,
+                form,
+            } => {
+                let s = self.shape_mut(*slide, *shape)?;
+                let drawn = form.custom.is_some() == (*geometry == Geometry::Custom);
+                let ShapeKind::Auto(a) = &mut s.kind else {
+                    return Err(SlideError::NotEditable(*shape));
+                };
+                // A line keeps being one in the file, and so does a shape.
+                if !drawn || !form.check() {
+                    return Err(SlideError::NotEditable(*shape));
+                }
+                Ok(SlideOp::SetForm {
+                    slide: *slide,
+                    shape: *shape,
+                    geometry: std::mem::replace(&mut a.geometry, geometry.clone()),
+                    form: std::mem::replace(&mut s.form, form.clone()),
+                })
+            }
+            SlideOp::SetDescription { slide, shape, text } => {
+                if let Some(c) = text.chars().find(|c| !slide_char(*c)) {
+                    return Err(SlideError::BadChar(c));
+                }
+                let s = self.shape_mut(*slide, *shape)?;
+                Ok(SlideOp::SetDescription {
+                    slide: *slide,
+                    shape: *shape,
+                    text: std::mem::replace(&mut s.description, text.clone()),
+                })
+            }
+            SlideOp::SetChart {
+                slide,
+                shape,
+                chart,
+                data,
+            } => {
+                let s = self.shape_mut(*slide, *shape)?;
+                if !matches!(&s.kind, ShapeKind::Opaque(o) if o.kind == "chart") {
+                    return Err(SlideError::NotEditable(*shape));
+                }
+                Ok(SlideOp::SetChart {
+                    slide: *slide,
+                    shape: *shape,
+                    chart: std::mem::replace(&mut s.chart, chart.clone()),
+                    data: std::mem::replace(&mut s.chart_data, data.clone()),
                 })
             }
             SlideOp::SetTable {
@@ -864,6 +952,7 @@ impl Presentation {
             });
         }
         slide.renew_animations(&ids);
+        comments::renew_ids(&mut slide.comments);
         let new = self.new_slide_id();
         Ok(SlideOp::InsertSlide {
             index: index + 1,
@@ -985,6 +1074,7 @@ impl Inspect for Presentation {
             SlideOp::SetBackground { slide, .. }
             | SlideOp::SetBackgroundDetail { slide, .. }
             | SlideOp::SetNotes { slide, .. }
+            | SlideOp::SetComments { slide, .. }
             | SlideOp::SetAnimations { slide, .. }
             | SlideOp::SetTransition { slide, .. }
             | SlideOp::SetHidden { slide, .. } => {
@@ -1013,7 +1103,10 @@ impl Inspect for Presentation {
             | SlideOp::SetShadow { slide, shape, .. }
             | SlideOp::SetCrop { slide, shape, .. }
             | SlideOp::SetLink { slide, shape, .. }
+            | SlideOp::SetForm { slide, shape, .. }
+            | SlideOp::SetDescription { slide, shape, .. }
             | SlideOp::SetTable { slide, shape, .. }
+            | SlideOp::SetChart { slide, shape, .. }
             | SlideOp::SetOutline { slide, shape, .. } => vec![T::Shape(*slide, *shape)],
             // It changes how every slide of the master looks.
             SlideOp::SetTheme { master, .. } => {

@@ -6,7 +6,7 @@ use gpui::{Context, Div, SharedString, Stateful, div, prelude::*, px};
 
 use super::{Menu, SHAPE_COLORS, Shell, column, enable, group, icon, labelled};
 use crate::actions::{
-    COLOR_THEMES, EffectStart, FONT_THEMES, NewShape, ShapeAlign, ShapeEffect, Side, SlideCommand,
+    COLOR_THEMES, EffectStart, FONT_THEMES, ShapeAlign, ShapeEffect, Side, SlideCommand,
     SlideState, SlideTransition, TableCommand,
 };
 use crate::theme::{self, rgb};
@@ -122,7 +122,7 @@ fn background(all: bool) -> Vec<Entry> {
     .collect()
 }
 
-const STARTS: [(EffectStart, &str); 3] = [
+pub(super) const STARTS: [(EffectStart, &str); 3] = [
     (EffectStart::OnClick, "On click"),
     (EffectStart::WithPrevious, "With previous"),
     (EffectStart::AfterPrevious, "After previous"),
@@ -254,6 +254,21 @@ fn entries(menu: SlideMenu) -> Vec<Entry> {
 }
 
 impl Shell {
+    /// The groups of a tab, for [`super::ribbon`]. `None`: not yet, the tab
+    /// is still drawn in the old way.
+    pub(super) fn slide_groups(
+        &self,
+        tab: usize,
+        _cx: &mut Context<Self>,
+    ) -> Option<Vec<super::ribbon::Group>> {
+        match tab {
+            INSERT_TAB => Some(self.slide_insert_groups()),
+            REVIEW_TAB => Some(self.slide_review_groups()),
+            VIEW_TAB => Some(self.slide_view_groups()),
+            _ => None,
+        }
+    }
+
     /// What is chosen in the presentation, for its ribbon.
     pub fn set_slide_state(&mut self, state: SlideState, cx: &mut Context<Self>) {
         if self.slide_ribbon.state != state {
@@ -386,13 +401,11 @@ impl Shell {
     /// The ribbon of the tabs after Home.
     pub(super) fn slides_ribbon(&self, bar: Div, cx: &mut Context<Self>) -> Div {
         match self.tab {
-            INSERT_TAB => self.slide_insert_ribbon(bar, cx),
             DESIGN_TAB => self.design_ribbon(bar, cx),
             TRANSITIONS_TAB => self.transitions_ribbon(bar, cx),
             ANIMATIONS_TAB => self.animations_ribbon(bar, cx),
             SHOW_TAB => self.slide_show_ribbon(bar, cx),
-            REVIEW_TAB => self.slide_review_ribbon(bar, cx),
-            _ => self.slide_view_ribbon(bar, cx),
+            _ => bar,
         }
     }
 
@@ -432,7 +445,6 @@ impl Shell {
             .child(self.slide_menu("shadow", "square", "Shadow", SlideMenu::Shadow, cx));
         group("Shapes", div().flex().gap_1().child(left).child(right))
     }
-
 }
 
 #[cfg(test)]

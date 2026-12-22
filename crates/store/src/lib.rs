@@ -19,6 +19,7 @@ mod paths;
 mod recent;
 mod schema;
 mod settings;
+mod versions;
 
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -29,9 +30,10 @@ pub use autosave::{DocId, RecoveryCopy, RecoveryEntry};
 pub use chat::{Chat, Message, NewMessage, Role};
 pub use error::StoreError;
 pub use recent::RecentFile;
+pub use versions::Version;
 
 /// The schema version this build writes into `PRAGMA user_version`.
-pub const SCHEMA_VERSION: i64 = 3;
+pub const SCHEMA_VERSION: i64 = 4;
 
 /// How long a writer waits for another connection to release the lock.
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);

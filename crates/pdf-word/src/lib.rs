@@ -12,6 +12,19 @@
 //! columns, `para` paragraphs. Then `repeat` finds the headers, `flow` puts
 //! the pages together, `styles` finds the headings, and `build` writes the
 //! document.
+//!
+//! Still open:
+//! - Footnotes stay text at the end of the page, and a header that changes
+//!   from chapter to chapter is taken for text.
+//! - A row of a table that goes on over a page becomes two rows.
+//! - Lines whose parts are set apart by tabs can become a table without lines
+//!   if the file has no structure.
+//! - Text from right to left keeps the order in which it is drawn.
+//! - The letters of Devanagari text come out right only if the font is given
+//!   by [`Options::fonts`] or the file states them well.
+//! - The time for a file of 300 pages is not measured (`tests/speed.rs`), and
+//!   the comparison with files of Word (`tests/word.rs`) runs only where they
+//!   are; it has no lowest share that it demands.
 
 mod build;
 mod cells;

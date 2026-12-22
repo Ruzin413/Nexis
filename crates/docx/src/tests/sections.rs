@@ -249,3 +249,145 @@ fn impossible_columns_and_sizes_are_left_to_the_file() {
         }
     }
 }
+
+/// As Word writes them: "start at 5" is `w:start="4"`.
+#[test]
+fn line_numbers_breaks_and_hyphenation() {
+    let ns = r#"xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main""#;
+    let ppr = r#"<w:pPr><w:keepNext/><w:keepLines w:val="0"/><w:pageBreakBefore/><w:widowControl w:val="0"/><w:suppressLineNumbers/><w:suppressAutoHyphens/><w:contextualSpacing/></w:pPr>"#;
+    let runs = r#"<w:r><w:t>a</w:t><w:br w:type="column"/><w:t>ख</w:t><w:br w:type="textWrapping" w:clear="all"/><w:t>c</w:t></w:r>"#;
+    let sect = r#"<w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="708" w:footer="708" w:gutter="0"/><w:lnNumType w:countBy="1" w:start="4" w:restart="newSection"/><w:cols w:space="708"/></w:sectPr>"#;
+    let mut p = Package::open(&super::fixture()).unwrap();
+    let main = format!(
+        "<w:document {ns}><w:body><w:p>{ppr}{runs}</w:p><w:p/>{sect}</w:body></w:document>"
+    );
+    p.set_part("/word/document.xml", crate::MAIN_CT, main)
+        .unwrap();
+    let settings = format!(
+        r#"<w:settings {ns}><w:zoom w:percent="100"/><w:defaultTabStop w:val="720"/><w:autoHyphenation/><w:consecutiveHyphenLimit w:val="2"/><w:hyphenationZone w:val="425"/><w:doNotHyphenateCaps/><w:compat><w:doNotUseHTMLParagraphAutoSpacing/></w:compat></w:settings>"#
+    );
+    let ct = "application/vnd.openxmlformats-officedocument.wordprocessingml.settings+xml";
+    p.set_part("/word/settings.xml", ct, settings.clone())
+        .unwrap();
+    // The fixture may lack the relationship.
+    if !p
+        .relationships(Some("/word/document.xml"))
+        .unwrap()
+        .iter()
+        .any(|r| r.rel_type.ends_with("/settings"))
+    {
+        p.add_relationship(
+            Some("/word/document.xml"),
+            rel("rId77", "settings", "settings.xml"),
+        )
+        .unwrap();
+    }
+    let bytes = p.save().unwrap();
+    let (mut doc, file) = open(&bytes).unwrap();
+    let ids = paragraphs(&doc);
+    let first = doc.paragraph(ids[0]).unwrap();
+    assert_eq!(first.text.text, "a\u{E}ख\u{F}c");
+    let f = &first.format;
+    let flags = |f: &ParaFormat| {
+        [
+            f.keep_next,
+            f.keep_lines,
+            f.page_break_before,
+            f.widow_control,
+            f.no_line_numbers,
+            f.no_hyphens,
+            f.contextual,
+        ]
+    };
+    let on = Some(true);
+    assert_eq!(flags(f), [on, Some(false), on, Some(false), on, on, on]);
+    let numbers = LineNumbers {
+        start: 5,
+        every: 1,
+        distance: None,
+        restart: LineRestart::Section,
+    };
+    assert_eq!(doc.page.line_numbers, Some(numbers));
+    let hyphens = Hyphenation {
+        auto: true,
+        zone: 425,
+        limit: 2,
+        caps: false,
+    };
+    assert_eq!((doc.hyphenation, doc.adds_spacing), (hyphens, true));
+    assert!(changed_parts(&bytes, &file.save(&doc).unwrap()).is_empty());
+
+    // All of it changed: the elements stand where the schema wants them.
+    let page = PageSetup {
+        line_numbers: Some(LineNumbers {
+            start: 1,
+            every: 3,
+            distance: Some(200),
+            restart: LineRestart::Never,
+        }),
+        ..doc.page
+    };
+    let copy = f.clone();
+    let props = [
+        ParaProp::KeepLines(on),
+        ParaProp::KeepNext(on),
+        ParaProp::NoHyphens(on),
+        ParaProp::Contextual(on),
+        ParaProp::PageBreakBefore(Some(false)),
+    ];
+    run(
+        &mut doc,
+        vec![
+            DocOp::SetPage(page),
+            DocOp::SetHyphenation(Hyphenation::default()),
+            DocOp::insert_text(Pos::new(ids[0], 0), "\u{E}\u{F}", Default::default()),
+            DocOp::FormatParagraph {
+                block: ids[1],
+                props: props.to_vec(),
+            },
+        ],
+    );
+    let saved = file.save(&doc).unwrap();
+    let main = part_text(&saved, "/word/document.xml");
+    assert!(
+        main.contains(
+            r#"<w:lnNumType w:countBy="3" w:restart="continuous" w:distance="200"/><w:cols"#
+        ),
+        "{main}"
+    );
+    assert!(main.contains(r#"<w:br w:type="column"/><w:br w:type="textWrapping" w:clear="all"/>"#));
+    assert!(main.contains(r#"<w:keepNext/><w:keepLines/><w:pageBreakBefore w:val="0"/><w:suppressAutoHyphens/><w:contextualSpacing/>"#));
+    let settings = part_text(&saved, "/word/settings.xml");
+    assert!(settings.contains(r#"<w:defaultTabStop w:val="720"/><w:compat>"#));
+    let (again, _) = open(&saved).unwrap();
+    assert_eq!(again.page, doc.page);
+    assert_eq!(again.hyphenation, Hyphenation::default());
+    let ids = paragraphs(&again);
+    assert_eq!(
+        flags(&again.paragraph(ids[0]).unwrap().format),
+        flags(&copy)
+    );
+    assert_eq!(
+        again.paragraph(ids[0]).unwrap().text.text,
+        "\u{E}\u{F}a\u{E}ख\u{F}c"
+    );
+
+    // And in a file made from nothing.
+    let mut new = new_document();
+    let page0 = new.page;
+    run(
+        &mut new,
+        vec![
+            DocOp::SetPage(PageSetup {
+                line_numbers: Some(numbers),
+                ..page0
+            }),
+            DocOp::SetHyphenation(hyphens),
+        ],
+    );
+    let (back, _) = open(&crate::save_new(&new).unwrap()).unwrap();
+    assert_eq!(
+        (back.page.line_numbers, back.hyphenation),
+        (Some(numbers), hyphens)
+    );
+}

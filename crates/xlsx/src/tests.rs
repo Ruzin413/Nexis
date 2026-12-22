@@ -19,6 +19,7 @@ use crate::{SheetOrigins, open, save_new};
 const REL: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/";
 
 mod extras;
+mod page_setup;
 mod pivots;
 
 fn at(name: &str) -> CellRef {

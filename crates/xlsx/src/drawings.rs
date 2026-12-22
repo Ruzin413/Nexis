@@ -476,7 +476,7 @@ fn added(
     Ok(format!("{start}{content}<{p}clientData/></{p}{element}>"))
 }
 
-fn picture_type(bytes: &[u8]) -> Option<(&'static str, &'static str)> {
+pub(crate) fn picture_type(bytes: &[u8]) -> Option<(&'static str, &'static str)> {
     Some(match bytes {
         [0x89, b'P', b'N', b'G', ..] => ("png", "image/png"),
         [0xFF, 0xD8, 0xFF, ..] => ("jpeg", "image/jpeg"),

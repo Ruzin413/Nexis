@@ -517,11 +517,14 @@ fn aligned(lines: &[Line]) -> Option<(usize, Vec<(f32, f32)>)> {
     let mut full = 0;
     let mut most = 0;
     for (index, line) in lines.iter().enumerate().take(5000) {
-        // The file says that this is no table.
-        if line.mark().is_some_and(|mark| mark > 0) {
+        let parts = line.parts();
+        // Parts in one paragraph are parted by tabs. Word marks the cells of
+        // a table without lines as paragraphs too, but each as its own.
+        let mark = line.mark();
+        let is_one = parts.len() > 1 && line.chunks.iter().all(|chunk| chunk.mark == mark);
+        if is_one && mark.is_some_and(|mark| mark > 0) {
             break;
         }
-        let parts = line.parts();
         if index == 0 && parts.len() < 2 {
             return None;
         }

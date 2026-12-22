@@ -78,6 +78,9 @@ pub fn diff_words(old: &str, new: &str) -> Vec<TextEdit> {
         }
     }
     let mut edits = Vec::new();
+    // Only spaces are left of the old text, and it has another number of
+    // words: which new word stands for which old one is not known.
+    let mut rewritten = n != m;
     let (mut i, mut j) = (0, 0);
     while i < n || j < m {
         let (i0, j0) = (i, j);
@@ -95,9 +98,13 @@ pub fn diff_words(old: &str, new: &str) -> Vec<TextEdit> {
             edits.push(whole(start + i0, start + i, start + j0, start + j));
         }
         while i < n && j < m && same(start + i, start + j) {
+            rewritten &= old[a[start + i].clone()].trim().is_empty();
             i += 1;
             j += 1;
         }
+    }
+    if rewritten && edits.len() > 1 {
+        return vec![whole(start, ea, start, eb)];
     }
     edits
 }

@@ -8,6 +8,8 @@ use crate::sheet::{
     Summary, Table, TableColumn, TableLooks, Theme,
 };
 
+mod edit;
+
 /// Only the number format of the dates here.
 fn show(value: &CellValue, format: &str, _: bool) -> String {
     match value {

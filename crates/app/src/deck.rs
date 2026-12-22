@@ -17,8 +17,8 @@ use ed_editor::Motion;
 use ed_model::doc::{Align, Emu};
 use ed_model::slide_ops::{AlignShapes, Axis};
 use ed_model::slides::{
-    Crop, FillDetail, GradientShape, Presentation, Shape, ShapeId, ShapeKind, SlideError, SlideId,
-    Spacing, TextLoc, Transform,
+    CommentId, Crop, FillDetail, GradientShape, Presentation, Shape, ShapeId, ShapeKind,
+    SlideError, SlideId, Spacing, TextLoc, Transform,
 };
 use ed_model::suggest::Proposed;
 use ed_render::{Affine, Color, DisplayList, Item, PathCmd, Point, Rect, Scale};
@@ -44,12 +44,17 @@ use crate::paint::Painter;
 use crate::view::{AppShaper, next_size, normalize_newlines};
 
 mod bar;
+mod form;
+mod insert;
 mod panes;
+mod review;
 mod sorter;
 mod tools;
 
 use bar::{Bar, BarKind};
+use insert::Insert;
 use panes::Notes;
+use review::Review;
 use sorter::Sorter;
 use tools::{Guide, PictureFor};
 
@@ -206,6 +211,8 @@ pub fn key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("shift-f3", FindBefore, c),
     ]);
     v.extend(bar::key_bindings());
+    v.extend(insert::key_bindings());
+    v.extend(review::key_bindings());
     v.extend(panes::key_bindings());
     v
 }
@@ -346,6 +353,18 @@ enum Press {
         now: (Transform, Crop),
     },
     Guide(usize),
+    /// On the mark of a comment, dragged by so many window pixels.
+    Comment {
+        id: CommentId,
+        start: Point,
+        dx: f32,
+        dy: f32,
+    },
+    /// Dragging a yellow handle.
+    Form {
+        id: ShapeId,
+        handle: usize,
+    },
     /// Drawing a new shape.
     Insert {
         kind: NewShape,
@@ -397,6 +416,9 @@ pub struct SlidesView {
     painting: Option<Format>,
     /// The last format copied with its key.
     kept_format: Option<Format>,
+    insert: Insert,
+    dialog_focus: FocusHandle,
+    review: Review,
 }
 
 fn new_shape(s: ed_ui::NewShape) -> NewShape {
@@ -437,6 +459,7 @@ fn emu(v: f32) -> Emu {
 
 impl SlidesView {
     pub fn new(shaper: AppShaper, pres: Presentation, cx: &mut Context<Self>) -> Self {
+        insert::set_clock();
         SlidesView {
             focus: cx.focus_handle(),
             editor: SlideEditor::new(shaper, pres),
@@ -464,6 +487,9 @@ impl SlidesView {
             cropping: false,
             painting: None,
             kept_format: None,
+            insert: Insert::default(),
+            dialog_focus: cx.focus_handle(),
+            review: Review::default(),
         }
     }
 
@@ -477,6 +503,9 @@ impl SlidesView {
 
     /// Puts another presentation in the view, with an empty history.
     pub fn set_presentation(&mut self, pres: Presentation, cx: &mut Context<Self>) {
+        insert::set_clock();
+        self.insert.close();
+        self.review.reset();
         self.editor.set_presentation(pres);
         self.strip_scroll = 0.0;
         self.followed = None;
@@ -579,6 +608,7 @@ impl SlidesView {
             self.cropping = false;
         }
         self.sync_notes(cx);
+        self.recheck(cx);
         window.notify_text_input_changed(&self.focus);
         cx.notify();
     }
@@ -628,6 +658,8 @@ impl SlidesView {
                 e.insert_table(rows, columns).map(|_| ())
             }
             SlideCommand::Table(t) => e.edit_table(tools::table_edit(t)),
+            SlideCommand::Place(c) => return self.insert_command(c, window, cx),
+            SlideCommand::Review(c) => return self.review_command(c, window, cx),
             SlideCommand::EditLink => {
                 self.open_bar(BarKind::Link, window, cx);
                 return;
@@ -1218,6 +1250,21 @@ impl SlidesView {
             cx.notify();
             return;
         }
+        if let Some(id) = self.mark_at(&g, at) {
+            self.press = Some(Press::Comment {
+                id,
+                start: at,
+                dx: 0.0,
+                dy: 0.0,
+            });
+            cx.notify();
+            return;
+        }
+        if let Some((id, handle)) = self.form_handle_at(p, g.scale) {
+            self.press_form(id, handle);
+            cx.notify();
+            return;
+        }
         if let Some((id, handle)) = self.handle_at(p, g.scale) {
             let Some(t) = self.editor.transform_of(id) else {
                 return;
@@ -1372,6 +1419,9 @@ impl SlidesView {
         let at = self.local(ev.position);
         let p = g.to_slide(at);
         let shift = ev.modifiers.shift;
+        if let Press::Form { id, handle } = press {
+            return self.drag_form((id, handle), p, window, cx);
+        }
         self.press = Some(match press {
             Press::Thumb {
                 from, y, dragging, ..
@@ -1462,6 +1512,12 @@ impl SlidesView {
                 }
                 Press::Guide(i)
             }
+            Press::Comment { id, start, dx, dy } => {
+                let (x, y) = (at.x - start.x, at.y - start.y);
+                let still = (dx, dy) == (0.0, 0.0) && x.hypot(y) < DRAG_START;
+                let (dx, dy) = if still { (0.0, 0.0) } else { (x, y) };
+                Press::Comment { id, start, dx, dy }
+            }
             Press::Rotate { id, from, .. } => Press::Rotate {
                 id,
                 from,
@@ -1473,8 +1529,9 @@ impl SlidesView {
             Press::Insert { kind, start, .. } => Press::Insert {
                 kind,
                 start,
-                now: p,
+                now: tools::drawn_to(kind, start, p, shift),
             },
+            Press::Form { .. } => press,
             Press::Band { start, .. } => Press::Band { start, now: p },
         });
         cx.notify();
@@ -1487,6 +1544,9 @@ impl SlidesView {
         let Some(press) = self.press.take() else {
             return;
         };
+        if let Press::Comment { id, dx, dy, .. } = press {
+            return self.mark_released(id, (dx, dy), window, cx);
+        }
         let clicked = matches!(press, Press::Text(_) | Press::Move { moving: false, .. });
         if self.painting.is_some() && clicked {
             let r = self.paint_clicked();
@@ -1495,6 +1555,10 @@ impl SlidesView {
         let r = match press {
             Press::Crop { id, from, now, .. } if now != from => {
                 self.editor.crop_picture(id, now.0, now.1)
+            }
+            Press::Form { .. } => {
+                self.editor.end_merge();
+                Ok(())
             }
             Press::Guide(i) => {
                 // Dragged off the slide, it goes.
@@ -1535,9 +1599,9 @@ impl SlidesView {
                 let small = w.abs() < 4.0 && h.abs() < 4.0;
                 let rect = match (small, kind) {
                     (true, NewShape::TextBox) => Rect::new(start.x, start.y, 240.0, 40.0),
-                    (true, NewShape::Line) => Rect::new(start.x, start.y, 96.0, 0.0),
+                    (true, _) if kind.is_line() => Rect::new(start.x, start.y, 96.0, 0.0),
                     (true, _) => Rect::new(start.x, start.y, 96.0, 96.0),
-                    (false, NewShape::Line) => Rect::new(start.x, start.y, w, h),
+                    (false, _) if kind.is_line() => Rect::new(start.x, start.y, w, h),
                     (false, _) => Rect::new(
                         start.x.min(now.x),
                         start.y.min(now.y),
@@ -1643,7 +1707,7 @@ impl SlidesView {
     // ---- Drawing ----
 
     /// Prepaint: everything the element shows, from its top left.
-    fn build(&mut self, bounds: Bounds<Pixels>, focused: bool) -> DisplayList {
+    fn build(&mut self, bounds: Bounds<Pixels>, focused: bool) -> Layers {
         self.origin = bounds.origin;
         let (w, h) = (bounds.size.width.as_f32(), bounds.size.height.as_f32());
         if self.sorter.is_some() {
@@ -1654,7 +1718,7 @@ impl SlidesView {
         let g = Geometry::new(w, h, sw, sh);
         self.geometry = Some(g);
         self.follow(&g);
-        let mut items = vec![
+        let mut layers = Layers::of(vec![
             Item::Rect {
                 rect: Rect::new(0.0, 0.0, STRIP, h),
                 color: STRIP_BG,
@@ -1669,9 +1733,10 @@ impl SlidesView {
                 width: 1.0,
                 color: EDGE,
             },
-        ];
-        self.thumbnails(&g, &mut items);
+        ]);
+        self.thumbnails(&g, &mut layers);
         if self.editor.slide_count() > 0 {
+            let items = layers.open();
             let s = g.slide;
             items.push(Item::Rect {
                 rect: Rect::new(s.x - 1.0, s.y - 1.0, s.w + 2.0, s.h + 2.0),
@@ -1683,18 +1748,19 @@ impl SlidesView {
                     .slide_list(cur, g.scale, Point::new(s.x, s.y), true)
                     .items,
             );
-            self.line_marks(&g, &mut items);
-            self.selection_marks(&g, &mut items);
+            self.line_marks(&g, items);
+            self.selection_marks(&g, items);
             items.extend(
                 self.editor
                     .text_overlay(g.scale, Point::new(s.x, s.y), focused),
             );
-            self.press_marks(&g, &mut items);
+            self.press_marks(&g, items);
+            self.comment_marks(&g, items);
         }
-        DisplayList { items }
+        layers
     }
 
-    fn thumbnails(&mut self, g: &Geometry, items: &mut Vec<Item>) {
+    fn thumbnails(&mut self, g: &Geometry, layers: &mut Layers) {
         let count = self.editor.slide_count();
         let cur = self.editor.current();
         let h = g.height;
@@ -1708,18 +1774,15 @@ impl SlidesView {
             } else {
                 Rect::new(r.x - 1.0, r.y - 1.0, r.w + 2.0, r.h + 2.0)
             };
-            items.push(Item::Rect {
+            layers.open().push(Item::Rect {
                 rect: frame,
                 color: if i == cur { ACCENT } else { EDGE },
             });
-            items.extend(
-                self.editor
-                    .slide_list(i, g.thumb_scale, Point::new(r.x, r.y), false)
-                    .items,
-            );
+            let at = Point::new(r.x, r.y);
+            layers.clipped(r, self.editor.slide_list(i, g.thumb_scale, at, false));
             let hidden = self.editor.is_hidden(i);
             if hidden {
-                items.push(Item::Rect {
+                layers.open().push(Item::Rect {
                     rect: r,
                     color: Color(0xFFFFFF99),
                 });
@@ -1727,14 +1790,14 @@ impl SlidesView {
             let label = (i + 1).to_string();
             let shaped = self.editor.shaper().shape(&label, 12.0);
             let x = NUMBERS - 8.0 - shaped.width;
-            items.push(Item::Glyphs {
+            layers.open().push(Item::Glyphs {
                 origin: Point::new(x, r.y + 12.0),
                 size: 12.0,
                 color: if i == cur { ACCENT } else { NUMBER },
                 glyphs: shaped.glyphs,
             });
             if hidden {
-                items.push(Item::Line {
+                layers.open().push(Item::Line {
                     from: Point::new(x - 2.0, r.y + 13.0),
                     to: Point::new(NUMBERS - 6.0, r.y + 1.0),
                     width: 1.0,
@@ -1749,7 +1812,7 @@ impl SlidesView {
         }) = self.press
         {
             let y = g.thumb(gap, self.strip_scroll).y - THUMB_GAP / 2.0;
-            items.push(Item::Rect {
+            layers.open().push(Item::Rect {
                 rect: Rect::new(NUMBERS - 4.0, y - 1.5, STRIP - NUMBERS - 8.0, 3.0),
                 color: ACCENT,
             });
@@ -1800,6 +1863,9 @@ impl SlidesView {
                 }
                 items.extend(handle_mark(c, h == Handle::Rotate));
             }
+        }
+        if editing.is_none() && !self.cropping {
+            self.form_marks(|p| to.point(p), items);
         }
     }
 
@@ -1858,7 +1924,7 @@ impl SlidesView {
                 items.push(to.item(&ghost(now.0)));
             }
             Some(Press::Insert { kind, start, now }) => {
-                let item = if kind == NewShape::Line {
+                let item = if kind.is_line() {
                     Item::Line {
                         from: start,
                         to: now,
@@ -1882,16 +1948,20 @@ impl SlidesView {
         }
     }
 
-    fn paint(&mut self, list: &DisplayList, window: &mut Window, cx: &mut App) {
-        let media = &self.editor.presentation().media;
-        self.painter.paint(
-            list,
-            self.origin,
-            self.editor.shaper(),
-            Some(media),
-            window,
-            cx,
-        );
+    fn paint(&mut self, layers: &Layers, window: &mut Window, cx: &mut App) {
+        let media = Some(&self.editor.presentation().media);
+        let (origin, shaper) = (self.origin, self.editor.shaper());
+        for (clip, list) in &layers.0 {
+            let mask = clip.map(|r| ContentMask {
+                bounds: Bounds::new(
+                    point(origin.x + gpx(r.x), origin.y + gpx(r.y)),
+                    size(gpx(r.w), gpx(r.h)),
+                ),
+            });
+            window.with_content_mask(mask, |window| {
+                self.painter.paint(list, origin, shaper, media, window, cx);
+            });
+        }
     }
 
     /// Slide pixels to window coordinates.
@@ -2091,9 +2161,12 @@ impl Render for SlidesView {
                     .flex_1()
                     .min_h_0()
                     .child(canvas)
-                    .children(self.render_animations(cx)),
+                    .children(self.render_animations(cx))
+                    .children(self.render_review(cx)),
             )
             .children(self.render_notes(cx))
+            .relative()
+            .children(self.render_dialog(cx))
     }
 }
 
@@ -2195,7 +2268,7 @@ struct SlidesElement {
 
 impl Element for SlidesElement {
     type RequestLayoutState = ();
-    type PrepaintState = DisplayList;
+    type PrepaintState = Layers;
 
     fn id(&self) -> Option<ElementId> {
         None
@@ -2226,7 +2299,7 @@ impl Element for SlidesElement {
         _: &mut (),
         window: &mut Window,
         cx: &mut App,
-    ) -> DisplayList {
+    ) -> Layers {
         let focused = self.view.read(cx).focus.is_focused(window);
         self.view.update(cx, |v, _| v.build(bounds, focused))
     }
@@ -2237,7 +2310,7 @@ impl Element for SlidesElement {
         _: Option<&InspectorElementId>,
         bounds: Bounds<Pixels>,
         _: &mut (),
-        list: &mut DisplayList,
+        layers: &mut Layers,
         window: &mut Window,
         cx: &mut App,
     ) {
@@ -2248,8 +2321,30 @@ impl Element for SlidesElement {
             cx,
         );
         window.with_content_mask(Some(ContentMask { bounds }), |window| {
-            self.view.update(cx, |v, cx| v.paint(list, window, cx));
+            self.view.update(cx, |v, cx| v.paint(layers, window, cx));
         });
+    }
+}
+
+/// What the element shows, bottom to top; some of it only inside a box, so
+/// that what lies beside a slide does not spill out of its thumbnail.
+pub(super) struct Layers(Vec<(Option<Rect>, DisplayList)>);
+
+impl Layers {
+    fn of(items: Vec<Item>) -> Layers {
+        Layers(vec![(None, DisplayList { items })])
+    }
+
+    /// The items on top, without a box.
+    fn open(&mut self) -> &mut Vec<Item> {
+        if self.0.last().is_none_or(|l| l.0.is_some()) {
+            self.0.push((None, DisplayList::default()));
+        }
+        &mut self.0.last_mut().expect("one was just added").1.items
+    }
+
+    fn clipped(&mut self, to: Rect, list: DisplayList) {
+        self.0.push((Some(to), list));
     }
 }
 

@@ -241,7 +241,7 @@ impl<S: Shaper> Core<S> {
     /// The footnotes that page `page` of the body, which is in the fields,
     /// refers to and has.
     fn page_foot(&mut self, page: usize) -> PageFoot {
-        let mut pages = self.page_sheet(page).pages;
+        let mut pages = self.strip_sheet(page).pages;
         let from = pages.page_top(page);
         let to = from + pages.height;
         let at = from - self.base();
@@ -344,7 +344,7 @@ impl<S: Shaper> Core<S> {
         if !self.has_notes(NoteKind::Footnote) {
             return Vec::new();
         }
-        let pages = self.page_sheet(page).pages;
+        let pages = self.strip_sheet(page).pages;
         let from = pages.page_top(page);
         let to = from + pages.height;
         let mut out = self.in_body(|c| c.note_boxes(page));
@@ -371,12 +371,12 @@ impl<S: Shaper> Core<S> {
         {
             return Vec::new();
         }
-        let pages = self.page_sheet(start.page).pages;
+        let pages = self.strip_sheet(start.page).pages;
         let mut y = pages.page_bottom(start.page) - (start.foot.held - NOTE_GAP).max(0.0);
         y += (start.before.held - NOTE_GAP).max(0.0);
         let skipped = if start.page < page { start.whole } else { 0 };
         y += start.notes[..skipped].iter().map(|n| n.1).sum::<f64>();
-        let sheet = self.page_sheet(page);
+        let sheet = self.strip_sheet(page);
         let mut out = Vec::new();
         let mut k = 0;
         while k < chain.len() && chain[k].page <= page {
@@ -410,7 +410,7 @@ impl<S: Shaper> Core<S> {
                         last: last.page,
                         held: last.foot.held,
                     }),
-                    ..self.page_sheet(page).pages
+                    ..self.strip_sheet(page).pages
                 };
                 let height = self.in_note(id, &part, y, |c| c.heights.total());
                 out.push(NoteBox {
@@ -444,7 +444,11 @@ impl<S: Shaper> Core<S> {
             return;
         }
         let end = self.body_base() + self.body_heights().total();
-        if !all && !self.endnotes.is_empty() && end > self.view_top() + self.view_height as f64 {
+        if !all
+            && !self.columned
+            && !self.endnotes.is_empty()
+            && end > self.view_top() + self.view_height as f64
+        {
             return;
         }
         let part = self.end_part();
@@ -460,21 +464,23 @@ impl<S: Shaper> Core<S> {
         self.tail = y - end;
     }
 
-    /// The note at absolute `y`.
-    pub(crate) fn note_space(&mut self, y: f64) -> Option<(NoteId, usize)> {
+    /// The note at a place on the paper, absolute `y`.
+    pub(crate) fn note_space(&mut self, x: f32, y: f64) -> Option<(NoteId, usize)> {
+        let none = self.page_of(y) >= self.pages_total() || self.header_space(y).is_some();
+        let y = self.to_flow(x, y).1;
         let holds = |n: &&Placed| n.1 <= y && y < n.1 + n.2;
         if let Some(n) = self.endnotes.iter().find(holds) {
-            return Some((n.0, self.page_of(y)));
+            return Some((n.0, self.strip_of(y)));
         }
-        let page = self.page_of(y);
-        if page >= self.pages_total() || self.header_space(y).is_some() {
+        let page = self.strip_of(y);
+        if none {
             return None;
         }
         if !self.has_notes(NoteKind::Footnote) {
             return None;
         }
         let foot = self.in_body(|c| c.page_foot(page)).foot;
-        if y < self.page_sheet(page).pages.page_bottom(page) - foot.held {
+        if y < self.strip_sheet(page).pages.page_bottom(page) - foot.held {
             return None;
         }
         let feet = self.page_feet(page);
@@ -487,17 +493,17 @@ impl<S: Shaper> Core<S> {
         if id.kind == NoteKind::Endnote {
             self.place_endnotes(self.endnotes.is_empty());
             let found = self.endnotes.iter().find(|n| n.0 == id)?;
-            return Some((self.page_of(found.1), found.1, self.end_part()));
+            return Some((self.strip_of(found.1), found.1, self.end_part()));
         }
         let block = self.note_refs.iter().find(|n| n.0 == id)?.1;
         let at = footnotes(self.doc.paragraph(block)?).find(|n| n.1 == id)?.0;
-        let y = self.in_body(|c| c.caret(Pos::new(block, at), false).1);
-        let page = self.page_of(y);
+        let y = self.in_body(|c| c.flow_caret(Pos::new(block, at), false).1);
+        let page = self.strip_of(y);
         // In a table the notes are where the row ends.
         [page, page + 1].into_iter().find_map(|p| {
             let feet = self.in_body(|c| c.note_boxes(p));
             let found = feet.into_iter().find(|n| n.id == id)?;
-            Some((self.page_of(found.top), found.top, found.part))
+            Some((self.strip_of(found.top), found.top, found.part))
         })
     }
 
@@ -523,7 +529,7 @@ impl<S: Shaper> Core<S> {
         if self.note_refs.is_empty() {
             return;
         }
-        let bottom = view_top + self.view_height as f64;
+        let (seen, bottom) = self.seen(view_top);
         let mut painted = Vec::new();
         for &p in pages {
             let feet = self.page_feet(p);
@@ -532,33 +538,36 @@ impl<S: Shaper> Core<S> {
             }
             let here = self.in_body(|c| c.page_foot(p));
             if here.foot.held > 0.0 {
-                let bottom = self.page_sheet(p).pages.page_bottom(p);
+                let bottom = self.strip_sheet(p).pages.page_bottom(p);
                 let y = bottom - here.foot.held + NOTE_GAP * 0.5 - view_top;
                 // A line across the text says that they go on.
                 self.paint_separator(p, y, here.before.held > 0.0, out);
             }
             for n in feet {
-                let seen = n.top < bottom && n.top + n.height > view_top;
-                if seen && !painted.contains(&n.id) {
+                let in_view = n.top < bottom && n.top + n.height > seen;
+                if in_view && !painted.contains(&n.id) {
                     painted.push(n.id);
                     self.paint_note(n.id, n.part, n.top, view_top, out);
                 }
             }
         }
         let ends = self.endnotes.clone();
-        if let Some(first) = ends.first().filter(|n| n.1 - NOTE_GAP < bottom) {
-            let page = self.page_of(first.1 - NOTE_GAP);
+        if let Some(first) = ends
+            .first()
+            .filter(|n| n.1 - NOTE_GAP < bottom && n.1 >= seen)
+        {
+            let page = self.strip_of(first.1 - NOTE_GAP);
             self.paint_separator(page, first.1 - NOTE_GAP * 0.5 - view_top, false, out);
         }
         for (id, y, h) in ends {
-            if y < bottom && y + h > view_top {
+            if y < bottom && y + h > seen {
                 self.paint_note(id, self.end_part(), y, view_top, out);
             }
         }
     }
 
     fn paint_separator(&self, page: usize, y: f64, across: bool, out: &mut Layers) {
-        let sheet = self.page_sheet(page);
+        let sheet = self.strip_sheet(page);
         let (x, y) = (sheet.left, y as f32);
         let wide = if across { sheet.column } else { LINE_WIDTH };
         out.back.push(Item::Line {
@@ -580,7 +589,7 @@ impl<S: Shaper> Core<S> {
         self.in_note(id, &part, y, |c| {
             c.paint_flow(0, view_top, false, &mut layers)
         });
-        if self.editing.is_some() && !self.printing {
+        if self.fades() {
             fade(&mut layers.text);
         }
         out.append(layers);
@@ -599,7 +608,7 @@ impl<S: Shaper> DocEditor<S> {
     pub fn note_open(&self) -> Option<NoteId> {
         match self.core.editing?.place {
             Place::Note(id) => Some(id),
-            Place::Header(_) => None,
+            Place::Header(_) | Place::Box(_) => None,
         }
     }
 

@@ -464,10 +464,10 @@ mod tests {
         let mut e = editor(doc(4));
         let ids = e.doc().body().to_vec();
         e.select_range(Pos::new(ids[1], 0), Pos::new(ids[1], 6));
+        e.apply_style(StyleChoice::Heading1);
         e.toggle_bold();
         e.set_color(Some(0xFF0000));
         e.set_align(Align::Center);
-        e.apply_style(StyleChoice::Heading1);
         let brush = e.pick_format();
         // A whole paragraph gets all of it.
         e.select_range(Pos::new(ids[2], 0), Pos::new(ids[2], 6));

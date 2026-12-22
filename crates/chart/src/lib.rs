@@ -3,7 +3,7 @@
 //! [`read`] turns a chart part (`xl/charts/chart1.xml`, `ppt/charts/...`,
 //! `word/charts/...`) into a [`Chart`]. [`Chart::references`] lists the cells
 //! it uses and [`Chart::set_data`] puts live values in place of the stored
-//! ones. [`draw`] lays the chart out as a display list and says where each
+//! ones. [`write`] makes a part and [`update`] changes one. [`draw`] lays the chart out as a display list and says where each
 //! point ended up.
 
 mod axes;
@@ -12,10 +12,12 @@ mod color;
 mod draw;
 mod format;
 mod ink;
+mod kinds;
 mod model;
 mod read;
 mod scale;
 mod stack;
+mod write;
 mod xml;
 
 pub use cache::Cache;
@@ -23,8 +25,10 @@ pub use color::{BaseColor, ChartColor, ColorMod, Theme, ThemeSlot, default_color
 pub use draw::{Drawing, Mark, Options, Place, draw};
 pub use ed_render::Color;
 pub use format::format_number;
+pub use kinds::{Column, KINDS, Kind, Look, Stacking, Table};
 pub use model::*;
 pub use read::read;
+pub use write::{update, write};
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -42,3 +46,5 @@ pub enum Error {
 mod draw_tests;
 #[cfg(test)]
 mod read_tests;
+#[cfg(test)]
+mod write_tests;

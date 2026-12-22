@@ -333,3 +333,72 @@ impl PageBorders {
         self.sides().iter().flatten().all(good)
     }
 }
+
+/// Numbers beside the lines of a section.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct LineNumbers {
+    /// The number of the first line.
+    pub start: u32,
+    /// Only the multiples of this number are shown.
+    pub every: u32,
+    /// From the numbers to the text; `None` leaves it to the program.
+    pub distance: Option<Twips>,
+    pub restart: LineRestart,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
+pub enum LineRestart {
+    #[default]
+    Page,
+    Section,
+    /// The numbers go on from the section before.
+    Never,
+}
+
+impl Default for LineNumbers {
+    fn default() -> Self {
+        LineNumbers {
+            start: 1,
+            every: 1,
+            distance: None,
+            restart: LineRestart::Page,
+        }
+    }
+}
+
+impl LineNumbers {
+    pub fn is_valid(&self) -> bool {
+        (1..=32767).contains(&self.start)
+            && (1..=100).contains(&self.every)
+            && self.distance.is_none_or(|d| (0..=31680).contains(&d))
+    }
+}
+
+/// How words are divided at the ends of lines, in the whole document.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Hyphenation {
+    pub auto: bool,
+    /// A word is divided only if more room than this would stay empty.
+    pub zone: Twips,
+    /// How many lines in a row may end with a hyphen; 0 for any number.
+    pub limit: u32,
+    /// Words in capitals are divided too.
+    pub caps: bool,
+}
+
+impl Default for Hyphenation {
+    fn default() -> Self {
+        Hyphenation {
+            auto: false,
+            zone: 360,
+            limit: 0,
+            caps: true,
+        }
+    }
+}
+
+impl Hyphenation {
+    pub fn is_valid(&self) -> bool {
+        (0..=31680).contains(&self.zone) && self.limit <= 32767
+    }
+}

@@ -5,9 +5,10 @@ use std::collections::{HashMap, HashSet};
 
 use ed_formula::parse_number;
 use ed_model::sheet::{
-    CellRef, CellValue, Compare, Condition, Criteria, DateGroup, Filter, Lines, SheetPart, StyleId,
+    CellRef, CellValue, Compare, Condition, Criteria, DateGroup, Filter, Lines, Sheet, SheetPart,
+    StyleId,
 };
-use ed_model::sheet_ops::SheetOp;
+use ed_model::sheet_ops::{Formulas, SheetOp};
 
 use crate::book::{Book, BookError};
 use crate::clip::cell_text;
@@ -25,6 +26,45 @@ pub struct Choice {
     pub number: bool,
     /// The day, for dates. The times of a day are one choice.
     pub date: Option<DateGroup>,
+}
+
+/// Which filter: a sheet has one of its own, and so has every table.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum FilterOf {
+    #[default]
+    Sheet,
+    /// The table with this id.
+    Table(u32),
+}
+
+/// A column of a filter, counted from its left. A plain number is one of
+/// the sheet's own filter.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FilterColumn {
+    pub of: FilterOf,
+    pub column: u32,
+}
+
+impl From<u32> for FilterColumn {
+    fn from(column: u32) -> Self {
+        FilterColumn {
+            of: FilterOf::Sheet,
+            column,
+        }
+    }
+}
+
+/// The filters of a sheet.
+pub(crate) fn filters(s: &Sheet) -> impl Iterator<Item = (FilterOf, &Filter)> {
+    let own = s.filter.as_deref().map(|f| (FilterOf::Sheet, f));
+    let tables = s.tables.iter();
+    own.into_iter()
+        .chain(tables.filter_map(|t| Some((FilterOf::Table(t.id), t.filter.as_deref()?))))
+}
+
+/// The filters that leave rows out.
+pub(crate) fn active(s: &Sheet) -> impl Iterator<Item = (FilterOf, &Filter)> {
+    filters(s).filter(|(_, f)| !f.columns.is_empty())
 }
 
 /// How many rows below the header show, of how many there are.
@@ -281,6 +321,17 @@ impl Book {
         self.sheet(sheet)?.filter.as_deref()
     }
 
+    pub fn filter_of(&self, sheet: usize, of: FilterOf) -> Option<&Filter> {
+        filters(self.sheet(sheet)?).find_map(|(o, f)| (o == of).then_some(f))
+    }
+
+    /// The filter a command on `at` is about: that of its table, or the
+    /// sheet's.
+    pub(crate) fn filter_for(&self, sheet: usize, at: CellRef) -> FilterOf {
+        let table = self.table_of(sheet, at);
+        table.map_or(FilterOf::Sheet, |t| FilterOf::Table(t.id))
+    }
+
     /// Puts a filter on `range`, whose first row is the header, or with
     /// `None` takes it away and shows its rows.
     pub fn set_filter(&mut self, sheet: usize, range: Option<Rect>) -> Result<(), BookError> {
@@ -288,35 +339,52 @@ impl Book {
             range: r.into(),
             columns: Default::default(),
         });
-        self.replace_filter(sheet, "Filter", new)
+        self.replace_filters(sheet, "Filter", vec![(FilterOf::Sheet, new)])
     }
 
-    /// Filters by one column, counted from the left of the filter; `None`
-    /// takes its condition away.
+    /// Shows or hides the filter buttons of a table.
+    pub fn set_table_filter(&mut self, sheet: usize, id: u32, on: bool) -> Result<(), BookError> {
+        let table = self
+            .sheet(sheet)
+            .and_then(|s| s.tables.iter().find(|t| t.id == id));
+        let new = table.filter(|_| on).map(|t| Filter {
+            range: t.filter_range(),
+            columns: Default::default(),
+        });
+        self.replace_filters(sheet, "Filter", vec![(FilterOf::Table(id), new)])
+    }
+
+    /// Filters by one column; `None` takes its condition away.
     pub fn filter_column(
         &mut self,
         sheet: usize,
-        column: u32,
+        column: impl Into<FilterColumn>,
         criteria: Option<Criteria>,
     ) -> Result<(), BookError> {
-        let Some(mut f) = self.filter(sheet).cloned() else {
+        let FilterColumn { of, column } = column.into();
+        let Some(mut f) = self.filter_of(sheet, of).cloned() else {
             return Err(BookError::Refused("There is no filter on this sheet"));
         };
         match criteria {
             Some(c) => f.columns.insert(column, c),
             None => f.columns.remove(&column),
         };
-        self.replace_filter(sheet, "Filter", Some(f))
+        self.replace_filters(sheet, "Filter", vec![(of, Some(f))])
     }
 
     /// Shows only the rows with the value of the cell at `at` in its column,
     /// putting a filter on the table around it if there is none.
     pub fn filter_by_cell(&mut self, sheet: usize, at: CellRef) -> Result<(), BookError> {
         let covers = |f: &&Filter| Rect::from(f.range).contains(at);
-        let mut f = match self.filter(sheet).filter(covers) {
+        let of = self.filter_for(sheet, at);
+        let table = self
+            .table_of(sheet, at)
+            .map(|t| Rect::from(t.filter_range()));
+        let mut f = match self.filter_of(sheet, of).filter(covers) {
             Some(f) => f.clone(),
             None => {
-                let (range, _) = self.table_at(sheet, Rect::cell(at));
+                let around = || self.table_at(sheet, Rect::cell(at)).0;
+                let range = table.unwrap_or_else(around);
                 Filter {
                     range: range.into(),
                     columns: Default::default(),
@@ -336,45 +404,82 @@ impl Book {
             dates: day.into_iter().collect(),
         };
         f.columns.insert(at.col - f.range.left, criteria);
-        self.replace_filter(sheet, "Filter", Some(f))
+        self.replace_filters(sheet, "Filter", vec![(of, Some(f))])
     }
 
     /// Filters again after cells changed, new rows below included.
     pub fn reapply_filter(&mut self, sheet: usize) -> Result<(), BookError> {
-        let f = self.filter(sheet).cloned();
-        self.replace_filter(sheet, "Reapply filter", f)
+        let all = self.sheet(sheet).into_iter().flat_map(filters);
+        let again = all.map(|(of, f)| (of, Some(f.clone()))).collect();
+        self.replace_filters(sheet, "Reapply filter", again)
     }
 
-    /// Shows every row, keeping the filter's buttons.
+    /// Shows every row, keeping the buttons of the filters.
     pub fn clear_filter(&mut self, sheet: usize) -> Result<(), BookError> {
-        let Some(mut f) = self.filter(sheet).cloned() else {
-            return Ok(());
+        let all = self.sheet(sheet).into_iter().flat_map(active);
+        let open = |(of, f): (FilterOf, &Filter)| {
+            let f = Filter {
+                range: f.range,
+                columns: Default::default(),
+            };
+            (of, Some(f))
         };
-        f.columns.clear();
-        self.replace_filter(sheet, "Clear filter", Some(f))
+        let open = all.map(open).collect();
+        self.replace_filters(sheet, "Clear filter", open)
     }
 
-    fn replace_filter(
+    fn replace_filters(
         &mut self,
         sheet: usize,
         label: &str,
-        mut filter: Option<Filter>,
+        new: Vec<(FilterOf, Option<Filter>)>,
     ) -> Result<(), BookError> {
         let Some(s) = self.sheet(sheet) else {
             return Ok(());
         };
-        if let Some(f) = &mut filter {
-            f.range = self.filled_down(sheet, f.range.into()).into();
-        }
         let mut hidden = s.hidden_rows.clone();
-        // The rows of the old filter show again, whatever comes next.
-        if let Some(old) = &s.filter {
-            hidden.set(old.range.top, old.range.bottom, None);
+        let mut filter = s.filter.as_deref().cloned();
+        let mut tables = s.tables.clone();
+        // The rows of the old filters show again, whatever comes next.
+        let mut shown = Vec::new();
+        for (of, new) in new {
+            if let Some(old) = self.filter_of(sheet, of) {
+                hidden.set(old.range.top, old.range.bottom, None);
+                shown.push(old.range);
+            }
+            shown.extend(new.as_ref().map(|f| f.range));
+            match of {
+                FilterOf::Sheet => {
+                    filter = new.map(|f| Filter {
+                        range: self.filled_down(sheet, f.range.into()).into(),
+                        ..f
+                    });
+                }
+                FilterOf::Table(id) => {
+                    if let Some(t) = tables.iter_mut().find(|t| t.id == id) {
+                        t.filter = new.map(Box::new);
+                    }
+                }
+            }
         }
-        if let Some(f) = filter.as_ref().filter(|f| !f.columns.is_empty()) {
+        // Filters of tables side by side share rows.
+        let shares = |f: &&Filter| {
+            let (top, bottom) = (f.range.top, f.range.bottom);
+            shown.iter().any(|r| r.top <= bottom && top <= r.bottom)
+        };
+        let all = tables.iter().filter_map(|t| t.filter.as_deref());
+        let all = filter.as_ref().into_iter().chain(all);
+        for f in all.filter(|f| !f.columns.is_empty()).filter(shares) {
             hidden = self.left_out(sheet, f, &hidden, None);
         }
         let mut ops = Vec::new();
+        if tables != s.tables {
+            ops.push(SheetOp::ChangeTables {
+                sheet,
+                tables,
+                formulas: Formulas::default(),
+            });
+        }
         let mut put = |part: SheetPart| {
             if s.part(part.kind()) != part {
                 ops.push(SheetOp::SetPart { sheet, part });
@@ -432,15 +537,19 @@ impl Book {
 
     /// The different values of a column among the rows the other columns
     /// keep, sorted, blanks last.
-    pub fn filter_choices(&self, sheet: usize, column: u32) -> Vec<Choice> {
-        let Some(f) = self.filter(sheet) else {
+    pub fn filter_choices(&self, sheet: usize, column: impl Into<FilterColumn>) -> Vec<Choice> {
+        let FilterColumn { of, column } = column.into();
+        let Some(f) = self.filter_of(sheet, of) else {
             return Vec::new();
         };
         let left_out = self.left_out(sheet, f, &Lines::default(), Some(column));
         let days = Days::new(self, sheet);
         type Key = Result<DateGroup, String>;
         let mut found: HashMap<Key, (CellValue, Choice)> = HashMap::new();
-        let last = self.filled_down(sheet, f.range.into()).bottom;
+        let last = match of {
+            FilterOf::Sheet => self.filled_down(sheet, f.range.into()).bottom,
+            FilterOf::Table(_) => f.range.bottom,
+        };
         for row in f.range.top + 1..=last {
             if left_out.contains(row) {
                 continue;
@@ -483,8 +592,21 @@ impl Book {
 
     /// How many rows the filter shows; `None` while it leaves nothing out.
     pub fn records(&self, sheet: usize) -> Option<Records> {
+        let (_, f) = active(self.sheet(sheet)?).next()?;
+        self.records_of(sheet, f)
+    }
+
+    /// The same for the filter that `at` is in, or else any.
+    pub(crate) fn records_at(&self, sheet: usize, at: CellRef) -> Option<Records> {
+        let mut all = active(self.sheet(sheet)?);
+        match all.find(|(_, f)| f.range.contains(at)) {
+            Some((_, f)) => self.records_of(sheet, f),
+            None => self.records(sheet),
+        }
+    }
+
+    fn records_of(&self, sheet: usize, f: &Filter) -> Option<Records> {
         let s = self.sheet(sheet)?;
-        let f = s.filter.as_ref().filter(|f| !f.columns.is_empty())?;
         let (first, last) = (f.range.top + 1, f.range.bottom);
         let runs = s.hidden_rows.runs();
         let from = runs.partition_point(|r| r.last < first);

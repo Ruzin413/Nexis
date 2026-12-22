@@ -3,24 +3,33 @@
 use std::path::PathBuf;
 
 use gpui::{
-    Action, AnyEntity, AnyView, App, ClickEvent, Context, Div, Entity, EventEmitter, ExternalPaths,
-    FocusHandle, Focusable, FontWeight, Hsla, MouseButton, SharedString, Stateful, Window,
-    anchored, deferred, div, prelude::*, px,
+    Action, AnyElement, AnyEntity, AnyView, App, ClickEvent, Context, Div, Entity, EventEmitter,
+    ExternalPaths, FocusHandle, Focusable, FontWeight, Hsla, MouseButton, SharedString, Stateful,
+    Window, anchored, deferred, div, prelude::*, px,
 };
 
 use crate::actions::{
-    Copy, Cut, EditState, FormatCommand, FormatState, NewShape, Open, ParaAlign, Paste, Redo, Save,
-    SaveAs, SheetCommand, SheetFormat, SlideCommand, Undo, WordCommand,
+    CompareWith, Copy, Cut, EditState, FoldRibbon, FormatCommand, FormatState, NewShape, Open,
+    OtherPane, ParaAlign, Paste, Redo, Save, SaveAs, SheetCommand, SheetFormat, SlideCommand, Undo,
+    WordCommand,
 };
 use crate::chat::{Chat, ChatEvent};
+use crate::dialog::{self, Layer};
 use crate::home::{Home, HomeEvent, RecentRow, RecoveryRow, Start, recent_list};
 use crate::icons::icon;
+use crate::pane::{self, Side};
 use crate::settings::{OpenSettings, Section, Settings, SettingsEvent};
 use crate::theme::{self, rgb};
+use ribbon::{Act, Button, Group, Tab};
 
+pub mod file_page;
+pub mod number;
 mod pdf;
+pub mod pickers;
+pub mod ribbon;
 mod sheet;
 mod sheet_data;
+mod sheet_data_tables;
 mod sheet_formulas;
 mod sheet_home;
 mod sheet_insert;
@@ -36,12 +45,23 @@ mod slides_show;
 mod slides_transitions;
 mod slides_view;
 mod word;
+mod word_design;
+mod word_home;
+mod word_insert;
+mod word_layout;
+mod word_objects;
+mod word_refs;
+mod word_review;
+mod word_table;
+mod word_view;
 
 pub use pdf::{PDF, Password, PdfCommand, PdfFit, PdfSide, PdfState};
-use sheet::SheetMenu;
 pub use sheet::{CELL_FILLS, NUMBER_FORMATS};
+pub use sheet_data_tables::{
+    SheetTable, StyleTile, StyleTiles, TILE_COLS, TILE_ROWS, TableCommand, TablePart, TileCell,
+};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Kind {
     Word,
     Excel,
@@ -69,6 +89,9 @@ pub enum ShellEvent {
     Slides(SlideCommand),
     /// A command only the Word ribbon has.
     Word(WordCommand),
+    /// Shows on the page what a command would do, instead of the one shown
+    /// before; `None` takes it back.
+    TryWord(Option<WordCommand>),
     /// A command of the bar above a PDF file.
     Pdf(PdfCommand),
 }
@@ -100,7 +123,6 @@ enum Menu {
     Color,
     Highlight,
     Spacing,
-    Sheet(SheetMenu),
     PdfZoom,
     Word(word::WordMenu),
 }
@@ -162,11 +184,27 @@ pub enum FileCommand {
     SaveAs,
     /// Write the document or the slides to a PDF file.
     SavePdf,
+    /// Ask for another Word file and show what is different.
+    Compare(CompareWith),
     /// Close what is open and show the start page.
     Home,
     /// Restore the recovered work with this id.
     Restore(usize),
     DiscardRecovery(usize),
+    /// The Info page opened: answer with [`Shell::set_file_info`].
+    ShowInfo,
+    /// The page for printing opened.
+    ShowPrint,
+    SetProperties(Box<file_page::FileProperties>),
+    /// An earlier version of the file, as a copy without a name or in the
+    /// place of what is open.
+    OpenVersion {
+        id: i64,
+        copy: bool,
+    },
+    /// Ask for a file, and make a new one with the same content.
+    NewFrom,
+    ShowInFolder(PathBuf),
 }
 
 const TABS: [&str; 6] = ["File", "Home", "Insert", "Layout", "Review", "View"];
@@ -235,6 +273,12 @@ pub struct Shell {
     pdf: pdf::PdfPart,
     slide_ribbon: slides::Ribbon,
     word_ribbon: word::Ribbon,
+    ribbon: ribbon::Ribbon,
+    file_part: file_page::FilePart,
+    side: Entity<Side>,
+    dialogs: Entity<Layer>,
+    /// Keys for the ribbon, which come before all others.
+    _keys: gpui::Subscription,
 }
 
 impl Shell {
@@ -257,6 +301,8 @@ impl Shell {
             }
         })
         .detach();
+        let side = pane::side(window, cx);
+        cx.observe(&side, |_, _, cx| cx.notify()).detach();
         window.focus(&chat.focus_handle(cx), cx);
         let mut shell = Self {
             home: None,
@@ -289,6 +335,11 @@ impl Shell {
             pdf: pdf::PdfPart::new(cx),
             slide_ribbon: Default::default(),
             word_ribbon: Default::default(),
+            ribbon: Default::default(),
+            file_part: Default::default(),
+            side,
+            dialogs: dialog::layer(window, cx),
+            _keys: ribbon::keys(window, cx),
         };
         match kind {
             Some(kind) => shell.set_kind(kind, cx),
@@ -412,6 +463,8 @@ impl Shell {
 
     /// The presentation: the view fills the area under the ribbon.
     pub fn set_slides(&mut self, view: AnyView, cx: &mut Context<Self>) {
+        self.side
+            .update(cx, |side, cx| side.clear(Kind::Presentation, cx));
         self.slides.view = Some(view);
         cx.notify();
     }
@@ -516,6 +569,7 @@ impl Shell {
     /// The Word page: the view fills the area under the ribbon and draws
     /// its own page and scrolling.
     pub fn set_document(&mut self, view: AnyView, cx: &mut Context<Self>) {
+        self.side.update(cx, |side, cx| side.clear(Kind::Word, cx));
         self.document.view = Some(view);
         cx.notify();
     }
@@ -567,6 +621,7 @@ impl Shell {
 
     /// The spreadsheet: the view fills the area under the ribbon.
     pub fn set_sheet(&mut self, view: AnyView, cx: &mut Context<Self>) {
+        self.side.update(cx, |side, cx| side.clear(Kind::Excel, cx));
         self.sheet.view = Some(view);
         cx.notify();
     }
@@ -586,6 +641,11 @@ impl Shell {
     pub fn set_sheet_format(&mut self, format: SheetFormat, cx: &mut Context<Self>) {
         if self.sheet_format != format {
             self.sheet_format = format;
+            // The tab went with what it was for.
+            if self.kind == Kind::Excel && !self.sheet_tabs().iter().any(|t| t.0 == self.tab) {
+                self.tab = 1;
+                self.menu = None;
+            }
             cx.notify();
         }
     }
@@ -617,6 +677,23 @@ impl Shell {
         }
     }
 
+    /// From the page to the pane beside it, and back.
+    fn other_pane(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let page = self.pane().focus.clone();
+        let in_page = page.is_some_and(|f| f.contains_focused(window, cx));
+        let side = match (self.side.read(cx).focus_of_seen(), self.chat_open) {
+            (Some(focus), _) => Some(focus),
+            (None, true) => Some(self.chat.focus_handle(cx)),
+            _ => None,
+        };
+        match side.filter(|_| in_page) {
+            Some(focus) => window.focus(&focus, cx),
+            None => {
+                self.focus_editor(window, cx);
+            }
+        }
+    }
+
     fn pane(&self) -> &Pane {
         match self.kind {
             Kind::Word => &self.document,
@@ -642,8 +719,9 @@ impl Shell {
 
     fn set_kind(&mut self, kind: Kind, cx: &mut Context<Self>) {
         self.kind = kind;
+        self.side.update(cx, |side, cx| side.set_kind(kind, cx));
         self.update_chat_document(cx);
-        if self.tab >= TABS.len() {
+        if !self.tab_names().iter().any(|t| t.0 == self.tab) {
             self.tab = 1;
         }
         cx.emit(ShellEvent::KindChanged(kind));
@@ -770,8 +848,11 @@ impl Shell {
         });
         let toggle =
             on_accent("toggle-chat", "panel-right").on_click(cx.listener(|this, _, window, cx| {
-                this.chat_open = !this.chat_open;
+                // Behind another pane it comes to the front first.
+                let behind = this.chat_open && !this.side.read(cx).sees_chat();
+                this.chat_open = behind || !this.chat_open;
                 if this.chat_open {
+                    this.side.update(cx, |side, cx| side.see_chat(cx));
                     window.focus(&this.chat.focus_handle(cx), cx);
                 }
                 cx.notify();
@@ -823,13 +904,21 @@ impl Shell {
             return vec![(0, TABS[0]), (1, TABS[1])];
         }
         if self.kind == Kind::Excel {
-            return sheet::TABS.to_vec();
+            return self.sheet_tabs();
         }
-        let mut tabs: Vec<_> = TABS.iter().copied().enumerate().collect();
-        if self.kind == Kind::Word {
-            tabs.extend(self.word_table_tab());
-        }
-        tabs
+        self.word_tabs()
+    }
+
+    fn ribbon_tabs(&self) -> Vec<Tab> {
+        let excel = self.kind == Kind::Excel;
+        self.tab_names()
+            .into_iter()
+            .map(|(id, name)| Tab {
+                id,
+                name,
+                letters: ribbon::tab_letters(name, excel),
+            })
+            .collect()
     }
 
     fn tabs(&self, cx: &mut Context<Self>) -> Div {
@@ -839,10 +928,13 @@ impl Shell {
             .flex_none()
             .px_2()
             .bg(rgb(theme::RIBBON))
-            .children(self.tab_names().into_iter().map(|(i, name)| {
-                let active = i == self.tab;
+            .children(self.ribbon_tabs().into_iter().map(|tab| {
+                let active = tab.id == self.tab && (!self.ribbon.folded || self.ribbon.peek);
+                let id = tab.id;
                 div()
-                    .id(("tab", i))
+                    .id(("tab", id))
+                    .relative()
+                    .flex_none()
                     .px_3()
                     .pt_1p5()
                     .pb_1()
@@ -851,11 +943,16 @@ impl Shell {
                     .when(active, |d| d.font_weight(FontWeight::SEMIBOLD))
                     .cursor_pointer()
                     .hover(|s| s.bg(rgb(theme::HOVER)))
-                    .child(name)
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.tab = i;
-                        this.menu = None;
-                        cx.notify();
+                    .child(tab.name)
+                    .children(self.tab_mark(tab.letters))
+                    .on_click(cx.listener(move |this, e: &ClickEvent, window, cx| {
+                        // The first click of a double one has shown the tab.
+                        if e.click_count() == 2 && id != 0 {
+                            let folded = this.ribbon_is_folded();
+                            this.fold_ribbon(!folded, window, cx);
+                        } else {
+                            this.show_tab(id, window, cx);
+                        }
                     }))
             }))
     }
@@ -985,7 +1082,6 @@ impl Shell {
                     .collect(),
                 Menu::Layout | Menu::Fill | Menu::Outline => self.slide_entries(menu, cx),
                 Menu::Slides(m) => self.slide_menu_entries(m, cx),
-                Menu::Sheet(menu) => self.sheet_entries(menu, cx),
                 Menu::PdfZoom => self.pdf_zooms(cx),
                 Menu::Word(m) => self.word_entries(m, cx),
             };
@@ -1067,7 +1163,6 @@ impl Shell {
     fn word_font_group(&self, cx: &mut Context<Self>) -> Div {
         use FormatCommand as F;
         let f = self.text_format().clone();
-        let excel = self.kind == Kind::Excel;
         group(
             "Font",
             column()
@@ -1121,178 +1216,132 @@ impl Shell {
                             F::Strike,
                             cx,
                         ))
-                        .when(excel, |d| {
-                            d.child(self.menu_button(
-                                "borders",
-                                "borders",
-                                Menu::Sheet(SheetMenu::Borders),
-                                cx,
-                            ))
-                            .child(self.menu_button(
-                                "fill",
-                                "paint-bucket",
-                                Menu::Sheet(SheetMenu::Fill),
-                                cx,
-                            ))
-                        })
-                        .when(!excel, |d| {
-                            d.child(self.menu_button(
-                                "highlight",
-                                "highlighter",
-                                Menu::Highlight,
-                                cx,
-                            ))
-                        })
+                        .child(self.menu_button("highlight", "highlighter", Menu::Highlight, cx))
                         .child(self.menu_button("color", "font-color", Menu::Color, cx)),
                 ),
         )
     }
 
-    fn word_paragraph_group(&self, cx: &mut Context<Self>) -> Div {
-        use FormatCommand as F;
-        let f = self.format.clone();
-        let align = |this: &Self, id, name, a: ParaAlign, cx: &mut Context<Self>| {
-            this.format_button(id, name, f.align == a, F::Align(a), cx)
+    /// The groups of the tab shown, if its owner gives them as such.
+    fn tab_groups(&self, cx: &mut Context<Self>) -> Option<Vec<Group>> {
+        let groups = match self.kind {
+            Kind::Word => self.word_groups(self.tab, cx),
+            Kind::Excel => Some(self.sheet_groups()),
+            Kind::Presentation => self.slide_groups(self.tab, cx),
+            // It has a bar of its own.
+            Kind::Pdf => None,
         };
-        group(
-            "Paragraph",
-            column()
-                .gap_1()
-                .child(
-                    div()
-                        .flex()
-                        .gap_0p5()
-                        .child(self.format_button("bullets", "list", f.bullets, F::Bullets, cx))
-                        .child(self.word_list_menu("bullet-kinds", word::WordMenu::Bullets, cx))
-                        .child(self.format_button(
-                            "numbers",
-                            "list-ordered",
-                            f.numbers,
-                            F::Numbers,
-                            cx,
-                        ))
-                        .child(self.word_list_menu("number-kinds", word::WordMenu::Numbers, cx))
-                        .child(self.menu_button(
-                            "levels",
-                            "list-tree",
-                            Menu::Word(word::WordMenu::Levels),
-                            cx,
-                        ))
-                        .child(tool_button(
-                            "outdent",
-                            "indent-less",
-                            Some(self.format(F::Indent(false), cx)),
-                        ))
-                        .child(tool_button(
-                            "indent",
-                            "indent-more",
-                            Some(self.format(F::Indent(true), cx)),
-                        )),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .gap_0p5()
-                        .child(align(self, "left", "align-left", ParaAlign::Left, cx))
-                        .child(align(self, "center", "align-center", ParaAlign::Center, cx))
-                        .child(align(self, "right", "align-right", ParaAlign::Right, cx))
-                        .child(align(
-                            self,
-                            "justify",
-                            "align-justify",
-                            ParaAlign::Justify,
-                            cx,
-                        ))
-                        .child(self.menu_button("spacing", "line-spacing", Menu::Spacing, cx)),
-                ),
-        )
+        if groups.is_some() || self.tab != 1 {
+            return groups;
+        }
+        let mut home = vec![self.clipboard_group()];
+        match self.kind {
+            Kind::Word => home.extend([
+                Group::old("font-group", "Font", "type", |s, cx| s.word_font_group(cx))
+                    .last_to_fold(),
+                Group::old("paragraph", "Paragraph", "align-left", |s, cx| {
+                    s.word_paragraph_group(cx)
+                }),
+                Group::old("styles", "Styles", "pen-line", |s, cx| {
+                    s.word_styles_group(cx)
+                }),
+                Group::old("editing", "Editing", "search", |s, cx| {
+                    s.word_editing_group(cx)
+                }),
+            ]),
+            Kind::Presentation => home.extend([
+                Group::old("slides", "Slides", "presentation", |s, cx| {
+                    s.slides_group(cx)
+                }),
+                Group::old("font-group", "Font", "type", |s, cx| s.word_font_group(cx))
+                    .last_to_fold(),
+                Group::old("paragraph", "Paragraph", "align-left", |s, cx| {
+                    s.slides_paragraph_group(cx)
+                }),
+                Group::old("drawing", "Drawing", "square", |s, cx| s.drawing_group(cx)),
+                Group::old("arrange", "Arrange", "bring-to-front", |s, cx| {
+                    s.arrange_group(cx)
+                }),
+                Group::old("editing", "Editing", "search", |s, cx| {
+                    s.slide_editing_group(cx)
+                }),
+                self.show_group(),
+            ]),
+            Kind::Excel | Kind::Pdf => return None,
+        }
+        Some(home)
     }
 
-    fn ribbon(&self, cx: &mut Context<Self>) -> Div {
-        let bar = ribbon_bar();
-        if self.kind == Kind::Presentation && self.tab > 1 {
-            return self.slides_ribbon(bar, cx);
+    /// Cut, copy and paste: the first group of every Home tab.
+    fn clipboard_group(&self) -> Group {
+        let selection = self.pane().state.is_none_or(|s| s.has_selection);
+        Group::new("clipboard", "Clipboard", "clipboard-paste")
+            .item(
+                Button::new("paste", "clipboard-paste", "Paste")
+                    .big()
+                    .letters("V")
+                    .keys("Ctrl+V")
+                    .help("Put in what you copied or cut last.")
+                    .does(Act::send(Paste)),
+            )
+            .item(
+                Button::new("cut", "scissors", "Cut")
+                    .letters("X")
+                    .keys("Ctrl+X")
+                    .help("Take the selection out, to paste it somewhere else.")
+                    .enabled(selection)
+                    .does(Act::send(Cut)),
+            )
+            .item(
+                Button::new("copy", "copy", "Copy")
+                    .letters("C")
+                    .keys("Ctrl+C")
+                    .help("Copy the selection, to paste it somewhere else.")
+                    .enabled(selection)
+                    .does(Act::send(Copy)),
+            )
+    }
+
+    fn show_group(&self) -> Group {
+        Group::new("show", "Slide Show", "play")
+            .item(
+                Button::new("show-start", "play", "From Beginning")
+                    .keys("F5")
+                    .help("Show the slides on the whole screen, from the first one.")
+                    .does(SlideCommand::Show {
+                        from_current: false,
+                    }),
+            )
+            .item(
+                Button::new("show-current", "presentation", "From Current Slide")
+                    .keys("Shift+F5")
+                    .help("Show the slides on the whole screen, from this one.")
+                    .does(SlideCommand::Show { from_current: true }),
+            )
+    }
+
+    fn draw_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        if self.kind == Kind::Pdf {
+            return self.pdf_ribbon(ribbon_bar(), window, cx).into_any_element();
         }
-        if self.kind == Kind::Excel && self.tab > 1 {
-            return self.sheet_ribbon(bar, cx);
+        if let Some(groups) = self.tab_groups(cx) {
+            return self.draw_ribbon(groups, window, cx).into_any_element();
         }
-        if self.kind == Kind::Word && self.tab > 1 {
-            return self.word_ribbon(bar, cx);
-        }
-        if self.tab != 1 {
-            return bar
-                .items_center()
-                .text_color(rgb(theme::MUTED))
-                .child("Nothing here yet. The Home tab shows the layout.");
-        }
-        let clipboard = group(
-            "Clipboard",
-            div()
-                .flex()
-                .gap_1()
-                .child(big(
-                    "paste",
-                    "clipboard-paste",
-                    "Paste",
-                    self.send(Paste, |_| true),
-                ))
-                .child(
-                    column()
-                        .gap_0p5()
-                        .child(labelled(
-                            "cut",
-                            "scissors",
-                            "Cut",
-                            self.send(Cut, |s| s.has_selection),
-                        ))
-                        .child(labelled(
-                            "copy",
-                            "copy",
-                            "Copy",
-                            self.send(Copy, |s| s.has_selection),
-                        )),
-                ),
-        );
-        let bar = bar.child(clipboard);
-        match self.kind {
-            Kind::Word => bar
-                .child(self.word_font_group(cx))
-                .child(self.word_paragraph_group(cx))
-                .child(self.word_styles_group(cx))
-                .child(self.word_editing_group(cx)),
-            Kind::Excel => self.sheet_home_ribbon(bar, cx),
-            // It has a bar of its own.
-            Kind::Pdf => bar,
-            Kind::Presentation => bar
-                .child(self.slides_group(cx))
-                .child(self.word_font_group(cx))
-                .child(self.slides_paragraph_group(cx))
-                .child(self.drawing_group(cx))
-                .child(self.arrange_group(cx))
-                .child(self.slide_editing_group(cx))
-                .child(group(
-                    "Slide Show",
-                    column()
-                        .gap_0p5()
-                        .child(labelled(
-                            "show-start",
-                            "play",
-                            "From Beginning",
-                            Some(self.slide(
-                                SlideCommand::Show {
-                                    from_current: false,
-                                },
-                                cx,
-                            )),
-                        ))
-                        .child(labelled(
-                            "show-current",
-                            "presentation",
-                            "From Current Slide",
-                            Some(self.slide(SlideCommand::Show { from_current: true }, cx)),
-                        )),
-                )),
-        }
+        self.ribbon.spots.clear();
+        // Made before there was `ribbon`: what does not fit can be scrolled.
+        let bar = ribbon_bar().flex_none().min_w_full();
+        let bar = match self.kind {
+            Kind::Presentation => self.slides_ribbon(bar, cx),
+            Kind::Word | Kind::Excel | Kind::Pdf => self.word_ribbon(bar, cx),
+        };
+        div()
+            .id("ribbon-scroll")
+            .flex()
+            .flex_none()
+            .overflow_x_scroll()
+            .bg(rgb(theme::RIBBON))
+            .child(bar)
+            .into_any_element()
     }
 
     fn page(&self) -> Stateful<Div> {
@@ -1477,6 +1526,7 @@ impl Shell {
             .child(match self.kind {
                 Kind::Pdf => pdf::percent(self.pdf.state.zoom),
                 Kind::Word => format!("{}%", self.word_ribbon.zoom()),
+                Kind::Excel => format!("{}%", self.sheet_format.view.zoom),
                 _ => "100%".into(),
             })
     }
@@ -1494,122 +1544,6 @@ impl Focusable for Shell {
 
 impl Shell {
     /// The File tab: new, open, save and recent files.
-    fn file_page(&self, cx: &mut Context<Self>) -> Div {
-        let accent = self.accent();
-        let item = |id: &'static str, name: &str, label: &'static str, click: Option<Click>| {
-            enable(
-                div()
-                    .id(id)
-                    .flex()
-                    .items_center()
-                    .gap_3()
-                    .px_4()
-                    .py_2()
-                    .child(icon(name, 18., theme::ON_ACCENT))
-                    .child(label),
-                click,
-                gpui::white().opacity(0.2),
-            )
-        };
-        let can_save = true;
-        let menu = div()
-            .flex()
-            .flex_col()
-            .flex_none()
-            .w(px(220.))
-            .py_3()
-            .gap_0p5()
-            .bg(rgb(accent))
-            .text_color(rgb(theme::ON_ACCENT))
-            .text_size(px(14.))
-            .child(item(
-                "file-back",
-                "arrow-left",
-                "Back",
-                Some(Box::new(cx.listener(|this, _, window, cx| {
-                    this.tab = 1;
-                    this.focus_editor(window, cx);
-                    cx.notify();
-                }))),
-            ))
-            .child(div().h_3())
-            .child(item(
-                "file-new-doc",
-                "file-text",
-                "New document",
-                Some(self.file(FileCommand::New(Kind::Word), cx)),
-            ))
-            .child(item(
-                "file-new-sheet",
-                "sheet",
-                "New spreadsheet",
-                Some(self.file(FileCommand::New(Kind::Excel), cx)),
-            ))
-            .child(item(
-                "file-new-slides",
-                "presentation",
-                "New presentation",
-                Some(self.file(FileCommand::New(Kind::Presentation), cx)),
-            ))
-            .child(item(
-                "file-open",
-                "folder-open",
-                "Open",
-                Some(self.file(FileCommand::Open, cx)),
-            ))
-            .child(item(
-                "file-save",
-                "save",
-                "Save",
-                can_save.then(|| self.file(FileCommand::Save, cx)),
-            ))
-            .child(item(
-                "file-save-as",
-                "save",
-                "Save as",
-                can_save.then(|| self.file(FileCommand::SaveAs, cx)),
-            ))
-            .child(item(
-                "file-save-pdf",
-                "file-text",
-                "Save as PDF",
-                matches!(self.kind, Kind::Word | Kind::Presentation)
-                    .then(|| self.file(FileCommand::SavePdf, cx)),
-            ));
-        let menu = menu.child(div().flex_1()).child(item(
-            "file-settings",
-            "settings",
-            "Settings",
-            Some(Box::new(cx.listener(|this, _, window, cx| {
-                this.open_settings(Section::General, window, cx)
-            }))),
-        ));
-        let note: Option<Div> = None;
-        div().flex().flex_1().min_h_0().child(menu).child(
-            div()
-                .id("file-page")
-                .flex_1()
-                .overflow_y_scroll()
-                .bg(rgb(theme::PANEL))
-                .flex()
-                .flex_col()
-                .items_center()
-                .gap_3()
-                .pt_8()
-                .pb_8()
-                .children(note)
-                .child(recent_list(
-                    &self.recent,
-                    "Files you open or save will be listed here.",
-                    |path| ShellEvent::File(FileCommand::OpenPath(PathBuf::from(path.as_ref()))),
-                    |path| {
-                        ShellEvent::File(FileCommand::RemoveRecent(PathBuf::from(path.as_ref())))
-                    },
-                    cx,
-                )),
-        )
-    }
-
     fn notice_bar(&self, cx: &mut Context<Self>) -> Option<Div> {
         let notice = self.notice.clone()?;
         Some(
@@ -1644,6 +1578,14 @@ impl Render for Shell {
         let root = div()
             .id("shell")
             .track_focus(&self.focus)
+            .on_modifiers_changed(
+                cx.listener(|this, e, window, cx| this.ribbon_modifiers(e, window, cx)),
+            )
+            .on_any_mouse_down(cx.listener(|this, _, _, cx| this.ribbon_pressed(cx)))
+            .on_action(cx.listener(|this, _: &FoldRibbon, window, cx| {
+                let folded = this.ribbon_is_folded();
+                this.fold_ribbon(!folded, window, cx);
+            }))
             .relative()
             .size_full()
             .flex()
@@ -1661,6 +1603,7 @@ impl Render for Shell {
             .on_action(
                 cx.listener(|_, _: &SaveAs, _, cx| cx.emit(ShellEvent::File(FileCommand::SaveAs))),
             )
+            .on_action(cx.listener(|this, _: &OtherPane, window, cx| this.other_pane(window, cx)))
             .on_action(cx.listener(|this, _: &OpenSettings, window, cx| {
                 this.open_settings(Section::General, window, cx)
             }))
@@ -1696,11 +1639,14 @@ impl Render for Shell {
                 )
         });
         let busy = busy.or_else(|| self.pdf_password(cx));
+        let open = !self.dialogs.read(cx).is_empty();
+        let dialogs = open.then(|| self.dialogs.clone());
         let notice = self.notice_bar(cx);
         if self.settings_open.is_some() {
             return root
                 .children(notice)
                 .child(div().flex_1().min_h_0().child(self.settings.clone()))
+                .children(dialogs)
                 .children(busy);
         }
         if let Some(home) = &self.home {
@@ -1713,11 +1659,15 @@ impl Render for Shell {
                         .min_h_0()
                         .child(div().flex_1().min_w_0().h_full().child(home.clone())),
                 )
+                .children(dialogs)
                 .children(busy);
         }
         let root = root.child(self.title_strip(cx)).children(notice);
         if self.tab == 0 {
-            return root.child(self.file_page(cx)).children(busy);
+            return root
+                .child(self.file_page(cx))
+                .children(dialogs)
+                .children(busy);
         }
         let body = div().flex().flex_1().min_h_0();
         let body = match self.kind {
@@ -1726,13 +1676,19 @@ impl Render for Shell {
             Kind::Presentation => body.child(self.slides_area()),
             Kind::Pdf => body.child(self.pdf_area()),
         };
+        let ribbon = match (self.ribbon.folded, self.ribbon.peek) {
+            (false, _) => Some(self.draw_tab(window, cx)),
+            (true, false) => None,
+            // Over the document, which stays where it is.
+            (true, true) => Some(self.draw_peek(window, cx)),
+        };
+        let chat = self.chat_open.then(|| self.chat.clone().into_any_element());
+        let side = self.side.update(cx, |side, cx| side.draw(chat, window, cx));
         root.child(self.tabs(cx))
-            .child(match self.kind {
-                Kind::Pdf => self.pdf_ribbon(ribbon_bar(), window, cx),
-                _ => self.ribbon(cx),
-            })
-            .child(body.when(self.chat_open, |d| d.child(self.chat.clone())))
+            .children(ribbon)
+            .child(body.children(side))
             .child(self.status())
+            .children(dialogs)
             .children(busy)
     }
 }

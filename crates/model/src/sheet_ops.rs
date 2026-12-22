@@ -19,12 +19,13 @@ mod pivots;
 mod tables;
 
 pub use pivots::{
-    PivotUpdate, ShowFn, new_pivot, refresh_all, refresh_pivot, remove_pivot, update_pivot,
+    PivotArea, PivotItem, PivotRecords, PivotSpot, PivotUpdate, ShowFn, new_pivot, refresh_all,
+    refresh_pivot, remove_pivot, update_pivot,
 };
 pub use tables::{
     Refusal, TableChange, TableEdit, add_table_row, change_table, create_table, delete_rows,
-    edit_cells, free_table_name, inserted_rows, rename_table, resize_table, set_total, show_totals,
-    table_to_range,
+    edit_cells, free_table_name, inserted_rows, rename_table, resize_table, set_total, show_header,
+    show_totals, table_to_range,
 };
 
 /// A cell with its position.
@@ -705,6 +706,7 @@ fn shift_parts(sheet: &mut Sheet, axis: Axis, at: u32, count: u32, insert: bool)
         }
         Axis::Cols => shift!(sheet.hidden_cols),
     }
+    sheet.page.shift_breaks(axis, at, count, insert);
     let merges = sheet.merges.iter().filter_map(range).collect();
     sheet.merges = usable_merges(merges);
     sheet.pivots.retain_mut(|p| match range(&p.range) {
@@ -768,6 +770,8 @@ fn check_part(part: &SheetPart) -> Result<(), SheetError> {
         }),
         SheetPart::Tables(list) => tables::tables_fit(list),
         SheetPart::Pivots(list) => list.iter().all(Pivot::is_valid),
+        SheetPart::PageSetup(p) => p.is_valid(),
+        SheetPart::Screen(_) => true,
     };
     if ok {
         Ok(())

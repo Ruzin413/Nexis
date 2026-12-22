@@ -11,10 +11,17 @@
 
 pub mod anim;
 mod chart;
+pub mod comments;
+pub mod comments_check;
 pub mod editor;
 mod fills;
 pub mod find;
+pub mod form;
+pub mod form_icon;
+#[cfg(test)]
+mod form_tests;
 pub mod geom;
+pub mod headers;
 pub mod links;
 pub mod looks;
 pub mod painter;

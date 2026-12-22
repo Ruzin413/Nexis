@@ -358,3 +358,128 @@ fn what_is_left_of_a_document_that_shrank_is_drawn() {
     let text = |i: &&Item| matches!(i, Item::Glyphs { .. });
     assert_eq!(list.items.iter().filter(text).count(), 1);
 }
+
+#[test]
+fn the_list_has_every_change_and_comment_in_reading_order() {
+    let mut e = with(&["one two three", "चार पाँच छ", "last"]);
+    e.set_tracking(true);
+    choose(&mut e, (0, 4), (0, 7));
+    e.type_text("2");
+    choose(&mut e, (1, 0), (1, "चार".len()));
+    let id = e.add_comment("किन?").unwrap();
+    assert!(e.reply_to_comment(id, "Because."));
+    choose(&mut e, (2, 0), (2, 4));
+    e.toggle_bold();
+    e.set_author("Ravi");
+    choose(&mut e, (2, 4), (2, 4));
+    e.type_text(" word");
+    let list = |e: &Ed| -> Vec<(String, String, String)> {
+        let one = |r: ReviewEntry| (r.label().to_string(), r.author, r.text);
+        e.review_entries().into_iter().map(one).collect()
+    };
+    let row = |a: &str, b: &str, c: &str| (a.to_string(), b.to_string(), c.to_string());
+    let all = [
+        row("Deleted", "Asha", "two"),
+        row("Inserted", "Asha", "2"),
+        row("Comment", "Asha", "किन?"),
+        row("Formatted", "Asha", "last"),
+        row("Inserted", "Ravi", "word"),
+    ];
+    assert_eq!(list(&e), all);
+    assert_eq!(e.reviewers(), ["Asha", "Ravi"]);
+    let entries = e.review_entries();
+    assert!(matches!(
+        entries[2].what,
+        ReviewWhat::Comment { replies: 1, .. }
+    ));
+    assert!(e.go_to_entry(&entries[1]));
+    assert_eq!(e.selected_text(), "2");
+    // Without one person, only the others' can be settled at once.
+    e.set_markup(Markup {
+        without: ["Asha".to_string()].into(),
+        ..Markup::default()
+    });
+    assert_eq!(list(&e), all[4..]);
+    assert!(e.settle_shown(false));
+    e.set_markup(Markup::default());
+    assert_eq!(list(&e), all[..4]);
+    let entries = e.review_entries();
+    assert!(e.settle_entry(&entries[0], false));
+    assert!(e.settle_entry(&entries[1], true));
+    assert!(show(&e)[0] == "one two2 three", "{:?}", show(&e));
+    assert_eq!(list(&e), all[2..4]);
+}
+
+#[test]
+fn dates_are_in_local_time() {
+    let mut e = with(&["one"]);
+    e.set_local_offset(0);
+    e.add_comment("a").unwrap();
+    e.set_local_offset(3 * 86_400);
+    let id = e.add_comment("b").unwrap();
+    let dates: Vec<String> = e
+        .review_entries()
+        .into_iter()
+        .filter_map(|r| r.date)
+        .collect();
+    let later = e.doc().comment(id).unwrap().date.unwrap();
+    let other = dates.iter().find(|d| **d != later).unwrap();
+    assert!(*other < later && later.ends_with('Z') && later.len() == 20);
+}
+
+#[test]
+fn a_protected_document_allows_what_it_says() {
+    use ed_model::doc::Allowed;
+    let mut e = with(&["one two"]);
+    e.type_text("x");
+    let before = show(&e);
+    e.protect(Allowed::Nothing, "गोप्य");
+    assert!(e.is_modified() && !e.can_undo() && !e.can_edit());
+    choose(&mut e, (0, 0), (0, 2));
+    e.type_text("y");
+    assert!(e.take_refused() && !e.take_refused());
+    e.toggle_bold();
+    e.newline();
+    e.delete_selection("Cut");
+    assert!(!e.undo() && e.add_comment("no").is_none());
+    assert_eq!(show(&e), before);
+    // A wrong password changes nothing.
+    assert!(!e.unprotect("other") && !e.can_edit());
+    assert!(e.unprotect("गोप्य") && e.can_edit());
+    assert!(e.undo());
+    assert_eq!(show(&e), ["one two"]);
+
+    e.protect(Allowed::Comments, "");
+    choose(&mut e, (0, 0), (0, 3));
+    let id = e.add_comment("yes").unwrap();
+    assert!(e.reply_to_comment(id, "and") && e.resolve_comment(id, true));
+    e.type_text("y");
+    assert!(e.take_refused());
+    assert!(e.doc().body().len() == 1 && e.text().contains("one"));
+    assert!(e.unprotect(""));
+
+    let mut e = with(&["one two"]);
+    e.protect(Allowed::Tracked, "");
+    choose(&mut e, (0, 0), (0, 3));
+    e.type_text("1");
+    e.set_tracking(false);
+    e.settle_all(true);
+    assert!(e.take_refused() && e.is_tracking());
+    assert_eq!(show(&e), ["[-one][+1] two"]);
+    assert!(e.unprotect(""));
+    e.settle_all(true);
+    assert_eq!(show(&e), ["1 two"]);
+}
+
+#[test]
+fn a_file_with_tracking_on_goes_on_tracking() {
+    let mut e = with(&["one"]);
+    let mut doc = e.doc().clone();
+    doc.tracking = true;
+    e.set_document(doc);
+    assert!(e.is_tracking());
+    e.type_text("a");
+    assert_eq!(show(&e), ["[+a]one"]);
+    e.set_document(with(&["one"]).doc().clone());
+    assert!(!e.is_tracking());
+}

@@ -873,6 +873,7 @@ fn write_looks_for_powerpoint() {
                 width: Some(38_100),
                 fill: Some(Fill::Solid(accent)),
                 dash: Some("dash".into()),
+                ..Outline::default()
             }),
         },
         SlideOp::SetShadow {

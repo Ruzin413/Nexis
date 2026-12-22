@@ -66,6 +66,14 @@ impl WordFile {
         }
     }
 
+    /// For a document made from this one that has no file yet.
+    pub fn derived(&self) -> WordFile {
+        WordFile {
+            link: Link::default(),
+            base: self.base.clone(),
+        }
+    }
+
     /// A document read from `path`, whose bytes were `stamp` on disk.
     pub fn opened(mut self, path: PathBuf, stamp: Option<Stamp>) -> WordFile {
         self.link = Link::opened(path, stamp);

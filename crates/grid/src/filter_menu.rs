@@ -13,7 +13,7 @@ use gpui::{
 use crate::dates::western_digits;
 use crate::entry::number_edit_text;
 use crate::field::{Field, FieldEvent};
-use crate::filter::Choice;
+use crate::filter::{Choice, FilterColumn, FilterOf};
 use crate::form::{Control, Dialog, Row, button, check_box, choice, chosen, text};
 use crate::menu::popup;
 use crate::nav::{Dir, Rect};
@@ -199,8 +199,7 @@ fn date_groups(choices: &[Choice], on: &[bool], keep: &[usize]) -> Vec<DateGroup
 }
 
 pub(crate) struct FilterMenu {
-    /// Counted from the left of the filter.
-    column: u32,
+    column: FilterColumn,
     pos: Point<Pixels>,
     search: Entity<Field>,
     choices: Vec<Choice>,
@@ -241,15 +240,20 @@ impl FilterMenu {
 }
 
 impl SheetView {
-    /// Opens the list of a column of the filter, counted from its left.
-    pub(crate) fn open_filter(&mut self, column: u32, pos: Point<Pixels>, cx: &mut Context<Self>) {
+    /// Opens the list of a column of a filter.
+    pub(crate) fn open_filter(
+        &mut self,
+        column: FilterColumn,
+        pos: Point<Pixels>,
+        cx: &mut Context<Self>,
+    ) {
         if !self.finish_edit(cx) {
             return;
         }
-        let Some(filter) = self.book.filter(self.sheet) else {
+        let Some(filter) = self.book.filter_of(self.sheet, column.of) else {
             return;
         };
-        let criteria = filter.columns.get(&column);
+        let criteria = filter.columns.get(&column.column);
         let choices = self.book.filter_choices(self.sheet, column);
         let on = match criteria {
             Some(Criteria::Values {
@@ -350,7 +354,7 @@ impl SheetView {
         self.close_filter(cx);
     }
 
-    fn set_criteria(&mut self, column: u32, to: Option<Criteria>, cx: &mut Context<Self>) {
+    fn set_criteria(&mut self, column: FilterColumn, to: Option<Criteria>, cx: &mut Context<Self>) {
         let result = self.book.filter_column(self.sheet, column, to);
         self.message = result.err().map(|e| short_message(&e));
         self.show_selection();
@@ -368,7 +372,12 @@ impl SheetView {
     /// Puts filter buttons on the table around the selection, or takes the
     /// filter away.
     pub fn toggle_filter(&mut self, cx: &mut Context<Self>) {
+        let at = self.sel.active;
         self.formatting(cx, |book, sheet, r| {
+            if let FilterOf::Table(id) = book.filter_for(sheet, at) {
+                let on = book.filter_of(sheet, FilterOf::Table(id)).is_some();
+                return book.set_table_filter(sheet, id, !on);
+            }
             if book.filter(sheet).is_some() {
                 return book.set_filter(sheet, None);
             }
@@ -387,11 +396,12 @@ impl SheetView {
             return;
         };
         self.formatting(cx, |book, sheet, _| {
-            let Some(range) = book.filter(sheet).map(|f| Rect::from(f.range)) else {
+            let filter = book.filter_of(sheet, m.column.of);
+            let Some(range) = filter.map(|f| Rect::from(f.range)) else {
                 return Ok(());
             };
             let (table, _) = book.table_at(sheet, range);
-            let col = range.left + m.column;
+            let col = range.left + m.column.column;
             book.sort(sheet, table, &[SortKey { col, descending }], true)
         });
         self.close_filter(cx);
@@ -405,8 +415,8 @@ impl SheetView {
         };
         let criteria = self
             .book
-            .filter(self.sheet)
-            .and_then(|f| f.columns.get(&m.column))
+            .filter_of(self.sheet, m.column.of)
+            .and_then(|f| f.columns.get(&m.column.column))
             .cloned();
         let (first, second, both) = match criteria {
             Some(Criteria::Custom {
@@ -458,8 +468,9 @@ impl SheetView {
                 let Some(m) = self.filter_menu.take() else {
                     return;
                 };
-                let filter = self.book.filter(self.sheet);
-                let (count, percent, bottom) = match filter.and_then(|f| f.columns.get(&m.column)) {
+                let FilterColumn { of, column } = m.column;
+                let filter = self.book.filter_of(self.sheet, of);
+                let (count, percent, bottom) = match filter.and_then(|f| f.columns.get(&column)) {
                     Some(Criteria::Top {
                         count,
                         percent,
@@ -797,7 +808,7 @@ fn as_day(text: String, date1904: bool) -> String {
 }
 
 struct TopTen {
-    column: u32,
+    column: FilterColumn,
 }
 
 impl Dialog for TopTen {
@@ -833,7 +844,7 @@ impl Dialog for TopTen {
 }
 
 struct FilterBy {
-    column: u32,
+    column: FilterColumn,
     /// Values typed are days.
     dates: bool,
 }

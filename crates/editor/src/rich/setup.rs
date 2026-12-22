@@ -1,10 +1,13 @@
 //! Paper size, margins, orientation and section breaks.
 
-use ed_model::doc::{Container, PageSetup, Section, SectionStart, Twips};
+use ed_model::doc::{Columns, Container, PageSetup, Pos, Section, SectionStart, Twips};
 use ed_text::Shaper;
 
 use super::edit::Plan;
 use super::{DocEditor, Selection};
+
+/// Undo merge key: a selection put into columns is one step.
+const COLUMNS: u64 = 0x636f_6c73;
 
 /// What a change of the page setup is for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -56,10 +59,20 @@ impl<S: Shaper> DocEditor<S> {
         section.unwrap_or(Section::Last)
     }
 
+    pub fn has_sections(&self) -> bool {
+        self.core.parts.len() > 1
+    }
+
     /// Page setup of the section the caret is in.
     pub fn page_setup(&self) -> PageSetup {
         let doc = &self.core.doc;
-        *doc.section_page(self.caret_section()).unwrap_or(&doc.page)
+        let page = doc.section_page(self.caret_section()).unwrap_or(&doc.page);
+        PageSetup {
+            // These are for the whole document.
+            even_and_odd: doc.page.even_and_odd,
+            background: doc.page.background,
+            ..*page
+        }
     }
 
     /// As [`Self::page_setup`] without looking through the text, for a
@@ -94,8 +107,16 @@ impl<S: Shaper> DocEditor<S> {
                     return true;
                 }
                 let section = self.caret_section();
-                let op = self.core.doc.set_section_page(section, new);
-                op.into_iter().collect()
+                let doc = &self.core.doc;
+                let mut ops: Vec<_> = doc.set_section_page(section, new).into_iter().collect();
+                if new.even_and_odd != old.even_and_odd && section != Section::Last {
+                    let last = PageSetup {
+                        even_and_odd: new.even_and_odd,
+                        ..doc.page
+                    };
+                    ops.extend(doc.set_section_page(Section::Last, last));
+                }
+                ops
             }
         };
         self.apply_ops("Page setup", ops).is_ok()
@@ -135,6 +156,77 @@ impl<S: Shaper> DocEditor<S> {
         })
     }
 
+    /// Puts the text of the section into columns, or only the selected text,
+    /// which becomes a section of its own then.
+    pub fn set_columns(&mut self, scope: SetupScope, columns: Columns) -> bool {
+        if !columns.is_valid() {
+            return false;
+        }
+        let set = |p: &PageSetup| PageSetup { columns, ..*p };
+        let (a, b) = self.core.ordered();
+        if scope == SetupScope::WholeDocument || a == b || self.core.story != Container::Body {
+            return self.change_page_setup(scope, set);
+        }
+        self.history.end_merge();
+        let done = self.columns_between(a, b, &set);
+        self.history.end_merge();
+        done
+    }
+
+    fn columns_between(&mut self, a: Pos, b: Pos, set: &impl Fn(&PageSetup) -> PageSetup) -> bool {
+        let top = |c: &super::core::Core<S>, p: Pos| {
+            let i = c.item_of(p.block)?;
+            let id = c.items[i].id;
+            (id == p.block).then_some((i, c.para_text(id).len()))
+        };
+        let core = &self.core;
+        let (Some((i, _)), Some((j, len))) = (top(core, a), top(core, b)) else {
+            // From or to the inside of a table: the section it is in.
+            return self.change_page_setup(SetupScope::ThisSection, set);
+        };
+        let ends = |i: usize| core.doc.section_break(core.items[i].id).is_some();
+        // The selection may end at the start of the paragraph after it.
+        let end = match b.offset {
+            0 if j > i => Some(b).filter(|_| !ends(j - 1)),
+            _ if b.offset < len => Some(b),
+            _ if ends(j) || j + 1 == core.items.len() => None,
+            _ => Some(b),
+        };
+        let first = a.offset == 0 && (i == 0 || ends(i - 1));
+        let mut start = a;
+        for (at, begins) in [(end, false), (Some(a).filter(|_| !first), true)] {
+            let Some(at) = at else { continue };
+            let made = self
+                .core
+                .doc
+                .insert_section_break(at, SectionStart::Continuous);
+            let Ok((block, ops)) = made else { return false };
+            if begins {
+                start = Pos::new(block, 0);
+            }
+            let after = Selection {
+                anchor: start,
+                head: start,
+            };
+            if self
+                .run("Columns", Some(COLUMNS), Plan::new(ops, after))
+                .is_err()
+            {
+                return false;
+            }
+        }
+        let doc = &mut self.core.doc;
+        let section = doc.section_of(start.block).unwrap_or(Section::Last);
+        let page = *doc.section_page(section).unwrap_or(&doc.page);
+        let op = doc.set_section_page(section, set(&page));
+        let after = Selection {
+            anchor: start,
+            head: start,
+        };
+        let plan = Plan::new(op.into_iter().collect(), after);
+        self.run("Columns", Some(COLUMNS), plan).is_ok()
+    }
+
     /// Starts a new section at the caret.
     pub fn insert_section_break(&mut self, start: SectionStart) -> bool {
         let at = self.core.ordered().0;
@@ -144,7 +236,7 @@ impl<S: Shaper> DocEditor<S> {
         let Ok((first, ops)) = self.core.doc.insert_section_break(at, start) else {
             return false;
         };
-        let head = ed_model::doc::Pos::new(first, 0);
+        let head = Pos::new(first, 0);
         let after = Selection { anchor: head, head };
         self.history.end_merge();
         let done = self
@@ -159,7 +251,6 @@ impl<S: Shaper> DocEditor<S> {
 mod tests {
     use super::super::header_tests::{doc, editor, has, printed};
     use super::*;
-    use ed_model::doc::Pos;
 
     #[test]
     fn paper_orientation_and_margins_move_the_text() {

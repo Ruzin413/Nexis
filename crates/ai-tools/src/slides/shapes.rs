@@ -7,7 +7,7 @@
 use std::collections::BTreeSet;
 use std::ops::Range;
 
-use ed_model::doc::{Align, CharProp, Color, FontRef, RichText, ThemeColor};
+use ed_model::doc::{Align, CharProp, Color, RichText, ThemeColor};
 use ed_model::slide_ops::SlideOp;
 use ed_model::slides::{
     Autofit, Background, BodyProps, Fill, FillDetail, Geometry, GradientShape, MoveDirection,
@@ -606,7 +606,7 @@ impl SlideTools<'_> {
                 line.outline = Some(Outline {
                     width: Some(19_050),
                     fill: Some(fill_of(color.unwrap_or("accent1"))?),
-                    dash: None,
+                    ..Outline::default()
                 });
                 return Ok(line);
             }
@@ -653,7 +653,7 @@ impl SlideTools<'_> {
             Some(c) => Some(Outline {
                 width: Some(12_700),
                 fill: Some(fill_of(c)?),
-                dash: None,
+                ..Outline::default()
             }),
             None if is_text => None,
             None => Some(Outline {
@@ -1000,7 +1000,7 @@ impl SlideTools<'_> {
             for p in &mut new.paragraphs {
                 let ranges = match &args.find {
                     Some(find) => occurrences(&p.text.text, find),
-                    None => vec![0..p.text.len()],
+                    None => std::iter::once(0..p.text.len()).collect(),
                 };
                 found += ranges.len();
                 if ranges.is_empty() {

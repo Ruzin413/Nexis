@@ -1,8 +1,11 @@
 //! Connects the spreadsheet view to the window's buttons and status bar.
 
+mod charts;
 mod data;
-mod formula;
-mod page;
+mod formulas;
+mod page_layout;
+mod screen;
+mod tables;
 
 use ed_grid::format::general_number;
 use ed_grid::{
@@ -60,6 +63,7 @@ fn chart_kind(kind: ChartChoice) -> ChartKind {
 /// The sheet, answering the commands the ribbon and title strip send.
 pub struct SheetPane {
     sheet: Entity<SheetView>,
+    tiles: tables::Tiles,
 }
 
 impl SheetPane {
@@ -75,7 +79,10 @@ impl SheetPane {
             view
         });
         cx.observe(&sheet, |_, _, cx| cx.notify()).detach();
-        Self { sheet }
+        Self {
+            sheet,
+            tiles: tables::Tiles::default(),
+        }
     }
 
     pub fn view(&self) -> Entity<SheetView> {
@@ -95,8 +102,15 @@ impl SheetPane {
     /// The active cell's formatting, for the ribbon.
     pub fn format_state(&self, cx: &App) -> SheetFormat {
         let sheet = self.sheet.read(cx);
+        let table = tables::state(sheet);
         SheetFormat {
             object: sheet.has_drawing(),
+            page: page_layout::state(sheet),
+            chart: charts::state(sheet),
+            view: screen::state(sheet),
+            note: sheet.has_note(),
+            table_styles: self.tiles.of(sheet, table.as_ref()),
+            table,
             ..ribbon_format(&sheet.selection_info().style)
         }
     }
@@ -158,9 +172,12 @@ impl SheetPane {
     pub fn command(&mut self, command: SheetCommand, cx: &mut Context<Self>) {
         // What has a file of its own does its own work.
         let command = match command {
-            SheetCommand::Page(c) => return page::run(self, c, cx),
-            SheetCommand::Formula(c) => return formula::run(self, c, cx),
+            SheetCommand::Chart(c) => return charts::run(self, c, cx),
+            SheetCommand::View(c) => return screen::run(self, c, cx),
+            SheetCommand::Page(c) => return page_layout::run(self, c, cx),
+            SheetCommand::Formula(c) => return formulas::run(self, c, cx),
             SheetCommand::Data(c) => return data::run(self, c, cx),
+            SheetCommand::Table(c) => return tables::run(self, c, cx),
             command => command,
         };
         let sheet = self.sheet.clone();
@@ -227,7 +244,12 @@ impl SheetPane {
             SheetCommand::Object(ObjectCommand::ToFront) => s.order_drawing(true, cx),
             SheetCommand::Object(ObjectCommand::ToBack) => s.order_drawing(false, cx),
             SheetCommand::Object(ObjectCommand::Delete) => s.delete_drawing(cx),
-            SheetCommand::Page(_) | SheetCommand::Formula(_) | SheetCommand::Data(_) => {}
+            SheetCommand::Chart(_)
+            | SheetCommand::View(_)
+            | SheetCommand::Page(_)
+            | SheetCommand::Formula(_)
+            | SheetCommand::Data(_)
+            | SheetCommand::Table(_) => {}
         });
     }
 
@@ -278,7 +300,7 @@ fn ribbon_format(style: &Style) -> SheetFormat {
         wrap: style.wrap,
         fill: style.fill_color,
         number_format: style.number_format.clone(),
-        object: false,
+        ..SheetFormat::default()
     }
 }
 

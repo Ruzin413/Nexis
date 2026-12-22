@@ -18,6 +18,7 @@ use gpui::{
 
 use crate::chart_view::{Edge, Face, Placed, SharedPainter};
 use crate::edit::LineEdit;
+use crate::filter::FilterColumn;
 use crate::format::{Align, general_number};
 use crate::nav::{Dir, Rect, has_content};
 use crate::rules::with_look;
@@ -37,6 +38,8 @@ const PAD: f32 = 3.0;
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Layout {
     pub bounds: Bounds<Pixels>,
+    /// 0 when the headings do not show, like `header_w`.
+    pub header_h: f32,
     pub header_w: f32,
     /// Column, x from the left of the element, width.
     pub cols: Vec<(u32, f32, f32)>,
@@ -176,9 +179,9 @@ impl Layout {
     pub(crate) fn cells_clip(&self) -> Bounds<Pixels> {
         self.abs(
             self.header_w,
-            HEADER_H,
+            self.header_h,
             self.width() - self.header_w,
-            self.height() - HEADER_H,
+            self.height() - self.header_h,
         )
     }
 
@@ -188,7 +191,7 @@ impl Layout {
         let (nc, nr) = self.fixed;
         let (sx, sy) = self.split;
         for (rows, top, bottom, row_from) in [
-            (&self.rows[..nr], HEADER_H, sy, 0),
+            (&self.rows[..nr], self.header_h, sy, 0),
             (&self.rows[nr..], sy, self.height(), self.from.1),
         ] {
             for (cols, left, right, col_from) in [
@@ -204,6 +207,7 @@ impl Layout {
                     fixed: (0, 0),
                     from: (col_from, row_from),
                     bounds: self.bounds,
+                    header_h: self.header_h,
                     header_w: self.header_w,
                     full_rows: self.full_rows,
                     split: self.split,
@@ -306,6 +310,27 @@ impl CellFont {
     fn line_h(&self) -> f32 {
         line_height(self.size)
     }
+
+    fn zoomed(mut self, zoom: f32) -> Self {
+        self.size *= zoom;
+        self
+    }
+}
+
+/// How far a cell's indent moves its text, about three spaces a step.
+fn indent_px(style: &CellStyle) -> f32 {
+    match style.h_align {
+        HAlign::Left | HAlign::Right => style.indent as f32 * 9.0,
+        _ => 0.0,
+    }
+}
+
+/// A size at `zoom` in whole pixels. What shows at 100% never vanishes.
+pub(crate) fn zoomed(px: f32, zoom: f32) -> f32 {
+    match px > 0.0 && zoom != 1.0 {
+        true => (px * zoom).round().max(1.0),
+        false => px,
+    }
 }
 
 /// Points to pixels at 96 per inch.
@@ -354,7 +379,7 @@ impl RowHeights {
 }
 
 /// On and off lengths of a border's dashes, and its thickness.
-fn border_pattern(line: BorderLine) -> (&'static [f32], f32) {
+pub(crate) fn border_pattern(line: BorderLine) -> (&'static [f32], f32) {
     use BorderLine as L;
     match line {
         L::Thin => (&[], 1.0),
@@ -372,7 +397,7 @@ fn border_pattern(line: BorderLine) -> (&'static [f32], f32) {
 }
 
 /// Pieces of a line of `len` pixels: start and length of each.
-fn dashes(pattern: &[f32], len: f32) -> Vec<(f32, f32)> {
+pub(crate) fn dashes(pattern: &[f32], len: f32) -> Vec<(f32, f32)> {
     if pattern.is_empty() {
         return vec![(0.0, len)];
     }
@@ -536,9 +561,15 @@ impl SheetView {
     }
 
     /// The text of a cell `w` wide that breaks into lines, and the width it
-    /// has.
-    fn wrapped_text(&self, at: CellRef, style: &CellStyle, w: f32) -> Option<(Cow<'_, str>, f32)> {
-        let width = w - 2.0 * PAD;
+    /// has, at `zoom`.
+    fn wrapped_text(
+        &self,
+        at: CellRef,
+        style: &CellStyle,
+        w: f32,
+        zoom: f32,
+    ) -> Option<(Cow<'_, str>, f32)> {
+        let width = w - (2.0 * PAD + indent_px(style)) * zoom;
         if !(style.wrap || style.h_align == HAlign::Justify) || width <= 0.0 {
             return None;
         }
@@ -549,7 +580,13 @@ impl SheetView {
         }
     }
 
-    /// Height of a row: none when hidden, the one set by hand, or else its
+    /// The height of a row on the screen.
+    pub(crate) fn row_h(&mut self, row: u32, window: &Window) -> f32 {
+        let zoom = self.zoom();
+        zoomed(self.row_px(row, window), zoom)
+    }
+
+    /// Height of a row at 100%: none when hidden, the one set by hand, or else its
     /// largest font and its longest wrapped text.
     pub(crate) fn row_px(&mut self, row: u32, window: &Window) -> f32 {
         if let Some((r, h)) = self.resize_height
@@ -601,7 +638,7 @@ impl SheetView {
         for (at, c) in cells {
             h = h.max(style_h(c.style));
             let style = self.book.style(c.style);
-            if let Some((text, width)) = self.wrapped_text(*at, style, self.col_px(at.col))
+            if let Some((text, width)) = self.wrapped_text(*at, style, self.col_px(at.col), 1.0)
                 && self.book.merge_at(self.sheet, *at).is_none()
             {
                 let f = self.cell_font(window, style);
@@ -621,12 +658,12 @@ impl SheetView {
             self.top = row;
             return;
         }
-        let mut used = self.row_px(row, window);
+        let mut used = self.row_h(row, window);
         let mut first = row;
         while let Some(before) = first.checked_sub(1).and_then(|r| self.row_before(r))
             && before >= self.top
         {
-            used += self.row_px(before, window);
+            used += self.row_h(before, window);
             if used > height {
                 self.top = first;
                 return;
@@ -649,11 +686,13 @@ impl SheetView {
     fn compute_layout(&mut self, bounds: Bounds<Pixels>, window: &Window) -> Layout {
         let (w, h) = (f32::from(bounds.size.width), f32::from(bounds.size.height));
         let frozen = self.frozen();
+        let headings = self.screen().is_none_or(|s| s.headings);
+        let header_h = if headings { HEADER_H } else { 0.0 };
         let mut rows = Vec::new();
-        let mut y = HEADER_H;
+        let mut y = header_h;
         let mut row = self.next_row(0);
         while row < frozen.rows && y < h {
-            let rh = self.row_px(row, window);
+            let rh = self.row_h(row, window);
             rows.push((row, y, rh));
             y += rh;
             row = self.next_row(row + 1);
@@ -675,14 +714,17 @@ impl SheetView {
         );
         let mut row = self.top;
         while row < MAX_ROWS && (y < h || rows.len() == fixed_rows) {
-            let rh = self.row_px(row, window);
+            let rh = self.row_h(row, window);
             rows.push((row, y, rh));
             y += rh;
             row = self.next_row(row + 1);
         }
         let full = rows[fixed_rows..].iter().filter(|r| r.1 + r.2 <= h).count();
         let digits = rows.last().map_or(1, |r| r.0 + 1).to_string().len() as f32;
-        let header_w = (digits * 7.0 + 14.0).max(32.0);
+        let header_w = match headings {
+            true => (digits * 7.0 + 14.0).max(32.0),
+            false => 0.0,
+        };
 
         let none = Default::default();
         let hidden_cols = self
@@ -693,7 +735,7 @@ impl SheetView {
         let mut x = header_w;
         let mut col = hidden_cols.next_free(0);
         while col < frozen.cols && x < w {
-            let cw = self.col_px(col);
+            let cw = self.col_w(col);
             cols.push((col, x, cw));
             x += cw;
             col = hidden_cols.next_free(col + 1);
@@ -709,7 +751,7 @@ impl SheetView {
         );
         let mut col = left;
         while x < w && col < MAX_COLS {
-            let cw = self.col_px(col);
+            let cw = self.col_w(col);
             cols.push((col, x, cw));
             x += cw;
             col = hidden_cols.next_free(col + 1);
@@ -717,6 +759,7 @@ impl SheetView {
         self.left = left;
         Layout {
             bounds,
+            header_h,
             header_w,
             cols,
             rows,
@@ -751,7 +794,7 @@ impl SheetView {
                     )
                 }));
             }
-            let widths = |a: u32, b: u32| (a..b).map(|c| self.col_px(c)).sum::<f32>();
+            let widths = |a: u32, b: u32| (a..b).map(|c| self.col_w(c)).sum::<f32>();
             let x = match r.left < view.left {
                 true => l.cols[0].1 - widths(r.left, view.left),
                 false => {
@@ -796,7 +839,7 @@ impl SheetView {
     }
 
     fn rows_px(&mut self, from: u32, to: u32, window: &Window) -> f32 {
-        (from..to).map(|r| self.row_px(r, window)).sum()
+        (from..to).map(|r| self.row_h(r, window)).sum()
     }
 
     /// Where a cell, or the merged cell it belongs to, shows.
@@ -832,7 +875,7 @@ impl SheetView {
         if l.fixed.0 > 0 {
             rect_quad(
                 &mut d,
-                l.abs(l.split.0 - 1.0, HEADER_H, 1.0, l.height()),
+                l.abs(l.split.0 - 1.0, l.header_h, 1.0, l.height()),
                 line,
                 bounds,
             );
@@ -857,7 +900,7 @@ impl SheetView {
         for p in placed {
             let b = self.shown_area(p);
             let (w, h) = (f32::from(b.size.width), f32::from(b.size.height));
-            match self.face(p.index, w.round(), h.round()) {
+            match self.face(p.index, w, h) {
                 None => continue,
                 Some(Face::List(list, painter)) => {
                     d.push(Draw::List(list, painter, b.origin, p.clip));
@@ -904,13 +947,14 @@ impl SheetView {
         let (bottom, right) = (l.height(), l.width());
         let sheet = self.sheet;
 
-        // Grid lines.
-        let line = color(theme::GRID_LINE);
-        for &(_, x, w) in &l.cols {
-            rect_quad(d, l.abs(x + w - 1.0, HEADER_H, 1.0, bottom), line, clip);
-        }
-        for &(_, y, h) in &l.rows {
-            rect_quad(d, l.abs(l.header_w, y + h - 1.0, right, 1.0), line, clip);
+        if self.screen().is_none_or(|s| s.gridlines) {
+            let line = color(theme::GRID_LINE);
+            for &(_, x, w) in &l.cols {
+                rect_quad(d, l.abs(x + w - 1.0, l.header_h, 1.0, bottom), line, clip);
+            }
+            for &(_, y, h) in &l.rows {
+                rect_quad(d, l.abs(l.header_w, y + h - 1.0, right, 1.0), line, clip);
+            }
         }
 
         for &(row, y, h) in &l.rows {
@@ -997,9 +1041,13 @@ impl SheetView {
                 BorderStyle::Solid,
             );
         }
-        if let Drag::Fill(to) = self.drag
+        if let Drag::Fill(to) | Drag::Table { to, .. } = self.drag
             && let Some(b) = l.rect_bounds(to)
         {
+            frame(b, BorderStyle::Dashed);
+        }
+        // What a dialog is about.
+        for b in self.marks.iter().filter_map(|r| l.rect_bounds(*r)) {
             frame(b, BorderStyle::Dashed);
         }
     }
@@ -1034,23 +1082,30 @@ impl SheetView {
                 out.push((button, Bounds::new(at, size(px(16.), px(17.)))));
             }
         }
-        if let Some(f) = self.book.filter(self.sheet) {
+        let sheet = self.book.sheet(self.sheet);
+        for (of, f) in sheet.into_iter().flat_map(crate::filter::filters) {
             for col in l.cols.iter().map(|c| c.0) {
                 if col < f.range.left || col > f.range.right {
                     continue;
                 }
                 let row = f.range.top;
+                let side = (16.0 * self.zoom()).clamp(8.0, 20.0);
+                let out_of = px(side + 2.0);
                 if let Some(b) = l.cell_bounds(CellRef { row, col })
-                    && b.size.width > px(18.)
+                    && b.size.width > out_of
                 {
-                    let at = b.bottom_right() - point(px(18.), px(18.));
+                    let at = b.bottom_right() - point(out_of, out_of);
                     out.push((
-                        Button::Filter(col - f.range.left),
-                        Bounds::new(at, size(px(16.), px(16.))),
+                        Button::Filter(FilterColumn {
+                            of,
+                            column: col - f.range.left,
+                        }),
+                        Bounds::new(at, size(px(side), px(side))),
                     ));
                 }
             }
         }
+        self.table_corners(l, &mut out);
         // What lies under a chart can be neither seen nor clicked.
         out.retain(|(_, b)| self.drawing_at(b.center()).is_none());
         out
@@ -1080,8 +1135,16 @@ impl SheetView {
                     d.push(Draw::Quad(frame, clip));
                     triangle(d, b, color(theme::HEADER_TEXT), clip);
                 }
-                Button::Filter(column) => {
-                    let f = self.book.filter(self.sheet);
+                Button::Table(_) => {
+                    let (low, right) = (b.bottom() - px(2.), b.right() - px(2.));
+                    let c = color(theme::EXCEL);
+                    let across = Bounds::new(point(b.left(), low), size(b.size.width, px(2.)));
+                    let down = Bounds::new(point(right, b.top()), size(px(2.), b.size.height));
+                    rect_quad(d, across, c, clip);
+                    rect_quad(d, down, c, clip);
+                }
+                Button::Filter(FilterColumn { of, column }) => {
+                    let f = self.book.filter_of(self.sheet, of);
                     let on = f.is_some_and(|f| f.columns.contains_key(&column));
                     let (back, mark) = match on {
                         true => (theme::EXCEL, theme::SURFACE),
@@ -1106,7 +1169,7 @@ impl SheetView {
     fn fill_of(&self, at: CellRef) -> Option<u32> {
         let effect = self.book.effect(self.sheet, at);
         let look = effect.and_then(|e| e.look.fill_color);
-        look.or(self.book.cell_style(self.sheet, at).fill_color)
+        look.or(self.book.drawn_style(self.sheet, at).fill_color)
     }
 
     fn note_corners(&self, l: &Pane, d: &mut Vec<Draw>) {
@@ -1224,8 +1287,8 @@ impl SheetView {
             for &(col, x, w) in &l.cols {
                 let at = CellRef { row, col };
                 let effect = self.book.effect(self.sheet, at);
-                let style = self.book.cell_style(self.sheet, at);
-                let b = with_look(style, effect.as_deref()).borders;
+                let style = self.book.drawn_style(self.sheet, at);
+                let b = with_look(&style, effect.as_deref()).borders;
                 if w <= 0.0 || b == Default::default() {
                     continue;
                 }
@@ -1281,14 +1344,15 @@ impl SheetView {
                 continue;
             }
             let style = self.book.cell_style(self.sheet, p.at);
-            let f = self.cell_font(window, style);
+            let f = self.cell_font(window, style).zoomed(self.zoom());
             let line = f.shape(window, &p.text, theme::PENDING_TEXT);
             let w = f32::from(b.size.width);
             let tw = f32::from(line.width);
-            let x = if p.right && tw <= w - 2.0 * PAD {
-                w - PAD - tw
+            let pad = PAD * self.zoom();
+            let x = if p.right && tw <= w - 2.0 * pad {
+                w - pad - tw
             } else {
-                PAD
+                pad
             };
             let line_h = row_height(f.size);
             let y = v_offset(style.v_align, f32::from(b.size.height), line_h);
@@ -1370,13 +1434,13 @@ impl SheetView {
                 if editing == Some(at) || taken(&at) {
                     continue;
                 }
-                let w = self.col_px(col);
+                let w = self.col_w(col);
                 if w <= 0.0 {
                     continue;
                 }
                 let x = match l.col(col) {
                     Some((x, _)) => x,
-                    None => l.cols[0].1 - (col..first_col).map(|c| self.col_px(c)).sum::<f32>(),
+                    None => l.cols[0].1 - (col..first_col).map(|c| self.col_w(c)).sum::<f32>(),
                 };
                 if col < first_col && self.book.merge_at(self.sheet, at).is_some() {
                     continue;
@@ -1409,14 +1473,24 @@ impl SheetView {
         let effect = self.book.effect(self.sheet, at);
         let effect = effect.as_deref();
         let shown = self.book.shown_with(self.sheet, at, effect);
-        let style = &*with_look(self.book.cell_style(self.sheet, at), effect);
+        let style = self.book.drawn_style(self.sheet, at);
+        let style = &*with_look(&style, effect);
         let text_color = style.font_color.or(shown.color).unwrap_or(theme::TEXT);
-        let cf = self.cell_font(window, style);
+        let zoom = self.zoom();
+        let pad = PAD * zoom;
+        let cf = self.cell_font(window, style).zoomed(zoom);
         let align = match style.h_align {
             HAlign::General => shown.align,
             HAlign::Left | HAlign::Justify => Align::Left,
             HAlign::Center => Align::Center,
             HAlign::Right => Align::Right,
+        };
+        // An indent keeps its side free, like a wider margin.
+        let indent = indent_px(style) * zoom;
+        let w = w - indent;
+        let x = match align {
+            Align::Right => x,
+            _ => x + indent,
         };
         let mut icon_w = 0.0;
         if let Some(e) = effect {
@@ -1424,8 +1498,8 @@ impl SheetView {
                 let side = (cf.size * 0.95).min(h - 2.0).max(1.0);
                 let ix = match align {
                     Align::Center if e.hide_value => x + (w - side) / 2.0,
-                    Align::Right if e.hide_value => x + w - side - PAD,
-                    _ => x + PAD,
+                    Align::Right if e.hide_value => x + w - side - pad,
+                    _ => x + pad,
                 };
                 let iy = y + v_offset(style.v_align, h - 2.0, side) + 0.5;
                 crate::icons::draw(d, icon, l.abs(ix, iy, side, side), clip);
@@ -1435,7 +1509,7 @@ impl SheetView {
                 return;
             }
         }
-        if let Some((text, width)) = self.wrapped_text(at, style, w) {
+        if let Some((text, width)) = self.wrapped_text(at, style, w + indent, zoom) {
             let lines = cf.wrap(window, &text, width, text_color);
             let line_h = cf.line_h();
             let text_h = lines.len() as f32 * line_h + 2.0;
@@ -1444,7 +1518,7 @@ impl SheetView {
             for (i, line) in lines.into_iter().enumerate() {
                 let room = width - f32::from(line.width);
                 let tx = x
-                    + PAD
+                    + pad
                     + match align {
                         Align::Left => 0.0,
                         Align::Center => room / 2.0,
@@ -1460,7 +1534,7 @@ impl SheetView {
             }
             return;
         }
-        let avail = w - 2.0 * PAD - icon_w;
+        let avail = w - 2.0 * pad - icon_w;
         let shape_it = |t: &str| cf.shape(window, t, text_color);
         let hash_w = cf.size * 0.5113;
         let hashes = || "#".repeat(((avail / hash_w).floor() as usize).max(1));
@@ -1486,8 +1560,8 @@ impl SheetView {
         }
         let tw = f32::from(line.width);
         let tx = match align {
-            Align::Left => x + PAD + icon_w,
-            Align::Right => x + w - PAD - tw,
+            Align::Left => x + pad + icon_w,
+            Align::Right => x + w - pad - tw,
             Align::Center => x + (w - tw) / 2.0,
         };
         // Text runs over the empty cells beside it.
@@ -1499,7 +1573,7 @@ impl SheetView {
             let mut open = |left_of: u32, line_x: f32| {
                 let style = self
                     .book
-                    .cell_style(self.sheet, CellRef { row, col: left_of });
+                    .drawn_style(self.sheet, CellRef { row, col: left_of });
                 if style.fill_color.is_none() && style.borders.right.is_none() {
                     rect_quad(
                         d,
@@ -1511,20 +1585,20 @@ impl SheetView {
             };
             let stop = around.after;
             let mut next = col + 1;
-            while tx + tw + PAD > to && next < stop && next <= last_col && free(next) {
+            while tx + tw + pad > to && next < stop && next <= last_col && free(next) {
                 open(next - 1, to);
-                to += self.col_px(next);
+                to += self.col_w(next);
                 next += 1;
             }
             if next > last_col && next < stop {
-                to = to.max(tx + tw + PAD);
+                to = to.max(tx + tw + pad);
             }
             let stop = around.before;
             let mut prev = col;
-            while tx - PAD < from && prev > stop && free(prev - 1) {
+            while tx - pad < from && prev > stop && free(prev - 1) {
                 open(prev - 1, from);
                 prev -= 1;
-                from -= self.col_px(prev);
+                from -= self.col_w(prev);
             }
         }
         let line_h = row_height(cf.size);
@@ -1538,20 +1612,25 @@ impl SheetView {
     }
 
     fn headers(&self, l: &Layout, window: &Window, d: &mut Vec<Draw>) {
+        if l.header_h == 0.0 {
+            return;
+        }
         let all = l.bounds;
         let sel = self.rect();
         let hidden_mark = color(theme::MUTED);
         let header_font = font(UI_FONT);
-        // Column headers.
+        // Column headers: letters, or the names of a table whose header
+        // scrolled away.
+        let names = self.table_header_gone(l);
         rect_quad(
             d,
-            l.abs(0.0, 0.0, l.width(), HEADER_H),
+            l.abs(0.0, 0.0, l.width(), l.header_h),
             color(theme::RIBBON),
             all,
         );
         for &(col, x, w) in &l.cols {
             let on = (sel.left..=sel.right).contains(&col);
-            let b = l.abs(x, 0.0, w, HEADER_H);
+            let b = l.abs(x, 0.0, w, l.header_h);
             if on {
                 let shade = if sel.full_cols() {
                     0xa9d8b8
@@ -1561,26 +1640,23 @@ impl SheetView {
                 rect_quad(d, b, color(shade), all);
                 rect_quad(
                     d,
-                    l.abs(x, HEADER_H - 2.0, w, 2.0),
+                    l.abs(x, l.header_h - 2.0, w, 2.0),
                     color(theme::EXCEL),
                     all,
                 );
             }
             rect_quad(
                 d,
-                l.abs(x + w - 1.0, 0.0, 1.0, HEADER_H),
+                l.abs(x + w - 1.0, 0.0, 1.0, l.header_h),
                 color(theme::BORDER),
                 all,
             );
             let tc = if on { theme::EXCEL } else { theme::HEADER_TEXT };
-            let line = shape(
-                window,
-                &ed_formula::column_name(col),
-                header_font.clone(),
-                HEADER_SIZE,
-                color(tc),
-            );
-            let tx = x + (w - f32::from(line.width)) / 2.0;
+            let name = names
+                .and_then(|t| t.column_at(col))
+                .map_or_else(|| ed_formula::column_name(col), |c| c.name.clone());
+            let line = shape(window, &name, header_font.clone(), HEADER_SIZE, color(tc));
+            let tx = x + ((w - f32::from(line.width)) / 2.0).max(PAD);
             d.push(Draw::Text(
                 Box::new(line),
                 l.bounds.origin + point(px(tx), px(1.0)),
@@ -1591,19 +1667,19 @@ impl SheetView {
             let next = i.checked_sub(1).map_or(0, |p| l.cols[p].0 + 1);
             // Hidden columns leave a mark; scrolled away ones do not.
             if col > next && (i != l.fixed.0 || l.from.0 < col) {
-                rect_quad(d, l.abs(x - 2.0, 0.0, 3.0, HEADER_H), hidden_mark, all);
+                rect_quad(d, l.abs(x - 2.0, 0.0, 3.0, l.header_h), hidden_mark, all);
             }
         }
         rect_quad(
             d,
-            l.abs(0.0, HEADER_H - 1.0, l.width(), 1.0),
+            l.abs(0.0, l.header_h - 1.0, l.width(), 1.0),
             color(theme::BORDER),
             all,
         );
         // Row headers.
         rect_quad(
             d,
-            l.abs(0.0, HEADER_H, l.header_w, l.height()),
+            l.abs(0.0, l.header_h, l.header_w, l.height()),
             color(theme::RIBBON),
             all,
         );
@@ -1660,7 +1736,7 @@ impl SheetView {
         // Corner: a small triangle stand-in, as Excel's select-all button.
         rect_quad(
             d,
-            l.abs(l.header_w - 10.0, HEADER_H - 10.0, 6.0, 6.0),
+            l.abs(l.header_w - 10.0, l.header_h - 10.0, 6.0, 6.0),
             color(0xbdbdbd),
             all,
         );
@@ -1673,12 +1749,13 @@ impl SheetView {
             return;
         };
         let style = self.book.cell_style(self.sheet, at);
-        let f = self.cell_font(window, style);
+        let zoom = self.zoom();
+        let f = self.cell_font(window, style).zoomed(zoom);
         let line_h = row_height(f.size);
         let top = v_offset(style.v_align, f32::from(cb.size.height), line_h);
         let probe = f.shape(window, &e.line.text, theme::TEXT);
         let clip = l.cells_clip();
-        let width = (f32::from(probe.width) + 2.0 * PAD + 6.0)
+        let width = (f32::from(probe.width) + 2.0 * PAD * zoom + 6.0)
             .max(f32::from(cb.size.width))
             .min(f32::from(clip.right() - cb.left()));
         let b = Bounds::new(cb.origin, size(px(width), cb.size.height));
@@ -1707,7 +1784,7 @@ impl SheetView {
             &line,
             f.font,
             f.size,
-            b.origin + point(px(PAD), px(top)),
+            b.origin + point(px(PAD * zoom), px(top)),
             inner,
             line_h,
             caret,
@@ -1887,7 +1964,7 @@ impl Element for GridElement {
         let borders = self.view.read(cx).layout.as_ref().map_or(Vec::new(), |l| {
             l.cols
                 .iter()
-                .map(|&(_, x, w)| l.abs(x + w - 3.0, 0.0, 6.0, HEADER_H))
+                .map(|&(_, x, w)| l.abs(x + w - 3.0, 0.0, 6.0, l.header_h))
                 .collect()
         });
         let row_borders = self.view.read(cx).layout.as_ref().map_or(Vec::new(), |l| {
@@ -1951,6 +2028,7 @@ impl Element for GridElement {
         for (button, b) in &self.buttons {
             let style = match button {
                 Button::Fill => CursorStyle::Crosshair,
+                Button::Table(_) => CursorStyle::ResizeUpLeftDownRight,
                 Button::Filter(_) | Button::List => CursorStyle::PointingHand,
             };
             window.set_cursor_style(style, b);
@@ -1989,7 +2067,11 @@ impl Element for GridElement {
         window.on_mouse_event(move |e: &ScrollEvent, phase, window, cx| {
             if phase == DispatchPhase::Bubble && hb.is_hovered(window) {
                 let delta = e.delta.pixel_delta(px(ROW_H));
-                view.update(cx, |v, cx| v.scroll(delta, e.modifiers.shift, cx));
+                view.update(cx, |v, cx| match e.modifiers.control {
+                    true if delta.y == px(0.) => {}
+                    true => v.zoom_wheel(delta.y > px(0.), e.position, window, cx),
+                    false => v.scroll(delta, e.modifiers.shift, cx),
+                });
             }
         });
     }

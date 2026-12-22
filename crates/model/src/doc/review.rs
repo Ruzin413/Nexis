@@ -304,6 +304,11 @@ impl Doc {
             .collect()
     }
 
+    /// Every paragraph in `story` in reading order, those in tables too.
+    pub fn paragraphs_of(&self, story: Container) -> Vec<BlockId> {
+        self.paragraphs_within(story)
+    }
+
     /// Every paragraph in `story` in reading order.
     pub(crate) fn paragraphs_within(&self, story: Container) -> Vec<BlockId> {
         let mut ids = self.blocks_within(story);

@@ -110,6 +110,7 @@ impl SlidesView {
             after: t.and_then(|t| t.after),
             in_table: e.current_table().is_some(),
             can_link: e.can_link(),
+            editing: e.editing_text().is_some(),
             shape_selected: !e.selected_shapes().is_empty() || e.editing_text().is_some(),
             picture_selected: e.selected_picture().is_some(),
             cropping: self.cropping,
@@ -121,6 +122,8 @@ impl SlidesView {
             guides: self.show_guides,
             animation_pane: self.animation_pane,
             animation,
+            review: self.review_state(),
+            insert: self.insert_state(),
         }
     }
 
@@ -445,4 +448,24 @@ pub(super) fn crop_marks(frame: Rect, turn: &Affine, scale: f32) -> Vec<Item> {
 /// Whether a handle crops: not the one that turns.
 pub(super) fn crops(h: Handle) -> bool {
     !matches!(h, Handle::Rotate | Handle::Start | Handle::End)
+}
+
+/// Where a new shape ends when the mouse is at `p`. With `square` boxes get
+/// equal sides and lines go straight or at 45 degrees; icons always are
+/// square.
+pub(super) fn drawn_to(kind: NewShape, start: Point, p: Point, square: bool) -> Point {
+    let (w, h) = (p.x - start.x, p.y - start.y);
+    let (a, b) = (w.abs(), h.abs());
+    let even = Point::new(
+        start.x + a.max(b).copysign(w),
+        start.y + a.max(b).copysign(h),
+    );
+    match kind {
+        NewShape::Icon(_) => even,
+        _ if !square => p,
+        _ if !kind.is_line() => even,
+        _ if a > 2.0 * b => Point::new(p.x, start.y),
+        _ if b > 2.0 * a => Point::new(start.x, p.y),
+        _ => even,
+    }
 }

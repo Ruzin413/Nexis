@@ -1,0 +1,17 @@
+presets.bin is made by pack.py from presetShapeDefinitions.xml of Apache POI
+(https://github.com/apache/poi, poi/src/main/resources/org/apache/poi/sl/draw/geom),
+which in turn is part of the Office Open XML specification, ECMA-376.
+
+Apache POI
+Copyright 2003-2026 The Apache Software Foundation
+
+This product includes software developed at
+The Apache Software Foundation (https://www.apache.org/).
+
+Changed here: only the form, names of guides are replaced by numbers.
+The licence is in LICENSE-APACHE.
+
+warps.bin is made in the same way from presetTextWarpDefinitions.xml of
+ECMA-376, Office Open XML, 5th edition, part 1 (https://ecma-international.org).
+Ecma International makes its documents available to all interested parties
+without restriction (article 9.4 of its bylaws).

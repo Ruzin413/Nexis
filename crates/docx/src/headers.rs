@@ -415,12 +415,14 @@ impl DocxFile {
         let even = doc.page.even_and_odd;
         // The switch stays when the background goes: it means nothing then.
         let shows = doc.page.background.is_some() && self.page.background.is_none();
-        if even == self.page.even_and_odd && !shows && notes.is_empty() {
+        let hyphens = doc.hyphenation != self.hyphenation;
+        if even == self.page.even_and_odd && !shows && !hyphens && notes.is_empty() && self.protect.same(doc) {
             return Ok(());
         }
         let ct = format!("{CT}settings+xml");
         let edit = |t: &str, w: &W, part: &str| -> Result<String, Error> {
-            let mut edits = Vec::new();
+            let mut edits = crate::settings::edits(&doc.hyphenation, &self.hyphenation, w);
+            edits.extend(self.protect.edits(doc, w));
             if shows {
                 let on = format!("<{}/>", w.q("displayBackgroundShape"));
                 edits.push(("displayBackgroundShape", Edit::Element(on)));

@@ -26,6 +26,7 @@ mod control;
 mod drawing;
 mod lists;
 mod properties;
+mod protect;
 mod refs;
 mod review;
 mod section;
@@ -37,6 +38,7 @@ pub use control::*;
 pub use drawing::*;
 pub use lists::*;
 pub use properties::*;
+pub use protect::*;
 pub use refs::{BOOKMARK, Bookmark, FIELD_END, Field, Heading, is_bookmark_name};
 pub(crate) use refs::{BookmarkEdge, FieldArgs};
 pub(crate) use review::Segment;
@@ -52,6 +54,10 @@ pub const OBJECT: char = '\u{FFFC}';
 pub const LINE_BREAK: char = '\n';
 /// A page break inside a paragraph.
 pub const PAGE_BREAK: char = '\u{C}';
+/// A column break inside a paragraph.
+pub const COLUMN_BREAK: char = '\u{E}';
+/// A line break after which the text goes on below the objects beside it.
+pub const WRAP_BREAK: char = '\u{F}';
 pub const TAB: char = '\t';
 
 /// Twentieths of a point (1440 per inch).
@@ -142,6 +148,8 @@ impl Pos {
 
 #[derive(Clone, Debug, PartialEq, thiserror::Error)]
 pub enum DocError {
+    #[error("the document is protected")]
+    Protected,
     #[error("there is no block {0:?}")]
     NoBlock(BlockId),
     #[error("block {0:?} is not a paragraph")]
@@ -221,7 +229,12 @@ pub enum DocError {
 /// drop or invent anything; carriage returns are refused because a
 /// paragraph break is a split, not a character.
 pub fn allowed_char(c: char) -> bool {
-    !matches!(c, '\u{0}'..='\u{8}' | '\u{B}' | '\u{D}'..='\u{1F}' | '\u{FFFE}' | '\u{FFFF}')
+    !matches!(c, '\u{0}'..='\u{8}' | '\u{B}' | '\u{D}' | '\u{10}'..='\u{1F}' | '\u{FFFE}' | '\u{FFFF}')
+}
+
+/// Whether `c` ends a line, column or page inside a paragraph.
+pub fn is_break(c: char) -> bool {
+    matches!(c, LINE_BREAK | PAGE_BREAK | COLUMN_BREAK | WRAP_BREAK)
 }
 
 /// `text` with line endings made [`LINE_BREAK`]s and every character the
@@ -602,6 +615,20 @@ pub struct ParaFormat {
     pub tabs: Option<Arc<[TabStop]>>,
     /// Level in the outline: 0 to 8 for headings, 9 for body text.
     pub outline: Option<u8>,
+    /// On one page with the paragraph after it.
+    pub keep_next: Option<bool>,
+    /// All its lines on one page.
+    pub keep_lines: Option<bool>,
+    pub page_break_before: Option<bool>,
+    /// No single first or last line alone on a page; on unless turned off
+    /// ([`ParaFormat::avoids_widows`]).
+    pub widow_control: Option<bool>,
+    /// No space between this paragraph and a neighbour of the same style.
+    pub contextual: Option<bool>,
+    /// Its lines are left out of the line numbers.
+    pub no_line_numbers: Option<bool>,
+    /// Its words are not divided at the ends of lines.
+    pub no_hyphens: Option<bool>,
     /// Formatting of the paragraph mark itself, the tracked insertion or
     /// deletion of the mark included. Not inherited, like the next two.
     pub mark: Option<Arc<CharFormat>>,
@@ -670,6 +697,13 @@ pub enum ParaProp {
     ListLevel(Option<u8>),
     Tabs(Option<Arc<[TabStop]>>),
     Outline(Option<u8>),
+    KeepNext(Option<bool>),
+    KeepLines(Option<bool>),
+    PageBreakBefore(Option<bool>),
+    WidowControl(Option<bool>),
+    Contextual(Option<bool>),
+    NoLineNumbers(Option<bool>),
+    NoHyphens(Option<bool>),
     Mark(Option<Arc<CharFormat>>),
     Change(Option<Arc<ParaChange>>),
     Comment(Option<Arc<CommentInfo>>),
@@ -696,6 +730,13 @@ impl ParaProp {
             P::ListLevel(_) => P::ListLevel(f.list_level),
             P::Tabs(_) => P::Tabs(f.tabs.clone()),
             P::Outline(_) => P::Outline(f.outline),
+            P::KeepNext(_) => P::KeepNext(f.keep_next),
+            P::KeepLines(_) => P::KeepLines(f.keep_lines),
+            P::PageBreakBefore(_) => P::PageBreakBefore(f.page_break_before),
+            P::WidowControl(_) => P::WidowControl(f.widow_control),
+            P::Contextual(_) => P::Contextual(f.contextual),
+            P::NoLineNumbers(_) => P::NoLineNumbers(f.no_line_numbers),
+            P::NoHyphens(_) => P::NoHyphens(f.no_hyphens),
             P::Mark(_) => P::Mark(f.mark.clone()),
             P::Change(_) => P::Change(f.change.clone()),
             P::Comment(_) => P::Comment(f.comment.clone()),
@@ -705,6 +746,12 @@ impl ParaProp {
 }
 
 impl ParaFormat {
+    /// Whether single lines are kept from standing alone, as they are by
+    /// default. For the resolved format of a paragraph.
+    pub fn avoids_widows(&self) -> bool {
+        self.widow_control != Some(false)
+    }
+
     pub fn apply(&mut self, prop: &ParaProp) {
         use ParaProp as P;
         match prop.clone() {
@@ -720,6 +767,13 @@ impl ParaFormat {
             P::ListLevel(v) => self.list_level = v,
             P::Tabs(v) => self.tabs = v,
             P::Outline(v) => self.outline = v,
+            P::KeepNext(v) => self.keep_next = v,
+            P::KeepLines(v) => self.keep_lines = v,
+            P::PageBreakBefore(v) => self.page_break_before = v,
+            P::WidowControl(v) => self.widow_control = v,
+            P::Contextual(v) => self.contextual = v,
+            P::NoLineNumbers(v) => self.no_line_numbers = v,
+            P::NoHyphens(v) => self.no_hyphens = v,
             P::Mark(v) => self.mark = v,
             P::Change(v) => self.change = v,
             P::Comment(v) => self.comment = v,
@@ -749,6 +803,13 @@ impl ParaFormat {
                 (a, b) => pick(a, b),
             },
             outline: pick(&self.outline, &over.outline),
+            keep_next: pick(&self.keep_next, &over.keep_next),
+            keep_lines: pick(&self.keep_lines, &over.keep_lines),
+            page_break_before: pick(&self.page_break_before, &over.page_break_before),
+            widow_control: pick(&self.widow_control, &over.widow_control),
+            contextual: pick(&self.contextual, &over.contextual),
+            no_line_numbers: pick(&self.no_line_numbers, &over.no_line_numbers),
+            no_hyphens: pick(&self.no_hyphens, &over.no_hyphens),
             mark: self.mark.clone(),
             change: self.change.clone(),
             comment: self.comment.clone(),
@@ -1240,6 +1301,7 @@ pub struct PageSetup {
     /// The number of the section's first page; `None` counts on.
     pub first_number: Option<u32>,
     pub borders: PageBorders,
+    pub line_numbers: Option<LineNumbers>,
     /// The colour of the paper on the screen, 0xRRGGBB; Word prints it only
     /// when asked to. This holds for the whole document: only the value in
     /// [`Doc::page`] counts.
@@ -1266,6 +1328,7 @@ impl PageSetup {
             columns: Columns::equal(1, 708),
             first_number: None,
             borders: PageBorders::default(),
+            line_numbers: None,
             background: None,
         }
     }
@@ -1281,6 +1344,7 @@ impl PageSetup {
                 .all(|m| (0..=31680).contains(m))
             && self.columns.is_valid()
             && self.borders.is_valid()
+            && self.line_numbers.is_none_or(|n| n.is_valid())
             && self.background.is_none_or(|c| c <= 0xFF_FFFF)
     }
 }
@@ -1340,6 +1404,14 @@ pub struct Doc {
     /// a new break starts with it.
     pub page_origin: Option<Arc<str>>,
     pub theme: Theme,
+    pub hyphenation: Hyphenation,
+    /// The space after a paragraph and the space before the next one are
+    /// added up; otherwise the larger one counts. Files by Word say this.
+    pub adds_spacing: bool,
+    /// What people may change. This is no operation: undo must not end it.
+    pub protection: Option<Protection>,
+    /// Whether changes are tracked, as the file says.
+    pub tracking: bool,
     /// Title, author, comments and so on.
     pub properties: Properties,
     /// Picture bytes by key.
@@ -1363,6 +1435,10 @@ impl PartialEq for Doc {
             && self.numbering == other.numbering
             && self.page == other.page
             && self.theme == other.theme
+            && self.hyphenation == other.hyphenation
+            && self.adds_spacing == other.adds_spacing
+            && self.protection == other.protection
+            && self.tracking == other.tracking
             && self.properties == other.properties
             && self.media == other.media
     }

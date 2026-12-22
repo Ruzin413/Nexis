@@ -15,7 +15,7 @@ const CONTENTS: u64 = 4;
 impl<S: Shaper> Core<S> {
     /// The number of the page every paragraph of the body starts on. Lays
     /// the whole text out.
-    fn page_labels(&mut self) -> HashMap<BlockId, String> {
+    pub(crate) fn page_labels(&mut self) -> HashMap<BlockId, String> {
         self.in_body(|c| {
             let mut out = HashMap::new();
             for i in 0..c.items.len() {
@@ -26,7 +26,7 @@ impl<S: Shaper> Core<S> {
                     Some(Geom::Para) => c.layouts.get(&id).map_or(0.0, |l| l.lines[0].top),
                     _ => 0.0,
                 };
-                let label = c.page_number(c.page_of(top + first as f64)).to_string();
+                let label = c.strip_number(c.strip_of(top + first as f64)).to_string();
                 for b in c.item_paras(id) {
                     out.insert(b, label.clone());
                 }
@@ -40,6 +40,17 @@ impl<S: Shaper> DocEditor<S> {
     /// Puts a table of contents of the headings 1 to 3 at the caret.
     /// Returns false where there can be none.
     pub fn insert_contents(&mut self, title: &str) -> bool {
+        let code = Doc::toc_code(1..=3);
+        self.insert_contents_of("Table of contents", Some(title), &code)
+    }
+
+    /// Puts the table that a field code describes at the caret.
+    pub(crate) fn insert_contents_of(
+        &mut self,
+        label: &str,
+        title: Option<&str>,
+        code: &str,
+    ) -> bool {
         self.close_header();
         let at = self.core.ordered().0;
         let doc = &self.core.doc;
@@ -56,8 +67,7 @@ impl<S: Shaper> DocEditor<S> {
         self.lay_out_all();
         let labels = self.core.page_labels();
         let page = |p: Pos| labels.get(&p.block).cloned();
-        let code = Doc::toc_code(1..=3);
-        let made = self.core.doc.insert_toc(after, Some(title), &code, &page);
+        let made = self.core.doc.insert_toc(after, title, code, &page);
         let Ok((_, ops)) = made else {
             return false;
         };
@@ -67,9 +77,26 @@ impl<S: Shaper> DocEditor<S> {
             ..Plan::new(Vec::new(), after)
         };
         self.history.end_merge();
-        let done = self.run("Table of contents", Some(CONTENTS), plan).is_ok();
+        let done = self.run(label, Some(CONTENTS), plan).is_ok();
         // It has moved the headings.
-        self.refresh_fields("Table of contents");
+        self.refresh_fields(label);
+        self.history.end_merge();
+        done
+    }
+
+    /// Applies `plan` and works out the numbers of captions again, and what
+    /// refers to them, as one step. Page numbers stay as they are.
+    pub(crate) fn step_with_numbers(&mut self, label: &str, plan: Plan) -> bool {
+        self.core.composition = None;
+        self.history.end_merge();
+        let done = self.run(label, Some(CONTENTS), plan).is_ok();
+        if done {
+            let plan = Plan {
+                then: self.core.doc.update_fields(&|_| None),
+                ..Plan::new(Vec::new(), self.core.sel)
+            };
+            let _ = self.run(label, Some(CONTENTS), plan);
+        }
         self.history.end_merge();
         done
     }

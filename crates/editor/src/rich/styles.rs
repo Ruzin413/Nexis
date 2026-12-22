@@ -101,6 +101,13 @@ fn own_para_props(f: &ParaFormat) -> Vec<ParaProp> {
         (f.list_level.is_some(), P::ListLevel(None)),
         (f.tabs.is_some(), P::Tabs(None)),
         (f.outline.is_some(), P::Outline(None)),
+        (f.keep_next.is_some(), P::KeepNext(None)),
+        (f.keep_lines.is_some(), P::KeepLines(None)),
+        (f.page_break_before.is_some(), P::PageBreakBefore(None)),
+        (f.widow_control.is_some(), P::WidowControl(None)),
+        (f.contextual.is_some(), P::Contextual(None)),
+        (f.no_line_numbers.is_some(), P::NoLineNumbers(None)),
+        (f.no_hyphens.is_some(), P::NoHyphens(None)),
     ];
     all.into_iter().filter(|p| p.0).map(|p| p.1).collect()
 }
@@ -146,8 +153,12 @@ impl<S: Shaper> Core<S> {
     /// The operations that give the selected paragraphs a style. Their own
     /// formatting goes, apart from words that are set off.
     pub(crate) fn restyle(&self, id: &str) -> Vec<DocOp> {
+        self.restyle_these(self.selected_paras(), id)
+    }
+
+    pub(crate) fn restyle_these(&self, paras: Vec<BlockId>, id: &str) -> Vec<DocOp> {
         let mut ops = Vec::new();
-        for block in self.selected_paras() {
+        for block in paras {
             let Some(p) = self.doc.paragraph(block) else {
                 continue;
             };
@@ -200,7 +211,7 @@ impl<S: Shaper> Core<S> {
             bold: c.bold,
             italic: c.italic,
             underline: c.underline != ed_model::doc::Underline::None,
-            in_gallery: style.in_gallery || !made,
+            in_gallery: style.in_gallery || style.is_default || !made,
             own,
             can_delete: made && !style.is_default,
         }

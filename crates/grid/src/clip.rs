@@ -262,24 +262,23 @@ impl Book {
             * clip.cells.len() as u64
             > MAX_PASTE_CELLS;
         let area = if clip.cut || too_many { once } else { tiled };
-        let mut ops = Vec::new();
+        let (mut cells, mut ops) = (Vec::new(), Vec::new());
         if clip.cut {
             for (r, c, _) in &clip.cells {
                 let at = CellRef {
                     row: clip.source_row(*r),
                     col: clip.rect.left + c,
                 };
-                if clip.sheet != sheet || !area.contains(at) {
+                if clip.sheet != sheet {
                     ops.push(SheetOp::clear_cell(clip.sheet, at));
+                } else if !area.contains(at) {
+                    cells.push((at, None));
                 }
             }
         }
         // Every position of the block is written, so what was there and
         // was not copied over is cleared.
-        ops.extend(
-            self.cells_in(sheet, area)
-                .map(|(p, _)| SheetOp::clear_cell(sheet, *p)),
-        );
+        cells.extend(self.cells_in(sheet, area).map(|(p, _)| (*p, None)));
         let mut row = area.top;
         while row <= area.bottom {
             let mut col = area.left;
@@ -300,7 +299,7 @@ impl Book {
                         let dr = i64::from(at.row) - i64::from(clip.source_row(*r));
                         cell.formula = Some(shift_formula(f, dr, dc));
                     }
-                    ops.push(SheetOp::set_cell(sheet, at, cell));
+                    cells.push((at, Some(cell)));
                 }
                 col = col.saturating_add(cols);
             }
@@ -308,7 +307,7 @@ impl Book {
         }
         ops.extend(self.pasted_notes(sheet, clip, area));
         let label = if clip.cut { "Move" } else { "Paste" };
-        self.apply(label, &ops)?;
+        self.put(label, sheet, cells, ops)?;
         Ok(area)
     }
 

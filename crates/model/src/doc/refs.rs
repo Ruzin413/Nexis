@@ -502,8 +502,8 @@ impl RichText {
                     }
                     (OBJECT, Some(Inline::Control(c))) if !c.placeholder => out.push_str(&c.text),
                     (OBJECT, _) => {}
-                    (LINE_BREAK, _) => out.push(' '),
-                    (PAGE_BREAK, _) => {}
+                    (LINE_BREAK | WRAP_BREAK, _) => out.push(' '),
+                    (PAGE_BREAK | COLUMN_BREAK, _) => {}
                     (c, _) => out.push(c),
                 }
             }

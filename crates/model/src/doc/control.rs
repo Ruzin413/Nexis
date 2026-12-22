@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use super::{Doc, Inline, LINE_BREAK, PAGE_BREAK, Pos, clean_text};
+use super::{Doc, Inline, Pos, clean_text, is_break};
 
 /// A content control in the text of a paragraph. It is one object there:
 /// its text is changed as a whole, with [`Control::set_text`] and the like,
@@ -186,7 +186,7 @@ impl Control {
     fn fill(&mut self, text: String) {
         self.text = clean_text(&text);
         if !matches!(self.kind, ControlKind::Text { lines: true }) {
-            self.text = self.text.replace([LINE_BREAK, PAGE_BREAK], " ");
+            self.text = self.text.replace(is_break, " ");
         }
         self.placeholder = false;
     }

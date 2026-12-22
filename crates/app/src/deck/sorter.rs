@@ -2,11 +2,11 @@
 //! place and delete.
 
 use ed_model::slides::SlideId;
-use ed_render::{Color, DisplayList, Item, Point, Rect};
+use ed_render::{Color, Item, Point, Rect};
 use ed_text::Shaper;
 use gpui::{Context, MouseDownEvent, MouseMoveEvent, Window};
 
-use super::{ACCENT, CANVAS, DRAG_START, EDGE, NUMBER, SlidesView};
+use super::{ACCENT, CANVAS, DRAG_START, EDGE, Layers, NUMBER, SlidesView};
 
 const CELL: f32 = 224.0;
 const GAP_X: f32 = 28.0;
@@ -262,13 +262,13 @@ impl SlidesView {
         self.report(r, w, cx);
     }
 
-    pub(super) fn build_sorter(&mut self, w: f32, h: f32) -> DisplayList {
+    pub(super) fn build_sorter(&mut self, w: f32, h: f32) -> Layers {
         let (sw, sh) = self.editor.slide_size();
         let count = self.editor.slide_count();
         let current = self.editor.current();
         let cells = Cells::new(w, sw, sh);
         let Some(s) = &mut self.sorter else {
-            return DisplayList::default();
+            return Layers::of(Vec::new());
         };
         s.cells = Some(cells);
         s.height = h;
@@ -284,10 +284,10 @@ impl SlidesView {
         s.scroll_by(0.0, count);
         let (scroll, press) = (s.scroll, s.press);
         let selected = s.selected.clone();
-        let mut items = vec![Item::Rect {
+        let mut layers = Layers::of(vec![Item::Rect {
             rect: Rect::new(0.0, 0.0, w, h),
             color: CANVAS,
-        }];
+        }]);
         let ids = self.editor.presentation().slide_ids().to_vec();
         let first = ((scroll - PAD) / cells.stride_y()).max(0.0) as usize * cells.columns;
         for (i, id) in ids.iter().enumerate().skip(first) {
@@ -297,15 +297,15 @@ impl SlidesView {
             }
             let on = selected.contains(id);
             let edge = if on { 3.0 } else { 1.0 };
-            items.push(Item::Rect {
+            layers.open().push(Item::Rect {
                 rect: Rect::new(r.x - edge, r.y - edge, r.w + 2.0 * edge, r.h + 2.0 * edge),
                 color: if on { ACCENT } else { EDGE },
             });
             let at = Point::new(r.x, r.y);
-            items.extend(self.editor.slide_list(i, CELL / sw, at, false).items);
+            layers.clipped(r, self.editor.slide_list(i, CELL / sw, at, false));
             let hidden = self.editor.is_hidden(i);
             if hidden {
-                items.push(Item::Rect {
+                layers.open().push(Item::Rect {
                     rect: r,
                     color: Color(0xFFFFFF99),
                 });
@@ -315,7 +315,7 @@ impl SlidesView {
                 false => (i + 1).to_string(),
             };
             let shaped = self.editor.shaper().shape(&label, 12.0);
-            items.push(Item::Glyphs {
+            layers.open().push(Item::Glyphs {
                 origin: Point::new(r.x + 2.0, r.y + r.h + 17.0),
                 size: 12.0,
                 color: if on { ACCENT } else { NUMBER },
@@ -337,12 +337,12 @@ impl SlidesView {
                 }
                 n => cells.cell(n, scroll),
             };
-            items.push(Item::Rect {
+            layers.open().push(Item::Rect {
                 rect: Rect::new(r.x - GAP_X / 2.0 - 1.5, r.y - 4.0, 3.0, r.h + 8.0),
                 color: ACCENT,
             });
         }
-        DisplayList { items }
+        layers
     }
 }
 

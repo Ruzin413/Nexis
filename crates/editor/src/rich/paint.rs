@@ -3,18 +3,18 @@
 
 use std::ops::Range;
 
-use ed_model::doc::{Block, BlockId, HeaderKind, Pos, TabLeader};
+use ed_model::doc::{Block, BlockId, CommentInfo, HeaderKind, Pos, TabLeader};
 use ed_render::{Color, DisplayList, Item, Point, Rect};
 use ed_text::Shaper;
 
 use super::core::{Core, Geom, OPAQUE_HEIGHT};
-use super::review::mark_color;
+use super::objects_paint::{Depth, Drawn};
 use super::runs::{Changed, ObjectKind};
 
 pub(crate) const SELECTION: Color = Color(0xB4D5FEFF);
 /// Behind every match of a search.
 pub(crate) const FOUND: Color = Color(0xFFE38AFF);
-const CURSOR: Color = Color(0x000000FF);
+pub(super) const CURSOR: Color = Color(0x000000FF);
 const PAGE: Color = Color(0xFFFFFFFF);
 const PAGE_EDGE: Color = Color(0xC8C8C8FF);
 const OPAQUE_FILL: Color = Color(0xE4E4E4FF);
@@ -53,7 +53,11 @@ pub(crate) struct Layers {
     pub lines: Vec<Item>,
     pub select: Vec<Item>,
     pub text: Vec<Item>,
-    front: Vec<Item>,
+    pub(super) front: Vec<Item>,
+    /// Objects that are drawn at the end: then they are in these two.
+    pub objects: Vec<Drawn>,
+    pub behind: Vec<Item>,
+    pub over: Vec<Item>,
 }
 
 impl Layers {
@@ -63,6 +67,19 @@ impl Layers {
         self.select.extend(over.select);
         self.text.extend(over.text);
         self.front.extend(over.front);
+        self.objects.extend(over.objects);
+    }
+
+    /// All of it, the lowest first.
+    pub fn into_items(self) -> Vec<Item> {
+        let mut items = self.behind;
+        items.extend(self.back);
+        items.extend(self.lines);
+        items.extend(self.select);
+        items.extend(self.text);
+        items.extend(self.over);
+        items.extend(self.front);
+        items
     }
 }
 
@@ -77,6 +94,7 @@ impl<S: Shaper> Core<S> {
         let top = self.view_top();
         let vh = self.view_height as f64;
         let mut out = Layers::default();
+        let mut paper = Vec::new();
         let total = self.pages_total();
         let pages: Vec<usize> = (self.page_of(top)..total)
             .take_while(|p| self.page_top(*p) < top + vh)
@@ -84,26 +102,42 @@ impl<S: Shaper> Core<S> {
         for &p in &pages {
             let sheet = self.page_sheet(p);
             let y = (self.page_top(p) - top) as f32;
-            let paper = Rect::new(sheet.x, y, sheet.width, sheet.pages.height as f32);
-            let edge = Rect::new(paper.x - 1.0, y - 1.0, paper.w + 2.0, paper.h + 2.0);
+            let paper_rect = Rect::new(sheet.x, y, sheet.width, sheet.pages.height as f32);
+            let edge = Rect::new(
+                paper_rect.x - 1.0,
+                y - 1.0,
+                paper_rect.w + 2.0,
+                paper_rect.h + 2.0,
+            );
             if !self.printing {
-                out.back.push(Item::Rect {
+                paper.push(Item::Rect {
                     rect: edge,
                     color: PAGE_EDGE,
                 });
-                out.back.push(Item::Rect {
-                    rect: paper,
+                paper.push(Item::Rect {
+                    rect: paper_rect,
                     color: PAGE,
                 });
             }
         }
         let editing = self.editing;
         let start = self.scroll_item;
-        self.in_body(|c| c.paint_flow(start, top, editing.is_none(), &mut out));
-        if editing.is_some() && !self.printing {
-            fade(&mut out.text);
+        if self.columned {
+            self.paint_columns(top, &mut out);
+        } else {
+            self.in_body(|c| {
+                c.paint_flow(start, top, editing.is_none(), &mut out);
+                c.paint_line_numbers(top, &mut out);
+                pages
+                    .iter()
+                    .for_each(|p| c.collect_floats(*p, top, &mut out));
+            });
+            if self.fades() {
+                fade(&mut out.text);
+                out.objects.iter_mut().for_each(|o| o.faded = true);
+            }
+            self.paint_notes(&pages, top, &mut out);
         }
-        self.paint_notes(&pages, top, &mut out);
         for &p in &pages {
             for kind in [HeaderKind::Header, HeaderKind::Footer] {
                 let mut layers = Layers::default();
@@ -111,11 +145,20 @@ impl<S: Shaper> Core<S> {
                     .is_some_and(|e| e.page == p && e.header().is_some_and(|h| h.kind == kind))
                 {
                     self.paint_flow(0, top, true, &mut layers);
+                    self.collect_floats(p, top, &mut layers);
                     self.paint_header_edge(p, kind, top, &mut layers);
                 } else if let Some(place) = self.header_at(p, kind) {
-                    self.in_header(place, p, |c| c.paint_flow(0, top, false, &mut layers));
-                    if editing.is_none() && !self.printing {
+                    self.in_header(place, p, |c| {
+                        c.paint_flow(0, top, false, &mut layers);
+                        c.collect_floats(p, top, &mut layers);
+                    });
+                    if !self.fades() && !self.printing {
                         fade(&mut layers.text);
+                        layers.objects.iter_mut().for_each(|o| o.faded = true);
+                    }
+                    // Under the text of the page, whatever they say.
+                    for o in &mut layers.objects {
+                        o.depth = Depth::Behind;
                     }
                 }
                 out.append(layers);
@@ -132,12 +175,10 @@ impl<S: Shaper> Core<S> {
                 color: HEADER_EDGE,
             });
         }
-        let mut items = out.back;
-        items.extend(out.lines);
-        items.extend(out.select);
-        items.extend(out.text);
-        items.extend(out.front);
-        DisplayList { items }
+        self.paint_objects(top, &mut out);
+        self.paint_drop(top, &mut out);
+        paper.extend(out.into_items());
+        DisplayList { items: paper }
     }
 
     /// The line between the header or footer being edited and the text.
@@ -172,8 +213,6 @@ impl<S: Shaper> Core<S> {
         });
     }
 
-    /// Paints the visible part of the flow in the fields from item `i` on;
-    /// `active` is whether the selection is in it.
     /// Fills a tab from `x0` to `x1`.
     fn paint_leader(
         &self,
@@ -205,12 +244,14 @@ impl<S: Shaper> Core<S> {
         }
     }
 
+    /// Paints the visible part of the flow in the fields from item `i` on;
+    /// `active` is whether the selection is in it.
     pub(crate) fn paint_flow(&mut self, mut i: usize, top: f64, active: bool, out: &mut Layers) {
-        let vh = self.view_height as f64;
+        let (_, bottom) = self.seen(top);
         let sel = self.ordered();
         let sel = (active && !self.printing && sel.0 != sel.1).then_some(sel);
         let sel_keys = sel.map(|(a, b)| (self.key(a), self.key(b)));
-        while i < self.items.len() && self.item_top(i) < top + vh {
+        while i < self.items.len() && self.item_top(i) < bottom {
             self.ensure_item(i);
             let item_top = self.item_top(i);
             let sheet = self.sheet(i);
@@ -333,7 +374,7 @@ impl<S: Shaper> Core<S> {
         active: bool,
         out: &mut Layers,
     ) {
-        let vh = self.view_height as f64;
+        let (seen, bottom) = self.seen(view_top);
         let text = self.para_text(id).to_string();
         let selected = self.selected_in(id, text.len(), sel, keys);
         let head = self.sel.head;
@@ -346,7 +387,7 @@ impl<S: Shaper> Core<S> {
             .filter(|(b, _)| active && *b == id)
             .map(|(_, r)| r.clone());
         let upstream = self.upstream;
-        let Some(l) = self.layouts.get(&id) else {
+        let Some(l) = self.layouts.get(&id).filter(|l| !l.unseen) else {
             return;
         };
         let found = self
@@ -355,16 +396,17 @@ impl<S: Shaper> Core<S> {
             .filter(|_| active && !self.printing)
             .and_then(|f| f.hits.get(&id))
             .map_or(&[][..], Vec::as_slice);
-        let comments = self.comments.marks.get(&id).filter(|_| !self.printing);
+        let with_comments = !self.printing && self.markup.comments;
+        let comments = self.comments.marks.get(&id).filter(|_| with_comments);
         let comments = comments.map_or(&[][..], Vec::as_slice);
         let current = (!comments.is_empty() && active).then(|| self.comment_at(head));
         let format = self.doc.paragraph(id).map(|p| &p.format);
-        let mark = format.and_then(mark_color);
-        let reshaped = format.is_some_and(|f| f.change.is_some());
+        let mark = format.and_then(|f| self.markup.mark(f));
+        let reshaped = format.is_some_and(|f| self.markup.reshaped(f));
         let caret_line = caret.map(|c| l.line_index(c, upstream));
         for (k, line) in l.lines.iter().enumerate() {
             let line_top = oy + line.top as f64;
-            if line_top > view_top + vh || line_top + (line.height as f64) < view_top {
+            if line_top > bottom || line_top + (line.height as f64) < seen {
                 continue;
             }
             let y = (line_top - view_top) as f32;
@@ -380,7 +422,9 @@ impl<S: Shaper> Core<S> {
             for (r, c) in comments {
                 let (a, b) = (r.start.max(line.start), r.end.min(line.end));
                 let empty = r.is_empty() && l.line_index(r.start, false) == k;
-                if (a < b || empty) && self.doc.comment(*c).is_some_and(|c| !c.resolved) {
+                let shows =
+                    |c: CommentInfo| !c.resolved && !self.markup.without.contains(&c.author);
+                if (a < b || empty) && self.doc.comment(*c).is_some_and(shows) {
                     let x0 = x(a);
                     let color = match current == Some(Some(*c)) {
                         true => COMMENT_ACTIVE,
@@ -440,6 +484,10 @@ impl<S: Shaper> Core<S> {
                             media: key.clone(),
                         }),
                         ObjectKind::Marker => {}
+                        ObjectKind::Drawing => {
+                            let at = Pos::new(id, r.text.start);
+                            out.objects.extend(self.drawn_in_line(at, rect, view_top));
+                        }
                         ObjectKind::Text(shaped) => out.text.push(Item::Glyphs {
                             origin: Point {
                                 x: x0,

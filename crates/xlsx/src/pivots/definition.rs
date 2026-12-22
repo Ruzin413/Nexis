@@ -116,8 +116,9 @@ pub(super) fn read(
             fields: cache.fields.clone(),
             cache: cache.data.clone(),
             locked: cache.locked.clone(),
-            row_total: on("colGrandTotals", true),
-            col_total: on("rowGrandTotals", true),
+            // "Row" means the row of totals here, not the totals of the rows.
+            row_total: on("rowGrandTotals", true),
+            col_total: on("colGrandTotals", true),
             row_caption: own("rowHeaderCaption"),
             col_caption: own("colHeaderCaption"),
             total_caption: own("grandTotalCaption"),
@@ -472,6 +473,8 @@ pub(super) fn on_axes(pivot: &Pivot) -> impl Iterator<Item = usize> {
 
 struct Writing<'a> {
     pivot: &'a Pivot,
+    /// The fields whose values the records list, which then have items too.
+    listed: &'a [bool],
     date1904: bool,
     p: &'a str,
     /// For every field on an axis, the place of each item in its list.
@@ -484,6 +487,7 @@ pub(super) fn write(
     old: Option<(&str, &Pivot)>,
     pivot: &Pivot,
     cache_id: u32,
+    listed: &[bool],
     format_id: &mut dyn FnMut(&str) -> u32,
     date1904: bool,
     part: &str,
@@ -526,8 +530,8 @@ pub(super) fn write(
         attrs.extend([
             ("dataOnRows", on_rows.then_some("1")),
             ("dataPosition", position.as_deref()),
-            ("rowGrandTotals", (!pivot.col_total).then_some("0")),
-            ("colGrandTotals", (!pivot.row_total).then_some("0")),
+            ("rowGrandTotals", (!pivot.row_total).then_some("0")),
+            ("colGrandTotals", (!pivot.col_total).then_some("0")),
             ("compact", (!compact).then_some("0")),
             ("compactData", (!compact).then_some("0")),
             ("outline", outline.then_some("1")),
@@ -542,6 +546,7 @@ pub(super) fn write(
     if pivot.locked.is_none() {
         let mut w = Writing {
             pivot,
+            listed,
             date1904,
             p,
             places: HashMap::new(),
@@ -670,7 +675,8 @@ impl Writing<'_> {
             part,
         )?;
         let mut body = String::new();
-        if axis.is_some() {
+        let listed = self.listed.get(i) == Some(&true);
+        if axis.is_some() || listed || f.group != PivotGroup::None {
             body += &self.items(i);
         }
         if let (Some(v), Some(_)) = (f.sort.by_value, axis) {

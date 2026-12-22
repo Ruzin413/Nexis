@@ -14,7 +14,8 @@ Read `Plan.md` first. It is the source of truth for what we build and why.
   into new files of your own; a file of somebody else gets only the `mod` line,
   match arm or call you need. Need more there? Write to its owner
   (`t3_thread_send`), and answer quickly when somebody writes to you.
-- New crate: write `src/lib.rs` before `Cargo.toml`, or all builds stop.
+- New crate: `Cargo.toml` and `src/lib.rs` appear in one step (make the folder
+  elsewhere, then move it to `crates/`); with only one of them, all builds stop.
 - Real Word, Excel and PowerPoint: use a process you started yourself and close
   only that one. Never touch a window you did not open.
 - Keep the tree compiling: everybody builds on your crate. When you add a field
@@ -44,16 +45,25 @@ runs each one's tests from that build. A build agent keeps it running.
   - `python tools/check.py test ed-formula --only speed -- --include-ignored --nocapture`
     measures while nothing else is running.
   - A crate of others that does not compile now is replaced by its last version
-    that did; the answer says so. ed-app, ed-model, ed-ui and ed-xlsx are divided
-    by author. If the queue takes the wrong part for yours, add
-    `--mine sheet|formula|slides|word|docx|pdf|view|ai`.
+    that did; the answer says so. Crates with several authors are divided by the
+    names of the files: see `PARTS` in `tools/check.py`, and name new files so
+    that they fall to you. If the queue takes the wrong part for yours, add
+    `--mine sheet|formula|slides|deck|word|docx|refs|spell|pdf|view|ai`.
   - `python tools/check.py status` shows the last result of every crate.
 - Collect your changes and ask once for a finished piece, not after every edit.
   Run the question in the background and go on writing; the answer covers the
   files as they are when the build starts, so leave them compiling.
-- If it says that the queue is not running, wait a minute and ask again.
 - Dependencies are limited to the ones in your crate's `Cargo.toml`.
 - Before you finish: `cargo fmt -p`, clippy without warnings, tests passing.
+
+## Real Word, Excel and PowerPoint
+
+`python tools/office.py out.docx` opens a file in the real app and says `clean`,
+`repaired`, `refused`, `crashed` or `timed out`; `--save back.docx` and `--pdf
+out.pdf` write it from there, `--run look.ps1` runs your PowerShell with
+`param($app, $doc)`, and `--clean` takes personal names out of what is saved.
+Use it instead of scripts of your own: agents take turns, and it ends only the
+process it started. Try every kind of file you write at least once.
 
 ## Code
 

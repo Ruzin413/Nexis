@@ -331,7 +331,7 @@ impl<S: Shaper> Core<S> {
     }
 
     /// An empty cell formatted like `like`.
-    fn new_cell(&mut self, like: &Cell, fresh: &mut Vec<(BlockId, Block)>) -> Cell {
+    pub(crate) fn new_cell(&mut self, like: &Cell, fresh: &mut Vec<(BlockId, Block)>) -> Cell {
         let format = like
             .blocks
             .iter()
@@ -356,7 +356,12 @@ impl<S: Shaper> Core<S> {
 
     /// Operations that make the table `id` into `new`. `fresh` are the
     /// blocks in it that the document does not have yet.
-    fn swap_table(&self, id: BlockId, new: Table, fresh: Vec<(BlockId, Block)>) -> Vec<DocOp> {
+    pub(crate) fn swap_table(
+        &self,
+        id: BlockId,
+        new: Table,
+        fresh: Vec<(BlockId, Block)>,
+    ) -> Vec<DocOp> {
         let Some(old) = self.doc.table(id) else {
             return Vec::new();
         };

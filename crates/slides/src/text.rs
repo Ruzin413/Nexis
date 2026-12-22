@@ -15,7 +15,7 @@ use ed_model::slides::{
 use ed_render::{Color, Item, Point, Rect};
 use ed_text::{ObjectBox, RunStyle, Shaper, StyledRun};
 
-use crate::Fonts;
+use crate::{Fonts, headers};
 
 /// EMU per slide pixel.
 pub const EMU_PER_PX: f32 = 9525.0;
@@ -484,8 +484,7 @@ fn build_runs<S: Shaper>(
                     push(i - piece_start, *s, pt.clone());
                 }
                 let shown = match p.text.objects.get(object) {
-                    Some(Inline::Opaque(o)) if o.raw.contains("slidenum") => number.to_string(),
-                    Some(Inline::Opaque(o)) => o.text.clone(),
+                    Some(Inline::Opaque(o)) => headers::shown(o, number, headers::now()),
                     _ => String::new(),
                 };
                 object += 1;

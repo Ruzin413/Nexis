@@ -45,7 +45,7 @@ fn body(text: &str, part: &str) -> Result<Option<(Node, Option<Node>)>, Error> {
     }))
 }
 
-fn with_ctx<T>(f: impl FnOnce(&Ctx) -> T) -> T {
+pub(crate) fn with_ctx<T>(f: impl FnOnce(&Ctx) -> T) -> T {
     let theme = Theme::default();
     f(&Ctx {
         theme: &theme,

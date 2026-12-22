@@ -11,6 +11,10 @@
 //! put text in another paragraph: operations carry the ids they make.
 //! Every change is one [`History`] step that also restores the selection.
 
+mod captions;
+mod columns;
+#[cfg(test)]
+mod columns_tests;
 mod contents;
 mod core;
 mod edit;
@@ -18,18 +22,41 @@ mod find;
 mod format;
 #[cfg(test)]
 mod header_tests;
+mod hyphens;
+#[cfg(test)]
+mod hyphens_tests;
+mod keep;
+mod line_numbers;
+#[cfg(test)]
+mod line_numbers_tests;
 #[cfg(test)]
 mod list_tests;
 mod lists;
 mod look;
 mod markup;
 #[cfg(test)]
+mod markup_tests;
+#[cfg(test)]
 mod note_tests;
 mod notes;
+mod objects;
+mod objects_arrange;
+mod objects_edit;
+mod objects_paint;
+#[cfg(test)]
+mod objects_tests;
+mod objects_wrap;
 mod pages;
 mod paint;
 mod para;
+mod paragraph;
+mod refs;
 mod review;
+mod review_access;
+#[cfg(test)]
+mod review_access_tests;
+mod review_list;
+mod review_protect;
 #[cfg(test)]
 mod review_tests;
 mod runs;
@@ -49,6 +76,7 @@ mod table_tests;
 #[cfg(test)]
 mod tests;
 mod tools;
+mod trial;
 
 use std::ops::Range;
 
@@ -62,12 +90,20 @@ use ed_render::{DisplayList, Point, Rect};
 use ed_text::Shaper;
 
 pub use crate::Motion;
+pub use captions::CaptionFor;
 pub use find::{FindOptions, FindState};
 pub use format::{CharState, Clip, ParaState, StyleChoice};
+pub use hyphens::Divide;
 pub use lists::{BULLETS, Counting, ListChoice, ListState, MULTILEVELS, NUMBERINGS};
 pub use look::VAlign;
+pub use objects_arrange::{Order, Side};
+pub use objects_edit::{Drag, ObjectSort, ObjectState};
 pub use pages::PageBox;
-pub use review::{CommentCard, CommentText, author_color, change_label};
+pub use paragraph::ParaLook;
+pub use refs::RefKind;
+pub use review::{CommentCard, CommentText, Markup, ShowChanges, author_color, change_label};
+pub use review_access::{AccessFinding, AccessKind};
+pub use review_list::{ReviewEntry, ReviewWhat};
 pub use setup::SetupScope;
 pub use styles::StyleLook;
 pub use table_design::{TableDesign, TablePart};
@@ -121,6 +157,7 @@ const DELETE: u64 = 3;
 pub struct DocEditor<S: Shaper> {
     core: Core<S>,
     history: History<Core<S>>,
+    trial: Option<trial::Trial<S>>,
     /// Counts changes to the document, for noticing them from outside.
     changes: u64,
     /// [`DocEditor::changes`] right after opening made a header.
@@ -128,6 +165,10 @@ pub struct DocEditor<S: Shaper> {
     /// Number of the selected match, and the changes and selection it was
     /// counted for.
     find_number: Option<((u64, Selection), Option<usize>)>,
+    /// What the edit being made is, for a protected document.
+    edit_kind: review_protect::Kind,
+    /// The protection refused an edit.
+    refused: bool,
 }
 
 impl<S: Shaper> DocEditor<S> {
@@ -135,9 +176,12 @@ impl<S: Shaper> DocEditor<S> {
         DocEditor {
             core: Core::new(shaper, doc),
             history: History::new(),
+            trial: None,
             changes: 0,
             made_header: None,
             find_number: None,
+            edit_kind: Default::default(),
+            refused: false,
         }
     }
 
@@ -145,6 +189,8 @@ impl<S: Shaper> DocEditor<S> {
     pub fn set_document(&mut self, doc: Doc) {
         self.core.load(doc);
         self.history = History::new();
+        self.trial = None;
+        self.refused = false;
         self.changes += 1;
     }
 
@@ -165,14 +211,18 @@ impl<S: Shaper> DocEditor<S> {
     // ---- History ----
 
     pub fn can_undo(&self) -> bool {
-        self.history.can_undo()
+        self.can_edit() && self.steps().can_undo()
     }
 
     pub fn can_redo(&self) -> bool {
-        self.history.can_redo()
+        self.can_edit() && self.steps().can_redo()
     }
 
     pub fn undo(&mut self) -> bool {
+        if self.check_protection().is_err() {
+            return false;
+        }
+        self.end_trial();
         let done = self.history.undo(&mut self.core).unwrap_or(false);
         self.changes += u64::from(done);
         self.after_history();
@@ -180,6 +230,10 @@ impl<S: Shaper> DocEditor<S> {
     }
 
     pub fn redo(&mut self) -> bool {
+        if self.check_protection().is_err() {
+            return false;
+        }
+        self.end_trial();
         let done = self.history.redo(&mut self.core).unwrap_or(false);
         self.changes += u64::from(done);
         self.after_history();
@@ -193,14 +247,16 @@ impl<S: Shaper> DocEditor<S> {
     }
 
     pub fn is_modified(&self) -> bool {
-        self.history.is_modified()
+        self.steps().is_modified()
     }
 
     pub fn mark_saved(&mut self) {
+        self.end_trial();
         self.history.mark_saved();
     }
 
     pub fn mark_unsaved(&mut self) {
+        self.end_trial();
         self.history.mark_unsaved();
     }
 
@@ -224,6 +280,7 @@ impl<S: Shaper> DocEditor<S> {
             self.core.reveal();
             return Ok(());
         }
+        self.check_protection()?;
         let before = self.core.sel;
         let body = |tx: &mut ed_model::history::Transaction<'_, Core<S>>| {
             tx.apply(&EdOp::Select(before))?;
@@ -276,6 +333,7 @@ impl<S: Shaper> DocEditor<S> {
         label: &str,
         ops: &[&Proposed<Doc>],
     ) -> Result<(), AcceptError> {
+        self.check_protection()?;
         let before = self.core.sel;
         self.core.composition = None;
         self.history.end_merge();
@@ -385,6 +443,27 @@ impl<S: Shaper> DocEditor<S> {
         self.put("Page break", |format| RichText::plain(&text, format));
     }
 
+    /// Ctrl+Shift+Enter: what follows goes to the top of the next column, or
+    /// of the next page.
+    pub fn column_break(&mut self) {
+        if self.core.story == ed_model::doc::Container::Body {
+            let text = ed_model::doc::COLUMN_BREAK.to_string();
+            self.put("Column break", |format| RichText::plain(&text, format));
+        }
+    }
+
+    /// A line break after which the text goes on below the objects beside it.
+    pub fn wrap_break(&mut self) {
+        let text = ed_model::doc::WRAP_BREAK.to_string();
+        self.put("Line break", |format| RichText::plain(&text, format));
+    }
+
+    /// Ctrl+Hyphen: a hyphen that shows only where a line ends at it.
+    pub fn soft_hyphen(&mut self) {
+        let text = hyphens::SOFT_HYPHEN.to_string();
+        self.put("Hyphen", |format| RichText::plain(&text, format));
+    }
+
     // ---- Selection and movement ----
 
     pub fn selection(&self) -> Selection {
@@ -421,9 +500,10 @@ impl<S: Shaper> DocEditor<S> {
     /// top.
     pub fn click(&mut self, at: Point, extend: bool) {
         self.core.settle();
+        let at = self.point_in_text(at, extend);
         let y = self.core.view_top() + at.y as f64;
-        if !extend && self.header_open().is_none() {
-            let note = self.core.note_space(y).map(|n| n.0);
+        if !extend && self.header_open().is_none() && self.box_open().is_none() {
+            let note = self.core.note_space(at.x, y).map(|n| n.0);
             if note != self.note_open() {
                 self.close_header();
                 if let Some(id) = note {
@@ -447,9 +527,12 @@ impl<S: Shaper> DocEditor<S> {
     /// there yet is made.
     pub fn double_click(&mut self, at: Point) {
         self.core.settle();
+        if self.box_open().is_some() || self.core.box_under(at).is_some() {
+            return self.select_word_at(at);
+        }
         let y = self.core.view_top() + at.y as f64;
         let space = self.core.header_space(y);
-        if self.core.note_space(y).is_some() {
+        if self.core.note_space(at.x, y).is_some() {
             return self.select_word_at(at);
         }
         let header = |e: pages::Editing| Some((e.page, e.header()?.kind));
@@ -581,6 +664,7 @@ impl<S: Shaper> DocEditor<S> {
 
     pub fn select_word_at(&mut self, at: Point) {
         self.core.settle();
+        let at = self.point_in_text(at, false);
         let y = self.core.view_top() + at.y as f64;
         let (p, _) = self.core.hit(at.x, y);
         self.core.select_word(p);

@@ -5,7 +5,7 @@ use std::ops::Range;
 use ed_model::sheet::{Cell, CellRef, CellValue};
 use ed_model::sheet_ops::MAX_COLS;
 
-use crate::book::{Book, BookError, put_entry};
+use crate::book::{Book, BookError};
 use crate::clip::cell_text;
 use crate::entry::{Entry, edit_text, parse_entry};
 use crate::format::is_general;
@@ -255,6 +255,7 @@ impl Book {
                     value: CellValue::Text(new),
                     format: None,
                 }),
+                Ok(other) => self.bound(sheet, *at, other),
                 other => other,
             };
             match entry {
@@ -263,12 +264,7 @@ impl Book {
             }
         }
         done.cells = entries.len();
-        self.transact("Replace", |tx| {
-            for (at, entry) in entries {
-                put_entry(tx, sheet, at, entry)?;
-            }
-            Ok(())
-        })?;
+        self.enter_all(sheet, "Replace", entries)?;
         Ok(done)
     }
 }

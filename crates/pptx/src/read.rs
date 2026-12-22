@@ -11,7 +11,7 @@ use ed_opc::{Package, Relationship, resolve_target};
 use crate::props::{self, Ctx, attrs, emu, parts, u32v};
 use crate::shapes;
 use crate::xml::{self, Node};
-use crate::{Error, OrigSlide, PptxFile, anim, look, notes};
+use crate::{Error, OrigSlide, PptxFile, anim, charts, comments, headers, look, notes};
 
 pub(crate) fn part_text<'a>(package: &'a Package, part: &str) -> Result<&'a str, Error> {
     let bytes = package
@@ -258,9 +258,13 @@ pub(crate) fn read_slide_like(
                 for s in shape_nodes(text, &c)? {
                     let mut shape = shapes::read_shape(s.text(text), ShapeId(0), ctx, &media_of);
                     shape.visit_mut(&mut |s| {
-                        s.chart = shapes::chart_id(s)
+                        let target = shapes::chart_id(s)
                             .and_then(|rid| rel_target(ctx.rels, part, &rid))
-                            .and_then(|target| Some(ChartPart(Arc::from(package.part(&target)?))));
+                            .filter(|t| package.part(t).is_some());
+                        if let Some(t) = target {
+                            s.chart = package.part(&t).map(|b| ChartPart(Arc::from(b)));
+                            s.chart_data = charts::data(package, &t);
+                        }
                     });
                     pres.renew_shape_ids(&mut shape);
                     out.shapes.push(shape);
@@ -471,6 +475,7 @@ impl Reader<'_> {
             animations: sp.animations,
             hidden: props::toggle(xml::get(&a, "show")) == Some(false),
             notes,
+            comments: Vec::new(),
             color_map: sp.color_map,
             source: Some(Arc::from(part)),
         })
@@ -500,6 +505,7 @@ pub(crate) fn read_package(
         masters: HashMap::new(),
         slides: HashMap::new(),
     };
+    reader.pres.no_title_footers = headers::read_no_title(&text, &root);
     if let Some(sz) = child(&children, "sldSz") {
         let a = attrs(&text, sz);
         let size = SlideSize {
@@ -562,6 +568,7 @@ pub(crate) fn read_package(
             .push_slide_as(s.id, slide)
             .map_err(|e| Error::Model(e.to_string()))?;
     }
+    comments::read_all(&package, &main_part, &mut reader.pres, &slides);
     let sections = read_sections(&text, &children, &slides);
     if let Some(s) = &sections {
         reader.pres.set_sections(s.clone());

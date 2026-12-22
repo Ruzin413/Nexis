@@ -5,16 +5,18 @@ use std::time::{Duration, Instant};
 
 use ed_editor::rich::{
     BULLETS, BorderPen, Brush, CellBorders, DocEditor, ListChoice, MULTILEVELS, NUMBERINGS,
-    SetupScope, TableDesign, TablePart, VAlign,
+    TableDesign, TablePart, VAlign,
 };
-use ed_model::doc::{COLOR_SETS, FONT_SETS, HeaderKind, NoteKind, PageField, SectionStart};
-use ed_ui::actions::{CellLines, CellVAlign, SectionBreak, WordList, WordTable, WordTableState};
+use ed_model::doc::{COLOR_SETS, FONT_SETS, HeaderKind, PageField};
+use ed_ui::actions::{
+    CellLines, CellVAlign, LayoutCommand, RefsCommand, ReviewCommand, WordList, WordTable,
+    WordTableState,
+};
 use ed_ui::{WordCommand, WordState};
 use gpui::{Context, KeyBinding, Window, actions, prelude::*};
 
 use super::bar::BarKind;
-use super::styles::ThemeSet;
-use super::{AppShaper, CONTEXT, Doc, DocumentView};
+use super::{AppShaper, CONTEXT, Doc, DocumentView, layout};
 
 actions!(
     document,
@@ -29,6 +31,8 @@ actions!(
         Footnote,
         Endnote,
         UpdateFields,
+        EditBookmark,
+        InsertDate,
         CopyFormat,
         PasteFormat,
         CellTab,
@@ -38,6 +42,8 @@ actions!(
         Heading2,
         Heading3,
         StylePane,
+        ColumnBreak,
+        SoftHyphen,
         Promote,
         Demote,
         IndentMore,
@@ -58,6 +64,8 @@ pub fn key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("ctrl-alt-f", Footnote, c),
         KeyBinding::new("ctrl-alt-d", Endnote, c),
         KeyBinding::new("f9", UpdateFields, c),
+        KeyBinding::new("ctrl-shift-f5", EditBookmark, c),
+        KeyBinding::new("alt-shift-d", InsertDate, c),
         KeyBinding::new("ctrl-shift-c", CopyFormat, c),
         KeyBinding::new("ctrl-shift-v", PasteFormat, c),
         KeyBinding::new("ctrl-tab", CellTab, c),
@@ -67,15 +75,14 @@ pub fn key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("ctrl-alt-2", Heading2, c),
         KeyBinding::new("ctrl-alt-3", Heading3, c),
         KeyBinding::new("ctrl-alt-shift-s", StylePane, c),
+        KeyBinding::new("ctrl-shift-enter", ColumnBreak, c),
+        KeyBinding::new("ctrl--", SoftHyphen, c),
         KeyBinding::new("alt-shift-left", Promote, c),
         KeyBinding::new("alt-shift-right", Demote, c),
         KeyBinding::new("ctrl-m", IndentMore, c),
         KeyBinding::new("ctrl-shift-m", IndentLess, c),
     ]
 }
-
-pub(super) const MIN_ZOOM: f32 = 0.2;
-pub(super) const MAX_ZOOM: f32 = 5.0;
 
 /// A second click on the painter this soon keeps it.
 const TWICE: Duration = Duration::from_millis(500);
@@ -86,13 +93,6 @@ pub(super) struct Painting {
     since: Instant,
     /// Stays until it is put down, not for one selection only.
     keeps: bool,
-}
-
-fn scope(whole: bool) -> SetupScope {
-    match whole {
-        true => SetupScope::WholeDocument,
-        false => SetupScope::ThisSection,
-    }
 }
 
 fn table(e: &mut DocEditor<AppShaper>, command: WordTable) {
@@ -167,7 +167,8 @@ fn list(e: &mut DocEditor<AppShaper>, command: WordList) {
 }
 
 impl DocumentView {
-    /// Carries out a command only the Word ribbon has.
+    /// Carries out a command only the Word ribbon has. Those of a tab with
+    /// an enum of its own are in the file of that name.
     pub fn word_command(
         &mut self,
         command: WordCommand,
@@ -179,7 +180,6 @@ impl DocumentView {
             C::Find => return self.open_bar(BarKind::Find, window, cx),
             C::Replace => return self.open_bar(BarKind::Replace, window, cx),
             C::Link => return self.open_bar(BarKind::Link, window, cx),
-            C::WordCount => return self.open_bar(BarKind::Count, window, cx),
             C::List(WordList::StartAt) => return self.open_bar(BarKind::StartAt, window, cx),
             C::Style(i) => return self.use_style(i, window, cx),
             C::NewStyle => return self.open_bar(BarKind::NewStyle, window, cx),
@@ -187,18 +187,13 @@ impl DocumentView {
                 self.styles.pane = !self.styles.pane;
                 return cx.notify();
             }
-            C::TryColors(i) => return self.try_theme(Some(ThemeSet::Colors(i)), cx),
-            C::TryFonts(i) => return self.try_theme(Some(ThemeSet::Fonts(i)), cx),
-            C::EndTry => return self.try_theme(None, cx),
-            C::NewComment => return self.draft_comment(window, cx),
-            C::NextComment | C::PreviousComment => {
-                let found = self
-                    .word_mut()
-                    .and_then(|e| e.next_comment(command == C::NextComment));
-                return self.choose_comment(found, window, cx);
-            }
             C::FormatPainter => return self.take_brush(cx),
-            C::Zoom(percent) => return self.set_zoom(f32::from(percent) / 100.0, None, cx),
+            C::Layout(command) => return self.layout_command(command, window, cx),
+            C::View(command) => return self.view_command(command, window, cx),
+            C::Review(command) => return self.review_command(command, window, cx),
+            C::Refs(command) => return self.refs_command(command, window, cx),
+            C::Design(command) => return self.design_command(command, window, cx),
+            C::Object(command) => return self.object_command(command, window, cx),
             _ => {}
         }
         self.word_edit(window, cx, |e| match command {
@@ -216,80 +211,45 @@ impl DocumentView {
             C::UpdateStyle => {
                 e.update_style();
             }
-            C::ThemeColors(_) | C::ThemeFonts(_) => {
-                let set = match command {
-                    C::ThemeColors(i) => ThemeSet::Colors(i),
-                    C::ThemeFonts(i) => ThemeSet::Fonts(i),
-                    _ => return,
-                };
-                if let Some(theme) = set.of(e.theme()) {
-                    e.set_theme(theme);
-                }
-            }
-            C::ToggleTracking => e.set_tracking(!e.is_tracking()),
-            C::Accept | C::Reject => {
-                e.settle_here(command == C::Accept);
-            }
-            C::AcceptAll => e.settle_all(true),
-            C::RejectAll => e.settle_all(false),
-            C::NextChange => {
-                e.next_change(true);
-            }
-            C::PreviousChange => {
-                e.next_change(false);
-            }
-            C::DeleteComment => {
-                if let Some(id) = e.comment_here() {
-                    e.delete_comment(id);
-                }
-            }
-            C::Footnote => {
-                e.add_note(NoteKind::Footnote);
-            }
-            C::Endnote => {
-                e.add_note(NoteKind::Endnote);
-            }
-            C::Contents => {
-                e.insert_contents("Contents");
-            }
-            C::UpdateFields => e.update_fields(),
-            C::Paper { size, whole } => {
-                e.set_paper(scope(whole), size.0, size.1);
-            }
-            C::Landscape { on, whole } => {
-                e.set_landscape(scope(whole), on);
-            }
-            C::Margins { sides, whole } => {
-                e.set_margins(scope(whole), sides);
-            }
-            C::Section(start) => {
-                e.insert_section_break(match start {
-                    SectionBreak::NextPage => SectionStart::NextPage,
-                    SectionBreak::Continuous => SectionStart::Continuous,
-                    SectionBreak::EvenPage => SectionStart::EvenPage,
-                    SectionBreak::OddPage => SectionStart::OddPage,
-                });
-            }
             // Done above.
             C::Find
             | C::Replace
             | C::Link
-            | C::WordCount
+            | C::FormatPainter
             | C::Style(_)
             | C::NewStyle
             | C::StylePane
-            | C::TryColors(_)
-            | C::TryFonts(_)
-            | C::EndTry
-            | C::NewComment
-            | C::NextComment
-            | C::PreviousComment
-            | C::FormatPainter
-            | C::Zoom(_) => {}
+            | C::Layout(_)
+            | C::View(_)
+            | C::Review(_)
+            | C::Refs(_)
+            | C::Object(_)
+            | C::Design(_) => {}
         });
     }
 
     /// What the Word ribbon shows.
+    /// Shows what a command would do, instead of the one shown before.
+    pub fn try_command(
+        &mut self,
+        command: Option<WordCommand>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match command {
+            Some(command) => {
+                self.trying = true;
+                self.word_command(command, window, cx);
+                self.trying = false;
+            }
+            None => {
+                if self.word_mut().is_some_and(|e| e.end_trial()) {
+                    cx.notify();
+                }
+            }
+        }
+    }
+
     pub fn word_state(&self) -> WordState {
         let Doc::Word(e) = &self.doc else {
             return WordState::default();
@@ -307,6 +267,7 @@ impl DocumentView {
             }),
             can_insert_table: e.can_insert_table(),
             tracking: e.is_tracking(),
+            review: self.review_state(),
             can_comment: e.can_comment(),
             in_comment: e.comment_here().is_some(),
             can_note: e.can_add_note(),
@@ -324,6 +285,8 @@ impl DocumentView {
             style_pane: self.styles.pane,
             colors: place(COLOR_SETS.iter().map(|s| s.0), &e.theme().color_name),
             fonts: place(FONT_SETS.iter().map(|s| s.0), &e.theme().font_name),
+            object: self.object_state(),
+            layout: layout::state(e, &page),
         }
     }
 
@@ -362,24 +325,6 @@ impl DocumentView {
         }
     }
 
-    // ---- Zoom ----
-
-    /// Shows the page at `zoom` times its size; the text at `y` below the
-    /// top of the view, or else its top, stays where it is.
-    pub(super) fn set_zoom(&mut self, zoom: f32, y: Option<f32>, cx: &mut Context<Self>) {
-        let new = zoom.clamp(MIN_ZOOM, MAX_ZOOM);
-        let (old, height) = (self.zoom, self.viewport.1);
-        if let Doc::Word(e) = &mut self.doc
-            && new != old
-        {
-            let y = y.unwrap_or(0.0);
-            self.zoom = new;
-            e.set_viewport(height / new);
-            e.scroll_by(y / old - y / new);
-            cx.notify();
-        }
-    }
-
     // ---- Keys ----
 
     fn cell_tab(&mut self, _: &CellTab, w: &mut Window, cx: &mut Context<Self>) {
@@ -391,7 +336,9 @@ impl DocumentView {
     pub(super) fn escape(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         let inside =
             |e: &DocEditor<AppShaper>| e.header_open().is_some() || e.note_open().is_some();
-        if self.painting.take().is_some() {
+        if self.object_escape(cx) {
+            // It was for a picture or shape.
+        } else if self.painting.take().is_some() {
             cx.notify();
         } else if self.word().is_some_and(inside) {
             self.word_edit(w, cx, |e| {
@@ -409,40 +356,54 @@ impl DocumentView {
 
     pub(super) fn on_commands(div: gpui::Div, cx: &mut Context<Self>) -> gpui::Div {
         macro_rules! commands {
-            ($($action:ident)*) => {
+            ($($action:ident => $command:expr,)*) => {
                 div $(.on_action(cx.listener(|v, _: &$action, w, cx| {
-                    v.word_command(WordCommand::$action, w, cx)
+                    v.word_command($command, w, cx)
                 })))*
             };
         }
-        commands!(Find Replace StylePane ToggleTracking NewComment Footnote Endnote UpdateFields)
-            .on_action(cx.listener(|v, _: &EditLink, w, cx| {
-                v.word_command(WordCommand::Link, w, cx);
-            }))
-            .on_action(cx.listener(|v, _: &FindNext, w, cx| v.find_again(true, w, cx)))
-            .on_action(cx.listener(|v, _: &FindPrevious, w, cx| v.find_again(false, w, cx)))
-            .on_action(cx.listener(Self::copy_format))
-            .on_action(cx.listener(Self::paste_format))
-            .on_action(cx.listener(Self::cell_tab))
-            .on_action(cx.listener(|v, _: &NormalStyle, w, cx| v.style_named("Normal", w, cx)))
-            .on_action(cx.listener(|v, _: &Heading1, w, cx| v.style_named("Heading 1", w, cx)))
-            .on_action(cx.listener(|v, _: &Heading2, w, cx| v.style_named("Heading 2", w, cx)))
-            .on_action(cx.listener(|v, _: &Heading3, w, cx| v.style_named("Heading 3", w, cx)))
-            .on_action(cx.listener(|v, _: &BulletList, w, cx| {
-                v.word_edit(w, cx, |e| e.toggle_bullets());
-            }))
-            .on_action(cx.listener(|v, _: &Promote, w, cx| {
-                v.word_edit(w, cx, |e| e.promote(true));
-            }))
-            .on_action(cx.listener(|v, _: &IndentMore, w, cx| {
-                v.word_edit(w, cx, |e| e.indent(true));
-            }))
-            .on_action(cx.listener(|v, _: &IndentLess, w, cx| {
-                v.word_edit(w, cx, |e| e.indent(false));
-            }))
-            .on_action(cx.listener(|v, _: &Demote, w, cx| {
-                v.word_edit(w, cx, |e| e.promote(false));
-            }))
+        use WordCommand as C;
+        commands!(
+            Find => C::Find,
+            Replace => C::Replace,
+            StylePane => C::StylePane,
+            ColumnBreak => C::Layout(LayoutCommand::ColumnBreak),
+            SoftHyphen => C::Layout(LayoutCommand::SoftHyphen),
+            ToggleTracking => C::Review(ReviewCommand::ToggleTracking),
+            NewComment => C::Review(ReviewCommand::NewComment),
+            Footnote => C::Refs(RefsCommand::Footnote),
+            Endnote => C::Refs(RefsCommand::Endnote),
+            UpdateFields => C::Refs(RefsCommand::UpdateFields),
+            EditBookmark => C::Refs(RefsCommand::Bookmark),
+            InsertDate => C::Refs(RefsCommand::DateTime),
+        )
+        .on_action(cx.listener(|v, _: &EditLink, w, cx| {
+            v.word_command(WordCommand::Link, w, cx);
+        }))
+        .on_action(cx.listener(|v, _: &FindNext, w, cx| v.find_again(true, w, cx)))
+        .on_action(cx.listener(|v, _: &FindPrevious, w, cx| v.find_again(false, w, cx)))
+        .on_action(cx.listener(Self::copy_format))
+        .on_action(cx.listener(Self::paste_format))
+        .on_action(cx.listener(Self::cell_tab))
+        .on_action(cx.listener(|v, _: &NormalStyle, w, cx| v.style_named("Normal", w, cx)))
+        .on_action(cx.listener(|v, _: &Heading1, w, cx| v.style_named("Heading 1", w, cx)))
+        .on_action(cx.listener(|v, _: &Heading2, w, cx| v.style_named("Heading 2", w, cx)))
+        .on_action(cx.listener(|v, _: &Heading3, w, cx| v.style_named("Heading 3", w, cx)))
+        .on_action(cx.listener(|v, _: &BulletList, w, cx| {
+            v.word_edit(w, cx, |e| e.toggle_bullets());
+        }))
+        .on_action(cx.listener(|v, _: &Promote, w, cx| {
+            v.word_edit(w, cx, |e| e.promote(true));
+        }))
+        .on_action(cx.listener(|v, _: &IndentMore, w, cx| {
+            v.word_edit(w, cx, |e| e.indent(true));
+        }))
+        .on_action(cx.listener(|v, _: &IndentLess, w, cx| {
+            v.word_edit(w, cx, |e| e.indent(false));
+        }))
+        .on_action(cx.listener(|v, _: &Demote, w, cx| {
+            v.word_edit(w, cx, |e| e.promote(false));
+        }))
     }
 }
 

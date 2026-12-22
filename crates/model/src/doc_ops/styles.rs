@@ -41,6 +41,13 @@ fn para_props() -> Vec<ParaProp> {
         ListLevel(None),
         Tabs(None),
         Outline(None),
+        KeepNext(None),
+        KeepLines(None),
+        PageBreakBefore(None),
+        WidowControl(None),
+        Contextual(None),
+        NoLineNumbers(None),
+        NoHyphens(None),
     ]
 }
 

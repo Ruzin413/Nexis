@@ -8,16 +8,15 @@ use std::sync::Arc;
 use ed_chart::{Chart, Options};
 use ed_model::sheet::{Anchor, CellRef, Corner, DrawingKind, SheetDrawing};
 use ed_model::sheet_ops::{MAX_COLS, MAX_ROWS};
-use ed_render::DisplayList;
+use ed_render::{DisplayList, Scale};
 use ed_text::Shaper;
 use gpui::{
     App, Bounds, Context, CursorStyle, Image, ImageFormat, Pixels, Point, RenderImage, Window,
     point, px, size,
 };
 
-use crate::charts::ChartKind;
 use crate::format::format_number;
-use crate::paint::{Layout, Pane};
+use crate::paint::{Layout, Pane, zoomed};
 use crate::view::{Drag, SheetView, short_message};
 
 /// Draws the engine's display lists in the window. The app has one.
@@ -104,7 +103,9 @@ impl Placed {
 
 struct Drawn {
     chart: Arc<Chart>,
+    /// At 100%.
     size: (f32, f32),
+    zoom: f32,
     list: Rc<DisplayList>,
 }
 
@@ -116,6 +117,8 @@ pub(crate) struct Drawings {
     pub placed: Vec<Placed>,
     /// The selected one.
     pub picked: Option<usize>,
+    /// A chart as the open dialog would change it.
+    pub preview: Option<(usize, Arc<Chart>)>,
     charts: HashMap<(usize, usize), Drawn>,
     /// Decoded pictures by the address and length of their file.
     pictures: HashMap<(usize, usize), Option<Arc<RenderImage>>>,
@@ -228,12 +231,12 @@ impl SheetView {
             if let Some(r) = l.rows.get(i) {
                 return Some(r.1);
             }
-            let below = (last.0 + 1..row).map(|r| self.row_px(r, window));
+            let below = (last.0 + 1..row).map(|r| self.row_h(r, window));
             return Some(last.1 + last.2 + below.sum::<f32>());
         }
         let mut up = 0.0;
         for r in (row..first.0).rev() {
-            up += self.row_px(r, window);
+            up += self.row_h(r, window);
             if up > far {
                 return None;
             }
@@ -248,12 +251,12 @@ impl SheetView {
             if let Some(c) = l.cols.get(i) {
                 return Some(c.1);
             }
-            let past = (last.0 + 1..col).map(|c| self.col_px(c));
+            let past = (last.0 + 1..col).map(|c| self.col_w(c));
             return Some(last.1 + last.2 + past.sum::<f32>());
         }
         let mut before = 0.0;
         for c in (col..first.0).rev() {
-            before += self.col_px(c);
+            before += self.col_w(c);
             if before > far {
                 return None;
             }
@@ -288,6 +291,8 @@ impl SheetView {
         if from.cell.row > last_row || from.cell.col > last_col {
             return None;
         }
+        let zoom = self.zoom();
+        let pixels = |emu| pixels(emu) * zoom;
         // Offsets in a cell end with the cell.
         let (dx, dy) = (pixels(from.dx).max(0.0), pixels(from.dy).max(0.0));
         let (x, y, w, h) = match to {
@@ -302,12 +307,12 @@ impl SheetView {
                     return None;
                 }
                 let all = f32::INFINITY;
-                let x = self.col_start(l, from.cell.col, all)? + dx.min(self.col_px(from.cell.col));
-                let row_h = self.row_px(from.cell.row, window);
+                let x = self.col_start(l, from.cell.col, all)? + dx.min(self.col_w(from.cell.col));
+                let row_h = self.row_h(from.cell.row, window);
                 let y = self.row_top(l, from.cell.row, all, window)? + dy.min(row_h);
-                let right = pixels(to.dx).clamp(0.0, self.col_px(to.cell.col));
+                let right = pixels(to.dx).clamp(0.0, self.col_w(to.cell.col));
                 let right = self.col_start(l, to.cell.col, all)? + right;
-                let bottom = pixels(to.dy).clamp(0.0, self.row_px(to.cell.row, window));
+                let bottom = pixels(to.dy).clamp(0.0, self.row_h(to.cell.row, window));
                 let bottom = self.row_top(l, to.cell.row, all, window)? + bottom;
                 (x, y, right - x, bottom - y)
             }
@@ -384,48 +389,72 @@ impl SheetView {
         out
     }
 
-    /// What to draw for a drawing of this size.
+    /// What to draw for a drawing that is this large on the screen.
     pub(crate) fn face(&mut self, index: usize, w: f32, h: f32) -> Option<Face> {
         let sheet = self.sheet;
         match &self.book.drawings(sheet).get(index)?.kind {
-            DrawingKind::Other => None,
+            DrawingKind::Other | DrawingKind::Shape(_) => None,
             DrawingKind::Picture(bytes) => {
                 let key = (bytes.as_ptr() as usize, bytes.len());
                 let image = self.drawings.pictures.get(&key).cloned().flatten();
                 Some(image.map_or(Face::Blank, Face::Picture))
             }
             DrawingKind::Chart(_) => {
-                let (Some(painter), Some(chart)) =
-                    (self.drawings.painter.clone(), self.book.chart(sheet, index))
-                else {
+                let preview = self.drawings.preview.as_ref();
+                let preview = preview.filter(|p| p.0 == index).map(|p| p.1.clone());
+                let chart = preview.or_else(|| self.book.chart(sheet, index));
+                let (Some(painter), Some(chart)) = (self.drawings.painter.clone(), chart) else {
                     return Some(Face::Blank);
                 };
+                // Laid out at 100%, so that nothing moves in it.
+                let zoom = self.zoom();
+                let size = ((w / zoom).round(), (h / zoom).round());
                 if let Some(d) = self.drawings.charts.get(&(sheet, index))
                     && Arc::ptr_eq(&d.chart, &chart)
-                    && d.size == (w, h)
+                    && d.size == size
+                    && d.zoom == zoom
                 {
                     return Some(Face::List(d.list.clone(), painter));
                 }
-                let date1904 = chart.date1904 || self.book.workbook().date1904;
-                let format = |n: f64, code: &str| {
-                    let shown = format_number(n, code, date1904).text;
-                    shown.unwrap_or_else(|| ed_formula::number_to_text(n))
-                };
-                let options = Options {
-                    format: &format,
-                    ..Options::default()
-                };
-                let drawing = ed_chart::draw(&chart, painter.borrow().shaper(), &options, w, h);
-                let list = Rc::new(drawing.list);
+                let mut list = self.draw_chart(&chart, &painter, size.0, size.1);
+                if zoom != 1.0 {
+                    let scale = Scale {
+                        s: zoom,
+                        dx: 0.0,
+                        dy: 0.0,
+                    };
+                    list.items = scale.items(&list.items);
+                }
+                let list = Rc::new(list);
                 let drawn = Drawn {
                     chart,
-                    size: (w, h),
+                    size,
+                    zoom,
                     list: list.clone(),
                 };
                 self.drawings.charts.insert((sheet, index), drawn);
                 Some(Face::List(list, painter))
             }
         }
+    }
+
+    pub(crate) fn draw_chart(
+        &self,
+        chart: &Chart,
+        painter: &SharedPainter,
+        w: f32,
+        h: f32,
+    ) -> DisplayList {
+        let date1904 = chart.date1904 || self.book.workbook().date1904;
+        let format = |n: f64, code: &str| {
+            let shown = format_number(n, code, date1904).text;
+            shown.unwrap_or_else(|| ed_formula::number_to_text(n))
+        };
+        let options = Options {
+            format: &format,
+            ..Options::default()
+        };
+        ed_chart::draw(chart, painter.borrow().shaper(), &options, w, h).list
     }
 
     /// Decodes the pictures of this sheet that were not needed before.
@@ -463,7 +492,12 @@ impl SheetView {
             .map(|p| (p.index, Edge { x: 0, y: 0 }))
     }
 
-    /// The height of a row without measuring one that was never shown.
+    /// The height of a row on the screen, without measuring one that was
+    /// never shown.
+    fn known_row_h(&self, row: u32) -> f32 {
+        zoomed(self.known_row_px(row), self.zoom())
+    }
+
     fn known_row_px(&self, row: u32) -> f32 {
         let Some(s) = self.book.sheet(self.sheet) else {
             return crate::view::ROW_H;
@@ -481,12 +515,12 @@ impl SheetView {
     /// the first cell.
     fn corner_at(&self, l: &Layout, x: f32, y: f32) -> Option<Corner> {
         let (row, col) = (l.rows.first()?, l.cols.first()?);
-        let (r, dy) = line_at(y - row.1, row.0, MAX_ROWS, |r| self.known_row_px(r));
-        let (c, dx) = line_at(x - col.1, col.0, MAX_COLS, |c| self.col_px(c));
+        let (r, dy) = line_at(y - row.1, row.0, MAX_ROWS, |r| self.known_row_h(r));
+        let (c, dx) = line_at(x - col.1, col.0, MAX_COLS, |c| self.col_w(c));
         Some(Corner {
             cell: CellRef { row: r, col: c },
-            dx: emu(dx),
-            dy: emu(dy),
+            dx: emu(dx / self.zoom()),
+            dy: emu(dy / self.zoom()),
         })
     }
 
@@ -496,13 +530,16 @@ impl SheetView {
         let (x, y) = (f32::from(local.x), f32::from(local.y));
         let (w, h) = (f32::from(area.size.width), f32::from(area.size.height));
         let from = self.corner_at(l, x, y)?;
+        let zoom = self.zoom();
+        let pixels = |emu| pixels(emu) * zoom;
+        let emu = |px: f32| emu(px / zoom);
         Some(match *old {
             Anchor::Cells { sized, .. } => {
                 // Pushed back into the sheet it keeps its size.
                 let left = self.col_start(l, from.cell.col, f32::INFINITY)? + pixels(from.dx);
                 let first = l.rows.first()?;
-                let above = (from.cell.row..first.0).map(|r| self.known_row_px(r));
-                let inside = (first.0..from.cell.row).map(|r| self.known_row_px(r));
+                let above = (from.cell.row..first.0).map(|r| self.known_row_h(r));
+                let inside = (first.0..from.cell.row).map(|r| self.known_row_h(r));
                 let top = first.1 - above.sum::<f32>() + inside.sum::<f32>() + pixels(from.dy);
                 Anchor::Cells {
                     from,
@@ -516,10 +553,8 @@ impl SheetView {
                 height: emu(h),
             },
             Anchor::Sheet { .. } => {
-                let above = (0..from.cell.row)
-                    .map(|r| self.known_row_px(r))
-                    .sum::<f32>();
-                let before = (0..from.cell.col).map(|c| self.col_px(c)).sum::<f32>();
+                let above = (0..from.cell.row).map(|r| self.known_row_h(r)).sum::<f32>();
+                let before = (0..from.cell.col).map(|c| self.col_w(c)).sum::<f32>();
                 Anchor::Sheet {
                     x: emu(before) + from.dx,
                     y: emu(above) + from.dy,
@@ -599,14 +634,15 @@ impl SheetView {
     }
 
     /// Makes a chart of the selected cells in the middle of the window.
-    pub fn insert_chart(&mut self, kind: ChartKind, cx: &mut Context<Self>) {
+    pub fn insert_chart(&mut self, kind: impl Into<ed_chart::Kind>, cx: &mut Context<Self>) {
         if !self.finish_edit(cx) {
             return;
         }
         let Some((l, clip)) = self.layout.as_ref().and_then(|l| l.split_up().pop()) else {
             return;
         };
-        let new = size(px(NEW_SIZE.0), px(NEW_SIZE.1));
+        let zoom = self.zoom();
+        let new = size(px(NEW_SIZE.0 * zoom), px(NEW_SIZE.1 * zoom));
         let free = clip.size - new;
         let by = point(free.width.max(px(0.)) / 2.0, free.height.max(px(0.)) / 2.0);
         // Several new ones do not hide each other.

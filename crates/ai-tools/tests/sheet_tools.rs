@@ -374,7 +374,7 @@ fn a_sheet_is_arranged_in_one_suggestion() {
     assert_eq!(sheet.row_heights.get(4), None);
     assert!(sheet.hidden_cols.contains(2) && !sheet.hidden_cols.contains(3));
     assert_eq!(hidden(&wb), [7, 8, 9]);
-    assert_eq!(answers[0]["suggestion"].as_u64().is_some(), true);
+    assert!(answers[0]["suggestion"].as_u64().is_some());
     let back = json!({"unmerge": ["A1"], "show": ["C", "8"], "freeze_rows": 0});
     let (wb, _) = run(&wb, &[("arrange_sheet", back)]);
     assert!(wb.sheets[0].merges.is_empty());

@@ -115,6 +115,16 @@ impl Field {
         &self.line.text
     }
 
+    /// Puts `text` in place of what is there, with the caret at its end.
+    pub fn set_text(&mut self, text: &str, cx: &mut Context<Self>) {
+        self.line = match self.line.multi {
+            true => LineEdit::with_lines(text),
+            false => LineEdit::new(text),
+        };
+        self.move_to_end(cx);
+        self.changed(cx);
+    }
+
     pub fn select_all(&mut self, cx: &mut Context<Self>) {
         self.line.select_all();
         cx.notify();

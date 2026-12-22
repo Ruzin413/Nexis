@@ -4,7 +4,6 @@ use std::borrow::Cow;
 
 use ed_formula::date::{serial_from_ymd, ymd_from_serial};
 use ed_model::sheet::{Cell, CellRef, CellValue};
-use ed_model::sheet_ops::SheetOp;
 
 use crate::book::{Book, BookError};
 use crate::clip::shift_formula;
@@ -606,8 +605,8 @@ impl Book {
         } else {
             to.left..=to.right
         };
-        let filtered = s.filter.as_ref().is_some_and(|f| !f.columns.is_empty());
-        let mut ops = Vec::new();
+        let filtered = crate::filter::active(s).next().is_some();
+        let mut cells = Vec::new();
         for line in lines {
             let places: Vec<CellRef> = (0..len as u32).map(|i| place(line, base + i)).collect();
             let parts: Vec<(usize, usize, Series)> = runs(self, sheet, &places)
@@ -654,7 +653,11 @@ impl Book {
                         if let Some(f) = &c.formula {
                             let rows = i64::from(at.row) - i64::from(source.row);
                             let cols = i64::from(at.col) - i64::from(source.col);
-                            new.formula = Some(shift_formula(f, rows, cols));
+                            let to = |f: &str| shift_formula(f, rows, cols);
+                            new.formula = Some(match extend {
+                                Some(_) => to(&self.next_columns(sheet, source, f, cols)),
+                                None => to(f),
+                            });
                         } else {
                             new.value = series.value(nth, c, date1904);
                         }
@@ -669,11 +672,11 @@ impl Book {
                     }
                 };
                 if cell.is_some() || s.cells.contains_key(&at) {
-                    ops.push(SheetOp::SetCell { sheet, at, cell });
+                    cells.push((at, cell));
                 }
             }
         }
-        Ok(self.apply("Fill", &ops)?)
+        self.put("Fill", sheet, cells, Vec::new())
     }
 
     /// Where a double click on the fill handle fills `r` to: down as far as

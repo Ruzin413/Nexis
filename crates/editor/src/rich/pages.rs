@@ -6,16 +6,18 @@
 //! the body waits in [`Core::body`]; [`Core::in_body`] swaps it in for the
 //! length of a call, and headers are laid out and painted the same way.
 
-use std::collections::HashMap;
+use std::{collections::HashMap, sync::Arc};
 
 use ed_model::doc::{
-    BlockId, Container, HeaderKind, HeaderPages, HeaderPlace, NoteId, PageSetup, Section,
-    SectionStart,
+    BlockId, BoxId, Container, HeaderKind, HeaderPages, HeaderPlace, LineNumbers, LineRestart,
+    NoteId, PageSetup, Section, SectionStart,
 };
 use ed_text::Shaper;
 
 use super::Selection;
+use super::columns::{Lane, lanes};
 use super::core::{Core, Item, PAGE_GAP};
+use super::objects::Floats;
 use super::para::{Foot, Pages, ParaLayout};
 use super::runs::twips;
 use crate::fenwick::Fenwick;
@@ -44,7 +46,20 @@ pub(crate) struct Part {
     pub sheet: Sheet,
     start: SectionStart,
     /// Starts on the page the part before it ends on.
-    joins: bool,
+    pub joins: bool,
+    /// The sheets of paper: the same as `sheet.pages` without columns.
+    pub paper: Pages,
+    pub lanes: Arc<[Lane]>,
+    /// Width of the text between the margins.
+    pub room: f32,
+    /// A line is drawn between the columns.
+    pub separator: bool,
+    pub numbers: Option<LineNumbers>,
+    /// The columns of the last page have to be made equally long.
+    pub unequal: bool,
+    /// Where the part ended when they were, and how far down the paper.
+    pub ended: f64,
+    pub used: f64,
     first_number: Option<u32>,
     /// The first page has its own header and footer.
     first_page: bool,
@@ -87,6 +102,17 @@ impl Part {
             },
             start: SectionStart::NextPage,
             joins: false,
+            paper: Pages::ENDLESS,
+            lanes: Arc::new([Lane {
+                dx: 0.0,
+                width: column,
+            }]),
+            room: column,
+            separator: false,
+            numbers: None,
+            unequal: false,
+            ended: f64::NEG_INFINITY,
+            used: 0.0,
             first_number: None,
             first_page: false,
             even_pages: false,
@@ -99,7 +125,7 @@ impl Part {
 
     /// Which of the headers the page at `index` shows.
     fn pages_at(&self, index: usize) -> HeaderPages {
-        let pages = &self.sheet.pages;
+        let pages = &self.paper;
         if self.first_page && index == pages.first && !self.joins {
             HeaderPages::First
         } else if self.even_pages && pages.number(index).is_multiple_of(2) {
@@ -136,6 +162,7 @@ pub(crate) struct Flow {
     pub shown: Option<(usize, usize)>,
     pub dirty: bool,
     pub stale_tables: Vec<BlockId>,
+    pub floats: Floats,
 }
 
 impl Flow {
@@ -155,6 +182,7 @@ impl Flow {
             shown: None,
             dirty: false,
             stale_tables: Vec::new(),
+            floats: Floats::default(),
         }
     }
 }
@@ -170,13 +198,15 @@ pub(crate) struct Editing {
 pub(crate) enum Place {
     Header(HeaderPlace),
     Note(NoteId),
+    /// The text of a shape.
+    Box(BoxId),
 }
 
 impl Editing {
     pub fn header(&self) -> Option<HeaderPlace> {
         match self.place {
             Place::Header(h) => Some(h),
-            Place::Note(_) => None,
+            Place::Note(_) | Place::Box(_) => None,
         }
     }
 }
@@ -210,6 +240,7 @@ impl<S: Shaper> Core<S> {
         swap(&mut self.shown, &mut f.shown);
         swap(&mut self.dirty, &mut f.dirty);
         swap(&mut self.stale_tables, &mut f.stale_tables);
+        swap(&mut self.floats, &mut f.floats);
     }
 
     /// Runs `f` with the body in the fields.
@@ -256,9 +287,9 @@ impl<S: Shaper> Core<S> {
     /// The part whose paper and headers a page has: the first one on it.
     fn part_of_page(&self, page: usize) -> &Part {
         let parts = self.body_parts();
-        let k = parts.partition_point(|p| p.sheet.pages.first <= page);
+        let k = parts.partition_point(|p| p.paper.first <= page);
         let mut k = k.saturating_sub(1);
-        while k > 0 && parts[k].joins && parts[k].sheet.pages.first == page {
+        while k > 0 && parts[k].joins && parts[k].paper.first == page {
             k -= 1;
         }
         &parts[k]
@@ -267,16 +298,69 @@ impl<S: Shaper> Core<S> {
     /// The page absolute `y` is on, or the one above it between pages.
     pub(crate) fn page_of(&self, y: f64) -> usize {
         let parts = self.body_parts();
-        let k = parts.partition_point(|p| p.sheet.pages.start <= y);
-        parts[k.saturating_sub(1)].sheet.pages.page_of(y)
+        let k = parts.partition_point(|p| p.paper.start <= y);
+        parts[k.saturating_sub(1)].paper.page_of(y)
     }
 
     pub(crate) fn page_top(&self, page: usize) -> f64 {
-        self.part_of_page(page).sheet.pages.page_top(page)
+        self.part_of_page(page).paper.page_top(page)
     }
 
     pub(crate) fn page_sheet(&self, page: usize) -> Sheet {
-        self.part_of_page(page).sheet
+        let part = self.part_of_page(page);
+        Sheet {
+            pages: part.paper,
+            column: part.room,
+            ..part.sheet
+        }
+    }
+
+    /// The part a column of the flow belongs to: the first one in it. Without
+    /// columns a column of the flow, or strip, is a page.
+    pub(crate) fn strip_part(&self, strip: usize) -> &Part {
+        let parts = self.body_parts();
+        let k = parts.partition_point(|p| p.sheet.pages.first <= strip);
+        let mut k = k.saturating_sub(1);
+        while k > 0 && parts[k].joins && parts[k].sheet.pages.first == strip {
+            let before = &parts[k - 1].sheet.pages;
+            if before.page_top(strip) != parts[k].sheet.pages.start || before.cols > 1 {
+                break;
+            }
+            k -= 1;
+        }
+        &parts[k]
+    }
+
+    /// The part whose strips absolute `y` of the flow is in.
+    pub(crate) fn part_at(&self, y: f64) -> &Part {
+        let parts = self.body_parts();
+        let k = parts.partition_point(|p| p.sheet.pages.start <= y);
+        &parts[k.saturating_sub(1)]
+    }
+
+    /// The strip that absolute `y` of the flow is in.
+    pub(crate) fn strip_of(&self, y: f64) -> usize {
+        self.part_at(y).sheet.pages.page_of(y)
+    }
+
+    pub(crate) fn strip_top(&self, strip: usize) -> f64 {
+        self.strip_part(strip).sheet.pages.page_top(strip)
+    }
+
+    /// The number of the page a strip is on.
+    pub(crate) fn strip_number(&self, strip: usize) -> usize {
+        self.strip_part(strip).sheet.pages.number(strip)
+    }
+
+    pub(crate) fn strip_sheet(&self, strip: usize) -> Sheet {
+        let part = self.strip_part(strip);
+        match part.uneven() {
+            true => Sheet {
+                column: part.lane(strip).width,
+                ..part.sheet
+            },
+            false => part.sheet,
+        }
     }
 
     pub(crate) fn page_width(&self) -> f32 {
@@ -287,25 +371,28 @@ impl<S: Shaper> Core<S> {
 
     pub(crate) fn pages_total(&self) -> usize {
         let parts = self.body_parts();
-        let last = parts[parts.len() - 1].sheet.pages;
+        let part = &parts[parts.len() - 1];
+        let last = part.sheet.pages;
         let end = self.body_base() + self.body_heights().total() + self.tail;
         let page = last.page_of(end - 1e-6).max(last.first);
         // Footnotes may go on on pages without text.
         let items = self.body.as_ref().map_or(&self.items, |b| &b.items);
         let foot = items.last().map_or(Foot::default(), |i| i.foot);
         let pages = Pages { foot, ..last };
-        (page..)
+        let page = (page..)
             .find(|p| pages.foot_on(*p).over <= 0.0)
-            .unwrap_or(page)
-            + 1
+            .unwrap_or(page);
+        part.page(page) + 1
     }
 
     /// Reads the sections, their paper and their headers from the document.
     pub(crate) fn set_page(&mut self) {
         self.in_body(|c| {
             let parts = c.read_parts();
+            c.columned = parts.iter().any(|p| p.lanes.len() > 1);
             c.parts = parts;
             c.sheets_rev += 1;
+            c.items.iter_mut().for_each(|i| i.lines = None);
             c.place_parts(1, true);
         });
         self.shown_headers.clear();
@@ -351,6 +438,9 @@ impl<S: Shaper> Core<S> {
             let repeats = !own
                 && setup.start == SectionStart::Continuous
                 && setup.first_number.is_none()
+                && setup
+                    .line_numbers
+                    .is_none_or(|n| n.restart != LineRestart::Section)
                 && before.is_some_and(|b| b == same);
             before = Some(same);
             let started = out.last().map_or(0, |p| p.end);
@@ -400,28 +490,39 @@ impl<S: Shaper> Core<S> {
             };
             *m = (side(0, p.top), side(1, p.bottom));
         }
+        let lanes = lanes(p, column);
+        let pages = Pages {
+            gap: PAGE_GAP as f64,
+            height: h as f64,
+            top: margins[0].0,
+            bottom: margins[0].1,
+            first: 0,
+            start: PAGE_GAP as f64,
+            first_margins: p.first_page.then_some(margins[1]),
+            even_margins: even_pages.then_some(margins[2]),
+            numbers: p.first_number.map_or(1, i64::from),
+            ..Pages::ENDLESS
+        };
         Part {
             end,
             sheet: Sheet {
                 pages: Pages {
-                    gap: PAGE_GAP as f64,
-                    height: h as f64,
-                    top: margins[0].0,
-                    bottom: margins[0].1,
-                    first: 0,
-                    start: PAGE_GAP as f64,
-                    first_margins: p.first_page.then_some(margins[1]),
-                    even_margins: even_pages.then_some(margins[2]),
-                    lowered: 0.0,
-                    numbers: p.first_number.map_or(1, i64::from),
-                    foot: Foot::default(),
-                    note: None,
+                    cols: lanes.len(),
+                    ..pages
                 },
                 x,
                 width: paper,
                 left: x + left,
-                column,
+                column: lanes.iter().map(|l| l.width).fold(0.0, f32::max),
             },
+            paper: pages,
+            lanes: lanes.into(),
+            room: column,
+            separator: p.columns.separator,
+            numbers: p.line_numbers,
+            unequal: false,
+            ended: f64::NEG_INFINITY,
+            used: 0.0,
             start: p.start,
             joins: false,
             first_number: p.first_number,
@@ -441,38 +542,71 @@ impl<S: Shaper> Core<S> {
             let end = self.base() + self.heights.prefix(self.parts[k - 1].end);
             let paper = |s: &Sheet| (s.width, s.pages.height);
             let same_paper = paper(&self.parts[k - 1].sheet) == paper(&self.parts[k].sheet);
-            let before = self.parts[k - 1].sheet.pages;
+            let foot = self.parts[k - 1].end.checked_sub(1);
+            let foot = foot.and_then(|i| self.items.get(i)).map(|i| i.foot);
+            let (left, right) = self.parts.split_at_mut(k);
+            let (old, part) = (&mut left[k - 1], &mut right[0]);
+            let before = old.sheet.pages;
             let last = before.page_of(end - 1e-6).max(before.first);
-            let part = &mut self.parts[k];
-            // Without columns the next one is the next page.
+            let page = old.page(last);
             part.joins = part.start == SectionStart::Continuous && same_paper;
-            let mut first = last + usize::from(!part.joins);
-            let number = |p: usize| match part.first_number {
-                Some(n) => n as usize,
-                None => before.number(p),
-            };
+            let columns = part.joins && (before.cols > 1 || part.lanes.len() > 1);
+            if columns && before.cols > 1 && !self.balancing && old.ended != end {
+                old.unequal = true;
+            }
             let even = match part.start {
                 SectionStart::EvenPage => Some(true),
                 SectionStart::OddPage => Some(false),
                 _ => None,
             };
-            let skips = even.is_some_and(|e| before.number(first).is_multiple_of(2) != e);
-            first += usize::from(skips);
-            let start = before.page_top(last) + (first - last) as f64 * before.stride();
-            let numbers = number(first) as i64 - first as i64;
-            let pages = &mut part.sheet.pages;
-            if !all && (pages.first, pages.start, pages.numbers) == (first, start, numbers) {
+            let on = page + usize::from(!part.joins);
+            let skips = even.is_some_and(|e| old.paper.number(on).is_multiple_of(2) != e);
+            let (on, skips) = (on + usize::from(skips), usize::from(skips));
+            let number = part.first_number.map(|n| n as usize);
+            let number = number.unwrap_or_else(|| old.paper.number(on)) as i64;
+            // Text that is as wide goes on in the same strip.
+            let first = match part.joins && !columns {
+                true => last,
+                false => before.next_sheet(last) + skips,
+            };
+            let mut pages = part.sheet.pages;
+            pages.first = first;
+            pages.start = before.page_top(first);
+            pages.numbers = number - first as i64;
+            (pages.joined, pages.raised) = (None, 0.0);
+            if columns {
+                let under = match before.cols {
+                    1 => end - before.page_top(last),
+                    _ if old.ended == f64::NEG_INFINITY => before.height * 0.5,
+                    _ => old.used,
+                };
+                pages.joined = Some(under);
+                let foot = foot.unwrap_or_default();
+                let held = Pages { foot, ..before }.foot_on(last).held;
+                let raised = if before.on_first(last) {
+                    before.raised
+                } else {
+                    0.0
+                };
+                pages.raised = raised + held;
+            }
+            let paper = Pages {
+                first: on,
+                start: old.paper.page_top(on),
+                numbers: number - on as i64,
+                ..part.paper
+            };
+            if !all && pages == part.sheet.pages && paper == part.paper {
                 return;
             }
-            pages.first = first;
-            pages.start = start;
-            pages.numbers = numbers;
+            part.sheet.pages = pages;
+            part.paper = paper;
             self.sheets_rev += 1;
         }
     }
 
     pub(crate) fn page_number(&self, page: usize) -> usize {
-        self.part_of_page(page).sheet.pages.number(page)
+        self.part_of_page(page).paper.number(page)
     }
 
     // ---- Headers and footers ----
@@ -531,7 +665,7 @@ impl<S: Shaper> Core<S> {
     /// Anchor of a page's header or footer.
     fn header_anchor(&self, page: usize, kind: HeaderKind) -> Anchor {
         let part = self.part_of_page(page);
-        let pages = &part.sheet.pages;
+        let pages = &part.paper;
         let top = pages.page_top(page);
         match kind {
             HeaderKind::Header => Anchor::Top(top + part.offsets[0]),
@@ -560,6 +694,7 @@ impl<S: Shaper> Core<S> {
             self.lay_out_header(place, sheet.left, sheet.column, (number, total))
         });
         flow.anchor = anchor;
+        flow.floats.paper = Some((page, sheet));
         self.swap_flow(&mut flow);
         let r = f(self);
         self.swap_flow(&mut flow);
@@ -636,6 +771,9 @@ impl<S: Shaper> Core<S> {
             Some(Container::Note(id)) if self.story != Container::Note(id) => {
                 self.enter_note(id);
             }
+            Some(Container::Box(id)) if self.story != Container::Box(id) => {
+                self.enter_box(id);
+            }
             Some(Container::Body) => self.leave_header(),
             _ => {}
         }
@@ -648,7 +786,7 @@ impl<S: Shaper> Core<S> {
         (here..total)
             .take(50)
             .chain(0..total.min(50))
-            .chain(self.body_parts().iter().map(|p| p.sheet.pages.first))
+            .chain(self.body_parts().iter().map(|p| p.paper.first))
             .find(|p| self.header_at(*p, place.kind) == Some(place))
             .unwrap_or(here)
     }
@@ -662,6 +800,7 @@ impl<S: Shaper> Core<S> {
         let page = editing.page;
         let kind = match editing.place {
             Place::Header(place) => place.kind,
+            Place::Box(id) => return self.place_box(id),
             Place::Note(id) => {
                 if let Some((page, top, mut part)) = self.note_place(id) {
                     let place = editing.place;
@@ -684,6 +823,7 @@ impl<S: Shaper> Core<S> {
         self.anchor = self.header_anchor(page, kind);
         self.shown = Some((self.page_number(page), total));
         let sheet = self.page_sheet(page);
+        self.floats.paper = Some((page, sheet));
         let own = &mut self.parts[0].sheet;
         if own.column != sheet.column {
             self.sheets_rev += 1;

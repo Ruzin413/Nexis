@@ -67,9 +67,11 @@ fn line_breaks_become_spaces() {
 
 #[test]
 fn column_widths_convert_like_excel() {
-    assert_eq!(width_px(8.43), 64.0);
+    // Excel writes these for columns 64 and 145 pixels wide.
+    assert_eq!(width_px(9.140625), 64.0);
+    assert_eq!(width_px(20.7109375), 145.0);
     assert_eq!(width_px(0.0), 0.0);
-    assert_eq!(width_px(16.0), 117.0);
-    assert_eq!(width_chars(64.0), 8.43);
+    assert_eq!(width_chars(64.0), 9.140625);
+    assert_eq!(width_chars(145.0), 20.7109375);
     assert_eq!(width_chars(0.0), 0.0);
 }

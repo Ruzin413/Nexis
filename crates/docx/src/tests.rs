@@ -17,6 +17,7 @@ mod drawing;
 mod forms;
 mod headers;
 mod lists;
+mod protect;
 mod refs;
 mod review;
 mod sections;

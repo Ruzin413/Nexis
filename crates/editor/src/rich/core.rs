@@ -13,11 +13,14 @@ use ed_model::history::Document;
 use ed_text::{RunStyle, ShapedText, Shaper, StyledRun};
 
 use super::find::Find;
+use super::keep::Ties;
 use super::look::{TableLook, Under};
 use super::notes::Placed;
+use super::objects::{Floats, Objects};
+use super::objects_wrap::Zone;
 use super::pages::{Anchor, Editing, Flow, Part};
 use super::para::{Foot, Geometry, LabelPlace, Pages, ParaLayout};
-use super::review::{Comments, NoteLabels, Reviewer};
+use super::review::{Comments, Markup, NoteLabels, Reviewer};
 use super::runs::{self, FontCache, Shown};
 use super::table::TableGeom;
 use super::{EdOp, Selection};
@@ -48,7 +51,9 @@ pub(crate) struct Item {
     pub geom: Option<Geom>,
     /// Top it was last placed at, and [`Core::sheets_rev`] then. While both
     /// hold there is nothing to do for the item.
-    pub placed: Option<(f64, u64, Foot)>,
+    pub placed: Option<(f64, u64, Foot, Ties)>,
+    /// Space a paragraph leaves below itself, part of its height.
+    pub after: f32,
     /// [`Pages::foot`] after the item.
     pub foot: Foot,
     /// Where tables and opaque blocks were last placed.
@@ -59,21 +64,35 @@ pub(crate) struct Item {
     pub width: f32,
     /// Paragraphs of a table whose text changed since `geom` was made.
     pub edited: Vec<BlockId>,
+    /// The objects of other items its text goes around.
+    pub around: Vec<Zone>,
+    /// Lines that have numbers, once they were counted.
+    pub lines: Option<u32>,
 }
 
 pub struct Core<S: Shaper> {
     pub(crate) shaper: S,
     pub(crate) doc: Doc,
+    pub(crate) objects: Objects,
     // The flow being edited: see `pages`.
     pub(crate) story: Container,
     pub(crate) anchor: Anchor,
     pub(crate) parts: Vec<Part>,
+    /// A section of the body has columns: see `columns`.
+    pub(crate) columned: bool,
+    /// Knows where words can be divided.
+    pub(crate) divide: Option<super::hyphens::Divide>,
+    /// Columns are being made equally long.
+    pub(crate) balancing: bool,
+    /// The part of the flow that is painted; `None` for all in view.
+    pub(crate) clip: Option<(f64, f64)>,
     /// What page fields show in a header; the body has them by position.
     pub(crate) shown: Option<(usize, usize)>,
     /// Blocks came or went since [`Core::sync_items`].
     pub(crate) dirty: bool,
     /// Tables whose cells may hold other paragraphs than `owner` says.
     pub(crate) stale_tables: Vec<BlockId>,
+    pub(crate) floats: Floats,
     /// What [`Core::measure`] found for the paragraphs of tables.
     cell_sizes: HashMap<BlockId, (usize, usize)>,
     pub(crate) items: Vec<Item>,
@@ -115,6 +134,7 @@ pub struct Core<S: Shaper> {
     pub(crate) find: Option<Find>,
     pub(crate) reviewer: Reviewer,
     pub(crate) comments: Comments,
+    pub(crate) markup: Markup,
     /// What the references to notes show, and the paragraphs they are in.
     pub(crate) note_labels: NoteLabels,
     pub(crate) note_refs: Vec<(NoteId, BlockId)>,
@@ -157,12 +177,18 @@ impl<S: Shaper> Core<S> {
         let mut core = Core {
             shaper,
             doc: blank,
+            objects: Objects::default(),
             story: Container::Body,
             anchor: Anchor::Body,
             parts: Vec::new(),
+            columned: false,
+            divide: None,
+            balancing: false,
+            clip: None,
             shown: None,
             dirty: false,
             stale_tables: Vec::new(),
+            floats: Floats::default(),
             cell_sizes: HashMap::new(),
             items: Vec::new(),
             owner: HashMap::new(),
@@ -195,6 +221,7 @@ impl<S: Shaper> Core<S> {
             find: None,
             reviewer: Reviewer::default(),
             comments: Comments::default(),
+            markup: Markup::default(),
             note_labels: NoteLabels::default(),
             note_refs: Vec::new(),
             notes_changed: false,
@@ -222,7 +249,12 @@ impl<S: Shaper> Core<S> {
         if !doc.body().iter().any(|b| doc.paragraph(*b).is_some()) {
             let _ = doc.append(Container::Body, Block::Paragraph(Paragraph::default()));
         }
+        let r = &mut self.reviewer;
+        r.tracking = doc.tracking || doc.protection.as_ref().is_some_and(|p| p.tracks());
+        self.markup = Markup::default();
         self.doc = doc;
+        self.objects = Objects::default();
+        self.floats = Floats::default();
         self.styles_rev += 1;
         self.shown_theme = None;
         self.body = None;
@@ -298,16 +330,20 @@ impl<S: Shaper> Core<S> {
             len16,
             geom: None,
             placed: None,
+            after: 0.0,
             foot: Foot::default(),
             flowed_at: None,
             shown: None,
             width: 0.0,
             edited: Vec::new(),
+            around: Vec::new(),
+            lines: None,
         }
     }
 
     /// Words and UTF-16 length (each paragraph + 1) of a body block.
     fn measure(&mut self, id: BlockId) -> (usize, usize) {
+        self.note_floats(id);
         match self.doc.block(id) {
             Some(Block::Paragraph(p)) => size_of(p),
             Some(Block::Table(_)) => {
@@ -439,6 +475,7 @@ impl<S: Shaper> Core<S> {
                 self.words -= item.words;
                 self.layouts.remove(&id);
                 self.owner.remove(&id);
+                self.floats.forget(id);
                 if let Some(find) = &mut self.find {
                     find.stale.push(id);
                 }
@@ -531,6 +568,7 @@ impl<S: Shaper> Core<S> {
             find.stale.push(block);
         }
         self.words = self.words + new.0 - old.0;
+        self.note_floats(self.items[i].id);
         let item = &mut self.items[i];
         item.words = item.words + new.0 - old.0;
         item.len16 = item.len16 + new.1 - old.1;
@@ -610,6 +648,7 @@ impl<S: Shaper> Core<S> {
         self.header_heights.clear();
         self.note_flows.clear();
         self.note_sizes.clear();
+        self.objects.boxes.clear();
         self.headers_changed = true;
         self.labels = self.compute_labels();
     }
@@ -618,6 +657,7 @@ impl<S: Shaper> Core<S> {
     fn after_op(&mut self, op: &DocOp, inverse: &DocOp) {
         self.note_headers(op, inverse);
         self.follow_anchors(op, inverse);
+        self.floats.after_op();
         self.update(op, inverse);
         if self.body.is_some() {
             // The operation may belong to the body, as when undoing.
@@ -641,6 +681,9 @@ impl<S: Shaper> Core<S> {
         if let Some(Container::Header(place)) = story {
             self.header_heights.remove(&place);
             self.headers_changed = true;
+        }
+        if let Some(Container::Box(id)) = story {
+            self.box_changed(id);
         }
         if let Some(Container::Note(id)) = story {
             self.note_flows.remove(&id);
@@ -780,6 +823,7 @@ impl<S: Shaper> Core<S> {
             }
             DocOp::SetAbstractNum { .. } | DocOp::SetNum { .. } => self.touch_all(),
             DocOp::SetPage(_) => self.headers_changed = true,
+            DocOp::SetHyphenation(_) => self.touch_all(),
             DocOp::SetMedia { .. } | DocOp::SetProperties(_) => {}
         }
     }
@@ -855,8 +899,18 @@ impl<S: Shaper> Core<S> {
         }
     }
 
-    /// The paragraph after `id` in reading order.
+    /// The paragraph after `id` in reading order, of those that show.
     pub(crate) fn next_para(&self, id: BlockId) -> Option<BlockId> {
+        let step = |b: &BlockId| self.para_after(*b);
+        std::iter::successors(step(&id), step).find(|b| !self.is_unseen(*b))
+    }
+
+    pub(crate) fn prev_para(&self, id: BlockId) -> Option<BlockId> {
+        let step = |b: &BlockId| self.para_before(*b);
+        std::iter::successors(step(&id), step).find(|b| !self.is_unseen(*b))
+    }
+
+    fn para_after(&self, id: BlockId) -> Option<BlockId> {
         let i = self.item_of(id)?;
         let item = self.items[i].id;
         if item != id {
@@ -872,7 +926,7 @@ impl<S: Shaper> Core<S> {
             .find_map(|it| self.first_in_item(it.id))
     }
 
-    pub(crate) fn prev_para(&self, id: BlockId) -> Option<BlockId> {
+    fn para_before(&self, id: BlockId) -> Option<BlockId> {
         let i = self.item_of(id)?;
         let item = self.items[i].id;
         if item != id {
@@ -1125,6 +1179,8 @@ impl<S: Shaper> Core<S> {
             page: shown,
             notes: &self.note_labels,
             note,
+            markup: &self.markup,
+            ink: self.box_ink_of(id),
         };
         let built = runs::build(
             &self.doc,
@@ -1135,8 +1191,10 @@ impl<S: Shaper> Core<S> {
             shown,
             under,
         );
-        let resolved = runs::resolve_para(&self.doc, &p.format, under);
-        let label = self.labels.get(&id).cloned();
+        let format = self.markup.para_format(&p.format);
+        let resolved = runs::resolve_para(&self.doc, format, under);
+        let unseen = self.is_unseen(id);
+        let label = self.labels.get(&id).cloned().filter(|_| !unseen);
         let mark = if label.is_some() {
             runs::label_style(&self.doc, &self.shaper, &mut self.fonts, p, &resolved)
         } else {
@@ -1161,29 +1219,45 @@ impl<S: Shaper> Core<S> {
             geometry,
             width,
         );
+        self.divide_words(
+            &mut layout,
+            id,
+            &built.runs,
+            resolved.no_hyphens == Some(true),
+        );
         if layout.label.is_some() {
             // The mark keeps its own extents for empty lines.
             let _ = built.mark;
         }
         self.shaped += 1;
         layout.flowed_at = None;
+        if unseen {
+            layout.hide();
+        }
         self.layouts.insert(id, layout);
     }
 
     /// Lays out and places item `i` at its current position if needed.
     pub(crate) fn ensure_item(&mut self, i: usize) {
+        if self.columned && self.story == Container::Body {
+            self.balance_before(i);
+        }
         let y = self.item_top(i);
-        let foot = i
-            .checked_sub(1)
-            .map_or(Foot::default(), |i| self.items[i].foot);
-        if self.items[i].placed == Some((y, self.sheets_rev, foot)) {
+        let before = i.checked_sub(1).map(|i| &self.items[i]);
+        let foot = before.map_or(Default::default(), |b| b.foot);
+        let ties = self.ties(i);
+        if self.items[i].placed == Some((y, self.sheets_rev, foot, ties)) && self.same_objects(i, y)
+        {
             return;
         }
         self.place_item(i, y, foot);
         // Page fields may change without the item moving.
         if self.items[i].shown.is_none() {
-            self.items[i].placed = Some((y, self.sheets_rev, foot));
+            // It may only now have been laid out.
+            let ties = self.ties(i);
+            self.items[i].placed = Some((y, self.sheets_rev, foot, ties));
         }
+        self.settle_objects(i);
     }
 
     fn place_item(&mut self, i: usize, y: f64, foot: Foot) {
@@ -1219,27 +1293,44 @@ impl<S: Shaper> Core<S> {
             Some(Block::Paragraph(_)) => {
                 self.ensure_para(id, sheet.column, shown, None);
                 self.items[i].geom = Some(Geom::Para);
-                let feet = self.feet(id, sheet.column);
+                let width = self.width_at(part, y);
+                let feet = self.feet(id, width);
+                let ties = self.ties(i);
                 let l = self.layouts.get_mut(&id).expect("laid out above");
-                if l.flowed_at == Some((y, pages)) && l.feet == feet {
-                    return;
+                l.set_ties(ties);
+                self.items[i].after = l.after;
+                if self.beside_objects(i)
+                    || self.layouts.get(&id).is_some_and(|l| l.around)
+                    || self.parts[part].uneven()
+                {
+                    match self.flow_beside(i, y, &pages, feet) {
+                        Some(height) => height,
+                        None => return,
+                    }
+                } else {
+                    let l = self.layouts.get_mut(&id).expect("laid out above");
+                    if l.flowed_at == Some((y, pages)) && l.feet == feet {
+                        return;
+                    }
+                    l.feet = feet;
+                    let height = l.flow(y, &pages);
+                    self.items[i].foot = l.foot;
+                    height
                 }
-                l.feet = feet;
-                let height = l.flow(y, &pages);
-                self.items[i].foot = l.foot;
-                height
             }
             Some(Block::Table(_)) => {
                 let edited = std::mem::take(&mut self.items[i].edited);
+                let width = self.width_at(part, y);
                 if self.items[i].geom.is_none()
-                    || self.items[i].width != sheet.column
+                    || self.items[i].width != width
                     || !self.layout_rows_of(i, &edited, shown)
                 {
-                    self.layout_table(i, sheet.column, shown);
+                    self.layout_table(i, width, shown);
                 }
-                let feet = self.row_feet(i, sheet.column);
+                let feet = self.row_feet(i, width);
                 let same = |g: &TableGeom| g.feet == feet;
                 if self.items[i].flowed_at == Some((y, pages))
+                    && self.same_objects(i, y)
                     && matches!(&self.items[i].geom, Some(Geom::Table(g)) if same(g))
                 {
                     return;
@@ -1252,12 +1343,15 @@ impl<S: Shaper> Core<S> {
                     _ => Vec::new(),
                 };
                 if !self.layout_rows(i, split, shown) {
-                    self.layout_table(i, sheet.column, shown);
+                    self.layout_table(i, width, shown);
                 }
                 if let Some(Geom::Table(g)) = &mut self.items[i].geom {
                     g.feet = feet;
                 }
-                self.flow_table(i, y, pages)
+                match self.beside_objects(i) {
+                    true => self.flow_table_beside(i, y, pages),
+                    false => self.flow_table(i, y, pages),
+                }
             }
             _ => {
                 if self.items[i].geom.is_none() {
@@ -1290,7 +1384,10 @@ impl<S: Shaper> Core<S> {
             }
         };
         self.heights.set(i, height as f64);
-        if part + 1 < self.parts.len() {
+        if self.story == Container::Body {
+            self.count_lines(i);
+        }
+        if part + 1 < self.parts.len() && !self.balancing {
             self.place_parts(part + 1, false);
         }
     }
@@ -1337,6 +1434,13 @@ impl<S: Shaper> Core<S> {
 
     /// Absolute caret box: x from the page's left, top, height.
     pub(crate) fn caret(&mut self, p: Pos, upstream: bool) -> (f32, f64, f32) {
+        let (x, y, h) = self.flow_caret(p, upstream);
+        let (dx, y) = self.to_page(y);
+        (x + dx, y, h)
+    }
+
+    /// The same where the flow is, without columns.
+    pub(crate) fn flow_caret(&mut self, p: Pos, upstream: bool) -> (f32, f64, f32) {
         let (ox, oy) = self.origin(p.block);
         let text = self.para_text(p.block).to_string();
         let Some(l) = self.layouts.get(&p.block) else {
@@ -1353,6 +1457,7 @@ impl<S: Shaper> Core<S> {
 
     /// The place nearest to absolute point (x from the page's left, y).
     pub(crate) fn hit(&mut self, x: f32, y: f64) -> (Pos, bool) {
+        let (x, y) = self.to_text(x, y);
         let rel = y - self.base();
         let i = if rel <= 0.0 {
             0
@@ -1398,7 +1503,7 @@ impl<S: Shaper> Core<S> {
         let Some(l) = self.layout(id) else {
             return (self.valid(Pos::new(id, 0)), false);
         };
-        let k = l.line_at_y(y);
+        let k = l.line_at(x, y);
         let (off, up) = l.hit(&text, k, x);
         (Pos::new(id, off), up)
     }
@@ -1411,7 +1516,11 @@ impl<S: Shaper> Core<S> {
 
     /// Absolute y of the viewport's top.
     pub(crate) fn view_top(&self) -> f64 {
-        self.body_base() + self.scroll_y()
+        let top = self.body_base() + self.scroll_y();
+        match self.columned {
+            true => self.body_on_page(top),
+            false => top,
+        }
     }
 
     pub(crate) fn content_height(&self) -> f64 {
@@ -1432,6 +1541,9 @@ impl<S: Shaper> Core<S> {
         if !dy.is_finite() {
             return;
         }
+        if self.columned {
+            return self.scroll_columns(dy);
+        }
         let vh = self.view_height as f64;
         if dy.abs() > (4.0 * vh).max(2000.0) {
             // A long jump: go by the estimates instead of laying out every
@@ -1446,7 +1558,7 @@ impl<S: Shaper> Core<S> {
         self.settle_body();
     }
 
-    fn set_scroll_y(&mut self, y: f64) {
+    pub(crate) fn set_scroll_y(&mut self, y: f64) {
         if y < 0.0 {
             self.scroll_item = 0;
             self.scroll_off = y;
@@ -1475,8 +1587,15 @@ impl<S: Shaper> Core<S> {
     pub(crate) fn settle(&mut self) {
         self.sync();
         self.in_body(|c| {
-            c.settle_page();
+            if !c.columned {
+                c.settle_page();
+            }
+            c.settle_floats();
             c.settle_body();
+            c.settle_lines();
+            if c.columned {
+                c.settle_columns();
+            }
         });
         self.place_endnotes(false);
         self.place_editing();
@@ -1504,6 +1623,9 @@ impl<S: Shaper> Core<S> {
                 break;
             }
         }
+        if self.columned {
+            return;
+        }
         let vh = self.view_height as f64;
         let mut y = -self.scroll_off;
         let mut k = self.scroll_item;
@@ -1524,6 +1646,12 @@ impl<S: Shaper> Core<S> {
     /// it, so estimates there cannot push the caret out of view again.
     pub(crate) fn reveal(&mut self) {
         self.settle();
+        if self.reveal_object() {
+            return;
+        }
+        if self.columned {
+            return self.reveal_in_columns();
+        }
         let (_, top, h) = self.caret(self.sel.head, self.upstream);
         let vh = self.view_height as f64;
         let view = self.view_top();

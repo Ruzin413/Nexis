@@ -24,8 +24,8 @@ use gpui::{
     App, Bounds, ClipboardItem, ContentMask, Context, CursorStyle, Div, ElementId,
     ElementInputHandler, Entity, EntityInputHandler, FocusHandle, Focusable, GlobalElementId,
     Hitbox, HitboxBehavior, InspectorElementId, KeyBinding, LayoutId, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, Pixels, ScrollEvent, Style, UTF16Selection, Window, actions, div,
-    fill, point, prelude::*, px, relative, rgb, size,
+    MouseMoveEvent, MouseUpEvent, Pixels, ScrollEvent, Style, UTF16Selection, WeakEntity, Window,
+    actions, div, fill, point, prelude::*, px, relative, rgb, size,
 };
 
 use crate::options::Options;
@@ -34,7 +34,18 @@ use crate::paint::Painter;
 mod bar;
 mod commands;
 mod comments;
+mod design;
+mod layout;
+mod layout_dialogs;
+mod objects;
+mod protect;
+mod refs;
+mod refs_dialogs;
+mod review;
+mod review_access;
+mod review_pane;
 mod styles;
+mod viewing;
 
 pub const CONTEXT: &str = "Document";
 
@@ -166,6 +177,7 @@ pub fn key_bindings() -> Vec<KeyBinding> {
     v.extend(commands::key_bindings());
     v.extend(bar::key_bindings());
     v.extend(comments::key_bindings());
+    v.extend(protect::key_bindings());
     v
 }
 
@@ -270,6 +282,8 @@ enum Under {
     Link,
     /// The line between two columns of a table.
     ColumnLine,
+    /// A picture or shape, or a handle of one.
+    Object(CursorStyle),
 }
 
 pub struct DocumentView {
@@ -293,6 +307,7 @@ pub struct DocumentView {
     thumb_drag: Option<ThumbDrag>,
     under: Under,
     column_drag: Option<ColumnLine>,
+    objects: objects::Mouse,
     /// How much larger than life the page is shown.
     zoom: f32,
     /// How far a page wider than the view is moved to the left.
@@ -303,10 +318,15 @@ pub struct DocumentView {
     /// What was looked for last.
     finding: (String, FindOptions),
     painting: Option<commands::Painting>,
+    /// The command being carried out is only to be looked at.
+    trying: bool,
     /// Taken with Ctrl+Shift+C.
     copied_format: Option<Brush>,
     notes: comments::Notes,
     styles: styles::Styles,
+    protecting: Option<protect::Asking>,
+    review_pane: WeakEntity<review_pane::ReviewPane>,
+    access_pane: WeakEntity<review_access::AccessPane>,
     timing: Timing,
     bench_left: Option<u32>,
 }
@@ -317,6 +337,8 @@ impl DocumentView {
             // For tracked changes and comments.
             let name = std::env::var("USERNAME").unwrap_or_default();
             e.set_author(if name.is_empty() { "Author" } else { &name });
+            e.set_local_offset(review::local_ahead() as i32);
+            e.set_divider(layout::divider());
         }
         Self {
             focus: cx.focus_handle(),
@@ -334,15 +356,20 @@ impl DocumentView {
             thumb_drag: None,
             under: Under::default(),
             column_drag: None,
+            objects: objects::Mouse::default(),
             zoom: 1.0,
             pan: 0.0,
             follow: false,
             bar: None,
             finding: Default::default(),
             painting: None,
+            trying: false,
             copied_format: None,
             notes: Default::default(),
             styles: styles::Styles::default(),
+            protecting: None,
+            review_pane: WeakEntity::new_invalid(),
+            access_pane: WeakEntity::new_invalid(),
             timing: Timing::default(),
         }
     }
@@ -375,6 +402,7 @@ impl DocumentView {
         self.history = History::new();
         self.bar = None;
         self.painting = None;
+        self.protecting = None;
         self.notes = Default::default();
         self.pan = 0.0;
         cx.notify();
@@ -607,6 +635,12 @@ impl DocumentView {
         let Doc::Word(e) = &mut self.doc else {
             return false;
         };
+        if self.trying {
+            e.try_out(f);
+            cx.notify();
+            return true;
+        }
+        e.end_trial();
         f(e);
         self.changed(window, cx);
         true
@@ -727,7 +761,13 @@ impl DocumentView {
         }
     }
     fn paste(&mut self, _: &Paste, w: &mut Window, cx: &mut Context<Self>) {
-        let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) else {
+        let Some(item) = cx.read_from_clipboard() else {
+            return;
+        };
+        if self.paste_pictures(&item, w, cx) {
+            return;
+        }
+        let Some(text) = item.text() else {
             return;
         };
         let text = normalize_newlines(&text);
@@ -803,6 +843,9 @@ impl DocumentView {
             }
             return;
         }
+        if self.object_down(ev, window, cx) {
+            return;
+        }
         let at = self.local(ev.position);
         if let Doc::Word(e) = &mut self.doc {
             // Links are only opened this way, never by themselves.
@@ -844,6 +887,9 @@ impl DocumentView {
     }
 
     fn mouse_up(&mut self, ev: &MouseUpEvent, w: &mut Window, cx: &mut Context<Self>) {
+        if self.object_up(ev.modifiers.shift, w, cx) {
+            return;
+        }
         if let Some(line) = self.column_drag.take() {
             let x = self.local(ev.position).x;
             self.word_edit(w, cx, |e| {
@@ -860,10 +906,13 @@ impl DocumentView {
     /// Notes what is under the mouse while no button is down.
     fn hover(&mut self, ev: &MouseMoveEvent, cx: &mut Context<Self>) {
         let at = self.local(ev.position);
+        let object = self.object_cursor(at);
         let Some(e) = self.word_mut() else { return };
         let mut linked = || e.link_under(at).is_some() || e.link_place(at).is_some();
         let under = if ev.modifiers.control && linked() {
             Under::Link
+        } else if let Some(cursor) = object {
+            Under::Object(cursor)
         } else if e.column_line(at).is_some() {
             Under::ColumnLine
         } else {
@@ -892,6 +941,9 @@ impl DocumentView {
                 e.scroll_by((want - e.scroll_offset()) as f32);
                 cx.notify();
             }
+            return;
+        }
+        if self.object_move(ev, cx) {
             return;
         }
         if let Some(line) = self.column_drag {
@@ -985,6 +1037,7 @@ impl DocumentView {
             }
             Doc::Fixed(_, list) => list.clone(),
         };
+        self.object_marks(&mut list.items);
         if z != 1.0 {
             let scale = ed_render::Scale {
                 s: z,
@@ -1102,6 +1155,7 @@ impl Render for DocumentView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let bar = self.render_bar(cx);
         let styles = self.render_styles(cx);
+        let protect = self.render_protect(cx);
         let d = div()
             .key_context(CONTEXT)
             .track_focus(&self.focus)
@@ -1139,7 +1193,9 @@ impl Render for DocumentView {
             .on_mouse_up(MouseButton::Left, cx.listener(Self::mouse_up))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::mouse_up))
             .on_mouse_move(cx.listener(Self::mouse_move))
-            .on_scroll(cx.listener(Self::scroll));
+            .on_scroll(cx.listener(Self::scroll))
+            .can_drop(|dragged, _, _| objects::are_pictures(dragged))
+            .on_drop(cx.listener(Self::drop_files));
         let d = Self::on_commands(d, cx);
         let page = on_motions(d, cx).child(DocumentElement { view: cx.entity() });
         if !self.page {
@@ -1154,15 +1210,21 @@ impl Render for DocumentView {
             .h_full()
             .child(page)
             .child(comments::CommentLayer { view: cx.entity() });
-        div().size_full().flex().flex_col().children(bar).child(
-            div()
-                .flex()
-                .flex_1()
-                .min_h_0()
-                .w_full()
-                .child(page)
-                .children(styles),
-        )
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .children(protect)
+            .children(bar)
+            .child(
+                div()
+                    .flex()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .child(page)
+                    .children(styles),
+            )
     }
 }
 
@@ -1403,6 +1465,7 @@ impl Element for DocumentElement {
                 Under::Text => CursorStyle::IBeam,
                 Under::Link => CursorStyle::PointingHand,
                 Under::ColumnLine => CursorStyle::ResizeLeftRight,
+                Under::Object(cursor) => cursor,
             };
             window.set_cursor_style(cursor, page);
         }

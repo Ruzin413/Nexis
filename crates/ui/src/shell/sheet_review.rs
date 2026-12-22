@@ -1,40 +1,45 @@
 //! The Review tab of a spreadsheet.
 
-use gpui::{Context, Div, div, prelude::*};
-
-use super::{Shell, big, column, group};
+use super::Shell;
+use super::ribbon::{Button, Group};
 use crate::actions::SheetCommand;
 
 impl Shell {
-    pub(super) fn sheet_review_ribbon(&self, bar: Div, cx: &mut Context<Self>) -> Div {
+    pub(super) fn sheet_review_groups(&self) -> Vec<Group> {
         use SheetCommand as C;
-        let notes = div()
-            .flex()
-            .gap_1()
-            .child(big(
-                "note",
-                "message-square-plus",
-                "Note",
-                Some(self.sheet_command(C::EditNote, cx)),
-            ))
-            .child(
-                column()
-                    .gap_0p5()
-                    .child(self.sheet_button(
-                        "note-next",
-                        "message-square",
-                        "Next note",
-                        C::NextNote { back: false },
-                        cx,
-                    ))
-                    .child(self.sheet_button(
-                        "note-delete",
-                        "trash-2",
-                        "Delete note",
-                        C::DeleteNotes,
-                        cx,
-                    )),
-            );
-        bar.child(group("Notes", notes))
+        let has = self.sheet_format.note;
+        vec![
+            Group::new("notes", "Notes", "message-square")
+                .item(
+                    Button::new(
+                        "note",
+                        "message-square-plus",
+                        if has { "Edit Note" } else { "New Note" },
+                    )
+                    .big()
+                    .letters("T")
+                    .keys("Shift+F2")
+                    .help("A yellow note that belongs to this cell.")
+                    .does(C::EditNote),
+                )
+                .item(
+                    Button::new("note-back", "arrow-left", "Previous")
+                        .letters("V")
+                        .help("Go to the note before.")
+                        .does(C::NextNote { back: true }),
+                )
+                .item(
+                    Button::new("note-next", "arrow-right", "Next")
+                        .letters("N")
+                        .help("Go to the note after.")
+                        .does(C::NextNote { back: false }),
+                )
+                .item(
+                    Button::new("note-delete", "trash-2", "Delete")
+                        .letters("D")
+                        .help("Delete the notes of the selected cells.")
+                        .does(C::DeleteNotes),
+                ),
+        ]
     }
 }

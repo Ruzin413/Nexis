@@ -388,6 +388,29 @@ impl<'a> Writer<'a> {
             let attr = (w.q("val"), Some(name.to_string()));
             edits.push(("type", Edit::Attrs(vec![attr], false)));
         }
+        if p.line_numbers != was.line_numbers {
+            let edit = match &p.line_numbers {
+                None => Edit::Remove,
+                Some(n) => {
+                    let set = |name: &str, v: Option<String>| (w.q(name), v);
+                    let restart = match n.restart {
+                        LineRestart::Page => None,
+                        LineRestart::Section => Some("newSection".into()),
+                        LineRestart::Never => Some("continuous".into()),
+                    };
+                    // Word counts the first number from 0 here.
+                    let start = (n.start > 1).then(|| (n.start - 1).to_string());
+                    let attrs = vec![
+                        set("countBy", Some(n.every.to_string())),
+                        set("start", start),
+                        set("distance", n.distance.map(|d| d.to_string())),
+                        set("restart", restart),
+                    ];
+                    Edit::Attrs(attrs, false)
+                }
+            };
+            edits.push(("lnNumType", edit));
+        }
         if p.first_number != was.first_number {
             let start = p.first_number.map(|n| n.to_string());
             edits.push(("pgNumType", Edit::Attrs(vec![(w.q("start"), start)], true)));
@@ -1074,6 +1097,13 @@ impl<'a> Writer<'a> {
                 TAB => format!("<{}/>", w.q("tab")),
                 LINE_BREAK => format!("<{}/>", w.q("br")),
                 PAGE_BREAK => format!("<{} {}=\"page\"/>", w.q("br"), w.q("type")),
+                COLUMN_BREAK => format!("<{} {}=\"column\"/>", w.q("br"), w.q("type")),
+                WRAP_BREAK => format!(
+                    "<{} {}=\"textWrapping\" {}=\"all\"/>",
+                    w.q("br"),
+                    w.q("type"),
+                    w.q("clear")
+                ),
                 '\u{2011}' => format!("<{}/>", w.q("noBreakHyphen")),
                 '\u{AD}' => format!("<{}/>", w.q("softHyphen")),
                 c => {

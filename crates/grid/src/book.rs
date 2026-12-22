@@ -9,7 +9,7 @@ use std::sync::Arc;
 use ed_formula::date::ymd_from_serial;
 use ed_formula::{
     CellAddr, CellSource, CellStore, DateTime, DependencyGraph, ErrorKind, Expr, RecalcOptions,
-    StructuralChange, Value, apply_structural_change, delete_sheet, delete_table,
+    StructuralChange, TableInfo, Value, apply_structural_change, delete_sheet, delete_table,
     delete_table_columns, is_array_formula_with_names, parse, rename_sheet, rename_table,
     rename_table_column, shift_relative,
 };
@@ -20,8 +20,8 @@ use ed_model::sheet::{
     origin,
 };
 use ed_model::sheet_ops::{
-    Axis, MAX_COLS, MAX_ROWS, SheetError, SheetOp, SheetTarget, SheetValue, StructureChange,
-    TableChange,
+    Axis, Formulas, MAX_COLS, MAX_ROWS, SheetError, SheetOp, SheetTarget, SheetValue,
+    StructureChange, TableChange, delete_rows, inserted_rows,
 };
 use ed_model::suggest::{Inspect, Proposed};
 
@@ -30,6 +30,7 @@ use crate::entry::{Entry, EntryError, edit_text, parse_entry};
 use crate::format::{is_general, show};
 use crate::nav::{Rect, has_content};
 use crate::rules::{RuleCache, move_formulas};
+use crate::table::{Looks, TableIndex, put_cells};
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum BookError {
@@ -114,6 +115,10 @@ enum Touch {
     Rules,
     /// Defined names, which any formula may use.
     Names,
+    /// Tables, with formulas that were rewritten or not.
+    Tables {
+        rewritten: bool,
+    },
     Sheets,
     Other,
 }
@@ -123,6 +128,7 @@ pub struct Tracked {
     pub(crate) wb: Workbook,
     log: Vec<Touch>,
     names: Names,
+    tables: TableIndex,
     /// Every sheet added, removed or moved, in the order applied.
     sheet_moves: Vec<SheetMove>,
 }
@@ -170,6 +176,7 @@ impl Tracked {
         Store {
             wb: &self.wb,
             names: &self.names,
+            tables: &self.tables,
             cols_used: &[],
             merge_reach: &[],
             arrays: Vec::new(),
@@ -221,11 +228,14 @@ impl Tracked {
             SheetOp::SetNames(_) => Touch::Names,
             SheetOp::SetCell { sheet, at, .. } => Touch::Cell(sheet, at),
             SheetOp::Reorder { sheet, range, .. } => Touch::Order(sheet, range),
-            SheetOp::ChangeTables { .. } => Touch::Other,
+            SheetOp::ChangeTables { ref formulas, .. } => Touch::Tables {
+                rewritten: !matches!(formulas, Formulas::Set(texts) if texts.is_empty()),
+            },
             SheetOp::SetPart { ref part, .. } => match part.kind() {
                 PartKind::HiddenRows => Touch::HiddenRows,
                 PartKind::Merges => Touch::Merges,
                 PartKind::Rules => Touch::Rules,
+                PartKind::Tables => Touch::Tables { rewritten: false },
                 _ => Touch::Other,
             },
             SheetOp::Insert {
@@ -301,7 +311,7 @@ fn follow_tables(expr: &mut Expr, changes: &[TableChange]) {
     }
 }
 
-fn sheet_index(wb: &Workbook, name: &str) -> Option<u32> {
+pub(crate) fn sheet_index(wb: &Workbook, name: &str) -> Option<u32> {
     let lower = name.to_lowercase();
     wb.sheets
         .iter()
@@ -346,6 +356,7 @@ fn parse_names(wb: &Workbook) -> Names {
 struct Store<'a, W> {
     wb: W,
     names: &'a Names,
+    tables: &'a TableIndex,
     /// See [`Book::cols_used`].
     cols_used: &'a [u32],
     /// See [`Book::merge_reach`].
@@ -389,6 +400,14 @@ impl<W: Deref<Target = Workbook>> CellSource for Store<'_, W> {
 
     fn defined_name(&self, sheet: Option<u32>, name: &str) -> Option<&Expr> {
         self.names.get(&(sheet, name.to_lowercase()))
+    }
+
+    fn table(&self, name: &str) -> Option<&TableInfo> {
+        self.tables.named(name)
+    }
+
+    fn table_at(&self, cell: CellAddr) -> Option<&TableInfo> {
+        self.tables.at(cell)
     }
 
     fn row_filtered(&self, sheet: u32, row: u32) -> bool {
@@ -467,8 +486,8 @@ impl Stats {
     }
 }
 
-/// Excel's default column width in characters.
-pub const DEFAULT_COL_WIDTH: f64 = 8.43;
+/// Excel's default column width as files have it: 64 pixels.
+pub const DEFAULT_COL_WIDTH: f64 = 9.140625;
 
 static DEFAULT_STYLE: Style = Style {
     number_format: String::new(),
@@ -535,6 +554,7 @@ pub struct Book {
     stats: std::cell::RefCell<Option<(u64, usize, Rect, Stats)>>,
     rules: std::cell::RefCell<RuleCache>,
     pub(crate) charts: std::cell::RefCell<ChartCache>,
+    pub(crate) looks: Looks,
 }
 
 impl Default for Book {
@@ -576,9 +596,10 @@ impl Book {
         }
         let mut book = Book {
             doc: Tracked {
-                wb,
                 log: Vec::new(),
                 names: Names::default(),
+                tables: TableIndex::new(&wb),
+                wb,
                 sheet_moves: Vec::new(),
             },
             history: History::new(),
@@ -593,6 +614,7 @@ impl Book {
             stats: Default::default(),
             rules: Default::default(),
             charts: Default::default(),
+            looks: Default::default(),
         };
         book.doc.names = parse_names(&book.doc.wb);
         book.measure();
@@ -609,6 +631,10 @@ impl Book {
     /// The cells as the formula engine reads them.
     pub(crate) fn source(&self) -> impl CellSource {
         self.doc.source()
+    }
+
+    pub(crate) fn tables(&self) -> &TableIndex {
+        &self.doc.tables
     }
 
     pub(crate) fn name(&self, sheet: Option<u32>, name: &str) -> Option<&Expr> {
@@ -637,6 +663,11 @@ impl Book {
 
     pub fn sheet_count(&self) -> usize {
         self.doc.wb.sheets.len()
+    }
+
+    /// How a sheet is shown, for changes that are no step to undo.
+    pub(crate) fn screen_mut(&mut self, sheet: usize) -> Option<&mut ed_model::sheet::Screen> {
+        self.doc.wb.sheets.get_mut(sheet).map(|s| &mut s.screen)
     }
 
     pub fn sheet(&self, sheet: usize) -> Option<&Sheet> {
@@ -680,8 +711,13 @@ impl Book {
 
     /// The text the cell editor and formula bar start with.
     pub fn edit_text(&self, sheet: usize, at: CellRef) -> String {
+        let cell = self.cell(sheet, at);
+        let formula = cell.and_then(|c| c.formula.as_ref());
+        if let Some(own) = formula.and_then(|f| self.unbound(sheet, at, f)) {
+            return format!("={own}");
+        }
         edit_text(
-            self.cell(sheet, at),
+            cell,
             &self.cell_style(sheet, at).number_format,
             self.doc.wb.date1904,
         )
@@ -816,15 +852,16 @@ impl Book {
     /// default width widens the column, as Excel does on entry.
     pub fn enter(&mut self, sheet: usize, at: CellRef, text: &str) -> Result<(), BookError> {
         let date1904 = self.doc.wb.date1904;
-        let entry = parse_entry(text, date1904)?;
-        self.transact("Typing", |tx| {
-            put_entry(tx, sheet, at, entry)?;
+        let entry = self.bound(sheet, at, parse_entry(text, date1904)?)?;
+        let auto = self.transact("Typing", |tx| {
+            let cell = entered(tx, sheet, at, entry)?;
+            let auto = put_cells(tx, sheet, vec![(at, cell)])?;
             let wb = &tx.doc().wb;
             let Some(s) = wb.sheets.get(sheet) else {
-                return Ok(());
+                return Ok(auto);
             };
             let Some(cell) = s.cells.get(&at) else {
-                return Ok(());
+                return Ok(auto);
             };
             let code = &wb
                 .styles
@@ -836,7 +873,7 @@ impl Book {
                 || is_general(code)
                 || !matches!(cell.value, CellValue::Number(_))
             {
-                return Ok(());
+                return Ok(auto);
             }
             let shown = show(&cell.value, code, date1904).text.unwrap_or_default();
             let needed = shown.chars().count() as f64 + 0.71;
@@ -847,8 +884,28 @@ impl Book {
                     width: Some(needed.min(255.0)),
                 })?;
             }
-            Ok(())
-        })
+            Ok(auto)
+        })?;
+        self.follow_up(auto);
+        Ok(())
+    }
+
+    /// Enters parsed texts as one undo step.
+    pub(crate) fn enter_all(
+        &mut self,
+        sheet: usize,
+        label: &str,
+        entries: Vec<(CellRef, Entry)>,
+    ) -> Result<(), BookError> {
+        let auto = self.transact(label, |tx| {
+            let mut cells = Vec::with_capacity(entries.len());
+            for (at, entry) in entries {
+                cells.push((at, entered(tx, sheet, at, entry)?));
+            }
+            put_cells(tx, sheet, cells)
+        })?;
+        self.follow_up(auto);
+        Ok(())
     }
 
     /// Enters several texts as one undo step. Text that would be a broken
@@ -860,34 +917,28 @@ impl Book {
         entries: &[(CellRef, String)],
     ) -> Result<(), BookError> {
         let date1904 = self.doc.wb.date1904;
-        self.transact(label, |tx| {
-            for (at, text) in entries {
-                let entry = parse_entry(text, date1904).unwrap_or_else(|_| Entry::Value {
-                    value: CellValue::Text(text.clone()),
-                    format: None,
-                });
-                put_entry(tx, sheet, *at, entry)?;
-            }
-            Ok(())
-        })
+        let entry = |(at, text): &(CellRef, String)| {
+            let entry = parse_entry(text, date1904).and_then(|e| self.bound(sheet, *at, e));
+            let entry = entry.unwrap_or_else(|_| Entry::Value {
+                value: CellValue::Text(text.clone()),
+                format: None,
+            });
+            (*at, entry)
+        };
+        let entries = entries.iter().map(entry).collect();
+        self.enter_all(sheet, label, entries)
     }
 
     /// Clears values and formulas in a rectangle, keeping formatting, as
     /// the Delete key does.
     pub fn clear(&mut self, sheet: usize, r: Rect) -> Result<(), BookError> {
-        let targets: Vec<(CellRef, StyleId)> = self
+        let cells = self
             .cells_in(sheet, r)
             .filter(|(_, c)| has_content(c))
             .filter(|(p, _)| !self.left_out_row(sheet, r, p.row))
-            .map(|(p, c)| (*p, c.style))
+            .map(|(p, c)| (*p, empty_cell(self.workbook(), sheet, *p, c.style)))
             .collect();
-        self.transact("Clear", |tx| {
-            for (at, style) in targets {
-                let cell = empty_cell(&tx.doc().wb, sheet, at, style);
-                tx.apply(&SheetOp::SetCell { sheet, at, cell })?;
-            }
-            Ok(())
-        })
+        self.put("Clear", sheet, cells, Vec::new())
     }
 
     /// A command on `r` leaves this row alone: the filter hides it. A single
@@ -944,6 +995,11 @@ impl Book {
         {
             styles.extend((at..at + count).map(|i| (i, style)));
         }
+        if axis == Axis::Rows
+            && let SheetOp::Insert { cells, .. } = &mut op
+        {
+            *cells = inserted_rows(&self.doc.wb, sheet, at, count, rewrite_formula);
+        }
         let r = self.history.transact(&mut self.doc, label, |tx| {
             tx.apply(&op)?;
             if let Some(h) = height {
@@ -970,7 +1026,13 @@ impl Book {
             Axis::Cols => "Delete columns",
         };
         let mut ops = self.move_origins(sheet, axis, at, count);
-        ops.push(SheetOp::delete(sheet, axis, at, count).rewriting(rewrite_formula));
+        let rows = axis == Axis::Rows;
+        let parts = rows.then(|| delete_rows(&self.doc.wb, sheet, at, count, rewrite_formula));
+        match parts {
+            Some(Ok(parts)) => ops.extend(parts),
+            // The operation itself says what is wrong.
+            _ => ops.push(SheetOp::delete(sheet, axis, at, count).rewriting(rewrite_formula)),
+        }
         self.apply(label, &ops)
     }
 
@@ -1290,13 +1352,7 @@ impl Book {
                 },
             )
         };
-        let date1904 = self.doc.wb.date1904;
-        self.transact("AutoSum", |tx| {
-            for (at, text) in entries {
-                put_entry(tx, sheet, at, parse_entry(&text, date1904)?)?;
-            }
-            Ok(())
-        })?;
+        self.enter_many(sheet, "AutoSum", &entries)?;
         Ok(written)
     }
 
@@ -1382,6 +1438,11 @@ impl Book {
         if structural || log.iter().any(|t| matches!(t, Touch::Names)) {
             self.doc.names = parse_names(&self.doc.wb);
         }
+        let tables = log.iter().any(|t| matches!(t, Touch::Tables { .. }));
+        let old_tables = (structural || tables).then(|| {
+            let new = TableIndex::new(&self.doc.wb);
+            std::mem::replace(&mut self.doc.tables, new)
+        });
         if structural || log.iter().any(|t| matches!(t, Touch::Merges)) {
             self.index_merges();
         }
@@ -1403,7 +1464,15 @@ impl Book {
         }
         let mut changed = Vec::new();
         let mut all = false;
-        let rules = log.iter().any(|t| matches!(t, Touch::Rules | Touch::Names));
+        let rules = log
+            .iter()
+            .any(|t| matches!(t, Touch::Rules | Touch::Names | Touch::Tables { .. }));
+        if let Some(old) = old_tables {
+            let rewritten = log
+                .iter()
+                .any(|t| matches!(t, Touch::Tables { rewritten: true }));
+            changed.extend(self.follow_tables(&old, rewritten));
+        }
         for t in &log {
             match *t {
                 Touch::Cell(sheet, at) => {
@@ -1454,6 +1523,39 @@ impl Book {
         } else if !changed.is_empty() {
             charts.changed(changed.iter().chain(&self.evaluated));
         }
+    }
+
+    /// Brings formulas up to date with the tables. Returns those to work out
+    /// again.
+    fn follow_tables(&mut self, old: &TableIndex, rewritten: bool) -> Vec<CellAddr> {
+        let changes = self.doc.tables.changes(old);
+        if changes.is_empty() {
+            return Vec::new();
+        }
+        let mut dirty = Vec::new();
+        let grew = |(a, b): &(Option<TableInfo>, Option<TableInfo>)| match (a, b) {
+            (Some(a), Some(b)) => a.name == b.name && b.columns.starts_with(&a.columns),
+            _ => false,
+        };
+        // Names and columns that went are written differently in formulas,
+        // and in the definitions of names.
+        if rewritten && !changes.iter().all(grew) {
+            self.doc.names = parse_names(&self.doc.wb);
+            let before = std::mem::take(&mut self.graph);
+            self.rebuild_graph();
+            let cells = self.graph.formula_cells();
+            dirty.extend(cells.filter(|&a| before.formula(a) != self.graph.formula(a)));
+            if !self.doc.names.is_empty() {
+                let source = self.doc.source();
+                dirty.extend(self.graph.names_changed(&source));
+            }
+        }
+        let source = self.doc.source();
+        for (a, b) in &changes {
+            let cells = self.graph.table_changed(a.as_ref(), b.as_ref(), &source);
+            dirty.extend(cells);
+        }
+        dirty
     }
 
     /// Follows formulas in a range whose rows changed places.
@@ -1525,6 +1627,7 @@ impl Book {
         let mut store = Store {
             wb: &mut self.doc.wb,
             names: &self.doc.names,
+            tables: &self.doc.tables,
             cols_used: &self.cols_used,
             merge_reach: &self.merge_reach,
             arrays: Vec::new(),
@@ -1604,9 +1707,7 @@ fn touching<'a>(
 /// True for a row that the sheet's filter hides.
 pub(crate) fn filtered_out(s: &Sheet, row: u32) -> bool {
     s.hidden_rows.contains(row)
-        && s.filter
-            .as_ref()
-            .is_some_and(|f| !f.columns.is_empty() && row > f.range.top && row <= f.range.bottom)
+        && crate::filter::active(s).any(|(_, f)| row > f.range.top && row <= f.range.bottom)
 }
 
 /// Applies `change` to every style in `r`, but for rows the filter hides.
@@ -1684,7 +1785,7 @@ fn restyle(
         }
     }
 
-    if r.top < r.bottom && s.filter.is_some() {
+    if r.top < r.bottom && crate::filter::active(s).next().is_some() {
         cells.retain(|(at, _)| !filtered_out(s, at.row));
         bands.retain(|(axis, i, _)| *axis == Axis::Cols || !filtered_out(s, *i));
     }
@@ -1752,14 +1853,14 @@ fn one_cell() -> Arc<Spill> {
     })
 }
 
-/// Writes an entry into a cell, keeping its style and adding the number
-/// format the entry implies when the cell has none.
-pub(crate) fn put_entry(
+/// The cell with an entry in it, which keeps its style and gets the number
+/// format the entry implies when it has none.
+fn entered(
     tx: &mut Transaction<'_, Tracked>,
     sheet: usize,
     at: CellRef,
     entry: Entry,
-) -> Result<(), BookError> {
+) -> Result<Option<Cell>, BookError> {
     let wb = &tx.doc().wb;
     let style_ref = wb
         .sheets
@@ -1771,7 +1872,7 @@ pub(crate) fn put_entry(
         .get(style_ref.0 as usize)
         .cloned()
         .unwrap_or_default();
-    let cell = match entry {
+    Ok(match entry {
         Entry::Clear => empty_cell(wb, sheet, at, style_ref),
         Entry::Formula(f) => Some(Cell {
             value: CellValue::Empty,
@@ -1797,7 +1898,5 @@ pub(crate) fn put_entry(
                 ..Cell::default()
             })
         }
-    };
-    tx.apply(&SheetOp::SetCell { sheet, at, cell })?;
-    Ok(())
+    })
 }

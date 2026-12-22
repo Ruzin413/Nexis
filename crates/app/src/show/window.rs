@@ -93,11 +93,14 @@ async fn open_window(
     };
     let shared = show.clone();
     let opened = cx.open_window(options, move |window, cx| {
+        let mut painter = Painter::new(crate::options::GlyphMode::Atlas);
+        // Nothing flashes in a show.
+        painter.pictures.at_once = true;
         let view = cx.new(|cx| {
             cx.observe(&shared, |_, _, cx| cx.notify()).detach();
             ShowWindow {
                 focus: cx.focus_handle(),
-                painter: Rc::new(RefCell::new(Painter::new(crate::options::GlyphMode::Atlas))),
+                painter: Rc::new(RefCell::new(painter)),
                 area: Rc::default(),
                 show: shared.clone(),
                 presenter,

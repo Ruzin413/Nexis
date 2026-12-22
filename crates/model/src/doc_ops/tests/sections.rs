@@ -258,3 +258,77 @@ fn breaks_are_for_the_body_and_conflict_like_other_edits() {
         DocValue::Section(None)
     );
 }
+
+#[test]
+fn line_numbers_and_hyphenation_are_one_step_each() {
+    let (mut doc, ids) = body(&["one", "two"]);
+    let page = PageSetup {
+        line_numbers: Some(LineNumbers {
+            start: 5,
+            every: 2,
+            distance: Some(360),
+            restart: LineRestart::Section,
+        }),
+        ..doc.page
+    };
+    let hyphens = Hyphenation {
+        auto: true,
+        zone: 425,
+        limit: 2,
+        caps: false,
+    };
+    let props = vec![
+        ParaProp::KeepNext(Some(true)),
+        ParaProp::KeepLines(Some(true)),
+        ParaProp::PageBreakBefore(Some(true)),
+        ParaProp::WidowControl(Some(false)),
+        ParaProp::Contextual(Some(true)),
+        ParaProp::NoLineNumbers(Some(true)),
+        ParaProp::NoHyphens(Some(true)),
+    ];
+    let format = DocOp::FormatParagraph {
+        block: ids[0],
+        props,
+    };
+    run(
+        &mut doc,
+        vec![DocOp::SetPage(page), DocOp::SetHyphenation(hyphens), format],
+    );
+    assert_eq!((doc.page, doc.hyphenation), (page, hyphens));
+    let f = doc.resolve_para(&doc.paragraph(ids[0]).unwrap().format);
+    assert!(!f.avoids_widows() && f.keep_next == Some(true));
+    assert!(doc.resolve_para(&ParaFormat::default()).avoids_widows());
+    let bad = Hyphenation {
+        zone: -1,
+        ..hyphens
+    };
+    assert_eq!(
+        doc.apply(&DocOp::SetHyphenation(bad)),
+        Err(DocError::BadPage)
+    );
+    let none = PageSetup {
+        line_numbers: Some(LineNumbers {
+            every: 0,
+            ..Default::default()
+        }),
+        ..page
+    };
+    assert_eq!(doc.apply(&DocOp::SetPage(none)), Err(DocError::BadPage));
+}
+
+#[test]
+fn text_holds_the_breaks_of_columns_and_wrapping() {
+    let (mut doc, ids) = body(&["ab"]);
+    let text = format!("x{COLUMN_BREAK}y{WRAP_BREAK}");
+    run(
+        &mut doc,
+        vec![DocOp::insert_text(
+            Pos::new(ids[0], 1),
+            &text,
+            CharFormat::default(),
+        )],
+    );
+    assert_eq!(doc.paragraph(ids[0]).unwrap().text.text, "ax\u{E}y\u{F}b");
+    assert!(!crate::slides::slide_char(COLUMN_BREAK) && !crate::slides::slide_char(WRAP_BREAK));
+    assert!(crate::slides::slide_char(LINE_BREAK));
+}

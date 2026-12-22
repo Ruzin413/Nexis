@@ -8,6 +8,7 @@ publish.workspace = true
 ed-chart.workspace = true
 ed-model.workspace = true
 ed-render.workspace = true
+ed-shapes.workspace = true
 ed-text.workspace = true
 ed-editor.workspace = true
 thiserror.workspace = true

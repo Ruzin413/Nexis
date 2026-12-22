@@ -20,14 +20,18 @@ pub fn read(bytes: &[u8]) -> Result<Chart, Error> {
     if root.name != "chartSpace" {
         return Err(Error::NotAChart);
     }
+    Ok(read_node(&root))
+}
+
+pub(crate) fn read_node(root: &Node) -> Chart {
     let mut r = Reader {
         cells: MAX_CELLS,
         series: MAX_SERIES,
     };
-    Ok(r.chart(&root))
+    r.chart(root)
 }
 
-fn decode(bytes: &[u8]) -> Result<Cow<'_, str>, Error> {
+pub(crate) fn decode(bytes: &[u8]) -> Result<Cow<'_, str>, Error> {
     let wide = |le: bool| {
         let units = bytes[2..].as_chunks::<2>().0.iter().map(|b| match le {
             true => u16::from_le_bytes(*b),
@@ -73,6 +77,7 @@ impl Reader {
             out.plot_layout = layout(area);
             out.plot_shape = shape(area);
             self.plot_area(area, &mut out);
+            out.table = area.child("dTable").map(data_table);
         }
         out.title = chart.child("title").map(title);
         let removed = chart.flag("autoTitleDeleted").unwrap_or(false);
@@ -103,11 +108,7 @@ impl Reader {
                         let name = s.attr("layoutId").unwrap_or_else(|| "chartex".into());
                         out.plots.push(Plot {
                             kind: PlotKind::Unsupported(name),
-                            three_d: false,
-                            vary_colors: false,
-                            series: Vec::new(),
-                            labels: None,
-                            axes: Vec::new(),
+                            ..Plot::default()
                         });
                     }
                 }
@@ -164,9 +165,33 @@ impl Reader {
                     smooth: style.starts_with("smooth"),
                 }
             }
+            "bubbleChart" => PlotKind::Bubble {
+                scale: num("bubbleScale", 100.0, 0.0, 300.0) / 100.0,
+                by_width: n.val("sizeRepresents").as_deref() == Some("w"),
+            },
+            "radarChart" => {
+                let style = n.val("radarStyle").unwrap_or_default();
+                PlotKind::Radar {
+                    markers: style == "marker",
+                    filled: style == "filled",
+                }
+            }
+            "stockChart" => PlotKind::Stock,
+            "surfaceChart" | "surface3DChart" => PlotKind::Surface {
+                wireframe: n.flag("wireframe").unwrap_or(false),
+            },
+            "ofPieChart" => PlotKind::OfPie {
+                bar: n.val("ofPieType").as_deref() == Some("bar"),
+                gap: num("gapWidth", 150.0, 0.0, 500.0),
+                second: num("secondPieSize", 75.0, 5.0, 200.0) / 100.0,
+                split: split(n),
+            },
             other => PlotKind::Unsupported(other.chars().take(64).collect()),
         };
-        let round = matches!(kind, PlotKind::Pie { .. } | PlotKind::Doughnut { .. });
+        let round = matches!(
+            kind,
+            PlotKind::Pie { .. } | PlotKind::Doughnut { .. } | PlotKind::OfPie { .. }
+        );
         let mut series: Vec<(f64, Series)> = Vec::new();
         for s in n.all("ser") {
             if self.series == 0 {
@@ -180,7 +205,15 @@ impl Reader {
         series.sort_by(|a, b| a.0.total_cmp(&b.0));
         Plot {
             kind,
-            three_d: n.name.contains("3D"),
+            three_d: n.name.contains("3D") || n.flag("bubble3D").unwrap_or(false),
+            deep: n.name == "bar3DChart" && n.val("grouping").as_deref() == Some("standard"),
+            high_low: n.child("hiLowLines").map(shape),
+            drop_lines: n.child("dropLines").map(shape),
+            up_down: n.child("upDownBars").map(|b| UpDown {
+                gap: b.num("gapWidth").unwrap_or(150.0).clamp(0.0, 500.0) as f32,
+                up: b.child("upBars").map(shape).unwrap_or_default(),
+                down: b.child("downBars").map(shape).unwrap_or_default(),
+            }),
             vary_colors: n.flag("varyColors").unwrap_or(round),
             series: series.into_iter().map(|(_, s)| s).collect(),
             labels: n.child("dLbls").and_then(labels),
@@ -205,6 +238,13 @@ impl Reader {
                 .or_else(|| n.child("yVal"))
                 .map(|d| self.data(d))
                 .unwrap_or_default(),
+            sizes: n.child("bubbleSize").map(|d| self.data(d)),
+            trends: n.all("trendline").take(16).filter_map(trend).collect(),
+            errors: n
+                .all("errBars")
+                .take(2)
+                .filter_map(|e| self.error_bars(e))
+                .collect(),
             shape: shape(n),
             invert_negative: n.flag("invertIfNegative").unwrap_or(false),
             smooth: n.flag("smooth").unwrap_or(false),
@@ -233,6 +273,30 @@ impl Reader {
             }
         }
         out
+    }
+
+    fn error_bars(&mut self, n: &Node) -> Option<ErrorBars> {
+        let side = n.val("errBarType").unwrap_or_default();
+        let val = n.num("val").unwrap_or(0.0);
+        let size = match n.val("errValType")?.as_str() {
+            "fixedVal" => ErrorSize::Fixed(val),
+            "percentage" => ErrorSize::Percent(val),
+            "stdDev" => ErrorSize::Deviation(val),
+            "stdErr" => ErrorSize::StandardError,
+            "cust" => ErrorSize::Custom {
+                plus: n.child("plus").map(|d| self.data(d)).unwrap_or_default(),
+                minus: n.child("minus").map(|d| self.data(d)).unwrap_or_default(),
+            },
+            _ => return None,
+        };
+        Some(ErrorBars {
+            across: n.val("errDir").as_deref() == Some("x"),
+            plus: side != "minus",
+            minus: side != "plus",
+            caps: !n.flag("noEndCap").unwrap_or(false),
+            size,
+            shape: shape(n),
+        })
     }
 
     /// `c:cat`, `c:val`, `c:xVal` or `c:yVal`.
@@ -294,6 +358,54 @@ fn formula(source: &Node) -> Option<String> {
     let f = source.child("f")?.text.trim();
     let f = f.strip_prefix('=').unwrap_or(f);
     (!f.is_empty()).then(|| f.to_string())
+}
+
+fn split(n: &Node) -> Split {
+    let at = n.num("splitPos").unwrap_or(0.0);
+    match n.val("splitType").as_deref() {
+        Some("pos") => Split::Last(at.clamp(0.0, 1e6) as usize),
+        Some("val") => Split::Below(at),
+        Some("percent") => Split::Share(at / 100.0),
+        Some("cust") => {
+            let points = n.child("custSplit").into_iter();
+            let points = points.flat_map(|c| c.all("secondPiePt"));
+            Split::Points(points.filter_map(|p| index(p.attr("val"))).collect())
+        }
+        _ => Split::Auto,
+    }
+}
+
+fn trend(n: &Node) -> Option<Trend> {
+    let small = |name| n.num(name).unwrap_or(2.0).clamp(2.0, 255.0) as u8;
+    let on = |name| n.flag(name).unwrap_or(false);
+    Some(Trend {
+        kind: match n.val("trendlineType")?.as_str() {
+            "exp" => TrendKind::Exponential,
+            "log" => TrendKind::Logarithmic,
+            "power" => TrendKind::Power,
+            "poly" => TrendKind::Polynomial(small("order").min(6)),
+            "movingAvg" => TrendKind::MovingAverage(small("period")),
+            _ => TrendKind::Linear,
+        },
+        forward: n.num("forward").unwrap_or(0.0).max(0.0),
+        backward: n.num("backward").unwrap_or(0.0).max(0.0),
+        intercept: n.num("intercept"),
+        show_equation: on("dispEq"),
+        show_fit: on("dispRSqr"),
+        name: n.child("name").map(|t| t.text.clone()),
+        shape: shape(n),
+    })
+}
+
+fn data_table(n: &Node) -> DataTable {
+    let on = |name| n.flag(name).unwrap_or(false);
+    DataTable {
+        across: on("showHorzBorder"),
+        down: on("showVertBorder"),
+        outline: on("showOutline"),
+        keys: on("showKeys"),
+        style: text_style(n.child("txPr")),
+    }
 }
 
 fn explosion(n: &Node) -> Option<f32> {
@@ -447,6 +559,7 @@ fn axis(n: &Node) -> Axis {
         kind: match n.name {
             "valAx" => AxisKind::Value,
             "dateAx" => AxisKind::Date,
+            "serAx" => AxisKind::Series,
             _ => AxisKind::Category,
         },
         deleted: n.flag("delete").unwrap_or(false),
@@ -454,6 +567,7 @@ fn axis(n: &Node) -> Axis {
         min: limit("min"),
         max: limit("max"),
         major_unit: n.num("majorUnit").filter(|v| *v > 0.0),
+        minor_unit: n.num("minorUnit").filter(|v| *v > 0.0),
         log_base: limit("logBase").filter(|v| (2.0..=1000.0).contains(v)),
         reversed: scaling.and_then(|s| s.val("orientation")).as_deref() == Some("maxMin"),
         format: format.and_then(|f| f.attr("formatCode")),
@@ -461,6 +575,7 @@ fn axis(n: &Node) -> Axis {
             .and_then(|f| f.attr("sourceLinked"))
             .is_none_or(|v| matches!(v.as_str(), "1" | "true")),
         major_gridlines: n.child("majorGridlines").map(shape),
+        minor_gridlines: n.child("minorGridlines").map(shape),
         major_ticks: tick,
         labels: match n.val("tickLblPos").as_deref() {
             Some("low") => TickLabels::Low,
@@ -513,6 +628,7 @@ fn labels(n: &Node) -> Option<Labels> {
         category: on("showCatName"),
         series: on("showSerName"),
         percent: on("showPercent"),
+        size: on("showBubbleSize"),
         separator: n.child("separator").map(|s| s.text.clone()),
         position: match n.val("dLblPos").as_deref() {
             Some("bestFit") => Some(LabelPosition::BestFit),

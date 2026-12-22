@@ -206,7 +206,7 @@ impl Tools<'_> {
                 refs: about.refs,
                 xml: xml.into(),
             });
-            let mut anchor = place.map(|from| at_cell(from));
+            let mut anchor = place.map(at_cell);
             let mut name = None;
             if let Some(old) = &chart.replaces {
                 let at = find(old, all)?;
@@ -225,12 +225,7 @@ impl Tools<'_> {
                 Anchor::Sheet { .. } => String::new(),
             };
             names.push(json!({"name": name, "sheet": wb.sheets[on].name, "place": stands, "series": about.series}));
-            all.push(SheetDrawing {
-                name,
-                anchor,
-                kind,
-                source: None,
-            });
+            all.push(SheetDrawing::new(name, anchor, kind));
         }
         let ops: Vec<_> = changed
             .into_iter()

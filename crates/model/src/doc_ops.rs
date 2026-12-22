@@ -12,6 +12,7 @@ use crate::doc::*;
 use crate::history::Document;
 use crate::suggest::Inspect;
 
+mod compare;
 mod drawing;
 mod forms;
 mod lists;
@@ -22,7 +23,9 @@ mod styles;
 mod track;
 mod track_table;
 
-pub use refs::{PageLabels, RefShows, RefTarget};
+pub use refs::{
+    ENGLISH_DATES, NEPALI_DATES, PageLabels, RefShows, RefTarget, date_code, format_moment,
+};
 
 /// A row with the content of its cells.
 #[derive(Clone, Debug, PartialEq)]
@@ -139,6 +142,7 @@ pub enum DocOp {
         def: Option<Num>,
     },
     SetPage(PageSetup),
+    SetHyphenation(Hyphenation),
     SetMedia {
         key: String,
         media: Option<Media>,
@@ -306,6 +310,13 @@ impl Document for Doc {
                     return Err(DocError::BadPage);
                 }
                 Ok(DocOp::SetPage(std::mem::replace(&mut self.page, *p)))
+            }
+            DocOp::SetHyphenation(h) => {
+                if !h.is_valid() {
+                    return Err(DocError::BadPage);
+                }
+                let old = std::mem::replace(&mut self.hyphenation, *h);
+                Ok(DocOp::SetHyphenation(old))
             }
             DocOp::SetMedia { key, media } => {
                 if media.is_none() && self.media_in_use(key) {
@@ -995,6 +1006,7 @@ pub enum DocTarget {
     AbstractNum(u32),
     Num(u32),
     Page,
+    Hyphenation,
     Media(String),
     /// The section break a paragraph ends with.
     Section(BlockId),
@@ -1012,6 +1024,7 @@ pub enum DocValue {
     AbstractNum(Option<AbstractNum>),
     Num(Option<Num>),
     Page(Box<PageSetup>),
+    Hyphenation(Hyphenation),
     Media(Option<Media>),
     Section(Option<Box<SectionBreak>>),
 }
@@ -1131,6 +1144,7 @@ impl Inspect for Doc {
             DocOp::SetAbstractNum { id, .. } => vec![T::AbstractNum(*id)],
             DocOp::SetNum { id, .. } => vec![T::Num(*id)],
             DocOp::SetPage(_) => vec![T::Page],
+            DocOp::SetHyphenation(_) => vec![T::Hyphenation],
             DocOp::SetMedia { key, .. } => vec![T::Media(key.clone())],
         }
     }
@@ -1156,6 +1170,7 @@ impl Inspect for Doc {
             }
             DocTarget::Num(id) => DocValue::Num(self.numbering.nums.get(id).cloned()),
             DocTarget::Page => DocValue::Page(Box::new(self.page)),
+            DocTarget::Hyphenation => DocValue::Hyphenation(self.hyphenation),
             DocTarget::Media(k) => DocValue::Media(self.media.get(k).cloned()),
             DocTarget::Section(b) => {
                 DocValue::Section(self.section_break(*b).cloned().map(Box::new))

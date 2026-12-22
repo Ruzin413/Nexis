@@ -1,8 +1,6 @@
 //! The icons that conditional formatting puts in cells.
 
-use gpui::{
-    BorderStyle, Bounds, Hsla, PathBuilder, Pixels, Point, fill, point, px, quad, rgb, size,
-};
+use gpui::{BorderStyle, Bounds, Hsla, PathBuilder, Pixels, point, px, quad, rgb, size};
 
 use crate::paint::Draw;
 use crate::rules::Icon;
@@ -100,74 +98,63 @@ fn color(c: u32) -> Hsla {
     rgb(c).into()
 }
 
-struct Pen<'a> {
-    d: &'a mut Vec<Draw>,
-    b: Bounds<Pixels>,
-    clip: Bounds<Pixels>,
+/// A piece of an icon, its points in parts of the icon's size.
+pub(crate) struct Outline {
+    pub points: Vec<(f32, f32)>,
+    pub color: u32,
+    /// Width of the line, in parts of the icon's size; `None` is filled.
+    pub stroke: Option<f32>,
+    /// A circle, and the colour of its edge.
+    round: Option<u32>,
 }
 
-impl Pen<'_> {
-    /// A point in parts of the icon's size.
-    fn at(&self, x: f32, y: f32) -> Point<Pixels> {
-        self.b.origin + point(self.b.size.width * x, self.b.size.height * y)
+#[derive(Default)]
+struct Pen(Vec<Outline>);
+
+impl Pen {
+    fn polygon(&mut self, points: &[(f32, f32)], color: u32) {
+        self.0.push(Outline {
+            points: points.to_vec(),
+            color,
+            stroke: None,
+            round: None,
+        });
     }
 
-    fn polygon(&mut self, points: &[(f32, f32)], c: u32) {
-        self.path(PathBuilder::fill(), points, true, c);
-    }
-
-    fn stroke(&mut self, points: &[(f32, f32)], width: f32, c: u32) {
-        self.path(PathBuilder::stroke(px(width)), points, false, c);
-    }
-
-    fn path(&mut self, mut path: PathBuilder, points: &[(f32, f32)], close: bool, c: u32) {
-        for (i, &(x, y)) in points.iter().enumerate() {
-            match i {
-                0 => path.move_to(self.at(x, y)),
-                _ => path.line_to(self.at(x, y)),
-            }
-        }
-        if close {
-            path.close();
-        }
-        if let Ok(path) = path.build() {
-            self.d.push(Draw::Path(path, color(c), self.clip));
-        }
-    }
-
-    fn part(&self, x: f32, y: f32, w: f32, h: f32) -> Bounds<Pixels> {
-        let s = self.b.size;
-        Bounds::new(self.at(x, y), size(s.width * w, s.height * h))
+    fn stroke(&mut self, points: &[(f32, f32)], color: u32) {
+        self.polygon(points, color);
+        self.0.last_mut().expect("just added").stroke = Some(0.12);
     }
 
     fn rect(&mut self, x: f32, y: f32, w: f32, h: f32, c: u32) {
-        let b = self.part(x, y, w, h);
-        self.d.push(Draw::Quad(fill(b, color(c)), self.clip));
+        self.polygon(&[(x, y), (x + w, y), (x + w, y + h), (x, y + h)], c);
     }
 
     fn circle(&mut self, inside: u32, edge: u32) {
-        let b = self.part(0.06, 0.06, 0.88, 0.88);
-        let q = quad(
-            b,
-            b.size.width / 2.0,
-            color(inside),
-            px(1.),
-            color(edge),
-            BorderStyle::Solid,
-        );
-        self.d.push(Draw::Quad(q, self.clip));
+        let ring = |r: f32| -> Vec<(f32, f32)> {
+            let at = |i: usize| (i as f32 * 10.0).to_radians();
+            (0..36)
+                .map(|i| (0.5 + r * at(i).cos(), 0.5 + r * at(i).sin()))
+                .collect()
+        };
+        self.polygon(&ring(0.44), edge);
+        self.0.last_mut().expect("just added").round = Some(edge);
+        if inside != edge {
+            self.polygon(&ring(0.38), inside);
+            self.0.last_mut().expect("just added").round = Some(edge);
+        }
     }
 
     fn mark(&mut self, mark: Mark, c: u32) {
         match mark {
-            Mark::Check => self.stroke(&[(0.27, 0.52), (0.44, 0.68), (0.73, 0.34)], 1.8, c),
+            Mark::Check => self.stroke(&[(0.27, 0.52), (0.44, 0.68), (0.73, 0.34)], c),
             Mark::Bang => {
                 self.rect(0.44, 0.24, 0.13, 0.32, c);
                 self.rect(0.44, 0.64, 0.13, 0.13, c);
             }
             Mark::Cross => {
-                self.stroke(&[(0.32, 0.32), (0.68, 0.68)], 1.8, c);
-                self.stroke(&[(0.68, 0.32), (0.32, 0.68)], 1.8, c);
+                self.stroke(&[(0.32, 0.32), (0.68, 0.68)], c);
+                self.stroke(&[(0.68, 0.32), (0.32, 0.68)], c);
             }
         }
     }
@@ -185,8 +172,48 @@ fn star() -> Vec<(f32, f32)> {
 
 /// Draws an icon in the square `b`.
 pub(crate) fn draw(d: &mut Vec<Draw>, icon: &Icon, b: Bounds<Pixels>, clip: Bounds<Pixels>) {
+    let at = |x: f32, y: f32| b.origin + point(b.size.width * x, b.size.height * y);
+    for part in outlines(icon) {
+        if let Some(edge) = part.round {
+            let r = part.points[0].0 - 0.5;
+            let round = Bounds::new(
+                at(0.5 - r, 0.5 - r),
+                size(b.size.width * 2.0 * r, b.size.height * 2.0 * r),
+            );
+            let q = quad(
+                round,
+                round.size.width / 2.0,
+                color(part.color),
+                px(0.),
+                color(edge),
+                BorderStyle::Solid,
+            );
+            d.push(Draw::Quad(q, clip));
+            continue;
+        }
+        let mut path = match part.stroke {
+            Some(width) => PathBuilder::stroke(b.size.width * width),
+            None => PathBuilder::fill(),
+        };
+        for (i, &(x, y)) in part.points.iter().enumerate() {
+            match i {
+                0 => path.move_to(at(x, y)),
+                _ => path.line_to(at(x, y)),
+            }
+        }
+        if part.stroke.is_none() {
+            path.close();
+        }
+        if let Ok(path) = path.build() {
+            d.push(Draw::Path(path, color(part.color), clip));
+        }
+    }
+}
+
+/// What an icon is made of, the piece at the back first.
+pub(crate) fn outlines(icon: &Icon) -> Vec<Outline> {
     let (shape, c) = shape_of(&icon.set, icon.place);
-    let mut pen = Pen { d, b, clip };
+    let mut pen = Pen::default();
     match shape {
         Shape::Arrow(degrees) => {
             let (sin, cos) = degrees.to_radians().sin_cos();
@@ -252,6 +279,7 @@ pub(crate) fn draw(d: &mut Vec<Draw>, icon: &Icon, b: Bounds<Pixels>, clip: Boun
             }
         }
     }
+    pen.0
 }
 
 #[cfg(test)]

@@ -18,7 +18,9 @@ const ROW: f32 = 24.0;
 /// The open drop-down list of the active cell.
 pub(crate) struct ListMenu {
     items: Vec<SharedString>,
-    chosen: usize,
+    pub(crate) chosen: usize,
+    /// The lines are what a total row can show.
+    pub(crate) totals: bool,
     pos: Point<Pixels>,
     width: Pixels,
     scroll: UniformListScrollHandle,
@@ -382,6 +384,9 @@ impl SheetView {
 
     /// Whether the active cell has a list to choose from.
     pub(crate) fn has_list(&self) -> bool {
+        if self.total_at_selection().is_some() {
+            return true;
+        }
         let v = self.book.validation_at(self.sheet, self.sel.active);
         v.is_some_and(|v| v.dropdown && matches!(v.kind, Allowed::List(_)))
     }
@@ -393,6 +398,9 @@ impl SheetView {
             return self.done(cx);
         }
         let active = self.sel.active;
+        if self.total_at_selection().is_some() {
+            return self.open_totals(cx);
+        }
         let Some(items) = self.book.list_at(self.sheet, active) else {
             return self.open_values(cx);
         };
@@ -410,7 +418,7 @@ impl SheetView {
         }
     }
 
-    fn show_list(&mut self, items: Vec<String>, cx: &mut Context<Self>) {
+    pub(crate) fn show_list(&mut self, items: Vec<String>, cx: &mut Context<Self>) {
         let layout = self.layout.as_ref();
         let Some(b) = layout.and_then(|l| self.shown_bounds(l, self.sel.active)) else {
             return;
@@ -422,6 +430,7 @@ impl SheetView {
         scroll.scroll_to_item(chosen, gpui::ScrollStrategy::Center);
         self.list = Some(ListMenu {
             chosen,
+            totals: false,
             items: items.into_iter().map(Into::into).collect(),
             pos: b.bottom_left(),
             width: b.size.width.max(px(140.)),
@@ -450,7 +459,9 @@ impl SheetView {
         let Some(l) = self.list.take() else {
             return false;
         };
-        if let Some(item) = l.items.get(which.unwrap_or(l.chosen)) {
+        if l.totals {
+            self.choose_total(which.unwrap_or(l.chosen), cx);
+        } else if let Some(item) = l.items.get(which.unwrap_or(l.chosen)) {
             let result = self.book.enter(self.sheet, self.sel.active, item);
             self.message = result.err().map(|e| short_message(&e));
             self.after_book_change(cx);

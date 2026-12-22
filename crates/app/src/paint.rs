@@ -20,6 +20,7 @@ use gpui::{
 
 use crate::canvas::{Area, Artist, Canvas, Picture, Sources};
 use crate::options::GlyphMode;
+use crate::pictures::Pictures;
 use crate::raster;
 
 /// Horizontal glyph positions are kept to a quarter of a device pixel.
@@ -67,9 +68,7 @@ pub struct Painter {
     /// GPUI's ids for our fonts, by our `FontId`; `None` where GPUI did not
     /// load the same font, and those glyphs are painted as paths.
     atlas_fonts: Option<Vec<Option<gpui::FontId>>>,
-    /// Decoded pictures by media key and the address and length of their
-    /// bytes; `None` for formats that cannot be shown.
-    pictures: HashMap<(String, usize, usize), Option<Arc<RenderImage>>>,
+    pub pictures: Pictures,
     /// Items GPUI cannot paint, drawn by our canvas, by what they look like.
     drawn: HashMap<u64, Drawn>,
     artist: Artist,
@@ -91,12 +90,12 @@ struct FromPainter<'a, S: Shaper> {
     painter: &'a mut Painter,
     shaper: &'a S,
     media: Option<&'a BTreeMap<String, Media>>,
-    cx: &'a App,
 }
 
 impl<S: Shaper> Sources for FromPainter<'_, S> {
     fn picture(&mut self, media: &str, width: f32, height: f32) -> Option<Picture> {
-        let image = self.painter.picture(self.media, media, self.cx)?;
+        let pictures = &self.painter.pictures;
+        let image = pictures.get(self.media, media, width, height)?;
         Some(Picture::from_image(&image)?.reduced(width, height))
     }
 
@@ -342,7 +341,7 @@ impl Painter {
             images: HashMap::new(),
             image_scale: 0.0,
             atlas_fonts: None,
-            pictures: HashMap::new(),
+            pictures: Pictures::default(),
             drawn: HashMap::new(),
             artist: Artist::default(),
             frame: 0,
@@ -372,7 +371,9 @@ impl Painter {
     ) {
         self.stats = FrameStats::default();
         self.frame += 1;
+        self.pictures.begin();
         self.items(&list.items, origin, shaper, media, window, cx);
+        self.pictures.end(window, cx);
     }
 
     fn items<S: Shaper>(
@@ -418,7 +419,8 @@ impl Painter {
                 }
                 Item::Image { rect, media: key } => {
                     let b = bounds(origin, *rect);
-                    match self.picture(media, key, cx) {
+                    let s = window.scale_factor();
+                    match self.pictures.get(media, key, rect.w * s, rect.h * s) {
                         Some(image) => {
                             window
                                 .paint_image(b, b, Corners::default(), image, 0, false)
@@ -432,8 +434,10 @@ impl Painter {
                     image,
                     media: key,
                 } => {
+                    let s = window.scale_factor();
+                    let (w, h) = (image.w * s, image.h * s);
                     let (clip, image) = (bounds(origin, *clip), bounds(origin, *image));
-                    match self.picture(media, key, cx) {
+                    match self.pictures.get(media, key, w, h) {
                         Some(picture) => {
                             window
                                 .paint_image(clip, image, Corners::default(), picture, 0, false)
@@ -528,6 +532,10 @@ impl Painter {
         };
         look.number(scale * 64.0);
         look.item(item);
+        // A picture that has come since looks different.
+        pictures_in(item, &mut |name| {
+            look.word(self.pictures.version(media, name));
+        });
         let key = std::hash::Hasher::finish(&look.hash);
         if !self.drawn.contains_key(&key) {
             let map = Affine([scale, 0.0, 0.0, scale, -from.x * scale, -from.y * scale]);
@@ -543,7 +551,6 @@ impl Painter {
                 painter: self,
                 shaper,
                 media,
-                cx,
             };
             artist.draw(std::slice::from_ref(item), &map, &mut canvas, &mut sources);
             self.artist = artist;
@@ -587,26 +594,6 @@ impl Painter {
                 window.drop_image(drawn.image).ok();
             }
         }
-    }
-
-    /// A decoded picture, kept by its key and bytes.
-    fn picture(
-        &mut self,
-        media: Option<&BTreeMap<String, Media>>,
-        key: &str,
-        cx: &App,
-    ) -> Option<Arc<RenderImage>> {
-        let m = media?.get(key)?;
-        let id = (key.to_owned(), m.bytes.as_ptr() as usize, m.bytes.len());
-        self.pictures
-            .entry(id)
-            .or_insert_with(|| {
-                let format = image_format(&m.content_type)?;
-                Image::from_bytes(format, m.bytes.to_vec())
-                    .to_image_data(cx.svg_renderer())
-                    .ok()
-            })
-            .clone()
     }
 
     /// An item inside [`Item::Rotated`] that has no pictures or layers in it:
@@ -854,6 +841,18 @@ impl Painter {
             width: mask.width,
             height: mask.height,
         })
+    }
+}
+
+/// The names of the pictures an item shows.
+fn pictures_in(item: &Item, found: &mut impl FnMut(&str)) {
+    match item {
+        Item::Image { media, .. }
+        | Item::ClippedImage { media, .. }
+        | Item::Picture { media, .. } => found(media),
+        Item::Rotated { items, .. } => items.iter().for_each(|i| pictures_in(i, found)),
+        Item::Layer(layer) => layer.items.iter().for_each(|i| pictures_in(i, found)),
+        _ => {}
     }
 }
 

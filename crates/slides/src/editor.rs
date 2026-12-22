@@ -349,9 +349,13 @@ impl<S: Shaper> SlideEditor<S> {
         } else {
             self.current() + 1
         };
-        let op = self.deck.pres.add_slide(layout, index)?;
-        let id = match &op {
-            SlideOp::InsertSlide { id, .. } => *id,
+        let mut op = self.deck.pres.add_slide(layout, index)?;
+        let footers = self.footers_after(self.deck.view.slide);
+        let id = match &mut op {
+            SlideOp::InsertSlide { id, slide, .. } => {
+                self.deck.pres.add_footers(slide, &footers);
+                *id
+            }
             _ => unreachable!("add_slide inserts a slide"),
         };
         self.edit("New slide", None, vec![op], move |_, _| View {

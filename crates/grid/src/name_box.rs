@@ -67,6 +67,9 @@ impl Book {
         if let Some(n) = named(true).or_else(|| named(false)) {
             return self.named_area(sheet, n);
         }
+        if let Some((sheet, t)) = self.workbook().table(text) {
+            return Some((sheet, t.data().into()));
+        }
         let Expr::Ref(r) = parse(text).ok()? else {
             return None;
         };

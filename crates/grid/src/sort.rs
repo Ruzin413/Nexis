@@ -73,6 +73,9 @@ impl Book {
         let Some(s) = self.sheet(sheet) else {
             return (sel, false);
         };
+        if let Some(t) = s.table_at(sel.top_left()) {
+            return (t.filter_range().into(), t.header);
+        }
         if let Some(f) = &s.filter {
             let r = Rect::from(f.range);
             if r.intersects(&sel) && (sel.is_cell() || r.contains(sel.top_left())) {

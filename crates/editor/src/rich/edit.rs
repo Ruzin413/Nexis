@@ -563,23 +563,22 @@ impl<S: Shaper> Core<S> {
     fn vertical(&mut self, down: bool) -> (Pos, bool, f32) {
         let head = self.sel.head;
         let up = self.upstream;
-        let (cx, _, _) = self.caret(head, up);
+        let (cx, _, _) = self.flow_caret(head, up);
         let goal = self.goal_x.unwrap_or(cx);
         let Some(l) = self.layout(head.block) else {
             return (head, false, goal);
         };
         let k = l.line_index(head.offset, up);
-        let lines = l.lines.len();
         let (target, line) = if down {
-            if k + 1 < lines {
-                (head.block, k + 1)
+            if let Some(k) = l.row_below(k) {
+                (head.block, k)
             } else if let Some(n) = self.para_beside(head.block, true, goal) {
                 (n, 0)
             } else {
                 return (Pos::new(head.block, self.para_len(head.block)), false, goal);
             }
-        } else if k > 0 {
-            (head.block, k - 1)
+        } else if let Some(k) = l.row_above(k) {
+            (head.block, k)
         } else if let Some(pb) = self.para_beside(head.block, false, goal) {
             let n = self.layout(pb).map_or(1, |l| l.lines.len());
             (pb, n - 1)
@@ -590,6 +589,7 @@ impl<S: Shaper> Core<S> {
         let text = self.para_text(target).to_string();
         match self.layout(target) {
             Some(l) => {
+                let line = l.nearest_in_row(line, goal - ox);
                 let (off, up) = l.hit(&text, line, goal - ox);
                 (Pos::new(target, off), up, goal)
             }

@@ -1,8 +1,6 @@
 //! Comments beside the page: a card for each thread next to its text, the
 //! box to write in, and the lines from the text to the cards.
 
-use std::time::{SystemTime, UNIX_EPOCH};
-
 use ed_editor::rich::{CommentCard, CommentText, Selection, author_color};
 use ed_model::doc::CommentId;
 use ed_ui::prompt::{NewLine, Prompt, Submit, Submitted};
@@ -83,7 +81,7 @@ fn arrange(cards: &[(f32, f32)], open: Option<usize>) -> Vec<f32> {
 }
 
 /// Seconds since 1970 of "2026-12-22T15:04:05Z".
-fn seconds(iso: &str) -> Option<i64> {
+pub(super) fn seconds(iso: &str) -> Option<i64> {
     let number = |r: std::ops::Range<usize>| iso.get(r)?.parse::<i64>().ok();
     let (y, m, d) = (number(0..4)?, number(5..7)?, number(8..10)?);
     if !(1..=12).contains(&m) || !(1..=31).contains(&d) {
@@ -98,7 +96,7 @@ fn seconds(iso: &str) -> Option<i64> {
 }
 
 /// "5 min ago", or the day when it was longer ago.
-fn ago(iso: &str, now: i64) -> String {
+pub(super) fn ago(iso: &str, now: i64) -> String {
     const MONTHS: [&str; 12] = [
         "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
     ];
@@ -115,11 +113,6 @@ fn ago(iso: &str, now: i64) -> String {
             format!("{day} {} {}", MONTHS[(month - 1) % 12], &iso[..4])
         }
     }
-}
-
-fn now() -> i64 {
-    let since = SystemTime::now().duration_since(UNIX_EPOCH);
-    since.map_or(0, |d| d.as_secs() as i64)
 }
 
 /// A small word to click on.
@@ -381,7 +374,7 @@ impl DocumentView {
 
     fn card(&self, card: &CommentCard, open: bool, cx: &mut Context<Self>) -> AnyElement {
         let id = card.id;
-        let now = now();
+        let now = super::review::local_now();
         let color = card.notes.first().map_or(0, |n| author_color(&n.author));
         let frame = Self::card_frame(("comment-card", id.0).into(), color, open)
             .when(!open, |d| d.cursor_pointer())

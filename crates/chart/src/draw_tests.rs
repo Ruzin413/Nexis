@@ -33,10 +33,8 @@ fn chart(kind: PlotKind, rows: &[&[f64]]) -> Chart {
         plots: vec![Plot {
             vary_colors: matches!(kind, PlotKind::Pie { .. } | PlotKind::Doughnut { .. }),
             kind,
-            three_d: false,
             series: series.collect(),
-            labels: None,
-            axes: Vec::new(),
+            ..Plot::default()
         }],
         ..Chart::default()
     }

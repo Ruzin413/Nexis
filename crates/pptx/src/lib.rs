@@ -21,11 +21,16 @@
 //! See `shapes.rs` for what becomes opaque.
 
 mod anim;
+mod charts;
+mod comments;
+mod form;
+mod headers;
 mod look;
 mod notes;
 mod props;
 mod read;
 mod shapes;
+mod single;
 mod template;
 mod text;
 mod write;
@@ -33,6 +38,10 @@ mod xml;
 
 #[cfg(test)]
 mod anim_tests;
+#[cfg(test)]
+mod charts_tests;
+#[cfg(test)]
+mod form_tests;
 #[cfg(test)]
 mod look_tests;
 #[cfg(test)]
@@ -44,6 +53,7 @@ use ed_model::slides::{LayoutId, Presentation, SlideId};
 use ed_opc::{Package, resolve_target};
 use thiserror::Error;
 
+pub use single::{SingleLink, read_single, write_single};
 pub use template::{blank, save_new};
 
 pub(crate) const REL_BASE: &str =

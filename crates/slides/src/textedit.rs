@@ -10,7 +10,7 @@ use std::ops::Range;
 
 use ed_editor::Motion;
 use ed_editor::rich::text::is_devanagari;
-use ed_model::doc::{Align, CharFormat, CharProp, Color, FontRef, RichText, Underline};
+use ed_model::doc::{Align, CharFormat, CharProp, Color, FontRef, Inline, RichText, Underline};
 use ed_model::slide_ops::SlideOp;
 use ed_model::slides::{
     Bullet, SlideError, SlidePara, SlideParaFormat, SlideParaProp, TextBody, TextLoc, TextPos,
@@ -20,6 +20,7 @@ use ed_render::{Affine, Color as DrawColor, Item, Point, Rect, Scale};
 use ed_text::Shaper;
 
 use crate::editor::{SlideEditor, View};
+use crate::headers::one_object;
 use crate::text::TextBox;
 
 /// Undo merge keys: consecutive edits with one key join one step.
@@ -532,6 +533,23 @@ impl<S: Shaper> SlideEditor<S> {
         let (ops, caret) = self.replace_ops(a, b, &text);
         let merge = (!text.contains('\n')).then_some(TYPING);
         let r = self.apply_text("Typing", merge, ops, caret, caret);
+        self.pending.clear();
+        self.composition = None;
+        r
+    }
+
+    /// Puts an object such as a field over the selection.
+    pub(crate) fn insert_inline(&mut self, label: &str, o: Inline) -> Result<(), SlideError> {
+        let Some((a, b)) = self.ordered_text() else {
+            return Ok(());
+        };
+        self.history.end_merge();
+        let (mut ops, mut caret) = self.replace_ops(a, b, "");
+        let text = one_object(o, self.typing_format(a));
+        let len = text.len();
+        ops.push(SlideOp::InsertText { at: caret, text });
+        caret.offset += len;
+        let r = self.apply_text(label, None, ops, caret, caret);
         self.pending.clear();
         self.composition = None;
         r

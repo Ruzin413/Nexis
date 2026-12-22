@@ -843,7 +843,9 @@ impl<'a> Reader<'a> {
                     let clear = xml::get(&attrs, "clear").is_some_and(|c| c != "none");
                     match xml::get(&attrs, "type") {
                         Some("page") if !clear => text.push(PAGE_BREAK),
-                        None | Some("textWrapping") if !clear => text.push(LINE_BREAK),
+                        Some("column") if !clear => text.push(COLUMN_BREAK),
+                        None | Some("textWrapping") if clear => text.push(WRAP_BREAK),
+                        None | Some("textWrapping") => text.push(LINE_BREAK),
                         _ => {
                             flush(&mut text, pieces);
                             pieces.push(as_object("break", String::new()));
@@ -1528,6 +1530,22 @@ pub(crate) fn read_page(sect: &str, w: &W, part: &str) -> Result<PageSetup, Erro
             "pgBorders" => page.borders = borders(sect, &k, w, part)?,
             "titlePg" => page.first_page = props::toggle(xml::get(&attrs, "val")),
             "type" => page.start = section_start(xml::get(&attrs, "val")),
+            // Word counts the first number from 0 here.
+            "lnNumType" => {
+                let n = LineNumbers {
+                    start: props::uint(xml::get(&attrs, "start"))
+                        .unwrap_or(0)
+                        .saturating_add(1),
+                    every: props::uint(xml::get(&attrs, "countBy")).unwrap_or(1),
+                    distance: get("distance"),
+                    restart: match xml::get(&attrs, "restart") {
+                        Some("newSection") => LineRestart::Section,
+                        Some("continuous") => LineRestart::Never,
+                        _ => LineRestart::Page,
+                    },
+                };
+                page.line_numbers = Some(n).filter(LineNumbers::is_valid);
+            }
             "pgNumType" => page.first_number = props::uint(xml::get(&attrs, "start")),
             "cols" => {
                 let mut own = Vec::new();

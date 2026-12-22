@@ -12,6 +12,7 @@ mod options;
 mod paint;
 mod pdf_export;
 mod pdf_view;
+mod pictures;
 mod preferences;
 mod raster;
 mod sheet;
@@ -483,6 +484,9 @@ fn run_shell(doc: Doc, options: Options) {
                                 // The command may go on to a box to write in.
                                 window.focus(&target.read(cx).focus_handle(cx), cx);
                                 target.update(cx, |d, cx| d.word_command(*command, window, cx));
+                            }
+                            if let ed_ui::ShellEvent::TryWord(command) = event {
+                                target.update(cx, |d, cx| d.try_command(*command, window, cx));
                             }
                             if let ed_ui::ShellEvent::Pdf(command) = event {
                                 pages.update(cx, |p, cx| p.command(command.clone(), cx));

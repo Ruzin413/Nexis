@@ -73,6 +73,40 @@ const MONTHS: [[&str; 12]; 2] = [
 ];
 
 impl Clock {
+    /// The date and time `secs` after 1970, without any time zone.
+    pub fn from_unix(secs: i64) -> Clock {
+        let (days, rest) = (secs.div_euclid(86_400), secs.rem_euclid(86_400));
+        // Howard Hinnant's civil_from_days: years start in March.
+        let z = days + 719_468;
+        let era = z.div_euclid(146_097);
+        let doe = z.rem_euclid(146_097);
+        let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+        let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+        let mp = (5 * doy + 2) / 153;
+        let month = if mp < 10 { mp + 3 } else { mp - 9 };
+        Clock {
+            year: (yoe + era * 400 + i64::from(month <= 2)) as i32,
+            month: month as u8,
+            day: (doy - (153 * mp + 2) / 5 + 1) as u8,
+            hour: (rest / 3600) as u8,
+            minute: (rest / 60 % 60) as u8,
+            second: (rest % 60) as u8,
+        }
+    }
+
+    /// The reverse of [`Clock::from_unix`].
+    pub fn to_unix(&self) -> i64 {
+        let (m, d) = (i64::from(self.month), i64::from(self.day));
+        let y = i64::from(self.year) - i64::from(m <= 2);
+        let era = y.div_euclid(400);
+        let yoe = y.rem_euclid(400);
+        let mp = if m > 2 { m - 3 } else { m + 9 };
+        let doe = yoe * 365 + yoe / 4 - yoe / 100 + (153 * mp + 2) / 5 + d - 1;
+        let days = era * 146_097 + doe - 719_468;
+        let time = i64::from(self.hour) * 3600 + i64::from(self.minute) * 60;
+        days * 86_400 + time + i64::from(self.second)
+    }
+
     /// Sunday is 0.
     fn weekday(&self) -> usize {
         // Sakamoto's method.
@@ -335,6 +369,23 @@ mod tests {
         );
         let midnight = Clock { hour: 0, ..AT };
         assert_eq!(DateField::new(12, false).show(&midnight), "12:05 AM");
+    }
+
+    #[test]
+    fn seconds_to_a_date_and_back() {
+        // Known values of `date -u -d @…`.
+        for (secs, want) in [
+            (0, (1970, 1, 1, 0, 0, 0)),
+            (951_827_696, (2000, 2, 29, 12, 34, 56)),
+            (1_709_251_199, (2024, 2, 29, 23, 59, 59)),
+            (1_767_225_600, (2026, 1, 1, 0, 0, 0)),
+            (-1, (1969, 12, 31, 23, 59, 59)),
+        ] {
+            let c = Clock::from_unix(secs);
+            let got = (c.year, c.month, c.day, c.hour, c.minute, c.second);
+            assert_eq!(got, want, "{secs}");
+            assert_eq!(c.to_unix(), secs);
+        }
     }
 
     #[test]

@@ -10,7 +10,8 @@ use ed_model::doc::{
 use ed_text::{FontMatch, ObjectBox, RunStyle, Shaper, StyledRun};
 
 use super::look::Under;
-use super::review::{NoteLabels, author_color};
+use super::objects::object_box;
+use super::review::{Markup, NoteLabels};
 
 /// Points to pixels at 96 per inch.
 pub(crate) const PX_PER_PT: f32 = 96.0 / 72.0;
@@ -37,8 +38,11 @@ pub enum ObjectKind {
     /// Text that is not in the document, such as a page number, drawn in
     /// the run's format.
     Text(ed_text::ShapedText),
-    /// Takes no room and is not shown: where a comment or bookmark is.
+    /// Takes no room and is not shown: where a comment or bookmark is, or
+    /// text that the chosen view of the changes leaves out.
     Marker,
+    /// A picture, chart or shape, drawn after the text.
+    Drawing,
 }
 
 /// How a run is painted, beside the [`RunStyle`] it was shaped with.
@@ -63,21 +67,11 @@ pub enum Changed {
     /// The colour of who inserted it.
     Inserted(u32),
     Deleted(u32),
-    /// Only its formatting changed.
+    /// Only its formatting changed, or changes only have a bar.
     Formatted,
 }
 
 impl Changed {
-    fn of(f: &CharFormat) -> Option<Changed> {
-        if let Some(r) = &f.deleted {
-            Some(Changed::Deleted(author_color(&r.author)))
-        } else if let Some(r) = &f.inserted {
-            Some(Changed::Inserted(author_color(&r.author)))
-        } else {
-            f.change.is_some().then_some(Changed::Formatted)
-        }
-    }
-
     pub fn color(self) -> Option<u32> {
         match self {
             Changed::Inserted(c) | Changed::Deleted(c) => Some(c),
@@ -93,6 +87,9 @@ pub(crate) struct Shown<'a> {
     pub notes: &'a NoteLabels,
     /// The note the paragraph is in.
     pub note: Option<NoteId>,
+    pub markup: &'a Markup,
+    /// The colour of text without one of its own.
+    pub ink: Option<u32>,
 }
 
 /// Fonts asked for and how they were matched, kept per document.
@@ -194,19 +191,11 @@ pub(crate) struct Runs {
     pub mark: (RunStyle, Paint),
 }
 
-/// The size an image is shown at: its own, scaled down to `max_width`.
-pub(crate) fn image_box(width: i64, height: i64, max_width: f32) -> ObjectBox {
-    let (mut w, mut h) = (emu(width).max(1.0), emu(height).max(1.0));
-    if w > max_width && max_width > 0.0 {
-        h *= max_width / w;
-        w = max_width;
-    }
-    ObjectBox {
-        width: w,
-        ascent: h,
-        descent: 0.0,
-    }
-}
+const NO_ROOM: ObjectBox = ObjectBox {
+    width: 0.0,
+    ascent: 0.0,
+    descent: 0.0,
+};
 
 /// Builds the runs of `para`. `max_width` limits pictures.
 pub(crate) fn build<S: Shaper>(
@@ -219,6 +208,7 @@ pub(crate) fn build<S: Shaper>(
     under: Option<&Under>,
 ) -> Runs {
     let text = &para.text.text;
+    let para_format = shown.markup.para_format(&para.format);
     let mut runs: Vec<StyledRun> = Vec::new();
     let mut paints: Vec<Paint> = Vec::new();
     let mut push = |len: usize, style: RunStyle, paint: Paint| {
@@ -241,12 +231,39 @@ pub(crate) fn build<S: Shaper>(
     let mut complex = false;
     for span in &para.text.spans {
         let end = (at + span.len).min(text.len());
-        let resolved = resolve_char(doc, &para.format, &span.format, under);
+        let format = shown.markup.format(&span.format);
+        let resolved = resolve_char(doc, para_format, format, under);
         let eff = doc.effective_char(&resolved);
         let (latin, mut latin_paint) = style_of(shaper, fonts, &eff, false);
         let (cs, mut cs_paint) = style_of(shaper, fonts, &eff, true);
-        latin_paint.changed = Changed::of(&span.format);
+        latin_paint.changed = shown.markup.changed(&span.format);
         cs_paint.changed = latin_paint.changed;
+        if let Some(ink) = shown
+            .ink
+            .filter(|_| eff.color.is_none() && eff.link.is_none())
+        {
+            (latin_paint.color, cs_paint.color) = (ink, ink);
+        }
+        if shown.markup.hides(&span.format) {
+            let nothing = ObjectBox {
+                width: 0.0,
+                ascent: 0.0,
+                descent: 0.0,
+            };
+            let style = RunStyle {
+                object: Some(nothing),
+                ..latin
+            };
+            let paint = Paint {
+                object: Some(ObjectKind::Marker),
+                highlight: None,
+                ..latin_paint
+            };
+            push(end - at, style, paint);
+            object += text[at..end].matches(OBJECT).count();
+            at = end;
+            continue;
+        }
         let words = |shown: &str| {
             let run = StyledRun {
                 len: shown.len(),
@@ -274,10 +291,10 @@ pub(crate) fn build<S: Shaper>(
                     push(i - piece_start, s, p.clone());
                 }
                 let (bx, kind) = match para.text.objects.get(object) {
-                    Some(Inline::Image(img)) => (
-                        image_box(img.width, img.height, max_width),
-                        ObjectKind::Image(img.media.clone()),
-                    ),
+                    Some(o @ (Inline::Image(_) | Inline::Shape(_))) => match o.placement() {
+                        Some(_) => (NO_ROOM, ObjectKind::Marker),
+                        None => (object_box(o, max_width), ObjectKind::Drawing),
+                    },
                     Some(Inline::Opaque(o)) if o.page_field().is_some() => {
                         let number = match o.page_field() {
                             Some(PageField::PageCount) => shown.page.1,
@@ -319,10 +336,6 @@ pub(crate) fn build<S: Shaper>(
                     Some(Inline::Control(c)) => {
                         words(if c.text.is_empty() { " " } else { &c.text })
                     }
-                    Some(Inline::Shape(s)) => (
-                        image_box(s.width, s.height, max_width),
-                        ObjectKind::Opaque(opaque_label("shape", &s.description)),
-                    ),
                     Some(Inline::Watermark(_)) | None => (
                         ObjectBox {
                             width: latin.size * 0.5,

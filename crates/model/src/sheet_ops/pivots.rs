@@ -15,10 +15,12 @@ use crate::sheet::{
 };
 
 mod calc;
+mod edit;
 mod items;
 mod lines;
 mod source;
 
+pub use edit::{PivotArea, PivotItem, PivotRecords, PivotSpot};
 use items::Items;
 
 /// Gives the text a number has with a number format, for names such as

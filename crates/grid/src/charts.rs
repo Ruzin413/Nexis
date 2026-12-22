@@ -5,7 +5,10 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use ed_chart::{Cell as Point, Chart};
+use ed_chart::{
+    Cell as Point, Chart, Column, Data, Kind as ChartType, Look, Series as Drawn, Stacking, Table,
+    TextSource,
+};
 use ed_formula::{Area, CellAddr, Expr, parse};
 use ed_model::sheet::{
     Anchor, CellRef, CellValue, ChartPart, DrawingKind, SheetDrawing, SheetPart,
@@ -56,6 +59,28 @@ pub enum ChartKind {
     Scatter,
 }
 
+impl From<ChartKind> for ChartType {
+    fn from(kind: ChartKind) -> Self {
+        match kind {
+            ChartKind::Column => ChartType::Column(Stacking::Beside),
+            ChartKind::Bar => ChartType::Bar(Stacking::Beside),
+            ChartKind::Line => ChartType::Line(Stacking::Beside),
+            ChartKind::Pie => ChartType::Pie,
+            ChartKind::Scatter => ChartType::Scatter,
+        }
+    }
+}
+
+/// What a new chart on a sheet looks like, as in Excel.
+pub(crate) const LOOK: Look = Look {
+    text_size: 9.0,
+    framed: true,
+};
+
+/// Larger ranges are not stored a second time in the chart: Excel and this
+/// program take them from the cells.
+const MAX_STORED: usize = 2_000;
+
 /// One series: cells for its name, its categories and its values.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Series {
@@ -101,6 +126,12 @@ impl Book {
         };
         // Excel leaves out hidden cells unless told otherwise.
         let hidden = xml.contains("plotVisOnly val=\"0\"");
+        let used = self.fill_chart(sheet, &mut chart, hidden);
+        (Some(chart), used)
+    }
+
+    /// Puts what the cells hold now into a chart, and says which it uses.
+    fn fill_chart(&self, sheet: usize, chart: &mut Chart, hidden: bool) -> Vec<Area> {
         let mut used = Vec::new();
         for r in chart.references() {
             // Cells of another workbook keep the values the file has.
@@ -119,14 +150,13 @@ impl Book {
             };
             chart.set_data(&r.formula, &rows, &text);
             for s in chart.plots.iter_mut().flat_map(|p| &mut p.series) {
-                let data = s.categories.iter_mut().chain([&mut s.values]);
-                for d in data.filter(|d| d.formula.as_ref() == Some(&r.formula)) {
+                for d in data_of(s).filter(|d| d.formula.as_ref() == Some(&r.formula)) {
                     d.format = format.clone();
                 }
             }
             used.extend(areas);
         }
-        (Some(chart), used)
+        used
     }
 
     /// The cells a chart's formula names: one or more ranges, or a name.
@@ -201,50 +231,185 @@ impl Book {
         &mut self,
         sheet: usize,
         r: Rect,
-        kind: ChartKind,
+        kind: impl Into<ChartType>,
         anchor: Anchor,
     ) -> Result<usize, String> {
-        let series = self.chart_series(sheet, r, kind)?;
-        let Some(s) = self.sheet(sheet) else {
-            return Err("There is no such sheet".into());
-        };
-        let refs = |r: Rect| sheet_area(&s.name, r);
-        let numbers = |r: &Rect| {
-            let values = self.cells_in(sheet, *r).map(|(_, c)| &c.value);
-            let mut values = values.filter(|v| **v != CellValue::Empty);
-            values.all(|v| matches!(v, CellValue::Number(_)))
-        };
-        let numbers = series
-            .first()
-            .and_then(|s| s.labels)
-            .is_some_and(|l| numbers(&l));
-        let label_kind = |l: &Rect| match l.rows().min(l.cols()) {
-            1 if numbers => Labels::Numbers,
-            1 => Labels::Texts,
-            _ => Labels::Levels,
-        };
-        let parts = series.into_iter().map(|one| Parts {
-            name: one.name.map(refs),
-            labels: one.labels.map(|l| (refs(l), label_kind(&l))),
-            values: refs(one.values),
-        });
-        let part = new_chart(kind, &parts.collect::<Vec<_>>());
-        let taken = |n: &String| s.drawings.iter().any(|d| d.name == *n);
+        let part = chart_part(self.chart_from(sheet, r, kind.into(), &LOOK)?);
+        let mut list = self.drawings(sheet).to_vec();
+        let taken = |n: &String| list.iter().any(|d| d.name == *n);
         let name = (1..)
             .map(|i| format!("Chart {i}"))
             .find(|n| !taken(n))
             .unwrap_or_default();
-        let mut list = s.drawings.clone();
-        list.push(SheetDrawing {
-            name,
-            anchor,
-            kind: DrawingKind::Chart(part),
-            source: None,
-        });
+        list.push(SheetDrawing::new(name, anchor, DrawingKind::Chart(part)));
         let index = list.len() - 1;
         let done = self.set_part("Insert chart", sheet, SheetPart::Drawings(list));
         done.map_err(|e| e.to_string())?;
         Ok(index)
+    }
+
+    /// The chart that [`Book::add_chart`] adds, with its values.
+    pub fn chart_from(
+        &self,
+        sheet: usize,
+        r: Rect,
+        kind: ChartType,
+        look: &Look,
+    ) -> Result<Chart, String> {
+        self.chart_from_as(sheet, r, kind, look, None)
+    }
+
+    /// The same with the series in rows, or in columns, when `by_rows` says.
+    pub(crate) fn chart_from_as(
+        &self,
+        sheet: usize,
+        r: Rect,
+        kind: ChartType,
+        look: &Look,
+        by_rows: Option<bool>,
+    ) -> Result<Chart, String> {
+        let series = self.chart_series(sheet, r, kind, by_rows)?;
+        let Some(s) = self.sheet(sheet) else {
+            return Err("There is no such sheet".into());
+        };
+        let data = |r: Rect, levels: u32| Data {
+            formula: Some(sheet_area(&s.name, r)),
+            levels: levels as usize,
+            ..Data::default()
+        };
+        let name = |r: Rect| TextSource {
+            formula: Some(sheet_area(&s.name, r)),
+            text: String::new(),
+        };
+        let table = Table {
+            labels: series.first().and_then(|s| s.labels).map(|l| Column {
+                name: None,
+                data: data(l, l.rows().min(l.cols())),
+            }),
+            columns: series
+                .iter()
+                .map(|s| Column {
+                    name: s.name.map(name),
+                    data: data(s.values, 1),
+                })
+                .collect(),
+        };
+        let mut chart = kind.chart(&table, look);
+        self.fill_chart(sheet, &mut chart, false);
+        Ok(chart)
+    }
+
+    /// The kinds that suit the cells in `r`, the best one first: three to
+    /// five of them.
+    pub fn recommended_charts(&self, sheet: usize, r: Rect) -> Result<Vec<ChartType>, String> {
+        use ChartType as K;
+        use Stacking::{Beside, Stacked};
+        let chart = self.chart_from(sheet, r, K::Column(Beside), &LOOK)?;
+        let series: Vec<&Drawn> = chart.plots.iter().flat_map(|p| &p.series).collect();
+        let labels = series.first().and_then(|s| s.categories.as_ref());
+        let points = series.iter().map(|s| s.values.cells.len()).max();
+        let points = points.unwrap_or(0);
+        let names: Vec<&str> = labels
+            .iter()
+            .flat_map(|d| &d.cells)
+            .filter_map(|c| match c {
+                Point::Text(t) => Some(t.as_str()),
+                _ => None,
+            })
+            .collect();
+        let size = |s: &Drawn| {
+            let all = (0..s.values.cells.len()).filter_map(|i| s.values.number(i));
+            all.map(f64::abs).fold(0.0, f64::max)
+        };
+        let below_zero = |s: &&Drawn| {
+            let mut all = (0..s.values.cells.len()).filter_map(|i| s.values.number(i));
+            all.any(|v| v < 0.0)
+        };
+        let below_zero = series.iter().any(below_zero);
+        let sizes: Vec<f64> = series.iter().map(|s| size(s)).collect();
+        let largest = sizes.iter().copied().fold(0.0, f64::max);
+        let smallest = sizes.iter().copied().fold(f64::INFINITY, f64::min);
+        let many = series.len() > 1;
+        let over_time = labels.is_some_and(|d| {
+            let date = d.format.as_deref().is_some_and(is_date_format);
+            date || !d.cells.is_empty() && names.is_empty()
+        });
+        let long = names.iter().any(|n| n.chars().count() > 14) || points > 8;
+        let mut out = Vec::new();
+        if labels.is_none() && many {
+            out.extend([K::Scatter, K::ScatterSmoothMarkers]);
+        }
+        if many && smallest > 0.0 && largest / smallest > 20.0 {
+            out.push(K::ColumnLineSecond);
+        }
+        if over_time || points > 20 {
+            out.push(K::Line(Beside));
+            if !below_zero {
+                out.push(match many {
+                    true => K::Area(Stacked),
+                    false => K::Area(Beside),
+                });
+            }
+            out.push(K::Column(Beside));
+        } else if long {
+            out.extend([K::Bar(Beside), K::Column(Beside)]);
+        } else {
+            out.extend([K::Column(Beside), K::Bar(Beside)]);
+        }
+        if !many && !below_zero && (2..=7).contains(&points) {
+            out.insert(1, K::Pie);
+            out.push(K::Doughnut);
+        }
+        if many && !below_zero {
+            out.push(K::Column(Stacked));
+        }
+        if !over_time && points > 2 {
+            out.push(K::LineMarkers(Beside));
+        }
+        out.truncate(5);
+        Ok(out)
+    }
+
+    /// The cells around all that a chart uses, when they are on one sheet.
+    pub(crate) fn chart_cells_used(&self, sheet: usize, index: usize) -> Option<(usize, Rect)> {
+        self.chart(sheet, index)?;
+        let read = self.charts.borrow();
+        let areas = &read.0.get(&(sheet, index))?.areas;
+        let first = areas.first()?;
+        if areas.iter().any(|a| a.sheet != first.sheet) {
+            return None;
+        }
+        let all = areas.iter().map(area_rect).reduce(|a, b| Rect {
+            top: a.top.min(b.top),
+            left: a.left.min(b.left),
+            bottom: a.bottom.max(b.bottom),
+            right: a.right.max(b.right),
+        });
+        Some((first.sheet as usize, all?))
+    }
+
+    /// Makes a chart what `chart` says, as one undo step. What is the same
+    /// stays as the file has it.
+    pub fn change_chart(
+        &mut self,
+        sheet: usize,
+        index: usize,
+        label: &str,
+        chart: Chart,
+    ) -> Result<(), String> {
+        let unread = || "This chart cannot be read".to_owned();
+        let mut list = self.drawings(sheet).to_vec();
+        let Some(DrawingKind::Chart(part)) = list.get_mut(index).map(|d| &mut d.kind) else {
+            return Err(unread());
+        };
+        let old = with_refs(&part.xml, &part.refs);
+        let xml = ed_chart::update(old.as_bytes(), &slim(chart)).map_err(|_| unread())?;
+        *part = ChartPart {
+            refs: refs_in(&xml),
+            xml: xml.into(),
+        };
+        let done = self.set_drawings(label, sheet, list);
+        done.map_err(|e| e.to_string())
     }
 
     pub fn set_drawings(
@@ -259,7 +424,13 @@ impl Book {
     /// Splits a table into series the way Excel does: names in the first row
     /// and labels in the first columns if there are any, and the longer side
     /// of what is left along the axis.
-    fn chart_series(&self, sheet: usize, r: Rect, kind: ChartKind) -> Result<Vec<Series>, String> {
+    fn chart_series(
+        &self,
+        sheet: usize,
+        r: Rect,
+        kind: ChartType,
+        by_rows: Option<bool>,
+    ) -> Result<Vec<Series>, String> {
         let r = match r.rows() == 1 && r.cols() == 1 {
             true => self.region(sheet, r.top_left()),
             false => r,
@@ -297,7 +468,7 @@ impl Book {
         if left == r.left && top > r.top && r.cols() > 1 && self.years(sheet, top, r) {
             left += 1;
         }
-        let xy = kind == ChartKind::Scatter && left == r.left && r.cols() > 1;
+        let xy = kind.wants_numbers() && left == r.left && r.cols() > 1;
         if xy {
             left += 1;
         }
@@ -316,7 +487,8 @@ impl Book {
         };
         let names = (left > r.left).then(|| rect(top, r.left, r.bottom, left - 1));
         let heads = (top > r.top).then(|| rect(r.top, left, top - 1, r.right));
-        let series: Vec<Series> = match height > width || xy {
+        let columns = by_rows.map_or(height > width || xy, |rows| !rows);
+        let series = match columns {
             true => (left..=r.right)
                 .take(MAX_SERIES as usize)
                 .map(|col| Series {
@@ -334,13 +506,7 @@ impl Book {
                 })
                 .collect(),
         };
-        // A pie has room for one.
-        let most = if kind == ChartKind::Pie {
-            1
-        } else {
-            series.len()
-        };
-        Ok(series.into_iter().take(most).collect())
+        Ok(series)
     }
 
     /// Whether the first column holds years: Excel would plot them as values.
@@ -350,6 +516,36 @@ impl Book {
             matches!(&*self.value_at(sheet, at),
                 CellValue::Number(n) if n.fract() == 0.0 && (1900.0..2200.0).contains(n))
         })
+    }
+}
+
+fn is_date_format(code: &str) -> bool {
+    matches!(kind(code), Kind::Date { .. })
+}
+
+/// Everything a series takes from cells but its name.
+fn data_of(s: &mut Drawn) -> impl Iterator<Item = &mut Data> {
+    let own = s.categories.iter_mut().chain([&mut s.values]);
+    own.chain(&mut s.sizes)
+}
+
+/// The chart without the values of large ranges; one stays to say of what
+/// kind they are.
+fn slim(mut chart: Chart) -> Chart {
+    for s in chart.plots.iter_mut().flat_map(|p| &mut p.series) {
+        for d in data_of(s).filter(|d| d.formula.is_some() && d.cells.len() > MAX_STORED) {
+            d.cells.truncate(1);
+        }
+    }
+    chart
+}
+
+/// The part of a new chart.
+fn chart_part(chart: Chart) -> ChartPart {
+    let xml = ed_chart::write(&slim(chart));
+    ChartPart {
+        refs: refs_in(&xml),
+        xml: xml.into(),
     }
 }
 
@@ -384,7 +580,7 @@ fn split_list(text: &str) -> impl Iterator<Item = &str> {
 }
 
 /// The chart with `refs` as the formulas in it, in their order.
-pub(crate) fn with_refs(xml: &str, refs: &[String]) -> String {
+fn with_refs(xml: &str, refs: &[String]) -> String {
     let mut out = String::with_capacity(xml.len());
     let mut refs = refs.iter();
     let mut rest = xml;
@@ -420,29 +616,10 @@ fn unescape(text: &str) -> String {
         .replace("&amp;", "&")
 }
 
-pub(crate) fn escape(text: &str) -> String {
+fn escape(text: &str) -> String {
     text.replace('&', "&amp;")
         .replace('<', "&lt;")
         .replace('>', "&gt;")
-}
-
-pub(crate) const GREY_TEXT: &str = "<a:solidFill><a:schemeClr val=\"tx1\"><a:lumMod val=\"65000\"/><a:lumOff val=\"35000\"/></a:schemeClr></a:solidFill>";
-const GREY_LINE: &str = "<c:spPr><a:ln w=\"9525\"><a:solidFill><a:schemeClr val=\"tx1\"><a:lumMod val=\"15000\"/><a:lumOff val=\"85000\"/></a:schemeClr></a:solidFill></a:ln></c:spPr>";
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Labels {
-    Numbers,
-    Texts,
-    /// Several columns or rows.
-    Levels,
-}
-
-/// The formulas of one series.
-#[derive(Clone, Debug)]
-pub(crate) struct Parts {
-    pub name: Option<String>,
-    pub labels: Option<(String, Labels)>,
-    pub values: String,
 }
 
 /// The formulas in a chart's XML, in their order.
@@ -460,116 +637,6 @@ pub(crate) fn refs_in(xml: &str) -> Vec<String> {
         }
     }
     out
-}
-
-/// A chart as Excel writes a new one.
-pub(crate) fn new_chart(kind: ChartKind, series: &[Parts]) -> ChartPart {
-    let xml = chart_xml(kind, series);
-    ChartPart {
-        refs: refs_in(&xml),
-        xml: xml.into(),
-    }
-}
-
-fn chart_xml(kind: ChartKind, series: &[Parts]) -> String {
-    let mut body = String::new();
-    for (i, s) in series.iter().enumerate() {
-        body += &format!("<c:ser><c:idx val=\"{i}\"/><c:order val=\"{i}\"/>");
-        if let Some(name) = &s.name {
-            let name = escape(name);
-            body += &format!("<c:tx><c:strRef><c:f>{name}</c:f></c:strRef></c:tx>");
-        }
-        let color = i % 6 + 1;
-        body += &match kind {
-            ChartKind::Column | ChartKind::Bar => "<c:invertIfNegative val=\"0\"/>".to_owned(),
-            ChartKind::Line => format!(
-                "<c:spPr><a:ln w=\"28575\" cap=\"rnd\"><a:solidFill><a:schemeClr val=\"accent{color}\"/></a:solidFill><a:round/></a:ln></c:spPr><c:marker><c:symbol val=\"none\"/></c:marker>"
-            ),
-            ChartKind::Scatter => "<c:spPr><a:ln w=\"19050\"><a:noFill/></a:ln></c:spPr><c:marker><c:symbol val=\"circle\"/><c:size val=\"5\"/></c:marker>".to_owned(),
-            ChartKind::Pie => String::new(),
-        };
-        let (x, y) = match kind {
-            ChartKind::Scatter => ("xVal", "yVal"),
-            _ => ("cat", "val"),
-        };
-        if let Some((labels, kind)) = &s.labels {
-            let kind = match kind {
-                Labels::Numbers => "numRef",
-                Labels::Texts => "strRef",
-                Labels::Levels => "multiLvlStrRef",
-            };
-            let labels = escape(labels);
-            body += &format!("<c:{x}><c:{kind}><c:f>{labels}</c:f></c:{kind}></c:{x}>");
-        }
-        let values = escape(&s.values);
-        body += &format!("<c:{y}><c:numRef><c:f>{values}</c:f></c:numRef></c:{y}>");
-        body += match kind {
-            ChartKind::Line | ChartKind::Scatter => "<c:smooth val=\"0\"/></c:ser>",
-            _ => "</c:ser>",
-        };
-    }
-    const AXES: &str = "<c:axId val=\"111111111\"/><c:axId val=\"222222222\"/>";
-    let plot = match kind {
-        ChartKind::Column | ChartKind::Bar => {
-            let (dir, gap) = match kind {
-                ChartKind::Bar => ("bar", 182),
-                _ => ("col", 219),
-            };
-            format!(
-                "<c:barChart><c:barDir val=\"{dir}\"/><c:grouping val=\"clustered\"/><c:varyColors val=\"0\"/>{body}<c:gapWidth val=\"{gap}\"/><c:overlap val=\"-27\"/>{AXES}</c:barChart>"
-            )
-        }
-        ChartKind::Line => format!(
-            "<c:lineChart><c:grouping val=\"standard\"/><c:varyColors val=\"0\"/>{body}<c:marker val=\"1\"/>{AXES}</c:lineChart>"
-        ),
-        ChartKind::Pie => format!(
-            "<c:pieChart><c:varyColors val=\"1\"/>{body}<c:firstSliceAng val=\"0\"/></c:pieChart>"
-        ),
-        ChartKind::Scatter => format!(
-            "<c:scatterChart><c:scatterStyle val=\"lineMarker\"/><c:varyColors val=\"0\"/>{body}{AXES}</c:scatterChart>"
-        ),
-    };
-    let axis = |id: &str, other: &str, pos: &str, grid: bool| {
-        let grid = match grid {
-            true => format!("<c:majorGridlines>{GREY_LINE}</c:majorGridlines>"),
-            false => String::new(),
-        };
-        format!(
-            "<c:axId val=\"{id}\"/><c:scaling><c:orientation val=\"minMax\"/></c:scaling><c:delete val=\"0\"/><c:axPos val=\"{pos}\"/>{grid}<c:numFmt formatCode=\"General\" sourceLinked=\"1\"/><c:majorTickMark val=\"none\"/><c:minorTickMark val=\"none\"/><c:tickLblPos val=\"nextTo\"/>{GREY_LINE}<c:crossAx val=\"{other}\"/><c:crosses val=\"autoZero\"/>"
-        )
-    };
-    let (one, two) = ("111111111", "222222222");
-    let (x_pos, y_pos) = match kind {
-        ChartKind::Bar => ("l", "b"),
-        _ => ("b", "l"),
-    };
-    let axes = match kind {
-        ChartKind::Pie => String::new(),
-        ChartKind::Scatter => format!(
-            "<c:valAx>{}<c:crossBetween val=\"midCat\"/></c:valAx><c:valAx>{}<c:crossBetween val=\"midCat\"/></c:valAx>",
-            axis(one, two, x_pos, true),
-            axis(two, one, y_pos, true)
-        ),
-        _ => format!(
-            "<c:catAx>{}<c:auto val=\"1\"/><c:lblAlgn val=\"ctr\"/><c:lblOffset val=\"100\"/><c:noMultiLvlLbl val=\"0\"/></c:catAx><c:valAx>{}<c:crossBetween val=\"between\"/></c:valAx>",
-            axis(one, two, x_pos, false),
-            axis(two, one, y_pos, true)
-        ),
-    };
-    let one_named = matches!(series, [s] if s.name.is_some());
-    let title = match one_named {
-        true => format!(
-            "<c:title><c:overlay val=\"0\"/><c:txPr><a:bodyPr/><a:lstStyle/><a:p><a:pPr><a:defRPr sz=\"1400\" b=\"0\">{GREY_TEXT}</a:defRPr></a:pPr><a:endParaRPr lang=\"en-US\"/></a:p></c:txPr></c:title><c:autoTitleDeleted val=\"0\"/>"
-        ),
-        false => "<c:autoTitleDeleted val=\"1\"/>".to_owned(),
-    };
-    let legend = match series.len() > 1 || kind == ChartKind::Pie {
-        true => "<c:legend><c:legendPos val=\"b\"/><c:overlay val=\"0\"/></c:legend>",
-        false => "",
-    };
-    format!(
-        "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<c:chartSpace xmlns:c=\"http://schemas.openxmlformats.org/drawingml/2006/chart\" xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\"><c:roundedCorners val=\"0\"/><c:chart>{title}<c:plotArea><c:layout/>{plot}{axes}</c:plotArea>{legend}<c:plotVisOnly val=\"1\"/><c:dispBlanksAs val=\"gap\"/></c:chart><c:txPr><a:bodyPr/><a:lstStyle/><a:p><a:pPr><a:defRPr sz=\"900\">{GREY_TEXT}</a:defRPr></a:pPr><a:endParaRPr lang=\"en-US\"/></a:p></c:txPr></c:chartSpace>"
-    )
 }
 
 #[cfg(test)]

@@ -2,7 +2,7 @@
 
 use gpui::{Context, Div, prelude::*};
 
-use super::slides::{SlideMenu};
+use super::slides::SlideMenu;
 use super::{Shell, column, group};
 
 impl Shell {

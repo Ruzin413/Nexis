@@ -1221,7 +1221,7 @@ struct LookArgs {
 fn named(field: &str, name: &str, all: &[&str]) -> Result<usize, String> {
     let same = |n: &&str| n.eq_ignore_ascii_case(name.trim());
     all.iter()
-        .position(|n| same(&n))
+        .position(same)
         .ok_or_else(|| format!("{field} is one of: {}.", all.join(", ")))
 }
 

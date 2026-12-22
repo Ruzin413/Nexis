@@ -1036,11 +1036,7 @@ impl Render for Chat {
         let panel = div()
             .flex()
             .flex_col()
-            .w(px(360.))
-            .h_full()
-            .flex_none()
-            .border_l_1()
-            .border_color(rgb(theme::BORDER))
+            .size_full()
             .bg(rgb(theme::PANEL))
             .text_size(px(13.))
             .child(

@@ -13,6 +13,10 @@ use crate::doc::*;
 
 use super::DocOp;
 
+mod dates;
+
+pub use dates::{ENGLISH_DATES, NEPALI_DATES, date_code, format_moment};
+
 const MARK: usize = OBJECT.len_utf8();
 
 /// The number to show for the page that a place is on.

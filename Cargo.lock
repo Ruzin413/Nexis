@@ -1146,7 +1146,9 @@ dependencies = [
  "ed-pdf-read",
  "ed-pptx",
  "ed-render",
+ "ed-shapes",
  "ed-slides",
+ "ed-spell",
  "ed-store",
  "ed-text",
  "ed-ui",
@@ -1183,6 +1185,7 @@ dependencies = [
 name = "ed-editor"
 version = "0.0.1"
 dependencies = [
+ "ed-chart",
  "ed-docx",
  "ed-model",
  "ed-render",
@@ -1215,9 +1218,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "ed-math"
+version = "0.0.1"
+dependencies = [
+ "ed-render",
+ "proptest",
+ "quick-xml 0.42.0",
+ "skrifa 0.50.0",
+ "thiserror",
+]
+
+[[package]]
 name = "ed-model"
 version = "0.0.1"
 dependencies = [
+ "ed-shapes",
  "proptest",
  "thiserror",
 ]
@@ -1278,6 +1293,8 @@ version = "0.0.1"
 dependencies = [
  "ed-model",
  "ed-opc",
+ "ed-render",
+ "ed-shapes",
  "proptest",
  "quick-xml 0.42.0",
  "thiserror",
@@ -1288,6 +1305,14 @@ name = "ed-render"
 version = "0.0.1"
 
 [[package]]
+name = "ed-shapes"
+version = "0.0.1"
+dependencies = [
+ "ed-render",
+ "proptest",
+]
+
+[[package]]
 name = "ed-slides"
 version = "0.0.1"
 dependencies = [
@@ -1296,9 +1321,19 @@ dependencies = [
  "ed-model",
  "ed-pptx",
  "ed-render",
+ "ed-shapes",
  "ed-text",
  "proptest",
  "thiserror",
+]
+
+[[package]]
+name = "ed-spell"
+version = "0.0.1"
+dependencies = [
+ "miniz_oxide 0.9.1",
+ "proptest",
+ "unicode-segmentation",
 ]
 
 [[package]]
@@ -1327,6 +1362,8 @@ dependencies = [
 name = "ed-ui"
 version = "0.0.1"
 dependencies = [
+ "ed-render",
+ "ed-shapes",
  "gpui",
  "gpui_platform",
  "unicode-segmentation",

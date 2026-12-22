@@ -4,16 +4,26 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 mod drawing;
+pub mod header;
 pub(crate) mod looks;
 mod names;
+mod page_setup;
 mod parts;
 mod pivots;
 mod rules;
 mod tables;
 
-pub use drawing::{Anchor, ChartPart, Corner, DrawingKind, EMU_PER_POINT, SheetDrawing};
+pub use drawing::{
+    Anchor, ChartPart, Corner, DrawingKind, DrawingLink, EMU_PER_POINT, LinkedTo, ShapePart,
+    SheetDrawing,
+};
 pub use looks::{TableLook, TableLooks, Theme, apply_tint, style_names};
 pub use names::{DefinedName, Spill, name_problem};
+pub use page_setup::{
+    Fit, HeaderFooter, HeaderPicture, HeaderTexts, MAX_BREAKS, MAX_HEADER, MAX_MARGIN,
+    MAX_PRINT_SCALE, MAX_ZOOM, MIN_PRINT_SCALE, MIN_ZOOM, Margins, PRINT_AREA, PRINT_TITLES,
+    PageSetup, Paper, PrintComments, PrintErrors, PrintTitles, Screen, SheetViewKind,
+};
 pub use parts::{
     CellRange, Compare, Condition, Criteria, DateGroup, Filter, Frozen, Lines, PartKind, Run, Runs,
     SheetPart, usable_merges,
@@ -173,6 +183,8 @@ pub struct Sheet {
     /// Apart from each other.
     pub tables: Vec<Table>,
     pub pivots: Vec<Pivot>,
+    pub page: PageSetup,
+    pub screen: Screen,
 }
 
 impl Sheet {
@@ -190,6 +202,8 @@ impl Sheet {
             PartKind::Drawings => SheetPart::Drawings(self.drawings.clone()),
             PartKind::Tables => SheetPart::Tables(self.tables.clone()),
             PartKind::Pivots => SheetPart::Pivots(self.pivots.clone()),
+            PartKind::PageSetup => SheetPart::PageSetup(Box::new(self.page.clone())),
+            PartKind::Screen => SheetPart::Screen(self.screen.clone()),
         }
     }
 
@@ -209,6 +223,8 @@ impl Sheet {
             SheetPart::Drawings(v) => SheetPart::Drawings(replace(&mut self.drawings, v)),
             SheetPart::Tables(v) => SheetPart::Tables(replace(&mut self.tables, v)),
             SheetPart::Pivots(v) => SheetPart::Pivots(replace(&mut self.pivots, v)),
+            SheetPart::PageSetup(v) => SheetPart::PageSetup(Box::new(replace(&mut self.page, *v))),
+            SheetPart::Screen(v) => SheetPart::Screen(replace(&mut self.screen, v)),
         }
     }
 

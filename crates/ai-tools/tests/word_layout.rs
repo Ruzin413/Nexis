@@ -357,7 +357,7 @@ fn a_style_word_has_built_in_is_added_when_it_is_used() {
 fn header_and_footer_with_page_numbers() {
     let footer = |text: &str| json!({"place": "footer", "text": text, "align": "center"});
     let set = ("set_header_footer", footer("Page {page} of {pages}"));
-    let (doc, labels, _) = accept(&[set.clone()]);
+    let (doc, labels, _) = accept(std::slice::from_ref(&set));
     assert_eq!(labels, ["Add a footer: Page {page} of {pages}"]);
     let places = doc.headers();
     assert_eq!(places.len(), 1);

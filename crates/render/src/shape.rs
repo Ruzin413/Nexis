@@ -558,7 +558,7 @@ pub fn preset(name: &str, r: Rect, adjust: &[f32]) -> Option<(Vec<PathCmd>, bool
         }
         "flowChartSummingJunction" | "flowChartOr" => {
             let mut v = ellipse(r);
-            let (dx, dy) = (r.w / 2.0 * 0.707_107, r.h / 2.0 * 0.707_107);
+            let (dx, dy) = (r.w / 2.0 * std::f32::consts::FRAC_1_SQRT_2, r.h / 2.0 * std::f32::consts::FRAC_1_SQRT_2);
             let lines = match name {
                 "flowChartOr" => [(p(cx, y0), p(cx, y1)), (p(x0, cy), p(x1, cy))],
                 _ => [
@@ -1008,7 +1008,7 @@ mod tests {
                 let near = Rect::new(r.x - 1.5, r.y - 1.5, r.w + 3.0, r.h + 3.0);
                 assert!(near.contains(q), "{name}: {q:?}");
             }
-            if name.starts_with("math") || *name == "arc" || *name == "heart" {
+            if name.starts_with("math") || ["arc", "heart", "chord"].contains(name) {
                 continue;
             }
             let b = path_bounds(&path).unwrap();

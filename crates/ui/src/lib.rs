@@ -2,15 +2,24 @@
 
 pub mod actions;
 pub mod ai_settings;
+pub mod asks;
 pub mod chat;
+pub mod color_picker;
+pub mod colors;
 mod controls;
+pub mod dialog;
+pub mod fonts;
 pub mod home;
 pub mod icons;
 mod markdown;
+pub mod pane;
 pub mod prompt;
 pub mod settings;
+pub mod shape_picker;
 pub mod shell;
+pub mod symbols;
 pub mod theme;
+pub mod units;
 
 pub use actions::{
     BorderChoice, CellVAlign, ChartChoice, EditState, FormatCommand, FormatState, MergeChoice,
@@ -27,4 +36,5 @@ pub fn init(cx: &mut gpui::App) {
     prompt::bind_keys(cx);
     actions::bind_file_keys(cx);
     settings::bind_keys(cx);
+    dialog::bind_keys(cx);
 }

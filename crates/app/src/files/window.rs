@@ -36,6 +36,9 @@ use crate::pdf_view::file::{PdfFile, Refused};
 use crate::preferences;
 use crate::view::DocumentView;
 
+mod compare;
+mod info;
+
 /// The name of a workbook that was never saved.
 const UNTITLED: &str = "Book1";
 /// The name of a document that was never saved.
@@ -696,6 +699,7 @@ impl Files {
         cx: &mut Context<Self>,
     ) -> Result<(), SaveError> {
         let before = self.path(kind).map(Path::to_path_buf);
+        self.keep_version(target);
         match kind {
             Kind::Excel => {
                 let link = &mut self.link;
@@ -750,10 +754,18 @@ async fn run(this: &WeakEntity<Files>, command: FileCommand, cx: &mut AsyncWindo
         FileCommand::Save => save_command(this, false, cx).await,
         FileCommand::SaveAs => save_command(this, true, cx).await,
         FileCommand::SavePdf => save_pdf(this, cx).await,
+        FileCommand::Compare(with) => compare::compare(this, with, cx).await,
         FileCommand::Home => home(this, cx).await,
         FileCommand::Restore(id) => restore(this, id, cx).await,
         FileCommand::DiscardRecovery(id) => discard(this, id, cx).await,
-        FileCommand::RemoveRecent(_) => Some(()),
+        FileCommand::ShowInfo => this.update(cx, |this, cx| this.show_info(cx)).ok(),
+        FileCommand::SetProperties(to) => this
+            .update(cx, |this, cx| this.set_properties(*to, cx))
+            .ok(),
+        FileCommand::OpenVersion { id, copy } => info::open_version(this, id, copy, cx).await,
+        FileCommand::NewFrom => info::new_from(this, cx).await,
+        FileCommand::ShowInFolder(path) => cx.update(|_, cx| cx.reveal_path(&path)).ok(),
+        FileCommand::RemoveRecent(_) | FileCommand::ShowPrint => Some(()),
     };
 }
 

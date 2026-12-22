@@ -2,7 +2,7 @@
 
 use gpui::{Context, Div, prelude::*};
 
-use super::slides::{SlideMenu, seconds};
+use super::slides::{STARTS, SlideMenu, seconds};
 use super::{Shell, column, group};
 use crate::actions::{EffectStart, SlideCommand};
 

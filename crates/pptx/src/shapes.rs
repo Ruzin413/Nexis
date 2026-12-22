@@ -18,7 +18,7 @@ use ed_model::slides::{Crop, Shape};
 use crate::props::{self, Ctx, attrs, emu, i32v, parts, set_children, toggle, u32v};
 use crate::text::{self, TextOut};
 use crate::xml::{self, Node};
-use crate::{Error, look};
+use crate::{Error, comments, form, look};
 
 const TABLE_URI: &str = "http://schemas.openxmlformats.org/drawingml/2006/table";
 
@@ -207,11 +207,8 @@ fn read_sp_pr(element: &str, shape: &mut Shape, ctx: &Ctx, media_of: MediaOf) ->
         let t = c.text(element);
         match c.local.as_str() {
             "xfrm" => shape.transform = read_xfrm(t),
-            "prstGeom" => {
-                geometry =
-                    Geometry::from_preset(xml::get(&attrs(element, c), "prst").unwrap_or("rect"))
-            }
-            "custGeom" => geometry = Geometry::Custom,
+            "prstGeom" => (geometry, shape.form) = form::read_preset(t),
+            "custGeom" => (geometry, shape.form) = form::read_custom(t),
             "ln" => shape.outline = props::read_outline(t, ctx),
             "effectLst" => shape.shadow = look::read_shadow(t, ctx),
             l if props::FILLS.contains(&l) => {
@@ -549,6 +546,10 @@ pub(crate) fn write_shape(
         (Some(g), ..) => generate_group(new, g, inside, out.file_id),
         (None, ..) => write_single(old, new, out)?,
     };
+    let s = match old.is_some_and(|o| o.description == new.description) {
+        true => s,
+        false => comments::set_description(s, &new.description)?,
+    };
     let old_link = new.origin.as_ref().and(old).and_then(|o| o.link.as_ref());
     if old_link == new.link.as_ref() {
         return Ok(s);
@@ -731,6 +732,7 @@ fn patch_sp_pr(
         };
         s = set_children(&s, &["xfrm"], &e, SP_PR_ORDER)?;
     }
+    s = form::patch(s, old, new, SP_PR_ORDER)?;
     if old.fill != new.fill || old.fill_detail != new.fill_detail {
         let e = look::fill_xml(new.fill.as_ref(), new.fill_detail.as_ref(), media_id)?;
         s = set_children(&s, props::FILLS, &e, SP_PR_ORDER)?;
@@ -964,21 +966,12 @@ fn c_nv_pr(shape: &Shape, id: u32) -> String {
     )
 }
 
-fn sp_pr(
-    shape: &Shape,
-    geometry: &str,
-    media_id: &mut dyn FnMut(&str) -> String,
-) -> Result<String, Error> {
+fn sp_pr(shape: &Shape, media_id: &mut dyn FnMut(&str) -> String) -> Result<String, Error> {
     let mut s = String::from("<p:spPr>");
     if let Some(t) = &shape.transform {
         s.push_str(&xfrm_xml("a:xfrm", t));
     }
-    if !geometry.is_empty() {
-        s.push_str(&format!(
-            r#"<a:prstGeom prst="{}"><a:avLst/></a:prstGeom>"#,
-            xml::escape_attr(geometry)
-        ));
-    }
+    s.push_str(&form::write(shape));
     s.push_str(&look::fill_xml(
         shape.fill.as_ref(),
         shape.fill_detail.as_ref(),
@@ -1001,7 +994,7 @@ fn generate(shape: &Shape, out: &mut ShapeOut) -> Result<String, Error> {
             "<p:cxnSp><p:nvCxnSpPr>{}<p:cNvCxnSpPr/>{}</p:nvCxnSpPr>{}{style}</p:cxnSp>",
             c_nv_pr(shape, id),
             nv_pr(shape),
-            sp_pr(shape, a.geometry.preset_name(), out.media_id)?
+            sp_pr(shape, out.media_id)?
         ),
         ShapeKind::Auto(a) => {
             let c_nv_sp = if a.text_box {
@@ -1011,12 +1004,6 @@ fn generate(shape: &Shape, out: &mut ShapeOut) -> Result<String, Error> {
             } else {
                 "<p:cNvSpPr/>"
             };
-            // A placeholder takes its geometry from the layout.
-            let geometry = if shape.placeholder.is_some() && shape.transform.is_none() {
-                ""
-            } else {
-                a.geometry.preset_name()
-            };
             let body = match &a.text {
                 Some(t) => text::write_body("p:txBody", None, None, t, &mut out.text)?,
                 None => String::new(),
@@ -1025,7 +1012,7 @@ fn generate(shape: &Shape, out: &mut ShapeOut) -> Result<String, Error> {
                 "<p:sp><p:nvSpPr>{}{c_nv_sp}{}</p:nvSpPr>{}{style}{body}</p:sp>",
                 c_nv_pr(shape, id),
                 nv_pr(shape),
-                sp_pr(shape, geometry, out.media_id)?
+                sp_pr(shape, out.media_id)?
             )
         }
         ShapeKind::Picture(p) => {
@@ -1035,7 +1022,7 @@ fn generate(shape: &Shape, out: &mut ShapeOut) -> Result<String, Error> {
                 r#"<p:pic><p:nvPicPr>{}<p:cNvPicPr><a:picLocks noChangeAspect="1"/></p:cNvPicPr>{}</p:nvPicPr><p:blipFill><a:blip r:embed="{rid}"/>{crop}<a:stretch><a:fillRect/></a:stretch></p:blipFill>{}{style}</p:pic>"#,
                 c_nv_pr(shape, id),
                 nv_pr(shape),
-                sp_pr(shape, "rect", out.media_id)?
+                sp_pr(shape, out.media_id)?
             )
         }
         ShapeKind::Table(t) => {

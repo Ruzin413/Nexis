@@ -56,3 +56,6 @@ debug = "line-tables-only"
 [profile.dev.package."*"]
 opt-level = 1
 debug = false
+# Tight loops over its dictionaries: too slow to try or to measure unoptimised.
+[profile.dev.package.ed-spell]
+opt-level = 2

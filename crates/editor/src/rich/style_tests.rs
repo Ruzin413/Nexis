@@ -1,7 +1,7 @@
 //! Styles: applying as Word does, making, changing, naming and deleting,
 //! and trying a theme.
 
-use ed_model::doc::{Align, CharProp, Doc, FONT_SETS, ParaProp, Pos};
+use ed_model::doc::{Align, COLOR_SETS, CharProp, ParaProp, Pos};
 use ed_text::{FakeShaper, TextShaper};
 
 use super::*;
@@ -9,7 +9,7 @@ use super::*;
 type Ed = DocEditor<FakeShaper>;
 
 fn with(text: &str) -> Ed {
-    let mut e = DocEditor::new(FakeShaper, Doc::new());
+    let mut e = DocEditor::new(FakeShaper, ed_docx::blank());
     e.set_viewport(1000.0);
     e.insert_text(text, "");
     let at = Pos::new(e.doc().body()[0], 0);
@@ -139,11 +139,12 @@ fn the_gallery_begins_as_in_word() {
 fn a_theme_is_tried_without_touching_the_document() {
     let mut e = DocEditor::new(TextShaper::bundled().unwrap(), ed_docx::blank());
     e.set_viewport(1000.0);
-    e.type_text("Some text in the font of the theme");
+    e.type_text("A heading in a colour of the theme");
+    assert!(e.use_style("Heading1"));
     let own = e.display_list();
     let before = e.doc().clone();
-    let (name, headings, text) = FONT_SETS[6];
-    let theme = e.theme().with_fonts(name, headings, text);
+    let (name, colors) = COLOR_SETS[4];
+    let theme = e.theme().with_colors(name, colors);
     e.try_theme(Some(theme.clone()));
     assert_ne!(e.display_list(), own);
     assert_eq!(*e.doc(), before);

@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 
-use super::{CellRef, Comment, Pivot, Rule, SheetDrawing, Table, Validation};
+use super::{CellRef, Comment, PageSetup, Pivot, Rule, Screen, SheetDrawing, Table, Validation};
 use crate::sheet_ops::{MAX_COLS, MAX_ROWS};
 
 /// A rectangle of cells, bounds inclusive.
@@ -295,6 +295,8 @@ pub enum SheetPart {
     Drawings(Vec<SheetDrawing>),
     Tables(Vec<Table>),
     Pivots(Vec<Pivot>),
+    PageSetup(Box<PageSetup>),
+    Screen(Screen),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -311,10 +313,12 @@ pub enum PartKind {
     Drawings,
     Tables,
     Pivots,
+    PageSetup,
+    Screen,
 }
 
 impl PartKind {
-    pub const ALL: [PartKind; 12] = [
+    pub const ALL: [PartKind; 14] = [
         PartKind::Merges,
         PartKind::RowHeights,
         PartKind::HiddenRows,
@@ -327,6 +331,8 @@ impl PartKind {
         PartKind::Drawings,
         PartKind::Tables,
         PartKind::Pivots,
+        PartKind::PageSetup,
+        PartKind::Screen,
     ];
 }
 
@@ -345,6 +351,8 @@ impl SheetPart {
             SheetPart::Drawings(_) => PartKind::Drawings,
             SheetPart::Tables(_) => PartKind::Tables,
             SheetPart::Pivots(_) => PartKind::Pivots,
+            SheetPart::PageSetup(_) => PartKind::PageSetup,
+            SheetPart::Screen(_) => PartKind::Screen,
         }
     }
 }

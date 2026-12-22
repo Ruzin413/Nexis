@@ -78,14 +78,6 @@ impl DocumentView {
         }
     }
 
-    pub(super) fn try_theme(&mut self, set: Option<ThemeSet>, cx: &mut Context<Self>) {
-        if let Some(e) = self.word_mut() {
-            let theme = set.and_then(|s| s.of(e.theme()));
-            e.try_theme(theme);
-            cx.notify();
-        }
-    }
-
     pub(super) fn render_styles(&mut self, cx: &mut Context<Self>) -> Option<Div> {
         if !self.styles.pane {
             return None;
@@ -135,6 +127,7 @@ impl DocumentView {
                 .child(row)
                 .children(tools)
         });
+        let rows: Vec<_> = rows.collect();
         let head = div()
             .flex()
             .flex_none()
@@ -182,7 +175,7 @@ impl DocumentView {
                         .flex_1()
                         .min_h_0()
                         .overflow_y_scroll()
-                        .children(rows.collect::<Vec<_>>()),
+                        .children(rows),
                 )
                 .child(foot),
         )
@@ -256,27 +249,5 @@ impl DocumentView {
             };
         });
         done
-    }
-}
-
-/// Colours or fonts of the catalog by their place.
-#[derive(Clone, Copy)]
-pub(super) enum ThemeSet {
-    Colors(usize),
-    Fonts(usize),
-}
-
-impl ThemeSet {
-    pub(super) fn of(self, theme: &ed_model::doc::Theme) -> Option<ed_model::doc::Theme> {
-        Some(match self {
-            ThemeSet::Colors(i) => {
-                let (name, colors) = COLOR_SETS.get(i)?;
-                theme.with_colors(name, *colors)
-            }
-            ThemeSet::Fonts(i) => {
-                let (name, headings, text) = FONT_SETS.get(i)?;
-                theme.with_fonts(name, headings, text)
-            }
-        })
     }
 }

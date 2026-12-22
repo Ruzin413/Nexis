@@ -97,8 +97,8 @@ fn page(heading: &str) -> String {
     for (index, text) in [
         "The first line of the text goes on until there is no room for exam-",
         "ples of the next word, and the last line is short.",
-        "Another paragraph starts here because the line above it had room at",
-        "its end, and it knows that examples are written without a hyphen.",
+        "Another paragraph starts here because the line above it had room at its",
+        "end, and it knows that examples are written without a hyphen.",
     ]
     .iter()
     .enumerate()
@@ -144,7 +144,7 @@ fn headers_and_page_numbers_are_told_from_the_text() {
         .map(|n| {
             page(&format!("Part {}", ["one", "two", "three", "four"][n - 1]))
                 + &line("F", 9.0, 72.0, 40.0, "Yearly report")
-                + &line("F", 9.0, 286.0, 760.0, &format!("{n} / 4"))
+                + &line("F", 9.0, 292.5, 760.0, &format!("{n} / 4"))
         })
         .collect();
     let doc = made(&pages);

@@ -5,15 +5,16 @@ use std::collections::HashMap;
 use std::ops::Range;
 use std::sync::Arc;
 
-use ed_model::doc::{Block, BlockId, Container, Pos, Table, VMerge};
+use ed_model::doc::{Block, BlockId, Container, Pos, Row, Table, VMerge};
 use ed_render::{Color, Item as Paint, Point, Rect};
 use ed_text::Shaper;
 
+use super::columns::lowered;
 use super::core::{Core, Geom, OPAQUE_HEIGHT};
 use super::look::{self, CellLook, Edge, Place, TableLook, VAlign};
 use super::notes::{NoteLines, fit_with_notes, hold};
 use super::paint::{Key, Layers, SELECTION};
-use super::para::Pages;
+use super::para::{Pages, UNSEEN};
 use super::runs::{self, twips};
 use super::table_edit::CellRect;
 
@@ -113,24 +114,12 @@ impl TableGeom {
 }
 
 /// Pages whose text starts lower, below a table's repeated rows.
-fn lowered(pages: Pages, by: f32) -> Pages {
-    let by = by as f64;
-    let lower = |(top, bottom): (f64, f64)| (top + by, bottom);
-    Pages {
-        top: pages.top + by,
-        first_margins: pages.first_margins.map(lower),
-        even_margins: pages.even_margins.map(lower),
-        lowered: pages.lowered + by,
-        ..pages
-    }
-}
-
 /// Height of row `r` from its own cells and the rule set for it.
 fn row_height(cells: &[CellGeom], r: usize, rule: Option<(f32, bool)>) -> f32 {
     let own = cells.iter().filter(|c| c.owner == r && c.rows == 1);
     let height = own.map(|c| c.tall).fold(8.0, f32::max);
     match rule {
-        Some((h, true)) => h.max(1.0),
+        Some((h, true)) => h.max(UNSEEN),
         Some((h, false)) => height.max(h),
         None => height,
     }
@@ -173,6 +162,14 @@ fn column_widths(t: &Table, width: f32) -> Vec<f32> {
 }
 
 impl<S: Shaper> Core<S> {
+    /// The height set for a row, which is none for a row that is not shown.
+    fn row_rule(&self, row: &Row, rule: Option<(f32, bool)>) -> Option<(f32, bool)> {
+        match self.markup.hides_row(row) {
+            true => Some((UNSEEN, true)),
+            false => rule.map(|(h, exact)| (h.max(1.0), exact)),
+        }
+    }
+
     /// The table `block` is in, if that has a place on the page.
     pub(crate) fn table_of(&self, block: BlockId) -> Option<BlockId> {
         match self.doc.parent(block)? {
@@ -272,7 +269,8 @@ impl<S: Shaper> Core<S> {
         // What a merged cell needs beyond its rows goes to its last row.
         for r in 0..rows.len() {
             let mut extra = 0.0f32;
-            rows[r].height = row_height(&rows[r].cells, r, look.rows[r].height);
+            let rule = self.row_rule(&t.rows[r], look.rows[r].height);
+            rows[r].height = row_height(&rows[r].cells, r, rule);
             // Every row above has its height by now, so this one knows what
             // is left for cells that end here.
             for k in 0..rows[r].cells.len() {
@@ -328,10 +326,17 @@ impl<S: Shaper> Core<S> {
         cell.paras.clear();
         cell.boxes.clear();
         let mut y = pad[0];
-        for b in blocks {
+        let mut above = 0.0;
+        let mut before = None;
+        for (k, b) in blocks.iter().enumerate() {
             if self.doc.paragraph(*b).is_some() {
                 self.ensure_para(*b, inner, shown, Some(under));
+                let next = blocks.get(k + 1).copied();
+                let ties = self.space_between(*b, before, next, above);
                 let l = self.layouts.get_mut(b).expect("laid out above");
+                l.set_ties(ties);
+                above = l.after;
+                before = Some(*b);
                 let h = if l.flowed_at.is_some_and(|f| f.1 == Pages::ENDLESS) {
                     l.height
                 } else {
@@ -347,6 +352,7 @@ impl<S: Shaper> Core<S> {
                 };
                 cell.boxes.push((y, OPAQUE_HEIGHT, label));
                 y += OPAQUE_HEIGHT;
+                above = 0.0;
             }
         }
         cell.tall = y + pad[2];
@@ -433,7 +439,10 @@ impl<S: Shaper> Core<S> {
         let height = match (merged, same) {
             (true, false) => return None,
             (true, true) => row.height,
-            _ => row_height(&row.cells, r, look.rows[r].height),
+            _ => {
+                let of = self.doc.table(table)?.rows.get(r)?;
+                row_height(&row.cells, r, self.row_rule(of, look.rows[r].height))
+            }
         };
         let moved = row.split || row.height != height;
         row.height = height;
@@ -617,6 +626,7 @@ impl<S: Shaper> Core<S> {
     /// page's left, absolute y. The line is given by the number of columns
     /// before it, at least one.
     pub(crate) fn column_line_at(&mut self, x: f32, y: f64) -> Option<(BlockId, usize)> {
+        let (x, y) = self.to_text(x, y);
         let rel = y - self.base();
         if rel < 0.0 {
             return None;
@@ -643,7 +653,7 @@ impl<S: Shaper> Core<S> {
     pub(crate) fn column_lines(&mut self, table: BlockId) -> Option<Vec<f32>> {
         let i = self.item_of(table)?;
         self.ensure_item(i);
-        let left = self.sheet(i).left;
+        let left = self.sheet(i).left + self.to_page(self.item_top(i)).0;
         match &self.items[i].geom {
             Some(Geom::Table(g)) => Some(g.grid.iter().map(|x| left + g.left + x).collect()),
             _ => None,
@@ -663,8 +673,8 @@ impl<S: Shaper> Core<S> {
         };
         let item_top = self.item_top(i);
         let sheet = self.sheet(i);
-        let vh = self.view_height as f64;
-        let top = (view_top - item_top) as f32;
+        let (seen, end_seen) = self.seen(view_top);
+        let top = (seen - item_top) as f32;
         let first = g.row_at(top);
         let first = g.rows.get(first).map_or(0, |r| r.reach);
         let inside = |p: &Pos| g.places.contains_key(&p.block);
@@ -677,7 +687,7 @@ impl<S: Shaper> Core<S> {
         let at = sheet.left;
         for r in first..g.rows.len() {
             let row = &g.rows[r];
-            if item_top + row.top as f64 > view_top + vh {
+            if item_top + row.top as f64 > end_seen {
                 break;
             }
             let y = item_top + row.top as f64;
@@ -688,8 +698,8 @@ impl<S: Shaper> Core<S> {
             let pages = sheet.pages;
             let end = item_top + g.bottom() as f64;
             let start = pages.page_of(item_top + g.rows[0].top as f64);
-            let from = pages.page_of(view_top).max(start + 1);
-            let last = pages.page_of((view_top + vh).min(end - 1.0));
+            let from = pages.page_of(seen).max(start + 1);
+            let last = pages.page_of(end_seen.min(end - 1.0));
             for p in from..=last {
                 // Long footnotes may leave no room for rows on a page.
                 let row = &g.rows[g.row_at((pages.page_bottom(p) - item_top) as f32)];
@@ -728,6 +738,9 @@ impl<S: Shaper> Core<S> {
         out: &mut Layers,
     ) {
         let row = &g.rows[r];
+        if row.height <= UNSEEN {
+            return;
+        }
         let whole = [(0.0, row.height)];
         let pieces = if row.split { &row.pieces[..] } else { &whole };
         for (cell, look) in row.cells.iter().zip(&g.look.cells[r]) {
@@ -739,6 +752,13 @@ impl<S: Shaper> Core<S> {
                 .iter()
                 .position(|c| c.columns.start == cell.columns.start);
             let fill = own.map_or(look.fill, |k| g.look.cells[cell.owner][k].fill);
+            let first = cell.paras.first().and_then(|p| self.doc.parent(p.0));
+            let tracked = match first {
+                Some(Container::Cell(c)) => self.doc.cell(c),
+                _ => None,
+            };
+            let tracked = tracked.filter(|c| !self.printing && c.tracked.is_some());
+            let fill = tracked.and_then(|c| self.markup.cell_color(c)).or(fill);
             for (y0, y1) in pieces {
                 let y = (row_top - view_top) as f32 + y0;
                 let rect = Rect::new(x, y, cell.w, y1 - y0);

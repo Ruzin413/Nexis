@@ -7,8 +7,8 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use ed_formula::{
-    CellAddr, CellSource, EvalContext, Expr, Value, evaluate, evaluate_array, parse, parse_number,
-    shift_relative,
+    CellAddr, CellSource, EvalContext, Expr, TableInfo, Value, evaluate, evaluate_array, parse,
+    parse_number, shift_relative,
 };
 use ed_model::sheet::{
     CellRange, CellRef, CellValue, Look, Rule, RuleKind, SheetPart, Stop, Style, cut_ranges, origin,
@@ -239,6 +239,14 @@ impl CellSource for Seen<'_> {
 
     fn defined_name(&self, sheet: Option<u32>, name: &str) -> Option<&Expr> {
         self.book.name(sheet, name)
+    }
+
+    fn table(&self, name: &str) -> Option<&TableInfo> {
+        self.book.tables().named(name)
+    }
+
+    fn table_at(&self, cell: CellAddr) -> Option<&TableInfo> {
+        self.book.tables().at(cell)
     }
 }
 

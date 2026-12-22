@@ -282,6 +282,12 @@ pub enum Job {
     },
     Delete(DocId),
     /// Answers once every earlier job is done.
+    /// What a file held before it was saved over.
+    Version {
+        path: String,
+        bytes: Vec<u8>,
+        at: i64,
+    },
     Flush(Sender<()>),
 }
 
@@ -343,6 +349,12 @@ fn run(store: &Mutex<Store>, job: Job) -> Result<(), String> {
                 .delete_recovery(&doc)
                 .map(|_| ())
                 .map_err(|e| e.to_string())
+        }
+        Job::Version { path, bytes, at } => {
+            let mut store = store.lock().map_err(|_| "the store is unusable")?;
+            store
+                .keep_version(&path, &bytes, at)
+                .map_err(|e| format!("The earlier version could not be kept: {e}"))
         }
         Job::Flush(done) => {
             let _ = done.send(());

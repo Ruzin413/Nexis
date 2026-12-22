@@ -2,6 +2,8 @@
 //! `cargo run -p ed-ui --example preview [word|excel] [dark] [general|editing|saving|ai|about]`
 //! `chat` shows a made-up conversation, `failed` ones that ended early, and
 //! `long` one of 4,000 entries whose last answer goes on arriving.
+//! `dialog`, `link`, `date`, `pane` and `info` show those, `powerpoint` that
+//! ribbon, and a number makes the window that wide.
 
 #![windows_subsystem = "windows"]
 
@@ -9,13 +11,20 @@ use ed_ui::ai_settings::{
     KeyState, ModelRow, Models, ServiceDetail, ServiceRow, ServiceState, SettingsState,
     SignInState, TestState,
 };
+use ed_ui::asks::{self, LinkAsk};
 use ed_ui::chat::{ChatState, Entry};
+use ed_ui::color_picker::Colors;
+use ed_ui::colors::{OFFICE, Paint};
+use ed_ui::dialog::{Dialog, Input, Row};
+use ed_ui::pane::{self, Pane};
 use ed_ui::settings::{About, Preferences, Section};
+use ed_ui::shell::file_page::{FileInfo, FileProperties, VersionRow};
+use ed_ui::symbols::SymbolPicker;
 use ed_ui::theme::{self, Look};
 use ed_ui::{Icons, Kind, Shell};
 use gpui::{
-    App, Bounds, TitlebarOptions, WindowAppearance, WindowBounds, WindowOptions, prelude::*, px,
-    size,
+    App, Bounds, Entity, TitlebarOptions, Window, WindowAppearance, WindowBounds, WindowOptions,
+    div, prelude::*, px, size,
 };
 
 fn ai() -> SettingsState {
@@ -166,12 +175,155 @@ fn keep_answering(chat: gpui::Entity<ed_ui::chat::Chat>, cx: &mut App) {
     .detach();
 }
 
+fn paragraph() -> Dialog {
+    let colors = || Colors::new(OFFICE, Paint::Theme { slot: 4, tint: 40 }).clear("No fill");
+    Dialog::new("Paragraph")
+        .page(
+            "Indents and spacing",
+            [
+                Row::new(
+                    "Alignment",
+                    Input::choice("align", ["Left", "Centre", "Right", "Justified"], 0),
+                ),
+                Row::heading("Indentation"),
+                Row::new("Left", Input::length("left", 0.0).range(0.0, 1584.0)),
+                Row::new("Right", Input::length("right", 36.0).range(0.0, 1584.0)),
+                Row::of(
+                    "Special",
+                    [
+                        Input::pick("special", ["None", "First line", "Hanging"], 0),
+                        Input::length("by", 36.0)
+                            .range(0.0, 1584.0)
+                            .enabled(|f| f.chosen("special") != Some(0)),
+                    ],
+                ),
+                Row::heading("Spacing"),
+                Row::new(
+                    "Before",
+                    Input::points("before", 6.0).range(0.0, 1584.0).step(6.0),
+                ),
+                Row::new(
+                    "After",
+                    Input::points("after", None).hint("Automatic").step(6.0),
+                ),
+                Row::new("Shading", Input::color("fill", colors())),
+                Row::wide(Input::check(
+                    "same",
+                    "No space between paragraphs of one style",
+                    None,
+                )),
+                Row::note("With \u{201c}Hanging\u{201d} all lines but the first are indented.")
+                    .when(|f| f.chosen("special") == Some(2)),
+                Row::wide(Input::own(|form, _, _| {
+                    let left = form.number("left").unwrap_or(0.0) as f32;
+                    div()
+                        .flex_1()
+                        .h(px(56.))
+                        .p_2()
+                        .bg(gpui::white())
+                        .text_color(gpui::black())
+                        .child(
+                            div()
+                                .pl(px(left / 4.))
+                                .child("नमस्ते  Sample text of this paragraph"),
+                        )
+                })),
+            ],
+        )
+        .page(
+            "Line and page breaks",
+            [
+                Row::wide(Input::check(
+                    "widow",
+                    "Keep at least two lines together",
+                    true,
+                )),
+                Row::wide(Input::check("next", "Keep with the next paragraph", false)),
+                Row::wide(Input::list(
+                    "style",
+                    (1..=500).map(|i| format!("Style {i}")),
+                    3,
+                    180.,
+                )),
+            ],
+        )
+        .button("Set as default", |form, _, cx| {
+            form.set_error(Some("This is only a preview.".into()), cx)
+        })
+        .on_ok(|form, _, _| match form.text("nothing") {
+            "" => Ok(()),
+            _ => Err("Something is wrong.".into()),
+        })
+}
+
+fn show(sample: &str, shell: Entity<Shell>, window: &mut Window, cx: &mut App) {
+    match sample {
+        "dialog" => {
+            paragraph().open(window, cx);
+        }
+        "link" => {
+            let ask = LinkAsk {
+                text: Some("the plan".into()),
+                places: (1..30).map(|i| format!("Heading {i}").into()).collect(),
+                ..Default::default()
+            };
+            asks::link(ask, |link, _, _| println!("{link:?}"), None, window, cx);
+        }
+        "date" => {
+            let words = |w: &[&'static str]| w.iter().map(|w| (*w).into()).collect();
+            asks::date(
+                words(&["22 December 2026", "2026-12-22", "22/12/26"]),
+                words(&["२०८३ पुष ७", "७ पुष २०८३, मंगलबार"]),
+                false,
+                |i, nepali, follow, _, _| println!("{i} {nepali} {follow}"),
+                window,
+                cx,
+            );
+        }
+        "pane" => {
+            for (id, title, icon) in [
+                ("symbols", "Symbols", "omega"),
+                ("more", "Styles and formatting", "pen-line"),
+            ] {
+                let view = cx.new(|cx| SymbolPicker::new(window, cx));
+                pane::show(Pane::new(id, title, icon, view, cx), window, cx);
+            }
+        }
+        _ => shell.update(cx, |shell, cx| {
+            shell.set_file_info(
+                FileInfo {
+                    name: "Plan for 2027.docx".into(),
+                    folder: "C:\\Papers\\नेपाल".into(),
+                    facts: vec![
+                        ("Size".into(), "24 KB".into()),
+                        ("Words".into(), "1,204".into()),
+                    ],
+                    properties: Some(FileProperties {
+                        title: "Plan".into(),
+                        ..Default::default()
+                    }),
+                    versions: (0..4)
+                        .map(|id| VersionRow {
+                            id,
+                            when: "Yesterday, 14:05".into(),
+                            size: "23 KB".into(),
+                        })
+                        .collect(),
+                },
+                cx,
+            );
+            shell.show_info(window, cx);
+        }),
+    }
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let has = |name: &str| args.iter().any(|a| a == name);
     let kind = match () {
         _ if has("word") => Some(Kind::Word),
         _ if has("excel") => Some(Kind::Excel),
+        _ if has("powerpoint") => Some(Kind::Presentation),
         _ => None,
     };
     let chat = ["chat", "failed", "long"].into_iter().find(|k| has(k));
@@ -187,11 +339,15 @@ fn main() {
     .into_iter()
     .find(|(name, _)| has(name))
     .map(|(_, part)| part);
+    let wide: f32 = args.iter().find_map(|a| a.parse().ok()).unwrap_or(1280.);
+    let sample = ["dialog", "link", "date", "pane", "info"]
+        .into_iter()
+        .find(|k| has(k));
     gpui_platform::application()
         .with_assets(Icons)
         .run(move |cx: &mut App| {
             ed_ui::init(cx);
-            let bounds = Bounds::centered(None, size(px(1280.), px(800.)), cx);
+            let bounds = Bounds::centered(None, size(px(wide), px(800.)), cx);
             let options = WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 titlebar: Some(TitlebarOptions {
@@ -232,6 +388,10 @@ fn main() {
                 }
                 if let Some(part) = part {
                     shell.update(cx, |s, cx| s.open_settings(part, window, cx));
+                }
+                if let Some(sample) = sample {
+                    let shell = shell.clone();
+                    window.defer(cx, move |window, cx| show(sample, shell, window, cx));
                 }
                 shell
             })

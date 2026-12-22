@@ -901,6 +901,71 @@ pub fn rename_table(
     }
 }
 
+/// Shows or hides the header row. Hidden, the columns keep their names, but
+/// the table has no filter then.
+pub fn show_header(
+    wb: &Workbook,
+    sheet: usize,
+    id: u32,
+    show: bool,
+    rewrite: RewriteFn,
+) -> Result<Vec<SheetOp>, Refusal> {
+    let (s, i) = wb.found(sheet, id)?;
+    let mut tables = s.tables.clone();
+    let mut ops = Vec::new();
+    let range = tables[i].range;
+    if tables[i].header == show {
+        return Ok(ops);
+    }
+    if !show {
+        let row = range.top;
+        for col in range.left..=range.right {
+            ops.push(set(sheet, CellRef { row, col }, None));
+        }
+        let t = &mut tables[i];
+        t.header = false;
+        t.filter = None;
+        t.range.top += 1;
+        ops.push(change(sheet, tables, rewrite));
+        return Ok(ops);
+    }
+    // It goes into the row above if that is free, or else into a new one.
+    let above = range.top.checked_sub(1).map(|row| CellRange {
+        top: row,
+        bottom: row,
+        ..range
+    });
+    let free = |line: &CellRange| {
+        let mut cells = (line.left..=line.right).map(|col| CellRef { row: line.top, col });
+        let apart = |r: &CellRange| !r.intersects(line);
+        cells.all(|at| blank_at(s, at))
+            && s.merges.iter().all(apart)
+            && s.tables.iter().all(|t| apart(&t.range))
+            && s.pivots.iter().all(|p| apart(&p.range))
+    };
+    let row = match above.filter(free) {
+        Some(line) => line.top,
+        None => {
+            ops.push(SheetOp::insert(sheet, Axis::Rows, range.top, 1).rewriting(rewrite));
+            shift_table_rows(&mut tables, range.top);
+            range.top
+        }
+    };
+    let t = &mut tables[i];
+    t.range.top = row;
+    t.header = true;
+    t.filter = Some(Box::new(Filter {
+        range: t.filter_range(),
+        columns: BTreeMap::new(),
+    }));
+    for (col, c) in (range.left..).zip(&t.columns) {
+        let cell = text_cell(&c.name, StyleId::default());
+        ops.push(set(sheet, CellRef { row, col }, Some(cell)));
+    }
+    ops.push(change(sheet, tables, rewrite));
+    Ok(ops)
+}
+
 /// Shows or hides the total row. The first time the first column gets a
 /// label and the last one a sum, or a count where it has no numbers.
 pub fn show_totals(

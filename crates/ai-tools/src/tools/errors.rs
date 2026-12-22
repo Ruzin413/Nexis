@@ -320,7 +320,7 @@ impl Tools<'_> {
         let CellValue::Error(error) = error else {
             return String::new();
         };
-        let mut lost = false;
+        let mut lost = part.to_formula().contains("#REF!");
         visit(&mut part.clone(), &mut |r| {
             lost |= r.target == RefTarget::Invalid;
         });

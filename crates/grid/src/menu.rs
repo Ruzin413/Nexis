@@ -3,6 +3,7 @@
 use ed_model::sheet_ops::Axis;
 use gpui::{Context, IntoElement, Pixels, Point, anchored, deferred, div, prelude::*, px, rgb};
 
+use crate::filter::FilterOf;
 use crate::nav::{Dir, Rect};
 use crate::shape::Merge;
 use crate::sort::SortKey;
@@ -17,10 +18,10 @@ pub(crate) enum ContextMenu {
     Drawing,
 }
 
-type Command = fn(&mut SheetView, &mut Context<SheetView>);
+pub(crate) type Command = fn(&mut SheetView, &mut Context<SheetView>);
 
 /// `None` is a line between groups.
-type Item = Option<(&'static str, Command)>;
+pub(crate) type Item = Option<(&'static str, Command)>;
 
 const EDIT: [Item; 4] = [
     Some(("Cut", |v, cx| v.cut(cx))),
@@ -29,12 +30,12 @@ const EDIT: [Item; 4] = [
     None,
 ];
 
-fn items(menu: ContextMenu, merged: bool, note: bool, filter: bool) -> Vec<Item> {
+fn items(menu: ContextMenu, merged: bool, note: bool, filter: bool, more: Vec<Item>) -> Vec<Item> {
     let mut out = EDIT.to_vec();
     let rest: &[Item] = match menu {
         ContextMenu::Drawing => {
             return vec![
-                Some(("Type, title and legend…", |v, cx| v.open_chart(cx))),
+                Some(("Change the chart…", |v, cx| v.open_chart(cx))),
                 Some(("Bring to the front", |v, cx| v.order_drawing(true, cx))),
                 Some(("Send to the back", |v, cx| v.order_drawing(false, cx))),
                 None,
@@ -83,6 +84,7 @@ fn items(menu: ContextMenu, merged: bool, note: bool, filter: bool) -> Vec<Item>
         if filter {
             out.push(Some(("Take the filter away", |v, cx| v.remove_filter(cx))));
         }
+        out.extend(more);
         out.push(None);
         match note {
             false => out.push(Some(("New note…", |v, cx| v.edit_note(cx)))),
@@ -156,8 +158,11 @@ impl SheetView {
             .merges_in(self.sheet, self.rect())
             .next()
             .is_some();
-        let filter = self.book.filter(self.sheet).is_some();
-        let rows = items(menu, merged, self.has_note(), filter)
+        let of = self.book.filter_for(self.sheet, self.sel.active);
+        let filter = self.book.filter_of(self.sheet, of).is_some();
+        let mut more = self.table_items();
+        more.extend(self.pivot_items());
+        let rows = items(menu, merged, self.has_note(), filter, more)
             .into_iter()
             .enumerate()
             .map(|(i, item)| {
@@ -228,9 +233,11 @@ impl SheetView {
 
     /// Shows every row again and takes the filter away.
     pub fn remove_filter(&mut self, cx: &mut Context<Self>) {
-        self.formatting(cx, |book, sheet, _| match book.filter(sheet) {
-            Some(_) => book.set_filter(sheet, None),
-            None => Ok(()),
+        let at = self.sel.active;
+        self.formatting(cx, |book, sheet, _| match book.filter_for(sheet, at) {
+            FilterOf::Table(id) => book.set_table_filter(sheet, id, false),
+            FilterOf::Sheet if book.filter(sheet).is_some() => book.set_filter(sheet, None),
+            FilterOf::Sheet => Ok(()),
         });
     }
 

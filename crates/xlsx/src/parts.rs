@@ -4,14 +4,15 @@
 use std::ops::Range;
 
 use ed_model::sheet::{
-    CellRange, CellRef, Compare, Condition, Criteria, DateGroup, Filter, Frozen, Lines, Runs,
-    Sheet, usable_merges,
+    CellRange, CellRef, Compare, Condition, Criteria, DateGroup, Filter, Frozen, Lines, PageSetup,
+    Runs, Screen, Sheet, usable_merges,
 };
 use ed_model::sheet_ops::{MAX_COLS, MAX_ROW_HEIGHT, MAX_ROWS};
 
 use crate::Error;
 use crate::formulas::SheetFormulas;
 use crate::links::Links;
+use crate::page_setup;
 use crate::refs;
 use crate::rules::{self, Rules};
 use crate::sheet::{Context, Layout};
@@ -74,6 +75,8 @@ pub(crate) struct Parts {
     pub hidden_cols: Lines,
     pub frozen: Frozen,
     pub filter: Option<Box<Filter>>,
+    pub page: PageSetup,
+    pub screen: Screen,
     pub rules: Rules,
 }
 
@@ -178,6 +181,7 @@ pub(crate) fn read(text: &str, layout: &mut Layout, ctx: &Context<'_>) -> Result
         palette: ctx.palette,
     };
     layout.parts.rules = reader.read(layout)?;
+    (layout.parts.page, layout.parts.screen) = page_setup::read(text, &layout.top, part)?;
     if let Some(node) = top(layout, "mergeCells") {
         let mut list = Vec::new();
         for m in xml::children(text, node, part)? {
@@ -451,9 +455,19 @@ pub(crate) fn patch(
         };
         put(name, new);
     }
-    if layout.parts.frozen != model.frozen {
-        put("sheetViews", views_xml(text, layout, model, part)?);
+    let new_panes = layout.parts.frozen != model.frozen;
+    if new_panes || !page_setup::same_view(&layout.parts.screen, &model.screen) {
+        let views = match top(layout, "sheetViews").filter(|_| !new_panes) {
+            Some(node) => text[node.range()].to_owned(),
+            None => views_xml(text, layout, model, part)?,
+        };
+        let frozen = model.frozen != Frozen::default();
+        put(
+            "sheetViews",
+            page_setup::views(&views, &model.screen, frozen, part)?,
+        );
     }
+    page_setup::patch(text, layout, model, part, &mut put)?;
     if layout.parts.filter != model.filter {
         let new = model.filter.as_ref();
         put(

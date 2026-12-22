@@ -472,6 +472,13 @@ pub(crate) fn read_ppr(element: &str, w: &W, part: &str) -> Result<ParaFormat, E
                 };
             }
             "jc" => f.align = get("val").map(align),
+            "keepNext" => f.keep_next = Some(toggle(get("val"))),
+            "keepLines" => f.keep_lines = Some(toggle(get("val"))),
+            "pageBreakBefore" => f.page_break_before = Some(toggle(get("val"))),
+            "widowControl" => f.widow_control = Some(toggle(get("val"))),
+            "contextualSpacing" => f.contextual = Some(toggle(get("val"))),
+            "suppressLineNumbers" => f.no_line_numbers = Some(toggle(get("val"))),
+            "suppressAutoHyphens" => f.no_hyphens = Some(toggle(get("val"))),
             "outlineLvl" => f.outline = uint(get("val")).map(|l| l.min(9) as u8),
             "tabs" => {
                 let mut tabs = Vec::new();
@@ -797,6 +804,19 @@ pub(crate) fn write_ppr(
     }
     if f.outline != was.outline {
         edits.push(("outlineLvl", opt_val(w, f.outline)));
+    }
+    for (local, now, then) in [
+        ("keepNext", f.keep_next, was.keep_next),
+        ("keepLines", f.keep_lines, was.keep_lines),
+        ("pageBreakBefore", f.page_break_before, was.page_break_before),
+        ("widowControl", f.widow_control, was.widow_control),
+        ("contextualSpacing", f.contextual, was.contextual),
+        ("suppressLineNumbers", f.no_line_numbers, was.no_line_numbers),
+        ("suppressAutoHyphens", f.no_hyphens, was.no_hyphens),
+    ] {
+        if now != then {
+            edits.push((local, toggle_edit(w, local, now)));
+        }
     }
     for (local, markup) in extra {
         edits.push((local.as_str(), Edit::Element(markup.clone())));

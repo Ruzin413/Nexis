@@ -36,10 +36,29 @@ pub enum NewShape {
     RoundRect,
     Ellipse,
     Line,
+    /// Any preset, by its name in files; a line can get arrows at its start
+    /// and at its end.
+    Form {
+        preset: &'static str,
+        arrows: [bool; 2],
+    },
+    /// One of [`ed_shapes::icons`].
+    Icon(&'static str),
+}
+
+impl NewShape {
+    /// Drawn from one point to another, not as a box.
+    pub fn is_line(self) -> bool {
+        match self {
+            NewShape::Line => true,
+            NewShape::Form { preset, .. } => crate::form::is_line(preset),
+            _ => false,
+        }
+    }
 }
 
 /// PowerPoint's look for a new shape: accent 1 with a darker edge.
-fn styled(mut s: Shape) -> Shape {
+pub(crate) fn styled(mut s: Shape) -> Shape {
     let accent = |shade| Color::Theme {
         color: ThemeColor::Accent1,
         tint: None,
@@ -49,13 +68,13 @@ fn styled(mut s: Shape) -> Shape {
     s.outline = Some(Outline {
         width: Some(12_700),
         fill: Some(Fill::Solid(accent(Some(128)))),
-        dash: None,
+        ..Outline::default()
     });
     s
 }
 
 /// Text centred in white, as in a new PowerPoint shape.
-fn shape_text() -> TextBody {
+pub(crate) fn shape_text() -> TextBody {
     let mut body = TextBody {
         props: BodyProps {
             anchor: Some(TextAnchor::Middle),
@@ -118,7 +137,7 @@ impl<S: Shaper> SlideEditor<S> {
         self.deck.pres.placed_transform(self.deck.view.slide?, id)
     }
 
-    fn keep_selection(
+    pub(crate) fn keep_selection(
         &self,
     ) -> impl FnOnce(&ed_model::slides::Presentation, &View) -> View + use<S> {
         |_, v| v.clone()
@@ -317,7 +336,7 @@ impl<S: Shaper> SlideEditor<S> {
         };
         let id = self.deck.pres.new_shape_id();
         // A box drawn up or to the left: a line points that way.
-        let line = kind == NewShape::Line;
+        let line = kind.is_line();
         let t = Transform {
             flip_h: line && rect.w < 0.0,
             flip_v: line && rect.h < 0.0,
@@ -348,10 +367,14 @@ impl<S: Shaper> SlideEditor<S> {
                         tint: None,
                         shade: None,
                     })),
-                    dash: None,
+                    ..Outline::default()
                 });
                 s.name = format!("Straight Connector {}", id.0);
                 s
+            }
+            NewShape::Form { preset, arrows } => crate::form::new_form(id, t, preset, arrows),
+            NewShape::Icon(name) => {
+                crate::form::new_icon(id, t, name).ok_or(SlideError::NotEditable(id))?
             }
             NewShape::Rect | NewShape::RoundRect | NewShape::Ellipse => {
                 let g = match kind {

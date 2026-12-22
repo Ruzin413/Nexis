@@ -210,7 +210,7 @@ impl Book {
         let Some(s) = self.sheet(sheet) else {
             return Ok(());
         };
-        let filtered = s.filter.as_ref().is_some_and(|f| !f.columns.is_empty());
+        let filtered = crate::filter::active(s).next().is_some();
         let mut bands = Vec::new();
         let mut row = first;
         while row <= last {

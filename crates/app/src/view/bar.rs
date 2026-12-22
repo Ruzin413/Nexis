@@ -75,7 +75,7 @@ pub(super) fn button(
 }
 
 /// 12345 as "12,345".
-fn grouped(n: usize) -> String {
+pub(super) fn grouped(n: usize) -> String {
     let digits = n.to_string();
     let mut out = String::new();
     for (i, d) in digits.chars().enumerate() {

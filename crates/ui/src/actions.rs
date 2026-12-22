@@ -1,7 +1,37 @@
 //! Editing commands the chrome sends to whichever editor is shown. Editor
 //! views handle them; the shell dispatches them from its buttons.
 
+mod sheet_chart;
+mod sheet_data;
+mod sheet_formula;
+mod sheet_page;
+mod sheet_view;
+mod slides_insert;
+mod slides_review;
+mod word_layout;
+mod word_object;
+mod word_refs;
+mod word_review;
+
 use gpui::SharedString;
+
+pub use sheet_chart::{ChartCommand, ChartState, LegendPlace};
+pub use sheet_data::DataCommand;
+pub use sheet_formula::FormulaCommand;
+pub use sheet_page::{PageCommand, PageState, SheetPageView};
+pub use sheet_view::{SheetViewCommand, SheetViewState};
+
+use crate::shell::{SheetTable, StyleTiles, TableCommand as SheetTableCommand};
+pub use slides_insert::{InsertCommand, SlideInsertState};
+pub use slides_review::{SlideReviewCommand, SlideReviewPane, SlideReviewState};
+pub use word_layout::{
+    ColumnKind, LayoutCommand, LayoutDialog, LayoutState, LineCount, ParaSpace, SectionBreak,
+};
+pub use word_object::{
+    ObjectAlign, ObjectKind, ObjectOrder, ObjectWrap, WordObjectCommand, WordObjectState,
+};
+pub use word_refs::RefsCommand;
+pub use word_review::{CompareWith, Restrict, ReviewCommand, ReviewState, ShowMarkup};
 
 gpui::actions!(
     editor,
@@ -74,64 +104,15 @@ pub struct FormatState {
     pub color: Option<u32>,
 }
 
-/// Commands only the Word ribbon has.
+/// Commands only the Word ribbon has. Every area has an enum of its own,
+/// carried out in a file of its own in the app's `view` folder.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WordCommand {
-    /// Edit the header or footer of the page the caret is on.
-    Header,
-    Footer,
-    /// Back from a header or footer to the text.
-    CloseHeader,
-    PageNumber,
-    PageCount,
-    PageBreak,
     /// Opens the bar over the page that finds text.
     Find,
     Replace,
-    /// Opens the bar that edits the link at the caret.
-    Link,
     /// Takes the format of the selection for the next text selected.
     FormatPainter,
-    InsertTable {
-        rows: usize,
-        columns: usize,
-    },
-    Table(WordTable),
-    ToggleTracking,
-    /// The change at the caret or the changes in the selection.
-    Accept,
-    Reject,
-    AcceptAll,
-    RejectAll,
-    NextChange,
-    PreviousChange,
-    NewComment,
-    NextComment,
-    PreviousComment,
-    /// The comment the caret is in.
-    DeleteComment,
-    Footnote,
-    Endnote,
-    /// Puts a table of contents at the caret.
-    Contents,
-    /// Works out again what contents tables and references show.
-    UpdateFields,
-    /// Twips, upright; `whole` for the whole document instead of the
-    /// caret's section.
-    Paper {
-        size: (i32, i32),
-        whole: bool,
-    },
-    Landscape {
-        on: bool,
-        whole: bool,
-    },
-    /// Top, bottom, left and right in twips.
-    Margins {
-        sides: [i32; 4],
-        whole: bool,
-    },
-    Section(SectionBreak),
     List(WordList),
     /// Place in [`WordCatalog::styles`].
     Style(usize),
@@ -141,16 +122,47 @@ pub enum WordCommand {
     NewStyle,
     /// Shows or hides the list of all styles beside the page.
     StylePane,
+    /// Edit the header or footer of the page the caret is on.
+    Header,
+    Footer,
+    /// Back from a header or footer to the text.
+    CloseHeader,
+    PageNumber,
+    PageCount,
+    PageBreak,
+    /// Opens the bar that edits the link at the caret.
+    Link,
+    InsertTable {
+        rows: usize,
+        columns: usize,
+    },
+    Table(WordTable),
+    Layout(LayoutCommand),
+    View(ViewCommand),
+    Review(ReviewCommand),
+    Refs(RefsCommand),
+    /// Pictures, shapes and other things on the page.
+    Object(WordObjectCommand),
+    Design(DesignCommand),
+}
+
+/// How the document is shown, on the View tab.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ViewCommand {
+    /// Percent.
+    Zoom(u16),
+}
+
+/// The look of the whole document, on the Design tab.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DesignCommand {
     /// Places in [`WordCatalog::colors`] and [`WordCatalog::fonts`].
-    ThemeColors(usize),
-    ThemeFonts(usize),
-    /// Only shows how the pages would look, until [`WordCommand::EndTry`].
+    Colors(usize),
+    Fonts(usize),
+    /// Only shows how the pages would look, until [`DesignCommand::EndTry`].
     TryColors(usize),
     TryFonts(usize),
     EndTry,
-    WordCount,
-    /// Percent.
-    Zoom(u16),
 }
 
 /// Commands for the lists of a Word document.
@@ -206,15 +218,6 @@ pub const MULTILEVELS: [&str; 5] = [
     "१.   क)   i.",
     "१.   १.१.   १.१.१.",
 ];
-
-/// How the section after a break starts.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum SectionBreak {
-    NextPage,
-    Continuous,
-    EvenPage,
-    OddPage,
-}
 
 /// Commands of the Word ribbon's Table tab.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -296,6 +299,7 @@ pub struct WordState {
     pub table: Option<WordTableState>,
     pub can_insert_table: bool,
     pub tracking: bool,
+    pub review: ReviewState,
     pub can_comment: bool,
     /// The caret is in commented text.
     pub in_comment: bool,
@@ -306,6 +310,7 @@ pub struct WordState {
     pub paper: (i32, i32),
     pub landscape: bool,
     pub margins: [i32; 4],
+    pub layout: LayoutState,
     /// Percent.
     pub zoom: u16,
     /// Whether the list at the caret has numbers.
@@ -317,6 +322,8 @@ pub struct WordState {
     /// Places in the catalog's theme colours and fonts.
     pub colors: Option<usize>,
     pub fonts: Option<usize>,
+    /// The selected picture, shape or text box.
+    pub object: Option<WordObjectState>,
 }
 
 /// What the Word ribbon offers beside its fixed commands.
@@ -352,10 +359,12 @@ impl Default for WordState {
             table: None,
             can_insert_table: true,
             tracking: false,
+            review: ReviewState::default(),
             can_comment: true,
             in_comment: false,
             can_note: true,
             painting: false,
+            layout: LayoutState::default(),
             paper: (0, 0),
             landscape: false,
             margins: [0; 4],
@@ -366,6 +375,7 @@ impl Default for WordState {
             style_pane: false,
             colors: None,
             fonts: None,
+            object: None,
         }
     }
 }
@@ -459,6 +469,8 @@ pub enum SheetCommand {
     NextNote {
         back: bool,
     },
+    Chart(ChartCommand),
+    View(SheetViewCommand),
     /// Charts, pictures and shapes on the sheet.
     Object(ObjectCommand),
     /// Page Layout: paper, margins, print area.
@@ -467,6 +479,8 @@ pub enum SheetCommand {
     Formula(FormulaCommand),
     /// The Data tab, beside sort, filter and validation.
     Data(DataCommand),
+    /// Tables: Format as Table, and the Table tab.
+    Table(SheetTableCommand),
 }
 
 /// For the chosen object on the sheet.
@@ -525,12 +539,32 @@ pub struct SheetFormat {
     pub number_format: String,
     /// A chart or picture is chosen.
     pub object: bool,
+    pub chart: Option<ChartState>,
+    pub view: SheetViewState,
+    /// The active cell has a note.
+    pub note: bool,
+    /// The table of the active cell.
+    pub table: Option<SheetTable>,
+    /// The page setup of the sheet, for the Page Layout tab.
+    pub page: PageState,
+    /// The pictures of the table styles.
+    pub table_styles: StyleTiles,
 }
 
 // File commands, answered by the shell wherever the focus is.
 gpui::actions!(file, [Open, Save, SaveAs]);
 
 /// Keys for the file commands. Call once at startup.
+gpui::actions!(
+    ribbon,
+    [
+        /// Shows only the names of the tabs, or everything again.
+        FoldRibbon,
+        /// From the page to the pane at its side, and back.
+        OtherPane
+    ]
+);
+
 pub fn bind_file_keys(cx: &mut gpui::App) {
     use gpui::KeyBinding;
     cx.bind_keys([
@@ -538,6 +572,8 @@ pub fn bind_file_keys(cx: &mut gpui::App) {
         KeyBinding::new("ctrl-s", Save, None),
         KeyBinding::new("ctrl-shift-s", SaveAs, None),
         KeyBinding::new("f12", SaveAs, None),
+        KeyBinding::new("ctrl-f1", FoldRibbon, None),
+        KeyBinding::new("f6", OtherPane, None),
     ]);
 }
 
@@ -638,6 +674,8 @@ pub struct SlideState {
     /// Milliseconds after which the show moves on by itself.
     pub after: Option<u32>,
     pub in_table: bool,
+    /// The caret is in the text of a shape or cell.
+    pub editing: bool,
     pub can_link: bool,
     pub shape_selected: bool,
     pub picture_selected: bool,
@@ -652,6 +690,8 @@ pub struct SlideState {
     pub animation_pane: bool,
     /// The selected shape's effect: its start and length in milliseconds.
     pub animation: Option<(EffectStart, u32)>,
+    pub review: SlideReviewState,
+    pub insert: SlideInsertState,
 }
 
 /// Commands of the presentation ribbon.
@@ -676,6 +716,10 @@ pub enum SlideCommand {
         columns: usize,
     },
     Table(TableCommand),
+    /// Header & Footer, fields and symbols.
+    Place(InsertCommand),
+    /// Comments and checks.
+    Review(SlideReviewCommand),
     /// Opens the bar that edits the link of what is selected.
     EditLink,
     Find,

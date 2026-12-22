@@ -16,6 +16,7 @@ mod drawings;
 mod formulas;
 mod links;
 mod notes;
+mod page_setup;
 mod parts;
 mod pivots;
 mod refs;
@@ -210,6 +211,8 @@ pub fn open(bytes: &[u8]) -> Result<(Workbook, XlsxFile), Error> {
         if let Some(name) = &part {
             sheet.comments = notes::read(&package, name)?;
             sheet.drawings = drawings::read(&package, name)?;
+            (sheet.screen.background, sheet.page.header.pictures) =
+                page_setup::read_pictures(&package, name)?;
         }
         let list = part.as_deref().map(|name| tables::read(&package, name));
         sheet_tables.push(list.transpose()?.unwrap_or_default());
@@ -401,6 +404,7 @@ impl XlsxFile {
                     links.elements.clear();
                     notes::write(&mut package, part, &model.comments, o + 1, &mut links)?;
                     drawings::write(&mut package, part, &model.drawings, &mut links)?;
+                    page_setup::write_pictures(&mut package, part, model, &mut links)?;
                     with_pivots.push((part.clone(), &self.sheets[o].pivots, &model.pivots));
                     let old = &self.sheets[o].tables;
                     let spelled = formulas.sheet(i);
@@ -441,6 +445,7 @@ impl XlsxFile {
             links.elements.clear();
             notes::write(&mut package, &name, &model.comments, block, &mut links)?;
             drawings::write(&mut package, &name, &model.drawings, &mut links)?;
+            page_setup::write_pictures(&mut package, &name, model, &mut links)?;
             let spelled = formulas.sheet(i);
             tables::write(&mut package, &name, &[], model, spelled, &mut links)?;
             with_pivots.push((name.clone(), &[], &model.pivots));

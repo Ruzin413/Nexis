@@ -25,7 +25,9 @@ fn wanted(f: &Footers, kind: &PlaceholderKind) -> Option<SlidePara> {
             FooterDate::Fixed(t) => plain(t),
         }),
         PlaceholderKind::Footer => f.footer.as_deref().map(plain),
-        _ => f.number.then(|| field(SlideField::Number, "\u{2039}#\u{203a}")),
+        _ => f
+            .number
+            .then(|| field(SlideField::Number, "\u{2039}#\u{203a}")),
     }
 }
 
@@ -47,6 +49,49 @@ fn retyped(old: &TextBody, mut para: SlidePara) -> TextBody {
 }
 
 impl Presentation {
+    /// A placeholder of `kind` like the layout's, if that has one.
+    fn footer_shape(
+        &mut self,
+        layout: LayoutId,
+        kind: &PlaceholderKind,
+        para: SlidePara,
+    ) -> Option<Shape> {
+        let like = of_kind(&self.layouts.get(&layout)?.shapes, kind)?;
+        let (name, placeholder) = (like.name.clone(), like.placeholder.clone()?);
+        let text = TextBody {
+            paragraphs: vec![para],
+            ..TextBody::default()
+        };
+        let kind = ShapeKind::Auto(AutoShape {
+            geometry: Geometry::Rect,
+            text: Some(text),
+            text_box: false,
+            connector: false,
+        });
+        Some(Shape {
+            placeholder: Some(placeholder),
+            ..Shape::new(self.new_shape_id(), &name, kind)
+        })
+    }
+
+    /// Adds this date, footer and number to a slide that is not in the
+    /// presentation yet, except to a title slide that is to have none.
+    pub fn add_footers(&mut self, slide: &mut Slide, f: &Footers) {
+        let title = self.layouts.get(&slide.layout);
+        let title = title.is_some_and(|l| l.kind.as_deref() == Some("title"));
+        if title && self.no_title_footers {
+            return;
+        }
+        for kind in FOOTER_KINDS {
+            if of_kind(&slide.shapes, &kind).is_none()
+                && let Some(para) = wanted(f, &kind)
+                && let Some(shape) = self.footer_shape(slide.layout, &kind, para)
+            {
+                slide.shapes.push(shape);
+            }
+        }
+    }
+
     /// Gives a slide exactly this date, footer and number. What its layout
     /// has no place for is left out.
     pub fn footer_ops(&mut self, slide: SlideId, f: &Footers) -> Result<Vec<SlideOp>, SlideError> {
@@ -75,29 +120,8 @@ impl Presentation {
                     ops.push(SlideOp::DeleteShape { slide, shape: id });
                 }
                 (None, Some(para)) => {
-                    let like = self
-                        .layouts
-                        .get(&layout)
-                        .and_then(|l| of_kind(&l.shapes, &kind))
-                        .and_then(|x| Some((x.name.clone(), x.placeholder.clone()?)));
-                    let Some((name, placeholder)) = like else {
+                    let Some(shape) = self.footer_shape(layout, &kind, para) else {
                         continue;
-                    };
-                    let shape = Shape {
-                        placeholder: Some(placeholder),
-                        ..Shape::new(
-                            self.new_shape_id(),
-                            &name,
-                            ShapeKind::Auto(AutoShape {
-                                geometry: Geometry::Rect,
-                                text: Some(TextBody {
-                                    paragraphs: vec![para],
-                                    ..TextBody::default()
-                                }),
-                                text_box: false,
-                                connector: false,
-                            }),
-                        )
                     };
                     ops.push(SlideOp::InsertShape {
                         slide,

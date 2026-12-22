@@ -4,19 +4,24 @@
 //! instead of changing it; [`Core::insertion`] and [`Core::delete_range`]
 //! are where that is decided.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::ops::Range;
 use std::sync::Arc;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use ed_model::doc::{
-    Anchor, Block, BlockId, Change, ChangeKind, CharFormat, CommentId, CommentInfo, Container,
-    FIELD_END, Inline, NoteId, NoteKind, OBJECT, ParaFormat, ParaProp, Pos, Revision,
+    Anchor, Block, BlockId, Cell, Change, ChangeKind, CharFormat, CommentId, CommentInfo,
+    Container, FIELD_END, Inline, NoteId, NoteKind, OBJECT, ParaFormat, ParaProp, Pos, Revision,
+    Row,
 };
 use ed_model::doc_ops::DocOp;
+use ed_model::history::Document;
 use ed_text::Shaper;
 
 use super::core::Core;
 use super::edit::Plan;
+use super::review_protect::Kind;
+use super::runs::Changed;
 use super::{DocEditor, Selection};
 
 /// Colours of the people who change a document, as many as Word has.
@@ -49,16 +54,158 @@ fn iso_date(seconds: u64) -> String {
     format!("{year:04}-{month:02}-{d:02}T{h:02}:{min:02}:{s:02}Z")
 }
 
-fn now() -> String {
-    let since = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
-    iso_date(since.map_or(0, |d| d.as_secs()))
-}
-
 /// Who edits, and whether what they change is tracked.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Reviewer {
     pub author: String,
     pub tracking: bool,
+    /// Seconds the local time is ahead of UTC.
+    pub ahead: i64,
+}
+
+impl Reviewer {
+    /// The time now as Word writes it: the local time, yet with a "Z".
+    pub(crate) fn now(&self) -> String {
+        let since = SystemTime::now().duration_since(UNIX_EPOCH);
+        let utc = since.map_or(0, |d| d.as_secs());
+        iso_date(utc.saturating_add_signed(self.ahead))
+    }
+}
+
+/// How tracked changes show.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum ShowChanges {
+    /// In colour, deleted text struck out.
+    #[default]
+    All,
+    /// The text as if everything was accepted, with a bar beside changes.
+    Simple,
+    /// The text as if everything was accepted.
+    Final,
+    /// The text as it was before the changes.
+    Original,
+}
+
+/// Which changes and comments show, and how. This is not in the document.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Markup {
+    pub show: ShowChanges,
+    /// Inserted and deleted text. Without it this shows as if accepted, and
+    /// so do the changes of the authors in `without`.
+    pub text: bool,
+    /// Changed formatting.
+    pub formatting: bool,
+    pub comments: bool,
+    /// The people whose changes and comments do not show.
+    pub without: BTreeSet<String>,
+}
+
+impl Default for Markup {
+    fn default() -> Self {
+        Markup {
+            show: ShowChanges::All,
+            text: true,
+            formatting: true,
+            comments: true,
+            without: BTreeSet::new(),
+        }
+    }
+}
+
+impl Markup {
+    /// Whether anything of the document may be left out.
+    fn hides_some(&self) -> bool {
+        self.show != ShowChanges::All || !self.text || !self.without.is_empty()
+    }
+
+    fn marks_text(&self, r: &Revision) -> bool {
+        self.show == ShowChanges::All && self.text && !self.without.contains(&r.author)
+    }
+
+    fn off(&self, inserted: Option<&Revision>, deleted: Option<&Revision>) -> bool {
+        match self.show {
+            ShowChanges::Original => inserted.is_some(),
+            _ => deleted.is_some_and(|r| !self.marks_text(r)),
+        }
+    }
+
+    /// Whether text with this formatting does not show.
+    pub(crate) fn hides(&self, f: &CharFormat) -> bool {
+        self.off(f.inserted.as_deref(), f.deleted.as_deref())
+    }
+
+    /// Whether a row of a table does not show.
+    pub(crate) fn hides_row(&self, r: &Row) -> bool {
+        self.hides_some() && self.off(r.inserted().map(|r| &**r), r.deleted().map(|r| &**r))
+    }
+
+    /// The formatting that shows.
+    pub(crate) fn format<'a>(&self, f: &'a CharFormat) -> &'a CharFormat {
+        match &f.change {
+            Some(c) if self.show == ShowChanges::Original => &c.old,
+            _ => f,
+        }
+    }
+
+    pub(crate) fn para_format<'a>(&self, f: &'a ParaFormat) -> &'a ParaFormat {
+        match &f.change {
+            Some(c) if self.show == ShowChanges::Original => &c.old,
+            _ => f,
+        }
+    }
+
+    /// How a change of text is marked.
+    pub(crate) fn changed(&self, f: &CharFormat) -> Option<Changed> {
+        let on = |r: &&Arc<Revision>| self.text && !self.without.contains(&r.author);
+        let deleted = f.deleted.as_ref().filter(on);
+        let inserted = f.inserted.as_ref().filter(on);
+        let format = f.change.as_ref().filter(|c| self.shows_format(&c.revision));
+        match self.show {
+            ShowChanges::All => match (deleted, inserted) {
+                (Some(r), _) => Some(Changed::Deleted(author_color(&r.author))),
+                (_, Some(r)) => Some(Changed::Inserted(author_color(&r.author))),
+                _ => format.map(|_| Changed::Formatted),
+            },
+            ShowChanges::Simple => {
+                let any = deleted.is_some() || inserted.is_some() || format.is_some();
+                any.then_some(Changed::Formatted)
+            }
+            _ => None,
+        }
+    }
+
+    fn shows_format(&self, r: &Revision) -> bool {
+        self.formatting && !self.without.contains(&r.author)
+    }
+
+    /// The colour of a paragraph's mark that was inserted or deleted, and
+    /// whether it was deleted.
+    pub(crate) fn mark(&self, f: &ParaFormat) -> Option<(u32, bool)> {
+        let mark = f.mark.as_deref()?;
+        match (mark.deleted.as_ref(), mark.inserted.as_ref()) {
+            (Some(r), _) if self.marks_text(r) => Some((author_color(&r.author), true)),
+            (None, Some(r)) if self.marks_text(r) => Some((author_color(&r.author), false)),
+            _ => None,
+        }
+    }
+
+    /// Whether the paragraph has a bar beside it for its own formatting.
+    pub(crate) fn reshaped(&self, f: &ParaFormat) -> bool {
+        let shown = matches!(self.show, ShowChanges::All | ShowChanges::Simple);
+        shown
+            && f.change
+                .as_ref()
+                .is_some_and(|c| self.shows_format(&c.revision))
+    }
+
+    /// The colour behind a table's cell that came or goes.
+    pub(crate) fn cell_color(&self, c: &Cell) -> Option<u32> {
+        match (c.deleted(), c.inserted()) {
+            (Some(r), _) if self.marks_text(r) => Some(0xFBE3E4),
+            (None, Some(r)) if self.marks_text(r) => Some(0xE2F0FA),
+            _ => None,
+        }
+    }
 }
 
 /// A comment thread on the page, for the margin.
@@ -118,12 +265,46 @@ impl Comments {
 }
 
 impl<S: Shaper> Core<S> {
+    // ---- What shows ----
+
+    /// Whether nothing of a paragraph shows, not even an empty line: its
+    /// text is hidden, and its end too or the text goes on after another
+    /// paragraph whose end is.
+    pub(crate) fn is_unseen(&self, id: BlockId) -> bool {
+        if !self.markup.hides_some() {
+            return false;
+        }
+        // Whether text shows, and whether the end does.
+        let seen = |id: BlockId| {
+            self.doc.paragraph(id).map(|p| {
+                let text = p.text.spans.iter().any(|s| !self.markup.hides(&s.format));
+                let mark = p.format.mark.as_deref();
+                (text, mark.is_none_or(|m| !self.markup.hides(m)))
+            })
+        };
+        match seen(id) {
+            Some((false, false)) => return true,
+            // An empty paragraph that nobody touched.
+            Some((false, true)) => {}
+            _ => return false,
+        }
+        let Some(parent) = self.doc.parent(id) else {
+            return false;
+        };
+        let (kids, Some(at)) = (self.doc.children(parent), self.doc.index_of(id)) else {
+            return false;
+        };
+        let before = kids.unwrap_or_default()[..at].iter().rev();
+        let mut joined = before.map_while(|b| seen(*b).filter(|s| !s.1));
+        joined.any(|s| s.0)
+    }
+
     // ---- Tracking ----
 
     /// Who and when, while changes are tracked.
     pub(crate) fn revision(&self) -> Option<Revision> {
         let r = &self.reviewer;
-        r.tracking.then(|| Revision::new(&r.author, &now()))
+        r.tracking.then(|| Revision::new(&r.author, &r.now()))
     }
 
     /// `f` for new text: marked as inserted while changes are tracked.
@@ -464,6 +645,48 @@ impl<S: Shaper> Core<S> {
 }
 
 impl<S: Shaper> DocEditor<S> {
+    // ---- What shows ----
+
+    /// Which changes and comments show, and how.
+    pub fn markup(&self) -> &Markup {
+        &self.core.markup
+    }
+
+    /// Only the page changes, not the document.
+    pub fn set_markup(&mut self, markup: Markup) {
+        if self.core.markup == markup {
+            return;
+        }
+        let hid = self.core.markup.hides_some() || markup.hides_some();
+        self.core.markup = markup;
+        // Colours alone are in the layout too.
+        self.core.touch_all();
+        self.core.in_body(|c| c.touch_all());
+        self.core.sync();
+        if hid {
+            // The caret may be in what does not show any more.
+            let head = self.core.sel.head.block;
+            if self.core.is_unseen(head) {
+                let near = self.core.next_para(head).or(self.core.prev_para(head));
+                let to = Pos::new(near.unwrap_or(head), 0);
+                self.core.sel = Selection {
+                    anchor: to,
+                    head: to,
+                };
+            }
+            self.core.reveal();
+        }
+    }
+
+    /// Everybody who changed or commented on something, sorted.
+    pub fn reviewers(&self) -> Vec<String> {
+        let doc = &self.core.doc;
+        let changes = doc.changes().into_iter().map(|c| c.author);
+        let comments = doc.comments().filter_map(|c| Some(doc.comment(c)?.author));
+        let all: BTreeSet<String> = changes.chain(comments).collect();
+        all.into_iter().collect()
+    }
+
     // ---- Tracked changes ----
 
     /// The name tracked changes and comments get.
@@ -471,17 +694,38 @@ impl<S: Shaper> DocEditor<S> {
         self.core.reviewer.author = name.to_string();
     }
 
+    /// Seconds the local time is ahead of UTC, for the dates of changes and
+    /// comments.
+    pub fn set_local_offset(&mut self, seconds: i32) {
+        self.core.reviewer.ahead = seconds.into();
+    }
+
     pub fn author(&self) -> &str {
         &self.core.reviewer.author
+    }
+
+    /// Who changes something now, and when.
+    pub fn signature(&self) -> Revision {
+        let r = &self.core.reviewer;
+        Revision::new(&r.author, &r.now())
     }
 
     pub fn is_tracking(&self) -> bool {
         self.core.reviewer.tracking
     }
 
+    /// This goes into the file, too. A document that allows only tracked
+    /// changes stays as it is.
     pub fn set_tracking(&mut self, on: bool) {
+        if !on && !self.check_settle() {
+            return;
+        }
         self.history.end_merge();
         self.core.reviewer.tracking = on;
+        if self.core.doc.tracking != on {
+            self.core.doc.tracking = on;
+            self.mark_unsaved();
+        }
     }
 
     /// Selects the next or the previous tracked change, going round at the
@@ -541,6 +785,9 @@ impl<S: Shaper> DocEditor<S> {
     /// Accepts or rejects the changes in the selection or the one at the
     /// caret, then goes to the next.
     pub fn settle_here(&mut self, accept: bool) -> bool {
+        if !self.check_settle() {
+            return false;
+        }
         let (a, b) = self.core.ordered();
         let ops = if a != b {
             self.core.doc.settle_changes(a, b, accept)
@@ -566,6 +813,9 @@ impl<S: Shaper> DocEditor<S> {
 
     /// Accepts or rejects every change in the document as one undo step.
     pub fn settle_all(&mut self, accept: bool) {
+        if !self.check_settle() {
+            return;
+        }
         let ops = self.core.doc.settle_all_changes(accept);
         let label = if accept { "Accept all" } else { "Reject all" };
         let _ = self.apply_ops(label, ops);
@@ -576,7 +826,7 @@ impl<S: Shaper> DocEditor<S> {
     /// Whether there are comments to show in the margin.
     pub fn has_comments(&mut self) -> bool {
         self.core.refresh_comments();
-        !self.core.comments.threads.is_empty()
+        self.core.markup.comments && !self.core.comments.threads.is_empty()
     }
 
     /// Whether a comment can be put on the selection.
@@ -604,7 +854,7 @@ impl<S: Shaper> DocEditor<S> {
         let info = self.comment_info();
         let made = self.core.doc.add_comment(a, b, info, text.trim());
         let (id, ops) = made.ok()?;
-        self.apply_ops("Comment", ops).ok()?;
+        self.apply_as(Kind::Comment, "Comment", ops).ok()?;
         Some(id)
     }
 
@@ -618,7 +868,7 @@ impl<S: Shaper> DocEditor<S> {
         CommentInfo {
             author,
             initials,
-            date: Some(now()),
+            date: Some(self.core.reviewer.now()),
             ..CommentInfo::default()
         }
     }
@@ -629,29 +879,53 @@ impl<S: Shaper> DocEditor<S> {
         }
         let info = self.comment_info();
         match self.core.doc.reply_to_comment(to, info, text.trim()) {
-            Ok((_, ops)) => self.apply_ops("Reply", ops).is_ok(),
+            Ok((_, ops)) => self.apply_as(Kind::Comment, "Reply", ops).is_ok(),
             Err(_) => false,
         }
     }
 
     pub fn set_comment_text(&mut self, id: CommentId, text: &str) -> bool {
         match self.core.doc.set_comment_text(id, text.trim()) {
-            Ok(ops) => self.apply_ops("Edit comment", ops).is_ok(),
+            Ok(ops) => self.apply_as(Kind::Comment, "Edit comment", ops).is_ok(),
             Err(_) => false,
         }
     }
 
     pub fn resolve_comment(&mut self, id: CommentId, resolved: bool) -> bool {
         match self.core.doc.resolve_comment(id, resolved) {
-            Ok(ops) => self.apply_ops("Resolve comment", ops).is_ok(),
+            Ok(ops) => self.apply_as(Kind::Comment, "Resolve comment", ops).is_ok(),
             Err(_) => false,
         }
     }
 
     pub fn delete_comment(&mut self, id: CommentId) -> bool {
         match self.core.doc.delete_comment(id) {
-            Ok(ops) => self.apply_ops("Delete comment", ops).is_ok(),
+            Ok(ops) => self.apply_as(Kind::Comment, "Delete comment", ops).is_ok(),
             Err(_) => false,
+        }
+    }
+
+    /// Deletes all comments, or those that are resolved, as one step.
+    pub fn delete_comments(&mut self, resolved: bool) {
+        let doc = &self.core.doc;
+        let gone = |id: &CommentId| {
+            let thread = doc.comment_thread(*id);
+            thread == *id && (!resolved || doc.comment(*id).is_some_and(|c| c.resolved))
+        };
+        let gone: Vec<CommentId> = doc.comments().filter(gone).collect();
+        let mut trial = doc.clone();
+        let mut all = Vec::new();
+        for id in gone {
+            let Ok(ops) = trial.delete_comment(id) else {
+                continue;
+            };
+            if ops.iter().any(|op| trial.apply(op).is_err()) {
+                return;
+            }
+            all.extend(ops);
+        }
+        if !all.is_empty() {
+            let _ = self.apply_as(Kind::Comment, "Delete comments", all);
         }
     }
 
@@ -659,7 +933,7 @@ impl<S: Shaper> DocEditor<S> {
     pub fn comment_cards(&mut self) -> Vec<CommentCard> {
         self.core.settle();
         self.core.refresh_comments();
-        if self.core.comments.threads.is_empty() {
+        if self.core.comments.threads.is_empty() || !self.core.markup.comments {
             return Vec::new();
         }
         let head = self.core.sel.head;
@@ -701,7 +975,14 @@ impl<S: Shaper> DocEditor<S> {
                 text: doc.story_text(Container::Comment(id)),
             }
         };
+        let without = &self.core.markup.without;
         near.into_iter()
+            .filter(|n| {
+                without.is_empty()
+                    || doc
+                        .comment(n.0)
+                        .is_none_or(|c| !without.contains(&c.author))
+            })
             .map(|(id, x, y, height)| CommentCard {
                 id,
                 x,
@@ -748,16 +1029,6 @@ impl<S: Shaper> DocEditor<S> {
         let id = found?.1;
         self.show_comment(id).then_some(id)
     }
-}
-
-/// What a paragraph's own marks of tracked changes look like.
-pub(crate) fn mark_color(f: &ParaFormat) -> Option<(u32, bool)> {
-    let mark = f.mark.as_deref()?;
-    let deleted = mark
-        .deleted
-        .as_ref()
-        .map(|r| (author_color(&r.author), true));
-    deleted.or_else(|| Some((author_color(&mark.inserted.as_ref()?.author), false)))
 }
 
 /// Whether text at a paragraph's place says something about a change kind
