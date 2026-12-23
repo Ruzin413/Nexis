@@ -372,8 +372,12 @@ fn pivot(book: &mut Book, place: Option<&Range>, t: &MakePivot) -> Result<Value,
         p.name = name.to_owned();
     }
     // The columns by their names instead of "Row Labels".
-    p.row_caption = t.rows.first().map(|n| n.trim().to_owned());
-    p.col_caption = t.columns.first().map(|n| n.trim().to_owned());
+    let caption = |list: &[String]| {
+        let first = list.first().map(|n| field(n)).transpose()?;
+        Ok::<_, String>(first.map(|f| names[f].trim().to_owned()))
+    };
+    p.row_caption = caption(&t.rows)?;
+    p.col_caption = caption(&t.columns)?;
     // On cells with content the user would have to be asked first.
     match book
         .change_pivot("Pivot table", sheet, p, false)
@@ -1043,8 +1047,8 @@ mod tests {
             ("Sales_2026", Some("TableStyleMedium7"))
         );
         assert!(t.totals && t.range.bottom == 6, "{answers:?}");
-        // Dates of ten letters fit.
-        assert!(book.sheet(0).unwrap().col_widths[&0] > 11.0);
+        // The longest date, 1/20/2026, fits with room beside it.
+        assert!(book.sheet(0).unwrap().col_widths[&0] > 10.0);
         assert_eq!(cell(&book, 0, "C7"), "6000");
         assert_eq!(cell(&book, 0, "D7"), "12");
     }
