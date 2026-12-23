@@ -86,6 +86,15 @@ pub struct PdfState {
     pub searching: bool,
 }
 
+/// A Word document that is being made of a PDF file.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Making {
+    /// The name of the PDF file.
+    pub name: SharedString,
+    pub done: usize,
+    pub pages: usize,
+}
+
 /// Everything the shell keeps for PDF files.
 pub(super) struct PdfPart {
     pub pane: Pane,
@@ -97,6 +106,9 @@ pub(super) struct PdfPart {
     /// The text last sent to be found.
     sought: String,
     locked: Option<Locked>,
+    making: Option<Making>,
+    /// The button was pressed, though the bar may not show yet.
+    is_making: bool,
 }
 
 impl PdfPart {
@@ -119,6 +131,8 @@ impl PdfPart {
             find,
             sought: String::new(),
             locked: None,
+            making: None,
+            is_making: false,
         }
     }
 }
@@ -167,6 +181,58 @@ impl Shell {
         self.pdf.pane.status = Some(format!("Page {} of {}", state.page, state.pages));
         self.pdf.state = state;
         cx.notify();
+    }
+
+    /// Whether a Word document is being made, and how far that is. Without
+    /// `shown` there is no bar, as for a file that takes a moment only.
+    pub fn set_making(&mut self, on: bool, shown: Option<Making>, cx: &mut Context<Self>) {
+        if self.pdf.is_making != on || self.pdf.making != shown {
+            (self.pdf.is_making, self.pdf.making) = (on, shown);
+            cx.notify();
+        }
+    }
+
+    /// How far the Word document is, with a button to stop.
+    pub(super) fn making_bar(&self, cx: &mut Context<Self>) -> Option<Div> {
+        const WIDE: f32 = 220.;
+        let making = self.pdf.making.as_ref()?;
+        let share = making.done.min(making.pages) as f32 / making.pages.max(1) as f32;
+        let far = if making.done < making.pages {
+            format!("page {} of {}", making.done + 1, making.pages)
+        } else {
+            "putting the pages together".into()
+        };
+        let text = format!("Making a Word document of {}: {far}", making.name);
+        let track = div()
+            .flex_none()
+            .w(px(WIDE))
+            .h(px(6.))
+            .rounded_sm()
+            .bg(rgb(theme::HOVER))
+            .child(
+                div()
+                    .h_full()
+                    .w(px(WIDE * share))
+                    .rounded_sm()
+                    .bg(rgb(theme::WORD)),
+            );
+        let stop = small_button("making-stop", "Cancel", false)
+            .on_click(self.file(FileCommand::StopPdfToWord, cx));
+        Some(
+            div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap_3()
+                .px_3()
+                .py_1p5()
+                .bg(rgb(theme::SURFACE))
+                .border_b_1()
+                .border_color(rgb(theme::BORDER))
+                .child(div().min_w_0().truncate().child(text))
+                .child(track)
+                .child(stop),
+        )
     }
 
     /// Puts the keyboard in the find box, ready to type over what is there.
@@ -421,7 +487,15 @@ impl Shell {
                         ),
                 ),
         );
-        bar.child(panel)
+        let edit = small_button("pdf-to-word", "Edit as a Word document", true);
+        let edit = if self.pdf.is_making || state.pages == 0 {
+            edit.opacity(super::DISABLED).cursor_default()
+        } else {
+            edit.on_click(self.file(FileCommand::PdfToWord, cx))
+        };
+        let edit = group("Change it", column().py_1p5().child(edit));
+        bar.child(edit)
+            .child(panel)
             .child(pages)
             .child(zoom)
             .child(copy)

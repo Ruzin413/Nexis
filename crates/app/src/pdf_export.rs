@@ -31,6 +31,10 @@ pub fn convert(from: &std::path::Path, to: &std::path::Path) -> Result<(), Strin
     };
     let title = name(from.file_stem());
     let kind = name(from.extension()).to_ascii_lowercase();
+    if kind == "pdf" {
+        let made = crate::pdf_word::file(bytes)?;
+        return std::fs::write(to, made).map_err(|e| e.to_string());
+    }
     let pdf = match kind.as_str() {
         "docx" => word(word_file::read_docx(&bytes)?.0, &title)?,
         "pptx" => slides(&slides_file::read_pptx(&bytes)?.0, &title)?,

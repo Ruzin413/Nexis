@@ -46,6 +46,7 @@ mod own;
 mod print;
 mod reuse;
 mod several;
+mod to_word;
 
 /// The name of a workbook that was never saved.
 const UNTITLED: &str = "Book1";
@@ -141,6 +142,8 @@ pub struct Files {
     crashed: bool,
     /// A command is running; others are ignored until it ends.
     working: bool,
+    /// A Word document is being made of the PDF file.
+    making: Option<to_word::Work>,
     /// The user agreed to close; the window may go.
     closing: bool,
     _tick: Task<()>,
@@ -223,6 +226,7 @@ impl Files {
             kept: Kept::now(cx),
             crashed,
             working: false,
+            making: None,
             closing: false,
             _tick: tick,
             windows: Vec::new(),
@@ -458,6 +462,9 @@ impl Files {
             }
             self.refresh_lists(cx);
             return;
+        }
+        if command == FileCommand::StopPdfToWord {
+            return self.stop_making(cx);
         }
         if self.working {
             return;
@@ -874,6 +881,9 @@ async fn run(this: &WeakEntity<Files>, command: FileCommand, cx: &mut AsyncWindo
         FileCommand::Save => save_command(this, false, cx).await,
         FileCommand::SaveAs => save_command(this, true, cx).await,
         FileCommand::SavePdf => save_pdf(this, cx).await,
+        FileCommand::PdfToWord => this
+            .update_in(cx, |this, window, cx| this.make_word(window, cx))
+            .ok(),
         FileCommand::Compare(with) => compare::compare(this, with, cx).await,
         FileCommand::Home | FileCommand::Close => home(this, cx).await,
         FileCommand::Restore(id) => restore(this, id, cx).await,
@@ -890,7 +900,7 @@ async fn run(this: &WeakEntity<Files>, command: FileCommand, cx: &mut AsyncWindo
             .update(|window, cx| crate::windows::open(this, window, cx))
             .ok(),
         FileCommand::ShowPrint => this.update(cx, |this, cx| this.show_print(cx)).ok(),
-        FileCommand::RemoveRecent(_) => Some(()),
+        FileCommand::RemoveRecent(_) | FileCommand::StopPdfToWord => Some(()),
     };
 }
 
@@ -1029,6 +1039,9 @@ async fn open(this: &WeakEntity<Files>, cx: &mut AsyncWindowContext) -> Option<(
             return Some(());
         }
     };
+    if disk::kind_of(&path) == FileKind::Pdf {
+        return to_word::open_pdf(this, path, cx).await;
+    }
     open_path(this, path, None, cx).await
 }
 

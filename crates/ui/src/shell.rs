@@ -85,7 +85,7 @@ mod word_table;
 mod word_table_groups;
 mod word_view;
 
-pub use pdf::{PDF, Password, PdfCommand, PdfFit, PdfSide, PdfState};
+pub use pdf::{Making, PDF, Password, PdfCommand, PdfFit, PdfSide, PdfState};
 pub use sheet::{CELL_FILLS, NUMBER_FORMATS};
 pub use sheet_data_pivots::{PivotCommand, PivotPiece, PivotShape, SheetPivot};
 pub use sheet_data_tables::{
@@ -202,6 +202,10 @@ pub enum FileCommand {
     SaveAs,
     /// Write the document or the slides to a PDF file.
     SavePdf,
+    /// Make a Word document of the PDF file that shows.
+    PdfToWord,
+    /// Do so no longer.
+    StopPdfToWord,
     /// Ask for another Word file and show what is different.
     Compare(CompareWith),
     /// Close what is open and show the start page.
@@ -1523,7 +1527,8 @@ impl Render for Shell {
         let busy = busy.or_else(|| self.pdf_password(cx));
         let open = !self.dialogs.read(cx).is_empty();
         let dialogs = open.then(|| self.dialogs.clone());
-        let notice = self.notice_bar(cx);
+        let notice = [self.making_bar(cx), self.notice_bar(cx)];
+        let notice: Vec<Div> = notice.into_iter().flatten().collect();
         let edges = frame::edges(window);
         if self.settings_open.is_some() {
             return root
