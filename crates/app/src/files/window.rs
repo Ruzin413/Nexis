@@ -572,6 +572,7 @@ impl Files {
         let folder = folder.map(Path::to_path_buf);
         self.slides.update(cx, |s, _| s.set_folder(folder));
         self.tell_pages(cx);
+        self.tell_instructions(cx);
         self.name_windows(Some(window), cx);
     }
 
@@ -882,6 +883,14 @@ async fn run(this: &WeakEntity<Files>, command: FileCommand, cx: &mut AsyncWindo
         FileCommand::ShowInfo => this.update(cx, |this, cx| this.show_info(cx)).ok(),
         FileCommand::SetProperties(to) => this
             .update(cx, |this, cx| this.set_properties(*to, cx))
+            .ok(),
+        FileCommand::RemoveInstructions => this
+            .update(cx, |this, cx| {
+                let kind = this.shell.read(cx).kind();
+                this.set_instructions(kind, "", cx);
+                this.tell_instructions(cx);
+                this.show_info(cx);
+            })
             .ok(),
         FileCommand::OpenVersion { id, copy } => info::open_version(this, id, copy, cx).await,
         FileCommand::NewFrom => info::new_from(this, cx).await,

@@ -11,6 +11,7 @@ pub mod pages;
 pub mod panel;
 pub mod pdf;
 pub mod review;
+pub mod rules;
 pub mod runner;
 pub mod runners;
 pub mod saved;

@@ -14,10 +14,11 @@ use ed_model::slides::{Presentation, ShapeId, SlideId};
 use ed_model::suggest::Suggestions;
 
 use crate::address::{Range, range_name};
+use crate::args::tool_name;
 use crate::pdf::{PDF_SYSTEM_PROMPT, PdfRequest, PdfSource, PdfTools, pdf_definitions, place_json};
 use crate::prompt::{
-    SLIDES_SYSTEM_PROMPT, SYSTEM_PROMPT, WORD_SYSTEM_PROMPT, pdf_message, slides_message,
-    without_file, word_message, workbook_message,
+    DocumentRule, SLIDES_SYSTEM_PROMPT, SYSTEM_PROMPT, WORD_SYSTEM_PROMPT, pdf_message,
+    rules_message, slides_message, without_file, word_message, workbook_message,
 };
 use crate::slides::{SlideEyes, SlideTools, TemplateShelf, asks_for_design};
 use crate::tools::{Proposal, Tools, definitions};
@@ -86,6 +87,9 @@ pub enum SessionEvent {
     /// The model asked for a tool, which runs next. See
     /// [`crate::describe_call`] for a description to show.
     ToolCall(ToolCall),
+    /// The model offers to keep this as a rule of the document. The user
+    /// decides.
+    Remember(String),
     /// A suggestion was added to the list. It is not applied.
     Proposed(Proposal),
     /// A piece of the model's thinking, which is not part of the answer.
@@ -117,6 +121,8 @@ pub struct SessionSummary {
 pub struct Session {
     messages: Vec<Message>,
     author: String,
+    /// Sent with every request, and never kept with the conversation.
+    rules: Vec<DocumentRule>,
 }
 
 impl Session {
@@ -125,6 +131,7 @@ impl Session {
         Self {
             messages: vec![Message::system(SYSTEM_PROMPT)],
             author: author.into(),
+            rules: Vec::new(),
         }
     }
 
@@ -155,6 +162,7 @@ impl Session {
         Self {
             messages,
             author: author.into(),
+            rules: Vec::new(),
         }
     }
 
@@ -172,7 +180,13 @@ impl Session {
         Self {
             messages,
             author: author.into(),
+            rules: Vec::new(),
         }
+    }
+
+    /// The user's rules for the document, for all requests from now on.
+    pub fn set_rules(&mut self, rules: Vec<DocumentRule>) {
+        self.rules = rules;
     }
 
     /// Who is recorded on suggestions.
@@ -382,15 +396,27 @@ impl Session {
             };
             (events.borrow_mut())(event);
         };
+        let mut definitions = definitions.to_vec();
+        definitions.push(remember_definition());
+        // After our own instruction, before the conversation.
+        let with_rules = !self.rules.is_empty() && !self.messages.is_empty();
+        if with_rules {
+            let rules = Message::system(rules_message(&self.rules));
+            self.messages.insert(1, rules);
+        }
         let summary = ed_ai_client::run(
             config,
             key,
             &mut self.messages,
-            definitions,
+            &definitions,
             &mut executor,
             &mut forward,
             cancel,
-        )?;
+        );
+        if with_rules {
+            self.messages.remove(1);
+        }
+        let summary = summary?;
         Ok(SessionSummary {
             text: summary.text,
             usage: summary.usage,
@@ -436,8 +462,42 @@ struct Executor<'t, 'e, 'f> {
     events: &'e RefCell<&'f mut dyn FnMut(SessionEvent)>,
 }
 
+const REMEMBER: &str = "remember_rule";
+/// Longest rule the model may offer, in characters.
+const LONGEST_RULE: usize = 500;
+
+fn remember_definition() -> ToolDefinition {
+    ToolDefinition::function(
+        REMEMBER,
+        "Offer to keep a lasting wish of the user as a rule of this document. The user decides.",
+        serde_json::json!({
+            "type": "object",
+            "properties": {"rule": {"type": "string"}},
+            "required": ["rule"],
+        }),
+    )
+}
+
+impl Executor<'_, '_, '_> {
+    fn remember(&mut self, call: &ToolCall) -> Result<String, String> {
+        let args: serde_json::Value =
+            serde_json::from_str(&call.function.arguments).unwrap_or_default();
+        let rule = args["rule"].as_str().unwrap_or_default().trim();
+        if rule.is_empty() || rule.chars().count() > LONGEST_RULE {
+            return Err(format!(
+                "Give in rule one short sentence, at most {LONGEST_RULE} characters."
+            ));
+        }
+        (self.events.borrow_mut())(SessionEvent::Remember(rule.to_owned()));
+        Ok("{\"asked\":\"The user sees the offer and decides. Go on.\"}".to_owned())
+    }
+}
+
 impl ToolExecutor for Executor<'_, '_, '_> {
     fn execute(&mut self, call: &ToolCall) -> Result<String, String> {
+        if tool_name(&call.function.name, &[REMEMBER]) == REMEMBER {
+            return self.remember(call);
+        }
         (self.events.borrow_mut())(SessionEvent::ToolCall(call.clone()));
         let before = self.tools.made().len();
         let result = self.tools.execute(call);

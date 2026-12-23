@@ -48,6 +48,8 @@ pub struct FileInfo {
     /// `None`: files of this kind do not have them here.
     pub properties: Option<FileProperties>,
     pub versions: Vec<VersionRow>,
+    /// The file has instructions for the AI, which others can read.
+    pub instructions: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -415,6 +417,26 @@ impl Shell {
             .child(name)
             .child(div().flex().flex_col().gap_1().children(facts))
             .children(properties)
+            .when(info.instructions, |d| {
+                let remove = FileCommand::RemoveInstructions;
+                d.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .child(heading("Instructions for the AI"))
+                        .child(muted(
+                            "This file has instructions that you or somebody else wrote for \
+                             the AI. Everyone who gets the file can read them.",
+                        ))
+                        .child(
+                            div().flex().child(
+                                small_button("remove-instructions", "Remove", false)
+                                    .on_click(self.file(remove, cx)),
+                            ),
+                        ),
+                )
+            })
             .when(self.kind != Kind::Pdf, |d| {
                 d.child(
                     div()

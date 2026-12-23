@@ -59,6 +59,8 @@ enum Item {
     Card(u64),
     /// The slides while the model works on them; it goes when it ends.
     Drawing(Drawing),
+    /// A rule the model offers, and what the user said to it.
+    Remember(SharedString, Option<bool>),
 }
 
 /// What the user says to go on with an answer that was cut off.
@@ -410,6 +412,9 @@ impl Conversation {
                 };
                 self.items.push(Item::Card(card));
             }
+            RunEvent::Remember(rule) => {
+                self.items.push(Item::Remember(rule.into(), None));
+            }
             RunEvent::Drawn(drawing) => {
                 let from = r.from.min(self.items.len());
                 let is_drawing = |i: &Item| matches!(i, Item::Drawing(_));
@@ -584,6 +589,18 @@ impl Conversation {
         self.retry = Some((r.text, r.from));
     }
 
+    /// The user's answer to an offer to remember a rule. Returns the rule to
+    /// keep.
+    pub fn remember(&mut self, id: u64, yes: bool) -> Option<String> {
+        match self.items.get_mut(id as usize) {
+            Some(Item::Remember(rule, kept @ None)) => {
+                *kept = Some(yes);
+                yes.then(|| rule.to_string())
+            }
+            _ => None,
+        }
+    }
+
     /// Adds a line of plain words, such as why accepting failed.
     pub fn note_error(&mut self, text: impl Into<String>) {
         self.items.push(Item::Error(text.into().into()));
@@ -625,7 +642,8 @@ impl Conversation {
         let entries = self
             .items
             .iter()
-            .flat_map(|item| {
+            .enumerate()
+            .flat_map(|(at, item)| {
                 let entry = match item {
                     Item::User(t) => Entry::User(t.clone()),
                     Item::Assistant(t) => Entry::Assistant(t.clone()),
@@ -646,6 +664,11 @@ impl Conversation {
                     Item::NeedsSharing(t) => Entry::NeedsSharing(t.clone()),
                     Item::CutOff(t) => Entry::CutOff(t.clone()),
                     Item::Drawing(d) => Entry::Drawing(d.clone()),
+                    Item::Remember(rule, kept) => Entry::Remember {
+                        id: at as u64,
+                        rule: rule.clone(),
+                        kept: *kept,
+                    },
                     Item::Card(id) => return self.card_entries(*id),
                 };
                 vec![entry]

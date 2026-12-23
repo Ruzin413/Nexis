@@ -30,7 +30,8 @@ pub use pdf::{
     PDF_SYSTEM_PROMPT, PdfRequest, PdfSource, PdfTools, describe_pdf_call, pdf_definitions,
 };
 pub use prompt::{
-    SLIDES_SYSTEM_PROMPT, SYSTEM_PROMPT, WORD_SYSTEM_PROMPT, request_message, request_text,
+    DocumentRule, SLIDES_SYSTEM_PROMPT, SYSTEM_PROMPT, WORD_SYSTEM_PROMPT, request_message,
+    request_text,
 };
 pub use rewrite::{TextEdit, diff_words};
 pub use session::{

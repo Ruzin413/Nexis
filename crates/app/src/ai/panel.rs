@@ -2,6 +2,7 @@
 //! store. The logic lives in the window-free modules next to this one.
 
 use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, TryRecvError};
 use std::time::Duration;
 
@@ -14,7 +15,7 @@ use ed_ui::ai_settings::{
     AiSettings, KeyState, Models, ServiceDetail, ServiceEvent, ServiceRow, ServiceState,
     SettingsState, SignInState, TestState,
 };
-use ed_ui::chat::{Chat, ChatEvent, ChatOffer, SwitchRow};
+use ed_ui::chat::{Chat, ChatEvent, ChatOffer, RulesState, SwitchRow};
 use ed_ui::settings::Section;
 use ed_ui::{Kind, Shell, ShellEvent};
 use gpui::{Context, Entity, Subscription, Task, WeakEntity, Window};
@@ -22,6 +23,7 @@ use gpui::{Context, Entity, Subscription, Task, WeakEntity, Window};
 use super::convo::{CONTINUE, Conversation};
 use super::keys::KeyStore;
 use super::pdf::PdfPages;
+use super::rules::{self, Origin, Rules};
 use super::runner::{self, Job, RunEvent, RunHandle, Suggested};
 use super::runners;
 use super::saved;
@@ -64,6 +66,24 @@ impl Slot {
     }
 }
 
+/// The instructions for one open document.
+#[derive(Default)]
+struct DocumentRules {
+    /// Those in the document itself.
+    own: String,
+    path: Option<PathBuf>,
+    rules: Rules,
+}
+
+fn place(kind: Kind) -> usize {
+    match kind {
+        Kind::Word => 0,
+        Kind::Excel => 1,
+        Kind::Presentation => 2,
+        Kind::Pdf => 3,
+    }
+}
+
 enum ModelList {
     Loading(Receiver<Result<Vec<ModelInfo>, Error>>),
     Failed(Error),
@@ -80,6 +100,8 @@ pub struct Assistant {
     file: Entity<PdfView>,
     /// The open files, once they are there: a new design adds to them.
     files: Option<WeakEntity<Files>>,
+    /// What the open files say about how the AI works on them.
+    documents: [DocumentRules; 4],
     kind: Kind,
     setup: Setup,
     /// Every service, presets first.
@@ -177,6 +199,7 @@ impl Assistant {
             deck,
             file,
             files: None,
+            documents: Default::default(),
             kind,
             setup,
             services: Vec::new(),
@@ -204,8 +227,79 @@ impl Assistant {
             _subscriptions: subscriptions,
         };
         this.reload_services();
+        for kind in Kind::ALL.into_iter().chain([Kind::Pdf]) {
+            this.gather_rules(kind);
+        }
         this.refresh(cx);
         this
+    }
+
+    /// The document of this kind, where it is and the instructions in it.
+    /// Called for every change of the open files, so it does nothing when
+    /// all is as before.
+    pub fn document_rules(
+        &mut self,
+        kind: Kind,
+        own: &str,
+        path: Option<&Path>,
+        cx: &mut Context<Self>,
+    ) {
+        let own = match (kind, path) {
+            (Kind::Pdf, Some(path)) => rules::beside_pdf(&self.setup.store, path),
+            _ => own.to_owned(),
+        };
+        let now = &mut self.documents[place(kind)];
+        if now.own == own && now.path.as_deref() == path {
+            return;
+        }
+        (now.own, now.path) = (own, path.map(Path::to_path_buf));
+        self.gather_rules(kind);
+        self.refresh(cx);
+    }
+
+    fn gather_rules(&mut self, kind: Kind) {
+        let now = &mut self.documents[place(kind)];
+        now.rules = Rules::of(&self.setup.store, &now.own, now.path.as_deref());
+    }
+
+    /// The user wrote these instructions for the document that is shown.
+    fn save_rules(&mut self, text: &str, cx: &mut Context<Self>) {
+        let kind = self.kind;
+        let path = self.documents[place(kind)].path.clone();
+        let kept = match (kind, &path) {
+            (Kind::Pdf, Some(path)) => rules::set_beside_pdf(&mut self.setup.store, path, text),
+            _ => {
+                if let Some(files) = self.files.as_ref().and_then(WeakEntity::upgrade) {
+                    files.update(cx, |f, cx| f.set_instructions(kind, text, cx));
+                }
+                Ok(())
+            }
+        };
+        if let Err(e) = kept.and_then(|()| rules::agree(&mut self.setup.store, text)) {
+            self.slot().convo.note_error(e);
+        }
+        self.documents[place(kind)].own = text.to_owned();
+        self.gather_rules(kind);
+    }
+
+    fn rules_state(&self) -> RulesState {
+        let now = &self.documents[place(self.kind)];
+        let sent = now.rules.to_send();
+        let whole: usize = now.rules.0.iter().map(|r| r.text.chars().count()).sum();
+        RulesState {
+            own: now.own.clone().into(),
+            used: sent.iter().map(|r| r.from.clone().into()).collect(),
+            tokens: now.rules.tokens(),
+            cut: whole > rules::MOST,
+            unknown: now.rules.unknown().map(|r| {
+                let from = match &r.origin {
+                    Origin::Folder(path) => path.to_string_lossy().into_owned(),
+                    _ => "This file".to_owned(),
+                };
+                (from.into(), r.text.clone().into())
+            }),
+            in_file: self.kind != Kind::Pdf,
+        }
     }
 
     pub fn know_files(&mut self, files: WeakEntity<Files>) {
@@ -422,6 +516,23 @@ impl Assistant {
                 }
                 self.show_history(cx);
             }
+            ChatEvent::SaveRules(text) => self.save_rules(text, cx),
+            ChatEvent::AgreeRules => {
+                let now = &self.documents[place(self.kind)];
+                if let Some(rule) = now.rules.unknown().cloned() {
+                    if let Err(e) = rules::agree(&mut self.setup.store, &rule.text) {
+                        self.slot().convo.note_error(e);
+                    }
+                    self.gather_rules(self.kind);
+                }
+            }
+            ChatEvent::Remember(id, yes) => {
+                if let Some(rule) = self.slot().convo.remember(*id, *yes) {
+                    let own = self.documents[place(self.kind)].own.trim_end().to_owned();
+                    let line = if own.is_empty() { "" } else { "\n" };
+                    self.save_rules(&format!("{own}{line}- {rule}"), cx);
+                }
+            }
             // A refusal is shown on the card itself.
             ChatEvent::Accept(card) => {
                 let _ = self.accept(*card, window, cx);
@@ -591,6 +702,14 @@ impl Assistant {
                 }
             }
             ServiceEvent::CancelSignIn => self.sign_in = None,
+            ServiceEvent::SaveRules(text) => {
+                if let Err(e) = rules::set_everywhere(&mut self.setup.store, text) {
+                    self.settings_error = Some(e);
+                }
+                for kind in Kind::ALL.into_iter().chain([Kind::Pdf]) {
+                    self.gather_rules(kind);
+                }
+            }
             ServiceEvent::AllowSharing(on) => {
                 self.allow_sharing(*on);
                 self.back_to_chat_if_ready(window, cx);
@@ -955,6 +1074,10 @@ impl Assistant {
         };
         match job {
             Ok(mut job) => {
+                // The file in the folder may be another one by now.
+                self.gather_rules(self.kind);
+                let rules = self.documents[place(self.kind)].rules.to_send();
+                job.session().set_rules(rules);
                 let files = self.files.as_ref().and_then(WeakEntity::upgrade);
                 if let (Job::Slides { templates, .. }, Some(files)) = (&mut job, files) {
                     *templates = files.read(cx).template_place();
@@ -1302,6 +1425,7 @@ impl Assistant {
         };
         let mut state = self.slot().convo.view(&model);
         state.offer = offer;
+        state.rules = self.rules_state();
         state.switch = if switch.len() > 1 { switch } else { Vec::new() };
         let settings = SettingsState {
             notice: self.notice.clone().map(Into::into),
@@ -1325,6 +1449,7 @@ impl Assistant {
                 .clone()
                 .or_else(|| self.setup.store_problem.clone())
                 .map(Into::into),
+            rules: rules::everywhere(&self.setup.store).into(),
         };
         self.chat.update(cx, |chat, cx| {
             chat.set_state(state, cx);

@@ -358,6 +358,7 @@ fn show(sample: &str, shell: Entity<Shell>, window: &mut Window, cx: &mut App) {
                             size: "23 KB".into(),
                         })
                         .collect(),
+                    instructions: true,
                 },
                 cx,
             );

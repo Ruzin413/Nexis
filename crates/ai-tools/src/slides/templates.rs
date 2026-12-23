@@ -58,9 +58,9 @@ impl SlideTools<'_> {
             let mut out = json!({
                 "id": id,
                 "name": about.name,
-                "for": short(&about.description, 160),
-                "good_for": short(&uses, 120),
-                "look": about.look,
+                "for": short(&about.description, 70),
+                "good_for": short(&uses, 70),
+                "look": short(&about.look, 30),
             });
             if !about.language.is_empty() {
                 out["language"] = json!(about.language);

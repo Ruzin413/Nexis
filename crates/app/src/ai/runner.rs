@@ -47,6 +47,18 @@ pub enum Job {
     },
 }
 
+impl Job {
+    /// The conversation, to tell it more before it starts.
+    pub fn session(&mut self) -> &mut Session {
+        match self {
+            Job::Sheet { session, .. }
+            | Job::Word { session, .. }
+            | Job::Slides { session, .. }
+            | Job::Pdf { session, .. } => session,
+        }
+    }
+}
+
 /// How a request ended.
 pub struct Done {
     pub session: Session,
@@ -72,6 +84,8 @@ pub enum RunEvent {
     /// A tool started, in plain words.
     Tool(String),
     Proposed(Proposal),
+    /// The model offers to keep this as a rule of the document.
+    Remember(String),
     Usage(Usage),
     /// The company that ran a part of it.
     RunBy(String),
@@ -125,6 +139,7 @@ fn run(job: Job, config: &Config, key: &ApiKey, tx: &Sender<RunEvent>, cancel: &
                     RunEvent::Tool(describe(&c.function.name, &c.function.arguments))
                 }
                 SessionEvent::Proposed(p) => RunEvent::Proposed(p),
+                SessionEvent::Remember(rule) => RunEvent::Remember(rule),
                 SessionEvent::Usage(u) => RunEvent::Usage(u),
                 SessionEvent::RunBy(company) => RunEvent::RunBy(company),
                 SessionEvent::Thinking(t) => RunEvent::Thinking(t),

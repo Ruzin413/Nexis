@@ -38,6 +38,7 @@ pub use provider::{
 pub use routing::{Routing, Runner, RunnerChoice, RunnerOffer, Wish};
 /// For callers that read and write the JSON this crate's types use.
 pub use serde_json;
+pub use sha256::fingerprint;
 pub use sse::SseParser;
 pub use types::{
     FunctionCall, FunctionDefinition, Message, Role, Thinking, ToolCall, ToolDefinition,

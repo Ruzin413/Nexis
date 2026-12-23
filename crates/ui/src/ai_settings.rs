@@ -10,6 +10,7 @@ use gpui::{
     UniformListScrollHandle, Window, div, prelude::*, px, uniform_list,
 };
 
+use crate::ai_more::AiPage;
 use crate::ai_runners::{CONTEXT, ControlBefore, NextControl, Reach, RunnerChange, Runners};
 use crate::controls::{check, field, heading, label, muted, search_field, small_button, tag};
 use crate::icons::icon;
@@ -135,6 +136,8 @@ pub struct SettingsState {
     pub open: Option<ServiceDetail>,
     /// Settings could not be saved or read.
     pub problem: Option<SharedString>,
+    /// The user's instructions for all documents.
+    pub rules: SharedString,
 }
 
 /// What the user did. Not `Debug`: keys are secret.
@@ -177,6 +180,8 @@ pub enum ServiceEvent {
         address: String,
     },
     Remove(String),
+    /// These are the instructions for all documents now.
+    SaveRules(String),
 }
 
 /// Which models are listed.
@@ -212,6 +217,9 @@ pub struct AiSettings {
     replacing: bool,
     /// What Tab goes to.
     pub(crate) reach: Reach,
+    pub(crate) page: AiPage,
+    /// The instructions for all documents, as they are being written.
+    pub(crate) rules: Entity<Prompt>,
     state: SettingsState,
 }
 
@@ -253,7 +261,8 @@ impl AiSettings {
             }
         })
         .detach();
-        for prompt in [&key, &find, &name, &address, &new_key] {
+        let rules = cx.new(|cx| Prompt::new(crate::chat_rules::HINT, cx).keeps_enter());
+        for prompt in [&key, &find, &name, &address, &new_key, &rules] {
             cx.observe(prompt, |_, _, cx| cx.notify()).detach();
         }
         Self {
@@ -271,8 +280,14 @@ impl AiSettings {
             editing: None,
             replacing: false,
             reach: Reach::default(),
+            page: AiPage::default(),
+            rules,
             state: SettingsState::default(),
         }
+    }
+
+    pub(crate) fn rules_kept(&self) -> &str {
+        &self.state.rules
     }
 
     pub fn set_state(&mut self, state: SettingsState, cx: &mut Context<Self>) {
@@ -996,29 +1011,33 @@ impl Render for AiSettings {
             .when_some(s.problem.clone(), |d, problem| {
                 d.child(div().flex_none().text_color(rgb(theme::BAD)).child(problem))
             })
-            .child(
-                div()
-                    .flex()
-                    .flex_1()
-                    .min_h_0()
-                    .gap_5()
-                    .child(self.service_list(cx))
-                    .child(
-                        div()
-                            .id("service-detail")
-                            .flex()
-                            .flex_col()
-                            .flex_1()
-                            .min_w_0()
-                            .h_full()
-                            .overflow_y_scroll()
-                            .track_scroll(&self.reach.scroll)
-                            .pl_5()
-                            .border_l_1()
-                            .border_color(rgb(theme::BORDER))
-                            .child(detail),
-                    ),
-            )
+            .child(self.pages(cx))
+            .map(|d| match self.page {
+                AiPage::Services => d.child(
+                    div()
+                        .flex()
+                        .flex_1()
+                        .min_h_0()
+                        .gap_5()
+                        .child(self.service_list(cx))
+                        .child(
+                            div()
+                                .id("service-detail")
+                                .flex()
+                                .flex_col()
+                                .flex_1()
+                                .min_w_0()
+                                .h_full()
+                                .overflow_y_scroll()
+                                .track_scroll(&self.reach.scroll)
+                                .pl_5()
+                                .border_l_1()
+                                .border_color(rgb(theme::BORDER))
+                                .child(detail),
+                        ),
+                ),
+                AiPage::Instructions => d.child(self.instructions_page(cx)),
+            })
     }
 }
 
