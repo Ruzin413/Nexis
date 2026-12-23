@@ -187,7 +187,7 @@ fn chunk(out: &mut Vec<u8>, name: &[u8; 4], data: &[u8]) {
 }
 
 /// A small file: one below 48 KB is shown at once, without a grey box before.
-fn png(width: usize, height: usize, dots: &[u8]) -> Vec<u8> {
+pub(crate) fn png(width: usize, height: usize, dots: &[u8]) -> Vec<u8> {
     write_png(width, height, dots, 3, 6)
 }
 

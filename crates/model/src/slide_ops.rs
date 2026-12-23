@@ -17,6 +17,7 @@ mod comments;
 mod headers;
 mod masters;
 mod pages;
+mod placed;
 mod sections;
 mod size;
 

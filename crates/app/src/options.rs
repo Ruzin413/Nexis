@@ -59,6 +59,11 @@ pub struct Options {
     pub pdf_times: bool,
     /// Write the opened file as this PDF, then quit.
     pub export: Option<PathBuf>,
+    /// For testing: ask without a window, accept, save here and quit. See
+    /// [`crate::ai::trial`].
+    pub answer: Option<PathBuf>,
+    /// The model for that.
+    pub model: Option<String>,
 }
 
 /// Given by Nexis to itself when it starts again after a failed start.
@@ -108,6 +113,8 @@ impl Default for Options {
             startup_times: false,
             pdf_times: false,
             export: None,
+            answer: None,
+            model: None,
         }
     }
 }
@@ -131,6 +138,9 @@ For testing the AI chat without a key or a network:
                     the real OpenRouter, which costs money, with the key saved
                     in the Credential Manager under NAME)
   --ask=TEXT        with --fake-ai, send TEXT when the window opens
+  --answer=PPTX     with --ask, ask without a window about the presentation FILE,
+                    accept what is proposed, save it as PPTX and quit
+  --model=ID        the model for --answer
   --ai-settings     with --fake-ai, open the AI settings when the window opens
   --startup-times   print how long each step up to the first drawn window took
   --pdf-times       print how fast the PDF FILE shows and scrolls, then quit
@@ -156,6 +166,8 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Options, String>
             || arg == "--startup-times"
             || arg == "--pdf-times"
             || arg.starts_with("--export=")
+            || arg.starts_with("--answer=")
+            || arg.starts_with("--model=")
             || arg.starts_with("--crash"));
         let (name, value) = match arg.split_once('=') {
             Some((n, v)) => (n, Some(v)),
@@ -186,6 +198,8 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Options, String>
             }
             ("--pdf-times", None) => o.pdf_times = true,
             ("--export", Some(to)) if !to.is_empty() => o.export = Some(PathBuf::from(to)),
+            ("--answer", Some(to)) if !to.is_empty() => o.answer = Some(PathBuf::from(to)),
+            ("--model", Some(id)) if !id.is_empty() => o.model = Some(id.to_owned()),
             ("--startup-times", None) => o.startup_times = true,
             ("--crash", None) => o.crash = Some(Crash::Open),
             ("--crash", Some("edited")) => o.crash = Some(Crash::Edited),
@@ -214,6 +228,9 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Options, String>
     }
     if o.export.is_some() && o.open.is_none() {
         return Err("--export needs a file to open".into());
+    }
+    if o.answer.is_some() && o.ask.is_none() {
+        return Err("--answer needs --ask".into());
     }
     if o.ask.is_some() && o.fake_ai.is_none() {
         return Err("--ask needs --fake-ai".into());

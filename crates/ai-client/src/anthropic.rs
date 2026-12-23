@@ -14,6 +14,7 @@ use crate::client::{ApiError, Event, ModelInfo, Round, Stream, map_api_error};
 use crate::config::Config;
 use crate::error::Error;
 use crate::openai;
+use crate::pictures;
 use crate::provider::Listing;
 use crate::types::{FunctionCall, Message, Role, Thinking, ToolCall, ToolDefinition, Usage};
 
@@ -50,7 +51,7 @@ pub(crate) fn request_body(
                 let mut block = json!({
                     "type": "tool_result",
                     "tool_use_id": tool_id(message.tool_call_id.as_deref().unwrap_or("")),
-                    "content": text,
+                    "content": pictures::tool_result(text, &message.pictures),
                 });
                 if is_error_result(text) {
                     block["is_error"] = Value::Bool(true);
@@ -400,7 +401,9 @@ impl Stream for Answer {
 /// One page of the model list, and the id to continue after if there are
 /// more.
 pub(crate) fn parse_models(body: &[u8]) -> Result<(Vec<ModelInfo>, Option<String>), Error> {
-    let models = openai::parse_models(body, Listing::Anthropic)?;
+    let mut models = openai::parse_models(body, Listing::Anthropic)?;
+    // Every one of them sees; the list does not say it.
+    models.iter_mut().for_each(|m| m.pictures = Some(true));
     let value: Value = serde_json::from_slice(body).unwrap_or(Value::Null);
     let more = value.get("has_more").and_then(Value::as_bool) == Some(true);
     let next = value

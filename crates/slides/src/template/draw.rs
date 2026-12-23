@@ -545,6 +545,16 @@ impl Style {
         c(&self.look.accent)
     }
 
+    /// The color of bullets: the main one, or that of the text where it
+    /// would hardly be seen on the page.
+    pub fn bullets(&self) -> Spec {
+        let seen = |s: &Set| contrast(self.main().rgb(s), c("bg1").rgb(s)) >= 3.0;
+        match self.sets.iter().all(seen) {
+            true => self.main(),
+            false => c("tx1"),
+        }
+    }
+
     /// Letters for a fill of this color: dark or light ones.
     pub fn on(&self, fill: Spec) -> Spec {
         let worst = |name: &str| {

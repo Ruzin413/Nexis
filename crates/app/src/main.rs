@@ -130,6 +130,23 @@ fn main() {
         }
         std::process::exit(i32::from(done.is_err()));
     }
+    if let (Some(out), Some(ask)) = (&options.answer, &options.ask) {
+        let trial = ai::trial::Trial {
+            file: options.open.clone(),
+            account: match &options.fake_ai {
+                Some(FakeAi::Account(account)) => Some(account.clone()),
+                _ => None,
+            },
+            ask: ask.clone(),
+            model: options.model.clone().unwrap_or(TEST_MODEL.to_owned()),
+            out: out.clone(),
+        };
+        let done = trial.run();
+        if let Err(e) = &done {
+            eprintln!("{e}");
+        }
+        std::process::exit(i32::from(done.is_err()));
+    }
     crash::install(data_dir(&options).as_deref(), options.attempt);
     crash::wait_before(options.attempt);
     if options.crash == Some(Crash::Start)
@@ -532,12 +549,13 @@ fn window_parts(
             document.clone(),
             slides.clone(),
             pdf.clone(),
-            assistant,
+            assistant.clone(),
             file_setup,
             window,
             cx,
         )
     });
+    assistant.update(cx, |a, _| a.know_files(files.downgrade()));
     Parts {
         shell,
         document,

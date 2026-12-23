@@ -311,9 +311,10 @@ fn shapes_move_change_colour_and_go() {
 #[test]
 fn slides_get_a_look_and_an_order() {
     let (pres, ids) = deck();
-    let all = json!({"background": "#FFF8E7", "transition": "fade"});
-    let one = json!({"slides": [ids[1].0], "background": "#000080", "background2": "#0000FF",
-                     "hidden": true, "notes": "Pause here.\nThen go on."});
+    let all = json!({"transition": "fade"});
+    let one = json!({"slides": [ids[1].0], "hidden": true, "notes": "Pause here.\nThen go on."});
+    let pale = json!({"slide": ids[0].0, "fill": "#FFF8E7"});
+    let blue = json!({"slide": ids[1].0, "fill": ["#000080", "#0000FF"]});
     let order = json!({"slides": [ids[2].0, ids[0].0], "after": 0});
     let (new, answers) = run(
         &pres,
@@ -321,6 +322,8 @@ fn slides_get_a_look_and_an_order() {
             ("edit_slides", all),
             ("edit_slides", one),
             ("move_slides", order),
+            ("set_background", pale),
+            ("set_background", blue),
         ],
     );
     assert_eq!(new.slide_ids(), [ids[2], ids[0], ids[1]]);

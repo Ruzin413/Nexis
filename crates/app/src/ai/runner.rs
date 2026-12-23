@@ -6,16 +6,21 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::thread;
 
+use super::eyes::Eyes;
 use super::pdf::PdfPages;
+use super::shelf::{Brought, Place, Shelf};
 use ed_ai_client::{ApiKey, Config, Error, ModelInfo, Retrying, Usage, list_models};
 use ed_ai_tools::{
-    PdfRequest, Proposal, Request, Session, SessionEvent, SessionSummary, SlidesRequest,
-    WordRequest, describe_call, describe_pdf_call, describe_slides_call, describe_word_call,
+    PdfRequest, Proposal, Request, Seen, Session, SessionEvent, SessionSummary, SlideEyes,
+    SlideHelp, SlidesRequest, WordRequest, by_slide, describe_call, describe_pdf_call,
+    describe_slides_call, describe_word_call, slides_of,
 };
 use ed_model::doc::Doc;
+use ed_model::history::Document;
 use ed_model::sheet::Workbook;
-use ed_model::slides::Presentation;
-use ed_model::suggest::Suggestions;
+use ed_model::slides::{Presentation, SlideId};
+use ed_model::suggest::{SuggestionId, Suggestions};
+use ed_ui::chat::Drawing;
 
 /// What a request needs, moved to its thread.
 pub enum Job {
@@ -33,6 +38,7 @@ pub enum Job {
         session: Session,
         pres: Box<Presentation>,
         request: SlidesRequest,
+        templates: Place,
     },
     Pdf {
         session: Session,
@@ -45,6 +51,10 @@ pub enum Job {
 pub struct Done {
     pub session: Session,
     pub suggestions: Suggested,
+    /// How suggestions about slides would look.
+    pub pictures: Vec<(SuggestionId, Drawing)>,
+    /// What a new design needs, before its suggestion can be accepted.
+    pub brought: Option<Brought>,
     pub result: Result<SessionSummary, Error>,
 }
 
@@ -71,6 +81,8 @@ pub enum RunEvent {
     Retrying(Retrying),
     /// Little credit is left, so answers are kept short.
     LowCredit,
+    /// The slides as the model has them now.
+    Drawn(Drawing),
     Done(Box<Done>),
 }
 
@@ -140,6 +152,8 @@ fn run(job: Job, config: &Config, key: &ApiKey, tx: &Sender<RunEvent>, cancel: &
             Done {
                 session,
                 suggestions: Suggested::Sheet(list),
+                pictures: Vec::new(),
+                brought: None,
                 result,
             }
         }
@@ -161,6 +175,8 @@ fn run(job: Job, config: &Config, key: &ApiKey, tx: &Sender<RunEvent>, cancel: &
             Done {
                 session,
                 suggestions: Suggested::Word(list),
+                pictures: Vec::new(),
+                brought: None,
                 result,
             }
         }
@@ -168,20 +184,39 @@ fn run(job: Job, config: &Config, key: &ApiKey, tx: &Sender<RunEvent>, cancel: &
             mut session,
             pres,
             request,
+            templates,
         } => {
+            let mut before = (*pres).clone();
+            let shelf = Shelf::new(templates);
+            let mut eyes = Watched {
+                eyes: Eyes::default(),
+                tx: tx.clone(),
+            };
             let mut list = Suggestions::new();
-            let result = session.run_slides(
+            let result = session.run_slides_seen(
                 config,
                 key,
                 *pres,
                 &mut list,
                 &request,
+                SlideHelp {
+                    eyes: Some(&mut eyes),
+                    templates: Some(&shelf),
+                },
                 &mut forward(describe_slides_call),
                 cancel,
             );
+            let brought = shelf.into_brought();
+            if let Some(b) = &brought {
+                before.media.extend(b.media.clone());
+            }
+            let list = by_slide(&before, list);
+            let pictures = pictures(&mut eyes.eyes, before, &list);
             Done {
                 session,
                 suggestions: Suggested::Slides(list),
+                pictures,
+                brought,
                 result,
             }
         }
@@ -195,11 +230,48 @@ fn run(job: Job, config: &Config, key: &ApiKey, tx: &Sender<RunEvent>, cancel: &
             Done {
                 session,
                 suggestions: Suggested::Nothing,
+                pictures: Vec::new(),
+                brought: None,
                 result,
             }
         }
     };
     send(RunEvent::Done(Box::new(done)));
+}
+
+/// Shows the user what the model works on.
+struct Watched {
+    eyes: Eyes,
+    tx: Sender<RunEvent>,
+}
+
+impl SlideEyes for Watched {
+    fn look(&mut self, pres: &Presentation, slides: &[SlideId], picture: bool) -> Seen {
+        self.eyes.look(pres, slides, picture)
+    }
+
+    fn changed(&mut self, pres: &Presentation, slides: &[SlideId]) {
+        if let Some(drawing) = self.eyes.drawing(pres, slides) {
+            let _ = self.tx.send(RunEvent::Drawn(drawing));
+        }
+    }
+}
+
+/// How each suggestion looks once all are accepted.
+fn pictures(
+    eyes: &mut Eyes,
+    mut pres: Presentation,
+    list: &Suggestions<Presentation>,
+) -> Vec<(SuggestionId, Drawing)> {
+    for p in list.iter().flat_map(|s| s.ops()) {
+        // It worked for the request, on the same content.
+        let _ = pres.apply(&p.op);
+    }
+    let drawn = list.iter().filter_map(|s| {
+        let slides = slides_of(&pres, s);
+        Some((s.id(), eyes.drawing(&pres, &slides)?))
+    });
+    drawn.collect()
 }
 
 /// Fetches the model list on its own thread.

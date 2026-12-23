@@ -938,7 +938,7 @@ impl<'s> Builder<'s> {
         );
         let sizes = self.sizes();
         let bullet = escape(&look.bullet);
-        let accent = self.style.main().xml();
+        let accent = self.style.bullets().xml();
         let spacing = (look.spacing * 100_000.0).round();
         let (mut body, mut other, mut left) = (String::new(), String::new(), 0.0);
         for i in 0..9 {

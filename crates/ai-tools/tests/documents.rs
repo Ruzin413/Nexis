@@ -854,7 +854,7 @@ fn bad_slide_arguments_are_explained() {
 // Anything at all
 
 const WORD_NAMES: [&str; 14] = ed_ai_tools::word::WORD_TOOL_NAMES;
-const SLIDE_NAMES: [&str; 13] = ed_ai_tools::slides::SLIDE_TOOL_NAMES;
+const SLIDE_NAMES: [&str; 21] = ed_ai_tools::slides::SLIDE_TOOL_NAMES;
 
 const KEYS: [&str; 26] = [
     "changes",

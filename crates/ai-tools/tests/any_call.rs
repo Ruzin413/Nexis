@@ -19,7 +19,15 @@ use proptest::prelude::*;
 use proptest::strategy::ValueTree;
 use serde_json::{Map, Value, json};
 
-const WORDS: [&str; 30] = [
+const WORDS: [&str; 38] = [
+    "master",
+    "Title and Content",
+    "accent2-25/40",
+    "light",
+    "content",
+    "M0 400C300 300 600 500 1000 400V563H0Z",
+    "M10 10h50v50A20 20 0 0 1 10 10",
+    "footer",
     "Tea",
     "Item",
     "चिया",
@@ -51,7 +59,9 @@ const WORDS: [&str; 30] = [
     "\u{FFFC}",
     "Page {page}",
 ];
-const NUMBERS: [f64; 10] = [0.0, 1.0, 2.0, 3.0, 11.5, 20.0, -1.0, 0.3, 1e9, 400.0];
+const NUMBERS: [f64; 12] = [
+    0.0, 1.0, 2.0, 3.0, 11.5, 20.0, -1.0, 0.3, 1e9, 400.0, 100.0, 45.0,
+];
 
 /// Values for a schema, chosen by numbers proptest gives.
 struct Maker<'a> {

@@ -324,6 +324,8 @@ fn step(body: &str, results: &[Value]) -> Step {
     let offers = |name: &str| body.contains(&format!("\"name\":\"{name}\""));
     let mut steps = if offers("insert_paragraphs") {
         word_steps(results)
+    } else if offers("list_templates") && question(body).contains("wedding") {
+        template_steps(results)
     } else if offers("add_slide") {
         slide_steps(results)
     } else if offers("read_pages") {
@@ -373,6 +375,45 @@ fn word_steps(results: &[Value]) -> Vec<Step> {
     steps.push(Step::Say([
         "I proposed changes to the text. ",
         "Review them and accept or reject them.",
+    ]));
+    steps
+}
+
+/// Takes the template for a wedding, makes two slides and keeps the design.
+fn template_steps(results: &[Value]) -> Vec<Step> {
+    let listed = results.first().and_then(|r| r["templates"].as_array());
+    let for_wedding = |t: &&Value| {
+        let uses = t["good_for"].as_str().unwrap_or_default();
+        uses.contains("wedding")
+    };
+    let found = listed.into_iter().flatten().find(for_wedding);
+    let mut steps = vec![Step::Tool("list_templates", json!({}))];
+    if let Some(t) = found {
+        steps.extend([
+            Step::Tool("use_template", json!({"template": t["id"]})),
+            Step::Tool(
+                "add_slide",
+                json!({"slides": [
+                    {"layout": "Title Slide", "title": "सीता र रामको विवाह", "content": ["पाटन"]},
+                    {"title": "दिनको कार्यक्रम", "show": {"kind": "list", "items": [
+                        {"sign": "९:००", "head": "जन्ती प्रस्थान"},
+                        {"sign": "११:३०", "head": "स्वयंवर"},
+                        {"sign": "२:००", "head": "भोज"},
+                    ]}},
+                ]}),
+            ),
+            Step::Tool("look", json!({})),
+            Step::Tool("design_tools", json!({})),
+            Step::Tool(
+                "save_template",
+                json!({"name": "हाम्रो विवाह", "description": "विवाहको दिनको कार्यक्रम र निमन्त्रणाका लागि, परिवार र पाहुनाहरूलाई।",
+                       "good_for": ["विवाह", "wedding"], "language": "ne", "look": "red, gold, garland"}),
+            ),
+        ]);
+    }
+    steps.push(Step::Say([
+        "I took the template for a wedding, as it fits best, ",
+        "and kept the design as a template of your own.",
     ]));
     steps
 }

@@ -12,7 +12,7 @@ use ed_grid::Book;
 use ed_model::doc::Doc;
 use ed_model::slides::{Presentation, ShapeId, SlideId};
 use ed_ui::Kind;
-use ed_ui::chat::{ChatState, Entry};
+use ed_ui::chat::{ChatState, Drawing, Entry};
 use gpui::SharedString;
 
 use super::pages::PageReview;
@@ -20,6 +20,7 @@ use super::pdf::PdfPages;
 use super::review::Review;
 use super::runner::{Done, Job, RunEvent, Suggested};
 use super::settings::{dollars, explain};
+use super::shelf::Place;
 use super::word::{group_digits, kind_of_prompt};
 
 /// Longest chat title, in characters.
@@ -56,6 +57,8 @@ enum Item {
     NeedsSharing(SharedString),
     CutOff(SharedString),
     Card(u64),
+    /// The slides while the model works on them; it goes when it ends.
+    Drawing(Drawing),
 }
 
 /// What the user says to go on with an answer that was cut off.
@@ -308,6 +311,7 @@ impl Conversation {
                 slide,
                 shapes,
             },
+            templates: Place::default(),
         })
     }
 
@@ -401,10 +405,18 @@ impl Conversation {
                 let card = match self.kind {
                     Kind::Excel => self.review.add(r.batch, p.id, &p.label),
                     Kind::Word => self.word_review.add(r.batch, p.id, &p.label),
-                    Kind::Presentation => self.slides_review.add(r.batch, p.id, &p.label),
-                    Kind::Pdf => return,
+                    // They are put together by slide when the answer ends.
+                    Kind::Presentation | Kind::Pdf => return,
                 };
                 self.items.push(Item::Card(card));
+            }
+            RunEvent::Drawn(drawing) => {
+                let from = r.from.min(self.items.len());
+                let is_drawing = |i: &Item| matches!(i, Item::Drawing(_));
+                match self.items[from..].iter_mut().find(|i| is_drawing(i)) {
+                    Some(old) => *old = Item::Drawing(drawing),
+                    None => self.items.push(Item::Drawing(drawing)),
+                }
             }
             RunEvent::Retrying(retry) => r.retry = Some((retry, Instant::now() + retry.wait)),
             RunEvent::LowCredit => self.items.push(Item::Note(
@@ -471,8 +483,11 @@ impl Conversation {
         let Done {
             session,
             suggestions,
+            pictures,
             result,
+            ..
         } = done;
+        self.items.retain(|i| !matches!(i, Item::Drawing(_)));
         let batch = running.batch;
         let cards = match suggestions {
             Suggested::Sheet(list) => self.review.fill(batch, list, book),
@@ -480,6 +495,9 @@ impl Conversation {
             Suggested::Slides(list) => self.slides_review.fill(batch, list),
             Suggested::Nothing => Vec::new(),
         };
+        for (id, picture) in pictures {
+            self.slides_review.set_picture(batch, id, picture);
+        }
         self.items.extend(cards.into_iter().map(Item::Card));
         let saved = match &result {
             Ok(summary) => {
@@ -560,6 +578,7 @@ impl Conversation {
         let Some(r) = self.running.take() else {
             return;
         };
+        self.items.retain(|i| !matches!(i, Item::Drawing(_)));
         self.session = Some(session_for(self.kind, r.before));
         self.items.push(Item::Error(message.to_owned().into()));
         self.retry = Some((r.text, r.from));
@@ -586,7 +605,13 @@ impl Conversation {
         let (card, preview) = match self.kind {
             Kind::Excel => (self.review.card(id), None),
             Kind::Word => (self.word_review.card(id), self.word_review.preview(id)),
-            Kind::Presentation => (self.slides_review.card(id), self.slides_review.preview(id)),
+            Kind::Presentation => {
+                let card = self.slides_review.card(id);
+                // A picture shows the text already.
+                let pictured = card.as_ref().is_some_and(|c| c.picture.is_some());
+                let preview = self.slides_review.preview(id).filter(|_| !pictured);
+                (card, preview)
+            }
             Kind::Pdf => (None, None),
         };
         card.map(Entry::Card)
@@ -620,6 +645,7 @@ impl Conversation {
                     Item::Refused(t) => Entry::Refused(t.clone()),
                     Item::NeedsSharing(t) => Entry::NeedsSharing(t.clone()),
                     Item::CutOff(t) => Entry::CutOff(t.clone()),
+                    Item::Drawing(d) => Entry::Drawing(d.clone()),
                     Item::Card(id) => return self.card_entries(*id),
                 };
                 vec![entry]

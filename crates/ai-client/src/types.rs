@@ -20,6 +20,10 @@ pub struct Message {
     pub tool_calls: Vec<ToolCall>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tool_call_id: Option<String>,
+    /// Pictures a tool shows with its answer, encoded. They count for the
+    /// run they are made in and are not kept.
+    #[serde(skip)]
+    pub pictures: Vec<std::sync::Arc<[u8]>>,
     /// The model's thinking as the service sent it. [`crate::run`] sends it
     /// back unchanged where the service asks for it, and nowhere else.
     #[serde(flatten)]
@@ -82,6 +86,7 @@ impl Message {
             content,
             tool_calls,
             tool_call_id: None,
+            pictures: Vec::new(),
             thinking: Thinking::default(),
         }
     }
@@ -92,6 +97,7 @@ impl Message {
             content: Some(content.into()),
             tool_calls: Vec::new(),
             tool_call_id: Some(tool_call_id.into()),
+            pictures: Vec::new(),
             thinking: Thinking::default(),
         }
     }
@@ -102,6 +108,7 @@ impl Message {
             content: Some(content.into()),
             tool_calls: Vec::new(),
             tool_call_id: None,
+            pictures: Vec::new(),
             thinking: Thinking::default(),
         }
     }
@@ -211,6 +218,17 @@ impl Usage {
 /// an `Err` is sent back to the model as a tool error rather than ending the run.
 pub trait ToolExecutor {
     fn execute(&mut self, call: &ToolCall) -> Result<String, String>;
+
+    /// Tools to offer from now on besides those there are, asked for after
+    /// every round of calls.
+    fn more_tools(&mut self) -> Vec<ToolDefinition> {
+        Vec::new()
+    }
+
+    /// Pictures that go with the answer just given.
+    fn pictures(&mut self) -> Vec<Vec<u8>> {
+        Vec::new()
+    }
 }
 
 impl<F> ToolExecutor for F

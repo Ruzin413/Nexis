@@ -16,6 +16,7 @@ mod error;
 mod key;
 mod oauth;
 mod openai;
+mod pictures;
 mod provider;
 mod routing;
 mod sha256;
