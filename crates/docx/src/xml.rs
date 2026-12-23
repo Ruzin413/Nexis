@@ -77,7 +77,7 @@ pub(crate) struct Tree {
 
 impl Tree {
     pub fn parse(xml: &str, range: Range<usize>, part: &str) -> Result<Tree, Error> {
-        let offset = range.start;
+        let offset = range.start + ed_opc::uncounted_mark(&xml[range.clone()]);
         let mut reader = Reader::from_str(&xml[range]);
         let mut nodes: Vec<Node> = Vec::new();
         let mut top = Vec::new();
@@ -155,7 +155,7 @@ impl Tree {
 
 /// The elements at the top level of `xml[range]`, streaming.
 pub(crate) fn elements(xml: &str, range: Range<usize>, part: &str) -> Result<Vec<Node>, Error> {
-    let offset = range.start;
+    let offset = range.start + ed_opc::uncounted_mark(&xml[range.clone()]);
     let mut reader = Reader::from_str(&xml[range]);
     let mut nodes = Vec::new();
     let mut depth = 0usize;
@@ -226,12 +226,13 @@ pub(crate) fn root(xml: &str, part: &str) -> Result<Node, Error> {
 
 /// Where the start tag of the document element is, without reading on.
 pub(crate) fn first_tag(xml: &str, part: &str) -> Result<Range<usize>, Error> {
+    let offset = ed_opc::uncounted_mark(xml);
     let mut reader = Reader::from_str(xml);
     loop {
-        let start = reader.buffer_position() as usize;
+        let start = offset + reader.buffer_position() as usize;
         match reader.read_event().map_err(|e| xml_error(part, e))? {
             Event::Start(_) | Event::Empty(_) => {
-                return Ok(start..reader.buffer_position() as usize);
+                return Ok(start..offset + reader.buffer_position() as usize);
             }
             Event::Eof => return Err(xml_error(part, "no root element")),
             _ => {}
@@ -462,6 +463,18 @@ pub(crate) fn prefix_for(tag: &str, uri: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_byte_order_mark_does_not_shift_the_places() {
+        let xml = "<a>\u{FEFF}<b>\u{1F574}</b><c/></a>";
+        let whole = elements(xml, 0..xml.len(), "p").unwrap();
+        let inner = Tree::parse(xml, whole[0].inner(), "p").unwrap();
+        let texts: Vec<&str> = inner.nodes.iter().map(|n| n.text(xml)).collect();
+        assert_eq!(texts, ["<b>\u{1F574}</b>", "<c/>"]);
+        let again = elements(xml, whole[0].inner(), "p").unwrap();
+        assert_eq!(again[0].text(xml), "<b>\u{1F574}</b>");
+        assert_eq!(first_tag("\u{FEFF}<a/>", "p").unwrap(), 3..7);
+    }
 
     #[test]
     fn characters_no_file_may_have_are_left_out() {

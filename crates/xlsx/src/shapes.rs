@@ -18,12 +18,13 @@ const KNOWN: [&str; 3] = ["xdr", "a", "r"];
 type Tag = (std::ops::Range<usize>, String, Vec<(String, String)>);
 
 fn tags(xml: &str, part: &str) -> Result<Vec<Tag>, Error> {
+    let offset = ed_opc::uncounted_mark(xml);
     let mut reader = quick_xml::reader::Reader::from_str(xml);
     let mut out = Vec::new();
     loop {
-        let before = reader.buffer_position() as usize;
+        let before = offset + reader.buffer_position() as usize;
         let event = reader.read_event().map_err(|e| xml::xml_error(part, e))?;
-        let after = reader.buffer_position() as usize;
+        let after = offset + reader.buffer_position() as usize;
         match event {
             Event::Start(e) | Event::Empty(e) => {
                 let name = e.local_name();

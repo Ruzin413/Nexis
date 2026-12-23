@@ -23,6 +23,7 @@ mod tests;
 
 pub use package::{Limits, Package};
 pub use rels::{Relationship, rels_part_name, resolve_target};
+pub use xml::uncounted_mark;
 
 use thiserror::Error;
 

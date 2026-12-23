@@ -12,6 +12,18 @@ pub(crate) fn text(bytes: &[u8]) -> Result<&str, Error> {
     std::str::from_utf8(bytes).map_err(|e| Error::Xml(format!("not UTF-8: {e}")))
 }
 
+/// The length of a byte-order mark at the start of `text`. The XML reader
+/// skips it there, also in the middle of a part where reading begins, and
+/// does not count it in its positions.
+pub fn uncounted_mark(text: &str) -> usize {
+    const MARK: char = '\u{FEFF}';
+    if text.starts_with(MARK) {
+        MARK.len_utf8()
+    } else {
+        0
+    }
+}
+
 /// Value of the first attribute whose local name matches, ignoring ASCII case
 /// and any namespace prefix. Entities are unescaped.
 pub(crate) fn attr(element: &BytesStart<'_>, name: &str) -> Result<Option<String>, Error> {

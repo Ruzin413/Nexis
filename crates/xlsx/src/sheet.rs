@@ -167,6 +167,7 @@ pub(crate) fn scan(
 ) -> Result<Layout, Error> {
     let part = ctx.part;
     let mut layout = Layout::default();
+    let offset = ed_opc::uncounted_mark(text);
     let mut reader = Reader::from_str(text);
     let mut in_data = false;
     let mut in_cols = false;
@@ -183,9 +184,9 @@ pub(crate) fn scan(
     let mut masters: HashMap<u32, (CellRef, String)> = HashMap::new();
 
     loop {
-        let before = reader.buffer_position() as usize;
+        let before = offset + reader.buffer_position() as usize;
         let event = reader.read_event().map_err(|e| xml_error(part, e))?;
-        let after = reader.buffer_position() as usize;
+        let after = offset + reader.buffer_position() as usize;
         match &event {
             Event::Start(e) | Event::Empty(e) if depth < 2 => {
                 let empty = matches!(event, Event::Empty(_));
