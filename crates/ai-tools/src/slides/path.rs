@@ -127,6 +127,9 @@ pub(super) fn read(text: &str) -> Result<Vec<Step>, String> {
         let Some(letter) = r.letter() else {
             r.skip();
             if r.at < r.text.len() {
+                if out.is_empty() {
+                    return Err(format!("A path begins with M. {HOW}"));
+                }
                 return Err(format!("The path has something that is no command. {HOW}"));
             }
             break;

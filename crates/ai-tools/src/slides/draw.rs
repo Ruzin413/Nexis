@@ -182,11 +182,8 @@ fn filling(
         return Ok(match &one.color {
             None => (Fill::None, None),
             Some(c) => {
-                let detail = FillDetail::see_through(c.clone(), one.alpha);
-                (
-                    Fill::Solid(c.clone()),
-                    Some(detail).filter(|_| one.alpha < OPAQUE),
-                )
+                let detail = || FillDetail::see_through(c.clone(), one.alpha);
+                (Fill::Solid(c.clone()), (one.alpha < OPAQUE).then(detail))
             }
         });
     }
@@ -453,7 +450,11 @@ fn pattern(kind: PatternKind, size: f64, high: f64) -> Vec<Vec<Step>> {
             let r = size / 10.0;
             let mut out = Vec::new();
             for (row, y) in rows(size).enumerate() {
-                let shift = if row % 2 == 0 { 0.0 } else { size / 2.0 };
+                let shift = if row.is_multiple_of(2) {
+                    0.0
+                } else {
+                    size / 2.0
+                };
                 let across = columns(size).map(|x| x + shift - size / 4.0);
                 for x in across.filter(|x| x - r < WIDE && y - 1.6 * r < high) {
                     out.push(match kind {
@@ -489,7 +490,13 @@ fn pattern(kind: PatternKind, size: f64, high: f64) -> Vec<Vec<Step>> {
         }
         PatternKind::Zigzag => rows(size * 0.75)
             .map(|y| {
-                let up = |i: usize| if i % 2 == 0 { size / 5.0 } else { -size / 5.0 };
+                let up = |i: usize| {
+                    if i.is_multiple_of(2) {
+                        size / 5.0
+                    } else {
+                        -size / 5.0
+                    }
+                };
                 let points = (0..=count(WIDE, size)).map(|i| [i as f64 * size, y + up(i)]);
                 band(points.collect(), [0.0, thin * 1.3])
             })
@@ -503,7 +510,13 @@ fn pattern(kind: PatternKind, size: f64, high: f64) -> Vec<Vec<Step>> {
 /// A line of `count` bows up and down in turn, each `size` wide.
 fn wave(y: f64, size: f64, thin: f64, count: usize) -> Vec<Step> {
     let x = |i: usize, part: f64| (i as f64 + part) * size;
-    let bow = |i: usize| if i % 2 == 0 { size / 3.0 } else { -size / 3.0 };
+    let bow = |i: usize| {
+        if i.is_multiple_of(2) {
+            size / 3.0
+        } else {
+            -size / 3.0
+        }
+    };
     let mut out = vec![Step::Move([0.0, y])];
     out.extend((0..count).map(|i| {
         let v = y + bow(i);
@@ -648,7 +661,7 @@ impl SlideTools<'_> {
                 s.form.custom = Some(form);
                 s.fill = Some(Fill::Solid(color.clone()));
                 let detail = FillDetail::see_through(color, ink.alpha);
-                s.fill_detail = Some(detail).filter(|_| ink.alpha < OPAQUE);
+                s.fill_detail = (ink.alpha < OPAQUE).then_some(detail);
                 s.outline = Some(none_line());
                 s
             });

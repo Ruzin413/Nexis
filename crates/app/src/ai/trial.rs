@@ -188,6 +188,12 @@ fn play(
     let mut tools = SlideTools::new(pres.clone(), list, "Trial")
         .with_eyes(eyes, true)
         .with_templates(&shelf);
+    let all = serde_json::to_string(&ed_ai_tools::slide_definitions());
+    println!(
+        "descriptions of the tools: {} bytes, instruction: {} bytes",
+        all.map_or(0, |t| t.len()),
+        ed_ai_tools::SLIDES_SYSTEM_PROMPT.len()
+    );
     let mut said = Vec::new();
     for (name, args) in calls {
         let answer = tools.call(&name, &args.to_string());

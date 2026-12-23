@@ -591,7 +591,13 @@ impl Conversation {
         let (card, preview) = match self.kind {
             Kind::Excel => (self.review.card(id), None),
             Kind::Word => (self.word_review.card(id), self.word_review.preview(id)),
-            Kind::Presentation => (self.slides_review.card(id), self.slides_review.preview(id)),
+            Kind::Presentation => {
+                let card = self.slides_review.card(id);
+                // A picture shows the text already.
+                let pictured = card.as_ref().is_some_and(|c| c.picture.is_some());
+                let preview = self.slides_review.preview(id).filter(|_| !pictured);
+                (card, preview)
+            }
             Kind::Pdf => (None, None),
         };
         card.map(Entry::Card)

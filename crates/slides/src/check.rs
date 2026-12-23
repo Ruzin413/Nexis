@@ -130,7 +130,7 @@ pub fn check<S: Shaper>(
             }
         }
     }
-    place_problems(&scene, &footer, &mut found);
+    place_problems(&look, &footer, &mut found);
     let texts = content.shapes.iter().filter(|s| !footer(s.id));
     let words = texts
         .flat_map(|s| s.flattened())
@@ -565,7 +565,7 @@ fn fit_problems(scene: &SlideScene, b: &ShapeBox, out: &mut Vec<(ShapeId, Proble
 
 /// Edges nearly in line, and rows with uneven gaps.
 fn place_problems(
-    scene: &SlideScene,
+    look: &Look,
     footer: &dyn Fn(ShapeId) -> bool,
     out: &mut Vec<(ShapeId, Problem)>,
 ) {
@@ -577,14 +577,21 @@ fn place_problems(
         };
         content && b.degrees == 0.0 && !footer(b.id)
     };
-    let boxes: Vec<&ShapeBox> = scene.shapes.iter().filter(holds).collect();
-    let width = scene.width;
+    let boxes: Vec<&ShapeBox> = look.scene.shapes.iter().filter(holds).collect();
+    let width = look.scene.width;
+    // Where the words begin; centered ones need not stand in a line.
+    let words = |id: ShapeId| {
+        let own = look.texts.iter().filter(|t| t.shape == id);
+        let lines = own.flat_map(|t| &t.lines).map(|r| r.x);
+        lines.fold(f32::MAX, f32::min)
+    };
+    let beside = |by: f32| by > width * 0.002 && by < width * 0.012;
     'line: for (i, a) in boxes.iter().enumerate() {
         for b in &boxes[i + 1..] {
             let by = (a.frame.x - b.frame.x).abs();
             let below = a.frame.y + a.frame.h <= b.frame.y + 2.0
                 || b.frame.y + b.frame.h <= a.frame.y + 2.0;
-            if below && by > width * 0.002 && by < width * 0.012 {
+            if below && beside(by) && beside((words(a.id) - words(b.id)).abs()) {
                 let by = thousandths(by, width).max(1);
                 out.push((b.id, Problem::NotInLine { other: a.id, by }));
                 break 'line;

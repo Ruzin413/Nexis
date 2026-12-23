@@ -5,8 +5,7 @@
 use ed_model::history::Document;
 use ed_model::slide_ops::{LayoutPage, MasterPages, SlideOp};
 use ed_model::slides::{
-    Background, ColorMap, Layout, LayoutId, Master, MasterId, Presentation, Shape, ShapeId,
-    ShapeKind,
+    Background, ColorMap, Layout, LayoutId, Master, MasterId, Presentation, Shape, ShapeKind,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
