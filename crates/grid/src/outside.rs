@@ -22,8 +22,9 @@ use crate::format::is_general;
 use crate::nav::Rect;
 use crate::view::width_px;
 
-/// What is copied goes out as text only when it is more than this.
-const MOST_CELLS: u64 = 200_000;
+/// What is copied goes out as text only when it is more than this: 100,000
+/// cells with their look take 0.8 seconds more than their text alone.
+const MOST_CELLS: u64 = 30_000;
 
 /// One paragraph or cell of what was copied, in one look.
 fn words(blocks: &[Block], out: &mut String, chars: &mut Option<CharFormat>) {
