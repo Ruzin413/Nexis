@@ -675,15 +675,22 @@ mod tests {
                 .unwrap_or_default()
                 .contains("GridTable4-Accent1")
         );
-        let texts: Vec<&str> = after
+        // The number is a field, which counts on by itself.
+        let texts: Vec<String> = after
             .body()
             .iter()
-            .filter_map(|b| Some(&*after.paragraph(*b)?.text.text))
+            .filter_map(|b| {
+                Some(
+                    after
+                        .paragraph(*b)?
+                        .text
+                        .text
+                        .replace(ed_model::doc::OBJECT, ""),
+                )
+            })
             .collect();
         assert!(
-            texts
-                .iter()
-                .any(|t| t.starts_with("Table 1") && t.contains("Sales by quarter")),
+            texts.contains(&"Table 1: Sales by quarter".to_owned()),
             "{texts:?}"
         );
     }
