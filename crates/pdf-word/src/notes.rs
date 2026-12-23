@@ -122,7 +122,12 @@ struct Found {
 
 fn find_in(line: &Line, index: usize, cell: Option<(usize, usize)>, out: &mut Vec<Found>) {
     let mut before = String::new();
+    let mut end = f32::MAX;
     for (chunk_index, chunk) in line.chunks.iter().enumerate() {
+        if chunk.is_apart(end) {
+            before.push(' ');
+        }
+        end = chunk.x1;
         for (run_index, run) in chunk.runs.iter().enumerate() {
             let is_start = before.trim().is_empty();
             let mut add = |label: Label, part, is_weak| {
@@ -162,7 +167,6 @@ fn find_in(line: &Line, index: usize, cell: Option<(usize, usize)>, out: &mut Ve
             }
             before.push_str(&run.text);
         }
-        before.push(' ');
     }
 }
 
@@ -297,19 +301,19 @@ fn footnotes(page: &mut Parts, size: f32, goes_on: bool, out: &mut Notes) -> boo
     let small = page.lines.iter().rev();
     let small = small.take_while(|line| line.size < size - 0.4).count();
     let small = count - small.min(MAX_LINES);
-    let is_ruled = |at: usize| {
-        let line = &page.lines[at];
-        page.rules.iter().any(|rule| is_above(rule, line))
-    };
     let known = labels(page, count);
     let is_known = |at: usize, label: &Label| {
         let mut above = known.iter();
         above.any(|found| found.label == *label && (found.cell.is_some() || found.line < at))
     };
     // Notes may be as large as the text if a line is drawn above them.
-    let ruled = (count.saturating_sub(MAX_LINES)..count)
-        .rev()
-        .find(|&at| is_ruled(at));
+    let first_below = |rule: &Rule| {
+        let below = |line: &Line| line.y - line.size * 0.5 > rule.at;
+        let at = page.lines.iter().position(below)?;
+        is_above(rule, &page.lines[at]).then_some(at)
+    };
+    let ruled = page.rules.iter().filter_map(first_below).max();
+    let ruled = ruled.filter(|at| count - at <= MAX_LINES);
     let is_first = |at: usize| {
         let is_below_rule = ruled.is_some_and(|ruled| ruled <= at);
         let label = start_label(&page.lines[at], is_below_rule);

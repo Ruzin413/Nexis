@@ -28,6 +28,8 @@ pub struct Style {
     pub look: Look,
     /// The font of Devanagari and other complex scripts.
     pub complex: Arc<str>,
+    /// The size of those scripts, which are often written larger.
+    pub complex_size: f32,
     pub before: f32,
     pub after: f32,
     /// In 240ths of a line.
@@ -139,14 +141,34 @@ fn main_look(para: &Para) -> Option<(Key, f32)> {
     (all > 0).then_some((key, share))
 }
 
+/// The usual sizes of plain and of complex letters, in half points.
+#[derive(Clone, Copy)]
+struct Sizes {
+    plain: f32,
+    complex: f32,
+}
+
+impl Sizes {
+    /// The one that most letters of `text` have.
+    fn of(self, text: &str) -> f32 {
+        let letters = text.chars().filter(|c| c.is_alphabetic() || is_complex(*c));
+        let (hard, easy): (Vec<char>, Vec<char>) = letters.partition(|c| is_complex(*c));
+        if hard.len() > easy.len() {
+            self.complex
+        } else {
+            self.plain
+        }
+    }
+}
+
 /// The share of letters that are larger than those of the text, or bold.
-fn set_apart(para: &Para, body: &Key) -> f32 {
+fn set_apart(para: &Para, sizes: Sizes, is_bold: bool) -> f32 {
     let (mut apart, mut all) = (0, 0);
     for run in para.chunks().flat_map(|chunk| &chunk.runs) {
         let count = run.text.chars().filter(|c| c.is_alphanumeric()).count();
-        let is_larger = run.look.size * 2.0 >= body.half_points as f32 * 1.08;
+        let is_larger = run.look.size * 2.0 >= sizes.of(&run.text) * 1.08;
         all += count;
-        apart += if is_larger || run.look.bold && !body.bold {
+        apart += if is_larger || run.look.bold && !is_bold {
             count
         } else {
             0
@@ -226,6 +248,7 @@ impl Styles {
         let style = Style {
             look,
             complex: body.complex.clone(),
+            complex_size: look.size,
             before: 0.0,
             after: 0.0,
             spacing: spacings.most().unwrap_or(240),
@@ -241,6 +264,7 @@ pub fn styles(placed: &[Placed], outline: &[Outline], tagged: &HashMap<i64, u8>)
     let mut looks = Counter::new();
     let mut complex = Counter::new();
     let mut latin = Counter::new();
+    let (mut plain, mut all) = (0, 0);
     for run in placed
         .iter()
         .filter_map(para)
@@ -254,9 +278,13 @@ pub fn styles(placed: &[Placed], outline: &[Outline], tagged: &HashMap<i64, u8>)
             ..Key::of(&run.look)
         };
         looks.add(key, count);
+        all += count;
         let hard = run.text.chars().filter(|c| is_complex(*c)).count();
         if hard > 0 {
-            complex.add(run.look.family.clone(), hard);
+            complex.add(
+                (run.look.family.clone(), Key::of(&run.look).half_points),
+                hard,
+            );
         }
         let easy = run
             .text
@@ -264,7 +292,11 @@ pub fn styles(placed: &[Placed], outline: &[Outline], tagged: &HashMap<i64, u8>)
             .filter(|c| c.is_alphabetic() && !is_complex(*c))
             .count();
         if easy > 0 {
-            latin.add(run.look.family.clone(), easy);
+            latin.add(
+                (run.look.family.clone(), Key::of(&run.look).half_points),
+                easy,
+            );
+            plain += easy;
         }
     }
     let body = looks.most().unwrap_or(Key {
@@ -274,8 +306,19 @@ pub fn styles(placed: &[Placed], outline: &[Outline], tagged: &HashMap<i64, u8>)
         italic: false,
         color: 0,
     });
-    let family = latin.most().unwrap_or(body.family.clone());
-    let complex = complex.most().unwrap_or(family.clone());
+    let usual_of = |counter: &Counter<(Arc<str>, i32)>| counter.most();
+    let (family, plain_size) = usual_of(&latin).unwrap_or((body.family.clone(), body.half_points));
+    // A few English words do not say how large the text is.
+    let plain_size = if plain * 20 > all {
+        plain_size
+    } else {
+        body.half_points
+    };
+    let (complex, complex_size) = usual_of(&complex).unwrap_or((family.clone(), plain_size));
+    let sizes = Sizes {
+        plain: plain_size as f32,
+        complex: complex_size as f32,
+    };
 
     // Paragraphs that look like headings, by their looks.
     let titles: HashMap<&str, usize> = outline
@@ -294,9 +337,15 @@ pub fn styles(placed: &[Placed], outline: &[Outline], tagged: &HashMap<i64, u8>)
         let level = level.map(|level| usize::from(*level) - 1);
         let named = level.or_else(|| titles.get(squeezed(&text).as_str()).copied());
         let count = text.chars().count();
-        let ratio = key.half_points as f32 / body.half_points as f32;
+        let main: String = para
+            .chunks()
+            .flat_map(|chunk| &chunk.runs)
+            .filter(|run| Key::of(&run.look) == key)
+            .map(|run| run.text.as_str())
+            .collect();
+        let ratio = key.half_points as f32 / sizes.of(&main);
         // English and Devanagari in one heading have two fonts and sizes.
-        let share = share.max(set_apart(para, &body));
+        let share = share.max(set_apart(para, sizes, body.bold));
         let has_link = para
             .chunks()
             .flat_map(|c| &c.runs)
@@ -512,18 +561,43 @@ pub fn styles(placed: &[Placed], outline: &[Outline], tagged: &HashMap<i64, u8>)
             before = points(&befores).unwrap_or(0.0);
         }
         let family = if role == Role::Body {
+            look.size = sizes.plain / 2.0;
             family.clone()
         } else {
             look.family.clone()
         };
+        // What the headings of a kind have for each of the scripts.
+        let mut own_complex = (complex.clone(), sizes.complex / 2.0);
+        let mut family = family;
+        if role != Role::Body {
+            let (mut hard, mut easy) = (Counter::new(), Counter::new());
+            let paras = (0..placed.len()).filter(own);
+            for para in paras.filter_map(|index| para(&placed[index])) {
+                for run in para.chunks().flat_map(|chunk| &chunk.runs) {
+                    let key = (run.look.family.clone(), Key::of(&run.look).half_points);
+                    let count = run.text.chars().filter(|c| is_complex(*c)).count();
+                    let plain = run
+                        .text
+                        .chars()
+                        .filter(|c| c.is_alphabetic() && !is_complex(*c));
+                    hard.add(key.clone(), count);
+                    easy.add(key, plain.count());
+                }
+            }
+            let of = |counter: &Counter<(Arc<str>, i32)>| {
+                let most = counter.most()?;
+                (counter.0[&most].0 > 0).then(|| (most.0, most.1 as f32 / 2.0))
+            };
+            if let Some(plain) = of(&easy) {
+                (family, look.size) = plain;
+            }
+            own_complex = of(&hard).unwrap_or((family.clone(), look.size));
+        }
         of.insert(
             role,
             Style {
-                complex: if role == Role::Body {
-                    complex.clone()
-                } else {
-                    family.clone()
-                },
+                complex: own_complex.0,
+                complex_size: own_complex.1,
                 look: Look { family, ..look },
                 before,
                 after: points(&afters).unwrap_or(0.0),

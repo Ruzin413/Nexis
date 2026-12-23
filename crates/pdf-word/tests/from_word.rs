@@ -140,7 +140,7 @@ fn tables_keep_lines_colours_and_the_side_of_numbers() {
             let Some(Block::Paragraph(p)) = doc.block(cell.blocks[0]) else {
                 panic!("no text");
             };
-            p.format.align.unwrap_or(Align::Left)
+            p.format.align.clone().unwrap_or(Align::Left)
         });
         assert_eq!(
             aligns.collect::<Vec<_>>(),

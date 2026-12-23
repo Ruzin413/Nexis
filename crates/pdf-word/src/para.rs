@@ -196,6 +196,12 @@ fn ends_open(line: &Line) -> bool {
     last.is_some_and(|run| run.text.trim_end().ends_with("________"))
 }
 
+/// Whether dots lead to a number at its end, as in a table of contents.
+fn ends_with_page(line: &Line) -> bool {
+    let text = line.text();
+    text.ends_with(char::is_numeric) && (text.contains(".....") || text.contains(". . . ."))
+}
+
 /// Whether line `index` belongs to the paragraph that starts at `start`.
 fn goes_on(
     lines: &[Line],
@@ -210,7 +216,8 @@ fn goes_on(
         return a == b;
     }
     // Lines to write on are each their own.
-    if [above, line].iter().any(|line| ends_open(line)) || above.fill != line.fill {
+    let is_open = [above, line].iter().any(|line| ends_open(line));
+    if is_open || ends_with_page(above) || above.fill != line.fill {
         return false;
     }
     let next = lines.get(index + 1);
@@ -298,7 +305,9 @@ fn paragraph(mut lines: Vec<Line>, (left, right): (f32, f32)) -> Para {
     let body = body.or(behind).unwrap_or(first);
     let ends: Vec<f32> = lines[..count - 1].iter().map(|line| line.x1).collect();
     let edge = ends.iter().copied().fold(f32::MIN, f32::max);
-    let same_ends = ends.iter().all(|end| (end - edge).abs() < 0.7);
+    // The last letters of a line may be narrower or wider than they are drawn.
+    let far = if (edge - right).abs() < 1.5 { 1.3 } else { 0.7 };
+    let same_ends = ends.iter().all(|end| (end - edge).abs() < far);
     let same_starts = lines[1..].iter().all(|line| (line.x0 - body).abs() < 1.5);
     let middle = |line: &Line| (line.x0 + line.x1) / 2.0;
     let center = (left + right) / 2.0;
@@ -334,7 +343,7 @@ fn paragraph(mut lines: Vec<Line>, (left, right): (f32, f32)) -> Para {
     } else if same_ends && count >= 3 {
         Align::Justify
     } else {
-        may_justify = same_ends && (edge - right).abs() < 1.2;
+        may_justify = same_ends && (edge - right).abs() < 1.5;
         Align::Left
     };
 

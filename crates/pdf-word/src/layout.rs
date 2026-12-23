@@ -246,6 +246,7 @@ pub fn parts(mut sheet: Sheet) -> Parts {
     let mut grids = grid::find(&sheet);
     for grid in &mut grids {
         part_cells(&sheet, grid);
+        grid::add_fills(grid, &sheet.fills);
     }
     let frames = grid::frames(&sheet, &grids);
     let rules: Vec<Rule> = grid::joined(&sheet.across)

@@ -13,6 +13,9 @@ use crate::fonts::family_name;
 /// A line that is thinner than this may be a border or an underline.
 const MAX_RULE: f32 = 3.5;
 
+/// Pages with more dots than this are drawings.
+const MAX_DOTS: usize = 500;
+
 /// How letters look.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Look {
@@ -140,6 +143,8 @@ pub struct Sheet {
     pub fills: Vec<(Area, u32)>,
     pub shown: Vec<Shown>,
     pub pictures: BTreeMap<String, Picture>,
+    /// Small round and square areas, which may be bullets, and their signs.
+    dots: Vec<(Area, char)>,
 }
 
 impl Piece {
@@ -193,6 +198,7 @@ pub fn read(parts: PageParts, links: &[(Area, u32)], families: &[String]) -> She
         }
     }
     reader.close(&mut sheet);
+    sheet.add_bullets();
     sheet.add_extras(links);
     sheet.group_drawings();
     sheet
@@ -476,7 +482,9 @@ impl Sheet {
             return;
         }
         let (w, h) = (area.width(), area.height());
-        if h <= MAX_RULE && w > h {
+        if is_dot(area) {
+            self.dots.push((area, '▪'));
+        } else if h <= MAX_RULE && w > h {
             self.across.push(Rule {
                 at: (area.y0 + area.y1) / 2.0,
                 from: area.x0,
@@ -579,6 +587,10 @@ impl Sheet {
                     self.add_area(side, color);
                 }
             }
+            (_, false, Some(area)) if is_dot(area) => {
+                self.dots
+                    .push((area, if stroke.is_some() { '◦' } else { '•' }));
+            }
             (_, _, Some(area)) => {
                 // The thinnest ones are ornaments of lines.
                 let width = stroke.unwrap_or(0.0).max(0.5);
@@ -596,6 +608,48 @@ impl Sheet {
                 }
             }
             _ => {}
+        }
+    }
+
+    /// Some programs draw the bullets of lists: a dot before the start of a
+    /// text becomes a letter, all others are parts of drawings.
+    fn add_bullets(&mut self) {
+        let dots = std::mem::take(&mut self.dots);
+        let is_many = dots.len() > MAX_DOTS;
+        for (area, sign) in dots {
+            let middle = (area.y0 + area.y1) / 2.0;
+            let next = self.pieces.iter().filter(|piece| {
+                (piece.y - piece.size * 0.75..piece.y).contains(&middle)
+                    && piece.x1 > area.x0
+                    && area.height() < piece.size * 0.75
+            });
+            let next = next.min_by(|a, b| a.x0.total_cmp(&b.x0));
+            let next = next.filter(|piece| (1.0..36.0).contains(&(piece.x0 - area.x1)));
+            let (Some(next), false) = (next, is_many) else {
+                self.shown.push(Shown {
+                    area,
+                    picture: None,
+                    text: String::new(),
+                });
+                continue;
+            };
+            let from = self.text.len() as u32;
+            self.text.push(sign);
+            let letter = Letter {
+                text: from..self.text.len() as u32,
+                x0: area.x0,
+                x1: area.x1,
+                y: next.y,
+                look: next.letters[0].look,
+                extras: Extras::default(),
+            };
+            let piece = Piece {
+                letters: vec![letter],
+                x0: area.x0,
+                x1: area.x1,
+                ..next.clone()
+            };
+            self.pieces.push(piece);
         }
     }
 
@@ -719,7 +773,7 @@ impl Sheet {
                     && rise < large.size * 0.6
                     && rise > -large.size * 0.3
                     && (small.x0 - large.x1).abs().min((large.x0 - small.x1).abs())
-                        < large.size * 0.3
+                        < large.size * 0.5
             });
             if let Some(&larger) = larger {
                 let large = &self.pieces[larger];
@@ -834,6 +888,12 @@ impl Sheet {
         pictures.extend(groups);
         self.shown = pictures;
     }
+}
+
+/// Whether something is as small as a bullet, and as wide as high.
+fn is_dot(area: Area) -> bool {
+    let (w, h) = (area.width(), area.height());
+    (1.8..7.5).contains(&w) && (w - h).abs() < w * 0.15
 }
 
 /// The inner edge of a rectangle that is drawn as the area between two.

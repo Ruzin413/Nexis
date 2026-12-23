@@ -252,19 +252,26 @@ fn columns(band: &Band, frame: &Frame) -> Vec<(f32, f32)> {
         starts[0] = frame.left;
     }
     let step = (starts[count - 1] - starts[0]) / (count - 1) as f32;
-    let is_even = starts
+    let mut is_even = starts
         .windows(2)
         .all(|pair| (pair[1] - pair[0] - step).abs() < 3.0);
+    // The last ones may be empty: as many as have room.
+    let widest = band.columns.iter().map(|column| column.1 - column.0);
+    let widest = widest.fold(0.0, f32::max);
+    let all = ((frame.right - starts[0] + step - widest) / step).round() as usize;
+    let width = frame.right - starts[0] - step * (all.max(1) - 1) as f32;
+    is_even &= all >= count && all <= 12 && width >= widest - 1.0 && width < step;
+    if is_even {
+        let first = starts[0];
+        starts.extend((count..all).map(|index| first + step * index as f32));
+        return starts.iter().map(|start| (*start, start + width)).collect();
+    }
     let last = frame.right.max(band.columns[count - 1].1);
-    let width = last - starts[count - 1];
     let end = |index: usize| {
-        let own = band.columns[index].1;
         if index == count - 1 {
             last
-        } else if is_even && starts[index] + width >= own - 1.0 && width < step {
-            starts[index] + width
         } else {
-            own
+            band.columns[index].1
         }
     };
     (0..count)

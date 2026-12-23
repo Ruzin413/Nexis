@@ -1324,7 +1324,7 @@ fn style_chars(style: &Style, under: Option<&Style>) -> CharFormat {
         font_east_asia: Some(FontRef::Name(look.family.to_string())),
         font_cs: Some(FontRef::Name(style.complex.to_string())),
         size,
-        size_cs: size,
+        size_cs: Some(half_points(style.complex_size)),
         bold,
         bold_cs: bold,
         italic,
@@ -1353,9 +1353,14 @@ fn look_chars(look: &Look, style: &Style, text: &str) -> CharFormat {
     if has_complex && look.family != style.complex {
         out.font_cs = name();
     }
-    if half_points(look.size) != half_points(base.size) {
-        out.size = Some(half_points(look.size));
-        out.size_cs = out.size;
+    let size = half_points(look.size);
+    let is_base = size == half_points(base.size);
+    let is_complex_base = size == half_points(style.complex_size);
+    if has_plain && !is_base || has_none && !is_blank && !is_base && !is_complex_base {
+        out.size = Some(size);
+    }
+    if has_complex && !is_complex_base {
+        out.size_cs = Some(size);
     }
     if look.bold != base.bold {
         (out.bold, out.bold_cs) = (Some(look.bold), Some(look.bold));
