@@ -127,7 +127,8 @@ fn quoted(text: &str, out: &mut String) {
     for c in text.chars() {
         match c {
             // What would end the value, the attribute or the sheet.
-            '"' | '\'' | '\\' | '<' | '>' | '&' => {
+            '\\' => out.push_str("\\\\"),
+            '"' | '\'' | '<' | '>' | '&' => {
                 let _ = write!(out, "\\{:04X}", c as u32);
             }
             c if c.is_control() => {}
@@ -209,6 +210,13 @@ fn letters_css(f: &CharFormat, complex: bool) -> String {
     if let Some(s) = size {
         let _ = write!(css, "font-size:{}pt;", trimmed(s as f32 / 2.0));
     }
+    let (name, more) = match complex {
+        true => ("mso-ansi-font-size", f.size),
+        false => ("mso-bidi-font-size", f.size_cs),
+    };
+    if let Some(s) = more.filter(|s| Some(*s) != size) {
+        let _ = write!(css, "{name}:{}pt;", trimmed(s as f32 / 2.0));
+    }
     let name = |f: &Option<FontRef>| match f {
         Some(FontRef::Name(n)) => Some(n.clone()),
         _ => None,
@@ -255,14 +263,23 @@ fn letters_css(f: &CharFormat, complex: bool) -> String {
     css
 }
 
-fn para_css(f: &ParaFormat) -> String {
+/// `level` is that of the list the paragraph is in: only an indent of its own
+/// is told, as others take the one of the list besides.
+fn para_css(f: &ParaFormat, level: Option<&Level>) -> String {
     let mut css = String::new();
+    let of_list = |name: &str| {
+        let l = level.filter(|_| matches!(name, "left" | "right"));
+        l.is_some_and(|l| name == "right" || l.para.indent_left == f.indent_left)
+    };
     let margins = [f.space_before, f.indent_right, f.space_after, f.indent_left];
     let sides = ["top", "right", "bottom", "left"];
     for (name, m) in sides.iter().zip(margins) {
+        if of_list(name) {
+            continue;
+        }
         let _ = write!(css, "margin-{name}:{};", points(m.unwrap_or(0)));
     }
-    if let Some(first) = f.indent_first.filter(|i| *i != 0) {
+    if let Some(first) = f.indent_first.filter(|i| *i != 0 && level.is_none()) {
         let _ = write!(css, "text-indent:{};", points(first));
     }
     if let Some(a) = f
@@ -362,7 +379,11 @@ fn tag_of(style: Option<&str>) -> (String, &'static str) {
 
 impl Writer<'_, '_> {
     fn para(&mut self, p: &Para, ends: bool) {
-        let mut css = para_css(&p.text.format);
+        let level = p.list.and_then(|l| {
+            let levels = self.content.lists.get(l.list)?;
+            levels.get(usize::from(l.level))
+        });
+        let mut css = para_css(&p.text.format, level);
         let (tag, class) = match p.list {
             Some(item) => {
                 self.open_list(item);

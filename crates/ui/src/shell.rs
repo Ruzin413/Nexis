@@ -11,7 +11,8 @@ use gpui::{
 
 use crate::actions::{
     CompareWith, Copy, Cut, EditState, FoldRibbon, FormatCommand, FormatState, Open, OtherPane,
-    Paste, Redo, Save, SaveAs, SheetCommand, SheetFormat, SlideCommand, Undo, WordCommand,
+    Paste, PasteOurs, PasteText, PasteTheirs, Redo, Save, SaveAs, SheetCommand, SheetFormat,
+    SlideCommand, Undo, WordCommand,
 };
 use crate::chat::{Chat, ChatEvent};
 use crate::dialog::{self, Layer};
@@ -22,7 +23,7 @@ use crate::names::Named;
 use crate::pane::{self, Side};
 use crate::settings::{OpenSettings, Section, Settings, SettingsEvent};
 use crate::theme::{self, rgb};
-use ribbon::{Act, Button, Group, Tab};
+use ribbon::{Act, Button, Choices, Entry, Group, Tab};
 
 mod equation;
 pub mod file_page;
@@ -1132,7 +1133,8 @@ impl Shell {
                     .letters("V")
                     .keys("Ctrl+V")
                     .help("Put in what you copied or cut last.")
-                    .does(Act::send(Paste)),
+                    .does(Act::send(Paste))
+                    .drop(|_, _| Choices::new(ways_to_paste(Kind::Presentation))),
             )
             .item(
                 Button::new("cut", "scissors", "Cut")
@@ -1624,6 +1626,25 @@ fn group(label: &'static str, content: impl IntoElement) -> Div {
 
 /// A button that runs `click`, or a visibly disabled one if there is none.
 /// Pressing it leaves the keyboard focus where it was.
+/// What the arrow under Paste offers, in Word and PowerPoint.
+fn ways_to_paste(kind: Kind) -> [Entry; 3] {
+    let theirs = Entry::new("Keep the look it had");
+    let ours = Entry::new("Take the look of this place")
+        .help("Bold, italic, lists and tables stay; fonts, sizes and colors are the ones here.");
+    // As in Office: slides have a look of their own, and pages take any.
+    let (first, second) = match kind {
+        Kind::Presentation => (ours, theirs.does(Act::send(PasteTheirs))),
+        _ => (theirs, ours.does(Act::send(PasteOurs))),
+    };
+    [
+        first.keys("Ctrl+V").does(Act::send(Paste)),
+        second,
+        Entry::new("Only the text")
+            .keys("Ctrl+Shift+V")
+            .does(Act::send(PasteText)),
+    ]
+}
+
 fn enable(button: Stateful<Div>, click: Option<Click>, hover: impl Into<Hsla>) -> Stateful<Div> {
     let hover = hover.into();
     match click {

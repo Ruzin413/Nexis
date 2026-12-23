@@ -326,6 +326,8 @@ pub struct SheetView {
     pub(crate) scroll_rest: Point<f32>,
     pub(crate) edit: Option<Editing>,
     pub(crate) clip: Option<Clip>,
+    /// Of the copy that `clip` is.
+    clip_number: u64,
     /// What the format painter puts on the next cells selected.
     painter: Option<Clip>,
     /// Cells shown in a font that is not chosen yet.
@@ -410,6 +412,7 @@ impl SheetView {
             scroll_rest: Point::default(),
             edit: None,
             clip: None,
+            clip_number: 0,
             painter: None,
             tried_font: None,
             message: None,
@@ -710,7 +713,8 @@ impl SheetView {
         cx: &mut Context<Self>,
         put: impl FnOnce(&mut Book, usize, &Clip, Rect) -> Result<Rect, BookError>,
     ) {
-        let text = crate::clipboard::read(cx).and_then(|i| i.text());
+        let found = crate::clipboard::read_all(cx);
+        let text = found.item.as_ref().and_then(|i| i.text());
         if let Some(e) = &mut self.edit {
             if let Some(t) = text {
                 e.line.insert(&t);
@@ -724,18 +728,29 @@ impl SheetView {
         if self.paste_objects(cx) {
             return;
         }
-        let Some(text) = text else { return };
         let dest = self.rect();
         let same = |a: &str, b: &str| a.replace("\r\n", "\n") == b.replace("\r\n", "\n");
-        let result = match &self.clip {
-            Some(clip) if same(&clip.text, &text) => {
+        let ours = |c: &&Clip| {
+            let text = text.as_deref().is_some_and(|t| same(&c.text, t));
+            text && found.ours == Some(self.clip_number)
+        };
+        let result = match self.clip.as_ref().filter(ours) {
+            Some(clip) => {
                 let clip = clip.clone();
                 if clip.cut {
                     self.clip = None;
                 }
                 put(&mut self.book, self.sheet, &clip, dest)
             }
-            _ => self.book.paste_text(self.sheet, &text, dest),
+            None => {
+                let content = found.content();
+                let clip = content.and_then(|c| self.book.clip_from(self.sheet, &c, dest));
+                match (clip, text) {
+                    (Some(clip), _) => put(&mut self.book, self.sheet, &clip, dest),
+                    (None, Some(text)) => self.book.paste_text(self.sheet, &text, dest),
+                    (None, None) => return,
+                }
+            }
         };
         match result {
             Ok(area) => {
@@ -1124,7 +1139,12 @@ impl SheetView {
             return self.done(cx);
         }
         let clip = copy(&self.book, self.sheet, self.rect(), cut);
-        crate::clipboard::write(cx, ClipboardItem::new_string(clip.text.clone()));
+        let html = self.book.content_from(&clip).map(|content| {
+            let page = ed_html::write(&content, ed_html::Kind::Sheet, &mut |_, _| None);
+            ed_html::wrap(&page)
+        });
+        let item = ClipboardItem::new_string(clip.text.clone());
+        self.clip_number = crate::clipboard::write_all(cx, item, html);
         self.clip = Some(clip);
         self.done(cx);
     }

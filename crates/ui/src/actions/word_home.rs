@@ -29,8 +29,6 @@ pub enum HomeCommand {
         numbers: bool,
         falling: bool,
     },
-    /// What was copied, as plain text.
-    PasteText,
     SelectAll,
 }
 

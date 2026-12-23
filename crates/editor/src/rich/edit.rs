@@ -642,10 +642,10 @@ impl<S: Shaper> Core<S> {
         self.pending = None;
     }
 
-    /// Where the text put in the place of `a..b` ends the selection: as in
-    /// Word the mark of its last paragraph stays, with the paragraph's look.
+    /// Where the selection ends for text that takes its place: as in Word
+    /// whole paragraphs leave the mark of the last, with its look.
     pub(crate) fn before_mark(&self, a: Pos, b: Pos) -> Pos {
-        if b.offset != 0 || a.block == b.block {
+        if a.offset != 0 || b.offset != 0 || a.block == b.block {
             return b;
         }
         let Some((parent, i)) = self.sibling_index(b.block) else {

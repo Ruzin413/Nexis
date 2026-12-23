@@ -97,7 +97,23 @@ pub use word_review::{CompareWith, Restrict, ReviewCommand, ReviewState, ShowMar
 
 gpui::actions!(
     editor,
-    [Undo, Redo, Cut, Copy, Paste, Bold, Italic, Percent, AutoSum]
+    [
+        Undo,
+        Redo,
+        Cut,
+        Copy,
+        Paste,
+        /// What was copied, in the look of the place it goes to.
+        PasteOurs,
+        /// The same in the look that it had there.
+        PasteTheirs,
+        /// Only the words of what was copied.
+        PasteText,
+        Bold,
+        Italic,
+        Percent,
+        AutoSum
+    ]
 );
 
 /// Paragraph alignment as the ribbon shows it.

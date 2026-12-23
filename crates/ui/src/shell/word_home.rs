@@ -223,12 +223,7 @@ impl Shell {
                     .help("Put in what you copied or cut last.")
                     .does(Act::send(Paste))
                     .drop(|_, _| {
-                        Choices::new([
-                            Entry::new("With its formats")
-                                .keys("Ctrl+V")
-                                .does(Act::send(Paste)),
-                            Entry::new("Only the text").does(C::Home(H::PasteText)),
-                        ])
+                        Choices::new(super::ways_to_paste(crate::Kind::Word))
                     }),
             )
             .item(
@@ -250,7 +245,7 @@ impl Shell {
             .item(
                 Button::new("word-painter", "paintbrush", "Format Painter")
                     .letters("FP")
-                    .keys("Ctrl+Shift+C, then Ctrl+Shift+V")
+                    .keys("Ctrl+Shift+C, then Ctrl+Alt+V")
                     .on(self.word_ribbon.state.painting)
                     .help("Give the text you select next the look of this. Click twice to go on until Esc.")
                     .does(C::FormatPainter),

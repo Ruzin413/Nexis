@@ -188,17 +188,29 @@ fn chunk(out: &mut Vec<u8>, name: &[u8; 4], data: &[u8]) {
 
 /// A small file: one below 48 KB is shown at once, without a grey box before.
 fn png(width: usize, height: usize, dots: &[u8]) -> Vec<u8> {
+    write_png(width, height, dots, 3, 6)
+}
+
+/// `dots` are of 3 colors, or 4 with how solid they are; `level` is how hard
+/// to try to make the file small, 1 to 10.
+pub(crate) fn write_png(
+    width: usize,
+    height: usize,
+    dots: &[u8],
+    colors: usize,
+    level: u8,
+) -> Vec<u8> {
     let mut rows = Vec::with_capacity(dots.len() + height);
-    for row in dots.chunks_exact(width.max(1) * 3) {
+    for row in dots.chunks_exact(width.max(1) * colors) {
         rows.push(0);
         rows.extend(row);
     }
-    let data = miniz_oxide::deflate::compress_to_vec_zlib(&rows, 6);
+    let data = miniz_oxide::deflate::compress_to_vec_zlib(&rows, level);
     let mut out = b"\x89PNG\r\n\x1a\n".to_vec();
     let mut head = Vec::new();
     head.extend((width as u32).to_be_bytes());
     head.extend((height as u32).to_be_bytes());
-    head.extend([8, 2, 0, 0, 0]);
+    head.extend([8, if colors == 4 { 6 } else { 2 }, 0, 0, 0]);
     chunk(&mut out, b"IHDR", &head);
     chunk(&mut out, b"IDAT", &data);
     chunk(&mut out, b"IEND", &[]);

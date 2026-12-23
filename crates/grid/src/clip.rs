@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 
 use ed_formula::{number_to_text, parse, shift_relative};
-use ed_model::sheet::{Cell, CellRef, CellValue, Comment, SheetPart};
+use ed_model::sheet::{Cell, CellRef, CellValue, Comment, SheetPart, Style};
 use ed_model::sheet_ops::{MAX_COLS, MAX_ROWS, SheetOp};
 
 use crate::book::{Book, BookError};
@@ -31,9 +31,30 @@ pub struct Clip {
     /// The row each row of `cells` came from, when the filter left some out.
     rows: Option<Vec<u32>>,
     pub(crate) extras: Extras,
+    /// Styles that cells of another program need. Their numbers follow those
+    /// that the workbook has.
+    pub(crate) styles: Vec<Style>,
+    /// The cells are not of this workbook.
+    pub(crate) outside: bool,
 }
 
 impl Clip {
+    /// Nothing, of cells at `rect`.
+    pub(crate) fn blank(sheet: usize, rect: Rect) -> Clip {
+        Clip {
+            sheet,
+            rect,
+            cells: Vec::new(),
+            notes: Vec::new(),
+            text: String::new(),
+            cut: false,
+            rows: None,
+            extras: Extras::default(),
+            styles: Vec::new(),
+            outside: false,
+        }
+    }
+
     /// How many rows a paste fills.
     fn height(&self) -> u32 {
         let shown = self.rows.as_ref().map(|r| r.len() as u32);
@@ -66,6 +87,8 @@ impl Clip {
             cut: false,
             rows: None,
             extras: Extras::default(),
+            styles: Vec::new(),
+            outside: false,
         }
     }
 
@@ -152,6 +175,8 @@ pub fn copy(book: &Book, sheet: usize, rect: Rect, cut: bool) -> Clip {
         cut,
         extras: Extras::of(book, sheet, rect, rows.as_deref()),
         rows,
+        styles: Vec::new(),
+        outside: false,
     }
 }
 
@@ -295,7 +320,8 @@ impl Book {
             * clip.cells.len() as u64
             > MAX_PASTE_CELLS;
         let area = if clip.cut || too_many { once } else { tiled };
-        let (mut cells, mut ops) = (Vec::new(), Vec::new());
+        let mut cells = Vec::new();
+        let mut ops: Vec<SheetOp> = clip.styles.iter().cloned().map(SheetOp::AddStyle).collect();
         if clip.cut {
             for (r, c, _) in &clip.cells {
                 let at = CellRef {

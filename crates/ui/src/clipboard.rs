@@ -60,6 +60,8 @@ static WHOSE: LazyLock<Whose> = LazyLock::new(|| match std::env::var("NEXIS_CLIP
 thread_local! {
     // All windows are of one thread.
     static KEPT: RefCell<Option<Copied>> = const { RefCell::new(None) };
+    /// How many times something was copied here.
+    static COUNT: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
 /// Whether the clipboard of the PC is left alone.
@@ -78,7 +80,12 @@ pub fn read(cx: &App) -> Option<ClipboardItem> {
 /// Everything that is there, also what only Office and browsers give.
 pub fn read_all(cx: &App) -> Option<Copied> {
     match &*WHOSE {
-        Whose::Own => KEPT.with_borrow(Clone::clone),
+        Whose::Own => KEPT.with_borrow(|k| {
+            k.clone().map(|k| Copied {
+                item: item_for_gpui(&k),
+                ..k
+            })
+        }),
         Whose::Folder(f) => {
             let copied = folder::read(f)?;
             let item = with_mark(copied.item);
@@ -116,7 +123,8 @@ pub fn write(cx: &App, item: ClipboardItem) {
     );
 }
 
-pub fn write_all(cx: &App, copied: Copied) {
+/// Returns a number that [`ours`] tells again.
+pub fn write_all(cx: &App, copied: Copied) -> u64 {
     match &*WHOSE {
         Whose::Own => {}
         Whose::Folder(f) => folder::write(f, &copied),
@@ -132,9 +140,11 @@ pub fn write_all(cx: &App, copied: Copied) {
             }
         }
     }
-    // The picture was for others, and is large.
-    let picture = copied.picture.filter(|_| matches!(*WHOSE, Whose::Own));
+    // The bitmap was for others, and is large.
+    let picture = copied.picture.map(|(png, _)| (png, Vec::new()));
     KEPT.set(Some(Copied { picture, ..copied }));
+    COUNT.set(COUNT.get() + 1);
+    COUNT.get()
 }
 
 /// GPUI takes a picture where there is no text to give.
@@ -159,16 +169,31 @@ fn with_mark(item: ClipboardItem) -> ClipboardItem {
     kept.unwrap_or(item)
 }
 
-/// Whether `copied` is what this program put there last.
-pub fn is_ours(copied: &Copied) -> bool {
-    let text = |c: &Copied| c.item.text().map(|t| t.replace("\r\n", "\n"));
-    KEPT.with_borrow(|k| {
+/// The number of the last copy here, when `copied` is still that one.
+pub fn ours(copied: &Copied) -> Option<u64> {
+    let text = |i: &ClipboardItem| i.text().map(|t| t.replace("\r\n", "\n"));
+    let png = |i: &ClipboardItem| {
+        i.entries().iter().find_map(|e| match e {
+            gpui::ClipboardEntry::Image(i) => Some(i.bytes.clone()),
+            _ => None,
+        })
+    };
+    let same = KEPT.with_borrow(|k| {
         k.as_ref().is_some_and(|k| {
             // Linux gives no HTML to anybody.
             let html = !cfg!(windows) || k.html == copied.html;
-            html && text(k) == text(copied)
+            let words = text(&k.item);
+            if !html || words != text(&copied.item) {
+                return false;
+            }
+            // With neither words nor HTML the picture has to be the same.
+            // Windows may give a few bytes more than were put there.
+            let only = words.is_none() && copied.html.is_none();
+            let (was, is) = (png(&item_for_gpui(k)), png(&copied.item));
+            !only || matches!((was, is), (Some(was), Some(is)) if is.starts_with(&was))
         })
-    })
+    });
+    same.then(|| COUNT.get())
 }
 
 #[cfg(test)]
@@ -190,16 +215,33 @@ mod tests {
             item: item.clone(),
             ..text("", Some("<b>"))
         }));
-        assert!(is_ours(&text("a\nb", Some("<b>"))));
-        assert!(!is_ours(&text("a\nc", Some("<b>"))));
+        assert!(ours(&text("a\nb", Some("<b>"))).is_some());
+        assert!(ours(&text("a\nc", Some("<b>"))).is_none());
         if cfg!(windows) {
-            assert!(!is_ours(&text("a\nb", Some("<i>"))));
-            assert!(!is_ours(&text("a\nb", None)));
+            assert!(ours(&text("a\nb", Some("<i>"))).is_none());
+            assert!(ours(&text("a\nb", None)).is_none());
         }
         let back = with_mark(ClipboardItem::new_string("a\nb".into()));
         assert_eq!(back.metadata(), item.metadata());
         let other = with_mark(ClipboardItem::new_string("b".into()));
         assert_eq!(other.metadata(), None);
+    }
+
+    #[test]
+    fn a_picture_is_ours_when_its_bytes_are() {
+        let picture = |bytes: &[u8]| Copied {
+            picture: Some((bytes.to_vec(), Vec::new())),
+            ..Copied::default()
+        };
+        let there = |bytes: &[u8]| Copied {
+            item: item_for_gpui(&picture(bytes)),
+            ..Copied::default()
+        };
+        KEPT.set(Some(picture(b"abc")));
+        assert!(ours(&there(b"abc")).is_some());
+        assert!(ours(&there(b"abc\0")).is_some());
+        assert!(ours(&there(b"abd")).is_none());
+        assert!(ours(&Copied::default()).is_none());
     }
 
     #[test]

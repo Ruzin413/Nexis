@@ -43,6 +43,7 @@ pub fn read(html: &str, pictures: Pictures<'_>) -> Content {
         cells: 0,
         paras: 0,
         word: false,
+        pre: false,
         open_end: false,
     };
     for token in Tokens::new(html) {
@@ -187,11 +188,14 @@ struct Reader<'a, 'p> {
     paras: usize,
     /// Written by Word.
     word: bool,
+    /// `<pre>` was the last thing read.
+    pre: bool,
     open_end: bool,
 }
 
 impl<'a> Reader<'a, '_> {
     fn token(&mut self, token: Token<'a>) {
+        let after_pre = std::mem::take(&mut self.pre);
         match token {
             Token::Sheet(css) => self.sheet.read(css),
             Token::Condition("") => self.unseen = self.unseen.saturating_sub(1),
@@ -208,11 +212,22 @@ impl<'a> Reader<'a, '_> {
                 self.open_end = inline || (self.word && self.open.iter().any(block));
             }
             Token::Text(text) => {
+                // A line end that is only there to begin the text below.
+                let mut text: &str = &text;
+                if after_pre {
+                    let rest = text
+                        .strip_prefix("\r\n")
+                        .or_else(|| text.strip_prefix('\n'));
+                    text = rest.unwrap_or(text);
+                }
                 if self.hidden.is_none() {
-                    self.text(&text);
+                    self.text(text);
                 }
             }
-            Token::Start(tag) => self.start(tag),
+            Token::Start(tag) => {
+                self.pre = tag.name == "pre";
+                self.start(tag);
+            }
             Token::End(name) => self.end(&name),
         }
     }
@@ -240,12 +255,11 @@ impl<'a> Reader<'a, '_> {
         let mut run = String::with_capacity(text.len());
         let mut last_return = false;
         for c in text.chars() {
+            let after_return = std::mem::replace(&mut last_return, c == '\r');
             let c = match c {
                 '\u{a0}' if look.blanks => ' ',
                 '\r' | '\n' if look.pre => {
-                    let second = c == '\n' && last_return;
-                    last_return = c == '\r';
-                    if second {
+                    if c == '\n' && after_return {
                         continue;
                     }
                     LINE_BREAK
@@ -265,7 +279,6 @@ impl<'a> Reader<'a, '_> {
                     continue;
                 }
             };
-            last_return = false;
             // The marks of text direction and of no width do no harm.
             if !allowed_char(c) || c == ed_model::doc::OBJECT {
                 continue;

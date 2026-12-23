@@ -9,14 +9,14 @@ pub const END: &str = "<!--EndFragment-->";
 pub fn unwrap(bytes: &[u8]) -> Option<String> {
     let end = bytes.iter().position(|b| *b == 0).unwrap_or(bytes.len());
     let bytes = &bytes[..end];
-    let head = &bytes[..bytes.iter().position(|b| *b == b'<').unwrap_or(0)];
-    let head = String::from_utf8_lossy(head);
+    let first = bytes.iter().position(|b| *b == b'<').unwrap_or(0);
+    let head = String::from_utf8_lossy(&bytes[..first]);
     let place = |name: &str| -> Option<usize> {
         let line = head.lines().find_map(|l| l.strip_prefix(name))?;
         line.trim().parse().ok()
     };
     let from = place("StartHTML:").filter(|f| bytes.get(*f) == Some(&b'<'));
-    let from = from.unwrap_or(head.len());
+    let from = from.unwrap_or(first);
     let to = place("EndHTML:").filter(|t| (from..=bytes.len()).contains(t));
     let page = &bytes[from..to.unwrap_or(bytes.len())];
     (!page.is_empty()).then(|| String::from_utf8_lossy(page).into_owned())
@@ -69,5 +69,7 @@ mod tests {
             Some("<b>".into())
         );
         assert_eq!(unwrap(b""), None);
+        // Bytes that are no text are longer when they are shown.
+        assert_eq!(unwrap(b"\xff\xff\xff<b>"), Some("<b>".into()));
     }
 }

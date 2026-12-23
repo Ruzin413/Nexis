@@ -397,6 +397,11 @@ impl Look {
                     self.chars().size_cs = Some((s * 2.0).round() as u32);
                 }
             }
+            "mso-ansi-font-size" => {
+                if let Some(s) = font_size(value, around) {
+                    self.chars().size = Some((s * 2.0).round() as u32);
+                }
+            }
             "mso-bidi-font-weight" => self.chars().bold_cs = weight(value),
             "mso-bidi-font-style" => {
                 self.chars().italic_cs = Some(!value.eq_ignore_ascii_case("normal"));

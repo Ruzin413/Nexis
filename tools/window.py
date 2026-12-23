@@ -1,9 +1,10 @@
 """Drives a window of Nexis that nobody sees, without the mouse and keyboard of
 the PC: several at once, while the user works.
 
-    python tools/window.py start <nexis.exe> [file] [--data folder] [--size 1366x760]
+    python tools/window.py start <nexis.exe> [file] [--data folder] [--size 1366x760] [--clipboard folder]
         starts it on a desktop of its own and prints its number. Without --data it
-        gets a new, empty folder for its settings.
+        gets a new, empty folder for its settings. With --clipboard the files in that
+        folder are its clipboard: text.txt, html.bin, sheet.xml, picture.png.
     python tools/window.py <number> <step> <step> ...
         click=120,60  double=x,y  triple=x,y  right=x,y  move=x,y  wheel=x,y,-3
         drag=x,y>x,y  (each with ctrl+ or shift+ in front: shift+click=300,200)
@@ -179,12 +180,14 @@ def opened():
 
 
 def start(words):
-    exe, file, data, size = None, None, None, (1366, 760)
+    exe, file, data, size, clipboard = None, None, None, (1366, 760), "own"
     words = list(words)
     while words:
         word = words.pop(0)
         if word == "--data":
             data = Path(words.pop(0)).resolve()
+        elif word == "--clipboard":
+            clipboard = str(Path(words.pop(0)).resolve())
         elif word == "--size":
             size = tuple(int(n) for n in words.pop(0).split("x"))
         elif exe is None:
@@ -203,7 +206,7 @@ def start(words):
     place = desktop()
     KEPT.mkdir(parents=True, exist_ok=True)
     names = KEPT / f"{os.getpid()}-{time.time_ns()}.names"
-    os.environ |= {"LOCALAPPDATA": str(data), "NEXIS_CLIPBOARD": "own", "NEXIS_SILENT": "1", "NEXIS_NAMES": str(names)}
+    os.environ |= {"LOCALAPPDATA": str(data), "NEXIS_CLIPBOARD": clipboard, "NEXIS_SILENT": "1", "NEXIS_NAMES": str(names)}
     startup = Startup(cb=ctypes.sizeof(Startup), desktop=DESKTOP)
     process = Process()
     line = ctypes.create_unicode_buffer(f'"{exe}"' + (f' "{file}"' if file else ""))

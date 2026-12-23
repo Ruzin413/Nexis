@@ -37,7 +37,7 @@ fn doc_with(paras: &[&str]) -> Doc {
     doc
 }
 
-fn editor(paras: &[&str]) -> DocEditor<FakeShaper> {
+pub(super) fn editor(paras: &[&str]) -> DocEditor<FakeShaper> {
     let mut e = DocEditor::new(FakeShaper, doc_with(paras));
     e.set_viewport(700.0);
     e.display_list();

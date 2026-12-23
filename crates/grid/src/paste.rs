@@ -56,8 +56,8 @@ pub struct PasteSpecial {
 /// What a clip holds besides cells. Places are counted from its corner.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Extras {
-    merges: Vec<CellRange>,
-    links: Vec<CellLink>,
+    pub(crate) merges: Vec<CellRange>,
+    pub(crate) links: Vec<CellLink>,
     sparks: Vec<Copied>,
     /// Formulas are relative to the first cell of the ranges, `Placed::from`
     /// on the sheet.
@@ -523,9 +523,13 @@ impl Styles<'_> {
         if let Some(id) = self.made.get(&(old, new)) {
             return *id;
         }
-        let mut style = self.book.style(old).clone();
-        mix(&mut style, self.book.style(new));
         let all = self.book.workbook().styles.iter().chain(&self.new);
+        let of = |id: StyleId| {
+            let mut all = all.clone();
+            all.nth(id.0 as usize).unwrap_or(self.book.style(id))
+        };
+        let mut style = of(old).clone();
+        mix(&mut style, of(new));
         let known = all.clone().position(|s| *s == style);
         let id = StyleId(known.unwrap_or_else(|| all.count()) as u32);
         if known.is_none() {
@@ -773,7 +777,8 @@ impl Book {
             let mut styles = Styles {
                 book: self,
                 made: HashMap::new(),
-                new: Vec::new(),
+                // Those the clip brings have their numbers already.
+                new: clip.styles.clone(),
             };
             cells = self.special_cells(sheet, clip, &tiles, how, &mut styles);
             ops.extend(styles.new.into_iter().map(SheetOp::AddStyle));
@@ -929,6 +934,11 @@ impl Book {
     /// Pastes formulas that show what the copied cells hold, so that it
     /// changes with them.
     pub fn paste_link(&mut self, sheet: usize, clip: &Clip, dest: Rect) -> Result<Rect, BookError> {
+        if clip.outside {
+            return Err(BookError::Refused(
+                "Cells of another program cannot be linked. Paste them instead",
+            ));
+        }
         let (rows, cols) = clip.size();
         if u64::from(rows) * u64::from(cols) > MAX_PASTE_CELLS {
             return Err(BookError::Refused(
