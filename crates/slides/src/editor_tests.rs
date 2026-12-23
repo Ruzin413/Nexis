@@ -432,11 +432,23 @@ fn accepted_suggestions_are_one_undo_step_and_conflicts_change_nothing() {
     assert_eq!(e.status(), "Slide 1 of 4");
     assert!(!e.can_undo());
 
-    // An edit since then is not overwritten, and nothing is half applied.
+    // Another slide in between does no harm: the new one still goes after
+    // the slides it was made to follow.
     e.duplicate_slide().unwrap();
+    e.accept_proposed("Change", &ops).unwrap();
+    assert_eq!(e.status(), "Slide 6 of 6");
+    e.undo();
+
+    // An edit since then is not overwritten, and nothing is half applied.
+    let other = SlideOp::SetText {
+        loc: TextLoc::shape(first, shape),
+        body: Some(Box::new(TextBody::plain("Mine"))),
+    };
+    e.edit("Title", None, vec![other], |_, v| v.clone())
+        .unwrap();
     let now = e.presentation().clone();
     match e.accept_proposed("Change", &ops) {
-        Err(AcceptError::Conflict(at)) => assert_eq!(at, SlideTarget::Order),
+        Err(AcceptError::Conflict(at)) => assert_eq!(at, SlideTarget::Shape(first, shape)),
         other => panic!("{other:?}"),
     }
     assert_eq!(e.presentation(), &now);
