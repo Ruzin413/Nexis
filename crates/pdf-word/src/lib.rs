@@ -8,23 +8,26 @@
 //! the structure that some programs add to the file.
 //!
 //! A page is read in these steps, each in its own module: `page` takes the
-//! letters and lines, `grid` finds ruled tables, `layout` makes lines and
-//! columns, `para` paragraphs. Then `repeat` finds the headers, `flow` puts
-//! the pages together, `styles` finds the headings, and `build` writes the
-//! document.
+//! letters and lines, `grid` finds ruled tables and frames, `layout` makes
+//! lines and columns, `para` paragraphs. Then `repeat` finds the headers,
+//! `notes` the footnotes and endnotes, `flow` puts the pages together,
+//! `styles` finds the headings, and `build` writes the document.
+//!
+//! How much is lost is measured with `tests/support/compare.py`, on files
+//! that `tests/support/samples.ps1` makes with Word.
 //!
 //! Still open:
-//! - Footnotes stay text at the end of the page, and a header that changes
-//!   from chapter to chapter is taken for text.
-//! - A row of a table that goes on over a page becomes two rows.
-//! - Lines whose parts are set apart by tabs can become a table without lines
-//!   if the file has no structure.
+//! - A header that changes from chapter to chapter is taken for text.
+//! - A row of a table that goes on over a page is told from two rows only if
+//!   the file has structure, or if a word goes on and other cells are empty.
+//! - Footnotes below each column of a page stay text, and so do notes at
+//!   the end of a chapter.
+//! - Files without structure that Word did not write may get headings one
+//!   level off, and a few lines with tabs become a table if there are many.
 //! - Text from right to left keeps the order in which it is drawn.
 //! - The letters of Devanagari text come out right only if the font is given
-//!   by [`Options::fonts`] or the file states them well.
-//! - The time for a file of 300 pages is not measured (`tests/speed.rs`), and
-//!   the comparison with files of Word (`tests/word.rs`) runs only where they
-//!   are; it has no lowest share that it demands.
+//!   by [`Options::fonts`] or the file states them well. Fonts with letters
+//!   in the place of others, such as Preeti, give what the file says.
 
 mod build;
 mod cells;

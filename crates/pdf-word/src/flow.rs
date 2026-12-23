@@ -561,6 +561,60 @@ fn row_text(table: &Table, row: usize) -> String {
     texts.collect::<Vec<_>>().join("\t")
 }
 
+/// The cells of the last row of a table and of row `row` of its next part, by
+/// pairs, if the end of the page divided one row into these two.
+fn divided_row(last: &Table, next: &Table, row: usize) -> Option<Vec<(usize, usize)>> {
+    let rows = last.grid.ys.len() - 1;
+    let of = |table: &Table, rows: std::ops::Range<usize>| -> Vec<usize> {
+        let cells = table.grid.cells.iter().enumerate();
+        let own = cells.filter(|(_, cell)| cell.rows == rows);
+        own.map(|(index, _)| index).collect()
+    };
+    let above = of(last, rows - 1..rows);
+    let below = of(next, row..row + 1);
+    let columns = |table: &Table, cells: &[usize]| -> Vec<std::ops::Range<usize>> {
+        let cells = cells.iter().map(|cell| &table.grid.cells[*cell]);
+        cells.map(|cell| cell.columns.clone()).collect()
+    };
+    let is_whole = columns(last, &above) == columns(next, &below)
+        && columns(last, &above)
+            .iter()
+            .map(|own| own.len())
+            .sum::<usize>()
+            == last.grid.xs.len() - 1;
+    if !is_whole {
+        return None;
+    }
+    let pairs: Vec<(usize, usize)> = above.into_iter().zip(below).collect();
+    let mut is_one = false;
+    let mut has_empty = false;
+    for (above, below) in &pairs {
+        let (above, below) = (&last.cells[*above], &next.cells[*below]);
+        let (Some(end), Some(start)) = (above.last(), below.first()) else {
+            // What starts here is new.
+            if !below.is_empty() {
+                return None;
+            }
+            has_empty |= !above.is_empty();
+            continue;
+        };
+        let start_text = start.text();
+        if let (Some(a), Some(b)) = (end.mark(), start.mark()) {
+            is_one |= a == b;
+        } else if start_text.starts_with(char::is_lowercase)
+            && !end.text().ends_with(['.', '!', '?'])
+        {
+            is_one = true;
+        } else {
+            return None;
+        }
+    }
+    let has_marks = pairs
+        .iter()
+        .any(|(_, below)| next.cells[*below].iter().any(|line| line.mark().is_some()));
+    (is_one && (has_marks || has_empty)).then_some(pairs)
+}
+
 fn add_rows(last: &mut Table, next: Table) {
     // The first row again at the top of each page.
     let first = row_text(last, 0);
@@ -573,9 +627,27 @@ fn add_rows(last: &mut Table, next: Table) {
             .iter()
             .filter(|c| c.rows.start == 0)
             .all(is_heading);
-    let skip = usize::from(repeats);
+    let mut skip = usize::from(repeats);
     last.has_heading |= repeats;
     let rows = last.grid.ys.len() - 1;
+    let mut next = next;
+    if let Some(pairs) = divided_row(last, &next, skip) {
+        for (above, below) in pairs {
+            let mut lines = std::mem::take(&mut next.cells[below]);
+            let own = &mut last.cells[above];
+            // As if they stood on one page.
+            if let (Some(end), Some(first)) = (own.last(), lines.first()) {
+                let down = end.y + end.size * 1.22 - first.y;
+                for line in &mut lines {
+                    line.y += down;
+                    line.chunks.iter_mut().for_each(|chunk| chunk.y += down);
+                }
+            }
+            own.append(&mut lines);
+        }
+        last.grid.ys[rows] += next.grid.ys[skip + 1] - next.grid.ys[skip];
+        skip += 1;
+    }
     let end = last.grid.ys[rows];
     let start = next.grid.ys[skip];
     let ys = next.grid.ys[skip + 1..].iter();

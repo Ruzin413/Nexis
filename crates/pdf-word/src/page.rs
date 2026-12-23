@@ -270,15 +270,15 @@ impl PieceReader<'_> {
         if piece.letters.is_empty() {
             return;
         }
-        let ends = |f: fn(f32, f32) -> f32, from: f32| {
-            let places = piece.letters.iter().flat_map(|l| [l.x0, l.x1]);
-            places.fold(from, f)
-        };
         if let Some(spacing) = letter_spacing(sheet, &piece) {
             for letter in &mut piece.letters {
                 letter.extras.spacing = spacing;
             }
         }
+        let ends = |f: fn(f32, f32) -> f32, from: f32| {
+            let places = piece.letters.iter().flat_map(|l| [l.x0, l.x1]);
+            places.fold(from, f)
+        };
         (piece.x0, piece.x1) = (ends(f32::min, f32::MAX), ends(f32::max, f32::MIN));
         sheet.pieces.push(piece);
     }
