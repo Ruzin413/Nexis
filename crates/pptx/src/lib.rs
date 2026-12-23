@@ -37,6 +37,7 @@ mod headers;
 mod look;
 mod masters;
 mod notes;
+mod properties;
 mod props;
 mod read;
 mod resize;
@@ -70,6 +71,7 @@ use thiserror::Error;
 
 pub use fonts::EmbeddedFont;
 pub use form_reuse::Reused;
+pub use properties::Properties;
 pub use single::{SingleLink, read_single, write_single};
 pub use template::{blank, save_new};
 

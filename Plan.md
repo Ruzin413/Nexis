@@ -338,6 +338,14 @@ used first; these come before anything rare:
    Copy and paste with formats between Nexis, the real Office and web pages, and of
    pictures and shapes; until now other programs got and gave plain text only
    [shared]
+   Templates for PowerPoint (the user, 2026-12-23): there are two, Proposal and
+   Lesson, both plain white, at the end of a list under File > New. Wanted: about
+   a dozen that are really designed (own theme, master, layouts, pictures or
+   shapes, sample slides) for business, school, a report, a pitch, a portfolio, a
+   photo album, a timeline, a certificate, also in Nepali; shown with a picture of
+   their first slide on the start page and under New, for the program in use first;
+   a choice of colors; opening .potx, .dotx and .xltx as a new file and saving
+   one's own as a template. Then the same for Word and Excel
 1. Excel, Home: Format Cells (Ctrl+1: number, alignment, font, border, fill,
    protection), Increase and Decrease Decimal, Comma Style, Accounting,
    Orientation (turned text), Cell Styles, Clear (all, formats, contents, notes,

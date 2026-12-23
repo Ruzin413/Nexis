@@ -56,6 +56,7 @@ pub mod spelling;
 pub mod table;
 pub mod table_look;
 mod table_look_draw;
+pub mod template;
 pub mod text;
 pub mod textedit;
 mod thesaurus;
