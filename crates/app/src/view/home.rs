@@ -5,7 +5,7 @@ use ed_model::doc::Color;
 use ed_ui::actions::{FormatCommand, HomeCommand, HomeState, TextCase, TextLines, TextUnderline};
 use gpui::{Context, KeyBinding, Window, actions, prelude::*};
 
-use super::{AppShaper, CONTEXT, DocEditor, DocumentView, highlight_of, normalize_newlines};
+use super::{AppShaper, CONTEXT, DocEditor, DocumentView, highlight_of};
 
 actions!(
     document,
@@ -87,13 +87,6 @@ impl DocumentView {
         cx: &mut Context<Self>,
     ) {
         use HomeCommand as H;
-        let text = match command {
-            H::PasteText => match ed_ui::clipboard::read(cx).and_then(|c| c.text()) {
-                Some(text) => normalize_newlines(&text),
-                None => return,
-            },
-            _ => String::new(),
-        };
         if command == H::Symbols {
             if let Some(e) = self.word_mut() {
                 e.show_symbols(!e.symbols_shown());
@@ -140,7 +133,6 @@ impl DocumentView {
                 };
                 e.sort(by, falling);
             }
-            H::PasteText => e.insert_text(&text, "Paste"),
             H::SelectAll => e.select_all(),
             // Done above.
             H::Symbols => {}

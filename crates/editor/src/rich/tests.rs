@@ -37,7 +37,7 @@ fn doc_with(paras: &[&str]) -> Doc {
     doc
 }
 
-fn editor(paras: &[&str]) -> DocEditor<FakeShaper> {
+pub(super) fn editor(paras: &[&str]) -> DocEditor<FakeShaper> {
     let mut e = DocEditor::new(FakeShaper, doc_with(paras));
     e.set_viewport(700.0);
     e.display_list();
@@ -1111,4 +1111,65 @@ fn spacing_between_and_inside_paragraphs_is_as_in_word() {
     e.apply_ops("", spacing(LineSpacing::Exact(1200))).unwrap();
     tops(&mut e);
     near(base(&e), 64.0);
+}
+
+#[test]
+fn a_picture_adds_no_room_between_lines() {
+    let (doc, first, _, _) = picture_doc();
+    let mut e = DocEditor::new(FakeShaper, doc);
+    e.set_viewport(800.0);
+    e.display_list();
+    e.select_range(Pos::new(first, 0), Pos::new(first, 0));
+    let mut spaced = |n| {
+        e.set_paragraph(vec![ParaProp::LineSpacing(Some(LineSpacing::Auto(n)))]);
+        e.display_list();
+        e.core.layout(first).unwrap().lines[0].height
+    };
+    let (single, more) = (spaced(240), spaced(360));
+    // In Word a picture of 30 pt beside text of 13.45 pt makes a line of
+    // 32.95 pt, and one of 39.65 pt at one and a half: half the text more.
+    // The fake font is as high as its size, 11 pt.
+    let text = 11.0 * 96.0 / 72.0;
+    assert!((more - single - text / 2.0).abs() < 0.05, "{more} {single}");
+}
+
+#[test]
+fn three_clicks_select_the_paragraph() {
+    let mut e = editor(&["one two", "three four", "five"]);
+    let ids: Vec<BlockId> = e.doc().body().to_vec();
+    let right = Align::Right;
+    e.select_range(Pos::new(ids[1], 0), Pos::new(ids[1], 0));
+    e.set_paragraph(vec![ParaProp::Align(Some(right.clone()))]);
+    let y = |e: &mut DocEditor<FakeShaper>, i: usize| {
+        e.select_range(Pos::new(ids[i], 1), Pos::new(ids[i], 1));
+        let r = e.caret_box();
+        Point {
+            x: r.x,
+            y: r.y + r.h / 2.0,
+        }
+    };
+    let at = y(&mut e, 0);
+    e.select_paragraph_at(at);
+    let sel = e.selection();
+    assert_eq!(
+        (sel.anchor, sel.head),
+        (Pos::new(ids[0], 0), Pos::new(ids[1], 0))
+    );
+    assert_eq!(e.selected_text(), "one two\n");
+    // What is typed takes the place of the text, not of the paragraph.
+    e.type_text("X");
+    assert_eq!(texts(&e), ["X", "three four", "five"]);
+    assert_eq!(caret(&e), Pos::new(ids[0], 1));
+    // Deleted it goes whole, and the next one keeps its look.
+    let at = y(&mut e, 0);
+    e.select_paragraph_at(at);
+    e.delete_selection("Cut");
+    assert_eq!(texts(&e), ["three four", "five"]);
+    assert_eq!(e.doc().paragraph(ids[1]).unwrap().format.align, Some(right));
+    e.undo();
+    assert_eq!(texts(&e), ["X", "three four", "five"]);
+    // The last one has no mark to take.
+    let at = y(&mut e, 2);
+    e.select_paragraph_at(at);
+    assert_eq!(e.selected_text(), "five");
 }

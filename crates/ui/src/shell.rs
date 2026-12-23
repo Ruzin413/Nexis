@@ -11,7 +11,8 @@ use gpui::{
 
 use crate::actions::{
     CompareWith, Copy, Cut, EditState, FoldRibbon, FormatCommand, FormatState, Open, OtherPane,
-    Paste, Redo, Save, SaveAs, SheetCommand, SheetFormat, SlideCommand, Undo, WordCommand,
+    Paste, PasteOurs, PasteText, PasteTheirs, Redo, Save, SaveAs, SheetCommand, SheetFormat,
+    SlideCommand, Undo, WordCommand,
 };
 use crate::chat::{Chat, ChatEvent};
 use crate::dialog::{self, Layer};
@@ -22,7 +23,7 @@ use crate::names::Named;
 use crate::pane::{self, Side};
 use crate::settings::{OpenSettings, Section, Settings, SettingsEvent};
 use crate::theme::{self, rgb};
-use ribbon::{Act, Button, Group, Tab};
+use ribbon::{Act, Button, Choices, Entry, Group, Tab};
 
 mod equation;
 pub mod file_page;
@@ -205,6 +206,8 @@ pub enum FileCommand {
     Compare(CompareWith),
     /// Close what is open and show the start page.
     Home,
+    /// The same, but of several windows only this one closes.
+    Close,
     /// Restore the recovered work with this id.
     Restore(usize),
     DiscardRecovery(usize),
@@ -831,6 +834,7 @@ impl Shell {
     }
 
     fn title_strip(&self, window: &Window, cx: &mut Context<Self>) -> Div {
+        use ribbon::tip;
         let white = gpui::white().opacity(0.2);
         let on_accent = |id: &'static str, name: &str| {
             div()
@@ -916,14 +920,23 @@ impl Shell {
             .flex()
             .items_center()
             .gap_1()
-            .child(on_accent("home", "house").on_click(self.file(FileCommand::Home, cx)))
-            .child(command(
-                "save",
-                "save",
-                Some(self.file(FileCommand::Save, cx)),
-            ))
-            .child(command("undo", "undo-2", self.send(Undo, |s| s.can_undo)))
-            .child(command("redo", "redo-2", self.send(Redo, |s| s.can_redo)));
+            .child(
+                on_accent("home", "house")
+                    .tooltip(tip("Start page", "Ctrl+W", "Closes what is open."))
+                    .on_click(self.file(FileCommand::Home, cx)),
+            )
+            .child(
+                command("save", "save", Some(self.file(FileCommand::Save, cx)))
+                    .tooltip(tip("Save", "Ctrl+S", "")),
+            )
+            .child(
+                command("undo", "undo-2", self.send(Undo, |s| s.can_undo))
+                    .tooltip(tip("Undo", "Ctrl+Z", "")),
+            )
+            .child(
+                command("redo", "redo-2", self.send(Redo, |s| s.can_redo))
+                    .tooltip(tip("Redo", "Ctrl+Y", "")),
+            );
         let right = div()
             .flex()
             .items_center()
@@ -1126,7 +1139,8 @@ impl Shell {
                     .letters("V")
                     .keys("Ctrl+V")
                     .help("Put in what you copied or cut last.")
-                    .does(Act::send(Paste)),
+                    .does(Act::send(Paste))
+                    .drop(|_, _| Choices::new(ways_to_paste(Kind::Presentation))),
             )
             .item(
                 Button::new("cut", "scissors", "Cut")
@@ -1444,6 +1458,19 @@ impl Render for Shell {
             .text_size(px(13.))
             .text_color(rgb(theme::TEXT))
             .bg(rgb(theme::SURFACE))
+            .on_action(cx.listener(|this, _: &crate::actions::New, _, cx| {
+                // Nothing is written in a PDF file: a new document it is.
+                let kind = match this.kind {
+                    Kind::Pdf => Kind::Word,
+                    kind => kind,
+                };
+                cx.emit(ShellEvent::File(FileCommand::New(kind)));
+            }))
+            .on_action(cx.listener(|this, _: &crate::actions::CloseFile, _, cx| {
+                if !this.is_home() {
+                    cx.emit(ShellEvent::File(FileCommand::Close));
+                }
+            }))
             .on_action(
                 cx.listener(|_, _: &Open, _, cx| cx.emit(ShellEvent::File(FileCommand::Open))),
             )
@@ -1612,6 +1639,25 @@ fn group(label: &'static str, content: impl IntoElement) -> Div {
 
 /// A button that runs `click`, or a visibly disabled one if there is none.
 /// Pressing it leaves the keyboard focus where it was.
+/// What the arrow under Paste offers, in Word and PowerPoint.
+fn ways_to_paste(kind: Kind) -> [Entry; 3] {
+    let theirs = Entry::new("Keep the look it had");
+    let ours = Entry::new("Take the look of this place")
+        .help("Bold, italic, lists and tables stay; fonts, sizes and colors are the ones here.");
+    // As in Office: slides have a look of their own, and pages take any.
+    let (first, second) = match kind {
+        Kind::Presentation => (ours, theirs.does(Act::send(PasteTheirs))),
+        _ => (theirs, ours.does(Act::send(PasteOurs))),
+    };
+    [
+        first.keys("Ctrl+V").does(Act::send(Paste)),
+        second,
+        Entry::new("Only the text")
+            .keys("Ctrl+Shift+V")
+            .does(Act::send(PasteText)),
+    ]
+}
+
 fn enable(button: Stateful<Div>, click: Option<Click>, hover: impl Into<Hsla>) -> Stateful<Div> {
     let hover = hover.into();
     match click {

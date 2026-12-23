@@ -460,6 +460,8 @@ pub struct ParaLayout {
     pub(crate) leaders: Vec<(usize, TabLeader)>,
     /// Extents of the paragraph mark, for empty lines.
     mark: (f32, f32),
+    /// Of the font at the end, for lines with nothing but pictures.
+    font_height: f32,
     pub label: Option<Label>,
     pub geometry: Geometry,
     /// See [`super::keep::Ties`].
@@ -504,6 +506,11 @@ fn is_control(text: &str) -> bool {
     text.chars().all(|c| c.is_control())
 }
 
+fn is_picture(run: Option<&Paint>) -> bool {
+    let object = run.and_then(|p| p.object.as_ref());
+    matches!(object, Some(ObjectKind::Image(_) | ObjectKind::Drawing))
+}
+
 impl ParaLayout {
     #[allow(clippy::too_many_arguments)]
     pub fn new<S: Shaper>(
@@ -520,8 +527,9 @@ impl ParaLayout {
         // Markers have no height to go by.
         let tall = |r: &&ed_text::ShapedRun| r.ascent + r.descent > 0.0;
         let last = shaped.runs.last().filter(tall);
+        let picture = last.is_some_and(|r| is_picture(paints.get(r.style)));
         let last = last.map(|r| (r.ascent, r.descent));
-        let mark_shaped = if last.is_none() {
+        let mark_shaped = if last.is_none() || picture {
             shaper.shape_runs(
                 " ",
                 &[StyledRun {
@@ -533,6 +541,10 @@ impl ParaLayout {
             ShapedText::default()
         };
         let mark_extents = last.unwrap_or((mark_shaped.ascent, mark_shaped.descent));
+        let font_height = match last.filter(|_| !picture) {
+            Some((ascent, descent)) => ascent + descent,
+            None => mark_shaped.ascent + mark_shaped.descent,
+        };
         let label = label.filter(|l| !l.is_empty()).map(|l| Label {
             shaped: shape(shaper, &l, mark.0),
             style: mark.0,
@@ -621,6 +633,7 @@ impl ParaLayout {
             forced,
             leaders: Vec::new(),
             mark: mark_extents,
+            font_height,
             label,
             geometry,
             above: 0.0,
@@ -947,10 +960,10 @@ impl ParaLayout {
         let natural = ascent + descent;
         let height = match g.spacing {
             // Of two fonts in a line only the taller one counts for the
-            // room between lines, as measured in Word.
+            // room between lines, and a picture never, as measured in Word.
             LineSpacing::Auto(n) => {
                 let more = n.clamp(24, 2400) as f32 / 240.0 - 1.0;
-                (natural + more * self.tallest(start, end).unwrap_or(natural)).max(1.0)
+                (natural + more * self.tallest(start, end)).max(1.0)
             }
             LineSpacing::AtLeast(t) => natural.max(twips(t)),
             LineSpacing::Exact(t) => twips(t).max(1.0),
@@ -990,15 +1003,20 @@ impl ParaLayout {
         Line { glyphs, ..line }
     }
 
-    /// The height of the tallest font or object of a line.
-    fn tallest(&self, start: usize, end: usize) -> Option<f32> {
+    /// The height of the tallest font of a line, that of the paragraph's mark
+    /// when it has only pictures.
+    fn tallest(&self, start: usize, end: usize) -> f32 {
         let runs = self.shaped.runs.iter();
         let of_line = |r: &&ed_text::ShapedRun| {
-            r.text.start < end.max(start + 1) && r.text.end > start && r.ascent + r.descent > 0.0
+            r.text.start < end.max(start + 1)
+                && r.text.end > start
+                && r.ascent + r.descent > 0.0
+                && !is_picture(self.paints.get(r.style))
         };
         runs.filter(of_line)
             .map(|r| r.ascent + r.descent)
             .reduce(f32::max)
+            .unwrap_or(self.font_height)
     }
 
     /// How far the runs of a line go above and below its baseline.

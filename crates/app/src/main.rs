@@ -4,6 +4,7 @@
 
 mod ai;
 mod canvas;
+mod copied;
 mod crash;
 mod dark;
 mod deck;
@@ -465,6 +466,25 @@ fn bind_all_keys(cx: &mut App) {
     cx.set_global(ed_grid::Clipboard {
         read: ed_ui::clipboard::read,
         write: ed_ui::clipboard::write,
+        read_all: |cx| {
+            let Some(all) = ed_ui::clipboard::read_all(cx) else {
+                return ed_grid::Found::default();
+            };
+            ed_grid::Found {
+                ours: ed_ui::clipboard::ours(&all),
+                item: Some(all.item),
+                html: all.html,
+                sheet: all.sheet,
+            }
+        },
+        write_all: |cx, item, html| {
+            let copied = ed_ui::clipboard::Copied {
+                item,
+                html,
+                ..Default::default()
+            };
+            ed_ui::clipboard::write_all(cx, copied)
+        },
     });
     cx.bind_keys(view::key_bindings());
     cx.bind_keys(deck::key_bindings());

@@ -1,0 +1,12 @@
+[package]
+name = "ed-html"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+ed-model.workspace = true
+quick-xml.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true

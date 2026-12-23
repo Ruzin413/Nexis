@@ -353,7 +353,11 @@ impl SlidesView {
         }
     }
 
-    pub(super) fn render_kinds(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(super) fn render_kinds(
+        &self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
         let g = self.charts.gallery.as_ref()?;
         let groups = KINDS.iter().enumerate().map(|(i, (name, _))| {
             div()
@@ -468,19 +472,7 @@ impl SlidesView {
                             .children(tiles),
                     ),
             );
-        Some(
-            div()
-                .absolute()
-                .top_0()
-                .left_0()
-                .size_full()
-                .flex()
-                .items_center()
-                .justify_center()
-                .occlude()
-                .child(card)
-                .into_any_element(),
-        )
+        Some(ed_ui::dialog::over_window(card, window))
     }
 
     // ---- The numbers ----
@@ -596,6 +588,10 @@ impl SlidesView {
         }
     }
 
+    pub(super) fn numbers_open(&self) -> bool {
+        self.charts.numbers.is_some()
+    }
+
     pub(super) fn render_numbers(&self, cx: &mut Context<Self>) -> Option<Div> {
         let bar = div()
             .flex()
@@ -641,7 +637,11 @@ impl SlidesView {
             ))
             .child(act("chart-close", "Close", SlideChartCommand::Numbers, cx));
         Some(
+            // In a low window it is this that gives way, not the slide.
             base.h(gpx(260.))
+                .flex_shrink(1.0)
+                .min_h_0()
+                .overflow_hidden()
                 .child(bar)
                 .child(div().flex_1().min_h_0().child(n.pane.clone())),
         )
