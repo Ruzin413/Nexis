@@ -13,8 +13,8 @@ use ed_editor::rich::{
 };
 use ed_model::doc::{
     Align, Block, BlockId, Color as DocColor, Columns, Container, Doc, FontRef, Fragment,
-    HeaderKind, Inline, ParaFormat, Paragraph, Pos, SectionStart, ShapeFill, THEMES, ThemeColor,
-    Watermark,
+    HeaderKind, Inline, PAGE_BREAK, ParaFormat, Paragraph, Pos, SectionStart, ShapeFill, THEMES,
+    ThemeColor, Watermark,
 };
 use ed_model::doc_ops::DocOp;
 use ed_model::history::Document;
@@ -81,7 +81,7 @@ pub struct Hands {
 
 type Editor = DocEditor<TextShaper>;
 
-fn editor(doc: Doc) -> Result<Editor, String> {
+pub(super) fn editor(doc: Doc) -> Result<Editor, String> {
     let shaper = crate::fonts::shaper().map_err(|_| "The fonts are not there.".to_owned())?;
     Ok(DocEditor::new(shaper, doc))
 }
@@ -189,7 +189,12 @@ fn chart(t: &ObjectTask) -> Result<(String, Vec<u8>), String> {
                 .collect(),
         );
     }
-    crate::view::chart_with(kind, &rows).map_err(|_| "The chart could not be made.".to_owned())
+    let title = match (t.text.trim(), t.series.as_slice()) {
+        ("", [one]) => one.name.trim(),
+        (title, _) => title,
+    };
+    crate::view::chart_with(kind, &rows, Some(title))
+        .map_err(|_| "The chart could not be made.".to_owned())
 }
 
 /// An empty paragraph in the middle after a block, for an object of its own.
@@ -283,11 +288,6 @@ fn insert(doc: &Doc, t: &ObjectTask, height: i64) -> Result<Vec<DocOp>, String> 
         return Err("Nothing can go after this block.".into());
     }
     let done = match t.kind {
-        // Two of them would only say the same twice.
-        ObjectKind::Contents if has_contents(e.doc()) => {
-            e.update_fields();
-            true
-        }
         ObjectKind::Contents => {
             let title = match t.text.trim() {
                 "" => "Contents",
@@ -339,12 +339,13 @@ fn insert(doc: &Doc, t: &ObjectTask, height: i64) -> Result<Vec<DocOp>, String> 
     if !done {
         return Err("This cannot go there.".into());
     }
-    renew(&mut e);
     before.extend(e.into_ops());
     Ok(before)
 }
 
 /// The headings may stand on other pages now than a table of contents says.
+/// No card holds this: it is done whenever the user accepts one, for the
+/// cards that are accepted.
 fn renew(e: &mut Editor) {
     if has_contents(e.doc()) {
         e.update_fields();
@@ -431,9 +432,12 @@ fn problems(e: &mut Editor) -> Vec<String> {
     let mut used = BTreeSet::new();
     let mut fonts: BTreeSet<String> = BTreeSet::new();
     let mut level_before = 0;
+    let toc = doc.fields().into_iter().find(|f| f.name() == "TOC");
+    let toc = toc.map(|f| f.end.block);
     let pages = e.page_list();
     // Where the text before ends: its page and how far down.
     let mut end: Option<(usize, f64)> = None;
+    let mut last_block: Option<BlockId> = None;
     // A heading and the page it stands on.
     let mut heading: Option<(String, usize)> = None;
     for &id in doc.body() {
@@ -443,17 +447,27 @@ fn problems(e: &mut Editor) -> Vec<String> {
         };
         let bottom = e.scroll_offset() + f64::from(e.caret_box().y + e.caret_box().h);
         let ended = end.replace((starts, bottom));
+        let before = last_block.replace(id);
         match doc.block(id) {
             Some(Block::Paragraph(p)) => {
                 let large = p.text.objects.iter().any(|o| matches!(o, Inline::Image(_)));
-                if let Some((on, bottom)) = ended.filter(|(on, _)| large && starts > *on)
+                let breaks =
+                    p.format.page_break_before == Some(true) || p.text.text.starts_with(PAGE_BREAK);
+                // Only the contents stand before the break.
+                let alone = breaks && toc.is_some() && before == toc;
+                if let Some((on, bottom)) = ended.filter(|(on, _)| (large || alone) && starts > *on)
                     && let Some(sheet) = pages.get(on - 1)
                 {
                     let high = f64::from(sheet.height);
                     let edge =
                         high * (1.0 - f64::from(page.bottom) / f64::from(page.height.max(1)));
                     let free = (sheet.y + edge - bottom) / high * 100.0;
-                    if free > 25.0 {
+                    if alone && free > 40.0 {
+                        out.push(format!(
+                            "{free:.0} % of page {on} stay empty below the contents, as block {} begins a new page. Let it follow on the same page.",
+                            id.0
+                        ));
+                    } else if large && free > 25.0 {
                         out.push(format!(
                             "{free:.0} % of page {on} stay empty: the chart or picture in block {} does not fit there. Make it lower, or move text before it.",
                             id.0
@@ -557,12 +571,6 @@ fn problems(e: &mut Editor) -> Vec<String> {
     out
 }
 
-/// Whether renewing the contents changes nothing.
-fn contents_are_right(mut e: Editor) -> bool {
-    e.update_fields();
-    e.into_ops().is_empty()
-}
-
 impl Hands {
     /// Pages of a document that is laid out in one picture, two beside each
     /// other.
@@ -631,6 +639,12 @@ impl Hands {
             for p in s.ops() {
                 match &p.op {
                     DocOp::SetTheme(_) | DocOp::SetPage(_) | DocOp::SetMedia { .. } => looks = true,
+                    // Headers and footers.
+                    DocOp::InsertBlocks { parent, .. }
+                        if !matches!(parent, Container::Body | Container::Cell(_)) =>
+                    {
+                        looks = true;
+                    }
                     DocOp::InsertBlocks {
                         parent: Container::Body,
                         blocks,
@@ -664,6 +678,7 @@ impl Hands {
             return Vec::new();
         };
         e.set_cursor_visible(false);
+        renew(&mut e);
         e.lay_out_all();
         let drawn = places.into_iter().filter_map(|(id, at)| {
             let page = at.and_then(|b| page_of(&mut e, b)).unwrap_or(1);
@@ -694,6 +709,12 @@ impl WordHands for Hands {
                 notes.extend(note);
                 ops
             }
+            // Two of them would only say the same twice.
+            WordTask::Object(t) if t.kind == ObjectKind::Contents && has_contents(doc) => {
+                let why = "There is a table of contents already. It follows the headings and pages by itself.";
+                notes.push(why.into());
+                Vec::new()
+            }
             WordTask::Object(t) => insert(doc, t, CHART)?,
             other => {
                 let mut e = editor(doc.clone())?;
@@ -711,7 +732,6 @@ impl WordHands for Hands {
                     }
                     WordTask::Object(_) => {}
                 }
-                renew(&mut e);
                 e.into_ops()
             }
         };
@@ -724,11 +744,10 @@ impl WordHands for Hands {
         }
         let mut e = editor(doc.clone())?;
         e.set_cursor_visible(false);
+        // As it will be when the user accepts.
+        renew(&mut e);
         e.lay_out_all();
-        let mut problems = problems(&mut e);
-        if has_contents(doc) && !editor(doc.clone()).map(contents_are_right)? {
-            problems.push("The table of contents shows old titles or pages. insert_object with contents renews it.".into());
-        }
+        let problems = problems(&mut e);
         let picture = match picture {
             true => self.picture(&mut e, pages, WIDE)?,
             false => None,
@@ -1078,37 +1097,162 @@ mod tests {
         assert!(tools.more_tools().is_empty());
     }
 
-    /// A chart that comes in later moves the headings to other pages.
+    /// What comes in later moves the headings to other pages. The contents
+    /// say so in what the user accepts, whichever cards that are.
     #[test]
-    fn the_contents_follow_what_comes_in_later() {
+    fn the_contents_are_right_whichever_cards_are_accepted() {
         let mut before = letter();
         let after = before.body()[2].0;
-        let p = Paragraph::new(
-            "The end",
-            ParaFormat {
-                outline: Some(0),
-                ..ParaFormat::default()
-            },
-        );
+        let format = ParaFormat {
+            outline: Some(0),
+            ..ParaFormat::default()
+        };
+        let p = Paragraph::new("The end", format);
         before.append(Container::Body, Block::Paragraph(p)).unwrap();
-        let page_of_end = |d: &Doc| -> String {
+        let end = before.body().last().unwrap().0;
+        let entry = |d: &Doc, start: &str| -> String {
             let all = d.body().iter().filter_map(|b| d.paragraph(*b));
             let mut lines = all.map(|p| p.text.text.replace(ed_model::doc::OBJECT, ""));
-            lines.find(|t| t.starts_with("The end\t")).unwrap()
+            lines
+                .find(|t| t.starts_with(&format!("{start}\t")))
+                .unwrap()
         };
-        let contents = json!({"kind": "contents", "after": before.body()[0].0});
-        let page_break = json!({"kind": "page_break", "after": after});
-        let calls = [("insert_object", contents.clone())];
-        let (with, _) = run(&before, &calls);
-        assert_eq!(page_of_end(&with), "The end\t1");
-        let (moved, _) = run(&before, &[calls[0].clone(), ("insert_object", page_break)]);
-        assert_eq!(page_of_end(&moved), "The end\t2");
-        // Again it is renewed, not put there twice; here nothing is old.
-        let (_, answers) = run(&moved, &[("insert_object", contents)]);
+        let calls = [
+            (
+                "insert_object",
+                json!({"kind": "contents", "after": before.body()[0].0}),
+            ),
+            (
+                "insert_object",
+                json!({"kind": "page_break", "after": after}),
+            ),
+            (
+                "set_paragraph_style",
+                json!({"blocks": [end], "page_break_before": true}),
+            ),
+            (
+                "insert_paragraphs",
+                json!({"after": end, "paragraphs": [{"text": "More", "style": "heading 1"}]}),
+            ),
+        ];
+        let (mut hands, mut list) = (Hands::default(), Suggestions::new());
+        let mut tools =
+            WordTools::new(before.clone(), &mut list, "AI").with_hands(&mut hands, true);
+        for (name, args) in &calls {
+            tools.call(name, &args.to_string()).unwrap();
+        }
+        // Once more it is not put there twice.
+        let twice = tools.call(calls[0].0, &calls[0].1.to_string()).unwrap();
         assert!(
-            answers[0]["note"].as_str().unwrap().contains("so already"),
-            "{answers:?}"
+            twice["note"].as_str().unwrap().contains("by itself"),
+            "{twice}"
         );
+        // Which cards, and the pages of "The end" and of "More".
+        for (cards, pages) in [
+            (&[0][..], ["1", ""]),
+            (&[0, 1], ["2", ""]),
+            (&[1, 0], ["2", ""]),
+            (&[0, 2], ["2", ""]),
+            (&[0, 1, 2], ["3", ""]),
+            (&[0, 3], ["1", "1"]),
+            (&[0, 1, 2, 3], ["3", "3"]),
+            (&[3, 0, 2], ["2", "2"]),
+        ] {
+            let mut e = editor(before.clone()).unwrap();
+            let all: Vec<_> = list.iter().collect();
+            for card in cards {
+                let ops: Vec<_> = all[*card].ops().iter().collect();
+                let right = e.contents_are_right();
+                assert!(right);
+                e.accept_proposed("x", &ops)
+                    .unwrap_or_else(|e| panic!("{cards:?}: {e:?}"));
+                e.renew_contents(&[]);
+            }
+            for (title, page) in ["The end", "More"].into_iter().zip(pages) {
+                if !page.is_empty() {
+                    let wanted = format!("{title}\t{page}");
+                    assert_eq!(entry(e.doc(), title), wanted, "{cards:?}");
+                }
+            }
+            // Each card is one step to undo.
+            for _ in cards {
+                assert!(e.undo());
+            }
+            assert_eq!(e.doc().body(), before.body());
+            assert!(!e.undo());
+        }
+    }
+
+    #[test]
+    fn contents_wait_for_cards_and_leave_old_ones_alone() {
+        let mut doc = letter();
+        // A page break in front of the words of a heading: Word writes those.
+        let format = ParaFormat {
+            outline: Some(0),
+            ..ParaFormat::default()
+        };
+        let p = Paragraph::new("\u{c}The end", format);
+        let end = doc.append(Container::Body, Block::Paragraph(p)).unwrap();
+        let mut e = editor(doc).unwrap();
+        let first = e.doc().body()[0];
+        go_to(&mut e, first);
+        assert!(e.insert_contents("Contents"));
+        let last = |e: &Editor| {
+            let all = e.doc().body().iter().filter_map(|b| e.doc().paragraph(*b));
+            let mut all = all.map(|p| p.text.text.replace(ed_model::doc::OBJECT, ""));
+            all.rfind(|t| t.starts_with("The end\t")).unwrap()
+        };
+        assert_eq!(last(&e), "The end\t2");
+        assert!(e.contents_are_right());
+        // A longer heading, while a card waits on a line of the contents.
+        go_to(&mut e, end);
+        e.type_text(" of it");
+        assert!(!e.contents_are_right());
+        let busy: Vec<_> = e
+            .doc()
+            .body()
+            .iter()
+            .map(|b| ed_model::doc_ops::DocTarget::Block(*b))
+            .collect();
+        e.renew_contents(&busy);
+        assert_eq!(last(&e), "The end\t2");
+        // It is still to be renewed, not one the user left old.
+        assert!(e.contents_are_right());
+        e.renew_contents(&[]);
+        let all: Vec<_> = e
+            .doc()
+            .body()
+            .iter()
+            .filter_map(|b| e.doc().paragraph(*b))
+            .collect();
+        let shown = |t: &str| {
+            all.iter()
+                .any(|p| p.text.text.replace(ed_model::doc::OBJECT, "") == t)
+        };
+        assert!(shown("The end of it\t2"));
+    }
+
+    #[test]
+    fn a_chart_says_what_it_shows_or_nothing() {
+        let doc = letter();
+        let after = doc.body()[1].0;
+        let title = |text: &str, two: bool| {
+            let mut series = vec![json!({"name": "Planted", "values": [40, 120]})];
+            if two {
+                series.push(json!({"name": "Alive", "values": [36, 108]}));
+            }
+            let args = json!({"kind": "chart", "after": after, "text": text, "type": "col",
+                "names": ["Spring", "Autumn"], "series": series});
+            let (with, _) = run(&doc, &[("insert_object", args)]);
+            let chart = with.media.values().find(|m| m.is_chart()).unwrap();
+            ed_slides::charts::read(&chart.bytes).unwrap().title_shown()
+        };
+        assert_eq!(
+            title("Trees we planted", true).as_deref(),
+            Some("Trees we planted")
+        );
+        assert_eq!(title("", false).as_deref(), Some("Planted"));
+        assert_eq!(title("", true), None);
     }
 
     #[test]

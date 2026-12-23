@@ -1000,8 +1000,14 @@ fn list(d: &mut Draw, s: &Items, (x, y, w, h): Box4) {
         (true, false) => 76.0,
     };
     let tw = cw - side;
-    let (hs, hh) = Room::head(tw, rh * 0.5, 23.0).fit(d, heads(items));
-    let (ts, th) = Room::text(tw, rh - hh - 12.0, 19.0).fit(d, body(items));
+    // Sentences without headings may be as large as those.
+    let bare = heads(items).all(|h| h.trim().is_empty());
+    let (hs, hh) = match bare {
+        true => (0.0, 0.0),
+        false => Room::head(tw, rh * 0.5, 23.0).fit(d, heads(items)),
+    };
+    let most = if bare { 27.0 } else { 19.0 };
+    let (ts, th) = Room::text(tw, rh - hh - 12.0, most).fit(d, body(items));
     let inks = d.same_ink(n, (x, y, w, h), size, true);
     for (i, item) in items.iter().enumerate() {
         let px = x + (i / rows) as f64 * (cw + 48.0);

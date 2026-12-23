@@ -6,12 +6,11 @@ use ed_ai_tools::{
     describe_word_call,
 };
 use ed_model::doc::Doc;
-use ed_model::history::History;
 use ed_model::suggest::Suggestions;
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
 
-use super::hands::Hands;
+use super::hands::{Hands, editor};
 use super::trial::{Told, Trial, beside};
 use crate::files::word_file::{WordFile, read_docx};
 
@@ -45,7 +44,7 @@ impl WordHands for Kept {
 }
 
 pub fn run(trial: &Trial, text: &str) -> Result<(), String> {
-    let (mut doc, file) = match &trial.file {
+    let (doc, file) = match &trial.file {
         Some(path) => read_docx(&std::fs::read(path).map_err(|e| e.to_string())?)?,
         None => (ed_docx::blank(), WordFile::new()),
     };
@@ -82,8 +81,18 @@ pub fn run(trial: &Trial, text: &str) -> Result<(), String> {
     };
     let said = serde_json::to_string_pretty(&said).map_err(|e| e.to_string())?;
     std::fs::write(beside(&trial.out, "talk.json"), said).map_err(|e| e.to_string())?;
-    list.accept_all(&mut doc, &mut History::new())
-        .map_err(|e| format!("the suggestions cannot be accepted: {e}"))?;
+    // As the user accepts them, one card after the other.
+    let mut e = editor(doc)?;
+    for s in list.iter() {
+        let ops: Vec<_> = s.ops().iter().collect();
+        let right = e.contents_are_right();
+        e.accept_proposed(s.label(), &ops)
+            .map_err(|_| format!("\u{201c}{}\u{201d} cannot be accepted", s.label()))?;
+        if right {
+            e.renew_contents(&[]);
+        }
+    }
+    let doc = e.doc().clone();
     let seen = hands.hands.look(&doc, &[1, 2, 3, 4], true)?;
     if let Some(picture) = seen.picture {
         std::fs::write(beside(&trial.out, "end1.png"), picture).map_err(|e| e.to_string())?;

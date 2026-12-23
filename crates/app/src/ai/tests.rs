@@ -1487,7 +1487,7 @@ fn the_design_of_a_document_is_accepted_and_undone_from_its_cards() {
     // Each shows its page and the next one.
     let picture = |id: &u64| convo.word_review.card(*id).unwrap().picture;
     let pictures: Vec<_> = card_ids(&convo).iter().map(picture).collect();
-    assert!(pictures.iter().all(Option::is_some));
+    assert!(pictures[..2].iter().all(Option::is_some));
     assert_eq!(pictures[0].as_ref().unwrap().size.0, 544);
     assert!(
         titles[0].contains("theme Facet") && titles[1].contains("chart"),

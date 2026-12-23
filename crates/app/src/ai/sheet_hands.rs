@@ -1217,6 +1217,27 @@ mod tests {
     }
 
     #[test]
+    fn the_best_one_is_shown_by_its_name() {
+        let best = json!({"title": "Best city", "source": "Sheet1!A1:D6", "by": "City", "value": "Amount", "calc": "sum"});
+        for kind in ["number", "table"] {
+            let mut item = best.clone();
+            item["kind"] = json!(kind);
+            item["note"] = json!("rupees");
+            // A table of one line is the same.
+            if kind == "table" {
+                item["top"] = json!(1);
+            }
+            let args = json!({"title": "Sales", "items": [item]});
+            let (mut book, answers) = run(&sales(), &[("dashboard", args)]);
+            assert_eq!(answers[0]["numbers"][0]["shows"], "काठमाडौँ", "{answers:?}");
+            assert_eq!(cell(&book, 1, "B6"), "2,900 rupees");
+            // Another one is the best as soon as it is.
+            book.enter(0, CellRef { row: 1, col: 2 }, "9000").unwrap();
+            assert_eq!(cell(&book, 1, "B5"), "Pokhara");
+        }
+    }
+
+    #[test]
     fn what_if_finds_values_and_compares_scenarios() {
         let mut book = Book::new();
         for (name, text) in [

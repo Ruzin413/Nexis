@@ -172,7 +172,7 @@ impl Render for Kinds {
 
 /// A new chart with the numbers it begins with, and their workbook.
 fn begin(kind: Kind) -> Result<(String, Vec<u8>), ed_xlsx::Error> {
-    chart_with(kind, &kind.sample())
+    chart_with(kind, &kind.sample(), None)
 }
 
 /// The same with these numbers: names in the first column, the series
@@ -180,8 +180,20 @@ fn begin(kind: Kind) -> Result<(String, Vec<u8>), ed_xlsx::Error> {
 pub(crate) fn chart_with(
     kind: Kind,
     rows: &[Vec<charts::Cell>],
+    title: Option<&str>,
 ) -> Result<(String, Vec<u8>), ed_xlsx::Error> {
-    let chart = kind.chart(&Table::from_rows(rows, "Sheet1"), &LOOK);
+    let mut chart = kind.chart(&Table::from_rows(rows, "Sheet1"), &LOOK);
+    // Without one, "Chart Title" stands there for the user to change.
+    match title.map(str::trim) {
+        None => {}
+        Some("") => chart.title = None,
+        Some(title) => {
+            chart.title.get_or_insert_default().text = Some(charts::TextSource {
+                formula: None,
+                text: title.to_owned(),
+            });
+        }
+    }
     let book = ed_xlsx::save_new(&workbook(rows))?;
     Ok((charts::write(&chart), book))
 }
