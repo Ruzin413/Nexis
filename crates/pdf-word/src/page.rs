@@ -309,7 +309,8 @@ impl PieceReader<'_> {
             if let Some(open) = &mut self.open
                 && (open.y - y0).abs() >= 0.01 * size
                 && (open.y - y0).abs() < size
-                && text.chars().all(is_sign)
+                && (text.chars().all(is_sign)
+                    || right - left < 0.01 && (open.y - y0).abs() < size * 0.2)
             {
                 let last = open.letters.last().map_or(open.x0, |l| l.x1);
                 if (left - last).abs() < size * 1.5 {

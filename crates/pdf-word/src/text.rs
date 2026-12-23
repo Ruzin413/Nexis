@@ -133,7 +133,7 @@ impl Text {
                     }
                 }
                 chunk.runs.iter().for_each(|run| out.push(run));
-                end = chunk.x1;
+                end = chunk.x1.max(end);
             }
         }
         // Lines that are filled by moving letters apart say nothing.

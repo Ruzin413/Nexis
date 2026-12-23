@@ -129,7 +129,8 @@ impl Line {
                 out.push(' ');
             }
             out.push_str(&chunk.text());
-            end = chunk.x1;
+            // A small part below the others may end before them.
+            end = chunk.x1.max(end);
         }
         out
     }
