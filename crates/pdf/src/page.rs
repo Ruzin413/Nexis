@@ -55,7 +55,7 @@ struct TextStyle {
 
 pub(crate) struct PageWriter<'a> {
     pub fonts: &'a mut BTreeMap<FontId, FontEntry>,
-    pub pictures: &'a BTreeMap<String, Picture>,
+    pub pictures: &'a BTreeMap<String, (usize, Picture)>,
     /// Empty when the file has no structure.
     pub nodes: &'a mut Vec<Node>,
     pub marks: &'a PageMarks,
@@ -92,7 +92,7 @@ impl<'a> PageWriter<'a> {
     #[allow(clippy::too_many_arguments)]
     pub fn new(
         fonts: &'a mut BTreeMap<FontId, FontEntry>,
-        pictures: &'a BTreeMap<String, Picture>,
+        pictures: &'a BTreeMap<String, (usize, Picture)>,
         nodes: &'a mut Vec<Node>,
         marks: &'a PageMarks,
         page: usize,
@@ -636,8 +636,8 @@ impl<'a> PageWriter<'a> {
         let [x, y, w, h] = self.rect(rect)?;
         self.content.extend_from_slice(b"q\n");
         let pictures = self.pictures;
-        match pictures.keys().position(|k| k == media) {
-            Some(number) => {
+        match pictures.get(media) {
+            Some((number, _)) => {
                 if clip.is_some() {
                     self.content
                         .extend_from_slice(format!("{shown} re\nW n\n").as_bytes());
