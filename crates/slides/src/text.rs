@@ -12,8 +12,8 @@ use ed_model::doc::{
     bullet_char, format_number,
 };
 use ed_model::slides::{
-    Autofit, BodyProps, Bullet, BulletFont, LevelStyle, ListStyle, Master, Presentation, Shape,
-    SlideId, SlideParaFormat, Spacing, TextAnchor, TextBody, TextLoc,
+    Autofit, BodyProps, Bullet, BulletColor, BulletFont, LevelStyle, ListStyle, Master,
+    Presentation, Shape, SlideId, SlideParaFormat, Spacing, TextAnchor, TextBody, TextLoc,
 };
 use ed_render::{Affine, Color, Item, Point, Rect};
 use ed_text::{ObjectBox, RunStyle, Shaper, StyledRun};
@@ -469,6 +469,9 @@ pub fn lay_out<S: Shaper>(
             }
             _ => l.chars().map(bullet_char).collect(),
         });
+        if let Some(BulletColor::Of(c)) = &fmt.bullet_color {
+            built.label.1.color = pres.rgb(req.source.slide(), c);
+        }
         if !matches!(fmt.bullet, Some(Bullet::AutoNumber { .. })) {
             numbers[usize::from(level)] = 0;
         }

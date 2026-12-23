@@ -47,7 +47,7 @@ pub struct Made {
 /// Builds the presentation of a recipe. It fails only when the file cannot
 /// be put together, not for what the recipe says.
 pub fn make(recipe: &Recipe) -> Result<Made, TemplateError> {
-    make_with(recipe, None)
+    make_with(recipe, 0, None)
 }
 
 /// A picture on every page, .png or .jpg.
@@ -61,9 +61,9 @@ pub struct Logo {
     pub height: u32,
 }
 
-/// The same with a logo on its pages.
-pub fn make_with(recipe: &Recipe, logo: Option<&Logo>) -> Result<Made, TemplateError> {
-    let (pres, file, notes) = build::make(recipe, logo)?;
+/// The same in one of its sets of colors, and with a logo on its pages.
+pub fn make_with(recipe: &Recipe, set: usize, logo: Option<&Logo>) -> Result<Made, TemplateError> {
+    let (pres, file, notes) = build::make(recipe, logo, set)?;
     Ok(Made { pres, file, notes })
 }
 

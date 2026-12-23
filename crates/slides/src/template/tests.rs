@@ -239,6 +239,15 @@ fn colors_of_a_template_are_its_variants() {
     let sets = color_sets(recipe);
     let mut e = SlideEditor::new(FakeShaper, make(recipe).unwrap().pres);
     let shown = e.variants().unwrap();
+    // Whichever it was made in, it has the same ones.
+    for set in 0..4 {
+        let made = make_with(recipe, set, None).unwrap();
+        let e = SlideEditor::new(FakeShaper, made.pres);
+        assert_eq!(e.variants().unwrap(), shown);
+        let slide = e.current_slide().unwrap();
+        let now = e.presentation().colors(slide).unwrap().0.colors;
+        assert_eq!(now, sets[set].1);
+    }
     assert_eq!(shown.to_vec(), sets.iter().map(|s| s.1).collect::<Vec<_>>());
     e.set_variant(3).unwrap();
     let slide = e.current_slide().unwrap();
@@ -311,7 +320,7 @@ fn a_logo_is_on_the_pages() {
         width: 192,
         height: 192,
     };
-    let made = make_with(&ours::all()[0].recipe, Some(&logo)).unwrap();
+    let made = make_with(&ours::all()[0].recipe, 0, Some(&logo)).unwrap();
     let bytes = made.file.save(&made.pres).unwrap();
     let (back, _) = ed_pptx::open(&bytes).unwrap();
     let layouts = back.layouts.values();

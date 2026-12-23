@@ -24,13 +24,19 @@ const TEXT: &str = "text:";
 const MOST: usize = 300;
 const LARGEST: u64 = 60 << 20;
 
+/// A template that is being made.
+pub struct Draft {
+    pub recipe: Recipe,
+    pub set: usize,
+    pub logo: Option<Arc<Logo>>,
+}
+
 #[derive(Clone)]
 pub enum Source {
     Recipe(&'static Recipe),
     Text(usize),
     Own(PathBuf),
-    /// One that is being made, with its logo.
-    Draft(Arc<(Recipe, Option<Arc<Logo>>)>),
+    Draft(Arc<Draft>),
 }
 
 #[derive(Clone)]
@@ -187,26 +193,34 @@ fn told(bytes: &[u8], about: &About) -> Result<Vec<u8>, String> {
     package.save().map_err(|e| e.to_string())
 }
 
-/// Lets an own template say something else about itself.
-pub fn tell(path: &Path, about: &About) -> Result<(), String> {
+/// Lets an own template say something else about itself. With a new name its
+/// file is called so too: Office lists templates by their files.
+pub fn tell(path: &Path, about: &About) -> Result<PathBuf, String> {
+    let before = about_of(path).map(|a| a.name);
     let bytes = told(&read(path)?, about)?;
-    disk::replace_safely(path, &bytes, &mut RealIo)
-        .map(drop)
-        .map_err(|e| e.to_string())
-}
-
-/// The recipe with this one of its sets of colors as the usual one.
-fn with_set(recipe: &Recipe, set: usize) -> Recipe {
-    let mut recipe = recipe.clone();
-    if set < recipe.colors.len() {
-        recipe.colors.rotate_left(set);
+    disk::replace_safely(path, &bytes, &mut RealIo).map_err(|e| e.to_string())?;
+    let name = file_name(&about.name);
+    let (folder, ext) = (path.parent(), path.extension().and_then(|e| e.to_str()));
+    let (Some(folder), Some(ext)) = (folder, ext) else {
+        return Ok(path.to_owned());
+    };
+    if before.as_ref() == Some(&about.name) || stem(path) == name {
+        return Ok(path.to_owned());
     }
-    recipe
+    let to = match stem(path).to_lowercase() == name.to_lowercase() {
+        true => folder.join(format!("{name}.{ext}")),
+        false => free(folder, &name, ext),
+    };
+    // The words are kept already; an old name for the file is no failure.
+    Ok(match fs::rename(path, &to) {
+        Ok(()) => to,
+        Err(_) => path.to_owned(),
+    })
 }
 
 /// The presentation of a recipe with the package to save it from.
 pub fn made(recipe: &Recipe, set: usize) -> Result<template::Made, String> {
-    template::make(&with_set(recipe, set)).map_err(|e| e.to_string())
+    template::make_with(recipe, set, None).map_err(|e| e.to_string())
 }
 
 /// The slides to show of a template; `None` for other files.
@@ -214,7 +228,7 @@ pub fn slides(source: &Source, set: usize) -> Option<Presentation> {
     match source {
         Source::Recipe(recipe) => made(recipe, set).ok().map(|m| m.pres),
         Source::Draft(d) => {
-            let made = template::make_with(&d.0, d.1.as_deref());
+            let made = template::make_with(&d.recipe, d.set, d.logo.as_deref());
             made.ok().map(|m| m.pres)
         }
         Source::Own(path) if form::template_kind(path) == Some(Kind::Presentation) => {
@@ -357,8 +371,17 @@ mod tests {
         copied(&folder, &all[0], 1, &about("Mine Presentation")).unwrap();
         assert_eq!(own(&folder).len(), 4);
         let path = own(&folder)[0].path().unwrap().to_owned();
-        tell(&path, &about("Another name")).unwrap();
+        let now = tell(&path, &about("Another name")).unwrap();
+        assert!(now.is_file() && !path.exists());
+        assert_eq!(stem(&now), "Another name");
         assert!(own(&folder).iter().any(|e| e.about.name == "Another name"));
+        // Other letters are not another file; other words leave the name.
+        let now = tell(&now, &about("Another Name")).unwrap();
+        assert_eq!(stem(&now), "Another Name");
+        let mut words = about("Another Name");
+        words.look = "red".into();
+        assert_eq!(tell(&now, &words).unwrap(), now);
+        assert_eq!(own(&folder).len(), 4);
     }
 
     #[test]

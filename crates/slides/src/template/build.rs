@@ -1239,8 +1239,13 @@ pub(super) fn placeholder_text(text: &str, size: Option<f64>, style: &Style) -> 
 pub(super) fn make(
     recipe: &Recipe,
     logo: Option<&Logo>,
+    set: usize,
 ) -> Result<(Presentation, PptxFile, Vec<String>), TemplateError> {
-    let (style, sets) = style_of(recipe);
+    let (mut style, mut sets) = style_of(recipe);
+    // All sets were made readable together; the one wanted comes first.
+    let set = if set < sets.len() { set } else { 0 };
+    style.sets.rotate_left(set);
+    sets.rotate_left(set);
     let name = match recipe.name.trim() {
         "" => "Template",
         name => name,

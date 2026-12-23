@@ -102,8 +102,6 @@ impl Choices {
         }
         self.behind.put_in(&mut r, &from);
         r.colors = self.sets().to_vec();
-        let set = self.set.min(r.colors.len().saturating_sub(1));
-        r.colors.rotate_left(set);
         if let Some(pair) = self.fonts {
             r.set_fonts(pair);
         }
@@ -198,7 +196,11 @@ impl Gallery {
             id: TemplateId(format!("draft:{}", self.draft_number)),
             about: recipe.about(),
             kind: Kind::Presentation,
-            source: Source::Draft(Arc::new((recipe, c.choices.logo.clone()))),
+            source: Source::Draft(Arc::new(shelf::Draft {
+                recipe,
+                set: c.choices.set,
+                logo: c.choices.logo.clone(),
+            })),
             sets: Vec::new(),
         });
     }
@@ -474,7 +476,7 @@ impl Gallery {
         };
         let panel = self.choices_panel(&c, window, cx);
         let count = self.draft.as_ref().map_or(0, |e| match &e.source {
-            Source::Draft(d) => d.0.slides.len(),
+            Source::Draft(d) => d.recipe.slides.len(),
             _ => 0,
         });
         let view = window.viewport_size();
@@ -562,7 +564,7 @@ impl Gallery {
         };
         let about = About {
             name: "My template".into(),
-            language: draft.0.language.clone(),
+            language: draft.recipe.language.clone(),
             ..About::default()
         };
         let folder = self.folder.clone();
@@ -575,9 +577,9 @@ impl Gallery {
                 let save = move || {
                     let recipe = Recipe {
                         name: about.name.clone(),
-                        ..draft.0.clone()
+                        ..draft.recipe.clone()
                     };
-                    let made = template::make_with(&recipe, draft.1.as_deref());
+                    let made = template::make_with(&recipe, draft.set, draft.logo.as_deref());
                     let made = made.map_err(|e| e.to_string())?;
                     let bytes = made.file.save(&made.pres).map_err(|e| e.to_string())?;
                     shelf::keep(&folder, Kind::Presentation, &bytes, &about).map(drop)
@@ -672,7 +674,7 @@ mod tests {
         c.ornament = Ornament::Of(7);
         c.behind = Behind::Accent;
         let r = c.recipe();
-        assert_eq!(r.colors[0].name, "Dark");
+        assert_eq!(r.colors[3].name, "Dark");
         assert_eq!(r.fonts.head, "Georgia");
         assert_eq!((r.look.corner, r.look.fill.as_str()), (24., "outline"));
         assert_eq!(r.slides.len(), ours::all()[0].recipe.slides.len() - 1);

@@ -11,9 +11,9 @@ use std::rc::Rc;
 
 use ed_model::doc::{Color as ModelColor, Inline, ThemeColor};
 use ed_model::slides::{
-    Background, Clock, Fill, FillDetail, LineEnds, Paint, PlaceholderKind, Presentation, Shadow,
-    ShadowSetting, Shape, ShapeId, ShapeKind, SlideCell, SlideId, SlidePara, SlideTable, TextBody,
-    TextLoc, Transform,
+    Background, Clock, Fill, FillDetail, LineEnds, OPAQUE, Paint, PlaceholderKind, Presentation,
+    Shadow, ShadowSetting, Shape, ShapeId, ShapeKind, SlideCell, SlideId, SlidePara, SlideTable,
+    TextBody, TextLoc, Transform,
 };
 use ed_render::{Affine, Color, DisplayList, Item, PathCmd, Point, Rect, Scale};
 use ed_text::Shaper;
@@ -78,7 +78,7 @@ struct Look<'a> {
     fill: Option<u32>,
     detail: Option<&'a FillDetail>,
     /// Colour, and width in slide pixels.
-    outline: Option<(u32, f32)>,
+    outline: Option<(Color, f32)>,
     dash: Option<&'a str>,
     ends: LineEnds,
     shadow: Option<&'a Shadow>,
@@ -439,7 +439,12 @@ impl<S: Shaper> Renderer<S> {
         let outline = paint_rgb(pres, slide, line, chain(), |x| {
             x.outline.as_ref()?.fill.as_ref()
         })
-        .map(|c| (c, px(width).max(0.75)));
+        .map(|c| {
+            // Of the shape that gives the line its color.
+            let mut lines = chain().into_iter().filter_map(|x| x.outline.as_ref());
+            let alpha = lines.find(|o| o.fill.is_some()).and_then(|o| o.alpha);
+            (seen_through(c, alpha), px(width).max(0.75))
+        });
         let styled = pres.style_detail(slide, shape);
         let look = Look {
             fill,
@@ -491,7 +496,7 @@ impl<S: Shaper> Renderer<S> {
                 let has_area = |p: &&ed_shapes::Outline| p.fill != ed_shapes::Fill::None;
                 let is_line = !parts.iter().any(|p| has_area(&p));
                 // A line with nothing set still shows.
-                let plain = (is_line && own).then_some((0, 1.0));
+                let plain = (is_line && own).then_some((Color(0xFF), 1.0));
                 for part in &parts {
                     if let Some(c) = fill.filter(|_| has_area(&part)) {
                         let drawn = look.detail.is_some_and(|d| {
@@ -515,7 +520,7 @@ impl<S: Shaper> Renderer<S> {
                     if part.stroke
                         && let Some((c, w)) = outline.or(plain)
                     {
-                        form::line(&part.cmds, color(c), w, look.dash, look.ends, &mut body);
+                        form::line(&part.cmds, c, w, look.dash, look.ends, &mut body);
                     }
                 }
                 if fill.is_some() && !is_line {
@@ -612,7 +617,7 @@ impl<S: Shaper> Renderer<S> {
                 });
                 let edge = geom::rect(frame);
                 if let Some((c, w)) = outline {
-                    form::line(&edge, color(c), w, look.dash, look.ends, &mut body);
+                    form::line(&edge, c, w, look.dash, look.ends, &mut body);
                 }
                 solid = Some((edge, true));
             }
@@ -859,7 +864,12 @@ fn decoration_fill(pres: &Presentation, slide: SlideId, s: &Shape) -> Option<u32
     }
 }
 
-fn decoration_outline(pres: &Presentation, slide: SlideId, s: &Shape) -> Option<(u32, f32)> {
+fn seen_through(rgb: u32, alpha: Option<u32>) -> Color {
+    let alpha = alpha.map_or(1.0, |a| a as f32 / OPAQUE as f32);
+    fills::see_through(rgb, alpha)
+}
+
+fn decoration_outline(pres: &Presentation, slide: SlideId, s: &Shape) -> Option<(Color, f32)> {
     let width = s
         .outline
         .as_ref()
@@ -874,7 +884,8 @@ fn decoration_outline(pres: &Presentation, slide: SlideId, s: &Shape) -> Option<
             _ => None,
         },
     };
-    c.map(|c| (c, width))
+    let alpha = s.outline.as_ref().and_then(|o| o.alpha);
+    c.map(|c| (seen_through(c, alpha), width))
 }
 
 /// 0xRRGGBB of what shows behind a slide: white unless something sets it.

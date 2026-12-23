@@ -11,8 +11,8 @@ use ed_ui::icons::icon;
 use ed_ui::names::Named;
 use ed_ui::theme::{self, rgb};
 use gpui::{
-    AnyElement, App, Context, Div, KeyDownEvent, PromptLevel, SharedString, Stateful, Window,
-    canvas, div, img, prelude::*, px,
+    AnyElement, App, Context, Div, KeyDownEvent, SharedString, Stateful, Window, canvas, div, img,
+    prelude::*, px,
 };
 
 use super::*;
@@ -142,7 +142,13 @@ impl Gallery {
                                     .truncate(),
                             ),
                     )
-                    .child(muted(note).h(px(34.)).line_clamp(2)),
+                    .child(
+                        muted(note)
+                            .line_height(px(17.))
+                            .h(px(34.))
+                            .line_clamp(2)
+                            .text_ellipsis(),
+                    ),
             )
             .on_click(cx.listener(move |this, _, window, cx| {
                 this.at = i;
@@ -246,11 +252,17 @@ impl Gallery {
                 .items_center()
                 .gap_3()
                 .pb_4()
-                .child(muted(format!("Your own templates are files in {folder}")))
                 .child(
-                    small_button("template-folder", "Choose another folder", false).on_click(
-                        cx.listener(|this, _, _, cx| this.command(TemplateCommand::Folder, cx)),
-                    ),
+                    muted(format!("Your own templates are files in {folder}"))
+                        .min_w_0()
+                        .truncate(),
+                )
+                .child(
+                    small_button("template-folder", "Choose another folder", false)
+                        .flex_none()
+                        .on_click(
+                            cx.listener(|this, _, _, cx| this.command(TemplateCommand::Folder, cx)),
+                        ),
                 )
         });
         let words = match own {
@@ -295,7 +307,7 @@ impl Gallery {
             .map(|c| div().size(px(12.)).rounded_full().bg(gpui::rgb(*c)));
         div()
             .id(("template-colors", i))
-            .named(format!("Colors: {name}"))
+            .named(format!("Colors {name}"))
             .flex()
             .flex_none()
             .items_center()
@@ -573,7 +585,8 @@ impl Gallery {
         ask_about(title, entry.about.clone(), window, cx, move |about, cx| {
             let path = path.clone();
             let _ = this.update(cx, |this, cx| {
-                let tell = move || shelf::tell(&path, &about);
+                this.chosen = None;
+                let tell = move || shelf::tell(&path, &about).map(drop);
                 this.work("The template was not changed.", tell, cx);
             });
         });
@@ -586,24 +599,28 @@ impl Gallery {
         let Some(path) = entry.path().map(PathBuf::from) else {
             return;
         };
-        let answer = window.prompt(
-            PromptLevel::Warning,
-            &format!("Delete the template \u{201c}{}\u{201d}?", entry.about.name),
-            Some("Its file is deleted for good. Files made from it stay as they are."),
-            &["Delete", "Cancel"],
-            cx,
-        );
-        cx.spawn(async move |this, cx| {
-            if answer.await.ok() != Some(0) {
-                return;
-            }
-            let _ = this.update(cx, |this, cx| {
-                this.chosen = None;
-                let delete = move || std::fs::remove_file(&path).map_err(|e| e.to_string());
-                this.work("The template was not deleted.", delete, cx);
+        let this = cx.entity().downgrade();
+        let dialog = Dialog::new("Delete the Template")
+            .rows([
+                Row::note(format!(
+                    "Delete \u{201c}{}\u{201d}? Its file is deleted for good.",
+                    entry.about.name
+                )),
+                Row::note("What you made from it stays as it is."),
+            ])
+            .confirm("Delete")
+            .on_ok(move |_, _, cx| {
+                let path = path.clone();
+                let _ = this.update(cx, |this, cx| {
+                    this.chosen = None;
+                    let delete = move || std::fs::remove_file(&path).map_err(|e| e.to_string());
+                    this.work("The template was not deleted.", delete, cx);
+                });
+                Ok(())
             });
-        })
-        .detach();
+        window.defer(cx, move |window, cx| {
+            dialog.open(window, cx);
+        });
     }
 
     fn on_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
