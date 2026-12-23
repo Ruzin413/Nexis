@@ -172,9 +172,17 @@ impl Render for Kinds {
 
 /// A new chart with the numbers it begins with, and their workbook.
 fn begin(kind: Kind) -> Result<(String, Vec<u8>), ed_xlsx::Error> {
-    let rows = kind.sample();
-    let chart = kind.chart(&Table::from_rows(&rows, "Sheet1"), &LOOK);
-    let book = ed_xlsx::save_new(&workbook(&rows))?;
+    chart_with(kind, &kind.sample())
+}
+
+/// The same with these numbers: names in the first column, the series
+/// beside it, and their names in the first row.
+pub(crate) fn chart_with(
+    kind: Kind,
+    rows: &[Vec<charts::Cell>],
+) -> Result<(String, Vec<u8>), ed_xlsx::Error> {
+    let chart = kind.chart(&Table::from_rows(rows, "Sheet1"), &LOOK);
+    let book = ed_xlsx::save_new(&workbook(rows))?;
     Ok((charts::write(&chart), book))
 }
 

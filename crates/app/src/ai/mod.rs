@@ -6,6 +6,7 @@
 pub mod convo;
 pub mod eyes;
 pub mod fake;
+pub mod hands;
 pub mod keys;
 pub mod limits;
 pub mod pages;
@@ -21,6 +22,7 @@ pub mod settings;
 pub mod shelf;
 pub mod sign_in;
 pub mod trial;
+mod trial_word;
 pub mod web;
 pub mod word;
 

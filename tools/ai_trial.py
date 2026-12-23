@@ -1,12 +1,14 @@
-"""Lets real models make slides, without a window, and puts the results side by side.
+"""Lets real models make slides and documents, without a window, and puts the results side by side.
 
     python tools/ai_trial.py <nexis.exe> [--out folder] [--models a,b] [--tasks trek,steps]
-    python tools/ai_trial.py <nexis.exe> --calls calls.json      plays tool calls back, free of cost
+    python tools/ai_trial.py <nexis.exe> --tasks report,plan     documents (.docx)
+    python tools/ai_trial.py <nexis.exe> --file deck.pptx --ask "Change slide 2: make it shorter"
+    python tools/ai_trial.py <nexis.exe> --calls calls.json [--kind docx]   plays tool calls back, free of cost
 
 It uses the key "openrouter-test-key" of the Credential Manager, never prints it, and ends
 when the credit is gone or --most dollars (default 0.005) are spent. Each trial leaves its
-.pptx, what the model saw (.lookN.png), the end (.endN.png) and the talk (.talk.json). Tasks
-that are done already are not paid for again: delete their .pptx to repeat them.
+file, what the model saw (.lookN.png), the end (.endN.png) and the talk (.talk.json). Tasks
+that are done already are not paid for again: delete their file to repeat them.
 """
 import argparse
 import re
@@ -30,13 +32,22 @@ CHOICE = {
     "program": ("नेपालीमा कार्यक्रमको तालिका बनाउनुहोस्: विद्यालयको वार्षिकोत्सव, बिहान १० देखि दिउँसो ३ बजेसम्म।", r"event|कार्यक्रम"),
 }
 
+# Documents.
+WORD = {
+    "report": "Write a report of two pages for the village council about our tree planting: 40 trees in spring, 120 in autumn, "
+              "300 planned for 2027, cost 85 rupees a tree, 9 of 10 trees live. With a cover page, a table of contents and a chart.",
+    "plan": "Make a one-page plan for a school picnic on a Friday in March, 60 children, 4 teachers: a schedule as a table, "
+            "who does what, what to bring. It should look friendly.",
+    "notice": "नेपालीमा खानेपानी बन्द हुने सूचना लेख्नुहोस्: पुस २५ गते बिहान ६ देखि बेलुका ५ बजेसम्म, वडा नं. ४, मर्मतका लागि। एक पृष्ठ, हेर्न सजिलो।",
+}
 
-def trial(exe, out, model, ask):
+
+def trial(exe, out, model, ask, file=None):
     """What was printed, or None when nothing came of it."""
     out.parent.mkdir(parents=True, exist_ok=True)
     text = out.with_suffix(".txt")
     text.write_text(ask, encoding="utf-8")
-    command = [exe, "--fake-ai=account:openrouter-test-key", f"--ask={text}", f"--answer={out}", f"--model={model}"]
+    command = [exe, *([file] if file else []), "--fake-ai=account:openrouter-test-key", f"--ask={text}", f"--answer={out}", f"--model={model}"]
     start = time.time()
     try:
         done = subprocess.run(command, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=600)
@@ -78,24 +89,31 @@ def main():
     p.add_argument("--tasks", default=",".join([*DESIGN, *CHOICE]))
     p.add_argument("--most", type=float, default=0.005)
     p.add_argument("--calls")
+    p.add_argument("--kind", default="pptx", choices=["pptx", "docx"])
+    p.add_argument("--file", help="a file to work on, with --ask")
+    p.add_argument("--ask")
     a = p.parse_args()
     out = Path(a.out).resolve()
     if a.calls:
-        to = out / (Path(a.calls).stem + ".pptx")
+        to = out / f"{Path(a.calls).stem}.{a.kind}"
         out.mkdir(parents=True, exist_ok=True)
         command = [a.exe, "--fake-ai", f"--ask={Path(a.calls).resolve()}", f"--answer={to}"]
         return subprocess.run(command, timeout=300).returncode
     spent, rows = 0.0, []
     models = a.models.split(",")
-    for task in a.tasks.split(","):
-        ask, fits = CHOICE.get(task, (DESIGN.get(task), None))
+    tasks = [Path(a.file).stem if a.file else "own"] if a.ask else a.tasks.split(",")
+    for task in tasks:
+        ask, fits = CHOICE.get(task, (DESIGN.get(task, WORD.get(task)), None))
+        kind = "docx" if task in WORD else "pptx"
+        if a.ask:
+            ask, fits, kind = a.ask, None, Path(a.file).suffix.lstrip(".") if a.file else a.kind
         cells = []
         for model in models:
             short = re.sub(r"[^\w.-]+", "-", model.split("/")[-1])
-            to = out / short / f"{task}.pptx"
+            to = out / short / f"{task}.{kind}"
             if not to.exists():
                 print(f"{task}, {model}")
-                said = trial(a.exe, to, model, ask) or ""
+                said = trial(a.exe, to, model, ask, a.file) or ""
                 cost = re.search(r"cost \$([\d.]+)", said)
                 spent += float(cost.group(1)) if cost else 0
                 if re.search(r"credit|403|402", said) and "stopped" in said:

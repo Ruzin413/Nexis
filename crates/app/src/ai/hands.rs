@@ -1,0 +1,895 @@
+//! The functions of the Word ribbon lent to the chat model: each task is
+//! done by an editor on a copy, and what it did comes back as operations to
+//! be proposed. Pages are drawn and checked the same way.
+
+use std::collections::{BTreeSet, HashMap};
+
+use ed_ai_tools::{
+    DesignTask, Looks, ObjectKind, ObjectTask, PageTask, PagesSeen, TableTask, WordHands, WordTask,
+    Worked,
+};
+use ed_editor::rich::{
+    Cover, DocEditor, NumberLook, NumberPlace, SetupScope, TableDesign, TablePart, style_sets,
+};
+use ed_model::doc::{
+    Align, Block, BlockId, Color as DocColor, Columns, Container, Doc, FontRef, Fragment,
+    HeaderKind, Inline, ParaFormat, Paragraph, Pos, SectionStart, ShapeFill, THEMES, ThemeColor,
+    Watermark,
+};
+use ed_model::doc_ops::DocOp;
+use ed_model::history::Document;
+use ed_shapes::{Diagram, Entry};
+use ed_slides::charts::{Cell, Kind, Stacking};
+use ed_text::TextShaper;
+
+use super::eyes::WHITE;
+use crate::canvas::{Area, Artist, Canvas};
+use crate::print::source::FromMedia;
+use crate::view::objects_drawn::png;
+
+/// Names of the covers, in the editor's order.
+const COVERS: [(&str, Cover); 5] = [
+    ("band", Cover::Band),
+    ("block", Cover::Block),
+    ("frame", Cover::Frame),
+    ("night", Cover::Night),
+    ("plain", Cover::Plain),
+];
+const TABLES: [(&str, TableDesign); 7] = [
+    ("grid", TableDesign::Grid),
+    ("light", TableDesign::Light),
+    ("plain", TableDesign::Plain),
+    ("gray", TableDesign::Gray),
+    ("blue", TableDesign::Blue),
+    ("orange", TableDesign::Orange),
+    ("green", TableDesign::Green),
+];
+/// Twentieths of a point.
+const PAPERS: [(&str, i32, i32); 5] = [
+    ("a3", 16_838, 23_811),
+    ("a4", 11_906, 16_838),
+    ("a5", 8_391, 11_906),
+    ("letter", 12_240, 15_840),
+    ("legal", 12_240, 20_160),
+];
+const TWIPS_OF_MM: f64 = 1440.0 / 25.4;
+/// Width of one page in the picture, and how many stand beside each other.
+const WIDE: usize = 560;
+const BESIDE: usize = 2;
+const GAP: usize = 12;
+/// A longer document is not laid out whole for a look.
+const MOST_BLOCKS: usize = 3_000;
+const MOST_PROBLEMS: usize = 12;
+
+#[derive(Default)]
+pub struct Hands {
+    artist: Artist,
+}
+
+type Editor = DocEditor<TextShaper>;
+
+fn editor(doc: Doc) -> Result<Editor, String> {
+    let shaper = crate::fonts::shaper().map_err(|_| "The fonts are not there.".to_owned())?;
+    Ok(DocEditor::new(shaper, doc))
+}
+
+fn named<T: Copy>(all: &[(&str, T)], name: &str) -> Option<T> {
+    let name = name.trim().to_lowercase();
+    all.iter().find(|a| a.0 == name).map(|a| a.1)
+}
+
+/// Which names there are, for a call with another one.
+fn no_such<'a>(what: &str, names: impl Iterator<Item = &'a str>) -> String {
+    let names: Vec<&str> = names.collect();
+    format!(
+        "There is no {what} of this name. There are: {}.",
+        names.join(", ")
+    )
+}
+
+fn has_contents(doc: &Doc) -> bool {
+    doc.fields().iter().any(|f| f.code.starts_with("TOC"))
+}
+
+/// The caret goes to the end of a block; of a table to its first cell.
+fn go_to(e: &mut Editor, block: BlockId) -> bool {
+    let doc = e.doc();
+    let first = match doc.block(block) {
+        Some(Block::Table(t)) => t.rows.first().and_then(|r| r.cells.first()).and_then(|c| {
+            doc.children(Container::Cell(c.id))
+                .and_then(|b| b.first().copied())
+        }),
+        _ => Some(block),
+    };
+    let Some(first) = first else { return false };
+    let Some(len) = doc.paragraph(first).map(|p| p.text.len()) else {
+        return false;
+    };
+    e.select_range(Pos::new(first, len), Pos::new(first, len));
+    true
+}
+
+fn design(e: &mut Editor, t: &DesignTask) -> Result<Vec<String>, String> {
+    let mut notes = Vec::new();
+    if let Some(name) = &t.theme {
+        let set = THEMES
+            .iter()
+            .find(|s| s.name.eq_ignore_ascii_case(name.trim()));
+        let set = set.ok_or_else(|| no_such("theme", THEMES.iter().map(|t| t.name)))?;
+        e.set_theme(e.theme().with_all(set));
+    }
+    if let Some(name) = &t.style_set {
+        let set = style_sets().position(|s| s.eq_ignore_ascii_case(name.trim()));
+        e.use_style_set(set.ok_or_else(|| no_such("style set", style_sets()))?);
+    }
+    match t.cover.as_deref().map(str::trim) {
+        None => {}
+        Some(none) if none.eq_ignore_ascii_case("none") => {
+            e.remove_cover();
+        }
+        Some(name) => {
+            let cover = named(&COVERS, name);
+            let cover = cover.ok_or_else(|| no_such("cover", COVERS.iter().map(|c| c.0)))?;
+            let mut text = e.cover_text();
+            for (new, old) in [
+                (&t.title, &mut text.title),
+                (&t.subtitle, &mut text.subtitle),
+                (&t.author, &mut text.author),
+                (&t.company, &mut text.company),
+                (&t.date, &mut text.date),
+            ] {
+                if let Some(new) = new {
+                    *old = new.split_whitespace().collect::<Vec<_>>().join(" ");
+                }
+            }
+            if text.title.is_empty() {
+                return Err("Give the cover its title.".into());
+            }
+            if !e.set_cover(cover, &text) {
+                return Err("This document cannot have a cover page.".into());
+            }
+        }
+    }
+    if t.cover.is_none() && (t.title.is_some() || t.subtitle.is_some()) {
+        notes.push("Titles are only used with cover.".into());
+    }
+    Ok(notes)
+}
+
+fn chart(t: &ObjectTask) -> Result<(String, Vec<u8>), String> {
+    let kind = match t.look.trim().to_lowercase().as_str() {
+        "bar" => Kind::Bar(Stacking::Beside),
+        "line" => Kind::LineMarkers(Stacking::Beside),
+        "pie" => Kind::Pie,
+        _ => Kind::Column(Stacking::Beside),
+    };
+    let head = t.series.iter().map(|s| Cell::Text(s.name.clone()));
+    let mut rows = vec![std::iter::once(Cell::Empty).chain(head).collect::<Vec<_>>()];
+    for (i, name) in t.names.iter().enumerate() {
+        let values = t
+            .series
+            .iter()
+            .map(|s| s.values.get(i).map_or(Cell::Empty, |v| Cell::Number(*v)));
+        rows.push(
+            std::iter::once(Cell::Text(name.clone()))
+                .chain(values)
+                .collect(),
+        );
+    }
+    crate::view::chart_with(kind, &rows).map_err(|_| "The chart could not be made.".to_owned())
+}
+
+/// An empty paragraph in the middle after a block, for an object of its own.
+fn new_line(doc: &mut Doc, after: BlockId) -> Result<(BlockId, DocOp), String> {
+    let parent = doc
+        .parent(after)
+        .ok_or("This block has no place in the text.")?;
+    let id = doc.new_block_id();
+    let format = ParaFormat {
+        align: Some(Align::Center),
+        ..ParaFormat::default()
+    };
+    let paragraph = Paragraph {
+        format,
+        ..Paragraph::default()
+    };
+    let op = DocOp::InsertBlocks {
+        parent,
+        after: Some(after),
+        blocks: Fragment {
+            top: vec![id],
+            blocks: vec![(id, Block::Paragraph(paragraph))],
+        },
+    };
+    doc.apply(&op)
+        .map_err(|e| format!("Nothing can go there: {e}."))?;
+    Ok((id, op))
+}
+
+fn insert(doc: &Doc, t: &ObjectTask) -> Result<Vec<DocOp>, String> {
+    let after = BlockId(t.after);
+    let mut doc = doc.clone();
+    let mut before = Vec::new();
+    let mut at = after;
+    if matches!(
+        t.kind,
+        ObjectKind::Chart | ObjectKind::Diagram | ObjectKind::Icon
+    ) {
+        let (id, op) = new_line(&mut doc, after)?;
+        before.push(op);
+        at = id;
+    }
+    let mut e = editor(doc)?;
+    if t.kind == ObjectKind::Contents {
+        // The pages in it are only known when all is laid out.
+        e.lay_out_all();
+    }
+    if !go_to(&mut e, at) {
+        return Err("Nothing can go after this block.".into());
+    }
+    let done = match t.kind {
+        // Two of them would only say the same twice.
+        ObjectKind::Contents if has_contents(e.doc()) => {
+            e.update_fields();
+            true
+        }
+        ObjectKind::Contents => {
+            let title = match t.text.trim() {
+                "" => "Contents",
+                title => title,
+            };
+            e.insert_contents(title)
+        }
+        ObjectKind::Chart => {
+            let (chart, book) = chart(t)?;
+            e.insert_chart(&chart, book)
+        }
+        ObjectKind::Diagram => {
+            let kind = Diagram::from_name(t.look.trim());
+            let kind = kind.ok_or_else(|| no_such("diagram", Diagram::all().map(Diagram::name)))?;
+            let entries = t.items.iter().map(|l| Entry {
+                text: l.text.trim().to_owned(),
+                level: l.level.min(3),
+            });
+            e.insert_diagram_of(kind, entries.collect())
+        }
+        ObjectKind::Icon => {
+            let found = ed_shapes::find_icons(t.icon.trim());
+            let icon = found.first().and_then(|i| crate::view::new_icon(i.name));
+            let mut icon = icon.ok_or("No icon is called so. Try another English word.")?;
+            icon.fill = ShapeFill::Solid(DocColor::Theme {
+                color: ThemeColor::Accent1,
+                tint: None,
+                shade: None,
+            });
+            e.insert_objects("Insert icon", vec![Inline::Shape(icon)], Vec::new()) == 1
+        }
+        ObjectKind::PageBreak => {
+            e.page_break();
+            true
+        }
+        ObjectKind::SectionBreak => e.insert_section_break(SectionStart::NextPage),
+        ObjectKind::Caption => {
+            let nepali = t.text.contains(|c| ('\u{900}'..='\u{97F}').contains(&c));
+            let table = matches!(e.doc().block(after), Some(Block::Table(_)));
+            let label = match (nepali, table) {
+                (true, true) => "तालिका",
+                (true, false) => "चित्र",
+                (false, true) => "Table",
+                (false, false) => "Figure",
+            };
+            e.add_caption(label, &t.text, !table)
+        }
+    };
+    if !done {
+        return Err("This cannot go there.".into());
+    }
+    renew(&mut e);
+    before.extend(e.into_ops());
+    Ok(before)
+}
+
+/// The headings may stand on other pages now than a table of contents says.
+fn renew(e: &mut Editor) {
+    if has_contents(e.doc()) {
+        e.update_fields();
+    }
+}
+
+fn set_page(e: &mut Editor, t: &PageTask) -> Result<(), String> {
+    let scope = match t.block {
+        Some(_) => SetupScope::ThisSection,
+        None => SetupScope::WholeDocument,
+    };
+    if let Some(name) = &t.paper {
+        let name = name.trim().to_lowercase();
+        let paper = PAPERS.iter().find(|p| p.0 == name);
+        let (_, width, height) = paper.ok_or("There is no paper of this name.")?;
+        e.set_paper(scope, *width, *height);
+    }
+    if let Some(landscape) = t.landscape {
+        e.set_landscape(scope, landscape);
+    }
+    if let Some(margins) = t.margins {
+        let twips = margins.map(|mm| (mm * TWIPS_OF_MM).round() as i32);
+        let page = e.page_here();
+        let room = (page.width - twips[2] - twips[3]).min(page.height - twips[0] - twips[1]);
+        if room < 1440 {
+            return Err("These margins leave no room for the text.".into());
+        }
+        e.set_margins(scope, twips);
+    }
+    if let Some(count) = t.columns {
+        e.set_columns(scope, Columns::equal(count, 720));
+    }
+    if let Some(place) = &t.page_numbers {
+        let align = match place.trim().to_lowercase().as_str() {
+            "left" => Some(Align::Left),
+            "center" => Some(Align::Center),
+            "right" => Some(Align::Right),
+            _ => None,
+        };
+        match align {
+            Some(align) => e.number_pages(NumberPlace {
+                kind: HeaderKind::Footer,
+                align,
+                look: NumberLook::Plain,
+            }),
+            None => e.remove_page_numbers(),
+        }
+    }
+    if let Some(text) = &t.watermark {
+        let mark = (!text.trim().is_empty()).then(|| Watermark::new(text.trim()));
+        e.set_watermark(mark.as_ref());
+    }
+    Ok(())
+}
+
+fn design_table(e: &mut Editor, t: &TableTask) -> Result<(), String> {
+    if !matches!(e.doc().block(BlockId(t.table)), Some(Block::Table(_))) {
+        return Err("This block is no table.".into());
+    }
+    if let Some(name) = &t.design {
+        let design = named(&TABLES, name);
+        let design = design.ok_or_else(|| no_such("design", TABLES.iter().map(|t| t.0)))?;
+        e.set_table_design(design);
+    }
+    for (part, on) in [
+        (TablePart::TotalRow, t.total_row),
+        (TablePart::FirstColumn, t.first_column),
+    ] {
+        if on.is_some_and(|on| on != e.shown_table_parts().contains(&part)) {
+            e.toggle_table_part(part);
+        }
+    }
+    Ok(())
+}
+
+/// What is wrong in a document that is laid out whole.
+fn problems(e: &mut Editor) -> Vec<String> {
+    let doc = e.doc().clone();
+    let count = e.page_list().len();
+    let page = doc.page;
+    let column = i64::from(page.width - page.left - page.right) * 635;
+    let short = |p: &Paragraph| -> String { p.text.text.chars().take(40).collect() };
+    let mut out = Vec::new();
+    let mut used = BTreeSet::new();
+    let mut fonts: BTreeSet<String> = BTreeSet::new();
+    let mut level_before = 0;
+    // A heading and the page it stands on.
+    let mut heading: Option<(String, usize)> = None;
+    for &id in doc.body() {
+        let starts = match go_to(e, id) {
+            true => e.page_info().0,
+            false => continue,
+        };
+        match doc.block(id) {
+            Some(Block::Paragraph(p)) => {
+                e.select_range(Pos::new(id, 0), Pos::new(id, 0));
+                let first = e.page_info().0;
+                if let Some((title, on)) = heading.take()
+                    && first > on
+                {
+                    out.push(format!(
+                        "Page {on}: the heading \u{201c}{title}\u{201d} stands alone at the end of the page; its text begins on the next."
+                    ));
+                }
+                if !p.text.is_empty() {
+                    used.extend(first..=starts);
+                }
+                fonts.extend(p.text.spans.iter().filter_map(|s| match &s.format.font {
+                    Some(FontRef::Name(name)) => Some(name.clone()),
+                    _ => None,
+                }));
+                if let Some(level) = doc.outline_level(&p.format).filter(|_| !p.text.is_empty()) {
+                    if level_before > 0 && level > level_before + 1 {
+                        out.push(format!(
+                            "Page {first}: the heading \u{201c}{}\u{201d} (block {}) jumps from level {level_before} to {level}.",
+                            short(p),
+                            id.0
+                        ));
+                    }
+                    level_before = level;
+                    heading = Some((short(p), starts));
+                }
+                for o in &p.text.objects {
+                    if let Inline::Image(i) = o
+                        && i.placement.is_none()
+                        && i.width > column + 12_700
+                    {
+                        out.push(format!(
+                            "Page {first}: the picture in block {} is wider than the text and is cut off.",
+                            id.0
+                        ));
+                    }
+                }
+            }
+            Some(Block::Table(t)) => {
+                heading = None;
+                used.insert(starts);
+                let wide: i64 = t.grid.iter().map(|w| i64::from(*w) * 635).sum();
+                if wide > column + 127_000 {
+                    out.push(format!(
+                        "Page {starts}: the table {} is wider than the text.",
+                        id.0
+                    ));
+                }
+            }
+            _ => {}
+        }
+    }
+    if let Some((title, on)) = heading {
+        out.push(format!(
+            "Page {on}: nothing follows the heading \u{201c}{title}\u{201d}."
+        ));
+    }
+    let empty: Vec<String> = (1..=count)
+        .filter(|p| !used.contains(p))
+        .map(|p| p.to_string())
+        .collect();
+    if !empty.is_empty()
+        && doc
+            .body()
+            .iter()
+            .any(|b| matches!(doc.block(*b), Some(Block::Paragraph(p)) if !p.text.is_empty()))
+    {
+        out.push(format!("Nothing stands on page {}.", empty.join(", ")));
+    }
+    if fonts.len() > 2 {
+        let count = fonts.len();
+        let fonts: Vec<String> = fonts.into_iter().take(6).collect();
+        out.push(format!(
+            "The text is set by hand in {count} fonts: {}. Better change the styles or the theme.",
+            fonts.join(", ")
+        ));
+    }
+    out.truncate(MOST_PROBLEMS);
+    out
+}
+
+/// Whether renewing the contents changes nothing.
+fn contents_are_right(mut e: Editor) -> bool {
+    e.update_fields();
+    e.into_ops().is_empty()
+}
+
+impl WordHands for Hands {
+    fn looks(&self) -> Looks {
+        Looks {
+            themes: THEMES.iter().map(|t| t.name.to_owned()).collect(),
+            style_sets: style_sets().map(str::to_owned).collect(),
+            covers: COVERS.iter().map(|c| c.0.to_owned()).collect(),
+            tables: TABLES.iter().map(|t| t.0.to_owned()).collect(),
+            diagrams: Diagram::all().map(|d| d.name().to_owned()).collect(),
+        }
+    }
+
+    fn work(&mut self, doc: &Doc, task: &WordTask) -> Result<Worked, String> {
+        let mut notes = Vec::new();
+        let ops = match task {
+            WordTask::Object(t) => insert(doc, t)?,
+            other => {
+                let mut e = editor(doc.clone())?;
+                match other {
+                    WordTask::Design(t) => notes = design(&mut e, t)?,
+                    WordTask::Page(t) => {
+                        if let Some(block) = t.block {
+                            go_to(&mut e, BlockId(block));
+                        }
+                        set_page(&mut e, t)?;
+                    }
+                    WordTask::Table(t) => {
+                        go_to(&mut e, BlockId(t.table));
+                        design_table(&mut e, t)?;
+                    }
+                    WordTask::Object(_) => {}
+                }
+                renew(&mut e);
+                e.into_ops()
+            }
+        };
+        Ok(Worked { ops, notes })
+    }
+
+    fn look(&mut self, doc: &Doc, pages: &[usize], picture: bool) -> Result<PagesSeen, String> {
+        if doc.body().len() > MOST_BLOCKS {
+            return Err("The document is too long to be looked at here.".into());
+        }
+        let mut e = editor(doc.clone())?;
+        e.set_cursor_visible(false);
+        e.lay_out_all();
+        let mut problems = problems(&mut e);
+        if has_contents(doc) && !editor(doc.clone()).map(contents_are_right)? {
+            problems.push("The table of contents shows old titles or pages. insert_object with contents renews it.".into());
+        }
+        let list = e.page_list();
+        let shown: Vec<_> = pages
+            .iter()
+            .filter_map(|p| list.get(p.checked_sub(1)?))
+            .collect();
+        let shaper = crate::fonts::shaper().map_err(|_| "The fonts are not there.".to_owned())?;
+        let picture = picture.then(|| {
+            let high = |p: &&ed_editor::rich::PageBox| {
+                (p.height * WIDE as f32 / p.width.max(1.0)).ceil() as usize
+            };
+            let row = shown.iter().map(high).max()?.min(4 * WIDE);
+            let columns = shown.len().min(BESIDE);
+            let rows = shown.len().div_ceil(BESIDE);
+            let whole = Area {
+                left: 0,
+                top: 0,
+                width: columns * WIDE + (columns - 1) * GAP,
+                height: rows * row + (rows - 1) * GAP,
+            };
+            let mut canvas = Canvas::new(whole, super::eyes::BETWEEN);
+            let mut pictures = HashMap::new();
+            for (i, page) in shown.iter().enumerate() {
+                let at = Area {
+                    left: (i % BESIDE * (WIDE + GAP)) as i32,
+                    top: (i / BESIDE * (row + GAP)) as i32,
+                    width: WIDE,
+                    height: high(page).min(row),
+                };
+                let mut part = Canvas::new(at, WHITE);
+                let scale = WIDE as f32 / page.width.max(1.0);
+                let map =
+                    ed_render::Affine([scale, 0.0, 0.0, scale, at.left as f32, at.top as f32]);
+                let mut sources = FromMedia {
+                    media: &doc.media,
+                    pictures: &mut pictures,
+                    shaper: &shaper,
+                };
+                let items = e.print_page(page).items;
+                self.artist.draw(&items, &map, &mut part, &mut sources);
+                canvas.paint(&part);
+            }
+            let dots: Vec<u8> = canvas
+                .pixels
+                .iter()
+                .flat_map(|p| [p[0], p[1], p[2]])
+                .collect();
+            Some(png(whole.width, whole.height, &dots))
+        });
+        Ok(PagesSeen {
+            count: list.len(),
+            problems,
+            picture: picture.flatten(),
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ed_ai_client::serde_json::{Value, json};
+    use ed_ai_tools::WordTools;
+    use ed_model::history::History;
+    use ed_model::suggest::Suggestions;
+
+    fn letter() -> Doc {
+        let mut doc = ed_docx::blank();
+        for (text, outline) in [
+            ("Our garden", Some(0)),
+            ("We planted forty trees in spring.", None),
+            ("हाम्रो बगैंचा", Some(1)),
+            ("Sales were 20 in Q1 and 24 in Q2.", None),
+        ] {
+            let format = ParaFormat {
+                outline,
+                ..ParaFormat::default()
+            };
+            let p = Paragraph::new(text, format);
+            doc.append(Container::Body, Block::Paragraph(p)).unwrap();
+        }
+        doc
+    }
+
+    /// Runs the calls, accepts all and undoes all; gives the document as the
+    /// model left it and the answers.
+    fn run(before: &Doc, calls: &[(&str, Value)]) -> (Doc, Vec<Value>) {
+        let (mut hands, mut list) = (Hands::default(), Suggestions::new());
+        let mut tools =
+            WordTools::new(before.clone(), &mut list, "AI").with_hands(&mut hands, true);
+        let answers = calls.iter().map(|(name, args)| {
+            let done = tools.call(name, &args.to_string());
+            done.unwrap_or_else(|e| panic!("{name} {args}: {e}"))
+        });
+        let answers: Vec<Value> = answers.collect();
+        let after = tools.scratch().clone();
+        let (mut real, mut history) = (before.clone(), History::new());
+        list.accept_all(&mut real, &mut history).unwrap();
+        assert_eq!(real.body(), after.body());
+        while history.undo(&mut real).unwrap() {}
+        assert_eq!(real.body(), before.body());
+        assert_eq!(real.theme, before.theme);
+        (after, answers)
+    }
+
+    #[test]
+    fn a_document_is_designed_with_the_functions_of_the_ribbon() {
+        let before = letter();
+        let looks = Hands::default().looks();
+        let at = |i: usize| before.body()[i].0;
+        let theme = looks
+            .themes
+            .iter()
+            .find(|t| **t != before.theme.name)
+            .unwrap();
+        let (after, answers) = run(
+            &before,
+            &[
+                (
+                    "design_document",
+                    json!({"theme": theme, "style_set": looks.style_sets[1],
+                    "cover": "band", "title": "Our garden", "author": "सीता"}),
+                ),
+                ("insert_object", json!({"kind": "contents", "after": at(1)})),
+                (
+                    "insert_object",
+                    json!({"kind": "chart", "after": at(4), "type": "col",
+                    "names": ["Q1", "Q2"], "series": [{"name": "Sales", "values": [20, 24]}]}),
+                ),
+                (
+                    "insert_object",
+                    json!({"kind": "diagram", "after": at(2), "type": "process",
+                    "items": [{"text": "Dig"}, {"text": "Plant"}, {"text": "पानी"}]}),
+                ),
+                (
+                    "insert_object",
+                    json!({"kind": "icon", "after": at(2), "icon": "tree"}),
+                ),
+                (
+                    "insert_object",
+                    json!({"kind": "page_break", "after": at(2)}),
+                ),
+                (
+                    "set_page",
+                    json!({"paper": "a4", "landscape": true, "margins": [20, 20, 25, 25],
+                    "page_numbers": "center", "watermark": "मस्यौदा"}),
+                ),
+            ],
+        );
+        assert_eq!(after.theme.name, *theme);
+        assert!((after.page.width, after.page.landscape) == (16_838, true));
+        assert_eq!(after.page.top, 1134);
+        assert_eq!(after.media.values().filter(|m| m.is_chart()).count(), 1);
+        assert!(
+            answers.iter().all(|a| a["proposed"].is_string()),
+            "{answers:?}"
+        );
+        // It can be saved, and is still there when it is opened again.
+        let bytes = ed_docx::save_new(&after).unwrap();
+        let back = ed_docx::open(&bytes).unwrap().0;
+        assert_eq!(back.media.values().filter(|m| m.is_chart()).count(), 1);
+        assert_eq!(back.theme.colors, after.theme.colors);
+        let text = |d: &Doc| -> String {
+            let all = d.body().iter().filter_map(|b| d.paragraph(*b));
+            all.map(|p| p.text.text.to_string() + "\n").collect()
+        };
+        assert!(text(&back).contains("हाम्रो बगैंचा") && text(&back).contains("Contents"));
+    }
+
+    #[test]
+    fn a_table_gets_a_look_and_a_caption() {
+        let before = letter();
+        let last = before.body()[4].0;
+        let table =
+            json!({"after": last, "rows": [["Quarter", "Sales"], ["Q1", "20"], ["Sum", "20"]]});
+        let (with, answers) = run(&before, &[("insert_table", table)]);
+        let is_table = |b: &&BlockId| matches!(with.block(**b), Some(Block::Table(_)));
+        let id = with.body().iter().find(is_table).unwrap().0;
+        assert!(!answers.is_empty());
+        let (after, _) = run(
+            &with,
+            &[
+                (
+                    "design_table",
+                    json!({"table": id, "design": "blue", "total_row": true}),
+                ),
+                (
+                    "insert_object",
+                    json!({"kind": "caption", "after": id, "text": "Sales by quarter"}),
+                ),
+            ],
+        );
+        let Some(Block::Table(t)) = after.block(BlockId(id)) else {
+            panic!("the table is gone");
+        };
+        assert!(
+            t.origin
+                .as_deref()
+                .unwrap_or_default()
+                .contains("GridTable4-Accent1")
+        );
+        // The number is a field, which counts on by itself.
+        let texts: Vec<String> = after
+            .body()
+            .iter()
+            .filter_map(|b| {
+                Some(
+                    after
+                        .paragraph(*b)?
+                        .text
+                        .text
+                        .replace(ed_model::doc::OBJECT, ""),
+                )
+            })
+            .collect();
+        assert!(
+            texts.contains(&"Table 1: Sales by quarter".to_owned()),
+            "{texts:?}"
+        );
+    }
+
+    #[test]
+    fn wrong_calls_say_what_is_right_and_change_nothing() {
+        let before = letter();
+        let (mut hands, mut list) = (Hands::default(), Suggestions::new());
+        let mut tools =
+            WordTools::new(before.clone(), &mut list, "AI").with_hands(&mut hands, true);
+        let at = before.body()[1].0;
+        for (name, args, part) in [
+            ("design_document", json!({}), "at least one"),
+            (
+                "design_document",
+                json!({"theme": "Sunny"}),
+                "There are: Office",
+            ),
+            ("design_document", json!({"style_set": "Casual"}), "Clear"),
+            ("design_document", json!({"cover": "band"}), "title"),
+            (
+                "insert_object",
+                json!({"kind": "chart", "after": at}),
+                "names and series",
+            ),
+            (
+                "insert_object",
+                json!({"kind": "diagram", "after": at, "type": "process"}),
+                "needs its items",
+            ),
+            (
+                "insert_object",
+                json!({"kind": "icon", "after": at, "icon": "qqqq"}),
+                "No icon",
+            ),
+            (
+                "insert_object",
+                json!({"kind": "page_break", "after": 999_999}),
+                "no block",
+            ),
+            (
+                "set_page",
+                json!({"margins": [140, 140, 140, 140]}),
+                "no room",
+            ),
+            ("set_page", json!({"columns": 9}), "1 to 4"),
+            (
+                "design_table",
+                json!({"table": at, "design": "blue"}),
+                "no table",
+            ),
+        ] {
+            let error = tools.call(name, &args.to_string()).unwrap_err();
+            assert!(error.contains(part), "{name} {args}: {error}");
+        }
+        assert!(tools.proposals().is_empty() && tools.scratch().body() == before.body());
+    }
+
+    #[test]
+    fn tools_for_looks_are_sent_when_they_are_needed() {
+        use ed_ai_client::ToolExecutor;
+        let size = |all: &[ed_ai_client::ToolDefinition]| {
+            ed_ai_client::serde_json::to_string(all).unwrap().len()
+        };
+        let known = |request: &str| {
+            let (mut hands, mut list) = (Hands::default(), Suggestions::new());
+            let tools = WordTools::new(letter(), &mut list, "AI").with_hands(&mut hands, true);
+            let all = tools.about(request).definitions();
+            (
+                all.iter().any(|t| t.function.name == "design_document"),
+                size(&all),
+            )
+        };
+        let (plain, small) = known("Correct the spelling of this paragraph, please.");
+        assert!(!plain);
+        for request in [
+            "A report with a cover page",
+            "यो पृष्ठ राम्रो बनाउनुहोस्",
+            "Add a chart",
+        ] {
+            let (there, large) = known(request);
+            assert!(there && large > small + 2_000, "{request}: {small} {large}");
+            assert!(large < small + 4_500, "{request}: {small} {large}");
+        }
+        // Asked for, they come with the next step, once.
+        let (mut hands, mut list) = (Hands::default(), Suggestions::new());
+        let mut tools = WordTools::new(letter(), &mut list, "AI").with_hands(&mut hands, true);
+        assert!(tools.more_tools().is_empty());
+        tools.call("design_tools", "{}").unwrap();
+        assert_eq!(tools.more_tools().len(), 5);
+        assert!(tools.more_tools().is_empty());
+    }
+
+    /// A chart that comes in later moves the headings to other pages.
+    #[test]
+    fn the_contents_follow_what_comes_in_later() {
+        let mut before = letter();
+        let after = before.body()[2].0;
+        let p = Paragraph::new(
+            "The end",
+            ParaFormat {
+                outline: Some(0),
+                ..ParaFormat::default()
+            },
+        );
+        before.append(Container::Body, Block::Paragraph(p)).unwrap();
+        let page_of_end = |d: &Doc| -> String {
+            let all = d.body().iter().filter_map(|b| d.paragraph(*b));
+            let mut lines = all.map(|p| p.text.text.replace(ed_model::doc::OBJECT, ""));
+            lines.find(|t| t.starts_with("The end\t")).unwrap()
+        };
+        let contents = json!({"kind": "contents", "after": before.body()[0].0});
+        let page_break = json!({"kind": "page_break", "after": after});
+        let calls = [("insert_object", contents.clone())];
+        let (with, _) = run(&before, &calls);
+        assert_eq!(page_of_end(&with), "The end\t1");
+        let (moved, _) = run(&before, &[calls[0].clone(), ("insert_object", page_break)]);
+        assert_eq!(page_of_end(&moved), "The end\t2");
+        // Again it is renewed, not put there twice; here nothing is old.
+        let (_, answers) = run(&moved, &[("insert_object", contents)]);
+        assert!(
+            answers[0]["note"].as_str().unwrap().contains("so already"),
+            "{answers:?}"
+        );
+    }
+
+    #[test]
+    fn pages_are_seen_and_what_is_wrong_is_told_in_words() {
+        let mut doc = letter();
+        // From level 1 to 4, and nothing follows it.
+        let format = ParaFormat {
+            outline: Some(4),
+            page_break_before: Some(true),
+            ..ParaFormat::default()
+        };
+        let p = Paragraph::new("Alone", format);
+        doc.append(Container::Body, Block::Paragraph(p)).unwrap();
+        let seen = Hands::default().look(&doc, &[1, 2, 7], true).unwrap();
+        assert_eq!(seen.count, 2);
+        let all = seen.problems.join("\n");
+        assert!(all.contains("jumps from level 2 to 5"), "{all}");
+        assert!(
+            all.contains("nothing follows the heading \u{201c}Alone\u{201d}"),
+            "{all}"
+        );
+        let size = ed_editor::picture::picture_size(&seen.picture.unwrap()).unwrap();
+        // Two pages beside each other; there is no seventh.
+        assert_eq!(size.0 as usize, 2 * WIDE + GAP);
+        let fine = Hands::default().look(&letter(), &[1], false).unwrap();
+        assert!(
+            fine.problems.is_empty() && fine.picture.is_none(),
+            "{:?}",
+            fine.problems
+        );
+    }
+}
