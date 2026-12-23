@@ -3,7 +3,7 @@
 
 use std::time::Instant;
 
-use ed_model::doc::{CharFormat, Color as ModelColor, RichText};
+use ed_model::doc::{CharFormat, Color as ModelColor, Emu, RichText};
 use ed_model::history::Document;
 use ed_model::slide_ops::SlideOp;
 use ed_model::slides::*;

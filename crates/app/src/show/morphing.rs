@@ -5,6 +5,7 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
 use std::rc::Rc;
 use std::sync::Arc;
+use std::time::Instant;
 
 use ed_model::doc::Media;
 use ed_render::{Affine, Color, DisplayList, Item, Rect, Scale};
@@ -28,6 +29,8 @@ const MIXED: f32 = 5e5;
 const LONGEST: f32 = 8192.0;
 /// Moments looked at to know how large everything gets.
 const LOOKS: usize = 24;
+/// Names a file for the times of the frames, to measure them.
+const TIMES: &str = "NEXIS_MORPH_TIMES";
 const CLEAR: Color = Color(0);
 
 /// All text is outlines by now, so nothing asks this one.
@@ -62,6 +65,8 @@ pub struct Player {
     pairs: HashMap<[usize; 2], Pair>,
     /// Made for the last frame.
     passing: Vec<Arc<RenderImage>>,
+    /// When its frames were made, if somebody wants to know.
+    times: Option<Vec<Instant>>,
 }
 
 fn level(by: f32) -> i32 {
@@ -105,6 +110,7 @@ impl Player {
             drawn: HashMap::new(),
             pairs: HashMap::new(),
             passing: Vec::new(),
+            times: std::env::var_os(TIMES).map(|_| Vec::new()),
         };
         let mut needed = std::collections::BTreeSet::new();
         for i in 0..=LOOKS {
@@ -231,6 +237,9 @@ impl Player {
         for image in std::mem::take(&mut self.passing) {
             window.drop_image(image).ok();
         }
+        if let Some(times) = &mut self.times {
+            times.push(Instant::now());
+        }
         let page = (self.morph.width, self.morph.height);
         let mut runs: Vec<(f32, Vec<Paint>)> = Vec::new();
         for Seen { alpha, what } in self.morph.at(k) {
@@ -292,8 +301,37 @@ impl Player {
         runs.into_iter().map(one).collect()
     }
 
+    /// Adds how long its frames took to the file that [`TIMES`] names.
+    fn tell_times(&self) {
+        let (Some(times), Some(file)) = (&self.times, std::env::var_os(TIMES)) else {
+            return;
+        };
+        let mut all: Vec<f32> = times
+            .windows(2)
+            .map(|w| (w[1] - w[0]).as_secs_f32() * 1000.0)
+            .collect();
+        all.sort_unstable_by(f32::total_cmp);
+        let at = |part: usize| all.get(all.len() * part / 100).copied().unwrap_or(0.0);
+        let text = format!(
+            "{} frames, {:.0} pixels wide: middle {:.1} ms, of 100 the 95th {:.1}, the 99th {:.1}\n",
+            times.len(),
+            self.morph.width * self.scale,
+            at(50),
+            at(95),
+            at(99)
+        );
+        let file = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(file);
+        if let Ok(mut file) = file {
+            std::io::Write::write_all(&mut file, text.as_bytes()).ok();
+        }
+    }
+
     /// Frees what the window keeps of it.
     pub fn drop_from(self, window: &mut Window) {
+        self.tell_times();
         let drawn = self.drawn.into_values().map(|d| d.image);
         for image in drawn.chain(self.passing) {
             window.drop_image(image).ok();
