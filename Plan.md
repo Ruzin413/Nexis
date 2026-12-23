@@ -355,6 +355,8 @@ used first; these come before anything rare:
    Faults seen on the way: "Insert a chart" is wider than the page when the chat is
    open, its left edge is cut off; while the numbers of a chart are edited the slide
    shrinks to 9 % in a low window
+   An array formula of old Excel files in one cell (`t="array" ref="I1"` without
+   `cm`) fills its neighbours here; Excel shows only its first value [formula]
    A template creator (the user, the same day), by hand or with AI: a template is a
    recipe (colors, fonts, background, decoration, slides). By hand one changes the
    recipe beside a live preview; the AI fills in the same recipe from a sentence,
