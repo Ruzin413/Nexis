@@ -25,6 +25,7 @@ use crate::provider::{Format, KeyHeader, KeyNeed, Listing};
 use crate::routing::{self, RunnerOffer};
 use crate::sse::SseParser;
 use crate::types::{Message, Thinking, ToolCall, ToolDefinition, ToolExecutor, Usage};
+use crate::web::{MOST_SEARCHES, Searched};
 use crate::{anthropic, openai};
 
 const MAX_ERROR_BODY: usize = 64 * 1024;
@@ -41,6 +42,8 @@ const MAX_MODEL_PAGES: usize = 20;
 const LONGEST_PAUSE: Duration = Duration::from_secs(60);
 /// With credit for fewer tokens of answer, a request is not sent again.
 const SHORTEST_ANSWER: u64 = 1000;
+/// How often an answer that paused in its searches goes on by itself.
+const MOST_PAUSES: u32 = 5;
 
 /// Something that happened while streaming a response.
 #[derive(Debug, Clone, PartialEq)]
@@ -60,6 +63,8 @@ pub enum Event {
     Usage(Usage),
     /// The company that ran one request, when the service tells.
     RunBy(String),
+    /// The service searched the web for one request.
+    Searched(Searched),
 }
 
 /// A pause before a request is sent again.
@@ -200,7 +205,10 @@ pub fn run(
     for message in messages.iter_mut() {
         message.thinking.for_new_request(&config.provider.base_url);
         message.pictures.clear();
+        message.parts.clear();
     }
+    let mut searches = config.web.map_or(0, |w| w.most.min(MOST_SEARCHES));
+    let mut pauses = 0;
 
     loop {
         if cancel.load(Ordering::Relaxed) {
@@ -214,6 +222,7 @@ pub fn run(
             &headers,
             messages,
             &tools,
+            searches,
             tool_rounds,
             &mut answer_limit,
             key.expose_secret(),
@@ -233,6 +242,11 @@ pub fn run(
         if let Some(company) = round.run_by {
             on_event(Event::RunBy(company));
         }
+        if !round.searched.is_empty() {
+            // Told or not, a search with pages was one.
+            searches = searches.saturating_sub(round.searched.count.max(1));
+            on_event(Event::Searched(round.searched));
+        }
 
         let content = if round.text.is_empty() && !round.tool_calls.is_empty() {
             None
@@ -241,9 +255,14 @@ pub fn run(
         };
         messages.push(Message {
             thinking: thinking_to_return(round.thinking, config),
+            parts: round.parts,
             ..Message::assistant_with_tool_calls(content, round.tool_calls.clone())
         });
 
+        if round.paused && round.tool_calls.is_empty() && pauses < MOST_PAUSES {
+            pauses += 1;
+            continue;
+        }
         if round.tool_calls.is_empty() {
             return Ok(RunSummary {
                 text: round.text,
@@ -316,6 +335,7 @@ fn ask(
     headers: &Headers,
     messages: &[Message],
     tools: &[ToolDefinition],
+    searches: u32,
     tool_rounds: u32,
     answer_limit: &mut Option<u32>,
     key: &str,
@@ -327,7 +347,7 @@ fn ask(
     loop {
         let (body, stream): (String, Box<dyn Stream>) = match config.provider.format {
             Format::OpenAi => (
-                openai::request_body(config, messages, tools, *answer_limit)?,
+                openai::request_body(config, messages, tools, searches, *answer_limit)?,
                 Box::new(openai::RoundState::new(
                     tool_rounds,
                     config
@@ -338,7 +358,7 @@ fn ask(
                 )),
             ),
             Format::Anthropic => (
-                anthropic::request_body(config, messages, tools)?,
+                anthropic::request_body(config, messages, tools, searches)?,
                 Box::new(anthropic::Answer::new(tool_rounds)),
             ),
         };
@@ -759,6 +779,13 @@ pub(crate) struct Round {
     pub usage: Usage,
     /// The company that ran it, when the service tells.
     pub run_by: Option<String>,
+    /// What it searched the web for.
+    pub searched: Searched,
+    /// See [`Message::parts`].
+    pub parts: Vec<Value>,
+    /// The service stopped in the middle of its searches; sent back as it
+    /// is, the answer goes on.
+    pub paused: bool,
 }
 
 /// A request that failed.

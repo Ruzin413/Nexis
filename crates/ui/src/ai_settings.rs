@@ -13,6 +13,7 @@ use gpui::{
 use crate::ai_more::AiPage;
 use crate::ai_pictures::{PaintChange, PaintState};
 use crate::ai_runners::{CONTEXT, ControlBefore, NextControl, Reach, RunnerChange, Runners};
+use crate::ai_web::{WebChange, WebState};
 use crate::controls::{check, field, heading, label, muted, search_field, small_button, tag};
 use crate::icons::icon;
 use crate::prompt::{Prompt, Submitted};
@@ -141,6 +142,8 @@ pub struct SettingsState {
     pub rules: SharedString,
     /// Who paints pictures.
     pub paint: PaintState,
+    /// Whether the AI searches the web.
+    pub web: WebState,
 }
 
 /// What the user did. Not `Debug`: keys are secret.
@@ -187,6 +190,8 @@ pub enum ServiceEvent {
     SaveRules(String),
     /// Something about pictures by AI.
     Paint(PaintChange),
+    /// Something about searching the web.
+    Web(WebChange),
 }
 
 /// Which models are listed.
@@ -306,6 +311,10 @@ impl AiSettings {
             limit,
             state: SettingsState::default(),
         }
+    }
+
+    pub(crate) fn web(&self) -> &WebState {
+        &self.state.web
     }
 
     pub(crate) fn paints(&self) -> &PaintState {
@@ -1068,6 +1077,7 @@ impl Render for AiSettings {
                 ),
                 AiPage::Instructions => d.child(self.instructions_page(cx)),
                 AiPage::Pictures => d.child(self.pictures_page(cx)),
+                AiPage::Web => d.child(self.web_page(cx)),
             })
     }
 }

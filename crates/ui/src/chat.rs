@@ -13,6 +13,7 @@ use gpui::{
     Stateful, Window, div, img, list, prelude::*, px,
 };
 
+use crate::ai_web::WebState;
 pub use crate::chat_rules::RulesState;
 use crate::controls::{icon_button, muted, small_button};
 use crate::icons::icon;
@@ -35,6 +36,12 @@ pub enum Entry {
     },
     /// A quiet line: cost, a shortened document, "Stopped."
     Note(SharedString),
+    /// The web was searched: the words, and title and address of each page
+    /// used.
+    Searched {
+        words: Vec<SharedString>,
+        pages: Vec<(SharedString, SharedString)>,
+    },
     Error(SharedString),
     /// The model refused a request that offered it tools: it cannot edit
     /// files. Offers to choose another model.
@@ -147,6 +154,8 @@ pub struct ChatState {
     pub offer: Option<ChatOffer>,
     /// The user's instructions for this document.
     pub rules: RulesState,
+    /// Whether the web is searched here.
+    pub web: WebState,
 }
 
 /// A saved chat about the open file.
@@ -207,6 +216,8 @@ pub enum ChatEvent {
     AgreeRules,
     /// Keep the rule the model offered, or not.
     Remember(u64, bool),
+    /// Search the web in this chat, or not.
+    Web(bool),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -524,6 +535,7 @@ impl Chat {
                     )
                 })
             }
+            Entry::Searched { words, pages } => self.searched(words, pages),
             Entry::Card(card) => self.card(card, cx),
             Entry::Drawing(d) => div().child(drawing(d)),
             Entry::Remember { id, rule, kept } => self.remember(*id, rule, *kept, cx),
@@ -862,7 +874,8 @@ impl Chat {
             .items_center()
             .gap_1()
             .child(attached)
-            .child(self.rules_button(cx));
+            .child(self.rules_button(cx))
+            .child(self.web_button(cx));
         let send = if running {
             div()
                 .id("stop")

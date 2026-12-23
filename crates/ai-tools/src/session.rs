@@ -18,7 +18,7 @@ use crate::args::tool_name;
 use crate::pdf::{PDF_SYSTEM_PROMPT, PdfRequest, PdfSource, PdfTools, pdf_definitions, place_json};
 use crate::prompt::{
     DocumentRule, SLIDES_SYSTEM_PROMPT, SYSTEM_PROMPT, WORD_SYSTEM_PROMPT, pdf_message,
-    rules_message, slides_message, without_file, word_message, workbook_message,
+    rules_message, slides_message, web_message, without_file, word_message, workbook_message,
 };
 use crate::slides::{SlideEyes, SlideTools, TemplateShelf, asks_for_design};
 use crate::tools::{Proposal, Tools, definitions};
@@ -105,6 +105,8 @@ pub enum SessionEvent {
     Usage(Usage),
     /// The company that ran one model response, when the service tells.
     RunBy(String),
+    /// The service searched the web: the words and the pages used.
+    Searched(ed_ai_client::Searched),
 }
 
 /// The result of a finished request.
@@ -396,6 +398,7 @@ impl Session {
                 ed_ai_client::Event::Text(text) => SessionEvent::Text(text),
                 ed_ai_client::Event::Usage(usage) => SessionEvent::Usage(usage),
                 ed_ai_client::Event::RunBy(company) => SessionEvent::RunBy(company),
+                ed_ai_client::Event::Searched(what) => SessionEvent::Searched(what),
                 ed_ai_client::Event::Thinking(text) => SessionEvent::Thinking(text),
                 ed_ai_client::Event::Retrying(retry) => SessionEvent::Retrying(retry),
                 ed_ai_client::Event::LowCredit { max_tokens } => {
@@ -405,11 +408,21 @@ impl Session {
             (events.borrow_mut())(event);
         };
         // After our own instruction, before the conversation.
-        let with_rules = !self.rules.is_empty() && !self.messages.is_empty();
-        if with_rules {
-            let rules = Message::system(rules_message(&self.rules));
-            self.messages.insert(1, rules);
+        let mut extra = Vec::new();
+        if let Some(prompt) = self.messages.first() {
+            let searches = config.web.is_some_and(|w| w.most > 0)
+                && ed_ai_client::web_offer(&config.provider).is_ok();
+            if searches {
+                let prompt = prompt.content.as_deref().unwrap_or_default();
+                extra.push(Message::system(web_message(prompt)));
+            }
+            // Last, as they win.
+            if !self.rules.is_empty() {
+                extra.push(Message::system(rules_message(&self.rules)));
+            }
         }
+        let count = extra.len();
+        self.messages.splice(count.min(1)..count.min(1), extra);
         let summary = ed_ai_client::run(
             config,
             key,
@@ -419,8 +432,8 @@ impl Session {
             &mut forward,
             cancel,
         );
-        if with_rules {
-            self.messages.remove(1);
+        if count > 0 {
+            self.messages.drain(1..=count);
         }
         let summary = summary?;
         Ok(SessionSummary {

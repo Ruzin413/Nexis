@@ -61,6 +61,8 @@ enum Item {
     Drawing(Drawing),
     /// A rule the model offers, and what the user said to it.
     Remember(SharedString, Option<bool>),
+    /// What the service searched the web for, and the pages it used.
+    Searched(ed_ai_client::Searched),
 }
 
 /// What the user says to go on with an answer that was cut off.
@@ -412,6 +414,7 @@ impl Conversation {
                 };
                 self.items.push(Item::Card(card));
             }
+            RunEvent::Searched(what) => self.items.push(Item::Searched(what)),
             RunEvent::Remember(rule) => {
                 self.items.push(Item::Remember(rule.into(), None));
             }
@@ -666,6 +669,14 @@ impl Conversation {
                     Item::NeedsSharing(t) => Entry::NeedsSharing(t.clone()),
                     Item::CutOff(t) => Entry::CutOff(t.clone()),
                     Item::Drawing(d) => Entry::Drawing(d.clone()),
+                    Item::Searched(s) => Entry::Searched {
+                        words: s.words.iter().map(|w| w.clone().into()).collect(),
+                        pages: s
+                            .pages
+                            .iter()
+                            .map(|p| (p.title.clone().into(), p.url.clone().into()))
+                            .collect(),
+                    },
                     Item::Remember(rule, kept) => Entry::Remember {
                         id: at as u64,
                         rule: rule.clone(),
@@ -698,8 +709,7 @@ impl Conversation {
             can_retry: self.retry.is_some(),
             pending: self.acceptable(),
             model: model.to_owned().into(),
-            switch: Vec::new(),
-            offer: None,
+            ..ChatState::default()
         }
     }
 }

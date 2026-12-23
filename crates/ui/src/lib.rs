@@ -5,6 +5,7 @@ pub mod ai_more;
 pub mod ai_pictures;
 pub mod ai_runners;
 pub mod ai_settings;
+pub mod ai_web;
 pub mod asks;
 pub mod chat;
 mod chat_rules;

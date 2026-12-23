@@ -20,6 +20,7 @@ pub mod settings;
 pub mod shelf;
 pub mod sign_in;
 pub mod trial;
+pub mod web;
 pub mod word;
 
 #[cfg(test)]

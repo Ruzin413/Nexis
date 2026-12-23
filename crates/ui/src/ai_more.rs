@@ -14,12 +14,14 @@ pub enum AiPage {
     Services,
     Instructions,
     Pictures,
+    Web,
 }
 
-const PAGES: [(AiPage, &str); 3] = [
+const PAGES: [(AiPage, &str); 4] = [
     (AiPage::Services, "Services and models"),
     (AiPage::Instructions, "Instructions for all documents"),
     (AiPage::Pictures, "Pictures by AI"),
+    (AiPage::Web, "Web search"),
 ];
 
 impl AiSettings {

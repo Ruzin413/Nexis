@@ -24,6 +24,7 @@ mod routing;
 mod sha256;
 mod sse;
 mod types;
+mod web;
 
 pub use client::{Event, ModelInfo, Retrying, RunSummary, list_models, list_runners, run};
 pub use config::{
@@ -54,3 +55,4 @@ pub use types::{
     FunctionCall, FunctionDefinition, Message, Role, Thinking, ToolCall, ToolDefinition,
     ToolExecutor, Usage,
 };
+pub use web::{MOST_SEARCHES, Page, Searched, USUAL_SEARCHES, WebOffer, WebSearch, web_offer};

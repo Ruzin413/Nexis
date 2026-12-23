@@ -6,15 +6,17 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, TryRecvError};
 use std::time::Duration;
 
-use ed_ai_client::{ApiKey, Error, KeyNeed, ModelInfo, Provider, Wish};
+use ed_ai_client::{ApiKey, Error, KeyNeed, ModelInfo, Provider, Wish, web_offer};
 use ed_ai_tools::{PdfRequest, Selection, WordSelection};
 use ed_grid::{SheetEvent, SheetView};
 use ed_store::Store;
+use ed_ui::ai_more::AiPage;
 use ed_ui::ai_runners::RunnerChange;
 use ed_ui::ai_settings::{
     AiSettings, KeyState, Models, ServiceDetail, ServiceEvent, ServiceRow, ServiceState,
     SettingsState, SignInState, TestState,
 };
+use ed_ui::ai_web::WebChange;
 use ed_ui::chat::{Chat, ChatEvent, ChatOffer, RulesState, SwitchRow};
 use ed_ui::settings::Section;
 use ed_ui::{Kind, Shell, ShellEvent};
@@ -29,6 +31,7 @@ use super::runners;
 use super::saved;
 use super::settings;
 use super::sign_in::{self, SigningIn};
+use super::web;
 use crate::deck::SlidesView;
 use crate::files::window::Files;
 use crate::pdf_view::PdfView;
@@ -57,6 +60,8 @@ struct Slot {
     run: Option<RunHandle>,
     /// Where the running request went, with its model.
     target: Option<(Provider, String)>,
+    /// Whether this chat searches the web, when the user said so here.
+    web: Option<bool>,
 }
 
 impl Slot {
@@ -65,6 +70,7 @@ impl Slot {
             convo: Conversation::new(kind),
             run: None,
             target: None,
+            web: None,
         }
     }
 }
@@ -517,6 +523,7 @@ impl Assistant {
                         convo,
                         run: None,
                         target: None,
+                        web: None,
                     };
                     self.resume_service(kind);
                 }
@@ -555,6 +562,17 @@ impl Assistant {
                     let own = self.documents[place(self.kind)].own.trim_end().to_owned();
                     let line = if own.is_empty() { "" } else { "\n" };
                     self.save_rules(&format!("{own}{line}- {rule}"), cx);
+                }
+            }
+            ChatEvent::Web(on) => {
+                if web_offer(&self.provider).is_ok() {
+                    self.slot().web = Some(*on);
+                } else {
+                    let _ = self.shell.update(cx, |shell, cx| {
+                        shell.open_settings(Section::Ai, window, cx);
+                        let ai = shell.settings().read(cx).ai();
+                        ai.update(cx, |ai, cx| ai.go_to(AiPage::Web, cx));
+                    });
                 }
             }
             // A refusal is shown on the card itself.
@@ -735,6 +753,17 @@ impl Assistant {
                 }
             }
             ServiceEvent::Paint(change) => self.change_painting(change),
+            ServiceEvent::Web(change) => {
+                let mut chosen = web::chosen(&self.setup.store);
+                match *change {
+                    WebChange::On(on) => chosen.on = on,
+                    WebChange::Thorough(thorough) => chosen.thorough = thorough,
+                    WebChange::Most(most) => chosen.most = most,
+                }
+                if let Err(e) = web::choose(&mut self.setup.store, chosen) {
+                    self.settings_error = Some(e);
+                }
+            }
             ServiceEvent::AllowSharing(on) => {
                 self.allow_sharing(*on);
                 self.back_to_chat_if_ready(window, cx);
@@ -1038,6 +1067,8 @@ impl Assistant {
         if self.kind == Kind::Presentation {
             config.pictures |= self.note_seeing(&config.model);
         }
+        let here = self.slot().web;
+        config.web = web::for_request(&self.setup.store, &self.provider, here);
         let label = self.label(&self.provider, &config.model);
         let provider = self.provider.clone();
         self.slot()
@@ -1458,6 +1489,9 @@ impl Assistant {
         let mut state = self.slot().convo.view(&model);
         state.offer = offer;
         state.rules = self.rules_state();
+        let here = self.slot().web;
+        state.web = web::state(&self.setup.store, &self.provider, here);
+        let web = state.web.clone();
         state.switch = if switch.len() > 1 { switch } else { Vec::new() };
         let settings = SettingsState {
             notice: self.notice.clone().map(Into::into),
@@ -1483,6 +1517,7 @@ impl Assistant {
                 .map(Into::into),
             rules: rules::everywhere(&self.setup.store).into(),
             paint: self.paint_state(),
+            web,
         };
         self.show_pictures(cx);
         self.chat.update(cx, |chat, cx| {

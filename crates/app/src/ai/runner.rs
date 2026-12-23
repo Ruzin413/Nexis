@@ -91,6 +91,8 @@ pub enum RunEvent {
     Usage(Usage),
     /// The company that ran a part of it.
     RunBy(String),
+    /// The service searched the web.
+    Searched(ed_ai_client::Searched),
     /// A piece of the model's thinking.
     Thinking(String),
     /// Turned away for the moment; sent again after a pause.
@@ -145,6 +147,7 @@ fn run(job: Job, config: &Config, key: &ApiKey, tx: &Sender<RunEvent>, cancel: &
                 SessionEvent::Pictures(wishes) => RunEvent::Pictures(wishes),
                 SessionEvent::Usage(u) => RunEvent::Usage(u),
                 SessionEvent::RunBy(company) => RunEvent::RunBy(company),
+                SessionEvent::Searched(what) => RunEvent::Searched(what),
                 SessionEvent::Thinking(t) => RunEvent::Thinking(t),
                 SessionEvent::Retrying(r) => RunEvent::Retrying(r),
                 SessionEvent::LowCredit { .. } => RunEvent::LowCredit,
