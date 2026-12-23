@@ -199,7 +199,15 @@ fn other_services_get_nothing_of_it() {
     for service in ["openai", "groq", "perplexity"] {
         let body = sent(service, own(&["a"], &["b"], false), true);
         let names: Vec<&String> = body.as_object().unwrap().keys().collect();
-        let known = ["messages", "model", "stream", "stream_options"];
+        let known = [
+            "messages",
+            "model",
+            "stream",
+            "stream_options",
+            // The limit of the answer goes to all.
+            "max_tokens",
+            "max_completion_tokens",
+        ];
         assert!(
             names.iter().all(|n| known.contains(&n.as_str())),
             "{service}: {names:?}"

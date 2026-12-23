@@ -44,7 +44,7 @@ impl Money {
         let each = self.completion.filter(|p| *p > 0.0)?;
         let asked = self.prompt.unwrap_or(0.0) * (question / TOKEN) as f64;
         let tokens = (self.limit - spent - asked) / each;
-        Some((tokens.max(0.0) as u32).max(SHORTEST))
+        Some((tokens.round().max(0.0) as u32).max(SHORTEST))
     }
 
     /// Whether an answer that was cut off was cut for the money.
