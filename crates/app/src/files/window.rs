@@ -29,7 +29,7 @@ use super::slides_file::{self, SlidesFile};
 use super::word_file::{self, WordFile};
 use crate::ai::panel::Assistant;
 use crate::ai::saved::{ago, now_ms};
-use crate::deck::{MakeAlbum, SlidesView, TakeSlides};
+use crate::deck::{LeaveSlide, MakeAlbum, SlidesView, TakeSlides};
 use crate::gallery::{self, Gallery};
 use crate::habits::Kept;
 use crate::pdf_export;
@@ -317,6 +317,18 @@ impl Files {
                 |this, _, ask: &FinishMail, window, cx| {
                     if this.is_front(window, cx) {
                         this.finish_mail(ask.clone(), window, cx);
+                    }
+                },
+            ),
+            cx.subscribe_in(
+                &self.slides.clone(),
+                window,
+                |this, _, ask: &LeaveSlide, window, cx| {
+                    if this.is_front(window, cx) {
+                        let (base, ask) = (this.deck.base(), ask.clone());
+                        let (mark, ending) = (ask.mark.clone(), ask.ending);
+                        let write = move || ask.write(base.as_deref());
+                        crate::copied::leave(&mark, ending, write, cx);
                     }
                 },
             ),

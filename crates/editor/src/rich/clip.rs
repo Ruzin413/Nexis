@@ -91,6 +91,15 @@ impl<S: Shaper> Core<S> {
     pub(super) fn copy_blocks(&self) -> Option<Fragment> {
         let (a, b) = self.ordered();
         let mut out = Fragment::default();
+        let tables = self.items.iter().any(|i| self.doc.table(i.id).is_some());
+        if tables && self.selects_all() {
+            // The text may begin or end with a table.
+            for item in &self.items {
+                self.collect(item.id, &mut out.blocks);
+                out.top.push(item.id);
+            }
+            return Some(out);
+        }
         if let Some(rect) = self.cell_rect(a.block, b.block) {
             let table = self.cells_alone(&rect)?;
             self.collect_cells(&table, &mut out.blocks);
@@ -124,6 +133,14 @@ impl<S: Shaper> Core<S> {
         Some(out)
     }
 
+    /// Whether all of the text is selected, from its first letter to its last.
+    pub(super) fn selects_all(&self) -> bool {
+        let (a, b) = self.ordered();
+        let last = b.offset == self.para_text(b.block).len();
+        let whole = a.offset == 0 && last;
+        whole && self.first_para() == Some(a.block) && self.last_para() == Some(b.block)
+    }
+
     fn collect(&self, id: BlockId, out: &mut Vec<(BlockId, Block)>) {
         let Some(block) = self.doc.block(id) else {
             return;
@@ -141,13 +158,19 @@ impl<S: Shaper> Core<S> {
     }
 
     /// Puts copied blocks at `at`. `None` in a cell, which takes text only.
-    pub(super) fn paste_blocks(&mut self, at: Pos, clip: &Fragment) -> Option<(Vec<DocOp>, Pos)> {
+    /// `notes` go along when they are its own.
+    pub(super) fn paste_blocks(
+        &mut self,
+        at: Pos,
+        clip: &Fragment,
+        notes: bool,
+    ) -> Option<(Vec<DocOp>, Pos)> {
         let (parent, index) = self.sibling_index(at.block)?;
         if matches!(parent, Container::Cell(_)) {
             return None;
         }
         let landing = self.doc.paragraph(at.block)?.format.clone();
-        let mut all = self.fresh_blocks(clip);
+        let mut all = self.fresh_blocks(clip, notes);
         // Text cut out of paragraphs goes on in the paragraph it lands in.
         let mut text_of = |all: &mut Fragment, id: Option<BlockId>| -> Option<RichText> {
             let id = id?;
@@ -204,7 +227,7 @@ impl<S: Shaper> Core<S> {
     }
 
     /// The same blocks with ids that this document has not used.
-    fn fresh_blocks(&mut self, clip: &Fragment) -> Fragment {
+    fn fresh_blocks(&mut self, clip: &Fragment, notes: bool) -> Fragment {
         let ids = clip.blocks.iter().map(|b| (b.0, self.doc.new_block_id()));
         let ids: HashMap<BlockId, BlockId> = ids.collect();
         let new = |old: &[BlockId]| -> Vec<BlockId> {
@@ -214,7 +237,10 @@ impl<S: Shaper> Core<S> {
         for (id, block) in &clip.blocks {
             let block = match block {
                 Block::Paragraph(p) => Block::Paragraph(Paragraph {
-                    text: self.text_to_paste(&Self::without_anchors(&p.text)),
+                    text: match notes {
+                        true => self.text_to_paste(&p.text),
+                        false => self.text_to_paste(&Self::without_anchors(&p.text)),
+                    },
                     format: ParaFormat {
                         change: None,
                         comment: None,

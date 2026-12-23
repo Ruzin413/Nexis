@@ -47,6 +47,7 @@ mod outline;
 mod outline_totals;
 mod outline_view;
 mod outside;
+mod outside_part;
 mod page_layout;
 mod page_layout_theme;
 mod pages;

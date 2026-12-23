@@ -44,6 +44,7 @@ use crate::view::{AppShaper, next_size};
 
 mod actions;
 mod bar;
+mod carry;
 pub(crate) mod chart;
 mod chart_tab;
 mod clip;
@@ -84,6 +85,7 @@ mod tools;
 mod zoom;
 
 use bar::{Bar, BarKind};
+pub use carry::LeaveSlide;
 use chart::Charts;
 use insert::Insert;
 use master::Masters;
@@ -466,6 +468,8 @@ pub struct SlidesView {
     /// The last click was in the thumbnail strip: Delete removes slides.
     strip_active: bool,
     clips: outside::Clips,
+    /// Another one for each presentation that was in this view.
+    pres_number: u64,
     /// Asks the window to begin this slide show.
     show: Option<crate::show::Start>,
     bar: Option<Bar>,
@@ -564,6 +568,7 @@ impl SlidesView {
             enter: None,
             strip_active: false,
             clips: outside::Clips::default(),
+            pres_number: 0,
             show: None,
             bar: None,
             notes: None,
@@ -612,6 +617,7 @@ impl SlidesView {
     /// Puts another presentation in the view, with an empty history.
     pub fn set_presentation(&mut self, pres: Presentation, cx: &mut Context<Self>) {
         insert::set_clock();
+        self.pres_number += 1;
         self.close_masters(cx);
         self.insert.close();
         self.charts = Charts::default();

@@ -69,6 +69,11 @@ pub fn is_own() -> bool {
     !matches!(*WHOSE, Whose::Everybody)
 }
 
+/// Whether nobody else, not even another window, sees what is copied.
+pub fn is_private() -> bool {
+    matches!(*WHOSE, Whose::Own)
+}
+
 pub fn read(cx: &App) -> Option<ClipboardItem> {
     match &*WHOSE {
         Whose::Own => KEPT.with_borrow(|k| k.as_ref().map(|k| k.item.clone())),

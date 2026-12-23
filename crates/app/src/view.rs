@@ -11,7 +11,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use ed_editor::rich::{AcceptError, Brush, Clip, ColumnLine, DocEditor, FindOptions, StyleChoice};
+use ed_editor::rich::{AcceptError, Brush, ColumnLine, DocEditor, FindOptions, StyleChoice};
 use ed_editor::{Edit, Editor, Motion};
 use ed_model::doc::{Align, BlockId, Highlight, Pos};
 use ed_model::history::History;
@@ -52,7 +52,7 @@ mod objects;
 mod objects_chart;
 mod objects_diagram;
 mod objects_drawn;
-pub(crate) use objects_drawn::{with_density, write_png};
+pub(crate) use objects_drawn::{with_density, with_text, write_png};
 mod objects_pane;
 mod objects_screen;
 mod objects_special;
@@ -348,8 +348,9 @@ pub struct DocumentView {
     history: History<Editor<AppShaper>>,
     /// What was last copied in this window with its formatting, used when
     /// the clipboard still holds its text.
-    /// With the number of the copy.
-    clip: Option<(u64, Clip)>,
+    clip: Option<pasting::Kept>,
+    /// Another one for each document that was in this view.
+    doc_number: u64,
     painter: Painter,
     options: Options,
     /// Draw the Word page around the text.
@@ -415,6 +416,7 @@ impl DocumentView {
             doc,
             history: History::new(),
             clip: None,
+            doc_number: 0,
             painter: Painter::new(options.glyphs),
             bench_left: options.bench,
             options,
@@ -473,6 +475,7 @@ impl DocumentView {
     /// Puts `doc` on the page with an empty undo history.
     pub fn set_document(&mut self, mut doc: ed_model::doc::Doc, cx: &mut Context<Self>) {
         spell_words::Speller::new_language(&mut doc, cx);
+        self.doc_number += 1;
         match &mut self.doc {
             Doc::Word(e) => e.set_document(doc),
             Doc::Editor(e) => {
@@ -833,12 +836,26 @@ impl DocumentView {
                 return false;
             };
             let content = e.content_of(&clip);
-            let html = copied::html(&content, ed_html::Kind::Text);
+            let part = e.copy_along().map(std::sync::Arc::new);
+            let mark = part.as_ref().map(|_| copied::mark());
+            let html = copied::html(&content, ed_html::Kind::Text, mark.as_deref());
             let picture = copied::lone_picture(&content);
             let text =
                 Some(clipboard_text(&clip.text)).filter(|t| picture.is_none() || !t.is_empty());
-            let number = copied::put(text, html, picture.map(|p| (p, 1.0)), cx);
-            self.clip = Some((number, clip));
+            let number = copied::put(text, html, picture.map(|p| (p, 1.0)), None, cx);
+            if let (Some(part), Some(mark)) = (part.clone(), mark) {
+                let write = move || {
+                    let part = ed_editor::rich::part_to_save(&part)?;
+                    ed_docx::save_new(&part).ok()
+                };
+                copied::leave(&mark, "docx", write, cx);
+            }
+            self.clip = Some(pasting::Kept {
+                number,
+                doc: self.doc_number,
+                clip,
+                part,
+            });
             return true;
         }
         match self.selected_text() {

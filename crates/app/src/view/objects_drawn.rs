@@ -217,6 +217,15 @@ pub(crate) fn write_png(
     out
 }
 
+/// A PNG with a word and what it says, a zero between them.
+pub(crate) fn with_text(mut png: Vec<u8>, text: &str) -> Vec<u8> {
+    let mut part = Vec::new();
+    chunk(&mut part, b"tEXt", text.as_bytes());
+    let at = png.len().min(8 + 25);
+    png.splice(at..at, part);
+    png
+}
+
 /// A PNG that says how many pixels it has to a metre.
 pub(crate) fn with_density(mut png: Vec<u8>, density: u32) -> Vec<u8> {
     let mut about = [density.to_be_bytes(), density.to_be_bytes()].concat();

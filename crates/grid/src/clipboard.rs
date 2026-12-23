@@ -1,7 +1,10 @@
 //! The clipboard, as the program around this view gives it. By itself it is
 //! the one of the PC.
 
+use std::sync::Arc;
+
 use ed_html::{Block, Content};
+use ed_model::sheet::Workbook;
 use gpui::{App, ClipboardItem, Global};
 
 #[derive(Clone, Copy)]
@@ -10,7 +13,8 @@ pub struct Clipboard {
     pub write: fn(&App, ClipboardItem),
     pub read_all: fn(&App) -> Found,
     /// Text and `HTML Format`. The number is told again by `read_all`.
-    pub write_all: fn(&App, ClipboardItem, Option<Vec<u8>>) -> u64,
+    /// The workbook is what [`crate::Book::part`] gives, for others of ours.
+    pub write_all: fn(&App, ClipboardItem, Option<Vec<u8>>, Option<Workbook>) -> u64,
 }
 
 /// All that is on the clipboard.
@@ -23,6 +27,8 @@ pub struct Found {
     pub sheet: Option<String>,
     /// The number of the last copy here, when it is still that.
     pub ours: Option<u64>,
+    /// The cells with all that belongs to them, copied from another workbook.
+    pub part: Option<Arc<Workbook>>,
 }
 
 impl Found {
@@ -70,9 +76,14 @@ pub(crate) fn read_all(cx: &App) -> Found {
     }
 }
 
-pub(crate) fn write_all(cx: &App, item: ClipboardItem, html: Option<Vec<u8>>) -> u64 {
+pub(crate) fn write_all(
+    cx: &App,
+    item: ClipboardItem,
+    html: Option<Vec<u8>>,
+    part: Option<Workbook>,
+) -> u64 {
     match cx.try_global::<Clipboard>() {
-        Some(own) => (own.write_all)(cx, item, html),
+        Some(own) => (own.write_all)(cx, item, html, part),
         None => {
             cx.write_to_clipboard(item);
             0
