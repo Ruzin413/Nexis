@@ -11,6 +11,7 @@ mod pages;
 mod path;
 mod shapes;
 mod templates;
+mod words;
 
 use std::collections::{HashMap, HashSet};
 use std::sync::LazyLock;
@@ -561,7 +562,10 @@ impl<'a> SlideTools<'a> {
         let mut replaced = self.replaced.clone();
         let mut next = first;
         let mut failed = Vec::new();
-        for (i, new) in args.slides.into_iter().enumerate() {
+        let mut noted = Vec::new();
+        for (i, mut new) in args.slides.into_iter().enumerate() {
+            // Models that fill every field write 0 where nothing is replaced.
+            new.replace = new.replace.filter(|id| *id != 0);
             // Several slides for one: the first takes its place and the
             // others follow, also when that was done in an earlier call.
             let given = new.replace.map(SlideId);
@@ -588,11 +592,30 @@ impl<'a> SlideTools<'a> {
             let nothing = new.show.is_none()
                 && new.content.is_empty()
                 && new.title.as_deref().is_none_or(|t| t.trim().is_empty());
+            // Only the notes of a slide there is.
+            if nothing && let (Some(notes), Some(id)) = (&new.notes, old.or(behind.and(last))) {
+                match slide_text(notes) {
+                    Ok(notes) => noted.push((id, notes)),
+                    Err(e) => failed.push((i + 1, e)),
+                }
+                continue;
+            }
             if nothing && (new.notes.is_some() || new.replace.is_some()) {
                 let why = "It has no title, content or show. Send all fields of a slide, also those that were right before.";
                 failed.push((i + 1, why.to_owned()));
                 continue;
             }
+            // What is not said again stays as it was.
+            if let Some(was) = old.and_then(|id| self.scratch.slide(id)) {
+                if new.title.as_deref().is_none_or(|t| t.trim().is_empty()) {
+                    new.title = was.title().filter(|t| !t.trim().is_empty());
+                    new.kept = new.title.is_some();
+                }
+                if new.notes.is_none() {
+                    new.notes.clone_from(&was.notes);
+                }
+            }
+            new.opens = i == 0 && index == 0 && count > 1;
             let built = match new.show.is_some() {
                 true => self.block_slide(new, index, at),
                 false => self.new_slide(new, index, at),
@@ -635,8 +658,18 @@ impl<'a> SlideTools<'a> {
         };
         let failed: Vec<String> = failed.iter().map(why).collect();
         let count = made.len();
+        let noted = match noted.is_empty() {
+            true => None,
+            false => Some(self.set_notes(noted)?),
+        };
         if count == 0 {
-            return Err(failed.join("\n"));
+            let Some(mut noted) = noted else {
+                return Err(failed.join("\n"));
+            };
+            if !failed.is_empty() {
+                noted["not_made"] = json!(failed);
+            }
+            return Ok(noted);
         }
         ops.extend(blank.map(|id| SlideOp::DeleteSlide { id }));
         let first = first - gone;
@@ -668,6 +701,9 @@ impl<'a> SlideTools<'a> {
                 "The other slides are proposed. Send only what was not made again, whole, with after for its place."
             );
         }
+        if let Some(noted) = noted {
+            out["notes_changed"] = noted["notes_changed"].clone();
+        }
         if let Some(fitting) = undressed {
             out["no_design_yet"] = fitting;
         }
@@ -676,12 +712,49 @@ impl<'a> SlideTools<'a> {
         Ok(out)
     }
 
+    /// New speaker notes for slides there are, as one suggestion.
+    fn set_notes(&mut self, notes: Vec<(SlideId, String)>) -> Result<Value, String> {
+        let ids: Vec<SlideId> = notes.iter().map(|(id, _)| *id).collect();
+        let number = |id: &SlideId| self.scratch.slide_index(*id).map(|i| i + 1);
+        let numbers: Vec<usize> = ids.iter().filter_map(number).collect();
+        let names: Vec<String> = numbers.iter().map(usize::to_string).collect();
+        let label = format!("Change the notes of slide {}", names.join(", "));
+        let ops = notes.into_iter().map(|(slide, notes)| SlideOp::SetNotes {
+            slide,
+            notes: Some(notes).filter(|n| !n.trim().is_empty()),
+        });
+        let ops = ops.collect();
+        self.propose(label, ops, ids, json!({"notes_changed": numbers}))
+    }
+
+    /// The layout for the slide a presentation opens with.
+    fn opening_layout(&self) -> Option<LayoutId> {
+        let pres = &self.scratch;
+        let mut all = pres.masters.values().flat_map(|m| &m.layouts);
+        let fits = |id: &&LayoutId| {
+            let shapes = pres.layouts.get(id).into_iter().flat_map(|l| &l.shapes);
+            let names: Vec<&str> = shapes.filter_map(place_name).collect();
+            names == ["title", "subtitle"]
+        };
+        all.find(fits).copied()
+    }
+
     /// A new slide to go to `index`, with its title and places. `at` is
     /// where the slides of this call begin.
     fn new_slide(&mut self, new: NewSlide, index: usize, at: usize) -> Result<NewSlideOp, String> {
+        // A title with a line below it opens a presentation.
+        let line = match new.content.as_slice() {
+            [] | [PlaceText::Para(_)] => true,
+            [PlaceText::Place(p)] => p.len() < 2,
+            _ => false,
+        };
+        let opening = (new.opens && line).then(|| self.opening_layout());
         let layout = match &new.layout {
             Some(layout) => self.layout(layout)?,
-            None => self.usual_layout()?,
+            None => match opening.flatten() {
+                Some(layout) => layout,
+                None => self.usual_layout()?,
+            },
         };
         let op = self
             .scratch
@@ -705,11 +778,16 @@ impl<'a> SlideTools<'a> {
                 .is_some_and(|p| p.kind.master_kind() == PlaceholderKind::Title)
         };
         if let Some(title) = &new.title {
-            let shape =
-                slide.shapes.iter_mut().find(|s| is_title(s)).ok_or(
-                    "This layout has no title. Leave title out, or choose another layout.",
-                )?;
-            fill(shape, &[NewPara::Text(title.clone())])?;
+            match slide.shapes.iter_mut().find(|s| is_title(s)) {
+                Some(shape) => fill(shape, &[NewPara::Text(title.clone())])?,
+                None if new.kept => {}
+                None => {
+                    return Err(
+                        "This layout has no title. Leave title out, or choose another layout."
+                            .into(),
+                    );
+                }
+            }
         }
         let places = slide.shapes.iter().filter(|s| takes_text(s)).count();
         let content = by_place(new.content, places)?;
@@ -758,7 +836,7 @@ impl<'a> SlideTools<'a> {
         index: usize,
         at: usize,
     ) -> Result<NewSlideOp, String> {
-        let show: Block = serde_json::from_value(new.show.unwrap_or_default())
+        let mut show: Block = serde_json::from_value(new.show.unwrap_or_default())
             .map_err(|e| format!("show cannot be read: {e}. {SHOW_HELP}"))?;
         // Taken as it is, it would be an empty slide.
         if let Some(example) = show.lacks() {
@@ -766,6 +844,7 @@ impl<'a> SlideTools<'a> {
                 "show has a kind but no contents. Give them in the same object, such as {example}."
             ));
         }
+        let bare = show.tidy();
         let texts = by_place(new.content, 1)?;
         let mut lines = Vec::new();
         for p in texts.into_iter().flatten() {
@@ -786,8 +865,9 @@ impl<'a> SlideTools<'a> {
             notes: slide_text(&new.notes.unwrap_or_default())?,
             ..template::Slide::default()
         };
-        let (op, notes) = template::new_slide(&mut copy, after, &wanted)
+        let (op, mut notes) = template::new_slide(&mut copy, after, &wanted)
             .map_err(|e| format!("The slide cannot be made: {e}."))?;
+        notes.extend(bare);
         let SlideOp::InsertSlide {
             section, id, slide, ..
         } = op
@@ -795,15 +875,23 @@ impl<'a> SlideTools<'a> {
             return Err("The slide cannot be made.".into());
         };
         let title = slide.title().map(|t| short(&t, 40)).unwrap_or_default();
-        let empty = slide.shapes.iter().find(|s| is_empty_place(s));
-        let places = empty.map(|s| json!({"shape": s.id.0, "place": "picture"}));
+        let places = slide.shapes.iter().filter_map(|s| {
+            let untitled = place_name(s) == Some("title") && title.trim().is_empty();
+            let place = match is_empty_place(s) {
+                true => "picture",
+                false if untitled => "title",
+                false => return None,
+            };
+            Some(json!({"shape": s.id.0, "place": place}))
+        });
+        let places = places.collect();
         let op = SlideOp::InsertSlide {
             index,
             section,
             id,
             slide,
         };
-        Ok((op, id, title, places.into_iter().collect(), notes))
+        Ok((op, id, title, places, notes))
     }
 
     /// The first layout with a title and one place for text, which most
@@ -1382,6 +1470,12 @@ struct NewSlide {
     show: Option<Value>,
     /// The slide this one takes the place of.
     replace: Option<u64>,
+    /// The title is the one of the slide it replaces.
+    #[serde(skip)]
+    kept: bool,
+    /// The first of several, at the front.
+    #[serde(skip)]
+    opens: bool,
 }
 
 /// The operation for a new slide, its id and title, its places, and what

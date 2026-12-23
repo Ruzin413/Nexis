@@ -13,6 +13,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::pages::{Page, find_page};
+use super::words::faults;
 use super::{LayoutArg, SlideTools, place_name, takes_text};
 
 /// Most slides in one look.
@@ -129,6 +130,7 @@ impl SlideTools<'_> {
         let mut advice = seen.advice.into_iter();
         for (i, (id, mut problems)) in slides.iter().zip(seen.problems).enumerate() {
             self.leave_asked(&mut problems);
+            problems.extend(faults(&self.scratch, *id));
             let advice = self.advice(*id, advice.next().unwrap_or_default());
             let about = match out.get_mut("slides") {
                 Some(list) => &mut list[i],
@@ -243,8 +245,9 @@ impl SlideTools<'_> {
                 about["could_be_better"] = advice;
             }
         }
-        for (about, mut problems) in shown.iter_mut().zip(seen.problems) {
+        for ((id, about), mut problems) in slides.iter().zip(&mut shown).zip(seen.problems) {
             self.leave_asked(&mut problems);
+            problems.extend(faults(&pres, *id));
             about["problems"] = match problems.is_empty() {
                 true => json!("none found"),
                 false => json!(problems),

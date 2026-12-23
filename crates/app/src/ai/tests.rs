@@ -1461,3 +1461,76 @@ fn an_unknown_price_is_looked_up_before_the_first_question() {
     };
     assert!(cost.contains('$'), "the money was counted: {cost}");
 }
+
+#[test]
+fn the_design_of_a_document_is_accepted_and_undone_from_its_cards() {
+    let server = fake::start(Duration::ZERO).unwrap();
+    let mut e = word_editor(&["Our garden has forty trees.", "Nine of ten live."]);
+    let before = lines(&e);
+    let mut convo = Conversation::new(Kind::Word);
+    let job = convo
+        .begin_word("Please design this document", false, e.doc(), None, "AI")
+        .unwrap();
+    let run = runner::start(job, config(&server.base), ApiKey::new(KEY));
+    let (tools, saved) = finish(&mut convo, &Book::new(), &run);
+    assert!(saved.is_some());
+    assert!(
+        tools.contains(&"Preparing the design of the document".to_owned()),
+        "{tools:?}"
+    );
+    convo.word_review.check(e.doc());
+    let titles: Vec<String> = card_ids(&convo)
+        .iter()
+        .map(|id| convo.word_review.card(*id).unwrap().title.to_string())
+        .collect();
+    assert_eq!(titles.len(), 3, "{titles:?}");
+    assert!(
+        titles[0].contains("theme Facet") && titles[1].contains("chart"),
+        "{titles:?}"
+    );
+    let doc = e.doc().clone();
+    let done = convo.word_review.accept_all(&doc, |label, ops| {
+        e.accept_proposed(label, ops).map_err(|_| "no".to_owned())
+    });
+    // None of them is outdated: what one step of a card makes and the next
+    // changes is not the user's.
+    assert_eq!(done, Ok(3));
+    assert_eq!(e.theme().name, "Facet");
+    assert!(e.has_cover());
+    // One step to undo; the typing before it stays.
+    assert!(e.undo());
+    assert!(!e.has_cover());
+    assert_eq!(lines(&e), before);
+}
+
+#[test]
+fn a_dashboard_is_accepted_card_by_card_or_all_at_once() {
+    let server = fake::start(Duration::ZERO).unwrap();
+    for one_by_one in [true, false] {
+        let mut book = Book::new();
+        let before = book.workbook().clone();
+        let mut convo = Conversation::new(Kind::Excel);
+        let ask = "A dashboard of our trees, please";
+        run_sheet(&mut convo, &book, ask, false, &server.base);
+        let cards = card_ids(&convo);
+        assert_eq!(cards.len(), 3, "{:?}", entries(&convo));
+        if one_by_one {
+            for id in cards {
+                convo.review.accept(id, &mut book).unwrap();
+                convo.review.check(&book);
+            }
+        } else {
+            assert_eq!(convo.review.accept_all(&mut book), Ok(3));
+        }
+        assert_eq!(book.workbook().sheets[0].tables[0].name, "Trees");
+        assert_eq!(book.workbook().sheets[1].drawings.len(), 1);
+        // All trees, and one more planted.
+        assert_eq!(text(&book, 1, 0), Some(CellValue::Text("Patan".into())));
+        let sum = |book: &Book| book.cell(1, at(4, 1)).map(|c| c.value.clone());
+        assert_eq!(sum(&book), Some(CellValue::Number(47.0)));
+        book.enter(0, at(1, 1), "13").unwrap();
+        assert_eq!(sum(&book), Some(CellValue::Number(48.0)));
+        while book.undo() {}
+        assert!(book.workbook().sheets == before.sheets);
+    }
+}

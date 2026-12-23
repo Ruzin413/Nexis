@@ -10,6 +10,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::{Call, WordTools};
+use crate::rewrite::fresh_ids;
 
 /// Looks at the document in one request; each is paid for in every round.
 const MAX_LOOKS: usize = 4;
@@ -144,6 +145,9 @@ pub struct ObjectTask {
     pub items: Vec<Line>,
     #[serde(default)]
     pub icon: String,
+    /// Of a chart, in millimetres.
+    #[serde(default)]
+    pub height: Option<f64>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
@@ -244,7 +248,7 @@ pub(super) fn definitions(looks: &Looks) -> Vec<ToolDefinition> {
                     "name": text, "values": {"type": "array", "items": {"type": "number"}}}}},
                 "items": {"type": "array", "items": {"type": "object", "properties": {
                     "text": text, "level": {"type": "integer"}}}},
-                "icon": text}, "required": ["kind", "after"]}),
+                "icon": text, "height": {"type": "number", "description": "Of a chart in mm. Default: 80, or less when it fits the page then."}}, "required": ["kind", "after"]}),
         ),
         ToolDefinition::function(
             "set_page",
@@ -335,6 +339,9 @@ impl ObjectTask {
     fn check(&self) -> Result<(), String> {
         let few = |n: usize| (1..=MAX_ITEMS).contains(&n);
         match self.kind {
+            ObjectKind::Chart if self.height.is_some_and(|h| !(30.0..=220.0).contains(&h)) => {
+                return Err("The height of a chart is 30 to 220 mm.".into());
+            }
             ObjectKind::Chart => {
                 let numbers = |s: &Numbers| {
                     s.values.len() == self.names.len() && s.values.iter().all(|v| v.is_finite())
@@ -427,7 +434,11 @@ impl<'a> WordTools<'a> {
             ));
         }
         let hands = self.hands.as_mut().ok_or("This cannot be done here.")?;
-        let done = hands.work(&self.scratch, &task)?;
+        // Ids of this proposal's own, clear of any the user makes meanwhile.
+        let mut copy = self.scratch.clone();
+        let next = copy.new_block_id().0;
+        copy.keep_ids_below(fresh_ids(next));
+        let done = hands.work(&copy, &task)?;
         if done.ops.is_empty() {
             let why = match done.notes.is_empty() {
                 true => "It is so already.".to_owned(),

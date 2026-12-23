@@ -9,6 +9,7 @@ use std::thread;
 use super::eyes::Eyes;
 use super::hands::Hands;
 use super::pdf::PdfPages;
+use super::sheet_hands::SheetWork;
 use super::shelf::{Brought, Place, Shelf};
 use ed_ai_client::{ApiKey, Config, Error, ModelInfo, Retrying, Usage, list_models};
 use ed_ai_tools::{
@@ -186,12 +187,14 @@ fn run(job: Job, config: &Config, key: &ApiKey, tx: &Sender<RunEvent>, cancel: &
             request,
         } => {
             let mut list = Suggestions::new();
-            let result = session.run(
+            let mut hands = SheetWork::default();
+            let result = session.run_with(
                 config,
                 key,
                 workbook,
                 &mut list,
                 &request,
+                Some(&mut hands),
                 &mut forward(describe_call),
                 cancel,
             );

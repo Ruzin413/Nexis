@@ -52,6 +52,8 @@ const PAPERS: [(&str, i32, i32); 5] = [
     ("letter", 12_240, 15_840),
     ("legal", 12_240, 20_160),
 ];
+/// The usual height of a chart, in EMU.
+const CHART: i64 = 3_200_400;
 const TWIPS_OF_MM: f64 = 1440.0 / 25.4;
 /// Width of one page in the picture, and how many stand beside each other.
 const WIDE: usize = 560;
@@ -206,7 +208,49 @@ fn new_line(doc: &mut Doc, after: BlockId) -> Result<(BlockId, DocOp), String> {
     Ok((id, op))
 }
 
-fn insert(doc: &Doc, t: &ObjectTask) -> Result<Vec<DocOp>, String> {
+/// The page a block ends on.
+fn page_of(e: &mut Editor, block: BlockId) -> Option<usize> {
+    go_to(e, block).then(|| e.page_info().0)
+}
+
+/// A chart that is a little too high for the rest of the page is made to
+/// fit: otherwise it goes to the next one, and the page stays half empty.
+fn insert_chart(doc: &Doc, t: &ObjectTask) -> Result<(Vec<DocOp>, Option<String>), String> {
+    let height = t.height.map_or(CHART, |mm| (mm * 36_000.0) as i64);
+    let whole = insert(doc, t, height)?;
+    if t.height.is_some() || doc.body().len() > MOST_BLOCKS {
+        return Ok((whole, None));
+    }
+    // The pages of the text before and of the chart.
+    let pages = |ops: &[DocOp]| -> Option<(usize, usize)> {
+        let mut doc = doc.clone();
+        let chart = ops.iter().find_map(|op| match op {
+            DocOp::InsertBlocks { blocks, .. } => blocks.top.first().copied(),
+            _ => None,
+        })?;
+        ops.iter()
+            .try_for_each(|op| doc.apply(op).map(|_| ()))
+            .ok()?;
+        let mut e = editor(doc).ok()?;
+        e.lay_out_all();
+        Some((page_of(&mut e, BlockId(t.after))?, page_of(&mut e, chart)?))
+    };
+    let Some((before, on)) = pages(&whole).filter(|(before, on)| on > before) else {
+        return Ok((whole, None));
+    };
+    for share in [0.85, 0.7, 0.6] {
+        let ops = insert(doc, t, (CHART as f64 * share) as i64)?;
+        if pages(&ops).is_some_and(|(before, on)| on == before) {
+            return Ok((ops, None));
+        }
+    }
+    let note = format!(
+        "The chart does not fit on page {before} and begins page {on}. If much of page {before} stays empty, put text before it or give it a height."
+    );
+    Ok((whole, Some(note)))
+}
+
+fn insert(doc: &Doc, t: &ObjectTask, height: i64) -> Result<Vec<DocOp>, String> {
     let after = BlockId(t.after);
     let mut doc = doc.clone();
     let mut before = Vec::new();
@@ -242,7 +286,7 @@ fn insert(doc: &Doc, t: &ObjectTask) -> Result<Vec<DocOp>, String> {
         }
         ObjectKind::Chart => {
             let (chart, book) = chart(t)?;
-            e.insert_chart(&chart, book)
+            e.insert_chart_of(&chart, book, height)
         }
         ObjectKind::Diagram => {
             let kind = Diagram::from_name(t.look.trim());
@@ -345,12 +389,30 @@ fn set_page(e: &mut Editor, t: &PageTask) -> Result<(), String> {
     Ok(())
 }
 
+/// The design whose color is next to the first accent of the theme; gray
+/// lines when none is near it.
+fn of_theme(e: &Editor) -> TableDesign {
+    let far = |a: u32, b: u32| {
+        let part = |c: u32, i: u32| i64::from(c >> (8 * i) & 0xFF);
+        (0..3)
+            .map(|i| (part(a, i) - part(b, i)).pow(2))
+            .sum::<i64>()
+    };
+    let accent = e.theme().colors[4];
+    let all = [TableDesign::Blue, TableDesign::Orange, TableDesign::Green];
+    let near = |d: &TableDesign| d.colors().map_or(i64::MAX, |c| far(c[0], accent));
+    let best = all.into_iter().min_by_key(near);
+    best.filter(|d| near(d) < 60 * 60 * 3)
+        .unwrap_or(TableDesign::Light)
+}
+
 fn design_table(e: &mut Editor, t: &TableTask) -> Result<(), String> {
     if !matches!(e.doc().block(BlockId(t.table)), Some(Block::Table(_))) {
         return Err("This block is no table.".into());
     }
     if let Some(name) = &t.design {
-        let design = named(&TABLES, name);
+        let own = name.trim().eq_ignore_ascii_case("theme");
+        let design = own.then(|| of_theme(e)).or_else(|| named(&TABLES, name));
         let design = design.ok_or_else(|| no_such("design", TABLES.iter().map(|t| t.0)))?;
         e.set_table_design(design);
     }
@@ -376,6 +438,9 @@ fn problems(e: &mut Editor) -> Vec<String> {
     let mut used = BTreeSet::new();
     let mut fonts: BTreeSet<String> = BTreeSet::new();
     let mut level_before = 0;
+    let pages = e.page_list();
+    // Where the text before ends: its page and how far down.
+    let mut end: Option<(usize, f64)> = None;
     // A heading and the page it stands on.
     let mut heading: Option<(String, usize)> = None;
     for &id in doc.body() {
@@ -383,8 +448,25 @@ fn problems(e: &mut Editor) -> Vec<String> {
             true => e.page_info().0,
             false => continue,
         };
+        let bottom = e.scroll_offset() + f64::from(e.caret_box().y + e.caret_box().h);
+        let ended = end.replace((starts, bottom));
         match doc.block(id) {
             Some(Block::Paragraph(p)) => {
+                let large = p.text.objects.iter().any(|o| matches!(o, Inline::Image(_)));
+                if let Some((on, bottom)) = ended.filter(|(on, _)| large && starts > *on)
+                    && let Some(sheet) = pages.get(on - 1)
+                {
+                    let high = f64::from(sheet.height);
+                    let edge =
+                        high * (1.0 - f64::from(page.bottom) / f64::from(page.height.max(1)));
+                    let free = (sheet.y + edge - bottom) / high * 100.0;
+                    if free > 25.0 {
+                        out.push(format!(
+                            "{free:.0} % of page {on} stay empty: the chart or picture in block {} does not fit there. Make it lower, or move text before it.",
+                            id.0
+                        ));
+                    }
+                }
                 e.select_range(Pos::new(id, 0), Pos::new(id, 0));
                 let first = e.page_info().0;
                 if let Some((title, on)) = heading.take()
@@ -479,7 +561,10 @@ impl WordHands for Hands {
             themes: THEMES.iter().map(|t| t.name.to_owned()).collect(),
             style_sets: style_sets().map(str::to_owned).collect(),
             covers: COVERS.iter().map(|c| c.0.to_owned()).collect(),
-            tables: TABLES.iter().map(|t| t.0.to_owned()).collect(),
+            tables: std::iter::once("theme")
+                .chain(TABLES.iter().map(|t| t.0))
+                .map(str::to_owned)
+                .collect(),
             diagrams: Diagram::all().map(|d| d.name().to_owned()).collect(),
         }
     }
@@ -487,7 +572,12 @@ impl WordHands for Hands {
     fn work(&mut self, doc: &Doc, task: &WordTask) -> Result<Worked, String> {
         let mut notes = Vec::new();
         let ops = match task {
-            WordTask::Object(t) => insert(doc, t)?,
+            WordTask::Object(t) if t.kind == ObjectKind::Chart => {
+                let (ops, note) = insert_chart(doc, t)?;
+                notes.extend(note);
+                ops
+            }
+            WordTask::Object(t) => insert(doc, t, CHART)?,
             other => {
                 let mut e = editor(doc.clone())?;
                 match other {
@@ -739,6 +829,91 @@ mod tests {
             texts.contains(&"Table 1: Sales by quarter".to_owned()),
             "{texts:?}"
         );
+    }
+
+    #[test]
+    fn a_new_table_takes_the_colors_of_the_theme_and_room_around_it() {
+        let before = letter();
+        let after = before.body()[2].0;
+        let (mut hands, mut list) = (Hands::default(), Suggestions::new());
+        let mut tools = WordTools::new(before.clone(), &mut list, "AI")
+            .with_hands(&mut hands, true)
+            .about("A report with a nice design, please");
+        let rows = json!([
+            ["Planting", "Trees", "Cost"],
+            ["Spring", "40", "3,400 rupees"],
+            ["Autumn", "120", "10,200 rupees"]
+        ]);
+        let args = json!({"after": after, "rows": rows});
+        tools.call("insert_table", &args.to_string()).unwrap();
+        let doc = tools.scratch();
+        let place = |b: &BlockId| matches!(doc.block(*b), Some(Block::Table(_)));
+        let i = doc.body().iter().position(place).unwrap();
+        let Some(Block::Table(t)) = doc.block(doc.body()[i]) else {
+            panic!()
+        };
+        // Blue is the first accent of Office.
+        assert_eq!(doc.theme.colors[4], 0x4472C4);
+        assert!(
+            t.origin
+                .as_deref()
+                .unwrap_or_default()
+                .contains("GridTable4-Accent1")
+        );
+        let align = |c: usize| {
+            let cell = doc
+                .children(Container::Cell(t.rows[1].cells[c].id))
+                .unwrap()[0];
+            doc.para_format(cell).unwrap().align
+        };
+        assert_eq!(
+            (align(0), align(1), align(2)),
+            (None, Some(Align::Right), Some(Align::Right))
+        );
+        let around = |i: usize| doc.para_format(doc.body()[i]).unwrap();
+        assert!(around(i - 1).space_after.unwrap() >= 160, "above");
+        assert!(around(i + 1).space_before.unwrap() >= 160, "below");
+    }
+
+    #[test]
+    fn a_chart_a_little_too_high_is_made_to_fit() {
+        let chart = |after: u64| {
+            json!({"kind": "chart", "after": after, "type": "col",
+                "names": ["Q1", "Q2"], "series": [{"name": "Sales", "values": [20, 24]}]})
+        };
+        // More and more lines above it, until none of the chart fits.
+        let (mut smaller, mut told) = (0, 0);
+        for lines in [2, 18, 21, 24, 27, 30, 36] {
+            let mut doc = letter();
+            for i in 0..lines {
+                let p = Paragraph::new(&format!("Line {i} of the text"), ParaFormat::default());
+                doc.append(Container::Body, Block::Paragraph(p)).unwrap();
+            }
+            let last = doc.body().last().unwrap().0;
+            let (with, answers) = run(&doc, &[("insert_object", chart(last))]);
+            let mut images = with.body().iter().filter_map(|b| with.paragraph(*b));
+            let height = images.find_map(|p| match p.text.objects.first() {
+                Some(Inline::Image(i)) => Some(i.height),
+                _ => None,
+            });
+            let height = height.unwrap();
+            assert!(height <= CHART && height >= CHART * 55 / 100, "{height}");
+            let seen = Hands::default().look(&with, &[1], false).unwrap();
+            let empty = seen.problems.iter().any(|p| p.contains("stay empty"));
+            let note = answers[0]["notes"].to_string().contains("does not fit");
+            if height < CHART * 99 / 100 && !note {
+                smaller += 1;
+                assert_eq!(
+                    (seen.count, empty),
+                    (1, false),
+                    "{lines}: {:?}",
+                    seen.problems
+                );
+            }
+            told += usize::from(note);
+            assert!(!empty || note, "{lines}: {:?}", seen.problems);
+        }
+        assert!(smaller > 0 && told > 0, "{smaller} smaller, {told} told");
     }
 
     #[test]

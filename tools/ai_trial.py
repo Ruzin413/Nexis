@@ -1,9 +1,10 @@
-"""Lets real models make slides and documents, without a window, and puts the results side by side.
+"""Lets real models make slides, documents and workbooks, without a window, and puts the results side by side.
 
     python tools/ai_trial.py <nexis.exe> [--out folder] [--models a,b] [--tasks trek,steps]
     python tools/ai_trial.py <nexis.exe> --tasks report,plan     documents (.docx)
+    python tools/ai_trial.py <nexis.exe> --tasks budget,sales    workbooks (.xlsx)
     python tools/ai_trial.py <nexis.exe> --file deck.pptx --ask "Change slide 2: make it shorter"
-    python tools/ai_trial.py <nexis.exe> --calls calls.json [--kind docx]   plays tool calls back, free of cost
+    python tools/ai_trial.py <nexis.exe> --calls calls.json [--kind docx|xlsx]   plays tool calls back, free of cost
 
 It uses the key "openrouter-test-key" of the Credential Manager, never prints it, and ends
 when the credit is gone or --most dollars (default 0.005) are spent. Each trial leaves its
@@ -11,6 +12,9 @@ file, what the model saw (.lookN.png), the end (.endN.png) and the talk (.talk.j
 that are done already are not paid for again: delete their file to repeat them.
 """
 import argparse
+import datetime
+import json
+import random
 import re
 import subprocess
 import sys
@@ -40,6 +44,32 @@ WORD = {
             "who does what, what to bring. It should look friendly.",
     "notice": "नेपालीमा खानेपानी बन्द हुने सूचना लेख्नुहोस्: पुस २५ गते बिहान ६ देखि बेलुका ५ बजेसम्म, वडा नं. ४, मर्मतका लागि। एक पृष्ठ, हेर्न सजिलो।",
 }
+
+# Workbooks; those with True work on 150 sales made up here.
+SHEET = {
+    "budget": ("Make a budget for a wedding with 200 guests: food per guest, hall, clothes, music, photos, travel. "
+               "The number of guests can change. Show how much each part takes, and what happens with 150 or 300 guests.", False),
+    "sales": ("Make a dashboard of these sales for my boss: how much in all, the best shop, sales by month and by product.", True),
+    "pivot": ("Which product sells best in which shop? Make a clear overview, and set the list up for printing.", True),
+}
+
+
+def records(exe, out):
+    """A workbook with sales, the same each time."""
+    to = out / "records.xlsx"
+    if not to.exists():
+        chance = random.Random(7)
+        rows = [["Date", "Shop", "Product", "Pieces", "Amount"]]
+        for day in sorted(chance.randrange(0, 300) for _ in range(150)):
+            product, price = chance.choice([("Tea", 180), ("Coffee", 420), ("Honey", 650), ("Spices", 240)])
+            pieces = chance.randrange(1, 20)
+            date = datetime.date(2026, 1, 1) + datetime.timedelta(days=day)
+            rows.append([date.isoformat(), chance.choice(["Patan", "Pokhara", "बुटवल"]), product, pieces, pieces * price])
+        out.mkdir(parents=True, exist_ok=True)
+        calls = out / "records.json"
+        calls.write_text(json.dumps([["set_cells", {"start": "A1", "rows": rows}]]), encoding="utf-8")
+        subprocess.run([exe, "--fake-ai", f"--ask={calls}", f"--answer={to}"], timeout=300, check=True)
+    return str(to)
 
 
 def trial(exe, out, model, ask, file=None):
@@ -89,7 +119,7 @@ def main():
     p.add_argument("--tasks", default=",".join([*DESIGN, *CHOICE]))
     p.add_argument("--most", type=float, default=0.005)
     p.add_argument("--calls")
-    p.add_argument("--kind", default="pptx", choices=["pptx", "docx"])
+    p.add_argument("--kind", default="pptx", choices=["pptx", "docx", "xlsx"])
     p.add_argument("--file", help="a file to work on, with --ask")
     p.add_argument("--ask")
     a = p.parse_args()
@@ -104,7 +134,10 @@ def main():
     tasks = [Path(a.file).stem if a.file else "own"] if a.ask else a.tasks.split(",")
     for task in tasks:
         ask, fits = CHOICE.get(task, (DESIGN.get(task, WORD.get(task)), None))
-        kind = "docx" if task in WORD else "pptx"
+        kind, file = "docx" if task in WORD else "pptx", a.file
+        if task in SHEET:
+            (ask, given), kind = SHEET[task], "xlsx"
+            file = records(a.exe, out) if given else None
         if a.ask:
             ask, fits, kind = a.ask, None, Path(a.file).suffix.lstrip(".") if a.file else a.kind
         cells = []
@@ -113,7 +146,7 @@ def main():
             to = out / short / f"{task}.{kind}"
             if not to.exists():
                 print(f"{task}, {model}")
-                said = trial(a.exe, to, model, ask, a.file) or ""
+                said = trial(a.exe, to, model, ask, file) or ""
                 cost = re.search(r"cost \$([\d.]+)", said)
                 spent += float(cost.group(1)) if cost else 0
                 if re.search(r"credit|403|402", said) and "stopped" in said:

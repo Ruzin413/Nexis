@@ -878,6 +878,13 @@ impl Book {
         r
     }
 
+    /// The operations of all steps so far, to be done elsewhere in the same
+    /// way. New formulas come with their results.
+    pub fn into_ops(mut self) -> Result<Vec<SheetOp>, SheetError> {
+        self.try_design(None);
+        self.history.take_forward(&mut self.doc)
+    }
+
     pub fn can_redo(&self) -> bool {
         self.history.can_redo()
     }

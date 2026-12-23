@@ -41,13 +41,18 @@ impl<S: Shaper> DocEditor<S> {
     /// Puts a chart into the line at the caret: its XML, and the workbook
     /// with its numbers.
     pub fn insert_chart(&mut self, chart: &str, book: Vec<u8>) -> bool {
+        self.insert_chart_of(chart, book, SIZE.1)
+    }
+
+    /// The same with a height of its own, in EMU.
+    pub fn insert_chart_of(&mut self, chart: &str, book: Vec<u8>, height: i64) -> bool {
         let key = self.core.doc.new_media_key("chart.xml", 0);
         let room = units(self.core.sheet(0).column).max(1);
         let width = SIZE.0.min(room);
         let image = Image {
             media: key.clone(),
             width,
-            height: (SIZE.1 as f64 * width as f64 / SIZE.0 as f64) as i64,
+            height: (height as f64 * width as f64 / SIZE.0 as f64) as i64,
             ..Image::default()
         };
         let ops = parts(&key, chart, Some(book));
