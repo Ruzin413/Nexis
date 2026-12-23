@@ -9,7 +9,7 @@ libraries do the window (GPUI), letter shapes (HarfRust, Skrifa), line breaks
 Fonts, icons, word lists and the definitions of the shapes also come from open
 sources; their licenses are in the repository.
 
-This is the list of everything done so far. State: 24 December 2026, 00:15.
+This is the list of everything done so far. State: 24 December 2026, 01:20.
 
 **What the words mean here**
 
@@ -86,7 +86,7 @@ in the test file, are not pressed.
 - Chat panel at the right, like in VS Code, with a service, key and model of your
   choice. For OpenRouter, Vercel AI Gateway and Hugging Face one also chooses who
   runs the model: the cheapest, the fastest, or companies of one's own choice.
-- **What the AI can do:** read and change all three kinds of files by about 50 tools,
+- **What the AI can do:** read and change all three kinds of files by about 60 tools,
   each change shown first. For slides it picks one of the templates by its
   description, fills blocks such as steps, cards, numbers and charts that Nexis sets
   neatly, draws, designs whole templates, looks at its slides and corrects them, and
@@ -97,8 +97,11 @@ in the test file, are not pressed.
   For Word it sets theme and cover, contents, charts, diagrams, icons, page size,
   header and footer, designs tables and looks at the pages. Tried with the same model:
   a report with cover and chart, a plan for a picnic and a notice in Nepali, each in 20
-  to 31 seconds and for less than half a cent; words and sums were right, a chart
-  left half a page empty.
+  to 31 seconds and for less than half a cent. Sums were right, but it once made up
+  details nobody had given it, and the contents once named a wrong page.
+  For Excel it makes tables with totals, pivot tables, dashboards, scenarios, goal seek,
+  small charts in cells and the print setup. Tried: a wedding budget, a sales
+  dashboard and a pivot table, all three right.
 - **Rules for the AI in each document,** written by the user and kept inside the file,
   also an `agent.md` in a folder and rules for all documents. Those of a stranger
   are used only after a yes.
