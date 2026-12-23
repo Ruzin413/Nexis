@@ -79,7 +79,7 @@ impl AiSettings {
             .flex_col()
             .gap_3()
             .child("What the AI must follow in every document, in all it does:")
-            .child(self.rules.clone())
+            .child(div().flex().child(crate::controls::field(self.rules.clone())))
             .child(
                 div().flex().child(
                     small_button("save-all-rules", "Save", changed).on_click(cx.listener(

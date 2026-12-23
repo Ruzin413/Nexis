@@ -12,6 +12,8 @@ use gpui::{
     prelude::*, px,
 };
 
+use crate::ai::settings::dollars;
+
 use super::choice::{Line, Source, State, advice, price_words};
 use super::desk::{Desk, DeskEvent};
 
@@ -78,12 +80,15 @@ impl Desk {
                 };
                 let about = match (&missing, source) {
                     (Some(reason), _) => reason.clone(),
-                    _ if best => format!("Best here: {reason}"),
-                    (_, Source::Mine) => "A file of this PC, or one that is in the document".into(),
-                    (_, Source::Icon) => "A plain sign, in the colors of the document".into(),
-                    (_, Source::Photo) => "Wikimedia Commons and Openverse, with the author".into(),
+                    _ if best => format!("Best: {reason}"),
+                    (_, Source::Mine) => "from this PC or this file".into(),
+                    (_, Source::Icon) => "a plain sign".into(),
+                    (_, Source::Photo) => "with its author named".into(),
                     (_, Source::Painted) => match &self.offer {
-                        Ok(offer) => format!("{}, by {}", price_words(1, offer.price), offer.model),
+                        Ok(offer) => match offer.price {
+                            Some(p) => format!("about {}, {}", dollars(p), offer.model),
+                            None => format!("price not known, {}", offer.model),
+                        },
                         Err(_) => String::new(),
                     },
                 };
@@ -93,8 +98,8 @@ impl Desk {
                     .flex()
                     .items_center()
                     .gap_2()
+                    .h(px(30.))
                     .px_2()
-                    .py_1()
                     .rounded_md()
                     .border_1()
                     .border_color(rgb(if best { theme::FOCUS } else { theme::BORDER }))
@@ -110,11 +115,16 @@ impl Desk {
                     )
                     .child(
                         div()
+                            .flex_none()
+                            .when(missing.is_some(), |d| d.text_color(rgb(theme::MUTED)))
+                            .child(source.name()),
+                    )
+                    .child(
+                        muted(about)
+                            .text_size(px(11.))
                             .flex_1()
                             .min_w_0()
-                            .when(missing.is_some(), |d| d.text_color(rgb(theme::MUTED)))
-                            .child(source.name())
-                            .child(muted(about).text_size(px(11.))),
+                            .truncate(),
                     )
                     .when(missing.is_some(), |d| {
                         d.child(small_button("to-settings", "Settings", false).on_click(
@@ -376,6 +386,9 @@ impl Desk {
             );
             choice(("wanted", n), words, id == open)
                 .text_size(px(12.))
+                .px_2()
+                .py_0()
+                .truncate()
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.open = Some(id);
                     cx.notify();
@@ -406,6 +419,7 @@ impl Render for Desk {
         };
         let count = self.lines.list.len();
         let title = match count {
+            _ if self.lines.is_over() => "The pictures are in".to_owned(),
             1 => "A picture is wanted".to_owned(),
             n => format!("{n} pictures are wanted"),
         };
@@ -424,7 +438,7 @@ impl Render for Desk {
             .on_key_down(cx.listener(Self::key))
             .flex()
             .flex_col()
-            .flex_none()
+            .min_h_0()
             .gap_2()
             .overflow_y_scroll()
             .max_h(px(HIGHEST))
@@ -437,6 +451,6 @@ impl Render for Desk {
                     .bg(rgb(theme::SURFACE))
                     .child(head)
             })
-            .children(inside)
+            .children(inside.into_iter().map(|part| div().flex_none().child(part)))
     }
 }

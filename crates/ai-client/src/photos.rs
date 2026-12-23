@@ -292,8 +292,9 @@ pub fn is_picture(bytes: &[u8]) -> bool {
         || (bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP"))
 }
 
+/// Openverse refuses to be asked for `image/*`; what comes is checked here.
 fn picture(url: &str, limit: usize, cancel: &AtomicBool) -> Result<Vec<u8>, Error> {
-    let bytes = get_bytes(url, "image/*", limit, cancel)?;
+    let bytes = get_bytes(url, "*/*", limit, cancel)?;
     match is_picture(&bytes) {
         true => Ok(bytes),
         false => Err(Error::InvalidResponse {

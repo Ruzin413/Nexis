@@ -362,7 +362,9 @@ fn the_descriptions_stay_short() {
     let tools = SlideTools::new(pres, &mut list, "AI").with_templates(&shelf);
     let mut tools = tools.with_eyes(&mut eyes, false);
     let small = tools.definitions();
-    assert!(size(&small) < 7_700, "{}", size(&small));
+    // 700 of it declare the contents of a block: without them a real model
+    // left them out and lost up to eight rounds.
+    assert!(size(&small) < 8_400, "{}", size(&small));
     assert!(has(&small, "design_tools") && !has(&small, "draw"));
     assert!(tools.more_tools().is_empty());
     tools.call("design_tools", "{}").unwrap();

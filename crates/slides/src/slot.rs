@@ -268,6 +268,7 @@ fn credit_line(id: ShapeId, at: Transform, text: &str) -> Shape {
 mod tests {
     use super::*;
     use crate::template::{Block, Slide, new_slide};
+    use ed_model::slides::Presentation;
     use ed_text::FakeShaper;
 
     fn coming(w: usize, h: usize, credit: Option<&str>) -> Coming {
@@ -356,9 +357,14 @@ mod tests {
             .unwrap();
         assert!(shape(&e, icon.shape).is_some());
         e.take_out(slide, &icon).unwrap();
-        // All of it is one step.
+        // All of it is one step. The bytes of pictures stay until the file is
+        // saved, which leaves out those nobody uses.
         assert!(e.undo());
-        assert_eq!(e.presentation(), &before);
+        let slides = |p: &Presentation| Presentation {
+            media: Default::default(),
+            ..p.clone()
+        };
+        assert_eq!(slides(e.presentation()), slides(&before));
         let wrong = Coming::Picture {
             bytes: b"no picture".to_vec(),
             alt: String::new(),
@@ -366,6 +372,6 @@ mod tests {
         };
         let refused = e.put_in_slot(slide, Some(slot), &Put::default(), wrong);
         assert!(refused.is_err());
-        assert_eq!(e.presentation(), &before);
+        assert_eq!(slides(e.presentation()), slides(&before));
     }
 }

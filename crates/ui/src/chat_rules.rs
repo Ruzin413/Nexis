@@ -7,6 +7,7 @@ use gpui::{Context, Div, SharedString, Stateful, div, prelude::*, px};
 use crate::chat::{Chat, ChatEvent};
 use crate::controls::{muted, small_button};
 use crate::icons::icon;
+use crate::names::Named;
 use crate::theme::{self, rgb};
 
 pub(crate) const HINT: &str =
@@ -43,6 +44,11 @@ impl Chat {
         let color = if any { theme::FOCUS } else { theme::MUTED };
         div()
             .id("instructions")
+            .named(if any {
+                "Instructions, some are used"
+            } else {
+                "Instructions"
+            })
             .flex()
             .items_center()
             .gap_1()
@@ -92,7 +98,7 @@ impl Chat {
             .flex_col()
             .gap_3()
             .child("What the AI must follow in everything it does in this document:")
-            .child(self.rules.clone())
+            .child(div().flex().child(crate::controls::field(self.rules.clone())))
             .child(
                 div().flex().child(
                     small_button("save-rules", "Save", true).on_click(cx.listener(
