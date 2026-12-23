@@ -681,7 +681,14 @@ impl Hands {
         renew(&mut e);
         e.lay_out_all();
         let drawn = places.into_iter().filter_map(|(id, at)| {
-            let page = at.and_then(|b| page_of(&mut e, b)).unwrap_or(1);
+            // Where it begins: a cover ends with a page break.
+            let begins = at.filter(|b| go_to(&mut e, *b)).map(|b| {
+                if e.doc().paragraph(b).is_some() {
+                    e.select_range(Pos::new(b, 0), Pos::new(b, 0));
+                }
+                e.page_info().0
+            });
+            let page = begins.unwrap_or(1);
             let wide = (SMALL - GAP) / 2;
             let picture = self.picture(&mut e, &[page, page + 1], wide).ok()??;
             Some((id, card_picture(picture)?))

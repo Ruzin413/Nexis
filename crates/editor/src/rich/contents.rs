@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 
-use ed_model::doc::{BlockId, Container, Doc, PAGE_BREAK, Pos};
+use ed_model::doc::{BlockId, Container, Doc, OBJECT, PAGE_BREAK, Pos};
 use ed_model::doc_ops::{DocOp, DocTarget};
 use ed_model::suggest::Inspect;
 use ed_text::Shaper;
@@ -27,9 +27,11 @@ impl<S: Shaper> Core<S> {
                 let top = c.item_top(i);
                 let first = match &c.items[i].geom {
                     Some(Geom::Para) => {
-                        // Its words may begin after a page break.
+                        // Its words may begin after a page break, and that
+                        // after a bookmark.
                         let text = c.doc.paragraph(id).map_or("", |p| &p.text.text);
-                        let words = text.len() - text.trim_start_matches(PAGE_BREAK).len();
+                        let words =
+                            text.len() - text.trim_start_matches([PAGE_BREAK, OBJECT]).len();
                         let line = |l: &ParaLayout| {
                             let of = l.lines.iter().find(|l| l.end > words);
                             of.or(l.lines.first()).map_or(0.0, |l| l.top)
