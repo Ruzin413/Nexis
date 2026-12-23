@@ -524,14 +524,22 @@ fn cards(d: &mut Draw, s: &Items, (x, y, w, h): Box4) {
     let top = if side || !signed { 0.0 } else { mark + 18.0 };
     let iw = (cw - 2.0 * pad - left).max(20.0);
     let free = room - 2.0 * pad - top;
-    let big = if large { 26.0 } else { 20.0 };
+    let big = match rows {
+        1 if large => 28.0,
+        1 => 24.0,
+        _ => 20.0,
+    };
     let (hs, hh) = Room::head(iw, free * 0.4, big).fit(d, heads(items));
-    let size = if large { 24.0 } else { 18.0 };
+    let size = match rows {
+        1 if large => 24.0,
+        1 => 22.0,
+        _ => 18.0,
+    };
     let (ts, th) = Room::text(iw, free - hh - 8.0, size)
         .gap(4.0)
         .fit(d, body(items));
     let need = (2.0 * pad + top + hh + 8.0 + th).max(mark + 2.0 * pad);
-    let least = if rows == 1 && boxed { h * 0.5 } else { 0.0 };
+    let least = if rows == 1 && boxed { h * 0.4 } else { 0.0 };
     let ch = room.min((need + 14.0).max(least));
     let spare = h - ch * rows as f64 - gap * (rows - 1) as f64;
     let y = y + spare * if boxed { 0.25 } else { 0.35 };
@@ -724,13 +732,13 @@ fn numbers(d: &mut Draw, s: &Items, (x, y, w, h): Box4) {
     let pad = if boxed { 22.0 } else { 6.0 };
     let iw = cw - 2.0 * pad;
     let (big, small) = match n {
-        1..=3 => (60.0, 22.0),
-        4 => (48.0, 18.0),
+        1..=3 => (60.0, 24.0),
+        4 => (48.0, 22.0),
         _ => (40.0, 18.0),
     };
     let (size, vh) = Room::head(iw, h * 0.55, big).fit(d, values.clone());
     let (ts, th) = Room::text(iw, h - vh - 2.0 * pad, small).fit(d, body(items));
-    let least = if boxed { h * 0.5 } else { 0.0 };
+    let least = if boxed { h * 0.4 } else { 0.0 };
     let ch = h.min((vh + th + 2.0 * pad + 12.0).max(least));
     let y = y + (h - ch) * 0.36;
     let solid = d.style.look.fill == "solid";

@@ -314,6 +314,7 @@ impl Session {
         if asks_for_design(&request.text) {
             tools = tools.for_design();
         }
+        tools = tools.about(&request.text);
         let definitions = tools.definitions();
         self.ask(slides_message(
             &tools.first_view(request.slide),
@@ -457,6 +458,8 @@ trait Toolbox: ToolExecutor {
     /// How wide a place for a picture is, by its height; `None` when it is
     /// not in the file.
     fn there(&self, place: &WishPlace) -> Option<f64>;
+    /// The user is asked for a picture for this place.
+    fn asked(&mut self, _: &WishPlace) {}
 }
 
 impl Toolbox for Tools<'_> {
@@ -483,6 +486,11 @@ impl Toolbox for WordTools<'_> {
 impl Toolbox for SlideTools<'_> {
     fn made(&self) -> &[Proposal] {
         self.proposals()
+    }
+    fn asked(&mut self, place: &WishPlace) {
+        if let WishPlace::Slide { shape, .. } = place {
+            self.picture_asked(*shape);
+        }
     }
     fn there(&self, place: &WishPlace) -> Option<f64> {
         let WishPlace::Slide { slide, shape } = place else {
@@ -562,6 +570,9 @@ impl ToolExecutor for Executor<'_, '_, '_> {
             let tools = &*self.tools;
             let wishes = wishes::read(call, &|p| tools.there(p))?;
             let count = wishes.pictures.len();
+            for p in &wishes.pictures {
+                self.tools.asked(&p.place);
+            }
             (self.events.borrow_mut())(SessionEvent::Pictures(wishes));
             return Ok(format!(
                 "{{\"asked\":\"The user is asked where the {count} pictures come from. They come in by themselves; do not wait, and do not add others in their place.\"}}"

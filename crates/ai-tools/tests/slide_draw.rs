@@ -645,3 +645,69 @@ fn a_number_at_the_corner_of_its_card_is_not_hidden() {
         "{names:?}"
     );
 }
+
+/// The wedding of 2026-12-23: the model named the one empty slide in all
+/// three, and lost them all, again and again.
+#[test]
+fn a_wrong_slide_does_not_take_the_others_with_it() {
+    let (pres, _) = ed_pptx::blank().unwrap();
+    let old = pres.slide_ids()[0].0;
+    let shelf = Shelf::default();
+    let mut list = Suggestions::new();
+    let mut tools = SlideTools::new(pres, &mut list, "AI")
+        .with_templates(&shelf)
+        .about("Slides for my cousin's wedding, three slides.");
+    let cards = json!({"kind": "cards", "items": [{"head": "When"}, {"head": "Where"}]});
+    let args = json!({"slides": [
+        {"layout": "Title Slide", "replace": old},
+        {"title": "The day", "show": cards, "replace": old},
+        {"title": "Thank you", "content": [["With love"], ["R.S.V.P. by May"]], "replace": old},
+    ]});
+    let done = tools.call("add_slide", &args.to_string()).unwrap();
+    let failed = done["not_made"].as_array().unwrap();
+    assert!(
+        failed.len() == 1 && failed[0].as_str().unwrap().contains("Slide 1 of the list"),
+        "{done}"
+    );
+    // It says which template fits, so that no list is needed.
+    assert_eq!(done["no_design_yet"]["fitting"][0]["id"], "w1");
+    let titles = |tools: &SlideTools| -> Vec<String> {
+        let pres = tools.scratch();
+        let all = pres.slide_ids().iter();
+        all.map(|id| pres.slide(*id).unwrap().title().unwrap_or_default())
+            .collect()
+    };
+    assert_eq!(titles(&tools), ["The day", "Thank you"]);
+    // The first once more, whole and with the old number: nothing is lost.
+    tools.call("use_template", r#"{"template": "w1"}"#).unwrap();
+    let args = json!({"slides": [{"title": "Sita and Ram", "replace": old}]});
+    let done = tools.call("add_slide", &args.to_string()).unwrap();
+    assert!(done.get("no_design_yet").is_none(), "{done}");
+    assert_eq!(titles(&tools), ["The day", "Thank you", "Sita and Ram"]);
+    // A number where an id is asked for.
+    tools.call("delete_slide", r#"{"slide": 2}"#).unwrap();
+    assert_eq!(titles(&tools), ["The day", "Sita and Ram"]);
+}
+
+#[test]
+fn a_request_in_other_words_is_sent_to_the_list() {
+    let (pres, _) = ed_pptx::blank().unwrap();
+    let shelf = Shelf::default();
+    let add = r#"{"slides": [{"title": "One"}]}"#;
+    for (request, id) in [
+        ("A talk for my school", Some("l1")),
+        ("Weddings in Nepal", Some("w1")),
+        ("Slides, please", None),
+    ] {
+        let mut list = Suggestions::new();
+        let mut tools = SlideTools::new(pres.clone(), &mut list, "AI")
+            .with_templates(&shelf)
+            .about(request);
+        let done = tools.call("add_slide", add).unwrap();
+        let hint = &done["no_design_yet"];
+        match id {
+            Some(id) => assert_eq!(hint["fitting"][0]["id"], id, "{request}"),
+            None => assert!(hint.as_str().unwrap().contains("list_templates")),
+        }
+    }
+}

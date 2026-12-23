@@ -464,7 +464,23 @@ impl Desk {
                 }
                 cx.notify();
             }),
-            None => {}
+            None => {
+                // The grey place itself is not left behind.
+                let place = self.lines.get(id).map(|l| l.wish.place.clone());
+                if let Some(WishPlace::Slide {
+                    slide,
+                    shape: Some(shape),
+                }) = place
+                {
+                    let slide = SlideId(slide);
+                    self.pages.slides.update(cx, |v, cx| {
+                        let _ = v.editor_mut().remove_empty(slide, ShapeId(shape));
+                        cx.notify();
+                    });
+                    // One chosen later stands where a slide has none.
+                    self.stands.insert(id, Stands::Slide(slide, Put::default()));
+                }
+            }
         }
         self.early.retain(|(other, _)| *other != id);
         self.set(id, State::Away);

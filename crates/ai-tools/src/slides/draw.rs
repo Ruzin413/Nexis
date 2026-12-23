@@ -168,6 +168,11 @@ fn filling(
     radial: bool,
 ) -> Result<(Fill, Option<FillDetail>), String> {
     let texts: Vec<&str> = match arg {
+        // A list that came as text.
+        FillArg::One(one) if one.starts_with('[') => {
+            let colors = one.trim_matches(['[', ']', ' ']).split(',');
+            colors.map(|c| c.trim().trim_matches('"')).collect()
+        }
         FillArg::One(one) => vec![one],
         FillArg::Many(many) => many.iter().map(String::as_str).collect(),
     };

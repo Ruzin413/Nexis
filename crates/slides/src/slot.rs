@@ -6,8 +6,8 @@ use ed_editor::picture::picture_size;
 use ed_model::doc::{Align, CharProp, Color, ThemeColor};
 use ed_model::slide_ops::SlideOp;
 use ed_model::slides::{
-    BodyProps, Crop, Picture, Shape, ShapeId, ShapeKind, SlideError, SlideId, SlideParaProp,
-    TextAnchor, Transform,
+    BodyProps, Crop, Picture, PlaceholderKind, Shape, ShapeId, ShapeKind, SlideError, SlideId,
+    SlideParaProp, TextAnchor, Transform,
 };
 use ed_text::Shaper;
 
@@ -209,6 +209,41 @@ impl<S: Shaper> SlideEditor<S> {
         self.edit("Insert pictures", Some(COMING), ops, |_, v| v.clone())
     }
 
+    /// Takes out an empty place that gets no picture, with its sign.
+    pub fn remove_empty(&mut self, slide: SlideId, slot: ShapeId) -> Result<(), SlideError> {
+        let place = self.slot(slide, Some(slot)).bounds();
+        let shapes = self
+            .deck
+            .pres
+            .slide(slide)
+            .map_or(&[][..], |s| s.shapes.as_slice());
+        let Some(empty) = shapes.iter().find(|s| s.id == slot) else {
+            return Ok(());
+        };
+        let own = is_empty_place(empty);
+        if !own
+            && !empty
+                .placeholder
+                .as_ref()
+                .is_some_and(|p| p.kind == PlaceholderKind::Picture)
+        {
+            return Ok(());
+        }
+        let sign = |s: &&Shape| {
+            let inside = s.transform.map(|t| t.bounds()).is_some_and(|t| {
+                t.x > place.x
+                    && t.y > place.y
+                    && t.x + t.width < place.x + place.width
+                    && t.y + t.height < place.y + place.height
+            });
+            own && inside && s.name.starts_with("Icon ")
+        };
+        let gone = shapes.iter().filter(sign).map(|s| s.id).chain([slot]);
+        let ops = gone.map(|shape| SlideOp::DeleteShape { slide, shape });
+        let ops = ops.collect();
+        self.edit("Insert pictures", Some(COMING), ops, |_, v| v.clone())
+    }
+
     /// Whether a slide and its place are in the presentation by now.
     pub fn has_slot(&self, slide: SlideId, slot: Option<ShapeId>) -> bool {
         let pres = &self.deck.pres;
@@ -371,6 +406,10 @@ mod tests {
             alt: String::new(),
             credit: None,
         };
+        // Without a picture the grey place and its sign go too.
+        e.remove_empty(slide, slot).unwrap();
+        assert_eq!(names(&e).len(), 1, "only the title: {:?}", names(&e));
+        assert!(e.undo());
         let refused = e.put_in_slot(slide, Some(slot), &Put::default(), wrong);
         assert!(refused.is_err());
         assert_eq!(slides(e.presentation()), slides(&before));

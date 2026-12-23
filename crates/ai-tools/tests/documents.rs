@@ -748,15 +748,21 @@ fn a_deck_in_one_call_is_one_suggestion() {
     history.undo(&mut pres).unwrap();
     assert_eq!(pres, before);
 
-    // One bad slide stops all: the others are numbered after it.
+    // One bad slide leaves the others: a real model lost good slides again
+    // and again while one of the list was refused.
     let mut tools = SlideTools::new(pres.clone(), &mut list, "AI");
     let args = json!({"slides": [{"title": "Tea"}, {"layout": "Nope"}]});
-    let e = tools.call("add_slide", &args.to_string()).unwrap_err();
+    let done = tools.call("add_slide", &args.to_string()).unwrap();
+    let e = done["not_made"][0].as_str().unwrap();
     assert!(
         e.contains("Slide 2 of the list") && e.contains("Title and Content"),
         "{e}"
     );
-    assert_eq!(tools.scratch(), &pres);
+    let count = pres.slide_ids().len();
+    assert_eq!(tools.scratch().slide_ids().len(), count + 1);
+    let args = json!({"slides": [{"layout": "Nope"}, {"layout": "None"}]});
+    let e = tools.call("add_slide", &args.to_string()).unwrap_err();
+    assert!(e.contains("Slide 1") && e.contains("Slide 2"), "{e}");
 }
 
 #[test]
