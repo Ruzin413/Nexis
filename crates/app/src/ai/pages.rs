@@ -380,6 +380,14 @@ impl<D: Page> PageReview<D> {
         }
     }
 
+    /// What the cards still to be reviewed are based on.
+    pub fn needed(&self) -> Vec<D::Target> {
+        let open = |c: &&Tracked<D>| c.state == CardState::Pending;
+        let all = self.cards.iter().filter(open);
+        all.flat_map(|c| c.basis.iter().map(|b| b.target.clone()))
+            .collect()
+    }
+
     /// Cards that can be accepted right now.
     pub fn acceptable(&self) -> usize {
         (0..self.cards.len())

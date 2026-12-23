@@ -106,7 +106,7 @@ pub struct Card {
     pub rows: Vec<CardRow>,
     /// Changed places not listed in `rows`.
     pub more: usize,
-    /// How it would look, for slides.
+    /// How it would look.
     pub picture: Option<Drawing>,
     pub state: CardState,
     /// Why it cannot be accepted, or what happened when it was tried.

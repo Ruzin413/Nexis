@@ -3,7 +3,8 @@
 //! from.
 
 use ed_model::doc::{
-    CharFormat, Color, Doc, ParaFormat, Row, Style, StyleKind, Table, Twips, VMerge,
+    CharFormat, Color, Doc, ParaFormat, Row, Style, StyleKind, Table, Theme, ThemeColor, Twips,
+    VMerge,
 };
 
 use super::borders::ink_on;
@@ -103,20 +104,54 @@ fn hex(value: &str) -> Option<u32> {
         .flatten()
 }
 
-fn read_side(e: &Element) -> Option<Edge> {
+/// A color of the theme, if one is named, else the one the file wrote for
+/// it: `names` are the attributes of both, of the tint and of the shade.
+fn color(e: &Element, names: [&str; 4], theme: &Theme) -> Option<u32> {
+    let [plain, of_theme, tint, shade] = names;
+    let named = e.attr(of_theme).and_then(|name| {
+        Some(match name {
+            "dark1" | "text1" => ThemeColor::Text1,
+            "light1" | "background1" => ThemeColor::Background1,
+            "dark2" | "text2" => ThemeColor::Text2,
+            "light2" | "background2" => ThemeColor::Background2,
+            "accent1" => ThemeColor::Accent1,
+            "accent2" => ThemeColor::Accent2,
+            "accent3" => ThemeColor::Accent3,
+            "accent4" => ThemeColor::Accent4,
+            "accent5" => ThemeColor::Accent5,
+            "accent6" => ThemeColor::Accent6,
+            _ => return None,
+        })
+    });
+    let part = |name: &str| e.attr(name).and_then(|v| u8::from_str_radix(v, 16).ok());
+    let Some(color) = named else {
+        return e.attr(plain).and_then(hex);
+    };
+    Some(theme.color_rgb(&Color::Theme {
+        color,
+        tint: part(tint),
+        shade: part(shade),
+    }))
+}
+
+const FRONT: [&str; 4] = ["color", "themeColor", "themeTint", "themeShade"];
+const BACK: [&str; 4] = ["fill", "themeFill", "themeFillTint", "themeFillShade"];
+const INK: [&str; 4] = ["val", "themeColor", "themeTint", "themeShade"];
+
+fn read_side(e: &Element, theme: &Theme) -> Option<Edge> {
     match e.attr("val")? {
         "nil" | "none" => None,
         kind => Some(Edge {
             // Eighths of a point.
             width: (e.number("sz").unwrap_or(4.0) / 6.0).clamp(0.75, 16.0),
-            color: e.attr("color").and_then(hex).unwrap_or(0),
+            color: color(e, FRONT, theme).unwrap_or(0),
             double: kind == "double",
         }),
     }
 }
 
 impl Borders {
-    fn read(e: Option<Element>) -> Borders {
+    fn read(e: Option<Element>, theme: &Theme) -> Borders {
         let mut b = Borders::default();
         for side in e.iter().flat_map(|e| markup::elements(e.inner)) {
             let place = match side.name {
@@ -128,7 +163,7 @@ impl Borders {
                 "insideV" => &mut b.inside_v,
                 _ => continue,
             };
-            *place = Some(read_side(&side));
+            *place = Some(read_side(&side, theme));
         }
         b
     }
@@ -161,10 +196,10 @@ impl Borders {
 }
 
 /// The colour of a `w:shd`: `Some(None)` is no fill.
-fn read_fill(e: Option<Element>) -> Option<Option<u32>> {
+fn read_fill(e: Option<Element>, theme: &Theme) -> Option<Option<u32>> {
     let e = e?;
-    let back = e.attr("fill").and_then(hex);
-    let front = e.attr("color").and_then(hex).unwrap_or(0);
+    let back = color(&e, BACK, theme);
+    let front = color(&e, FRONT, theme).unwrap_or(0);
     let part = match e.attr("val") {
         Some("solid") => 100,
         Some(v) => v
@@ -236,11 +271,11 @@ struct Part {
 }
 
 impl Part {
-    fn read(e: &Element) -> Part {
+    fn read(e: &Element, theme: &Theme) -> Part {
         let mut part = Part::default();
         if let Some(pr) = e.child("tcPr") {
-            part.borders = Borders::read(pr.child("tcBorders"));
-            part.fill = read_fill(pr.child("shd"));
+            part.borders = Borders::read(pr.child("tcBorders"), theme);
+            part.fill = read_fill(pr.child("shd"), theme);
             part.v_align = read_v_align(pr.child("vAlign"));
         }
         if let Some(pr) = e.child("rPr") {
@@ -250,7 +285,7 @@ impl Part {
             (c.italic, c.italic_cs) = (switch("i"), switch("i"));
             c.color = pr
                 .child("color")
-                .and_then(|e| hex(e.attr("val")?))
+                .and_then(|e| color(&e, INK, theme))
                 .map(Color::Rgb);
         }
         part
@@ -403,10 +438,10 @@ impl TableLook {
                 continue;
             };
             if let Some(p) = root.child("tblPr") {
-                borders.overlay(&Borders::read(p.child("tblBorders")));
+                borders.overlay(&Borders::read(p.child("tblBorders"), &doc.theme));
                 read_pad(p.child("tblCellMar"), &mut pad);
             }
-            let own = Part::read(&root);
+            let own = Part::read(&root, &doc.theme);
             whole.borders.overlay(&own.borders);
             whole.fill = own.fill.or(whole.fill);
             whole.v_align = own.v_align.or(whole.v_align);
@@ -414,11 +449,11 @@ impl TableLook {
                 if e.name == "tblStylePr"
                     && let Some(k) = PARTS.iter().position(|p| Some(*p) == e.attr("type"))
                 {
-                    parts[k].push(Part::read(&e));
+                    parts[k].push(Part::read(&e, &doc.theme));
                 }
             }
         }
-        borders.overlay(&Borders::read(get("tblBorders")));
+        borders.overlay(&Borders::read(get("tblBorders"), &doc.theme));
         read_pad(get("tblCellMar"), &mut pad);
         let shown = Shown::read(get("tblLook"));
         let place = match get("jc").and_then(|e| e.attr("val")) {
@@ -483,11 +518,11 @@ impl TableLook {
                 let mut pad = pad;
                 let root = cell.origin.as_deref().and_then(markup::root);
                 if let Some(pr) = root.and_then(|e| e.child("tcPr")) {
-                    let own = Borders::read(pr.child("tcBorders"));
+                    let own = Borders::read(pr.child("tcBorders"), &doc.theme);
                     for (side, o) in sides.iter_mut().zip(own.outer) {
                         *side = o.or(*side);
                     }
-                    fill = read_fill(pr.child("shd")).or(fill);
+                    fill = read_fill(pr.child("shd"), &doc.theme).or(fill);
                     v_align = read_v_align(pr.child("vAlign")).unwrap_or(v_align);
                     read_pad(pr.child("tcMar"), &mut pad);
                 }

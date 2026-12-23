@@ -251,6 +251,8 @@ pub struct DocEditor<S: Shaper> {
     edit_kind: review_protect::Kind,
     /// The protection refused an edit.
     refused: bool,
+    /// A table of contents is old only because suggestions wait.
+    contents_wait: bool,
 }
 
 impl<S: Shaper> DocEditor<S> {
@@ -265,6 +267,7 @@ impl<S: Shaper> DocEditor<S> {
             find_number: None,
             edit_kind: Default::default(),
             refused: false,
+            contents_wait: false,
         }
     }
 

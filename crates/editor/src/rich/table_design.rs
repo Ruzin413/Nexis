@@ -3,7 +3,9 @@
 
 use std::sync::Arc;
 
-use ed_model::doc::{CharFormat, Doc, LineSpacing, ParaFormat, Style, StyleKind};
+use ed_model::doc::{
+    CharFormat, Color, Doc, LineSpacing, ParaFormat, Style, StyleKind, Theme, ThemeColor,
+};
 use ed_model::doc_ops::DocOp;
 
 use super::markup;
@@ -101,8 +103,18 @@ impl TableDesign {
         }
     }
 
+    /// The accent of the theme its colours come from, as in Word.
+    fn accent(self) -> Option<(ThemeColor, &'static str)> {
+        match self {
+            TableDesign::Blue => Some((ThemeColor::Accent1, "accent1")),
+            TableDesign::Orange => Some((ThemeColor::Accent2, "accent2")),
+            TableDesign::Green => Some((ThemeColor::Accent6, "accent6")),
+            _ => None,
+        }
+    }
+
     /// The style, its elements named with prefix `p`.
-    fn style(self, p: &str, based_on: Option<&str>) -> Style {
+    fn style(self, p: &str, based_on: Option<&str>, theme: &Theme) -> Style {
         let line = |side: &str, size: u32, color: &str| {
             format!(
                 "<{p}{side} {p}val=\"single\" {p}sz=\"{size}\" {p}space=\"0\" {p}color=\"{color}\"/>"
@@ -126,8 +138,9 @@ impl TableDesign {
             )
         };
         let borders = |inner: String| format!("<{p}tcBorders>{inner}</{p}tcBorders>");
-        let fill =
-            |c: u32| format!("<{p}shd {p}val=\"clear\" {p}color=\"auto\" {p}fill=\"{c:06X}\"/>");
+        let fill = |c: u32, of: &str| {
+            format!("<{p}shd {p}val=\"clear\" {p}color=\"auto\" {p}fill=\"{c:06X}{of}\"/>")
+        };
         let (table, parts) = match self {
             TableDesign::Grid => (lines(&all, 4, "auto"), String::new()),
             TableDesign::Light => (
@@ -155,20 +168,38 @@ impl TableDesign {
                     ),
             ),
             _ => {
-                let [head, edge, band] = self.colors().unwrap_or_default();
-                let head_color = format!("{head:06X}");
+                let [mut head, mut edge, mut band] = self.colors().unwrap_or_default();
+                // Words after a colour that name the theme's, and how much
+                // white goes into it.
+                let mut of_head = String::new();
+                let (mut of_edge, mut of_band) = (String::new(), String::new());
+                if let Some((color, name)) = self.accent() {
+                    let of = |tint: Option<u8>| {
+                        theme.color_rgb(&Color::Theme {
+                            color,
+                            tint,
+                            shade: None,
+                        })
+                    };
+                    (head, edge, band) = (of(None), of(Some(0x99)), of(Some(0x33)));
+                    of_head = format!("\" {p}themeColor=\"{name}");
+                    of_edge = format!("{of_head}\" {p}themeTint=\"99");
+                    of_band = format!("\" {p}themeFill=\"{name}\" {p}themeFillTint=\"33");
+                }
+                let head_color = format!("{head:06X}{of_head}");
+                let head_fill = of_head.replace("themeColor", "themeFill");
                 let sides = ["top", "left", "bottom", "right"];
                 (
-                    lines(&all, 4, &format!("{edge:06X}")),
+                    lines(&all, 4, &format!("{edge:06X}{of_edge}")),
                     part(
                         "firstRow",
                         true,
                         Some("FFFFFF"),
-                        borders(lines(&sides, 4, &head_color)) + &fill(head),
+                        borders(lines(&sides, 4, &head_color)) + &fill(head, &head_fill),
                     ) + &part("lastRow", true, None, borders(line("top", 12, &head_color)))
                         + &part("firstCol", true, None, String::new())
                         + &part("lastCol", true, None, String::new())
-                        + &part("band1Horz", false, None, fill(band)),
+                        + &part("band1Horz", false, None, fill(band, &of_band)),
                 )
             }
         };
@@ -204,7 +235,7 @@ impl TableDesign {
         let normal = doc.default_style(StyleKind::Table).map(|s| s.id.as_str());
         Some(DocOp::SetStyle {
             id: self.id().into(),
-            style: Some(self.style(&prefix(doc), normal)),
+            style: Some(self.style(&prefix(doc), normal, &doc.theme)),
         })
     }
 }

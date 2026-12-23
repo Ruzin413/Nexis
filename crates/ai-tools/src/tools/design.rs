@@ -346,7 +346,7 @@ pub(super) fn definitions(looks: &SheetLooks) -> Vec<ToolDefinition> {
                     "items": list(json!({
                         "kind": {"type": "string", "enum": ["number", "chart", "table", "text"]},
                         "title": text("What it says."),
-                        "formula": text("Of a number, naming the sheet or table: =SUM(Sales[Amount]), =MAX(Data!C2:C90)."),
+                        "formula": text("Of a number, naming the sheet or table: =SUM(Sales[Amount]), =MAX(Data!C2:C90). Instead source, by and value show the name of the largest, such as the best shop."),
                         "format": text("Number format, such as #,##0 or 0%."),
                         "note": text("Small words below a number, or a text."),
                         "source": text("Name of a table, or the records with their header: Data!A1:D90."),

@@ -13,16 +13,19 @@ use ed_grid::format::show;
 use ed_grid::nav::cell_name;
 use ed_grid::{Book, BookError, PageAbout, PivotDone, PivotPlace, Rect};
 use ed_model::doc::Media;
+use ed_model::history::Document;
 use ed_model::sheet::{
     Anchor, CellRef, CellValue, HeaderTexts, Margins, PageSetup, Paper, PivotAxis, PivotGroup,
-    PivotSort, PivotValue, PrintTitles, Scenario, Scenarios, Sheet, ShowAs, SparkKind, Summary,
-    Total, Workbook,
+    PivotSort, PivotValue, PrintTitles, Scenario, Scenarios, Sheet, SheetPart, ShowAs, SparkKind,
+    Summary, Total, Workbook,
 };
-use ed_model::sheet_ops::PivotArea;
+use ed_model::sheet_ops::{PivotArea, SheetOp};
+use ed_model::suggest::{SuggestionId, Suggestions};
 use ed_render::Affine;
+use ed_ui::chat::Drawing;
 
 use super::dashboard;
-use super::eyes::WHITE;
+use super::eyes::{SMALL, WHITE, card_picture};
 use crate::canvas::{Area, Artist, Canvas};
 use crate::print::source::FromMedia;
 use crate::view::objects_drawn::png;
@@ -43,6 +46,8 @@ const TABLES: [(&str, &str); 12] = [
     ("dark", "TableStyleDark1"),
     ("plain", "TableStyleLight15"),
 ];
+/// Cards of one answer that get a picture.
+const MOST_CARDS: usize = 4;
 const MOST_PROBLEMS: usize = 12;
 /// Cells looked at for problems, and shown in the picture.
 const MOST_CELLS: usize = 20_000;
@@ -799,6 +804,185 @@ fn problems(book: &Book, place: &Range) -> Vec<String> {
     out
 }
 
+impl SheetWork {
+    /// A part of a sheet, as large as it is and at most `most` pixels wide.
+    /// The page of the sheet is set up another way for it.
+    fn picture(
+        &mut self,
+        book: &mut Book,
+        sheet: usize,
+        part: Rect,
+        most: usize,
+        headings: bool,
+    ) -> Result<Option<Vec<u8>>, String> {
+        let shaper = crate::fonts::shaper().map_err(|_| "The fonts are not there.".to_owned())?;
+        let part = Rect {
+            bottom: part.bottom.min(part.top + SHOWN.0),
+            right: part.right.min(part.left + SHOWN.1),
+            ..part
+        };
+        let gridlines = book.sheet(sheet).is_none_or(|s| s.screen.gridlines);
+        let whole = |p: &mut PageSetup| {
+            *p = PageSetup {
+                landscape: true,
+                gridlines,
+                headings,
+                margins: Margins::NARROW,
+                ..PageSetup::default()
+            };
+            (p.fit.on, p.fit.wide, p.fit.tall) = (true, 1, 1);
+        };
+        book.set_page_setup(sheet, "Look", whole).map_err(words)?;
+        book.set_print_area(sheet, &[part]).map_err(words)?;
+        let pages = book.pages(sheet, &shaper);
+        let page = book.draw_page(sheet, &pages, 0, &PageAbout::default(), &shaper);
+        Ok(page.map(|page| {
+            let kind = |b: &[u8]| {
+                crate::pdf_export::content_type(b)
+                    .unwrap_or("image/png")
+                    .to_owned()
+            };
+            let media: BTreeMap<String, Media> = page
+                .media
+                .into_iter()
+                .map(|(key, bytes)| {
+                    let content_type = kind(&bytes);
+                    (
+                        key,
+                        Media {
+                            content_type,
+                            bytes,
+                        },
+                    )
+                })
+                .collect();
+            let mut pictures = HashMap::new();
+            let mut draw = |scale: f32, (x, y): (f32, f32), (width, height): (usize, usize)| {
+                let whole = Area {
+                    left: 0,
+                    top: 0,
+                    width,
+                    height,
+                };
+                let mut canvas = Canvas::new(whole, WHITE);
+                let mut sources = FromMedia {
+                    media: &media,
+                    pictures: &mut pictures,
+                    shaper: &shaper,
+                };
+                let map = Affine([scale, 0.0, 0.0, scale, -x * scale, -y * scale]);
+                self.artist
+                    .draw(&page.list.items, &map, &mut canvas, &mut sources);
+                canvas.pixels
+            };
+            // First small, to see how much of the paper is used.
+            let small = 0.25;
+            let size = (
+                (page.width * small) as usize + 1,
+                (page.height * small) as usize + 1,
+            );
+            let dots = draw(small, (0.0, 0.0), size);
+            let used = dots
+                .iter()
+                .enumerate()
+                .filter(|(_, p)| p[..3].iter().any(|c| *c < 250));
+            let ends = used.fold(None, |ends: Option<[usize; 4]>, (i, _)| {
+                let (x, y) = (i % size.0, i / size.0);
+                let e = ends.unwrap_or([x, y, x, y]);
+                Some([e[0].min(x), e[1].min(y), e[2].max(x), e[3].max(y)])
+            });
+            let e = ends.unwrap_or([0, 0, size.0 - 1, size.1 - 1]);
+            let from = |v: usize| (v.saturating_sub(1)) as f32 / small;
+            let (left, top) = (from(e[0]), from(e[1]));
+            let (wide, high) = (
+                (e[2] + 2) as f32 / small - left,
+                (e[3] + 2) as f32 / small - top,
+            );
+            let scale = (most as f32 / wide.max(1.0)).min(2.5);
+            let size = |v: f32| ((v * scale).ceil() as usize).clamp(1, 2 * most);
+            let (wide, high) = (size(wide), size(high));
+            let dots: Vec<u8> = draw(scale, (left, top), (wide, high))
+                .iter()
+                .flat_map(|p| [p[0], p[1], p[2]])
+                .collect();
+            png(wide, high, &dots)
+        }))
+    }
+
+    /// Pictures for the cards of suggestions that make a sheet, a table, a
+    /// chart or sparklines.
+    pub fn cards(
+        &mut self,
+        mut wb: Workbook,
+        list: &Suggestions<Workbook>,
+    ) -> Vec<(SuggestionId, Drawing)> {
+        let mut out = Vec::new();
+        for s in list.iter() {
+            let mut new: Option<usize> = None;
+            let mut part: Option<(usize, Rect)> = None;
+            for p in s.ops() {
+                match &p.op {
+                    SheetOp::AddSheet { index, .. } => new = new.or(Some(*index)),
+                    SheetOp::ChangeTables { sheet, tables, .. } => {
+                        let old = wb.sheets.get(*sheet).map_or(&[][..], |s| &s.tables);
+                        let changed = tables.iter().find(|t| !old.contains(t));
+                        part = changed.map(|t| (*sheet, t.range.into())).or(part);
+                    }
+                    SheetOp::SetPart {
+                        sheet,
+                        part: SheetPart::Drawings(all),
+                    } => {
+                        let before = wb.sheets.get(*sheet);
+                        let old = before.map_or(&[][..], |s| &s.drawings);
+                        let changed = all.iter().find(|d| !old.contains(d));
+                        let on = changed.zip(before).and_then(|(d, s)| under(s, &d.anchor));
+                        part = on.map(|r| (*sheet, r)).or(part);
+                    }
+                    SheetOp::SetPart {
+                        sheet,
+                        part: SheetPart::Sparks(groups),
+                    } => {
+                        let cells = groups.last().into_iter().flat_map(|g| &g.sparks);
+                        let cells = cells.map(|x| Rect::cell(x.at)).reduce(|a, b| a.union(&b));
+                        part = cells.map(|r| (*sheet, Rect { left: 0, ..r })).or(part);
+                    }
+                    _ => {}
+                }
+                // It worked for the request, on the same content.
+                let _ = wb.apply(&p.op);
+            }
+            let whole = |sheet: usize| {
+                let s = wb.sheets.get(sheet)?;
+                let all = Range {
+                    sheet,
+                    first: CellRef::default(),
+                    last: ed_grid::nav::last_cell(&s.cells),
+                };
+                Some((sheet, all))
+            };
+            if out.len() >= MOST_CARDS || new.is_none() && part.is_none() {
+                continue;
+            }
+            let mut book = Book::from_workbook(wb.clone());
+            let place = match new.and_then(whole) {
+                Some((sheet, all)) => Some((sheet, extended(&book, &all))),
+                None => part,
+            };
+            let Some((sheet, r)) = place else { continue };
+            let r = Rect {
+                bottom: r
+                    .bottom
+                    .min(r.top + if new.is_some() { SHOWN.0 } else { 12 }),
+                ..r
+            };
+            let picture = self.picture(&mut book, sheet, r, SMALL, false);
+            let picture = picture.ok().flatten().and_then(card_picture);
+            out.extend(picture.map(|p| (s.id(), p)));
+        }
+        out
+    }
+}
+
 impl SheetHands for SheetWork {
     fn looks(&self) -> SheetLooks {
         SheetLooks {
@@ -868,99 +1052,7 @@ impl SheetHands for SheetWork {
                 picture: None,
             });
         }
-        let part = whole;
-        let part = Rect {
-            bottom: part.bottom.min(part.top + SHOWN.0),
-            right: part.right.min(part.left + SHOWN.1),
-            ..part
-        };
-        let gridlines = book.sheet(at.sheet).is_none_or(|s| s.screen.gridlines);
-        let whole = |p: &mut PageSetup| {
-            *p = PageSetup {
-                landscape: true,
-                gridlines,
-                headings: true,
-                margins: Margins::NARROW,
-                ..PageSetup::default()
-            };
-            (p.fit.on, p.fit.wide, p.fit.tall) = (true, 1, 1);
-        };
-        book.set_page_setup(at.sheet, "Look", whole)
-            .map_err(words)?;
-        book.set_print_area(at.sheet, &[part]).map_err(words)?;
-        let pages = book.pages(at.sheet, &shaper);
-        let page = book.draw_page(at.sheet, &pages, 0, &PageAbout::default(), &shaper);
-        let picture = page.map(|page| {
-            let kind = |b: &[u8]| {
-                crate::pdf_export::content_type(b)
-                    .unwrap_or("image/png")
-                    .to_owned()
-            };
-            let media: BTreeMap<String, Media> = page
-                .media
-                .into_iter()
-                .map(|(key, bytes)| {
-                    let content_type = kind(&bytes);
-                    (
-                        key,
-                        Media {
-                            content_type,
-                            bytes,
-                        },
-                    )
-                })
-                .collect();
-            let mut pictures = HashMap::new();
-            let mut draw = |scale: f32, (x, y): (f32, f32), (width, height): (usize, usize)| {
-                let whole = Area {
-                    left: 0,
-                    top: 0,
-                    width,
-                    height,
-                };
-                let mut canvas = Canvas::new(whole, WHITE);
-                let mut sources = FromMedia {
-                    media: &media,
-                    pictures: &mut pictures,
-                    shaper: &shaper,
-                };
-                let map = Affine([scale, 0.0, 0.0, scale, -x * scale, -y * scale]);
-                self.artist
-                    .draw(&page.list.items, &map, &mut canvas, &mut sources);
-                canvas.pixels
-            };
-            // First small, to see how much of the paper is used.
-            let small = 0.25;
-            let size = (
-                (page.width * small) as usize + 1,
-                (page.height * small) as usize + 1,
-            );
-            let dots = draw(small, (0.0, 0.0), size);
-            let used = dots
-                .iter()
-                .enumerate()
-                .filter(|(_, p)| p[..3].iter().any(|c| *c < 250));
-            let ends = used.fold(None, |ends: Option<[usize; 4]>, (i, _)| {
-                let (x, y) = (i % size.0, i / size.0);
-                let e = ends.unwrap_or([x, y, x, y]);
-                Some([e[0].min(x), e[1].min(y), e[2].max(x), e[3].max(y)])
-            });
-            let e = ends.unwrap_or([0, 0, size.0 - 1, size.1 - 1]);
-            let from = |v: usize| (v.saturating_sub(1)) as f32 / small;
-            let (left, top) = (from(e[0]), from(e[1]));
-            let (wide, high) = (
-                (e[2] + 2) as f32 / small - left,
-                (e[3] + 2) as f32 / small - top,
-            );
-            let scale = (WIDE as f32 / wide.max(1.0)).min(2.5);
-            let size = |v: f32| ((v * scale).ceil() as usize).clamp(1, 2 * WIDE);
-            let (wide, high) = (size(wide), size(high));
-            let dots: Vec<u8> = draw(scale, (left, top), (wide, high))
-                .iter()
-                .flat_map(|p| [p[0], p[1], p[2]])
-                .collect();
-            png(wide, high, &dots)
-        });
+        let picture = self.picture(&mut book, at.sheet, whole, WIDE, true)?;
         Ok(SheetSeen { problems, picture })
     }
 }
@@ -972,7 +1064,6 @@ mod tests {
     use ed_ai_tools::{Tools, utc_now};
     use ed_grid::Book;
     use ed_model::history::History;
-    use ed_model::suggest::Suggestions;
 
     /// Sales of four months in three cities.
     fn sales() -> Workbook {
@@ -1112,7 +1203,7 @@ mod tests {
         book.enter(0, CellRef { row: 1, col: 2 }, "2200").unwrap();
         assert_eq!(cell(&book, data, "B2"), "3,000");
         assert_eq!(cell(&book, 1, "B5"), "7,000");
-        // Excel opens what is saved.
+        // What was proposed is seen on the card.
         let look = SheetWork::default().look(
             book.workbook(),
             &Range {
@@ -1123,6 +1214,27 @@ mod tests {
             true,
         );
         assert!(look.unwrap().picture.is_some());
+    }
+
+    #[test]
+    fn the_best_one_is_shown_by_its_name() {
+        let best = json!({"title": "Best city", "source": "Sheet1!A1:D6", "by": "City", "value": "Amount", "calc": "sum"});
+        for kind in ["number", "table"] {
+            let mut item = best.clone();
+            item["kind"] = json!(kind);
+            item["note"] = json!("rupees");
+            // A table of one line is the same.
+            if kind == "table" {
+                item["top"] = json!(1);
+            }
+            let args = json!({"title": "Sales", "items": [item]});
+            let (mut book, answers) = run(&sales(), &[("dashboard", args)]);
+            assert_eq!(answers[0]["numbers"][0]["shows"], "काठमाडौँ", "{answers:?}");
+            assert_eq!(cell(&book, 1, "B6"), "2,900 rupees");
+            // Another one is the best as soon as it is.
+            book.enter(0, CellRef { row: 1, col: 2 }, "9000").unwrap();
+            assert_eq!(cell(&book, 1, "B5"), "Pokhara");
+        }
     }
 
     #[test]

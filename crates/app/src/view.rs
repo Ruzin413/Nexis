@@ -519,6 +519,24 @@ impl DocumentView {
         })
     }
 
+    pub fn contents_are_right(&mut self) -> bool {
+        self.word_mut().is_some_and(|e| e.contents_are_right())
+    }
+
+    /// A table of contents follows what was accepted last, in the same step
+    /// to undo.
+    pub fn renew_contents(
+        &mut self,
+        busy: &[ed_model::doc_ops::DocTarget],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(e) = self.word_mut() {
+            e.renew_contents(busy);
+            self.changed(window, cx);
+        }
+    }
+
     /// Selects the paragraph `block` and scrolls to it. Returns false when
     /// there is none.
     pub fn show_block(
