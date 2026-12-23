@@ -690,9 +690,15 @@ fn with_tables(blocks: Vec<Block>, fills: &[(Area, u32)], rules: &[Rule]) -> Vec
             match found {
                 Some((count, columns)) if !is_tabbed(&lines[..count], left, rules) => {
                     let lines: Vec<Line> = rest.by_ref().take(count).collect();
-                    out.push(Block::Table(Box::new(aligned_table(
-                        lines, &columns, fills, rules,
-                    ))));
+                    let table = aligned_table(lines, &columns, fills, rules);
+                    // Its first line is none of the text above.
+                    if let Some(Block::Line(above)) = out.last_mut()
+                        && let Some(rule) = above.rule
+                        && rule.at > table.grid.ys[0] - 1.0
+                    {
+                        above.rule = None;
+                    }
+                    out.push(Block::Table(Box::new(table)));
                 }
                 Some((count, _)) => out.extend(rest.by_ref().take(count).map(Block::Line)),
                 None => out.extend(rest.next().map(Block::Line)),

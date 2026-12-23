@@ -359,6 +359,8 @@ impl Builder {
                     .then_some(LineSpacing::Auto(own.spacing)),
                 align: (own.align != Align::Left).then(|| align(own.align)),
                 outline: style.para.outline,
+                keep_next: matches!(role, Role::Heading(_)).then_some(true),
+                keep_lines: matches!(role, Role::Heading(_)).then_some(true),
                 ..ParaFormat::default()
             };
             style.chars = style_chars(own, Some(&body));
@@ -1465,7 +1467,7 @@ fn breaks_early(placed: &[Placed], index: usize) -> bool {
             }
         }
     }
-    rest > need + 16.0
+    rest > need + 8.0
 }
 
 const TABLE: &str = "<w:tblCellMar><w:left w:w=\"108\" w:type=\"dxa\"/>\
