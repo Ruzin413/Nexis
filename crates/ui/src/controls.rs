@@ -118,10 +118,11 @@ pub fn icon_button(id: impl Into<ElementId>, name: &str) -> Stateful<Div> {
 }
 
 /// A box to tick, with its text.
-pub fn check(id: impl Into<ElementId>, text: &'static str, on: bool) -> Stateful<Div> {
+pub fn check(id: impl Into<ElementId>, text: impl Into<SharedString>, on: bool) -> Stateful<Div> {
+    let text = text.into();
     div()
         .id(id)
-        .named_as(gpui::Role::CheckBox, text)
+        .named_as(gpui::Role::CheckBox, text.clone())
         .flex()
         .flex_none()
         .items_center()

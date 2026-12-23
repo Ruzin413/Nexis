@@ -475,6 +475,8 @@ fn secret_keys_are_refused_and_never_written() {
     );
 }
 
+// Only Windows takes names that differ in case for one file.
+#[cfg(windows)]
 #[test]
 fn recent_files_treat_case_different_paths_as_one_file() {
     let mut store = Store::in_memory().expect("in-memory store");
@@ -562,14 +564,12 @@ fn recovery_copies_replace_earlier_ones() {
     assert_eq!(copy.doc, doc);
 
     let other_case = DocId::path(r"c:\docs\THESIS.docx");
-    assert_eq!(
-        store
-            .load_recovery(&other_case)
-            .expect("load")
-            .expect("same copy")
-            .bytes,
-        b"second"
-    );
+    let other = store.load_recovery(&other_case).expect("load");
+    // Elsewhere it is another file, whose copy must not come up here.
+    match cfg!(windows) {
+        true => assert_eq!(other.expect("same copy").bytes, b"second"),
+        false => assert_eq!(other, None),
+    }
 
     let entries = store.list_recoveries().expect("list");
     assert_eq!(entries.len(), 1);
@@ -776,6 +776,8 @@ fn secret_keys_inside_nested_objects_are_refused() {
     );
 }
 
+// Only Windows takes names that differ in case for one file.
+#[cfg(windows)]
 #[test]
 fn recent_files_fold_case_beyond_ascii() {
     let mut store = Store::in_memory().expect("in-memory store");
@@ -825,6 +827,8 @@ fn recent_files_fold_case_beyond_ascii() {
     assert_eq!(store.list_recent_files(10).expect("list").len(), 3);
 }
 
+// Only Windows takes names that differ in case for one file.
+#[cfg(windows)]
 #[test]
 fn recovery_copies_fold_case_beyond_ascii() {
     let mut store = Store::in_memory().expect("in-memory store");
@@ -844,6 +848,8 @@ fn recovery_copies_fold_case_beyond_ascii() {
     assert_eq!(copy.bytes, b"second");
 }
 
+// Only Windows takes names that differ in case for one file.
+#[cfg(windows)]
 #[test]
 fn a_version_two_file_folds_its_paths_when_migrated() {
     let dir = TempDir::new("migrate-paths");

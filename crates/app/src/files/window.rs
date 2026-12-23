@@ -30,6 +30,7 @@ use super::word_file::{self, WordFile};
 use crate::ai::panel::Assistant;
 use crate::ai::saved::{ago, now_ms};
 use crate::deck::{MakeAlbum, SlidesView, TakeSlides};
+use crate::gallery::{self, Gallery};
 use crate::habits::Kept;
 use crate::pdf_export;
 use crate::pdf_view::PdfView;
@@ -40,7 +41,9 @@ use crate::view::{DocumentView, FinishMail};
 mod album;
 mod compare;
 mod compare_merge;
+mod designed;
 mod info;
+mod own;
 mod print;
 mod reuse;
 mod several;
@@ -109,6 +112,7 @@ pub struct Files {
     slides: Entity<SlidesView>,
     pdf: Entity<PdfView>,
     print: Entity<crate::print::PrintPane>,
+    templates: Entity<Gallery>,
     /// The letters of a mail merge, on their way to the page for printing.
     letters: Option<Box<ed_model::doc::Doc>>,
     assistant: Entity<Assistant>,
@@ -170,6 +174,7 @@ impl Files {
         };
         let settings = shell.read(cx).settings();
         let (print, print_leaves) = print::pane(&shell, window, cx);
+        let templates = gallery::place(&shell, own::folder(&prefs), window, cx);
         let tick = cx.spawn(async move |this: WeakEntity<Files>, cx| {
             loop {
                 cx.background_executor().timer(TICK).await;
@@ -198,6 +203,7 @@ impl Files {
             slides,
             pdf,
             print,
+            templates,
             letters: None,
             assistant,
             link,
@@ -224,13 +230,11 @@ impl Files {
             keys: None,
         };
         let (shell, print) = (this.shell.clone(), this.print.clone());
-        this.add_window_with(shell, print, print_leaves, window, cx);
+        let templates = this.templates.clone();
+        this.add_window_with(shell, print, templates, print_leaves, window, cx);
         settings.update(cx, |s, cx| {
             s.set_preferences(this.prefs.clone(), cx);
             s.set_about(about(), cx);
-        });
-        this.shell.update(cx, |s, cx| {
-            s.set_templates(super::templates::rows(), cx);
         });
         this.apply_look(window, cx);
         this.renew_blank_word(cx);
@@ -379,7 +383,7 @@ impl Files {
                 .detach(),
             SettingsEvent::LicenceTexts => {
                 if let Some(file) = licence_texts() {
-                    cx.open_with_system(&file);
+                    ed_ui::outside::open_file(&file, cx);
                 }
             }
             SettingsEvent::Spelling => crate::view::spell_dialogs::open_options(0, window, cx),
@@ -866,7 +870,7 @@ async fn run(this: &WeakEntity<Files>, command: FileCommand, cx: &mut AsyncWindo
             .ok(),
         FileCommand::OpenVersion { id, copy } => info::open_version(this, id, copy, cx).await,
         FileCommand::NewFrom => info::new_from(this, cx).await,
-        FileCommand::NewTemplate(number) => info::new_template(this, number, cx).await,
+        FileCommand::Template(command) => own::run(this, command, cx).await,
         FileCommand::ShowInFolder(path) => cx.update(|_, cx| cx.reveal_path(&path)).ok(),
         FileCommand::NewWindow => cx
             .update(|window, cx| crate::windows::open(this, window, cx))
@@ -1005,7 +1009,7 @@ async fn open(this: &WeakEntity<Files>, cx: &mut AsyncWindowContext) -> Option<(
                 cx,
                 PromptLevel::Critical,
                 "The Open dialog did not work",
-                &e.to_string(),
+                &ed_ui::outside::no_dialog(&e),
             )
             .await;
             return Some(());
@@ -1040,6 +1044,9 @@ async fn open_path(
     cx: &mut AsyncWindowContext,
 ) -> Option<()> {
     let name = file_name(&path);
+    if let Some(kind) = super::form::template_kind(&path) {
+        return own::open_new(this, kind, path, cx).await;
+    }
     let kind = match disk::kind_of(&path) {
         FileKind::Xlsx => Kind::Excel,
         FileKind::Docx => Kind::Word,
@@ -1071,7 +1078,10 @@ async fn open_path(
     let already = this
         .update(cx, |this, _| {
             this.path(kind).is_some_and(|p| {
-                p.to_string_lossy().to_lowercase() == path.to_string_lossy().to_lowercase()
+                p == path
+                    || cfg!(windows)
+                        && p.to_string_lossy().to_lowercase()
+                            == path.to_string_lossy().to_lowercase()
             })
         })
         .ok()?;
@@ -1505,6 +1515,12 @@ fn pdf_name(name: &str) -> String {
     format!("{}.pdf", stem.unwrap_or(name))
 }
 
+/// What the template of a file with this extension ends with.
+fn template_of(ends: &str) -> Option<&'static str> {
+    let kind = Kind::ALL.into_iter().find(|k| ext(*k) == ends)?;
+    super::form::template_ext(kind)
+}
+
 /// Asks where to save, suggesting the current file's folder and name.
 /// `None` when the user cancels.
 async fn ask_path(
@@ -1534,7 +1550,7 @@ async fn ask_path_as(
         .and_then(Path::parent)
         .map(Path::to_path_buf)
         .or(chosen)
-        .or_else(|| std::env::var_os("USERPROFILE").map(|h| PathBuf::from(h).join("Documents")))
+        .or_else(super::documents)
         .unwrap_or_default();
     let picked = cx
         .update(|_, cx| cx.prompt_for_new_path(&dir, Some(suggested)))
@@ -1549,13 +1565,18 @@ async fn ask_path_as(
                 cx,
                 PromptLevel::Critical,
                 "The Save dialog did not work",
-                &e.to_string(),
+                &ed_ui::outside::no_dialog(&e),
             )
             .await;
             return None;
         }
     };
-    let path = disk::with_ext(chosen.clone(), ext);
+    // A template stays one when it is called so.
+    let template = super::form::template_kind(&chosen).and_then(super::form::template_ext);
+    let path = match template {
+        Some(end) if Some(end) == template_of(ext) => disk::with_ext(chosen.clone(), end),
+        _ => disk::with_ext(chosen.clone(), ext),
+    };
     // The dialog asked about the name typed, not the one with the extension
     // added.
     if path != chosen && path.exists() {
@@ -1589,7 +1610,13 @@ async fn pick_folder(this: &WeakEntity<Files>, cx: &mut AsyncWindowContext) {
         Ok(Ok(Some(paths))) => paths.into_iter().next(),
         Ok(Err(e)) => {
             let title = "The folder dialog did not work";
-            return tell(cx, PromptLevel::Critical, title, &e.to_string()).await;
+            return tell(
+                cx,
+                PromptLevel::Critical,
+                title,
+                &ed_ui::outside::no_dialog(&e),
+            )
+            .await;
         }
         _ => None,
     };
@@ -1619,10 +1646,15 @@ fn about() -> About {
 
 /// The full licence texts, which the installer puts beside the program.
 fn licence_texts() -> Option<PathBuf> {
-    let file = std::env::current_exe()
-        .ok()?
-        .with_file_name("THIRD-PARTY-LICENSES.txt");
-    file.is_file().then_some(file)
+    const NAME: &str = "THIRD-PARTY-LICENSES.txt";
+    let program = std::env::current_exe().ok()?;
+    let beside = program.with_file_name(NAME);
+    if beside.is_file() {
+        return Some(beside);
+    }
+    // Where the package for Linux puts it.
+    let folder = program.parent()?.join("../share/doc/nexis");
+    Some(folder.join(NAME)).filter(|f| cfg!(not(windows)) && f.is_file())
 }
 
 /// Opens a recovered copy as unsaved work that still knows its file.

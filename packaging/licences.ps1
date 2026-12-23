@@ -1,17 +1,18 @@
-# Collects the licence texts of everything inside nexis.exe into one file:
-# the Rust crates it links on Windows, and the bundled fonts and icons.
+# Collects the licence texts of everything inside the program into one file:
+# the Rust crates it links on Windows or on Linux, and the bundled fonts and icons.
 # Reads only the local cargo registry and this repository; needs no network.
 #
 #   powershell -ExecutionPolicy Bypass -File packaging\licences.ps1 [-Out FILE]
+#   pwsh packaging/licences.ps1 -Platform x86_64-unknown-linux-gnu
 #
 # Also writes the names alone to crates\app\licences.txt, which the program
 # shows; run it before a release build.
 #
 # Ends with a list of licences that need attention.
-param([string]$Out)
+param([string]$Out, [string]$Platform = 'x86_64-pc-windows-msvc')
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot -Parent
-if (-not $Out) { $Out = Join-Path $root 'target\installer\THIRD-PARTY-LICENSES.txt' }
+if (-not $Out) { $Out = Join-Path $root 'target/installer/THIRD-PARTY-LICENSES.txt' }
 [void](New-Item -ItemType Directory -Force (Split-Path $Out))
 $cargo = (Get-Command cargo -ErrorAction SilentlyContinue).Source
 if (-not $cargo) { $cargo = Join-Path $env:USERPROFILE '.cargo\bin\cargo.exe' }
@@ -44,15 +45,19 @@ function Test-Simple([string]$expression) {
 Push-Location $root
 try {
     [Console]::OutputEncoding = [Text.Encoding]::UTF8
-    $json = & $cargo metadata --format-version 1 --locked --offline --filter-platform x86_64-pc-windows-msvc
+    $json = & $cargo metadata --format-version 1 --locked --offline --filter-platform $Platform
     if ($LASTEXITCODE -ne 0) { throw 'cargo metadata failed' }
 } finally { Pop-Location }
-# ConvertFrom-Json in Windows PowerShell stops at 2 MB, and this is more.
-Add-Type -AssemblyName System.Web.Extensions
-$reader = New-Object System.Web.Script.Serialization.JavaScriptSerializer
-$reader.MaxJsonLength = [int]::MaxValue
-$reader.RecursionLimit = 200
-$meta = $reader.DeserializeObject($json -join "`n")
+if ($PSVersionTable.PSEdition -eq 'Core') {
+    $meta = $json -join "`n" | ConvertFrom-Json -AsHashtable
+} else {
+    # ConvertFrom-Json in Windows PowerShell stops at 2 MB, and this is more.
+    Add-Type -AssemblyName System.Web.Extensions
+    $reader = New-Object System.Web.Script.Serialization.JavaScriptSerializer
+    $reader.MaxJsonLength = [int]::MaxValue
+    $reader.RecursionLimit = 200
+    $meta = $reader.DeserializeObject($json -join "`n")
+}
 
 $packages = @{}
 foreach ($p in $meta['packages']) { $packages[$p['id']] = $p }
@@ -102,11 +107,11 @@ foreach ($p in $third) {
 
 # Bundled files that no crate brings.
 $list.Add('Carlito (font)  -  OFL-1.1')
-Add-Text ([IO.File]::ReadAllText("$root\assets\fonts\OFL-Carlito.txt")) 'Carlito (font)'
+Add-Text ([IO.File]::ReadAllText("$root/assets/fonts/OFL-Carlito.txt")) 'Carlito (font)'
 $list.Add('Noto Sans Devanagari (font)  -  OFL-1.1')
-Add-Text ([IO.File]::ReadAllText("$root\assets\fonts\OFL-NotoSansDevanagari.txt")) 'Noto Sans Devanagari (font)'
+Add-Text ([IO.File]::ReadAllText("$root/assets/fonts/OFL-NotoSansDevanagari.txt")) 'Noto Sans Devanagari (font)'
 $list.Add('Icons (crates/ui/icons)  -  see their licence below')
-Add-Text ([IO.File]::ReadAllText("$root\crates\ui\icons\LICENSE")) 'Icons'
+Add-Text ([IO.File]::ReadAllText("$root/crates/ui/icons/LICENSE")) 'Icons'
 $list.Add('SQLite (inside libsqlite3-sys)  -  public domain')
 
 $line = '=' * 78
@@ -121,8 +126,11 @@ foreach ($t in $texts.Keys) {
 }
 # The short list the program itself shows, in Settings, About.
 $short = @($list | ForEach-Object { ($_ -split '  -  ')[0..1] -join '  -  ' })
-[IO.File]::WriteAllText("$root\crates\app\licences.txt", ($short -join "`n") + "`n", (New-Object Text.UTF8Encoding $false))
-[IO.File]::WriteAllText($Out, $o.ToString().Replace("`n", "`r`n"), (New-Object Text.UTF8Encoding $true))
+[IO.File]::WriteAllText("$root/crates/app/licences.txt", ($short -join "`n") + "`n", (New-Object Text.UTF8Encoding $false))
+# The editors of Windows want its line ends and a mark for UTF-8.
+$windows = $Platform -match 'windows'
+$text = if ($windows) { $o.ToString().Replace("`n", "`r`n") } else { $o.ToString() }
+[IO.File]::WriteAllText($Out, $text, (New-Object Text.UTF8Encoding $windows))
 
 "$(@($third).Count) crates, $($texts.Count) different texts, $([int]((Get-Item $Out).Length / 1KB)) KB: $Out"
 "No licence file in the package ($($noText.Count)):"; $noText | ForEach-Object { "  $_" }

@@ -1,8 +1,8 @@
 //! Start page: asks what the user wants to work on.
 
 use gpui::{
-    App, Context, Div, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, SharedString,
-    Window, div, img, prelude::*, px,
+    AnyView, App, Context, Div, Entity, EventEmitter, FocusHandle, Focusable, FontWeight,
+    SharedString, Window, div, img, prelude::*, px,
 };
 
 use crate::icons::{LOGO, icon};
@@ -55,6 +55,8 @@ pub struct Home {
     prompt: Entity<Prompt>,
     recent: Vec<RecentRow>,
     recoveries: Vec<RecoveryRow>,
+    /// Some templates, drawn by the app.
+    strip: Option<AnyView>,
 }
 
 impl EventEmitter<HomeEvent> for Home {}
@@ -81,7 +83,13 @@ impl Home {
             prompt,
             recent: Vec::new(),
             recoveries: Vec::new(),
+            strip: None,
         }
+    }
+
+    pub fn set_strip(&mut self, strip: Option<AnyView>, cx: &mut Context<Self>) {
+        self.strip = strip;
+        cx.notify();
     }
 
     pub fn set_lists(
@@ -278,6 +286,11 @@ impl Render for Home {
             .when(!self.recoveries.is_empty(), |d| {
                 d.child(self.recovery_list(cx))
             })
+            .children(
+                self.strip
+                    .clone()
+                    .map(|strip| div().w_full().max_w(px(828.)).px_4().child(strip)),
+            )
             .child(recent_list(
                 &self.recent,
                 "Files you open will be listed here.",

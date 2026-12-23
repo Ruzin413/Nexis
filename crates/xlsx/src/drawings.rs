@@ -229,13 +229,14 @@ pub(crate) fn chart_refs(
     part: &str,
 ) -> Result<Vec<(std::ops::Range<usize>, String)>, Error> {
     use quick_xml::events::Event;
+    let offset = ed_opc::uncounted_mark(text);
     let mut reader = quick_xml::reader::Reader::from_str(text);
     let mut out = Vec::new();
     let mut inside: Option<(usize, String)> = None;
     loop {
-        let before = reader.buffer_position() as usize;
+        let before = offset + reader.buffer_position() as usize;
         let event = reader.read_event().map_err(|e| xml::xml_error(part, e))?;
-        let after = reader.buffer_position() as usize;
+        let after = offset + reader.buffer_position() as usize;
         match &event {
             Event::Start(e) if e.local_name().as_ref() == "f" => {
                 inside = Some((after, String::new()))

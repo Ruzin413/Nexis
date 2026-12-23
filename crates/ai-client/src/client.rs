@@ -22,6 +22,7 @@ use crate::config::{Config, check_endpoint};
 use crate::error::{Error, Refusal, map_status, redact};
 use crate::key::ApiKey;
 use crate::provider::{Format, KeyHeader, KeyNeed, Listing};
+use crate::routing::{self, RunnerOffer};
 use crate::sse::SseParser;
 use crate::types::{Message, Thinking, ToolCall, ToolDefinition, ToolExecutor, Usage};
 use crate::{anthropic, openai};
@@ -57,6 +58,8 @@ pub enum Event {
     LowCredit { max_tokens: u32 },
     /// Usage and cost reported for one request.
     Usage(Usage),
+    /// The company that ran one request, when the service tells.
+    RunBy(String),
 }
 
 /// A pause before a request is sent again.
@@ -218,6 +221,7 @@ pub fn run(
             cancel,
         )
         .map_err(|error| {
+            let error = routing::no_runner(error, config);
             if tools.is_empty() {
                 error
             } else {
@@ -226,6 +230,9 @@ pub fn run(
         })?;
         total_usage.add(&round.usage);
         on_event(Event::Usage(round.usage));
+        if let Some(company) = round.run_by {
+            on_event(Event::RunBy(company));
+        }
 
         let content = if round.text.is_empty() && !round.tool_calls.is_empty() {
             None
@@ -321,7 +328,14 @@ fn ask(
         let (body, stream): (String, Box<dyn Stream>) = match config.provider.format {
             Format::OpenAi => (
                 openai::request_body(config, messages, tools, *answer_limit)?,
-                Box::new(openai::RoundState::new(tool_rounds)),
+                Box::new(openai::RoundState::new(
+                    tool_rounds,
+                    config
+                        .provider
+                        .routing
+                        .map(|r| r.told_in)
+                        .unwrap_or_default(),
+                )),
             ),
             Format::Anthropic => (
                 anthropic::request_body(config, messages, tools)?,
@@ -742,6 +756,8 @@ pub(crate) struct Round {
     pub cut_off: bool,
     pub tool_calls: Vec<ToolCall>,
     pub usage: Usage,
+    /// The company that ran it, when the service tells.
+    pub run_by: Option<String>,
 }
 
 /// A request that failed.
@@ -939,7 +955,7 @@ fn error_from_json_body(raw: &[u8], key: &str) -> Option<Error> {
 
 /// The words in an error body; `json` is the same body, if it is JSON.
 fn extract_error_message(json: &Value, body: &str) -> String {
-    for pointer in ["/error/message", "/message", "/detail"] {
+    for pointer in ["/error/message", "/error", "/message", "/detail"] {
         if let Some(message) = json
             .pointer(pointer)
             .and_then(Value::as_str)
@@ -1014,6 +1030,25 @@ pub fn list_models(config: &Config, key: &ApiKey) -> Result<Vec<ModelInfo>, Erro
         }
     }
     Ok(models)
+}
+
+/// Lists the companies that run the chosen model. Nobody is asked where the
+/// service has no such choice. The key is sent if there is one: OpenRouter
+/// then says more.
+pub fn list_runners(config: &Config, key: &ApiKey) -> Result<Vec<RunnerOffer>, Error> {
+    let Some(routing) = &config.provider.routing else {
+        return Ok(Vec::new());
+    };
+    check_endpoint(&config.provider.base_url)?;
+    let headers = if key.is_empty() {
+        Headers::new()
+    } else {
+        request_headers(config, key)?
+    };
+    let url = routing::list_url(config, &routing.list);
+    let secret = key.expose_secret();
+    let body = get_json(&build_agent(config), config, &url, &headers, secret)?;
+    routing::parse_runners(&body, &config.model, &routing.list)
 }
 
 fn get_json(

@@ -3,7 +3,7 @@
 
 use std::time::Duration;
 
-use ed_ai_client::{ApiKey, Config, Provider};
+use ed_ai_client::{ApiKey, Config, Provider, Runner, RunnerChoice, Wish};
 use ed_ai_tools::{Selection, WordSelection, WordTools};
 use ed_editor::rich::DocEditor;
 use ed_grid::Book;
@@ -1137,7 +1137,7 @@ fn little_credit_shortens_the_answers_and_says_so_once() {
     let Some(Entry::Error(text)) = got.end.last() else {
         panic!("{:?}", got.end)
     };
-    assert!(text.contains("its own spending limit (402)"), "{text}");
+    assert!(text.contains("its own spending limit;"), "{text}");
 }
 
 #[test]
@@ -1206,4 +1206,53 @@ fn an_answer_that_was_cut_off_says_so() {
 fn markdown_arrives_whole() {
     let (got, _) = watch("markdown", |_| {});
     assert!(got.end.contains(&Entry::Assistant(fake::MARKDOWN.into())));
+}
+
+#[test]
+fn the_chat_says_who_ran_the_model_or_why_nobody_can() {
+    let mine = |used: &[&str], others| RunnerChoice {
+        wish: Wish::Own,
+        used: used
+            .iter()
+            .map(|id| Runner {
+                id: (*id).to_owned(),
+                name: (*id).to_owned(),
+            })
+            .collect(),
+        others,
+        ..RunnerChoice::default()
+    };
+    let (got, _) = watch("Table", |c| c.runners = mine(&["gone", "south/fp4"], false));
+    assert_eq!(
+        got.sent[0]["provider"],
+        serde_json::json!({"require_parameters": true, "data_collection": "deny",
+                           "order": ["gone", "south/fp4"], "allow_fallbacks": false})
+    );
+    // Three requests went to the same company, so it is named once.
+    let Some(Entry::Note(line)) = got.end.last() else {
+        panic!("{:?}", got.end)
+    };
+    assert!(line.ends_with(" s \u{b7} run by Fake South"), "{line}");
+
+    let (got, convo) = watch("Table", |c| c.runners = mine(&["gone"], false));
+    let Some(Entry::Error(why)) = got.end.last() else {
+        panic!("{:?}", got.end)
+    };
+    assert!(why.contains("None of the companies you allow"), "{why}");
+    assert!(why.contains("Who runs the model"), "{why}");
+    assert_eq!(convo.retry_text().as_deref(), Some("Table"));
+    let (got, _) = watch("Table", |c| c.runners = mine(&["gone"], true));
+    assert!(got.saved.is_some());
+
+    let kept = |c: &mut Config| {
+        c.runners = RunnerChoice {
+            keep_nothing: true,
+            ..mine(&["south/fp4"], false)
+        }
+    };
+    let (got, _) = watch("Table", kept);
+    let Some(Entry::Error(why)) = got.end.last() else {
+        panic!("{:?}", got.end)
+    };
+    assert!(why.contains("may keep what you send"), "{why}");
 }

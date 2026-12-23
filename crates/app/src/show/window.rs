@@ -125,6 +125,7 @@ fn in_window(
             title: Some(title.into()),
             ..Default::default()
         }),
+        app_id: crate::app_id(),
         ..Default::default()
     };
     cx.spawn(async move |cx| show_window(&show, options, false, cx).await)
@@ -176,6 +177,7 @@ async fn open_window(
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Fullscreen(bounds)),
         titlebar: None,
+        app_id: crate::app_id(),
         display_id,
         ..Default::default()
     };
@@ -215,7 +217,7 @@ async fn show_window(
             }
         });
         let closing = shared.clone();
-        window.on_window_should_close(cx, move |_, cx| {
+        ed_ui::frame::on_close(window, cx, move |_, cx| {
             end(&closing, cx);
             true
         });
@@ -470,7 +472,7 @@ impl ShowWindow {
         );
         cx.spawn(async move |_, cx| {
             if let Ok(0) = answer.await {
-                cx.update(|cx| cx.open_with_system(std::path::Path::new(&path)));
+                cx.update(|cx| ed_ui::outside::open_file(std::path::Path::new(&path), cx));
             }
         })
         .detach();
@@ -491,7 +493,7 @@ impl ShowWindow {
         match self.link_at(ev.position, cx) {
             Some(LinkTarget::Url(url)) => {
                 if safe_url(&url) {
-                    cx.open_url(&url);
+                    ed_ui::outside::open_url(&url, cx);
                 }
             }
             Some(LinkTarget::File(path)) => self.open_file(path, window, cx),
@@ -1025,9 +1027,20 @@ impl Render for ShowWindow {
         } else {
             root.child(self.stage(window, cx))
         };
-        root.children(self.clock(cx))
+        let root = root
+            .children(self.clock(cx))
             .children(self.all_slides(window, cx))
-            .children(self.menu(window, cx))
+            .children(self.menu(window, cx));
+        let Some(strip) = ed_ui::frame::strip("Nexis", window) else {
+            return root;
+        };
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .child(strip)
+            .child(div().relative().flex_1().min_h_0().child(root))
+            .children(ed_ui::frame::edges(window))
     }
 }
 

@@ -1,168 +1,580 @@
 {
-  "name": "Certificate",
-  "about": "For schools, courses and clubs: certificates to print on A4 for finishing a course, for a prize or for taking part, and a list of who gets one.",
-  "good_for": ["certificate", "diploma", "award", "course completion", "competition", "school"],
-  "style": "ivory, woven gold border, serif, seal",
-  "size": [1123, 794],
-  "colors": [
+ "name": "Certificate",
+ "about": "For schools, courses and clubs: certificates to print on A4 for finishing a course, for a prize or for taking part, and a list of who gets one.",
+ "good_for": [
+  "certificate",
+  "diploma",
+  "award",
+  "course completion",
+  "competition",
+  "school"
+ ],
+ "style": "ivory, woven gold border, serif, seal",
+ "size": [
+  1123,
+  794
+ ],
+ "colors": [
+  {
+   "name": "Gold",
+   "text": "1F2A44",
+   "back": "FFFCF3",
+   "text2": "5B5A4E",
+   "back2": "F5EDD8",
+   "accents": [
+    "B08D3C",
+    "1F2A44",
+    "8C2F39",
+    "D8BE7A",
+    "4F6D7A",
+    "7D8B5A"
+   ]
+  },
+  {
+   "name": "Emerald",
+   "text": "17332B",
+   "back": "FBFDF9",
+   "text2": "4C6459",
+   "back2": "E7F0E8",
+   "accents": [
+    "2F7D5B",
+    "17332B",
+    "B08D3C",
+    "A7CDB6",
+    "4F6D7A",
+    "8A6F4D"
+   ]
+  },
+  {
+   "name": "Royal",
+   "text": "2A1B45",
+   "back": "FDFBFF",
+   "text2": "5F5478",
+   "back2": "EEE8F7",
+   "accents": [
+    "6A4BA3",
+    "2A1B45",
+    "B08D3C",
+    "BFABDF",
+    "4B7B8C",
+    "A35A7A"
+   ]
+  },
+  {
+   "name": "Midnight",
+   "text": "FBF3DC",
+   "back": "162036",
+   "text2": "D9CFB2",
+   "back2": "223050",
+   "accents": [
+    "D9B65C",
+    "FBF3DC",
+    "F0909A",
+    "8F7A3E",
+    "7FB6C6",
+    "B3C487"
+   ]
+  }
+ ],
+ "fonts": {
+  "head": "Palatino Linotype",
+  "body": "Constantia"
+ },
+ "look": {
+  "title": 36,
+  "text": 20,
+  "align": "ctr",
+  "mark": "bar",
+  "accent": "accent1",
+  "many": false,
+  "fill": "outline",
+  "corner": 0,
+  "icon": "ring",
+  "steps": "path",
+  "table": "header"
+ },
+ "decor": [
+  {
+   "kind": "braid",
+   "on": [
+    "*"
+   ],
+   "at": [
+    36,
+    36,
+    1051,
+    722
+   ],
+   "depth": 9,
+   "step": 38,
+   "strands": 3,
+   "colors": [
+    "accent1",
+    "accent4",
+    "accent1"
+   ],
+   "width": 1.3
+  },
+  {
+   "kind": "outline",
+   "on": [
+    "*"
+   ],
+   "at": [
+    20,
+    20,
+    1083,
+    754
+   ],
+   "color": "accent1",
+   "width": 2.5
+  },
+  {
+   "kind": "outline",
+   "on": [
+    "*"
+   ],
+   "at": [
+    58,
+    58,
+    1007,
+    678
+   ],
+   "color": "accent1",
+   "width": 1
+  },
+  {
+   "kind": "corners",
+   "on": [
+    "title",
+    "award",
+    "section",
+    "closing",
+    "quote"
+   ],
+   "at": [
+    66,
+    66,
+    991,
+    662
+   ],
+   "size": 104,
+   "color": "accent1"
+  },
+  {
+   "kind": "seal",
+   "on": [
+    "title",
+    "award"
+   ],
+   "at": [
+    496,
+    594,
+    130,
+    130
+   ],
+   "colors": [
+    "accent1",
+    "back",
+    "accent3"
+   ]
+  },
+  {
+   "kind": "seal",
+   "on": [
+    "closing"
+   ],
+   "at": [
+    496,
+    470,
+    130,
+    130
+   ],
+   "colors": [
+    "accent1",
+    "back",
+    "accent3"
+   ]
+  }
+ ],
+ "pages": {
+  "*": {
+   "title": {
+    "at": [
+     110,
+     92,
+     903,
+     84
+    ]
+   },
+   "area": [
+    120,
+    206,
+    883,
+    460
+   ],
+   "number": false
+  },
+  "title": {
+   "name": "Certificate",
+   "title": {
+    "at": [
+     150,
+     128,
+     823,
+     96
+    ],
+    "size": 50,
+    "color": "accent2",
+    "align": "ctr"
+   },
+   "texts": [
     {
-      "name": "Gold",
-      "text": "1F2A44",
-      "back": "FFFCF3",
-      "text2": "5B5A4E",
-      "back2": "F5EDD8",
-      "accents": ["B08D3C", "1F2A44", "8C2F39", "D8BE7A", "4F6D7A", "7D8B5A"]
+     "at": [
+      200,
+      230,
+      723,
+      44
+     ],
+     "size": 18,
+     "align": "ctr",
+     "color": "tx2"
     },
     {
-      "name": "Emerald",
-      "text": "17332B",
-      "back": "FBFDF9",
-      "text2": "4C6459",
-      "back2": "E7F0E8",
-      "accents": ["2F7D5B", "17332B", "B08D3C", "A7CDB6", "4F6D7A", "8A6F4D"]
+     "at": [
+      170,
+      288,
+      783,
+      88
+     ],
+     "size": 44,
+     "align": "ctr",
+     "font": "head",
+     "italic": true,
+     "anchor": "ctr"
     },
     {
-      "name": "Royal",
-      "text": "2A1B45",
-      "back": "FDFBFF",
-      "text2": "5F5478",
-      "back2": "EEE8F7",
-      "accents": ["6A4BA3", "2A1B45", "B08D3C", "BFABDF", "4B7B8C", "A35A7A"]
+     "at": [
+      210,
+      396,
+      703,
+      116
+     ],
+     "size": 19,
+     "align": "ctr"
     },
     {
-      "name": "Midnight",
-      "text": "FBF3DC",
-      "back": "162036",
-      "text2": "D9CFB2",
-      "back2": "223050",
-      "accents": ["D9B65C", "FBF3DC", "F0909A", "8F7A3E", "7FB6C6", "B3C487"]
+     "at": [
+      130,
+      640,
+      300,
+      60
+     ],
+     "size": 14,
+     "align": "ctr",
+     "color": "tx2"
+    },
+    {
+     "at": [
+      693,
+      640,
+      300,
+      60
+     ],
+     "size": 14,
+     "align": "ctr",
+     "color": "tx2"
     }
-  ],
-  "fonts": {"head": "Palatino Linotype", "body": "Constantia"},
-  "look": {
-    "title": 36,
-    "text": 20,
-    "align": "ctr",
-    "mark": "bar",
-    "accent": "accent1",
-    "many": false,
-    "fill": "outline",
-    "corner": 0,
-    "icon": "ring",
-    "steps": "path",
-    "table": "header"
+   ]
   },
-  "decor": [
+  "award": {
+   "name": "Award",
+   "title": {
+    "at": [
+     150,
+     150,
+     823,
+     84
+    ],
+    "size": 44,
+    "color": "accent3",
+    "align": "ctr"
+   },
+   "texts": [
     {
-      "kind": "braid",
-      "on": ["*"],
-      "at": [36, 36, 1051, 722],
-      "depth": 9,
-      "step": 38,
-      "strands": 3,
-      "colors": ["accent1", "accent4", "accent1"],
-      "width": 1.3
+     "at": [
+      170,
+      252,
+      783,
+      88
+     ],
+     "size": 42,
+     "align": "ctr",
+     "font": "head",
+     "anchor": "ctr"
     },
-    {"kind": "outline", "on": ["*"], "at": [20, 20, 1083, 754], "color": "accent1", "width": 2.5},
-    {"kind": "outline", "on": ["*"], "at": [58, 58, 1007, 678], "color": "accent1", "width": 1},
-    {"kind": "corners", "on": ["title", "award", "section", "closing", "quote"], "at": [66, 66, 991, 662], "size": 104, "color": "accent1"},
-    {"kind": "seal", "on": ["title", "award"], "at": [496, 594, 130, 130], "colors": ["accent1", "back", "accent3"]},
-    {"kind": "seal", "on": ["closing"], "at": [496, 470, 130, 130], "colors": ["accent1", "back", "accent3"]}
-  ],
-  "pages": {
-    "*": {"title": {"at": [110, 92, 903, 84]}, "area": [120, 206, 883, 460]},
-    "title": {
-      "name": "Certificate",
-      "title": {"at": [150, 128, 823, 96], "size": 50, "color": "accent2", "align": "ctr"},
-      "texts": [
-        {"at": [200, 230, 723, 44], "size": 18, "align": "ctr", "color": "tx2"},
-        {"at": [170, 288, 783, 88], "size": 44, "align": "ctr", "font": "head", "italic": true, "anchor": "ctr"},
-        {"at": [210, 396, 703, 116], "size": 19, "align": "ctr"},
-        {"at": [130, 640, 300, 60], "size": 14, "align": "ctr", "color": "tx2"},
-        {"at": [693, 640, 300, 60], "size": 14, "align": "ctr", "color": "tx2"}
-      ]
+    {
+     "at": [
+      210,
+      360,
+      703,
+      140
+     ],
+     "size": 20,
+     "align": "ctr"
     },
-    "award": {
-      "name": "Award",
-      "title": {"at": [150, 150, 823, 84], "size": 44, "color": "accent3", "align": "ctr"},
-      "texts": [
-        {"at": [170, 252, 783, 88], "size": 42, "align": "ctr", "font": "head", "anchor": "ctr"},
-        {"at": [210, 360, 703, 140], "size": 20, "align": "ctr"},
-        {"at": [130, 640, 300, 60], "size": 14, "align": "ctr", "color": "tx2"},
-        {"at": [693, 640, 300, 60], "size": 14, "align": "ctr", "color": "tx2"}
-      ],
-      "number": false
+    {
+     "at": [
+      130,
+      640,
+      300,
+      60
+     ],
+     "size": 14,
+     "align": "ctr",
+     "color": "tx2"
     },
-    "section": {"title": {"at": [150, 260, 823, 130], "size": 48, "align": "ctr"}, "texts": [{"at": [200, 410, 723, 80], "size": 20, "align": "ctr"}]},
-    "two": {"texts": [{"at": [120, 206, 425, 460]}, {"at": [578, 206, 425, 460]}]},
-    "picture": {
-      "title": {"at": [590, 150, 400, 110], "align": "l"},
-      "texts": [{"at": [590, 280, 400, 380], "size": 18}],
-      "frames": [{"at": [100, 100, 440, 594]}]
-    },
-    "quote": {"title": {"at": [160, 200, 803, 230]}, "texts": [{"at": [160, 450, 803, 50]}]},
-    "closing": {"title": {"at": [150, 200, 823, 110], "size": 48, "align": "ctr"}, "texts": [{"at": [200, 330, 723, 110], "size": 20, "align": "ctr"}]}
+    {
+     "at": [
+      693,
+      640,
+      300,
+      60
+     ],
+     "size": 14,
+     "align": "ctr",
+     "color": "tx2"
+    }
+   ],
+   "number": false
   },
-  "slides": [
+  "section": {
+   "title": {
+    "at": [
+     150,
+     260,
+     823,
+     130
+    ],
+    "size": 48,
+    "align": "ctr"
+   },
+   "texts": [
     {
-      "page": "title",
-      "title": "Certificate",
-      "texts": [
-        "This is to certify that",
-        "Name of the person",
-        "has completed the course “Name of the course” with success. It took place from the first to the last day given here and had 40 hours.",
-        "Place and date",
-        "Signature, name and position"
-      ]
+     "at": [
+      200,
+      410,
+      723,
+      80
+     ],
+     "size": 20,
+     "align": "ctr"
+    }
+   ]
+  },
+  "two": {
+   "texts": [
+    {
+     "at": [
+      120,
+      206,
+      425,
+      460
+     ]
     },
     {
-      "page": "award",
-      "title": "First prize",
-      "texts": [
-        "Name of the winner",
-        "in the competition “Name of the competition”, for the work with the title given here. The jury was convinced by its clear idea and careful work.",
-        "Place and date",
-        "Signature of the jury"
-      ]
-    },
+     "at": [
+      578,
+      206,
+      425,
+      460
+     ]
+    }
+   ]
+  },
+  "picture": {
+   "title": {
+    "at": [
+     590,
+     150,
+     400,
+     110
+    ],
+    "align": "l"
+   },
+   "texts": [
     {
-      "page": "award",
-      "title": "Thank you for taking part",
-      "texts": [
-        "Name of the person",
-        "took part in “Name of the event” and helped to make the day what it was.",
-        "Place and date",
-        "Signature of the organizers"
-      ]
-    },
+     "at": [
+      590,
+      280,
+      400,
+      380
+     ],
+     "size": 18
+    }
+   ],
+   "frames": [
     {
-      "page": "content",
-      "title": "Who gets which certificate",
-      "show": {
-        "kind": "table",
-        "rows": [
-          ["Name", "Course", "Hours", "Result"],
-          ["Name 1", "First aid", "16", "Passed"],
-          ["Name 2", "First aid", "16", "Passed"],
-          ["Name 3", "Computer basics", "40", "Very good"],
-          ["Name 4", "Computer basics", "40", "Good"],
-          ["Name 5", "English, level 2", "60", "Good"]
-        ]
-      }
-    },
+     "at": [
+      100,
+      100,
+      440,
+      594
+     ]
+    }
+   ]
+  },
+  "quote": {
+   "title": {
+    "at": [
+     160,
+     200,
+     803,
+     230
+    ]
+   },
+   "texts": [
     {
-      "page": "content",
-      "title": "Order of the ceremony",
-      "show": {
-        "kind": "steps",
-        "items": [
-          {"head": "Welcome", "text": "By the head of the school"},
-          {"head": "Speech", "text": "One guest, ten minutes"},
-          {"head": "Certificates", "text": "Names in the order of the list"},
-          {"head": "Photo", "text": "Everybody together"}
-        ]
-      }
-    },
-    {"page": "closing", "title": "Congratulations!", "text": "We are proud of everybody who receives a certificate today"}
-  ]
+     "at": [
+      160,
+      450,
+      803,
+      50
+     ]
+    }
+   ]
+  },
+  "closing": {
+   "title": {
+    "at": [
+     150,
+     200,
+     823,
+     110
+    ],
+    "size": 48,
+    "align": "ctr"
+   },
+   "texts": [
+    {
+     "at": [
+      200,
+      330,
+      723,
+      110
+     ],
+     "size": 20,
+     "align": "ctr"
+    }
+   ]
+  }
+ },
+ "slides": [
+  {
+   "page": "title",
+   "title": "Certificate",
+   "texts": [
+    "This is to certify that",
+    "Name of the person",
+    "has completed the course “Name of the course” with success. It took place from the first to the last day given here and had 40 hours.",
+    "Place and date",
+    "Signature, name and position"
+   ]
+  },
+  {
+   "page": "award",
+   "title": "First prize",
+   "texts": [
+    "Name of the winner",
+    "in the competition “Name of the competition”, for the work with the title given here. The jury was convinced by its clear idea and careful work.",
+    "Place and date",
+    "Signature of the jury"
+   ]
+  },
+  {
+   "page": "award",
+   "title": "Thank you for taking part",
+   "texts": [
+    "Name of the person",
+    "took part in “Name of the event” and helped to make the day what it was.",
+    "Place and date",
+    "Signature of the organizers"
+   ]
+  },
+  {
+   "page": "content",
+   "title": "Who gets which certificate",
+   "show": {
+    "kind": "table",
+    "rows": [
+     [
+      "Name",
+      "Course",
+      "Hours",
+      "Result"
+     ],
+     [
+      "Name 1",
+      "First aid",
+      "16",
+      "Passed"
+     ],
+     [
+      "Name 2",
+      "First aid",
+      "16",
+      "Passed"
+     ],
+     [
+      "Name 3",
+      "Computer basics",
+      "40",
+      "Very good"
+     ],
+     [
+      "Name 4",
+      "Computer basics",
+      "40",
+      "Good"
+     ],
+     [
+      "Name 5",
+      "English, level 2",
+      "60",
+      "Good"
+     ]
+    ]
+   }
+  },
+  {
+   "page": "content",
+   "title": "Order of the ceremony",
+   "show": {
+    "kind": "steps",
+    "items": [
+     {
+      "head": "Welcome",
+      "text": "By the head of the school"
+     },
+     {
+      "head": "Speech",
+      "text": "One guest, ten minutes"
+     },
+     {
+      "head": "Certificates",
+      "text": "Names in the order of the list"
+     },
+     {
+      "head": "Photo",
+      "text": "Everybody together"
+     }
+    ]
+   }
+  },
+  {
+   "page": "closing",
+   "title": "Congratulations!",
+   "text": "We are proud of everybody who receives a certificate today"
+  }
+ ]
 }

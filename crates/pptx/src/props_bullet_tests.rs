@@ -1,7 +1,7 @@
 //! The fonts of bullets.
 
-use ed_model::doc::{FontRef, ThemeFont};
-use ed_model::slides::{Bullet, BulletFont, SlideParaProp};
+use ed_model::doc::{Color, FontRef, ThemeColor, ThemeFont};
+use ed_model::slides::{Bullet, BulletColor, BulletFont, SlideParaProp};
 
 use super::{read_ppr, write_ppr};
 
@@ -31,4 +31,27 @@ fn another_bullet_is_not_in_the_font_of_the_old_one() {
         write_ppr("a:pPr", &f, None).unwrap(),
         r#"<a:pPr marL="285750" indent="-285750"><a:buFontTx/><a:buChar char="•"/></a:pPr>"#
     );
+}
+
+#[test]
+fn bullets_have_a_color() {
+    let accent =
+        r#"<a:pPr><a:buClr><a:schemeClr val="accent2"/></a:buClr><a:buChar char="•"/></a:pPr>"#;
+    let mut f = read_ppr(accent);
+    let color = Color::Theme {
+        color: ThemeColor::Accent2,
+        tint: None,
+        shade: None,
+    };
+    assert_eq!(f.bullet_color, Some(BulletColor::Of(color)));
+    assert_eq!(write_ppr("a:pPr", &f, None).unwrap(), accent);
+    // Another sign keeps it.
+    f.apply(&SlideParaProp::Bullet(Some(Bullet::Char("-".into()))));
+    let new = write_ppr("a:pPr", &f, None).unwrap();
+    assert!(
+        new.contains(r#"<a:buClr><a:schemeClr val="accent2"/></a:buClr>"#),
+        "{new}"
+    );
+    let plain = read_ppr("<a:pPr><a:buClrTx/></a:pPr>");
+    assert_eq!(plain.bullet_color, Some(BulletColor::OfText));
 }

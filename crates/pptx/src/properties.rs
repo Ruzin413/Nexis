@@ -1,7 +1,7 @@
 //! What a file says about itself (`docProps/core.xml`), and whether it is a
 //! presentation or a template.
 
-use ed_opc::{Relationship, resolve_target};
+use ed_opc::{Package, Relationship, resolve_target};
 
 use crate::{Error, PptxFile, xml};
 
@@ -37,80 +37,88 @@ impl Properties {
     }
 }
 
+fn core_part(package: &Package) -> Option<String> {
+    let rels = package.relationships(None).ok()?;
+    let core = rels.iter().find(|r| !r.external && r.rel_type == REL)?;
+    resolve_target(None, &core.target).ok()
+}
+
+/// What any file of Office says about itself; nothing if that cannot be read.
+pub fn read_properties(package: &Package) -> Properties {
+    let mut out = Properties::default();
+    let Some(part) = core_part(package) else {
+        return out;
+    };
+    let text = package.part(&part);
+    let Some(text) = text.and_then(|b| xml::utf8(b, &part).ok()) else {
+        return out;
+    };
+    let nodes = xml::root(text, &part).and_then(|r| xml::children(text, &r, &part));
+    for n in nodes.unwrap_or_default() {
+        for (name, _, to) in out.parts() {
+            if n.local == name {
+                *to = xml::text_in(text, n.inner(), &part).unwrap_or_default();
+            }
+        }
+    }
+    out
+}
+
+/// Everything else the file says about itself stays.
+pub fn write_properties(package: &mut Package, to: &Properties) -> Result<(), Error> {
+    let part = match core_part(package) {
+        Some(part) => part,
+        None => {
+            package.add_relationship(
+                None,
+                Relationship {
+                    id: package.unused_relationship_id(None)?,
+                    rel_type: REL.to_owned(),
+                    target: "docProps/core.xml".to_owned(),
+                    external: false,
+                },
+            )?;
+            "/docProps/core.xml".to_owned()
+        }
+    };
+    let old = package.part(&part);
+    let old = old.and_then(|b| xml::utf8(b, &part).ok());
+    let mut text = old
+        .filter(|t| xml::root(t, &part).is_ok())
+        .unwrap_or(EMPTY)
+        .to_owned();
+    let root = xml::root(&text, &part)?;
+    if root.tag(&text).ends_with("/>") {
+        let tag = xml::open_tag(root.tag(&text));
+        let close = format!("{tag}</{}>", xml::tag_name(&tag));
+        text = xml::splice(&text, vec![(root.range(), close)]);
+    }
+    let root = xml::root(&text, &part)?;
+    let mut to = to.clone();
+    let mut edits = Vec::new();
+    let mut new = String::new();
+    let old = xml::children(&text, &root, &part)?;
+    for (name, space, value) in to.parts() {
+        let there = old.iter().filter(|n| n.local == name);
+        edits.extend(there.map(|n| (n.range(), String::new())));
+        if !value.is_empty() {
+            let value = xml::escape_text(value);
+            new += &format!(r#"<x:{name} xmlns:x="{space}">{value}</x:{name}>"#);
+        }
+    }
+    edits.push((root.inner_end..root.inner_end, new));
+    let text = xml::splice(&text, edits);
+    package.set_part(&part, TYPE, text.into_bytes())?;
+    Ok(())
+}
+
 impl PptxFile {
-    fn core_part(&self) -> Option<String> {
-        let rels = self.package.relationships(None).ok()?;
-        let core = rels.iter().find(|r| !r.external && r.rel_type == REL)?;
-        resolve_target(None, &core.target).ok()
-    }
-
-    /// What it says; nothing if that cannot be read.
     pub fn properties(&self) -> Properties {
-        let mut out = Properties::default();
-        let Some(part) = self.core_part() else {
-            return out;
-        };
-        let text = self.package.part(&part);
-        let Some(text) = text.and_then(|b| xml::utf8(b, &part).ok()) else {
-            return out;
-        };
-        let nodes = xml::root(text, &part).and_then(|r| xml::children(text, &r, &part));
-        for n in nodes.unwrap_or_default() {
-            for (name, _, to) in out.parts() {
-                if n.local == name {
-                    *to = xml::text_in(text, n.inner(), &part).unwrap_or_default();
-                }
-            }
-        }
-        out
+        read_properties(&self.package)
     }
 
-    /// Everything else the file says about itself stays.
     pub fn set_properties(&mut self, to: &Properties) -> Result<(), Error> {
-        let part = match self.core_part() {
-            Some(part) => part,
-            None => {
-                self.package.add_relationship(
-                    None,
-                    Relationship {
-                        id: self.package.unused_relationship_id(None)?,
-                        rel_type: REL.to_owned(),
-                        target: "docProps/core.xml".to_owned(),
-                        external: false,
-                    },
-                )?;
-                "/docProps/core.xml".to_owned()
-            }
-        };
-        let old = self.package.part(&part);
-        let old = old.and_then(|b| xml::utf8(b, &part).ok());
-        let mut text = old
-            .filter(|t| xml::root(t, &part).is_ok())
-            .unwrap_or(EMPTY)
-            .to_owned();
-        let root = xml::root(&text, &part)?;
-        if root.tag(&text).ends_with("/>") {
-            let tag = xml::open_tag(root.tag(&text));
-            let close = format!("{tag}</{}>", xml::tag_name(&tag));
-            text = xml::splice(&text, vec![(root.range(), close)]);
-        }
-        let root = xml::root(&text, &part)?;
-        let mut to = to.clone();
-        let mut edits = Vec::new();
-        let mut new = String::new();
-        let old = xml::children(&text, &root, &part)?;
-        for (name, space, value) in to.parts() {
-            let there = old.iter().filter(|n| n.local == name);
-            edits.extend(there.map(|n| (n.range(), String::new())));
-            if !value.is_empty() {
-                let value = xml::escape_text(value);
-                new += &format!(r#"<x:{name} xmlns:x="{space}">{value}</x:{name}>"#);
-            }
-        }
-        edits.push((root.inner_end..root.inner_end, new));
-        let text = xml::splice(&text, edits);
-        self.package.set_part(&part, TYPE, text.into_bytes())?;
-        Ok(())
+        write_properties(&mut self.package, to)
     }
 
     /// Whether it was opened from a template, or is to be saved as one.
@@ -153,7 +161,7 @@ mod tests {
     fn what_others_wrote_stays() {
         let bytes = include_bytes!("../tests/data/powerpoint.pptx");
         let (pres, mut file) = open(bytes).unwrap();
-        let part = file.core_part().unwrap();
+        let part = core_part(&file.package).unwrap();
         let before = String::from_utf8(file.package.part(&part).unwrap().to_vec()).unwrap();
         assert!(before.contains("<dcterms:created"));
         let new = Properties {

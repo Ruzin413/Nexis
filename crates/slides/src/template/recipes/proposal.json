@@ -1,0 +1,41 @@
+{
+  "name": "Project proposal",
+  "about": "For somebody who wants a client, a donor or a board to agree to a project: the need, the solution, the plan, the cost and the decision asked for.",
+  "good_for": ["project proposal", "offer to a client", "grant application", "tender", "NGO project", "budget request"],
+  "style": "white and teal, slanted panel, light large titles",
+  "colors": [
+    {"name": "Teal", "text": "1C2B2D", "back": "FFFFFF", "text2": "55676A", "back2": "F1F5F5", "accents": ["0F766E", "9FB3B1", "334B4E", "6E9C97", "C9D6D4", "7A8C8E"]},
+    {"name": "Blue", "text": "172033", "back": "FFFFFF", "text2": "546179", "back2": "F1F4F9", "accents": ["1D4ED8", "A3B1CC", "33415C", "7291CF", "CBD5E8", "7C879C"]},
+    {"name": "Plum", "text": "2A1D2E", "back": "FFFFFF", "text2": "68566E", "back2": "F6F2F7", "accents": ["7A2E7E", "BBA6BE", "4A354E", "A878AB", "DCCFDE", "8C7A90"]},
+    {"name": "Dark teal", "text": "F2F8F7", "back": "0E1F21", "text2": "B4C8C6", "back2": "193033", "accents": ["4FC3B5", "3E5A5C", "9FBDBB", "2F7F78", "56706F", "85A3A1"]}
+  ],
+  "fonts": {"head": "Segoe UI Light", "body": "Segoe UI"},
+  "back": {"section": "accent1"},
+  "look": {"title": 34, "text": 20, "mark": "side", "accent": "accent1", "many": false, "fill": "soft", "corner": 0, "icon": "plain", "steps": "arrows", "table": "header"},
+  "decor": [
+    {"kind": "area", "on": ["title"], "at": [700, 0, 580, 720], "points": [[42, 0], [100, 0], [100, 100], [0, 100]], "color": "accent1"},
+    {"kind": "area", "on": ["title"], "at": [560, 0, 384, 720], "points": [[93, 0], [100, 0], [36.5, 100], [29.5, 100]], "color": "accent2@60"},
+    {"kind": "area", "on": ["title"], "at": [980, 380, 300, 340], "points": [[100, 0], [100, 100], [32, 100]], "color": "back@14"},
+    {"kind": "area", "on": ["section"], "at": [860, 0, 420, 720], "points": [[58, 0], [100, 0], [100, 100], [0, 100]], "color": "back@12"},
+    {"kind": "area", "on": ["closing"], "at": [0, 0, 150, 720], "points": [[0, 0], [100, 0], [38, 100], [0, 100]], "color": "accent1"}
+  ],
+  "pages": {
+    "*": {"title": {"at": [80, 48, 1120, 84]}, "area": [80, 170, 1120, 460]},
+    "title": {"title": {"at": [90, 170, 640, 210], "size": 54}, "texts": [{"at": [90, 404, 540, 110], "size": 20, "color": "text2"}]},
+    "section": {"title": {"color": "back"}, "texts": [{"color": "back"}]},
+    "closing": {"title": {"at": [210, 170, 900, 140]}, "texts": [{"at": [210, 330, 900, 230], "size": 24}]}
+  },
+  "slides": [
+    {"page": "title", "title": "Clean water for five schools", "text": "Proposal to the name of the donor\nYour organization, month and year", "notes": "Put the result into the title, not the word proposal alone."},
+    {"page": "content", "title": "Two thousand pupils have no safe water at school", "text": "Only one of the five schools has a tap that works\nOne pupil in four misses lessons because of stomach illness\nGirls carry water during the first lesson", "show": {"kind": "chart", "type": "bar", "names": ["School A", "School B", "School C", "School D", "School E"], "series": [{"name": "Days missed per pupil and year", "values": [11, 9, 14, 6, 12]}], "source": "Source: name of the survey and year"}},
+    {"page": "content", "title": "We build it, the schools keep it running", "show": {"kind": "cards", "items": [
+      {"icon": "droplets", "head": "Tap and filter", "text": "One station with six taps in each school"},
+      {"icon": "wrench", "head": "Care", "text": "Two people per school learn to maintain it"},
+      {"icon": "graduation-cap", "head": "Lessons", "text": "Every class learns why clean hands matter"}]}},
+    {"page": "content", "title": "All five schools have water within nine months", "show": {"kind": "plan", "periods": ["Month 1", "2", "3", "4", "5", "6", "7", "8", "9"], "rows": [
+      {"name": "Preparation", "bars": [{"text": "Permits, survey", "from": 1, "to": 2}]}, {"name": "Building", "bars": [{"text": "Schools A, B", "from": 3, "to": 5}, {"text": "Schools C, D, E", "from": 6, "to": 8}]}, {"name": "Training", "bars": [{"text": "Caretakers and lessons", "from": 4, "to": 9}]}]}},
+    {"page": "content", "title": "The project costs 48,000, a quarter comes from us", "show": {"kind": "table", "total": true, "rows": [["Item", "Asked from you", "Our share", "Sum"], ["Material", "18,500", "2,500", "21,000"], ["Work", "9,500", "6,500", "16,000"], ["Training", "5,000", "1,000", "6,000"], ["Control and report", "3,000", "2,000", "5,000"], ["Total", "36,000", "12,000", "48,000"]]}},
+    {"page": "content", "title": "What could go wrong, and what we do then", "show": {"kind": "table", "rows": [["Risk", "How likely", "Our answer"], ["Rain delays the work", "High", "Two weeks are kept free in the plan"], ["Prices rise", "Medium", "Material is ordered in the first month"], ["Nobody repairs the taps", "Low", "The village pays a caretaker, by contract"]]}},
+    {"page": "closing", "title": "Please decide by the end of May", "text": "36,000 in two payments\nWork begins four weeks after your yes\nName, phone and e-mail of the person to ask"}
+  ]
+}

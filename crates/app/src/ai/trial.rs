@@ -21,7 +21,7 @@ use ed_model::suggest::Suggestions;
 use serde_json::{Value, json};
 
 use super::eyes::Eyes;
-use super::shelf::{Ours, Shelf};
+use super::shelf::{Place, Shelf};
 use crate::files::slides_file;
 
 /// One trial stops when it has cost more than this, in dollars.
@@ -64,7 +64,7 @@ fn beside(out: &Path, what: &str) -> PathBuf {
 
 impl Trial {
     pub fn run(&self) -> Result<(), String> {
-        let (mut pres, file) = match &self.file {
+        let (mut pres, mut file) = match &self.file {
             Some(path) => {
                 let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
                 slides_file::read_pptx(&bytes)?
@@ -80,15 +80,26 @@ impl Trial {
             out: self.out.clone(),
             count: 0,
         };
+        // Own templates of a trial lie beside its result, not with the user's.
+        let shelf = Shelf::new(Place {
+            folder: beside(&self.out, "templates"),
+            base: file.base(),
+        });
         let mut list = Suggestions::new();
         let calls = Some(&self.ask).filter(|a| a.ends_with(".json"));
         let said = match (calls, &self.account) {
-            (Some(_), _) => play(&pres, &text, &mut list, &mut eyes)?,
-            (None, Some(account)) => self.talk(account, &pres, &text, &mut list, &mut eyes)?,
+            (Some(_), _) => play(&pres, &text, &mut list, &mut eyes, &shelf)?,
+            (None, Some(account)) => {
+                self.talk(account, &pres, &text, &mut list, (&mut eyes, &shelf))?
+            }
             (None, None) => return Err("--answer needs --fake-ai=account:NAME".into()),
         };
         let said = serde_json::to_string_pretty(&said).map_err(|e| e.to_string())?;
         std::fs::write(beside(&self.out, "talk.json"), said).map_err(|e| e.to_string())?;
+        if let Some(brought) = shelf.into_brought() {
+            pres.media.extend(brought.media);
+            file.set_base(brought.file);
+        }
         list.accept_all(&mut pres, &mut History::new())
             .map_err(|e| format!("the suggestions cannot be accepted: {e}"))?;
         // The slides as they are now, whatever the model looked at last.
@@ -114,7 +125,7 @@ impl Trial {
         pres: &Presentation,
         text: &str,
         list: &mut Suggestions<Presentation>,
-        eyes: &mut Kept,
+        (eyes, shelf): (&mut Kept, &Shelf),
     ) -> Result<Value, String> {
         let provider = Provider::openrouter();
         let host = provider.host().ok_or("no host")?;
@@ -143,7 +154,7 @@ impl Trial {
             &request,
             SlideHelp {
                 eyes: Some(eyes),
-                templates: Some(&Shelf(Ours)),
+                templates: Some(shelf),
             },
             &mut |event| match event {
                 SessionEvent::ToolCall(c) => {
@@ -182,12 +193,12 @@ fn play(
     calls: &str,
     list: &mut Suggestions<Presentation>,
     eyes: &mut Kept,
+    shelf: &Shelf,
 ) -> Result<Value, String> {
     let calls: Vec<(String, Value)> = serde_json::from_str(calls).map_err(|e| e.to_string())?;
-    let shelf = Shelf(Ours);
     let mut tools = SlideTools::new(pres.clone(), list, "Trial")
         .with_eyes(eyes, true)
-        .with_templates(&shelf);
+        .with_templates(shelf);
     let all = serde_json::to_string(&ed_ai_tools::slide_definitions());
     println!(
         "descriptions of the tools: {} bytes, instruction: {} bytes",

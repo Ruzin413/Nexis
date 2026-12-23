@@ -4,6 +4,8 @@
 //! - [`make`] builds a presentation from a [`Recipe`].
 //! - [`new_slide`] makes one slide from words and a [`Block`] in the design a
 //!   presentation has; [`crate::SlideEditor::add_block_slide`] adds it.
+//! - [`crate::SlideEditor::change_design`] gives a presentation another design
+//!   and leaves its words; `change_colors` changes only the colors.
 //! - [`ours`] are the templates of Nexis; [`Templates`] knows all, the
 //!   user's own ones too.
 //!
@@ -14,11 +16,13 @@
 mod about;
 mod blocks;
 mod build;
+mod change;
 mod chart;
 mod colors;
 mod decor;
 mod draw;
 mod insert;
+pub mod invent;
 mod measure;
 pub mod ours;
 mod package;
@@ -31,6 +35,7 @@ use ed_pptx::PptxFile;
 
 pub use about::{About, TemplateError, TemplateId, Templates};
 pub use blocks::{Bar, Block, Chart, Item, Items, Picture, Plan, PlanRow, Quote, Series, Table};
+pub use change::{Redesign, design_ops};
 pub use decor::{KINDS as DECORATIONS, is_known as is_decoration};
 pub use insert::new_slide;
 pub use recipe::{Back, ColorSet, Decor, Fonts, Frame, Look, Page, Place, Recipe, Slide};
@@ -46,7 +51,23 @@ pub struct Made {
 /// Builds the presentation of a recipe. It fails only when the file cannot
 /// be put together, not for what the recipe says.
 pub fn make(recipe: &Recipe) -> Result<Made, TemplateError> {
-    let (pres, file, notes) = build::make(recipe)?;
+    make_with(recipe, 0, None)
+}
+
+/// A picture on every page, .png or .jpg.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Logo {
+    pub bytes: Vec<u8>,
+    /// "png" or "jpg".
+    pub kind: &'static str,
+    /// Pixels.
+    pub width: u32,
+    pub height: u32,
+}
+
+/// The same in one of its sets of colors, and with a logo on its pages.
+pub fn make_with(recipe: &Recipe, set: usize, logo: Option<&Logo>) -> Result<Made, TemplateError> {
+    let (pres, file, notes) = build::make(recipe, logo, set)?;
     Ok(Made { pres, file, notes })
 }
 

@@ -22,7 +22,7 @@ fn child<'a>(children: &'a [Node], local: &str) -> Option<&'a Node> {
 // Fills
 
 /// A colour's opacity.
-fn alpha_of(color: &str) -> u32 {
+pub(crate) fn alpha_of(color: &str) -> u32 {
     let Ok((_, children)) = parts(color) else {
         return OPAQUE;
     };
@@ -31,7 +31,7 @@ fn alpha_of(color: &str) -> u32 {
         .map_or(OPAQUE, |v| v.min(OPAQUE))
 }
 
-fn color_xml(c: &Color, alpha: u32) -> Result<String, Error> {
+pub(crate) fn color_xml(c: &Color, alpha: u32) -> Result<String, Error> {
     let s = props::color_xml(c);
     if alpha >= OPAQUE {
         return Ok(s);

@@ -1,6 +1,6 @@
 # Nexis
 
-Our own office app for Windows. It opens, edits and saves Word, Excel and
+Our own office app for Windows and Linux. It opens, edits and saves Word, Excel and
 PowerPoint files, and shows PDF files, all in one window. Microsoft Office is
 not needed. It is written in Rust. Ours are the reading and writing of the
 files, page layout, formulas, charts, shapes, equations, spelling and PDF. Open
@@ -9,7 +9,7 @@ libraries do the window (GPUI), letter shapes (HarfRust, Skrifa), line breaks
 Fonts, icons, word lists and the definitions of the shapes also come from open
 sources; their licenses are in the repository.
 
-This is the list of everything done so far. State: 23 December 2026, 16:00.
+This is the list of everything done so far. State: 23 December 2026, 19:00.
 
 **What the words mean here**
 
@@ -27,7 +27,7 @@ Nobody has done a real day's work in Nexis yet, so expect faults.
 |---|---|
 | Started | 16 December 2026 |
 | Code | about 485,000 lines of Rust in 25 parts, tests included |
-| Tests | 2,713 pass, 0 fail, run by GitHub at every push (58 slow ones and measurements are left out) |
+| Tests | all pass on Windows (more than 2,700) and on Linux (about 1,960, without those of the window), run by GitHub at every push; slow ones and measurements are left out |
 | Start | ready after about 0.4 seconds, measured beside other work; the very first start of a new version takes longer, as Windows checks the file. The version of 22 December opened a small file in 0.2 to 0.5 seconds; the real Word, Excel and PowerPoint on the same PC need 0.9 to 4.2 |
 | Memory with a small file | about 45 MB; the real ones: 82 to 136 MB |
 | Languages | English and Devanagari (Nepali) |
@@ -42,18 +42,28 @@ in the test file, are not pressed.
 ## How to start it
 
 - **Download:** on GitHub under
-  [Releases](../../releases), for Windows 10 and 11.
+  [Releases](../../releases), for Windows 10 and 11 and for Linux.
   "Nexis" is the good version, "newest version for trying" has the latest and its
   faults. `nexis.exe` starts without installing; the setup file installs it. Neither
   is signed, so Windows warns. The installer was not tried yet.
+- **Linux** (64 bit, Ubuntu 22.04 or newer and the like): the `.deb` for Ubuntu and
+  Debian, or `Nexis-linux-x86_64.tar.gz` for others. Opening the three kinds of
+  files, typing, saving as PDF and printing were seen on GitHub's computer, under
+  X11 and Wayland; nobody has tried it on a real Linux PC yet. Not there on Linux:
+  video and sound, Read Aloud, a picture of another window; Nexis says so.
 - **From the code:** install Rust 1.100 with the Visual Studio build tools, then
   run `cargo run -p ed-app`. The first build takes long.
 - GitHub builds and tests every push by itself: `.github/workflows/build.yml`.
 
 ## The whole app
 
-- Start page with recent files, a new document, spreadsheet or presentation,
-  and ten templates.
+- Start page with recent files, a new document, spreadsheet or presentation.
+- **Templates:** 20 designed presentations with pictures and a description of what
+  each is for, two of them in Nepali, each in four sets of colors, and eight simple
+  ones for documents and spreadsheets. A place of its own for own templates, and a
+  page to make one: design, colors, fonts, background, decoration, with a live
+  picture. Real PowerPoint opens all 20. Own templates of all three programs
+  (`.potx`, `.dotx`, `.xltx`) open and save.
 - File page: Info with properties and earlier versions, New, Open, Save, Save
   As, Print, Export as PDF, Settings.
 - Print page with a live preview, for all four kinds of file: printer, copies,
@@ -65,8 +75,9 @@ in the test file, are not pressed.
 - The fonts installed on the PC. Checked in Word: Times New Roman, Cambria and
   Georgia break every line of the test documents where the real Word breaks it.
   Fonts in Excel, PowerPoint, PDF and print: not looked at yet.
-- Chat panel at the right, like in VS Code, with a provider and key of your
-  choice. No new AI work for now.
+- Chat panel at the right, like in VS Code, with a service, key and model of your
+  choice. For OpenRouter, Vercel AI Gateway and Hugging Face one also chooses who
+  runs the model: the cheapest, the fastest, or companies of one's own choice.
 
 ## Word
 
@@ -221,6 +232,6 @@ Most used first:
 - **PowerPoint:** equations, the real Morph, notes and handout master, corrections
   and new colors for pictures.
 - **All:** the Draw tab with pens.
-- Never tried on a real printer, on macOS or on Linux. The program is not signed.
+- Never tried on a real printer or on macOS. The program is not signed.
 
 The full plan is in [Plan.md](Plan.md).

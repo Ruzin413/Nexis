@@ -6,6 +6,7 @@
 
 use crate::config::check_endpoint;
 use crate::error::Error;
+use crate::routing::{self, Routing};
 
 /// The shape of requests and streamed answers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -42,6 +43,8 @@ pub enum Listing {
     OpenAi,
     /// The same, from OpenRouter, which says what each model can do.
     OpenRouter,
+    /// The same, from Vercel, whose prices are for one token.
+    Vercel,
     /// Anthropic's paged `GET {base}/models`.
     Anthropic,
 }
@@ -75,15 +78,18 @@ pub struct Provider {
     pub stream_usage: StreamUsage,
     /// The answer includes its cost in US dollars.
     pub reports_cost: bool,
-    /// OpenRouter's `provider` routing options can keep text away from
-    /// services that may train on it.
+    /// The service passes requests on, and can keep text away from
+    /// companies that may train on it.
     pub privacy_routing: bool,
+    /// What one can choose about the company that runs the model, at a
+    /// service that passes requests on to several.
+    pub routing: Option<Routing>,
     /// Added by the user; its name and address can be edited.
     pub custom: bool,
 }
 
 /// The preset ids, in the order the settings list shows them.
-pub const PRESET_IDS: [&str; 21] = [
+pub const PRESET_IDS: [&str; 22] = [
     "openrouter",
     "openai",
     "anthropic",
@@ -96,6 +102,7 @@ pub const PRESET_IDS: [&str; 21] = [
     "fireworks",
     "cerebras",
     "huggingface",
+    "vercel",
     "nvidia",
     "perplexity",
     "zai",
@@ -123,6 +130,7 @@ impl Provider {
             stream_usage: StreamUsage::NotAsked,
             reports_cost: false,
             privacy_routing: false,
+            routing: None,
             custom: false,
         }
     }
@@ -136,6 +144,7 @@ impl Provider {
                 stream_usage: StreamUsage::Always,
                 reports_cost: true,
                 privacy_routing: true,
+                routing: Some(routing::OPENROUTER),
                 ..Self::preset(
                     "openrouter",
                     "OpenRouter",
@@ -229,11 +238,25 @@ impl Provider {
             ),
             "huggingface" => Self {
                 stream_usage: StreamUsage::Ask,
+                routing: Some(routing::HUGGING_FACE),
                 ..Self::preset(
                     "huggingface",
                     "Hugging Face",
                     "https://router.huggingface.co/v1",
                     "https://huggingface.co/settings/tokens",
+                )
+            },
+            // Checked on 2026-12-23; whether usage must be asked for in a
+            // stream is not documented.
+            "vercel" => Self {
+                listing: Listing::Vercel,
+                privacy_routing: true,
+                routing: Some(routing::VERCEL),
+                ..Self::preset(
+                    "vercel",
+                    "Vercel AI Gateway",
+                    "https://ai-gateway.vercel.sh/v1",
+                    "https://vercel.com/d?to=%2F%5Bteam%5D%2F%7E%2Fai-gateway%2Fapi-keys",
                 )
             },
             "nvidia" => Self::preset(
@@ -340,6 +363,7 @@ impl Provider {
             stream_usage: StreamUsage::NotAsked,
             reports_cost: false,
             privacy_routing: false,
+            routing: None,
             custom: true,
         }
     }
@@ -355,7 +379,9 @@ impl Provider {
     /// The address the model list is read from.
     pub fn models_url(&self) -> String {
         match self.listing {
-            Listing::OpenAi | Listing::OpenRouter => format!("{}/models", self.base_url),
+            Listing::OpenAi | Listing::OpenRouter | Listing::Vercel => {
+                format!("{}/models", self.base_url)
+            }
             Listing::Anthropic => format!("{}/models?limit=1000", self.base_url),
         }
     }
@@ -511,6 +537,10 @@ mod tests {
                 "https://router.huggingface.co/v1/models",
             ),
             (
+                "https://ai-gateway.vercel.sh/v1/chat/completions",
+                "https://ai-gateway.vercel.sh/v1/models",
+            ),
+            (
                 "https://integrate.api.nvidia.com/v1/chat/completions",
                 "https://integrate.api.nvidia.com/v1/models",
             ),
@@ -558,14 +588,15 @@ mod tests {
     }
 
     #[test]
-    fn only_openrouter_promises_privacy_routing() {
+    fn only_services_that_can_promise_privacy_routing() {
         for p in Provider::presets() {
-            assert_eq!(p.privacy_routing, p.id == "openrouter", "{}", p.id);
+            let routes = p.id == "openrouter" || p.id == "vercel";
+            assert_eq!(p.privacy_routing, routes, "{}", p.id);
             assert_eq!(p.reports_cost, p.id == "openrouter", "{}", p.id);
             let sentence = p.privacy_sentence();
-            assert_eq!(sentence.contains("excluded"), p.id == "openrouter");
+            assert_eq!(sentence.contains("excluded"), routes);
             let shared = p.privacy_sentence_for(false);
-            assert_eq!(shared.contains("may keep it"), p.id == "openrouter");
+            assert_eq!(shared.contains("may keep it"), routes);
             assert_eq!(
                 sentence.contains("stays on this PC"),
                 p.id == "ollama" || p.id == "lmstudio"

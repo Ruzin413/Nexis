@@ -10,6 +10,7 @@ use gpui::{
     UniformListScrollHandle, Window, div, prelude::*, px, uniform_list,
 };
 
+use crate::ai_runners::{CONTEXT, ControlBefore, NextControl, Reach, RunnerChange, Runners};
 use crate::controls::{check, field, heading, label, muted, search_field, small_button, tag};
 use crate::icons::icon;
 use crate::prompt::{Prompt, Submitted};
@@ -97,6 +98,8 @@ pub struct ServiceDetail {
     pub sharing: Option<bool>,
     /// The chosen model most likely needs that, and it is off.
     pub needs_sharing: bool,
+    /// Who runs the chosen model, where one can choose that.
+    pub runners: Option<Runners>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -155,6 +158,12 @@ pub enum ServiceEvent {
         service: String,
         model: String,
     },
+    /// Change who runs this model.
+    ChangeRunners {
+        service: String,
+        model: String,
+        change: RunnerChange,
+    },
     /// List the service's models, saying what is wrong if that fails.
     Test(String),
     Add {
@@ -201,6 +210,8 @@ pub struct AiSettings {
     editing: Option<SharedString>,
     /// The key field is open although a key is saved.
     replacing: bool,
+    /// What Tab goes to.
+    pub(crate) reach: Reach,
     state: SettingsState,
 }
 
@@ -259,6 +270,7 @@ impl AiSettings {
             pending_add: None,
             editing: None,
             replacing: false,
+            reach: Reach::default(),
             state: SettingsState::default(),
         }
     }
@@ -275,6 +287,10 @@ impl AiSettings {
         if id(&state) != id(&self.state) {
             self.filter = Filter::default();
             self.search.update(cx, |p, cx| p.set_text("", cx));
+        }
+        let model = |s: &SettingsState| s.open.as_ref().and_then(|o| o.selected.clone());
+        if id(&state) != id(&self.state) || model(&state) != model(&self.state) {
+            self.reach.forget();
         }
         let open = state.open.as_ref().filter(|o| o.custom);
         let editing = open.map(|o| o.id.clone());
@@ -520,9 +536,11 @@ impl AiSettings {
                 "API key"
             }))
             .child(state)
-            .child(muted(
-                "Kept in the Windows Credential Manager, sent only to this service's address, and never shown again.",
-            ))
+            .child(muted(if cfg!(windows) {
+                "Kept in the Windows Credential Manager, sent only to this service's address, and never shown again."
+            } else {
+                "Kept in the keyring of your desktop, sent only to this service's address, and never shown again."
+            }))
     }
 
     /// "Sign in with OpenRouter", which saves a key without pasting one.
@@ -771,7 +789,9 @@ impl AiSettings {
         )
     }
 
-    fn service_detail(&self, open: &ServiceDetail, cx: &mut Context<Self>) -> Div {
+    fn service_detail(&self, open: &ServiceDetail, window: &Window, cx: &mut Context<Self>) -> Div {
+        let runners = open.runners.as_ref().zip(open.selected.as_ref());
+        let runners = runners.map(|(r, model)| self.runners(&open.id, model, r, window, cx));
         let test_service = open.id.to_string();
         let test = div()
             .flex()
@@ -832,7 +852,7 @@ impl AiSettings {
                             .hover(|s| s.underline())
                             .child(text)
                             .child(icon("external-link", 12., theme::FOCUS))
-                            .on_click(move |_, _, cx| cx.open_url(&url)),
+                            .on_click(move |_, _, cx| crate::outside::open_url(&url, cx)),
                     ),
                 )
             })
@@ -841,6 +861,7 @@ impl AiSettings {
             .child(search_field(self.search.clone()))
             .children(self.sharing(open, cx))
             .child(self.model_list(open, cx))
+            .children(runners)
     }
 
     /// Name and address of a custom service, and removing it.
@@ -939,16 +960,23 @@ fn matching(models: &[ModelRow], query: &str, filter: Filter) -> Vec<usize> {
 }
 
 impl Render for AiSettings {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let s = &self.state;
         let detail = if self.adding {
             self.add_form(cx)
         } else if let Some(open) = &s.open {
-            self.service_detail(open, cx)
+            self.service_detail(open, window, cx)
         } else {
             muted("Choose a service to see its key and models.")
         };
         div()
+            .key_context(CONTEXT)
+            .on_action(
+                cx.listener(|this, _: &NextControl, window, cx| this.reach.go(false, window, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &ControlBefore, window, cx| this.reach.go(true, window, cx)),
+            )
             .size_full()
             .flex()
             .flex_col()
@@ -984,6 +1012,7 @@ impl Render for AiSettings {
                             .min_w_0()
                             .h_full()
                             .overflow_y_scroll()
+                            .track_scroll(&self.reach.scroll)
                             .pl_5()
                             .border_l_1()
                             .border_color(rgb(theme::BORDER))

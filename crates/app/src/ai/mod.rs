@@ -12,6 +12,7 @@ pub mod panel;
 pub mod pdf;
 pub mod review;
 pub mod runner;
+pub mod runners;
 pub mod saved;
 pub mod settings;
 pub mod shelf;

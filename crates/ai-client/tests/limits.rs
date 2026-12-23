@@ -251,6 +251,12 @@ fn with_little_credit_a_shorter_answer_is_asked_for_once() {
         against(vec![status(402, none)], |_| {}).result,
         Err(Error::KeyLimit)
     );
+    // A real answer of 2026-12-23, without the address of the key.
+    let real = r#"{"error":{"message":"Key limit exceeded (total limit). Manage it using https://openrouter.ai/workspaces/default/keys/... $0.13 of $0.12 used; does not reset. Limit: Per-API key limit.","code":403}}"#;
+    assert_eq!(
+        against(vec![status(403, real)], |_| {}).result,
+        Err(Error::KeyLimit)
+    );
     let account = r#"{"error":{"message":"Insufficient credits","code":402}}"#;
     assert_eq!(
         against(vec![status(402, account)], |_| {}).result,

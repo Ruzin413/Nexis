@@ -131,7 +131,7 @@ pub(super) fn contrast(a: Rgb, b: Rgb) -> f64 {
     a.max(b) / a.min(b)
 }
 
-fn to_hls(c: Rgb) -> (f64, f64, f64) {
+pub(super) fn to_hls(c: Rgb) -> (f64, f64, f64) {
     let most = c.iter().copied().fold(f64::MIN, f64::max);
     let least = c.iter().copied().fold(f64::MAX, f64::min);
     let l = (most + least) / 2.0;
@@ -155,7 +155,7 @@ fn to_hls(c: Rgb) -> (f64, f64, f64) {
     ((h / 6.0).rem_euclid(1.0), l, s)
 }
 
-fn from_hls(h: f64, l: f64, s: f64) -> Rgb {
+pub(super) fn from_hls(h: f64, l: f64, s: f64) -> Rgb {
     if s == 0.0 {
         return [l; 3];
     }

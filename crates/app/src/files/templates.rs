@@ -1,4 +1,5 @@
-//! New files that are not empty: letters, reports, budgets, slides. They are
+//! New documents and workbooks that are not empty: letters, reports, budgets.
+//! Those for presentations are in [`ed_slides::template`]. They are
 //! made here, with the functions the user has too, so nothing in them is
 //! special. What is to be replaced stands in square brackets.
 
@@ -6,10 +7,7 @@ use ed_editor::rich::{DocEditor, StyleChoice, TableDesign};
 use ed_grid::{Book, Rect};
 use ed_model::doc::{Doc, Pos};
 use ed_model::sheet::{CellRef, HAlign, Style};
-use ed_model::slides::{PlaceholderKind, Presentation, TextLoc, TextPos};
-use ed_slides::SlideEditor;
 use ed_ui::Kind;
-use ed_ui::shell::file_page::TemplateRow;
 
 use crate::view::AppShaper;
 
@@ -33,8 +31,6 @@ struct Table {
 enum What {
     Word(Text),
     Excel(Table),
-    /// Title and text of each slide; the first is the title slide.
-    Slides(&'static [(&'static str, &'static str)]),
 }
 
 struct Template {
@@ -43,7 +39,7 @@ struct Template {
     what: What,
 }
 
-const TEMPLATES: [Template; 10] = [
+const TEMPLATES: [Template; 8] = [
     Template {
         name: "Letter",
         note: "To a company or an office",
@@ -167,70 +163,40 @@ const TEMPLATES: [Template; 10] = [
             total: false,
         }),
     },
-    Template {
-        name: "Proposal",
-        note: "Six slides to win somebody over",
-        what: What::Slides(&[
-            ("[Name of the project]", "[Your name], [date]"),
-            (
-                "The problem",
-                "[Who has it]\n[What it costs them]\n[Why nobody has solved it]",
-            ),
-            (
-                "Our idea",
-                "[In one sentence]\n[How it works]\n[What is new about it]",
-            ),
-            (
-                "Plan",
-                "[First step, date]\n[Second step, date]\n[Finished, date]",
-            ),
-            (
-                "Costs",
-                "[What is needed]\n[How much, and when]\n[What it brings]",
-            ),
-            (
-                "What we ask for",
-                "[The decision you need today]\n[Contact]",
-            ),
-        ]),
-    },
-    Template {
-        name: "Lesson",
-        note: "Aims, content and exercises",
-        what: What::Slides(&[
-            ("[Subject of the lesson]", "[Class], [teacher]"),
-            (
-                "Aims",
-                "[What everybody can do after this lesson]\n[What is needed for it]",
-            ),
-            ("[First part]", "[Main point]\n[Example]"),
-            ("[Second part]", "[Main point]\n[Example]"),
-            ("Exercises", "[Exercise 1]\n[Exercise 2]\n[Homework]"),
-            ("What we learned", "[In three sentences]"),
-        ]),
-    },
 ];
 
-/// What the New page shows.
-pub fn rows() -> Vec<TemplateRow> {
-    TEMPLATES
-        .iter()
-        .map(|t| TemplateRow {
-            name: t.name.into(),
-            note: t.note.into(),
-            kind: match t.what {
-                What::Word(_) => Kind::Word,
-                What::Excel(_) => Kind::Excel,
-                What::Slides(_) => Kind::Presentation,
-            },
-        })
-        .collect()
+/// What the gallery shows of them.
+pub struct Row {
+    pub name: &'static str,
+    pub note: &'static str,
+    pub kind: Kind,
+}
+
+pub fn rows() -> Vec<Row> {
+    let row = |t: &Template| Row {
+        name: t.name,
+        note: t.note,
+        kind: match t.what {
+            What::Word(_) => Kind::Word,
+            What::Excel(_) => Kind::Excel,
+        },
+    };
+    TEMPLATES.iter().map(row).collect()
 }
 
 pub enum Made {
     Word(Doc),
     Sheet(Book),
-    Slides(Presentation),
+}
+
+/// The bytes of its file.
+pub fn saved(made: Made) -> Result<Vec<u8>, String> {
+    match made {
+        Made::Word(doc) => super::word_file::WordFile::new().snapshot(&doc).encode(),
+        Made::Sheet(book) => super::sheet_file::SheetFile::new(&book)
+            .snapshot(&book)?
+            .encode(),
+    }
 }
 
 /// Makes the file with this number. `blank` is an empty document in the font
@@ -240,7 +206,6 @@ pub fn make(number: usize, blank: Doc, shaper: impl Fn() -> AppShaper) -> Result
     match &template.what {
         What::Word(text) => Ok(Made::Word(word(text, blank, shaper()))),
         What::Excel(table) => sheet(table).map(Made::Sheet),
-        What::Slides(all) => slides(all, shaper()).map(Made::Slides),
     }
 }
 
@@ -396,56 +361,12 @@ fn sheet(table: &Table) -> Result<Book, String> {
     Ok(Book::from_workbook(book.workbook().clone()))
 }
 
-fn slides(all: &[(&str, &str)], shaper: AppShaper) -> Result<Presentation, String> {
-    let (pres, _) = super::slides_file::blank();
-    let mut e = SlideEditor::new(shaper, pres);
-    let layouts = e.layouts();
-    let content = layouts.get(1).or(layouts.first()).map(|l| l.0);
-    let content = content.ok_or("The presentation has no layouts.")?;
-    for (i, (title, text)) in all.iter().enumerate() {
-        if i >= e.slide_count() {
-            e.add_slide(content).map_err(|e| e.to_string())?;
-        }
-        e.go_to(i);
-        let slide = e.presentation().slide_ids()[i];
-        let shapes = e.presentation().slide(slide).map(|s| &s.shapes);
-        let places: Vec<_> = shapes
-            .into_iter()
-            .flatten()
-            .filter_map(|s| {
-                let kind = &s.placeholder.as_ref()?.kind;
-                let title = matches!(
-                    kind,
-                    PlaceholderKind::Title | PlaceholderKind::CenteredTitle
-                );
-                Some((s.id, title))
-            })
-            .collect();
-        for (what, titled) in [(title, true), (text, false)] {
-            let place = places.iter().find(|(_, title)| *title == titled);
-            let Some((shape, _)) = place else { continue };
-            e.edit_text_at(TextPos {
-                loc: TextLoc {
-                    slide,
-                    shape: *shape,
-                    cell: None,
-                },
-                para: 0,
-                offset: 0,
-            });
-            e.type_text(what).map_err(|e| e.to_string())?;
-        }
-    }
-    Ok(e.presentation().clone())
-}
-
 #[cfg(test)]
 mod tests {
     use ed_model::sheet::CellValue;
 
     use super::*;
     use crate::files::sheet_file::{SheetFile, read_xlsx};
-    use crate::files::slides_file::read_pptx;
     use crate::files::word_file::{WordFile, read_docx};
 
     fn made(name: &str) -> Made {
@@ -488,15 +409,9 @@ mod tests {
                     assert_eq!(title(&read), title(&book), "{}", t.name);
                     (bytes, "xlsx")
                 }
-                Made::Slides(pres) => {
-                    let (_, file) = super::super::slides_file::blank();
-                    let bytes = file.snapshot(&pres).encode().unwrap();
-                    let read = read_pptx(&bytes).unwrap().0;
-                    assert_eq!(read.slide_ids().len(), pres.slide_ids().len());
-                    (bytes, "pptx")
-                }
             };
             if let Some(folder) = &folder {
+                std::fs::create_dir_all(folder).unwrap();
                 std::fs::write(folder.join(format!("{i}.{kind}")), bytes).unwrap();
             }
         }
@@ -543,18 +458,5 @@ mod tests {
         assert_eq!(value(10, 3), Some(CellValue::Number(400.0)));
         assert_eq!(value(11, 3), Some(CellValue::Number(52.0)));
         assert_eq!(value(12, 3), Some(CellValue::Number(452.0)));
-    }
-
-    #[test]
-    fn slides_have_their_titles_and_text() {
-        let Made::Slides(pres) = made("Proposal") else {
-            panic!("not a presentation")
-        };
-        assert_eq!(pres.slide_ids().len(), 6);
-        let told = |i: usize| format!("{:?}", pres.slide(pres.slide_ids()[i]));
-        assert!(told(0).contains("[Name of the project]"));
-        assert!(told(0).contains("[Your name], [date]"));
-        assert!(told(3).contains("[First step, date]"));
-        assert!(told(5).contains("What we ask for"));
     }
 }

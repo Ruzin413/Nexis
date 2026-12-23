@@ -8,6 +8,7 @@ use ed_ai_tools::{
 };
 use ed_model::doc::{Color, Theme, ThemeColor};
 use ed_model::history::History;
+use ed_model::slide_ops::SlideOp;
 use ed_model::slides::{
     AutoShape, Background, Fill, FillDetail, Geometry, Layout, LayoutId, Master, Placeholder,
     PlaceholderKind, Presentation, Shape, ShapeId, ShapeKind, SlideId, SlideSize, TextBody,
@@ -404,26 +405,15 @@ impl TemplateShelf for Shelf {
             .collect()
     }
 
-    /// Gold on dark red, its text named light in the theme, with a layout
-    /// that other presentations do not have.
-    fn make(&self, _: &str) -> Result<Presentation, String> {
-        let (pres, _) = deck();
-        let look = json!({"dark": "#FFF7E8", "light": "#7A1022", "accents": ["#F7B52C"]});
-        let edge = json!({"layout": "master", "name": "Edge", "shapes": [{"rect": [0, 0, 1000, 20], "fill": "accent1"}]});
-        let places =
-            json!([{"place": "title", "box": [100, 60, 800, 90], "size": 48, "color": "accent1"}]);
-        let layouts = json!({"layouts": [
-            {"layout": "master", "places": places},
-            {"layout": "Families", "like": "Title and Content"},
-        ]});
-        let back = json!({"layout": "Title Slide", "fill": ["light", "#400010"]});
-        let calls = [
-            ("set_theme", look),
-            ("draw", edge),
-            ("design_layouts", layouts),
-            ("set_background", back),
-        ];
-        Ok(run(&pres, &calls).0)
+    /// Gold on dark red.
+    fn dress(&self, _: &str, pres: &mut Presentation) -> Result<Vec<SlideOp>, String> {
+        let (id, master) = pres.masters.iter().next().ok_or("no master")?;
+        let mut theme = master.theme.clone();
+        theme.colors[..2].copy_from_slice(&[0xFFF7E8, 0x7A1022]);
+        Ok(vec![SlideOp::SetTheme {
+            master: *id,
+            theme: Box::new(theme),
+        }])
     }
 
     fn save(&self, about: &TemplateAbout, _: &Presentation) -> Result<String, String> {
@@ -443,37 +433,11 @@ fn a_template_gives_its_look_and_the_text_stays() {
     let answer = tools
         .call("use_template", r#"{"template": "wedding"}"#)
         .unwrap();
-    let names = answer["layouts"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|l| l["name"].clone());
-    let names: Vec<Value> = names.collect();
-    assert_eq!(names, ["Title Slide", "Title and Content", "Families"]);
+    assert_eq!(answer["layouts"][1]["name"], "Title and Content");
     let new = tools.scratch().clone();
     let master = new.masters.values().next().unwrap();
     assert_eq!(master.theme.colors[..2], [0xFFF7E8, 0x7A1022]);
-    assert_eq!(master.shapes[0].name, "Edge");
-    assert_eq!(master.shapes[1].transform, Some(at(100, 60, 800, 90)));
-    assert_eq!(master.title_style.level(0).unwrap().chars.size, Some(96));
-    let (first, _) = layout(&new, "Title Slide");
-    assert!(new.layout_backgrounds.contains_key(&first));
-    // Ids are its own, so that nothing collides with what is there.
-    let old: Vec<ShapeId> = pres
-        .masters
-        .values()
-        .flat_map(|m| &m.shapes)
-        .map(|s| s.id)
-        .collect();
-    assert!(!old.contains(&master.shapes[0].id));
-    let slide = new.slide(id).unwrap();
-    assert_eq!(slide.title().as_deref(), Some("चिया"));
-    let text = slide
-        .shapes
-        .iter()
-        .filter_map(|s| s.text())
-        .any(|t| t.to_plain() == "Tea");
-    assert!(text, "the text is kept");
+    assert_eq!(new.slide(id).unwrap().title().as_deref(), Some("चिया"));
 
     // It must say what it is for, and never replaces one that is there.
     let bare = tools.call(

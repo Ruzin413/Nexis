@@ -8,7 +8,7 @@ const FONTS: [(&str, f64, f64); 21] = [
     ("Segoe UI Semilight", 0.98, 1.33),
     ("Segoe UI Semibold", 1.05, 1.33),
     ("Segoe UI Black", 1.2, 1.33),
-    ("Georgia", 1.03, 1.14),
+    ("Georgia", 1.03, 1.21),
     ("Verdana", 1.17, 1.22),
     ("Arial", 1.0, 1.15),
     ("Arial Black", 1.22, 1.41),

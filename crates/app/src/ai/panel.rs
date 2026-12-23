@@ -5,10 +5,11 @@ use std::collections::HashMap;
 use std::sync::mpsc::{Receiver, TryRecvError};
 use std::time::Duration;
 
-use ed_ai_client::{ApiKey, Error, KeyNeed, ModelInfo, Provider};
+use ed_ai_client::{ApiKey, Error, KeyNeed, ModelInfo, Provider, Wish};
 use ed_ai_tools::{PdfRequest, Selection, WordSelection};
 use ed_grid::{SheetEvent, SheetView};
 use ed_store::Store;
+use ed_ui::ai_runners::RunnerChange;
 use ed_ui::ai_settings::{
     AiSettings, KeyState, Models, ServiceDetail, ServiceEvent, ServiceRow, ServiceState,
     SettingsState, SignInState, TestState,
@@ -21,13 +22,16 @@ use gpui::{Context, Entity, Subscription, Task, WeakEntity, Window};
 use super::convo::{CONTINUE, Conversation};
 use super::keys::KeyStore;
 use super::pdf::PdfPages;
-use super::runner::{self, RunEvent, RunHandle};
+use super::runner::{self, Job, RunEvent, RunHandle, Suggested};
+use super::runners;
 use super::saved;
 use super::settings;
 use super::sign_in::{self, SigningIn};
 use crate::deck::SlidesView;
+use crate::files::window::Files;
 use crate::pdf_view::PdfView;
 use crate::view::DocumentView;
+use ed_model::suggest::Suggestions;
 
 /// How often a running request's events are read.
 const POLL: Duration = Duration::from_millis(30);
@@ -74,6 +78,8 @@ pub struct Assistant {
     document: Entity<DocumentView>,
     deck: Entity<SlidesView>,
     file: Entity<PdfView>,
+    /// The open files, once they are there: a new design adds to them.
+    files: Option<WeakEntity<Files>>,
     kind: Kind,
     setup: Setup,
     /// Every service, presets first.
@@ -83,6 +89,8 @@ pub struct Assistant {
     model: Option<String>,
     /// Each service's model list, once asked for.
     lists: HashMap<String, ModelList>,
+    /// Who runs the models, once asked for.
+    companies: runners::Lists,
     keys: HashMap<String, KeyState>,
     /// The service opened in settings.
     open: Option<String>,
@@ -168,12 +176,14 @@ impl Assistant {
             document,
             deck,
             file,
+            files: None,
             kind,
             setup,
             services: Vec::new(),
             provider: Provider::openrouter(),
             model: None,
             lists: HashMap::new(),
+            companies: runners::Lists::default(),
             keys: HashMap::new(),
             open: None,
             notice: None,
@@ -196,6 +206,10 @@ impl Assistant {
         this.reload_services();
         this.refresh(cx);
         this
+    }
+
+    pub fn know_files(&mut self, files: WeakEntity<Files>) {
+        self.files = Some(files);
     }
 
     /// The spreadsheet now holds another workbook, from `path` or new.
@@ -446,6 +460,7 @@ impl Assistant {
         self.settings_error = None;
         self.open = Some(self.provider.id.clone());
         self.load_models(&self.provider.id.clone(), false);
+        self.read_companies();
         // Whether the services on this PC are running.
         let local: Vec<String> = self
             .services
@@ -468,6 +483,7 @@ impl Assistant {
                 } else {
                     self.open = Some(id.clone());
                     self.load_models(id, false);
+                    self.read_companies();
                 }
             }
             ServiceEvent::SaveKey { service, key } => {
@@ -502,9 +518,15 @@ impl Assistant {
                         self.setup.store_problem = Some(e);
                     }
                     self.use_service(provider, Some(model.clone()));
+                    self.read_companies();
                     self.back_to_chat_if_ready(window, cx);
                 }
             }
+            ServiceEvent::ChangeRunners {
+                service,
+                model,
+                change,
+            } => self.change_runners(service, model, change),
             ServiceEvent::Add { name, address, key } => {
                 self.settings_error = None;
                 match settings::add_custom(&mut self.setup.store, name, address, saved::now_ms()) {
@@ -562,7 +584,7 @@ impl Assistant {
                         if practice {
                             super::fake::browse(url);
                         } else {
-                            cx.open_url(url);
+                            ed_ui::outside::open_url(url, cx);
                         }
                     }));
                     self.start_polling(cx);
@@ -575,6 +597,45 @@ impl Assistant {
             }
         }
         self.refresh(cx);
+    }
+
+    fn change_runners(&mut self, service: &str, model: &str, change: &RunnerChange) {
+        let Some(routing) = self.service(service).and_then(|p| p.routing) else {
+            return;
+        };
+        let store = &mut self.setup.store;
+        let before = runners::chosen(store, service, model);
+        let offers = self.companies.offers(service, model);
+        let after = runners::change(before.clone(), change, &routing, offers);
+        if after != before
+            && let Err(e) = runners::choose(store, service, model, &after)
+        {
+            self.setup.store_problem = Some(e);
+        }
+        if matches!(change, RunnerChange::Wish(_) | RunnerChange::ReadAgain) {
+            self.read_companies();
+        }
+    }
+
+    /// Asks who runs the model of the service open in settings, while the
+    /// user chooses among them.
+    fn read_companies(&mut self) {
+        let open = self.open.as_deref().and_then(|id| self.service(id));
+        let Some(provider) = open.filter(|p| p.routing.is_some()) else {
+            return;
+        };
+        let store = &self.setup.store;
+        let Some(model) = settings::model_for(store, &provider.id) else {
+            return;
+        };
+        if runners::chosen(store, &provider.id, &model).wish != Wish::Own {
+            return;
+        }
+        let key = self.setup.keys.load(&provider).ok().flatten();
+        let key = key.unwrap_or_else(|| ApiKey::new(""));
+        let config = ed_ai_client::Config::for_provider(provider, model);
+        self.companies.read(config, key);
+        self.polling_needed = true;
     }
 
     fn allow_sharing(&mut self, on: bool) {
@@ -893,7 +954,11 @@ impl Assistant {
             }
         };
         match job {
-            Ok(job) => {
+            Ok(mut job) => {
+                let files = self.files.as_ref().and_then(WeakEntity::upgrade);
+                if let (Job::Slides { templates, .. }, Some(files)) = (&mut job, files) {
+                    *templates = files.read(cx).template_place();
+                }
                 let model = config.model.clone();
                 let slot = self.slot();
                 slot.target = Some((provider, model));
@@ -1000,6 +1065,8 @@ impl Assistant {
     fn poll(&mut self, cx: &mut Context<Self>) -> bool {
         let mut changed = false;
         let mut finished = false;
+        let files = self.files.as_ref().and_then(WeakEntity::upgrade);
+        let deck = self.deck.clone();
         for kind in Kind::ALL.into_iter().chain([Kind::Pdf]) {
             loop {
                 let slot = match kind {
@@ -1022,7 +1089,20 @@ impl Assistant {
                 };
                 changed = true;
                 match event {
-                    RunEvent::Done(done) => {
+                    RunEvent::Done(mut done) => {
+                        // The design a suggestion needs, before it is shown.
+                        let mut lost = false;
+                        if let Some(b) = done.brought.take() {
+                            let taken = files.as_ref().is_some_and(|f| {
+                                f.update(cx, |f, _| f.take_design(&b.from, b.file))
+                            });
+                            if taken {
+                                deck.update(cx, |d, _| d.bring_media(b.media));
+                            } else {
+                                done.suggestions = Suggested::Slides(Suggestions::new());
+                                lost = true;
+                            }
+                        }
                         finished = true;
                         slot.run = None;
                         let (provider, model) = slot
@@ -1047,6 +1127,9 @@ impl Assistant {
                                 self.setup.store_problem =
                                     Some(format!("The chat could not be saved: {e}"));
                             }
+                        }
+                        if lost {
+                            slot.convo.note_error("The presentation changed meanwhile, so the new design does not fit it any more. Ask again.");
                         }
                     }
                     other => slot.convo.on_event(other),
@@ -1073,6 +1156,7 @@ impl Assistant {
                 changed |= !matches!(list, ModelList::Loading(_));
             }
         }
+        changed |= self.companies.poll();
         if let Some(login) = &mut self.sign_in
             && login.is_waiting()
         {
@@ -1095,6 +1179,7 @@ impl Assistant {
                 .lists
                 .values()
                 .any(|l| matches!(l, ModelList::Loading(_)))
+            || self.companies.is_reading()
             || self.sign_in.as_ref().is_some_and(SigningIn::is_waiting);
         if !more {
             self.polling = false;
@@ -1176,6 +1261,10 @@ impl Assistant {
             needs_sharing: selected
                 .as_deref()
                 .is_some_and(|m| self.needs_sharing(provider, m)),
+            runners: selected.as_deref().and_then(|m| {
+                let choice = runners::chosen(&self.setup.store, &provider.id, m);
+                self.companies.view(provider, m, &choice)
+            }),
             selected: selected.map(Into::into),
             privacy: preset.privacy_sentence_for(!sharing).into(),
         }

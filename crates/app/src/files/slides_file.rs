@@ -88,6 +88,14 @@ impl SlidesFile {
         }
     }
 
+    /// A new presentation that came with this package.
+    pub fn made(base: PptxFile) -> SlidesFile {
+        SlidesFile {
+            link: Link::default(),
+            base: Some(Arc::new(base)),
+        }
+    }
+
     /// A presentation read from `path`, whose bytes were `stamp` on disk.
     pub fn opened(mut self, path: PathBuf, stamp: Option<Stamp>) -> SlidesFile {
         self.link = Link::opened(path, stamp);

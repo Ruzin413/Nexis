@@ -8,7 +8,7 @@ use gpui::{
     prelude::*, px,
 };
 
-use super::{FileCommand, Kind, Shell, ShellEvent, enable};
+use super::{FileCommand, Kind, Shell, ShellEvent, TemplateCommand, enable};
 use crate::controls::{heading, muted, small_button};
 use crate::dialog::{Dialog, Input, Row};
 use crate::home::recent_list;
@@ -35,14 +35,6 @@ pub struct VersionRow {
     /// Such as "Today, 14:05".
     pub when: SharedString,
     pub size: SharedString,
-}
-
-/// A new file that is not empty.
-#[derive(Clone, Debug, PartialEq)]
-pub struct TemplateRow {
-    pub name: SharedString,
-    pub note: SharedString,
-    pub kind: Kind,
 }
 
 /// What the Info page shows.
@@ -75,7 +67,6 @@ pub(super) struct FilePart {
     /// The tab shown before, to go back to.
     from: usize,
     info: FileInfo,
-    templates: Vec<TemplateRow>,
     print: Option<(AnyView, FocusHandle)>,
 }
 
@@ -86,13 +77,6 @@ impl Shell {
             self.file_part.info = info;
             cx.notify();
         }
-    }
-
-    /// What the New page offers besides empty files. A click on one sends
-    /// [`FileCommand::NewTemplate`] with its place in this list.
-    pub fn set_templates(&mut self, templates: Vec<TemplateRow>, cx: &mut Context<Self>) {
-        self.file_part.templates = templates;
-        cx.notify();
     }
 
     /// The page for printing: the settings and the preview. It is told about
@@ -295,7 +279,12 @@ impl Shell {
     fn info_page(&self, cx: &mut Context<Self>) -> AnyElement {
         let info = &self.file_part.info;
         let saved = !info.folder.is_empty();
-        let full = format!("{}\\{}", info.folder.trim_end_matches('\\'), info.name);
+        let between = std::path::MAIN_SEPARATOR;
+        let full = format!(
+            "{}{between}{}",
+            info.folder.trim_end_matches(between),
+            info.name
+        );
         let name = div()
             .flex()
             .flex_col()
@@ -496,39 +485,6 @@ impl Shell {
                 .on_click(click)
         };
         let new = |kind| FileCommand::New(kind);
-        let templates = self.file_part.templates.iter().enumerate().map(|(i, t)| {
-            let (sign, color) = match t.kind {
-                Kind::Excel => ("sheet", theme::EXCEL),
-                Kind::Presentation => ("presentation", theme::POWERPOINT),
-                _ => ("file-text", theme::WORD),
-            };
-            div()
-                .id(("template", i))
-                .named(t.name.clone())
-                .flex()
-                .items_center()
-                .gap_3()
-                .w(px(262.))
-                .px_3()
-                .py_2()
-                .rounded_lg()
-                .border_1()
-                .border_color(rgb(theme::BORDER))
-                .bg(rgb(theme::SURFACE))
-                .cursor_pointer()
-                .hover(move |s| s.border_color(rgb(color)).shadow_md())
-                .child(icon(sign, 24., color))
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .min_w_0()
-                        .child(div().truncate().child(t.name.clone()))
-                        .child(muted(t.note.clone())),
-                )
-                .on_click(self.file(FileCommand::NewTemplate(i), cx))
-        });
-        let templates: Vec<_> = templates.collect();
         Self::page_frame("new-page", "New")
             .child(
                 div()
@@ -568,16 +524,12 @@ impl Shell {
                 "\u{201c}From a file of mine\u{201d} opens a copy without a name: \
                  the file itself stays as it is.",
             ))
-            .when(!templates.is_empty(), |d| {
-                d.child(heading("Templates")).child(
-                    div()
-                        .flex()
-                        .flex_wrap()
-                        .gap_3()
-                        .max_w(px(840.))
-                        .children(templates),
-                )
-            })
+            .children(
+                self.templates
+                    .strip
+                    .clone()
+                    .map(|strip| div().max_w(px(1040.)).child(strip)),
+            )
             .into_any_element()
     }
 
@@ -619,6 +571,32 @@ impl Shell {
                     .child(
                         small_button("save-pdf", "Save as PDF", true)
                             .on_click(self.file(FileCommand::SavePdf, cx)),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_4()
+                    .p_4()
+                    .max_w(px(560.))
+                    .rounded_lg()
+                    .border_1()
+                    .border_color(rgb(theme::BORDER))
+                    .bg(rgb(theme::SURFACE))
+                    .child(icon("layout-template", 32., theme::FOCUS))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(heading("Template"))
+                            .child(muted(
+                                "New files begin as this one is now. It is listed under Templates.",
+                            )),
+                    )
+                    .child(
+                        small_button("save-template", "Save as template", true)
+                            .on_click(self.file(FileCommand::Template(TemplateCommand::Keep), cx)),
                     ),
             )
             .into_any_element()

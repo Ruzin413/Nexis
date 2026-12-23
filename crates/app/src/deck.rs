@@ -597,6 +597,11 @@ impl SlidesView {
     }
 
     /// The editor of the presentation.
+    /// Pictures that suggestions about to be shown need. It is no edit.
+    pub fn bring_media(&mut self, media: std::collections::BTreeMap<String, ed_model::doc::Media>) {
+        self.editor.bring_media(media);
+    }
+
     pub fn editor(&self) -> &SlideEditor<AppShaper> {
         match &self.masters {
             Some(m) => &m.view.real,

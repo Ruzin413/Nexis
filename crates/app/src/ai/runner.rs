@@ -8,7 +8,7 @@ use std::thread;
 
 use super::eyes::Eyes;
 use super::pdf::PdfPages;
-use super::shelf::{Ours, Shelf};
+use super::shelf::{Brought, Place, Shelf};
 use ed_ai_client::{ApiKey, Config, Error, ModelInfo, Retrying, Usage, list_models};
 use ed_ai_tools::{
     PdfRequest, Proposal, Request, Seen, Session, SessionEvent, SessionSummary, SlideEyes,
@@ -38,6 +38,7 @@ pub enum Job {
         session: Session,
         pres: Box<Presentation>,
         request: SlidesRequest,
+        templates: Place,
     },
     Pdf {
         session: Session,
@@ -52,6 +53,8 @@ pub struct Done {
     pub suggestions: Suggested,
     /// How suggestions about slides would look.
     pub pictures: Vec<(SuggestionId, Drawing)>,
+    /// What a new design needs, before its suggestion can be accepted.
+    pub brought: Option<Brought>,
     pub result: Result<SessionSummary, Error>,
 }
 
@@ -70,6 +73,8 @@ pub enum RunEvent {
     Tool(String),
     Proposed(Proposal),
     Usage(Usage),
+    /// The company that ran a part of it.
+    RunBy(String),
     /// A piece of the model's thinking.
     Thinking(String),
     /// Turned away for the moment; sent again after a pause.
@@ -121,6 +126,7 @@ fn run(job: Job, config: &Config, key: &ApiKey, tx: &Sender<RunEvent>, cancel: &
                 }
                 SessionEvent::Proposed(p) => RunEvent::Proposed(p),
                 SessionEvent::Usage(u) => RunEvent::Usage(u),
+                SessionEvent::RunBy(company) => RunEvent::RunBy(company),
                 SessionEvent::Thinking(t) => RunEvent::Thinking(t),
                 SessionEvent::Retrying(r) => RunEvent::Retrying(r),
                 SessionEvent::LowCredit { .. } => RunEvent::LowCredit,
@@ -147,6 +153,7 @@ fn run(job: Job, config: &Config, key: &ApiKey, tx: &Sender<RunEvent>, cancel: &
                 session,
                 suggestions: Suggested::Sheet(list),
                 pictures: Vec::new(),
+                brought: None,
                 result,
             }
         }
@@ -169,6 +176,7 @@ fn run(job: Job, config: &Config, key: &ApiKey, tx: &Sender<RunEvent>, cancel: &
                 session,
                 suggestions: Suggested::Word(list),
                 pictures: Vec::new(),
+                brought: None,
                 result,
             }
         }
@@ -176,8 +184,10 @@ fn run(job: Job, config: &Config, key: &ApiKey, tx: &Sender<RunEvent>, cancel: &
             mut session,
             pres,
             request,
+            templates,
         } => {
-            let before = (*pres).clone();
+            let mut before = (*pres).clone();
+            let shelf = Shelf::new(templates);
             let mut eyes = Watched {
                 eyes: Eyes::default(),
                 tx: tx.clone(),
@@ -191,17 +201,22 @@ fn run(job: Job, config: &Config, key: &ApiKey, tx: &Sender<RunEvent>, cancel: &
                 &request,
                 SlideHelp {
                     eyes: Some(&mut eyes),
-                    templates: Some(&Shelf(Ours)),
+                    templates: Some(&shelf),
                 },
                 &mut forward(describe_slides_call),
                 cancel,
             );
+            let brought = shelf.into_brought();
+            if let Some(b) = &brought {
+                before.media.extend(b.media.clone());
+            }
             let list = by_slide(&before, list);
             let pictures = pictures(&mut eyes.eyes, before, &list);
             Done {
                 session,
                 suggestions: Suggested::Slides(list),
                 pictures,
+                brought,
                 result,
             }
         }
@@ -216,6 +231,7 @@ fn run(job: Job, config: &Config, key: &ApiKey, tx: &Sender<RunEvent>, cancel: &
                 session,
                 suggestions: Suggested::Nothing,
                 pictures: Vec::new(),
+                brought: None,
                 result,
             }
         }

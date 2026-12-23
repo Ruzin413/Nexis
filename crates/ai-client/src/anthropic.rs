@@ -386,6 +386,7 @@ impl Stream for Answer {
             thinking: Thinking::default(),
             cut_off: self.stop_reason.as_deref() == Some("max_tokens"),
             tool_calls,
+            run_by: None,
             usage: Usage {
                 prompt_tokens: self.input_tokens,
                 completion_tokens: self.output_tokens,

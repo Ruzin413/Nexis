@@ -1,0 +1,43 @@
+{
+  "name": "Celebration",
+  "about": "For weddings, birthdays and festivals: an invitation, the program of the day, the way there, pictures and thanks. With color sets for Dashain and Tihar.",
+  "good_for": ["wedding", "invitation", "birthday", "Dashain", "Tihar", "anniversary", "festival", "engagement"],
+  "style": "wreath of leaves, elegant, blush and green",
+  "colors": [
+    {"name": "Wedding", "text": "3B3431", "back": "FFFAF7", "text2": "7A675F", "back2": "F8EAE4", "accents": ["7C8F6B", "D9A7A0", "C9A35B", "A9B89A", "E9CFC6", "8E6F66"]},
+    {"name": "Dashain", "text": "4A1212", "back": "FFF9EF", "text2": "85352A", "back2": "FBE9D3", "accents": ["B3261E", "E8A33D", "5E9A4A", "F0C36A", "9CC787", "D96B4E"]},
+    {"name": "Tihar", "text": "FFF3DC", "back": "2A1440", "text2": "F2C98B", "back2": "3C2057", "accents": ["FFB02E", "FF8A3D", "F06FA0", "FFD978", "C78BE8", "9BD07F"]},
+    {"name": "Winter", "text": "1F2F3F", "back": "F8FBFD", "text2": "54687C", "back2": "E6EFF5", "accents": ["47718F", "B7C9D6", "C2A25A", "86A8BE", "D6E2EA", "6E8597"]}
+  ],
+  "fonts": {"head": "Constantia", "body": "Candara"},
+  "look": {"title": 38, "text": 24, "align": "center", "mark": "none", "accent": "accent1", "many": false, "fill": "none", "corner": 0, "icon": "ring", "steps": "path", "table": "lines",
+    "frame": {"border": 12, "color": "white", "shadow": true}},
+  "decor": [
+    {"kind": "wreath", "on": ["title"], "at": [310, 30, 660, 660], "count": 66, "size": 66, "colors": ["accent1", "accent4", "accent1", "accent2"]},
+    {"kind": "wreath", "on": ["section", "closing"], "at": [350, 70, 580, 580], "count": 60, "size": 52, "colors": ["accent1", "accent4", "accent2"]},
+    {"kind": "wreath", "on": ["inside", "quote"], "not": ["picture"], "at": [-150, -170, 360, 360], "count": 40, "size": 44, "colors": ["accent1", "accent4", "accent2"]},
+    {"kind": "wreath", "on": ["inside", "quote"], "not": ["picture"], "at": [1090, 540, 360, 360], "count": 40, "size": 44, "colors": ["accent1", "accent4", "accent2"]},
+    {"kind": "confetti", "on": ["title"], "at": [30, 40, 260, 640], "count": 12, "size": 11, "seed": 5, "colors": ["accent3", "accent2", "accent5"]},
+    {"kind": "confetti", "on": ["title"], "at": [990, 40, 260, 640], "count": 12, "size": 11, "seed": 9, "colors": ["accent3", "accent2", "accent5"]}
+  ],
+  "pages": {
+    "*": {"title": {"at": [220, 48, 840, 96]}, "area": [190, 176, 900, 440]},
+    "title": {"title": {"at": [420, 210, 440, 190], "size": 46, "line": 100}, "texts": [{"at": [430, 412, 420, 110], "size": 20, "align": "center", "color": "text2"}]},
+    "section": {"title": {"at": [430, 250, 420, 130], "size": 40}, "texts": [{"at": [440, 392, 400, 90], "align": "center", "color": "text2"}]},
+    "picture": {"title": {"at": [720, 150, 480, 110], "align": "left"}, "texts": [{"at": [720, 280, 480, 330], "size": 22}], "frames": [{"at": [110, 90, 520, 520], "scene": 1, "colors": {"sky": "back2", "far": "accent4", "near": "accent1", "sun": "accent2"}}]},
+    "two pictures": {"name": "Two Pictures", "title": {}, "frames": [{"at": [230, 190, 380, 360], "scene": 0, "colors": {"sky": "back2", "far": "accent4", "near": "accent1", "sun": "accent2"}}, {"at": [670, 190, 380, 360], "scene": 2, "colors": {"sky": "accent5", "far": "accent2", "near": "accent1", "sun": "accent3"}}], "texts": [{"at": [230, 580, 380, 44], "size": 18, "align": "center"}, {"at": [670, 580, 380, 44], "size": 18, "align": "center"}]},
+    "closing": {"title": {"at": [430, 230, 420, 150], "size": 40}, "texts": [{"at": [430, 390, 420, 110], "size": 20, "align": "center"}]}
+  },
+  "slides": [
+    {"page": "title", "title": "Name\u000band\u000bName", "text": "invite you to their wedding\nDay, month and year"},
+    {"page": "content", "title": "We would love to have you with us", "show": {"kind": "list", "items": [
+      {"icon": "calendar", "head": "Saturday, day and month", "text": "From four in the afternoon"}, {"icon": "map-pin", "head": "Name of the garden or hall", "text": "Street and town"}, {"icon": "mail", "head": "Please answer by the first of the month", "text": "Phone or e-mail, and how many you will be"}]}},
+    {"page": "content", "title": "The day", "show": {"kind": "timeline", "items": [
+      {"date": "16:00", "head": "Welcome", "text": "Tea in the garden"}, {"date": "17:00", "head": "Ceremony", "text": "Below the old tree"}, {"date": "19:00", "head": "Dinner", "text": "Speeches are short"}, {"date": "21:00", "head": "Music", "text": "Until the last guest"}]}},
+    {"page": "picture", "title": "How it began", "text": "Put a picture of the two of you here\nThree lines are enough: where you met, who spoke first, and who proposed"},
+    {"page": "two pictures", "title": "The two families", "texts": ["Family of the bride", "Family of the groom"]},
+    {"page": "content", "title": "Good to know", "show": {"kind": "cards", "items": [
+      {"icon": "bus", "head": "Getting home", "text": "A bus leaves at eleven and at one"}, {"icon": "bed", "head": "Staying", "text": "Rooms are kept at the hotel nearby"}, {"icon": "gift", "head": "Gifts", "text": "Your coming is the best one"}]}},
+    {"page": "closing", "title": "Thank you", "text": "for being part of our day"}
+  ]
+}

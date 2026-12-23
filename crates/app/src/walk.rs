@@ -25,6 +25,8 @@ use super::*;
 #[path = "walk_first.rs"]
 mod first;
 use first::{First, Only, Situation};
+#[path = "walk_print.rs"]
+mod print;
 #[path = "walk_windows.rs"]
 mod several;
 

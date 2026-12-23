@@ -51,15 +51,18 @@ fn show(form: &mut Form, all: &Chosen, at: Option<usize>, cx: &mut Context<Form>
 }
 
 fn add(all: &Chosen, window: &mut Window, cx: &mut Context<Form>) {
-    let paths = cx.prompt_for_paths(PathPromptOptions {
-        files: true,
-        directories: false,
-        multiple: true,
-        prompt: Some("Choose pictures".into()),
-    });
+    let paths = ed_ui::outside::pick(
+        PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: true,
+            prompt: Some("Choose pictures".into()),
+        },
+        cx,
+    );
     let all = all.clone();
     cx.spawn_in(window, async move |form, cx| {
-        let Ok(Ok(Some(paths))) = paths.await else {
+        let Some(paths) = paths.await else {
             return;
         };
         let _ = form.update(cx, |form, cx| {

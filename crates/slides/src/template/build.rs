@@ -7,7 +7,6 @@ use ed_model::slide_ops::SlideOp;
 use ed_model::slides::Presentation;
 use ed_pptx::PptxFile;
 
-use super::TemplateError;
 use super::colors::{Set, Spec, c, clean, number};
 use super::decor::{self, scenery};
 use super::draw::{
@@ -16,6 +15,7 @@ use super::draw::{
 use super::measure::{self, tall};
 use super::package::Parts;
 use super::recipe::{Frame, Page, Place, Recipe, Slide};
+use super::{Logo, TemplateError};
 
 const DECL: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 "#;
@@ -457,6 +457,7 @@ impl<'s> Builder<'s> {
         }
         let number = mine
             .number
+            .or(all.number)
             .unwrap_or(!matches!(name, "title" | "closing" | "section"));
         if number {
             self.small(&mut d, false);
@@ -551,6 +552,8 @@ impl<'s> Builder<'s> {
         let said = Said {
             sizes: vec![16.0],
             color: Some(ink),
+            align: Some(Align::Center),
+            plain: true,
             turn,
             ..Said::default()
         };
@@ -644,7 +647,8 @@ impl<'s> Builder<'s> {
         if let Some([l, t, r, b]) = s.pad.map(|p| p.map(emu)) {
             let _ = write!(body, r#" lIns="{l}" tIns="{t}" rIns="{r}" bIns="{b}""#);
         }
-        let levels = self.levels(&s, matches!(kind, "body" | "obj" | "subTitle"));
+        let many = matches!(kind, "body" | "obj" | "subTitle" | "pic");
+        let levels = self.levels(&s, many);
         let run = |t: &str| runs_xml(t, Run::default(), c("accent1"), lang);
         let words = match kind {
             "sldNum" => field("\u{2039}#\u{203a}", lang),
@@ -992,7 +996,29 @@ impl<'s> Builder<'s> {
         d
     }
 
-    pub fn build(&self, name: &str, set_name: &str) -> Result<Built, TemplateError> {
+    /// The logo on a layout: large on title pages, small at the bottom of the
+    /// others.
+    fn logo(&self, logo: &Logo, l: &Layout, id: u32) -> String {
+        let (w, h) = self.style.size;
+        let title = matches!(l.key.as_str(), "title" | "closing");
+        let (x, y, most_w, most_h) = match title {
+            true => (w * 0.0625, h * 0.055, w * 0.16, h * 0.1),
+            false => (w * 0.0625, h * 0.922, w * 0.1, h * 0.05),
+        };
+        let (a, b) = (f64::from(logo.width.max(1)), f64::from(logo.height.max(1)));
+        let k = (most_w / a).min(most_h / b);
+        let [x, y, a, b] = [x, y, a * k, b * k].map(emu);
+        format!(
+            r#"<p:pic><p:nvPicPr><p:cNvPr id="{id}" name="Logo" descr="Logo"/><p:cNvPicPr><a:picLocks noChangeAspect="1"/></p:cNvPicPr><p:nvPr userDrawn="1"/></p:nvPicPr><p:blipFill><a:blip r:embed="rId2"/><a:stretch><a:fillRect/></a:stretch></p:blipFill><p:spPr><a:xfrm><a:off x="{x}" y="{y}"/><a:ext cx="{a}" cy="{b}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr></p:pic>"#
+        )
+    }
+
+    pub fn build(
+        &self,
+        name: &str,
+        set_name: &str,
+        logo: Option<&Logo>,
+    ) -> Result<Built, TemplateError> {
         let back = |fill: &Option<Fill>| {
             fill.as_ref().map_or(String::new(), |f| {
                 format!("<p:bg><p:bgPr>{}<a:effectLst/></p:bgPr></p:bg>", f.xml())
@@ -1072,11 +1098,17 @@ impl<'s> Builder<'s> {
                 "" => r#" userDrawn="1""#.to_owned(),
                 k => format!(r#" type="{k}""#),
             };
+            let mut tree = l.draw.tree();
+            if let Some(logo) = logo.filter(|_| l.key != "blank") {
+                let picture = self.logo(logo, l, 9000);
+                tree = tree.replace("</p:spTree>", &format!("{picture}</p:spTree>"));
+                let to = format!("../media/logo.{}", logo.kind);
+                p.link(Some(&part), "rId2", &format!("{REL}/image"), &to);
+            }
             let text = format!(
-                r#"{DECL}<p:sldLayout {NS}{kind} preserve="1"><p:cSld name="{}">{}{}</p:cSld>{map}</p:sldLayout>"#,
+                r#"{DECL}<p:sldLayout {NS}{kind} preserve="1"><p:cSld name="{}">{}{tree}</p:cSld>{map}</p:sldLayout>"#,
                 escape(&l.name),
                 back(&l.back),
-                l.draw.tree()
             );
             p.part(&part, &format!("{CT}presentationml.slideLayout+xml"), text);
             let to = "../slideMasters/slideMaster1.xml";
@@ -1090,6 +1122,11 @@ impl<'s> Builder<'s> {
             );
             let id = 2_147_483_648u64 + n as u64;
             let _ = write!(layout_ids, r#"<p:sldLayoutId id="{id}" r:id="rId{n}"/>"#);
+        }
+        if let Some(logo) = logo {
+            let kind = if logo.kind == "png" { "png" } else { "jpeg" };
+            let name = format!("/ppt/media/logo.{}", logo.kind);
+            p.part(&name, &format!("image/{kind}"), logo.bytes.clone());
         }
         let after = self.layouts.len() + 1;
         p.link(
@@ -1204,13 +1241,19 @@ pub(super) fn placeholder_text(text: &str, size: Option<f64>, style: &Style) -> 
 /// A presentation from a recipe, with what was made smaller or left out.
 pub(super) fn make(
     recipe: &Recipe,
+    logo: Option<&Logo>,
+    set: usize,
 ) -> Result<(Presentation, PptxFile, Vec<String>), TemplateError> {
-    let (style, sets) = style_of(recipe);
+    let (mut style, mut sets) = style_of(recipe);
+    // All sets were made readable together; the one wanted comes first.
+    let set = if set < sets.len() { set } else { 0 };
+    style.sets.rotate_left(set);
+    sets.rotate_left(set);
     let name = match recipe.name.trim() {
         "" => "Template",
         name => name,
     };
-    let built = Builder::new(recipe, &style, None).build(name, &sets[0])?;
+    let built = Builder::new(recipe, &style, None).build(name, &sets[0], logo)?;
     let failed = |e: String| TemplateError::Failed(e);
     let (mut pres, mut file) = ed_pptx::open(&built.bytes).map_err(|e| failed(e.to_string()))?;
     recipe

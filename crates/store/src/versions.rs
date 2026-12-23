@@ -152,6 +152,8 @@ mod tests {
         all.iter().map(|v| v.saved_at / MIN).collect()
     }
 
+    // Only Windows takes names that differ in case for one file.
+    #[cfg(windows)]
     #[test]
     fn versions_come_back_as_they_were_whatever_the_case_of_the_path() {
         let mut s = Store::in_memory().unwrap();

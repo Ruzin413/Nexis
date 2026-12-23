@@ -1,0 +1,38 @@
+{
+  "name": "About me",
+  "about": "For people who apply for a job or introduce themselves: who you are, what you did, skills, one piece of work with its result, and how to reach you.",
+  "good_for": ["resume", "job application", "introduction", "interview", "freelancer", "first day at work"],
+  "style": "warm sand, terracotta band, picture at the left",
+  "colors": [
+    {"name": "Terracotta", "text": "2B2420", "back": "FFFCF8", "text2": "6B5E55", "back2": "F5EDE4", "accents": ["B4532F", "DCCBBB", "4A3F38", "D9A58E", "EADFD3", "93847A"]},
+    {"name": "Sage", "text": "222B26", "back": "FDFEFB", "text2": "5B685F", "back2": "EDF2EB", "accents": ["4B7058", "C9D5C9", "3B4A41", "9DB8A5", "DEE7DC", "82918A"]},
+    {"name": "Blue hour", "text": "1C2536", "back": "FDFEFF", "text2": "56627A", "back2": "EEF2F8", "accents": ["3A5A98", "C9D3E4", "364156", "95AAD1", "DFE6F1", "7C89A0"]},
+    {"name": "Espresso", "text": "FBF5EE", "back": "221C19", "text2": "D2C3B6", "back2": "332A25", "accents": ["F0A07E", "55473F", "E3D3C5", "7E4B36", "463A33", "A39285"]}
+  ],
+  "fonts": {"head": "Constantia", "body": "Segoe UI"},
+  "look": {"title": 34, "text": 20, "mark": "bar", "accent": "accent1", "many": false, "fill": "none", "corner": 0, "icon": "circle", "steps": "path", "table": "lines"},
+  "decor": [
+    {"kind": "rect", "on": ["title"], "at": [0, 0, 300, 720], "color": "accent1"},
+    {"kind": "rect", "on": ["title"], "at": [150, 580, 420, 60], "color": "accent2"},
+    {"kind": "rect", "on": ["closing"], "at": [980, 0, 300, 720], "color": "accent1"},
+    {"kind": "rect", "on": ["closing"], "at": [1000, 0, 6, 720], "color": "back@50"},
+    {"kind": "rect", "on": ["inside", "section", "quote"], "not": ["picture"], "at": [1256, 0, 24, 720], "color": "accent1"},
+    {"kind": "rect", "on": ["inside", "section", "quote"], "not": ["picture"], "at": [1246, 0, 4, 720], "color": "accent2"}
+  ],
+  "pages": {
+    "*": {"title": {"at": [80, 48, 1100, 84]}, "area": [80, 166, 1100, 465]},
+    "title": {"title": {"at": [640, 210, 570, 170], "size": 56}, "texts": [{"at": [640, 398, 570, 120], "size": 22, "color": "text2"}], "frames": [{"at": [120, 90, 420, 520], "scene": 2, "colors": {"sky": "back2", "far": "accent4", "near": "accent3", "sun": "accent2"}}]},
+    "picture": {"title": {"at": [690, 120, 500, 110]}, "texts": [{"at": [690, 250, 500, 380], "size": 20}], "frames": [{"at": [0, 0, 610, 720], "scene": 0, "colors": {"far": "accent4", "near": "accent1", "sun": "accent2"}}]},
+    "closing": {"title": {"at": [90, 190, 800, 130]}, "texts": [{"at": [90, 350, 800, 200], "size": 24}]}
+  },
+  "slides": [
+    {"page": "title", "title": "Your name", "text": "What you do, in five words\nTown"},
+    {"page": "content", "title": "I bring order into projects that got stuck", "text": "Say in the title what you are good at, not what you are called\nTwo sentences about how you work\nWhat you look for now, and from when on", "show": {"kind": "numbers", "style": "down", "items": [{"value": "9", "text": "years in three companies"}, {"value": "24", "text": "projects brought to their end"}, {"value": "3", "text": "languages: name them"}]}},
+    {"page": "content", "title": "Nine years, three places", "show": {"kind": "timeline", "items": [
+      {"date": "2017", "head": "Assistant", "text": "Company A: learned to plan and to ask"}, {"date": "2020", "head": "Project lead", "text": "Company B: team of four, eleven projects"}, {"date": "2023", "head": "Head of projects", "text": "Company C: team of nine, two countries"}]}},
+    {"page": "content", "title": "What I can do", "show": {"kind": "chart", "type": "bar", "names": ["Planning", "Talking with clients", "Numbers", "Design", "Programming"], "series": [{"name": "Out of ten", "values": [9, 9, 7, 5, 3]}], "source": "Honest numbers are believed more than nine out of ten everywhere"}},
+    {"page": "picture", "title": "One piece of work: the late bridge", "text": "Where it stood: seven months late\nWhat I did: one plan for all, one short talk every morning\nResult: open two weeks before the new date"},
+    {"page": "quote", "title": "“Things that were discussed for months were done in a week.”", "text": "Name and position of a person who can be asked"},
+    {"page": "closing", "title": "Let us talk", "text": "Phone\nE-mail\nPage with my work"}
+  ]
+}

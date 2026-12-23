@@ -4,6 +4,7 @@ use std::time::Duration;
 
 use crate::error::Error;
 use crate::provider::{Provider, is_loopback};
+use crate::routing::RunnerChoice;
 
 pub const DEFAULT_MAX_TOOL_ROUNDS: u32 = 20;
 pub const DEFAULT_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
@@ -33,9 +34,12 @@ pub struct Config {
     /// Longest silence from the server while waiting for or reading a
     /// response. A stream that keeps sending is never cut off, however long.
     pub idle_timeout: Duration,
-    /// Ask OpenRouter to route only to providers that do not collect data.
+    /// Ask the service to pass requests only to companies that do not collect
+    /// data.
     /// Only sent where the provider has privacy routing.
     pub deny_data_collection: bool,
+    /// Who runs the model, where the service passes requests on.
+    pub runners: RunnerChoice,
     /// The answer's token limit, for services that need one.
     pub max_output_tokens: u32,
     /// How often one request is sent again after a short limit or while the
@@ -55,6 +59,7 @@ impl Default for Config {
             connect_timeout: DEFAULT_CONNECT_TIMEOUT,
             idle_timeout: DEFAULT_IDLE_TIMEOUT,
             deny_data_collection: true,
+            runners: RunnerChoice::default(),
             max_output_tokens: DEFAULT_MAX_OUTPUT_TOKENS,
             retries: DEFAULT_RETRIES,
             retry_pause: DEFAULT_RETRY_PAUSE,

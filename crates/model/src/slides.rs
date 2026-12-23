@@ -239,6 +239,8 @@ pub struct Outline {
     /// A preset dash name such as `solid`, `dash` or `sysDot`.
     pub dash: Option<String>,
     pub ends: LineEnds,
+    /// How much a line of one colour covers, 0 to [`OPAQUE`]; `None` is all.
+    pub alpha: Option<u32>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -327,6 +329,14 @@ pub enum BulletFont {
     Named(FontRef),
 }
 
+/// The colour of bullets and numbers.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum BulletColor {
+    /// That of the text.
+    OfText,
+    Of(Color),
+}
+
 /// Paragraph formatting of slide text. See the module notes.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Default)]
 pub struct SlideParaFormat {
@@ -342,6 +352,7 @@ pub struct SlideParaFormat {
     pub line_spacing: Option<Spacing>,
     pub bullet: Option<Bullet>,
     pub bullet_font: Option<BulletFont>,
+    pub bullet_color: Option<BulletColor>,
     /// The markup this formatting was read from.
     pub origin: Option<Arc<str>>,
 }
@@ -394,6 +405,7 @@ impl SlideParaFormat {
             line_spacing: pick(&self.line_spacing, &over.line_spacing),
             bullet: pick(&self.bullet, &over.bullet),
             bullet_font: pick(&self.bullet_font, &over.bullet_font),
+            bullet_color: pick(&self.bullet_color, &over.bullet_color),
             origin: self.origin.clone(),
         }
     }

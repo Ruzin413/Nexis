@@ -969,7 +969,7 @@ impl DocumentView {
             // Links are only opened this way, never by themselves.
             if ev.modifiers.control {
                 if let Some(url) = e.link_under(at) {
-                    cx.open_url(&url);
+                    ed_ui::outside::open_url(&url, cx);
                     return;
                 }
                 if e.follow_link(at) {

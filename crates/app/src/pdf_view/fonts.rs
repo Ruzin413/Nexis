@@ -99,10 +99,12 @@ fn nearest(faces: &[Face], request: &FontRequest) -> Option<Face> {
 
 /// Other names for a font that may be installed, the nearest first.
 fn relatives(name: &str) -> &'static [&'static str] {
-    const RELATIVES: [(&str, &[&str]); 14] = [
-        ("helvetica", &["arial"]),
-        ("times", &["timesnewroman"]),
-        ("courier", &["couriernew"]),
+    // The Liberation fonts are what Linux has for those of Windows.
+    const RELATIVES: [(&str, &[&str]); 15] = [
+        ("helvetica", &["arial", "liberationsans"]),
+        ("arial", &["liberationsans"]),
+        ("times", &["timesnewroman", "liberationserif"]),
+        ("courier", &["couriernew", "liberationmono"]),
         ("palatino", &["palatinolinotype", "bookantiqua"]),
         ("garamond", &["garamond", "ebgaramond"]),
         ("mangal", &["nirmalaui", "kokila"]),
@@ -189,11 +191,12 @@ pub fn stand_in(request: &FontRequest) -> Option<FontFile> {
         {
             return None;
         }
-        face(match (request.monospace, request.serif) {
-            (true, _) => "couriernew",
-            (_, true) => "timesnewroman",
-            _ => "arial",
-        })
+        let (usual, on_linux) = match (request.monospace, request.serif) {
+            (true, _) => ("couriernew", "liberationmono"),
+            (_, true) => ("timesnewroman", "liberationserif"),
+            _ => ("arial", "liberationsans"),
+        };
+        face(usual).or_else(|| face(on_linux))
     };
     if let Some(file) = exact
         .or_else(related)

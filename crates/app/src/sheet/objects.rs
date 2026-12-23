@@ -355,14 +355,17 @@ pub(super) fn run(pane: &mut SheetPane, command: SheetObjectCommand, cx: &mut Co
 /// Asks for picture files, reads them away from the window's thread and puts
 /// them on the sheet.
 fn ask_pictures(sheet: Entity<SheetView>, cx: &mut Context<SheetPane>) {
-    let paths = cx.prompt_for_paths(PathPromptOptions {
-        files: true,
-        directories: false,
-        multiple: true,
-        prompt: Some("Insert".into()),
-    });
+    let paths = ed_ui::outside::pick(
+        PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: true,
+            prompt: Some("Insert".into()),
+        },
+        cx,
+    );
     cx.spawn(async move |_, cx| {
-        let Ok(Ok(Some(paths))) = paths.await else {
+        let Some(paths) = paths.await else {
             return;
         };
         let read = cx.background_executor().spawn(async move {
