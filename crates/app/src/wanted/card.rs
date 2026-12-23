@@ -17,7 +17,8 @@ use crate::ai::settings::dollars;
 use super::choice::{Line, Source, State, advice, price_words};
 use super::desk::{Desk, DeskEvent};
 
-const THUMB: (f32, f32) = (96., 72.);
+const QUESTION: &str = "Where should it come from?";
+const THUMB: (f32, f32) = (88., 66.);
 /// The chat keeps room for the conversation.
 const HIGHEST: f32 = 440.;
 
@@ -144,7 +145,8 @@ impl Desk {
             .flex()
             .flex_col()
             .gap_1()
-            .child(heading("Where should it come from?"))
+            // The card in the chat has it as its title.
+            .when(self.alone, |d| d.child(heading(QUESTION)))
             .children(rows)
             .when(open > 1, |d| {
                 let all = format!("The same for all {open}");
@@ -401,24 +403,35 @@ impl Desk {
 
 impl Render for Desk {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let count = self.lines.list.len();
+        let asks = self
+            .current()
+            .is_some_and(|l| matches!(l.state, State::Ask));
         let inside: Vec<AnyElement> = match self.current() {
             None => Vec::new(),
             Some(line) => {
-                let several = self.lines.list.len() > 1;
+                let several = count > 1;
                 let shows = (!line.wish.shows.is_empty()).then(|| {
                     let why = Some(line.wish.why.clone()).filter(|w| !w.is_empty());
+                    let number = self.lines.list.iter().position(|l| l.id == line.id);
+                    let number = number.map_or(0, |n| n + 1);
+                    let shows = match several {
+                        true => format!("{number} of {count} \u{b7} {}", line.wish.shows),
+                        false => line.wish.shows.clone(),
+                    };
                     div()
-                        .child(line.wish.shows.clone())
-                        .children(why.map(muted))
+                        .child(shows)
+                        .children(why.map(|w| muted(w).truncate()))
                         .into_any_element()
                 });
                 let list = several.then(|| self.list(line.id, cx).into_any_element());
                 let detail = self.detail(line, cx).into_any_element();
-                list.into_iter().chain(shows).chain([detail]).collect()
+                // What is asked comes first: the panel may be low.
+                shows.into_iter().chain([detail]).chain(list).collect()
             }
         };
-        let count = self.lines.list.len();
         let title = match count {
+            _ if asks => QUESTION.to_owned(),
             _ if self.lines.is_over() => "The pictures are in".to_owned(),
             1 => "A picture is wanted".to_owned(),
             n => format!("{n} pictures are wanted"),
