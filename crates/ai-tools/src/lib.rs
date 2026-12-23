@@ -36,6 +36,6 @@ pub use rewrite::{TextEdit, diff_words};
 pub use session::{
     Request, Selection, Session, SessionEvent, SessionSummary, SlidesRequest, WordRequest, utc_now,
 };
-pub use slides::{SlideTools, slide_definitions};
+pub use slides::{Seen, SlideEyes, SlideTools, slide_definitions};
 pub use tools::{Proposal, TOOL_NAMES, Tools, definitions};
 pub use word::{WordSelection, WordTools, word_definitions};

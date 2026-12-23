@@ -50,7 +50,7 @@ mod navigation;
 mod objects;
 mod objects_chart;
 mod objects_diagram;
-mod objects_drawn;
+pub(crate) mod objects_drawn;
 mod objects_pane;
 mod objects_screen;
 mod objects_special;

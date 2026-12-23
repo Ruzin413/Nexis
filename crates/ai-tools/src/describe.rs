@@ -174,6 +174,13 @@ pub fn describe_slides_call(name: &str, arguments: &str) -> String {
         "edit_slides" => "Preparing the look of slides".to_owned(),
         "move_slides" => "Preparing to move slides".to_owned(),
         "set_theme" => "Preparing colors and fonts".to_owned(),
+        "draw" => match args["name"].as_str().map(str::trim) {
+            Some(name) if !name.is_empty() => format!("Drawing \u{201c}{}\u{201d}", short(name)),
+            _ => "Drawing".to_owned(),
+        },
+        "set_background" => "Preparing a background".to_owned(),
+        "design_layouts" => "Designing the layouts".to_owned(),
+        "look" => "Looking at the slides".to_owned(),
         _ => "Working".to_owned(),
     }
 }

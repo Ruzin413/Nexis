@@ -19,7 +19,7 @@ use crate::prompt::{
     SLIDES_SYSTEM_PROMPT, SYSTEM_PROMPT, WORD_SYSTEM_PROMPT, pdf_message, slides_message,
     without_file, word_message, workbook_message,
 };
-use crate::slides::{SlideTools, slide_definitions};
+use crate::slides::{SlideEyes, SlideTools, slide_definitions};
 use crate::tools::{Proposal, Tools, definitions};
 use crate::word::{WordSelection, WordTools, word_definitions};
 
@@ -249,20 +249,43 @@ impl Session {
         on_event: &mut dyn FnMut(SessionEvent),
         cancel: &AtomicBool,
     ) -> Result<SessionSummary, Error> {
+        self.run_slides_seen(
+            config,
+            key,
+            pres,
+            suggestions,
+            request,
+            None,
+            on_event,
+            cancel,
+        )
+    }
+
+    /// The same with `eyes`, which let the model look at what it made.
+    #[allow(clippy::too_many_arguments)]
+    pub fn run_slides_seen(
+        &mut self,
+        config: &Config,
+        key: &ApiKey,
+        pres: Presentation,
+        suggestions: &mut Suggestions<Presentation>,
+        request: &SlidesRequest,
+        eyes: Option<&mut dyn SlideEyes>,
+        on_event: &mut dyn FnMut(SessionEvent),
+        cancel: &AtomicBool,
+    ) -> Result<SessionSummary, Error> {
+        let mut definitions = slide_definitions();
         let mut tools = SlideTools::new(pres, suggestions, &self.author);
+        match eyes {
+            Some(eyes) => tools = tools.with_eyes(eyes, config.pictures),
+            None => definitions.retain(|d| d.function.name != "look"),
+        }
         self.ask(slides_message(
             &tools.first_view(request.slide),
             &tools.place_json(request.slide, &request.shapes),
             &request.text,
         ));
-        self.exchange(
-            config,
-            key,
-            &slide_definitions(),
-            &mut tools,
-            on_event,
-            cancel,
-        )
+        self.exchange(config, key, &definitions, &mut tools, on_event, cancel)
     }
 
     /// Runs one request about a PDF file. It is only read, so nothing is
@@ -405,6 +428,10 @@ impl ToolExecutor for Executor<'_, '_, '_> {
             (self.events.borrow_mut())(SessionEvent::Proposed(proposal.clone()));
         }
         result
+    }
+
+    fn pictures(&mut self) -> Vec<Vec<u8>> {
+        self.tools.pictures()
     }
 }
 

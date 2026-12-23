@@ -4,6 +4,7 @@
 //! Everything but [`panel`] works without a window and is tested so.
 
 pub mod convo;
+pub mod eyes;
 pub mod fake;
 pub mod keys;
 pub mod pages;
@@ -14,6 +15,7 @@ pub mod runner;
 pub mod saved;
 pub mod settings;
 pub mod sign_in;
+pub mod trial;
 pub mod word;
 
 #[cfg(test)]

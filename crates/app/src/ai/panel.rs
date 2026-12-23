@@ -829,6 +829,10 @@ impl Assistant {
                 return;
             }
         };
+        let mut config = config;
+        if self.kind == Kind::Presentation {
+            config.pictures |= self.note_seeing(&config.model);
+        }
         let label = self.label(&self.provider, &config.model);
         let provider = self.provider.clone();
         self.slot()
@@ -899,6 +903,23 @@ impl Assistant {
             Err(e) => self.slot().convo.note_error(e),
         }
         self.refresh(cx);
+    }
+
+    /// Whether the list of the service in use says that a model sees
+    /// pictures; that is kept, as the list is not always there.
+    fn note_seeing(&mut self, model: &str) -> bool {
+        let id = self.provider.id.clone();
+        let Some(ModelList::Loaded(list)) = self.lists.get(&id) else {
+            // For the next request.
+            self.load_models(&id, false);
+            return false;
+        };
+        let sees = list.iter().find(|m| m.id == model).and_then(|m| m.pictures);
+        let sees = sees == Some(true);
+        if let Err(e) = settings::set_sees(&mut self.setup.store, &id, model, sees) {
+            self.setup.store_problem = Some(e);
+        }
+        sees
     }
 
     fn back_to_chat_if_ready(&mut self, window: &mut Window, cx: &mut Context<Self>) {

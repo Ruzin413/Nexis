@@ -3,7 +3,7 @@
 
 mod layout;
 mod pane;
-mod source;
+pub(crate) mod source;
 mod work;
 
 pub use pane::{Leaves, OfWorkbook, PrintPane, Subject};

@@ -14,6 +14,7 @@ pub mod album;
 pub mod anim;
 mod body;
 mod chart;
+pub mod check;
 pub mod clips;
 pub mod comments;
 pub mod comments_check;

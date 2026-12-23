@@ -133,10 +133,11 @@ pub struct Pages {
     sizes: Vec<(f32, f32)>,
 }
 
-struct FromMedia<'a> {
-    media: &'a BTreeMap<String, Media>,
-    pictures: &'a mut HashMap<String, Option<Picture>>,
-    shaper: &'a TextShaper,
+/// Pictures and letters of a document, for a canvas.
+pub(crate) struct FromMedia<'a> {
+    pub media: &'a BTreeMap<String, Media>,
+    pub pictures: &'a mut HashMap<String, Option<Picture>>,
+    pub shaper: &'a TextShaper,
 }
 
 impl Sources for FromMedia<'_> {

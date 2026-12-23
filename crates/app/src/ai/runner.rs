@@ -6,6 +6,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::thread;
 
+use super::eyes::Eyes;
 use super::pdf::PdfPages;
 use ed_ai_client::{ApiKey, Config, Error, ModelInfo, Retrying, Usage, list_models};
 use ed_ai_tools::{
@@ -167,12 +168,13 @@ fn run(job: Job, config: &Config, key: &ApiKey, tx: &Sender<RunEvent>, cancel: &
             request,
         } => {
             let mut list = Suggestions::new();
-            let result = session.run_slides(
+            let result = session.run_slides_seen(
                 config,
                 key,
                 *pres,
                 &mut list,
                 &request,
+                Some(&mut Eyes::default()),
                 &mut forward(describe_slides_call),
                 cancel,
             );
