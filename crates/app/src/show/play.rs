@@ -17,6 +17,7 @@ use ed_slides::transitions_list::key_of;
 use ed_slides::{Due, Fired, Playback, Renderer, Shown, SlideScene, link_at, shape_at, tint_items};
 use ed_text::Shaper;
 
+use super::change::Part;
 use super::{Nav, Step};
 
 /// How one slide gives way to the next.
@@ -316,14 +317,20 @@ impl<S: Shaper> Play<S> {
     }
 
     /// What a slide shows at a moment, in slide pixels.
-    pub fn items(&mut self, m: Moment) -> Vec<Item> {
+    pub fn items(&mut self, m: Moment, part: Part) -> Vec<Item> {
         let parts = self.parts(m);
         let Some(scene) = self.scene(m.slide) else {
             return Vec::new();
         };
+        let first = scene.parts.first().map_or(scene.items.len(), |p| p.1.start);
         let mut all = Vec::new();
         for (range, shown) in parts {
-            if shown.alpha <= 0.0 {
+            let seen = match part {
+                Part::All => range.clone(),
+                Part::Ground => range.start..range.end.min(first),
+                Part::Content => range.start.max(first)..range.end,
+            };
+            if shown.alpha <= 0.0 || seen.is_empty() {
                 continue;
             }
             let id = scene.parts.iter().find(|p| p.1 == range).map(|p| p.0);
@@ -338,7 +345,7 @@ impl<S: Shaper> Play<S> {
                 dx: shown.dx + center.x * (1.0 - s),
                 dy: shown.dy + center.y * (1.0 - s),
             };
-            let mut items = to.items(scene.items.get(range).unwrap_or_default());
+            let mut items = to.items(scene.items.get(seen).unwrap_or_default());
             tint_items(&mut items, &shown.tints);
             if shown.turn != 0.0 {
                 items = vec![Item::Rotated {

@@ -18,6 +18,7 @@ pub mod clips;
 pub mod comments;
 pub mod comments_check;
 mod compare;
+pub mod content;
 mod cut;
 pub mod design;
 pub mod diagram;

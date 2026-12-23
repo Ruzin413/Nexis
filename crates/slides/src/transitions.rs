@@ -10,8 +10,15 @@ use ed_render::Rect;
 /// What a piece shows.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Of {
+    /// The slide; without its background where that stays behind.
     Old,
     New,
+    /// Only what is behind everything on the slide.
+    OldGround,
+    NewGround,
+    /// The content of a slide in black.
+    OldDark,
+    NewDark,
     /// 0xRRGGBB.
     Color(u32),
 }
@@ -337,17 +344,11 @@ fn passing(key: &Key, k: f32, gap: f32, tilt: f32, far: f32) -> Vec<Piece> {
     ])
 }
 
-/// The old slide opens like two doors onto the new one, or the new one
-/// closes over it.
-fn doors(key: &Key, k: f32, opening: bool) -> Vec<Piece> {
+/// The old slide opens like two doors onto the new one.
+fn doors(key: &Key, k: f32) -> Vec<Piece> {
     let lying = !key.vertical("dir");
     let k = smooth(k);
-    let (of, open) = if opening {
-        (Of::Old, k)
-    } else {
-        (Of::New, 1.0 - k)
-    };
-    let angle = open * std::f32::consts::FRAC_PI_2;
+    let angle = k * std::f32::consts::FRAC_PI_2;
     let (sin, cos) = angle.sin_cos();
     let half = |from: (f32, f32), side: f32| {
         let hinge = 0.5 * side;
@@ -360,18 +361,12 @@ fn doors(key: &Key, k: f32, opening: bool) -> Vec<Piece> {
         };
         Plane {
             from,
-            ..Plane::new(of, ends, lying)
+            ..Plane::new(Of::Old, ends, lying)
         }
     };
-    let mut out = if opening {
-        let mut p = at(Of::New, 0.0, 0.0, 0.7 + 0.3 * k, 1.0);
-        p.shade = 0.5 * (1.0 - k);
-        vec![p]
-    } else {
-        let mut p = whole(Of::Old);
-        p.shade = 0.5 * k;
-        vec![p]
-    };
+    let mut p = at(Of::New, 0.0, 0.0, 0.7 + 0.3 * k, 1.0);
+    p.shade = 0.5 * (1.0 - k);
+    let mut out = vec![p];
     out.extend(space(vec![half((0.0, 0.5), -1.0), half((0.5, 1.0), 1.0)]));
     out
 }
@@ -513,9 +508,12 @@ impl Piece {
 /// front, over black. `ratio` is the slide's width over its height, and
 /// `chance` is a number of the slide, for a transition chosen by chance.
 pub fn pieces(key: &str, k: f32, ratio: f32, chance: u64) -> Vec<Piece> {
-    let key = Key::new(key);
     let k = k.clamp(0.0, 1.0);
     let ratio = ratio.clamp(0.1, 10.0);
+    if crate::content::keeps_ground(key) {
+        return crate::content::pieces(key, k, ratio);
+    }
+    let key = Key::new(key);
     let (x, y) = key.way();
     let out_ = key.get("dir") != Some("in");
     // Rows so that cells are about square.
@@ -540,12 +538,8 @@ pub fn pieces(key: &str, k: f32, ratio: f32, chance: u64) -> Vec<Piece> {
         "cut" => vec![whole(if k < 0.5 { Of::Old } else { Of::New })],
         "fade" if key.is("thruBlk") => through(0, k, 0.5),
         "flash" => through(0xFFFFFF, k, 0.25),
-        "push" | "pan" => {
-            let k = if key.name == "pan" {
-                smooth(k)
-            } else {
-                settle(k)
-            };
+        "push" => {
+            let k = settle(k);
             vec![
                 at(Of::Old, x * k, y * k, 1.0, 1.0),
                 at(Of::New, x * (k - 1.0), y * (k - 1.0), 1.0, 1.0),
@@ -714,33 +708,13 @@ pub fn pieces(key: &str, k: f32, ratio: f32, chance: u64) -> Vec<Piece> {
             ])
         }
         "gallery" => passing(&key, k, 0.12, 0.5, 0.35),
-        "conveyor" => passing(&key, k, 0.05, -0.35, 0.2),
-        "ferris" => {
-            let way = if x > 0.0 { 1.0 } else { -1.0 };
-            let k = smooth(k);
-            let one = |of: Of, a: f32| {
-                let (sin, cos) = (a * std::f32::consts::FRAC_PI_2).sin_cos();
-                at(of, way * sin * 1.1, (1.0 - cos) * 0.9, 1.0, 1.0)
-            };
-            vec![one(Of::Old, k), one(Of::New, k - 1.0)]
-        }
-        "doors" => doors(&key, k, true),
-        "window" => doors(&key, k, false),
-        "warp" | "flythrough" => {
-            let into = match key.name {
-                "warp" => key.get("dir") == Some("in"),
-                _ => key.get("dir") != Some("out"),
-            };
+        "doors" => doors(&key, k),
+        "warp" => {
             let (gone, here) = (span(k, 0.0, 0.6), span(k, 0.3, 1.0));
-            let bounce = if key.is("hasBounce") {
-                0.05 * (here * std::f32::consts::PI).sin()
+            let (old, new) = if key.get("dir") == Some("in") {
+                (1.0 + 0.8 * gone * gone, 0.5 + 0.5 * settle(here))
             } else {
-                0.0
-            };
-            let (old, new) = if into {
-                (1.0 + 0.8 * gone * gone, 0.5 + 0.5 * settle(here) + bounce)
-            } else {
-                (1.0 - 0.5 * gone * gone, 1.8 - 0.8 * settle(here) - bounce)
+                (1.0 - 0.5 * gone * gone, 1.8 - 0.8 * settle(here))
             };
             vec![
                 at(Of::Old, 0.0, 0.0, old, 1.0 - gone),
@@ -946,8 +920,9 @@ pub fn picture(key: &str, (across, down): (usize, usize), old: u32, new: u32) ->
     let mut cells = vec![0x202020; across * down];
     for p in &all {
         let color = match p.of {
-            Of::Old => old,
-            Of::New => new,
+            Of::Old | Of::OldGround => old,
+            Of::New | Of::NewGround => new,
+            Of::OldDark | Of::NewDark => 0,
             Of::Color(c) => c,
         };
         let color = mix(color, 0, p.shade);
