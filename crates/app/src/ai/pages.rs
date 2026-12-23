@@ -14,7 +14,7 @@ use ed_model::history::History;
 use ed_model::slide_ops::{SlideOp, SlideTarget, SlideValue};
 use ed_model::slides::{Presentation, Shape, ShapeKind, SlideId};
 use ed_model::suggest::{Inspect, Proposed, SuggestionId, Suggestions};
-use ed_ui::chat::{Card, CardRow, CardState};
+use ed_ui::chat::{Card, CardRow, CardState, Drawing};
 
 /// Changes listed on a card; the rest are counted.
 const ROWS_SHOWN: usize = 8;
@@ -42,6 +42,15 @@ pub trait Page: Inspect + Clone {
     /// What a target is with its verb, for "... changed since this was
     /// suggested".
     fn name(target: &Self::Target) -> &'static str;
+    /// Whether an operation would do harm when `target` is no longer as it
+    /// was.
+    fn minds(_: &Self::Op, _: &Self::Target) -> bool {
+        true
+    }
+    /// The operation as it has to be for the document as it is now.
+    fn placed(&self, p: &Proposed<Self>) -> Self::Op {
+        p.op.clone()
+    }
 }
 
 /// Content a suggestion was based on.
@@ -66,6 +75,7 @@ struct Tracked<D: Page> {
     state: CardState,
     message: Option<String>,
     basis: Vec<Basis<D>>,
+    picture: Option<Drawing>,
 }
 
 /// The cards of one conversation. A card's id is its index.
@@ -103,6 +113,7 @@ impl<D: Page> PageReview<D> {
             state: CardState::Waiting,
             message: None,
             basis: Vec::new(),
+            picture: None,
         });
         (self.cards.len() - 1) as u64
     }
@@ -132,8 +143,15 @@ impl<D: Page> PageReview<D> {
             let card = &mut self.cards[i];
             match list.get(card.id) {
                 Some(s) => {
-                    for change in s.ops().iter().flat_map(|p| &p.changes) {
-                        if !card.basis.iter().any(|b| b.target == change.target) {
+                    let all = s.ops().iter();
+                    let all = all.flat_map(|p| p.changes.iter().map(move |c| (&p.op, c)));
+                    let mut seen: Vec<&D::Target> = Vec::new();
+                    for (op, change) in all {
+                        if seen.contains(&&change.target) {
+                            continue;
+                        }
+                        seen.push(&change.target);
+                        if D::minds(op, &change.target) {
                             card.basis.push(Basis {
                                 target: change.target.clone(),
                                 value: change.old.clone(),
@@ -180,6 +198,14 @@ impl<D: Page> PageReview<D> {
         }
         self.batches[batch].list = Some(list);
         added
+    }
+
+    /// How a suggestion of the batch would look.
+    pub fn set_picture(&mut self, batch: usize, id: SuggestionId, picture: Drawing) {
+        let mut all = self.cards.iter_mut();
+        if let Some(c) = all.find(|c| c.batch == batch && c.id == id) {
+            c.picture = Some(picture);
+        }
     }
 
     fn ops(&self, i: usize) -> Option<&[Proposed<D>]> {
@@ -306,13 +332,12 @@ impl<D: Page> PageReview<D> {
             };
             let fits = history.transact(&mut trial, "", |tx| {
                 for p in ops {
-                    if p.changes
-                        .iter()
-                        .any(|c| !D::same(&c.old, &tx.doc().read(&c.target)))
-                    {
+                    let mut minded = p.changes.iter().filter(|c| D::minds(&p.op, &c.target));
+                    if minded.any(|c| !D::same(&c.old, &tx.doc().read(&c.target))) {
                         return Err(());
                     }
-                    tx.apply(&p.op).map_err(|_| ())?;
+                    let op = tx.doc().placed(p);
+                    tx.apply(&op).map_err(|_| ())?;
                 }
                 Ok(())
             });
@@ -387,6 +412,7 @@ impl<D: Page> PageReview<D> {
             title: c.label.clone().into(),
             rows,
             more,
+            picture: c.picture.clone(),
             state: c.state,
             message: c.message.clone().map(Into::into),
         })
@@ -665,5 +691,13 @@ impl Page for Presentation {
             SlideTarget::Slide(_) | SlideTarget::ShapeOrder(_) => "this slide was",
             SlideTarget::Shape(..) => "this text was",
         }
+    }
+
+    fn minds(op: &SlideOp, target: &SlideTarget) -> bool {
+        Presentation::minds(op, target)
+    }
+
+    fn placed(&self, p: &Proposed<Presentation>) -> SlideOp {
+        Presentation::placed(self, p)
     }
 }

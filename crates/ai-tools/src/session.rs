@@ -19,7 +19,7 @@ use crate::prompt::{
     SLIDES_SYSTEM_PROMPT, SYSTEM_PROMPT, WORD_SYSTEM_PROMPT, pdf_message, slides_message,
     without_file, word_message, workbook_message,
 };
-use crate::slides::{SlideTools, slide_definitions};
+use crate::slides::{SlideEyes, SlideTools, TemplateShelf, asks_for_design};
 use crate::tools::{Proposal, Tools, definitions};
 use crate::word::{WordSelection, WordTools, word_definitions};
 
@@ -67,6 +67,15 @@ pub struct SlidesRequest {
     /// The slide shown, and the shapes selected on it.
     pub slide: Option<SlideId>,
     pub shapes: Vec<ShapeId>,
+}
+
+/// What the app does for a request about a presentation. Without a part of
+/// it the model does not get the tools for that.
+#[derive(Default)]
+pub struct SlideHelp<'h> {
+    /// Draws and checks slides, so that the model can look at them.
+    pub eyes: Option<&'h mut dyn SlideEyes>,
+    pub templates: Option<&'h dyn TemplateShelf>,
 }
 
 /// What happens during a request, in order.
@@ -251,20 +260,48 @@ impl Session {
         on_event: &mut dyn FnMut(SessionEvent),
         cancel: &AtomicBool,
     ) -> Result<SessionSummary, Error> {
+        self.run_slides_seen(
+            config,
+            key,
+            pres,
+            suggestions,
+            request,
+            SlideHelp::default(),
+            on_event,
+            cancel,
+        )
+    }
+
+    /// The same with what the app can do for the model.
+    #[allow(clippy::too_many_arguments)]
+    pub fn run_slides_seen(
+        &mut self,
+        config: &Config,
+        key: &ApiKey,
+        pres: Presentation,
+        suggestions: &mut Suggestions<Presentation>,
+        request: &SlidesRequest,
+        help: SlideHelp<'_>,
+        on_event: &mut dyn FnMut(SessionEvent),
+        cancel: &AtomicBool,
+    ) -> Result<SessionSummary, Error> {
         let mut tools = SlideTools::new(pres, suggestions, &self.author);
+        if let Some(eyes) = help.eyes {
+            tools = tools.with_eyes(eyes, config.pictures);
+        }
+        if let Some(shelf) = help.templates {
+            tools = tools.with_templates(shelf);
+        }
+        if asks_for_design(&request.text) {
+            tools = tools.for_design();
+        }
+        let definitions = tools.definitions();
         self.ask(slides_message(
             &tools.first_view(request.slide),
             &tools.place_json(request.slide, &request.shapes),
             &request.text,
         ));
-        self.exchange(
-            config,
-            key,
-            &slide_definitions(),
-            &mut tools,
-            on_event,
-            cancel,
-        )
+        self.exchange(config, key, &definitions, &mut tools, on_event, cancel)
     }
 
     /// Runs one request about a PDF file. It is only read, so nothing is
@@ -408,6 +445,14 @@ impl ToolExecutor for Executor<'_, '_, '_> {
             (self.events.borrow_mut())(SessionEvent::Proposed(proposal.clone()));
         }
         result
+    }
+
+    fn pictures(&mut self) -> Vec<Vec<u8>> {
+        self.tools.pictures()
+    }
+
+    fn more_tools(&mut self) -> Vec<ToolDefinition> {
+        self.tools.more_tools()
     }
 }
 

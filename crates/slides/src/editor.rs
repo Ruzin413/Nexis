@@ -259,11 +259,14 @@ impl<S: Shaper> SlideEditor<S> {
             let mut added = None;
             for p in ops {
                 for change in &p.changes {
-                    if !Presentation::same(&change.old, &tx.doc().pres.read(&change.target)) {
+                    let same =
+                        || Presentation::same(&change.old, &tx.doc().pres.read(&change.target));
+                    if Presentation::minds(&p.op, &change.target) && !same() {
                         return Err(AcceptError::Conflict(change.target.clone()));
                     }
                 }
-                tx.apply(&DeckOp::Slide(Box::new(p.op.clone())))?;
+                let op = tx.doc().pres.placed(p);
+                tx.apply(&DeckOp::Slide(Box::new(op)))?;
                 if let SlideOp::InsertSlide { id, .. } = &p.op {
                     added = Some(*id);
                 }

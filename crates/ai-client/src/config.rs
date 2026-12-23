@@ -46,6 +46,8 @@ pub struct Config {
     /// model is briefly unavailable. Never after words have arrived.
     pub retries: u32,
     pub retry_pause: Duration,
+    /// The model can see pictures, so tools may show it some.
+    pub pictures: bool,
 }
 
 impl Default for Config {
@@ -61,6 +63,7 @@ impl Default for Config {
             max_output_tokens: DEFAULT_MAX_OUTPUT_TOKENS,
             retries: DEFAULT_RETRIES,
             retry_pause: DEFAULT_RETRY_PAUSE,
+            pictures: false,
         }
     }
 }

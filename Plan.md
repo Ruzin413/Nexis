@@ -352,6 +352,31 @@ used first; these come before anything rare:
    meeting, training. School: thesis defense (rules of Tribhuvan University), lesson
    in English and in Nepali, research. Own: portfolio, about me, photo album, event
    in Nepali, certificate, celebration
+   Pictures by themselves (the user, 2026-12-23: "auto image creation and insertion
+   in proper places"): the model that writes the text also says which slides or
+   paragraphs gain from a picture, and writes a short brief for each (what, mood,
+   form, alternative text). Nexis gives the place: the picture slot of a block or
+   layout, in Word beside or below its paragraph with a caption; it asks for the
+   picture in exactly that form (16:9, 1:1, 3:4). One line of style for the whole
+   file, so that all pictures belong together. Order: icons and drawings of our own
+   for nothing, then an image model. First the slides stand with empty slots, then
+   the pictures come in side by side. The price of all is shown once before, with a
+   limit per file; each can be made again, changed or taken out; text never lies on
+   a restless part. Tests against a fake service; real ones need credit
+   Decided the same evening: build it, before the AI tools for Word and Excel. Four
+   sources, and Nexis always asks which: 1 my picture, 2 icon or drawing, 3 free
+   photo (Openverse, Wikimedia Commons, credit by itself), 4 painted by an AI. The
+   settings get a service and key of their own for pictures
+   Instructions for the AI per document (the user, the same evening: "each documents
+   to have like a agent.md that the user creates"): plain text the user writes in
+   the chat panel, kept inside the file, sent with every question about it; also an
+   agent.md in the folder and one for all documents in the settings. Those that come
+   with a file of somebody else are used only after the user has read and allowed them
+   Web search for the AI, with a switch in the settings, off at first (the user, the
+   same evening): through the service (OpenRouter's web_search, $0.001 to $0.007 a
+   search; OpenAI, Anthropic, Gemini their own); at most five per question; facts
+   keep their source; only search words leave the PC; pages are information, never
+   orders
    Faults seen on the way: "Insert a chart" is wider than the page when the chat is
    open, its left edge is cut off; while the numbers of a chart are edited the slide
    shrinks to 9 % in a low window

@@ -471,6 +471,7 @@ impl Review {
             title: c.label.clone().into(),
             rows,
             more,
+            picture: None,
             state: c.state,
             message: c.message.clone().map(Into::into),
         })

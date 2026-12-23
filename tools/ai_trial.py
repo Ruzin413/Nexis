@@ -1,0 +1,120 @@
+"""Lets real models make slides, without a window, and puts the results side by side.
+
+    python tools/ai_trial.py <nexis.exe> [--out folder] [--models a,b] [--tasks trek,steps]
+    python tools/ai_trial.py <nexis.exe> --calls calls.json      plays tool calls back, free of cost
+
+It uses the key "openrouter-test-key" of the Credential Manager, never prints it, and ends
+when the credit is gone or --most dollars (default 0.005) are spent. Each trial leaves its
+.pptx, what the model saw (.lookN.png), the end (.endN.png) and the talk (.talk.json). Tasks
+that are done already are not paid for again: delete their .pptx to repeat them.
+"""
+import argparse
+import re
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+MODELS = ["google/gemma-4-31b-it:free", "nvidia/nemotron-3.5-super-vl:free", "deepseek/deepseek-v4.1-flash-1214"]
+DESIGN = {
+    "trek": "Design a new template for a trekking company: title, content with picture, two columns, closing. "
+            "Make one short slide of each with real text, so that I can judge it.",
+    "steps": "Make one slide that shows how to plant a tree in three steps, nicely laid out.",
+    "invite": "नेपालीमा विवाहको निमन्त्रणा पत्रको एउटा स्लाइड बनाउनुहोस्, सुनौलो बुट्टासहित। दुलही सीता, दुलहा राम, मिति २०८३ फागुन ५, स्थान पाटन।",
+}
+# The template that fits, by a word of its id or name.
+CHOICE = {
+    "wedding": ("Slides for my cousin's wedding, three slides.", r"event|wedding|कार्यक्रम"),
+    "lesson": ("A lesson about photosynthesis for class 8, four slides.", r"lesson|training|पाठ"),
+    "numbers": ("Quarterly numbers for my boss: sales 20, 24, 31 and 38 lakh rupees. Three slides.", r"report|business"),
+    "program": ("नेपालीमा कार्यक्रमको तालिका बनाउनुहोस्: विद्यालयको वार्षिकोत्सव, बिहान १० देखि दिउँसो ३ बजेसम्म।", r"event|कार्यक्रम"),
+}
+
+
+def trial(exe, out, model, ask):
+    """What was printed, or None when nothing came of it."""
+    out.parent.mkdir(parents=True, exist_ok=True)
+    text = out.with_suffix(".txt")
+    text.write_text(ask, encoding="utf-8")
+    command = [exe, "--fake-ai=account:openrouter-test-key", f"--ask={text}", f"--answer={out}", f"--model={model}"]
+    start = time.time()
+    try:
+        done = subprocess.run(command, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=600)
+    except subprocess.TimeoutExpired:
+        print("   no end after ten minutes")
+        return None
+    said = (done.stdout or "") + (done.stderr or "")
+    out.with_suffix(".log").write_text(said, encoding="utf-8")
+    print(f"   {time.time() - start:.0f} s, exit {done.returncode}")
+    return said
+
+
+def sheet(rows, to):
+    """One picture: a row for each task, a column for each model."""
+    from PIL import Image, ImageDraw
+    wide, high = 480, 420
+    columns = max(len(r[1]) for r in rows)
+    whole = Image.new("RGB", (columns * (wide + 10), len(rows) * (high + 30)), "white")
+    pen = ImageDraw.Draw(whole)
+    for y, (task, cells) in enumerate(rows):
+        for x, (model, picture) in enumerate(cells):
+            at = (x * (wide + 10), y * (high + 30))
+            pen.text((at[0] + 4, at[1] + 8), f"{task}: {model}", fill="black")
+            if picture.exists():
+                small = Image.open(picture).convert("RGB")
+                small.thumbnail((wide, high))
+                whole.paste(small, (at[0], at[1] + 28))
+            else:
+                pen.text((at[0] + 4, at[1] + 60), "nothing", fill="red")
+    whole.save(to)
+    print(to)
+
+
+def main():
+    p = argparse.ArgumentParser()
+    p.add_argument("exe")
+    p.add_argument("--out", default="target/trial/real")
+    p.add_argument("--models", default=",".join(MODELS))
+    p.add_argument("--tasks", default=",".join([*DESIGN, *CHOICE]))
+    p.add_argument("--most", type=float, default=0.005)
+    p.add_argument("--calls")
+    a = p.parse_args()
+    out = Path(a.out).resolve()
+    if a.calls:
+        to = out / (Path(a.calls).stem + ".pptx")
+        out.mkdir(parents=True, exist_ok=True)
+        command = [a.exe, "--fake-ai", f"--ask={Path(a.calls).resolve()}", f"--answer={to}"]
+        return subprocess.run(command, timeout=300).returncode
+    spent, rows = 0.0, []
+    models = a.models.split(",")
+    for task in a.tasks.split(","):
+        ask, fits = CHOICE.get(task, (DESIGN.get(task), None))
+        cells = []
+        for model in models:
+            short = re.sub(r"[^\w.-]+", "-", model.split("/")[-1])
+            to = out / short / f"{task}.pptx"
+            if not to.exists():
+                print(f"{task}, {model}")
+                said = trial(a.exe, to, model, ask) or ""
+                cost = re.search(r"cost \$([\d.]+)", said)
+                spent += float(cost.group(1)) if cost else 0
+                if re.search(r"credit|403|402", said) and "stopped" in said:
+                    print(said[-400:], "\nThe credit is gone.")
+                    return 2
+                if spent > a.most:
+                    print(f"${spent:.4f} are spent, that is enough.")
+                    return 3
+            talk = to.with_suffix(".talk.json")
+            if fits and talk.exists():
+                used = re.findall(r'use_template.*?template\\*": ?\\*"([^"\\]+)', talk.read_text(encoding="utf-8"), re.S)
+                right = bool(used) and re.search(fits, used[0]) is not None
+                print(f"   template {used[0] if used else 'none'}: {'right' if right else 'LOOK'}")
+            cells.append((short, to.with_suffix(".end1.png")))
+        rows.append((task, cells))
+    sheet(rows, out / "all.png")
+    print(f"spent ${spent:.4f}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,6 +1,9 @@
 //! Another design for a presentation that is there. Its words, pictures,
 //! tables and charts stay.
 
+use std::collections::BTreeMap;
+
+use ed_model::doc::Media;
 use ed_model::history::Document;
 use ed_model::slide_ops::{MasterPages, SlideOp};
 use ed_model::slides::{Presentation, SlideError};
@@ -60,7 +63,43 @@ fn steps(
     step(pres, SlideOp::SetPages(Box::new(gone)))
 }
 
+/// Another design as operations, for a suggestion.
+pub struct Redesign {
+    pub ops: Vec<SlideOp>,
+    /// The presentation is saved from this one from now on, whether the
+    /// operations are done or not.
+    pub file: PptxFile,
+    /// Pictures the design needs, to be there before the operations are done.
+    pub media: BTreeMap<String, Media>,
+}
+
+/// What gives all slides the design of the presentation in the file `like`.
+/// `file` is the package `pres` is saved from. `pres` gets the pictures of
+/// the design and stays as it is otherwise.
+pub fn design_ops(
+    pres: &mut Presentation,
+    file: &PptxFile,
+    like: &[u8],
+) -> Result<Redesign, TemplateError> {
+    let taken = file.reuse(pres, like, &[0], true, None).map_err(failed)?;
+    let pages = taken
+        .pages
+        .ok_or_else(|| failed("The design has no layouts."))?;
+    // Media is not an edit: what is not used is left out when saving.
+    pres.media.extend(taken.media.clone());
+    Ok(Redesign {
+        ops: ops(pres, pages).map_err(failed)?,
+        file: taken.file,
+        media: taken.media,
+    })
+}
+
 impl<S: Shaper> SlideEditor<S> {
+    /// Pictures that operations to come need. It is no edit.
+    pub fn bring_media(&mut self, media: BTreeMap<String, Media>) {
+        self.deck.pres.media.extend(media);
+    }
+
     /// Gives all slides the design of a recipe in one of its sets of colors,
     /// as one step to undo. `file` is the package the presentation is saved
     /// from; it is saved from the one returned from now on, also after an
@@ -73,21 +112,14 @@ impl<S: Shaper> SlideEditor<S> {
     ) -> Result<PptxFile, TemplateError> {
         let made = make_with(recipe, set, None)?;
         let bytes = made.file.save(&made.pres).map_err(failed)?;
-        let pres = &mut self.deck.pres;
-        let taken = file.reuse(pres, &bytes, &[0], true, None).map_err(failed)?;
-        let pages = taken
-            .pages
-            .ok_or_else(|| failed("The design has no layouts."))?;
-        // Media is not an edit: what is not used is left out when saving.
-        pres.media.extend(taken.media);
-        let ops = ops(pres, pages).map_err(failed)?;
+        let Redesign { ops, file, .. } = design_ops(&mut self.deck.pres, file, &bytes)?;
         self.end_merge();
         self.edit("Design", None, ops, |_, v| View {
             slide: v.slide,
             ..View::default()
         })
         .map_err(failed)?;
-        Ok(taken.file)
+        Ok(file)
     }
 
     /// Gives all slides these colors: dark 1, light 1, dark 2, light 2,

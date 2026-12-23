@@ -9,7 +9,7 @@ libraries do the window (GPUI), letter shapes (HarfRust, Skrifa), line breaks
 Fonts, icons, word lists and the definitions of the shapes also come from open
 sources; their licenses are in the repository.
 
-This is the list of everything done so far. State: 23 December 2026, 19:30.
+This is the list of everything done so far. State: 23 December 2026, 21:00.
 
 **What the words mean here**
 
@@ -83,6 +83,12 @@ in the test file, are not pressed.
 - Chat panel at the right, like in VS Code, with a service, key and model of your
   choice. For OpenRouter, Vercel AI Gateway and Hugging Face one also chooses who
   runs the model: the cheapest, the fastest, or companies of one's own choice.
+- **What the AI can do:** read and change all three kinds of files by about 50 tools,
+  each change shown first. For slides it picks one of the templates by its
+  description, fills blocks such as steps, cards, numbers and charts that Nexis sets
+  neatly, draws, designs whole templates, looks at its slides and corrects them, and
+  saves templates. Tried with recorded answers only; how good real models are with
+  the newest tools is not known yet.
 
 ## Word
 

@@ -35,6 +35,7 @@ use ed_pptx::PptxFile;
 
 pub use about::{About, TemplateError, TemplateId, Templates};
 pub use blocks::{Bar, Block, Chart, Item, Items, Picture, Plan, PlanRow, Quote, Series, Table};
+pub use change::{Redesign, design_ops};
 pub use decor::{KINDS as DECORATIONS, is_known as is_decoration};
 pub use insert::new_slide;
 pub use recipe::{Back, ColorSet, Decor, Fonts, Frame, Look, Page, Place, Recipe, Slide};

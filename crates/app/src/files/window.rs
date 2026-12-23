@@ -41,6 +41,7 @@ use crate::view::{DocumentView, FinishMail};
 mod album;
 mod compare;
 mod compare_merge;
+mod designed;
 mod info;
 mod own;
 mod print;

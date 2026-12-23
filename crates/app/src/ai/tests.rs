@@ -757,6 +757,55 @@ fn slide_changes_are_suggested_accepted_and_undone() {
     assert_eq!(kind, Kind::Presentation);
 }
 
+/// New slides keep their places by the slides around them, so refusing one
+/// leaves the others as they are, and they can be taken in any order.
+#[test]
+fn new_slides_are_accepted_one_by_one() {
+    let mut e = SlideEditor::new(FakeShaper, ed_pptx::blank().unwrap().0);
+    let slide = e.current_slide().unwrap();
+    let shape = e.presentation().slide(slide).unwrap().shapes[0].id;
+    let first = SlideOp::SetText {
+        loc: TextLoc::shape(slide, shape),
+        body: Some(Box::new(TextBody::plain("Start"))),
+    };
+    e.edit("Title", None, vec![first], |_, v| v.clone())
+        .unwrap();
+    let before = e.presentation().clone();
+    let mut list = Suggestions::new();
+    let mut tools = ed_ai_tools::SlideTools::new(before.clone(), &mut list, "AI");
+    let slides = r#"{"slides": [{"title": "A"}, {"title": "B"}, {"title": "C"}, {"title": "D"}]}"#;
+    tools.call("add_slide", slides).unwrap();
+    let look = r#"{"layout": "master", "fill": "light2"}"#;
+    tools.call("set_background", look).unwrap();
+    let mut review: PageReview<ed_model::slides::Presentation> = PageReview::default();
+    let batch = review.open_batch(before.clone());
+    // The design first, then the four slides.
+    let ids = review.fill(batch, ed_ai_tools::by_slide(&before, list));
+    assert_eq!(ids.len(), 5);
+    let mut accept = |review: &mut PageReview<_>, card| {
+        let done = review.accept(card, |label, ops| {
+            e.accept_proposed(label, ops).map_err(|e| format!("{e:?}"))
+        });
+        assert_eq!(done, Ok(()));
+        review.check(e.presentation());
+        let p = e.presentation();
+        let titles = p
+            .slide_ids()
+            .iter()
+            .map(|id| p.slide(*id).unwrap().title().unwrap());
+        titles.collect::<String>()
+    };
+    assert_eq!(accept(&mut review, ids[3]), "StartC");
+    review.reject(ids[2]);
+    assert_eq!(review.card(ids[4]).unwrap().state, CardState::Pending);
+    assert_eq!(accept(&mut review, ids[1]), "StartAC");
+    assert_eq!(accept(&mut review, ids[4]), "StartACD");
+    // The design comes last and still fits.
+    assert_eq!(accept(&mut review, ids[0]), "StartACD");
+    while e.undo() {}
+    assert_eq!(e.presentation().slide_ids().len(), 1);
+}
+
 #[test]
 fn a_failed_request_can_be_tried_again_in_place() {
     // Nothing listens on this port.

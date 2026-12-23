@@ -60,6 +60,8 @@ pub const MODELS: &str = "ai.models";
 /// The longest answer each service's chosen model can give, in tokens,
 /// where its list says.
 pub const OUTPUT_LIMITS: &str = "ai.output_limits";
+/// Each service's model that is known to see pictures.
+pub const SEEING: &str = "ai.seeing";
 /// Services the user added: `[{"id", "name", "base_url"}]`.
 pub const CUSTOM: &str = "ai.custom_providers";
 /// OpenRouter may use services that may keep or learn from what is sent.
@@ -195,6 +197,17 @@ pub fn output_limit(store: &Store, id: &str) -> u32 {
         })
 }
 
+/// Remembers whether a model can see pictures, as its service said.
+pub fn set_sees(store: &mut Store, id: &str, model: &str, sees: bool) -> Result<(), String> {
+    let seeing = if sees { model.into() } else { Value::Null };
+    set_map_entry(store, SEEING, id, seeing)
+}
+
+/// Whether the model of a service is known to see pictures.
+pub fn sees(store: &Store, id: &str, model: &str) -> bool {
+    map_entry(store, SEEING, id).is_some_and(|v| v.as_str() == Some(model))
+}
+
 /// Answers longer than this are not asked for, whatever the model allows.
 const MAX_OUTPUT: u32 = 16_000;
 
@@ -203,6 +216,7 @@ pub fn config(store: &Store, provider: Provider, model: &str) -> Config {
     Config {
         max_output_tokens: output_limit(store, &provider.id),
         deny_data_collection: !sharing_allowed(store),
+        pictures: sees(store, &provider.id, model),
         runners: super::runners::chosen(store, &provider.id, model),
         ..Config::for_provider(provider, model)
     }

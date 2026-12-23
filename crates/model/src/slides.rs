@@ -1234,6 +1234,11 @@ impl Presentation {
         self.next_id = self.next_id.max(id);
     }
 
+    /// Lets every id handed out from now on be above `id`.
+    pub fn keep_ids_below(&mut self, id: u64) {
+        self.reserve(id);
+    }
+
     pub(crate) fn reserve_shape(&mut self, shape: &Shape) {
         shape.visit(&mut |s| self.next_id = self.next_id.max(s.id.0));
     }

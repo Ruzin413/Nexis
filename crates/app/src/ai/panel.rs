@@ -22,14 +22,16 @@ use gpui::{Context, Entity, Subscription, Task, WeakEntity, Window};
 use super::convo::{CONTINUE, Conversation};
 use super::keys::KeyStore;
 use super::pdf::PdfPages;
-use super::runner::{self, RunEvent, RunHandle};
+use super::runner::{self, Job, RunEvent, RunHandle, Suggested};
 use super::runners;
 use super::saved;
 use super::settings;
 use super::sign_in::{self, SigningIn};
 use crate::deck::SlidesView;
+use crate::files::window::Files;
 use crate::pdf_view::PdfView;
 use crate::view::DocumentView;
+use ed_model::suggest::Suggestions;
 
 /// How often a running request's events are read.
 const POLL: Duration = Duration::from_millis(30);
@@ -76,6 +78,8 @@ pub struct Assistant {
     document: Entity<DocumentView>,
     deck: Entity<SlidesView>,
     file: Entity<PdfView>,
+    /// The open files, once they are there: a new design adds to them.
+    files: Option<WeakEntity<Files>>,
     kind: Kind,
     setup: Setup,
     /// Every service, presets first.
@@ -172,6 +176,7 @@ impl Assistant {
             document,
             deck,
             file,
+            files: None,
             kind,
             setup,
             services: Vec::new(),
@@ -201,6 +206,10 @@ impl Assistant {
         this.reload_services();
         this.refresh(cx);
         this
+    }
+
+    pub fn know_files(&mut self, files: WeakEntity<Files>) {
+        self.files = Some(files);
     }
 
     /// The spreadsheet now holds another workbook, from `path` or new.
@@ -881,6 +890,10 @@ impl Assistant {
                 return;
             }
         };
+        let mut config = config;
+        if self.kind == Kind::Presentation {
+            config.pictures |= self.note_seeing(&config.model);
+        }
         let label = self.label(&self.provider, &config.model);
         let provider = self.provider.clone();
         self.slot()
@@ -941,7 +954,11 @@ impl Assistant {
             }
         };
         match job {
-            Ok(job) => {
+            Ok(mut job) => {
+                let files = self.files.as_ref().and_then(WeakEntity::upgrade);
+                if let (Job::Slides { templates, .. }, Some(files)) = (&mut job, files) {
+                    *templates = files.read(cx).template_place();
+                }
                 let model = config.model.clone();
                 let slot = self.slot();
                 slot.target = Some((provider, model));
@@ -951,6 +968,23 @@ impl Assistant {
             Err(e) => self.slot().convo.note_error(e),
         }
         self.refresh(cx);
+    }
+
+    /// Whether the list of the service in use says that a model sees
+    /// pictures; that is kept, as the list is not always there.
+    fn note_seeing(&mut self, model: &str) -> bool {
+        let id = self.provider.id.clone();
+        let Some(ModelList::Loaded(list)) = self.lists.get(&id) else {
+            // For the next request.
+            self.load_models(&id, false);
+            return false;
+        };
+        let sees = list.iter().find(|m| m.id == model).and_then(|m| m.pictures);
+        let sees = sees == Some(true);
+        if let Err(e) = settings::set_sees(&mut self.setup.store, &id, model, sees) {
+            self.setup.store_problem = Some(e);
+        }
+        sees
     }
 
     fn back_to_chat_if_ready(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1031,6 +1065,8 @@ impl Assistant {
     fn poll(&mut self, cx: &mut Context<Self>) -> bool {
         let mut changed = false;
         let mut finished = false;
+        let files = self.files.as_ref().and_then(WeakEntity::upgrade);
+        let deck = self.deck.clone();
         for kind in Kind::ALL.into_iter().chain([Kind::Pdf]) {
             loop {
                 let slot = match kind {
@@ -1053,7 +1089,20 @@ impl Assistant {
                 };
                 changed = true;
                 match event {
-                    RunEvent::Done(done) => {
+                    RunEvent::Done(mut done) => {
+                        // The design a suggestion needs, before it is shown.
+                        let mut lost = false;
+                        if let Some(b) = done.brought.take() {
+                            let taken = files.as_ref().is_some_and(|f| {
+                                f.update(cx, |f, _| f.take_design(&b.from, b.file))
+                            });
+                            if taken {
+                                deck.update(cx, |d, _| d.bring_media(b.media));
+                            } else {
+                                done.suggestions = Suggested::Slides(Suggestions::new());
+                                lost = true;
+                            }
+                        }
                         finished = true;
                         slot.run = None;
                         let (provider, model) = slot
@@ -1078,6 +1127,9 @@ impl Assistant {
                                 self.setup.store_problem =
                                     Some(format!("The chat could not be saved: {e}"));
                             }
+                        }
+                        if lost {
+                            slot.convo.note_error("The presentation changed meanwhile, so the new design does not fit it any more. Ask again.");
                         }
                     }
                     other => slot.convo.on_event(other),

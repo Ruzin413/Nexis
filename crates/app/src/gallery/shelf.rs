@@ -282,6 +282,16 @@ impl AllTemplates {
 }
 
 impl AllTemplates {
+    /// A template as the file of a presentation.
+    pub fn file(&self, id: &TemplateId) -> Result<Vec<u8>, String> {
+        if let Some(recipe) = ours::find(id) {
+            let made = made(recipe, 0)?;
+            return made.file.save(&made.pres).map_err(|e| e.to_string());
+        }
+        let path = self.path(id).ok_or("There is no such template.")?;
+        form::converted(&read(&path)?, false)
+    }
+
     /// A presentation needs the package its layouts are from.
     fn bytes(&self, pres: &Presentation) -> Result<Vec<u8>, String> {
         let text = |e: ed_pptx::Error| e.to_string();
