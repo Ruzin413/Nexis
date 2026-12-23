@@ -488,3 +488,15 @@ fn three_hundred_pages_take_less_than_twenty_seconds() {
     assert_eq!(all.matches("words that say little").count(), 300 * 46);
     assert!(took.as_secs() < 20, "{took:?}");
 }
+
+#[test]
+fn letters_that_stand_apart_are_still_words() {
+    let spaced = line("F", 11.0, 72.0, 90.0, "VALLEY NEWS").replace("BT ", "BT 3 Tc ");
+    let plain = line("F", 11.0, 72.0, 130.0, "Then the text goes on.").replace("BT ", "BT 0 Tc ");
+    let doc = made(&[spaced + &plain]);
+    let found = texts(&doc);
+    assert_eq!(found[0].1, "VALLEY NEWS");
+    let spacings = doc.body().iter().filter_map(|id| doc.paragraph(*id));
+    let spacings: Vec<_> = spacings.map(|p| p.text.spans[0].format.spacing).collect();
+    assert_eq!(spacings, [Some(60), None]);
+}

@@ -615,6 +615,7 @@ impl Builder {
             out.strike = Some(true);
         }
         out.highlight = extras.highlight.and_then(highlight);
+        out.spacing = (extras.spacing != 0).then(|| i32::from(extras.spacing));
         if extras.rise != 0 {
             let is_raised = extras.rise > 0;
             out.vertical = Some(if is_raised {
@@ -662,7 +663,9 @@ impl Builder {
         for (index, own) in placed.iter().enumerate() {
             if index > 0 && own.section != placed[index - 1].section {
                 self.end_section(&pages[placed[index - 1].section])?;
-                above = None;
+                if pages[own.section].start != SectionStart::Continuous {
+                    above = None;
+                }
             }
             let is_new_page = index > 0
                 && own.section == placed[index - 1].section
@@ -1462,7 +1465,7 @@ fn breaks_early(placed: &[Placed], index: usize) -> bool {
             }
         }
     }
-    rest > need + 24.0
+    rest > need + 16.0
 }
 
 const TABLE: &str = "<w:tblCellMar><w:left w:w=\"108\" w:type=\"dxa\"/>\
@@ -1553,7 +1556,7 @@ fn row_markup(found: &FoundTable, row: usize) -> Option<String> {
         .map(|(a, b)| b - a);
     let text = heights.fold(8.0, f32::max);
     let mut out = String::new();
-    if found.is_ruled && height > text + 6.0 {
+    if height > text + 1.5 {
         out += &format!(
             "<w:trHeight w:val=\"{}\" w:hRule=\"atLeast\"/>",
             twips(height)

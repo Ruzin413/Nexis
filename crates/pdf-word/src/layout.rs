@@ -397,6 +397,8 @@ fn chunk(sheet: &Sheet, looks: &[Arc<Look>], piece: &Piece, letters: &[Letter]) 
     let mut runs: Vec<Run> = Vec::new();
     let mut look = u16::MAX;
     let (mut x0, mut x1) = (first.x0, first.x1);
+    // What is wide between letters that stand apart is wider still.
+    let space = piece.size * 0.18 + f32::from(first.extras.spacing.max(0)) / 20.0;
     let mut first_word = None;
     let mut second_word = None;
     for letter in letters {
@@ -405,14 +407,14 @@ fn chunk(sheet: &Sheet, looks: &[Arc<Look>], piece: &Piece, letters: &[Letter]) 
             look != letter.look || runs.last().is_none_or(|run| run.extras != letter.extras);
         let is_space = text == " ";
         let gap = letter.x0 - x1;
-        if first_word.is_none() && (is_space || text.contains(' ') || gap > piece.size * 0.18) {
+        if first_word.is_none() && (is_space || text.contains(' ') || gap > space) {
             first_word = Some(x1 - first.x0);
         }
         if first_word.is_some() && second_word.is_none() && !text.trim().is_empty() {
             second_word = Some(letter.x0);
         }
         if let Some(run) = runs.last_mut()
-            && gap > piece.size * 0.18
+            && gap > space
             && !is_space
             && !run.text.ends_with(' ')
         {
@@ -843,7 +845,10 @@ fn aligned_table(
         let mut own = own.iter().map(|rule| rule.at);
         own.find(|at| (above - 2.5..below + 2.5).contains(at))
     };
-    let mut ys = vec![between(first.y0 - 14.0, first.y0).unwrap_or(first.y0)];
+    // Without lines a row starts where its text does.
+    let top = |line: &Line| line.y - line.size * 0.97;
+    let start = top(&lines[0]);
+    let mut ys = vec![between(first.y0 - 14.0, first.y0).unwrap_or(start)];
     let mut rows: Vec<Vec<Line>> = Vec::new();
     for line in lines {
         // A line with only some of the columns may go on with the row above.
@@ -859,7 +864,7 @@ fn aligned_table(
                 if let Some(above) = above {
                     let above = above[above.len() - 1].area().y1;
                     let below = line.area().y0;
-                    ys.push(between(above, below).unwrap_or((above + below) / 2.0));
+                    ys.push(between(above, below).unwrap_or_else(|| top(&line).max(above)));
                 }
                 rows.push(vec![line]);
             }

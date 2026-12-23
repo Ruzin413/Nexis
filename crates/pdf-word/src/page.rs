@@ -9,6 +9,7 @@ use ed_pdf_read::{PageParts, Picture, TextPart};
 use ed_render::{Item, PathCmd, Point};
 
 use crate::fonts::family_name;
+use crate::styles::is_complex;
 
 /// A line that is thinner than this may be a border or an underline.
 const MAX_RULE: f32 = 3.5;
@@ -38,6 +39,8 @@ pub struct Extras {
     pub link: Option<u32>,
     /// The number of a footnote: index in the notes of the document.
     pub note: Option<u32>,
+    /// How much further apart letters are than usual, in twips.
+    pub spacing: i16,
 }
 
 /// One glyph with the text it stands for, which may be nothing.
@@ -271,6 +274,11 @@ impl PieceReader<'_> {
             let places = piece.letters.iter().flat_map(|l| [l.x0, l.x1]);
             places.fold(from, f)
         };
+        if let Some(spacing) = letter_spacing(sheet, &piece) {
+            for letter in &mut piece.letters {
+                letter.extras.spacing = spacing;
+            }
+        }
         (piece.x0, piece.x1) = (ends(f32::min, f32::MAX), ends(f32::max, f32::MIN));
         sheet.pieces.push(piece);
     }
@@ -360,6 +368,27 @@ impl PieceReader<'_> {
         let hash = BuildHasherDefault::<DefaultHasher>::default().hash_one(text);
         self.seen.insert(((x * 4.0) as i32, (y * 4.0) as i32, hash))
     }
+}
+
+/// The room that is added between all letters of a text, in twips.
+fn letter_spacing(sheet: &Sheet, piece: &Piece) -> Option<i16> {
+    let is_plain = |letter: &Letter| {
+        let text = sheet.str(letter);
+        !text.is_empty() && text.chars().all(|c| c.is_alphanumeric() && !is_complex(c))
+    };
+    let pairs = piece.letters.windows(2);
+    let pairs = pairs.filter(|pair| is_plain(&pair[0]) && is_plain(&pair[1]));
+    let mut gaps: Vec<f32> = pairs.map(|pair| pair[1].x0 - pair[0].x1).collect();
+    if gaps.len() < 5 {
+        return None;
+    }
+    gaps.sort_by(f32::total_cmp);
+    let middle = gaps[gaps.len() / 2];
+    let near = gaps.iter().filter(|gap| (**gap - middle).abs() < 0.15);
+    let is_even = near.count() * 5 >= gaps.len() * 4;
+    let is_likely = (0.2..piece.size * 0.8).contains(&middle.abs());
+    // In steps of a tenth of a point.
+    (is_even && is_likely).then(|| (middle * 10.0).round() as i16 * 2)
 }
 
 /// Whether it is written above, below or beside a letter.

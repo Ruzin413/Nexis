@@ -136,6 +136,14 @@ impl Text {
                 end = chunk.x1;
             }
         }
+        // Lines that are filled by moving letters apart say nothing.
+        let mut spacings = out.bits.iter().map(|bit| bit.extras.spacing);
+        let first = spacings.next();
+        if para.align == Align::Justify || spacings.any(|own| Some(own) != first) {
+            for bit in &mut out.bits {
+                bit.extras.spacing = 0;
+            }
+        }
         out.replace_dots(sides.1 - sides.0);
         if count == 1 {
             out.replace_open(para.lines[0].x1 - sides.0);

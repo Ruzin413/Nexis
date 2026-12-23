@@ -316,6 +316,7 @@ pub fn flow(pages: Vec<Page>) -> (Vec<Section>, Vec<Placed>) {
     for (number, page) in pages.into_iter().enumerate() {
         let frame = frames[&size(&page)];
         let end = page.notes.map_or(frame.bottom, |notes| notes.0);
+        let mut bottom: Option<f32> = None;
         for (at, band) in page.bands.into_iter().enumerate() {
             let mut band = band;
             let mut columns = columns(&band, &frame);
@@ -344,16 +345,21 @@ pub fn flow(pages: Vec<Page>) -> (Vec<Section>, Vec<Placed>) {
                 });
             }
             let section = sections.len() - 1;
+            let mut lowest: Option<f32> = None;
             for (blocks, sides) in band.blocks.into_iter().zip(columns) {
                 let items = column_items(blocks, sides, &pitches);
-                add_column(
+                // Text below another part of the page keeps its room.
+                let above = bottom.filter(|_| lowest.is_none() && at > 0);
+                let own = add_column(
                     &mut out,
                     items,
                     (number, section, sides),
                     (frame.top, end),
-                    at == 0,
+                    above,
                 );
+                lowest = Some(lowest.unwrap_or(0.0).max(own));
             }
+            bottom = lowest.or(bottom);
         }
     }
     (sections, out)
@@ -493,13 +499,16 @@ fn column_items(blocks: Vec<Block>, sides: (f32, f32), pitches: &Pitches) -> Vec
     items
 }
 
+/// Adds what is in a column, which starts below `above` if that is on the same
+/// page, and says where it ends.
 fn add_column(
     out: &mut Vec<Placed>,
     items: Vec<Item>,
     (page, section, sides): (usize, usize, (f32, f32)),
     (top, end): (f32, f32),
-) {
-    let mut before: Option<f32> = None;
+    above: Option<f32>,
+) -> f32 {
+    let mut before = above;
     let count = items.len();
     for (index, item) in items.into_iter().enumerate() {
         let bottom = item.bottom();
@@ -531,6 +540,7 @@ fn add_column(
             }),
         }
     }
+    before.unwrap_or(0.0)
 }
 
 /// Whether a table at the top of a page belongs to the one above.
