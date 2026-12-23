@@ -44,8 +44,8 @@ static NOTO_DEVANAGARI_DATA: &[u8] =
 static NOTO_DEVANAGARI_BOLD_DATA: &[u8] =
     include_bytes!("../../../assets/fonts/NotoSansDevanagari-Bold.ttf");
 
-/// One face [`FontStore::bundled`] loads; its index in [`BUNDLED`] is its
-/// [`FontId`].
+/// One face that comes with the program. The index of one in [`BUNDLED`] is
+/// its [`FontId`]; those in [`PACKED`] get theirs when they are first used.
 #[derive(Clone, Copy, Debug)]
 pub struct BundledFace {
     pub data: &'static [u8],
@@ -55,6 +55,9 @@ pub struct BundledFace {
     /// An upright font slanted by [`SYNTHETIC_SLANT`], because the family
     /// has no italic. Only its outlines are slanted.
     pub slanted: bool,
+    /// Ascent and descent, in its own units, of the font it is the twin of,
+    /// where its own are others: pages must break in the same places too.
+    pub line: Option<(u16, u16)>,
 }
 
 const fn face(
@@ -70,7 +73,77 @@ const fn face(
         bold,
         italic,
         slanted,
+        line: None,
     }
+}
+
+/// A face of [`PACKED`], from the file of that name.
+macro_rules! packed {
+    ($file:literal, $family:expr, $bold:literal, $italic:literal) => {
+        face(
+            include_bytes!(concat!("../../../assets/fonts/", $file, ".ttf")),
+            $family,
+            $bold,
+            $italic,
+            false,
+        )
+    };
+}
+
+/// Gelasio with the line of Georgia.
+const fn as_georgia(face: BundledFace) -> BundledFace {
+    BundledFace {
+        line: Some((1878, 449)),
+        ..face
+    }
+}
+
+/// Fonts with the widths of those of Office, and one for equations, for PCs
+/// without them. Nothing of them is read before a document needs it.
+pub static PACKED: [BundledFace; 21] = [
+    packed!("LiberationSans-Regular", "Liberation Sans", false, false),
+    packed!("LiberationSans-Bold", "Liberation Sans", true, false),
+    packed!("LiberationSans-Italic", "Liberation Sans", false, true),
+    packed!("LiberationSans-BoldItalic", "Liberation Sans", true, true),
+    packed!("LiberationSerif-Regular", "Liberation Serif", false, false),
+    packed!("LiberationSerif-Bold", "Liberation Serif", true, false),
+    packed!("LiberationSerif-Italic", "Liberation Serif", false, true),
+    packed!("LiberationSerif-BoldItalic", "Liberation Serif", true, true),
+    packed!("LiberationMono-Regular", "Liberation Mono", false, false),
+    packed!("LiberationMono-Bold", "Liberation Mono", true, false),
+    packed!("LiberationMono-Italic", "Liberation Mono", false, true),
+    packed!("LiberationMono-BoldItalic", "Liberation Mono", true, true),
+    packed!("Caladea-Regular", "Caladea", false, false),
+    packed!("Caladea-Bold", "Caladea", true, false),
+    packed!("Caladea-Italic", "Caladea", false, true),
+    packed!("Caladea-BoldItalic", "Caladea", true, true),
+    as_georgia(packed!("Gelasio-Regular", "Gelasio", false, false)),
+    as_georgia(packed!("Gelasio-Bold", "Gelasio", true, false)),
+    as_georgia(packed!("Gelasio-Italic", "Gelasio", false, true)),
+    as_georgia(packed!("Gelasio-BoldItalic", "Gelasio", true, true)),
+    packed!("STIXTwoMath-Regular", MATH, false, false),
+];
+
+/// The packed font for equations.
+const MATH: &str = "STIX Two Math";
+
+/// Fonts of Office that every PC can choose: where one is missing, its twin
+/// with the same widths draws it.
+pub const ALWAYS: [&str; 6] = [
+    "Arial",
+    "Calibri",
+    "Cambria",
+    "Courier New",
+    "Georgia",
+    "Times New Roman",
+];
+
+/// The faces of a family that comes with the program, without those that are
+/// only slanted.
+pub fn own_faces(family: &str) -> impl Iterator<Item = &'static BundledFace> {
+    let loaded: &'static [BundledFace] = &BUNDLED;
+    let all = loaded.iter().chain(&PACKED);
+    all.filter(move |f| !f.slanted && f.family.eq_ignore_ascii_case(family))
 }
 
 /// Every bundled face, in [`FontId`] order. The first two keep the ids
@@ -137,21 +210,46 @@ const STAND_INS: &[(&str, &str, bool)] = &[
     ("Calibri Light", "Carlito", false),
     ("Cambria", "Caladea", true),
     ("Caladea", "Cambria", true),
+    // Its letters are those of Cambria.
+    ("Cambria Math", "Cambria", true),
+    ("Cambria Math", "Caladea", true),
     ("Arial", "Liberation Sans", true),
     ("Arial", "Arimo", true),
     ("Liberation Sans", "Arial", true),
     ("Arimo", "Arial", true),
+    ("Arimo", "Liberation Sans", true),
     ("Helvetica", "Arial", true),
+    ("Helvetica", "Liberation Sans", true),
+    ("Arial MT", "Arial", true),
+    ("Arial MT", "Liberation Sans", true),
+    ("ArialMT", "Arial", true),
+    ("ArialMT", "Liberation Sans", true),
     ("Times New Roman", "Liberation Serif", true),
     ("Times New Roman", "Tinos", true),
     ("Liberation Serif", "Times New Roman", true),
     ("Tinos", "Times New Roman", true),
+    ("Tinos", "Liberation Serif", true),
     ("Times", "Times New Roman", true),
+    ("Times", "Liberation Serif", true),
+    ("Times Roman", "Times New Roman", true),
+    ("Times Roman", "Liberation Serif", true),
+    ("TimesNewRoman", "Times New Roman", true),
+    ("TimesNewRoman", "Liberation Serif", true),
+    ("TimesNewRomanPS", "Times New Roman", true),
+    ("TimesNewRomanPS", "Liberation Serif", true),
+    ("TimesNewRomanPSMT", "Times New Roman", true),
+    ("TimesNewRomanPSMT", "Liberation Serif", true),
     ("Courier New", "Liberation Mono", true),
     ("Courier New", "Cousine", true),
     ("Liberation Mono", "Courier New", true),
     ("Cousine", "Courier New", true),
+    ("Cousine", "Liberation Mono", true),
     ("Courier", "Courier New", true),
+    ("Courier", "Liberation Mono", true),
+    ("CourierNew", "Courier New", true),
+    ("CourierNew", "Liberation Mono", true),
+    ("CourierNewPSMT", "Courier New", true),
+    ("CourierNewPSMT", "Liberation Mono", true),
     ("Georgia", "Gelasio", true),
     ("Gelasio", "Georgia", true),
     ("Mangal", "Nirmala UI", false),
@@ -253,6 +351,8 @@ pub(crate) struct LoadedFont {
     /// How much of its height is above the baseline, without the room
     /// between lines.
     pub(crate) share_above: f32,
+    /// See [`BundledFace::line`].
+    pub(crate) line: Option<(u16, u16)>,
 }
 
 impl LoadedFont {
@@ -286,6 +386,8 @@ struct Family {
     /// needed yet.
     loaded: Vec<FontId>,
     installed: Option<Installed>,
+    /// Its faces are in [`PACKED`].
+    packed: bool,
     /// The face for regular, bold, italic and both, once it was asked for.
     faces: [Option<FontId>; 4],
 }
@@ -309,6 +411,8 @@ pub struct FontHint {
 
 #[derive(Default)]
 struct State {
+    /// Whether the fonts in [`PACKED`] count.
+    has_packed: bool,
     fonts: Vec<Arc<LoadedFont>>,
     families: Vec<Family>,
     matches: HashMap<String, FontMatch>,
@@ -374,6 +478,23 @@ struct New<'a> {
     bold: bool,
     italic: bool,
     origin: FontOrigin,
+    line: Option<(u16, u16)>,
+}
+
+impl New<'static> {
+    fn own(f: &BundledFace) -> Self {
+        let bytes = FontBytes::Static(f.data);
+        let mut origin = origin(bytes, f.family, f.bold, f.italic && !f.slanted);
+        origin.slant = if f.slanted { SYNTHETIC_SLANT } else { 0.0 };
+        New {
+            font: Font::new(f.data, 0),
+            family: f.family,
+            bold: f.bold,
+            italic: f.italic,
+            origin,
+            line: f.line,
+        }
+    }
 }
 
 fn origin(bytes: FontBytes, family: &str, bold: bool, italic: bool) -> FontOrigin {
@@ -413,12 +534,14 @@ impl State {
                 name: new.family.to_owned(),
                 loaded: Vec::new(),
                 installed: None,
+                packed: false,
                 faces: [None; 4],
             });
             FamilyId(self.families.len() as u32 - 1)
         });
-        let (ascent, descent) = line_extents(&font);
-        let share_above = share_above(&font);
+        let line = new.line.map(|(up, down)| (f32::from(up), f32::from(down)));
+        let (ascent, descent) = line.unwrap_or_else(|| line_extents(&font));
+        let share_above = line.map_or_else(|| share_above(&font), |(up, down)| up / (up + down));
         let units_per_em = f32::from(font.metrics().units_per_em);
         let scaler = ScalerFont::force_unhinted(font.clone(), None);
         self.fonts.push(Arc::new(LoadedFont {
@@ -432,6 +555,7 @@ impl State {
             ascent,
             descent,
             share_above,
+            line: new.line,
         }));
         let family = &mut self.families[family.0 as usize];
         family.loaded.push(id);
@@ -521,12 +645,29 @@ impl State {
                     thicker,
                     installed: true,
                 },
+                line: None,
             });
             if let Ok(id) = added {
                 return Some(id);
             }
         }
         None
+    }
+
+    /// Loads the face of a packed family nearest to what was asked.
+    fn load_packed(&mut self, family: FamilyId, bold: bool, italic: bool) -> Option<FontId> {
+        let of = self.families.get(family.0 as usize)?;
+        let faces = PACKED.iter().filter(|f| f.family == of.name);
+        let face =
+            faces.max_by_key(|f| u8::from(f.bold == bold) * 2 + u8::from(f.italic == italic))?;
+        let there = of.loaded.iter().find(|id| {
+            let f = &self.fonts[id.0 as usize];
+            (f.bold, f.italic) == (face.bold, face.italic)
+        });
+        if let Some(id) = there {
+            return Some(*id);
+        }
+        self.add(New::own(face)).ok()
     }
 
     /// The loaded face of `family` nearest to what was asked.
@@ -550,6 +691,8 @@ impl State {
             let own = self.load_installed(family, bold, italic);
             // The file may be gone since it was found.
             own.or_else(|| self.nearest(FamilyId::DEFAULT, bold, italic))
+        } else if of.packed {
+            self.load_packed(family, bold, italic)
         } else {
             self.nearest(family, bold, italic)
         };
@@ -570,9 +713,24 @@ impl State {
                 paths: family.faces.iter().map(path).collect(),
                 family: family.clone(),
             }),
+            packed: false,
             faces: [None; 4],
         });
         FamilyId(self.families.len() as u32 - 1)
+    }
+
+    /// A packed family, of which nothing is read yet.
+    fn know_packed(&mut self, name: &str) -> Option<FamilyId> {
+        let mut packed = PACKED.iter().filter(|_| self.has_packed);
+        let face = packed.find(|f| f.family.eq_ignore_ascii_case(name))?;
+        self.families.push(Family {
+            name: face.family.to_owned(),
+            loaded: Vec::new(),
+            installed: None,
+            packed: true,
+            faces: [None; 4],
+        });
+        Some(FamilyId(self.families.len() as u32 - 1))
     }
 }
 
@@ -585,21 +743,16 @@ impl FontStore {
     /// [`NOTO_SANS_DEVANAGARI`].
     /// The other faces follow in [`BUNDLED`] order: Carlito bold, italic
     /// and bold italic, Noto Sans Devanagari bold, and the two slanted
-    /// Devanagari faces that stand in for italics.
+    /// Devanagari faces that stand in for italics. The fonts in [`PACKED`]
+    /// are there too, each once it is asked for.
     pub fn bundled() -> Result<Self, FontError> {
         let store = Self::new();
+        let mut state = store.state_mut();
+        state.has_packed = true;
         for f in &BUNDLED {
-            let bytes = FontBytes::Static(f.data);
-            let mut origin = origin(bytes, f.family, f.bold, f.italic && !f.slanted);
-            origin.slant = if f.slanted { SYNTHETIC_SLANT } else { 0.0 };
-            store.state_mut().add(New {
-                font: Font::new(f.data, 0),
-                family: f.family,
-                bold: f.bold,
-                italic: f.italic,
-                origin,
-            })?;
+            state.add(New::own(f))?;
         }
+        drop(state);
         Ok(store)
     }
 
@@ -698,6 +851,7 @@ impl FontStore {
             bold,
             italic,
             origin: origin(bytes, family, bold, italic),
+            line: None,
         })
     }
 
@@ -778,10 +932,14 @@ impl FontStore {
         let mut state = self.state_mut();
         let hint = state.hints.get(&asked).cloned();
         let mut find = |name: &str| {
-            state.family(name).or_else(|| {
-                let catalogue = installed.as_ref()?;
-                Some(state.know(catalogue, catalogue.find(name)?))
-            })
+            if let Some(family) = state.family(name) {
+                return Some(family);
+            }
+            let of_pc = installed.as_ref().and_then(|c| Some((c, c.find(name)?)));
+            match of_pc {
+                Some((catalogue, family)) => Some(state.know(catalogue, family)),
+                None => state.know_packed(name),
+            }
         };
         let found = match bundled.or_else(|| find(&asked)) {
             Some(family) => FontMatch {
@@ -871,9 +1029,8 @@ impl FontStore {
             })
             .or_else(|| {
                 // Not one that happens to be in use for some other document.
-                let alone = |id: &FontId| self.get(*id).is_some_and(|f| !f.origin.installed);
-                let mut all = (0..self.len() as u32).map(FontId).filter(alone);
-                all.find_map(|id| good(Some(id)))
+                let alone = self.state().fonts_alone();
+                alone.into_iter().find_map(|id| good(Some(id)))
             })
             .or_else(|| {
                 let catalogue = installed.as_ref()?;
@@ -881,6 +1038,10 @@ impl FontStore {
                     let m = self.match_font(name);
                     good(self.face(m.family, bold, italic))
                 })
+            })
+            .or_else(|| {
+                let m = fallback::is_sign(first).then(|| self.match_font(MATH))?;
+                good((!m.substituted).then(|| self.face(m.family, bold, italic))?)
             });
         match &found {
             Some((id, _)) if known.is_none() => {
@@ -959,11 +1120,19 @@ impl FontStore {
 }
 
 impl State {
-    /// The families that are not installed ones.
+    /// The families that are there whatever the documents use.
     fn loaded_alone(&self) -> Vec<FamilyId> {
         let own = self.families.iter().enumerate();
-        let own = own.filter(|(_, f)| f.installed.is_none());
+        let own = own.filter(|(_, f)| f.installed.is_none() && !f.packed);
         own.map(|(i, _)| FamilyId(i as u32)).collect()
+    }
+
+    /// Their fonts.
+    fn fonts_alone(&self) -> Vec<FontId> {
+        let of = |f: &LoadedFont| &self.families[f.family.0 as usize];
+        let all = self.fonts.iter().enumerate();
+        let own = all.filter(|(_, f)| !f.origin.installed && !of(f).packed);
+        own.map(|(i, _)| FontId(i as u32)).collect()
     }
 }
 

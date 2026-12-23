@@ -118,6 +118,11 @@ fn script(c: char) -> Option<&'static Script> {
     SCRIPTS.get(i).filter(|(range, _, _)| range.contains(&c))
 }
 
+/// Arrows, operators and other signs that fonts for equations have.
+pub(crate) fn is_sign(c: char) -> bool {
+    matches!(c as u32, 0x2000..=0x2BFF | 0x1D400..=0x1D7FF)
+}
+
 /// Families that come with Windows for a character, the best first.
 pub(crate) fn families(c: char) -> &'static [&'static str] {
     if is_emoji(c) {

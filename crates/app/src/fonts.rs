@@ -3,10 +3,12 @@
 
 use std::borrow::Cow;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::time::Duration;
 
 use ed_text::{
-    Catalogue, FontBytes, FontError, FontHint, FontId, FontOrigin, FontStore, TextShaper,
+    Catalogue, FontBytes, FontError, FontHint, FontId, FontOrigin, FontStore, InstalledFamily,
+    TextShaper,
 };
 use gpui::{App, FontStyle, FontWeight, TextSystem, px};
 
@@ -19,13 +21,10 @@ const NORMAL_WIDTH: u16 = 5;
 const KEPT: &str = "fonts.txt";
 
 /// Shapes with the fonts of the PC. A glyph's font has the same number in all
-/// of these. Tests get the bundled fonts only, to give the same everywhere.
+/// of these. In tests nobody reads those of the PC, so that only the ones that
+/// come with the program count and the results are the same everywhere.
 pub fn shaper() -> Result<TextShaper, FontError> {
-    if cfg!(test) {
-        TextShaper::bundled()
-    } else {
-        TextShaper::shared()
-    }
+    TextShaper::shared()
 }
 
 /// Reads which fonts are installed on a thread of its own: from the list
@@ -193,7 +192,13 @@ impl ed_ui::fonts::Source for ForPeople {
         let all = fonts.families().iter().map(|f| f.name.clone());
         // The bundled ones are for documents, except where nothing else has
         // the letters.
-        all.chain(["Noto Sans Devanagari".to_owned()]).collect()
+        let always = ed_text::ALWAYS.into_iter().chain(["Noto Sans Devanagari"]);
+        all.chain(always.map(str::to_owned)).collect()
+    }
+
+    fn twins(&self) -> Vec<(String, String)> {
+        let twin = |name: &str| Some((name.to_owned(), self.stand_in(name)?));
+        ed_text::ALWAYS.into_iter().filter_map(twin).collect()
     }
 
     fn look(&self, name: &str, cx: &App) -> gpui::Font {
@@ -222,10 +227,39 @@ fn catalogue() -> Option<std::sync::Arc<Catalogue>> {
     FontStore::shared().ok()?.installed()
 }
 
-/// How GPUI finds an installed family, `None` for any other.
+/// How GPUI finds an installed family, or the one with the same widths that
+/// stands in for it. `None` for any other.
 pub fn look(name: &str, text: &TextSystem) -> Option<gpui::Font> {
     let fonts = catalogue()?;
-    let family = fonts.find(name)?;
+    if let Some(family) = fonts.find(name) {
+        return look_installed(family, text);
+    }
+    let store = FontStore::shared().ok()?;
+    let found = store.match_font(name);
+    if !found.metric_compatible {
+        return None;
+    }
+    let family = store.family_name(found.family)?;
+    match fonts.find(&family) {
+        Some(family) => look_installed(family, text),
+        None => look_own(&family, text),
+    }
+}
+
+/// A family that comes with the program, which GPUI is told of once.
+fn look_own(family: &str, text: &TextSystem) -> Option<gpui::Font> {
+    static TOLD: Mutex<Vec<&str>> = Mutex::new(Vec::new());
+    let family = ed_text::own_faces(family).next()?.family;
+    let mut told = TOLD.lock().unwrap_or_else(|e| e.into_inner());
+    if !told.contains(&family) {
+        let faces = ed_text::own_faces(family).map(|f| Cow::Borrowed(f.data));
+        text.add_fonts(faces.collect()).ok()?;
+        told.push(family);
+    }
+    Some(gpui::font(family))
+}
+
+fn look_installed(family: &InstalledFamily, text: &TextSystem) -> Option<gpui::Font> {
     let face = family
         .faces
         .iter()
@@ -240,7 +274,7 @@ pub fn look(name: &str, text: &TextSystem) -> Option<gpui::Font> {
     }
     // GPUI cannot ask for a narrow font.
     let store = FontStore::shared().ok()?;
-    let id = store.face(store.match_font(name).family, false, false)?;
+    let id = store.face(store.match_font(&family.name).family, false, false)?;
     let id = atlas_font(id, text)?;
     text.get_font_for_id(id)
 }
