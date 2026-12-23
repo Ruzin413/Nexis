@@ -22,6 +22,7 @@ pub mod settings;
 pub mod shelf;
 pub mod sign_in;
 pub mod trial;
+mod trial_word;
 pub mod web;
 pub mod word;
 

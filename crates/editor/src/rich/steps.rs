@@ -3,15 +3,20 @@
 use ed_model::doc_ops::DocOp;
 use ed_text::Shaper;
 
-use super::DocEditor;
+use super::{DocEditor, EdOp};
 
 impl<S: Shaper> DocEditor<S> {
     /// All that was changed since this editor began, as operations that do
     /// the same to the document it began with.
     pub fn into_ops(mut self) -> Vec<DocOp> {
-        self.history
-            .take_forward(&mut self.core)
-            .unwrap_or_default()
+        let steps = self.history.take_forward(&mut self.core);
+        let steps = steps.unwrap_or_default().into_iter();
+        // Where the caret was says nothing elsewhere.
+        let ops = steps.filter_map(|op| match op {
+            EdOp::Doc(op) => Some(*op),
+            EdOp::Select(_) => None,
+        });
+        ops.collect()
     }
 }
 
