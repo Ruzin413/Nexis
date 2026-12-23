@@ -50,7 +50,7 @@ impl Player {
             };
             let top = match what {
                 What::Still { still, by, to } => {
-                    let map = Affine([by * s, 0.0, 0.0, by * s, to.x * s, to.y * s]);
+                    let map = Affine([by.0 * s, 0.0, 0.0, by.1 * s, to.x * s, to.y * s]);
                     layer(&self.morph.stills()[still].items, map)
                 }
                 What::Items(items) => layer(&items, Affine([s, 0.0, 0.0, s, 0.0, 0.0])),
@@ -153,7 +153,7 @@ fn frames_of_the_filmed_slides_are_quick() {
 #[test]
 fn a_picture_is_never_shown_larger_than_it_was_drawn() {
     for by in [0.1, 0.5, 0.99, 1.0, 1.2, 1.5, 2.0, 4.0] {
-        let drawn = STEP.powi(level(by));
+        let drawn = STEP.powi(level((by, by / 2.0)));
         assert!(drawn >= by * 0.98 && drawn < by * STEP * 1.02, "{by}");
     }
 }

@@ -113,11 +113,11 @@ pub struct Still {
 
 #[derive(Clone, Debug)]
 pub enum What {
-    /// The still picture with this number, `by` times as large and then
-    /// moved.
+    /// The still picture with this number, `by` times as wide and high and
+    /// then moved.
     Still {
         still: usize,
-        by: f32,
+        by: (f32, f32),
         to: Point,
     },
     /// Two of them as one, `k` of the way from the first to the second. The
@@ -167,6 +167,9 @@ struct Part {
     cmds: [Vec<PathCmd>; 2],
     inks: Vec<[Ink; 2]>,
     lines: [Option<Line>; 2],
+    /// Its fill on each slide as a picture, if stretching them is enough:
+    /// gradients take their time to draw.
+    flat: Option<[usize; 2]>,
 }
 
 /// A shadow, and its color.
@@ -512,6 +515,7 @@ impl<S: Shaper> Maker<'_, S> {
         if let (Some(old), Some(new), false) = (&a.raw, &b.raw, other)
             && let Some(look) = look_of((a, old), (b, new))
         {
+            let look = self.flattened(look, a, b);
             let mut places = [a.place, b.place];
             places[1].degrees = a.place.degrees + turn(a.place.degrees, b.place.degrees);
             let one_shadow = old.shadow.len() == new.shadow.len() && {
@@ -551,6 +555,38 @@ impl<S: Shaper> Maker<'_, S> {
             (None, None) => {}
         }
         false
+    }
+
+    /// Makes pictures of the gradients that are only stretched.
+    fn flattened(&mut self, look: Look, a: &Thing, b: &Thing) -> Look {
+        let (p, q) = (&a.place, &b.place);
+        let upright = |p: &Place| p.degrees.rem_euclid(360.0) == 0.0;
+        let same_way = (p.flip_h, p.flip_v) == (q.flip_h, q.flip_v);
+        let (mut parts, shades) = match look {
+            Look::Form(parts, shades) => (parts, shades),
+            other => return other,
+        };
+        if upright(p) && upright(q) && same_way {
+            for part in &mut parts {
+                let gradient = |i: &[Ink; 2]| i.iter().any(|i| matches!(i, Ink::Gradient(_)));
+                let whole = |i: &[Ink; 2]| i.iter().all(Ink::is_opaque);
+                let own = reframed(&part.cmds[0], p.frame, q.frame);
+                if !part.inks.iter().any(gradient)
+                    || !part.inks.iter().all(whole)
+                    || !blend::near_steps(&own, &part.cmds[1], 0.3)
+                {
+                    continue;
+                }
+                let mut one = |side: usize, place: &Place| {
+                    let cmds = &part.cmds[side];
+                    let fill =
+                        |[a, b]: &[Ink; 2]| blend::filled(a, b, side as f32, cmds, &|p: Point| p);
+                    self.still(&turned(part.inks.iter().filter_map(fill).collect(), place))
+                };
+                part.flat = one(0, p).zip(one(1, q)).map(|(a, b)| [a, b]);
+            }
+        }
+        Look::Form(parts, shades)
     }
 
     fn word(&mut self, (i, a): (usize, &Unit), (j, b): (usize, &Unit)) {
@@ -648,6 +684,7 @@ fn part_of((a, old): (&Thing, &Raw), (b, new): (&Thing, &Raw), n: usize) -> Opti
         cmds,
         inks,
         lines: [line(old), line(new)],
+        flat: None,
     })
 }
 
@@ -785,7 +822,7 @@ impl Morph {
                 Act::Moved(still, dx, dy) => {
                     let what = What::Still {
                         still: *still,
-                        by: 1.0,
+                        by: (1.0, 1.0),
                         to: Point::new(dx * p, dy * p),
                     };
                     put(&mut out, 1.0, what);
@@ -809,10 +846,10 @@ impl Morph {
     /// The still picture as `map` puts it.
     fn by_map(&self, still: usize, map: &Affine) -> What {
         let [a, b, c, d, x, y] = map.0;
-        if b == 0.0 && c == 0.0 && (a - d).abs() < 1e-4 * a.abs() && a > 0.0 {
+        if b == 0.0 && c == 0.0 && a > 0.0 && d > 0.0 {
             return What::Still {
                 still,
-                by: a,
+                by: (a, d),
                 to: Point::new(x, y),
             };
         }
@@ -901,6 +938,13 @@ impl Morph {
                     }
                 }
                 for part in parts {
+                    if let Some([x, y]) = part.flat {
+                        put(out, 1.0, What::Items(std::mem::take(&mut items)));
+                        // One over the other gives what is between them.
+                        for (still, own, k) in [(x, a, 1.0), (y, b, p)] {
+                            put(out, k, self.by_map(still, &onto(own.frame, frame, 0.0)));
+                        }
+                    }
                     part.paint(p, &to, &mut items);
                 }
                 items
@@ -947,7 +991,7 @@ impl Part {
 
     fn paint(&self, p: f32, to: &impl Fn(Point) -> Point, out: &mut Vec<Item>) {
         let cmds: Vec<PathCmd> = self.cmds(p).map(|c| c.map(to)).collect();
-        for [a, b] in &self.inks {
+        for [a, b] in self.inks.iter().filter(|_| self.flat.is_none()) {
             out.extend(blend::filled(a, b, p, &cmds, to));
         }
         let mut draw = |l: &Line, color: Color, width: f32| {
@@ -1031,7 +1075,7 @@ fn onto(from: Rect, to: Rect, degrees: f32) -> Affine {
 fn placed(still: usize) -> What {
     What::Still {
         still,
-        by: 1.0,
+        by: (1.0, 1.0),
         to: Point::default(),
     }
 }

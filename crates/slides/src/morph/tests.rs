@@ -89,12 +89,9 @@ fn filled(m: &Morph, k: f32) -> Vec<([i32; 4], u32)> {
         let items = match seen.what {
             What::Items(items) => items,
             What::Still { still, by, to } => {
-                let to = Scale {
-                    s: by,
-                    dx: to.x,
-                    dy: to.y,
-                };
-                to.items(&m.stills[still].items)
+                let map = Affine([by.0, 0.0, 0.0, by.1, to.x, to.y]);
+                let items = m.stills[still].items.iter();
+                items.map(|i| blend::mapped(i, &map)).collect()
             }
             What::Mix { .. } => continue,
         };
@@ -130,12 +127,12 @@ fn the_way_is_that_of_powerpoint() {
         (6, 0.021),
         (12, 0.078),
         (16, 0.129),
-        (26, 0.309),
-        (40, 0.523),
-        (52, 0.679),
-        (64, 0.8),
-        (80, 0.911),
-        (100, 0.981),
+        (28, 0.309),
+        (42, 0.523),
+        (54, 0.679),
+        (66, 0.8),
+        (82, 0.911),
+        (102, 0.981),
         (112, 0.996),
     ];
     for (picture, part) in seen {
@@ -344,7 +341,7 @@ fn letters_are_large_enough_at_both_ends() {
                     .iter()
                     .flat_map(|s| match &s.what {
                         What::Still { still, by, to } => {
-                            let to = Affine([*by, 0.0, 0.0, *by, to.x, to.y]);
+                            let to = Affine([by.0, 0.0, 0.0, by.1, to.x, to.y]);
                             let own = m.stills[*still].items.iter();
                             own.map(|i| blend::mapped(i, &to)).collect()
                         }
@@ -421,6 +418,46 @@ fn the_shadow_changes_with_the_form() {
             p
         });
     }
+}
+
+#[test]
+fn gradients_that_only_grow_are_stretched_pictures() {
+    let bytes = include_bytes!("../../tests/data/morph.pptx");
+    let (p, _) = ed_pptx::open(bytes).unwrap();
+    let mut r = Renderer::new(FakeShaper);
+    let mut flat = |n: usize| -> Vec<bool> {
+        let ids = [p.slide_ids()[2 * n], p.slide_ids()[2 * n + 1]];
+        let (old, new) = (
+            (ids[0], &all_there as &There),
+            (ids[1], &all_there as &There),
+        );
+        let m = Morph::new(&mut r, &p, old, new, By::Object).unwrap();
+        // It fills its box on both slides and half way.
+        let bodies = m.acts.iter().filter_map(|a| match a {
+            Act::Body(b) => Some(b),
+            _ => None,
+        });
+        let mut all = Vec::new();
+        for b in bodies {
+            let Look::Form(parts, _) = &b.look else {
+                continue;
+            };
+            all.push(parts[0].flat.is_some());
+            if let Some(pair) = parts[0].flat {
+                for (still, place) in pair.iter().zip(&b.places) {
+                    let (own, f) = (m.stills[*still].bounds, place.frame);
+                    assert!((own.x - f.x).abs() < 0.1 && (own.w - f.w).abs() < 0.1);
+                }
+            }
+        }
+        all
+    };
+    // The box and the text without a fill; the box with two gradients.
+    assert_eq!(flat(6), [true, false]);
+    assert_eq!(flat(7), [true]);
+    // One that turns, and corners that change.
+    assert_eq!(flat(0), [false]);
+    assert_eq!(flat(5), [false, false, false]);
 }
 
 #[test]

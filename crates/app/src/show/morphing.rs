@@ -92,8 +92,8 @@ pub struct Player {
     times: Option<Vec<Instant>>,
 }
 
-fn level(by: f32) -> i32 {
-    ((by.max(1e-3).ln() / STEP.ln() - 0.02).ceil() as i32).clamp(-8, 6)
+fn level(by: (f32, f32)) -> i32 {
+    ((by.0.max(by.1).max(1e-3).ln() / STEP.ln() - 0.02).ceil() as i32).clamp(-8, 6)
 }
 
 /// The rectangle of whole pixels as a box of the slide.
@@ -230,7 +230,7 @@ impl Player {
             What::Still { still, by, to } => {
                 let drawn = self.draw(still, level(by))?;
                 let p = drawn.place;
-                let place = Rect::new(p.x * by + to.x, p.y * by + to.y, p.w * by, p.h * by);
+                let place = Rect::new(p.x * by.0 + to.x, p.y * by.1 + to.y, p.w * by.0, p.h * by.1);
                 out.push((alpha, Paint::Image(drawn.image.clone(), place)));
             }
             What::Mix { of, to, k, .. } => {

@@ -206,6 +206,12 @@ fn near_item(a: &Item, b: &Item, dx: f32, dy: f32) -> bool {
     }
 }
 
+/// Whether two outlines are nowhere further apart than this.
+pub fn near_steps(a: &[PathCmd], b: &[PathCmd], by: f32) -> bool {
+    let at = |a: Point, b: Point| (a.x - b.x).abs() <= by && (a.y - b.y).abs() <= by;
+    same_steps(a, b) && a.iter().zip(b).all(|(a, b)| near_step(a, b, &at))
+}
+
 fn near_step(a: &PathCmd, b: &PathCmd, at: &impl Fn(Point, Point) -> bool) -> bool {
     match (a, b) {
         (PathCmd::MoveTo(a), PathCmd::MoveTo(b)) | (PathCmd::LineTo(a), PathCmd::LineTo(b)) => {
@@ -409,6 +415,13 @@ impl Ink {
                 g.stops.iter_mut().for_each(|s| s.1 = none(s.1));
                 Ink::Gradient(g)
             }
+        }
+    }
+
+    pub fn is_opaque(&self) -> bool {
+        match self {
+            Ink::Plain(c) => c.0 & 0xFF == 0xFF,
+            Ink::Gradient(g) => g.stops.iter().all(|s| s.1.0 & 0xFF == 0xFF),
         }
     }
 
