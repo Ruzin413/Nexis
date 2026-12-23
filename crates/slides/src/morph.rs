@@ -31,6 +31,7 @@ mod words;
 #[cfg(test)]
 mod tests;
 
+pub use blend::bounds;
 use blend::{Ink, blended, color, faded, ink, inks_fit, lerp, near_items, point, rect};
 use path::{matched, reframed};
 use words::{Spot, Unit, outlined, same_ink, same_letters, units};

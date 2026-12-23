@@ -96,6 +96,48 @@ fn level(by: (f32, f32)) -> i32 {
     ((by.0.max(by.1).max(1e-3).ln() / STEP.ln() - 0.02).ceil() as i32).clamp(-8, 6)
 }
 
+/// What is equally strong, and the box around each part of it.
+struct Run<T> {
+    alpha: f32,
+    boxes: Vec<Rect>,
+    parts: Vec<T>,
+}
+
+/// Parts from back to front in as few runs as possible: a part joins an
+/// earlier run if nothing painted since then lies where it is.
+fn runs<T>(all: impl IntoIterator<Item = (f32, Rect, T)>) -> Vec<Run<T>> {
+    let mut runs: Vec<Run<T>> = Vec::new();
+    for (alpha, place, part) in all {
+        let meets = |r: &Rect| {
+            r.x < place.x + place.w
+                && place.x < r.x + r.w
+                && r.y < place.y + place.h
+                && place.y < r.y + r.h
+        };
+        let mut found = None;
+        for (i, run) in runs.iter().enumerate().rev() {
+            if run.alpha == alpha {
+                found = Some(i);
+            }
+            if run.boxes.iter().any(meets) {
+                break;
+            }
+        }
+        match found {
+            Some(i) => {
+                runs[i].boxes.push(place);
+                runs[i].parts.push(part);
+            }
+            None => runs.push(Run {
+                alpha,
+                boxes: vec![place],
+                parts: vec![part],
+            }),
+        }
+    }
+    runs
+}
+
 /// The rectangle of whole pixels as a box of the slide.
 fn on_slide(area: Area, scale: f32) -> Rect {
     Rect::new(
@@ -261,18 +303,18 @@ impl Player {
             times.push(Instant::now());
         }
         let page = (self.morph.width, self.morph.height);
-        let mut runs: Vec<(f32, Vec<Paint>)> = Vec::new();
         let mut all = Vec::new();
         for seen in self.morph.at(k) {
             self.paint(seen, &mut all);
         }
-        for (alpha, paint) in all {
-            match runs.last_mut() {
-                Some((a, all)) if *a == alpha => all.push(paint),
-                _ => runs.push((alpha, vec![paint])),
-            }
-        }
-        let one = |(alpha, run): (f32, Vec<Paint>)| {
+        let placed = all.into_iter().filter_map(|(alpha, paint)| {
+            let place = match &paint {
+                Paint::Image(_, place) => *place,
+                Paint::Items(items) => ed_slides::morph::bounds(items)?,
+            };
+            Some((alpha, place, paint))
+        });
+        let one = |Run { alpha, parts, .. }: Run<Paint>| {
             let (painter, media) = (self.painter.clone(), self.media.clone());
             let painted = gpui::canvas(
                 |_, _, _| {},
@@ -295,7 +337,7 @@ impl Player {
                         dy: corner.y,
                     };
                     window.with_content_mask(Some(ContentMask { bounds }), |window| {
-                        for paint in run {
+                        for paint in parts {
                             match paint {
                                 Paint::Image(image, place) => {
                                     let at = on(place);
@@ -319,7 +361,7 @@ impl Player {
             let layer = div().absolute().size_full().opacity(alpha);
             layer.child(painted.size_full())
         };
-        runs.into_iter().map(one).collect()
+        runs(placed).into_iter().map(one).collect()
     }
 
     /// Adds how long its frames took to the file that [`TIMES`] names.

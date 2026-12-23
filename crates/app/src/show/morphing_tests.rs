@@ -195,3 +195,37 @@ fn two_pictures_become_one() {
         }
     }
 }
+
+#[test]
+fn parts_are_painted_together_where_the_order_does_not_show() {
+    let at = |x: f32| Rect::new(x, 0.0, 10.0, 10.0);
+    let names = |all: Vec<(f32, Rect, char)>| -> Vec<String> {
+        runs(all)
+            .into_iter()
+            .map(|r| r.parts.into_iter().collect())
+            .collect()
+    };
+    // Two shapes side by side, each a box with something faint on it.
+    let apart = vec![
+        (1.0, at(0.0), 'a'),
+        (0.5, at(0.0), 'b'),
+        (1.0, at(20.0), 'c'),
+        (0.5, at(20.0), 'd'),
+    ];
+    assert_eq!(names(apart), ["ac", "bd"]);
+    // The second one lies over the first.
+    let over = vec![
+        (1.0, at(0.0), 'a'),
+        (0.5, at(0.0), 'b'),
+        (1.0, at(5.0), 'c'),
+        (0.5, at(5.0), 'd'),
+    ];
+    assert_eq!(names(over), ["a", "b", "c", "d"]);
+    // On one of the same strength it is painted after it.
+    let same = vec![
+        (1.0, at(0.0), 'a'),
+        (0.5, at(20.0), 'b'),
+        (1.0, at(5.0), 'c'),
+    ];
+    assert_eq!(names(same), ["ac", "b"]);
+}
