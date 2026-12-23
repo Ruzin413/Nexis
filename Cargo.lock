@@ -1302,6 +1302,7 @@ dependencies = [
  "ed-opc",
  "ed-pdf",
  "ed-pdf-read",
+ "ed-pdf-word",
  "ed-play",
  "ed-pptx",
  "ed-print",

@@ -43,7 +43,7 @@ pub use actions::{
 };
 pub use icons::Icons;
 pub use shell::{
-    FileCommand, Kind, Password, PdfCommand, PdfFit, PdfSide, PdfState, Shell, ShellEvent,
+    FileCommand, Kind, Making, Password, PdfCommand, PdfFit, PdfSide, PdfState, Shell, ShellEvent,
 };
 
 /// Call once at startup, with `Icons` installed as the asset source.

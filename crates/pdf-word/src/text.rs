@@ -133,10 +133,21 @@ impl Text {
                     }
                 }
                 chunk.runs.iter().for_each(|run| out.push(run));
-                end = chunk.x1;
+                end = chunk.x1.max(end);
+            }
+        }
+        // Lines that are filled by moving letters apart say nothing.
+        let mut spacings = out.bits.iter().map(|bit| bit.extras.spacing);
+        let first = spacings.next();
+        if para.align == Align::Justify || spacings.any(|own| Some(own) != first) {
+            for bit in &mut out.bits {
+                bit.extras.spacing = 0;
             }
         }
         out.replace_dots(sides.1 - sides.0);
+        if count == 1 {
+            out.replace_open(para.lines[0].x1 - sides.0);
+        }
         out
     }
 
@@ -172,10 +183,9 @@ impl Text {
         if last.is_some_and(is_hyphen) {
             let before = above.text();
             let is_word = before.chars().rev().nth(1).is_some_and(char::is_alphabetic);
-            if last == Some('\u{AD}') || is_word && !words.keeps(&before, &line.text()) {
-                if let Some(last) = self.bits.last_mut() {
-                    last.text.pop();
-                }
+            let is_cut = last == Some('\u{AD}') || is_word && !words.keeps(&before, &line.text());
+            if is_cut && let Some(last) = self.bits.last_mut() {
+                last.text.pop();
             }
             if is_word || last == Some('\u{AD}') {
                 return;
@@ -219,6 +229,21 @@ impl Text {
             }
         }
         self.bits.retain(|bit| !bit.text.is_empty());
+    }
+
+    /// A line to write on at the end becomes a tab that draws one.
+    fn replace_open(&mut self, end: f32) {
+        let Some(last) = self.bits.last_mut() else {
+            return;
+        };
+        let text = last.text.trim_end();
+        let rest = text.trim_end_matches('_').len();
+        if text.len() - rest < 10 {
+            return;
+        }
+        last.text.truncate(rest);
+        last.text.push('\t');
+        self.add_stop(end, TabAlign::Left, TabLeader::Underscore);
     }
 
     /// Takes the first bytes off: the label of a list.

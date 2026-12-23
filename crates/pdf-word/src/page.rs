@@ -9,9 +9,13 @@ use ed_pdf_read::{PageParts, Picture, TextPart};
 use ed_render::{Item, PathCmd, Point};
 
 use crate::fonts::family_name;
+use crate::styles::is_complex;
 
 /// A line that is thinner than this may be a border or an underline.
 const MAX_RULE: f32 = 3.5;
+
+/// Pages with more dots than this are drawings.
+const MAX_DOTS: usize = 500;
 
 /// How letters look.
 #[derive(Clone, Debug, PartialEq)]
@@ -33,6 +37,10 @@ pub struct Extras {
     pub rise: i8,
     /// Index in the links of the document.
     pub link: Option<u32>,
+    /// The number of a footnote: index in the notes of the document.
+    pub note: Option<u32>,
+    /// How much further apart letters are than usual, in twips.
+    pub spacing: i16,
 }
 
 /// One glyph with the text it stands for, which may be nothing.
@@ -42,8 +50,6 @@ pub struct Letter {
     pub text: Range<u32>,
     pub x0: f32,
     pub x1: f32,
-    /// The baseline.
-    pub y: f32,
     /// Index in [`Sheet::looks`].
     pub look: u16,
     pub extras: Extras,
@@ -138,6 +144,8 @@ pub struct Sheet {
     pub fills: Vec<(Area, u32)>,
     pub shown: Vec<Shown>,
     pub pictures: BTreeMap<String, Picture>,
+    /// Small round and square areas, which may be bullets, and their signs.
+    pub dots: Vec<(Area, char)>,
 }
 
 impl Piece {
@@ -156,12 +164,11 @@ impl Sheet {
         &self.text[letter.text.start as usize..letter.text.end as usize]
     }
 
-    pub fn look(&self, letter: &Letter) -> &Look {
-        &self.looks[usize::from(letter.look)]
-    }
-
-    pub fn piece_text(&self, piece: &Piece) -> String {
-        piece.letters.iter().map(|l| self.str(l)).collect()
+    /// Whether a letter is a space. One without text has given it to the
+    /// first glyph of its syllable, but takes room as before.
+    pub fn is_space(&self, letter: &Letter) -> bool {
+        let text = self.str(letter);
+        !text.is_empty() && text.trim().is_empty()
     }
 }
 
@@ -191,6 +198,7 @@ pub fn read(parts: PageParts, links: &[(Area, u32)], families: &[String]) -> She
         }
     }
     reader.close(&mut sheet);
+    sheet.add_bullets();
     sheet.add_extras(links);
     sheet.group_drawings();
     sheet
@@ -253,7 +261,7 @@ impl PieceReader<'_> {
             return;
         };
         // Spaces at the ends say nothing about where the text is.
-        let is_blank = |letter: &Letter| sheet.str(letter).trim().is_empty();
+        let is_blank = |letter: &Letter| sheet.is_space(letter);
         while piece.letters.last().is_some_and(is_blank) {
             piece.letters.pop();
         }
@@ -261,6 +269,11 @@ impl PieceReader<'_> {
         piece.letters.drain(..blanks);
         if piece.letters.is_empty() {
             return;
+        }
+        if let Some(spacing) = letter_spacing(sheet, &piece) {
+            for letter in &mut piece.letters {
+                letter.extras.spacing = spacing;
+            }
         }
         let ends = |f: fn(f32, f32) -> f32, from: f32| {
             let places = piece.letters.iter().flat_map(|l| [l.x0, l.x1]);
@@ -291,6 +304,30 @@ impl PieceReader<'_> {
             if !text.trim().is_empty() && !self.is_new(text, left, y0) {
                 continue;
             }
+            // Fonts of Devanagari move signs up and down: they stay with
+            // the letter that they were written after.
+            if let Some(open) = &mut self.open
+                && (open.y - y0).abs() >= 0.01 * size
+                && (open.y - y0).abs() < size
+                && (text.chars().all(is_sign)
+                    || right - left < 0.01 && (open.y - y0).abs() < size * 0.2)
+            {
+                let last = open.letters.last().map_or(open.x0, |l| l.x1);
+                if (left - last).abs() < size * 1.5 {
+                    if !text.is_empty() {
+                        let from = sheet.text.len() as u32;
+                        sheet.text.push_str(text);
+                        open.letters.push(Letter {
+                            text: from..sheet.text.len() as u32,
+                            x0: last,
+                            x1: last,
+                            look,
+                            extras: Extras::default(),
+                        });
+                    }
+                    continue;
+                }
+            }
             if let Some(open) = &self.open {
                 let last = open.letters.last().map_or(open.x0, |l| l.x1);
                 let same_line = (open.y - y0).abs() < 0.01 * size.max(open.size)
@@ -310,7 +347,6 @@ impl PieceReader<'_> {
                 text: from..sheet.text.len() as u32,
                 x0: left,
                 x1: right,
-                y: y0,
                 look,
                 extras: Extras::default(),
             };
@@ -333,6 +369,33 @@ impl PieceReader<'_> {
         let hash = BuildHasherDefault::<DefaultHasher>::default().hash_one(text);
         self.seen.insert(((x * 4.0) as i32, (y * 4.0) as i32, hash))
     }
+}
+
+/// The room that is added between all letters of a text, in twips.
+fn letter_spacing(sheet: &Sheet, piece: &Piece) -> Option<i16> {
+    let is_plain = |letter: &Letter| {
+        let text = sheet.str(letter);
+        !text.is_empty() && text.chars().all(|c| c.is_alphanumeric() && !is_complex(c))
+    };
+    let pairs = piece.letters.windows(2);
+    let pairs = pairs.filter(|pair| is_plain(&pair[0]) && is_plain(&pair[1]));
+    let mut gaps: Vec<f32> = pairs.map(|pair| pair[1].x0 - pair[0].x1).collect();
+    if gaps.len() < 5 {
+        return None;
+    }
+    gaps.sort_by(f32::total_cmp);
+    let middle = gaps[gaps.len() / 2];
+    let near = gaps.iter().filter(|gap| (**gap - middle).abs() < 0.15);
+    let is_even = near.count() * 5 >= gaps.len() * 4;
+    let is_likely = (0.2..piece.size * 0.8).contains(&middle.abs());
+    // In steps of a tenth of a point.
+    (is_even && is_likely).then(|| (middle * 10.0).round() as i16 * 2)
+}
+
+/// Whether it is written above, below or beside a letter.
+fn is_sign(c: char) -> bool {
+    matches!(c, '\u{300}'..='\u{36F}' | '\u{900}'..='\u{903}' | '\u{93A}'..='\u{93C}'
+        | '\u{93E}'..='\u{94F}' | '\u{951}'..='\u{957}' | '\u{962}' | '\u{963}')
 }
 
 /// Spaces of all kinds become plain ones, except the one that does not break,
@@ -444,7 +507,9 @@ impl Sheet {
             return;
         }
         let (w, h) = (area.width(), area.height());
-        if h <= MAX_RULE && w > h {
+        if is_dot(area) {
+            self.dots.push((area, '▪'));
+        } else if h <= MAX_RULE && w > h {
             self.across.push(Rule {
                 at: (area.y0 + area.y1) / 2.0,
                 from: area.x0,
@@ -518,6 +583,44 @@ impl Sheet {
                 }
             }
             (None, true, Some(area)) if corners.len() <= 5 => self.add_area(area, color),
+            (None, true, Some(_)) if rectangles(cmds).is_some() => {
+                for area in rectangles(cmds).unwrap_or_default() {
+                    self.add_area(area, color);
+                }
+            }
+            (None, true, Some(outer)) if frame_inside(cmds, outer).is_some() => {
+                let inner = frame_inside(cmds, outer).unwrap_or(outer);
+                let (x0, x1) = (outer.x0, outer.x1);
+                let (y0, y1) = (outer.y0, outer.y1);
+                for side in [
+                    Area {
+                        y1: inner.y0,
+                        ..outer
+                    },
+                    Area {
+                        y0: inner.y1,
+                        ..outer
+                    },
+                    Area {
+                        x0,
+                        x1: inner.x0,
+                        y0,
+                        y1,
+                    },
+                    Area {
+                        x0: inner.x1,
+                        x1,
+                        y0,
+                        y1,
+                    },
+                ] {
+                    self.add_area(side, color);
+                }
+            }
+            (_, false, Some(area)) if is_dot(area) => {
+                self.dots
+                    .push((area, if stroke.is_some() { '◦' } else { '•' }));
+            }
             (_, _, Some(area)) => {
                 // The thinnest ones are ornaments of lines.
                 let width = stroke.unwrap_or(0.0).max(0.5);
@@ -538,6 +641,47 @@ impl Sheet {
         }
     }
 
+    /// Some programs draw the bullets of lists: a dot before the start of a
+    /// text becomes a letter, all others are parts of drawings.
+    fn add_bullets(&mut self) {
+        let dots = std::mem::take(&mut self.dots);
+        let is_many = dots.len() > MAX_DOTS;
+        for (area, sign) in dots {
+            let middle = (area.y0 + area.y1) / 2.0;
+            let next = self.pieces.iter().filter(|piece| {
+                (piece.y - piece.size * 0.75..piece.y).contains(&middle)
+                    && piece.x1 > area.x0
+                    && area.height() < piece.size * 0.75
+            });
+            let next = next.min_by(|a, b| a.x0.total_cmp(&b.x0));
+            let next = next.filter(|piece| (1.0..36.0).contains(&(piece.x0 - area.x1)));
+            let (Some(next), false) = (next, is_many) else {
+                self.shown.push(Shown {
+                    area,
+                    picture: None,
+                    text: String::new(),
+                });
+                continue;
+            };
+            let from = self.text.len() as u32;
+            self.text.push(sign);
+            let letter = Letter {
+                text: from..self.text.len() as u32,
+                x0: area.x0,
+                x1: area.x1,
+                look: next.letters[0].look,
+                extras: Extras::default(),
+            };
+            let piece = Piece {
+                letters: vec![letter],
+                x0: area.x0,
+                x1: area.x1,
+                ..next.clone()
+            };
+            self.pieces.push(piece);
+        }
+    }
+
     /// Finds underlines, lines through text, marker colours and links.
     fn add_extras(&mut self, links: &[(Area, u32)]) {
         self.mark_small_raised();
@@ -551,12 +695,14 @@ impl Sheet {
             first..last.max(first)
         };
 
-        let rules = std::mem::take(&mut self.across);
-        for rule in rules {
+        // The pieces that a line belongs to: it is under them and nothing
+        // else, for borders go on beside the text.
+        let pieces = &self.pieces;
+        let owners = |rule: &Rule| -> Vec<(usize, bool)> {
             let mut found = Vec::new();
             for at in near(rule.at - largest * 0.3, rule.at + largest * 0.6) {
                 let index = order[at];
-                let piece = &self.pieces[index];
+                let piece = &pieces[index];
                 let below = (rule.at - piece.y) / piece.size;
                 let kind = match below {
                     0.02..=0.28 => true,
@@ -567,17 +713,42 @@ impl Sheet {
                     found.push((index, kind));
                 }
             }
-            // Under the text and nothing else; borders go on beside it.
-            let from = found.iter().map(|f| self.pieces[f.0].x0);
-            let to = found.iter().map(|f| self.pieces[f.0].x1);
-            let room = found.first().map_or(0.0, |f| self.pieces[f.0].size * 0.6);
-            let is_own = !found.is_empty()
-                && from.fold(f32::MAX, f32::min) <= rule.from + room
+            let from = found.iter().map(|f| pieces[f.0].x0);
+            let to = found.iter().map(|f| pieces[f.0].x1);
+            let room = found.first().map_or(0.0, |f| pieces[f.0].size * 0.6);
+            let is_own = from.fold(f32::MAX, f32::min) <= rule.from + room
                 && to.fold(f32::MIN, f32::max) >= rule.to - room;
-            if !is_own {
-                self.across.push(rule);
+            if is_own { found } else { Vec::new() }
+        };
+        let mut rules = std::mem::take(&mut self.across);
+        rules.sort_by(|a, b| a.at.total_cmp(&b.at).then(a.from.total_cmp(&b.from)));
+        let mut owned: Vec<(Rule, Vec<(usize, bool)>)> = Vec::new();
+        let mut others = Vec::new();
+        // Browsers leave gaps in a line where letters reach below it.
+        let goes_on = |a: &Rule, b: &Rule| {
+            (a.at - b.at).abs() < 0.1 && a.color == b.color && b.from - a.to < largest
+        };
+        for group in rules.chunk_by(goes_on) {
+            let whole = Rule {
+                to: group.iter().map(|rule| rule.to).fold(f32::MIN, f32::max),
+                ..group[0]
+            };
+            let found = owners(&whole);
+            if !found.is_empty() {
+                owned.push((whole, found));
                 continue;
             }
+            for rule in group {
+                let found = owners(rule);
+                if found.is_empty() {
+                    others.push(*rule);
+                } else {
+                    owned.push((*rule, found));
+                }
+            }
+        }
+        self.across = others;
+        for (rule, found) in owned {
             for (index, is_underline) in found {
                 for letter in &mut self.pieces[index].letters {
                     let middle = (letter.x0 + letter.x1) / 2.0;
@@ -658,7 +829,7 @@ impl Sheet {
                     && rise < large.size * 0.6
                     && rise > -large.size * 0.3
                     && (small.x0 - large.x1).abs().min((large.x0 - small.x1).abs())
-                        < large.size * 0.3
+                        < large.size * 0.8
             });
             if let Some(&larger) = larger {
                 let large = &self.pieces[larger];
@@ -773,6 +944,47 @@ impl Sheet {
         pictures.extend(groups);
         self.shown = pictures;
     }
+}
+
+/// Whether something is as small as a bullet, and as wide as high.
+fn is_dot(area: Area) -> bool {
+    let (w, h) = (area.width(), area.height());
+    (1.8..7.5).contains(&w) && (w - h).abs() < w * 0.15
+}
+
+/// The areas of a path that is several rectangles beside one another.
+fn rectangles(cmds: &[PathCmd]) -> Option<Vec<Area>> {
+    let parts = cmds.chunk_by(|_, next| !matches!(next, PathCmd::MoveTo(_)));
+    let mut out: Vec<Area> = Vec::new();
+    for part in parts {
+        let area = around(points(part))?;
+        // Four corners, and the first one again.
+        let is_new = out.iter().all(|other| !other.touches(&area, -0.01));
+        if part.len() > 6 || !is_new || out.len() > 1000 {
+            return None;
+        }
+        out.push(area);
+    }
+    Some(out)
+}
+
+/// The inner edge of a rectangle that is drawn as the area between two.
+fn frame_inside(cmds: &[PathCmd], outer: Area) -> Option<Area> {
+    let mut parts = cmds.split_inclusive(|cmd| matches!(cmd, PathCmd::Close));
+    let (a, b) = (parts.next()?, parts.next()?);
+    if parts.next().is_some() {
+        return None;
+    }
+    let (a, b) = (around(points(a))?, around(points(b))?);
+    let inner = if a.width() < b.width() { a } else { b };
+    let sides = [
+        inner.x0 - outer.x0,
+        inner.y0 - outer.y0,
+        outer.x1 - inner.x1,
+        outer.y1 - inner.y1,
+    ];
+    let is_thin = sides.iter().all(|side| (0.01..=MAX_RULE).contains(side));
+    is_thin.then_some(inner)
 }
 
 fn points(cmds: &[PathCmd]) -> impl Iterator<Item = Point> + '_ {
