@@ -11,14 +11,14 @@ use std::{
     time::{Duration, Instant},
 };
 
-use ed_editor::rich::{AcceptError, Brush, Clip, ColumnLine, DocEditor, FindOptions, StyleChoice};
+use ed_editor::rich::{AcceptError, Brush, ColumnLine, DocEditor, FindOptions, StyleChoice};
 use ed_editor::{Edit, Editor, Motion};
 use ed_model::doc::{Align, BlockId, Highlight, Pos};
 use ed_model::history::History;
 use ed_model::suggest::Proposed;
 use ed_render::DisplayList;
 use ed_text::Shaper;
-use ed_ui::actions::{Bold, Copy, Cut, Italic, Paste, Redo, Undo};
+use ed_ui::actions::{Bold, Copy, Cut, Italic, Paste, PasteText, Redo, Undo};
 use ed_ui::{EditState, FormatCommand, FormatState, ParaAlign, StyleName};
 use gpui::{
     App, Bounds, ClipboardItem, ContentMask, Context, CursorStyle, Div, ElementId,
@@ -28,6 +28,7 @@ use gpui::{
     actions, div, fill, point, prelude::*, px, relative, rgb, size,
 };
 
+use crate::copied;
 use crate::options::Options;
 use crate::paint::Painter;
 
@@ -51,9 +52,11 @@ mod objects;
 mod objects_chart;
 mod objects_diagram;
 pub(crate) mod objects_drawn;
+pub(crate) use objects_drawn::{with_density, with_text, write_png};
 mod objects_pane;
 mod objects_screen;
 mod objects_special;
+mod pasting;
 mod protect;
 mod refs;
 mod refs_authorities;
@@ -217,6 +220,7 @@ pub fn key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("ctrl-x", Cut, Some(CONTEXT)),
         KeyBinding::new("shift-delete", Cut, Some(CONTEXT)),
         KeyBinding::new("ctrl-v", Paste, Some(CONTEXT)),
+        KeyBinding::new("ctrl-shift-v", PasteText, Some(CONTEXT)),
         KeyBinding::new("shift-insert", Paste, Some(CONTEXT)),
         KeyBinding::new("ctrl-z", Undo, Some(CONTEXT)),
         KeyBinding::new("ctrl-y", Redo, Some(CONTEXT)),
@@ -344,7 +348,9 @@ pub struct DocumentView {
     history: History<Editor<AppShaper>>,
     /// What was last copied in this window with its formatting, used when
     /// the clipboard still holds its text.
-    clip: Option<Clip>,
+    clip: Option<pasting::Kept>,
+    /// Another one for each document that was in this view.
+    doc_number: u64,
     painter: Painter,
     options: Options,
     /// Draw the Word page around the text.
@@ -410,6 +416,7 @@ impl DocumentView {
             doc,
             history: History::new(),
             clip: None,
+            doc_number: 0,
             painter: Painter::new(options.glyphs),
             bench_left: options.bench,
             options,
@@ -468,6 +475,7 @@ impl DocumentView {
     /// Puts `doc` on the page with an empty undo history.
     pub fn set_document(&mut self, mut doc: ed_model::doc::Doc, cx: &mut Context<Self>) {
         spell_words::Speller::new_language(&mut doc, cx);
+        self.doc_number += 1;
         match &mut self.doc {
             Doc::Word(e) => e.set_document(doc),
             Doc::Editor(e) => {
@@ -827,8 +835,27 @@ impl DocumentView {
             let Some(clip) = e.copy() else {
                 return false;
             };
-            ed_ui::clipboard::write(cx, ClipboardItem::new_string(clipboard_text(&clip.text)));
-            self.clip = Some(clip);
+            let content = e.content_of(&clip);
+            let part = e.copy_along().map(std::sync::Arc::new);
+            let mark = part.as_ref().map(|_| copied::mark());
+            let html = copied::html(&content, ed_html::Kind::Text, mark.as_deref());
+            let picture = copied::lone_picture(&content);
+            let text =
+                Some(clipboard_text(&clip.text)).filter(|t| picture.is_none() || !t.is_empty());
+            let number = copied::put(text, html, picture.map(|p| (p, 1.0)), None, cx);
+            if let (Some(part), Some(mark)) = (part.clone(), mark) {
+                let write = move || {
+                    let part = ed_editor::rich::part_to_save(&part)?;
+                    ed_docx::save_new(&part).ok()
+                };
+                copied::leave(&mark, "docx", write, cx);
+            }
+            self.clip = Some(pasting::Kept {
+                number,
+                doc: self.doc_number,
+                clip,
+                part,
+            });
             return true;
         }
         match self.selected_text() {
@@ -848,25 +875,6 @@ impl DocumentView {
         }
         if !self.word_edit(w, cx, |e| e.delete_selection("Cut")) {
             self.apply(Edit::Insert(String::new()), "Cut", None, w, cx);
-        }
-    }
-    fn paste(&mut self, _: &Paste, w: &mut Window, cx: &mut Context<Self>) {
-        let Some(item) = ed_ui::clipboard::read(cx) else {
-            return;
-        };
-        if self.paste_pictures(&item, w, cx) {
-            return;
-        }
-        let Some(text) = item.text() else {
-            return;
-        };
-        let text = normalize_newlines(&text);
-        let clip = self.clip.clone().filter(|c| c.text == text);
-        if !self.word_edit(w, cx, |e| match &clip {
-            Some(clip) => e.paste_clip(clip),
-            None => e.insert_text(&text, "Paste"),
-        }) {
-            self.apply(Edit::Insert(text), "Paste", None, w, cx);
         }
     }
 
@@ -983,7 +991,10 @@ impl DocumentView {
                 return;
             }
             if ev.click_count >= 2 && !ev.modifiers.shift {
-                e.double_click(at);
+                match ev.click_count {
+                    2 => e.double_click(at),
+                    _ => e.select_paragraph_at(at),
+                }
                 self.selecting = false;
             } else {
                 e.click(at, ev.modifiers.shift);
@@ -995,7 +1006,10 @@ impl DocumentView {
         self.history.end_merge();
         let Some(e) = self.editor() else { return };
         if ev.click_count >= 2 && !ev.modifiers.shift {
-            e.select_word_at(at);
+            match ev.click_count {
+                2 => e.select_word_at(at),
+                _ => e.select_paragraph_at(at),
+            }
             self.selecting = false;
         } else {
             e.click(at, ev.modifiers.shift);
@@ -1379,6 +1393,9 @@ impl Render for DocumentView {
             .on_action(cx.listener(Self::copy))
             .on_action(cx.listener(Self::cut))
             .on_action(cx.listener(Self::paste))
+            .on_action(cx.listener(Self::paste_ours))
+            .on_action(cx.listener(Self::paste_theirs))
+            .on_action(cx.listener(Self::paste_text))
             .on_action(cx.listener(Self::undo))
             .on_action(cx.listener(Self::redo))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::mouse_down))

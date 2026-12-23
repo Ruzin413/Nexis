@@ -13,6 +13,9 @@
 
 mod borders;
 mod captions;
+mod carry;
+#[cfg(test)]
+mod carry_tests;
 mod case;
 mod chapters;
 mod clip;
@@ -80,6 +83,7 @@ mod objects_special;
 mod objects_tests;
 mod objects_text;
 mod objects_wrap;
+mod outside;
 mod pages;
 mod paint;
 mod para;
@@ -140,6 +144,7 @@ use ed_text::Shaper;
 pub use crate::Motion;
 pub use borders::{ParaFrame, ParaLines};
 pub use captions::CaptionFor;
+pub use carry::{has_stories, part_to_save};
 pub use case::{LetterCase, changes as case_changes};
 pub use chapters::chapter_end;
 pub use ed_math as math;
@@ -161,6 +166,7 @@ pub use objects_edit::{Drag, ObjectSort, ObjectState};
 pub use objects_effects::LetterEffect;
 pub use objects_many::ListedObject;
 pub use objects_special::Drawn;
+pub use outside::{PasteLook, content_of_part};
 pub use pages::PageBox;
 pub use paragraph::ParaLook;
 pub use refs::RefKind;
@@ -821,6 +827,20 @@ impl<S: Shaper> DocEditor<S> {
             return;
         }
         self.core.select_word(p);
+        self.after_move();
+    }
+
+    /// Three clicks: selects the whole paragraph, with its mark when
+    /// another one follows.
+    pub fn select_paragraph_at(&mut self, at: Point) {
+        self.core.settle();
+        let at = self.point_in_text(at, false);
+        let y = self.core.view_top() + at.y as f64;
+        let (p, _) = self.core.hit(at.x, y);
+        if self.equation_double_click(at.x, y, p) {
+            return;
+        }
+        self.core.select_paragraph(p);
         self.after_move();
     }
 

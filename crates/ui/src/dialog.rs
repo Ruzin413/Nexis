@@ -2103,6 +2103,23 @@ impl Render for Form {
     }
 }
 
+/// A card of a page, over the whole window: the page may be narrower than it.
+pub fn over_window(card: impl IntoElement, window: &Window) -> AnyElement {
+    let room = window.viewport_size();
+    let cover = div()
+        .w(room.width)
+        .h(room.height)
+        .flex()
+        .items_center()
+        .justify_center()
+        .occlude()
+        .child(card);
+    let place = gpui::anchored().position(point(px(0.), px(0.)));
+    deferred(place.child(cover))
+        .with_priority(1)
+        .into_any_element()
+}
+
 /// The dialogs of a window, over everything else in it.
 pub struct Layer {
     forms: Vec<Entity<Form>>,

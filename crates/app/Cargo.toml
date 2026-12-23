@@ -17,6 +17,7 @@ ed-shapes.workspace = true
 ed-text.workspace = true
 ed-editor.workspace = true
 ed-grid.workspace = true
+ed-html.workspace = true
 ed-model.workspace = true
 ed-ui.workspace = true
 ed-xlsx.workspace = true

@@ -15,6 +15,41 @@ pub fn picture_type(bytes: &[u8]) -> Option<(&'static str, &'static str)> {
     })
 }
 
+/// The size a picture is meant to have, in pixels at 96 to an inch: a PNG may
+/// say how many it has to a metre, as copies made for sharp screens do.
+pub fn natural_size(bytes: &[u8]) -> Option<(u32, u32)> {
+    let (w, h) = picture_size(bytes)?;
+    let mut i = 8;
+    // The parts of a PNG before the picture itself.
+    while bytes.starts_with(b"\x89PNG") {
+        let Some(head) = bytes.get(i..i + 8) else {
+            break;
+        };
+        let len = u32::from_be_bytes([head[0], head[1], head[2], head[3]]) as usize;
+        match &head[4..] {
+            b"pHYs" => {
+                let Some(b) = bytes.get(i + 8..i + 17).filter(|b| b[8] == 1) else {
+                    break;
+                };
+                let across = u32::from_be_bytes([b[0], b[1], b[2], b[3]]);
+                let inch = f64::from(across) * 0.0254;
+                if (72.0..=1200.0).contains(&inch.round()) {
+                    let size = |n: u32| ((f64::from(n) * 96.0 / inch).round() as u32).max(1);
+                    return Some((size(w), size(h)));
+                }
+                break;
+            }
+            b"IDAT" | b"IEND" => break,
+            _ => {}
+        }
+        match i.checked_add(len).and_then(|i| i.checked_add(12)) {
+            Some(next) => i = next,
+            None => break,
+        }
+    }
+    Some((w, h))
+}
+
 /// Width and height in pixels of a PNG, JPEG, GIF or BMP, from its header.
 pub fn picture_size(bytes: &[u8]) -> Option<(u32, u32)> {
     let be32 = |i: usize| Some(u32::from_be_bytes(bytes.get(i..i + 4)?.try_into().ok()?));

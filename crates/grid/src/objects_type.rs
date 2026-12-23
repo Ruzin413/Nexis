@@ -37,6 +37,37 @@ pub(crate) enum Key {
     Redo,
 }
 
+/// Selects the paragraph the caret is in: three clicks do.
+pub fn select_paragraph<S: ed_text::Shaper>(stage: &mut ed_slides::SlideEditor<S>) {
+    let head = |stage: &ed_slides::SlideEditor<S>| stage.text_selection().map(|(_, h)| h);
+    let Some(from) = head(stage) else { return };
+    // Line by line, for a paragraph may have many.
+    while let Some(at) = head(stage) {
+        stage.move_caret(Motion::LineStart, false);
+        let start = head(stage);
+        if start.is_none_or(|s| s.offset == 0) {
+            break;
+        }
+        stage.move_caret(Motion::Left, false);
+        if head(stage) == Some(at) {
+            break;
+        }
+    }
+    while let Some(at) = head(stage) {
+        stage.move_caret(Motion::LineEnd, true);
+        let end = head(stage);
+        stage.move_caret(Motion::Right, true);
+        let next = head(stage);
+        if next.is_none_or(|n| n.para != from.para) {
+            stage.move_caret(Motion::Left, true);
+            break;
+        }
+        if next == end || next == Some(at) {
+            break;
+        }
+    }
+}
+
 impl Typing {
     fn slide_loc(&self, shape: ShapeId) -> Option<TextLoc> {
         Some(TextLoc::shape(self.stage.current_slide()?, shape))
@@ -44,7 +75,7 @@ impl Typing {
 
     /// The caret goes to `p`, in pixels at 100% from the corner of the
     /// object.
-    fn click(&mut self, p: At, extend: bool, word: bool) {
+    fn click(&mut self, p: At, extend: bool, clicks: usize) {
         let Some(loc) = self.stage.editing_text().or_else(|| self.text_at(p)) else {
             return;
         };
@@ -52,9 +83,13 @@ impl Typing {
         let shape = scene.as_ref().and_then(|s| s.shape(loc.shape));
         let turn = shape.and_then(|s| s.text_affine().invert());
         let p = turn.map_or(p, |t| t.apply(p));
-        match word {
-            true => self.stage.select_word_at(loc, p),
-            false => self.stage.click_text(loc, p, extend),
+        match clicks {
+            0 | 1 => self.stage.click_text(loc, p, extend),
+            2 => self.stage.select_word_at(loc, p),
+            _ => {
+                self.stage.click_text(loc, p, false);
+                select_paragraph(&mut self.stage);
+            }
         }
     }
 
@@ -155,7 +190,7 @@ impl SheetView {
         };
         let placed = self.drawings.placed.iter().find(|p| p.index == index);
         match placed.zip(at) {
-            Some((p, at)) => typing.click(p.local(at, self.zoom()), false, false),
+            Some((p, at)) => typing.click(p.local(at, self.zoom()), false, 1),
             None => typing.go_to_end(),
         }
         if typing.stage.editing_text().is_none() {
@@ -220,13 +255,8 @@ impl SheetView {
     /// A press inside the shape that is written in.
     pub(crate) fn press_text(&mut self, e: &MouseDownEvent, cx: &mut Context<Self>) {
         match e.click_count {
-            0 | 1 => self.caret_to(e.position, e.modifiers.shift, false),
-            2 => self.caret_to(e.position, false, true),
-            _ => {
-                if let Some(t) = &mut self.drawings.objects.typing {
-                    t.stage.select_all_text();
-                }
-            }
+            0 | 1 => self.caret_to(e.position, e.modifiers.shift, 1),
+            clicks => self.caret_to(e.position, false, clicks),
         }
         if e.click_count < 2 {
             self.drag = Drag::Words;
@@ -234,14 +264,14 @@ impl SheetView {
         cx.notify();
     }
 
-    pub(crate) fn caret_to(&mut self, pos: Point<Pixels>, extend: bool, word: bool) {
+    pub(crate) fn caret_to(&mut self, pos: Point<Pixels>, extend: bool, clicks: usize) {
         let zoom = self.zoom();
         let Some(t) = &mut self.drawings.objects.typing else {
             return;
         };
         let placed = self.drawings.placed.iter().find(|p| p.index == t.index);
         if let Some(p) = placed {
-            t.click(p.local(pos, zoom), extend, word);
+            t.click(p.local(pos, zoom), extend, clicks);
         }
     }
 

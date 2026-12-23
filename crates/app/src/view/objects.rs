@@ -646,8 +646,7 @@ impl DocumentView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        let text = |e: &ClipboardEntry| matches!(e, ClipboardEntry::String(_));
-        if self.word().is_none() || item.entries().iter().any(text) {
+        if self.word().is_none() {
             return false;
         }
         // Files copied in the Explorer.

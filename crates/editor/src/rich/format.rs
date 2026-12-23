@@ -115,6 +115,9 @@ pub struct Clip {
     pub paragraphs: Vec<Paragraph>,
     /// All of it, if there is a table in it.
     pub blocks: Option<Fragment>,
+    /// The notes in it are there only for this copy. Others stay behind, for
+    /// a note is there once.
+    pub own_notes: bool,
 }
 
 impl<S: Shaper> Core<S> {
@@ -395,6 +398,7 @@ impl<S: Shaper> Core<S> {
             text: self.selected_text(),
             paragraphs,
             blocks: self.copy_blocks(),
+            own_notes: false,
         };
         // Other programs get what equations say, and no object characters.
         super::equation_edit::told(&mut clip);
@@ -411,7 +415,7 @@ impl<S: Shaper> Core<S> {
 
     fn paste_ops(&mut self, at: Pos, clip: &Clip) -> (Vec<DocOp>, Pos) {
         let blocks = clip.blocks.as_ref();
-        if let Some(done) = blocks.and_then(|b| self.paste_blocks(at, b)) {
+        if let Some(done) = blocks.and_then(|b| self.paste_blocks(at, b, clip.own_notes)) {
             return done;
         }
         let mut ops = Vec::new();

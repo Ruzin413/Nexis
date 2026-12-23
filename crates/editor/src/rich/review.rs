@@ -327,6 +327,7 @@ impl<S: Shaper> Core<S> {
         b: Pos,
         insert: impl FnOnce(&mut Self, Pos) -> (Vec<DocOp>, Pos),
     ) -> Plan {
+        let b = self.before_mark(a, b);
         let mut deleted = self.delete_range(a, b);
         if self.reviewer.tracking && a != b && self.cell_rect(a.block, b.block).is_none() {
             let (ops, end) = insert(self, b);
@@ -349,8 +350,30 @@ impl<S: Shaper> Core<S> {
                 then: ops,
                 ..Plan::at(Vec::new(), to)
             },
-            false => Plan::at(ops, a),
+            false => match self.whole_paragraphs(a, b) {
+                Some(ops) => Plan::at(ops, b),
+                None => Plan::at(ops, a),
+            },
         }
+    }
+
+    /// Whole paragraphs go with their marks, and what follows keeps its look.
+    fn whole_paragraphs(&self, a: Pos, b: Pos) -> Option<Vec<DocOp>> {
+        if a.offset != 0 || b.offset != 0 || a.block == b.block {
+            return None;
+        }
+        let ((parent, i), (other, j)) =
+            (self.sibling_index(a.block)?, self.sibling_index(b.block)?);
+        let gone = self.doc.children(parent)?.get(i..j)?;
+        if parent != other || self.cell_rect(a.block, b.block).is_some() {
+            return None;
+        }
+        let mut ops = self.stories_of(gone);
+        ops.push(DocOp::DeleteBlocks {
+            first: a.block,
+            count: j - i,
+        });
+        Some(ops)
     }
 
     pub(crate) fn split_ops(

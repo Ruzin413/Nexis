@@ -224,6 +224,7 @@ impl<S: Shaper> DocEditor<S> {
             text: String::new(),
             paragraphs: paras,
             blocks: None,
+            own_notes: false,
         };
         self.core.composition = None;
         self.history.end_merge();

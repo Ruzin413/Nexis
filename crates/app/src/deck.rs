@@ -17,34 +17,34 @@ use ed_editor::Motion;
 use ed_model::doc::{Align, Emu};
 use ed_model::slide_ops::{AlignShapes, Axis};
 use ed_model::slides::{
-    Animation, CommentId, Crop, FillDetail, GradientShape, Presentation, Shape, ShapeId, ShapeKind,
+    Animation, CommentId, Crop, FillDetail, GradientShape, Presentation, ShapeId, ShapeKind,
     SlideError, SlideId, Spacing, TextLoc, Transform,
 };
 use ed_model::suggest::Proposed;
 use ed_render::{Affine, Color, DisplayList, Item, PathCmd, Point, Rect, Scale};
 use ed_slides::editor::AcceptError;
 use ed_slides::{
-    BoxKind, EMU_PER_PX, Format, Handle, NewShape, SlideEditor, TextClip,
+    BoxKind, EMU_PER_PX, Format, Handle, NewShape, SlideEditor,
     painter::crop_to,
     px,
     shapes::{handles, resize, rotation_towards, snap},
 };
 use ed_text::Shaper;
-use ed_ui::actions::{Bold, Copy, Cut, Italic, Paste, Redo, Undo};
+use ed_ui::actions::{Bold, Copy, Cut, Italic, Paste, PasteText, Redo, Undo};
 use ed_ui::{EditState, FormatCommand, FormatState, ParaAlign, SlideCommand};
 use gpui::{
-    App, Bounds, ClipboardItem, ContentMask, Context, Div, Element, ElementId, ElementInputHandler,
-    Entity, EntityInputHandler, FocusHandle, Focusable, GlobalElementId, InspectorElementId,
-    KeyBinding, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels,
-    ScrollEvent, Style, UTF16Selection, Window, actions, div, point, prelude::*, px as gpx,
-    relative, size,
+    App, Bounds, ContentMask, Context, Div, Element, ElementId, ElementInputHandler, Entity,
+    EntityInputHandler, FocusHandle, Focusable, GlobalElementId, InspectorElementId, KeyBinding,
+    LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, ScrollEvent,
+    Style, UTF16Selection, Window, actions, div, point, prelude::*, px as gpx, relative, size,
 };
 
 use crate::paint::Painter;
-use crate::view::{AppShaper, next_size, normalize_newlines};
+use crate::view::{AppShaper, next_size};
 
 mod actions;
 mod bar;
+mod carry;
 pub(crate) mod chart;
 mod chart_tab;
 mod clip;
@@ -66,6 +66,7 @@ mod object_shape;
 mod object_table;
 mod outline;
 mod outline_page;
+mod outside;
 mod panes;
 mod preview;
 mod reuse;
@@ -84,6 +85,7 @@ mod tools;
 mod zoom;
 
 use bar::{Bar, BarKind};
+pub use carry::LeaveSlide;
 use chart::Charts;
 use insert::Insert;
 use master::Masters;
@@ -122,8 +124,6 @@ const HANDLE: f32 = 4.5;
 /// Arrow keys move shapes this far, Ctrl+arrow a fine step (EMU).
 const NUDGE: Emu = 76_200;
 const FINE_NUDGE: Emu = 12_700;
-/// What the clipboard holds when shapes were copied, so a paste knows them.
-const SHAPES_ON_CLIPBOARD: &str = "\u{2063}Nexis shapes";
 
 /// Draws the pictures of the galleries in the background, so that they open
 /// at once.
@@ -254,7 +254,9 @@ pub fn key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("ctrl-g", GroupKey, c),
         KeyBinding::new("ctrl-shift-g", UngroupKey, c),
         KeyBinding::new("ctrl-shift-c", CopyFormat, c),
-        KeyBinding::new("ctrl-shift-v", PasteFormat, c),
+        KeyBinding::new("ctrl-alt-c", CopyFormat, c),
+        KeyBinding::new("ctrl-alt-v", PasteFormat, c),
+        KeyBinding::new("ctrl-shift-v", PasteText, c),
     ]);
     let c = Some(PAGE);
     v.extend([
@@ -465,8 +467,9 @@ pub struct SlidesView {
     enter: Option<ShapeId>,
     /// The last click was in the thumbnail strip: Delete removes slides.
     strip_active: bool,
-    clip_text: Option<TextClip>,
-    clip_shapes: Vec<Shape>,
+    clips: outside::Clips,
+    /// Another one for each presentation that was in this view.
+    pres_number: u64,
     /// Asks the window to begin this slide show.
     show: Option<crate::show::Start>,
     bar: Option<Bar>,
@@ -564,8 +567,8 @@ impl SlidesView {
             inserting: None,
             enter: None,
             strip_active: false,
-            clip_text: None,
-            clip_shapes: Vec::new(),
+            clips: outside::Clips::default(),
+            pres_number: 0,
             show: None,
             bar: None,
             notes: None,
@@ -619,6 +622,7 @@ impl SlidesView {
     /// Puts another presentation in the view, with an empty history.
     pub fn set_presentation(&mut self, pres: Presentation, cx: &mut Context<Self>) {
         insert::set_clock();
+        self.pres_number += 1;
         self.close_masters(cx);
         self.insert.close();
         self.charts = Charts::default();
@@ -1309,65 +1313,6 @@ impl SlidesView {
         self.command(SlideCommand::Ungroup, w, cx);
     }
 
-    // ---- Clipboard ----
-
-    fn copy_selection(&mut self, cx: &mut Context<Self>) -> bool {
-        if self.editing() {
-            let Some(clip) = self.editor.copy_text() else {
-                return false;
-            };
-            ed_ui::clipboard::write(
-                cx,
-                ClipboardItem::new_string(clip.text.replace('\n', "\r\n")),
-            );
-            self.clip_text = Some(clip);
-            return true;
-        }
-        let shapes = self.editor.copy_shapes();
-        if shapes.is_empty() {
-            return false;
-        }
-        self.clip_shapes = shapes;
-        ed_ui::clipboard::write(cx, ClipboardItem::new_string(SHAPES_ON_CLIPBOARD.into()));
-        true
-    }
-
-    fn copy(&mut self, _: &Copy, _: &mut Window, cx: &mut Context<Self>) {
-        self.copy_selection(cx);
-    }
-
-    fn cut(&mut self, _: &Cut, w: &mut Window, cx: &mut Context<Self>) {
-        if !self.copy_selection(cx) {
-            return;
-        }
-        let r = if self.editing() {
-            self.editor.delete_text_selection("Cut")
-        } else {
-            self.editor.delete_shapes()
-        };
-        self.report(r, w, cx);
-    }
-
-    fn paste(&mut self, _: &Paste, w: &mut Window, cx: &mut Context<Self>) {
-        let Some(text) = ed_ui::clipboard::read(cx).and_then(|item| item.text()) else {
-            return;
-        };
-        let text = normalize_newlines(&text);
-        let r = if text == SHAPES_ON_CLIPBOARD {
-            let shapes = self.clip_shapes.clone();
-            self.editor.paste_shapes(&shapes)
-        } else if self.editing() {
-            let clip = self.clip_text.clone().filter(|c| c.text == text);
-            self.editor.paste_text(&text, clip.as_ref())
-        } else {
-            // Text pasted on the slide becomes a text box.
-            let (sw, sh) = self.editor.slide_size();
-            let rect = Rect::new(sw * 0.25, sh * 0.4, sw * 0.5, 40.0);
-            self.editor.paste_text_box(&text, rect)
-        };
-        self.report(r, w, cx);
-    }
-
     // ---- Mouse ----
 
     fn local(&self, p: gpui::Point<Pixels>) -> Point {
@@ -1526,6 +1471,9 @@ impl SlidesView {
             };
             if ev.click_count >= 2 && !ev.modifiers.shift {
                 self.editor.select_word_at(in_loc, q);
+                if ev.click_count > 2 {
+                    ed_grid::select_paragraph(&mut self.editor);
+                }
             } else {
                 self.editor.click_text(in_loc, q, ev.modifiers.shift);
             }
@@ -1594,6 +1542,9 @@ impl SlidesView {
             Some(loc) if !border && !several => {
                 if ev.click_count >= 2 {
                     self.editor.select_word_at(loc, q);
+                    if ev.click_count > 2 {
+                        ed_grid::select_paragraph(&mut self.editor);
+                    }
                 } else {
                     self.editor.click_text(loc, q, false);
                 }
@@ -2450,6 +2401,9 @@ impl Render for SlidesView {
             .on_action(cx.listener(Self::copy))
             .on_action(cx.listener(Self::cut))
             .on_action(cx.listener(Self::paste))
+            .on_action(cx.listener(Self::paste_ours))
+            .on_action(cx.listener(Self::paste_theirs))
+            .on_action(cx.listener(Self::paste_text))
             .on_action(cx.listener(Self::undo))
             .on_action(cx.listener(Self::redo))
             .on_action(cx.listener(Self::new_slide))
@@ -2488,17 +2442,24 @@ impl Render for SlidesView {
                     .relative()
                     .flex()
                     .flex_1()
-                    .min_h_0()
+                    .map(|d| match self.numbers_open() {
+                        true => d.min_h(gpui::relative(0.5)),
+                        false => d.min_h_0(),
+                    })
                     .child(canvas)
                     .children(self.render_page_notes(cx))
                     .children(self.render_animations(cx))
                     .children(self.render_review(cx)),
             )
             .children(self.render_numbers(cx))
-            .children(self.render_notes(cx))
+            // The notes come back when the small sheet closes.
+            .children(match self.numbers_open() {
+                true => None,
+                false => self.render_notes(cx),
+            })
             .relative()
-            .children(self.render_dialog(cx))
-            .children(self.render_kinds(cx))
+            .children(self.render_dialog(window, cx))
+            .children(self.render_kinds(window, cx))
             .children(self.render_menu(cx))
     }
 }

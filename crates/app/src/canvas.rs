@@ -201,13 +201,19 @@ impl Canvas {
         if opaque {
             bytes.extend_from_slice(self.pixels.as_flattened());
         } else {
-            for p in &self.pixels {
-                let a = u32::from(p[3]).max(1);
-                let full = |v: u8| ((u32::from(v) * 255 + a / 2) / a).min(255) as u8;
-                bytes.extend_from_slice(&[full(p[0]), full(p[1]), full(p[2]), p[3]]);
-            }
+            bytes.extend_from_slice(self.straight().as_flattened());
         }
         decode(ImageFormat::Pnm, bytes)
+    }
+
+    /// The pixels, their colors not multiplied by the alpha.
+    pub fn straight(&self) -> Vec<[u8; 4]> {
+        let one = |p: &[u8; 4]| {
+            let a = u32::from(p[3]).max(1);
+            let full = |v: u8| ((u32::from(v) * 255 + a / 2) / a).min(255) as u8;
+            [full(p[0]), full(p[1]), full(p[2]), p[3]]
+        };
+        self.pixels.iter().map(one).collect()
     }
 }
 
