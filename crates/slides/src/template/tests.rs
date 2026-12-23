@@ -302,3 +302,31 @@ proptest! {
         let _ = Recipe::read(&cut);
     }
 }
+
+#[test]
+fn a_logo_is_on_the_pages() {
+    let logo = Logo {
+        bytes: include_bytes!("../../../../assets/brand/nexis-192.png").to_vec(),
+        kind: "png",
+        width: 192,
+        height: 192,
+    };
+    let made = make_with(&ours::all()[0].recipe, Some(&logo)).unwrap();
+    let bytes = made.file.save(&made.pres).unwrap();
+    let (back, _) = ed_pptx::open(&bytes).unwrap();
+    let layouts = back.layouts.values();
+    let has = |l: &ed_model::slides::Layout| {
+        let mut all = l.shapes.iter();
+        all.any(|s| matches!(&s.kind, ShapeKind::Picture(p) if back.media.contains_key(&p.media)))
+    };
+    // All but the empty page.
+    assert_eq!(
+        layouts.clone().filter(|l| has(l)).count() + 1,
+        layouts.count()
+    );
+    if let Some(folder) = std::env::var_os("NEXIS_TEMPLATES") {
+        std::fs::create_dir_all(&folder).unwrap();
+        let file = std::path::Path::new(&folder).join("with-logo.pptx");
+        std::fs::write(file, bytes).unwrap();
+    }
+}

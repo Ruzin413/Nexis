@@ -5,6 +5,7 @@
 //! they come into view, away from the window's thread, so that the start of
 //! Nexis does not wait for them.
 
+mod creator;
 mod page;
 mod pictures;
 pub mod shelf;
@@ -78,6 +79,13 @@ pub struct Gallery {
     waiting: Vec<Key>,
     drawn_now: usize,
     made: VecDeque<((TemplateId, usize), Option<Arc<Presentation>>)>,
+    /// A template is being created: the choices, and what comes of them.
+    creator: Option<creator::Creator>,
+    draft: Option<Entry>,
+    draft_number: u64,
+    /// Its slides before the last choice, by number and width, shown until
+    /// the new ones are drawn.
+    before: HashMap<(usize, usize), Arc<RenderImage>>,
 }
 
 impl Focusable for Gallery {
@@ -142,6 +150,10 @@ impl Gallery {
             waiting: Vec::new(),
             drawn_now: 0,
             made: VecDeque::new(),
+            creator: None,
+            draft: None,
+            draft_number: 0,
+            before: HashMap::new(),
         }
     }
 
@@ -173,7 +185,7 @@ impl Gallery {
             let _ = this.update(cx, |this, cx| {
                 this.entries = all;
                 // The user's own may be others by the same name now.
-                let own = |id: &TemplateId| !id.0.starts_with("nexis:");
+                let own = |id: &TemplateId| id.0.starts_with("own:");
                 this.made.retain(|(k, _)| !own(&k.0));
                 this.pictures.retain(|k, _| !own(&k.id));
                 this.order.retain(|k| !own(&k.id));
@@ -188,7 +200,7 @@ impl Gallery {
     }
 
     fn entry(&self, id: &TemplateId) -> Option<&Entry> {
-        self.entries.iter().find(|e| e.id == *id)
+        self.draft.iter().chain(&self.entries).find(|e| e.id == *id)
     }
 
     /// The picture, or `None` while it is being drawn. It is asked for when
@@ -275,6 +287,7 @@ impl Gallery {
 
     fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.chosen = None;
+        self.end_creator(cx);
         let _ = self.shell.update(cx, |s, cx| s.close_templates(window, cx));
         cx.notify();
     }

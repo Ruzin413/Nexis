@@ -3,12 +3,12 @@
 
 use std::path::PathBuf;
 
-use gpui::{AnyElement, AnyView, Context, FocusHandle, Window, div, prelude::*};
+use gpui::{AnyElement, AnyView, Context, FocusHandle, Focusable, Window, div, prelude::*};
 
 use super::Shell;
 
 /// What is done with templates, for the app to carry out.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TemplateCommand {
     /// A new file made from it, in one of its sets of colors.
     Use { id: String, set: usize },

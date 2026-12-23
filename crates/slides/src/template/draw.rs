@@ -421,7 +421,7 @@ impl Pen {
             a.reverse();
         }
         self.m(a[0].0, a[0].1);
-        for p in a[1..].chunks_exact(3) {
+        for p in a[1..].as_chunks::<3>().0 {
             self.c(p[0], p[1], p[2]);
         }
         self.z()

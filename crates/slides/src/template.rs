@@ -19,6 +19,7 @@ mod colors;
 mod decor;
 mod draw;
 mod insert;
+pub mod invent;
 mod measure;
 pub mod ours;
 mod package;
@@ -46,7 +47,23 @@ pub struct Made {
 /// Builds the presentation of a recipe. It fails only when the file cannot
 /// be put together, not for what the recipe says.
 pub fn make(recipe: &Recipe) -> Result<Made, TemplateError> {
-    let (pres, file, notes) = build::make(recipe)?;
+    make_with(recipe, None)
+}
+
+/// A picture on every page, .png or .jpg.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Logo {
+    pub bytes: Vec<u8>,
+    /// "png" or "jpg".
+    pub kind: &'static str,
+    /// Pixels.
+    pub width: u32,
+    pub height: u32,
+}
+
+/// The same with a logo on its pages.
+pub fn make_with(recipe: &Recipe, logo: Option<&Logo>) -> Result<Made, TemplateError> {
+    let (pres, file, notes) = build::make(recipe, logo)?;
     Ok(Made { pres, file, notes })
 }
 

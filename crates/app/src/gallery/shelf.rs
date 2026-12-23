@@ -3,11 +3,12 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use ed_model::slides::Presentation;
 use ed_opc::Package;
 use ed_slides::design::Colors;
-use ed_slides::template::{self, About, Recipe, TemplateError, TemplateId, Templates, ours};
+use ed_slides::template::{self, About, Logo, Recipe, TemplateError, TemplateId, Templates, ours};
 use ed_ui::Kind;
 
 use crate::files::disk::{self, RealIo};
@@ -27,6 +28,8 @@ pub enum Source {
     Recipe(&'static Recipe),
     Text(usize),
     Own(PathBuf),
+    /// One that is being made, with its logo.
+    Draft(Arc<(Recipe, Option<Arc<Logo>>)>),
 }
 
 #[derive(Clone)]
@@ -209,6 +212,10 @@ pub fn made(recipe: &Recipe, set: usize) -> Result<template::Made, String> {
 pub fn slides(source: &Source, set: usize) -> Option<Presentation> {
     match source {
         Source::Recipe(recipe) => made(recipe, set).ok().map(|m| m.pres),
+        Source::Draft(d) => {
+            let made = template::make_with(&d.0, d.1.as_deref());
+            made.ok().map(|m| m.pres)
+        }
         Source::Own(path) if form::template_kind(path) == Some(Kind::Presentation) => {
             ed_pptx::open(&read(path).ok()?).ok().map(|o| o.0)
         }
@@ -224,6 +231,7 @@ pub fn copied(folder: &Path, entry: &Entry, set: usize, about: &About) -> Result
             made.file.save(&made.pres).map_err(|e| e.to_string())?
         }
         Source::Own(path) => read(path)?,
+        Source::Draft(_) => return Err("It is not finished yet.".into()),
         Source::Text(n) => {
             let blank = ed_docx::blank();
             templates::saved(templates::make(*n, blank, crate::shaper)?)?

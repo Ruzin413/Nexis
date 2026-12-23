@@ -53,8 +53,11 @@ impl Gallery {
             across,
         };
         let image = self.pictures.get(&key).cloned().flatten();
-        let (name, color) = sign(entry.kind);
         let missing = image.is_none();
+        let draft = missing && matches!(entry.source, Source::Draft(_));
+        let old = draft.then(|| self.before.get(&(at, across)).cloned());
+        let image = image.or(old.flatten());
+        let (name, color) = sign(entry.kind);
         let this = cx.entity().downgrade();
         let ask = missing.then(|| {
             canvas(
@@ -81,7 +84,7 @@ impl Gallery {
             .overflow_hidden()
             .bg(rgb(theme::PANEL))
             .children(image.map(|i| img(i).max_w_full().max_h_full()))
-            .when(missing, |d| {
+            .when(missing && !draft, |d| {
                 let size = (h * 0.34).min(44.);
                 d.child(icon(name, size, color).opacity(0.7))
             })
@@ -168,7 +171,7 @@ impl Gallery {
             }))
     }
 
-    fn bar(&self, title: SharedString, cx: &mut Context<Self>) -> Div {
+    pub(super) fn bar(&self, title: SharedString, cx: &mut Context<Self>) -> Div {
         div()
             .flex()
             .flex_none()
@@ -181,9 +184,13 @@ impl Gallery {
             .bg(rgb(theme::SURFACE))
             .child(
                 icon_button("templates-back", "arrow-left").on_click(cx.listener(
-                    |this, _, window, cx| match this.chosen.take() {
-                        Some(_) => cx.notify(),
-                        None => this.close(window, cx),
+                    |this, _, window, cx| {
+                        if this.creator.is_some() {
+                            this.end_creator(cx);
+                        } else if this.chosen.take().is_none() {
+                            this.close(window, cx);
+                        }
+                        cx.notify();
                     },
                 )),
             )
@@ -504,7 +511,7 @@ impl Gallery {
 
     /// Does this away from the window, reads the folder again and tells what
     /// went wrong.
-    fn work(
+    pub(super) fn work(
         &mut self,
         what: &'static str,
         work: impl FnOnce() -> Result<(), String> + Send + 'static,
