@@ -4,12 +4,13 @@
 use std::collections::HashMap;
 
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Map, Value};
 
 use crate::client::{ApiError, Event, ModelInfo, Round, Stream, map_api_error};
 use crate::config::Config;
 use crate::error::Error;
 use crate::provider::{Listing, StreamUsage};
+use crate::routing;
 
 /// Most entries read from one model list.
 pub(crate) const MAX_MODELS: usize = 5000;
@@ -17,25 +18,19 @@ use crate::types::{FunctionCall, Message, Thinking, ToolCall, ToolDefinition, Us
 
 #[derive(Serialize)]
 struct ChatRequest<'a> {
-    model: &'a str,
+    model: String,
     messages: &'a [Message],
     #[serde(skip_serializing_if = "<[ToolDefinition]>::is_empty")]
     tools: &'a [ToolDefinition],
     stream: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     max_tokens: Option<u32>,
-    /// OpenRouter's routing options; sent only where the service has them.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    provider: Option<ProviderRouting>,
+    /// Who may run the model; sent only where the service has such options.
+    #[serde(flatten)]
+    routing: Map<String, Value>,
     /// Sent only to services that document it.
     #[serde(skip_serializing_if = "Option::is_none")]
     stream_options: Option<StreamOptions>,
-}
-
-#[derive(Serialize)]
-struct ProviderRouting {
-    require_parameters: bool,
-    data_collection: &'static str,
 }
 
 #[derive(Serialize)]
@@ -52,19 +47,12 @@ pub(crate) fn request_body(
 ) -> Result<String, Error> {
     let provider = &config.provider;
     let request = ChatRequest {
-        model: config.model.trim(),
+        model: routing::model_name(config),
         messages,
         tools,
         stream: true,
         max_tokens,
-        provider: provider.privacy_routing.then_some(ProviderRouting {
-            require_parameters: true,
-            data_collection: if config.deny_data_collection {
-                "deny"
-            } else {
-                "allow"
-            },
-        }),
+        routing: routing::request_fields(config),
         stream_options: (provider.stream_usage == StreamUsage::Ask).then_some(StreamOptions {
             include_usage: true,
         }),
@@ -329,10 +317,13 @@ pub(crate) struct RoundState {
     saw_event: bool,
     done: bool,
     finish_reason: Option<String>,
+    /// Where the answer names the company that ran it.
+    told_in: &'static [&'static str],
+    run_by: Option<String>,
 }
 
 impl RoundState {
-    pub(crate) fn new(round: u32) -> Self {
+    pub(crate) fn new(round: u32, told_in: &'static [&'static str]) -> Self {
         Self {
             round,
             text: String::new(),
@@ -342,6 +333,18 @@ impl RoundState {
             saw_event: false,
             done: false,
             finish_reason: None,
+            told_in,
+            run_by: None,
+        }
+    }
+
+    /// Looks for the company in an answer or a piece of it, until it is
+    /// known.
+    fn look_for_company(&mut self, data: &[u8]) {
+        if self.run_by.is_none() && !self.told_in.is_empty() {
+            self.run_by = serde_json::from_slice(data)
+                .ok()
+                .and_then(|value| routing::told(&value, self.told_in));
         }
     }
 
@@ -447,6 +450,7 @@ impl Stream for RoundState {
             serde_json::from_str(data).map_err(|_| Error::InvalidResponse {
                 message: "The server sent a stream chunk that was not valid JSON.".to_owned(),
             })?;
+        self.look_for_company(data.as_bytes());
         self.chunk(chunk, key, on_event)
     }
 
@@ -468,6 +472,7 @@ impl Stream for RoundState {
         }
         self.saw_event = true;
         self.done = true;
+        self.look_for_company(body);
         self.chunk(chunk, key, on_event)
     }
 
@@ -486,6 +491,7 @@ impl Stream for RoundState {
             cut_off: self.finish_reason.as_deref() == Some("length"),
             tool_calls: self.tool_calls.finish(self.round),
             usage: self.usage,
+            run_by: self.run_by,
         }
     }
 }
@@ -560,12 +566,17 @@ fn model_entry(entry: &Value, listing: Listing) -> Option<ModelInfo> {
             .and_then(Value::as_bool)
             .or_else(|| flag("supports_tools")),
     };
+    // For how many tokens "input" and "output" are.
+    let tokens = if listing == Listing::Vercel { 1.0 } else { 1e6 };
     let (prompt_price, completion_price) = if hosts.is_empty() {
-        prices(entry, field("pricing"))
+        prices(entry, field("pricing"), tokens)
     } else {
         // Which one answers is not known: the dearest, so that no request
         // costs more than was shown.
-        let each: Vec<Prices> = hosts.iter().map(|h| prices(h, h.get("pricing"))).collect();
+        let each: Vec<Prices> = hosts
+            .iter()
+            .map(|h| prices(h, h.get("pricing"), tokens))
+            .collect();
         (
             dearest(each.iter().map(|p| p.0)),
             dearest(each.iter().map(|p| p.1)),
@@ -660,15 +671,16 @@ fn dearest(mut prices: impl Iterator<Item = Option<f64>>) -> Option<f64> {
 type Prices = (Option<f64>, Option<f64>);
 
 /// The prices, from the ways services write them.
-fn prices(entry: &Value, pricing: Option<&Value>) -> Prices {
+fn prices(entry: &Value, pricing: Option<&Value>, tokens: f64) -> Prices {
     let pair = |from: Option<&Value>, prompt: &str, answer: &str, scale: f64| {
         let get = |name: &str| price(from.and_then(|p| p.get(name))).map(|p| p / scale);
         Some((get(prompt), get(answer))).filter(|p| p.0.is_some() || p.1.is_some())
     };
     // OpenRouter and SambaNova: per token.
     pair(pricing, "prompt", "completion", 1.0)
-        // Together AI, Hugging Face and Perplexity: per million tokens.
-        .or_else(|| pair(pricing, "input", "output", 1e6))
+        // Together AI, Hugging Face and Perplexity: per million tokens. Vercel:
+        // per token.
+        .or_else(|| pair(pricing, "input", "output", tokens))
         // DeepInfra: per million tokens.
         .or_else(|| pair(pricing, "input_tokens", "output_tokens", 1e6))
         // xAI: cents per hundred million tokens.
@@ -885,7 +897,7 @@ mod model_list_tests {
     proptest! {
         #[test]
         fn odd_lists_never_panic(entries in prop::collection::vec(any_json(), 0..5)) {
-            for listing in [Listing::OpenAi, Listing::OpenRouter] {
+            for listing in [Listing::OpenAi, Listing::OpenRouter, Listing::Vercel] {
                 let models = parse_models(Value::from(entries.clone()).to_string().as_bytes(), listing);
                 prop_assert!(models.unwrap().len() <= entries.len());
             }

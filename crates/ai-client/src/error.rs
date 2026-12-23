@@ -53,6 +53,10 @@ pub enum Error {
     )]
     DataPolicy,
 
+    /// The choice of who runs the model leaves nobody.
+    #[error("{}", no_runner_message(*.why, *.status))]
+    NoRunner { why: NoRunner, status: u16 },
+
     #[error(
         "The chosen model or service is unavailable right now ({status}). Try again, or choose a different model in Settings."
     )]
@@ -120,6 +124,36 @@ pub enum Error {
     TooLarge,
 }
 
+/// Why no company is left to run the model.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NoRunner {
+    /// None of the chosen ones runs it now, or all are marked as never.
+    Chosen,
+    /// The chosen ones do not answer.
+    Down,
+    /// The chosen ones run it without tools.
+    Tools,
+    /// Nobody who runs it keeps nothing.
+    KeepNothing,
+}
+
+fn no_runner_message(why: NoRunner, status: u16) -> String {
+    match why {
+        NoRunner::Chosen => format!(
+            "None of the companies you allow runs this model now ({status}). Tick another one in Settings, under \u{201c}Who runs the model\u{201d}, or choose Automatic there."
+        ),
+        NoRunner::Down => format!(
+            "The companies you chose to run this model do not answer now ({status}). Try again, or let others take over in Settings, under \u{201c}Who runs the model\u{201d}."
+        ),
+        NoRunner::Tools => format!(
+            "The companies you allow run this model without the tools that edit files ({status}). Tick another one in Settings, under \u{201c}Who runs the model\u{201d}, or choose Automatic there."
+        ),
+        NoRunner::KeepNothing => format!(
+            "No company that keeps nothing of what you send can run this model now ({status}). Turn off \u{201c}Only companies that keep nothing\u{201d} in Settings, or choose another model. The account with the service can have the same rule."
+        ),
+    }
+}
+
 fn rate_limited_message(retry_after: Option<u64>) -> String {
     match retry_after {
         Some(seconds) => format!(
@@ -184,7 +218,12 @@ pub(crate) fn map_status(refusal: &Refusal, now_ms: u64, key: &str) -> Error {
             }
         }
         403 => Error::Forbidden { message },
-        404 if message.to_lowercase().contains("data policy") => Error::DataPolicy,
+        404 if message.to_lowercase().contains("data policy")
+            // That one is about companies that keep nothing at all.
+            && !message.to_lowercase().contains("zero data retention") =>
+        {
+            Error::DataPolicy
+        }
         404 => Error::NotFound { message },
         408 | 504 => Error::Timeout,
         429 if refusal.limit_source.contains("daily") || message.contains("per-day") => {

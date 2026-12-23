@@ -203,6 +203,7 @@ pub fn config(store: &Store, provider: Provider, model: &str) -> Config {
     Config {
         max_output_tokens: output_limit(store, &provider.id),
         deny_data_collection: !sharing_allowed(store),
+        runners: super::runners::chosen(store, &provider.id, model),
         ..Config::for_provider(provider, model)
     }
 }
@@ -464,7 +465,12 @@ pub fn price_text(m: &ModelInfo) -> String {
     if m.is_free() {
         return String::new();
     }
-    match (m.prompt_price, m.completion_price) {
+    prices_text(m.prompt_price, m.completion_price)
+}
+
+/// The same for two prices per token.
+pub fn prices_text(input: Option<f64>, output: Option<f64>) -> String {
+    match (input, output) {
         (Some(input), Some(output)) => format!(
             "{} in, {} out per million tokens",
             dollars(input * 1e6),

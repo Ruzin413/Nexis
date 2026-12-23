@@ -1,6 +1,7 @@
 //! Window chrome: ribbon, sheet grid, status bar and AI chat panel.
 
 pub mod actions;
+pub mod ai_runners;
 pub mod ai_settings;
 pub mod asks;
 pub mod chat;
@@ -43,5 +44,6 @@ pub fn init(cx: &mut gpui::App) {
     prompt::bind_keys(cx);
     actions::bind_file_keys(cx);
     settings::bind_keys(cx);
+    ai_runners::bind_keys(cx);
     dialog::bind_keys(cx);
 }
