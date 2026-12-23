@@ -72,6 +72,8 @@ impl Render for Strip {
             small_button("all-templates", "All templates", false).on_click(move |_, window, cx| {
                 place.update(cx, |g, cx| {
                     g.chosen = None;
+                    // The folder may have changed since.
+                    g.reload(cx);
                     let _ = g.shell.update(cx, |s, cx| s.show_templates(window, cx));
                     window.focus(&g.search.focus_handle(cx), cx);
                 });

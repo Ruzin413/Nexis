@@ -113,7 +113,8 @@ mod tests {
         let mut all: Vec<String> = shapes
             .iter()
             .filter_map(|s| Some(s.text()?.to_plain()))
-            .filter(|t| !t.trim().is_empty())
+            // A page without a place for the slide's number has none.
+            .filter(|t| !t.trim_matches(['\u{fffc}', ' ']).is_empty())
             .collect();
         all.sort();
         all

@@ -20,6 +20,7 @@ use ed_text::Shaper;
 
 use crate::Fonts;
 use crate::chart;
+use crate::cut;
 use crate::fills;
 use crate::form;
 use crate::geom;
@@ -361,7 +362,17 @@ impl<S: Shaper> Renderer<S> {
         if let Some(l) = layout {
             decorations.extend(l.shapes.iter().filter(|x| x.placeholder.is_none()));
         }
-        for d in decorations.into_iter().filter(|d| !d.hidden) {
+        decorations.retain(|d| !d.hidden);
+        // Words beside the page are notes for its author.
+        let noted = decorations.iter().any(|d| {
+            let beside = d.transform.is_some_and(|t| {
+                let (right, bottom) = (t.x + t.width, t.y + t.height);
+                right <= 0 || bottom <= 0 || t.x >= pres.size.width || t.y >= pres.size.height
+            });
+            beside && d.text().is_some_and(|t| !t.to_plain().trim().is_empty())
+        });
+        let first = scene.items.len();
+        for d in decorations {
             let Some(t) = d.transform else { continue };
             let mut placed = d.clone();
             placed.transform = Some(t);
@@ -387,6 +398,11 @@ impl<S: Shaper> Renderer<S> {
                 };
                 self.draw(pres, slide, number, &d, t, look, source, &mut scene);
             }
+        }
+        if !noted {
+            let drawn = scene.items.split_off(first);
+            let seen = drawn.into_iter().filter_map(|i| cut::to_page(i, page));
+            scene.items.extend(seen);
         }
         for shape in s.shapes.iter().filter(|s| !s.hidden) {
             let Some(t) = pres.shape_transform(slide, shape.id) else {

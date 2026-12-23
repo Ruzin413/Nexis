@@ -4,6 +4,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::SystemTime;
 
 use ed_model::slides::Presentation;
 use ed_opc::Package;
@@ -47,6 +48,8 @@ pub struct Entry {
     pub source: Source,
     /// The sets of colors one can choose from.
     pub sets: Vec<(String, Colors)>,
+    /// When an own one was written last.
+    pub written: Option<SystemTime>,
 }
 
 impl Entry {
@@ -78,6 +81,7 @@ pub fn ours() -> Vec<Entry> {
         kind: Kind::Presentation,
         source: Source::Recipe(&o.recipe),
         sets: template::color_sets(&o.recipe),
+        written: None,
     });
     let others = templates::rows()
         .into_iter()
@@ -92,6 +96,7 @@ pub fn ours() -> Vec<Entry> {
             kind: t.kind,
             source: Source::Text(i),
             sets: Vec::new(),
+            written: None,
         });
     slides.chain(others).collect()
 }
@@ -139,6 +144,7 @@ pub fn own(folder: &Path) -> Vec<Entry> {
                 id: own_id(&path),
                 about: about_of(&path)?,
                 kind,
+                written: fs::metadata(&path).and_then(|m| m.modified()).ok(),
                 source: Source::Own(path),
                 sets: Vec::new(),
             })

@@ -202,6 +202,7 @@ impl Gallery {
                 logo: c.choices.logo.clone(),
             })),
             sets: Vec::new(),
+            written: None,
         });
     }
 

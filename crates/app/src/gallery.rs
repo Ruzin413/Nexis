@@ -13,7 +13,7 @@ mod strip;
 
 pub(crate) use page::ask_about;
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -186,11 +186,21 @@ impl Gallery {
             });
             let all = read.await;
             let _ = this.update(cx, |this, cx| {
+                // Pictures of files that are not what they were go.
+                let mut own: HashSet<TemplateId> = HashSet::new();
+                for e in this.entries.iter().filter(|e| e.is_own()) {
+                    let same = |n: &Entry| n.id == e.id && n.written == e.written;
+                    if e.written.is_none() || !all.iter().any(same) {
+                        own.insert(e.id.clone());
+                    }
+                }
+                let own = |id: &TemplateId| own.contains(id);
                 this.entries = all;
-                // The user's own may be others by the same name now.
-                let own = |id: &TemplateId| id.0.starts_with("own:");
                 this.made.retain(|(k, _)| !own(&k.0));
-                this.pictures.retain(|k, _| !own(&k.id));
+                let gone = this.pictures.extract_if(|k, _| own(&k.id));
+                for image in gone.filter_map(|(_, image)| image) {
+                    cx.drop_image(image, None);
+                }
                 this.order.retain(|k| !own(&k.id));
                 let there = |id: &TemplateId| this.entries.iter().any(|e| e.id == *id);
                 if this.chosen.as_ref().is_some_and(|c| !there(&c.id)) {
