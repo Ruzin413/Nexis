@@ -14,6 +14,7 @@ pub mod review;
 pub mod runner;
 pub mod saved;
 pub mod settings;
+pub mod shelf;
 pub mod sign_in;
 pub mod trial;
 pub mod word;

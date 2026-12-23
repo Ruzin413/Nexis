@@ -7,11 +7,14 @@ publish.workspace = true
 [dependencies]
 ed-chart.workspace = true
 ed-model.workspace = true
+ed-opc.workspace = true
 ed-pptx.workspace = true
 ed-render.workspace = true
 ed-shapes.workspace = true
 ed-text.workspace = true
 ed-editor.workspace = true
+serde.workspace = true
+serde_json.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]

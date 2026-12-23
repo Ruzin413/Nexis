@@ -4,11 +4,13 @@
 //! request works on a copy with its own proposals applied.
 
 mod draw;
+mod group;
 mod layouts;
 mod look;
 mod pages;
 mod path;
 mod shapes;
+mod templates;
 
 use std::collections::HashSet;
 
@@ -21,6 +23,7 @@ use ed_model::slides::{
     TextBody, TextLoc, slide_char,
 };
 use ed_model::suggest::{SuggestError, Suggestions};
+use ed_slides::template::{self, Block};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
@@ -34,7 +37,9 @@ use crate::rewrite::{
 use crate::tools::{NoArgs, Proposal, object};
 use crate::word::{FindTextArgs, MAX_CHANGES, changes, listed};
 
+pub use group::{by_slide, slides_of};
 pub use look::{MAX_SHOWN, Seen, SlideEyes};
+pub use templates::{TemplateAbout, TemplateShelf};
 
 /// Most characters of text in one `read_slide` answer.
 pub const MAX_SLIDE_CHARS: usize = 20_000;
@@ -52,7 +57,7 @@ const PREVIEW_CHARS: usize = 80;
 const NOT_ACCEPTED: &str = "Proposed only: the user has not accepted it yet, and the presentation is unchanged until they do. Later tools in this request see it, marked as proposed.";
 
 /// The tools, in the order they are offered.
-pub const SLIDE_TOOL_NAMES: [&str; 17] = [
+pub const SLIDE_TOOL_NAMES: [&str; 20] = [
     "get_outline",
     "read_slide",
     "find",
@@ -70,6 +75,9 @@ pub const SLIDE_TOOL_NAMES: [&str; 17] = [
     "set_background",
     "design_layouts",
     "look",
+    "list_templates",
+    "use_template",
+    "save_template",
 ];
 
 /// The tools of one request: a scratch copy of the presentation and the
@@ -84,6 +92,7 @@ pub struct SlideTools<'a> {
     eyes: Option<&'a mut dyn SlideEyes>,
     sees: bool,
     looks: usize,
+    shelf: Option<&'a dyn TemplateShelf>,
     /// Pages the model drew on, the latest last.
     worked_on: Vec<pages::Page>,
     /// Pictures for the answer to the call that made them.
@@ -106,9 +115,16 @@ impl<'a> SlideTools<'a> {
             eyes: None,
             sees: false,
             looks: 0,
+            shelf: None,
             worked_on: Vec::new(),
             pictures: Vec::new(),
         }
+    }
+
+    /// Lets the model find, use and keep templates.
+    pub fn with_templates(mut self, shelf: &'a dyn TemplateShelf) -> Self {
+        self.shelf = Some(shelf);
+        self
     }
 
     /// Lets the model look at slides; `sees` when it can see pictures.
@@ -151,6 +167,9 @@ impl<'a> SlideTools<'a> {
             "set_background" => self.set_background(call.args()?),
             "design_layouts" => self.design_layouts(call.args()?),
             "look" => self.look(call.args()?),
+            "list_templates" => self.list_templates(call.args()?),
+            "use_template" => self.use_template(call.args()?),
+            "save_template" => self.save_template(call.args()?),
             _ => Err(call.unknown(&SLIDE_TOOL_NAMES)),
         }
     }
@@ -415,6 +434,13 @@ impl<'a> SlideTools<'a> {
                 }
             }
         }
+        if let Some(eyes) = &mut self.eyes {
+            let some = match touched.is_empty() {
+                true => self.scratch.slide_ids(),
+                false => touched.as_slice(),
+            };
+            eyes.changed(&self.scratch, &some[..some.len().min(4)]);
+        }
         for id in touched {
             self.see(pages::Page::Slide(id, 0));
             self.touched.insert(id);
@@ -440,19 +466,32 @@ impl<'a> SlideTools<'a> {
             Some(id) => self.slide_number(id)?.1,
             None => self.scratch.slide_ids().len(),
         };
+        // Nobody misses the empty slide a new presentation starts with.
+        let blank = self.blank_slide();
+        let gone = usize::from(blank.is_some() && first > 0);
         let mut ops = Vec::new();
         let mut made = Vec::new();
         let mut titles = Vec::new();
         for (i, new) in args.slides.into_iter().enumerate() {
-            let built = self.new_slide(new, first + i, first);
-            let (op, id, title, shapes) = built.map_err(|e| match count {
+            let built = match new.show.is_some() {
+                true => self.block_slide(new, first + i, first),
+                false => self.new_slide(new, first + i, first),
+            };
+            let (op, id, title, shapes, notes) = built.map_err(|e| match count {
                 1 => e,
                 _ => format!("Slide {} of the list: {e} No slide was proposed.", i + 1),
             })?;
             ops.push(op);
-            made.push(json!({"slide": id.0, "number": first + i + 1, "shapes": shapes}));
+            let mut about =
+                json!({"slide": id.0, "number": first + i + 1 - gone, "shapes": shapes});
+            if !notes.is_empty() {
+                about["notes"] = json!(notes);
+            }
+            made.push(about);
             titles.push((id, title));
         }
+        ops.extend(blank.map(|id| SlideOp::DeleteSlide { id }));
+        let first = first - gone;
         let ids = titles.iter().map(|(id, _)| *id).collect();
         let (label, details) = match titles.as_slice() {
             [(_, title)] => {
@@ -472,12 +511,7 @@ impl<'a> SlideTools<'a> {
 
     /// A new slide to go to `index`, with its title and places. `at` is
     /// where the slides of this call begin.
-    fn new_slide(
-        &mut self,
-        new: NewSlide,
-        index: usize,
-        at: usize,
-    ) -> Result<(SlideOp, SlideId, String, Vec<Value>), String> {
+    fn new_slide(&mut self, new: NewSlide, index: usize, at: usize) -> Result<NewSlideOp, String> {
         let layout = match &new.layout {
             Some(layout) => self.layout(layout)?,
             None => self.usual_layout()?,
@@ -533,7 +567,71 @@ impl<'a> SlideTools<'a> {
             id,
             slide,
         };
-        Ok((op, id, title, shapes))
+        Ok((op, id, title, shapes, Vec::new()))
+    }
+
+    /// The only slide, when nothing was put on it yet.
+    fn blank_slide(&self) -> Option<SlideId> {
+        let [id] = self.scratch.slide_ids() else {
+            return None;
+        };
+        let slide = self.scratch.slide(*id)?;
+        let empty = |s: &Shape| {
+            let written = s.text().is_some_and(|t| !t.to_plain().trim().is_empty());
+            s.placeholder.is_some() && !written && matches!(s.kind, ShapeKind::Auto(_))
+        };
+        let blank = slide.shapes.iter().all(empty) && slide.notes.is_none();
+        (blank && !slide.shapes.is_empty()).then_some(*id)
+    }
+
+    /// A slide whose contents Nexis lays out, in the design there is.
+    fn block_slide(
+        &mut self,
+        new: NewSlide,
+        index: usize,
+        at: usize,
+    ) -> Result<NewSlideOp, String> {
+        let show: Block = serde_json::from_value(new.show.unwrap_or_default())
+            .map_err(|e| format!("show cannot be read: {e}. {SHOW_HELP}"))?;
+        let texts = by_place(new.content, 1)?;
+        let mut lines = Vec::new();
+        for p in texts.into_iter().flatten() {
+            let (text, level) = match p {
+                NewPara::Text(text) => (text, None),
+                NewPara::Level(LevelText { text, level }) => (text, level),
+            };
+            let tabs = "\t".repeat(usize::from(level.unwrap_or(0).min(8)));
+            lines.push(format!("{tabs}{}", slide_text(&text)?));
+        }
+        let mut copy = self.scratch.clone();
+        // Ids of this proposal's own, clear of any the user makes meanwhile.
+        let next = copy.new_slide_id().0;
+        copy.keep_ids_below(fresh_ids(next));
+        let after = at.checked_sub(1).and_then(|i| copy.slide_ids().get(i));
+        let after = after.copied();
+        let wanted = template::Slide {
+            title: slide_text(&new.title.unwrap_or_default())?,
+            text: lines.join("\n"),
+            show: Some(show),
+            notes: slide_text(&new.notes.unwrap_or_default())?,
+            ..template::Slide::default()
+        };
+        let (op, notes) = template::new_slide(&mut copy, after, &wanted)
+            .map_err(|e| format!("The slide cannot be made: {e}."))?;
+        let SlideOp::InsertSlide {
+            section, id, slide, ..
+        } = op
+        else {
+            return Err("The slide cannot be made.".into());
+        };
+        let title = slide.title().map(|t| short(&t, 40)).unwrap_or_default();
+        let op = SlideOp::InsertSlide {
+            index,
+            section,
+            id,
+            slide,
+        };
+        Ok((op, id, title, Vec::new(), notes))
     }
 
     /// The first layout with a title and one place for text, which most
@@ -1067,7 +1165,17 @@ struct NewSlide {
     #[serde(default)]
     content: Vec<PlaceText>,
     notes: Option<String>,
+    /// A [`Block`], read once the call is known to be about it.
+    show: Option<Value>,
 }
+
+/// The operation for a new slide, its id and title, its places, and what
+/// was made smaller or left out.
+type NewSlideOp = (SlideOp, SlideId, String, Vec<Value>, Vec<String>);
+
+/// What `show` of `add_slide` takes. Longer than others, for with it Nexis
+/// does the design.
+const SHOW_HELP: &str = "By kind: cards, steps, list, circle: items [{head, text, icon}]; timeline: items [{date, head, text}]; numbers: items [{value, text}]; table: rows, the header first; chart: type (col, bar, line, pie), names, series [{name, values}], source; plan: periods, rows [{name, bars [{text, from, to}]}]; quote: text, by; picture: text.";
 
 /// The text for one place of a layout, or one paragraph where the list of a
 /// place was left out.
@@ -1175,6 +1283,12 @@ pub fn slide_definitions() -> Vec<ToolDefinition> {
                                 "title": {"type": "string"},
                                 "content": {"type": "array", "description": "Text for the layout's other text places, in order: one list of paragraphs per place.", "items": paragraphs},
                                 "notes": {"type": "string", "description": "Speaker notes."},
+                                "show": {
+                                    "type": "object",
+                                    "description": format!("Instead of content, or beside it: what Nexis lays out well by itself, on a layout it chooses. {SHOW_HELP}"),
+                                    "properties": {"kind": {"type": "string", "enum": ["cards", "steps", "list", "circle", "timeline", "numbers", "table", "chart", "plan", "quote", "picture"]}},
+                                    "required": ["kind"],
+                                },
                             }),
                             &[],
                         ),
@@ -1217,7 +1331,8 @@ pub fn slide_definitions() -> Vec<ToolDefinition> {
     let more = shapes::schemas()
         .into_iter()
         .chain(draw::schemas())
-        .chain([layouts::schema(), look::schema()]);
+        .chain([layouts::schema(), look::schema()])
+        .chain(templates::schemas());
     all.extend(more.map(|(name, what, takes)| ToolDefinition::function(name, what, takes)));
     all
 }

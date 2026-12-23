@@ -5,11 +5,12 @@
 
 use std::collections::HashSet;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use gpui::{
     AnyElement, App, ClickEvent, Context, Div, Entity, EventEmitter, FocusHandle, Focusable,
-    FollowMode, FontWeight, List, ListAlignment, ListState, SharedString, Stateful, Window, div,
-    list, prelude::*, px,
+    FollowMode, FontWeight, Image, List, ListAlignment, ListState, SharedString, Stateful, Window,
+    div, img, list, prelude::*, px,
 };
 
 use crate::controls::{icon_button, muted, small_button};
@@ -43,6 +44,42 @@ pub enum Entry {
     /// The answer reached its length limit. Offers to go on.
     CutOff(SharedString),
     Card(Card),
+    /// What the slides look like while the model works on them.
+    Drawing(Drawing),
+}
+
+/// A picture of slides, with its width and height.
+#[derive(Clone)]
+pub struct Drawing {
+    pub image: Arc<Image>,
+    pub size: (u32, u32),
+}
+
+impl PartialEq for Drawing {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.image, &other.image)
+    }
+}
+
+impl std::fmt::Debug for Drawing {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Drawing({} x {})", self.size.0, self.size.1)
+    }
+}
+
+/// Width of a picture in the chat.
+const DRAWN: f32 = 272.;
+
+fn drawing(d: &Drawing) -> Div {
+    let high = DRAWN * d.size.1 as f32 / d.size.0.max(1) as f32;
+    div()
+        .w(px(DRAWN))
+        .h(px(high))
+        .rounded_md()
+        .border_1()
+        .border_color(rgb(theme::BORDER))
+        .overflow_hidden()
+        .child(img(d.image.clone()).size_full())
 }
 
 /// A suggested change to review.
@@ -54,6 +91,8 @@ pub struct Card {
     pub rows: Vec<CardRow>,
     /// Changed places not listed in `rows`.
     pub more: usize,
+    /// How it would look, for slides.
+    pub picture: Option<Drawing>,
     pub state: CardState,
     /// Why it cannot be accepted, or what happened when it was tried.
     pub message: Option<SharedString>,
@@ -446,6 +485,7 @@ impl Chat {
                 })
             }
             Entry::Card(card) => self.card(card, cx),
+            Entry::Drawing(d) => div().child(drawing(d)),
         }
     }
 
@@ -611,6 +651,7 @@ impl Chat {
                         .child(icon("table", 14., theme::PROPOSED))
                         .child(card.title.clone()),
                 )
+                .children(card.picture.as_ref().map(drawing))
                 .children(rows)
                 .when(card.more > 0, |d| {
                     d.child(

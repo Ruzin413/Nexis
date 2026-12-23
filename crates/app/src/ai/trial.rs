@@ -12,7 +12,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use ed_ai_client::{ApiKey, Config, Provider, list_models, serde_json};
 use ed_ai_tools::{
-    Seen, Session, SessionEvent, SlideEyes, SlideTools, SlidesRequest, describe_slides_call,
+    Seen, Session, SessionEvent, SlideEyes, SlideHelp, SlideTools, SlidesRequest,
+    describe_slides_call,
 };
 use ed_model::history::History;
 use ed_model::slides::{Presentation, SlideId};
@@ -20,6 +21,7 @@ use ed_model::suggest::Suggestions;
 use serde_json::{Value, json};
 
 use super::eyes::Eyes;
+use super::shelf::{Ours, Shelf};
 use crate::files::slides_file;
 
 /// One trial stops when it has cost more than this, in dollars.
@@ -139,7 +141,10 @@ impl Trial {
             pres.clone(),
             list,
             &request,
-            Some(eyes),
+            SlideHelp {
+                eyes: Some(eyes),
+                templates: Some(&Shelf(Ours)),
+            },
             &mut |event| match event {
                 SessionEvent::ToolCall(c) => {
                     println!(
@@ -179,7 +184,10 @@ fn play(
     eyes: &mut Kept,
 ) -> Result<Value, String> {
     let calls: Vec<(String, Value)> = serde_json::from_str(calls).map_err(|e| e.to_string())?;
-    let mut tools = SlideTools::new(pres.clone(), list, "Trial").with_eyes(eyes, true);
+    let shelf = Shelf(Ours);
+    let mut tools = SlideTools::new(pres.clone(), list, "Trial")
+        .with_eyes(eyes, true)
+        .with_templates(&shelf);
     let mut said = Vec::new();
     for (name, args) in calls {
         let answer = tools.call(&name, &args.to_string());

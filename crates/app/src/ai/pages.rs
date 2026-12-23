@@ -14,7 +14,7 @@ use ed_model::history::History;
 use ed_model::slide_ops::{SlideOp, SlideTarget, SlideValue};
 use ed_model::slides::{Presentation, Shape, ShapeKind, SlideId};
 use ed_model::suggest::{Inspect, Proposed, SuggestionId, Suggestions};
-use ed_ui::chat::{Card, CardRow, CardState};
+use ed_ui::chat::{Card, CardRow, CardState, Drawing};
 
 /// Changes listed on a card; the rest are counted.
 const ROWS_SHOWN: usize = 8;
@@ -66,6 +66,7 @@ struct Tracked<D: Page> {
     state: CardState,
     message: Option<String>,
     basis: Vec<Basis<D>>,
+    picture: Option<Drawing>,
 }
 
 /// The cards of one conversation. A card's id is its index.
@@ -103,6 +104,7 @@ impl<D: Page> PageReview<D> {
             state: CardState::Waiting,
             message: None,
             basis: Vec::new(),
+            picture: None,
         });
         (self.cards.len() - 1) as u64
     }
@@ -180,6 +182,14 @@ impl<D: Page> PageReview<D> {
         }
         self.batches[batch].list = Some(list);
         added
+    }
+
+    /// How a suggestion of the batch would look.
+    pub fn set_picture(&mut self, batch: usize, id: SuggestionId, picture: Drawing) {
+        let mut all = self.cards.iter_mut();
+        if let Some(c) = all.find(|c| c.batch == batch && c.id == id) {
+            c.picture = Some(picture);
+        }
     }
 
     fn ops(&self, i: usize) -> Option<&[Proposed<D>]> {
@@ -387,6 +397,7 @@ impl<D: Page> PageReview<D> {
             title: c.label.clone().into(),
             rows,
             more,
+            picture: c.picture.clone(),
             state: c.state,
             message: c.message.clone().map(Into::into),
         })

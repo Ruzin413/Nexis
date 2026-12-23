@@ -2,6 +2,7 @@
 //! window would show them, and checked for what looks wrong.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use ed_ai_tools::{Seen, SlideEyes};
 use ed_model::slides::{Presentation, SlideId};
@@ -9,6 +10,8 @@ use ed_render::{Affine, Color};
 use ed_slides::Renderer;
 use ed_slides::check::check;
 use ed_text::TextShaper;
+use ed_ui::chat::Drawing;
+use gpui::{Image, ImageFormat};
 
 use crate::canvas::{Area, Artist, Canvas};
 use crate::print::source::FromMedia;
@@ -17,6 +20,8 @@ use crate::view::objects_drawn::png;
 /// Width of the picture of one slide, and of each when there are several.
 const ALONE: usize = 1000;
 const BESIDE: usize = 640;
+/// Of one slide in the chat, for screens of twice the density.
+const SMALL: usize = 544;
 const GAP: usize = 12;
 const COLUMNS: usize = 2;
 const BETWEEN: Color = Color(0x8080_80FF);
@@ -31,12 +36,30 @@ pub struct Eyes {
     artist: Artist,
 }
 
-impl SlideEyes for Eyes {
-    fn look(&mut self, pres: &Presentation, slides: &[SlideId], picture: bool) -> Seen {
+impl Eyes {
+    fn ready(&mut self) {
         if self.tools.is_none() {
             let shapers = crate::fonts::shaper().and_then(|a| Ok((a, crate::fonts::shaper()?)));
             self.tools = shapers.ok().map(|(a, b)| (Renderer::new(a), b));
         }
+    }
+
+    /// Slides for the chat, small.
+    pub fn drawing(&mut self, pres: &Presentation, slides: &[SlideId]) -> Option<Drawing> {
+        self.ready();
+        let (renderer, shaper) = self.tools.as_mut()?;
+        let png = draw(renderer, shaper, &mut self.artist, pres, slides, SMALL)?;
+        let size = ed_editor::picture::picture_size(&png)?;
+        Some(Drawing {
+            image: Arc::new(Image::from_bytes(ImageFormat::Png, png)),
+            size,
+        })
+    }
+}
+
+impl SlideEyes for Eyes {
+    fn look(&mut self, pres: &Presentation, slides: &[SlideId], picture: bool) -> Seen {
+        self.ready();
         let Some((renderer, shaper)) = &mut self.tools else {
             return Seen::default();
         };
@@ -47,7 +70,7 @@ impl SlideEyes for Eyes {
         });
         let problems = problems.collect();
         let picture = picture
-            .then(|| draw(renderer, shaper, &mut self.artist, pres, slides))
+            .then(|| draw(renderer, shaper, &mut self.artist, pres, slides, ALONE))
             .flatten();
         Seen { picture, problems }
     }
@@ -60,11 +83,12 @@ fn draw(
     artist: &mut Artist,
     pres: &Presentation,
     slides: &[SlideId],
+    alone: usize,
 ) -> Option<Vec<u8>> {
     let first = renderer.scene(pres, *slides.first()?)?;
     let (columns, wide) = match slides.len() {
-        1 => (1, ALONE),
-        _ => (COLUMNS, BESIDE),
+        1 => (1, alone),
+        _ => (COLUMNS, alone * BESIDE / ALONE),
     };
     let scale = wide as f32 / first.width.max(1.0);
     let high = ((first.height * scale).round() as usize).clamp(1, 4 * wide);

@@ -19,7 +19,7 @@ use crate::prompt::{
     SLIDES_SYSTEM_PROMPT, SYSTEM_PROMPT, WORD_SYSTEM_PROMPT, pdf_message, slides_message,
     without_file, word_message, workbook_message,
 };
-use crate::slides::{SlideEyes, SlideTools, slide_definitions};
+use crate::slides::{SlideEyes, SlideTools, TemplateShelf, slide_definitions};
 use crate::tools::{Proposal, Tools, definitions};
 use crate::word::{WordSelection, WordTools, word_definitions};
 
@@ -67,6 +67,15 @@ pub struct SlidesRequest {
     /// The slide shown, and the shapes selected on it.
     pub slide: Option<SlideId>,
     pub shapes: Vec<ShapeId>,
+}
+
+/// What the app does for a request about a presentation. Without a part of
+/// it the model does not get the tools for that.
+#[derive(Default)]
+pub struct SlideHelp<'h> {
+    /// Draws and checks slides, so that the model can look at them.
+    pub eyes: Option<&'h mut dyn SlideEyes>,
+    pub templates: Option<&'h dyn TemplateShelf>,
 }
 
 /// What happens during a request, in order.
@@ -255,13 +264,13 @@ impl Session {
             pres,
             suggestions,
             request,
-            None,
+            SlideHelp::default(),
             on_event,
             cancel,
         )
     }
 
-    /// The same with `eyes`, which let the model look at what it made.
+    /// The same with what the app can do for the model.
     #[allow(clippy::too_many_arguments)]
     pub fn run_slides_seen(
         &mut self,
@@ -270,15 +279,21 @@ impl Session {
         pres: Presentation,
         suggestions: &mut Suggestions<Presentation>,
         request: &SlidesRequest,
-        eyes: Option<&mut dyn SlideEyes>,
+        help: SlideHelp<'_>,
         on_event: &mut dyn FnMut(SessionEvent),
         cancel: &AtomicBool,
     ) -> Result<SessionSummary, Error> {
         let mut definitions = slide_definitions();
         let mut tools = SlideTools::new(pres, suggestions, &self.author);
-        match eyes {
+        match help.eyes {
             Some(eyes) => tools = tools.with_eyes(eyes, config.pictures),
             None => definitions.retain(|d| d.function.name != "look"),
+        }
+        match help.templates {
+            Some(shelf) => tools = tools.with_templates(shelf),
+            None => definitions.retain(|d| {
+                !d.function.name.ends_with("_templates") && !d.function.name.ends_with("_template")
+            }),
         }
         self.ask(slides_message(
             &tools.first_view(request.slide),

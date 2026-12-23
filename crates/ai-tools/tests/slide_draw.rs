@@ -1,7 +1,10 @@
 //! Drawings, backgrounds and layouts: what the model sends against known
 //! places and looks, on slides and on what all slides follow.
 
-use ed_ai_tools::{Seen, SlideEyes, SlideTools, slide_definitions};
+use ed_ai_tools::{
+    Seen, SlideEyes, SlideTools, TemplateAbout, TemplateShelf, by_slide, slide_definitions,
+    slides_of,
+};
 use ed_model::doc::{Color, Theme, ThemeColor};
 use ed_model::history::History;
 use ed_model::slides::{
@@ -360,4 +363,217 @@ fn the_descriptions_stay_short() {
     println!("descriptions: {whole} bytes, {new} of them for design");
     // About four bytes are a token.
     assert!(new < 6_500, "{new}");
+    assert!(whole < 21_000, "{whole}");
+}
+
+/// Two templates, and what was kept.
+#[derive(Default)]
+struct Shelf(std::cell::RefCell<Vec<TemplateAbout>>);
+
+fn about(name: &str, uses: &[&str]) -> TemplateAbout {
+    TemplateAbout {
+        name: name.into(),
+        description: format!("Slides for a {name} and the people there."),
+        good_for: uses.iter().map(|u| u.to_string()).collect(),
+        ..TemplateAbout::default()
+    }
+}
+
+impl TemplateShelf for Shelf {
+    fn list(&self) -> Vec<(String, TemplateAbout)> {
+        let own = vec![
+            (
+                "w1".to_owned(),
+                about("Wedding", &["wedding", "engagement"]),
+            ),
+            ("l1".to_owned(), about("Lesson", &["school"])),
+        ];
+        own.into_iter()
+            .chain(
+                self.0
+                    .borrow()
+                    .iter()
+                    .map(|a| ("own".to_owned(), a.clone())),
+            )
+            .collect()
+    }
+
+    /// Gold on dark red, its text named light in the theme, with a layout
+    /// that other presentations do not have.
+    fn make(&self, _: &str) -> Result<Presentation, String> {
+        let (pres, _) = deck();
+        let look = json!({"dark": "#FFF7E8", "light": "#7A1022", "accents": ["#F7B52C"]});
+        let edge = json!({"layout": "master", "name": "Edge", "shapes": [{"rect": [0, 0, 1000, 20], "fill": "accent1"}]});
+        let places =
+            json!([{"place": "title", "box": [100, 60, 800, 90], "size": 48, "color": "accent1"}]);
+        let layouts = json!({"layouts": [
+            {"layout": "master", "places": places},
+            {"layout": "Families", "like": "Title and Content"},
+        ]});
+        let back = json!({"layout": "Title Slide", "fill": ["light", "#400010"]});
+        let calls = [
+            ("set_theme", look),
+            ("draw", edge),
+            ("design_layouts", layouts),
+            ("set_background", back),
+        ];
+        Ok(run(&pres, &calls).0)
+    }
+
+    fn save(&self, about: &TemplateAbout, _: &Presentation) -> Result<String, String> {
+        self.0.borrow_mut().push(about.clone());
+        Ok("own".into())
+    }
+}
+
+#[test]
+fn a_template_gives_its_look_and_the_text_stays() {
+    let (pres, id) = deck();
+    let shelf = Shelf::default();
+    let mut list = Suggestions::new();
+    let mut tools = SlideTools::new(pres.clone(), &mut list, "AI").with_templates(&shelf);
+    let listed = tools.call("list_templates", "{}").unwrap();
+    assert_eq!(listed["templates"][0]["good_for"], "wedding, engagement");
+    let answer = tools
+        .call("use_template", r#"{"template": "wedding"}"#)
+        .unwrap();
+    let names = answer["layouts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|l| l["name"].clone());
+    let names: Vec<Value> = names.collect();
+    assert_eq!(names, ["Title Slide", "Title and Content", "Families"]);
+    let new = tools.scratch().clone();
+    let master = new.masters.values().next().unwrap();
+    assert_eq!(master.theme.colors[..2], [0xFFF7E8, 0x7A1022]);
+    assert_eq!(master.shapes[0].name, "Edge");
+    assert_eq!(master.shapes[1].transform, Some(at(100, 60, 800, 90)));
+    assert_eq!(master.title_style.level(0).unwrap().chars.size, Some(96));
+    let (first, _) = layout(&new, "Title Slide");
+    assert!(new.layout_backgrounds.contains_key(&first));
+    // Ids are its own, so that nothing collides with what is there.
+    let old: Vec<ShapeId> = pres
+        .masters
+        .values()
+        .flat_map(|m| &m.shapes)
+        .map(|s| s.id)
+        .collect();
+    assert!(!old.contains(&master.shapes[0].id));
+    let slide = new.slide(id).unwrap();
+    assert_eq!(slide.title().as_deref(), Some("चिया"));
+    let text = slide
+        .shapes
+        .iter()
+        .filter_map(|s| s.text())
+        .any(|t| t.to_plain() == "Tea");
+    assert!(text, "the text is kept");
+
+    // It must say what it is for, and never replaces one that is there.
+    let bare = tools.call(
+        "save_template",
+        r#"{"name": "New", "description": "Nice", "good_for": ["x"]}"#,
+    );
+    assert!(bare.unwrap_err().contains("for whom"));
+    let mine = |name: &str| serde_json::to_string(&about(name, &["trek"])).unwrap();
+    assert!(
+        tools
+            .call("save_template", &mine("wedding"))
+            .unwrap_err()
+            .contains("another name")
+    );
+    tools.call("save_template", &mine("Trek")).unwrap();
+    assert_eq!(shelf.0.borrow()[0].name, "Trek");
+
+    let (mut real, mut history) = (pres.clone(), History::new());
+    list.accept_all(&mut real, &mut history).unwrap();
+    assert_eq!(real, new);
+    history.undo(&mut real).unwrap();
+    assert_eq!(real, pres);
+}
+
+/// Contents that Nexis lays out by itself, in a presentation just begun.
+#[test]
+fn a_slide_shows_blocks_in_the_design_there_is() {
+    let (mut pres, _) = ed_pptx::blank().unwrap();
+    let blank = pres.slide_ids()[0];
+    let slides = json!({"slides": [
+        {"title": "Three steps to good tea", "notes": "Pour slowly.", "show": {"kind": "steps",
+            "items": [{"head": "Boil", "text": "Fresh water"}, {"head": "Pour"}, {"head": "Wait", "text": "4 minutes"}]}},
+        {"title": "Sales grew by half", "content": ["Mostly in March"], "show": {"kind": "chart", "type": "col",
+            "names": ["Jan", "Feb", "Mar"], "series": [{"name": "Tea", "values": [20, 22, 30]}], "source": "Shop"}},
+    ]});
+    let (new, answers) = run(&pres, &[("add_slide", slides)]);
+    // The untouched first slide makes way.
+    let ids = new.slide_ids();
+    assert_eq!((ids.len(), ids.contains(&blank)), (2, false));
+    assert_eq!(answers[0]["slides"][0]["number"], 1);
+    let all = |i: usize| {
+        let shapes = new
+            .slide(ids[i])
+            .unwrap()
+            .shapes
+            .iter()
+            .flat_map(|s| s.flattened());
+        shapes.collect::<Vec<Shape>>()
+    };
+    let words: Vec<String> = all(0)
+        .iter()
+        .filter_map(|s| Some(s.text()?.to_plain()))
+        .collect();
+    for word in ["Three steps to good tea", "Boil", "4 minutes"] {
+        assert!(words.iter().any(|w| w.contains(word)), "{word}: {words:?}");
+    }
+    let notes = new.slide(ids[0]).unwrap().notes.as_deref();
+    assert_eq!(notes, Some("Pour slowly."));
+    assert!(all(1).iter().any(|s| s.chart.is_some()));
+    // What cannot be read says what each kind takes.
+    let wrong = json!({"slides": [{"title": "X", "show": {"kind": "pyramid"}}]});
+    let error = refused(&pres, "add_slide", wrong);
+    assert!(error.contains("cards, steps"), "{error}");
+    // Asking for ids changes no slide.
+    pres.new_slide_id();
+}
+
+#[test]
+fn one_answer_is_put_together_by_slide() {
+    let (pres, id) = deck();
+    let mut list = Suggestions::new();
+    let mut tools = SlideTools::new(pres.clone(), &mut list, "AI");
+    let mut call = |name: &str, args: Value| tools.call(name, &args.to_string()).unwrap();
+    call(
+        "draw",
+        json!({"slide": id.0, "name": "Sun", "shapes": [{"circle": [800, 100, 50]}]}),
+    );
+    let two = json!({"slides": [{"title": "One"}, {"title": "Two"}]});
+    let made = call("add_slide", two);
+    call(
+        "set_background",
+        json!({"layout": "master", "fill": "light2"}),
+    );
+    let one = made["slides"][0]["slide"].clone();
+    call("set_background", json!({"slide": one, "fill": "accent1"}));
+    call(
+        "draw",
+        json!({"slide": id.0, "name": "Moon", "shapes": [{"circle": [100, 100, 50]}]}),
+    );
+    let shown = tools.scratch().clone();
+
+    let mut list = by_slide(&pres, list);
+    let labels: Vec<&str> = list.iter().map(|s| s.label()).collect();
+    let expected = [
+        "Set the background of all slides",
+        "Slide 1 \u{201c}चिया\u{201d}: 2 changes",
+        "Add slide 2 \u{201c}One\u{201d}",
+        "Add slide 3 \u{201c}Two\u{201d}",
+    ];
+    assert_eq!(labels, expected);
+    let counts: Vec<usize> = list.iter().map(|s| slides_of(&shown, s).len()).collect();
+    assert_eq!(counts, [3, 1, 1, 1]);
+    // Together they are what the model had, and one step to undo.
+    let (mut real, mut history) = (pres.clone(), History::new());
+    list.accept_all(&mut real, &mut history).unwrap();
+    assert_eq!(real, shown);
+    history.undo(&mut real).unwrap();
+    assert_eq!(real, pres);
 }

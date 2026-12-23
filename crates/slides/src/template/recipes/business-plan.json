@@ -1,0 +1,164 @@
+{
+  "name": "Business plan",
+  "about": "For founders and small companies that ask a bank, a partner or a board for a yes: the idea, the market, a comparison, the steps, income and costs.",
+  "good_for": ["business plan", "start-up", "bank loan", "board meeting", "yearly plan", "strategy"],
+  "style": "clear, blue with orange, rising bars",
+  "colors": [
+    {
+      "name": "Harbor",
+      "text": "14213D",
+      "back": "FFFFFF",
+      "text2": "3D5A80",
+      "back2": "EEF2F7",
+      "accents": ["1D4E89", "F2A541", "2A9D8F", "E76F51", "5C7FB5", "8D99AE"]
+    },
+    {
+      "name": "Forest",
+      "text": "1B2E27",
+      "back": "FFFFFF",
+      "text2": "3C6255",
+      "back2": "EDF4F0",
+      "accents": ["1F6F50", "E9B44C", "3E8E9E", "D1603D", "6BA368", "8FA39B"]
+    },
+    {
+      "name": "Berry",
+      "text": "2B1B2F",
+      "back": "FFFFFF",
+      "text2": "6A3E63",
+      "back2": "F6EFF5",
+      "accents": ["8A2C6B", "F29E4C", "3D7EA6", "D64550", "A56CC1", "A394A8"]
+    },
+    {
+      "name": "Night",
+      "text": "F4F7FB",
+      "back": "101B2D",
+      "text2": "B9CBE4",
+      "back2": "1B2A42",
+      "accents": ["6FA8E8", "A86A10", "4DC4B4", "F0866A", "9DB7E0", "5E6B82"]
+    }
+  ],
+  "fonts": {"head": "Segoe UI Semibold", "body": "Segoe UI"},
+  "back": {"section": "accent1", "closing": "accent1"},
+  "look": {
+    "title": 32,
+    "text": 20,
+    "mark": "bar",
+    "accent": "accent1",
+    "fill": "soft",
+    "corner": 0,
+    "strip": true,
+    "icon": "square",
+    "steps": "stairs",
+    "table": "header"
+  },
+  "decor": [
+    {
+      "kind": "bars",
+      "on": ["title"],
+      "at": [700, 90, 580, 630],
+      "count": 6,
+      "low": 0.14,
+      "bend": 1.35,
+      "colors": ["accent1~75", "accent1~60", "accent1~45", "accent1~25", "accent1", "accent2"]
+    },
+    {"kind": "rect", "on": ["title"], "at": [90, 398, 72, 6], "color": "accent2"},
+    {
+      "kind": "bars",
+      "on": ["section", "closing"],
+      "at": [860, 270, 420, 450],
+      "count": 6,
+      "low": 0.14,
+      "bend": 1.35,
+      "colors": ["bg1@8", "bg1@11", "bg1@14", "bg1@17", "bg1@20", "accent2"]
+    },
+    {
+      "kind": "bars",
+      "on": ["inside"],
+      "not": ["picture", "blank"],
+      "at": [1122, 66, 78, 56],
+      "count": 6,
+      "low": 0.16,
+      "gap": 3,
+      "colors": ["accent1@30", "accent1@40", "accent1@55", "accent1@70", "accent1", "accent2"]
+    },
+    {"kind": "rect", "on": ["quote"], "at": [0, 0, 28, 720], "color": "accent2"}
+  ],
+  "pages": {
+    "*": {"title": {"at": [80, 52, 1020, 80]}},
+    "title": {"title": {"at": [90, 220, 600, 170], "size": 54}, "texts": [{"at": [90, 420, 560, 100], "size": 20, "color": "tx2"}]},
+    "section": {"title": {"color": "bg1"}, "texts": [{"color": "bg1"}]},
+    "closing": {"title": {"color": "bg1", "at": [90, 190, 760, 130]}, "texts": [{"color": "bg1", "at": [90, 336, 700, 190]}]}
+  },
+  "slides": [
+    {"page": "title", "title": "Business plan", "text": "Name of your company\nMonth and year"},
+    {
+      "page": "content",
+      "title": "The company in one minute",
+      "show": {
+        "kind": "cards",
+        "items": [
+          {"icon": "circle-question-mark", "head": "The problem", "text": "Who has it, how often, and what it costs them today"},
+          {"icon": "lightbulb", "head": "Our answer", "text": "What we sell, and why it is better or cheaper than what people use now"},
+          {"icon": "users", "head": "The customers", "text": "One typical customer, so clear that everybody can picture them"}
+        ]
+      }
+    },
+    {"page": "section", "title": "The market", "text": "How large it is, who is in it and where we stand"},
+    {
+      "page": "content",
+      "title": "The market grows every year",
+      "text": "Say what the chart shows in one line\nName the source of the numbers and the year\nExplain what drives the growth\nEnd with the share you want to reach",
+      "show": {
+        "kind": "chart",
+        "type": "col",
+        "names": ["2024", "2025", "2026", "2027", "2028"],
+        "series": [{"name": "Market in millions", "values": [42, 51, 63, 78, 96]}]
+      }
+    },
+    {
+      "page": "content",
+      "title": "How we compare",
+      "show": {
+        "kind": "table",
+        "rows": [
+          ["What customers want", "We", "Company A", "Company B"],
+          ["Low price", "Yes", "Yes", "No"],
+          ["Delivery within a day", "Yes", "No", "No"],
+          ["Help in the own language", "Yes", "No", "Yes"],
+          ["Works without internet", "Yes", "No", "No"],
+          ["Known brand", "Not yet", "Yes", "Yes"]
+        ]
+      }
+    },
+    {
+      "page": "content",
+      "title": "Five steps to the first thousand customers",
+      "show": {
+        "kind": "steps",
+        "items": [
+          {"head": "Test", "text": "Ten customers try it"},
+          {"head": "Improve", "text": "Repair what they name first"},
+          {"head": "Launch", "text": "One town, one offer"},
+          {"head": "Learn", "text": "Who comes back, and why?"},
+          {"head": "Grow", "text": "Repeat what worked"}
+        ]
+      }
+    },
+    {
+      "page": "content",
+      "title": "Income and costs for four years",
+      "text": "First profit in the third year\nLargest costs: wages and rent\nWhat happens if sales come six months late",
+      "show": {
+        "kind": "chart",
+        "type": "col",
+        "names": ["Year 1", "Year 2", "Year 3", "Year 4"],
+        "series": [{"name": "Income", "values": [120, 310, 640, 980]}, {"name": "Costs", "values": [260, 390, 520, 660]}]
+      }
+    },
+    {
+      "page": "closing",
+      "title": "What we ask for",
+      "text": "The amount you need, and what it pays for\nThe decision you hope for, and by when\nYour name, phone and e-mail"
+    }
+  ]
+}

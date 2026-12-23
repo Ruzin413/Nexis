@@ -32,6 +32,9 @@ pub struct Seen {
 /// Draws and checks slides. The app has the fonts for it.
 pub trait SlideEyes {
     fn look(&mut self, pres: &Presentation, slides: &[SlideId], picture: bool) -> Seen;
+
+    /// These slides look different now: the user may want to see it.
+    fn changed(&mut self, _: &Presentation, _: &[SlideId]) {}
 }
 
 #[derive(Deserialize)]

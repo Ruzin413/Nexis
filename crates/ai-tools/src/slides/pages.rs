@@ -151,7 +151,7 @@ impl Draft {
 }
 
 /// The master the presentation shows most: that of its first slide.
-fn main_master(pres: &Presentation) -> Option<MasterId> {
+pub(super) fn main_master(pres: &Presentation) -> Option<MasterId> {
     let first = pres.slide_ids().first().and_then(|id| pres.slide(*id));
     let layout = first.and_then(|s| pres.layouts.get(&s.layout));
     let master = layout.map(|l| l.master);
