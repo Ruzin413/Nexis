@@ -105,6 +105,16 @@ impl Sheet {
         (w > 0.05).then(|| (row(&map[0]) / w, row(&map[1]) / w))
     }
 
+    /// Not seen from behind.
+    fn faces_us(&self) -> bool {
+        let map = self.map();
+        let at = |u: f32, v: f32| Sheet::place(&map, u, v);
+        let (Some(a), Some(b), Some(c)) = (at(0.5, 0.5), at(0.51, 0.5), at(0.5, 0.51)) else {
+            return true;
+        };
+        (b.0 - a.0) * (c.1 - a.1) > (b.1 - a.1) * (c.0 - a.0)
+    }
+
     fn pieces(&self, out: &mut Vec<Piece>) {
         if self.alpha <= 0.0 {
             return;
@@ -290,11 +300,14 @@ pub fn sheets(key: &str, k: f32, ratio: f32) -> Vec<Sheet> {
             let runs = ((k - 1.0 / 3.0) * 3.0).clamp(0.0, 1.0);
             let far = 1.096 * (1.0 - (runs * PI).cos()) / 2.0;
             let (sin, cos) = TILT.to_radians().sin_cos();
+            // Beside each other they keep apart while they turn.
+            let apart = 0.23 * (1.0 - t);
+            let (first, second) = if k < 0.5 { (0.0, apart) } else { (apart, 0.0) };
             let one = |s: Sheet, by: f32| {
                 let away = 0.117 * t - by * sin;
                 along(s, to * (-0.028 * t * t - by * cos), -to * TILT * t, away)
             };
-            vec![one(old, -far), one(new, 1.096 - far)]
+            vec![one(old, -far - first), one(new, 1.096 - far + second)]
         }
         "prism" => {
             let inside = matches!(key.get("isInverted"), Some("1" | "true"));
@@ -386,6 +399,7 @@ pub fn sheets(key: &str, k: f32, ratio: f32) -> Vec<Sheet> {
         }
         _ => Vec::new(),
     };
+    all.retain(Sheet::faces_us);
     all.sort_by(|a, b| b.at[2].total_cmp(&a.at[2]));
     all
 }

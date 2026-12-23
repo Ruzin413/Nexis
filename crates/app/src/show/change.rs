@@ -13,7 +13,7 @@ use gpui::{
 
 use super::fit;
 use super::times::Times;
-use super::warp::warped;
+use super::warp::Leaning;
 use crate::canvas::Canvas;
 
 /// What to draw of a slide.
@@ -33,7 +33,7 @@ pub struct Stills {
     old: Option<Arc<RenderImage>>,
     new: Option<Arc<RenderImage>>,
     grounds: [Option<Arc<RenderImage>>; 2],
-    leaning: Option<Rc<Leaning>>,
+    leaning: Option<Rc<Leaners>>,
     /// The content in black, to make it darker.
     dark: [Option<Arc<RenderImage>>; 2],
     key: String,
@@ -50,8 +50,8 @@ fn darkened(c: &Canvas) -> Canvas {
 }
 
 /// The content of slides that lean in space.
-struct Leaning {
-    of: [Option<Canvas>; 2],
+struct Leaners {
+    of: [Option<Leaning>; 2],
     /// The pictures of the last frame.
     passing: RefCell<Vec<Arc<RenderImage>>>,
 }
@@ -76,8 +76,8 @@ impl Stills {
         let [old, new] = [false, true].map(|new| draw(new, Part::Content));
         let name = Key::new(key).name;
         if name == "ferris" {
-            let leaning = Leaning {
-                of: [old, new],
+            let leaning = Leaners {
+                of: [old, new].map(|c| c.map(Leaning::new)),
                 passing: RefCell::default(),
             };
             return Stills {
@@ -182,28 +182,25 @@ pub fn layers(
     let mut out = painted(grounds(key, k), page, stills);
     for sheet in sheets(key, k, page.0 / page.1.max(1.0)) {
         let new = sheet.of == Of::New;
-        let Some(canvas) = &leaning.of[usize::from(new)] else {
+        let Some(own) = &leaning.of[usize::from(new)] else {
             continue;
         };
-        let size = (canvas.area.width, canvas.area.height);
-        let Some(image) = warped(canvas, &sheet.map(), size).image() else {
-            continue;
-        };
-        leaning.passing.borrow_mut().push(image.clone());
-        let one = Stills {
-            old: Some(image),
-            grounds: stills.grounds.clone(),
-            ..Stills::default()
-        };
-        let all = ed_render::Rect::new(0.0, 0.0, 1.0, 1.0);
-        let piece = Piece {
-            of: Of::Old,
-            from: all,
-            to: all,
-            alpha: sheet.alpha,
-            shade: 0.0,
-        };
-        out.extend(painted(vec![piece], page, &one));
+        for (image, to) in own.at(&sheet.map()) {
+            leaning.passing.borrow_mut().push(image.clone());
+            let one = Stills {
+                old: Some(image),
+                grounds: stills.grounds.clone(),
+                ..Stills::default()
+            };
+            let piece = Piece {
+                of: Of::Old,
+                from: ed_render::Rect::new(0.0, 0.0, 1.0, 1.0),
+                to,
+                alpha: sheet.alpha,
+                shade: 0.0,
+            };
+            out.extend(painted(vec![piece], page, &one));
+        }
     }
     out
 }
@@ -320,7 +317,8 @@ mod tests {
                             half.pixels[y * 960 + x] = dot;
                         }
                     }
-                    over(&mut out, &warped(&half, &s.map(), (960, 540)), s.alpha);
+                    let top = super::super::warp::warped(&half, &s.map(), (960, 540), area);
+                    over(&mut out, &top, s.alpha);
                 }
                 if let Some(folder) = &folder {
                     let folder = folder.join("content");

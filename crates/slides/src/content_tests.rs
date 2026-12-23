@@ -211,6 +211,25 @@ fn what_flies_past_is_gone_when_it_reaches_the_eye() {
 }
 
 #[test]
+fn the_next_side_shows_only_when_it_faces_us() {
+    let seen = |key: &str, k: f32| -> Vec<Of> {
+        let mut all = pieces(key, k, RATIO);
+        all.drain(..2);
+        let mut all: Vec<Of> = all.into_iter().map(|p| p.of).collect();
+        all.dedup();
+        all.retain(|o| matches!(o, Of::Old | Of::New));
+        all
+    };
+    // The drum had turned a fifth of its way when it came in sight.
+    assert_eq!(seen("prism isContent=1", 0.15), [Of::Old]);
+    assert_eq!(seen("prism isContent=1", 0.25).len(), 2);
+    // On the belt the old one is gone after four fifths.
+    assert_eq!(seen("conveyor dir=l", 0.75).len(), 2);
+    assert_eq!(seen("conveyor dir=l", 0.85), [Of::New]);
+    assert_eq!(seen("conveyor dir=r", 0.15), [Of::Old]);
+}
+
+#[test]
 fn the_background_never_moves() {
     let keys = [
         "pan dir=u",
