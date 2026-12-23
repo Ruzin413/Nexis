@@ -20,7 +20,6 @@ use crate::clip::{Clip, MAX_PASTE_CELLS, cell_text};
 use crate::entry::{Entry, MAX_TEXT, parse_entry};
 use crate::format::is_general;
 use crate::nav::Rect;
-use crate::paste::Extras;
 use crate::view::width_px;
 
 /// What is copied goes out as text only when it is more than this.

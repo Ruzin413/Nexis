@@ -177,7 +177,8 @@ pub(crate) fn lone_picture(content: &Content) -> Option<Picture> {
     let format = crate::paint::image_format(&media.content_type)?;
     let svg = gpui::SvgRenderer::new(std::sync::Arc::new(()));
     let image = gpui::Image::from_bytes(format, media.bytes.to_vec());
-    Picture::from_image(&image.to_image_data(svg).ok()?)
+    let image = image.to_image_data(svg).ok()?;
+    Picture::from_image(&image)
 }
 
 fn png(p: &Picture) -> Vec<u8> {

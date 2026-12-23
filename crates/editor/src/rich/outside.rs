@@ -127,8 +127,8 @@ impl Brought {
         if self.look == PasteLook::Theirs {
             format.space_before = near(f.space_before, base.space_before);
             format.space_after = near(f.space_after, base.space_after);
-            let line = base.line_spacing.clone().unwrap_or(LineSpacing::Auto(240));
-            format.line_spacing = f.line_spacing.clone().filter(|l| *l != line);
+            let line = base.line_spacing.unwrap_or(LineSpacing::Auto(240));
+            format.line_spacing = f.line_spacing.filter(|l| *l != line);
             format.indent_left = near(f.indent_left, base.indent_left);
             format.indent_right = near(f.indent_right, base.indent_right);
             format.indent_first = near(f.indent_first, base.indent_first);
@@ -939,7 +939,8 @@ mod tests {
         );
         let link = look(&e, "link").link.unwrap();
         assert_eq!(link.url.as_deref(), Some("https://example.com/a?b=1&c=2"));
-        // The items count in one list, the inner one deeper.
+        // The items count in one list. In that file Word has the inner one
+        // as number 3 of the same level, only further in.
         let doc = e.doc();
         let item = |i: usize| {
             let f = &doc.paragraph(doc.body()[i]).unwrap().format;
@@ -947,7 +948,9 @@ mod tests {
         };
         assert!(item(2).0.is_some());
         assert_eq!([item(3), item(5)], [item(2), item(2)]);
-        assert_eq!(item(4), (item(2).0, 1));
+        assert_eq!(item(4), item(2));
+        let inner = &doc.paragraph(doc.body()[4]).unwrap().format;
+        assert_eq!(inner.indent_left, Some(1080));
         assert_ne!(item(6).0, item(2).0);
         let table = doc.table(doc.body()[9]).unwrap();
         assert_eq!(
