@@ -370,6 +370,26 @@ fn step(body: &str, results: &[Value]) -> Step {
             Step::Tool("find", json!({"query": "the"})),
             Step::Say(["This is what the first pages say ", "(page 1)."]),
         ]
+    } else if offers("dashboard") && question(body).contains("dashboard") {
+        vec![
+            Step::Tool(
+                "set_cells",
+                json!({"start": "A1", "rows": [["City", "Trees"], ["Patan", 12],
+                    ["Butwal", 30], ["Patan", 5]]}),
+            ),
+            Step::Tool("make_table", json!({"range": "A1:B4", "name": "Trees"})),
+            Step::Tool(
+                "dashboard",
+                json!({"title": "Our trees", "items": [
+                    {"kind": "number", "title": "All trees", "formula": "=SUM(Trees[Trees])"},
+                    {"kind": "chart", "title": "By city", "type": "bar", "source": "Trees",
+                     "by": "City", "value": "Trees", "calc": "sum"}]}),
+            ),
+            Step::Say([
+                "I proposed a table of the trees ",
+                "and a dashboard about it.",
+            ]),
+        ]
     } else {
         vec![
             Step::Tool("read_range", json!({"range": "A1:D20"})),

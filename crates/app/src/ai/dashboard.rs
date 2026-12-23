@@ -14,7 +14,7 @@ use ed_model::sheet::{
 };
 use ed_slides::charts::{Kind, Stacking};
 
-use super::sheet_hands::{column, print, shown, words};
+use super::sheet_hands::{column, print, shown, usual_format, words};
 
 /// Twelve columns between two margins, in characters.
 const COLUMNS: u32 = 12;
@@ -125,7 +125,7 @@ fn rows_of(n: usize) -> Vec<usize> {
 }
 
 /// A free name for a sheet that Excel takes.
-fn sheet_name(book: &Book, wanted: &str) -> String {
+pub(super) fn sheet_name(book: &Book, wanted: &str) -> String {
     let good: String = wanted
         .chars()
         .filter(|c| !r":\/?*[]'".contains(*c) && !c.is_control())
@@ -284,6 +284,8 @@ impl Maker<'_> {
                 .unwrap_or_default()
         };
         let (by_code, code) = (style(by), style(value));
+        let sizes = found.iter().map(|(_, s)| s.of(&calc).abs());
+        let largest = usual_format(sizes.fold(0.0, f64::max));
         let days: Vec<f64> = found
             .iter()
             .filter_map(|(v, _)| match v {
@@ -401,6 +403,10 @@ impl Maker<'_> {
                     found.sort_by(|a, b| b.1.of(&calc).total_cmp(&a.1.of(&calc)));
                 }
                 count = found.len().min(limit);
+                // A bar chart begins at the bottom: the largest stands on top.
+                if p.kind == PartKind::Chart && p.look.trim().eq_ignore_ascii_case("bar") {
+                    found[..count].reverse();
+                }
                 entries.extend(
                     found[..count]
                         .iter()
@@ -426,6 +432,10 @@ impl Maker<'_> {
         let label = "Dashboard";
         let result = p.format.clone().unwrap_or(match calc.as_str() {
             "count" => "#,##0".to_owned(),
+            _ if code.is_empty() || code == "General" => {
+                let largest = largest.unwrap_or_default().to_owned();
+                if largest.is_empty() { code } else { largest }
+            }
             _ => code,
         });
         self.book
@@ -804,7 +814,17 @@ pub(super) fn make(
         ..PrintArgs::default()
     };
     let notes = std::mem::take(&mut m.notes);
+    let data = m.data.map(|d| d.0);
+    if let Some(data) = data {
+        let fit = PrintArgs {
+            fit_wide: Some(1),
+            ..PrintArgs::default()
+        };
+        print(book, data, &fit, None)?;
+    }
     print(book, sheet, &fit, Some(area(0, 0, row, COLUMNS + 2)))?;
+    book.set_page_setup(sheet, "Dashboard", |p| p.center_x = true)
+        .map_err(words)?;
     // What the large numbers say, so that the answer can speak of them.
     let mut says = Vec::new();
     let mut row = 3;

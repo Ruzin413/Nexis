@@ -201,8 +201,10 @@ fn table(book: &mut Book, r: &Range, t: &MakeTable) -> Result<Value, String> {
         .table_of(r.sheet, r.first)
         .ok_or("The table could not be made.")?;
     let cells: Rect = made.range.into();
-    let mut about = json!({"table": made.name, "cells": cells.name()});
-    if made.totals {
+    let (name, totals) = (made.name.clone(), made.totals);
+    let mut about = json!({"table": name, "cells": cells.name()});
+    widen(book, r.sheet, cells)?;
+    if totals {
         let shown = (cells.left..=cells.right).map(|col| {
             shown(
                 book,
@@ -216,6 +218,38 @@ fn table(book: &mut Book, r: &Range, t: &MakeTable) -> Result<Value, String> {
         about["totals"] = shown.take(40).collect();
     }
     Ok(about)
+}
+
+/// Makes columns wider that would show #### or cut their header off. None
+/// gets narrower.
+fn widen(book: &mut Book, sheet: usize, r: Rect) -> Result<(), String> {
+    let Some(s) = book.sheet(sheet) else {
+        return Ok(());
+    };
+    let mut wider = Vec::new();
+    for col in r.left..=r.right.min(r.left + 100) {
+        let now = s.col_widths.get(&col).copied().unwrap_or(USUAL_WIDTH);
+        let mut needed = now;
+        for row in (r.top..=r.bottom).take(2_000) {
+            let text = shown(book, sheet, CellRef { row, col });
+            // The header has a button beside its words.
+            let room = if row == r.top { 4.0 } else { 1.5 };
+            needed = f64::max(needed, letters(&text) + room);
+        }
+        if needed > now {
+            wider.push((col, needed.min(40.0).max(now)));
+        }
+    }
+    for (col, width) in wider {
+        book.set_col_width(sheet, col, Some(width))
+            .map_err(|e| format!("{e}."))?;
+    }
+    Ok(())
+}
+
+/// The format of numbers that have none: thousands are set apart.
+pub(super) fn usual_format(largest: f64) -> Option<&'static str> {
+    (largest.abs() >= 1_000.0).then_some("#,##0")
 }
 
 /// What a cell shows.
@@ -312,8 +346,18 @@ fn pivot(book: &mut Book, place: Option<&Range>, t: &MakePivot) -> Result<Value,
         );
         // As the records show it.
         if value.show == ShowAs::Value && value.summary != Summary::Count {
-            let code = p.cache.columns.get(f).map(|c| c.format.clone());
-            value.number_format = code.filter(|c| !c.is_empty() && c != "General");
+            let column = p.cache.columns.get(f);
+            let code = column.map(|c| c.format.clone());
+            let largest = column
+                .into_iter()
+                .flat_map(|c| &c.items)
+                .filter_map(|v| match v {
+                    CellValue::Number(n) => Some(n.abs()),
+                    _ => None,
+                });
+            let usual = usual_format(largest.fold(0.0, f64::max)).map(str::to_owned);
+            let code = code.filter(|c| !c.is_empty() && c != "General");
+            value.number_format = code.or(usual);
         }
     }
     if t.largest_first
@@ -327,6 +371,9 @@ fn pivot(book: &mut Book, place: Option<&Range>, t: &MakePivot) -> Result<Value,
     if let Some(name) = t.name.as_deref().map(str::trim).filter(|n| !n.is_empty()) {
         p.name = name.to_owned();
     }
+    // The columns by their names instead of "Row Labels".
+    p.row_caption = t.rows.first().map(|n| n.trim().to_owned());
+    p.col_caption = t.columns.first().map(|n| n.trim().to_owned());
     // On cells with content the user would have to be asked first.
     match book
         .change_pivot("Pivot table", sheet, p, false)
@@ -336,6 +383,17 @@ fn pivot(book: &mut Book, place: Option<&Range>, t: &MakePivot) -> Result<Value,
         PivotDone::Covers => {
             return Err("It would cover cells with content. Leave place out, and it gets a sheet of its own.".into());
         }
+    }
+    if place.is_none() {
+        let what = t.values.first().map_or("", |v| v.column.trim());
+        let title = match (&t.name, t.rows.first().or(t.columns.first())) {
+            (Some(name), _) if !name.trim().is_empty() => name.trim().to_owned(),
+            (_, Some(by)) => format!("{what} by {}", by.trim()),
+            _ => what.to_owned(),
+        };
+        let title = dashboard::sheet_name(book, &title);
+        book.rename_sheet(sheet, &title)
+            .map_err(|e| format!("{e}."))?;
     }
     let made = book
         .pivot(sheet, id)
@@ -576,6 +634,38 @@ fn under(s: &Sheet, anchor: &Anchor) -> Option<Rect> {
     }
 }
 
+/// A part with all of the merged cells, charts and sparklines that begin in
+/// it or stand right beside it.
+fn extended(book: &Book, at: &Range) -> Rect {
+    let mut part = rect(at);
+    let Some(s) = book.sheet(at.sheet) else {
+        return part;
+    };
+    let near = |part: &Rect, r: &Rect| {
+        let more = Rect {
+            bottom: part.bottom.saturating_add(3),
+            right: part.right.saturating_add(2),
+            ..*part
+        };
+        more.intersects(r)
+    };
+    let sparks = s
+        .sparks
+        .iter()
+        .flat_map(|g| &g.sparks)
+        .map(|x| Rect::cell(x.at));
+    let mut all: Vec<Rect> = s.merges.iter().map(|m| (*m).into()).collect();
+    all.extend(s.drawings.iter().filter_map(|d| under(s, &d.anchor)));
+    all.extend(sparks);
+    all.sort_by_key(|r| (r.top, r.left));
+    for r in all {
+        if near(&part, &r) {
+            part = part.union(&r);
+        }
+    }
+    part
+}
+
 /// What is wrong in a part of a sheet, in words.
 fn problems(book: &Book, place: &Range) -> Vec<String> {
     let Some(s) = book.sheet(place.sheet) else {
@@ -756,6 +846,7 @@ impl SheetHands for SheetWork {
     fn look(&mut self, wb: &Workbook, at: &Range, picture: bool) -> Result<SheetSeen, String> {
         let mut book = Book::from_workbook(wb.clone());
         let shaper = crate::fonts::shaper().map_err(|_| "The fonts are not there.".to_owned())?;
+        let whole = extended(&book, at);
         let mut problems = problems(&book, at);
         let across = book
             .pages(at.sheet, &shaper)
@@ -773,7 +864,7 @@ impl SheetHands for SheetWork {
                 picture: None,
             });
         }
-        let part = rect(at);
+        let part = whole;
         let part = Rect {
             bottom: part.bottom.min(part.top + SHOWN.0),
             right: part.right.min(part.left + SHOWN.1),
@@ -796,15 +887,6 @@ impl SheetHands for SheetWork {
         let pages = book.pages(at.sheet, &shaper);
         let page = book.draw_page(at.sheet, &pages, 0, &PageAbout::default(), &shaper);
         let picture = page.map(|page| {
-            let scale = WIDE as f32 / page.width.max(1.0);
-            let high = ((page.height * scale).ceil() as usize).clamp(1, 2 * WIDE);
-            let whole = Area {
-                left: 0,
-                top: 0,
-                width: WIDE,
-                height: high,
-            };
-            let mut canvas = Canvas::new(whole, WHITE);
             let kind = |b: &[u8]| {
                 crate::pdf_export::content_type(b)
                     .unwrap_or("image/png")
@@ -814,30 +896,66 @@ impl SheetHands for SheetWork {
                 .media
                 .into_iter()
                 .map(|(key, bytes)| {
+                    let content_type = kind(&bytes);
                     (
                         key,
                         Media {
-                            content_type: kind(&bytes),
+                            content_type,
                             bytes,
                         },
                     )
                 })
                 .collect();
             let mut pictures = HashMap::new();
-            let mut sources = FromMedia {
-                media: &media,
-                pictures: &mut pictures,
-                shaper: &shaper,
+            let mut draw = |scale: f32, (x, y): (f32, f32), (width, height): (usize, usize)| {
+                let whole = Area {
+                    left: 0,
+                    top: 0,
+                    width,
+                    height,
+                };
+                let mut canvas = Canvas::new(whole, WHITE);
+                let mut sources = FromMedia {
+                    media: &media,
+                    pictures: &mut pictures,
+                    shaper: &shaper,
+                };
+                let map = Affine([scale, 0.0, 0.0, scale, -x * scale, -y * scale]);
+                self.artist
+                    .draw(&page.list.items, &map, &mut canvas, &mut sources);
+                canvas.pixels
             };
-            let map = Affine([scale, 0.0, 0.0, scale, 0.0, 0.0]);
-            self.artist
-                .draw(&page.list.items, &map, &mut canvas, &mut sources);
-            let dots: Vec<u8> = canvas
-                .pixels
+            // First small, to see how much of the paper is used.
+            let small = 0.25;
+            let size = (
+                (page.width * small) as usize + 1,
+                (page.height * small) as usize + 1,
+            );
+            let dots = draw(small, (0.0, 0.0), size);
+            let used = dots
+                .iter()
+                .enumerate()
+                .filter(|(_, p)| p[..3].iter().any(|c| *c < 250));
+            let ends = used.fold(None, |ends: Option<[usize; 4]>, (i, _)| {
+                let (x, y) = (i % size.0, i / size.0);
+                let e = ends.unwrap_or([x, y, x, y]);
+                Some([e[0].min(x), e[1].min(y), e[2].max(x), e[3].max(y)])
+            });
+            let e = ends.unwrap_or([0, 0, size.0 - 1, size.1 - 1]);
+            let from = |v: usize| (v.saturating_sub(1)) as f32 / small;
+            let (left, top) = (from(e[0]), from(e[1]));
+            let (wide, high) = (
+                (e[2] + 2) as f32 / small - left,
+                (e[3] + 2) as f32 / small - top,
+            );
+            let scale = (WIDE as f32 / wide.max(1.0)).min(2.5);
+            let size = |v: f32| ((v * scale).ceil() as usize).clamp(1, 2 * WIDE);
+            let (wide, high) = (size(wide), size(high));
+            let dots: Vec<u8> = draw(scale, (left, top), (wide, high))
                 .iter()
                 .flat_map(|p| [p[0], p[1], p[2]])
                 .collect();
-            png(WIDE, high, &dots)
+            png(wide, high, &dots)
         });
         Ok(SheetSeen { problems, picture })
     }
@@ -925,6 +1043,8 @@ mod tests {
             ("Sales_2026", Some("TableStyleMedium7"))
         );
         assert!(t.totals && t.range.bottom == 6, "{answers:?}");
+        // Dates of ten letters fit.
+        assert!(book.sheet(0).unwrap().col_widths[&0] > 11.0);
         assert_eq!(cell(&book, 0, "C7"), "6000");
         assert_eq!(cell(&book, 0, "D7"), "12");
     }
@@ -939,10 +1059,13 @@ mod tests {
         // 2900 in Kathmandu, 2700 in Pokhara, 400 in Butwal.
         let place = |t: &str| shows.find(t).unwrap_or_else(|| panic!("{t}: {shows}"));
         assert!(
-            place("2900") < place("2700") && place("2700") < place("\"400"),
+            place("2,900") < place("2,700") && place("2,700") < place("\"400"),
             "{shows}"
         );
-        assert!(shows.contains("6000") && shows.contains("Total"), "{shows}");
+        assert!(
+            shows.contains("6,000") && shows.contains("Total") && shows.contains("City"),
+            "{shows}"
+        );
     }
 
     #[test]
@@ -977,13 +1100,13 @@ mod tests {
             column('A'),
             ["Jan 2026", "Feb 2026", "Mar 2026", "Apr 2026"]
         );
-        assert_eq!(column('B'), ["2000", "1500", "400", "2100"]);
-        assert_eq!(column('D')[..3], ["काठमाडौँ", "Pokhara", "Butwal"]);
-        assert_eq!(column('E')[..3], ["2900", "2700", "400"]);
+        assert_eq!(column('B'), ["2,000", "1,500", "400", "2,100"]);
+        assert_eq!(column('D')[..3], ["Butwal", "Pokhara", "काठमाडौँ"]);
+        assert_eq!(column('E')[..3], ["400", "2,700", "2,900"]);
         // They are formulas: another amount shows at once.
         let mut book = book;
         book.enter(0, CellRef { row: 1, col: 2 }, "2200").unwrap();
-        assert_eq!(cell(&book, data, "B2"), "3000");
+        assert_eq!(cell(&book, data, "B2"), "3,000");
         assert_eq!(cell(&book, 1, "B5"), "7,000");
         // Excel opens what is saved.
         let look = SheetWork::default().look(
