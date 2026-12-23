@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use crate::grid::{self, Grid, GridCell};
-use crate::page::{Area, Extras, Letter, Look, Piece, Sheet, Shown};
+use crate::page::{Area, Extras, Letter, Look, Piece, Rule, Sheet, Shown};
 
 /// Letters with one look.
 #[derive(Clone, Debug, PartialEq)]
@@ -39,6 +39,45 @@ pub struct Line {
     pub x1: f32,
     pub y: f32,
     pub size: f32,
+    /// Pictures and boxes that it goes around or lies on.
+    pub floats: Vec<Float>,
+    /// A long line drawn right below it.
+    pub rule: Option<Rule>,
+    /// The colour of a band behind it.
+    pub fill: Option<u32>,
+}
+
+/// Text in a frame.
+#[derive(Clone, Debug)]
+pub struct Boxed {
+    pub area: Area,
+    /// The width and colour of the frame.
+    pub line: (f32, u32),
+    pub fill: Option<u32>,
+    pub lines: Vec<Line>,
+}
+
+#[derive(Clone, Debug)]
+pub enum Thing {
+    Shown(Shown),
+    Boxed(Boxed),
+}
+
+impl Thing {
+    pub fn area(&self) -> Area {
+        match self {
+            Self::Shown(shown) => shown.area,
+            Self::Boxed(boxed) => boxed.area,
+        }
+    }
+}
+
+/// Something that is not in the line.
+#[derive(Clone, Debug)]
+pub struct Float {
+    pub thing: Thing,
+    /// The text lies on it; else it goes around.
+    pub is_behind: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -50,11 +89,14 @@ pub struct Table {
     pub is_ruled: bool,
     /// The first row comes again on each page.
     pub has_heading: bool,
+    /// Pictures in cells, by the index of the cell.
+    pub shown: Vec<(usize, Shown)>,
 }
 
 #[derive(Clone, Debug)]
 pub enum Block {
     Line(Line),
+    Boxed(Box<Boxed>),
     Table(Box<Table>),
     Shown(Shown),
 }
@@ -130,6 +172,7 @@ impl Block {
             Self::Line(line) => line.area(),
             Self::Table(table) => table.grid.area(),
             Self::Shown(shown) => shown.area,
+            Self::Boxed(boxed) => boxed.area,
         }
     }
 }
@@ -143,10 +186,81 @@ pub struct Parts {
     pub lines: Vec<Line>,
     pub shown: Vec<Shown>,
     pub fills: Vec<(Area, u32)>,
+    pub boxes: Vec<Boxed>,
+    /// Lines across that are no part of a table or frame.
+    pub rules: Vec<Rule>,
+    /// Where the footnotes start and end that were taken out.
+    pub notes: Option<(f32, f32)>,
 }
 
-pub fn parts(sheet: Sheet) -> Parts {
-    let grids = grid::find(&sheet);
+/// Cells whose lines between columns are left out, though each column has a
+/// text of its own.
+fn part_cells(sheet: &Sheet, grid: &mut Grid) {
+    let is_wide = |cell: &GridCell| cell.columns.len() > 1;
+    if !grid.cells.iter().any(is_wide) {
+        return;
+    }
+    let mut out = Vec::with_capacity(grid.cells.len());
+    for cell in &grid.cells {
+        let area = grid.cell_area(cell);
+        let inside =
+            |piece: &&Piece| area.contains((piece.x0 + piece.x1) / 2.0, piece.y - piece.size * 0.3);
+        let own: Vec<(f32, f32)> = if is_wide(cell) {
+            let own = sheet.pieces.iter().filter(inside);
+            own.map(|piece| (piece.x0, piece.x1)).collect()
+        } else {
+            Vec::new()
+        };
+        let mut edges = vec![cell.columns.start];
+        edges.extend((cell.columns.start + 1..cell.columns.end).filter(|edge| {
+            let x = grid.xs[*edge];
+            own.iter()
+                .all(|piece| piece.1 < x + 1.0 || piece.0 > x - 1.0)
+        }));
+        edges.push(cell.columns.end);
+        let has_text = |pair: &[usize]| {
+            let (x0, x1) = (grid.xs[pair[0]], grid.xs[pair[1]]);
+            let mut own = own.iter();
+            own.any(|piece| (x0..x1).contains(&((piece.0 + piece.1) / 2.0)))
+        };
+        if edges.len() < 3 || !edges.windows(2).all(has_text) {
+            out.push(cell.clone());
+            continue;
+        }
+        let count = edges.len() - 1;
+        out.extend(edges.windows(2).enumerate().map(|(index, pair)| GridCell {
+            columns: pair[0]..pair[1],
+            lines: [
+                cell.lines[0],
+                cell.lines[1] && index == 0,
+                cell.lines[2],
+                cell.lines[3] && index + 1 == count,
+            ],
+            ..cell.clone()
+        }));
+    }
+    grid.cells = out;
+}
+
+pub fn parts(mut sheet: Sheet) -> Parts {
+    let mut grids = grid::find(&sheet);
+    for grid in &mut grids {
+        part_cells(&sheet, grid);
+    }
+    let frames = grid::frames(&sheet, &grids);
+    let rules: Vec<Rule> = grid::joined(&sheet.across)
+        .into_iter()
+        .filter(|rule| {
+            let x = (rule.from + rule.to) / 2.0;
+            let is_in = |area: Area| {
+                (area.x0 - 1.0..=area.x1 + 1.0).contains(&x)
+                    && (area.y0 - 1.0..=area.y1 + 1.0).contains(&rule.at)
+            };
+            !grids.iter().any(|grid| is_in(grid.area()))
+                && !frames.iter().any(|frame| is_in(frame.0))
+        })
+        .collect();
+    let mut boxed: Vec<Vec<Chunk>> = vec![Vec::new(); frames.len()];
     let looks: Vec<Arc<Look>> = sheet.looks.iter().cloned().map(Arc::new).collect();
     let mut inside: Vec<Vec<Vec<Chunk>>> = grids
         .iter()
@@ -154,6 +268,11 @@ pub fn parts(sheet: Sheet) -> Parts {
         .collect();
     let mut outside = Vec::new();
     for piece in &sheet.pieces {
+        let (x, y) = ((piece.x0 + piece.x1) / 2.0, piece.y - piece.size * 0.3);
+        if let Some(frame) = frames.iter().position(|frame| frame.0.contains(x, y)) {
+            boxed[frame].extend(chunk(&sheet, &looks, piece, &piece.letters));
+            continue;
+        }
         // The cell of each letter; one text may go over several of them.
         let place = |letter: &Letter| {
             let (x, y) = ((letter.x0 + letter.x1) / 2.0, piece.y - piece.size * 0.3);
@@ -191,18 +310,78 @@ pub fn parts(sheet: Sheet) -> Parts {
         cells: cells.into_iter().map(lines).collect(),
         is_ruled: true,
         has_heading: false,
+        shown: Vec::new(),
     });
     // A grid without text is a drawing or a form.
-    let tables: Vec<Table> = tables
+    let mut tables: Vec<Table> = tables
         .filter(|table| table.cells.iter().filter(|cell| !cell.is_empty()).count() > 1)
         .collect();
+    let mut shown = std::mem::take(&mut sheet.shown);
+    for table in &mut tables {
+        let around = table.grid.area();
+        shown.retain(|shown| {
+            let area = shown.area;
+            let (x, y) = ((area.x0 + area.x1) / 2.0, (area.y0 + area.y1) / 2.0);
+            if !around.contains(x, y) || area.width() > around.width() * 0.95 {
+                return true;
+            }
+            let mut cells = table.grid.cells.iter();
+            let cell = cells.position(|cell| table.grid.cell_area(cell).contains(x, y));
+            let is_in = cell.is_some_and(|cell| {
+                area.width() < table.grid.cell_area(&table.grid.cells[cell]).width() + 4.0
+            });
+            if let Some(cell) = cell.filter(|_| is_in) {
+                table.shown.push((cell, shown.clone()));
+            }
+            !is_in
+        });
+    }
+    let boxes = frames.into_iter().zip(boxed);
+    let boxes = boxes.filter(|(_, own)| !own.is_empty());
+    let boxes = boxes.map(|((area, line, fill), own)| Boxed {
+        area,
+        line,
+        fill,
+        lines: lines(own),
+    });
+    let mut lines = lines(outside);
+    let half = sheet.width * 0.5;
+    for line in &mut lines {
+        let area = line.area();
+        let far = line.size * 0.28..line.size * 2.2;
+        let own = rules.iter().filter(|rule| {
+            rule.to - rule.from > half
+                && rule.from < area.x1
+                && rule.to > area.x0
+                && far.contains(&(rule.at - line.y))
+        });
+        line.rule = own.min_by(|a, b| a.at.total_cmp(&b.at)).copied();
+        let middle = line.y - line.size * 0.3;
+        let behind = sheet.fills.iter().rev().find(|(fill, color)| {
+            *color != 0xFF_FFFF
+                && fill.width() > half
+                && fill.x0 < area.x0 + 1.0
+                && fill.x1 > area.x1 - 1.0
+                && (fill.y0..=fill.y1).contains(&middle)
+        });
+        line.fill = behind.map(|fill| fill.1);
+    }
+    // A line stands below one text only.
+    for index in 1..lines.len() {
+        if lines[index].rule.is_some() && lines[index].rule == lines[index - 1].rule {
+            lines[index - 1].rule = None;
+        }
+    }
     Parts {
         width: sheet.width,
         height: sheet.height,
-        lines: lines(outside),
+        lines,
         tables,
-        shown: sheet.shown,
+        shown,
         fills: sheet.fills,
+        boxes: boxes.collect(),
+        rules,
+        notes: None,
     }
 }
 
@@ -290,6 +469,9 @@ pub fn lines(mut chunks: Vec<Chunk>) -> Vec<Line> {
                 y: chunk.y,
                 size: chunk.size,
                 chunks: vec![chunk],
+                floats: Vec::new(),
+                rule: None,
+                fill: None,
             }),
         }
     }
@@ -340,6 +522,8 @@ pub fn bands(parts: Parts) -> Vec<Band> {
         lines,
         shown,
         fills,
+        boxes,
+        rules,
         ..
     } = parts;
     // Parts of lines, tables and pictures from top to bottom.
@@ -355,6 +539,7 @@ pub fn bands(parts: Parts) -> Vec<Band> {
             .map(|table| Block::Table(Box::new(table))),
     );
     blocks.extend(shown.into_iter().map(Block::Shown));
+    blocks.extend(boxes.into_iter().map(|own| Block::Boxed(Box::new(own))));
     blocks.sort_by(|a, b| {
         let middle = |block: &Block| {
             let area = block.area();
@@ -432,7 +617,7 @@ pub fn bands(parts: Parts) -> Vec<Band> {
         let area = areas.map_or((0.0, width), |area| (area.x0, area.x1));
         out.push(Band {
             columns: vec![area],
-            blocks: vec![with_tables(std::mem::take(single), &fills)],
+            blocks: vec![with_tables(std::mem::take(single), &fills, &rules)],
         });
     };
     while let Some((index, block)) = blocks.next() {
@@ -464,7 +649,9 @@ pub fn bands(parts: Parts) -> Vec<Band> {
                 }
             }
         }
-        let blocks = parted.into_iter().map(|part| with_tables(part, &fills));
+        let blocks = parted
+            .into_iter()
+            .map(|part| with_tables(part, &fills, &rules));
         out.push(Band {
             blocks: blocks.collect(),
             columns,
@@ -479,20 +666,29 @@ fn lines_of_row(chunks: Vec<Chunk>) -> impl Iterator<Item = Line> {
 }
 
 /// Makes tables of lines whose parts stand below one another.
-fn with_tables(blocks: Vec<Block>, fills: &[(Area, u32)]) -> Vec<Block> {
+fn with_tables(blocks: Vec<Block>, fills: &[(Area, u32)], rules: &[Rule]) -> Vec<Block> {
     let mut out: Vec<Block> = Vec::with_capacity(blocks.len());
     let mut row: Vec<Line> = Vec::new();
+    // Where most lines start.
+    let left = blocks
+        .iter()
+        .filter_map(|block| match block {
+            Block::Line(line) => Some(line.x0),
+            _ => None,
+        })
+        .fold(f32::MAX, f32::min);
     let flush = |row: &mut Vec<Line>, out: &mut Vec<Block>| {
         let mut rest = std::mem::take(row).into_iter();
         while !rest.as_slice().is_empty() {
             let lines = rest.as_slice();
             match aligned(lines) {
-                Some((count, columns)) => {
+                Some((count, columns)) if !is_tabbed(&lines[..count], left, rules) => {
                     let lines: Vec<Line> = rest.by_ref().take(count).collect();
                     out.push(Block::Table(Box::new(aligned_table(
-                        lines, &columns, fills,
+                        lines, &columns, fills, rules,
                     ))));
                 }
+                Some((count, _)) => out.extend(rest.by_ref().take(count).map(Block::Line)),
                 None => out.extend(rest.next().map(Block::Line)),
             }
         }
@@ -508,6 +704,17 @@ fn with_tables(blocks: Vec<Block>, fills: &[(Area, u32)]) -> Vec<Block> {
     }
     flush(&mut row, &mut out);
     out
+}
+
+/// Whether a few lines with gaps are text with tabs: it starts where all
+/// text does, and nothing is drawn around it.
+fn is_tabbed(lines: &[Line], left: f32, rules: &[Rule]) -> bool {
+    let (first, last) = (lines[0].area(), lines[lines.len() - 1].area());
+    let mut near = rules.iter();
+    let has_rule = near.any(|rule| (first.y0 - 6.0..last.y1 + 8.0).contains(&rule.at));
+    // The structure of the file knows better.
+    let is_known = lines.iter().any(|line| line.mark().is_some());
+    lines.len() <= 4 && !is_known && !has_rule && lines.iter().all(|line| line.x0 < left + 0.6)
 }
 
 /// Whether the first lines are a table: how many, and its columns.
@@ -577,18 +784,64 @@ fn aligned(lines: &[Line]) -> Option<(usize, Vec<(f32, f32)>)> {
     Some((count, columns))
 }
 
-fn aligned_table(lines: Vec<Line>, columns: &[(f32, f32)], fills: &[(Area, u32)]) -> Table {
-    // The edges are half way between the columns.
+fn aligned_table(
+    lines: Vec<Line>,
+    columns: &[(f32, f32)],
+    fills: &[(Area, u32)],
+    rules: &[Rule],
+) -> Table {
     let first = lines[0].area();
     let bottom = lines[lines.len() - 1].area().y1;
-    let mut xs = vec![columns[0].0 - 5.4];
-    xs.extend(columns.windows(2).map(|pair| {
-        // Left aligned text starts at its column.
-        let start = pair[1].0 - 5.4;
-        start.max((pair[0].1 + pair[1].0) / 2.0)
+    let (left, right) = (columns[0].0, columns[columns.len() - 1].1);
+    // Lines across the table, most of its width.
+    let own: Vec<&Rule> = rules
+        .iter()
+        .filter(|rule| {
+            (first.y0 - 14.0..bottom + 14.0).contains(&rule.at)
+                && rule.from < right
+                && rule.to > left
+        })
+        .collect();
+    let wide = own
+        .iter()
+        .filter(|rule| rule.from < left + 1.0 && rule.to > right - 1.0);
+    let outer = wide.min_by(|a, b| (b.to - b.from).total_cmp(&(a.to - a.from)));
+    // Whether the texts of a column end alike and do not start alike.
+    let ends: Vec<(usize, usize)> = columns
+        .iter()
+        .map(|column| {
+            let parts = lines.iter().flat_map(Line::parts);
+            let own = parts.filter(|part| part.0 >= column.0 - 0.5 && part.1 <= column.1 + 0.5);
+            own.fold((0, 0), |(starts, ends), part| {
+                (
+                    starts + usize::from(part.0 - column.0 < 0.8),
+                    ends + usize::from(column.1 - part.1 < 0.8),
+                )
+            })
+        })
+        .collect();
+    let is_right = |column: usize| ends[column].1 > ends[column].0;
+    // The edges are where the text of a side starts or ends, or else half
+    // way between the columns.
+    let mut xs = vec![outer.map_or(left - 5.4, |rule| rule.from.min(left))];
+    xs.extend(columns.windows(2).enumerate().map(|(index, pair)| {
+        let (start, end) = (pair[1].0 - 5.4, pair[0].1 + 5.4);
+        let middle = (pair[0].1 + pair[1].0) / 2.0;
+        if is_right(index) && end < pair[1].0 {
+            end
+        } else if is_right(index + 1) {
+            middle
+        } else {
+            start.max(middle)
+        }
     }));
-    xs.push(columns[columns.len() - 1].1 + 5.4);
-    let mut ys = vec![first.y0];
+    xs.push(outer.map_or(right + 5.4, |rule| rule.to.max(right)));
+    // A line between two rows, or a place between them.
+    let between = |above: f32, below: f32| {
+        let mut own = own.iter().map(|rule| rule.at);
+        own.find(|at| (above - 2.5..below + 2.5).contains(at))
+    };
+    let mut ys = vec![between(first.y0 - 14.0, first.y0).unwrap_or(first.y0)];
     let mut rows: Vec<Vec<Line>> = Vec::new();
     for line in lines {
         // A line with only some of the columns may go on with the row above.
@@ -603,13 +856,19 @@ fn aligned_table(lines: Vec<Line>, columns: &[(f32, f32)], fills: &[(Area, u32)]
             above => {
                 if let Some(above) = above {
                     let above = above[above.len() - 1].area().y1;
-                    ys.push((above + line.area().y0) / 2.0);
+                    let below = line.area().y0;
+                    ys.push(between(above, below).unwrap_or((above + below) / 2.0));
                 }
                 rows.push(vec![line]);
             }
         }
     }
-    ys.push(bottom);
+    ys.push(between(bottom, bottom + 14.0).unwrap_or(bottom));
+    let has_line = |y: f32, x0: f32, x1: f32| {
+        let near = |rule: &&Rule| (rule.at - y).abs() < 1.0;
+        let covers = |rule: &Rule| rule.from <= x0 + 3.0 && rule.to >= x1 - 3.0;
+        own.iter().copied().filter(near).any(covers)
+    };
     let mut cells = Vec::new();
     let mut texts = Vec::new();
     for (row, own) in rows.into_iter().enumerate() {
@@ -624,7 +883,12 @@ fn aligned_table(lines: Vec<Line>, columns: &[(f32, f32)], fills: &[(Area, u32)]
                 rows: row..row + 1,
                 columns: column..column + 1,
                 fill: None,
-                lines: [false; 4],
+                lines: [
+                    has_line(ys[row], xs[column], xs[column + 1]),
+                    false,
+                    has_line(ys[row + 1], xs[column], xs[column + 1]),
+                    false,
+                ],
             });
             texts.push(self::lines(chunks));
         }
@@ -633,7 +897,7 @@ fn aligned_table(lines: Vec<Line>, columns: &[(f32, f32)], fills: &[(Area, u32)]
         xs,
         ys,
         cells,
-        line: None,
+        line: own.first().map(|rule| (rule.width, rule.color)),
     };
     grid::add_fills(&mut grid, fills);
     Table {
@@ -641,5 +905,6 @@ fn aligned_table(lines: Vec<Line>, columns: &[(f32, f32)], fills: &[(Area, u32)]
         cells: texts,
         is_ruled: false,
         has_heading: false,
+        shown: Vec::new(),
     }
 }

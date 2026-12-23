@@ -454,4 +454,62 @@ try {
   Add-Text $lorem[0]
   Save-Doc 'sections'
   }
+
+  # Footnotes that count anew on each page, one over two pages, and raised numbers that are none.
+  Sample 'notes' {
+    New-Doc
+    $d.Footnotes.NumberingRule = 2
+    Add-Par 'Measured fields' 'Heading 1'
+    for ($i = 0; $i -lt 12; $i++) {
+      Add-Text ''; $s.TypeText($lorem[$i % 4])
+      if ($i -in 1, 3, 4, 8, 9) {
+        $text = if ($i -eq 4) { ($lorem + $lorem + $lorem + $lorem) -join ' ' } else { "Note to part $i, as told by the farmers." }
+        $note = $d.Footnotes.Add($s.Range); $note.Range.Text = $text; $null = $s.EndKey(6)
+      }
+      $s.TypeText(' The field has 20 m'); $s.Font.Superscript = 1; $s.TypeText('2'); $s.Font.Superscript = 0
+      $s.TypeText(' and is the 1'); $s.Font.Superscript = 1; $s.TypeText('st'); $s.Font.Superscript = 0
+      $s.TypeText(' of its kind. ' + $lorem[($i + 1) % 4]); End-Par
+    }
+    Add-Text 'No more fields.'
+    Save-Doc 'notes'
+  }
+
+  # Footnotes with signs, and with Nepali digits.
+  Sample 'signs' {
+    New-Doc
+    Add-Par 'Old songs' 'Heading 1'
+    $signs = '*', [string][char]0x2020, [string][char]0x2021
+    for ($i = 0; $i -lt 3; $i++) {
+      Add-Text ''; $s.TypeText($lorem[$i])
+      $note = $d.Footnotes.Add($s.Range, $signs[$i]); $note.Range.Text = "Sung in village $i."; $null = $s.EndKey(6)
+      $s.TypeText(' ' + $lorem[$i + 1]); End-Par
+    }
+    Add-Text 'The songs end.'
+    Save-Doc 'signs'
+  }
+  Sample 'nepalinotes' {
+    New-Doc
+    $n = $d.Styles.Item('Normal'); $n.Font.Name = 'Mangal'; $n.Font.NameBi = 'Mangal'
+    $s.Font.Reset(); $d.Footnotes.NumberStyle = 51
+    for ($i = 0; $i -lt 3; $i++) {
+      Add-Text ''; $s.TypeText($nepali[$i])
+      $note = $d.Footnotes.Add($s.Range); $note.Range.Text = @('पहिलो टिप्पणी यहाँ छ।', 'दोस्रो टिप्पणी, कार्यालयबाट।', 'तेस्रो टिप्पणी।')[$i]; $null = $s.EndKey(6)
+      $s.TypeText(' ' + $nepali[($i + 1) % 3]); End-Par
+    }
+    Add-Text 'समाप्त।'
+    Save-Doc 'nepalinotes'
+  }
+
+  # Notes at the end.
+  Sample 'endnotes' {
+    New-Doc
+    Add-Par 'Rivers' 'Heading 1'
+    for ($i = 0; $i -lt 7; $i++) {
+      Add-Text ''; $s.TypeText($lorem[$i % 4] + ' ' + $lorem[($i + 1) % 4])
+      if ($i -lt 4) { $note = $d.Endnotes.Add($s.Range); $note.Range.Text = @('In the old atlas.', $lorem[3], 'Measured in May.', 'By boat.')[$i]; $null = $s.EndKey(6) }
+      $s.TypeText(' ' + $lorem[($i + 2) % 4]); End-Par
+    }
+    Add-Text 'All rivers end in the sea.'
+    Save-Doc 'endnotes'
+  }
 } finally { foreach ($name in $own.Keys) { $word.Options.$name = $own[$name] } }

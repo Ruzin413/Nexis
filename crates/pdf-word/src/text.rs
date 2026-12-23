@@ -137,6 +137,9 @@ impl Text {
             }
         }
         out.replace_dots(sides.1 - sides.0);
+        if count == 1 {
+            out.replace_open(para.lines[0].x1 - sides.0);
+        }
         out
     }
 
@@ -219,6 +222,21 @@ impl Text {
             }
         }
         self.bits.retain(|bit| !bit.text.is_empty());
+    }
+
+    /// A line to write on at the end becomes a tab that draws one.
+    fn replace_open(&mut self, end: f32) {
+        let Some(last) = self.bits.last_mut() else {
+            return;
+        };
+        let text = last.text.trim_end();
+        let rest = text.trim_end_matches('_').len();
+        if text.len() - rest < 10 {
+            return;
+        }
+        last.text.truncate(rest);
+        last.text.push('\t');
+        self.add_stop(end, TabAlign::Left, TabLeader::Underscore);
     }
 
     /// Takes the first bytes off: the label of a list.

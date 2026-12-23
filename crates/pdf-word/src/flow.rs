@@ -3,9 +3,11 @@
 use std::collections::HashMap;
 
 use crate::fonts::measures;
-use crate::layout::{Band, Block, Line, Table};
+use crate::grid::{Grid, GridCell};
+use crate::layout::{Band, Block, Boxed, Float, Line, Table, Thing};
 use crate::page::{Area, Shown};
-use crate::para::{Para, Pitches, paragraphs};
+pub use crate::para::Pitches;
+use crate::para::{Para, paragraphs};
 
 /// The area of the text on pages of one size.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -55,6 +57,8 @@ pub struct Placed {
 pub struct Page {
     pub width: f32,
     pub height: f32,
+    /// Where its footnotes start and end.
+    pub notes: Option<(f32, f32)>,
     pub bands: Vec<Band>,
 }
 
@@ -129,6 +133,7 @@ fn frame(pages: &[&Page]) -> Frame {
     let (mut first, mut last) = (f32::MAX, 0.0f32);
     let mut pitch: f32 = 14.0;
     for page in pages {
+        last = last.max(page.notes.map_or(0.0, |notes| notes.1));
         for band in &page.bands {
             for line in band.blocks[0].iter().filter_map(line_of) {
                 *starts.entry((line.x0 * 2.0).round() as i32).or_default() += 1;
@@ -300,6 +305,7 @@ pub fn flow(pages: Vec<Page>) -> (Vec<Section>, Vec<Placed>) {
     let mut out: Vec<Placed> = Vec::new();
     for (number, page) in pages.into_iter().enumerate() {
         let frame = frames[&size(&page)];
+        let end = page.notes.map_or(frame.bottom, |notes| notes.0);
         for (at, band) in page.bands.into_iter().enumerate() {
             let mut band = band;
             let mut columns = columns(&band, &frame);
@@ -330,14 +336,129 @@ pub fn flow(pages: Vec<Page>) -> (Vec<Section>, Vec<Placed>) {
             let section = sections.len() - 1;
             for (blocks, sides) in band.blocks.into_iter().zip(columns) {
                 let items = column_items(blocks, sides, &pitches);
-                add_column(&mut out, items, (number, section, sides), &frame, at == 0);
+                add_column(
+                    &mut out,
+                    items,
+                    (number, section, sides),
+                    (frame.top, end),
+                    at == 0,
+                );
             }
         }
     }
     (sections, out)
 }
 
+/// Takes out what stands beside text or behind it, and gives it to the line
+/// next to its top. The lines beside it get the room that it takes back, so
+/// that they look like all others.
+fn take_floats(blocks: Vec<Block>, sides: (f32, f32)) -> Vec<Block> {
+    let is_thing = |block: &Block| matches!(block, Block::Shown(_) | Block::Boxed(_));
+    if !blocks.iter().any(is_thing) {
+        return blocks;
+    }
+    let mut blocks: Vec<Option<Block>> = blocks.into_iter().map(Some).collect();
+    for index in 0..blocks.len() {
+        let Some(area) = blocks[index]
+            .as_ref()
+            .filter(|b| is_thing(b))
+            .map(Block::area)
+        else {
+            continue;
+        };
+        let (mut beside, mut on) = (Vec::new(), Vec::new());
+        for (at, block) in blocks.iter().enumerate() {
+            let Some(line) = block.as_ref().and_then(line_of) else {
+                continue;
+            };
+            if line.y < area.y0 + 2.0 || line.y - line.size * 0.7 > area.y1 - 1.0 {
+                continue;
+            }
+            if line.x1 <= area.x0 + 2.0 || line.x0 >= area.x1 - 2.0 {
+                beside.push(at);
+            } else {
+                on.push(at);
+            }
+        }
+        let is_shown = matches!(blocks[index], Some(Block::Shown(_)));
+        let is_behind = !on.is_empty() && is_shown;
+        let Some(&first) = on
+            .iter()
+            .chain(&beside)
+            .min()
+            .filter(|_| is_behind || !beside.is_empty())
+        else {
+            continue;
+        };
+        let thing = match blocks[index].take() {
+            Some(Block::Shown(shown)) => Thing::Shown(shown),
+            Some(Block::Boxed(boxed)) => Thing::Boxed(*boxed),
+            other => {
+                blocks[index] = other;
+                continue;
+            }
+        };
+        let mut lines: Vec<&mut Line> = Vec::new();
+        for (at, block) in blocks.iter_mut().enumerate() {
+            if let Some(Block::Line(line)) = block {
+                if at == first {
+                    line.floats.push(Float {
+                        thing: thing.clone(),
+                        is_behind,
+                    });
+                }
+                if !is_behind && beside.contains(&at) {
+                    lines.push(line);
+                }
+            }
+        }
+        // The room at the right ends where the longest line does, or as
+        // far from the picture as Word leaves.
+        let longest = lines.iter().filter(|line| line.x1 <= area.x0 + 2.0);
+        let longest = longest.map(|line| line.x1).fold(f32::MIN, f32::max);
+        let edge = if area.x0 - longest < 20.0 {
+            longest
+        } else {
+            area.x0 - 9.0
+        };
+        let least = lines.iter().filter(|line| line.x0 >= area.x1 - 2.0);
+        let least = least.map(|line| line.x0).fold(f32::MAX, f32::min);
+        let start = least.min(area.x1 + 14.0);
+        for line in lines {
+            if line.x1 <= area.x0 + 2.0 {
+                line.x1 += (sides.1 - edge).max(0.0);
+            } else {
+                line.x0 -= (start - sides.0).max(0.0);
+            }
+        }
+    }
+    blocks.into_iter().flatten().collect()
+}
+
+/// A frame around text as a table with one cell.
+fn framed(boxed: Boxed) -> Table {
+    let area = boxed.area;
+    Table {
+        grid: Grid {
+            xs: vec![area.x0, area.x1],
+            ys: vec![area.y0, area.y1],
+            cells: vec![GridCell {
+                rows: 0..1,
+                columns: 0..1,
+                fill: boxed.fill.filter(|color| *color != 0xFF_FFFF),
+                lines: [true; 4],
+            }],
+            line: Some(boxed.line),
+        },
+        cells: vec![boxed.lines],
+        is_ruled: true,
+        has_heading: false,
+        shown: Vec::new(),
+    }
+}
+
 fn column_items(blocks: Vec<Block>, sides: (f32, f32), pitches: &Pitches) -> Vec<Item> {
+    let blocks = take_floats(blocks, sides);
     let mut items = Vec::new();
     let mut lines = Vec::new();
     for block in blocks {
@@ -348,6 +469,7 @@ fn column_items(blocks: Vec<Block>, sides: (f32, f32), pitches: &Pitches) -> Vec
             }
             Block::Table(table) => Item::Table(table),
             Block::Shown(shown) => Item::Shown(shown),
+            Block::Boxed(boxed) => Item::Table(Box::new(framed(*boxed))),
         };
         let paras = paragraphs(std::mem::take(&mut lines), sides, pitches);
         items.extend(paras.into_iter().map(Item::Para));
@@ -365,7 +487,7 @@ fn add_column(
     out: &mut Vec<Placed>,
     items: Vec<Item>,
     (page, section, sides): (usize, usize, (f32, f32)),
-    frame: &Frame,
+    (top, end): (f32, f32),
     is_top: bool,
 ) {
     let mut before: Option<f32> = None;
@@ -373,11 +495,11 @@ fn add_column(
     for (index, item) in items.into_iter().enumerate() {
         let bottom = item.bottom();
         // A heading at the start keeps the room above it.
-        let from_top = || Some(item.top() - frame.top).filter(|gap| out.is_empty() && *gap > 2.0);
+        let from_top = || Some(item.top() - top).filter(|gap| out.is_empty() && *gap > 2.0);
         let gap = before.map_or_else(from_top, |before| Some(item.top() - before));
         before = Some(bottom);
         let is_first = index == 0;
-        let rest = (index + 1 == count).then_some(frame.bottom - bottom);
+        let rest = (index + 1 == count).then_some(end - bottom);
         let last = out
             .last_mut()
             .filter(|last| is_first && last.section == section);
@@ -408,6 +530,7 @@ fn goes_on(last: &Table, next: &Table) -> bool {
     let (a, b) = (&last.grid.xs, &next.grid.xs);
     last.is_ruled == next.is_ruled
         && a.len() == b.len()
+        && a.len() > 2
         && a.iter()
             .zip(b)
             .all(|(x, y)| ((x - a[0]) - (y - b[0])).abs() < 3.0)
@@ -439,10 +562,14 @@ fn add_rows(last: &mut Table, next: Table) {
     let start = next.grid.ys[skip];
     let ys = next.grid.ys[skip + 1..].iter();
     last.grid.ys.extend(ys.map(|y| y - start + end));
-    for (mut cell, lines) in next.grid.cells.into_iter().zip(next.cells) {
+    let mut shown = next.shown;
+    for (index, (mut cell, lines)) in next.grid.cells.into_iter().zip(next.cells).enumerate() {
         if cell.rows.start < skip {
             continue;
         }
+        let own = shown.extract_if(.., |own| own.0 == index);
+        let at = last.cells.len();
+        last.shown.extend(own.map(|(_, shown)| (at, shown)));
         cell.rows = cell.rows.start - skip + rows..cell.rows.end - skip + rows;
         last.grid.cells.push(cell);
         last.cells.push(lines);

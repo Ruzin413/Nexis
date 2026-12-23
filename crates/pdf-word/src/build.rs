@@ -4,20 +4,24 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 use ed_model::doc::{
-    self, Block, BlockId, Cell, CharFormat, Color, Columns, Container, Doc, FontRef, HeaderKind,
-    HeaderPages, HeaderPlace, Image, LineSpacing, Link, Media, PageField, PageSetup, ParaFormat,
-    Paragraph, RichText, Row, SectionStart, Style as DocStyle, StyleKind, TabAlign, TabLeader,
-    TabStop, Table, Underline, VMerge, VerticalAlign,
+    self, Anchor, Block, BlockId, BorderLine, BorderSide, BoxId, Cell, CharFormat, Color, Columns,
+    Container, Doc, FontRef, HeaderKind, HeaderPages, HeaderPlace, Image, Inline, LineSpacing,
+    Link, Media, NOTE_NUMBER, NoteId, NoteKind, Opaque, PageBorder, PageField, PageSetup,
+    ParaBorders, ParaFormat, Paragraph, Place, Placement, RichText, Row, SectionStart, Shape,
+    ShapeFill, ShapeLine, Style as DocStyle, StyleKind, TabAlign, TabLeader, TabStop, Table,
+    Underline, VMerge, VerticalAlign, Wrap,
 };
 
+use crate::flow::Pitches;
 use crate::flow::{Item, Placed, Section, cell_paragraphs};
 use crate::fonts::{highlight, measures};
-use crate::layout::{Line, Table as FoundTable};
+use crate::layout::{Boxed, Float, Line, Table as FoundTable, Thing};
+use crate::notes::{Label, Notes};
 use crate::numbers::Lists;
-use crate::page::{Extras, Look, Shown};
-use crate::para::{Align, Para};
+use crate::page::{Extras, Look, Rule, Shown};
+use crate::para::{Align, Para, paragraphs};
 use crate::repeat::{Counted, Headers, Repeated, split};
-use crate::styles::{Role, Style, Styles, extra, is_complex, spacing_of};
+use crate::styles::{Role, Style, Styles, extra, is_complex, spacing_of, squeezed};
 use crate::text::{Bit, Text, Words};
 
 /// Where a link leads.
@@ -38,6 +42,7 @@ pub struct Input {
     pub words: Words,
     pub pages: usize,
     pub properties: doc::Properties,
+    pub notes: Notes,
 }
 
 pub fn twips(points: f32) -> i32 {
@@ -66,7 +71,9 @@ fn style_id(role: Role) -> String {
     match role {
         Role::Body => "Normal".into(),
         Role::Title => "Title".into(),
+        Role::Subtitle => "Subtitle".into(),
         Role::Heading(level) => format!("Heading{level}"),
+        Role::Note => "FootnoteText".into(),
     }
 }
 
@@ -84,6 +91,12 @@ struct Builder {
     pending: Option<Paragraph>,
     /// The last block, and whether it is a paragraph.
     last: Option<(BlockId, bool)>,
+    /// What each note is called by.
+    notes: Vec<(NoteId, Label)>,
+    /// Objects on a page lie in the order in which they came.
+    order: u32,
+    /// The levels of the lines of a table of contents.
+    contents: Vec<Option<u8>>,
 }
 
 pub fn build(input: Input) -> Result<Doc, doc::DocError> {
@@ -105,10 +118,24 @@ pub fn build(input: Input) -> Result<Doc, doc::DocError> {
         names.insert(index, name);
     }
 
+    let note_paras = note_paragraphs(&input.notes, &input.sections);
+    let mut styles = input.styles;
+    if !note_paras.is_empty() {
+        let all: Vec<Para> = note_paras.iter().flatten().cloned().collect();
+        styles.add_note(&all);
+    }
+    let ids = input.notes.all.iter().zip(1..);
+    let ids = ids.map(|(note, id)| {
+        let kind = note.kind;
+        (NoteId { kind, id }, note.label.clone())
+    });
     let mut builder = Builder {
+        notes: ids.collect(),
+        order: 0,
+        contents: contents(&input.placed, &styles.roles),
         doc: Doc::default(),
         link_look: link_look(&input.placed),
-        styles: input.styles,
+        styles,
         targets: input.targets,
         words: input.words,
         lists: Lists::default(),
@@ -121,6 +148,8 @@ pub fn build(input: Input) -> Result<Doc, doc::DocError> {
     builder.add_styles();
     let pages = setups(&input.sections, &input.headers);
     builder.body(&input.placed, &pages, &anchors)?;
+    builder.add_notes(&note_paras)?;
+    builder.doc.note_numbers = input.notes.setup.clone();
     let sections = builder.doc.sections();
     let first = sections.first().copied().unwrap_or(doc::Section::Last);
     for (kind, headers) in [HeaderKind::Header, HeaderKind::Footer]
@@ -151,6 +180,28 @@ pub fn build(input: Input) -> Result<Doc, doc::DocError> {
     let Builder { mut doc, lists, .. } = builder;
     doc.numbering = lists.finish();
     Ok(doc)
+}
+
+/// The paragraphs of each note, which may go on over a page.
+fn note_paragraphs(notes: &Notes, sections: &[Section]) -> Vec<Vec<Para>> {
+    let sides = sections.first().map_or((72.0, 540.0), |section| {
+        (section.frame.left, section.frame.right)
+    });
+    let pages = notes.all.iter().flat_map(|note| &note.pages);
+    let pitches = Pitches::of(pages.map(Vec::as_slice));
+    let of = |note: &crate::notes::Note| {
+        let mut out: Vec<Para> = Vec::new();
+        for lines in &note.pages {
+            for para in paragraphs(lines.clone(), sides, &pitches) {
+                match out.last_mut() {
+                    Some(last) if last.goes_on_with(&para) => last.add(para),
+                    _ => out.push(para),
+                }
+            }
+        }
+        out
+    };
+    notes.all.iter().map(of).collect()
 }
 
 /// The page of each section.
@@ -276,13 +327,15 @@ impl Builder {
         font.is_default = true;
         self.doc.styles.insert(id.into(), font);
 
-        let mut roles: Vec<Role> = vec![Role::Title];
+        self.add_note_styles(&body, id);
+        let mut roles: Vec<Role> = vec![Role::Title, Role::Subtitle];
         roles.extend((1..=9).map(Role::Heading));
         for role in roles {
             let name = match role {
                 Role::Title => "title".to_string(),
+                Role::Subtitle => "subtitle".to_string(),
                 Role::Heading(level) => format!("heading {level}"),
-                Role::Body => continue,
+                Role::Body | Role::Note => continue,
             };
             let Some(mut style) = self.doc.builtin_style(&name) else {
                 continue;
@@ -311,6 +364,16 @@ impl Builder {
             style.chars = style_chars(own, Some(&body));
             self.doc.styles.insert(style.id.clone(), style);
         }
+        let mut levels: Vec<u8> = self.contents.iter().flatten().copied().collect();
+        levels.sort_unstable();
+        levels.dedup();
+        for level in levels {
+            // As the text, for each line says where it is.
+            let id = format!("TOC{level}");
+            let mut style = DocStyle::new(&id, &format!("toc {level}"), StyleKind::Paragraph);
+            style.based_on = Some("Normal".into());
+            self.doc.styles.insert(id, style);
+        }
         if let Some((color, is_underlined)) = self.link_look {
             let mut link = DocStyle::new("Hyperlink", "Hyperlink", StyleKind::Character);
             link.based_on = Some(id.into());
@@ -318,6 +381,222 @@ impl Builder {
             link.chars.underline = is_underlined.then_some(Underline::Single);
             self.doc.styles.insert(link.id.clone(), link);
         }
+    }
+
+    fn add_note_styles(&mut self, body: &Style, base: &str) {
+        let Some(note) = self.styles.of.get(&Role::Note).cloned() else {
+            return;
+        };
+        let kinds = [
+            (NoteKind::Footnote, "Footnote", "footnote"),
+            (NoteKind::Endnote, "Endnote", "endnote"),
+        ];
+        for (kind, id, name) in kinds {
+            if !self.notes.iter().any(|(note, _)| note.kind == kind) {
+                continue;
+            }
+            let (text, number) = (format!("{id}Text"), format!("{id}Reference"));
+            let mut style = DocStyle::new(&text, &format!("{name} text"), StyleKind::Paragraph);
+            style.based_on = Some("Normal".into());
+            style.para = ParaFormat {
+                space_after: Some(0),
+                line_spacing: Some(LineSpacing::Auto(note.spacing)),
+                ..ParaFormat::default()
+            };
+            style.chars = style_chars(&note, Some(body));
+            self.doc.styles.insert(text, style);
+            let mut style =
+                DocStyle::new(&number, &format!("{name} reference"), StyleKind::Character);
+            style.based_on = Some(base.into());
+            style.chars.vertical = Some(VerticalAlign::Superscript);
+            self.doc.styles.insert(number, style);
+        }
+    }
+
+    /// The number or sign of note `index`, in the text or in the note.
+    fn note_mark(&self, index: usize, is_in_note: bool) -> Option<(Inline, CharFormat)> {
+        let (id, label) = self.notes.get(index)?;
+        let name = match id.kind {
+            NoteKind::Footnote => "Footnote",
+            NoteKind::Endnote => "Endnote",
+        };
+        let chars = CharFormat {
+            style: Some(format!("{name}Reference")),
+            ..CharFormat::default()
+        };
+        let object = if is_in_note {
+            Inline::Opaque(Opaque {
+                kind: NOTE_NUMBER.into(),
+                text: String::new(),
+                raw: "".into(),
+            })
+        } else if label.is_sign() {
+            // Word takes the rest of the run for the mark.
+            let raw = format!(
+                "<w:r><w:rPr><w:rStyle w:val=\"{name}Reference\"/></w:rPr>\
+                 <w:{}Reference w:customMarkFollows=\"1\" w:id=\"{}\"/><w:t>{}</w:t></w:r>",
+                name.to_lowercase(),
+                id.id,
+                label.text
+            );
+            Inline::Opaque(Opaque {
+                kind: name.to_lowercase(),
+                text: label.text.clone(),
+                raw: raw.into(),
+            })
+        } else {
+            Anchor::Note(*id).inline()
+        };
+        Some((object, chars))
+    }
+
+    fn add_notes(&mut self, notes: &[Vec<Para>]) -> Result<(), doc::DocError> {
+        for (index, paras) in notes.iter().enumerate() {
+            let Some((id, label)) = self.notes.get(index).cloned() else {
+                break;
+            };
+            let mark = if label.is_sign() {
+                let chars = self.note_mark(index, true).map(|mark| mark.1);
+                let mut text = RichText::default();
+                text.push_str(&label.text, chars.unwrap_or_default());
+                text
+            } else {
+                let mut text = RichText::default();
+                if let Some((object, chars)) = self.note_mark(index, true) {
+                    text.push_object(object, chars);
+                }
+                text
+            };
+            let mut start = Some(mark);
+            for (at, para) in paras.iter().enumerate() {
+                let sides = (0.0, 0.0);
+                let (own, mut format) = self.para(para, Role::Note, paras.get(at + 1), sides);
+                if id.kind == NoteKind::Endnote {
+                    format.style = Some("EndnoteText".into());
+                }
+                // Tabs and indents were measured from the number.
+                (format.tabs, format.indent_right) = (None, None);
+                let mut text = start.take().unwrap_or_default();
+                if at == 0 {
+                    text.push_str(" ", CharFormat::default());
+                }
+                text.append(own);
+                self.append(Container::Note(id), text, format)?;
+            }
+            if let Some(text) = start {
+                let format = ParaFormat {
+                    style: Some("FootnoteText".into()),
+                    ..ParaFormat::default()
+                };
+                self.append(Container::Note(id), text, format)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// The code of the field that a table of contents is, if it starts here.
+    fn contents_start(&self, index: usize) -> Option<String> {
+        self.contents[index]?;
+        let above = index.checked_sub(1).and_then(|above| self.contents[above]);
+        let all = self.contents[index..].iter().map_while(|level| *level);
+        let most = all.max().unwrap_or(3).max(3);
+        above
+            .is_none()
+            .then(|| format!("TOC \\o \"1-{most}\" \\h \\z \\u"))
+    }
+
+    /// The style and the end of the lines of a table of contents.
+    fn mark_contents(&self, index: usize, text: &mut RichText, format: &mut ParaFormat) {
+        let Some(level) = self.contents[index] else {
+            return;
+        };
+        format.style = Some(format!("TOC{level}"));
+        if self.contents.get(index + 1).copied().flatten().is_none() {
+            text.push_object(Inline::field_end(), CharFormat::default());
+        }
+    }
+
+    /// Pictures and boxes that belong to the lines of a paragraph.
+    fn floats(
+        &mut self,
+        text: &mut RichText,
+        para: &Para,
+        sides: (f32, f32),
+    ) -> Result<(), doc::DocError> {
+        let floats: Vec<&Float> = para.lines.iter().flat_map(|line| &line.floats).collect();
+        if floats.is_empty() {
+            return Ok(());
+        }
+        let top = Item::Para(para.clone()).top();
+        for float in floats {
+            let area = float.thing.area();
+            self.order += 1;
+            let placement = Placement {
+                wrap: if float.is_behind {
+                    Wrap::Behind
+                } else {
+                    Wrap::Square
+                },
+                x: Place::At(emu(area.x0 - sides.0)),
+                y: Place::At(emu(area.y0 - top)),
+                order: self.order * 1024,
+                ..Placement::default()
+            };
+            let object = match &float.thing {
+                Thing::Shown(shown) => {
+                    let known = shown.picture.clone();
+                    let Some(media) = known.filter(|key| self.doc.media.contains_key(key)) else {
+                        continue;
+                    };
+                    doc::Inline::Image(Image {
+                        media,
+                        width: emu(area.width()),
+                        height: emu(area.height()),
+                        placement: Some(placement),
+                        description: doc::clean_text(&shown.text),
+                        ..Image::default()
+                    })
+                }
+                Thing::Boxed(boxed) => self.text_box(boxed, placement)?,
+            };
+            text.push_object(object, CharFormat::default());
+        }
+        Ok(())
+    }
+
+    fn text_box(&mut self, boxed: &Boxed, placement: Placement) -> Result<Inline, doc::DocError> {
+        let area = boxed.area;
+        let id: BoxId = self.doc.new_box_id();
+        let paras = cell_paragraphs(&boxed.lines, area);
+        let insets = [7.2, 3.6, 7.2, 3.6].map(emu);
+        let body = self.styles.of[&Role::Body].clone();
+        for (index, para) in paras.iter().enumerate() {
+            let sides = (area.x0 + 7.2, area.x1 - 7.2);
+            let (text, mut format) = self.para(para, Role::Body, paras.get(index + 1), sides);
+            if index + 1 == paras.len() {
+                format.space_after = tight(&body).space_after;
+            }
+            // The insets are not the ones of cells.
+            format.indent_left = format.indent_left.filter(|left| left.abs() > 60);
+            self.append(Container::Box(id), text, format)?;
+        }
+        Ok(Inline::Shape(Shape {
+            width: emu(area.width()),
+            height: emu(area.height()),
+            placement: Some(placement),
+            fill: match boxed.fill {
+                Some(color) => ShapeFill::Solid(Color::Rgb(color)),
+                None => ShapeFill::None,
+            },
+            line: Some(ShapeLine {
+                color: Color::Rgb(boxed.line.1),
+                width: emu(boxed.line.0.max(0.25)),
+                ..ShapeLine::default()
+            }),
+            text: Some(id),
+            insets,
+            ..Shape::default()
+        }))
     }
 
     /// What `bit` has beside its style.
@@ -420,8 +699,14 @@ impl Builder {
                                 _ => None,
                             });
                             let role = self.styles.roles[index];
+                            self.floats(&mut text, para, own.sides)?;
                             let (own_text, mut format) = self.para(para, role, next, own.sides);
+                            if let Some(code) = self.contents_start(index) {
+                                text.push_object(Inline::field_start(&code), CharFormat::default());
+                            }
                             text.append(own_text);
+                            borders(&mut format, para);
+                            self.mark_contents(index, &mut text, &mut format);
                             let gap = own.gap.filter(|_| !is_new_page);
                             above = self.space(&mut format, para, role, gap, above);
                             format
@@ -557,6 +842,14 @@ impl Builder {
         }
         let mut out = RichText::default();
         for bit in &text.bits {
+            let note = bit.extras.note.map(|note| note as usize);
+            if let Some((object, chars)) = note.and_then(|note| self.note_mark(note, false)) {
+                out.push_object(object, chars);
+                if bit.text.ends_with(' ') {
+                    out.push_str(" ", CharFormat::default());
+                }
+                continue;
+            }
             out.push_str(&bit.text, self.chars(bit, &style));
         }
         (out, format)
@@ -700,18 +993,29 @@ impl Builder {
         }
         let id = self.doc.append(Container::Body, Block::Table(table))?;
         let body = self.styles.of[&Role::Body].clone();
+        let aligns = column_ends(found);
         for (cell, source) in fill {
             let to = Container::Cell(cell);
-            let Some(source) = source.filter(|index| !found.cells[*index].is_empty()) else {
+            let has_more = |index: usize| {
+                !found.cells[index].is_empty() || pictures(found, index).next().is_some()
+            };
+            let Some(source) = source.filter(|index| has_more(*index)) else {
                 self.append(to, RichText::default(), tight(&body))?;
                 continue;
             };
             let area = grid.cell_area(&grid.cells[source]);
+            for shown in pictures(found, source) {
+                let mut text = RichText::default();
+                let mut format = self.picture(&mut text, shown, (area.x0 + 5.4, area.x1 - 5.4));
+                format.space_after = tight(&body).space_after;
+                self.append(to, text, format)?;
+            }
             let paras = cell_paragraphs(&found.cells[source], area);
             let mut above: Option<f32> = None;
             for (index, para) in paras.iter().enumerate() {
                 let sides = (area.x0 + 5.4, area.x1 - 5.4);
                 let (text, mut format) = self.para(para, Role::Body, paras.get(index + 1), sides);
+                aligns[grid.cells[source].columns.end - 1].set(&mut format, para, area, sides);
                 let tight = tight(&body);
                 format.space_after = tight.space_after;
                 let spacing = spacing_of(para, &body);
@@ -758,6 +1062,7 @@ impl Builder {
             let mut format = tight(&style);
             let (place, tabs) = header_place(line, sides);
             format.align = (place != Align::Left).then(|| align(place));
+            format.borders = line.rule.map(|rule| bottom_border(&rule, line).into());
             format.tabs = (!tabs.is_empty()).then(|| tabs.as_slice().into());
             let mut end: Option<f32> = None;
             for chunk in &line.chunks {
@@ -792,6 +1097,145 @@ impl Builder {
             self.append(to, text, format)?;
         }
         Ok(())
+    }
+}
+
+/// The lines of a table of contents: at least two below one another that name
+/// a heading further down and end with a number.
+fn contents(placed: &[Placed], roles: &[Role]) -> Vec<Option<u8>> {
+    let mut headings: HashMap<String, (usize, u8)> = HashMap::new();
+    for (index, (own, role)) in placed.iter().zip(roles).enumerate() {
+        if let (Item::Para(para), Role::Heading(level)) = (&own.item, role) {
+            headings.insert(squeezed(&para.text()), (index, *level));
+        }
+    }
+    let level = |(index, own): (usize, &Placed)| {
+        let Item::Para(para) = &own.item else {
+            return None;
+        };
+        if para.lines.len() > 3 || roles[index] != Role::Body {
+            return None;
+        }
+        let text = squeezed(&para.text());
+        let name = text.trim_end_matches(|c: char| c.is_numeric());
+        let name = (name.len() < text.len()).then(|| name.trim_end_matches(['.', '…', '_']))?;
+        let (at, level) = headings.get(name)?;
+        (*at > index).then_some(*level)
+    };
+    let mut out: Vec<Option<u8>> = placed.iter().enumerate().map(level).collect();
+    for group in out.chunk_by_mut(|a, b| a.is_some() == b.is_some()) {
+        if group.len() < 2 {
+            group.fill(None);
+        }
+    }
+    out
+}
+
+/// The pictures in a cell.
+fn pictures(found: &FoundTable, cell: usize) -> impl Iterator<Item = &Shown> {
+    let own = found.shown.iter().filter(move |own| own.0 == cell);
+    own.map(|own| &own.1)
+}
+
+/// Where most texts of a column of a table end, if they do not start alike.
+#[derive(Clone, Copy)]
+enum Ends {
+    Right(f32),
+    Center(f32),
+    No,
+}
+
+impl Ends {
+    /// Sets the alignment of a paragraph in a cell whose place says little.
+    fn set(self, format: &mut ParaFormat, para: &Para, area: crate::page::Area, sides: (f32, f32)) {
+        if para.label.is_some() || para.lines.len() > 1 && para.align != Align::Left {
+            return;
+        }
+        let lines = || para.lines.iter();
+        let own = match self {
+            Self::Right(x) if lines().all(|line| (line.x1 - x).abs() < 0.9) => {
+                // More room than cells have is an indent.
+                let room = twips(area.x1 - x);
+                format.indent_right = Some(room - 108).filter(|room| *room > 40);
+                doc::Align::Right
+            }
+            Self::Center(x)
+                if lines().all(|line| ((line.x0 + line.x1) / 2.0 - x).abs() < 0.9)
+                    && (x - (sides.0 + sides.1) / 2.0).abs() < 4.0 =>
+            {
+                doc::Align::Center
+            }
+            _ => return,
+        };
+        format.align = Some(own);
+        (format.indent_left, format.indent_first) = (None, None);
+    }
+}
+
+fn column_ends(found: &FoundTable) -> Vec<Ends> {
+    let grid = &found.grid;
+    let mut lines: Vec<Vec<(f32, f32)>> = vec![Vec::new(); grid.xs.len() - 1];
+    for (cell, own) in grid.cells.iter().zip(&found.cells) {
+        if cell.columns.len() == 1 {
+            lines[cell.columns.start].extend(own.iter().map(|line| (line.x0, line.x1)));
+        }
+    }
+    // The place that most have in common, and how many.
+    let common = |places: &mut dyn Iterator<Item = f32>| -> (usize, f32) {
+        let mut counts: BTreeMap<i32, (usize, f32)> = BTreeMap::new();
+        for place in places {
+            let entry = counts
+                .entry((place * 2.0).round() as i32)
+                .or_insert((0, place));
+            entry.0 += 1;
+        }
+        let near = |at: i32| {
+            let around = counts.range(at - 1..=at + 1);
+            around.map(|(_, (count, _))| count).sum::<usize>()
+        };
+        let best = counts.iter().max_by_key(|(at, _)| (near(**at), **at));
+        best.map_or((0, 0.0), |(at, (_, place))| (near(*at), *place))
+    };
+    let of = |lines: &Vec<(f32, f32)>| {
+        let starts = common(&mut lines.iter().map(|line| line.0));
+        let ends = common(&mut lines.iter().map(|line| line.1));
+        let middles = common(&mut lines.iter().map(|line| (line.0 + line.1) / 2.0));
+        if lines.len() < 2 || starts.0 * 2 > lines.len() && starts.0 >= ends.0.max(middles.0) {
+            Ends::No
+        } else if ends.0 * 2 >= lines.len() && ends.0 > starts.0 && ends.0 >= middles.0 {
+            Ends::Right(ends.1)
+        } else if middles.0 * 3 >= lines.len() * 2 && middles.0 > starts.0 {
+            Ends::Center(middles.1)
+        } else {
+            Ends::No
+        }
+    };
+    lines.iter().map(of).collect()
+}
+
+fn bottom_border(rule: &Rule, line: &Line) -> ParaBorders {
+    let space = rule.at - line.y - line.size * 0.25;
+    ParaBorders {
+        bottom: Some(BorderSide::Line(PageBorder {
+            line: BorderLine::Single,
+            width: (rule.width * 8.0).round().clamp(2.0, 96.0) as _,
+            space: space.round().clamp(0.0, 31.0) as _,
+            color: (rule.color != 0).then_some(rule.color),
+            shadow: false,
+        })),
+        ..ParaBorders::default()
+    }
+}
+
+/// The line below a paragraph and the colour behind it.
+fn borders(format: &mut ParaFormat, para: &Para) {
+    let last = &para.lines[para.lines.len() - 1];
+    if let Some(rule) = &last.rule {
+        format.borders = Some(bottom_border(rule, last).into());
+    }
+    let fill = para.lines[0].fill;
+    if fill.is_some() && para.lines.iter().all(|line| line.fill == fill) {
+        format.shading = fill.map(Color::Rgb);
     }
 }
 

@@ -14,8 +14,12 @@ use crate::para::{Align, Para};
 pub enum Role {
     Body,
     Title,
+    /// Right below the title.
+    Subtitle,
     /// From 1.
     Heading(u8),
+    /// The text of footnotes and endnotes.
+    Note,
 }
 
 /// What a style says, in points.
@@ -135,6 +139,22 @@ fn main_look(para: &Para) -> Option<(Key, f32)> {
     (all > 0).then_some((key, share))
 }
 
+/// The share of letters that are larger than those of the text, or bold.
+fn set_apart(para: &Para, body: &Key) -> f32 {
+    let (mut apart, mut all) = (0, 0);
+    for run in para.chunks().flat_map(|chunk| &chunk.runs) {
+        let count = run.text.chars().filter(|c| c.is_alphanumeric()).count();
+        let is_larger = run.look.size * 2.0 >= body.half_points as f32 * 1.08;
+        all += count;
+        apart += if is_larger || run.look.bold && !body.bold {
+            count
+        } else {
+            0
+        };
+    }
+    apart as f32 / all.max(1) as f32
+}
+
 fn ends_sentence(text: &str) -> bool {
     text.trim_end().ends_with(['.', ',', ';', '।'])
 }
@@ -185,6 +205,33 @@ fn para(placed: &Placed) -> Option<&Para> {
     match &placed.item {
         Item::Para(para) => Some(para),
         _ => None,
+    }
+}
+
+impl Styles {
+    /// Adds the style of notes with these paragraphs.
+    pub fn add_note(&mut self, paras: &[Para]) {
+        let mut keys = Counter::new();
+        let mut spacings = Counter::new();
+        for para in paras {
+            keys.extend_with(main_look(para).map(|(key, _)| Key {
+                bold: false,
+                italic: false,
+                ..key
+            }));
+            spacings.extend_with(spacing(para));
+        }
+        let body = &self.of[&Role::Body];
+        let look = keys.most().map_or(body.look.clone(), |key: Key| key.look());
+        let style = Style {
+            look,
+            complex: body.complex.clone(),
+            before: 0.0,
+            after: 0.0,
+            spacing: spacings.most().unwrap_or(240),
+            align: Align::Left,
+        };
+        self.of.insert(Role::Note, style);
     }
 }
 
@@ -248,6 +295,8 @@ pub fn styles(placed: &[Placed], outline: &[Outline], tagged: &HashMap<i64, u8>)
         let named = level.or_else(|| titles.get(squeezed(&text).as_str()).copied());
         let count = text.chars().count();
         let ratio = key.half_points as f32 / body.half_points as f32;
+        // English and Devanagari in one heading have two fonts and sizes.
+        let share = share.max(set_apart(para, &body));
         let has_link = para
             .chunks()
             .flat_map(|c| &c.runs)
@@ -319,9 +368,21 @@ pub fn styles(placed: &[Placed], outline: &[Outline], tagged: &HashMap<i64, u8>)
         let is_named = depth(own[0]).is_some();
         if classes.len() > 1 && (is_centered && !is_named || has_names && !is_named)
             || ratio >= 1.9 && (!is_named || shares)
+            || ratio >= 2.2
         {
-            roles[own[0]] = Role::Title;
+            let title = own[0];
+            roles[title] = Role::Title;
             classes.remove(0);
+            // One of its kind right below it, larger than the text.
+            let next = title + 1;
+            let kind = classes.iter().position(|class| class.1 == [next]);
+            let is_large = |key: &Key| key.half_points > body.half_points;
+            if let Some(kind) = kind.filter(|kind| {
+                is_large(&classes[*kind].0) && depth(next).is_none() && classes.len() > 1
+            }) {
+                roles[next] = Role::Subtitle;
+                classes.remove(kind);
+            }
         }
     }
     let mut last = 0;
@@ -421,7 +482,9 @@ pub fn styles(placed: &[Placed], outline: &[Outline], tagged: &HashMap<i64, u8>)
         kinds.sort_by_key(|role| match role {
             Role::Body => 0,
             Role::Title => 1,
-            Role::Heading(n) => 1 + n,
+            Role::Subtitle => 2,
+            Role::Heading(n) => 2 + n,
+            Role::Note => 20,
         });
         kinds.dedup();
         kinds

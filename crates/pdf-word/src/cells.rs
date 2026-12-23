@@ -32,7 +32,10 @@ pub enum CellValue {
 
 pub fn tables(placed: &[Placed], words: &Words) -> Vec<CellTable> {
     let tables = placed.iter().filter_map(|own| match &own.item {
-        Item::Table(table) => Some(cell_table(table, own.page, words)),
+        // One cell is text in a frame.
+        Item::Table(table) if table.grid.cells.len() > 1 => {
+            Some(cell_table(table, own.page, words))
+        }
         _ => None,
     });
     tables.collect()

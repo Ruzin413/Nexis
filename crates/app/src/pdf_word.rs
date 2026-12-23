@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use ed_model::doc::Doc;
 use ed_pdf_read::Document;
-use ed_pdf_word::{Error, Options, Progress};
+use ed_pdf_word::{Error, Lost, Options, Progress};
 use ed_text::FontStore;
 
 use crate::pdf_view::file::{PdfFile, Refused};
@@ -13,14 +13,53 @@ use crate::pdf_view::fonts::stand_in;
 /// The document, and what the user should know about it in one line, if
 /// anything. `progress` hears how many pages are read; `false` stops.
 pub fn convert(document: &Arc<Document>, progress: Progress) -> Result<(Doc, String), Error> {
-    let families = FontStore::shared().map(|store| store.families());
+    let store = FontStore::shared().ok();
+    let mut families = store
+        .as_ref()
+        .map(|store| store.families())
+        .unwrap_or_default();
+    if let Some(known) = store.and_then(|store| store.installed()) {
+        families.extend(known.families().iter().map(|family| family.name.clone()));
+    }
     let options = Options {
         pages: None,
-        families: families.unwrap_or_default(),
+        families,
         fonts: Some(Arc::new(stand_in)),
     };
-    let doc = ed_pdf_word::convert(document, &options, progress)?;
-    Ok((doc, String::new()))
+    let (doc, lost) = ed_pdf_word::convert_and_tell(document, &options, progress)?;
+    Ok((doc, told(&lost, document.page_count())))
+}
+
+/// What could not be taken over, in one line; empty if nothing.
+fn told(lost: &Lost, pages: usize) -> String {
+    let mut out = Vec::new();
+    match lost.scanned {
+        0 => {}
+        n if n == pages => out.push(
+            "This PDF file has no text, only pictures of pages, such as from a scanner: \
+             the pictures were taken over, but their words cannot be edited."
+                .to_owned(),
+        ),
+        1 => out.push("One page has no text and was taken over as a picture.".into()),
+        n => out.push(format!(
+            "{n} pages have no text and were taken over as pictures."
+        )),
+    }
+    if lost.scanned < pages && lost.drawings > 0 {
+        out.push(match lost.drawings {
+            1 => "One drawing became a picture.".into(),
+            n => format!("{n} drawings became pictures."),
+        });
+    }
+    if lost.fields > 0 {
+        out.push("What is filled in the form was taken over as plain text.".into());
+    }
+    match lost.remarks {
+        0 => {}
+        1 => out.push("A comment or mark was left out.".into()),
+        n => out.push(format!("{n} comments and marks were left out.")),
+    }
+    out.join(" ")
 }
 
 /// A PDF file as the bytes of a .docx file, for `--export`.
@@ -34,4 +73,32 @@ pub fn file(bytes: Vec<u8>) -> Result<Vec<u8>, String> {
         println!("{told}");
     }
     ed_docx::save_new(&doc).map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_was_lost_is_said_in_one_line() {
+        let nothing = Lost::default();
+        assert_eq!(told(&nothing, 3), "");
+        let scanned = Lost {
+            scanned: 3,
+            drawings: 2,
+            ..nothing
+        };
+        assert!(told(&scanned, 3).starts_with("This PDF file has no text"));
+        assert!(!told(&scanned, 3).contains("drawing"));
+        assert_eq!(
+            told(&scanned, 9),
+            "3 pages have no text and were taken over as pictures. 2 drawings became pictures."
+        );
+        let form = Lost {
+            fields: 4,
+            remarks: 1,
+            ..nothing
+        };
+        assert!(told(&form, 1).ends_with("A comment or mark was left out."));
+    }
 }

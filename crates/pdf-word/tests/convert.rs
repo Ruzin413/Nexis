@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use ed_model::doc::{Align, Block, Container, Doc, LineSpacing};
+use ed_model::doc::{Align, Block, Container, Doc, LineSpacing, NoteKind};
 use ed_pdf_read::Document;
 use ed_pdf_word::{CellValue, Error, Options, convert, tables};
 use proptest::prelude::*;
@@ -381,4 +381,84 @@ proptest! {
             let _ = convert(&document, &Options::default(), &|_| true);
         }
     }
+}
+
+/// Small raised letters at `x` and the baseline `y` of the others.
+fn raised(x: f32, y: f32, text: &str) -> String {
+    line("F", 6.5, x, y - 4.0, text)
+}
+
+fn rule(y: f32, width: f32) -> String {
+    format!("72 {} {width} 0.6 re f\n", 792.0 - y)
+}
+
+/// A line of text with a raised part behind it and more text.
+fn with_raised(y: f32, before: &str, up: &str, after: &str) -> String {
+    let x = 72.0 + before.len() as f32 * 6.6;
+    let end = x + up.len() as f32 * 3.9;
+    line("F", 11.0, 72.0, y, before) + &raised(x, y, up) + &line("F", 11.0, end, y, after)
+}
+
+/// A line of a note.
+fn note(y: f32, label: &str, text: &str) -> String {
+    let start = if label.is_empty() { 0.0 } else { 6.0 };
+    raised(72.0, y, label) + &line("F", 9.0, 72.0 + start, y, text)
+}
+
+#[test]
+fn footnotes_are_told_from_powers_and_go_on_over_a_page() {
+    let first = with_raised(90.0, "The field is 20 m", "2", " wide and the 1") // 1st
+        + &with_raised(120.0, "Others saw it too", "1", ", in the spring.")
+        + &with_raised(150.0, "Nobody asked them", "2", " why it was so.")
+        + &line("F", 11.0, 72.0, 180.0, "The page ends here.")
+        + &rule(640.0, 144.0)
+        + &note(655.0, "1", "Told by a farmer.")
+        + &note(
+            667.0,
+            "2",
+            "This note is long and goes on over the end of the page because there is much to say",
+        );
+    let second = line("F", 11.0, 72.0, 90.0, "More text stands on the next page.")
+        + &with_raised(120.0, "It has a note too", "3", ".")
+        + &line("F", 11.0, 72.0, 150.0, "Then it ends.")
+        + &rule(640.0, 468.0)
+        + &note(655.0, "", "and no more room there.")
+        + &note(667.0, "3", "Seen later.");
+    let doc = made(&[first, second]);
+    let doc = ed_docx::open(&ed_docx::save_new(&doc).unwrap()).unwrap().0;
+    let notes = doc.note_refs(NoteKind::Footnote);
+    let notes: Vec<(String, Vec<String>)> = notes
+        .into_iter()
+        .map(|note| {
+            let ids = doc.children(Container::Note(note.id)).unwrap();
+            let texts = ids.iter().map(|id| {
+                let text = &doc.paragraph(*id).unwrap().text.text;
+                text.replace('\u{FFFC}', "").trim().to_string()
+            });
+            (note.label, texts.collect())
+        })
+        .collect();
+    let long = "This note is long and goes on over the end of the page because there is much to \
+                say and no more room there.";
+    assert_eq!(
+        notes,
+        [
+            ("1".to_string(), vec!["Told by a farmer.".to_string()]),
+            ("2".into(), vec![long.into()]),
+            ("3".into(), vec!["Seen later.".into()]),
+        ]
+    );
+    let body: Vec<String> = texts(&doc).into_iter().map(|text| text.1).collect();
+    assert_eq!(body[0], "The field is 20 m2 wide and the 1");
+    assert_eq!(body[1], "Others saw it too\u{FFFC}, in the spring.");
+    assert_eq!(body.last().unwrap(), "Then it ends.");
+}
+
+#[test]
+fn raised_numbers_without_a_note_stay_text() {
+    let doc = made(&[with_raised(90.0, "Take 5 cm", "3", " of water.")
+        + &line("F", 11.0, 72.0, 120.0, "Then wait.")
+        + &line("F", 9.0, 72.0, 700.0, "Small print without a number.")]);
+    assert!(doc.note_refs(NoteKind::Footnote).is_empty());
+    assert_eq!(texts(&doc)[0].1, "Take 5 cm3 of water.");
 }

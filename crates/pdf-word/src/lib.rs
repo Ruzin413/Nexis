@@ -33,6 +33,7 @@ mod fonts;
 mod grid;
 mod layout;
 mod lists;
+mod notes;
 mod numbers;
 mod page;
 mod para;
@@ -93,6 +94,8 @@ pub type Progress<'a> = &'a (dyn Fn(usize) -> bool + Sync);
 struct Read {
     parts: Parts,
     media: BTreeMap<String, Media>,
+    is_scanned: bool,
+    drawings: usize,
 }
 
 /// The pages as one text.
@@ -105,6 +108,21 @@ struct Whole {
     links: Links,
     tags: Tags,
     pages: Range<usize>,
+    notes: notes::Notes,
+    lost: Lost,
+}
+
+/// What a document cannot show as the pages did.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Lost {
+    /// Pages without text, such as scanned ones: each is a picture.
+    pub scanned: usize,
+    /// Drawings of lines and curves that became pictures.
+    pub drawings: usize,
+    /// Fields of forms that became text.
+    pub fields: usize,
+    /// Comments and marks that readers put on the pages.
+    pub remarks: usize,
 }
 
 fn read(document: &Arc<Document>, options: &Options, progress: Progress) -> Result<Whole, Error> {
@@ -125,8 +143,15 @@ fn read(document: &Arc<Document>, options: &Options, progress: Progress) -> Resu
     )?;
 
     let mut media = BTreeMap::new();
+    let mut lost = Lost {
+        fields: document.fields().len(),
+        remarks: remarks(document, &pages),
+        ..Lost::default()
+    };
     let mut parts = Vec::with_capacity(read.len());
     for page in read {
+        lost.scanned += usize::from(page.is_scanned);
+        lost.drawings += page.drawings;
         media.extend(page.media);
         parts.push(page.parts);
     }
@@ -135,6 +160,7 @@ fn read(document: &Arc<Document>, options: &Options, progress: Progress) -> Resu
         repeat::take(&mut parts, true),
         repeat::take(&mut parts, false),
     ];
+    let notes = notes::take(&mut parts);
     let mut words = text::Words::new(made_by_word(document));
     for line in parts.iter().flat_map(|page| &page.lines) {
         words.add(line);
@@ -142,6 +168,7 @@ fn read(document: &Arc<Document>, options: &Options, progress: Progress) -> Resu
     let flat = parts.into_iter().map(|parts| flow::Page {
         width: parts.width,
         height: parts.height,
+        notes: parts.notes,
         bands: layout::bands(parts),
     });
     let (sections, placed) = flow::flow(flat.collect());
@@ -154,7 +181,17 @@ fn read(document: &Arc<Document>, options: &Options, progress: Progress) -> Resu
         links,
         tags,
         pages,
+        notes,
+        lost,
     })
+}
+
+/// How many comments and marks there are; links and fields are none.
+fn remarks(document: &Document, pages: &Range<usize>) -> usize {
+    let all = pages
+        .clone()
+        .filter_map(|page| document.annotations(page).ok());
+    all.map(|own| own.len()).sum()
 }
 
 /// Makes a Word document of a PDF file.
@@ -163,6 +200,15 @@ pub fn convert(
     options: &Options,
     progress: Progress,
 ) -> Result<Doc, Error> {
+    Ok(convert_and_tell(document, options, progress)?.0)
+}
+
+/// The same, with what the document lost on the way.
+pub fn convert_and_tell(
+    document: &Arc<Document>,
+    options: &Options,
+    progress: Progress,
+) -> Result<(Doc, Lost), Error> {
     let whole = read(document, options, progress)?;
     let outline: Vec<Outline> = document
         .bookmarks()
@@ -185,8 +231,9 @@ pub fn convert(
         words: whole.words,
         pages: whole.pages.len(),
         properties: properties(document),
+        notes: whole.notes,
     })?;
-    Ok(doc)
+    Ok((doc, whole.lost))
 }
 
 /// The tables on the pages of [`Options::pages`], for copying them into a
@@ -316,6 +363,12 @@ fn read_page(
     let mut media = BTreeMap::new();
     let size = sheet.width * sheet.height;
     let has_text = !sheet.pieces.is_empty();
+    let is_scanned = !has_text
+        && sheet
+            .shown
+            .iter()
+            .any(|shown| shown.area.width() * shown.area.height() > size * 0.5);
+    let drawings = sheet.shown.iter().filter(|s| s.picture.is_none()).count();
     // The picture of a scanned page is not needed when its text is there.
     sheet
         .shown
@@ -359,6 +412,8 @@ fn read_page(
     Ok(Read {
         parts: layout::parts(sheet),
         media,
+        is_scanned,
+        drawings,
     })
 }
 
