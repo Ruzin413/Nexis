@@ -19,6 +19,9 @@ const PART: usize = 500;
 /// bytes and about three quarters of a token.
 const TOKEN: usize = 4;
 
+/// Less than this is no answer at all.
+const SHORTEST: u32 = 256;
+
 /// Dollars one question may cost, and what the model takes for a token.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Money {
@@ -32,6 +35,21 @@ impl Money {
     fn price(&self, prompt: u64, completion: u64) -> Option<f64> {
         let cost = self.prompt? * prompt as f64 + self.completion? * completion as f64;
         (cost.is_finite() && cost >= 0.0).then_some(cost)
+    }
+
+    /// The longest answer the money left still pays for. The service keeps to
+    /// it also with words it does not send: in the case that led to this
+    /// watch most of what was billed never arrived.
+    pub(crate) fn affords(&self, spent: f64, question: usize) -> Option<u32> {
+        let each = self.completion.filter(|p| *p > 0.0)?;
+        let asked = self.prompt.unwrap_or(0.0) * (question / TOKEN) as f64;
+        let tokens = (self.limit - spent - asked) / each;
+        Some((tokens.max(0.0) as u32).max(SHORTEST))
+    }
+
+    /// Whether an answer that was cut off was cut for the money.
+    pub(crate) fn is_used_up(&self, spent: f64) -> bool {
+        spent >= self.limit * 0.9
     }
 
     /// What a finished answer cost: as the service says, else by the prices.
@@ -206,6 +224,16 @@ mod tests {
             ..Usage::default()
         };
         assert!((money.of(&usage) - 0.002).abs() < 1e-12);
+        // One dollar pays for half a million tokens here, a free model for
+        // any number.
+        assert_eq!(money.affords(0.0, 0), Some(500_000));
+        assert_eq!(money.affords(0.9, 0), Some(50_000));
+        assert_eq!(money.affords(2.0, 0), Some(SHORTEST));
+        let free = Money {
+            completion: Some(0.0),
+            ..money
+        };
+        assert_eq!(free.affords(0.0, 0), None);
         (usage.cost, usage.cost_reported) = (0.5, true);
         assert_eq!(money.of(&usage), 0.5);
     }

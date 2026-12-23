@@ -273,6 +273,14 @@ pub fn run(
             ..Message::assistant_with_tool_calls(content, round.tool_calls.clone())
         });
 
+        // Cut where the money ended, not at a limit of the model.
+        if let Some(money) = config
+            .money
+            .filter(|m| round.cut_off && m.is_used_up(spent))
+            && round.tool_calls.is_empty()
+        {
+            return Err(Error::MoneyLimit { limit: money.limit });
+        }
         if round.paused && round.tool_calls.is_empty() && pauses < MOST_PAUSES {
             pauses += 1;
             continue;
@@ -367,16 +375,15 @@ fn ask(
 ) -> Result<Round, Error> {
     let mut attempt = 0;
     let (mut shortened, mut refused) = (false, 0);
+    // About the length of the question, which costs too.
+    let question = messages.iter().filter_map(|m| m.content.as_ref());
+    let question = question.map(String::len).sum::<usize>();
+    let paid = config.money.and_then(|m| m.affords(spent, question));
     loop {
+        let longest = answer.longest.min(paid.unwrap_or(u32::MAX));
         let (body, stream): (String, Box<dyn Stream>) = match config.provider.format {
             Format::OpenAi => (
-                openai::request_body(
-                    config,
-                    messages,
-                    tools,
-                    searches,
-                    (answer.name, answer.longest),
-                )?,
+                openai::request_body(config, messages, tools, searches, (answer.name, longest))?,
                 Box::new(openai::RoundState::new(
                     tool_rounds,
                     config
@@ -387,7 +394,7 @@ fn ask(
                 )),
             ),
             Format::Anthropic => (
-                anthropic::request_body(config, messages, tools, searches, answer.longest)?,
+                anthropic::request_body(config, messages, tools, searches, longest)?,
                 Box::new(anthropic::Answer::new(tool_rounds)),
             ),
         };
@@ -396,7 +403,7 @@ fn ask(
             words |= matches!(event, Event::Text(_));
             on_event(event);
         };
-        let guard = Guard::new(config, spent, body.len(), answer.longest);
+        let guard = Guard::new(config, spent, body.len(), longest);
         let sent = chat(
             agent, config, url, headers, body, stream, guard, key, &mut watch, cancel,
         );
@@ -428,7 +435,7 @@ fn ask(
             && answer.name != AnswerLimit::Nothing
         {
             refused += 1;
-            match smaller(message, answer.longest) {
+            match smaller(message, longest) {
                 Some(limit) => answer.longest = limit,
                 None if config.provider.format == Format::Anthropic => return Err(failure.error),
                 None => {

@@ -235,3 +235,24 @@ fn a_long_table_is_no_circle() {
     assert_eq!(ask(&config_for(&server)).result.unwrap().text, "Done.");
     server.finish();
 }
+
+/// Most of what was billed in the real case never arrived, so the service
+/// itself has to be told where to stop.
+#[test]
+fn the_service_is_told_how_much_the_money_pays_for() {
+    let cut = json!({"choices": [{"index": 0, "finish_reason": "length", "delta": {"content": "Once"}}],
+        "usage": {"prompt_tokens": 10, "completion_tokens": 4990, "total_tokens": 5000, "cost": 0.0499}});
+    let server = FakeServer::start(1, move |_, _, stream| {
+        write_sse(stream, &[sse_body(std::slice::from_ref(&cut))]);
+    });
+    let mut config = config_for(&server);
+    config.money = Some(Money {
+        limit: 0.05,
+        prompt: Some(1e-6),
+        completion: Some(1e-5),
+    });
+    // Ten dollars a million: five thousand tokens, not sixteen.
+    assert_eq!(ask(&config).result, Err(Error::MoneyLimit { limit: 0.05 }));
+    let asked = server.finish()[0].json()["max_tokens"].as_u64().unwrap();
+    assert!((4_900..=5_000).contains(&asked), "{asked}");
+}
