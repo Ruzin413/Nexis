@@ -59,6 +59,10 @@ enum Item {
     Card(u64),
     /// The slides while the model works on them; it goes when it ends.
     Drawing(Drawing),
+    /// A rule the model offers, and what the user said to it.
+    Remember(SharedString, Option<bool>),
+    /// What the service searched the web for, and the pages it used.
+    Searched(ed_ai_client::Searched),
 }
 
 /// What the user says to go on with an answer that was cut off.
@@ -106,6 +110,8 @@ pub struct Conversation {
     pub word_review: PageReview<Doc>,
     pub slides_review: PageReview<Presentation>,
     running: Option<Running>,
+    /// The model went in circles: the next request asks for a short answer.
+    shorter: bool,
     /// The text of a failed request and its item, to send again.
     retry: Option<(String, usize)>,
     /// The service id and model the last request went to.
@@ -124,6 +130,7 @@ impl Conversation {
             slides_review: PageReview::default(),
             running: None,
             retry: None,
+            shorter: false,
             used: None,
         }
     }
@@ -195,6 +202,7 @@ impl Conversation {
             slides_review: PageReview::default(),
             running: None,
             retry: None,
+            shorter: false,
             used,
         }
     }
@@ -218,6 +226,7 @@ impl Conversation {
             return Err("Wait for the answer, or stop it first.".into());
         };
         session.set_author(author);
+        session.set_shorter(std::mem::take(&mut self.shorter));
         Ok(session)
     }
 
@@ -410,6 +419,10 @@ impl Conversation {
                 };
                 self.items.push(Item::Card(card));
             }
+            RunEvent::Searched(what) => self.items.push(Item::Searched(what)),
+            RunEvent::Remember(rule) => {
+                self.items.push(Item::Remember(rule.into(), None));
+            }
             RunEvent::Drawn(drawing) => {
                 let from = r.from.min(self.items.len());
                 let is_drawing = |i: &Item| matches!(i, Item::Drawing(_));
@@ -422,6 +435,8 @@ impl Conversation {
             RunEvent::LowCredit => self.items.push(Item::Note(
                 "Little credit is left, so the answers to this request are kept short.".into(),
             )),
+            // The card with the question comes below the chat.
+            RunEvent::Pictures(_) | RunEvent::Priced(_) => {}
             RunEvent::Usage(_) | RunEvent::RunBy(_) | RunEvent::Done(_) => {}
         }
         r.since = Instant::now();
@@ -499,7 +514,22 @@ impl Conversation {
             self.slides_review.set_picture(batch, id, picture);
         }
         self.items.extend(cards.into_iter().map(Item::Card));
+        // So many steps that Nexis ended it: what was done is kept, and the
+        // user can go on.
+        let steps = match &result {
+            Err(Error::TooManyRounds { limit }) => Some(format!(
+                "Nexis stopped here because the answer took {limit} steps, the most for one question. What was suggested so far stands above: accept what you like, then go on."
+            )),
+            Err(e @ Error::MoneyLimit { .. }) => Some(explain(e, service)),
+            _ => None,
+        };
         let saved = match &result {
+            Err(_) if steps.is_some() => {
+                let start = if first_save { 0 } else { running.before.len() };
+                let messages = session.messages()[start.min(session.messages().len())..].to_vec();
+                self.session = Some(session);
+                Some((String::new(), running.usage, messages, false))
+            }
             Ok(summary) => {
                 let start = if first_save { 0 } else { running.before.len() };
                 let messages = session.messages()[start.min(session.messages().len())..].to_vec();
@@ -538,6 +568,34 @@ impl Conversation {
                     messages,
                     usage,
                 })
+            }
+            Err(Error::TooManyRounds { .. } | Error::MoneyLimit { .. }) => {
+                let (_, usage, messages, _) = saved?;
+                self.items.push(Item::Note(
+                    took_line(&usage, running.began.elapsed(), &running.run_by).into(),
+                ));
+                self.items
+                    .push(Item::CutOff(steps.unwrap_or_default().into()));
+                Some(Saved {
+                    title: title(&running.text),
+                    messages,
+                    usage,
+                })
+            }
+            Err(Error::Stuck) => {
+                let mut why = explain(&Error::Stuck, service);
+                if !self.items[running.from..]
+                    .iter()
+                    .any(|i| matches!(i, Item::Card(_)))
+                {
+                    why.push_str(" Nothing was changed.");
+                }
+                self.items
+                    .push(Item::Note(cost_line(&running.usage).into()));
+                self.items.push(Item::Error(why.into()));
+                self.retry = Some((running.text, running.from));
+                self.shorter = true;
+                None
             }
             Err(Error::Cancelled) => {
                 let mut note =
@@ -584,6 +642,18 @@ impl Conversation {
         self.retry = Some((r.text, r.from));
     }
 
+    /// The user's answer to an offer to remember a rule. Returns the rule to
+    /// keep.
+    pub fn remember(&mut self, id: u64, yes: bool) -> Option<String> {
+        match self.items.get_mut(id as usize) {
+            Some(Item::Remember(rule, kept @ None)) => {
+                *kept = Some(yes);
+                yes.then(|| rule.to_string())
+            }
+            _ => None,
+        }
+    }
+
     /// Adds a line of plain words, such as why accepting failed.
     pub fn note_error(&mut self, text: impl Into<String>) {
         self.items.push(Item::Error(text.into().into()));
@@ -625,7 +695,8 @@ impl Conversation {
         let entries = self
             .items
             .iter()
-            .flat_map(|item| {
+            .enumerate()
+            .flat_map(|(at, item)| {
                 let entry = match item {
                     Item::User(t) => Entry::User(t.clone()),
                     Item::Assistant(t) => Entry::Assistant(t.clone()),
@@ -646,6 +717,19 @@ impl Conversation {
                     Item::NeedsSharing(t) => Entry::NeedsSharing(t.clone()),
                     Item::CutOff(t) => Entry::CutOff(t.clone()),
                     Item::Drawing(d) => Entry::Drawing(d.clone()),
+                    Item::Searched(s) => Entry::Searched {
+                        words: s.words.iter().map(|w| w.clone().into()).collect(),
+                        pages: s
+                            .pages
+                            .iter()
+                            .map(|p| (p.title.clone().into(), p.url.clone().into()))
+                            .collect(),
+                    },
+                    Item::Remember(rule, kept) => Entry::Remember {
+                        id: at as u64,
+                        rule: rule.clone(),
+                        kept: *kept,
+                    },
                     Item::Card(id) => return self.card_entries(*id),
                 };
                 vec![entry]
@@ -673,8 +757,7 @@ impl Conversation {
             can_retry: self.retry.is_some(),
             pending: self.acceptable(),
             model: model.to_owned().into(),
-            switch: Vec::new(),
-            offer: None,
+            ..ChatState::default()
         }
     }
 }

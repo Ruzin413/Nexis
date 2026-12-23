@@ -10,10 +10,14 @@ use gpui::{
     UniformListScrollHandle, Window, div, prelude::*, px, uniform_list,
 };
 
+use crate::ai_limits::LimitsState;
+use crate::ai_more::AiPage;
+use crate::ai_pictures::{PaintChange, PaintState};
 use crate::ai_runners::{CONTEXT, ControlBefore, NextControl, Reach, RunnerChange, Runners};
+use crate::ai_web::{WebChange, WebState};
 use crate::controls::{check, field, heading, label, muted, search_field, small_button, tag};
 use crate::icons::icon;
-use crate::prompt::{Prompt, Submitted};
+use crate::prompt::{Pressed, Prompt, Submitted};
 use crate::theme::{self, rgb};
 
 const MODEL_ROW_H: f32 = 42.;
@@ -135,6 +139,13 @@ pub struct SettingsState {
     pub open: Option<ServiceDetail>,
     /// Settings could not be saved or read.
     pub problem: Option<SharedString>,
+    /// The user's instructions for all documents.
+    pub rules: SharedString,
+    /// Who paints pictures.
+    pub paint: PaintState,
+    /// Whether the AI searches the web.
+    pub web: WebState,
+    pub limits: LimitsState,
 }
 
 /// What the user did. Not `Debug`: keys are secret.
@@ -177,6 +188,17 @@ pub enum ServiceEvent {
         address: String,
     },
     Remove(String),
+    /// These are the instructions for all documents now.
+    SaveRules(String),
+    /// Something about pictures by AI.
+    Paint(PaintChange),
+    /// Something about searching the web.
+    Web(WebChange),
+    /// Dollars for one question and tokens of an answer, as typed.
+    Limits {
+        money: String,
+        answer: String,
+    },
 }
 
 /// Which models are listed.
@@ -212,6 +234,15 @@ pub struct AiSettings {
     replacing: bool,
     /// What Tab goes to.
     pub(crate) reach: Reach,
+    pub(crate) page: AiPage,
+    /// The instructions for all documents, as they are being written.
+    pub(crate) rules: Entity<Prompt>,
+    /// The key for pictures only, and the most a file may cost.
+    pub(crate) paint_key: Entity<Prompt>,
+    pub(crate) limit: Entity<Prompt>,
+    /// Dollars for a question, and the longest answer.
+    pub(crate) money: Entity<Prompt>,
+    pub(crate) answer: Entity<Prompt>,
     state: SettingsState,
 }
 
@@ -253,7 +284,34 @@ impl AiSettings {
             }
         })
         .detach();
-        for prompt in [&key, &find, &name, &address, &new_key] {
+        let rules = cx.new(|cx| Prompt::new(crate::chat_rules::HINT, cx).keeps_enter());
+        let paint_key = cx.new(|cx| Prompt::masked("Paste the key for pictures", cx));
+        cx.subscribe(&paint_key, |_, _, Submitted(text), cx| {
+            cx.emit(ServiceEvent::Paint(PaintChange::SaveKey(text.clone())));
+        })
+        .detach();
+        let limit = cx.new(|cx| Prompt::search("0.50", cx));
+        cx.subscribe(&limit, |_, limit, pressed: &Pressed, cx| {
+            if *pressed == Pressed::Enter {
+                let text = limit.read(cx).text().to_owned();
+                cx.emit(ServiceEvent::Paint(PaintChange::Limit(text)));
+            }
+        })
+        .detach();
+        let money = cx.new(|cx| Prompt::search("0.05", cx));
+        let answer = cx.new(|cx| Prompt::search("16000", cx));
+        for prompt in [&money, &answer] {
+            cx.subscribe(prompt, |this, _, pressed: &Pressed, cx| {
+                if *pressed == Pressed::Enter {
+                    this.save_limits(cx);
+                }
+            })
+            .detach();
+            cx.observe(prompt, |_, _, cx| cx.notify()).detach();
+        }
+        for prompt in [
+            &key, &find, &name, &address, &new_key, &rules, &paint_key, &limit,
+        ] {
             cx.observe(prompt, |_, _, cx| cx.notify()).detach();
         }
         Self {
@@ -271,8 +329,30 @@ impl AiSettings {
             editing: None,
             replacing: false,
             reach: Reach::default(),
+            page: AiPage::default(),
+            rules,
+            paint_key,
+            limit,
+            money,
+            answer,
             state: SettingsState::default(),
         }
+    }
+
+    pub(crate) fn limits(&self) -> &LimitsState {
+        &self.state.limits
+    }
+
+    pub(crate) fn web(&self) -> &WebState {
+        &self.state.web
+    }
+
+    pub(crate) fn paints(&self) -> &PaintState {
+        &self.state.paint
+    }
+
+    pub(crate) fn rules_kept(&self) -> &str {
+        &self.state.rules
     }
 
     pub fn set_state(&mut self, state: SettingsState, cx: &mut Context<Self>) {
@@ -301,6 +381,22 @@ impl AiSettings {
                 self.address.update(cx, |p, cx| p.set_text(&address, cx));
             }
             self.editing = editing;
+        }
+        if state.paint.limit != self.state.paint.limit {
+            let limit = state.paint.limit.clone();
+            self.limit.update(cx, |p, cx| p.set_text(&limit, cx));
+        }
+        for (prompt, new, old) in [
+            (&self.money, &state.limits.money, &self.state.limits.money),
+            (
+                &self.answer,
+                &state.limits.answer,
+                &self.state.limits.answer,
+            ),
+        ] {
+            if new != old {
+                prompt.update(cx, |p, cx| p.set_text(new, cx));
+            }
         }
         self.state = state;
         self.match_models(cx);
@@ -996,29 +1092,36 @@ impl Render for AiSettings {
             .when_some(s.problem.clone(), |d, problem| {
                 d.child(div().flex_none().text_color(rgb(theme::BAD)).child(problem))
             })
-            .child(
-                div()
-                    .flex()
-                    .flex_1()
-                    .min_h_0()
-                    .gap_5()
-                    .child(self.service_list(cx))
-                    .child(
-                        div()
-                            .id("service-detail")
-                            .flex()
-                            .flex_col()
-                            .flex_1()
-                            .min_w_0()
-                            .h_full()
-                            .overflow_y_scroll()
-                            .track_scroll(&self.reach.scroll)
-                            .pl_5()
-                            .border_l_1()
-                            .border_color(rgb(theme::BORDER))
-                            .child(detail),
-                    ),
-            )
+            .child(self.pages(cx))
+            .map(|d| match self.page {
+                AiPage::Services => d.child(
+                    div()
+                        .flex()
+                        .flex_1()
+                        .min_h_0()
+                        .gap_5()
+                        .child(self.service_list(cx))
+                        .child(
+                            div()
+                                .id("service-detail")
+                                .flex()
+                                .flex_col()
+                                .flex_1()
+                                .min_w_0()
+                                .h_full()
+                                .overflow_y_scroll()
+                                .track_scroll(&self.reach.scroll)
+                                .pl_5()
+                                .border_l_1()
+                                .border_color(rgb(theme::BORDER))
+                                .child(detail),
+                        ),
+                ),
+                AiPage::Instructions => d.child(self.instructions_page(cx)),
+                AiPage::Pictures => d.child(self.pictures_page(cx)),
+                AiPage::Web => d.child(self.web_page(cx)),
+                AiPage::Limits => d.child(self.limits_page(cx)),
+            })
     }
 }
 

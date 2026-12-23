@@ -1,10 +1,15 @@
 //! Window chrome: ribbon, sheet grid, status bar and AI chat panel.
 
 pub mod actions;
+pub mod ai_limits;
+pub mod ai_more;
+pub mod ai_pictures;
 pub mod ai_runners;
 pub mod ai_settings;
+pub mod ai_web;
 pub mod asks;
 pub mod chat;
+mod chat_rules;
 pub mod clipboard;
 pub mod color_picker;
 pub mod colors;
@@ -39,7 +44,7 @@ pub use actions::{
 };
 pub use icons::Icons;
 pub use shell::{
-    FileCommand, Kind, Password, PdfCommand, PdfFit, PdfSide, PdfState, Shell, ShellEvent,
+    FileCommand, Kind, Making, Password, PdfCommand, PdfFit, PdfSide, PdfState, Shell, ShellEvent,
 };
 
 /// Call once at startup, with `Icons` installed as the asset source.

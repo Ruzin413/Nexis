@@ -582,7 +582,35 @@ impl SlideTools<'_> {
                 shape,
             })
             .collect();
+        // Text in a small shape that a later, larger one would cover, such as
+        // a number at the corner of its card, comes to the front.
+        let covers = |i: usize, j: usize| {
+            let (small, large) = (&shapes[i].1, &shapes[j].1);
+            let area = |t: &Transform| t.width as f64 * t.height as f64;
+            let new = &args.shapes[j];
+            !matches!(new.kind, Kind::Text | Kind::Line)
+                && new.fill_color.as_deref() != Some("none")
+                && area(large) > area(small)
+                && overlap(small, large, 0)
+        };
+        let hidden: Vec<bool> = (0..count)
+            .map(|i| {
+                let text = !args.shapes[i].paragraphs.is_empty();
+                text && (i + 1..count).any(|j| covers(i, j))
+            })
+            .collect();
+        let behind = hidden.iter().filter(|h| !**h).count();
+        let (mut back, mut front) = (0, behind);
+        let places: Vec<usize> = hidden
+            .iter()
+            .map(|hidden| {
+                let next = if *hidden { &mut front } else { &mut back };
+                *next += 1;
+                *next - 1
+            })
+            .collect();
         let mut made = Vec::new();
+        let mut added = Vec::new();
         for (i, (mut shape, t)) in shapes.into_iter().enumerate() {
             shape.id = ShapeId(first + i as u64);
             shape.name = format!("{} {}", shape.name, i + 1);
@@ -591,12 +619,15 @@ impl SlideTools<'_> {
                 about["area"] = area.json();
             }
             made.push(about);
-            ops.push(SlideOp::InsertShape {
+            let op = SlideOp::InsertShape {
                 slide: slide_id,
-                index: start + i,
+                index: start + places[i],
                 shape: Box::new(shape),
-            });
+            };
+            added.push((places[i], op));
         }
+        added.sort_by_key(|(place, _)| *place);
+        ops.extend(added.into_iter().map(|(_, op)| op));
         let label = match made.as_slice() {
             [one] => format!(
                 "Add {} to slide {number}",

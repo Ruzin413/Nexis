@@ -93,6 +93,7 @@ pub fn load(store: &Store, chat_id: i64) -> Result<Vec<Message>, String> {
             tool_call_id: r.tool_call_id,
             pictures: Vec::new(),
             thinking: ed_ai_client::Thinking::default(),
+            parts: Vec::new(),
         })
         .collect())
 }

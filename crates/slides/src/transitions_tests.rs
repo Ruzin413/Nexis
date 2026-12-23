@@ -24,9 +24,9 @@ fn new_part(key: &str, k: f32) -> f32 {
             );
             if x >= p.to.x && x < p.to.x + p.to.w && y >= p.to.y && y < p.to.y + p.to.h {
                 let (old, new) = match p.of {
-                    Of::Old => (1.0, 0.0),
-                    Of::New => (0.0, 1.0),
-                    Of::Color(_) => (0.0, 0.0),
+                    Of::Old | Of::OldGround => (1.0, 0.0),
+                    Of::New | Of::NewGround => (0.0, 1.0),
+                    Of::OldDark | Of::NewDark | Of::Color(_) => (0.0, 0.0),
                 };
                 let rest = 1.0 - p.alpha;
                 *c = (c.0 * rest + old * p.alpha, c.1 * rest + new * p.alpha);

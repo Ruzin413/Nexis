@@ -682,6 +682,19 @@ impl DocumentView {
         self.read_pictures(paths.paths().to_vec(), Use::Insert, window, cx);
     }
 
+    /// Asks for picture files, which go in at the caret.
+    pub fn choose_pictures(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.ask_pictures(Use::Insert, window, cx);
+    }
+
+    /// Puts an icon in at the caret.
+    pub fn insert_icon(&mut self, name: &str, cx: &mut Context<Self>) {
+        if let (Some(icon), Some(e)) = (new_icon(name), self.word_mut()) {
+            e.insert_objects("Insert icon", vec![Inline::Shape(icon)], Vec::new());
+            cx.notify();
+        }
+    }
+
     fn ask_pictures(&mut self, what: Use, window: &mut Window, cx: &mut Context<Self>) {
         let paths = ed_ui::outside::pick(
             PathPromptOptions {
@@ -773,7 +786,7 @@ impl DocumentView {
             e.leave_box();
         }
         match command {
-            C::Pictures => return self.ask_pictures(Use::Insert, window, cx),
+            C::Pictures => return cx.emit(crate::wanted::WantPicture),
             C::File => return self.ask_file(window, cx),
             C::Screen => return self.ask_screen(window, cx),
             C::OpenFile => return self.open_file(window, cx),

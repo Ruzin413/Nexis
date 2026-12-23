@@ -8,11 +8,13 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui::{
-    AnyElement, App, ClickEvent, Context, Div, Entity, EventEmitter, FocusHandle, Focusable,
-    FollowMode, FontWeight, Image, List, ListAlignment, ListState, SharedString, Stateful, Window,
-    div, img, list, prelude::*, px,
+    AnyElement, AnyView, App, ClickEvent, Context, Div, Entity, EventEmitter, FocusHandle,
+    Focusable, FollowMode, FontWeight, Image, List, ListAlignment, ListState, SharedString,
+    Stateful, Window, div, img, list, prelude::*, px,
 };
 
+use crate::ai_web::WebState;
+pub use crate::chat_rules::RulesState;
 use crate::controls::{icon_button, muted, small_button};
 use crate::icons::icon;
 use crate::markdown::{self, Block};
@@ -34,6 +36,12 @@ pub enum Entry {
     },
     /// A quiet line: cost, a shortened document, "Stopped."
     Note(SharedString),
+    /// The web was searched: the words, and title and address of each page
+    /// used.
+    Searched {
+        words: Vec<SharedString>,
+        pages: Vec<(SharedString, SharedString)>,
+    },
     Error(SharedString),
     /// The model refused a request that offered it tools: it cannot edit
     /// files. Offers to choose another model.
@@ -46,6 +54,13 @@ pub enum Entry {
     Card(Card),
     /// What the slides look like while the model works on them.
     Drawing(Drawing),
+    /// The model offers to keep a rule for this document; `kept` is what
+    /// the user said.
+    Remember {
+        id: u64,
+        rule: SharedString,
+        kept: Option<bool>,
+    },
 }
 
 /// A picture of slides, with its width and height.
@@ -137,6 +152,10 @@ pub struct ChatState {
     /// An earlier chat about the open file, offered while this chat is
     /// empty.
     pub offer: Option<ChatOffer>,
+    /// The user's instructions for this document.
+    pub rules: RulesState,
+    /// Whether the web is searched here.
+    pub web: WebState,
 }
 
 /// A saved chat about the open file.
@@ -191,20 +210,32 @@ pub enum ChatEvent {
     RejectAll,
     /// The card was clicked: show its cells.
     ShowCard(u64),
+    /// These are the instructions of the document now.
+    SaveRules(String),
+    /// Use the instructions that came with the file or its folder.
+    AgreeRules,
+    /// Keep the rule the model offered, or not.
+    Remember(u64, bool),
+    /// Search the web in this chat, or not.
+    Web(bool),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Mode {
     Chat,
     History,
+    /// The instructions for this document.
+    Rules,
 }
 
 pub struct Chat {
-    prompt: Entity<Prompt>,
+    pub(crate) prompt: Entity<Prompt>,
+    /// The page with the instructions, once it was opened.
+    pub(crate) rules: Entity<Prompt>,
     /// The model label's menu is open.
     switching: bool,
     mode: Mode,
-    state: ChatState,
+    pub(crate) state: ChatState,
     history: Vec<HistoryRow>,
     /// Shown as the attached context, such as `Document1`.
     document: SharedString,
@@ -218,6 +249,11 @@ pub struct Chat {
     read: Vec<Option<Rc<Vec<Block>>>>,
     /// The thinking that is unfolded.
     unfolded: HashSet<usize>,
+    /// A card above the prompt, such as the question where pictures come
+    /// from, with what takes the keyboard in it.
+    below: Option<(AnyView, FocusHandle)>,
+    /// It has just come.
+    below_is_new: bool,
 }
 
 impl EventEmitter<ChatEvent> for Chat {}
@@ -236,8 +272,11 @@ impl Chat {
         })
         .detach();
         cx.observe(&prompt, |_, _, cx| cx.notify()).detach();
+        let rules = cx.new(|cx| Prompt::new(crate::chat_rules::HINT, cx).keeps_enter());
+        cx.observe(&rules, |_, _, cx| cx.notify()).detach();
         Self {
             prompt,
+            rules,
             switching: false,
             mode: Mode::Chat,
             state: ChatState::default(),
@@ -252,6 +291,8 @@ impl Chat {
             },
             read: Vec::new(),
             unfolded: HashSet::new(),
+            below: None,
+            below_is_new: false,
         }
     }
 
@@ -261,6 +302,16 @@ impl Chat {
             p.set_text(text, cx);
             p.submit(cx);
         });
+    }
+
+    /// Shows a card above the prompt, or none.
+    pub fn set_below(&mut self, view: Option<(AnyView, FocusHandle)>, cx: &mut Context<Self>) {
+        let id = |v: &Option<(AnyView, FocusHandle)>| v.as_ref().map(|v| v.0.entity_id());
+        if id(&view) != id(&self.below) {
+            self.below_is_new = view.is_some();
+            self.below = view;
+            cx.notify();
+        }
     }
 
     /// Starts a new chat, as the + button does.
@@ -484,8 +535,10 @@ impl Chat {
                     )
                 })
             }
+            Entry::Searched { words, pages } => self.searched(words, pages),
             Entry::Card(card) => self.card(card, cx),
             Entry::Drawing(d) => div().child(drawing(d)),
+            Entry::Remember { id, rule, kept } => self.remember(*id, rule, *kept, cx),
         }
     }
 
@@ -816,6 +869,13 @@ impl Chat {
             .text_size(px(12.))
             .child(icon("paperclip", 12., theme::MUTED))
             .child(self.document.clone());
+        let attached = div()
+            .flex()
+            .items_center()
+            .gap_1()
+            .child(attached)
+            .child(self.rules_button(cx))
+            .child(self.web_button(cx));
         let send = if running {
             div()
                 .id("stop")
@@ -952,6 +1012,18 @@ impl Chat {
             )
     }
 
+    /// Shows the page with the instructions for this document.
+    pub fn show_rules(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let text = self.state.rules.own.to_string();
+        self.rules.update(cx, |p, cx| {
+            p.set_most(Some(340.), cx);
+            p.set_text(&text, cx);
+        });
+        window.focus(&self.rules.focus_handle(cx), cx);
+        self.mode = Mode::Rules;
+        cx.notify();
+    }
+
     /// Asks for the AI settings, as the gear button does.
     pub fn open_settings(&mut self, cx: &mut Context<Self>) {
         self.switching = false;
@@ -1044,12 +1116,27 @@ fn author(name: &'static str, image: &str) -> Div {
 
 impl Render for Chat {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Who has just asked can answer with the keys at once; who writes
+        // something else is not disturbed.
+        if std::mem::take(&mut self.below_is_new)
+            && let Some((_, focus)) = &self.below
+            && self.prompt.read(cx).is_empty()
+            && self.prompt.focus_handle(cx).is_focused(window)
+        {
+            window.focus(&focus.clone(), cx);
+        }
         let title = match self.mode {
             Mode::Chat => "CHAT",
             Mode::History => "HISTORY",
+            Mode::Rules => "INSTRUCTIONS",
         };
-        let back = icon_button("back", "arrow-left")
-            .on_click(cx.listener(|this, _, window, cx| this.show_chat(window, cx)));
+        let back =
+            icon_button("back", "arrow-left").on_click(cx.listener(|this, _, window, cx| {
+                if this.mode == Mode::Rules {
+                    this.save_rules(cx);
+                }
+                this.show_chat(window, cx)
+            }));
         let history = icon_button("history", "history").on_click(cx.listener(
             |this, _: &ClickEvent, _, cx| {
                 this.mode = Mode::History;
@@ -1108,8 +1195,11 @@ impl Render for Chat {
                     }
                 })
                 .children(self.review_bar(cx))
+                .children(self.below.as_ref().map(|b| b.0.clone()))
+                .children(self.rules_question(cx))
                 .child(self.composer(window, cx)),
             Mode::History => panel.child(self.history_view(cx)),
+            Mode::Rules => panel.child(self.rules_view(cx)),
         }
     }
 }

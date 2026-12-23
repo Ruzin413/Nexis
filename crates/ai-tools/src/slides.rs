@@ -12,7 +12,7 @@ mod path;
 mod shapes;
 mod templates;
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::LazyLock;
 
 use ed_ai_client::{ToolCall, ToolDefinition, ToolExecutor};
@@ -24,6 +24,7 @@ use ed_model::slides::{
     TextBody, TextLoc, slide_char,
 };
 use ed_model::suggest::{SuggestError, Suggestions};
+use ed_slides::slot::is_empty_place;
 use ed_slides::template::{self, Block};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
@@ -100,6 +101,16 @@ pub struct SlideTools<'a> {
     design_wanted: bool,
     /// Pages the model drew on, the latest last.
     worked_on: Vec<pages::Page>,
+    /// Slides that were given advice on their looks, which comes once.
+    advised: HashSet<SlideId>,
+    /// What came last in the place of a slide that was replaced.
+    replaced: HashMap<SlideId, SlideId>,
+    /// The presentation was new and empty, and the words of the request.
+    fresh: Option<String>,
+    /// A template was used.
+    dressed: bool,
+    /// Places the user is asked about with the picture card.
+    asked: HashSet<ShapeId>,
     /// Pictures for the answer to the call that made them.
     pictures: Vec<Vec<u8>>,
 }
@@ -124,6 +135,11 @@ impl<'a> SlideTools<'a> {
             design: false,
             design_wanted: false,
             worked_on: Vec::new(),
+            advised: HashSet::new(),
+            replaced: HashMap::new(),
+            fresh: None,
+            dressed: false,
+            asked: HashSet::new(),
             pictures: Vec::new(),
         }
     }
@@ -155,6 +171,21 @@ impl<'a> SlideTools<'a> {
     pub fn with_templates(mut self, shelf: &'a dyn TemplateShelf) -> Self {
         self.shelf = Some(shelf);
         self
+    }
+
+    /// What the user asks for: a new presentation without a design is told
+    /// which templates fit it.
+    pub fn about(mut self, request: &str) -> Self {
+        if self.blank_slide().is_some() && self.is_plain() {
+            self.fresh = Some(request.to_owned());
+        }
+        self
+    }
+
+    /// The user is asked for a picture for this place; until it comes the
+    /// place is not a fault.
+    pub(crate) fn picture_asked(&mut self, shape: Option<u64>) {
+        self.asked.extend(shape.map(ShapeId));
     }
 
     /// Lets the model look at slides; `sees` when it can see pictures.
@@ -229,6 +260,9 @@ impl<'a> SlideTools<'a> {
             let slides: Vec<Value> = slides.collect();
             if left > 0 {
                 outline["slides"] = Value::Array(slides);
+                if let Some(fitting) = self.no_design() {
+                    outline["no_design_yet"] = fitting;
+                }
                 return FileView::Whole(outline);
             }
         }
@@ -327,7 +361,14 @@ impl<'a> SlideTools<'a> {
     }
 
     fn slide_number(&self, id: u64) -> Result<(SlideId, usize), String> {
-        let id = SlideId(id);
+        let ids = self.scratch.slide_ids();
+        // Ids are far above the numbers in what models see, so a small one
+        // that is no id is a number.
+        let number = usize::try_from(id).unwrap_or(0);
+        let id = match ids.iter().any(|i| i.0 <= ids.len() as u64) {
+            false if (1..=ids.len()).contains(&number) => ids[number - 1],
+            _ => SlideId(id),
+        };
         self.scratch
             .slide_index(id)
             .map(|i| (id, i + 1))
@@ -486,7 +527,12 @@ impl<'a> SlideTools<'a> {
             id,
             label: label.clone(),
         });
-        let mut out = json!({"proposed": label, "suggestion": id.0, "status": NOT_ACCEPTED});
+        // In full once: it goes along with every round from then on.
+        let status = match self.proposals.len() {
+            1 => NOT_ACCEPTED,
+            _ => "Proposed only.",
+        };
+        let mut out = json!({"proposed": label, "suggestion": id.0, "status": status});
         if let (Value::Object(out), Value::Object(details)) = (&mut out, details) {
             out.extend(details);
         }
@@ -505,45 +551,129 @@ impl<'a> SlideTools<'a> {
         };
         // Nobody misses the empty slide a new presentation starts with.
         let blank = self.blank_slide();
+        let blank = blank.filter(|b| args.slides.iter().all(|s| s.replace != Some(b.0)));
         let gone = usize::from(blank.is_some() && first > 0);
         let mut ops = Vec::new();
         let mut made = Vec::new();
         let mut titles = Vec::new();
+        // The slides as they come to stand, for those that replace others.
+        let mut order = self.scratch.slide_ids().to_vec();
+        let mut replaced = self.replaced.clone();
+        let mut next = first;
+        let mut failed = Vec::new();
         for (i, new) in args.slides.into_iter().enumerate() {
-            let built = match new.show.is_some() {
-                true => self.block_slide(new, first + i, first),
-                false => self.new_slide(new, first + i, first),
+            // Several slides for one: the first takes its place and the
+            // others follow, also when that was done in an earlier call.
+            let given = new.replace.map(SlideId);
+            let last = given.and_then(|id| newest(&replaced, id));
+            let behind = last.and_then(|l| order.iter().position(|o| *o == l));
+            let old = match (given, behind) {
+                (Some(id), None) => match self.slide_number(id.0) {
+                    Ok((id, _)) => Some(id),
+                    Err(e) => {
+                        failed.push((i + 1, e));
+                        continue;
+                    }
+                },
+                _ => None,
             };
-            let (op, id, title, shapes, notes) = built.map_err(|e| match count {
-                1 => e,
-                _ => format!("Slide {} of the list: {e} No slide was proposed.", i + 1),
-            })?;
+            let (index, at) = match (old, behind) {
+                (Some(old), _) => {
+                    let place = order.iter().position(|o| *o == old);
+                    (place.unwrap_or(next), self.slide_number(old.0)?.1 - 1)
+                }
+                (None, Some(place)) => (place + 1, first),
+                (None, None) => (next, first),
+            };
+            let nothing = new.show.is_none()
+                && new.content.is_empty()
+                && new.title.as_deref().is_none_or(|t| t.trim().is_empty());
+            if nothing && (new.notes.is_some() || new.replace.is_some()) {
+                let why = "It has no title, content or show. Send all fields of a slide, also those that were right before.";
+                failed.push((i + 1, why.to_owned()));
+                continue;
+            }
+            let built = match new.show.is_some() {
+                true => self.block_slide(new, index, at),
+                false => self.new_slide(new, index, at),
+            };
+            // One that is wrong does not take the others with it.
+            let (op, id, title, shapes, notes) = match built {
+                Ok(built) => built,
+                Err(e) => {
+                    failed.push((i + 1, e));
+                    continue;
+                }
+            };
             ops.push(op);
-            let mut about =
-                json!({"slide": id.0, "number": first + i + 1 - gone, "shapes": shapes});
+            order.insert(index, id);
+            match old {
+                Some(old) => {
+                    ops.push(SlideOp::DeleteSlide { id: old });
+                    order.retain(|o| *o != old);
+                    // What was said of the old one need not be said again.
+                    if self.advised.remove(&old) {
+                        self.advised.insert(id);
+                    }
+                }
+                None if index <= next => next += 1,
+                None => {}
+            }
+            if let Some(given) = old.or(given) {
+                replaced.insert(given, id);
+            }
+            let mut about = json!({"slide": id.0, "number": index + 1 - gone, "shapes": shapes});
             if !notes.is_empty() {
                 about["notes"] = json!(notes);
             }
             made.push(about);
             titles.push((id, title));
         }
+        let why = |(n, e): &(usize, String)| match count {
+            1 => e.clone(),
+            _ => format!("Slide {n} of the list: {e}"),
+        };
+        let failed: Vec<String> = failed.iter().map(why).collect();
+        let count = made.len();
+        if count == 0 {
+            return Err(failed.join("\n"));
+        }
         ops.extend(blank.map(|id| SlideOp::DeleteSlide { id }));
         let first = first - gone;
+        let remade = replaced.len() > self.replaced.len();
         let ids = titles.iter().map(|(id, _)| *id).collect();
         let (label, details) = match titles.as_slice() {
             [(_, title)] => {
+                let number = &made[0]["number"];
+                let what = if remade { "Make anew" } else { "Add" };
                 let label = match title.is_empty() {
-                    true => format!("Add slide {}", first + 1),
-                    false => format!("Add slide {} \u{201c}{title}\u{201d}", first + 1),
+                    true => format!("{what} slide {number}"),
+                    false => format!("{what} slide {number} \u{201c}{title}\u{201d}"),
                 };
                 (label, made.remove(0))
             }
+            _ if remade => (format!("Add {count} slides"), json!({"slides": made})),
             _ => (
                 format!("Add {count} slides, {} to {}", first + 1, first + count),
                 json!({"slides": made}),
             ),
         };
-        self.propose(label, ops, ids, details)
+        let new: Vec<SlideId> = ids;
+        let undressed = self.no_design();
+        let mut out = self.propose(label, ops, new.clone(), details)?;
+        self.replaced = replaced;
+        if !failed.is_empty() {
+            out["not_made"] = json!(failed);
+            out["note"] = json!(
+                "The other slides are proposed. Send only what was not made again, whole, with after for its place."
+            );
+        }
+        if let Some(fitting) = undressed {
+            out["no_design_yet"] = fitting;
+        }
+        // What a look would say, so that none is needed for it.
+        self.say_problems(&new, &mut out);
+        Ok(out)
     }
 
     /// A new slide to go to `index`, with its title and places. `at` is
@@ -630,6 +760,12 @@ impl<'a> SlideTools<'a> {
     ) -> Result<NewSlideOp, String> {
         let show: Block = serde_json::from_value(new.show.unwrap_or_default())
             .map_err(|e| format!("show cannot be read: {e}. {SHOW_HELP}"))?;
+        // Taken as it is, it would be an empty slide.
+        if let Some(example) = show.lacks() {
+            return Err(format!(
+                "show has a kind but no contents. Give them in the same object, such as {example}."
+            ));
+        }
         let texts = by_place(new.content, 1)?;
         let mut lines = Vec::new();
         for p in texts.into_iter().flatten() {
@@ -659,13 +795,15 @@ impl<'a> SlideTools<'a> {
             return Err("The slide cannot be made.".into());
         };
         let title = slide.title().map(|t| short(&t, 40)).unwrap_or_default();
+        let empty = slide.shapes.iter().find(|s| is_empty_place(s));
+        let places = empty.map(|s| json!({"shape": s.id.0, "place": "picture"}));
         let op = SlideOp::InsertSlide {
             index,
             section,
             id,
             slide,
         };
-        Ok((op, id, title, Vec::new(), notes))
+        Ok((op, id, title, places.into_iter().collect(), notes))
     }
 
     /// The first layout with a title and one place for text, which most
@@ -1011,6 +1149,18 @@ fn slide_text(text: &str) -> Result<String, String> {
     }
 }
 
+/// What stands now where a slide was replaced, maybe several times.
+fn newest(replaced: &HashMap<SlideId, SlideId>, id: SlideId) -> Option<SlideId> {
+    let mut last = *replaced.get(&id)?;
+    for _ in 0..replaced.len() {
+        match replaced.get(&last) {
+            Some(next) => last = *next,
+            None => break,
+        }
+    }
+    Some(last)
+}
+
 /// The content of a new slide as one list of paragraphs for each of the
 /// `places` of its layout.
 fn by_place(content: Vec<PlaceText>, places: usize) -> Result<Vec<Vec<NewPara>>, String> {
@@ -1022,6 +1172,14 @@ fn by_place(content: Vec<PlaceText>, places: usize) -> Result<Vec<Vec<NewPara>>,
                 "content must be one list of paragraphs for each of the {places} text places of this layout: [[\"first point\", \"second point\"], ...]."
             ));
         }
+        let all = content.into_iter().map(|p| match p {
+            PlaceText::Para(p) => vec![p],
+            PlaceText::Place(all) => all,
+        });
+        return Ok(vec![all.flatten().collect()]);
+    }
+    if places == 1 && content.len() > 1 {
+        // Two lists for one place: it is meant to hold both.
         let all = content.into_iter().map(|p| match p {
             PlaceText::Para(p) => vec![p],
             PlaceText::Place(all) => all,
@@ -1222,6 +1380,8 @@ struct NewSlide {
     notes: Option<String>,
     /// A [`Block`], read once the call is known to be about it.
     show: Option<Value>,
+    /// The slide this one takes the place of.
+    replace: Option<u64>,
 }
 
 /// The operation for a new slide, its id and title, its places, and what
@@ -1230,7 +1390,7 @@ type NewSlideOp = (SlideOp, SlideId, String, Vec<Value>, Vec<String>);
 
 /// What `show` of `add_slide` takes. Longer than others, for with it Nexis
 /// does the design.
-const SHOW_HELP: &str = "By kind: cards, steps, list, circle: items [{head, text, icon}]; timeline: items [{date, head, text}]; numbers: items [{value, text}]; table: rows, the header first; chart: type (col, bar, line, pie), names, series [{name, values}], source; plan: periods, rows [{name, bars [{text, from, to}]}]; quote: text, by; picture: text.";
+const SHOW_HELP: &str = "By kind: cards, steps, list, circle: items [{head, text, icon}]; timeline: items [{date, head, text}]; numbers: items [{value, text}]; table: rows, the header first; chart: type (col, bar, line, pie), names, series [{name, values}], source; plan: periods, tasks [{name, bars [{text, from, to}]}]; quote: text, by; picture: text.";
 
 /// The text for one place of a layout, or one paragraph where the list of a
 /// place was left out.

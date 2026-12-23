@@ -81,6 +81,14 @@ pub enum Error {
     )]
     TooManyRounds { limit: u32 },
 
+    /// The model wrote the same again and again, or without end.
+    #[error("The model got stuck and was stopped.")]
+    Stuck,
+
+    /// The question cost as much as the user allows for one.
+    #[error("Stopped because this question reached the limit of ${limit}.")]
+    MoneyLimit { limit: f64 },
+
     #[error(
         "This model cannot edit files: the service refused a request that offered it tools ({message}). Choose another model in Settings."
     )]

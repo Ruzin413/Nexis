@@ -188,13 +188,17 @@ pub fn set_model_for(
     set_map_entry(store, OUTPUT_LIMITS, id, limit)
 }
 
-/// The answer limit to ask for, for services that need one.
+/// The longest answer the chosen model can give; a guess where its service
+/// does not say.
 pub fn output_limit(store: &Store, id: &str) -> u32 {
+    // Anthropic refuses more than the model can.
+    let unknown = match id {
+        "anthropic" => DEFAULT_MAX_OUTPUT_TOKENS,
+        _ => u32::MAX,
+    };
     map_entry(store, OUTPUT_LIMITS, id)
         .and_then(|v| v.as_u64())
-        .map_or(DEFAULT_MAX_OUTPUT_TOKENS, |n| {
-            n.clamp(1, u64::from(MAX_OUTPUT)) as u32
-        })
+        .map_or(unknown, |n| n.clamp(1, u64::from(u32::MAX)) as u32)
 }
 
 /// Remembers whether a model can see pictures, as its service said.
@@ -208,13 +212,12 @@ pub fn sees(store: &Store, id: &str, model: &str) -> bool {
     map_entry(store, SEEING, id).is_some_and(|v| v.as_str() == Some(model))
 }
 
-/// Answers longer than this are not asked for, whatever the model allows.
-const MAX_OUTPUT: u32 = 16_000;
-
 /// The request settings for a service and model.
 pub fn config(store: &Store, provider: Provider, model: &str) -> Config {
     Config {
-        max_output_tokens: output_limit(store, &provider.id),
+        max_output_tokens: output_limit(store, &provider.id)
+            .min(super::limits::chosen(store).answer),
+        money: Some(super::limits::money(store, &provider.id, model)),
         deny_data_collection: !sharing_allowed(store),
         pictures: sees(store, &provider.id, model),
         runners: super::runners::chosen(store, &provider.id, model),
@@ -375,6 +378,13 @@ pub fn explain(error: &Error, p: &Provider) -> String {
         ),
         Error::NotFound { .. } => format!(
             "{name} could not find the model or address (404). Check the address, or choose another model in Settings."
+        ),
+        Error::Stuck => {
+            "The model got stuck and was stopped. Try again: it is asked for a shorter answer then.".into()
+        }
+        Error::MoneyLimit { limit } => format!(
+            "Nexis stopped here: this question reached your limit of {}. What was suggested so far stands above. Continue allows as much again; Settings > AI > Limits changes it.",
+            dollars(*limit)
         ),
         other => other.to_string(),
     }
@@ -583,8 +593,18 @@ mod tests {
         set_model_for(&mut store, "anthropic", "claude-x", Some(64_000)).unwrap();
         assert_eq!(model_for(&store, "openai").as_deref(), Some("gpt-4o"));
         assert_eq!(model_for(&store, "anthropic").as_deref(), Some("claude-x"));
-        assert_eq!(output_limit(&store, "anthropic"), 16_000);
-        assert_eq!(output_limit(&store, "openai"), DEFAULT_MAX_OUTPUT_TOKENS);
+        assert_eq!(output_limit(&store, "anthropic"), 64_000);
+        // No answer gets longer than the user allows, whatever the model can.
+        let longest = |store: &Store, id: &str| {
+            let provider = Provider::by_id(id).unwrap();
+            let config = config(store, provider, "m");
+            assert_eq!(config.money.unwrap().limit, 0.05);
+            config.max_output_tokens
+        };
+        assert_eq!(longest(&store, "anthropic"), 16_000);
+        assert_eq!(longest(&store, "openai"), 16_000);
+        super::super::limits::choose(&mut store, "0.05", "30000").unwrap();
+        assert_eq!(longest(&store, "openai"), 30_000);
         set_model_for(&mut store, "anthropic", "claude-y", None).unwrap();
         assert_eq!(output_limit(&store, "anthropic"), DEFAULT_MAX_OUTPUT_TOKENS);
     }

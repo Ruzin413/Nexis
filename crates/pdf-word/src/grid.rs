@@ -52,7 +52,7 @@ impl Grid {
 }
 
 /// Joins rules that lie on one line and meet.
-fn joined(rules: &[Rule]) -> Vec<Rule> {
+pub fn joined(rules: &[Rule]) -> Vec<Rule> {
     let mut rules = rules.to_vec();
     rules.sort_by(|a, b| a.at.total_cmp(&b.at));
     let mut out: Vec<Rule> = Vec::new();
@@ -81,11 +81,10 @@ fn places(at: impl Iterator<Item = f32>) -> Vec<f32> {
 fn nearest(places: &[f32], at: f32) -> Option<usize> {
     let next = places.partition_point(|place| *place < at);
     let around = [next.checked_sub(1), Some(next)];
-    let found = around.into_iter().flatten().find(|&index| {
+    around.into_iter().flatten().find(|&index| {
         let place = places.get(index);
         place.is_some_and(|place| (place - at).abs() < NEAR + 0.5)
-    });
-    found
+    })
 }
 
 /// The tables on a page, from top to bottom.
@@ -147,6 +146,50 @@ pub fn find(sheet: &Sheet) -> Vec<Grid> {
     });
     grids.sort_by(|a, b| a.ys[0].total_cmp(&b.ys[0]));
     grids
+}
+
+/// Rectangles with nothing but text in them, which are no tables: the sides,
+/// the line and the colour behind.
+pub fn frames(sheet: &Sheet, grids: &[Grid]) -> Vec<(Area, (f32, u32), Option<u32>)> {
+    let across = joined(&sheet.across);
+    let down = joined(&sheet.down);
+    if across.len() + down.len() > 400 {
+        return Vec::new();
+    }
+    let near = |a: f32, b: f32| (a - b).abs() < NEAR;
+    let mut out: Vec<(Area, (f32, u32), Option<u32>)> = Vec::new();
+    for (index, top) in across.iter().enumerate() {
+        let below = across[index + 1..].iter();
+        let bottom = below
+            .filter(|rule| near(rule.from, top.from) && near(rule.to, top.to))
+            .find(|rule| rule.at - top.at > 10.0);
+        let Some(bottom) = bottom else { continue };
+        let has_side = |x: f32| {
+            let mut sides = down.iter();
+            sides.any(|side| {
+                near(side.at, x) && side.from < top.at + NEAR && side.to > bottom.at - NEAR
+            })
+        };
+        let area = Area {
+            x0: top.from,
+            y0: top.at,
+            x1: top.to,
+            y1: bottom.at,
+        };
+        let is_known = grids.iter().any(|grid| grid.area().touches(&area, 0.0))
+            || out.iter().any(|known| known.0.touches(&area, -1.0));
+        if area.width() < 24.0 || is_known || !has_side(top.from) || !has_side(top.to) {
+            continue;
+        }
+        let (x, y) = ((area.x0 + area.x1) / 2.0, (area.y0 + area.y1) / 2.0);
+        let fills = sheet.fills.iter().rev();
+        let mut fills = fills.filter(|fill| {
+            fill.0.contains(x, y) && (fill.0.width() - area.width()).abs() < NEAR * 2.0
+        });
+        let fill = fills.next().map(|fill| fill.1);
+        out.push((area, (top.width, top.color), fill));
+    }
+    out
 }
 
 fn grid(across: &[Rule], down: &[Rule], fills: &[(Area, u32)]) -> Option<Grid> {

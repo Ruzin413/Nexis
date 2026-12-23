@@ -9,7 +9,7 @@ libraries do the window (GPUI), letter shapes (HarfRust, Skrifa), line breaks
 Fonts, icons, word lists and the definitions of the shapes also come from open
 sources; their licenses are in the repository.
 
-This is the list of everything done so far. State: 23 December 2026, 22:30.
+This is the list of everything done so far. State: 23 December 2026, 23:30.
 
 **What the words mean here**
 
@@ -90,9 +90,21 @@ in the test file, are not pressed.
   each change shown first. For slides it picks one of the templates by its
   description, fills blocks such as steps, cards, numbers and charts that Nexis sets
   neatly, draws, designs whole templates, looks at its slides and corrects them, and
-  saves templates. Tried with DeepSeek V4.1 Flash: four sets of slides in under a
-  minute and for about $0.003 each, with the right templates and right sums; it took
-  more rounds than needed, and some boxes were half empty.
+  saves templates. Tried with DeepSeek V4.1 Flash: slides for a wedding, a lesson, a
+  school program in Nepali, sales figures and a design of its own, each in 20 to 75
+  seconds and for less than one cent. The templates and sums were right; now and then
+  a slide still says the wrong thing, so read them before you accept.
+- **Rules for the AI in each document,** written by the user and kept inside the file,
+  also an `agent.md` in a folder and rules for all documents. Those of a stranger
+  are used only after a yes.
+- **Pictures:** Nexis always asks where one comes from: the user's own, an icon or
+  drawing, a free photo from Wikimedia Commons or Openverse with its credit, or
+  painted by an AI, with the price shown before. Painting was tried only with a
+  practice service.
+- **Web search** for the AI, off at first; tried only with a practice service.
+- **A limit for the money:** one question may cost at most $0.05 (Settings > AI >
+  Limits changes it), an answer has a longest length, and one that goes in circles
+  is stopped; tried only with a practice service.
 
 ## Word
 
@@ -199,11 +211,13 @@ formatting, selection and format pane.
 audio; recording; photo album; comparing two files; gray views; thesaurus.
 
 **Morph** moves shapes, pictures, words and letters as PowerPoint does, compared in
-ten cases at five moments each; charts and diagrams only fade over.
+ten cases at five moments each; charts and diagrams only fade over. **Pan, Ferris
+Wheel, Conveyor, Rotate, Window, Orbit and Fly Through** move only what is on the
+slide while the background stays, compared in sixteen cases.
 
-**Wrong, known:** about 20 of 50 transitions look
-simpler than in PowerPoint, and 7 move the whole slide where PowerPoint moves only
-what is on it; no highlight colors beyond 16; videos over 128 MB are only linked.
+**Wrong, known:** about 20 of 50 transitions look simpler than in PowerPoint; the
+first change of a show can stop for a third of a second; no highlight colors
+beyond 16; videos over 128 MB are only linked.
 
 **Older, tried only in part:** text formats, 187 shapes, arranging, tables,
 themes, slide sorter, notes, guides.
@@ -212,6 +226,10 @@ themes, slide sorter, notes, guides.
 
 - Open and read, also files with a password. Search, outline, small pictures of
   the pages, zoom, copy text. A PDF cannot be changed yet.
+- **Edit as a Word document** makes a new Word document out of a PDF, with real
+  footnotes, tables, lists, headings and pictures. Good with files made by Word.
+  With PDFs of others it still makes faults: it takes other fonts, needs more pages,
+  loses some frames and check boxes, and breaks up formulas.
 - Save as PDF from Word, Excel and PowerPoint.
 
 ## Built and tested, but no button in the app yet

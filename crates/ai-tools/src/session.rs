@@ -8,19 +8,21 @@ use ed_ai_client::{
     ApiKey, Config, Error, Message, Role, ToolCall, ToolDefinition, ToolExecutor, Usage,
 };
 use ed_formula::DateTime;
-use ed_model::doc::Doc;
+use ed_model::doc::{BlockId, Doc};
 use ed_model::sheet::{CellRef, Workbook};
 use ed_model::slides::{Presentation, ShapeId, SlideId};
 use ed_model::suggest::Suggestions;
 
 use crate::address::{Range, range_name};
+use crate::args::tool_name;
 use crate::pdf::{PDF_SYSTEM_PROMPT, PdfRequest, PdfSource, PdfTools, pdf_definitions, place_json};
 use crate::prompt::{
-    SLIDES_SYSTEM_PROMPT, SYSTEM_PROMPT, WORD_SYSTEM_PROMPT, pdf_message, slides_message,
-    without_file, word_message, workbook_message,
+    DocumentRule, SLIDES_SYSTEM_PROMPT, SYSTEM_PROMPT, WORD_SYSTEM_PROMPT, pdf_message,
+    rules_message, slides_message, web_message, without_file, word_message, workbook_message,
 };
 use crate::slides::{SlideEyes, SlideTools, TemplateShelf, asks_for_design};
 use crate::tools::{Proposal, Tools, definitions};
+use crate::wishes::{self, WishPlace, Wishes};
 use crate::word::{WordSelection, WordTools, word_definitions};
 
 /// Longest result of a tool, in bytes, that later requests still see.
@@ -86,6 +88,11 @@ pub enum SessionEvent {
     /// The model asked for a tool, which runs next. See
     /// [`crate::describe_call`] for a description to show.
     ToolCall(ToolCall),
+    /// The model would like pictures. The user says where they come from.
+    Pictures(Wishes),
+    /// The model offers to keep this as a rule of the document. The user
+    /// decides.
+    Remember(String),
     /// A suggestion was added to the list. It is not applied.
     Proposed(Proposal),
     /// A piece of the model's thinking, which is not part of the answer.
@@ -98,6 +105,8 @@ pub enum SessionEvent {
     Usage(Usage),
     /// The company that ran one model response, when the service tells.
     RunBy(String),
+    /// The service searched the web: the words and the pages used.
+    Searched(ed_ai_client::Searched),
 }
 
 /// The result of a finished request.
@@ -117,6 +126,10 @@ pub struct SessionSummary {
 pub struct Session {
     messages: Vec<Message>,
     author: String,
+    /// Sent with every request, and never kept with the conversation.
+    rules: Vec<DocumentRule>,
+    /// The last answer went in circles.
+    shorter: bool,
 }
 
 impl Session {
@@ -125,6 +138,8 @@ impl Session {
         Self {
             messages: vec![Message::system(SYSTEM_PROMPT)],
             author: author.into(),
+            rules: Vec::new(),
+            shorter: false,
         }
     }
 
@@ -155,6 +170,8 @@ impl Session {
         Self {
             messages,
             author: author.into(),
+            rules: Vec::new(),
+            shorter: false,
         }
     }
 
@@ -172,7 +189,20 @@ impl Session {
         Self {
             messages,
             author: author.into(),
+            rules: Vec::new(),
+            shorter: false,
         }
+    }
+
+    /// The user's rules for the document, for all requests from now on.
+    pub fn set_rules(&mut self, rules: Vec<DocumentRule>) {
+        self.rules = rules;
+    }
+
+    /// Whether the next request asks for a short answer, after one that went
+    /// in circles.
+    pub fn set_shorter(&mut self, on: bool) {
+        self.shorter = on;
     }
 
     /// Who is recorded on suggestions.
@@ -295,6 +325,7 @@ impl Session {
         if asks_for_design(&request.text) {
             tools = tools.for_design();
         }
+        tools = tools.about(&request.text);
         let definitions = tools.definitions();
         self.ask(slides_message(
             &tools.first_view(request.slide),
@@ -364,6 +395,11 @@ impl Session {
         on_event: &mut dyn FnMut(SessionEvent),
         cancel: &AtomicBool,
     ) -> Result<SessionSummary, Error> {
+        let mut definitions = definitions.to_vec();
+        definitions.push(remember_definition());
+        if tools.takes_pictures() {
+            definitions.push(wishes::definition());
+        }
         let events = RefCell::new(on_event);
         let mut executor = Executor {
             tools: &mut *tools,
@@ -374,6 +410,7 @@ impl Session {
                 ed_ai_client::Event::Text(text) => SessionEvent::Text(text),
                 ed_ai_client::Event::Usage(usage) => SessionEvent::Usage(usage),
                 ed_ai_client::Event::RunBy(company) => SessionEvent::RunBy(company),
+                ed_ai_client::Event::Searched(what) => SessionEvent::Searched(what),
                 ed_ai_client::Event::Thinking(text) => SessionEvent::Thinking(text),
                 ed_ai_client::Event::Retrying(retry) => SessionEvent::Retrying(retry),
                 ed_ai_client::Event::LowCredit { max_tokens } => {
@@ -382,15 +419,38 @@ impl Session {
             };
             (events.borrow_mut())(event);
         };
+        // After our own instruction, before the conversation.
+        let mut extra = Vec::new();
+        if self.shorter && !self.messages.is_empty() {
+            extra.push(Message::system(SHORTER));
+        }
+        if let Some(prompt) = self.messages.first() {
+            let searches = config.web.is_some_and(|w| w.most > 0)
+                && ed_ai_client::web_offer(&config.provider).is_ok();
+            if searches {
+                let prompt = prompt.content.as_deref().unwrap_or_default();
+                extra.push(Message::system(web_message(prompt)));
+            }
+            // Last, as they win.
+            if !self.rules.is_empty() {
+                extra.push(Message::system(rules_message(&self.rules)));
+            }
+        }
+        let count = extra.len();
+        self.messages.splice(count.min(1)..count.min(1), extra);
         let summary = ed_ai_client::run(
             config,
             key,
             &mut self.messages,
-            definitions,
+            &definitions,
             &mut executor,
             &mut forward,
             cancel,
-        )?;
+        );
+        if count > 0 {
+            self.messages.drain(1..=count);
+        }
+        let summary = summary?;
         Ok(SessionSummary {
             text: summary.text,
             usage: summary.usage,
@@ -405,11 +465,24 @@ impl Session {
 trait Toolbox: ToolExecutor {
     /// Suggestions made so far, oldest first.
     fn made(&self) -> &[Proposal];
+    /// Whether pictures can go into the file.
+    fn takes_pictures(&self) -> bool {
+        true
+    }
+    /// How wide a place for a picture is, by its height; `None` when it is
+    /// not in the file.
+    fn there(&self, place: &WishPlace) -> Option<f64>;
+    /// The user is asked for a picture for this place.
+    fn asked(&mut self, _: &WishPlace) {}
 }
 
 impl Toolbox for Tools<'_> {
     fn made(&self) -> &[Proposal] {
         self.proposals()
+    }
+    fn there(&self, place: &WishPlace) -> Option<f64> {
+        let cell = |c: &str| crate::address::parse_cell(c, self.scratch(), 0).is_ok();
+        matches!(place, WishPlace::Cell(c) if cell(c)).then_some(USUAL_RATIO)
     }
 }
 
@@ -417,17 +490,48 @@ impl Toolbox for WordTools<'_> {
     fn made(&self) -> &[Proposal] {
         self.proposals()
     }
+    fn there(&self, place: &WishPlace) -> Option<f64> {
+        let doc = self.scratch();
+        let block = matches!(place, WishPlace::Block(b) if doc.block(BlockId(*b)).is_some());
+        block.then_some(USUAL_RATIO)
+    }
 }
 
 impl Toolbox for SlideTools<'_> {
     fn made(&self) -> &[Proposal] {
         self.proposals()
     }
+    fn asked(&mut self, place: &WishPlace) {
+        if let WishPlace::Slide { shape, .. } = place {
+            self.picture_asked(*shape);
+        }
+    }
+    fn there(&self, place: &WishPlace) -> Option<f64> {
+        let WishPlace::Slide { slide, shape } = place else {
+            return None;
+        };
+        let (pres, slide) = (self.scratch(), SlideId(*slide));
+        pres.slide(slide)?;
+        let Some(shape) = shape.map(ShapeId) else {
+            return Some(USUAL_RATIO);
+        };
+        pres.shape(slide, shape)?;
+        let at = pres.placed_transform(slide, shape);
+        let at = at.or_else(|| pres.shape_transform(slide, shape));
+        let at = at.filter(|t| t.width > 0 && t.height > 0);
+        Some(at.map_or(USUAL_RATIO, |t| t.width as f64 / t.height as f64))
+    }
 }
 
 impl Toolbox for PdfTools<'_> {
     fn made(&self) -> &[Proposal] {
         &[]
+    }
+    fn takes_pictures(&self) -> bool {
+        false
+    }
+    fn there(&self, _: &WishPlace) -> Option<f64> {
+        None
     }
 }
 
@@ -436,8 +540,61 @@ struct Executor<'t, 'e, 'f> {
     events: &'e RefCell<&'f mut dyn FnMut(SessionEvent)>,
 }
 
+/// Of a picture whose place does not say.
+const USUAL_RATIO: f64 = 1.5;
+
+/// Said after an answer that went in circles.
+const SHORTER: &str = "Your last answer to this went in circles and was stopped. Think briefly, do one step at a time, and keep the arguments of each tool call short.";
+
+const REMEMBER: &str = "remember_rule";
+/// Longest rule the model may offer, in characters.
+const LONGEST_RULE: usize = 500;
+
+fn remember_definition() -> ToolDefinition {
+    ToolDefinition::function(
+        REMEMBER,
+        "Offer to keep a lasting wish of the user as a rule of this document. The user decides.",
+        serde_json::json!({
+            "type": "object",
+            "properties": {"rule": {"type": "string"}},
+            "required": ["rule"],
+        }),
+    )
+}
+
+impl Executor<'_, '_, '_> {
+    fn remember(&mut self, call: &ToolCall) -> Result<String, String> {
+        let args: serde_json::Value =
+            serde_json::from_str(&call.function.arguments).unwrap_or_default();
+        let rule = args["rule"].as_str().unwrap_or_default().trim();
+        if rule.is_empty() || rule.chars().count() > LONGEST_RULE {
+            return Err(format!(
+                "Give in rule one short sentence, at most {LONGEST_RULE} characters."
+            ));
+        }
+        (self.events.borrow_mut())(SessionEvent::Remember(rule.to_owned()));
+        Ok("{\"asked\":\"The user sees the offer and decides. Go on.\"}".to_owned())
+    }
+}
+
 impl ToolExecutor for Executor<'_, '_, '_> {
     fn execute(&mut self, call: &ToolCall) -> Result<String, String> {
+        if tool_name(&call.function.name, &[REMEMBER]) == REMEMBER {
+            return self.remember(call);
+        }
+        let wants = tool_name(&call.function.name, &[wishes::WANT]) == wishes::WANT;
+        if wants && self.tools.takes_pictures() {
+            let tools = &*self.tools;
+            let wishes = wishes::read(call, &|p| tools.there(p))?;
+            let count = wishes.pictures.len();
+            for p in &wishes.pictures {
+                self.tools.asked(&p.place);
+            }
+            (self.events.borrow_mut())(SessionEvent::Pictures(wishes));
+            return Ok(format!(
+                "{{\"asked\":\"The user is asked where the {count} pictures come from. They come in by themselves; do not wait, and do not add others in their place.\"}}"
+            ));
+        }
         (self.events.borrow_mut())(SessionEvent::ToolCall(call.clone()));
         let before = self.tools.made().len();
         let result = self.tools.execute(call);

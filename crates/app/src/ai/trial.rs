@@ -8,9 +8,9 @@
 //! network. Beside OUT.pptx it leaves what the model saw, and what was said.
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::AtomicBool;
 
-use ed_ai_client::{ApiKey, Config, Provider, list_models, serde_json};
+use ed_ai_client::{ApiKey, Config, Money, Provider, list_models, serde_json};
 use ed_ai_tools::{
     Seen, Session, SessionEvent, SlideEyes, SlideHelp, SlideTools, SlidesRequest,
     describe_slides_call,
@@ -25,7 +25,7 @@ use super::shelf::{Place, Shelf};
 use crate::files::slides_file;
 
 /// One trial stops when it has cost more than this, in dollars.
-const MOST_COST: f64 = 0.003;
+const MOST_COST: f64 = 0.006;
 
 /// What one trial needs, from the command line.
 pub struct Trial {
@@ -46,6 +46,10 @@ struct Kept {
 
 impl SlideEyes for Kept {
     fn look(&mut self, pres: &Presentation, slides: &[SlideId], picture: bool) -> Seen {
+        // The check that goes with every new slide needs no picture.
+        if !picture {
+            return self.eyes.look(pres, slides, false);
+        }
         let seen = self.eyes.look(pres, slides, true);
         self.count += 1;
         if let Some(bytes) = &seen.picture {
@@ -138,6 +142,15 @@ impl Trial {
         let models = list_models(&config, &key).map_err(|e| e.to_string())?;
         let model = models.iter().find(|m| m.id == self.model);
         config.pictures = model.and_then(|m| m.pictures) == Some(true);
+        // As in the window: a limit for each answer, and one of money that
+        // counts while the answer arrives.
+        let own = model.and_then(|m| m.max_output).unwrap_or(u64::MAX);
+        config.max_output_tokens = u64::from(config.max_output_tokens).min(own) as u32;
+        config.money = Some(Money {
+            limit: MOST_COST,
+            prompt: model.and_then(|m| m.prompt_price),
+            completion: model.and_then(|m| m.completion_price),
+        });
         println!("{} sees pictures: {}", self.model, config.pictures);
         let request = SlidesRequest {
             text: text.to_owned(),
@@ -166,9 +179,6 @@ impl Trial {
                 SessionEvent::Usage(u) => {
                     cost += u.cost;
                     println!("  {} in, {} out", u.prompt_tokens, u.completion_tokens);
-                    if cost > MOST_COST {
-                        cancel.store(true, Ordering::Relaxed);
-                    }
                 }
                 SessionEvent::Retrying(r) => println!("  waiting {} s", r.wait.as_secs()),
                 _ => {}

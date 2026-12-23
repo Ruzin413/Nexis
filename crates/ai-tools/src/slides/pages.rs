@@ -226,6 +226,8 @@ impl SlideTools<'_> {
                 Ok(Page::Slide(id, number))
             }
             (None, Some(layout)) => find_page(&self.scratch, layout),
+            // Said of no page, it is meant for all; the answer says so.
+            (None, None) => find_page(&self.scratch, &LayoutArg::Name("master".into())),
             _ => Err("Say where with one of the two: slide, for one slide only, or layout, with the name of a layout or \"master\" for all slides.".into()),
         }
     }

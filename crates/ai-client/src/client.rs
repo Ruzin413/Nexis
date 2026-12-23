@@ -20,11 +20,13 @@ use serde_json::Value;
 
 use crate::config::{Config, check_endpoint};
 use crate::error::{Error, Refusal, map_status, redact};
+use crate::guard::{Guard, about_limit, smaller};
 use crate::key::ApiKey;
-use crate::provider::{Format, KeyHeader, KeyNeed, Listing};
+use crate::provider::{AnswerLimit, Format, KeyHeader, KeyNeed, Listing};
 use crate::routing::{self, RunnerOffer};
 use crate::sse::SseParser;
 use crate::types::{Message, Thinking, ToolCall, ToolDefinition, ToolExecutor, Usage};
+use crate::web::{MOST_SEARCHES, Searched};
 use crate::{anthropic, openai};
 
 const MAX_ERROR_BODY: usize = 64 * 1024;
@@ -41,6 +43,10 @@ const MAX_MODEL_PAGES: usize = 20;
 const LONGEST_PAUSE: Duration = Duration::from_secs(60);
 /// With credit for fewer tokens of answer, a request is not sent again.
 const SHORTEST_ANSWER: u64 = 1000;
+/// How often an answer that paused in its searches goes on by itself.
+const MOST_PAUSES: u32 = 5;
+/// How often another limit of the answer is tried after a refusal.
+const MOST_REFUSED: u32 = 3;
 
 /// Something that happened while streaming a response.
 #[derive(Debug, Clone, PartialEq)]
@@ -60,6 +66,8 @@ pub enum Event {
     Usage(Usage),
     /// The company that ran one request, when the service tells.
     RunBy(String),
+    /// The service searched the web for one request.
+    Searched(Searched),
 }
 
 /// A pause before a request is sent again.
@@ -195,16 +203,28 @@ pub fn run(
     let agent = build_agent(config);
     let mut total_usage = Usage::default();
     let mut tool_rounds: u32 = 0;
-    let mut answer_limit = None;
+    let mut answer = Answer {
+        name: config.provider.answer_limit,
+        longest: config.max_output_tokens.max(1),
+        short: false,
+    };
+    let mut spent = 0.0;
     let mut tools = tools.to_vec();
     for message in messages.iter_mut() {
         message.thinking.for_new_request(&config.provider.base_url);
         message.pictures.clear();
+        message.parts.clear();
     }
+    let mut searches = config.web.map_or(0, |w| w.most.min(MOST_SEARCHES));
+    let mut pauses = 0;
 
     loop {
         if cancel.load(Ordering::Relaxed) {
             return Err(Error::Cancelled);
+        }
+        // What the tools made so far is kept; only no more is asked.
+        if let Some(money) = config.money.filter(|m| tool_rounds > 0 && spent >= m.limit) {
+            return Err(Error::MoneyLimit { limit: money.limit });
         }
 
         let round = ask(
@@ -214,8 +234,10 @@ pub fn run(
             &headers,
             messages,
             &tools,
+            searches,
             tool_rounds,
-            &mut answer_limit,
+            &mut answer,
+            spent,
             key.expose_secret(),
             on_event,
             cancel,
@@ -229,9 +251,15 @@ pub fn run(
             }
         })?;
         total_usage.add(&round.usage);
+        spent += config.money.map_or(0.0, |m| m.of(&round.usage));
         on_event(Event::Usage(round.usage));
         if let Some(company) = round.run_by {
             on_event(Event::RunBy(company));
+        }
+        if !round.searched.is_empty() {
+            // Told or not, a search with pages was one.
+            searches = searches.saturating_sub(round.searched.count.max(1));
+            on_event(Event::Searched(round.searched));
         }
 
         let content = if round.text.is_empty() && !round.tool_calls.is_empty() {
@@ -241,9 +269,22 @@ pub fn run(
         };
         messages.push(Message {
             thinking: thinking_to_return(round.thinking, config),
+            parts: round.parts,
             ..Message::assistant_with_tool_calls(content, round.tool_calls.clone())
         });
 
+        // Cut where the money ended, not at a limit of the model.
+        if let Some(money) = config
+            .money
+            .filter(|m| round.cut_off && m.is_used_up(spent))
+            && round.tool_calls.is_empty()
+        {
+            return Err(Error::MoneyLimit { limit: money.limit });
+        }
+        if round.paused && round.tool_calls.is_empty() && pauses < MOST_PAUSES {
+            pauses += 1;
+            continue;
+        }
         if round.tool_calls.is_empty() {
             return Ok(RunSummary {
                 text: round.text,
@@ -308,6 +349,14 @@ fn thinking_to_return(mut thinking: Thinking, config: &Config) -> Thinking {
 
 /// Sends one request, again if it is turned away for the moment.
 /// `answer_limit` is kept for the requests after it.
+/// How long an answer may be, as this run has learned it.
+struct Answer {
+    name: AnswerLimit,
+    longest: u32,
+    /// It was made shorter for want of credit.
+    short: bool,
+}
+
 #[allow(clippy::too_many_arguments)]
 fn ask(
     agent: &ureq::Agent,
@@ -316,18 +365,25 @@ fn ask(
     headers: &Headers,
     messages: &[Message],
     tools: &[ToolDefinition],
+    searches: u32,
     tool_rounds: u32,
-    answer_limit: &mut Option<u32>,
+    answer: &mut Answer,
+    spent: f64,
     key: &str,
     on_event: &mut dyn FnMut(Event),
     cancel: &AtomicBool,
 ) -> Result<Round, Error> {
     let mut attempt = 0;
-    let mut shortened = false;
+    let (mut shortened, mut refused) = (false, 0);
+    // About the length of the question, which costs too.
+    let question = messages.iter().filter_map(|m| m.content.as_ref());
+    let question = question.map(String::len).sum::<usize>();
+    let paid = config.money.and_then(|m| m.affords(spent, question));
     loop {
+        let longest = answer.longest.min(paid.unwrap_or(u32::MAX));
         let (body, stream): (String, Box<dyn Stream>) = match config.provider.format {
             Format::OpenAi => (
-                openai::request_body(config, messages, tools, *answer_limit)?,
+                openai::request_body(config, messages, tools, searches, (answer.name, longest))?,
                 Box::new(openai::RoundState::new(
                     tool_rounds,
                     config
@@ -338,7 +394,7 @@ fn ask(
                 )),
             ),
             Format::Anthropic => (
-                anthropic::request_body(config, messages, tools)?,
+                anthropic::request_body(config, messages, tools, searches, longest)?,
                 Box::new(anthropic::Answer::new(tool_rounds)),
             ),
         };
@@ -347,8 +403,9 @@ fn ask(
             words |= matches!(event, Event::Text(_));
             on_event(event);
         };
+        let guard = Guard::new(config, spent, body.len(), longest);
         let sent = chat(
-            agent, config, url, headers, body, stream, key, &mut watch, cancel,
+            agent, config, url, headers, body, stream, guard, key, &mut watch, cancel,
         );
         let failure = match sent {
             Ok(round) => return Ok(round),
@@ -364,10 +421,31 @@ fn ask(
             shortened = true;
             // A little below, because the price of the question is a guess.
             let limit = u32::try_from(affordable - affordable / 20).unwrap_or(u32::MAX);
-            if answer_limit.is_none() {
+            let limit = limit.min(answer.longest);
+            if !std::mem::replace(&mut answer.short, true) {
                 on_event(Event::LowCredit { max_tokens: limit });
             }
-            *answer_limit = Some(limit);
+            answer.longest = limit;
+            continue;
+        }
+        // The limit is too large for the model, or goes by another name.
+        if let Error::BadRequest { message, .. } = &failure.error
+            && about_limit(message)
+            && refused < MOST_REFUSED
+            && answer.name != AnswerLimit::Nothing
+        {
+            refused += 1;
+            match smaller(message, longest) {
+                Some(limit) => answer.longest = limit,
+                None if config.provider.format == Format::Anthropic => return Err(failure.error),
+                None => {
+                    answer.name = match (answer.name, refused) {
+                        (AnswerLimit::MaxTokens, 1) => AnswerLimit::MaxCompletionTokens,
+                        (AnswerLimit::MaxCompletionTokens, 1) => AnswerLimit::MaxTokens,
+                        _ => AnswerLimit::Nothing,
+                    }
+                }
+            }
             continue;
         }
         let (status, wait) = match failure.error {
@@ -522,7 +600,8 @@ struct Head {
 }
 
 enum Method {
-    Get,
+    /// With what it accepts.
+    Get(&'static str),
     Post(String),
 }
 
@@ -577,8 +656,8 @@ fn request_thread(
         return;
     }
     let result = match method {
-        Method::Get => {
-            let mut request = agent.get(&url).header("Accept", "application/json");
+        Method::Get(accept) => {
+            let mut request = agent.get(&url).header("Accept", accept);
             for (name, value) in headers {
                 request = request.header(name, value);
             }
@@ -758,6 +837,13 @@ pub(crate) struct Round {
     pub usage: Usage,
     /// The company that ran it, when the service tells.
     pub run_by: Option<String>,
+    /// What it searched the web for.
+    pub searched: Searched,
+    /// See [`Message::parts`].
+    pub parts: Vec<Value>,
+    /// The service stopped in the middle of its searches; sent back as it
+    /// is, the answer goes on.
+    pub paused: bool,
 }
 
 /// A request that failed.
@@ -792,6 +878,9 @@ pub(crate) trait Stream {
         key: &str,
         on_event: &mut dyn FnMut(Event),
     ) -> Result<(), Error>;
+    /// The texts that grow while the answer arrives, thinking included, and
+    /// whether each is the arguments of a tool.
+    fn growing(&self) -> Vec<(&str, bool)>;
     fn saw_event(&self) -> bool;
     /// The answer said it was complete, so a closed connection is its end.
     fn complete(&self) -> bool;
@@ -806,6 +895,7 @@ fn chat(
     headers: &Headers,
     body: String,
     mut state: Box<dyn Stream>,
+    mut guard: Guard<'_>,
     key: &str,
     on_event: &mut dyn FnMut(Event),
     cancel: &AtomicBool,
@@ -850,6 +940,8 @@ fn chat(
             }
             state.event(&data, key, on_event)?;
         }
+        // Leaving here closes the connection, which ends the bill.
+        guard.look(&*state, on_event)?;
         if parser.is_done() {
             break;
         }
@@ -1059,12 +1151,58 @@ fn get_json(
     key: &str,
 ) -> Result<Vec<u8>, Error> {
     let idle = config.idle_timeout;
-    let connection = start_request(agent, url, headers, Method::Get)?;
+    let connection = start_request(agent, url, headers, Method::Get("application/json"))?;
     let head = connection.head(None, idle)?;
     if head.status != 200 {
         return Err(status_error(&connection, None, idle, &head, key));
     }
     connection.body(None, idle, MAX_JSON_BODY, false)
+}
+
+/// Reads something at most `limit` bytes long from a service that needs no
+/// key. It learns only the name of the program.
+pub(crate) fn get_bytes(
+    url: &str,
+    accept: &'static str,
+    limit: usize,
+    cancel: &AtomicBool,
+) -> Result<Vec<u8>, Error> {
+    let config = Config {
+        idle_timeout: Duration::from_secs(20),
+        ..Config::default()
+    };
+    let name = ureq::http::HeaderValue::from_static("Nexis");
+    let headers = vec![("User-Agent", name)];
+    let agent = build_agent(&config);
+    let connection = start_request(&agent, url, &headers, Method::Get(accept))?;
+    let head = connection.head(Some(cancel), config.idle_timeout)?;
+    if head.status != 200 {
+        let idle = config.idle_timeout;
+        return Err(status_error(&connection, Some(cancel), idle, &head, ""));
+    }
+    connection.body(Some(cancel), config.idle_timeout, limit, false)
+}
+
+/// Posts JSON with the key and reads a JSON answer at most `limit` long.
+pub(crate) fn ask_json(
+    config: &Config,
+    key: &ApiKey,
+    url: &str,
+    body: Option<String>,
+    limit: usize,
+    cancel: &AtomicBool,
+) -> Result<Vec<u8>, Error> {
+    check_endpoint(url)?;
+    let headers = request_headers(config, key)?;
+    let method = body.map_or(Method::Get("application/json"), Method::Post);
+    let connection = start_request(&build_agent(config), url, &headers, method)?;
+    let idle = config.idle_timeout;
+    let head = connection.head(Some(cancel), idle)?;
+    if head.status != 200 {
+        let secret = key.expose_secret();
+        return Err(status_error(&connection, Some(cancel), idle, &head, secret));
+    }
+    connection.body(Some(cancel), idle, limit, false)
 }
 
 /// Posts JSON and reads a JSON answer, without a key: for the login.

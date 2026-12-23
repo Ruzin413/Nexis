@@ -219,6 +219,10 @@ fn watch(describe: fn(&str, &str) -> String, meter: &mut Meter) -> impl FnMut(Se
                 run.suggested.get_or_insert(at);
                 println!("             suggests: {}", p.label);
             }
+            SessionEvent::Pictures(w) => {
+                println!("    {at:5.1} s  wants {} pictures", w.pictures.len())
+            }
+            SessionEvent::Remember(rule) => println!("    {at:5.1} s  offers to keep: {rule}"),
             SessionEvent::Thinking(_) if thoughts => {}
             SessionEvent::Thinking(_) => {
                 thoughts = true;
@@ -230,6 +234,11 @@ fn watch(describe: fn(&str, &str) -> String, meter: &mut Meter) -> impl FnMut(Se
                     r.status, r.wait
                 );
             }
+            SessionEvent::Searched(s) => println!(
+                "    {at:5.1} s  searched {:?}, {} pages",
+                s.words,
+                s.pages.len()
+            ),
             SessionEvent::RunBy(company) => println!("    {at:5.1} s  run by {company}"),
             SessionEvent::LowCredit { max_tokens } => {
                 println!("    {at:5.1} s  LITTLE CREDIT: at most {max_tokens} tokens");

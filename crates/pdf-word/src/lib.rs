@@ -8,23 +8,26 @@
 //! the structure that some programs add to the file.
 //!
 //! A page is read in these steps, each in its own module: `page` takes the
-//! letters and lines, `grid` finds ruled tables, `layout` makes lines and
-//! columns, `para` paragraphs. Then `repeat` finds the headers, `flow` puts
-//! the pages together, `styles` finds the headings, and `build` writes the
-//! document.
+//! letters and lines, `grid` finds ruled tables and frames, `layout` makes
+//! lines and columns, `para` paragraphs. Then `repeat` finds the headers,
+//! `notes` the footnotes and endnotes, `flow` puts the pages together,
+//! `styles` finds the headings, and `build` writes the document.
+//!
+//! How much is lost is measured with `tests/support/compare.py`, on files
+//! that `tests/support/samples.ps1` makes with Word.
 //!
 //! Still open:
-//! - Footnotes stay text at the end of the page, and a header that changes
-//!   from chapter to chapter is taken for text.
-//! - A row of a table that goes on over a page becomes two rows.
-//! - Lines whose parts are set apart by tabs can become a table without lines
-//!   if the file has no structure.
+//! - A header that changes from chapter to chapter is taken for text.
+//! - A row of a table that goes on over a page is told from two rows only if
+//!   the file has structure, or if a word goes on and other cells are empty.
+//! - Footnotes below each column of a page stay text, and so do notes at
+//!   the end of a chapter.
+//! - Files without structure that Word did not write may get headings one
+//!   level off, and a few lines with tabs become a table if there are many.
 //! - Text from right to left keeps the order in which it is drawn.
 //! - The letters of Devanagari text come out right only if the font is given
-//!   by [`Options::fonts`] or the file states them well.
-//! - The time for a file of 300 pages is not measured (`tests/speed.rs`), and
-//!   the comparison with files of Word (`tests/word.rs`) runs only where they
-//!   are; it has no lowest share that it demands.
+//!   by [`Options::fonts`] or the file states them well. Fonts with letters
+//!   in the place of others, such as Preeti, give what the file says.
 
 mod build;
 mod cells;
@@ -33,6 +36,7 @@ mod fonts;
 mod grid;
 mod layout;
 mod lists;
+mod notes;
 mod numbers;
 mod page;
 mod para;
@@ -93,6 +97,10 @@ pub type Progress<'a> = &'a (dyn Fn(usize) -> bool + Sync);
 struct Read {
     parts: Parts,
     media: BTreeMap<String, Media>,
+    is_scanned: bool,
+    drawings: usize,
+    drawn_words: usize,
+    is_unread: bool,
 }
 
 /// The pages as one text.
@@ -105,6 +113,28 @@ struct Whole {
     links: Links,
     tags: Tags,
     pages: Range<usize>,
+    notes: notes::Notes,
+    background: Option<u32>,
+    lost: Lost,
+}
+
+/// What a document cannot show as the pages did.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Lost {
+    /// Pages without text, such as scanned ones: each is a picture.
+    pub scanned: usize,
+    /// Drawings of lines and curves that became pictures.
+    pub drawings: usize,
+    /// Fields of forms that became text.
+    pub fields: usize,
+    /// Comments and marks that readers put on the pages.
+    pub remarks: usize,
+    /// Words in drawings, which are parts of the pictures.
+    pub drawn_words: usize,
+    /// Pages of which nothing could be read.
+    pub unread: usize,
+    /// The file ends too early, as after a download that broke off.
+    pub is_cut: bool,
 }
 
 fn read(document: &Arc<Document>, options: &Options, progress: Progress) -> Result<Whole, Error> {
@@ -125,8 +155,18 @@ fn read(document: &Arc<Document>, options: &Options, progress: Progress) -> Resu
     )?;
 
     let mut media = BTreeMap::new();
+    let mut lost = Lost {
+        fields: document.fields().len(),
+        remarks: remarks(document, &pages),
+        is_cut: document.is_cut_off(),
+        ..Lost::default()
+    };
     let mut parts = Vec::with_capacity(read.len());
     for page in read {
+        lost.scanned += usize::from(page.is_scanned);
+        lost.drawings += page.drawings;
+        lost.drawn_words += page.drawn_words;
+        lost.unread += usize::from(page.is_unread);
         media.extend(page.media);
         parts.push(page.parts);
     }
@@ -135,6 +175,9 @@ fn read(document: &Arc<Document>, options: &Options, progress: Progress) -> Resu
         repeat::take(&mut parts, true),
         repeat::take(&mut parts, false),
     ];
+    let notes = notes::take(&mut parts);
+    parts.iter_mut().for_each(layout::place_turned);
+    let background = page_color(&parts);
     let mut words = text::Words::new(made_by_word(document));
     for line in parts.iter().flat_map(|page| &page.lines) {
         words.add(line);
@@ -142,6 +185,7 @@ fn read(document: &Arc<Document>, options: &Options, progress: Progress) -> Resu
     let flat = parts.into_iter().map(|parts| flow::Page {
         width: parts.width,
         height: parts.height,
+        notes: parts.notes,
         bands: layout::bands(parts),
     });
     let (sections, placed) = flow::flow(flat.collect());
@@ -154,7 +198,27 @@ fn read(document: &Arc<Document>, options: &Options, progress: Progress) -> Resu
         links,
         tags,
         pages,
+        notes,
+        background,
+        lost,
     })
+}
+
+/// The colour that most pages have.
+fn page_color(pages: &[Parts]) -> Option<u32> {
+    let mut counter = styles::Counter::new();
+    for page in pages {
+        counter.add(page.background, 1);
+    }
+    counter.most().flatten()
+}
+
+/// How many comments and marks there are; links and fields are none.
+fn remarks(document: &Document, pages: &Range<usize>) -> usize {
+    let all = pages
+        .clone()
+        .filter_map(|page| document.annotations(page).ok());
+    all.map(|own| own.len()).sum()
 }
 
 /// Makes a Word document of a PDF file.
@@ -163,6 +227,15 @@ pub fn convert(
     options: &Options,
     progress: Progress,
 ) -> Result<Doc, Error> {
+    Ok(convert_and_tell(document, options, progress)?.0)
+}
+
+/// The same, with what the document lost on the way.
+pub fn convert_and_tell(
+    document: &Arc<Document>,
+    options: &Options,
+    progress: Progress,
+) -> Result<(Doc, Lost), Error> {
     let whole = read(document, options, progress)?;
     let outline: Vec<Outline> = document
         .bookmarks()
@@ -183,10 +256,11 @@ pub fn convert(
         targets,
         media: whole.media,
         words: whole.words,
-        pages: whole.pages.len(),
         properties: properties(document),
+        notes: whole.notes,
+        background: whole.background,
     })?;
-    Ok(doc)
+    Ok((doc, whole.lost))
 }
 
 /// The tables on the pages of [`Options::pages`], for copying them into a
@@ -258,7 +332,7 @@ fn read_pages(
     let work = |from: usize| -> Result<Vec<Read>, Error> {
         let mut renderer = renderer(document, options);
         let mut out = Vec::new();
-        for index in from..(from + size).min(count) {
+        for (index, links) in links.iter().enumerate().skip(from).take(size) {
             if stop.load(Ordering::Relaxed) {
                 return Err(Error::Stopped);
             }
@@ -266,7 +340,7 @@ fn read_pages(
                 &mut renderer,
                 options,
                 pages.start + index,
-                &links[index],
+                links,
                 tags,
             )?);
             if !progress(done.fetch_add(1, Ordering::Relaxed) + 1) {
@@ -302,9 +376,18 @@ fn read_page(
     links: &[(Area, u32)],
     tags: &Tags,
 ) -> Result<Read, Error> {
-    let parts = renderer.parts(page)?;
-    let mut sheet = page::read(parts, links, &options.families);
-    for piece in &mut sheet.pieces {
+    // A page that cannot be read is no reason to lose the others.
+    let parts = renderer.parts(page).ok();
+    let is_unread = parts.is_none();
+    let mut sheet = match parts {
+        Some(parts) => page::read(parts, links, &options.families),
+        None => page::Sheet {
+            width: 612.0,
+            height: 792.0,
+            ..page::Sheet::default()
+        },
+    };
+    for piece in sheet.pieces.iter_mut().chain(&mut sheet.turned) {
         piece.mark = piece.mark.and_then(|mark| tags.paragraph(page, mark));
     }
     let texts = tags.pictures.get(&page);
@@ -314,12 +397,20 @@ fn read_page(
         }
     }
     let mut media = BTreeMap::new();
+    let is_scan = sheet.is_scan;
     let size = sheet.width * sheet.height;
-    let has_text = !sheet.pieces.is_empty();
+    let has_text = !sheet.pieces.is_empty() || !sheet.turned.is_empty();
+    let drawn_words = sheet.drawn_words;
+    let is_scanned = !has_text
+        && sheet
+            .shown
+            .iter()
+            .any(|shown| shown.area.width() * shown.area.height() > size * 0.5);
+    let drawings = sheet.shown.iter().filter(|s| s.picture.is_none()).count();
     // The picture of a scanned page is not needed when its text is there.
-    sheet
-        .shown
-        .retain(|shown| !has_text || shown.area.width() * shown.area.height() < size * 0.8);
+    sheet.shown.retain(|shown| {
+        !has_text || !is_scan || shown.area.width() * shown.area.height() < size * 0.8
+    });
     let mut painted = None;
     for (index, shown) in sheet.shown.iter_mut().enumerate() {
         let known = shown
@@ -359,6 +450,10 @@ fn read_page(
     Ok(Read {
         parts: layout::parts(sheet),
         media,
+        is_scanned,
+        drawings,
+        drawn_words,
+        is_unread,
     })
 }
 

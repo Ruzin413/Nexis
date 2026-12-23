@@ -10,8 +10,9 @@ use crate::client::{ApiError, Event, ModelInfo, Round, Stream, map_api_error};
 use crate::config::Config;
 use crate::error::Error;
 use crate::pictures::{Sent, sent};
-use crate::provider::{Listing, StreamUsage};
+use crate::provider::{AnswerLimit, Listing, StreamUsage};
 use crate::routing;
+use crate::web::{self, Searched};
 
 /// Most entries read from one model list.
 pub(crate) const MAX_MODELS: usize = 5000;
@@ -21,11 +22,13 @@ use crate::types::{FunctionCall, Message, Thinking, ToolCall, ToolDefinition, Us
 struct ChatRequest<'a> {
     model: String,
     messages: Vec<Sent<'a>>,
-    #[serde(skip_serializing_if = "<[ToolDefinition]>::is_empty")]
-    tools: &'a [ToolDefinition],
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    tools: Vec<Offered<'a>>,
     stream: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     max_tokens: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    max_completion_tokens: Option<u32>,
     /// Who may run the model; sent only where the service has such options.
     #[serde(flatten)]
     routing: Map<String, Value>,
@@ -34,25 +37,40 @@ struct ChatRequest<'a> {
     stream_options: Option<StreamOptions>,
 }
 
+/// A tool of ours, or the search of the service.
+#[derive(Serialize)]
+#[serde(untagged)]
+enum Offered<'a> {
+    Ours(&'a ToolDefinition),
+    Web(Value),
+}
+
 #[derive(Serialize)]
 struct StreamOptions {
     include_usage: bool,
 }
 
-/// `max_tokens` limits the answer; without it the model's own limit counts.
+/// `longest` limits the answer, under the name the service knows.
+/// `searches` of the web may still be made.
 pub(crate) fn request_body(
     config: &Config,
     messages: &[Message],
     tools: &[ToolDefinition],
-    max_tokens: Option<u32>,
+    searches: u32,
+    (name, longest): (AnswerLimit, u32),
 ) -> Result<String, Error> {
     let provider = &config.provider;
     let request = ChatRequest {
         model: routing::model_name(config),
         messages: sent(messages, provider.privacy_routing),
-        tools,
+        tools: tools
+            .iter()
+            .map(Offered::Ours)
+            .chain(web::tool(config, searches).map(Offered::Web))
+            .collect(),
         stream: true,
-        max_tokens,
+        max_tokens: (name == AnswerLimit::MaxTokens).then_some(longest),
+        max_completion_tokens: (name == AnswerLimit::MaxCompletionTokens).then_some(longest),
         routing: routing::request_fields(config),
         stream_options: (provider.stream_usage == StreamUsage::Ask).then_some(StreamOptions {
             include_usage: true,
@@ -109,6 +127,9 @@ struct StreamDelta {
     reasoning_content: Option<Value>,
     #[serde(default)]
     reasoning_details: Option<Value>,
+    /// The pages an answer rests on, after a search of the web.
+    #[serde(default)]
+    annotations: Option<Value>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -139,6 +160,8 @@ struct UsageWire {
     total_tokens: Option<u64>,
     #[serde(default, deserialize_with = "de_opt_f64")]
     cost: Option<f64>,
+    #[serde(default)]
+    server_tool_use_details: Option<Value>,
 }
 
 impl UsageWire {
@@ -321,6 +344,7 @@ pub(crate) struct RoundState {
     /// Where the answer names the company that ran it.
     told_in: &'static [&'static str],
     run_by: Option<String>,
+    searched: Searched,
 }
 
 impl RoundState {
@@ -336,6 +360,7 @@ impl RoundState {
             finish_reason: None,
             told_in,
             run_by: None,
+            searched: Searched::default(),
         }
     }
 
@@ -401,6 +426,10 @@ impl RoundState {
             return Err(map_api_error(error, key));
         }
         if let Some(usage) = chunk.usage.or(chunk.x_groq.and_then(|extra| extra.usage)) {
+            if let Some(tools) = &usage.server_tool_use_details {
+                self.searched
+                    .count_in(&serde_json::json!({"server_tool_use_details": tools}));
+            }
             self.usage = usage.into_usage();
         }
         let Some(choice) = chunk.choices.and_then(|choices| choices.into_iter().next()) else {
@@ -431,6 +460,9 @@ impl RoundState {
         {
             self.text.push_str(&content);
             on_event(Event::Text(content));
+        }
+        if let Some(pages) = &delta.annotations {
+            self.searched.add_annotations(pages);
         }
         for call in delta.tool_calls.into_iter().flatten() {
             self.tool_calls.add(call);
@@ -477,6 +509,22 @@ impl Stream for RoundState {
         self.chunk(chunk, key, on_event)
     }
 
+    fn growing(&self) -> Vec<(&str, bool)> {
+        let thinking = &self.thinking;
+        let thought = thinking
+            .reasoning
+            .as_ref()
+            .or(thinking.reasoning_content.as_ref());
+        let words = [Some(&self.text), thought].into_iter().flatten();
+        let words = words.map(|t| (t.as_str(), false));
+        let calls = self
+            .tool_calls
+            .parts
+            .iter()
+            .map(|p| (p.arguments.as_str(), true));
+        words.chain(calls).collect()
+    }
+
     fn saw_event(&self) -> bool {
         self.saw_event
     }
@@ -493,6 +541,9 @@ impl Stream for RoundState {
             tool_calls: self.tool_calls.finish(self.round),
             usage: self.usage,
             run_by: self.run_by,
+            searched: self.searched,
+            parts: Vec::new(),
+            paused: false,
         }
     }
 }

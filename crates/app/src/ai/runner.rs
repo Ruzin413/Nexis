@@ -12,7 +12,7 @@ use super::shelf::{Brought, Place, Shelf};
 use ed_ai_client::{ApiKey, Config, Error, ModelInfo, Retrying, Usage, list_models};
 use ed_ai_tools::{
     PdfRequest, Proposal, Request, Seen, Session, SessionEvent, SessionSummary, SlideEyes,
-    SlideHelp, SlidesRequest, WordRequest, by_slide, describe_call, describe_pdf_call,
+    SlideHelp, SlidesRequest, Wishes, WordRequest, by_slide, describe_call, describe_pdf_call,
     describe_slides_call, describe_word_call, slides_of,
 };
 use ed_model::doc::Doc;
@@ -47,6 +47,18 @@ pub enum Job {
     },
 }
 
+impl Job {
+    /// The conversation, to tell it more before it starts.
+    pub fn session(&mut self) -> &mut Session {
+        match self {
+            Job::Sheet { session, .. }
+            | Job::Word { session, .. }
+            | Job::Slides { session, .. }
+            | Job::Pdf { session, .. } => session,
+        }
+    }
+}
+
 /// How a request ended.
 pub struct Done {
     pub session: Session,
@@ -72,9 +84,17 @@ pub enum RunEvent {
     /// A tool started, in plain words.
     Tool(String),
     Proposed(Proposal),
+    /// The model offers to keep this as a rule of the document.
+    Remember(String),
+    /// The model would like pictures.
+    Pictures(Wishes),
     Usage(Usage),
+    /// The model with its prices, which were looked up.
+    Priced(ModelInfo),
     /// The company that ran a part of it.
     RunBy(String),
+    /// The service searched the web.
+    Searched(ed_ai_client::Searched),
     /// A piece of the model's thinking.
     Thinking(String),
     /// Turned away for the moment; sent again after a pause.
@@ -112,6 +132,28 @@ pub fn start(job: Job, config: Config, key: ApiKey) -> RunHandle {
     RunHandle { cancel, events }
 }
 
+/// The same for a model whose price is not known yet: it is looked up
+/// first, as only then the limit of money counts while an answer arrives.
+pub fn start_unpriced(job: Job, mut config: Config, key: ApiKey) -> RunHandle {
+    let cancel = Arc::new(AtomicBool::new(false));
+    let (tx, events) = channel();
+    let flag = Arc::clone(&cancel);
+    thread::spawn(move || {
+        // Without an answer the other limits hold, and it is asked for again
+        // with the next question.
+        if let Ok(list) = list_models(&config, &key) {
+            let found = list.into_iter().find(|m| m.id == config.model);
+            let model = found.unwrap_or_else(|| ModelInfo::bare(config.model.as_str()));
+            if let Some(money) = &mut config.money {
+                (money.prompt, money.completion) = (model.prompt_price, model.completion_price);
+            }
+            let _ = tx.send(RunEvent::Priced(model));
+        }
+        run(job, &config, &key, &tx, &flag)
+    });
+    RunHandle { cancel, events }
+}
+
 fn run(job: Job, config: &Config, key: &ApiKey, tx: &Sender<RunEvent>, cancel: &AtomicBool) {
     // A closed channel means the window is gone: the cancel flag is set too.
     let send = |event| {
@@ -125,8 +167,11 @@ fn run(job: Job, config: &Config, key: &ApiKey, tx: &Sender<RunEvent>, cancel: &
                     RunEvent::Tool(describe(&c.function.name, &c.function.arguments))
                 }
                 SessionEvent::Proposed(p) => RunEvent::Proposed(p),
+                SessionEvent::Remember(rule) => RunEvent::Remember(rule),
+                SessionEvent::Pictures(wishes) => RunEvent::Pictures(wishes),
                 SessionEvent::Usage(u) => RunEvent::Usage(u),
                 SessionEvent::RunBy(company) => RunEvent::RunBy(company),
+                SessionEvent::Searched(what) => RunEvent::Searched(what),
                 SessionEvent::Thinking(t) => RunEvent::Thinking(t),
                 SessionEvent::Retrying(r) => RunEvent::Retrying(r),
                 SessionEvent::LowCredit { .. } => RunEvent::LowCredit,

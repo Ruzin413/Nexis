@@ -114,6 +114,7 @@ impl Files {
             _ => Vec::new(),
         };
         let info = FileInfo {
+            instructions: !self.instructions(kind).is_empty(),
             name: self.name(kind).into(),
             folder: path
                 .as_deref()

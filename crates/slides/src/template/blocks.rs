@@ -127,6 +127,7 @@ pub struct Plan {
     #[serde(deserialize_with = "many_words")]
     pub periods: Vec<String>,
     /// Up to 8.
+    #[serde(alias = "tasks")]
     pub rows: Vec<PlanRow>,
 }
 
@@ -215,6 +216,45 @@ pub struct Picture {
 }
 
 impl Block {
+    /// What a block without contents needs, as an example in JSON; `None`
+    /// when there is something to show.
+    pub fn lacks(&self) -> Option<&'static str> {
+        let none = |s: &Items| {
+            let empty = |i: &Item| {
+                let words = [&i.head, &i.text, &i.date, &i.value, &i.icon, &i.sign];
+                i.chart.is_none() && words.iter().all(|w| w.trim().is_empty())
+            };
+            s.items.iter().all(empty)
+        };
+        match self {
+            Block::Cards(s) if none(s) => Some(
+                r#"{"kind": "cards", "items": [{"head": "Lodge trek", "text": "8 days, a bed every night"}, {"head": "Camp trek", "text": "11 days in tents"}]}"#,
+            ),
+            Block::Steps(s) | Block::List(s) | Block::Circle(s) if none(s) => Some(
+                r#"{"kind": "steps", "items": [{"head": "Dig", "text": "Twice as wide as the roots"}, {"head": "Plant", "text": "Level with the soil"}]}"#,
+            ),
+            Block::Timeline(s) if none(s) => Some(
+                r#"{"kind": "timeline", "items": [{"date": "May", "head": "Start"}, {"date": "June", "head": "First guests"}]}"#,
+            ),
+            Block::Numbers(s) | Block::Board(s) if none(s) => Some(
+                r#"{"kind": "numbers", "items": [{"value": "38", "text": "lakh rupees in Q4"}, {"value": "90 %", "text": "more than in Q1"}]}"#,
+            ),
+            Block::Chart(s) if s.series.iter().all(|x| x.values.is_empty()) => Some(
+                r#"{"kind": "chart", "type": "col", "names": ["Q1", "Q2"], "series": [{"name": "Sales", "values": [20, 24]}]}"#,
+            ),
+            Block::Table(s) if s.rows.iter().flatten().all(|c| c.trim().is_empty()) => {
+                Some(r#"{"kind": "table", "rows": [["Quarter", "Sales"], ["Q1", "20"]]}"#)
+            }
+            Block::Plan(s) if s.rows.is_empty() => Some(
+                r#"{"kind": "plan", "periods": ["May", "June"], "tasks": [{"name": "Build", "bars": [{"from": 1, "to": 2}]}]}"#,
+            ),
+            Block::Quote(s) if s.text.trim().is_empty() => {
+                Some(r#"{"kind": "quote", "text": "What was said", "by": "Who said it"}"#)
+            }
+            _ => None,
+        }
+    }
+
     /// What went wrong is noted in `d`.
     pub(super) fn draw(&self, d: &mut Draw, at: Box4) {
         match self {
@@ -484,14 +524,22 @@ fn cards(d: &mut Draw, s: &Items, (x, y, w, h): Box4) {
     let top = if side || !signed { 0.0 } else { mark + 18.0 };
     let iw = (cw - 2.0 * pad - left).max(20.0);
     let free = room - 2.0 * pad - top;
-    let big = if large { 26.0 } else { 20.0 };
+    let big = match rows {
+        1 if large => 28.0,
+        1 => 24.0,
+        _ => 20.0,
+    };
     let (hs, hh) = Room::head(iw, free * 0.4, big).fit(d, heads(items));
-    let size = if large { 21.0 } else { 18.0 };
+    let size = match rows {
+        1 if large => 24.0,
+        1 => 22.0,
+        _ => 18.0,
+    };
     let (ts, th) = Room::text(iw, free - hh - 8.0, size)
         .gap(4.0)
         .fit(d, body(items));
     let need = (2.0 * pad + top + hh + 8.0 + th).max(mark + 2.0 * pad);
-    let least = if rows == 1 && boxed { h * 0.76 } else { 0.0 };
+    let least = if rows == 1 && boxed { h * 0.4 } else { 0.0 };
     let ch = room.min((need + 14.0).max(least));
     let spare = h - ch * rows as f64 - gap * (rows - 1) as f64;
     let y = y + spare * if boxed { 0.25 } else { 0.35 };
@@ -684,13 +732,13 @@ fn numbers(d: &mut Draw, s: &Items, (x, y, w, h): Box4) {
     let pad = if boxed { 22.0 } else { 6.0 };
     let iw = cw - 2.0 * pad;
     let (big, small) = match n {
-        1..=3 => (60.0, 22.0),
-        4 => (48.0, 18.0),
+        1..=3 => (60.0, 24.0),
+        4 => (48.0, 22.0),
         _ => (40.0, 18.0),
     };
     let (size, vh) = Room::head(iw, h * 0.55, big).fit(d, values.clone());
     let (ts, th) = Room::text(iw, h - vh - 2.0 * pad, small).fit(d, body(items));
-    let least = if boxed { h * 0.5 } else { 0.0 };
+    let least = if boxed { h * 0.4 } else { 0.0 };
     let ch = h.min((vh + th + 2.0 * pad + 12.0).max(least));
     let y = y + (h - ch) * 0.36;
     let solid = d.style.look.fill == "solid";

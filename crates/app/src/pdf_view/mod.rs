@@ -7,7 +7,7 @@
 
 pub mod draw;
 pub mod file;
-mod fonts;
+pub mod fonts;
 mod layout;
 mod nav;
 mod pane;

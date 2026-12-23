@@ -748,15 +748,21 @@ fn a_deck_in_one_call_is_one_suggestion() {
     history.undo(&mut pres).unwrap();
     assert_eq!(pres, before);
 
-    // One bad slide stops all: the others are numbered after it.
+    // One bad slide leaves the others: a real model lost good slides again
+    // and again while one of the list was refused.
     let mut tools = SlideTools::new(pres.clone(), &mut list, "AI");
     let args = json!({"slides": [{"title": "Tea"}, {"layout": "Nope"}]});
-    let e = tools.call("add_slide", &args.to_string()).unwrap_err();
+    let done = tools.call("add_slide", &args.to_string()).unwrap();
+    let e = done["not_made"][0].as_str().unwrap();
     assert!(
         e.contains("Slide 2 of the list") && e.contains("Title and Content"),
         "{e}"
     );
-    assert_eq!(tools.scratch(), &pres);
+    let count = pres.slide_ids().len();
+    assert_eq!(tools.scratch().slide_ids().len(), count + 1);
+    let args = json!({"slides": [{"layout": "Nope"}, {"layout": "None"}]});
+    let e = tools.call("add_slide", &args.to_string()).unwrap_err();
+    assert!(e.contains("Slide 1") && e.contains("Slide 2"), "{e}");
 }
 
 #[test]
@@ -813,11 +819,6 @@ fn bad_slide_arguments_are_explained() {
     has("read_slide", json!({"slide": 1_000_000_000}), "no slide");
     has("add_slide", json!({"layout": 7777}), "Title and Content");
     has(
-        "add_slide",
-        json!({"layout": layout, "content": [["a"], ["b"]]}),
-        "has 1 places for text",
-    );
-    has(
         "set_text",
         json!({"slide": s, "shape": 4000, "paragraphs": ["x"]}),
         "no shape",
@@ -848,6 +849,18 @@ fn bad_slide_arguments_are_explained() {
         "not found",
     );
     assert!(list.is_empty());
+
+    // Two lists where there is one place: both go in, in their order.
+    let mut tools = SlideTools::new(pres.clone(), &mut list, "AI");
+    let args = json!({"layout": layout, "content": [["a"], ["b", "c"]]});
+    tools.call("add_slide", &args.to_string()).unwrap();
+    let new = *tools.scratch().slide_ids().last().unwrap();
+    let shapes = &tools.scratch().slide(new).unwrap().shapes;
+    let texts: Vec<String> = shapes
+        .iter()
+        .filter_map(|s| Some(s.text()?.to_plain()))
+        .collect();
+    assert!(texts.contains(&"a\nb\nc".to_owned()), "{texts:?}");
 }
 
 // ---------------------------------------------------------------------------

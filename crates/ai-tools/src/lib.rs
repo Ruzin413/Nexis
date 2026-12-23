@@ -19,6 +19,7 @@ mod rewrite;
 mod session;
 pub mod slides;
 pub mod tools;
+mod wishes;
 pub mod word;
 
 pub use address::{
@@ -30,7 +31,8 @@ pub use pdf::{
     PDF_SYSTEM_PROMPT, PdfRequest, PdfSource, PdfTools, describe_pdf_call, pdf_definitions,
 };
 pub use prompt::{
-    SLIDES_SYSTEM_PROMPT, SYSTEM_PROMPT, WORD_SYSTEM_PROMPT, request_message, request_text,
+    DocumentRule, SLIDES_SYSTEM_PROMPT, SYSTEM_PROMPT, WORD_SYSTEM_PROMPT, request_message,
+    request_text,
 };
 pub use rewrite::{TextEdit, diff_words};
 pub use session::{
@@ -42,4 +44,5 @@ pub use slides::{
     slides_of,
 };
 pub use tools::{Proposal, TOOL_NAMES, Tools, definitions};
+pub use wishes::{MOST_WISHES, PictureKind, PictureWish, WishPlace, Wishes};
 pub use word::{WordSelection, WordTools, word_definitions};

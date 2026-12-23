@@ -15,6 +15,7 @@ use ed_model::sheet::Workbook;
 use ed_xlsx::{SheetOrigins, XlsxFile};
 
 use super::disk::{Io, Stamp};
+use super::instructions::Instructions;
 use super::link::Link;
 pub use super::link::{Check, SaveError};
 
@@ -23,6 +24,7 @@ pub struct SheetFile {
     /// The package the book was read from; `None` for a book made from
     /// nothing.
     base: Option<Arc<XlsxFile>>,
+    pub instructions: Instructions,
     origins: SheetOrigins,
     /// How much of the book's sheet list `origins` has followed.
     seen: usize,
@@ -32,6 +34,7 @@ pub struct SheetFile {
 pub struct Snapshot {
     pub workbook: Workbook,
     base: Option<Arc<XlsxFile>>,
+    pub instructions: Instructions,
     origins: SheetOrigins,
 }
 
@@ -41,7 +44,7 @@ impl Snapshot {
             Some(base) => base.save_with_origins(&self.workbook, &self.origins),
             None => ed_xlsx::save_new(&self.workbook),
         };
-        r.map_err(|e| e.to_string())
+        self.instructions.put(r.map_err(|e| e.to_string())?)
     }
 }
 
@@ -54,6 +57,7 @@ pub fn read_xlsx(bytes: &[u8]) -> Result<(Book, SheetFile), String> {
         link: Link::default(),
         origins: file.sheet_origins(),
         base: Some(Arc::new(file)),
+        instructions: Instructions::read(bytes),
         seen: book.sheet_moves().len(),
     };
     Ok((book, link))
@@ -65,6 +69,7 @@ impl SheetFile {
         SheetFile {
             link: Link::default(),
             base: None,
+            instructions: Instructions::default(),
             origins: SheetOrigins(vec![None; book.sheet_count()]),
             seen: book.sheet_moves().len(),
         }
@@ -107,6 +112,7 @@ impl SheetFile {
         Ok(Snapshot {
             workbook: book.workbook().clone(),
             base: self.base.clone(),
+            instructions: self.instructions.clone(),
             origins: self.origins.clone(),
         })
     }

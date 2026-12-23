@@ -2,9 +2,9 @@
 
 use std::sync::Arc;
 
-use ed_model::doc::{Align, Block, Container, Doc, LineSpacing};
+use ed_model::doc::{Align, Block, Container, Doc, Highlight, Inline, LineSpacing, NoteKind};
 use ed_pdf_read::Document;
-use ed_pdf_word::{CellValue, Error, Options, convert, tables};
+use ed_pdf_word::{CellValue, Error, Options, convert, convert_and_tell, tables};
 use proptest::prelude::*;
 
 /// A file with these page contents. The fonts F, B (bold) and H (another
@@ -381,4 +381,247 @@ proptest! {
             let _ = convert(&document, &Options::default(), &|_| true);
         }
     }
+}
+
+/// Small raised letters at `x` and the baseline `y` of the others.
+fn raised(x: f32, y: f32, text: &str) -> String {
+    line("F", 6.5, x, y - 4.0, text)
+}
+
+fn rule(y: f32, width: f32) -> String {
+    format!("72 {} {width} 0.6 re f\n", 792.0 - y)
+}
+
+/// A line of text with a raised part behind it and more text.
+fn with_raised(y: f32, before: &str, up: &str, after: &str) -> String {
+    let x = 72.0 + before.len() as f32 * 6.6;
+    let end = x + up.len() as f32 * 3.9;
+    line("F", 11.0, 72.0, y, before) + &raised(x, y, up) + &line("F", 11.0, end, y, after)
+}
+
+/// A line of a note.
+fn note(y: f32, label: &str, text: &str) -> String {
+    let start = if label.is_empty() { 0.0 } else { 6.0 };
+    raised(72.0, y, label) + &line("F", 9.0, 72.0 + start, y, text)
+}
+
+#[test]
+fn footnotes_are_told_from_powers_and_go_on_over_a_page() {
+    let first = with_raised(90.0, "The field is 20 m", "2", " wide and the 1") // 1st
+        + &with_raised(118.0, "Others saw it too", "1", ", in the spring.")
+        + &with_raised(150.0, "Nobody asked them", "2", " why it was so.")
+        + &line("F", 11.0, 72.0, 180.0, "The page ends here.")
+        + &rule(640.0, 144.0)
+        + &note(655.0, "1", "Told by a farmer.")
+        + &note(
+            667.0,
+            "2",
+            "This note is long and goes on over the end of the page because there is much to say",
+        );
+    let second = line("F", 11.0, 72.0, 90.0, "More text stands on the next page.")
+        + &with_raised(118.0, "It has a note too", "3", ".")
+        + &line("F", 11.0, 72.0, 150.0, "Then it ends.")
+        + &rule(640.0, 468.0)
+        + &note(655.0, "", "and no more room there.")
+        + &note(667.0, "3", "Seen later.");
+    let doc = made(&[first, second]);
+    let doc = ed_docx::open(&ed_docx::save_new(&doc).unwrap()).unwrap().0;
+    let notes = doc.note_refs(NoteKind::Footnote);
+    let notes: Vec<(String, Vec<String>)> = notes
+        .into_iter()
+        .map(|note| {
+            let ids = doc.children(Container::Note(note.id)).unwrap();
+            let texts = ids.iter().map(|id| {
+                let text = &doc.paragraph(*id).unwrap().text.text;
+                text.replace('\u{FFFC}', "").trim().to_string()
+            });
+            (note.label, texts.collect())
+        })
+        .collect();
+    let long = "This note is long and goes on over the end of the page because there is much to \
+                say and no more room there.";
+    assert_eq!(
+        notes,
+        [
+            ("1".to_string(), vec!["Told by a farmer.".to_string()]),
+            ("2".into(), vec![long.into()]),
+            ("3".into(), vec!["Seen later.".into()]),
+        ]
+    );
+    let body: Vec<String> = texts(&doc).into_iter().map(|text| text.1).collect();
+    assert_eq!(body[0], "The field is 20 m2 wide and the 1");
+    assert_eq!(body[1], "Others saw it too\u{FFFC}, in the spring.");
+    assert_eq!(body.last().unwrap(), "Then it ends.");
+}
+
+#[test]
+fn raised_numbers_without_a_note_stay_text() {
+    let doc = made(&[with_raised(90.0, "Take 5 cm", "3", " of water.")
+        + &line("F", 11.0, 72.0, 120.0, "Then wait.")
+        + &line("F", 9.0, 72.0, 700.0, "Small print without a number.")]);
+    assert!(doc.note_refs(NoteKind::Footnote).is_empty());
+    assert_eq!(texts(&doc)[0].1, "Take 5 cm3 of water.");
+}
+
+/// The limit is for GitHub's computer and unoptimised code; what users have
+/// takes about a second.
+#[test]
+fn three_hundred_pages_take_less_than_twenty_seconds() {
+    // Numbers as letters: lines that differ in their numbers only and stand
+    // at one place are headers.
+    let word = |number: usize| -> String {
+        let digits = number.to_string().into_bytes().into_iter();
+        digits
+            .map(|digit| char::from(digit - b'0' + b'k'))
+            .collect()
+    };
+    let pages: Vec<String> = (0..300)
+        .map(|page| {
+            let lines = (0..46).map(|index| {
+                let text = format!(
+                    "Page {} has line {} with words that say little, as others do",
+                    word(page),
+                    word(index)
+                );
+                line("F", 11.0, 72.0, 80.0 + index as f32 * 13.43, &text)
+            });
+            lines.collect()
+        })
+        .collect();
+    let document = open(&pages);
+    let start = std::time::Instant::now();
+    let doc = convert(&document, &Options::default(), &|_| true).unwrap();
+    let took = start.elapsed();
+    println!("300 pages in {took:.1?}");
+    let all: String = texts(&doc).into_iter().map(|text| text.1 + " ").collect();
+    let last = format!("Page {} has line {} with", word(299), word(45));
+    assert!(all.contains(&last));
+    assert_eq!(all.matches("words that say little").count(), 300 * 46);
+    assert!(took.as_secs() < 20, "{took:?}");
+}
+
+#[test]
+fn letters_that_stand_apart_are_still_words() {
+    let spaced = line("F", 11.0, 72.0, 90.0, "VALLEY NEWS").replace("BT ", "BT 3 Tc ");
+    let plain = line("F", 11.0, 72.0, 130.0, "Then the text goes on.").replace("BT ", "BT 0 Tc ");
+    let doc = made(&[spaced + &plain]);
+    let found = texts(&doc);
+    assert_eq!(found[0].1, "VALLEY NEWS");
+    let spacings = doc.body().iter().filter_map(|id| doc.paragraph(*id));
+    let spacings: Vec<_> = spacings.map(|p| p.text.spans[0].format.spacing).collect();
+    assert_eq!(spacings, [Some(60), None]);
+}
+
+/// The texts of a header with its fields as `<Page>`.
+fn header_texts(doc: &Doc) -> Vec<String> {
+    let places = doc.headers().into_iter();
+    let ids = places.flat_map(|place| {
+        doc.children(Container::Header(place))
+            .unwrap_or(&[])
+            .to_vec()
+    });
+    let texts = ids.filter_map(|id| {
+        let text = &doc.paragraph(id)?.text;
+        let mut fields = text.objects.iter();
+        let shown = text.text.chars().map(|c| match c {
+            '\u{FFFC}' => format!("<{:?}>", fields.next().unwrap().page_field().unwrap()),
+            c => c.to_string(),
+        });
+        Some(shown.collect())
+    });
+    texts.collect()
+}
+
+#[test]
+fn only_numbers_that_run_along_are_page_numbers() {
+    let page = |number: usize, header: &str| {
+        line("F", 9.0, 72.0, 40.0, header)
+            + &line("F", 9.0, 486.0, 40.0, &format!("Page {number}"))
+            + &line(
+                "F",
+                11.0,
+                72.0,
+                90.0,
+                &format!(
+                    "Text {} of its own.",
+                    ["one", "two", "three", "four", "five", "six"][number - 1]
+                ),
+            )
+    };
+    let pages: Vec<String> = (1..=5).map(|n| page(n, "Form W-9 (Rev. 3-2024)")).collect();
+    assert_eq!(
+        header_texts(&made(&pages)),
+        ["Form W-9 (Rev. 3-2024)\tPage <Page>"]
+    );
+
+    // Nothing is lost when the header is another one in the second half.
+    let pages: Vec<String> = (1..=6)
+        .map(|n| page(n, if n < 4 { "About rivers" } else { "About lakes" }))
+        .collect();
+    let doc = made(&pages);
+    let mut all = header_texts(&doc);
+    all.extend(texts(&doc).into_iter().map(|text| text.1));
+    let all = all.join(" ");
+    assert!(
+        all.contains("About rivers") && all.contains("About lakes"),
+        "{all}"
+    );
+}
+
+#[test]
+fn white_text_on_a_dark_box_can_still_be_read() {
+    let content = "0 0 0 rg 72 690 60 14 re f 1 1 1 rg\n".to_string()
+        + &line("B", 11.0, 80.0, 99.0, "Part I")
+        + "0 0 0 rg\n"
+        + &line("B", 11.0, 160.0, 99.0, "Numbers of the form")
+        + &line("F", 11.0, 72.0, 130.0, "Then the text goes on.");
+    let doc = made(&[content]);
+    let id = doc.body()[0];
+    let text = &doc.paragraph(id).unwrap().text;
+    assert!(text.text.starts_with("Part I"), "{}", text.text);
+    assert_eq!(text.spans[0].format.highlight, Some(Highlight::Black));
+    assert_eq!(text.spans.last().unwrap().format.highlight, None);
+}
+
+#[test]
+fn turned_text_is_a_turned_box() {
+    let content = "BT /F 12 Tf 0 1 -1 0 40 300 Tm (Print or type.) Tj ET\n\
+         BT /F 12 Tf 0 1 -1 0 54 300 Tm (See the third page.) Tj ET\n"
+        .to_string()
+        + &line("F", 11.0, 72.0, 90.0, "The text of the page.");
+    let doc = made(&[content]);
+    let shape = doc.body().iter().find_map(|id| {
+        let objects = &doc.paragraph(*id)?.text.objects;
+        objects.iter().find_map(|object| match object {
+            Inline::Shape(shape) => Some(shape.clone()),
+            _ => None,
+        })
+    });
+    let shape = shape.expect("no box");
+    // Upwards is three quarters of a turn to the right.
+    assert_eq!(shape.rotation, 270 * 60_000);
+    let ids = doc.children(Container::Box(shape.text.unwrap())).unwrap();
+    let texts: Vec<&str> = ids
+        .iter()
+        .map(|id| doc.paragraph(*id).unwrap().text.text.as_str())
+        .collect();
+    assert_eq!(texts.join(" "), "Print or type. See the third page.");
+    assert!(shape.width > shape.height * 2);
+}
+
+#[test]
+fn a_file_without_its_end_says_so() {
+    let whole = file(&[
+        line("F", 11.0, 72.0, 90.0, "The first page."),
+        line("F", 11.0, 72.0, 90.0, "The second page."),
+    ]);
+    let told = |data: Vec<u8>| {
+        let document = Arc::new(Document::open(data).unwrap());
+        convert_and_tell(&document, &Options::default(), &|_| true).unwrap()
+    };
+    assert!(!told(whole.clone()).1.is_cut);
+    let end = whole.windows(4).rposition(|part| part == b"xref").unwrap();
+    let (doc, lost) = told(whole[..end - 20].to_vec());
+    assert!(lost.is_cut);
+    assert_eq!(texts(&doc)[0].1, "The first page.");
 }

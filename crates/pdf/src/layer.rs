@@ -222,7 +222,7 @@ impl PageWriter<'_> {
         for value in map.0 {
             finite(value, "picture")?;
         }
-        let Some(number) = self.pictures.keys().position(|k| k == media) else {
+        let Some(&(number, _)) = self.pictures.get(media) else {
             let corners = [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)];
             let mut corners = corners
                 .map(|(x, y)| map.apply(Point::new(x, y)))

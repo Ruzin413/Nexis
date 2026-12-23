@@ -19,6 +19,7 @@ mod options;
 mod paint;
 mod pdf_export;
 mod pdf_view;
+mod pdf_word;
 mod pictures;
 mod preferences;
 mod print;
@@ -30,6 +31,7 @@ mod stress;
 mod view;
 #[cfg(test)]
 mod walk;
+mod wanted;
 mod windows;
 
 use ed_editor::Editor;

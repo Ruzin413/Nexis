@@ -17,11 +17,17 @@ use crate::openai;
 use crate::pictures;
 use crate::provider::Listing;
 use crate::types::{FunctionCall, Message, Role, Thinking, ToolCall, ToolDefinition, Usage};
+use crate::web::{self, Searched};
+
+/// Most parts kept of one answer.
+const MOST_PARTS: usize = 500;
 
 pub(crate) fn request_body(
     config: &Config,
     messages: &[Message],
     tools: &[ToolDefinition],
+    searches: u32,
+    longest: u32,
 ) -> Result<String, Error> {
     let mut system = Vec::new();
     let mut turns: Vec<(&'static str, Vec<Value>)> = Vec::new();
@@ -35,6 +41,8 @@ pub(crate) fn request_body(
                 continue;
             }
             Role::User => ("user", text_block(text).into_iter().collect()),
+            // With what it found, exactly as it came.
+            Role::Assistant if !message.parts.is_empty() => ("assistant", message.parts.clone()),
             Role::Assistant => {
                 let mut blocks: Vec<Value> = text_block(text).into_iter().collect();
                 for call in &message.tool_calls {
@@ -74,7 +82,7 @@ pub(crate) fn request_body(
         "model".into(),
         Value::String(config.model.trim().to_owned()),
     );
-    body.insert("max_tokens".into(), json!(config.max_output_tokens.max(1)));
+    body.insert("max_tokens".into(), json!(longest.max(1)));
     body.insert("stream".into(), Value::Bool(true));
     if !system.is_empty() {
         body.insert("system".into(), Value::String(system.join("\n\n")));
@@ -88,22 +96,20 @@ pub(crate) fn request_body(
                 .collect(),
         ),
     );
+    let ours = tools.iter().map(|tool| {
+        json!({
+            "name": tool.function.name,
+            "description": tool.function.description,
+            "input_schema": tool.function.parameters,
+        })
+    });
+    // Results that go back are only sure to be read with the tool in the
+    // list, so it stays there for one more search when none are left.
+    let found = messages.iter().any(|m| !m.parts.is_empty());
+    let searches = searches.max(u32::from(found));
+    let tools: Vec<Value> = ours.chain(web::tool(config, searches)).collect();
     if !tools.is_empty() {
-        body.insert(
-            "tools".into(),
-            Value::Array(
-                tools
-                    .iter()
-                    .map(|tool| {
-                        json!({
-                            "name": tool.function.name,
-                            "description": tool.function.description,
-                            "input_schema": tool.function.parameters,
-                        })
-                    })
-                    .collect(),
-            ),
-        );
+        body.insert("tools".into(), Value::Array(tools));
     }
     serde_json::to_string(&Value::Object(body)).map_err(|_| Error::Config {
         message: "Could not encode the request.".to_owned(),
@@ -171,6 +177,10 @@ pub(crate) struct Answer {
     saw_event: bool,
     stopped: bool,
     stop_reason: Option<String>,
+    /// All parts as they came, by their numbers, with the text of the
+    /// arguments that is still arriving.
+    parts: Vec<(u64, Value, String)>,
+    searched: Searched,
 }
 
 impl Answer {
@@ -185,11 +195,14 @@ impl Answer {
             saw_event: false,
             stopped: false,
             stop_reason: None,
+            parts: Vec::new(),
+            searched: Searched::default(),
         }
     }
 
     fn usage(&mut self, usage: Option<&Value>) {
         let Some(usage) = usage else { return };
+        self.searched.count_in(usage);
         let count = |name: &str| usage.get(name).and_then(Value::as_u64);
         let input = [
             "input_tokens",
@@ -208,6 +221,85 @@ impl Answer {
         if let Some(output) = count("output_tokens") {
             self.output_tokens = output;
         }
+    }
+
+    /// A part of the answer begins.
+    fn part(&mut self, index: u64, block: &Value) {
+        if self.parts.len() >= MOST_PARTS {
+            return;
+        }
+        if block["type"] == "web_search_tool_result" {
+            for page in block["content"].as_array().into_iter().flatten() {
+                let text = |name: &str| page[name].as_str().unwrap_or_default();
+                self.searched.add_page(text("url"), text("title"));
+            }
+        }
+        if block["type"] == "server_tool_use"
+            && let Some(words) = block["input"]["query"].as_str()
+        {
+            self.searched.add_words(words);
+        }
+        self.parts.push((index, block.clone(), String::new()));
+    }
+
+    /// More of a part that has begun.
+    fn grow(&mut self, index: u64, delta: &Value) {
+        let Some((_, block, input)) = self.parts.iter_mut().rev().find(|p| p.0 == index) else {
+            return;
+        };
+        let piece = |name: &str| delta[name].as_str().unwrap_or_default();
+        match delta["type"].as_str() {
+            Some("text_delta") => {
+                if let Some(Value::String(text)) = block.get_mut("text") {
+                    text.push_str(piece("text"));
+                }
+            }
+            Some("input_json_delta") => input.push_str(piece("partial_json")),
+            Some("citations_delta") => {
+                if let Some(block) = block.as_object_mut() {
+                    let list = block.entry("citations").or_insert(Value::Null);
+                    if list.is_null() {
+                        *list = json!([]);
+                    }
+                    if let Some(list) = list.as_array_mut() {
+                        list.push(delta["citation"].clone());
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// The whole answer to send back, when it searched the web, and the
+    /// words of the searches.
+    fn whole(&mut self) -> Vec<Value> {
+        let parts = std::mem::take(&mut self.parts);
+        let web = |b: &Value| {
+            matches!(
+                b["type"].as_str(),
+                Some("server_tool_use" | "web_search_tool_result")
+            )
+        };
+        if !parts.iter().any(|(_, b, _)| web(b)) {
+            return Vec::new();
+        }
+        let mut out = Vec::new();
+        for (_, mut block, input) in parts {
+            if !input.trim().is_empty() {
+                block["input"] = arguments_object(&input);
+            }
+            if block["type"] == "server_tool_use"
+                && let Some(words) = block["input"]["query"].as_str()
+            {
+                self.searched.add_words(words);
+            }
+            // An empty text is refused when it comes back.
+            let empty = block["text"].as_str().is_some_and(|t| t.trim().is_empty());
+            if !(block["type"] == "text" && empty) {
+                out.push(block);
+            }
+        }
+        out
     }
 
     fn text(&mut self, text: &str, on_event: &mut dyn FnMut(Event)) {
@@ -235,6 +327,7 @@ impl Answer {
             "content_block_start" => {
                 let index = event.get("index").and_then(Value::as_u64).unwrap_or(0);
                 let block = event.get("content_block").unwrap_or(&Value::Null);
+                self.part(index, block);
                 match block.get("type").and_then(Value::as_str) {
                     Some("text") => self.text(&text_of(block, "text"), on_event),
                     Some("tool_use") => {
@@ -251,6 +344,7 @@ impl Answer {
             "content_block_delta" => {
                 let index = event.get("index").and_then(Value::as_u64).unwrap_or(0);
                 let delta = event.get("delta").unwrap_or(&Value::Null);
+                self.grow(index, delta);
                 match delta.get("type").and_then(Value::as_str) {
                     Some("text_delta") => self.text(&text_of(delta, "text"), on_event),
                     Some("input_json_delta") => {
@@ -323,7 +417,8 @@ impl Stream for Answer {
             .and_then(Value::as_str)
             .map(str::to_owned);
         self.usage(message.get("usage"));
-        for block in content {
+        for (index, block) in content.iter().enumerate() {
+            self.part(index as u64, block);
             match block.get("type").and_then(Value::as_str) {
                 Some("text") => {
                     let text = block.get("text").and_then(Value::as_str).unwrap_or("");
@@ -348,6 +443,13 @@ impl Stream for Answer {
         Ok(())
     }
 
+    fn growing(&self) -> Vec<(&str, bool)> {
+        let calls = self.tools.iter().map(|t| (t.input.as_str(), true));
+        std::iter::once((self.text.as_str(), false))
+            .chain(calls)
+            .collect()
+    }
+
     fn saw_event(&self) -> bool {
         self.saw_event
     }
@@ -356,8 +458,10 @@ impl Stream for Answer {
         self.stopped || self.stop_reason.is_some()
     }
 
-    fn finish(self: Box<Self>) -> Round {
+    fn finish(mut self: Box<Self>) -> Round {
         let round = self.round;
+        let parts = self.whole();
+        let searched = std::mem::take(&mut self.searched);
         let tool_calls = self
             .tools
             .into_iter()
@@ -387,6 +491,9 @@ impl Stream for Answer {
             cut_off: self.stop_reason.as_deref() == Some("max_tokens"),
             tool_calls,
             run_by: None,
+            searched,
+            parts,
+            paused: self.stop_reason.as_deref() == Some("pause_turn"),
             usage: Usage {
                 prompt_tokens: self.input_tokens,
                 completion_tokens: self.output_tokens,
@@ -449,7 +556,8 @@ mod tests {
             json!({"type": "object", "properties": {}}),
         )];
         let body: Value =
-            serde_json::from_str(&request_body(&config(), &messages, &tools).unwrap()).unwrap();
+            serde_json::from_str(&request_body(&config(), &messages, &tools, 0, 1000).unwrap())
+                .unwrap();
         assert_eq!(
             body,
             json!({

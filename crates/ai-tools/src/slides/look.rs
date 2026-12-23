@@ -6,7 +6,8 @@ use ed_model::doc::{Color, ThemeColor};
 use ed_model::history::Document;
 use ed_model::slide_ops::SlideOp;
 use ed_model::slides::{
-    Fill, LayoutId, PlaceholderKind, Presentation, ShapeKind, SlideId, TextAnchor, TextBody,
+    Fill, LayoutId, PlaceholderKind, Presentation, ShapeId, ShapeKind, SlideId, TextAnchor,
+    TextBody,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -26,6 +27,8 @@ pub struct Seen {
     pub picture: Option<Vec<u8>>,
     /// For each slide what is wrong with it, in words.
     pub problems: Vec<Vec<String>>,
+    /// For each slide what could look better but may stay.
+    pub advice: Vec<Vec<String>>,
 }
 
 /// Draws and checks slides. The app has the fonts for it.
@@ -101,6 +104,45 @@ fn sample(pres: &mut Presentation, layout: LayoutId) -> Option<SlideId> {
 }
 
 impl SlideTools<'_> {
+    /// An empty place the user is asked about is no fault.
+    fn leave_asked(&self, problems: &mut Vec<String>) {
+        let waits = |p: &String| {
+            let of = |s: &ShapeId| p.contains(&format!("(id {})", s.0));
+            p.contains(" is empty") && self.asked.iter().any(of)
+        };
+        problems.retain(|p| !waits(p));
+    }
+
+    /// Advice about a slide's looks, unless it was given before.
+    fn advice(&mut self, slide: SlideId, advice: Vec<String>) -> Option<Value> {
+        let new = !advice.is_empty() && self.advised.insert(slide);
+        new.then(|| json!(advice))
+    }
+
+    /// Puts what is wrong with new slides into the answer about them, which
+    /// is one slide or a list of them.
+    pub(super) fn say_problems(&mut self, slides: &[SlideId], out: &mut Value) {
+        let Some(eyes) = &mut self.eyes else {
+            return;
+        };
+        let seen = eyes.look(&self.scratch, slides, false);
+        let mut advice = seen.advice.into_iter();
+        for (i, (id, mut problems)) in slides.iter().zip(seen.problems).enumerate() {
+            self.leave_asked(&mut problems);
+            let advice = self.advice(*id, advice.next().unwrap_or_default());
+            let about = match out.get_mut("slides") {
+                Some(list) => &mut list[i],
+                None => &mut *out,
+            };
+            if !problems.is_empty() {
+                about["problems"] = json!(problems);
+            }
+            if let Some(advice) = advice {
+                about["could_be_better"] = advice;
+            }
+        }
+    }
+
     /// Remembers a page the model worked on: a look without arguments
     /// shows those.
     pub(super) fn see(&mut self, page: Page) {
@@ -194,7 +236,15 @@ impl SlideTools<'_> {
         };
         let seen = eyes.look(&pres, &slides, self.sees);
         self.looks += 1;
-        for (about, problems) in shown.iter_mut().zip(seen.problems) {
+        let mut advice = seen.advice.into_iter();
+        for (id, about) in slides.iter().zip(&mut shown) {
+            let advice = advice.next().unwrap_or_default();
+            if let Some(advice) = self.advice(*id, advice) {
+                about["could_be_better"] = advice;
+            }
+        }
+        for (about, mut problems) in shown.iter_mut().zip(seen.problems) {
+            self.leave_asked(&mut problems);
             about["problems"] = match problems.is_empty() {
                 true => json!("none found"),
                 false => json!(problems),
@@ -212,5 +262,31 @@ impl SlideTools<'_> {
         }
         out["looks_left"] = json!(MAX_LOOKS - self.looks);
         Ok(out)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ed_model::slides::SlideSize;
+    use ed_model::suggest::Suggestions;
+
+    #[test]
+    fn a_place_the_user_is_asked_about_is_no_fault() {
+        let mut list = Suggestions::new();
+        let pres = Presentation::new(SlideSize::WIDESCREEN);
+        let mut tools = SlideTools::new(pres, &mut list, "AI");
+        let of = |id: u64| {
+            format!("The place \u{201c}Picture\u{201d} (id {id}) is empty: fill or delete it.")
+        };
+        tools.picture_asked(Some(7));
+        let mut problems = vec![
+            of(7),
+            of(77),
+            "The text of \u{201c}A\u{201d} (id 7) is hard to read.".into(),
+        ];
+        tools.leave_asked(&mut problems);
+        assert_eq!(problems.len(), 2);
+        assert_eq!(problems[0], of(77));
     }
 }

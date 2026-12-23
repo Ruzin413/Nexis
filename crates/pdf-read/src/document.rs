@@ -254,6 +254,13 @@ impl Document {
         !self.changed.is_empty()
     }
 
+    /// Whether the end of the file is missing, as after a download that broke
+    /// off, so that pages may be missing too.
+    pub fn is_cut_off(&self) -> bool {
+        let end = &self.data[self.data.len().saturating_sub(4096)..];
+        self.rebuilt && find(end, b"%%EOF", 0).is_none()
+    }
+
     pub(crate) fn was_rebuilt(&self) -> bool {
         self.rebuilt
     }
