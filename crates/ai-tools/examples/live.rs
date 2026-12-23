@@ -219,6 +219,7 @@ fn watch(describe: fn(&str, &str) -> String, meter: &mut Meter) -> impl FnMut(Se
                 run.suggested.get_or_insert(at);
                 println!("             suggests: {}", p.label);
             }
+            SessionEvent::Remember(rule) => println!("    {at:5.1} s  offers to keep: {rule}"),
             SessionEvent::Thinking(_) if thoughts => {}
             SessionEvent::Thinking(_) => {
                 thoughts = true;

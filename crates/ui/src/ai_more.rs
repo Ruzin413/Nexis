@@ -1,6 +1,6 @@
 //! What the AI settings have besides the services, each on a page of its own.
 
-use gpui::{Context, Div, Stateful, div, prelude::*, px};
+use gpui::{Context, Div, Focusable, Stateful, div, prelude::*, px};
 
 use crate::ai_settings::{AiSettings, ServiceEvent};
 use crate::controls::{muted, small_button};

@@ -522,7 +522,8 @@ struct Head {
 }
 
 enum Method {
-    Get,
+    /// With what it accepts.
+    Get(&'static str),
     Post(String),
 }
 
@@ -577,8 +578,8 @@ fn request_thread(
         return;
     }
     let result = match method {
-        Method::Get => {
-            let mut request = agent.get(&url).header("Accept", "application/json");
+        Method::Get(accept) => {
+            let mut request = agent.get(&url).header("Accept", accept);
             for (name, value) in headers {
                 request = request.header(name, value);
             }
@@ -1059,12 +1060,58 @@ fn get_json(
     key: &str,
 ) -> Result<Vec<u8>, Error> {
     let idle = config.idle_timeout;
-    let connection = start_request(agent, url, headers, Method::Get)?;
+    let connection = start_request(agent, url, headers, Method::Get("application/json"))?;
     let head = connection.head(None, idle)?;
     if head.status != 200 {
         return Err(status_error(&connection, None, idle, &head, key));
     }
     connection.body(None, idle, MAX_JSON_BODY, false)
+}
+
+/// Reads something at most `limit` bytes long from a service that needs no
+/// key. It learns only the name of the program.
+pub(crate) fn get_bytes(
+    url: &str,
+    accept: &'static str,
+    limit: usize,
+    cancel: &AtomicBool,
+) -> Result<Vec<u8>, Error> {
+    let config = Config {
+        idle_timeout: Duration::from_secs(20),
+        ..Config::default()
+    };
+    let name = ureq::http::HeaderValue::from_static("Nexis");
+    let headers = vec![("User-Agent", name)];
+    let agent = build_agent(&config);
+    let connection = start_request(&agent, url, &headers, Method::Get(accept))?;
+    let head = connection.head(Some(cancel), config.idle_timeout)?;
+    if head.status != 200 {
+        let idle = config.idle_timeout;
+        return Err(status_error(&connection, Some(cancel), idle, &head, ""));
+    }
+    connection.body(Some(cancel), config.idle_timeout, limit, false)
+}
+
+/// Posts JSON with the key and reads a JSON answer at most `limit` long.
+pub(crate) fn ask_json(
+    config: &Config,
+    key: &ApiKey,
+    url: &str,
+    body: Option<String>,
+    limit: usize,
+    cancel: &AtomicBool,
+) -> Result<Vec<u8>, Error> {
+    check_endpoint(url)?;
+    let headers = request_headers(config, key)?;
+    let method = body.map_or(Method::Get("application/json"), Method::Post);
+    let connection = start_request(&build_agent(config), url, &headers, method)?;
+    let idle = config.idle_timeout;
+    let head = connection.head(Some(cancel), idle)?;
+    if head.status != 200 {
+        let secret = key.expose_secret();
+        return Err(status_error(&connection, Some(cancel), idle, &head, secret));
+    }
+    connection.body(Some(cancel), idle, limit, false)
 }
 
 /// Posts JSON and reads a JSON answer, without a key: for the login.

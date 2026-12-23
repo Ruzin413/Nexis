@@ -16,6 +16,8 @@ mod error;
 mod key;
 mod oauth;
 mod openai;
+mod paint;
+mod photos;
 mod pictures;
 mod provider;
 mod routing;
@@ -31,6 +33,14 @@ pub use config::{
 pub use error::{Error, NoRunner};
 pub use key::{ApiKey, KEYRING_SERVICE, KEYRING_USER};
 pub use oauth::{SIGN_IN_TIMEOUT, SignIn};
+pub use paint::{
+    PAINT_SERVICES, PaintModel, PaintService, Painted, paint, paint_models, paint_service,
+    usual_paint_model,
+};
+pub use photos::{
+    LARGEST_PICTURE, License, Photo, PhotoService, find_photos, is_picture, photo_picture,
+    photo_preview,
+};
 pub use provider::{
     DEFAULT_PROVIDER, Format, KeyHeader, KeyNeed, Listing, PRESET_IDS, Provider, StreamUsage,
     normalize_base_url,
