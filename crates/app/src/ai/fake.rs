@@ -354,7 +354,9 @@ enum Step {
 /// The next step of the script for a request body that offers tools.
 fn step(body: &str, results: &[Value]) -> Step {
     let offers = |name: &str| body.contains(&format!("\"name\":\"{name}\""));
-    let mut steps = if offers("insert_paragraphs") {
+    let mut steps = if offers("design_document") && question(body).contains("design this") {
+        document_steps(results)
+    } else if offers("insert_paragraphs") {
         word_steps(results)
     } else if offers("list_templates") && question(body).contains("wedding") {
         template_steps(results)
@@ -387,6 +389,34 @@ fn step(body: &str, results: &[Value]) -> Step {
 
 /// The paragraph the fake adds to a document.
 pub const NEW_PARAGRAPH: &str = "यो परीक्षणका लागि थपिएको अनुच्छेद हो। This paragraph is a test.";
+
+/// Dresses a document: theme, cover, a chart after the first text, contents.
+fn document_steps(results: &[Value]) -> Vec<Step> {
+    let mut steps = vec![Step::Tool("read_blocks", json!({}))];
+    let blocks = results.first().and_then(|r| r["blocks"].as_array());
+    let first = blocks.into_iter().flatten().find(|b| b["id"].is_u64());
+    if let Some(id) = first.map(|b| &b["id"]) {
+        steps.extend([
+            Step::Tool(
+                "design_document",
+                json!({"theme": "Facet", "style_set": "Clear", "cover": "band",
+                       "title": "हाम्रो बगैंचा", "subtitle": "What we planted"}),
+            ),
+            Step::Tool(
+                "insert_object",
+                json!({"kind": "chart", "after": id, "type": "col", "names": ["Spring", "Autumn"],
+                       "series": [{"name": "Trees", "values": [40, 120]}]}),
+            ),
+            Step::Tool("set_page", json!({"page_numbers": "center"})),
+            Step::Tool("look", json!({})),
+        ]);
+    }
+    steps.push(Step::Say([
+        "I gave the document a theme, a cover page, a chart ",
+        "and page numbers.",
+    ]));
+    steps
+}
 
 fn word_steps(results: &[Value]) -> Vec<Step> {
     let mut steps = vec![Step::Tool("read_blocks", json!({}))];

@@ -1461,3 +1461,40 @@ fn an_unknown_price_is_looked_up_before_the_first_question() {
     };
     assert!(cost.contains('$'), "the money was counted: {cost}");
 }
+
+#[test]
+fn the_design_of_a_document_is_accepted_and_undone_from_its_cards() {
+    let server = fake::start(Duration::ZERO).unwrap();
+    let mut e = word_editor(&["Our garden has forty trees.", "Nine of ten live."]);
+    let before = lines(&e);
+    let mut convo = Conversation::new(Kind::Word);
+    let job = convo
+        .begin_word("Please design this document", false, e.doc(), None, "AI")
+        .unwrap();
+    let run = runner::start(job, config(&server.base), ApiKey::new(KEY));
+    let (tools, saved) = finish(&mut convo, &Book::new(), &run);
+    assert!(saved.is_some());
+    assert!(
+        tools.contains(&"Preparing the design of the document".to_owned()),
+        "{tools:?}"
+    );
+    convo.word_review.check(e.doc());
+    let titles: Vec<String> = card_ids(&convo)
+        .iter()
+        .map(|id| convo.word_review.card(*id).unwrap().title.to_string())
+        .collect();
+    assert_eq!(titles.len(), 3, "{titles:?}");
+    assert!(
+        titles[0].contains("theme Facet") && titles[1].contains("chart"),
+        "{titles:?}"
+    );
+    let doc = e.doc().clone();
+    let done = convo.word_review.accept_all(&doc, |label, ops| {
+        e.accept_proposed(label, ops).map_err(|_| "no".to_owned())
+    });
+    assert_eq!(done, Ok(3));
+    assert_eq!(e.theme().name, "Facet");
+    assert!(e.has_cover());
+    while e.undo() {}
+    assert_eq!(lines(&e), before);
+}

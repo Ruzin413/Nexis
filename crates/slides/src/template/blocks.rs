@@ -215,7 +215,77 @@ pub struct Picture {
     pub text: String,
 }
 
+/// A long figure as the number alone and the words behind it: "38 lakh
+/// rupees" is 38, in lakh rupees. `None` when it is good as it is.
+fn split_figure(value: &str) -> Option<(String, String)> {
+    let words: Vec<&str> = value.split_whitespace().collect();
+    let digits = |w: &str| w.chars().any(char::is_numeric);
+    let mut end = words.iter().position(|w| digits(w))? + 1;
+    // Before it only a currency or a sign.
+    if end > 2 || end == 2 && words[0].chars().count() > 4 {
+        return None;
+    }
+    let sign = |w: &str| ["%", "\u{2030}", "°C", "°"].contains(&w);
+    let joins = |w: &str| ["of", "to", "out", "-", "–", "—", "/", ":", "x", "×"].contains(&w);
+    loop {
+        let rest = &words[end..];
+        end += match rest {
+            [w, ..] if sign(w) => 1,
+            // The next digits of a number written with spaces.
+            [w, ..] if w.chars().all(char::is_numeric) && w.chars().count() == 3 => 1,
+            ["out", "of", n, ..] if digits(n) => 3,
+            [w, n, ..] if joins(w) && digits(n) => 2,
+            _ => break,
+        };
+    }
+    (end < words.len()).then(|| (words[..end].join(" "), words[end..].join(" ")))
+}
+
+/// Words that belong to one figure: what goes on small stands in the same
+/// line.
+fn with_words(first: &str, next: &str) -> String {
+    let goes_on = next.chars().next().is_some_and(char::is_lowercase);
+    match (first.is_empty(), next.is_empty()) {
+        (true, _) => next.to_owned(),
+        (_, true) => first.to_owned(),
+        _ if goes_on => format!("{first} {next}"),
+        _ => format!("{first}\n{next}"),
+    }
+}
+
 impl Block {
+    /// Puts figures in order: the number large, all words beside it. Tells
+    /// which of them have no words.
+    pub fn tidy(&mut self) -> Vec<String> {
+        let (items, alone) = match self {
+            Block::Numbers(s) => (&mut s.items, true),
+            Block::Board(s) => (&mut s.items, false),
+            _ => return Vec::new(),
+        };
+        let mut bare = Vec::new();
+        for item in items {
+            if alone {
+                // Only the number and one text are shown.
+                let head = std::mem::take(&mut item.head);
+                match item.value.trim().is_empty() {
+                    true => item.value = head,
+                    false => item.text = with_words(head.trim(), item.text.trim()),
+                }
+            }
+            if let Some((figure, rest)) = split_figure(&item.value) {
+                item.value = figure;
+                item.text = with_words(&rest, item.text.trim());
+            }
+            if alone && !item.value.is_empty() && item.text.trim().is_empty() {
+                bare.push(format!(
+                    "The number \u{201c}{}\u{201d} has no words that say what it is. Send the slide again with a text for it, such as {{\"value\": \"38\", \"text\": \"lakh rupees in Q4\"}}.",
+                    item.value
+                ));
+            }
+        }
+        bare
+    }
+
     /// What a block without contents needs, as an example in JSON; `None`
     /// when there is something to show.
     pub fn lacks(&self) -> Option<&'static str> {
@@ -1371,5 +1441,69 @@ fn picture(d: &mut Draw, s: &Picture, (x, y, w, h): Box4) {
             ..Words::new(&s.text, size, c("text2"))
         };
         d.text((x, y + h - 38.0, w, 38.0), words);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_long_figure_is_the_number_and_its_words() {
+        let known = [
+            (
+                "38 lakh rupees in Q4 sales",
+                Some(("38", "lakh rupees in Q4 sales")),
+            ),
+            ("+18 lakh rupees added", Some(("+18", "lakh rupees added"))),
+            (
+                "+90% growth from Q1 to Q4",
+                Some(("+90%", "growth from Q1 to Q4")),
+            ),
+            ("Rs 4.2 million", Some(("Rs 4.2", "million"))),
+            ("३८ लाख रुपैयाँ", Some(("३८", "लाख रुपैयाँ"))),
+            ("90 % more", Some(("90 %", "more"))),
+            ("3 out of 4 farms", Some(("3 out of 4", "farms"))),
+            ("1 200 000 rupees", Some(("1 200 000", "rupees"))),
+            // Good as they are.
+            ("3 of 4", None),
+            ("Rs 38", None),
+            ("1,250", None),
+            ("90 %", None),
+            ("2024 – 2026", None),
+            ("Nearly double", None),
+            ("Sales went up by 20", None),
+            ("", None),
+        ];
+        for (value, wanted) in known {
+            let got = split_figure(value);
+            let got = got.as_ref().map(|(a, b)| (a.as_str(), b.as_str()));
+            assert_eq!(got, wanted, "{value}");
+        }
+    }
+
+    #[test]
+    fn numbers_without_words_are_told() {
+        let mut block: Block = serde_json::from_str(
+            r#"{"kind": "numbers", "items": [{"value": "38 lakh rupees", "text": "in Q4"},
+                {"value": "12", "head": "Shops", "text": "Two are new"}, {"value": "90%"}]}"#,
+        )
+        .unwrap();
+        let bare = block.tidy();
+        assert!(bare.len() == 1 && bare[0].contains("90%"), "{bare:?}");
+        let Block::Numbers(s) = &block else { panic!() };
+        let shown: Vec<_> = s
+            .items
+            .iter()
+            .map(|i| (i.value.as_str(), i.text.as_str()))
+            .collect();
+        assert_eq!(
+            shown,
+            [
+                ("38", "lakh rupees in Q4"),
+                ("12", "Shops\nTwo are new"),
+                ("90%", "")
+            ]
+        );
     }
 }

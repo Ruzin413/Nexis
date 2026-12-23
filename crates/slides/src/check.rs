@@ -6,7 +6,7 @@
 use std::collections::BTreeMap;
 use std::rc::Rc;
 
-use ed_model::slides::{Presentation, ShapeId, SlideId};
+use ed_model::slides::{PlaceholderKind, Presentation, ShapeId, SlideId};
 use ed_render::{Affine, Color, Gradient, Item, PathCmd, Point, Rect};
 use ed_text::Shaper;
 
@@ -42,6 +42,8 @@ pub enum Problem {
     Covered { by: ShapeId, share: u32 },
     /// Its text and that of another shape lie on each other.
     TextOnText { other: ShapeId },
+    /// The edge of a card runs through its words or just below them.
+    OnEdge { by: Option<ShapeId> },
     /// The contrast of its letters with what is behind them.
     Contrast { ratio: f32, needed: f32 },
     /// Text stands so close to an edge, in 1000ths of the slide's width.
@@ -93,6 +95,15 @@ impl Finding {
                 "The text of {what} lies on the text of the shape with id {}.",
                 other.0
             ),
+            Problem::OnEdge { by } => {
+                let card = match by {
+                    Some(id) => format!("the shape with id {}", id.0),
+                    None => "a card of the layout".to_owned(),
+                };
+                format!(
+                    "The title {what} touches the upper edge of {card}. Leave 20 or more between them: move the title up or the card down."
+                )
+            }
             Problem::Contrast { ratio, needed } => format!(
                 "The text of {what} is hard to read: its contrast with what is behind it is {ratio:.1}, and it needs {needed:.1}. Make one of the two darker or lighter."
             ),
@@ -155,6 +166,15 @@ pub fn check<S: Shaper>(
                 found.push((b.shape, Problem::TextOnText { other: a.shape }));
             }
         }
+    }
+    let titles = scene.shapes.iter().filter(|b| {
+        let place = content
+            .find_shape(b.id)
+            .and_then(|s| s.placeholder.as_ref());
+        place.is_some_and(|p| p.kind.master_kind() == PlaceholderKind::Title)
+    });
+    for b in titles {
+        edge_problems(&look, b.id, &mut found);
     }
     place_problems(&look, &footer, &mut found);
     let texts = content.shapes.iter().filter(|s| !footer(s.id));
@@ -560,6 +580,36 @@ fn text_problems(look: &Look, b: &ShapeBox, footer: bool, out: &mut Vec<(ShapeId
     }
 }
 
+/// A card that begins inside of a title or directly below its letters.
+fn edge_problems(look: &Look, title: ShapeId, out: &mut Vec<(ShapeId, Problem)>) {
+    let own = || look.texts.iter().filter(|t| t.shape == title);
+    let corners = own().flat_map(|t| &t.lines);
+    let words =
+        box_around(corners.flat_map(|r| [Point::new(r.x, r.y), Point::new(r.x + r.w, r.y + r.h)]));
+    let sizes = own().flat_map(|t| &t.letters).map(|l| l.size);
+    // Slide pixels again, from points.
+    let size = sizes.fold(0.0, f32::max) / 0.75;
+    let (w, h) = (look.scene.width, look.scene.height);
+    let touches = |m: &&Mark| {
+        let r = m.outline.around;
+        let beside = r.x >= words.x + words.w || r.x + r.w <= words.x;
+        let near = r.y > words.y && r.y < words.y + words.h + 0.12 * size;
+        if m.shape == Some(title) || beside || !near {
+            return false;
+        }
+        // A card, not a line, a small sign or a landscape: its upper edge
+        // is straight.
+        let card = r.w > 0.15 * w && r.w < 0.95 * w && r.h > 0.08 * h;
+        let inside = |x: f32| m.outline.has(Point::new(r.x + r.w * x, r.y + 2.0));
+        card && m.alpha > 0.3 && [0.12, 0.5, 0.88].into_iter().all(inside)
+    };
+    if size > 0.0
+        && let Some(m) = look.marks.iter().find(touches)
+    {
+        out.push((title, Problem::OnEdge { by: m.shape }));
+    }
+}
+
 fn thousandths(v: f32, width: f32) -> u32 {
     (v / width.max(1.0) * 1000.0).round().max(0.0) as u32
 }
@@ -796,6 +846,34 @@ mod tests {
         };
         let low = text(22, at(100, 460, 800, 60), "Dark words below");
         assert_eq!(problems(vec![low], light), []);
+    }
+
+    #[test]
+    fn a_title_on_the_edge_of_a_card_is_found() {
+        let title = |y: i64| {
+            let mut s = text(20, at(80, y, 840, 40), "Two ways to the mountain");
+            s.placeholder = Some(ed_model::slides::Placeholder {
+                kind: PlaceholderKind::Title,
+                index: 0,
+            });
+            s
+        };
+        let cards = |y: i64| card(21, at(60, y, 440, 300), 0xEEEEEE);
+        let found = |shapes| {
+            let all = problems(shapes, none).into_iter();
+            all.filter(|(_, p)| matches!(p, Problem::OnEdge { .. }))
+                .collect::<Vec<_>>()
+        };
+        let edge = Problem::OnEdge {
+            by: Some(ShapeId(21)),
+        };
+        // Its letters go from about 104 to 125.
+        assert_eq!(found(vec![cards(115), title(100)]), [(20, edge)]);
+        // Below it with a gap, behind all of it, or a line under it.
+        assert_eq!(found(vec![cards(160), title(100)]), []);
+        assert_eq!(found(vec![cards(80), title(100)]), []);
+        let line = card(21, at(60, 126, 440, 3), 0);
+        assert_eq!(found(vec![line, title(100)]), []);
     }
 
     #[test]
