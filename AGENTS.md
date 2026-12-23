@@ -89,6 +89,9 @@ process it started. Try every kind of file you write at least once.
 ## Looking at Nexis itself
 
 The user works at this PC. Never take their screen, mouse, keyboard or clipboard.
+Make no sound either: a message box rings also on a hidden desktop, and so do
+videos, Read Aloud and slide shows of the real Office. Never change settings of
+Windows or Office, the registry included, not even for a minute.
 
 - `python tools/window.py start <nexis.exe> [file]` opens Nexis where nobody sees
   it and prints its number; `python tools/window.py <number> click=120,60 key=ctrl+b

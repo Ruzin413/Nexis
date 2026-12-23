@@ -29,6 +29,19 @@ impl Painter {
         scale: f32,
         area: Area,
         color: Color,
+        with: (&S, Option<&BTreeMap<String, Media>>),
+    ) -> Canvas {
+        let map = Affine([scale, 0.0, 0.0, scale, 0.0, 0.0]);
+        self.drawn_by(items, &map, area, color, with)
+    }
+
+    /// The pixels of `area` of `items` as `map` puts them.
+    pub fn drawn_by<S: Shaper>(
+        &mut self,
+        items: &[Item],
+        map: &Affine,
+        area: Area,
+        color: Color,
         (shaper, media): (&S, Option<&BTreeMap<String, Media>>),
     ) -> Canvas {
         let mut canvas = Canvas::new(area, color);
@@ -38,8 +51,7 @@ impl Painter {
             shaper,
             media,
         };
-        let map = Affine([scale, 0.0, 0.0, scale, 0.0, 0.0]);
-        artist.draw(items, &map, &mut canvas, &mut sources);
+        artist.draw(items, map, &mut canvas, &mut sources);
         self.artist = artist;
         canvas
     }

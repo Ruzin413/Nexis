@@ -38,6 +38,7 @@ pub mod links;
 pub mod looks;
 pub mod masters;
 pub mod masters_view;
+pub mod morph;
 pub mod moves;
 pub mod narrate;
 pub mod outline;

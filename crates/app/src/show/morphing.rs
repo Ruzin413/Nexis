@@ -1,0 +1,306 @@
+//! Plays Morph. What only moves is drawn once, before it begins; a frame
+//! moves those pictures and draws the few outlines that change.
+
+use std::cell::RefCell;
+use std::collections::{BTreeMap, HashMap};
+use std::rc::Rc;
+use std::sync::Arc;
+
+use ed_model::doc::Media;
+use ed_render::{Affine, Color, DisplayList, Item, Rect, Scale};
+use ed_slides::morph::{Morph, Seen, What};
+use ed_text::FakeShaper;
+use gpui::{
+    Bounds, ContentMask, Corners, Div, RenderImage, Window, div, point, prelude::*, px, size,
+};
+
+use super::fit;
+use crate::canvas::{Area, Canvas};
+use crate::paint::Painter;
+
+/// A picture is drawn anew when it gets this much larger.
+const STEP: f32 = 1.5;
+/// Pixels of one picture, of all of them, and of one that is mixed anew for
+/// each frame.
+const LARGEST: f32 = 8e6;
+const TOGETHER: f32 = 40e6;
+const MIXED: f32 = 5e5;
+const LONGEST: f32 = 8192.0;
+/// Moments looked at to know how large everything gets.
+const LOOKS: usize = 24;
+const CLEAR: Color = Color(0);
+
+/// All text is outlines by now, so nothing asks this one.
+const LETTERS: FakeShaper = FakeShaper;
+
+/// A picture and the box of the slide it fills.
+struct Drawn {
+    image: Arc<RenderImage>,
+    place: Rect,
+}
+
+/// Two pictures with their pixels at the same places.
+struct Pair {
+    of: [Canvas; 2],
+    /// Pixels their boxes are wide and high.
+    size: (f32, f32),
+}
+
+enum Paint {
+    Image(Arc<RenderImage>, Rect),
+    Items(Rc<[Item]>),
+}
+
+pub struct Player {
+    morph: Morph,
+    media: Rc<BTreeMap<String, Media>>,
+    painter: Rc<RefCell<Painter>>,
+    /// Pixels per slide pixel.
+    scale: f32,
+    /// By the number of the picture and its size.
+    drawn: HashMap<(usize, i32), Drawn>,
+    pairs: HashMap<[usize; 2], Pair>,
+    /// Made for the last frame.
+    passing: Vec<Arc<RenderImage>>,
+}
+
+fn level(by: f32) -> i32 {
+    ((by.max(1e-3).ln() / STEP.ln() - 0.02).ceil() as i32).clamp(-8, 6)
+}
+
+/// The rectangle of whole pixels as a box of the slide.
+fn on_slide(area: Area, scale: f32) -> Rect {
+    Rect::new(
+        area.left as f32 / scale,
+        area.top as f32 / scale,
+        area.width as f32 / scale,
+        area.height as f32 / scale,
+    )
+}
+
+/// `k` of the way from one picture to the other.
+fn mixed(a: &Canvas, b: &Canvas, k: f32) -> Canvas {
+    let k = (k.clamp(0.0, 1.0) * 256.0).round() as u32;
+    let part = |a: u8, b: u8| ((u32::from(a) * (256 - k) + u32::from(b) * k + 128) >> 8) as u8;
+    let mut out = Canvas::new(a.area, CLEAR);
+    for ((p, a), b) in out.pixels.iter_mut().zip(&a.pixels).zip(&b.pixels) {
+        *p = std::array::from_fn(|i| part(a[i], b[i]));
+    }
+    out
+}
+
+impl Player {
+    /// Draws all that is needed, `scale` pixels per slide pixel.
+    pub fn new(
+        morph: Morph,
+        media: Rc<BTreeMap<String, Media>>,
+        painter: Rc<RefCell<Painter>>,
+        scale: f32,
+    ) -> Player {
+        let mut player = Player {
+            morph,
+            media,
+            painter,
+            scale: scale.clamp(0.01, 16.0),
+            drawn: HashMap::new(),
+            pairs: HashMap::new(),
+            passing: Vec::new(),
+        };
+        let mut needed = std::collections::BTreeSet::new();
+        for i in 0..=LOOKS {
+            for seen in player.morph.at(i as f32 / LOOKS as f32) {
+                if let What::Still { still, by, .. } = seen.what {
+                    needed.insert((still, level(by)));
+                }
+            }
+        }
+        let area = |(still, level): &(usize, i32)| {
+            let b = player.morph.stills()[*still].bounds;
+            let s = player.scale_for(b, *level);
+            b.w * s * b.h * s
+        };
+        let all: f32 = needed.iter().map(area).sum();
+        player.scale *= (TOGETHER / all.max(1.0)).sqrt().min(1.0);
+        for (still, level) in needed {
+            player.draw(still, level);
+        }
+        let pairs: Vec<_> = player.morph.mixed().collect();
+        for (of, from) in pairs {
+            if let Some(pair) = player.pair(of, from) {
+                player.pairs.insert(of, pair);
+            }
+        }
+        player
+    }
+
+    fn scale_for(&self, bounds: Rect, level: i32) -> f32 {
+        (self.scale * STEP.powi(level))
+            .min((LARGEST / (bounds.w * bounds.h).max(1e-6)).sqrt())
+            .min(LONGEST / bounds.w.max(bounds.h).max(1e-6))
+    }
+
+    fn canvas(&self, items: &[Item], map: &Affine, area: Area) -> Canvas {
+        let with = (&LETTERS, Some(&*self.media));
+        let mut painter = self.painter.borrow_mut();
+        painter.drawn_by(items, map, area, CLEAR, with)
+    }
+
+    fn draw(&mut self, still: usize, level: i32) -> Option<&Drawn> {
+        if !self.drawn.contains_key(&(still, level)) {
+            let own = &self.morph.stills()[still];
+            let b = own.bounds;
+            let s = self.scale_for(b, level);
+            let area = Area::around(Rect::new(
+                b.x * s - 1.0,
+                b.y * s - 1.0,
+                b.w * s + 2.0,
+                b.h * s + 2.0,
+            ));
+            let map = Affine([s, 0.0, 0.0, s, 0.0, 0.0]);
+            let image = self.canvas(&own.items, &map, area).image()?;
+            let place = on_slide(area, s);
+            self.drawn.insert((still, level), Drawn { image, place });
+        }
+        self.drawn.get(&(still, level))
+    }
+
+    fn pair(&self, of: [usize; 2], from: [Rect; 2]) -> Option<Pair> {
+        let wide = from[0].w.max(from[1].w).max(1.0) * self.scale;
+        let high = from[0].h.max(from[1].h).max(1.0) * self.scale;
+        // How far each reaches over its box, in its widths and heights.
+        let (mut near, mut far) = ((0.0f32, 0.0f32), (1.0f32, 1.0f32));
+        for (still, f) in of.iter().zip(&from) {
+            let b = self.morph.stills()[*still].bounds;
+            let (w, h) = (f.w.max(1.0), f.h.max(1.0));
+            near.0 = near.0.min((b.x - f.x) / w).max(-1.0);
+            near.1 = near.1.min((b.y - f.y) / h).max(-1.0);
+            far.0 = far.0.max((b.x + b.w - f.x) / w).min(2.0);
+            far.1 = far.1.max((b.y + b.h - f.y) / h).min(2.0);
+        }
+        let (w, h) = (far.0 - near.0, far.1 - near.1);
+        let less = (MIXED / (wide * w * high * h)).sqrt().min(1.0);
+        let less = less.min(LONGEST / (wide * w).max(high * h));
+        let size = (wide * less, high * less);
+        let area = Area::around(Rect::new(
+            near.0 * size.0 - 1.0,
+            near.1 * size.1 - 1.0,
+            w * size.0 + 2.0,
+            h * size.1 + 2.0,
+        ));
+        let draw = |n: usize| {
+            let f = from[n];
+            let (sx, sy) = (size.0 / f.w.max(1.0), size.1 / f.h.max(1.0));
+            let map = Affine([sx, 0.0, 0.0, sy, -f.x * sx, -f.y * sy]);
+            self.canvas(&self.morph.stills()[of[n]].items, &map, area)
+        };
+        Some(Pair {
+            of: [draw(0), draw(1)],
+            size,
+        })
+    }
+
+    /// What one part of a frame paints.
+    fn paint(&mut self, what: What) -> Option<Paint> {
+        match what {
+            What::Still { still, by, to } => {
+                let drawn = self.draw(still, level(by))?;
+                let p = drawn.place;
+                let place = Rect::new(p.x * by + to.x, p.y * by + to.y, p.w * by, p.h * by);
+                Some(Paint::Image(drawn.image.clone(), place))
+            }
+            What::Mix { of, to, k, .. } => {
+                let pair = self.pairs.get(&of)?;
+                let image = mixed(&pair.of[0], &pair.of[1], k).image()?;
+                self.passing.push(image.clone());
+                let a = pair.of[0].area;
+                let (sx, sy) = (to.w.max(1.0) / pair.size.0, to.h.max(1.0) / pair.size.1);
+                let place = Rect::new(
+                    to.x + a.left as f32 * sx,
+                    to.y + a.top as f32 * sy,
+                    a.width as f32 * sx,
+                    a.height as f32 * sy,
+                );
+                Some(Paint::Image(image, place))
+            }
+            What::Items(items) => Some(Paint::Items(items.into())),
+        }
+    }
+
+    /// The frame at `k` of the time, fitted into the parent.
+    pub fn layers(&mut self, k: f32, window: &mut Window) -> Vec<Div> {
+        for image in std::mem::take(&mut self.passing) {
+            window.drop_image(image).ok();
+        }
+        let page = (self.morph.width, self.morph.height);
+        let mut runs: Vec<(f32, Vec<Paint>)> = Vec::new();
+        for Seen { alpha, what } in self.morph.at(k) {
+            let Some(paint) = self.paint(what) else {
+                continue;
+            };
+            match runs.last_mut() {
+                Some((a, all)) if *a == alpha => all.push(paint),
+                _ => runs.push((alpha, vec![paint])),
+            }
+        }
+        let one = |(alpha, run): (f32, Vec<Paint>)| {
+            let (painter, media) = (self.painter.clone(), self.media.clone());
+            let painted = gpui::canvas(
+                |_, _, _| {},
+                move |b, _, window, cx| {
+                    let (w, h) = (b.size.width.as_f32(), b.size.height.as_f32());
+                    let (s, corner) = fit(w, h, page.0, page.1);
+                    let on = |r: Rect| {
+                        Bounds::new(
+                            point(
+                                b.origin.x + px(corner.x + r.x * s),
+                                b.origin.y + px(corner.y + r.y * s),
+                            ),
+                            size(px(r.w * s), px(r.h * s)),
+                        )
+                    };
+                    let bounds = on(Rect::new(0.0, 0.0, page.0, page.1));
+                    let to = Scale {
+                        s,
+                        dx: corner.x,
+                        dy: corner.y,
+                    };
+                    window.with_content_mask(Some(ContentMask { bounds }), |window| {
+                        for paint in run {
+                            match paint {
+                                Paint::Image(image, place) => {
+                                    let at = on(place);
+                                    window
+                                        .paint_image(at, at, Corners::default(), image, 0, false)
+                                        .ok();
+                                }
+                                Paint::Items(items) => {
+                                    let list = DisplayList {
+                                        items: to.items(&items),
+                                    };
+                                    let media = Some(&*media);
+                                    let mut painter = painter.borrow_mut();
+                                    painter.paint(&list, b.origin, &LETTERS, media, window, cx);
+                                }
+                            }
+                        }
+                    });
+                },
+            );
+            let layer = div().absolute().size_full().opacity(alpha);
+            layer.child(painted.size_full())
+        };
+        runs.into_iter().map(one).collect()
+    }
+
+    /// Frees what the window keeps of it.
+    pub fn drop_from(self, window: &mut Window) {
+        let drawn = self.drawn.into_values().map(|d| d.image);
+        for image in drawn.chain(self.passing) {
+            window.drop_image(image).ok();
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "morphing_tests.rs"]
+mod tests;

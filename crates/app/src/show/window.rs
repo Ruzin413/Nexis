@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 
 use ed_model::slides::{LinkTarget, MoveDirection, Presentation, ShowKind, ShowRange, SlideId};
 use ed_render::{DisplayList, Rect, Scale};
+use ed_slides::morph::By;
 use ed_slides::{Shown, Tint, safe_url, tint_items};
 use gpui::{
     AnyElement, AnyWindowHandle, App, AppContext, AsyncApp, Bounds, ContentMask, Context,
@@ -21,6 +22,7 @@ use gpui::{
 use super::change::{Stills, layers};
 use super::clips::Clips;
 use super::ink::{Ink, Tool};
+use super::morphing::Player;
 use super::moved::Moved;
 use super::play::{Effect, Moment, Play};
 use super::rehearse::Rehearsal;
@@ -205,6 +207,7 @@ async fn show_window(
                 presenter,
                 hand: false,
                 stills: RefCell::default(),
+                morph: RefCell::default(),
                 moved: RefCell::default(),
                 pictures: RefCell::default(),
                 notes_size: 20.0,
@@ -310,6 +313,8 @@ struct ShowWindow {
     hand: bool,
     /// The pictures of the change with this number, for this many pixels.
     stills: RefCell<Option<((u64, u32), Stills)>>,
+    /// The same for Morph; no player where the slides can only fade.
+    morph: RefCell<Option<((u64, u32), Option<Player>)>>,
     moved: RefCell<Moved>,
     /// Those of videos that were shown last.
     pictures: RefCell<Vec<std::sync::Arc<gpui::RenderImage>>>,
@@ -660,6 +665,9 @@ impl ShowWindow {
             if let Some((_, stills)) = self.stills.take() {
                 stills.drop_from(window);
             }
+            if let Some((_, Some(player))) = self.morph.take() {
+                player.drop_from(window);
+            }
             return screen
                 .children(self.slide(moment, (0.0, 0.0), all, window, cx))
                 .children(self.whole_film(cx));
@@ -672,8 +680,17 @@ impl ShowWindow {
         let layer = |parts: Vec<Div>, alpha: f32| {
             div().absolute().size_full().opacity(alpha).children(parts)
         };
+        let effect = match (effect, left) {
+            (Effect::Morph(by), Some(left)) => {
+                match self.morph(number, (left, moment), by, k, window, cx) {
+                    Some(layers) => return screen.children(layers),
+                    None => Effect::Fade,
+                }
+            }
+            (effect, _) => effect,
+        };
         match effect {
-            Effect::Fade => screen
+            Effect::Fade | Effect::Morph(_) => screen
                 .children(old((0.0, 0.0), window, cx))
                 .child(layer(self.slide(moment, (0.0, 0.0), all, window, cx), k)),
             Effect::ThroughBlack if k < 0.5 => {
@@ -705,6 +722,57 @@ impl ShowWindow {
         }
     }
 
+    /// How large the slide is, and the pixels its pictures get per slide
+    /// pixel.
+    fn pixels(&self, window: &Window, cx: &Context<Self>) -> ((f32, f32), f32) {
+        let shown = match (*self.area.borrow(), self.presenter) {
+            (Some(b), true) => b.size,
+            _ => window.viewport_size(),
+        };
+        let size = self.show.read(cx).play.pres.size;
+        let page = (ed_slides::px(size.width), ed_slides::px(size.height));
+        let (scale, _) = fit(shown.width.as_f32(), shown.height.as_f32(), page.0, page.1);
+        let most = (8e6 / (page.0 * page.1).max(1.0)).sqrt();
+        (page, (scale * window.scale_factor()).min(most))
+    }
+
+    /// A moment of Morph, `None` if the slides can only fade. Getting ready
+    /// does not count as time.
+    fn morph(
+        &self,
+        number: u64,
+        (old, new): (Moment, Moment),
+        by: By,
+        k: f32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Vec<Div>> {
+        let (page, scale) = self.pixels(window, cx);
+        let id = (number, (page.0 * scale).ceil().max(1.0) as u32);
+        let mut kept = self.morph.borrow_mut();
+        let mut k = k;
+        if kept.as_ref().is_none_or(|(kept, _)| *kept != id) {
+            let first = kept.as_ref().is_none_or(|(kept, _)| kept.0 != number);
+            if let Some((_, Some(player))) = kept.take() {
+                player.drop_from(window);
+            }
+            let painter = self.painter.clone();
+            let player = self.show.update(cx, |s, _| {
+                let morph = s.play.morph(old, new, by)?;
+                let media = Rc::new(s.play.pres.media.clone());
+                Some(Player::new(morph, media, painter, scale))
+            });
+            if first {
+                self.show
+                    .update(cx, |s, _| s.play.restart_change(Instant::now()));
+                k = 0.0;
+            }
+            *kept = Some((id, player));
+        }
+        let player = kept.as_mut()?.1.as_mut()?;
+        Some(player.layers(k, window))
+    }
+
     /// The pictures for a change, and how far it is: drawing them the first
     /// time does not count.
     fn stills(
@@ -715,15 +783,7 @@ impl ShowWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> (Stills, f32) {
-        let shown = match (*self.area.borrow(), self.presenter) {
-            (Some(b), true) => b.size,
-            _ => window.viewport_size(),
-        };
-        let pixels = window.scale_factor();
-        let size = self.show.read(cx).play.pres.size;
-        let page = (ed_slides::px(size.width), ed_slides::px(size.height));
-        let (scale, _) = fit(shown.width.as_f32(), shown.height.as_f32(), page.0, page.1);
-        let scale = (scale * pixels).min((8e6 / (page.0 * page.1).max(1.0)).sqrt());
+        let (page, scale) = self.pixels(window, cx);
         let across = (page.0 * scale).ceil().max(1.0) as usize;
         let down = (page.1 * scale).ceil().max(1.0) as usize;
         let id = (number, across as u32);
