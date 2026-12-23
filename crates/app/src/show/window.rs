@@ -770,7 +770,7 @@ impl ShowWindow {
             *kept = Some((id, player));
         }
         let player = kept.as_mut()?.1.as_mut()?;
-        Some(player.layers(k, window))
+        Some(player.layers(k))
     }
 
     /// The pictures for a change, and how far it is: drawing them the first

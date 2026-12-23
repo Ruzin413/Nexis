@@ -21,11 +21,10 @@ use crate::paint::Painter;
 
 /// A picture is drawn anew when it gets this much larger.
 const STEP: f32 = 1.5;
-/// Pixels of one picture, of all of them, and of one that is mixed anew for
-/// each frame.
+/// Pixels of one picture, of all of them, and of one that fades into another.
 const LARGEST: f32 = 8e6;
 const TOGETHER: f32 = 40e6;
-const MIXED: f32 = 5e5;
+const FADING: f32 = 2e6;
 const LONGEST: f32 = 8192.0;
 /// Moments looked at to know how large everything gets.
 const LOOKS: usize = 24;
@@ -42,11 +41,37 @@ struct Drawn {
     place: Rect,
 }
 
-/// Two pictures with their pixels at the same places.
+/// Two pictures with their pixels at the same places. One over the other
+/// gives what is between them only where both have something: so each is there
+/// a second time in two parts, beside the other one and where that is.
 struct Pair {
-    of: [Canvas; 2],
+    /// The picture, beside the other, under the other.
+    of: [[Arc<RenderImage>; 3]; 2],
+    area: Area,
     /// Pixels their boxes are wide and high.
     size: (f32, f32),
+}
+
+/// The parts of `a` beside `b` and where `b` is.
+fn split(a: &Canvas, b: &Canvas) -> [Canvas; 2] {
+    let part = |inside: bool| {
+        let mut out = Canvas::new(a.area, CLEAR);
+        for ((p, a), b) in out.pixels.iter_mut().zip(&a.pixels).zip(&b.pixels) {
+            if (b[3] > 127) == inside {
+                *p = *a;
+            }
+        }
+        out
+    };
+    [part(false), part(true)]
+}
+
+/// Which of the pictures of a pair to paint over each other, and how strong.
+fn fading(k: f32) -> [(usize, usize, f32); 3] {
+    match k < 0.5 {
+        true => [(0, 1, 1.0 - k), (0, 2, 1.0), (1, 0, k)],
+        false => [(1, 1, k), (1, 2, 1.0), (0, 0, 1.0 - k)],
+    }
 }
 
 enum Paint {
@@ -63,8 +88,6 @@ pub struct Player {
     /// By the number of the picture and its size.
     drawn: HashMap<(usize, i32), Drawn>,
     pairs: HashMap<[usize; 2], Pair>,
-    /// Made for the last frame.
-    passing: Vec<Arc<RenderImage>>,
     /// When its frames were made, if somebody wants to know.
     times: Option<Vec<Instant>>,
 }
@@ -83,17 +106,6 @@ fn on_slide(area: Area, scale: f32) -> Rect {
     )
 }
 
-/// `k` of the way from one picture to the other.
-fn mixed(a: &Canvas, b: &Canvas, k: f32) -> Canvas {
-    let k = (k.clamp(0.0, 1.0) * 256.0).round() as u32;
-    let part = |a: u8, b: u8| ((u32::from(a) * (256 - k) + u32::from(b) * k + 128) >> 8) as u8;
-    let mut out = Canvas::new(a.area, CLEAR);
-    for ((p, a), b) in out.pixels.iter_mut().zip(&a.pixels).zip(&b.pixels) {
-        *p = std::array::from_fn(|i| part(a[i], b[i]));
-    }
-    out
-}
-
 impl Player {
     /// Draws all that is needed, `scale` pixels per slide pixel.
     pub fn new(
@@ -109,7 +121,6 @@ impl Player {
             scale: scale.clamp(0.01, 16.0),
             drawn: HashMap::new(),
             pairs: HashMap::new(),
-            passing: Vec::new(),
             times: std::env::var_os(TIMES).map(|_| Vec::new()),
         };
         let mut needed = std::collections::BTreeSet::new();
@@ -184,7 +195,7 @@ impl Player {
             far.1 = far.1.max((b.y + b.h - f.y) / h).min(2.0);
         }
         let (w, h) = (far.0 - near.0, far.1 - near.1);
-        let less = (MIXED / (wide * w * high * h)).sqrt().min(1.0);
+        let less = (FADING / (wide * w * high * h)).sqrt().min(1.0);
         let less = less.min(LONGEST / (wide * w).max(high * h));
         let size = (wide * less, high * less);
         let area = Area::around(Rect::new(
@@ -199,26 +210,32 @@ impl Player {
             let map = Affine([sx, 0.0, 0.0, sy, -f.x * sx, -f.y * sy]);
             self.canvas(&self.morph.stills()[of[n]].items, &map, area)
         };
+        let (a, b) = (draw(0), draw(1));
+        let [p, q] = split(&a, &b);
+        let [r, s] = split(&b, &a);
+        let image = |c: Canvas| c.image();
         Some(Pair {
-            of: [draw(0), draw(1)],
+            of: [
+                [image(a)?, image(p)?, image(q)?],
+                [image(b)?, image(r)?, image(s)?],
+            ],
+            area,
             size,
         })
     }
 
-    /// What one part of a frame paints.
-    fn paint(&mut self, what: What) -> Option<Paint> {
+    /// What one part of a frame paints, and how strong.
+    fn paint(&mut self, Seen { alpha, what }: Seen, out: &mut Vec<(f32, Paint)>) -> Option<()> {
         match what {
             What::Still { still, by, to } => {
                 let drawn = self.draw(still, level(by))?;
                 let p = drawn.place;
                 let place = Rect::new(p.x * by + to.x, p.y * by + to.y, p.w * by, p.h * by);
-                Some(Paint::Image(drawn.image.clone(), place))
+                out.push((alpha, Paint::Image(drawn.image.clone(), place)));
             }
             What::Mix { of, to, k, .. } => {
                 let pair = self.pairs.get(&of)?;
-                let image = mixed(&pair.of[0], &pair.of[1], k).image()?;
-                self.passing.push(image.clone());
-                let a = pair.of[0].area;
+                let a = pair.area;
                 let (sx, sy) = (to.w.max(1.0) / pair.size.0, to.h.max(1.0) / pair.size.1);
                 let place = Rect::new(
                     to.x + a.left as f32 * sx,
@@ -226,26 +243,30 @@ impl Player {
                     a.width as f32 * sx,
                     a.height as f32 * sy,
                 );
-                Some(Paint::Image(image, place))
+                for (side, part, own) in fading(k) {
+                    if own > 0.0 {
+                        let image = pair.of[side][part].clone();
+                        out.push((alpha * own, Paint::Image(image, place)));
+                    }
+                }
             }
-            What::Items(items) => Some(Paint::Items(items.into())),
+            What::Items(items) => out.push((alpha, Paint::Items(items.into()))),
         }
+        Some(())
     }
 
     /// The frame at `k` of the time, fitted into the parent.
-    pub fn layers(&mut self, k: f32, window: &mut Window) -> Vec<Div> {
-        for image in std::mem::take(&mut self.passing) {
-            window.drop_image(image).ok();
-        }
+    pub fn layers(&mut self, k: f32) -> Vec<Div> {
         if let Some(times) = &mut self.times {
             times.push(Instant::now());
         }
         let page = (self.morph.width, self.morph.height);
         let mut runs: Vec<(f32, Vec<Paint>)> = Vec::new();
-        for Seen { alpha, what } in self.morph.at(k) {
-            let Some(paint) = self.paint(what) else {
-                continue;
-            };
+        let mut all = Vec::new();
+        for seen in self.morph.at(k) {
+            self.paint(seen, &mut all);
+        }
+        for (alpha, paint) in all {
             match runs.last_mut() {
                 Some((a, all)) if *a == alpha => all.push(paint),
                 _ => runs.push((alpha, vec![paint])),
@@ -333,7 +354,8 @@ impl Player {
     pub fn drop_from(self, window: &mut Window) {
         self.tell_times();
         let drawn = self.drawn.into_values().map(|d| d.image);
-        for image in drawn.chain(self.passing) {
+        let pairs = self.pairs.into_values().flat_map(|p| p.of).flatten();
+        for image in drawn.chain(pairs) {
             window.drop_image(image).ok();
         }
     }

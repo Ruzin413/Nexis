@@ -388,6 +388,42 @@ fn a_box_becomes_an_oval_point_by_point() {
 }
 
 #[test]
+fn the_shadow_changes_with_the_form() {
+    let one = |kind: &str| {
+        let mut s = shape(kind, [100.0, 100.0, 200.0, 200.0], RED);
+        s.name = "!!x".into();
+        s.shadow = Some(ShadowSetting::On(Shadow {
+            blur: 0,
+            distance: (10.0 * POINT) as _,
+            direction: 0,
+            alpha: 50_000,
+            color: ModelColor::Rgb(0),
+        }));
+        s
+    };
+    let m = morph(vec![one("rect")], vec![one("ellipse")], By::Object);
+    // The shadow first, 10 points to the right, then the shape.
+    let end = filled(&m, 1.0);
+    assert_eq!(end[0].0, [110, 100, 200, 200]);
+    assert_eq!(end[1], ([100, 100, 200, 200], 0xFF0000FF));
+    let shows = m.at(1.0);
+    let Some(What::Items(items)) = shows.last().map(|s| &s.what) else {
+        panic!("no outlines")
+    };
+    // Of the oval, not of the box: no point near the corner.
+    let Item::Path { cmds, .. } = &items[0] else {
+        panic!("no shadow")
+    };
+    for c in cmds {
+        c.map(|p| {
+            let (x, y) = (p.x / PX - 210.0, p.y / PX - 200.0);
+            assert!(x.hypot(y) < 101.0, "{x} {y}");
+            p
+        });
+    }
+}
+
+#[test]
 fn too_much_on_a_slide_fades() {
     let one = |i: usize| shape("rect", [i as f64, 0.0, 10.0, 10.0], RED);
     let many = |n: usize| (0..n).map(one).collect::<Vec<_>>();

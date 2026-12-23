@@ -326,7 +326,7 @@ impl SlidesView {
             .h(px(s.h))
             .bg(gpui::black())
             .children(match &mut p.morph {
-                Some(player) => player.layers(k, window),
+                Some(player) => player.layers(k),
                 None => layers(&p.key, k, (s.w, s.h), p.chance, &p.stills),
             });
         let seen = div().absolute().overflow_hidden();

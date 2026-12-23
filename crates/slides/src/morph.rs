@@ -13,12 +13,13 @@
 use std::collections::HashMap;
 use std::f32::consts::PI;
 
-use ed_model::slides::{Geometry, Presentation, Shape, ShapeId, ShapeKind, SlideId};
+use ed_model::slides::{Geometry, Presentation, Shadow, Shape, ShapeId, ShapeKind, SlideId};
 use ed_render::{Affine, Color, Item, PathCmd, Point, Rect, Scale};
 use ed_shapes::LineEnd;
 use ed_text::Shaper;
 
 use crate::SlideEditor;
+use crate::fills;
 use crate::form;
 use crate::scene::{BoxKind, Raw, Renderer, ShapeBox, SlideScene};
 use crate::transitions::Key;
@@ -168,8 +169,11 @@ struct Part {
     lines: [Option<Line>; 2],
 }
 
+/// A shadow, and its color.
+type Shade = (Shadow, u32, bool);
+
 enum Look {
-    Form(Vec<Part>),
+    Form(Vec<Part>, [Option<Shade>; 2]),
     /// Items that are alike but for places, sizes and colors.
     Items([Vec<Item>; 2]),
 }
@@ -523,7 +527,12 @@ impl<S: Shaper> Maker<'_, S> {
                 let mut both = old.shadow.iter().zip(&new.shadow);
                 both.all(|(x, y)| ink(x).is_some() && ink(x) == ink(y))
             };
-            let shadows = [self.still(&old.shadow), self.still(&new.shadow)];
+            // The shadow of a form changes with it.
+            let own = |raw: &Raw| match (&look, &raw.shade) {
+                (Look::Form(..), Some(_)) => Vec::new(),
+                _ => raw.shadow.clone(),
+            };
+            let shadows = [own(old), own(new)].map(|s| self.still(&s));
             let body = Body {
                 places,
                 shadows,
@@ -588,7 +597,8 @@ fn look_of((a, old): (&Thing, &Raw), (b, new): (&Thing, &Raw)) -> Option<Look> {
         let parts = old.parts.len().max(new.parts.len());
         let parts: Option<Vec<Part>> = (0..parts).map(|n| part_of((a, old), (b, new), n)).collect();
         if let Some(parts) = parts {
-            return Some(Look::Form(parts));
+            let shades = [old.shade.clone(), new.shade.clone()];
+            return Some(Look::Form(parts, shades));
         }
     }
     let alike = old.body.len() == new.body.len() && {
@@ -875,9 +885,21 @@ impl Morph {
                 let both = x.iter().zip(y);
                 turned(both.filter_map(|(x, y)| blended(x, y, p)).collect(), &place)
             }
-            Look::Form(parts) => {
+            Look::Form(parts, shades) => {
                 let mut items = Vec::new();
                 let to = self.space(body, frame, degrees, p);
+                match shades {
+                    [Some(a), Some(b)] => {
+                        cast(&shade(a, b, p), 1.0, parts, frame, p, &to, &mut items);
+                    }
+                    [a, b] => {
+                        for (s, k) in [(a, 1.0 - p), (b, p)] {
+                            if let Some(s) = s {
+                                cast(s, k, parts, frame, p, &to, &mut items);
+                            }
+                        }
+                    }
+                }
                 for part in parts {
                     part.paint(p, &to, &mut items);
                 }
@@ -917,9 +939,14 @@ impl Morph {
 }
 
 impl Part {
-    fn paint(&self, p: f32, to: &impl Fn(Point) -> Point, out: &mut Vec<Item>) {
+    /// Its outline, not turned yet.
+    fn cmds(&self, p: f32) -> impl Iterator<Item = PathCmd> + '_ {
         let both = self.cmds[0].iter().zip(&self.cmds[1]);
-        let cmds: Vec<PathCmd> = both.map(|(a, b)| path::between(a, b, p).map(to)).collect();
+        both.map(move |(a, b)| path::between(a, b, p))
+    }
+
+    fn paint(&self, p: f32, to: &impl Fn(Point) -> Point, out: &mut Vec<Item>) {
+        let cmds: Vec<PathCmd> = self.cmds(p).map(|c| c.map(to)).collect();
         for [a, b] in &self.inks {
             out.extend(blend::filled(a, b, p, &cmds, to));
         }
@@ -943,6 +970,48 @@ impl Part {
                     }
                 }
             }
+        }
+    }
+}
+
+/// A shadow between two others.
+fn shade(a: &Shade, b: &Shade, p: f32) -> Shade {
+    let part = |a: i64, b: i64| (a as f64 + (b - a) as f64 * f64::from(p)).round() as i64;
+    let shadow = Shadow {
+        blur: part(a.0.blur, b.0.blur),
+        distance: part(a.0.distance, b.0.distance),
+        direction: part(a.0.direction.into(), b.0.direction.into()) as _,
+        alpha: part(a.0.alpha.into(), b.0.alpha.into()) as _,
+        ..a.0.clone()
+    };
+    let rgb = color(Color(a.1 << 8), Color(b.1 << 8), p).0 >> 8;
+    (shadow, rgb, a.2 && b.2)
+}
+
+/// The shadow of the parts with a fill, `k` as strong as it is.
+fn cast(
+    (shadow, rgb, boxed): &Shade,
+    k: f32,
+    parts: &[Part],
+    frame: Rect,
+    p: f32,
+    to: &impl Fn(Point) -> Point,
+    out: &mut Vec<Item>,
+) {
+    let filled = parts.iter().filter(|p| !p.inks.is_empty());
+    let cmds: Vec<PathCmd> = filled.flat_map(|part| part.cmds(p)).collect();
+    let (dx, dy) = fills::shadow_offset(shadow);
+    for item in fills::cast(shadow, *rgb, &cmds, frame, *boxed) {
+        if let Item::Path { cmds, color, .. } = item {
+            let away = |q: Point| {
+                let q = to(q);
+                Point::new(q.x + dx, q.y + dy)
+            };
+            out.push(Item::Path {
+                cmds: cmds.into_iter().map(|c| c.map(away)).collect(),
+                color: faded(color, k),
+                stroke: None,
+            });
         }
     }
 }

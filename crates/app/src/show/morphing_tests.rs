@@ -8,6 +8,16 @@ use ed_text::TextShaper;
 
 use super::*;
 
+/// `k` of the way from one picture to the other.
+fn mixed(a: &Canvas, b: &Canvas, k: f32) -> Canvas {
+    let part = |a: u8, b: u8| (f32::from(a) + (f32::from(b) - f32::from(a)) * k).round() as u8;
+    let mut out = Canvas::new(a.area, CLEAR);
+    for ((p, a), b) in out.pixels.iter_mut().zip(&a.pixels).zip(&b.pixels) {
+        *p = std::array::from_fn(|i| part(a[i], b[i]));
+    }
+    out
+}
+
 fn player(n: usize, scale: f32) -> Player {
     let bytes = include_bytes!("../../../slides/tests/data/morph.pptx");
     let (p, _) = ed_pptx::open(bytes).unwrap();
@@ -117,10 +127,7 @@ fn frames_of_the_filmed_slides_are_quick() {
         let mut times: Vec<_> = (0..60)
             .map(|i| {
                 let start = Instant::now();
-                for seen in player.morph.at(i as f32 / 59.0) {
-                    std::hint::black_box(player.paint(seen.what).is_some());
-                }
-                player.passing.clear();
+                std::hint::black_box(player.layers(i as f32 / 59.0).len());
                 start.elapsed()
             })
             .collect();
@@ -156,16 +163,35 @@ fn two_pictures_become_one() {
     let area = Area {
         left: 0,
         top: 0,
-        width: 2,
+        width: 4,
         height: 1,
     };
-    let mut a = Canvas::new(area, CLEAR);
-    let mut b = Canvas::new(area, CLEAR);
-    a.pixels = vec![[0, 0, 0, 255], [0, 0, 0, 0]];
-    b.pixels = vec![[255, 255, 255, 255], [200, 0, 0, 200]];
-    assert_eq!(
-        mixed(&a, &b, 0.5).pixels,
-        [[128, 128, 128, 255], [100, 0, 0, 100]]
-    );
-    assert_eq!(mixed(&a, &b, 1.0).pixels, b.pixels);
+    let (black, white, none) = ([0, 0, 0, 255], [255; 4], [0; 4]);
+    let (mut a, mut b) = (Canvas::new(area, CLEAR), Canvas::new(area, CLEAR));
+    a.pixels = vec![black, black, none, none];
+    b.pixels = vec![white, none, white, none];
+    let below = Color(0x336699FF);
+    let halves = |a: &Canvas, b: &Canvas| {
+        let [p, q] = split(a, b);
+        let whole = Canvas {
+            area,
+            pixels: a.pixels.clone(),
+        };
+        [whole, p, q]
+    };
+    let own = [halves(&a, &b), halves(&b, &a)];
+    for k in [0.0, 0.2, 0.49, 0.5, 0.8, 1.0] {
+        let mut good = Canvas::new(area, below);
+        good.paint(&mixed(&a, &b, k));
+        let mut out = Canvas::new(area, below);
+        for (side, part, strong) in fading(k) {
+            out.paint(&mixed(&Canvas::new(area, CLEAR), &own[side][part], strong));
+        }
+        for (x, y) in out.pixels.iter().zip(&good.pixels) {
+            assert!(
+                x.iter().zip(y).all(|(x, y)| x.abs_diff(*y) <= 2),
+                "{k} {x:?} {y:?}"
+            );
+        }
+    }
 }

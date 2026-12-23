@@ -98,6 +98,9 @@ pub(crate) struct Raw {
     pub fill: u64,
     /// In place on the slide, turned.
     pub shadow: Vec<Item>,
+    /// What casts it, for a shape with a fill: 0xRRGGBB, and whether the
+    /// shape is a plain box.
+    pub shade: Option<(Shadow, u32, bool)>,
     /// Everything but the shadow and the text.
     pub body: Vec<Item>,
     /// Text with a look letters alone do not have.
@@ -760,6 +763,7 @@ impl<S: Shaper> Renderer<S> {
             }]
         };
         let first = scene.items.len();
+        let solid_box = solid.as_ref().map(|s| s.1);
         if let Some(s) = look.shadow
             && !matches!(bx.kind, BoxKind::Table | BoxKind::Opaque)
         {
@@ -782,7 +786,9 @@ impl<S: Shaper> Renderer<S> {
         if let Some(raws) = self.raws.as_mut().filter(|_| own) {
             let mut h = DefaultHasher::new();
             (look.fill, look.detail).hash(&mut h);
+            let solid = solid_box.zip(look.shadow);
             raws.push(Raw {
+                shade: solid.map(|(boxed, s)| (s.clone(), pres.rgb(slide, &s.color), boxed)),
                 id: shape.id,
                 parts: raw_parts,
                 dash: look.dash.map(str::to_string),
