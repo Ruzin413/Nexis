@@ -1521,6 +1521,9 @@ impl SlidesView {
             };
             if ev.click_count >= 2 && !ev.modifiers.shift {
                 self.editor.select_word_at(in_loc, q);
+                if ev.click_count > 2 {
+                    ed_grid::select_paragraph(&mut self.editor);
+                }
             } else {
                 self.editor.click_text(in_loc, q, ev.modifiers.shift);
             }
@@ -1589,6 +1592,9 @@ impl SlidesView {
             Some(loc) if !border && !several => {
                 if ev.click_count >= 2 {
                     self.editor.select_word_at(loc, q);
+                    if ev.click_count > 2 {
+                        ed_grid::select_paragraph(&mut self.editor);
+                    }
                 } else {
                     self.editor.click_text(loc, q, false);
                 }
@@ -2483,17 +2489,24 @@ impl Render for SlidesView {
                     .relative()
                     .flex()
                     .flex_1()
-                    .min_h_0()
+                    .map(|d| match self.numbers_open() {
+                        true => d.min_h(gpui::relative(0.5)),
+                        false => d.min_h_0(),
+                    })
                     .child(canvas)
                     .children(self.render_page_notes(cx))
                     .children(self.render_animations(cx))
                     .children(self.render_review(cx)),
             )
             .children(self.render_numbers(cx))
-            .children(self.render_notes(cx))
+            // The notes come back when the small sheet closes.
+            .children(match self.numbers_open() {
+                true => None,
+                false => self.render_notes(cx),
+            })
             .relative()
-            .children(self.render_dialog(cx))
-            .children(self.render_kinds(cx))
+            .children(self.render_dialog(window, cx))
+            .children(self.render_kinds(window, cx))
             .children(self.render_menu(cx))
     }
 }

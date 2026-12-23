@@ -824,6 +824,20 @@ impl<S: Shaper> DocEditor<S> {
         self.after_move();
     }
 
+    /// Three clicks: selects the whole paragraph, with its mark when
+    /// another one follows.
+    pub fn select_paragraph_at(&mut self, at: Point) {
+        self.core.settle();
+        let at = self.point_in_text(at, false);
+        let y = self.core.view_top() + at.y as f64;
+        let (p, _) = self.core.hit(at.x, y);
+        if self.equation_double_click(at.x, y, p) {
+            return;
+        }
+        self.core.select_paragraph(p);
+        self.after_move();
+    }
+
     pub fn select_all(&mut self) {
         if self.equation_select_all() {
             return;

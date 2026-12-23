@@ -23,6 +23,11 @@ const AT_ONCE: usize = 2;
 /// A file this small is decoded at once, so that it never flashes.
 const SMALL: usize = 48 << 10;
 
+/// A picture with fewer pixels than this along a side is made larger before it
+/// is drawn, to at least so many.
+const FEW: usize = 32;
+const MANY: usize = 256;
+
 /// Where the bytes of a picture are, and how many: another file under the
 /// same name is another picture.
 type Key = (usize, usize);
@@ -93,6 +98,10 @@ fn decode(format: ImageFormat, bytes: Vec<u8>, size: (f32, f32)) -> Option<Ready
     let (w, h) = (have.width.0.max(0) as usize, have.height.0.max(0) as usize);
     let by = halves(w, h, size);
     if by == 1 {
+        let image = match w.min(h) {
+            1..FEW => render(&enlarged(&Picture::from_image(&image)?))?,
+            _ => image,
+        };
         return Some(Ready {
             image,
             size: (w, h),
@@ -106,6 +115,54 @@ fn decode(format: ImageFormat, bytes: Vec<u8>, size: (f32, f32)) -> Option<Ready
         size: (small.width, small.height),
         whole: false,
     })
+}
+
+/// A picture of few pixels with more of them, blended as they are when it is
+/// shown large. Where it is drawn its edge takes in half a pixel of what lies
+/// beside it in the memory of the graphics card: that has to be a small part.
+fn enlarged(p: &Picture) -> Picture {
+    let more = |side: usize| match side {
+        1..FEW => MANY.div_ceil(side) * side,
+        _ => side,
+    };
+    let (w, h) = (more(p.width), more(p.height));
+    // The two pixels that a new one lies between, and how near the second.
+    let between = |i: usize, new: usize, old: usize| {
+        let at = ((i as f32 + 0.5) * old as f32 / new as f32 - 0.5).clamp(0.0, (old - 1) as f32);
+        let first = at as usize;
+        (first, (first + 1).min(old - 1), at - first as f32)
+    };
+    let columns: Vec<_> = (0..w).map(|x| between(x, w, p.width)).collect();
+    let mut pixels = Vec::with_capacity(w * h);
+    for y in 0..h {
+        let (top, below, down) = between(y, h, p.height);
+        pixels.extend(columns.iter().map(|&(left, right, across)| {
+            let mut sum = [0.0f32; 4];
+            for (row, share) in [(top, 1.0 - down), (below, down)] {
+                for (column, part) in [(left, 1.0 - across), (right, across)] {
+                    let c = p.pixels[row * p.width + column];
+                    // What cannot be seen has no color to give.
+                    let alpha = f32::from(c[3]) * share * part;
+                    for k in 0..3 {
+                        sum[k] += f32::from(c[k]) * alpha;
+                    }
+                    sum[3] += alpha;
+                }
+            }
+            let color = |v: f32| (v / sum[3].max(1e-6)).round() as u8;
+            [
+                color(sum[0]),
+                color(sum[1]),
+                color(sum[2]),
+                sum[3].round() as u8,
+            ]
+        }));
+    }
+    Picture {
+        width: w,
+        height: h,
+        pixels: Arc::new(pixels),
+    }
 }
 
 fn render(p: &Picture) -> Option<Arc<RenderImage>> {
@@ -323,6 +380,27 @@ mod tests {
         assert_eq!(r.image.as_bytes(0).unwrap()[..4], [30, 20, 10, 255]);
         assert!(r.enough(100.0, 75.0) && !r.enough(140.0, 105.0));
         assert!(decode(ImageFormat::Png, b"no picture".to_vec(), (9.0, 9.0)).is_none());
+    }
+
+    #[test]
+    fn tiny_pictures_get_more_pixels() {
+        // Two pixels beside each other, red and blue.
+        let two = Picture::from_rgba(2, 1, &[255, 0, 0, 255, 0, 0, 255, 255]).unwrap();
+        let p = enlarged(&two);
+        assert_eq!((p.width, p.height), (256, 256));
+        let row = &p.pixels[256 * 100..256 * 101];
+        // The outer quarters are as they were, and the middle is half each.
+        assert!(row[..64].iter().all(|c| *c == [255, 0, 0, 255]));
+        assert!(row[192..].iter().all(|c| *c == [0, 0, 255, 255]));
+        assert_eq!((row[127][0], row[128][2]), (128, 128));
+        // Next to a clear pixel a color fades and does not turn gray.
+        let clear = Picture::from_rgba(2, 1, &[255, 0, 0, 255, 0, 0, 0, 0]).unwrap();
+        let p = enlarged(&clear);
+        assert!(p.pixels.iter().all(|c| c[3] == 0 || c[0] == 255));
+        // It still counts as the file's own size.
+        let r = decode(ImageFormat::Pnm, file(1, 4), (300.0, 300.0)).unwrap();
+        assert_eq!((r.size, r.whole), ((1, 4), true));
+        assert_eq!(r.image.size(0), gpui::size(256.into(), 256.into()));
     }
 
     #[test]

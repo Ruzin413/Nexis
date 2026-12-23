@@ -2078,7 +2078,7 @@ impl SheetView {
                 cx.notify();
             }
             Drag::Words => {
-                self.caret_to(pos, true, false);
+                self.caret_to(pos, true, 1);
                 cx.notify();
             }
             Drag::Fill(shown) => {

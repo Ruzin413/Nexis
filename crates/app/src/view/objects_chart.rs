@@ -446,7 +446,10 @@ impl DocumentView {
             .child(parts)
             .child(close);
         Some(
+            // At least half of the room stays for the page.
             base.h(gpx(260.))
+                .max_h(gpui::relative(0.5))
+                .overflow_hidden()
                 .child(bar)
                 .child(div().flex_1().min_h_0().child(n.pane.clone())),
         )

@@ -492,7 +492,11 @@ impl SlidesView {
     }
 
     /// The open dialog, over the slides.
-    pub(super) fn render_dialog(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(super) fn render_dialog(
+        &self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
         let (title, body) = match self.insert.dialog.as_ref()? {
             Dialog::Headers(h) => ("Header & Footer", self.render_headers(h, cx)),
             Dialog::Date(d) => ("Date & Time", self.render_date(d, cx)),
@@ -518,14 +522,7 @@ impl SlidesView {
             .text_color(rgb(theme::TEXT))
             .child(div().text_size(gpx(15.)).child(title))
             .child(body);
-        let over = div().absolute().top_0().left_0().size_full().flex();
-        Some(
-            over.items_center()
-                .justify_center()
-                .occlude()
-                .child(card)
-                .into_any_element(),
-        )
+        Some(ed_ui::dialog::over_window(card, window))
     }
 
     /// The next drag on the slide draws this.

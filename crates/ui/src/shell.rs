@@ -203,6 +203,8 @@ pub enum FileCommand {
     Compare(CompareWith),
     /// Close what is open and show the start page.
     Home,
+    /// The same, but of several windows only this one closes.
+    Close,
     /// Restore the recovered work with this id.
     Restore(usize),
     DiscardRecovery(usize),
@@ -825,6 +827,7 @@ impl Shell {
     }
 
     fn title_strip(&self, window: &Window, cx: &mut Context<Self>) -> Div {
+        use ribbon::tip;
         let white = gpui::white().opacity(0.2);
         let on_accent = |id: &'static str, name: &str| {
             div()
@@ -910,14 +913,23 @@ impl Shell {
             .flex()
             .items_center()
             .gap_1()
-            .child(on_accent("home", "house").on_click(self.file(FileCommand::Home, cx)))
-            .child(command(
-                "save",
-                "save",
-                Some(self.file(FileCommand::Save, cx)),
-            ))
-            .child(command("undo", "undo-2", self.send(Undo, |s| s.can_undo)))
-            .child(command("redo", "redo-2", self.send(Redo, |s| s.can_redo)));
+            .child(
+                on_accent("home", "house")
+                    .tooltip(tip("Start page", "Ctrl+W", "Closes what is open."))
+                    .on_click(self.file(FileCommand::Home, cx)),
+            )
+            .child(
+                command("save", "save", Some(self.file(FileCommand::Save, cx)))
+                    .tooltip(tip("Save", "Ctrl+S", "")),
+            )
+            .child(
+                command("undo", "undo-2", self.send(Undo, |s| s.can_undo))
+                    .tooltip(tip("Undo", "Ctrl+Z", "")),
+            )
+            .child(
+                command("redo", "redo-2", self.send(Redo, |s| s.can_redo))
+                    .tooltip(tip("Redo", "Ctrl+Y", "")),
+            );
         let right = div()
             .flex()
             .items_center()
@@ -1438,6 +1450,19 @@ impl Render for Shell {
             .text_size(px(13.))
             .text_color(rgb(theme::TEXT))
             .bg(rgb(theme::SURFACE))
+            .on_action(cx.listener(|this, _: &crate::actions::New, _, cx| {
+                // Nothing is written in a PDF file: a new document it is.
+                let kind = match this.kind {
+                    Kind::Pdf => Kind::Word,
+                    kind => kind,
+                };
+                cx.emit(ShellEvent::File(FileCommand::New(kind)));
+            }))
+            .on_action(cx.listener(|this, _: &crate::actions::CloseFile, _, cx| {
+                if !this.is_home() {
+                    cx.emit(ShellEvent::File(FileCommand::Close));
+                }
+            }))
             .on_action(
                 cx.listener(|_, _: &Open, _, cx| cx.emit(ShellEvent::File(FileCommand::Open))),
             )

@@ -621,6 +621,46 @@ impl<S: Shaper> Core<S> {
         self.pending = None;
     }
 
+    /// The paragraph below `id` in the same column of blocks.
+    fn paragraph_below(&self, id: BlockId) -> Option<BlockId> {
+        let next = self.next_para(id)?;
+        let (here, there) = (self.sibling_index(id)?, self.sibling_index(next)?);
+        (here.0 == there.0 && here.1 + 1 == there.1).then_some(next)
+    }
+
+    pub(crate) fn select_paragraph(&mut self, p: Pos) {
+        let end = match self.paragraph_below(p.block) {
+            Some(next) => Pos::new(next, 0),
+            None => Pos::new(p.block, self.para_len(p.block)),
+        };
+        self.sel = Selection {
+            anchor: Pos::new(p.block, 0),
+            head: end,
+        };
+        self.upstream = false;
+        self.goal_x = None;
+        self.pending = None;
+    }
+
+    /// Where the text put in the place of `a..b` ends the selection: as in
+    /// Word the mark of its last paragraph stays, with the paragraph's look.
+    pub(crate) fn before_mark(&self, a: Pos, b: Pos) -> Pos {
+        if b.offset != 0 || a.block == b.block {
+            return b;
+        }
+        let Some((parent, i)) = self.sibling_index(b.block) else {
+            return b;
+        };
+        let above = i.checked_sub(1).and_then(|i| {
+            let id = *self.doc.children(parent)?.get(i)?;
+            self.doc
+                .paragraph(id)
+                .map(|_| Pos::new(id, self.para_len(id)))
+        });
+        // Only the mark is selected: then it goes.
+        above.filter(|p| *p != a).unwrap_or(b)
+    }
+
     pub(crate) fn select_all(&mut self) {
         let first = self.first_para();
         let last = self.last_para();

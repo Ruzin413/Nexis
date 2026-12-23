@@ -131,6 +131,7 @@ pub use nav::{Dir, Rect, Selection};
 pub use objects::{Lend, Lent, Stage};
 pub use objects_edit::{ObjectOrder, ObjectSort, ObjectState};
 pub use objects_fancy::LetterState;
+pub use objects_type::select_paragraph;
 pub use outline_totals::Subtotals;
 pub use pages::{DOTS, NotePage, PageArea, SheetPage, SheetPages};
 pub use pages_draw::{DrawnPage, PageAbout};

@@ -983,7 +983,10 @@ impl DocumentView {
                 return;
             }
             if ev.click_count >= 2 && !ev.modifiers.shift {
-                e.double_click(at);
+                match ev.click_count {
+                    2 => e.double_click(at),
+                    _ => e.select_paragraph_at(at),
+                }
                 self.selecting = false;
             } else {
                 e.click(at, ev.modifiers.shift);
@@ -995,7 +998,10 @@ impl DocumentView {
         self.history.end_merge();
         let Some(e) = self.editor() else { return };
         if ev.click_count >= 2 && !ev.modifiers.shift {
-            e.select_word_at(at);
+            match ev.click_count {
+                2 => e.select_word_at(at),
+                _ => e.select_paragraph_at(at),
+            }
             self.selecting = false;
         } else {
             e.click(at, ev.modifiers.shift);
