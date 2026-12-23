@@ -8,6 +8,7 @@ use ed_model::doc::{
     ParaProp, Paragraph, Pos, RichText, Row, Table, Twips,
 };
 use ed_model::doc_ops::{DocOp, RowContent};
+use ed_model::history::Document;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
