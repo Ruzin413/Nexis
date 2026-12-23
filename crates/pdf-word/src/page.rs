@@ -47,8 +47,6 @@ pub struct Letter {
     pub text: Range<u32>,
     pub x0: f32,
     pub x1: f32,
-    /// The baseline.
-    pub y: f32,
     /// Index in [`Sheet::looks`].
     pub look: u16,
     pub extras: Extras,
@@ -144,7 +142,7 @@ pub struct Sheet {
     pub shown: Vec<Shown>,
     pub pictures: BTreeMap<String, Picture>,
     /// Small round and square areas, which may be bullets, and their signs.
-    dots: Vec<(Area, char)>,
+    pub dots: Vec<(Area, char)>,
 }
 
 impl Piece {
@@ -163,12 +161,11 @@ impl Sheet {
         &self.text[letter.text.start as usize..letter.text.end as usize]
     }
 
-    pub fn look(&self, letter: &Letter) -> &Look {
-        &self.looks[usize::from(letter.look)]
-    }
-
-    pub fn piece_text(&self, piece: &Piece) -> String {
-        piece.letters.iter().map(|l| self.str(l)).collect()
+    /// Whether a letter is a space. One without text has given it to the
+    /// first glyph of its syllable, but takes room as before.
+    pub fn is_space(&self, letter: &Letter) -> bool {
+        let text = self.str(letter);
+        !text.is_empty() && text.trim().is_empty()
     }
 }
 
@@ -261,7 +258,7 @@ impl PieceReader<'_> {
             return;
         };
         // Spaces at the ends say nothing about where the text is.
-        let is_blank = |letter: &Letter| sheet.str(letter).trim().is_empty();
+        let is_blank = |letter: &Letter| sheet.is_space(letter);
         while piece.letters.last().is_some_and(is_blank) {
             piece.letters.pop();
         }
@@ -315,7 +312,6 @@ impl PieceReader<'_> {
                             text: from..sheet.text.len() as u32,
                             x0: last,
                             x1: last,
-                            y: open.y,
                             look,
                             extras: Extras::default(),
                         });
@@ -342,7 +338,6 @@ impl PieceReader<'_> {
                 text: from..sheet.text.len() as u32,
                 x0: left,
                 x1: right,
-                y: y0,
                 look,
                 extras: Extras::default(),
             };
@@ -558,6 +553,11 @@ impl Sheet {
                 }
             }
             (None, true, Some(area)) if corners.len() <= 5 => self.add_area(area, color),
+            (None, true, Some(_)) if rectangles(cmds).is_some() => {
+                for area in rectangles(cmds).unwrap_or_default() {
+                    self.add_area(area, color);
+                }
+            }
             (None, true, Some(outer)) if frame_inside(cmds, outer).is_some() => {
                 let inner = frame_inside(cmds, outer).unwrap_or(outer);
                 let (x0, x1) = (outer.x0, outer.x1);
@@ -639,7 +639,6 @@ impl Sheet {
                 text: from..self.text.len() as u32,
                 x0: area.x0,
                 x1: area.x1,
-                y: next.y,
                 look: next.letters[0].look,
                 extras: Extras::default(),
             };
@@ -666,12 +665,14 @@ impl Sheet {
             first..last.max(first)
         };
 
-        let rules = std::mem::take(&mut self.across);
-        for rule in rules {
+        // The pieces that a line belongs to: it is under them and nothing
+        // else, for borders go on beside the text.
+        let pieces = &self.pieces;
+        let owners = |rule: &Rule| -> Vec<(usize, bool)> {
             let mut found = Vec::new();
             for at in near(rule.at - largest * 0.3, rule.at + largest * 0.6) {
                 let index = order[at];
-                let piece = &self.pieces[index];
+                let piece = &pieces[index];
                 let below = (rule.at - piece.y) / piece.size;
                 let kind = match below {
                     0.02..=0.28 => true,
@@ -682,17 +683,42 @@ impl Sheet {
                     found.push((index, kind));
                 }
             }
-            // Under the text and nothing else; borders go on beside it.
-            let from = found.iter().map(|f| self.pieces[f.0].x0);
-            let to = found.iter().map(|f| self.pieces[f.0].x1);
-            let room = found.first().map_or(0.0, |f| self.pieces[f.0].size * 0.6);
-            let is_own = !found.is_empty()
-                && from.fold(f32::MAX, f32::min) <= rule.from + room
+            let from = found.iter().map(|f| pieces[f.0].x0);
+            let to = found.iter().map(|f| pieces[f.0].x1);
+            let room = found.first().map_or(0.0, |f| pieces[f.0].size * 0.6);
+            let is_own = from.fold(f32::MAX, f32::min) <= rule.from + room
                 && to.fold(f32::MIN, f32::max) >= rule.to - room;
-            if !is_own {
-                self.across.push(rule);
+            if is_own { found } else { Vec::new() }
+        };
+        let mut rules = std::mem::take(&mut self.across);
+        rules.sort_by(|a, b| a.at.total_cmp(&b.at).then(a.from.total_cmp(&b.from)));
+        let mut owned: Vec<(Rule, Vec<(usize, bool)>)> = Vec::new();
+        let mut others = Vec::new();
+        // Browsers leave gaps in a line where letters reach below it.
+        let goes_on = |a: &Rule, b: &Rule| {
+            (a.at - b.at).abs() < 0.1 && a.color == b.color && b.from - a.to < largest
+        };
+        for group in rules.chunk_by(goes_on) {
+            let whole = Rule {
+                to: group.iter().map(|rule| rule.to).fold(f32::MIN, f32::max),
+                ..group[0]
+            };
+            let found = owners(&whole);
+            if !found.is_empty() {
+                owned.push((whole, found));
                 continue;
             }
+            for rule in group {
+                let found = owners(rule);
+                if found.is_empty() {
+                    others.push(*rule);
+                } else {
+                    owned.push((*rule, found));
+                }
+            }
+        }
+        self.across = others;
+        for (rule, found) in owned {
             for (index, is_underline) in found {
                 for letter in &mut self.pieces[index].letters {
                     let middle = (letter.x0 + letter.x1) / 2.0;
@@ -773,7 +799,7 @@ impl Sheet {
                     && rise < large.size * 0.6
                     && rise > -large.size * 0.3
                     && (small.x0 - large.x1).abs().min((large.x0 - small.x1).abs())
-                        < large.size * 0.5
+                        < large.size * 0.8
             });
             if let Some(&larger) = larger {
                 let large = &self.pieces[larger];
@@ -896,11 +922,27 @@ fn is_dot(area: Area) -> bool {
     (1.8..7.5).contains(&w) && (w - h).abs() < w * 0.15
 }
 
+/// The areas of a path that is several rectangles beside one another.
+fn rectangles(cmds: &[PathCmd]) -> Option<Vec<Area>> {
+    let parts = cmds.chunk_by(|_, next| !matches!(next, PathCmd::MoveTo(_)));
+    let mut out: Vec<Area> = Vec::new();
+    for part in parts {
+        let area = around(points(part))?;
+        // Four corners, and the first one again.
+        let is_new = out.iter().all(|other| !other.touches(&area, -0.01));
+        if part.len() > 6 || !is_new || out.len() > 1000 {
+            return None;
+        }
+        out.push(area);
+    }
+    Some(out)
+}
+
 /// The inner edge of a rectangle that is drawn as the area between two.
 fn frame_inside(cmds: &[PathCmd], outer: Area) -> Option<Area> {
     let mut parts = cmds.split_inclusive(|cmd| matches!(cmd, PathCmd::Close));
     let (a, b) = (parts.next()?, parts.next()?);
-    if parts.next().is_some_and(|rest| !rest.is_empty()) {
+    if parts.next().is_some() {
         return None;
     }
     let (a, b) = (around(points(a))?, around(points(b))?);

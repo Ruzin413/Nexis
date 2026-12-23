@@ -305,7 +305,7 @@ fn read_pages(
     let work = |from: usize| -> Result<Vec<Read>, Error> {
         let mut renderer = renderer(document, options);
         let mut out = Vec::new();
-        for index in from..(from + size).min(count) {
+        for (index, links) in links.iter().enumerate().skip(from).take(size) {
             if stop.load(Ordering::Relaxed) {
                 return Err(Error::Stopped);
             }
@@ -313,7 +313,7 @@ fn read_pages(
                 &mut renderer,
                 options,
                 pages.start + index,
-                &links[index],
+                links,
                 tags,
             )?);
             if !progress(done.fetch_add(1, Ordering::Relaxed) + 1) {

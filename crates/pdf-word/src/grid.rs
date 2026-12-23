@@ -81,11 +81,10 @@ fn places(at: impl Iterator<Item = f32>) -> Vec<f32> {
 fn nearest(places: &[f32], at: f32) -> Option<usize> {
     let next = places.partition_point(|place| *place < at);
     let around = [next.checked_sub(1), Some(next)];
-    let found = around.into_iter().flatten().find(|&index| {
+    around.into_iter().flatten().find(|&index| {
         let place = places.get(index);
         place.is_some_and(|place| (place - at).abs() < NEAR + 0.5)
-    });
-    found
+    })
 }
 
 /// The tables on a page, from top to bottom.

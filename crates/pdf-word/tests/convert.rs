@@ -462,3 +462,29 @@ fn raised_numbers_without_a_note_stay_text() {
     assert!(doc.note_refs(NoteKind::Footnote).is_empty());
     assert_eq!(texts(&doc)[0].1, "Take 5 cm3 of water.");
 }
+
+/// The limit is for GitHub's computer and unoptimised code; what users have
+/// takes about a second.
+#[test]
+fn three_hundred_pages_take_less_than_twenty_seconds() {
+    let pages: Vec<String> = (0..300)
+        .map(|page| {
+            let lines = (0..46).map(|index| {
+                let text = format!(
+                    "Page {page} has line {index} with words that say little, as all others here do"
+                );
+                line("F", 11.0, 72.0, 80.0 + index as f32 * 13.43, &text)
+            });
+            lines.collect()
+        })
+        .collect();
+    let document = open(&pages);
+    let start = std::time::Instant::now();
+    let doc = convert(&document, &Options::default(), &|_| true).unwrap();
+    let took = start.elapsed();
+    println!("300 pages in {took:.1?}");
+    let all: String = texts(&doc).into_iter().map(|text| text.1 + " ").collect();
+    assert!(all.contains("Page 299 has line 45 with"));
+    assert_eq!(all.matches("words that say little").count(), 300 * 46);
+    assert!(took.as_secs() < 20, "{took:?}");
+}

@@ -425,6 +425,8 @@ pub fn styles(placed: &[Placed], outline: &[Outline], tagged: &HashMap<i64, u8>)
             // One of its kind right below it, larger than the text.
             let next = title + 1;
             let kind = classes.iter().position(|class| class.1 == [next]);
+            // Headings are larger than what stands below a title.
+            let kind = kind.filter(|kind| *kind > 0);
             let is_large = |key: &Key| key.half_points > body.half_points;
             if let Some(kind) = kind.filter(|kind| {
                 is_large(&classes[*kind].0) && depth(next).is_none() && classes.len() > 1

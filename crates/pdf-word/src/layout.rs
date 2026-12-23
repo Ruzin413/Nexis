@@ -388,7 +388,7 @@ pub fn parts(mut sheet: Sheet) -> Parts {
 
 /// Letters as runs, with spaces where the file only leaves room.
 fn chunk(sheet: &Sheet, looks: &[Arc<Look>], piece: &Piece, letters: &[Letter]) -> Option<Chunk> {
-    let is_blank = |letter: &&Letter| sheet.str(letter).trim().is_empty();
+    let is_blank = |letter: &&Letter| sheet.is_space(letter);
     let blanks = letters.iter().take_while(is_blank).count();
     let letters = &letters[blanks..];
     let blanks = letters.iter().rev().take_while(is_blank).count();
@@ -564,7 +564,8 @@ pub fn bands(parts: Parts) -> Vec<Band> {
     }
 
     // Where columns start and end, as ranges of blocks.
-    let mut found: Vec<(std::ops::Range<usize>, Vec<(f32, f32)>)> = Vec::new();
+    type Columns = Vec<(f32, f32)>;
+    let mut found: Vec<(std::ops::Range<usize>, Columns)> = Vec::new();
     let mut start = 0;
     while start < items.len() && items.len() < 5000 {
         let mut cover = Cover::default();

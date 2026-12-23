@@ -48,8 +48,6 @@ pub struct Placed {
     /// The room to what is above in the column; the lines there count with
     /// single spacing. `None` at the top.
     pub gap: Option<f32>,
-    /// The first in its column.
-    pub is_first: bool,
     /// The room left below it in its column if it is the last there.
     pub rest: Option<f32>,
 }
@@ -500,7 +498,6 @@ fn add_column(
     items: Vec<Item>,
     (page, section, sides): (usize, usize, (f32, f32)),
     (top, end): (f32, f32),
-    is_top: bool,
 ) {
     let mut before: Option<f32> = None;
     let count = items.len();
@@ -530,7 +527,6 @@ fn add_column(
                 section,
                 sides,
                 gap,
-                is_first: is_first && is_top || is_first && gap.is_none(),
                 rest,
             }),
         }

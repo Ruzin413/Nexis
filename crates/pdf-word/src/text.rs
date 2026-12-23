@@ -175,10 +175,9 @@ impl Text {
         if last.is_some_and(is_hyphen) {
             let before = above.text();
             let is_word = before.chars().rev().nth(1).is_some_and(char::is_alphabetic);
-            if last == Some('\u{AD}') || is_word && !words.keeps(&before, &line.text()) {
-                if let Some(last) = self.bits.last_mut() {
-                    last.text.pop();
-                }
+            let is_cut = last == Some('\u{AD}') || is_word && !words.keeps(&before, &line.text());
+            if is_cut && let Some(last) = self.bits.last_mut() {
+                last.text.pop();
             }
             if is_word || last == Some('\u{AD}') {
                 return;
