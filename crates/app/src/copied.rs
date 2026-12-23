@@ -1,11 +1,14 @@
 //! Between the clipboard and the documents: text, cells and pictures of other
 //! programs, and what they get from here.
 
+use std::cell::RefCell;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use ed_html::{Content, Kind};
 use ed_model::doc::Inline;
+use ed_model::sheet::Workbook;
 use ed_ui::clipboard::{self, Copied};
 use gpui::{App, ClipboardEntry, ClipboardItem};
 
@@ -15,6 +18,8 @@ use crate::view::write_png;
 /// Of the HTML that others get; what is longer goes out as text only.
 const MOST_HTML: usize = 64 << 20;
 const MOST_PICTURE: u64 = 64 << 20;
+/// Of a copy in another window.
+const MOST_PART: u64 = 512 << 20;
 /// Of a picture that others get as a bitmap too.
 const MOST_DOTS: u64 = 25_000_000;
 /// What earlier copies left behind goes after a day.
@@ -118,8 +123,98 @@ fn folder() -> Option<PathBuf> {
     Some(own)
 }
 
+/// What other windows of Nexis find a copy by.
+pub(crate) fn mark() -> String {
+    static COUNT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let count = COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH);
+    let now = now.map_or(0, |d| d.as_millis());
+    format!("{}-{now}-{count}", std::process::id())
+}
+
+/// The file with all of a copy, for other windows.
+fn file_of_mark(mark: &str, ending: &str) -> Option<PathBuf> {
+    let known = |c: char| c.is_ascii_digit() || c == '-';
+    if mark.len() > 60 || !mark.chars().all(known) {
+        return None;
+    }
+    let process = mark.split('-').next().filter(|p| !p.is_empty())?;
+    let folder = std::env::temp_dir().join(FOLDER).join(process);
+    Some(folder.join(format!("{mark}.{ending}")))
+}
+
+/// Writes all of a copy for other windows of Nexis, in its own time.
+pub(crate) fn leave(
+    mark: &str,
+    ending: &str,
+    write: impl FnOnce() -> Option<Vec<u8>> + Send + 'static,
+    cx: &App,
+) {
+    if clipboard::is_private() {
+        return;
+    }
+    let Some(file) = file_of_mark(mark, ending) else {
+        return;
+    };
+    let done = async move {
+        let Some(folder) = file.parent() else { return };
+        let _ = std::fs::create_dir_all(folder);
+        // Those of earlier copies are not asked for any more.
+        for old in std::fs::read_dir(folder).into_iter().flatten().flatten() {
+            let old = old.path();
+            let kind = old.extension().and_then(|e| e.to_str());
+            if matches!(kind, Some("docx" | "xlsx" | "pptx" | "part")) {
+                let _ = std::fs::remove_file(old);
+            }
+        }
+        let Some(bytes) = write() else { return };
+        // It has its name when all of it is there.
+        let begun = file.with_extension("part");
+        if std::fs::write(&begun, bytes).is_ok() {
+            let _ = std::fs::rename(&begun, &file);
+        }
+    };
+    cx.background_executor().spawn(done).detach();
+}
+
+const MARK: &str = "<meta name=Nexis content=\"";
+const PNG_MARK: &[u8] = b"tEXtNexis\0";
+
+/// What another window left for this copy.
+pub(crate) fn left(there: &Copied, ending: &str) -> Option<Vec<u8>> {
+    let digits = |bytes: &[u8]| -> String {
+        let known = |b: &&u8| b.is_ascii_digit() || **b == b'-';
+        let mark = bytes.iter().take(60).take_while(known);
+        mark.map(|b| char::from(*b)).collect()
+    };
+    let after = |all: &[u8], start: &[u8]| {
+        // It is in the head of the page or of the picture.
+        let all = &all[..all.len().min(8192)];
+        let at = all.windows(start.len()).position(|w| w == start)?;
+        Some(digits(&all[at + start.len()..]))
+    };
+    let html = there.html.as_deref();
+    let mark = html.and_then(|h| after(h, MARK.as_bytes())).or_else(|| {
+        there.item.entries().iter().find_map(|e| match e {
+            ClipboardEntry::Image(i) => after(&i.bytes, PNG_MARK),
+            _ => None,
+        })
+    })?;
+    let file = file_of_mark(&mark, ending)?;
+    let size = std::fs::metadata(&file).ok()?.len();
+    if size > MOST_PART {
+        return None;
+    }
+    std::fs::read(file).ok()
+}
+
+/// A page for `HTML Format` with a mark in its head.
+pub(crate) fn marked(page: &str, mark: &str) -> String {
+    page.replacen("<head>\n", &format!("<head>\n{MARK}{mark}\">\n"), 1)
+}
+
 /// The page for `HTML Format`, its pictures in files.
-pub(crate) fn html(content: &Content, kind: Kind) -> Option<Vec<u8>> {
+pub(crate) fn html(content: &Content, kind: Kind, mark: Option<&str>) -> Option<Vec<u8>> {
     let folder = match cfg!(windows) && !content.media.is_empty() {
         true => folder(),
         false => None,
@@ -138,6 +233,10 @@ pub(crate) fn html(content: &Content, kind: Kind) -> Option<Vec<u8>> {
         names.push((name.to_string(), address.clone()));
         Some(address)
     });
+    let page = match mark {
+        Some(mark) => marked(&page, mark),
+        None => page,
+    };
     (page.len() <= MOST_HTML).then(|| ed_html::wrap(&page))
 }
 
@@ -148,11 +247,19 @@ pub(crate) fn put(
     text: Option<String>,
     html: Option<Vec<u8>>,
     picture: Option<(Picture, f32)>,
+    mark: Option<&str>,
     cx: &App,
 ) -> u64 {
     let mut copied = Copied {
         html,
-        picture: picture.map(|(p, scale)| (png(&p, scale), bitmap(&p, scale))),
+        picture: picture.map(|(p, scale)| {
+            let png = png(&p, scale);
+            let png = match mark {
+                Some(mark) => crate::view::with_text(png, &format!("Nexis\0{mark}")),
+                None => png,
+            };
+            (png, bitmap(&p, scale))
+        }),
         ..Copied::default()
     };
     if let Some(text) = text {
@@ -180,6 +287,46 @@ pub(crate) fn lone_picture(content: &Content) -> Option<Picture> {
     let image = gpui::Image::from_bytes(format, media.bytes.to_vec());
     let image = image.to_image_data(svg).ok()?;
     Picture::from_image(&image)
+}
+
+thread_local! {
+    /// The cells copied last, with the number of the copy.
+    static CELLS: RefCell<Option<(u64, Arc<Workbook>)>> = const { RefCell::new(None) };
+}
+
+/// Puts cells there, and all of them in a file for other windows.
+pub(crate) fn put_cells(
+    cx: &App,
+    item: ClipboardItem,
+    html: Option<Vec<u8>>,
+    part: Option<Workbook>,
+) -> u64 {
+    let mark = mark();
+    let page = html.as_deref().and_then(ed_html::unwrap);
+    let copied = Copied {
+        item,
+        html: page.map(|p| ed_html::wrap(&marked(&p, &mark))),
+        ..Copied::default()
+    };
+    let number = clipboard::write_all(cx, copied);
+    let part = part.map(Arc::new);
+    if let Some(part) = part.clone().filter(|_| html.is_some()) {
+        leave(&mark, "xlsx", move || ed_xlsx::save_new(&part).ok(), cx);
+    }
+    CELLS.set(part.map(|p| (number, p)));
+    number
+}
+
+/// Cells of another workbook with all that belongs to them.
+pub(crate) fn cells(there: &Copied, ours: Option<u64>) -> Option<Arc<Workbook>> {
+    if ours.is_some() {
+        return CELLS.with_borrow(|c| {
+            let own = c.as_ref().filter(|c| Some(c.0) == ours);
+            own.map(|c| c.1.clone())
+        });
+    }
+    let bytes = left(there, "xlsx")?;
+    ed_xlsx::open(&bytes).ok().map(|w| Arc::new(w.0))
 }
 
 /// Pixels to a metre.
@@ -315,5 +462,35 @@ mod tests {
         assert_eq!(size, Some((1, 1)));
         let size = ed_editor::picture::natural_size(&png(&p, 1.0));
         assert_eq!(size, Some((2, 1)));
+    }
+
+    #[test]
+    fn a_mark_leads_to_the_file_of_the_copy() {
+        let mark = mark();
+        let file = file_of_mark(&mark, "docx").unwrap();
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, b"all").unwrap();
+        let page = "<html>\n<head>\n</head>";
+        let html = ed_html::wrap(&marked(page, &mark));
+        let there = Copied {
+            html: Some(html),
+            ..Copied::default()
+        };
+        assert_eq!(left(&there, "docx").as_deref(), Some(&b"all"[..]));
+        assert_eq!(left(&there, "xlsx"), None);
+        // A picture can have it too.
+        let p = Picture::from_rgba(1, 1, &[1, 2, 3, 255]).unwrap();
+        let png = crate::view::with_text(png(&p, 1.0), &format!("Nexis\0{mark}"));
+        let image = gpui::Image::from_bytes(gpui::ImageFormat::Png, png);
+        let there = Copied {
+            item: ClipboardItem::new_image(&image),
+            ..Copied::default()
+        };
+        assert_eq!(left(&there, "docx").as_deref(), Some(&b"all"[..]));
+        std::fs::remove_file(&file).unwrap();
+        assert_eq!(left(&there, "docx"), None);
+        for wrong in ["../../x", "", "-", "C:/a", "1/2"] {
+            assert_eq!(file_of_mark(wrong, "docx"), None, "{wrong}");
+        }
     }
 }

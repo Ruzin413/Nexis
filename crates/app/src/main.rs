@@ -470,21 +470,16 @@ fn bind_all_keys(cx: &mut App) {
             let Some(all) = ed_ui::clipboard::read_all(cx) else {
                 return ed_grid::Found::default();
             };
+            let ours = ed_ui::clipboard::ours(&all);
             ed_grid::Found {
-                ours: ed_ui::clipboard::ours(&all),
+                part: copied::cells(&all, ours),
+                ours,
                 item: Some(all.item),
                 html: all.html,
                 sheet: all.sheet,
             }
         },
-        write_all: |cx, item, html| {
-            let copied = ed_ui::clipboard::Copied {
-                item,
-                html,
-                ..Default::default()
-            };
-            ed_ui::clipboard::write_all(cx, copied)
-        },
+        write_all: copied::put_cells,
     });
     cx.bind_keys(view::key_bindings());
     cx.bind_keys(deck::key_bindings());

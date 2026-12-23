@@ -140,7 +140,7 @@ pub(crate) fn workbook(rows: &[Vec<charts::Cell>]) -> Workbook {
 }
 
 /// A new chart with the numbers it begins with, and their workbook.
-fn begin(kind: Kind) -> Result<(String, Vec<u8>), ed_xlsx::Error> {
+pub(super) fn begin(kind: Kind) -> Result<(String, Vec<u8>), ed_xlsx::Error> {
     let rows = kind.sample();
     let chart = kind.chart(&Table::from_rows(&rows, "Sheet1"), &LOOK);
     let data = ed_xlsx::save_new(&workbook(&rows))?;

@@ -39,8 +39,9 @@ enum How {
 #[derive(Default)]
 pub(super) struct Clips {
     text: Option<(u64, TextClip)>,
-    shapes: Option<(u64, Vec<Shape>)>,
-    slide: Option<(u64, ed_model::slides::SlideId)>,
+    /// These two with the number of the presentation too.
+    shapes: Option<(u64, (u64, Vec<Shape>))>,
+    slide: Option<(u64, (u64, ed_model::slides::SlideId))>,
 }
 
 fn of<T: Clone>(clip: &Option<(u64, T)>, number: Option<u64>) -> Option<T> {
@@ -54,9 +55,9 @@ impl SlidesView {
             let Some(clip) = self.editor.copy_text() else {
                 return false;
             };
-            let html = copied::html(&content_of(&clip.paras), Kind::Text);
+            let html = copied::html(&content_of(&clip.paras), Kind::Text, None);
             let text = clip.text.replace('\n', "\r\n");
-            let number = copied::put(Some(text), html, None, cx);
+            let number = copied::put(Some(text), html, None, None, cx);
             self.clips.text = Some((number, clip));
             return true;
         }
@@ -77,21 +78,28 @@ impl SlidesView {
             None => self.shapes_picture(),
             Some(_) => None,
         };
+        let mark = copied::mark();
         let number = match words.filter(|_| picture.is_none()) {
             Some(bodies) => {
                 let paras = bodies.iter().flat_map(|b| b.paragraphs.clone());
-                let html = copied::html(&content_of(&paras.collect::<Vec<_>>()), Kind::Text);
+                let html = copied::html(
+                    &content_of(&paras.collect::<Vec<_>>()),
+                    Kind::Text,
+                    Some(&mark),
+                );
                 let text: Vec<String> = bodies.iter().map(|b| b.to_plain()).collect();
                 let text = text.join("\n").replace('\n', "\r\n");
-                copied::put(Some(text), html, None, cx)
+                copied::put(Some(text), html, None, None, cx)
             }
             None => {
                 let name = || shapes.iter().map(|s| s.name.as_str()).collect::<Vec<_>>();
                 let text = picture.is_none().then(|| name().join("\r\n"));
-                copied::put(text, None, picture, cx)
+                copied::put(text, None, picture, Some(&mark), cx)
             }
         };
-        self.clips.shapes = Some((number, shapes));
+        self.clips.shapes = Some((number, (self.pres_number, shapes)));
+        let chosen = self.editor.selected_shapes().to_vec();
+        self.leave(mark, chosen, cx);
         true
     }
 
@@ -110,7 +118,10 @@ impl SlidesView {
         };
         let white = ed_render::Color(0xFFFF_FFFF);
         let picture = self.picture(&scene.items, [0.0, 0.0, w, h], white);
-        self.clips.slide = Some((copied::put(None, None, picture, cx), slide));
+        let mark = copied::mark();
+        let number = copied::put(None, None, picture, Some(&mark), cx);
+        self.clips.slide = Some((number, (self.pres_number, slide)));
+        self.leave(mark, Vec::new(), cx);
         true
     }
 
@@ -212,6 +223,12 @@ impl SlidesView {
         let Some(there) = clipboard::read_all(cx) else {
             return;
         };
+        let number = clipboard::ours(&there);
+        let here = of(&self.clips.slide, number).is_some_and(|s| s.0 == self.pres_number);
+        let theirs = how == How::Theirs;
+        if how != How::Text && !here && self.slide_from_file(&there, theirs, cx) {
+            return;
+        }
         let r = self.put_in(&there, how, as_it_was);
         self.report(r, w, cx);
     }
@@ -219,10 +236,15 @@ impl SlidesView {
     fn put_in(&mut self, there: &Copied, how: How, as_it_was: bool) -> Result<(), SlideError> {
         let number = clipboard::ours(there);
         if how != How::Text {
-            if let Some(shapes) = of(&self.clips.shapes, number) {
-                return self.editor.paste_shapes(&shapes);
+            let shapes = of(&self.clips.shapes, number);
+            if let Some((_, shapes)) = shapes.as_ref().filter(|s| s.0 == self.pres_number) {
+                return self.editor.paste_shapes(shapes);
             }
-            if let Some(slide) = of(&self.clips.slide, number)
+            if self.shapes_from_file(there) {
+                return Ok(());
+            }
+            if let Some((_, slide)) =
+                of(&self.clips.slide, number).filter(|s| s.0 == self.pres_number)
                 && let Some(index) = self.editor.presentation().slide_index(slide)
             {
                 self.editor.go_to(index);

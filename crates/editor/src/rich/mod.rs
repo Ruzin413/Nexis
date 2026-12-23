@@ -13,6 +13,9 @@
 
 mod borders;
 mod captions;
+mod carry;
+#[cfg(test)]
+mod carry_tests;
 mod case;
 mod chapters;
 mod clip;
@@ -141,6 +144,7 @@ use ed_text::Shaper;
 pub use crate::Motion;
 pub use borders::{ParaFrame, ParaLines};
 pub use captions::CaptionFor;
+pub use carry::{has_stories, part_to_save};
 pub use case::{LetterCase, changes as case_changes};
 pub use chapters::chapter_end;
 pub use ed_math as math;
@@ -162,7 +166,7 @@ pub use objects_edit::{Drag, ObjectSort, ObjectState};
 pub use objects_effects::LetterEffect;
 pub use objects_many::ListedObject;
 pub use objects_special::Drawn;
-pub use outside::PasteLook;
+pub use outside::{PasteLook, content_of_part};
 pub use pages::PageBox;
 pub use paragraph::ParaLook;
 pub use refs::RefKind;

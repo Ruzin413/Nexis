@@ -612,6 +612,7 @@ impl<S: Shaper> DocEditor<S> {
                 top,
                 blocks: ids.blocks,
             }),
+            own_notes: false,
         }
     }
 
@@ -620,31 +621,40 @@ impl<S: Shaper> DocEditor<S> {
     /// What was copied with [`DocEditor::copy`], as other programs can read
     /// it: every look is said, as they do not know the styles here.
     pub fn content_of(&self, clip: &Clip) -> Content {
-        let mut w = Leaving {
-            doc: &self.core.doc,
-            lists: HashMap::new(),
-            out: Content::default(),
-        };
-        let blocks = match &clip.blocks {
-            Some(f) => {
-                let all: HashMap<BlockId, &Block> = f.blocks.iter().map(|b| (b.0, &b.1)).collect();
-                w.blocks(&f.top, &all)
-            }
-            None => {
-                let paras = clip.paragraphs.iter();
-                paras.map(|p| Out::Para(w.para(p, None))).collect()
-            }
-        };
-        w.out.blocks = blocks;
-        // The last paragraph was not copied with its end.
-        let last = w.out.blocks.last();
-        w.out.open = matches!(last, Some(Out::Para(_)));
-        if w.out.open && w.out.blocks.len() > 1 && is_blank(w.out.blocks.last()) {
-            w.out.blocks.pop();
-            w.out.open = false;
-        }
-        w.out
+        leaving(&self.core.doc, clip)
     }
+}
+
+/// The same for [`DocEditor::copy_part`].
+pub fn content_of_part(part: &Doc) -> Content {
+    leaving(part, &super::carry::clip_of_part(part))
+}
+
+fn leaving(doc: &Doc, clip: &Clip) -> Content {
+    let mut w = Leaving {
+        doc,
+        lists: HashMap::new(),
+        out: Content::default(),
+    };
+    let blocks = match &clip.blocks {
+        Some(f) => {
+            let all: HashMap<BlockId, &Block> = f.blocks.iter().map(|b| (b.0, &b.1)).collect();
+            w.blocks(&f.top, &all)
+        }
+        None => {
+            let paras = clip.paragraphs.iter();
+            paras.map(|p| Out::Para(w.para(p, None))).collect()
+        }
+    };
+    w.out.blocks = blocks;
+    // The last paragraph was not copied with its end.
+    let last = w.out.blocks.last();
+    w.out.open = matches!(last, Some(Out::Para(_)));
+    if w.out.open && w.out.blocks.len() > 1 && is_blank(w.out.blocks.last()) {
+        w.out.blocks.pop();
+        w.out.open = false;
+    }
+    w.out
 }
 
 fn is_blank(b: Option<&Out>) -> bool {

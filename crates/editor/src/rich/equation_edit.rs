@@ -490,6 +490,7 @@ impl<S: Shaper> DocEditor<S> {
                 ..Paragraph::default()
             }],
             blocks: None,
+            own_notes: false,
         }))
     }
 

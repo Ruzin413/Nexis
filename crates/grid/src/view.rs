@@ -743,8 +743,12 @@ impl SheetView {
                 put(&mut self.book, self.sheet, &clip, dest)
             }
             None => {
-                let content = found.content();
-                let clip = content.and_then(|c| self.book.clip_from(self.sheet, &c, dest));
+                let part = found.part.as_ref();
+                let part = part.and_then(|p| self.book.clip_from_part(self.sheet, p));
+                let clip = part.or_else(|| {
+                    let content = found.content()?;
+                    self.book.clip_from(self.sheet, &content, dest)
+                });
                 match (clip, text) {
                     (Some(clip), _) => put(&mut self.book, self.sheet, &clip, dest),
                     (None, Some(text)) => self.book.paste_text(self.sheet, &text, dest),
@@ -1144,7 +1148,7 @@ impl SheetView {
             ed_html::wrap(&page)
         });
         let item = ClipboardItem::new_string(clip.text.clone());
-        self.clip_number = crate::clipboard::write_all(cx, item, html);
+        self.clip_number = crate::clipboard::write_all(cx, item, html, self.book.part(&clip));
         self.clip = Some(clip);
         self.done(cx);
     }

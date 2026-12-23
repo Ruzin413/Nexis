@@ -1,18 +1,38 @@
 //! Paste in Word: what was copied here, or what another program gave, in its
 //! own look, in the one of the place, or only its words.
 
-use ed_editor::rich::PasteLook;
+use std::sync::Arc;
+
+use ed_editor::rich::{Clip, PasteLook};
+use ed_model::doc::Doc;
 use ed_ui::actions::{Paste, PasteOurs, PasteText, PasteTheirs};
 use gpui::{Context, Window};
 
 use super::{DocumentView, Edit, normalize_newlines};
 use crate::copied;
 
+/// What was copied last.
+pub(super) struct Kept {
+    /// Of the copy.
+    pub number: u64,
+    /// Of the document it is from.
+    pub doc: u64,
+    pub clip: Clip,
+    /// The same with all that it needs in another document.
+    pub part: Option<Arc<Doc>>,
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum How {
     Theirs,
     Ours,
     Text,
+}
+
+/// What another window of Nexis copied, with all that belongs to it.
+fn other_window(there: &ed_ui::clipboard::Copied) -> Option<Arc<Doc>> {
+    let bytes = copied::left(there, "docx")?;
+    ed_docx::open(&bytes).ok().map(|d| Arc::new(d.0))
 }
 
 impl DocumentView {
@@ -57,14 +77,37 @@ impl DocumentView {
         cx: &mut Context<Self>,
     ) -> bool {
         let number = ed_ui::clipboard::ours(there);
-        let clip = self.clip.as_ref().filter(|c| Some(c.0) == number);
-        let clip = clip.map(|c| c.1.clone());
-        if how == How::Theirs
-            && let Some(clip) = clip
-        {
-            return self.word_edit(w, cx, |e| e.paste_clip(&clip));
+        let kept = self.clip.as_ref().filter(|c| Some(c.number) == number);
+        let same = kept.is_some_and(|k| k.doc == self.doc_number);
+        // Notes and the text of shapes are there once: a second one of them
+        // comes the way that text of another document does.
+        let part = match kept {
+            Some(k) => {
+                let part = k.part.clone();
+                part.filter(|p| !same || ed_editor::rich::has_stories(p))
+            }
+            None => other_window(there),
+        };
+        if how == How::Theirs {
+            let mut done = false;
+            if let Some(part) = &part {
+                self.word_edit(w, cx, |e| done = e.paste_part(part, same));
+            } else if let Some(clip) = kept.filter(|_| same).map(|k| k.clip.clone()) {
+                return self.word_edit(w, cx, |e| e.paste_clip(&clip));
+            }
+            if done {
+                return true;
+            }
         }
-        let own = clip.and_then(|clip| Some(self.word()?.content_of(&clip)));
+        let kept = self
+            .clip
+            .as_ref()
+            .filter(|c| Some(c.number) == number && same);
+        let own = match (&part, kept) {
+            (Some(part), _) => Some(ed_editor::rich::content_of_part(part)),
+            (None, Some(k)) => self.word().map(|e| e.content_of(&k.clip)),
+            _ => None,
+        };
         if own.is_none() && copied::is_picture(there) && self.paste_pictures(&there.item, w, cx) {
             return true;
         }
