@@ -34,6 +34,14 @@ impl Step {
         }
     }
 
+    /// The command for the sheet it sends.
+    pub fn sheet(&self) -> Option<&SheetCommand> {
+        match &self.what {
+            What::Act(Act::Sheet(command)) => Some(command),
+            _ => None,
+        }
+    }
+
     /// Why it cannot be pressed now.
     pub fn not(&self) -> Option<&'static str> {
         match self.what {

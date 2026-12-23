@@ -124,13 +124,14 @@ const SMALL_WORDS: &str = "a an the i we you he she it they of to in on at by fo
 /// The word at a place of a text or before it, else the first one that says
 /// something.
 fn word_at(text: &str, at: Option<usize>) -> Option<Range<usize>> {
-    let mut words = text.unicode_word_indices().map(|(i, w)| i..i + w.len());
+    let words = text.unicode_word_indices().map(|(i, w)| i..i + w.len());
+    let mut words = words.peekable();
     let Some(at) = at else {
         let small = |r: &Range<usize>| {
             let word = &text[r.clone()];
             SMALL_WORDS.split(' ').any(|s| s.eq_ignore_ascii_case(word))
         };
-        let first = words.clone().next();
+        let first = words.peek().cloned();
         return words.find(|r| !small(r)).or(first);
     };
     words.find(|r| r.start <= at && at <= r.end)

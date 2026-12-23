@@ -22,7 +22,7 @@ fn two_windows_show_one_workbook() {
     assert!(text.contains(DONE), "{text}\n{told}");
 }
 
-async fn press(window: AnyWindowHandle, keys: &[&str], cx: &mut AsyncApp) {
+async fn press(window: AnyWindowHandle, keys: &[&'static str], cx: &mut AsyncApp) {
     for key in keys {
         let pressed = window.update(cx, |_, window, cx| {
             window.dispatch_keystroke(Keystroke::parse(key).expect("a key"), cx)

@@ -6,7 +6,7 @@ use gpui::{
     point, px,
 };
 
-use crate::files::Files;
+use crate::files::window::Files;
 use crate::sheet::SheetPane;
 
 /// How far a new window is from the one it comes from.

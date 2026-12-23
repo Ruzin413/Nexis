@@ -143,6 +143,8 @@ fn begin(pres: Presentation, start: Start, shaper: AppShaper, cx: &mut App) -> E
     play.by_hand |= start.rehearsed.is_some();
     let clock = start.rehearsed.is_some();
     let clock = clock.then(|| Rehearsal::new(play.current(), now));
+    let mut clips = Clips::default();
+    clips.beside = start.beside;
     let show = cx.new(|_| Show {
         play,
         begun: now,
@@ -153,10 +155,7 @@ fn begin(pres: Presentation, start: Start, shaper: AppShaper, cx: &mut App) -> E
         held: false,
         kiosk,
         ink,
-        clips: Clips {
-            beside: start.beside,
-            ..Clips::default()
-        },
+        clips,
         _clips: None,
         clock,
         rehearsed: start.rehearsed,

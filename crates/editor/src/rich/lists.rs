@@ -478,7 +478,7 @@ impl<S: Shaper> DocEditor<S> {
         self.apply_list("No list", ops);
     }
 
-    fn apply_list(&mut self, label: &str, ops: Vec<DocOp>) {
+    pub(super) fn apply_list(&mut self, label: &str, ops: Vec<DocOp>) {
         let ops = self.core.track_formats(ops);
         let _ = self.apply_ops(label, ops);
     }

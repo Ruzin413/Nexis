@@ -11,7 +11,7 @@ const LONGEST: usize = 100;
 
 impl<S: Shaper> SlideEditor<S> {
     /// The selected words in one paragraph, or the word at the caret.
-    fn words_here(&self) -> Option<(Found, String)> {
+    fn word_to_look_up(&self) -> Option<(Found, String)> {
         let (a, h) = self.text_selection()?;
         if a.para != h.para {
             return None;
@@ -50,13 +50,13 @@ impl<S: Shaper> SlideEditor<S> {
     }
 
     pub fn word_here(&self) -> Option<String> {
-        self.words_here().map(|w| w.1)
+        self.word_to_look_up().map(|w| w.1)
     }
 
     /// Puts `with` in place of the word at the caret if that is one of
     /// `known`, else at the caret.
     pub fn put_word(&mut self, with: &str, known: &[String]) -> Result<(), SlideError> {
-        match self.words_here() {
+        match self.word_to_look_up() {
             Some((at, word)) if known.contains(&word) => self.correct(&at, with),
             _ => self.type_text(with),
         }

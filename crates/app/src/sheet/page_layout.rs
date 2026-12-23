@@ -169,13 +169,13 @@ fn save_theme(pane: &mut SheetPane, cx: &mut Context<SheetPane>) {
 
 /// Which of the lists the theme is from.
 fn design_state(theme: &Theme) -> SheetDesignState {
-    let place = |names: &mut dyn Iterator<Item = &str>, name: &str| {
+    fn place<'a>(mut names: impl Iterator<Item = &'a str>, name: &str) -> Option<usize> {
         names.position(|n| n.eq_ignore_ascii_case(name))
-    };
+    }
     SheetDesignState {
         theme: theme.set(),
-        colors: place(&mut COLOR_SETS.iter().map(|s| s.0), &theme.color_name),
-        fonts: place(&mut FONT_SETS.iter().map(|s| s.0), &theme.font_name),
+        colors: place(COLOR_SETS.iter().map(|s| s.0), &theme.color_name),
+        fonts: place(FONT_SETS.iter().map(|s| s.0), &theme.font_name),
         effects: theme.effect_set(),
         sample: [theme.colors[4], theme.colors[3]],
     }

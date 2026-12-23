@@ -23,6 +23,7 @@ use super::pages::{Anchor, Editing, Flow, Part};
 use super::para::{Foot, Geometry, LabelPlace, Pages, ParaLayout};
 use super::review::{Comments, Markup, NoteLabels, Reviewer};
 use super::runs::{self, FontCache, Shown};
+use super::signs;
 use super::table::TableGeom;
 use super::word_marks::WordMarks;
 use super::{EdOp, Selection};

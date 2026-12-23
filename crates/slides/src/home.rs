@@ -139,7 +139,7 @@ impl<S: Shaper> SlideEditor<S> {
 
     // ---- The box of the text ----
 
-    fn change_boxes(
+    pub(crate) fn change_boxes(
         &mut self,
         label: &str,
         change: impl Fn(&mut BodyProps),

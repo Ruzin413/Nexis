@@ -26,7 +26,7 @@ use ed_model::sheet_ops::{
 };
 use ed_model::suggest::{Inspect, Proposed};
 
-use crate::changed::Changed;
+use crate::changed::Changed as Touched;
 use crate::charts::ChartCache;
 use crate::clip::shift_formula;
 use crate::entry::{Entry, EntryError, edit_text, parse_entry};
@@ -142,7 +142,7 @@ pub struct Tracked {
     /// Every sheet added, removed or moved, in the order applied.
     sheet_moves: Vec<SheetMove>,
     /// What undo or redo changes, while it does.
-    changed: Option<Changed>,
+    changed: Option<Touched>,
     /// The protection is heeded: off while something is undone.
     guard: Arc<AtomicBool>,
     opened: Opened,
@@ -602,7 +602,7 @@ pub struct Book {
     /// What was there before a theme on trial.
     before_trial: Option<Box<BookDesign>>,
     /// What the last undo or redo changed.
-    changed: Option<Changed>,
+    changed: Option<Touched>,
     pub(crate) stale: Stale,
 }
 
@@ -969,13 +969,13 @@ impl Book {
     }
 
     /// What the last undo or redo changed, once.
-    pub(crate) fn take_changed(&mut self) -> Option<Changed> {
+    pub(crate) fn take_changed(&mut self) -> Option<Touched> {
         self.changed.take()
     }
 
     pub fn undo(&mut self) -> bool {
         self.try_design(None);
-        self.doc.changed = Some(Changed::default());
+        self.doc.changed = Some(Touched::default());
         let done = self.history.undo(&mut self.doc).unwrap_or(false);
         self.changed = self.doc.changed.take();
         self.sync();
@@ -984,7 +984,7 @@ impl Book {
 
     pub fn redo(&mut self) -> bool {
         self.try_design(None);
-        self.doc.changed = Some(Changed::default());
+        self.doc.changed = Some(Touched::default());
         let done = self.history.redo(&mut self.doc).unwrap_or(false);
         self.changed = self.doc.changed.take();
         self.sync();

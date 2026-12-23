@@ -80,7 +80,7 @@ impl Edge {
     }
 }
 
-struct Drawn {
+pub struct Drawn {
     chart: Arc<Chart>,
     /// At 100%.
     size: (f32, f32),

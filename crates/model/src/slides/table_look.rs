@@ -501,7 +501,7 @@ fn style(family: Family, accent: usize) -> TableStyle {
             ]);
             s.back = Some((3, plain(own)));
         }
-        Light1 => {
+        Family::Light1 => {
             set(bands(see_through(ink, 20_000)));
             set(vec![
                 (

@@ -535,7 +535,9 @@ impl<S: Shaper> SlideEditor<S> {
         if self.cell_selection().is_none() || (at.top, at.left) == (at.bottom, at.right) {
             return Ok(());
         }
-        let (id, _) = self.current_table().unwrap_or_default();
+        let Some((id, _)) = self.current_table() else {
+            return Ok(());
+        };
         self.change_table("Merge Cells", merge)?;
         if let Some(slide) = self.deck.view.slide {
             self.edit_text_at(TextLoc::cell(slide, id, at.top, at.left).at(0, 0));

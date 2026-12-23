@@ -894,15 +894,17 @@ fn goes_outside(step: &Step) -> Option<&'static str> {
     if ASK_FOR_FILES.contains(&step.button.as_ref()) {
         return Some("asks Windows for a file");
     }
+    if let Some(ed_ui::SheetCommand::Page(P::BrowseTheme | P::SaveTheme | P::HeaderPicture)) =
+        step.sheet()
+    {
+        return Some("asks Windows for a file");
+    }
     match step.event()? {
         ShellEvent::File(_) => Some("a command for files"),
         ShellEvent::Word(
             ed_ui::WordCommand::Object(W::File | W::OpenFile)
             | ed_ui::WordCommand::Design(D::BrowseTheme | D::SaveTheme),
         ) => Some("asks Windows for a file"),
-        ShellEvent::Sheet(ed_ui::SheetCommand::Page(
-            P::BrowseTheme | P::SaveTheme | P::HeaderPicture,
-        )) => Some("asks Windows for a file"),
         ShellEvent::Word(ed_ui::WordCommand::Object(W::Screen)) => {
             Some("takes pictures of the windows of the user")
         }

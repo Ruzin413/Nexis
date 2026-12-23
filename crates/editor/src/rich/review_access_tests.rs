@@ -242,7 +242,7 @@ fn a_heading_keeps_its_own_colour_when_a_gap_closes() {
     let op = DocOp::FormatText {
         at: Pos::new(block, 0),
         len: doc.paragraph(block).unwrap().text.len(),
-        props: vec![CharProp::Color(color)],
+        props: vec![CharProp::Color(color.clone())],
     };
     doc.apply(&op).unwrap();
     let mut e = editor(doc);
