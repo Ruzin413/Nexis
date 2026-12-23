@@ -199,6 +199,13 @@ fn fit_grid(t: &mut Table, total: Twips) {
     }
 }
 
+/// Whether a row is there again on every page.
+fn repeats(row: &Row) -> bool {
+    let root = row.origin.as_deref().and_then(markup::root);
+    let look = root.and_then(|r| r.child("trPr"));
+    look.is_some_and(|p| p.on("tblHeader"))
+}
+
 impl<S: Shaper> Core<S> {
     /// The cells between two paragraphs in different cells of a table, with
     /// every merged cell taken whole.
@@ -251,6 +258,24 @@ impl<S: Shaper> Core<S> {
         let (a, b) = (self.sel.anchor.block, self.sel.head.block);
         self.cell_rect(a, b)
             .or_else(|| self.rect_of(self.table_of(b)?, b))
+    }
+
+    /// The cells of `rect` as a table of their own.
+    pub(crate) fn cells_alone(&self, rect: &CellRect) -> Option<Table> {
+        let mut t = self.doc.table(rect.table)?.clone();
+        t.rows = t.rows.get(rect.rows.clone())?.to_vec();
+        for row in &mut t.rows {
+            let mut starts = columns(row).into_iter();
+            row.cells.retain(|c| {
+                let start = starts.next().unwrap_or(0);
+                rect.cols.start <= start && start + c.span.max(1) as usize <= rect.cols.end
+            });
+        }
+        t.rows.retain(|r| !r.cells.is_empty());
+        let end = rect.cols.end.min(t.grid.len());
+        t.grid = t.grid[rect.cols.start.min(end)..end].to_vec();
+        tidy_merges(&mut t);
+        (!t.rows.is_empty()).then_some(t)
     }
 
     /// The paragraphs of the selected cells, cell by cell; `None` when the
@@ -656,7 +681,12 @@ impl<S: Shaper> Core<S> {
         let at = self.rect_of(rect.table, head.block)?.cols.start;
         let mut t = self.doc.table(rect.table)?.clone();
         let rows = match rect.rows.len() {
-            0 | 1 => 1..t.rows.len(),
+            0 | 1 => {
+                let parts = Self::table_parts(&t);
+                let part = |p| usize::from(parts.contains(&p));
+                let heads = t.rows.iter().take_while(|r| repeats(r)).count();
+                heads.max(part(TablePart::HeaderRow))..t.rows.len() - part(TablePart::TotalRow)
+            }
             _ => rect.rows,
         };
         // Cells that go over several rows hold these together.
@@ -1120,15 +1150,13 @@ impl<S: Shaper> DocEditor<S> {
         let t = core.doc.table(table)?;
         let root = t.origin.as_deref().and_then(markup::root);
         let style = root.and_then(|r| r.child("tblPr")?.child("tblStyle")?.attr("val"));
-        let first = t.rows.first().and_then(|r| r.origin.as_deref());
-        let first = first.and_then(markup::root).and_then(|r| r.child("trPr"));
         Some(TableState {
             rows: t.rows.len(),
             columns: t.grid.len().max(1),
             several: core.cell_rect(core.sel.anchor.block, head).is_some(),
             parts: Core::<S>::table_parts(t),
             design: TableDesign::ALL.into_iter().find(|d| Some(d.id()) == style),
-            repeats: first.is_some_and(|p| p.on("tblHeader")),
+            repeats: t.rows.first().is_some_and(repeats),
         })
     }
 
@@ -1243,8 +1271,8 @@ impl<S: Shaper> DocEditor<S> {
         self.table_ops("Table design", ops)
     }
 
-    /// Shows the rows down to the chosen ones again on every page, or no
-    /// longer.
+    /// Shows the first row, or the first ones if several are chosen, again
+    /// on every page, or no longer.
     pub fn toggle_repeated_rows(&mut self) -> bool {
         let on = !self.table_state().is_some_and(|s| s.repeats);
         let core = &self.core;
@@ -1252,8 +1280,12 @@ impl<S: Shaper> DocEditor<S> {
             let mut t = core.doc.table(rect.table)?.clone();
             let p = prefix(&core.doc);
             let new = on.then(|| format!("<{p}tblHeader/>"));
+            let heads = match rect.rows.start {
+                0 => rect.rows.end,
+                _ => 1,
+            };
             for (r, row) in t.rows.iter_mut().enumerate() {
-                if (on && r < rect.rows.end) || (!on && row.origin.is_some()) {
+                if (on && r < heads) || (!on && row.origin.is_some()) {
                     let of = ("tr", "trPr");
                     let origin = row.origin.as_deref();
                     let new = with_property(origin, &p, of, &[], "tblHeader", new.as_deref());

@@ -2080,11 +2080,12 @@ impl Shell {
             .filter(|l| !l.is_empty())
     }
 
-    pub(super) fn tab_mark(&self, letters: &str) -> Option<Div> {
+    pub(super) fn tab_mark(&self, letters: &str) -> Option<gpui::Deferred> {
         let shows = self.ribbon.letters == Some(Letters::Tabs)
             && !letters.is_empty()
             && letters.starts_with(&self.ribbon.typed);
-        shows.then(|| letters_mark(letters))
+        // Over the ribbon, which is drawn after the tabs.
+        shows.then(|| deferred(letters_mark(letters)))
     }
 
     /// Alt alone, pressed and let go, shows the letters or hides them.

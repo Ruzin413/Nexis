@@ -10,7 +10,7 @@ use ed_render::Rect;
 use ed_slides::effects_list::{offered, place_of};
 use ed_slides::transitions::{Of, pieces};
 use ed_slides::{Playback, Shown, Tint, moves, tinted};
-use ed_ui::actions::{OfferedEffect, SlideEffectCommand, SlideEffectState};
+use ed_ui::actions::{LatePicture, OfferedEffect, SlideEffectCommand, SlideEffectState};
 use gpui::{Context, Div, RenderImage, Window, div, prelude::*, px};
 
 use super::SlidesView;
@@ -161,15 +161,22 @@ fn picture(preset: Preset) -> Option<Arc<RenderImage>> {
 
 fn list() -> &'static [OfferedEffect] {
     static ALL: LazyLock<Vec<OfferedEffect>> = LazyLock::new(|| {
-        let one = |o: &ed_slides::effects_list::OfferedEffect| OfferedEffect {
+        let one = |o: &'static ed_slides::effects_list::OfferedEffect| OfferedEffect {
             name: o.name,
             group: o.group,
             options: o.options().map(|x| x.0).collect(),
-            picture: o.preset(0).and_then(picture),
+            picture: LatePicture::new(Box::new(move || o.preset(0).and_then(picture))),
         };
         offered().iter().map(one).collect()
     });
     &ALL
+}
+
+/// Draws the gallery's pictures, so that it opens at once.
+pub(super) fn draw_pictures() {
+    for o in list() {
+        LazyLock::force(&o.picture);
+    }
 }
 
 /// The slide's effects, playing in the editor.

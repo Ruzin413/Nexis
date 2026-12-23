@@ -25,9 +25,19 @@ pub(crate) trait Dialog: 'static {
     /// The rows that show, given what the controls say now.
     fn rows(&self, controls: &[Control]) -> Vec<Row>;
 
+    /// The names of its pages; the first control then says which one shows.
+    fn pages(&self) -> &'static [&'static str] {
+        &[]
+    }
+
     /// The button that carries it out.
     fn confirm(&self) -> &'static str {
         "OK"
+    }
+
+    /// The shown box, counted from 0, that has the keyboard at first.
+    fn first(&self) -> usize {
+        0
     }
 
     /// Buttons at the left: a name, and what [`Dialog::press`] gets.
@@ -209,21 +219,7 @@ impl SheetView {
             at: None,
             _watch: Vec::new(),
         };
-        // The boxes that do not show now cannot have the keyboard.
-        let first = form.shown_fields().into_iter().next();
-        self.focus_next = Some(match &first {
-            Some(f) => {
-                f.update(cx, |f, cx| match f.has_lines() {
-                    true => f.move_to_end(cx),
-                    false => f.select_all(cx),
-                });
-                f.focus_handle(cx)
-            }
-            None => {
-                form.at = form.shown().into_iter().next();
-                form.focus.clone()
-            }
-        });
+        self.focus_next = Some(form.first_focus(cx));
         form.watch(cx);
         self.form = Some(form);
         self.done(cx);
@@ -424,7 +420,12 @@ impl SheetView {
     fn press_extra(&mut self, which: usize, cx: &mut Context<Self>) {
         self.with_form(cx, |view, form, cx| {
             form.open = None;
-            form.dialog.press(view, &mut form.controls, which, cx)
+            let done = form.dialog.press(view, &mut form.controls, which, cx);
+            // The button has taken the keyboard from the box.
+            if !done {
+                view.focus_next = Some(form.first_focus(cx));
+            }
+            done
         });
     }
 
@@ -488,6 +489,28 @@ impl SheetView {
                                     .font_weight(gpui::FontWeight::SEMIBOLD)
                                     .child(form.dialog.title()),
                             )
+                            .when(!form.dialog.pages().is_empty(), |d| {
+                                let page = chosen(&form.controls, 0);
+                                let names = form.dialog.pages().iter().enumerate();
+                                d.child(div().flex().children(names.map(|(i, name)| {
+                                    let line = if i == page {
+                                        theme::EXCEL
+                                    } else {
+                                        theme::BORDER
+                                    };
+                                    div()
+                                        .id(("form-page", i))
+                                        .px_2()
+                                        .py_1()
+                                        .border_b_2()
+                                        .border_color(rgb(line))
+                                        .cursor_pointer()
+                                        .child(*name)
+                                        .on_click(cx.listener(move |v, _, _, cx| {
+                                            v.set_control(0, i, cx);
+                                        }))
+                                })))
+                            })
                             .child(
                                 div()
                                     .id("form-rows")
@@ -773,6 +796,23 @@ impl Form {
     }
 
     /// The boxes in the rows that show.
+    /// What gets the keyboard at first: the boxes that do not show now cannot.
+    fn first_focus(&mut self, cx: &mut Context<SheetView>) -> FocusHandle {
+        match self.shown_fields().into_iter().nth(self.dialog.first()) {
+            Some(f) => {
+                f.update(cx, |f, cx| match f.has_lines() {
+                    true => f.move_to_end(cx),
+                    false => f.select_all(cx),
+                });
+                f.focus_handle(cx)
+            }
+            None => {
+                self.at = self.shown().into_iter().next();
+                self.focus.clone()
+            }
+        }
+    }
+
     fn shown_fields(&self) -> Vec<Entity<Field>> {
         self.dialog
             .rows(&self.controls)

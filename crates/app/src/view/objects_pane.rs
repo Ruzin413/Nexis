@@ -102,6 +102,7 @@ impl ObjectsPane {
         let name = SharedString::from(o.name.clone());
         let row = div()
             .id(("word-object", i))
+            .w_full()
             .h(gpx(ROW))
             .px_2()
             .flex()
@@ -210,7 +211,9 @@ impl DocumentView {
         // The pane reads the document, which is being changed here.
         w.defer(cx, move |w, cx| {
             let view = cx.new(|cx| ObjectsPane::new(&this, cx));
-            pane::show(Pane::new(PANE, "Selection", "list-checks", view, cx), w, cx);
+            let page = this.focus_handle(cx);
+            let pane = Pane::new(PANE, "Selection", "list-checks", view, cx);
+            pane::show(pane.on_close(move |w, cx| w.focus(&page, cx)), w, cx);
         });
     }
 }

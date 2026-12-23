@@ -202,6 +202,11 @@ impl Dialog for EditLink {
         .into()
     }
 
+    /// The address, not the text before it.
+    fn first(&self) -> usize {
+        usize::from(self.text.is_some())
+    }
+
     fn rows(&self, controls: &[Control]) -> Vec<Row> {
         let mut rows = vec![Row::new("Link to", [at::KIND])];
         if self.text.is_some() {

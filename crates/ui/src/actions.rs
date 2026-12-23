@@ -29,7 +29,9 @@ mod word_review;
 use gpui::SharedString;
 
 pub use sheet_chart::{ChartCommand, ChartState, LegendPlace};
-pub use sheet_data::DataCommand;
+pub use sheet_data::{
+    CellStyleShown, ClearChoice, DataCommand, FormatPage, LookCommand, LookState,
+};
 pub use sheet_formula::{FormulaCommand, FormulasState, FunctionLibrary, FunctionShelf};
 pub use sheet_more::{
     ProtectCommand, SheetMore, SheetMoreCommand, SheetSpark, SparkCommand, SparkLook, SparkPart,
@@ -43,7 +45,7 @@ pub use sheet_view::{SheetViewCommand, SheetViewState};
 use crate::shell::{
     PivotCommand, SheetPivot, SheetTable, StyleTiles, TableCommand as SheetTableCommand,
 };
-pub use slides_changes::{OfferedChange, SlideChangeCommand, SlideChangeState};
+pub use slides_changes::{LatePicture, OfferedChange, SlideChangeCommand, SlideChangeState};
 pub use slides_chart::SlideChartCommand;
 pub use slides_design::{SLIDE_SIZES, SlideDesignCommand, SlideDesignState};
 pub use slides_effects::{OfferedEffect, SlideEffectCommand, SlideEffectState};
@@ -663,6 +665,7 @@ pub struct SheetFormat {
     /// The format painter holds a format.
     pub painting: bool,
     pub formulas: FormulasState,
+    pub look: LookState,
     /// The active cell has a note.
     pub note: bool,
     /// The table of the active cell.

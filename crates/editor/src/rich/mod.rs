@@ -14,6 +14,7 @@
 mod captions;
 mod case;
 mod chapters;
+mod clip;
 mod columns;
 #[cfg(test)]
 mod columns_tests;
@@ -68,6 +69,7 @@ mod objects_page;
 mod objects_paint;
 #[cfg(test)]
 mod objects_tests;
+mod objects_text;
 mod objects_wrap;
 mod pages;
 mod paint;
@@ -203,6 +205,8 @@ pub struct DocEditor<S: Shaper> {
     trial: Option<trial::Trial<S>>,
     /// Counts changes to the document, for noticing them from outside.
     changes: u64,
+    /// So many blocks are laid out since the change with that number.
+    laid: (u64, usize),
     /// [`DocEditor::changes`] right after opening made a header.
     made_header: Option<u64>,
     /// Number of the selected match, and the changes and selection it was
@@ -221,6 +225,7 @@ impl<S: Shaper> DocEditor<S> {
             history: History::new(),
             trial: None,
             changes: 0,
+            laid: (0, 0),
             made_header: None,
             find_number: None,
             edit_kind: Default::default(),
@@ -701,6 +706,36 @@ impl<S: Shaper> DocEditor<S> {
             }
         });
         self.core.place_endnotes(true);
+    }
+
+    /// Whether the number of pages is still an estimate, in a document of up
+    /// to `most` blocks.
+    pub fn is_page_count_open(&self, most: usize) -> bool {
+        let blocks = self.core.doc.body().len();
+        blocks <= most && (self.laid.0 != self.changes || self.laid.1 < blocks)
+    }
+
+    /// Lays out more of the document, for about as long as `time`. True when
+    /// all of it is done.
+    pub fn lay_out_some(&mut self, time: std::time::Duration) -> bool {
+        let start = std::time::Instant::now();
+        if self.laid.0 != self.changes {
+            self.laid = (self.changes, 0);
+        }
+        self.core.sync();
+        let mut i = self.laid.1;
+        let done = self.core.in_body(|c| {
+            while i < c.items.len() && start.elapsed() < time {
+                c.ensure_item(i);
+                i += 1;
+            }
+            i >= c.items.len()
+        });
+        self.laid.1 = if done { usize::MAX } else { i };
+        if done {
+            self.core.place_endnotes(true);
+        }
+        done
     }
 
     /// What is printed on `page`, from the paper's top left corner, without

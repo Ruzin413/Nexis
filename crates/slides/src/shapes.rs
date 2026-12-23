@@ -331,6 +331,17 @@ impl<S: Shaper> SlideEditor<S> {
     /// A new shape in `rect` (slide pixels), selected; a text box starts
     /// taking typing.
     pub fn insert_shape(&mut self, kind: NewShape, rect: Rect) -> Result<ShapeId, SlideError> {
+        self.insert_shape_with("Insert shape", None, kind, rect)
+    }
+
+    /// What follows with the same `merge` is one step with it.
+    pub(crate) fn insert_shape_with(
+        &mut self,
+        label: &str,
+        merge: Option<u64>,
+        kind: NewShape,
+        rect: Rect,
+    ) -> Result<ShapeId, SlideError> {
         let Some(slide) = self.deck.view.slide else {
             return Err(SlideError::NoSlide(ed_model::slides::SlideId(0)));
         };
@@ -394,8 +405,8 @@ impl<S: Shaper> SlideEditor<S> {
         self.history.end_merge();
         let text = kind == NewShape::TextBox;
         self.edit(
-            "Insert shape",
-            None,
+            label,
+            merge,
             vec![SlideOp::InsertShape {
                 slide,
                 index,

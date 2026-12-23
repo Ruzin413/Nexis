@@ -66,18 +66,23 @@ readers and writers, formula engine, page layout, rendering, editing, AI layer.
 
 ### Fonts
 
-Layout is only identical on every machine if the fonts are identical, so the
-engine never measures text with whatever the system happens to have.
+Changed on 2026-12-23: a document must look as it does in Office, so Nexis uses
+the fonts installed on the PC, as Office does. Before, it knew only its two
+bundled families, and a letter in Times New Roman was drawn like Calibri.
 
-- Bundle open-licensed fonts, including metric-compatible stand-ins for the
-  common Office fonts: Carlito for Calibri, Caladea for Cambria, Liberation
-  Sans, Serif and Mono for Arial, Times New Roman and Courier New.
-- Bundle Noto Sans Devanagari, and add other scripts as needed.
-- Fallback order for a character: the document's font, its stand-in, fonts
-  embedded in the file, bundled fonts by script, then a visible missing-glyph
-  box. System fonts are an opt-in setting, because they break "identical
-  everywhere".
-- Tell the user when a document's font was substituted, as Word does.
+- Order for a run of text: the document's font if installed (or embedded in the
+  file), else its stand-in with the same widths (Carlito for Calibri, and so on),
+  else the nearest installed one. For a character the font does not have: the
+  font of the document for complex scripts, then an installed or bundled font of
+  that script, then a visible box.
+- Carlito and Noto Sans Devanagari stay bundled: for PCs without Office fonts, and
+  for the tests, which use only bundled fonts so that they give the same everywhere.
+- New files name Calibri (or the user's choice), never a stand-in.
+- Old Nepali fonts that put Devanagari on Latin letters (Preeti, Kantipur and
+  others) work as in Office when installed.
+- Starting stays as fast as it is: the list of installed fonts is read in the
+  background and kept; a font file is read when a document needs it.
+- Say when a document's font was replaced, as Word does.
 
 ### Rules for the Rust code
 
@@ -328,6 +333,8 @@ we do not support: Word has 136 of 227, Excel 138 of 232, PowerPoint 109 of 185
 buttons on the tabs that are always there. "There" does not mean tested. Most
 used first; these come before anything rare:
 
+0. The fonts installed on the PC, in all three programs, on screen, in PDF and in
+   print; a font list as in Office with every family in its own look [fonts]
 1. Excel, Home: Format Cells (Ctrl+1: number, alignment, font, border, fill,
    protection), Increase and Decrease Decimal, Comma Style, Accounting,
    Orientation (turned text), Cell Styles, Clear (all, formats, contents, notes,
@@ -337,6 +344,8 @@ used first; these come before anything rare:
 3. PowerPoint, Home: Change Case, Clear Formatting, Text Highlight, Character
    Spacing, Align Text (top, middle, bottom), Text Direction, Columns, paragraph
    dialog, Quick Styles, Format pane, Select, Reuse Slides [deck]
+   And PowerPoint's tabs that come with a selection, which are all missing: Shape,
+   Picture, Table (design and layout), Diagram [deck], Chart [slides]
 4. Excel, Review and View: Spelling, Thesaurus, Statistics, Accessibility, show
    all notes and comments; Split, New Window, Arrange, Hide, Page Layout view;
    Themes, Colors, Fonts [sheet, print]

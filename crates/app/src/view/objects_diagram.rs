@@ -206,7 +206,10 @@ impl DocumentView {
     /// The pane shows and goes.
     pub(super) fn toggle_diagram(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         match pane::is_shown(PANE, w, cx) {
-            true => pane::hide(PANE, w, cx),
+            true => {
+                pane::hide(PANE, w, cx);
+                w.focus(&self.focus_handle(cx), cx);
+            }
             false => self.show_diagram(false, w, cx),
         }
     }
@@ -222,7 +225,9 @@ impl DocumentView {
         w.defer(cx, move |w, cx| {
             let view = cx.new(|cx| DiagramPane::new(&this, cx));
             let text = view.read(cx).text.clone();
-            pane::show(Pane::new(PANE, "Diagram", "network", view, cx), w, cx);
+            let page = this.focus_handle(cx);
+            let pane = Pane::new(PANE, "Diagram", "network", view, cx);
+            pane::show(pane.on_close(move |w, cx| w.focus(&page, cx)), w, cx);
             if fresh {
                 text.update(cx, |t, cx| t.select_all(cx));
             }

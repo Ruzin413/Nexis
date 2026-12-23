@@ -1,8 +1,13 @@
 //! Transitions: the list, and what the slide has.
 
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 
 use gpui::RenderImage;
+
+/// A picture that is drawn when it is first needed: all of a gallery take
+/// longer than the start of the app.
+pub type LatePicture =
+    LazyLock<Option<Arc<RenderImage>>, Box<dyn FnOnce() -> Option<Arc<RenderImage>> + Send>>;
 
 /// One transition of the gallery.
 #[derive(Debug)]
@@ -13,7 +18,7 @@ pub struct OfferedChange {
     pub help: &'static str,
     pub options: Vec<&'static str>,
     /// How it looks half way.
-    pub picture: Option<Arc<RenderImage>>,
+    pub picture: LatePicture,
 }
 
 impl PartialEq for OfferedChange {

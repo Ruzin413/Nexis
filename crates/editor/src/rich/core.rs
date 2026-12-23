@@ -302,6 +302,9 @@ impl<S: Shaper> Core<S> {
         self.owner.clear();
         self.parts.clear();
         self.layouts.clear();
+        // The ids of its blocks may be those of the last document.
+        self.looks.clear();
+        self.spoken = None;
         self.heights = Fenwick::default();
         self.units = Fenwick::default();
         self.fonts.clear();

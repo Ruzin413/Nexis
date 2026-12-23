@@ -256,7 +256,9 @@ pub(crate) fn tag_attrs(tag: &str, part: &str) -> Result<Vec<(String, String)>, 
                     .normalized_value(XmlVersion::Implicit1_0)
                     .map_err(|e| xml_error(part, e))?;
                 let key: &str = a.key.as_ref();
-                out.push((key.to_string(), value.into_owned()));
+                let mut value = value.into_owned();
+                value.retain(|c| !is_forbidden(c));
+                out.push((key.to_string(), value));
             }
             Ok(out)
         }
@@ -345,14 +347,29 @@ pub(crate) fn text_in(xml: &str, range: Range<usize>, part: &str) -> Result<Stri
     Ok(out)
 }
 
+/// Characters no XML file may have: control characters, mostly.
+fn is_forbidden(c: char) -> bool {
+    matches!(c, '\0'..='\u{8}' | '\u{B}' | '\u{C}' | '\u{E}'..='\u{1F}' | '\u{FFFE}' | '\u{FFFF}')
+}
+
+/// A damaged file may have forbidden characters: they are left out, as no
+/// document can keep them.
+fn push_allowed(s: &str, out: &mut String) {
+    if s.contains(is_forbidden) {
+        out.extend(s.chars().filter(|c| !is_forbidden(*c)));
+    } else {
+        out.push_str(s);
+    }
+}
+
 /// Appends the text an event carries.
 pub(crate) fn push_text(event: &Event<'_>, out: &mut String, part: &str) -> Result<(), Error> {
     match event {
-        Event::Text(t) => out.push_str(&t.xml10_content()),
-        Event::CData(t) => out.push_str(&t.xml10_content()),
+        Event::Text(t) => push_allowed(&t.xml10_content(), out),
+        Event::CData(t) => push_allowed(&t.xml10_content(), out),
         Event::GeneralRef(r) => {
             if let Some(c) = r.resolve_char_ref().map_err(|e| xml_error(part, e))? {
-                out.push(c);
+                out.extend(Some(c).filter(|c| !is_forbidden(*c)));
             } else {
                 let name = r.xml10_content();
                 let text = resolve_predefined_entity(&name)

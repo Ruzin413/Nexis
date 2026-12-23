@@ -1,14 +1,14 @@
 //! Transitions: the list for the ribbon, choosing one, and showing it once
 //! on the slide in the editor.
 
-use std::sync::LazyLock;
+use std::sync::{Arc, LazyLock};
 use std::time::{Duration, Instant};
 
 use ed_model::slides::{SlideError, TransitionKind};
 use ed_slides::transitions::picture;
 use ed_slides::transitions_list::{OFFERED, key_of, kind_of, place_of};
-use ed_ui::actions::{OfferedChange, SlideChangeCommand, SlideChangeState};
-use gpui::{Context, Div, Window, div, prelude::*, px};
+use ed_ui::actions::{LatePicture, OfferedChange, SlideChangeCommand, SlideChangeState};
+use gpui::{Context, Div, RenderImage, Window, div, prelude::*, px};
 
 use super::SlidesView;
 use crate::canvas::{Area, Canvas};
@@ -21,13 +21,13 @@ const NEW: u32 = 0xB7472A;
 
 fn offered() -> &'static [OfferedChange] {
     static ALL: LazyLock<Vec<OfferedChange>> = LazyLock::new(|| {
-        let area = Area {
-            left: 0,
-            top: 0,
-            width: SMALL.0,
-            height: SMALL.1,
-        };
-        let small = |key: &str| {
+        fn small(key: &str) -> Option<Arc<RenderImage>> {
+            let area = Area {
+                left: 0,
+                top: 0,
+                width: SMALL.0,
+                height: SMALL.1,
+            };
             let mut canvas = Canvas::new(area, ed_render::Color(0xFF));
             let cells = picture(key, SMALL, OLD, NEW);
             for (p, c) in canvas.pixels.iter_mut().zip(cells) {
@@ -35,17 +35,24 @@ fn offered() -> &'static [OfferedChange] {
                 *p = [r, g, b, 255];
             }
             canvas.image()
-        };
-        let one = |o: &ed_slides::transitions_list::Offered| OfferedChange {
+        }
+        let one = |o: &'static ed_slides::transitions_list::Offered| OfferedChange {
             name: o.name,
             group: o.group,
             help: o.help,
             options: o.options.iter().map(|x| x.0).collect(),
-            picture: o.options.first().and_then(|x| small(x.1)),
+            picture: LatePicture::new(Box::new(move || o.options.first().and_then(|x| small(x.1)))),
         };
         OFFERED.iter().map(one).collect()
     });
     &ALL
+}
+
+/// Draws the gallery's pictures, so that it opens at once.
+pub(super) fn draw_pictures() {
+    for o in offered() {
+        LazyLock::force(&o.picture);
+    }
 }
 
 /// A transition shown in the editor.

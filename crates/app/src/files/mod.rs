@@ -55,17 +55,21 @@ impl Setup {
                 sessions: data_dir.map(|d| d.join("sessions")),
                 problem: None,
             },
-            Err(why) => Setup {
-                store: Arc::new(Mutex::new(
-                    Store::in_memory().expect("an in-memory SQLite database"),
-                )),
-                sessions: None,
-                problem: why.map(|why| {
-                    format!(
-                        "Recent files and recovery copies cannot be kept, so they last until Nexis closes: {why}"
-                    )
-                }),
-            },
+            Err(why) => Setup::in_memory(why.map(|why| {
+                format!(
+                    "Recent files and recovery copies cannot be kept, so they last until Nexis closes: {why}"
+                )
+            })),
+        }
+    }
+
+    /// Without a file, because of `problem`.
+    pub fn in_memory(problem: Option<String>) -> Setup {
+        let store = Store::in_memory().expect("an in-memory SQLite database");
+        Setup {
+            store: Arc::new(Mutex::new(store)),
+            sessions: None,
+            problem,
         }
     }
 }

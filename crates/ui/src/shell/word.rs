@@ -3,13 +3,11 @@
 
 use std::rc::Rc;
 
-use gpui::{Context, Div, SharedString, Stateful, div, prelude::*, px};
+use gpui::{Context, Div, SharedString, Stateful};
 
 use super::ribbon::Act;
-use super::word_table::TableMenu;
-use super::{Click, Menu, Shell, ShellEvent, big, button, column, enable, icon};
+use super::{Click, Shell, ShellEvent};
 use crate::actions::{WordCatalog, WordCommand, WordState};
-use crate::theme::{self, rgb};
 
 const HOME_TAB: usize = 1;
 const INSERT_TAB: usize = 2;
@@ -59,12 +57,11 @@ impl Ribbon {
     }
 }
 
-/// The lists of the ribbon. Every tab has an enum of its own for them.
+/// The lists that are drawn by their owner.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum WordMenu {
     /// The grid that inserts a table.
     NewTable,
-    Table(TableMenu),
 }
 
 /// A label, its command, whether it is chosen, and a colour beside it.
@@ -72,18 +69,6 @@ pub(super) type Entry = (SharedString, WordCommand, bool, Option<Option<u32>>);
 
 pub(super) fn plain(label: impl Into<SharedString>, command: WordCommand) -> Entry {
     (label.into(), command, false, None)
-}
-
-/// A button for one line of the ribbon, which has room for three below each
-/// other.
-pub(super) fn row(id: &'static str, name: &str, click: Option<Click>) -> Stateful<Div> {
-    button(id, click)
-        .flex()
-        .items_center()
-        .gap_1p5()
-        .px_1p5()
-        .h(px(22.))
-        .child(icon(name, 14., theme::TEXT))
 }
 
 /// Shows on the page what `command` would do, until [`end_try`].
@@ -108,6 +93,7 @@ impl Shell {
             INSERT_TAB => Some(self.word_insert_groups()),
             DESIGN_TAB => Some(self.word_design_groups()),
             LAYOUT_TAB => Some(self.word_layout_groups()),
+            TABLE_TAB => Some(self.word_table_groups()),
             OBJECT_TAB => Some(self.word_object_groups()),
             HEADER_TAB => Some(self.word_header_groups()),
             REFS_TAB => Some(self.word_refs_groups()),
@@ -157,47 +143,15 @@ impl Shell {
         }))
     }
 
-    /// The entries of a list. A tab may draw a list itself, or give its
-    /// entries as [`Entry`].
+    /// The entries of a list that its owner draws.
     pub(super) fn word_entries(
         &self,
         menu: WordMenu,
         cx: &mut Context<Self>,
     ) -> Vec<Stateful<Div>> {
-        let items = match menu {
-            WordMenu::NewTable => return self.word_table_sizes(cx),
-            WordMenu::Table(menu) => self.table_menu_items(menu),
-        };
-        // Lists where something is chosen have a tick for it.
-        let ticks = items.iter().any(|e| e.2) || menu == WordMenu::Table(TableMenu::Parts);
-        let entry = |(i, (label, command, on, swatch)): (usize, Entry)| {
-            enable(
-                div()
-                    .id(("word-entry", i))
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .px_2()
-                    .py_0p5()
-                    .rounded_sm()
-                    .when(ticks, |d| {
-                        let tick = on.then(|| icon("check", 12., theme::TEXT));
-                        d.child(div().flex_none().size(px(12.)).children(tick))
-                    })
-                    .children(swatch.map(|c| {
-                        div()
-                            .flex_none()
-                            .size(px(14.))
-                            .border_1()
-                            .border_color(rgb(theme::BORDER))
-                            .bg(rgb(c.unwrap_or(theme::SURFACE)))
-                    }))
-                    .child(label),
-                Some(self.word(command, cx)),
-                rgb(theme::HOVER),
-            )
-        };
-        items.into_iter().enumerate().map(entry).collect()
+        match menu {
+            WordMenu::NewTable => self.word_table_sizes(cx),
+        }
     }
 
     /// The styles, themes and fonts that the document offers.
@@ -206,58 +160,5 @@ impl Shell {
             self.word_ribbon.catalog = catalog;
             cx.notify();
         }
-    }
-
-    /// A labelled button for a command, shown pressed when `on`.
-    pub(super) fn word_button(
-        &self,
-        id: &'static str,
-        name: &str,
-        label: &'static str,
-        (can, on): (bool, bool),
-        command: WordCommand,
-        cx: &mut Context<Self>,
-    ) -> Stateful<Div> {
-        row(id, name, can.then(|| self.word(command, cx)))
-            .child(label)
-            .when(on, |d| d.bg(rgb(theme::PRESSED)))
-    }
-
-    /// A labelled button that opens a list.
-    pub(super) fn word_menu(
-        &self,
-        id: &'static str,
-        name: &str,
-        label: impl Into<SharedString>,
-        menu: WordMenu,
-        cx: &mut Context<Self>,
-    ) -> Div {
-        let menu = Menu::Word(menu);
-        let button = row(id, name, Some(self.toggle_menu(menu, cx)));
-        column()
-            .child(
-                button
-                    .child(label.into())
-                    .child(icon("chevron-down", 12., theme::MUTED)),
-            )
-            .children(self.menu_list(menu, cx))
-    }
-
-    /// A big button for a command.
-    pub(super) fn word_big(
-        &self,
-        id: &'static str,
-        name: &str,
-        label: &'static str,
-        can: bool,
-        command: WordCommand,
-        cx: &mut Context<Self>,
-    ) -> Stateful<Div> {
-        big(id, name, label, can.then(|| self.word(command, cx)))
-    }
-
-    /// The ribbon of the tabs after Home.
-    pub(super) fn word_ribbon(&self, bar: Div, cx: &mut Context<Self>) -> Div {
-        self.word_table_ribbon(bar, cx)
     }
 }

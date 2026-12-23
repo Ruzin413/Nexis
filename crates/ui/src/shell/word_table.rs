@@ -1,11 +1,10 @@
-//! The Table tab, while the caret is in a table, and the grid that inserts
-//! one.
+//! The lists of the Table tab, and the grid that inserts a table.
 
 use gpui::{Context, Div, Stateful, div, prelude::*, px};
 
-use super::word::{Entry, WordMenu, plain};
-use super::{HIGHLIGHTS, SHAPE_COLORS, Shell, column, group};
-use crate::actions::{CellLines, CellVAlign, TABLE_DESIGNS, TABLE_PARTS, WordCommand, WordTable};
+use super::word::{Entry, plain};
+use super::{HIGHLIGHTS, SHAPE_COLORS, Shell};
+use crate::actions::{CellLines, TABLE_DESIGNS, TABLE_PARTS, WordCommand, WordTable};
 use crate::theme::{self, rgb};
 
 const TABLE_ROWS: usize = 8;
@@ -97,115 +96,6 @@ impl Shell {
                 )])
                 .collect(),
         }
-    }
-
-    pub(super) fn word_table_ribbon(&self, bar: Div, cx: &mut Context<Self>) -> Div {
-        use WordCommand as C;
-        use WordTable as T;
-        let table = self.word_ribbon.state.table.unwrap_or_default();
-        let button = |id, name: &str, label, can, command, cx: &mut Context<Self>| {
-            self.word_button(id, name, label, (can, false), C::Table(command), cx)
-        };
-        let rows = column()
-            .child(self.word_menu(
-                "table-insert",
-                "plus",
-                "Insert",
-                WordMenu::Table(TableMenu::Insert),
-                cx,
-            ))
-            .child(self.word_menu(
-                "table-delete",
-                "trash-2",
-                "Delete",
-                WordMenu::Table(TableMenu::Delete),
-                cx,
-            ))
-            .child(button(
-                "even-columns",
-                "columns-3",
-                "Even Columns",
-                true,
-                T::EvenColumns,
-                cx,
-            ));
-        let merge = column()
-            .child(button(
-                "merge-cells",
-                "table-cells-merge",
-                "Merge Cells",
-                table.several,
-                T::Merge,
-                cx,
-            ))
-            .child(self.word_menu(
-                "split-cell",
-                "table-cells-split",
-                "Split Cell",
-                WordMenu::Table(TableMenu::Split),
-                cx,
-            ));
-        let align = column()
-            .child(button(
-                "cell-top",
-                "align-top",
-                "Top",
-                true,
-                T::VAlign(CellVAlign::Top),
-                cx,
-            ))
-            .child(button(
-                "cell-middle",
-                "align-middle",
-                "Middle",
-                true,
-                T::VAlign(CellVAlign::Middle),
-                cx,
-            ))
-            .child(button(
-                "cell-bottom",
-                "align-bottom",
-                "Bottom",
-                true,
-                T::VAlign(CellVAlign::Bottom),
-                cx,
-            ));
-        let looks = column()
-            .child(self.word_menu(
-                "cell-fill",
-                "paint-bucket",
-                "Shading",
-                WordMenu::Table(TableMenu::Fill),
-                cx,
-            ))
-            .child(self.word_menu(
-                "cell-lines",
-                "borders",
-                "Borders",
-                WordMenu::Table(TableMenu::Lines),
-                cx,
-            ));
-        let design = table.design.map_or("Design", |d| TABLE_DESIGNS[d].0);
-        let design = column()
-            .child(self.word_menu(
-                "design",
-                "layout-template",
-                design,
-                WordMenu::Table(TableMenu::Design),
-                cx,
-            ))
-            .child(self.word_menu(
-                "parts",
-                "list-checks",
-                "Options",
-                WordMenu::Table(TableMenu::Parts),
-                cx,
-            ));
-        bar.child(group("Table Design", design))
-            .child(group("Rows & Columns", rows))
-            .child(group("Merge", merge))
-            .child(group("Alignment", align))
-            .child(group("Cells", looks))
     }
 
     /// The Table list: the size is where the mouse is.

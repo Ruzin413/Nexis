@@ -85,6 +85,19 @@ impl Shell {
                     .help("Add up the numbers above or beside this cell. The arrow has average, count, largest and smallest.")
                     .does(Act::send(AutoSum))
                     .drop(|_, _| totals()),
+            )
+            .item(
+                Button::new("fx-recent", "clock", "Recently Used")
+                    .letters("R")
+                    .help("The functions you used last.")
+                    .drop(|shell, _| {
+                        let recent = shell.sheet_format.formulas.recent.iter();
+                        Choices::new(recent.map(|&(name, help)| {
+                            Entry::new(name)
+                                .help(help)
+                                .does(does(FormulaCommand::Function(Some(name))))
+                        }))
+                    }),
             );
         BOOKS.into_iter().fold(group, |group, book| {
             let (id, icon, name, letters, kinds) = book;

@@ -103,6 +103,10 @@ impl SheetView {
     }
 
     fn name_object(&mut self, index: usize, cx: &mut Context<Self>) {
+        let naming = self.drawings.objects.pane.naming.as_ref();
+        if naming.is_some_and(|n| n.0 == index) || !self.finish_edit(cx) {
+            return;
+        }
         let Some(d) = self.book.drawings(self.sheet).get(index) else {
             return;
         };
@@ -190,6 +194,7 @@ impl SheetView {
                 };
                 div()
                     .id(("object-row", i))
+                    .w_full()
                     .h(px(ROW))
                     .px_2()
                     .flex()
@@ -214,10 +219,15 @@ impl SheetView {
                                 v.show_object(i, hidden, cx);
                             })),
                     )
+                    .on_mouse_down(
+                        gpui::MouseButton::Left,
+                        cx.listener(move |v, e: &gpui::MouseDownEvent, _, cx| {
+                            if e.click_count == 2 {
+                                v.name_object(i, cx);
+                            }
+                        }),
+                    )
                     .on_click(cx.listener(move |v, e: &gpui::ClickEvent, _, cx| {
-                        if e.click_count() >= 2 {
-                            return v.name_object(i, cx);
-                        }
                         let keys = e.modifiers();
                         v.pick_row(i, keys.shift || keys.control, cx);
                     }))

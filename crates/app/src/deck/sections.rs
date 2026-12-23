@@ -29,6 +29,13 @@ pub(super) struct Sections {
     over: Option<usize>,
 }
 
+#[cfg(test)]
+impl Sections {
+    pub(super) fn count_folded(&self) -> usize {
+        self.folded.len()
+    }
+}
+
 /// Consecutive slides in the list, with the name of their section above.
 #[derive(Clone, Debug, PartialEq)]
 struct Run {

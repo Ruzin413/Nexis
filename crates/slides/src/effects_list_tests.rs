@@ -80,3 +80,35 @@ fn one_of_several_effects_can_be_chosen() {
     e.choose_animation(2);
     assert_eq!(e.selected_shapes(), [b]);
 }
+
+/// Every effect that is offered, one after another, in a file and back.
+#[test]
+fn effects_keep_their_names_in_a_file() {
+    let (pres, file) = ed_pptx::blank().unwrap();
+    let mut e = SlideEditor::new(ed_text::FakeShaper, pres);
+    e.insert_diagram(ed_shapes::Diagram::all().next().unwrap())
+        .unwrap();
+    let mut want = Vec::new();
+    for o in offered() {
+        for (_, preset) in o.options() {
+            e.add_effect(preset).unwrap();
+            want.push((preset, o.name));
+        }
+    }
+    let (back, _) = ed_pptx::open(&file.save(e.presentation()).unwrap()).unwrap();
+    let slide = back.slide(back.slide_ids()[0]).unwrap();
+    assert_eq!(slide.animations.len(), want.len());
+    for (a, (preset, name)) in slide.animations.iter().zip(want) {
+        assert_eq!(preset_of(a), Some(preset), "{name}");
+        if let AnimationEffect::Other { name: read, .. } = &a.effect {
+            assert_eq!(read, name);
+        }
+    }
+    let group = |s: &ed_model::slides::Slide| match &s.shapes.last().unwrap().kind {
+        ed_model::slides::ShapeKind::Opaque(o) => o.text.clone(),
+        _ => String::new(),
+    };
+    assert_eq!(group(slide), "First point Second point Third point");
+    let now = e.presentation();
+    assert_eq!(group(now.slide(now.slide_ids()[0]).unwrap()), group(slide));
+}

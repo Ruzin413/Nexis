@@ -99,6 +99,13 @@ pub struct Charts {
     opened: u64,
 }
 
+#[cfg(test)]
+impl Charts {
+    pub(super) fn is_open(&self) -> bool {
+        self.gallery.is_some() || self.numbers.is_some() || self.problem.is_some()
+    }
+}
+
 /// A workbook with these cells in the corner of its only sheet.
 pub(crate) fn workbook(rows: &[Vec<charts::Cell>]) -> Workbook {
     let mut sheet = Sheet {

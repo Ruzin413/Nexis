@@ -66,7 +66,7 @@ const UNSEEN: [&str; 8] = [
 ];
 
 /// The character formatting that a paragraph style replaces.
-fn char_props(f: &CharFormat) -> [CharProp; 18] {
+pub(super) fn char_props(f: &CharFormat) -> [CharProp; 18] {
     use CharProp as P;
     [
         P::Bold(f.bold),
@@ -308,8 +308,30 @@ impl<S: Shaper> DocEditor<S> {
     /// The style of the paragraph at the caret looks like the paragraph.
     pub fn update_style(&mut self) -> bool {
         let at = self.core.ordered().0.block;
-        let ops = self.core.doc.update_style_from(at);
-        ops.is_ok_and(|ops| self.apply_ops("Update style", ops).is_ok())
+        let Ok(mut ops) = self.core.doc.update_style_from(at) else {
+            return false;
+        };
+        // A list in the default style would number the whole document: it
+        // stays with the paragraph.
+        let mut default = false;
+        for op in &mut ops {
+            match op {
+                DocOp::SetStyle {
+                    id,
+                    style: Some(style),
+                } if style.is_default => {
+                    let old = self.core.doc.styles.get(id);
+                    let old = old.map_or((None, None), |s| (s.para.list, s.para.list_level));
+                    (style.para.list, style.para.list_level) = old;
+                    default = true;
+                }
+                DocOp::FormatParagraph { props, .. } if default => {
+                    props.retain(|p| !matches!(p, ParaProp::List(_) | ParaProp::ListLevel(_)));
+                }
+                _ => {}
+            }
+        }
+        self.apply_ops("Update style", ops).is_ok()
     }
 
     /// A new style that looks like the paragraph at the caret, which gets

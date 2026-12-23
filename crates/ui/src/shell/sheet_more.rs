@@ -152,7 +152,7 @@ fn show_group(s: SheetSpark) -> Group {
     Group::new("spark-show", "Show", "check").items(buttons.map(
         move |(i, (part, name, letters, help))| {
             let on = s.marks[i];
-            Button::new(IDS[i], if on { "check" } else { "circle" }, name)
+            Button::new(IDS[i], if on { "checked" } else { "square" }, name)
                 .letters(letters)
                 .help(help)
                 .on(on)
@@ -278,7 +278,11 @@ impl Shell {
                 Button::new(
                     "comment",
                     "message-square-plus",
-                    if has { "Reply" } else { "New Comment" },
+                    if has {
+                        "Reply to Comment"
+                    } else {
+                        "New Comment"
+                    },
                 )
                 .big()
                 .letters("C")

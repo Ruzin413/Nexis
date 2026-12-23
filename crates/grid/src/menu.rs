@@ -52,6 +52,9 @@ fn items(menu: ContextMenu, on: On, more: Vec<Item>) -> Vec<Item> {
             Some(("Fit row height", |v, cx| v.fit_rows(cx))),
             Some(("Hide rows", |v, cx| v.set_hidden(Axis::Rows, true, cx))),
             Some(("Unhide rows", |v, cx| v.set_hidden(Axis::Rows, false, cx))),
+            Some(("Format cells… (Ctrl+1)", |v, cx| {
+                v.open_format_cells(0, cx)
+            })),
         ],
         ContextMenu::Cols => &[
             Some(("Insert columns to the left", |v, cx| v.insert_cols(cx))),
@@ -61,6 +64,9 @@ fn items(menu: ContextMenu, on: On, more: Vec<Item>) -> Vec<Item> {
             Some(("Hide columns", |v, cx| v.set_hidden(Axis::Cols, true, cx))),
             Some(("Unhide columns", |v, cx| {
                 v.set_hidden(Axis::Cols, false, cx)
+            })),
+            Some(("Format cells… (Ctrl+1)", |v, cx| {
+                v.open_format_cells(0, cx)
             })),
         ],
         ContextMenu::Cells => &[
@@ -113,6 +119,9 @@ fn items(menu: ContextMenu, on: On, more: Vec<Item>) -> Vec<Item> {
                 out.push(Some(("Delete the note", |v, cx| v.delete_notes(cx))));
             }
         }
+        out.push(Some(("Format cells… (Ctrl+1)", |v, cx| {
+            v.open_format_cells(0, cx)
+        })));
         out.push(Some(match on.merged {
             true => (
                 "Unmerge cells",
@@ -204,6 +213,8 @@ impl SheetView {
             filter,
             link: self.link().is_some(),
         };
+        // The sheets of a protected workbook stay as they are.
+        let fixed = menu == ContextMenu::Tab && self.book.workbook().protection.structure;
         let rows = items(menu, on, more)
             .into_iter()
             .enumerate()
@@ -215,12 +226,15 @@ impl SheetView {
                         .bg(rgb(theme::BORDER))
                         .into_any_element();
                 };
-                div()
-                    .id(("sheet-menu", i))
-                    .px_3()
-                    .py_1()
-                    .rounded_sm()
-                    .hover(|s| s.bg(rgb(theme::HEADER_ACTIVE)))
+                let row = div().id(("sheet-menu", i)).px_3().py_1().rounded_sm();
+                if fixed {
+                    return row
+                        .text_color(rgb(theme::MUTED))
+                        .opacity(0.6)
+                        .child(label)
+                        .into_any_element();
+                }
+                row.hover(|s| s.bg(rgb(theme::HEADER_ACTIVE)))
                     .cursor_pointer()
                     .child(label)
                     .on_click(cx.listener(move |v, _, window, cx| {

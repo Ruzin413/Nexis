@@ -2,11 +2,13 @@
 //! clipboard.
 
 use ed_model::doc::{
-    Align, Block, BlockId, CharFormat, CharProp, Color, FontRef, Highlight, LineSpacing,
+    Align, Block, BlockId, CharFormat, CharProp, Color, FontRef, Fragment, Highlight, LineSpacing,
     ParaFormat, ParaProp, Paragraph, Pos, RichText, Style, StyleKind, Underline, VerticalAlign,
 };
 use ed_model::doc_ops::DocOp;
 use ed_text::Shaper;
+
+use super::clip::fitting_format;
 
 use super::core::Core;
 use super::edit::Plan;
@@ -111,6 +113,8 @@ impl StyleChoice {
 pub struct Clip {
     pub text: String,
     pub paragraphs: Vec<Paragraph>,
+    /// All of it, if there is a table in it.
+    pub blocks: Option<Fragment>,
 }
 
 impl<S: Shaper> Core<S> {
@@ -159,7 +163,7 @@ impl<S: Shaper> Core<S> {
     }
 
     /// `r` without the places of notes and comments, which are there once.
-    fn without_anchors(r: &RichText) -> RichText {
+    pub(super) fn without_anchors(r: &RichText) -> RichText {
         let mut out = r.clone();
         let anchors = r.objects_at().filter(|(_, o)| {
             let number = matches!(o, ed_model::doc::Inline::Opaque(o) if o.kind == ed_model::doc::NOTE_NUMBER);
@@ -218,6 +222,11 @@ impl<S: Shaper> Core<S> {
             }
             v
         };
+        self.state_of(&formats)
+    }
+
+    /// What all of these have in common; there is one at least.
+    pub(crate) fn state_of(&self, formats: &[CharFormat]) -> CharState {
         let effs: Vec<_> = formats.iter().map(|f| self.doc.effective_char(f)).collect();
         let all = |f: &dyn Fn(&ed_model::doc::EffectiveChar) -> bool| effs.iter().all(f);
         let same = |f: &dyn Fn(&ed_model::doc::EffectiveChar) -> String| {
@@ -388,7 +397,11 @@ impl<S: Shaper> Core<S> {
             .chars()
             .filter(|c| *c != ed_model::doc::OBJECT)
             .collect();
-        Some(Clip { text, paragraphs })
+        Some(Clip {
+            text,
+            paragraphs,
+            blocks: self.copy_blocks(),
+        })
     }
 
     /// Operations pasting `clip` over the selection. Objects whose media
@@ -399,60 +412,14 @@ impl<S: Shaper> Core<S> {
     }
 
     fn paste_ops(&mut self, at: Pos, clip: &Clip) -> (Vec<DocOp>, Pos) {
+        let blocks = clip.blocks.as_ref();
+        if let Some(done) = blocks.and_then(|b| self.paste_blocks(at, b)) {
+            return done;
+        }
         let mut ops = Vec::new();
         let mut cur = at;
         let n = clip.paragraphs.len();
         let by = self.revision().map(std::sync::Arc::new);
-        let paste_text = |r: &RichText, doc: &ed_model::doc::Doc| -> RichText {
-            let ok = r.objects.iter().all(|o| match o {
-                ed_model::doc::Inline::Image(i) => doc.media.contains_key(&i.media),
-                _ => true,
-            });
-            if ok {
-                let mut r = r.clone();
-                for s in &mut r.spans {
-                    if s.format
-                        .style
-                        .as_ref()
-                        .is_some_and(|st| !doc.styles.contains_key(st))
-                    {
-                        s.format.style = None;
-                    }
-                }
-                r.normalize();
-                r
-            } else {
-                // Without its pictures: the text alone, in the first format.
-                let text: String = r
-                    .text
-                    .chars()
-                    .filter(|c| *c != ed_model::doc::OBJECT)
-                    .collect();
-                RichText::plain(
-                    &text,
-                    r.spans
-                        .first()
-                        .map(|s| s.format.clone())
-                        .unwrap_or_default(),
-                )
-            }
-        };
-        let fix_format = |f: &ParaFormat, doc: &ed_model::doc::Doc| -> ParaFormat {
-            let mut f = f.clone();
-            if f.style
-                .as_ref()
-                .is_some_and(|s| !doc.styles.contains_key(s))
-            {
-                f.style = None;
-            }
-            if f.list
-                .is_some_and(|l| l != 0 && !doc.numbering.nums.contains_key(&l))
-            {
-                f.list = None;
-                f.list_level = None;
-            }
-            f
-        };
         // Of the paragraph it lands in, for the last one.
         let landing = self.doc.paragraph(at.block).map(|p| p.format.clone());
         for (k, p) in clip.paragraphs.iter().enumerate() {
@@ -461,12 +428,10 @@ impl<S: Shaper> Core<S> {
                 ops.extend(self.split_ops(cur, new_id, landing.clone()));
                 cur = Pos::new(new_id, 0);
             }
-            let mut text = paste_text(&p.text, &self.doc);
-            for s in &mut text.spans {
-                s.format = s.format.untracked();
-                s.format.inserted = by.clone();
+            let mut text = self.text_to_paste(&p.text);
+            if let Some(landing) = landing.as_ref().filter(|_| k + 1 == n) {
+                self.keep_look(&mut text, &p.format, landing);
             }
-            text.normalize();
             if !text.is_empty() {
                 let len = text.len();
                 ops.push(DocOp::InsertText { at: cur, text });
@@ -475,7 +440,7 @@ impl<S: Shaper> Core<S> {
             // Whole paragraphs bring their formatting; the last one, cut
             // short, takes the one it lands in.
             if n > 1 && k + 1 < n {
-                let mut format = fix_format(&p.format, &self.doc);
+                let mut format = fitting_format(&p.format, &self.doc);
                 format.change = None;
                 format.comment = None;
                 format.mark = by.as_ref().map(|by| {
@@ -497,17 +462,26 @@ impl<S: Shaper> Core<S> {
 
 impl<S: Shaper> DocEditor<S> {
     pub fn char_state(&self) -> CharState {
-        self.core.char_state()
+        match self.chosen_text() {
+            Some(paras) => self.state_inside(&paras),
+            None => self.core.char_state(),
+        }
     }
 
     pub fn para_state(&self) -> ParaState {
         self.core.para_state()
     }
 
-    /// Sets character properties on the selection, or on what is typed next
-    /// when nothing is selected.
+    /// Sets character properties on the selection. When nothing is selected,
+    /// on the word that the caret is in, or on what is typed next.
     pub fn format_chars(&mut self, label: &str, props: &[CharProp]) {
+        if let Some(paras) = self.chosen_text() {
+            return self.format_inside(label, &paras, props, &[]);
+        }
         let (a, b) = self.core.ordered();
+        if a == b && self.is_inside_word(a) {
+            return self.format_word(label, props);
+        }
         if a == b {
             let mut f = self.core.typing_format(a);
             for p in props {
@@ -524,16 +498,24 @@ impl<S: Shaper> DocEditor<S> {
     pub(crate) fn format_word(&mut self, label: &str, props: &[CharProp]) {
         let before = self.core.sel;
         let at = before.head;
-        if before.anchor == at {
-            let text = self.core.para_text(at.block);
-            let (a, b) = text.split_at_checked(at.offset).unwrap_or_default();
-            let letter = |c: Option<char>| c.is_some_and(|c| !c.is_whitespace());
-            if letter(a.chars().next_back()) && letter(b.chars().next()) {
-                self.core.select_word(at);
+        if before.anchor == at && self.is_inside_word(at) {
+            self.core.select_word(at);
+            if self.core.sel.anchor == self.core.sel.head {
+                self.core.sel = before;
+                return;
             }
         }
         self.format_chars(label, props);
         self.core.sel = before;
+    }
+
+    fn is_inside_word(&self, at: Pos) -> bool {
+        let text = self.core.para_text(at.block);
+        let (a, b) = text.split_at_checked(at.offset).unwrap_or_default();
+        let ends =
+            |c: char| c.is_whitespace() || c.is_ascii_punctuation() || "।॥“”‘’…–—".contains(c);
+        let letter = |c: Option<char>| c.is_some_and(|c| !ends(c) && c != ed_model::doc::OBJECT);
+        letter(a.chars().next_back()) && letter(b.chars().next())
     }
 
     pub fn toggle_bold(&mut self) {

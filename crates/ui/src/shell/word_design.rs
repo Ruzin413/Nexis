@@ -92,11 +92,8 @@ fn watermark_button(has: bool) -> Button {
             }
             entries.extend([
                 Entry::line(),
-                Entry::new("Own Words…")
-                    .icon("type")
-                    .does(act(D::AskWatermark)),
+                Entry::new("Own Words…").does(act(D::AskWatermark)),
                 Entry::new("Remove Watermark")
-                    .icon("x")
                     .enabled(has)
                     .does(act(D::NoWatermark)),
             ]);

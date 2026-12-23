@@ -4,8 +4,8 @@
 use ed_model::doc::{
     BorderLine, BorderPages, Container, HeaderKind, PageBorder, PageBorders, PageSetup, Watermark,
 };
-use ed_render::{Color, Item, PathCmd, Point, Rect, path_bounds};
-use ed_shapes::{Dash, Piece, TextLine, bend, dashes, see_through};
+use ed_render::{Color, Item, PathCmd, Point, Rect};
+use ed_shapes::{Dash, dashes, see_through};
 use ed_text::{RunStyle, Shaper, StyledRun};
 
 use super::DocEditor;
@@ -243,7 +243,9 @@ impl<S: Shaper> Core<S> {
         }
     }
 
-    /// The letters of a watermark, stretched to fill `frame`.
+    /// The letters of a watermark, stretched to `frame`. Measured in Word:
+    /// from the start of the first letter to the end of the last it is as
+    /// wide, and an em is as high, which ends as deep as the font goes.
     fn stretched(&mut self, w: &Watermark, frame: Rect) -> Vec<Vec<PathCmd>> {
         let style = RunStyle {
             family: self.fonts.get(&self.shaper, &w.font).family,
@@ -251,31 +253,17 @@ impl<S: Shaper> Core<S> {
         };
         let len = w.text.len();
         let shaped = self.shaper.shape_runs(&w.text, &[StyledRun { len, style }]);
-        let pieces = shaped.glyphs.iter().map(|g| {
-            let cmds = self.shaper.outline(g.font, g.id, SHAPED);
-            let cmds: Vec<PathCmd> = cmds
-                .into_iter()
-                .map(|c| c.map(|p| Point::new(p.x + g.x, p.y + g.y)))
-                .collect();
-            let ink = path_bounds(&cmds);
-            Piece {
-                x: ink.map_or((g.x, g.x), |b| (b.x, b.x + b.w)),
-                cmds,
-                bends: false,
-            }
+        let (sx, sy) = (frame.w / shaped.width.max(1.0), frame.h / SHAPED);
+        let top = shaped.descent - SHAPED;
+        let letters = shaped.glyphs.iter().map(|g| {
+            let to_frame = |p: Point| {
+                let (x, y) = (p.x + g.x, p.y + g.y - top);
+                Point::new(frame.x + x * sx, frame.y + y * sy)
+            };
+            let cmds = self.shaper.outline(g.font, g.id, SHAPED).into_iter();
+            cmds.map(|c| c.map(to_frame)).collect::<Vec<PathCmd>>()
         });
-        let line = TextLine {
-            pieces: pieces.collect(),
-            ..TextLine::default()
-        };
-        let Some(plain) = ed_shapes::warp("textPlain") else {
-            return Vec::new();
-        };
-        bend(plain, frame, &[], &[line], 0.5)
-            .into_iter()
-            .flatten()
-            .filter(|c| !c.is_empty())
-            .collect()
+        letters.filter(|c| !c.is_empty()).collect()
     }
 }
 
@@ -327,6 +315,7 @@ impl<S: Shaper> DocEditor<S> {
 #[cfg(test)]
 mod tests {
     use ed_model::doc::{Block, Doc, ParaFormat, Paragraph};
+    use ed_render::path_bounds;
     use ed_text::FakeShaper;
 
     use super::*;
@@ -406,12 +395,20 @@ mod tests {
         let page = page(&mut e);
         let setup = e.page_setup();
         let margins = (setup.left as f32 / 15.0, setup.right as f32 / 15.0);
-        // Straight, it is as wide as the text.
+        // Straight, it is as wide as the text. The room beside a letter
+        // counts: here a fifth of the last one.
+        let width = page.width - margins.0 - margins.1;
         assert!((left - page.x - margins.0).abs() < 0.5, "{left}");
-        assert!(
-            (page.x + page.width - margins.1 - right).abs() < 0.5,
-            "{right}"
-        );
+        assert!((left + width * 0.96 - right).abs() < 0.5, "{right}");
+        // Word takes a letter for a third as wide as an em is high. The
+        // letters here are 0.7 em high and stand 0.2 em above the end.
+        let em = width / (5.0 / 3.0);
+        let middle = setup.top as f32 / 15.0
+            + (page.height - (setup.top + setup.bottom) as f32 / 15.0) / 2.0;
+        let paper_top = page.y as f32 - e.scroll_offset() as f32;
+        assert!((letters[0].h - 0.7 * em).abs() < 0.5, "{:?}", letters[0]);
+        let bottom = letters[0].y + letters[0].h - paper_top;
+        assert!((bottom - middle - 0.3 * em).abs() < 0.5, "{bottom}");
         assert!(e.undo());
         assert!(e.watermark().is_none());
     }

@@ -7,8 +7,8 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use ed_formula::{
-    CellAddr, CellSource, Expr, TableColumns, TableInfo, TableRef, TableRows, bind_tables,
-    hide_own_table, parse, shift_table_columns, table_to_cells,
+    CellAddr, Expr, TableColumns, TableInfo, TableRef, TableRows, bind_tables, hide_own_table,
+    parse, shift_table_columns, table_to_cells,
 };
 use ed_model::history::Transaction;
 use ed_model::sheet::{
@@ -109,10 +109,12 @@ fn info(sheet: usize, t: &Table) -> TableInfo {
 }
 
 /// Styles made ready for painting, by name.
+type Made = HashMap<String, Option<Arc<TableLooks>>>;
+
 /// The styles in use, made ready once, and a table shown on trial.
 #[derive(Default)]
 pub(crate) struct Looks {
-    made: RefCell<(Theme, HashMap<String, Option<Arc<TableLooks>>>)>,
+    made: RefCell<(Theme, Made)>,
     trial: Option<(usize, Table)>,
     pivot: Option<(usize, Pivot)>,
 }

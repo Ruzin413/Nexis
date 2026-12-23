@@ -20,6 +20,7 @@ use crate::format::{Align, format_number, general_number};
 use crate::nav::{Rect, cell_name, has_content};
 use crate::pages::{DOTS, NotePage, PAD, SheetPage, SheetPages, Sizes, scaled};
 use crate::rules::{Icon, with_look};
+use crate::table_turn::Turned;
 
 /// Pixels to a dot; a display list has 96 to an inch.
 const PIXEL: f64 = 96.0 / DOTS;
@@ -457,7 +458,7 @@ impl Pen<'_> {
                 let from = of.map_or(at, |m| m.0.top_left());
                 let effect = book.effect(self.index, from);
                 let look = effect.as_ref().and_then(|e| e.look.fill_color);
-                let fill = look.or(book.drawn_style(self.index, from).fill_color);
+                let fill = look.or(book.drawn_style(self.index, from).shown_fill());
                 let fill = fill.filter(|_| !self.plain);
                 if let Some((f, c)) = &mut open
                     && fill == Some(*c)
@@ -755,6 +756,29 @@ impl Pen<'_> {
             }
         }
         let start = self.items.len();
+        let text = shown.text.as_deref().unwrap_or("#");
+        let dots = RunStyle {
+            size: (f64::from(run.size) * PIXEL * scale) as f32,
+            ..run
+        };
+        let tall = (line * PIXEL) as f32;
+        if let Some(turned) = Turned::new(self.shaper, text, style.turn, dots, tall) {
+            let cell = Frame { x, w, ..f };
+            let color = self.color(ink.color);
+            let pad = (pad * PIXEL) as f32;
+            let given = (style.h_align != HAlign::General).then_some(align);
+            let items = turned.draw(cell.area(), pad, given, style.v_align, color, &style);
+            self.items.extend(items);
+            let limit = match turned.slanted() {
+                true => Frame {
+                    y: f.y,
+                    h: f.h,
+                    ..clip
+                },
+                false => cell,
+            };
+            return self.cut(start, both(limit, clip));
+        }
         let place = |tw: f64| match align {
             Align::Left => x + pad + icon_w,
             Align::Right => x + w - pad - tw,
@@ -787,7 +811,29 @@ impl Pen<'_> {
             "#".repeat(((avail / one).floor().max(1.0) as usize).min(255))
         };
         let is_number = shown.align == Align::Right;
+        let mut run = run;
         let mut shaped = self.shape(&shown.text.clone().unwrap_or_else(hashes), run);
+        let mut size = size;
+        if style.shrink && shown.text.is_some() && wide(&shaped) > avail && avail > 0.0 {
+            let less = avail / wide(&shaped) * 0.995;
+            run.size = (f64::from(run.size) * less) as f32;
+            size *= less;
+            shaped = self.shape(shown.text.as_deref().unwrap_or_default(), run);
+        }
+        if let (Some(gap), Some(text)) = (shown.gap, &shown.text)
+            && gap > 0
+            && wide(&shaped) <= avail + 1.0
+        {
+            let (sign, number) = text.split_at(gap);
+            let (sign, number) = (self.shape(sign, run), self.shape(number, run));
+            let right = x + w - pad - wide(&number);
+            self.text(sign, x + pad + icon_w, top(line), line, size, ink);
+            self.text(number, right, top(line), line, size, ink);
+            if !clip.holds(&f) {
+                self.cut(start, both(f, clip));
+            }
+            return;
+        }
         if is_number && wide(&shaped) > avail + 1.0 {
             let shorter = shown.general.and_then(|v| {
                 (1..=11).rev().find_map(|n| {

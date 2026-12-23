@@ -136,6 +136,8 @@ impl Around {
     }
 }
 
+/// They live as long as one paragraph is read.
+#[allow(clippy::large_enum_variant)]
 enum Piece {
     Text(String, CharFormat),
     Object(Inline, CharFormat),

@@ -467,3 +467,33 @@ fn chapters_with_other_columns_are_shown_at_once() {
         assert!(place.is_some_and(|p| p.0 == 96), "{c}: {place:?}");
     }
 }
+
+/// A little at a time, the estimated number of pages becomes the right one.
+#[test]
+fn pages_are_counted_in_the_pauses() {
+    let time = std::time::Duration::from_micros(50);
+    let mut e = text(1);
+    e.insert_text(&"The harvest of the valley. ".repeat(20).repeat(3), "");
+    let line = "The harvest of the valley depends on the weather. ".repeat(9);
+    e.insert_text(&format!("\n{line}").repeat(80), "");
+    let right = {
+        let mut other = Ed::new(ed_text::FakeShaper, e.doc().clone());
+        other.lay_out_all();
+        other.page_list().len()
+    };
+    columns(&mut e, Columns::equal(3, 720));
+    e.lay_out_all();
+    e.undo();
+    let first = Pos::new(e.doc().body()[0], 0);
+    e.select_range(first, first);
+    assert!(e.is_page_count_open(1000) && !e.is_page_count_open(10));
+    let mut turns = 1;
+    while !e.lay_out_some(time) {
+        turns += 1;
+    }
+    assert!(turns > 1);
+    assert_eq!(e.page_info(), (1, right));
+    assert!(!e.is_page_count_open(1000));
+    e.type_text("x");
+    assert!(e.is_page_count_open(1000));
+}

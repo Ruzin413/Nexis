@@ -13,8 +13,8 @@ use ed_model::slides::{Geometry, Shape, ShapeKind, Transform};
 use ed_render::{Affine, DisplayList, Point as At, Rect as Box2};
 use ed_slides::{NewShape, SlideScene};
 use gpui::{
-    Bounds, Context, CursorStyle, Modifiers, MouseDownEvent, PathBuilder, Pixels, Point, Window,
-    point, px, size,
+    Bounds, Context, CursorStyle, Modifiers, MouseDownEvent, PathBuilder, Pixels, Point, point, px,
+    size,
 };
 
 use crate::chart_view::{Edge, SharedPainter, dragged};
@@ -1064,12 +1064,6 @@ impl SheetView {
 
     pub(crate) fn set_keys(&mut self, keys: Modifiers) {
         self.drawings.objects.keys = keys;
-    }
-
-    /// The middle of the cells that are seen.
-    pub(crate) fn middle(&self, _: &Window) -> Option<Point<Pixels>> {
-        let (_, clip) = self.layout.as_ref()?.split_up().pop()?;
-        Some(clip.center())
     }
 }
 

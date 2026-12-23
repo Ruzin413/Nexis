@@ -11,7 +11,6 @@ use super::runs::twips;
 
 /// Space a table cell has around its text when the file does not say.
 const PAD_X: f32 = 7.2;
-const PAD_Y: f32 = 1.0;
 
 /// A line around a cell.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -183,6 +182,23 @@ fn read_fill(e: Option<Element>) -> Option<Option<u32>> {
     Some(Some(mix(16) | mix(8) | mix(0)))
 }
 
+/// The line above a row takes room in it, and the last one below it.
+fn make_room_for_lines(rows: &mut [Vec<CellLook>]) {
+    let widest = |row: &[CellLook], side: usize| {
+        let widths = row.iter().filter_map(|c| c.edges[side]);
+        let widths = widths.map(|e| if e.double { e.width * 3.0 } else { e.width });
+        widths.fold(0.0, f32::max)
+    };
+    let mut before: f32 = 0.0;
+    for row in rows.iter_mut() {
+        let line = widest(row, 0).max(before);
+        row.iter_mut().for_each(|c| c.pad[0] += line);
+        before = widest(row, 2);
+    }
+    let last = rows.last_mut().into_iter().flatten();
+    last.for_each(|c| c.pad[2] += before);
+}
+
 /// Margins in a `w:tblCellMar` or `w:tcMar`, over `pad`.
 fn read_pad(e: Option<Element>, pad: &mut [f32; 4]) {
     for side in e.iter().flat_map(|e| markup::elements(e.inner)) {
@@ -194,8 +210,7 @@ fn read_pad(e: Option<Element>, pad: &mut [f32; 4]) {
             _ => continue,
         };
         if let Some(w) = side.number("w") {
-            let least = if place % 2 == 0 { PAD_Y } else { 0.0 };
-            pad[place] = (w / 15.0).clamp(least, 200.0);
+            pad[place] = (w / 15.0).clamp(0.0, 200.0);
         }
     }
 }
@@ -375,7 +390,7 @@ impl TableLook {
             None => Borders::all(PLAIN),
             Some(_) => Borders::default(),
         };
-        let mut pad = [PAD_Y, PAD_X, PAD_Y, PAD_X];
+        let mut pad = [0.0, PAD_X, 0.0, PAD_X];
         let mut whole = Part::default();
         let mut parts: Vec<Vec<Part>> = PARTS.iter().map(|_| Vec::new()).collect();
         for style in &chain {
@@ -498,6 +513,14 @@ impl TableLook {
             });
             let cells = cells.collect();
             out.cells.push(cells);
+        }
+        make_room_for_lines(&mut out.cells);
+        // Until 2010 the text of a table was at the margin, not its line.
+        if let Place::Left(x) = &mut out.place
+            && doc.word_version() < 15
+        {
+            let first = out.cells.first().and_then(|r| r.first());
+            *x -= first.map_or(0.0, |c| c.pad[3]);
         }
         if out.headers == t.rows.len() {
             out.headers = 0;

@@ -462,10 +462,8 @@ impl Pivot {
             _ => None,
         });
         let first = numbers.next();
-        let all = column.items.iter();
-        let all = all.fold(true, |all, v| {
-            all && matches!(v, CellValue::Number(_) | CellValue::Empty)
-        });
+        let mut all = column.items.iter();
+        let all = all.all(|v| matches!(v, CellValue::Number(_) | CellValue::Empty));
         let Some(first) = first.filter(|_| all) else {
             return self.put_field(field, PivotArea::Rows, usize::MAX, date1904);
         };

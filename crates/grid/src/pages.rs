@@ -8,13 +8,14 @@ use std::ops::RangeInclusive;
 
 use ed_model::sheet::{
     Anchor, Borders, CellRange, CellRef, CellValue, Corner, HAlign, PageSetup, PrintComments,
-    PrintTitles, Sheet, Style, StyleId,
+    PrintTitles, Sheet, Style, StyleId, Turn,
 };
 use ed_model::sheet_ops::{Axis, MAX_COLS, MAX_ROWS};
 use ed_text::{RunStyle, Shaper, StyledRun};
 
 use crate::book::Book;
 use crate::nav::{Rect, has_content};
+use crate::table_turn::Turned;
 
 /// Dots to an inch.
 pub const DOTS: f64 = 600.0;
@@ -210,7 +211,7 @@ impl<'a> Sizes<'a> {
             StyleSize {
                 line: line_height(book.font_of(style).1),
                 wraps: style.wrap || style.h_align == HAlign::Justify,
-                seen: style.fill_color.is_some() || style.borders != Borders::default(),
+                seen: style.shown_fill().is_some() || style.borders != Borders::default(),
             }
         })
     }
@@ -240,6 +241,17 @@ impl<'a> Sizes<'a> {
             let style = self.style(cell.style);
             let height = &mut heights[(at.row - first) as usize];
             *height = (*height).max(style.line);
+            let look = self.book.style(cell.style);
+            if look.turn != Turn::Level && !given(at.row) {
+                let merged = self.book.merges_in(self.index(), Rect::cell(*at)).next();
+                let text = self.book.shown(self.index(), *at).text;
+                if let (None, Some(text)) = (merged, text) {
+                    let (run, line) = (self.run(look), style.line as f32);
+                    let turned = Turned::new(self.shaper, &text, look.turn, run, line);
+                    *height = (*height).max(turned.map_or(0, |t| t.h.ceil() as u32 + 4));
+                }
+                continue;
+            }
             if style.wraps
                 && let CellValue::Text(text) = &cell.value
                 && !given(at.row)

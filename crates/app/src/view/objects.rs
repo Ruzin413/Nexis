@@ -80,6 +80,14 @@ enum Pen {
     Shape(Pick),
 }
 
+#[cfg(test)]
+impl Mouse {
+    /// Whether the next drag draws or crops.
+    pub(super) fn is_busy(&self) -> bool {
+        self.pen.is_some() || self.cropping
+    }
+}
+
 impl Pen {
     fn is_line(self) -> bool {
         matches!(self, Pen::Shape(p) if p.is_line())
@@ -92,7 +100,11 @@ fn crops(h: Handle) -> bool {
 
 fn grips(s: &ObjectState) -> Vec<(Handle, Point)> {
     let line = s.sort == ObjectSort::Line;
-    handles(s.frame, s.degrees, s.flip[0], s.flip[1], line)
+    let mut all = handles(s.frame, s.degrees, s.flip[0], s.flip[1], line);
+    if s.sort == ObjectSort::Chart {
+        all.retain(|(h, _)| *h != Handle::Rotate);
+    }
+    all
 }
 
 /// The cursor for a handle of an object turned by `degrees`.
@@ -859,23 +871,29 @@ impl DocumentView {
             _ => 0,
         };
         let turn = f64::from(turn) / 60_000.0;
+        let turns = self.word().and_then(|e| e.object_sort()) != Some(ObjectSort::Chart);
         let view = cx.entity();
         Dialog::new("Size")
-            .rows([
-                Row::new(
-                    "Width",
-                    Input::length("width", f64::from(w)).range(0.0, 1584.0),
-                ),
-                Row::new(
-                    "Height",
-                    Input::length("height", f64::from(h)).range(0.0, 1584.0),
-                ),
-                Row::wide(Input::check("ratio", "Keep the proportions", true)),
-                Row::new(
-                    "Turned by",
-                    Input::number("turn", turn).range(-360.0, 360.0).step(15.0),
-                ),
-            ])
+            .rows(
+                [
+                    Row::new(
+                        "Width",
+                        Input::length("width", f64::from(w)).range(0.0, 1584.0),
+                    ),
+                    Row::new(
+                        "Height",
+                        Input::length("height", f64::from(h)).range(0.0, 1584.0),
+                    ),
+                    Row::wide(Input::check("ratio", "Keep the proportions", true)),
+                ]
+                .into_iter()
+                .chain(turns.then(|| {
+                    Row::new(
+                        "Turned by",
+                        Input::number("turn", turn).range(-360.0, 360.0).step(15.0),
+                    )
+                })),
+            )
             .on_ok(move |form, window, cx| {
                 let new = |id, old: f32| {
                     let v = form.number(id)? as f32;

@@ -9,7 +9,7 @@ use ed_ui::actions::{DesignCommand, WATERMARKS};
 use ed_ui::color_picker::Colors;
 use ed_ui::colors::Paint;
 use ed_ui::dialog::{Dialog, Input, Row};
-use gpui::{AppContext as _, Context, Window};
+use gpui::{Context, Window};
 
 use super::DocumentView;
 

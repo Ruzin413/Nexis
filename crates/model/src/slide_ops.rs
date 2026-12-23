@@ -25,6 +25,8 @@ pub use pages::{LayoutPage, MasterPage, MasterPages};
 pub use size::{Rescale, Resized};
 
 #[derive(Clone, Debug, PartialEq)]
+// Lists of operations are short, and the long ones are of small variants.
+#[allow(clippy::large_enum_variant)]
 pub enum SlideOp {
     /// Inserts a slide at `index` into `section` (which must be `None`
     /// exactly when there are no sections).

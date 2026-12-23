@@ -13,7 +13,7 @@ use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use ed_model::doc::Doc as WordDoc;
+use ed_model::doc::{Doc as WordDoc, Inline, Paragraph};
 use ed_model::sheet::{CellRef, Workbook};
 use ed_model::slides::Presentation;
 use ed_ui::actions::SlideViewCommand;
@@ -22,18 +22,25 @@ use ed_ui::{ShellEvent, SlideCommand};
 use gpui::{AnyWindowHandle, AsyncApp, FocusHandle, Keystroke, Window};
 
 use super::*;
+#[path = "walk_first.rs"]
+mod first;
+use first::{First, Situation};
+
 use crate::files::sheet_file::{SheetFile, read_xlsx};
 use crate::files::slides_file::{SlidesFile, blank as blank_slides, read_pptx};
 use crate::files::word_file::{WordFile, read_docx};
 
 const HINDI: &str = "नेपाली पाठ क्षेत्र र स्त्री";
 
+const PICTURE: &[u8] = include_bytes!("../../../assets/brand/nexis-192.png");
+
 /// Buttons that ask Windows for a file.
-const ASK_FOR_FILES: [&str; 4] = [
+const ASK_FOR_FILES: [&str; 5] = [
     "pictures",
     "picture-file",
     "picture-replace",
     "sheet-background",
+    "sheet-pictures",
 ];
 
 /// Pressed only with `NEXIS_WALK_CLIPBOARD=1` set.
@@ -110,13 +117,32 @@ impl Sample {
     /// The content in its order, without the numbers that are only names
     /// inside the app and are given anew when a file is read.
     fn told(&self) -> Vec<String> {
+        self.told_as(false)
+    }
+
+    /// The same without what a file cannot hold or puts in when it is
+    /// written, and nobody sees.
+    fn told_for_a_file(&self) -> Vec<String> {
+        self.told_as(true)
+    }
+
+    fn told_as(&self, in_a_file: bool) -> Vec<String> {
         let mut names = HashMap::new();
-        let mut tell = |text: String| renumbered(&content(&text), &mut names);
+        let mut tell = |text: String| {
+            let text = renumbered(&content(&text), &mut names);
+            match in_a_file {
+                true => as_in_a_file(&text, self.kind()),
+                false => text,
+            }
+        };
         match self {
             Sample::Word(doc) => doc
-                .blocks_in_order()
+                .headers()
                 .into_iter()
+                .flat_map(|h| doc.blocks_within(ed_model::doc::Container::Header(h)))
+                .chain(doc.blocks_in_order())
                 .map(|id| match doc.paragraph(id) {
+                    Some(p) if in_a_file => tell(format!("{:?}", without_formats_of_objects(p))),
                     Some(p) => tell(format!("{p:?}")),
                     None => tell(format!("{:?}", doc.block(id))),
                 })
@@ -124,12 +150,25 @@ impl Sample {
             Sample::Sheet(wb) => wb
                 .sheets
                 .iter()
-                .map(|s| tell(with_styles(&format!("{s:?}"), wb)))
+                .map(|s| {
+                    let text = with_styles(&format!("{s:?}"), wb);
+                    let text = text.replace("number_format: \"General\"", "number_format: \"\"");
+                    tell(without_chance(&text))
+                })
                 .collect(),
             Sample::Slides(pres, _) => pres
                 .slide_ids()
                 .iter()
-                .map(|id| tell(format!("{:?}", pres.slide(*id))))
+                .map(|id| format!("{:?}", pres.slide(*id)))
+                .chain(pres.masters.values().map(|m| format!("{m:?}")))
+                // In the order in which the masters show them.
+                .chain(
+                    pres.masters
+                        .values()
+                        .flat_map(|m| &m.layouts)
+                        .map(|l| format!("{:?}", pres.layouts.get(l))),
+                )
+                .map(tell)
                 .collect(),
         }
     }
@@ -222,6 +261,13 @@ fn with_styles(text: &str, wb: &Workbook) -> String {
             .parse()
             .ok()
             .and_then(|n: usize| wb.styles.get(n));
+        // No font means that of the first style.
+        let first = wb.styles.first();
+        let style = style.cloned().map(|mut s| {
+            s.font_name = s.font_name.or(first.and_then(|f| f.font_name.clone()));
+            s.font_size = s.font_size.or(first.and_then(|f| f.font_size));
+            s
+        });
         let _ = write!(out, "{style:?}");
         rest = rest.get(end + 1..).unwrap_or_default();
     }
@@ -254,6 +300,159 @@ fn only_the_content_is_compared() {
 }
 
 /// The field in which two descriptions differ first, and both there.
+/// `text` with what stands between `begin` and `end` taken out everywhere.
+fn without(text: &str, begin: &str, end: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(i) = rest.find(begin) {
+        let (before, value) = rest.split_at(i + begin.len());
+        out.push_str(before);
+        rest = value.find(end).map_or("", |n| &value[n..]);
+    }
+    out.push_str(rest);
+    out
+}
+
+/// Values that are new at every calculation.
+fn without_chance(text: &str) -> String {
+    const VALUE: &str = "Cell { value: ";
+    let mut out = String::with_capacity(text.len());
+    for (i, cell) in text.split(VALUE).enumerate() {
+        if i > 0 {
+            out.push_str(VALUE);
+        }
+        let formula = cell.split_once(", formula: Some(\"");
+        match formula.filter(|(_, f)| f.starts_with("RAND") || f.starts_with("NOW")) {
+            Some((value, _)) => out.push_str(&cell[value.len()..]),
+            None => out.push_str(cell),
+        }
+    }
+    out
+}
+
+fn as_in_a_file(text: &str, kind: Kind) -> String {
+    // Page numbers and what a note or diagram says are worked out anew.
+    let mut out = String::with_capacity(text.len());
+    for (i, part) in text.split("Opaque(Opaque { kind: ").enumerate() {
+        if i > 0 {
+            out.push_str("Opaque(Opaque { kind: ");
+        }
+        match part.split_once(", text: \"") {
+            Some((kind, _)) if i > 0 => {
+                let value = &part[kind.len() + 9..];
+                let length = quoted_length(value).unwrap_or(0);
+                out.push_str(kind);
+                // A group is told by its parts, which are compared as well.
+                match value[length..].split_once("_ }") {
+                    Some((_, after)) if kind == "\"group\"" => out.push_str(after),
+                    _ => out.push_str(&value[length..]),
+                }
+            }
+            _ => out.push_str(part),
+        }
+    }
+    // Every object needs a name in a file.
+    let mut out = out
+        .replace("name: \"Chart 1\"", "name: \"\"")
+        .replace("name: \"Text Box 1\"", "name: \"\"")
+        .replace("name: \"Picture 1\"", "name: \"\"");
+    if kind == Kind::Excel {
+        out = without_numbers_of_shapes(&out);
+        // `refs` have the cells of a chart; those in its XML can be old.
+        out = without(&out, "<c:f>", "</c:f>");
+    }
+    if kind == Kind::Presentation {
+        // One size, bold and italic for all scripts.
+        for field in ["size_cs: ", "bold_cs: ", "italic_cs: "] {
+            out = without(&out, field, ", ");
+        }
+        out = without(&out, "ChartPart(", ")");
+        out = out.replace("language: Some(\"en-US\")", "language: None");
+    }
+    out
+}
+
+/// The kept XML of a drawing has its old number and name; both are written
+/// anew, the name as the drawing itself has it.
+fn without_numbers_of_shapes(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    let tags = ["<xdr:cNvPr ", "<a:stCxn ", "<a:endCxn "];
+    while let Some(i) = tags.iter().filter_map(|t| rest.find(t)).min() {
+        let (before, tag) = rest.split_at(i);
+        out.push_str(before);
+        let (tag, after) = tag.split_at(tag.find('>').unwrap_or(tag.len()));
+        let tag = without(tag, " id=\\\"", "\\\"");
+        out.push_str(&without(&tag, " name=\\\"", "\\\""));
+        rest = after;
+    }
+    out.push_str(rest);
+    out
+}
+
+/// The letter that stands for a picture or shape can be bold; nobody sees it,
+/// and it is not written.
+fn without_formats_of_objects(p: &Paragraph) -> Paragraph {
+    let mut p = p.clone();
+    let mut at = 0;
+    for i in 0..p.text.spans.len() {
+        let len = p.text.spans[i].len;
+        let object = p.text.object_at(at);
+        if len == 3 && object.is_some_and(|o| !matches!(o, Inline::Opaque(_))) {
+            p.text.spans[i].format = Default::default();
+        }
+        at += len;
+    }
+    p.text.normalize();
+    p
+}
+
+#[test]
+fn what_nobody_sees_is_left_out() {
+    let same = |a: &str, b: &str, kind| assert_eq!(as_in_a_file(a, kind), as_in_a_file(b, kind));
+    let page =
+        |n: &str| format!(r#"[Opaque(Opaque {{ kind: "page number", text: "{n}", raw: _ }})]"#);
+    same(&page(""), &page("1"), Kind::Word);
+    same(
+        "size: Some(16), size_cs: Some(16), color: None",
+        "size: Some(16), size_cs: None, color: None",
+        Kind::Presentation,
+    );
+    assert_ne!(
+        as_in_a_file("size_cs: Some(16), color", Kind::Word),
+        as_in_a_file("size_cs: None, color", Kind::Word)
+    );
+    let drawing = |id: u32, name: &str, own: &str| {
+        let xml = format!(r#"<xdr:cNvPr id="{id}" name="{name}" descr="a"/><b/>"#);
+        format!("name: {own:?}, xml: {xml:?}")
+    };
+    same(
+        &drawing(2, "Old", "New"),
+        &drawing(3, "New", "New"),
+        Kind::Excel,
+    );
+    let chart = |cells: &str, refs: &str| format!("xml: <c:f>{cells}</c:f>, refs: {refs}");
+    same(&chart("A1", "B1"), &chart("B1", "B1"), Kind::Excel);
+    assert_ne!(
+        as_in_a_file(&chart("A1", "A1"), Kind::Excel),
+        as_in_a_file(&chart("A1", "B1"), Kind::Excel)
+    );
+    assert_ne!(
+        as_in_a_file(&drawing(2, "Old", "New"), Kind::Excel),
+        as_in_a_file(&drawing(2, "Old", "Old"), Kind::Excel)
+    );
+    let cell =
+        |v: &str, f: &str| format!(r#"a Cell {{ value: {v}, formula: Some("{f}"), style: 1 }}"#);
+    assert_eq!(
+        without_chance(&cell("Number(0.5)", "RAND()")),
+        without_chance(&cell("Number(0.7)", "RAND()"))
+    );
+    assert_eq!(
+        without_chance(&cell("Number(5)", "A1")),
+        cell("Number(5)", "A1")
+    );
+}
+
 fn first_difference(a: &[String], b: &[String]) -> Option<(String, String)> {
     if a.len() != b.len() {
         let numbers = format!("{} parts, not {}", b.len(), a.len());
@@ -273,7 +472,7 @@ fn first_difference(a: &[String], b: &[String]) -> Option<(String, String)> {
 
 /// What is selected when a button is pressed.
 #[derive(Clone, Copy, Debug, PartialEq)]
-enum Chosen {
+pub enum Chosen {
     Nothing,
     Text,
     Table,
@@ -295,18 +494,7 @@ impl Parts {
                 let view = self.sheet.read(cx).view();
                 view.update(cx, |view, cx| {
                     view.set_book(ed_grid::Book::from_workbook((**wb).clone()), cx);
-                    let (top, left, bottom, right) = match chosen {
-                        Chosen::Nothing => (20, 8, 20, 8),
-                        Chosen::Text => (0, 0, 0, 0),
-                        Chosen::Table | Chosen::Object => (0, 0, 4, 2),
-                    };
-                    let cells = ed_grid::Rect {
-                        top,
-                        left,
-                        bottom,
-                        right,
-                    };
-                    view.select(cells, cx);
+                    view.select(cells_of(chosen), cx);
                     if chosen == Chosen::Object {
                         view.insert_chart(ed_grid::ChartKind::Column, cx);
                     }
@@ -320,6 +508,138 @@ impl Parts {
         }
         self.shell
             .update(cx, |s, cx| s.show_editor(sample.kind(), window, cx));
+    }
+
+    fn choose(&self, sample: &Sample, chosen: Chosen, cx: &mut App) {
+        match sample {
+            Sample::Word(_) => self.document.update(cx, |view, cx| {
+                cx.notify();
+                if let Some(e) = view.word_mut() {
+                    choose_in_word(e, chosen);
+                }
+            }),
+            Sample::Sheet(_) => {
+                let view = self.sheet.read(cx).view();
+                view.update(cx, |view, cx| view.select(cells_of(chosen), cx));
+            }
+            Sample::Slides(..) => self
+                .slides
+                .update(cx, |view, _| choose_on_slide(view.editor_mut(), chosen)),
+        }
+    }
+
+    /// Does what no button does by itself.
+    fn first(&self, first: First, cx: &mut App) {
+        let kind = self.shell.read(cx).kind();
+        if kind == Kind::Excel {
+            let view = self.sheet.read(cx).view();
+            return view.update(cx, |view, cx| match first {
+                First::Enter(col, row, text) => {
+                    let sheet = view.sheet_index();
+                    view.update_book(cx, |b| b.enter(sheet, CellRef { row, col }, text))
+                        .expect("a value");
+                }
+                First::Cells((left, top), (right, bottom)) => {
+                    let cells = ed_grid::Rect {
+                        top,
+                        left,
+                        bottom,
+                        right,
+                    };
+                    view.select(cells, cx);
+                }
+                First::Object => view.insert_chart(ed_grid::ChartKind::Bar, cx),
+                First::Picture => {
+                    view.insert_pictures(vec![("A picture".into(), PICTURE.into())], cx);
+                }
+                First::Draw => {
+                    let (preset, arrows) = ("rect", [false; 2]);
+                    view.draw_next(ed_slides::NewShape::Form { preset, arrows }, cx);
+                }
+                First::Pivot => {
+                    let at = CellRef { row: 7, col: 4 };
+                    view.update_book(cx, |b| add_pivot(b, at));
+                    view.select(ed_grid::Rect::cell(at), cx);
+                }
+                First::Sparks => {
+                    let area = |top, left, bottom, right| ed_grid::Rect {
+                        top,
+                        left,
+                        bottom,
+                        right,
+                    };
+                    let (from, to) = (area(1, 1, 2, 2), area(1, 5, 2, 5));
+                    let line = ed_model::sheet::SparkKind::Line;
+                    let done = view.update_book(cx, |b| b.add_sparks(0, line, (0, from), to));
+                    done.expect("cells can have small charts");
+                    view.select(to, cx);
+                }
+                First::Note | First::Comment => {
+                    let (sheet, at) = (view.sheet_index(), CellRef { row: 7, col: 3 });
+                    let done = view.update_book(cx, |b| match first {
+                        First::Note => b.set_note(sheet, at, "A note", "Nexis"),
+                        _ => b.write_remark(sheet, at, "A comment", "Nexis", 1_790_000_000_000),
+                    });
+                    done.expect("a cell can have one");
+                    let cells = ed_grid::Rect::cell(at);
+                    view.select(cells, cx);
+                }
+                _ => {}
+            });
+        }
+        if kind == Kind::Presentation {
+            return self.slides.update(cx, |view, cx| {
+                cx.notify();
+                if first == First::Object {
+                    let place = Rect::new(400.0, 250.0, 120.0, 60.0);
+                    let _ = view
+                        .editor_mut()
+                        .insert_shape(ed_slides::NewShape::Rect, place);
+                }
+                if first == First::AllObjects {
+                    select_all_shapes(view.editor_mut());
+                }
+                if first == First::Comment {
+                    let _ = {
+                        let by = ed_model::slides::CommentAuthor::new("Nexis");
+                        view.editor_mut().add_comment(&Arc::new(by), "A note")
+                    };
+                }
+            });
+        }
+        self.document.update(cx, |view, cx| {
+            // The ribbon looks again at what is selected.
+            cx.notify();
+            let Some(e) = view.word_mut() else { return };
+            match first {
+                First::Type(text) => e.type_text(text),
+                First::Object => {
+                    let n = e.object_list().len() as f32;
+                    let place = Rect::new(320.0 + 90.0 * n, 320.0 + 70.0 * n * n, 200.0, 80.0);
+                    e.insert_shape(Default::default(), Some(place), Some("Box"));
+                }
+                First::AllObjects => {
+                    let all = e.object_list();
+                    e.select_object(all[0].at);
+                    for object in &all[1..] {
+                        e.toggle_object(object.at);
+                    }
+                }
+                First::Comment => {
+                    e.add_comment("A note");
+                }
+                First::Picture => {
+                    let files = vec![(PICTURE.to_vec(), "A picture".to_owned())];
+                    assert_eq!(e.insert_pictures(files), 1);
+                }
+                First::Header => {
+                    e.open_header(ed_model::doc::HeaderKind::Header);
+                    // An empty one goes away when it is left.
+                    e.type_text("Header शीर्षक");
+                }
+                _ => {}
+            }
+        })
     }
 
     /// What the window has now, of the kind of `sample`.
@@ -340,32 +660,73 @@ impl Parts {
         }
     }
 
-    /// One step back or forward, and whether another one could follow.
-    fn step(&self, kind: Kind, back: bool, cx: &mut App) -> (bool, bool) {
+    /// One step back or forward.
+    fn step(&self, kind: Kind, back: bool, cx: &mut App) {
         match kind {
             Kind::Excel => {
                 let view = self.sheet.read(cx).view();
                 view.update(cx, |view, cx| {
                     view.update_book(cx, |b| match back {
-                        true => (b.undo(), b.can_undo()),
-                        false => (b.redo(), b.can_redo()),
-                    })
-                })
+                        true => b.undo(),
+                        false => b.redo(),
+                    });
+                });
             }
-            Kind::Presentation => self.slides.update(cx, |view, _| {
-                let e = view.editor_mut();
-                match back {
-                    true => (e.undo(), e.can_undo()),
-                    false => (e.redo(), e.can_redo()),
-                }
+            Kind::Presentation => self.slides.update(cx, |view, cx| {
+                view.step(back);
+                cx.notify();
             }),
             _ => self.document.update(cx, |view, _| {
-                view.word_mut().map_or((false, false), |e| match back {
-                    true => (e.undo(), e.can_undo()),
-                    false => (e.redo(), e.can_redo()),
-                })
+                view.word_mut().map(|e| match back {
+                    true => e.undo(),
+                    false => e.redo(),
+                });
             }),
         }
+    }
+}
+
+/// A pivot table with names down the side and the sums of the amounts.
+fn add_pivot(b: &mut ed_grid::Book, at: CellRef) {
+    use ed_model::sheet::{PivotAxis, PivotValue, ShowAs, Summary};
+    let place = ed_grid::PivotPlace::At(0, at);
+    let made = b.create_pivot("Sheet1!$A$1:$C$5", place);
+    let (sheet, id) = made.expect("a pivot table");
+    let mut pivot = b.pivot(sheet, id).expect("the one just made").clone();
+    pivot.rows = vec![PivotAxis::Field(0)];
+    pivot.values = vec![PivotValue {
+        field: 1,
+        name: "Sum of Amount".into(),
+        summary: Summary::Sum,
+        show: ShowAs::Value,
+        number_format: None,
+    }];
+    let done = b.change_pivot("Fields", sheet, pivot, true);
+    assert_eq!(done.expect("fields"), ed_grid::PivotDone::Done);
+}
+
+fn select_all_shapes(e: &mut ed_slides::SlideEditor<AppShaper>) {
+    use ed_model::slides::ShapeKind;
+    let slide = e.presentation().slide_ids()[0];
+    let shapes = &e.presentation().slide(slide).expect("a slide").shapes;
+    let own = shapes
+        .iter()
+        .filter(|s| s.placeholder.is_none() && matches!(s.kind, ShapeKind::Auto(_)));
+    let own = own.map(|s| s.id).collect();
+    e.select_shapes(own);
+}
+
+fn cells_of(chosen: Chosen) -> ed_grid::Rect {
+    let (top, left, bottom, right) = match chosen {
+        Chosen::Nothing => (20, 8, 20, 8),
+        Chosen::Text => (0, 0, 0, 0),
+        Chosen::Table | Chosen::Object => (0, 0, 4, 2),
+    };
+    ed_grid::Rect {
+        top,
+        left,
+        bottom,
+        right,
     }
 }
 
@@ -553,15 +914,15 @@ async fn walk(
     let only = std::env::var("NEXIS_WALK").unwrap_or_default();
     let mut number = 0;
     for sample in samples().into_iter().filter(|s| s.kind() == kind) {
-        for chosen in EVERY {
-            let ready = window.update(cx, |_, window, cx| {
-                parts.put(&sample, chosen, window, cx);
-            });
-            ready.expect("the window is there");
-            settle(window, cx).await;
+        for situation in first::situations(kind) {
+            ready(&parts, window, &sample, situation, cx).await;
             let steps = parts.shell.update(cx, |s, cx| s.steps(cx));
             for step in steps {
-                let name = format!("{chosen:?}: {}", step.name.replace(": ", ", "));
+                let name = told_name(&step);
+                if situation.tab.is_some_and(|t| t != first::tab_of(&name)) {
+                    continue;
+                }
+                let name = format!("{}: {name}", situation.name());
                 if !name.contains(&only) {
                     continue;
                 }
@@ -577,7 +938,8 @@ async fn walk(
                 }
                 println!("{STEP}{number} {name}");
                 *under.lock().unwrap() = Some((name.clone(), Instant::now()));
-                match press(&parts, window, &sample, chosen, &step, cx).await {
+                ready(&parts, window, &sample, situation, cx).await;
+                match press(&parts, window, &sample, &step, cx).await {
                     Ok(Did::Changed) => println!("{RIGHT}{name}"),
                     Ok(Did::Opened) => println!("{OPENED}{name}"),
                     Ok(Did::View) => println!("{VIEW}{name}"),
@@ -589,6 +951,199 @@ async fn walk(
     }
     *under.lock().unwrap() = None;
     println!("{DONE}{number}");
+}
+
+/// Presses the buttons `names` once more, each after what gives it something
+/// to do: what [`first::of`] says, or another entry of the same list.
+async fn walk_again(
+    kind: Kind,
+    from: usize,
+    names: &[String],
+    parts: Parts,
+    window: AnyWindowHandle,
+    under: Under,
+    cx: &mut AsyncApp,
+) {
+    println!();
+    let samples = samples();
+    let sample = samples.iter().find(|s| s.kind() == kind);
+    let sample = sample.expect("a sample of each kind");
+    let mut number = 0;
+    for name in names {
+        let situations = first::situations_of(kind, name);
+        let begun = number;
+        number += situations.len();
+        for (j, situation) in situations.into_iter().enumerate() {
+            let number = begun + j + 1;
+            if number <= from {
+                continue;
+            }
+            let full = format!("{}, prepared: {name}", situation.name());
+            println!("{STEP}{number} {full}");
+            *under.lock().unwrap() = Some((full.clone(), Instant::now()));
+            ready(&parts, window, sample, situation, cx).await;
+            prepare(&parts, window, sample, situation.chosen, name, cx).await;
+            let steps = parts.shell.update(cx, |s, cx| s.steps(cx));
+            let step = steps.iter().find(|s| told_name(s) == *name);
+            let Some(step) = step.filter(|s| goes_outside(s).is_none()) else {
+                continue;
+            };
+            match press(&parts, window, sample, step, cx).await {
+                // It may do more with something else selected.
+                Ok(did @ (Did::Nothing | Did::View)) => {
+                    let word = if matches!(did, Did::View) {
+                        VIEW
+                    } else {
+                        QUIET
+                    };
+                    println!("{word}{full}");
+                    continue;
+                }
+                Ok(Did::Changed) => println!("{RIGHT}{full}"),
+                Ok(Did::Opened) => println!("{OPENED}{full}"),
+                Err(why) => println!("{WRONG}{full}: {}", why.replace('\n', " ")),
+            }
+            break;
+        }
+    }
+    *under.lock().unwrap() = None;
+    println!("{DONE}{number}");
+}
+
+/// The name of a step in what is printed, where ": " ends it.
+fn told_name(step: &Step) -> String {
+    let name = step.name.replace(": ", ", ");
+    // The button for the zoom has the zoom of now as its name.
+    match name.split_once("\u{203a} Zoom ") {
+        Some((before, now)) if now.starts_with(|c: char| c.is_ascii_digit()) => {
+            let entry = now.split_once('%').map_or("", |(_, entry)| entry);
+            format!("{before}\u{203a} Zoom{entry}")
+        }
+        _ => name,
+    }
+}
+
+async fn prepare(
+    parts: &Parts,
+    window: AnyWindowHandle,
+    sample: &Sample,
+    chosen: Chosen,
+    name: &str,
+    cx: &mut AsyncApp,
+) {
+    let Some(firsts) = first::of(sample.kind(), name) else {
+        // Another one of the same list.
+        let steps = parts.shell.update(cx, |s, cx| s.steps(cx));
+        let list = name
+            .rsplit_once(" \u{203a} ")
+            .map_or(name, |(list, _)| list);
+        let other = steps.iter().find(|s| {
+            let other = told_name(s);
+            let entry = other
+                .strip_prefix(list)
+                .and_then(|r| r.strip_prefix(" \u{203a} "));
+            other != name
+                && entry.is_some_and(|e| !e.contains('\u{203a}'))
+                && goes_outside(s).is_none()
+        });
+        if let Some(other) = other {
+            press_first(parts, window, other, cx).await;
+        }
+        return;
+    };
+    do_firsts(parts, window, sample, chosen, firsts, cx).await;
+}
+
+async fn do_firsts(
+    parts: &Parts,
+    window: AnyWindowHandle,
+    sample: &Sample,
+    chosen: Chosen,
+    firsts: &[First],
+    cx: &mut AsyncApp,
+) {
+    for first in firsts {
+        match *first {
+            First::Press(other) => {
+                let now = parts.shell.update(cx, |s, cx| s.steps(cx));
+                let step = now.iter().find(|s| told_name(s) == other);
+                if let Some(step) = step.filter(|s| goes_outside(s).is_none()) {
+                    press_first(parts, window, step, cx).await;
+                }
+            }
+            First::Draw => {
+                cx.update(|cx| parts.first(First::Draw, cx));
+                settle(window, cx).await;
+                click(window, gpui::point(px(700.0), px(500.0)), cx).await;
+            }
+            First::Key(key) => {
+                let pressed = window.update(cx, |_, window, cx| {
+                    window.dispatch_keystroke(Keystroke::parse(key).expect("a key"), cx)
+                });
+                pressed.expect("the window is there");
+            }
+            First::Wait => {
+                let wait = Duration::from_millis(1500);
+                cx.background_executor().timer(wait).await;
+            }
+            First::Choose => cx.update(|cx| parts.choose(sample, chosen, cx)),
+            other => cx.update(|cx| parts.first(other, cx)),
+        }
+        settle(window, cx).await;
+    }
+}
+
+/// A click into the window.
+async fn click(window: AnyWindowHandle, position: gpui::Point<gpui::Pixels>, cx: &mut AsyncApp) {
+    use gpui::{InputEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent};
+    let (button, modifiers) = (MouseButton::Left, Default::default());
+    let events = [
+        MouseMoveEvent {
+            position,
+            pressed_button: None,
+            modifiers,
+        }
+        .to_platform_input(),
+        MouseDownEvent {
+            button,
+            position,
+            modifiers,
+            click_count: 1,
+            first_mouse: false,
+        }
+        .to_platform_input(),
+        MouseUpEvent {
+            button,
+            position,
+            modifiers,
+            click_count: 1,
+        }
+        .to_platform_input(),
+    ];
+    for event in events {
+        let done = window.update(cx, |_, window, cx| window.dispatch_event(event, cx));
+        done.expect("the window is there");
+        settle(window, cx).await;
+    }
+}
+
+/// Presses a button and answers what it asks with what it offers.
+async fn press_first(parts: &Parts, window: AnyWindowHandle, step: &Step, cx: &mut AsyncApp) {
+    let home = window.update(cx, |_, window, cx| window.focused(cx));
+    let home = home.expect("the window is there");
+    let pressed = window.update(cx, |_, window, cx| {
+        parts.shell.update(cx, |s, cx| s.do_step(step, window, cx));
+    });
+    pressed.expect("the window is there");
+    settle(window, cx).await;
+    keys(
+        parts,
+        &home,
+        window,
+        &["down", "enter", "escape", "escape"],
+        cx,
+    )
+    .await;
 }
 
 /// Lets what was begun come to its end, and draws the window.
@@ -644,23 +1199,50 @@ enum Did {
 }
 
 fn showing(parts: &Parts, window: &mut Window, cx: &mut App) -> String {
-    parts.shell.update(cx, |s, cx| s.showing(window, cx))
+    let own = match parts.shell.read(cx).kind() {
+        Kind::Excel => format!("{:?}", parts.sheet.read(cx).view().read(cx).selection()),
+        Kind::Presentation => parts.slides.read(cx).seen(),
+        _ => parts.document.read(cx).seen(),
+    };
+    own + &parts.shell.update(cx, |s, cx| s.showing(window, cx))
+}
+
+async fn ready(
+    parts: &Parts,
+    window: AnyWindowHandle,
+    sample: &Sample,
+    situation: Situation,
+    cx: &mut AsyncApp,
+) {
+    let chosen = situation.chosen;
+    let put = window.update(cx, |_, window, cx| {
+        parts.put(sample, chosen, window, cx);
+    });
+    put.expect("the window is there");
+    settle(window, cx).await;
+    if situation.first.is_empty() {
+        return;
+    }
+    do_firsts(parts, window, sample, chosen, situation.first, cx).await;
+    // A pane that opened has the keys; the button is pressed from the page.
+    let back = window.update(cx, |_, window, cx| {
+        let kind = sample.kind();
+        parts
+            .shell
+            .update(cx, |s, cx| s.show_editor(kind, window, cx));
+    });
+    back.expect("the window is there");
+    settle(window, cx).await;
 }
 
 async fn press(
     parts: &Parts,
     window: AnyWindowHandle,
     sample: &Sample,
-    chosen: Chosen,
     step: &Step,
     cx: &mut AsyncApp,
 ) -> Result<Did, String> {
     let kind = sample.kind();
-    let put = window.update(cx, |_, window, cx| {
-        parts.put(sample, chosen, window, cx);
-    });
-    put.expect("the window is there");
-    settle(window, cx).await;
     let before = cx.update(|cx| parts.now(sample, cx));
     let home = window.update(cx, |_, window, cx| window.focused(cx));
     let home = home.expect("the window is there");
@@ -701,17 +1283,14 @@ async fn press(
     cx.update(|cx| parts.step(kind, true, cx));
     settle(window, cx).await;
     let undone = cx.update(|cx| parts.now(sample, cx));
-    if !step.name.contains(NOT_UNDONE[0])
-        && !step.name.contains(NOT_UNDONE[1])
-        && !undone.is_back_at(&before)
-    {
+    if !NOT_UNDONE.iter().any(|n| step.name.contains(n)) && !undone.is_back_at(&before) {
         let what = first_difference(&before.told(), &undone.told());
         told.push(problem("undo does not bring it back", what));
     }
     cx.update(|cx| parts.step(kind, false, cx));
     settle(window, cx).await;
     let redone = cx.update(|cx| parts.now(sample, cx));
-    if redone != after {
+    if redone != after && !CHANCE.iter().any(|n| step.name.contains(n)) {
         let what = first_difference(&after.told(), &redone.told());
         told.push(problem("redo does not do it again", what));
     }
@@ -723,7 +1302,7 @@ async fn press(
             ));
         }
         Ok(read) => {
-            let what = first_difference(&after.told(), &read.told());
+            let what = first_difference(&after.told_for_a_file(), &read.told_for_a_file());
             if what.is_some() {
                 told.push(problem("the file has something else", what));
             }
@@ -752,7 +1331,15 @@ fn problem(what: &str, at: Option<(String, String)>) -> (String, String) {
 const DETAIL: &str = " \u{2014} ";
 
 /// Settings, which Office does not undo either.
-const NOT_UNDONE: [&str; 2] = ["Calculation Options", "Track Changes"];
+const NOT_UNDONE: [&str; 4] = [
+    "Formulas \u{203a} Calculation",
+    "Track Changes",
+    "Restrict Editing",
+    "View \u{203a} Zoom",
+];
+
+/// Functions whose value is another one at every calculation.
+const CHANCE: [&str; 3] = ["RAND", "NOW", "Formulas \u{203a} Calculation"];
 
 // What the child process prints, for the test to read.
 const STEP: &str = "step ";
@@ -849,6 +1436,12 @@ fn by_button(others: &[String], wrong: &[String]) -> Buttons {
             *seen = (what, why.to_owned());
         }
     }
+    // A button that only opens a list is known by its entries.
+    let names: Vec<_> = found.keys().cloned().collect();
+    found.retain(|name, (what, why)| {
+        let list = format!("{name} \u{203a} ");
+        !(*what == NotPressed && why == "grey" && names.iter().any(|n| n.starts_with(&list)))
+    });
     let mut out: Buttons = [Wrong, Works, View, Dead, NotPressed]
         .map(|f| (f, BTreeMap::new()))
         .into();
@@ -856,6 +1449,20 @@ fn by_button(others: &[String], wrong: &[String]) -> Buttons {
         out.entry(what).or_default().insert(name, why);
     }
     out
+}
+
+/// How many of the buttons for which `which` holds do what.
+fn counted(buttons: &Buttons, which: impl Fn(&str) -> bool) -> String {
+    let of = |found: Found| buttons[&found].keys().filter(|n| which(n)).count();
+    format!(
+        "{} buttons: {} work, {} change the view, {} are wrong, {} did nothing, {} not pressed",
+        buttons.keys().map(|f| of(*f)).sum::<usize>(),
+        of(Found::Works),
+        of(Found::View),
+        of(Found::Wrong),
+        of(Found::Dead),
+        of(Found::NotPressed),
+    )
 }
 
 #[test]
@@ -878,6 +1485,10 @@ fn every_button_is_counted_once() {
     assert_eq!(names(Found::View), ["View › Ruler"]);
     assert_eq!(names(Found::Dead), ["View › Marks"]);
     assert_eq!(names(Found::NotPressed), ["Home › Cut"]);
+    let table = by_button(&["right Table: Table › Rows › Above".to_owned()], &wrong);
+    let count = |of_it| counted(&table, |n| first::of_a_selection(n) == of_it);
+    assert!(count(true).starts_with("1 buttons: 1 work, 0 change"));
+    assert!(count(false).starts_with("1 buttons: 0 work, 0 change the view, 1 are wrong"));
 }
 
 /// The wrong ones by cause, the most frequent first: how many, which buttons,
@@ -926,69 +1537,39 @@ fn the_wrong_ones_are_told_by_cause() {
 /// In a process of its own, as a panic in a window ends it. Another one goes
 /// on after the button that did it.
 fn press_all(kind: &str) {
-    let mut from = 0;
     let begun = Instant::now();
-    let mut wrong = Vec::new();
-    let mut others = Vec::new();
-    let done = loop {
-        let program = std::env::current_exe().expect("this program");
-        let out = std::process::Command::new(program)
-            .args(["--exact", "walk::in_a_process_of_its_own"])
-            .args(["--ignored", "--nocapture", "--test-threads=1"])
-            .env("NEXIS_WALK_KIND", kind)
-            .env("NEXIS_WALK_FROM", from.to_string())
-            .output()
-            .expect("it starts");
-        let text = String::from_utf8_lossy(&out.stdout);
-        let (mut step, mut panic, mut done) = (None, String::new(), None);
-        for line in text.lines() {
-            if let Some(rest) = line.strip_prefix(STEP) {
-                step = rest.split_once(' ');
-            } else if let Some(rest) = line.strip_prefix(WRONG) {
-                wrong.push(rest.to_owned());
-            } else if [RIGHT, OPENED, VIEW, QUIET, SKIP]
-                .iter()
-                .any(|w| line.starts_with(w))
-            {
-                others.push(line.to_owned());
-            } else if let Some(rest) = line.strip_prefix(DONE) {
-                done = rest.parse::<usize>().ok();
-            } else if let Some(rest) = line.strip_prefix(PANIC)
-                && panic.is_empty()
-            {
-                panic = rest.to_owned();
-            }
-        }
-        if let Some(done) = done {
-            break done;
-        }
-        let errors = String::from_utf8_lossy(&out.stderr);
-        let Some((number, name)) = step else {
-            panic!("it did not begin ({}): {panic}\n{errors}", out.status);
-        };
-        wrong.push(format!(
-            "{name}: ENDS THE PROGRAM, {panic}{DETAIL}{}",
-            out.status
-        ));
-        from = number.parse().expect("a number");
-        assert!(
-            wrong.len() < 1000,
-            "too much is wrong:\n{}",
-            wrong.join("\n")
-        );
+    let (mut wrong, mut others) = (Vec::new(), Vec::new());
+    let done = press_in_a_process(kind, "", &mut wrong, &mut others);
+    // Those that had nothing to do get another chance.
+    let buttons = by_button(&others, &wrong);
+    let grey = |(name, why): (&String, &String)| (why == "grey").then(|| name.clone());
+    let dead = buttons[&Found::Dead].keys().cloned();
+    let again: Vec<_> = dead
+        .chain(buttons[&Found::NotPressed].iter().filter_map(grey))
+        .collect();
+    let done = match again.is_empty() {
+        true => done,
+        false => done + press_in_a_process(kind, &again.join("\n"), &mut wrong, &mut others),
     };
     let buttons = by_button(&others, &wrong);
-    let told = format!(
-        "{kind}: {} buttons: {} work, {} change the view, {} are wrong, {} did nothing, {} not \
-         pressed ({done} presses in {} s)",
-        buttons.values().map(BTreeMap::len).sum::<usize>(),
-        buttons[&Found::Works].len(),
-        buttons[&Found::View].len(),
-        buttons[&Found::Wrong].len(),
-        buttons[&Found::Dead].len(),
-        buttons[&Found::NotPressed].len(),
-        begun.elapsed().as_secs(),
+    let the_kind = KINDS.iter().find(|(_, name)| *name == kind);
+    let the_kind = the_kind.expect("one of the kinds").0;
+    let seconds = begun.elapsed().as_secs();
+    let mut told = format!(
+        "{kind}: {}\n{kind}, tabs that are always there: {}\n{kind}, tabs of a selection: {}\n\
+         {done} presses in {seconds} s",
+        counted(&buttons, |_| true),
+        counted(&buttons, |name| !first::of_a_selection(name)),
+        counted(&buttons, first::of_a_selection),
     );
+    for (tab, ..) in first::tabs(the_kind) {
+        let own = |name: &str| first::tab_of(name) == *tab;
+        let _ = write!(told, "\n  {tab}: {}", counted(&buttons, own));
+        let there = buttons.values().flat_map(BTreeMap::keys).any(|n| own(n));
+        if !there && std::env::var_os("NEXIS_WALK").is_none() {
+            wrong.push(format!("Nothing: {tab}: the tab does not come"));
+        }
+    }
     println!("{told}");
     let names = |found: Found| {
         let lines = buttons[&found]
@@ -1022,6 +1603,65 @@ fn press_all(kind: &str) {
         wrong.len(),
         by_cause(&wrong)
     );
+}
+
+/// Presses every button, or those `again`, in a process that is begun anew
+/// after each end that was not wanted.
+fn press_in_a_process(
+    kind: &str,
+    again: &str,
+    wrong: &mut Vec<String>,
+    others: &mut Vec<String>,
+) -> usize {
+    let mut from = 0;
+    loop {
+        let program = std::env::current_exe().expect("this program");
+        let out = std::process::Command::new(program)
+            .args(["--exact", "walk::in_a_process_of_its_own"])
+            .args(["--ignored", "--nocapture", "--test-threads=1"])
+            .env("NEXIS_WALK_KIND", kind)
+            .env("NEXIS_WALK_FROM", from.to_string())
+            .env("NEXIS_WALK_AGAIN", again)
+            .output()
+            .expect("it starts");
+        let text = String::from_utf8_lossy(&out.stdout);
+        let (mut step, mut panic, mut done) = (None, String::new(), None);
+        for line in text.lines() {
+            if let Some(rest) = line.strip_prefix(STEP) {
+                step = rest.split_once(' ');
+            } else if let Some(rest) = line.strip_prefix(WRONG) {
+                wrong.push(rest.to_owned());
+            } else if [RIGHT, OPENED, VIEW, QUIET, SKIP]
+                .iter()
+                .any(|w| line.starts_with(w))
+            {
+                others.push(line.to_owned());
+            } else if let Some(rest) = line.strip_prefix(DONE) {
+                done = rest.parse::<usize>().ok();
+            } else if let Some(rest) = line.strip_prefix(PANIC)
+                && panic.is_empty()
+            {
+                panic = rest.to_owned();
+            }
+        }
+        if let Some(done) = done {
+            return done;
+        }
+        let errors = String::from_utf8_lossy(&out.stderr);
+        let Some((number, name)) = step else {
+            panic!("it did not begin ({}): {panic}\n{errors}", out.status);
+        };
+        wrong.push(format!(
+            "{name}: ENDS THE PROGRAM, {panic}{DETAIL}{}",
+            out.status
+        ));
+        from = number.parse().expect("a number");
+        assert!(
+            wrong.len() < 1000,
+            "too much is wrong:\n{}",
+            wrong.join("\n")
+        );
+    }
 }
 
 /// Without it the hidden window is minus two billion pixels high: dialogs fail
@@ -1108,7 +1748,13 @@ fn in_a_process_of_its_own() {
                 let now = window.update(cx, |_, window, _| window.viewport_size());
                 let now = now.expect("the window is there");
                 assert!(now.width > px(1000.0) && now.height > px(600.0), "{now:?}");
-                walk(kind, from, parts, window.into(), under, cx).await;
+                let again = std::env::var("NEXIS_WALK_AGAIN").unwrap_or_default();
+                let again: Vec<_> = again.lines().map(str::to_owned).collect();
+                if again.is_empty() {
+                    walk(kind, from, parts, window.into(), under, cx).await;
+                } else {
+                    walk_again(kind, from, &again, parts, window.into(), under, cx).await;
+                }
                 cx.update(|cx| cx.quit());
             })
             .detach();

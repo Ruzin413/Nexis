@@ -29,24 +29,6 @@ const APPEAR: u32 = 1;
 const FLY: u32 = 2;
 const FADE: u32 = 10;
 
-/// Names of other effects, to show in the list.
-const NAMES: [(&str, u32, &str); 14] = [
-    ("entr", 3, "Blinds"),
-    ("entr", 14, "Random bars"),
-    ("entr", 16, "Split"),
-    ("entr", 21, "Wheel"),
-    ("entr", 22, "Wipe"),
-    ("entr", 23, "Zoom"),
-    ("entr", 26, "Bounce"),
-    ("entr", 31, "Grow and turn"),
-    ("entr", 42, "Float in"),
-    ("entr", 45, "Swivel"),
-    ("emph", 6, "Grow or shrink"),
-    ("emph", 8, "Spin"),
-    ("emph", 26, "Pulse"),
-    ("emph", 27, "Color pulse"),
-];
-
 fn parse(element: &str) -> Result<Tree, Error> {
     Tree::parse(element, 0..element.len(), "p:timing")
 }
@@ -156,21 +138,12 @@ fn effect(
         _ => None,
     };
     let effect = known.unwrap_or_else(|| {
-        let known = match preset {
-            APPEAR => Some("Appear"),
-            FLY => Some("Fly"),
-            FADE => Some("Fade"),
-            // Exits have the numbers of the entrances.
-            _ => NAMES
-                .iter()
-                .find(|n| (n.0 == "emph") == (class == "emph") && n.1 == preset)
-                .map(|n| n.2),
-        };
+        let name = crate::effect_names::name(class, preset);
         let text = all.iter().any(|i| tree.nodes[*i].local == "txEl");
         AnimationEffect::Other {
-            name: match (known.unwrap_or("Effect"), text) {
-                (n, true) => format!("{n}, part of the text"),
-                (n, false) => n.to_string(),
+            name: match text {
+                true => format!("{name}, part of the text"),
+                false => name.to_string(),
             },
             raw: Arc::from(tree.nodes[par].text(element)),
         }

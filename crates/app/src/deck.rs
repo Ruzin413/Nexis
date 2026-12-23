@@ -110,6 +110,13 @@ const FINE_NUDGE: Emu = 12_700;
 /// What the clipboard holds when shapes were copied, so a paste knows them.
 const SHAPES_ON_CLIPBOARD: &str = "\u{2063}Nexis shapes";
 
+/// Draws the pictures of the galleries in the background, so that they open
+/// at once.
+pub(crate) fn draw_pictures() {
+    preview::draw_pictures();
+    effects::draw_pictures();
+}
+
 /// The colors around the slides, light or dark.
 fn themed(color: u32) -> Color {
     Color(u32::from(ed_ui::theme::rgb(color)))
@@ -1293,10 +1300,7 @@ impl SlidesView {
             // Text pasted on the slide becomes a text box.
             let (sw, sh) = self.editor.slide_size();
             let rect = Rect::new(sw * 0.25, sh * 0.4, sw * 0.5, 40.0);
-            match self.editor.insert_shape(NewShape::TextBox, rect) {
-                Ok(_) => self.editor.paste_text(&text, None),
-                Err(e) => Err(e),
-            }
+            self.editor.paste_text_box(&text, rect)
         };
         self.report(r, w, cx);
     }
@@ -2275,6 +2279,36 @@ fn handle_mark(c: Point, round: bool) -> Vec<Item> {
             color: HANDLE_FILL,
         },
     ]
+}
+
+#[cfg(test)]
+impl SlidesView {
+    /// Undo or redo as the keys do it, also while the masters are open.
+    pub(crate) fn step(&mut self, back: bool) {
+        match back {
+            true => self.undo_step(),
+            false => self.redo_step(),
+        }
+    }
+
+    /// What it shows beside the slides, for the test of all buttons.
+    pub(crate) fn seen(&self) -> String {
+        format!(
+            "{:?}",
+            (
+                (self.zoom.fixed, self.zoom.ruler, self.bar.is_some()),
+                (self.masters.is_some(), self.outline.is_some()),
+                (self.notes.is_some(), self.sorter.is_some()),
+                (self.animation_pane, self.presenter, self.cropping),
+                (self.grid, self.show_guides, self.guides.len()),
+                (self.painting.is_some(), self.effects_taken.is_some()),
+                (self.preview.is_some(), self.playing.is_some()),
+                (self.inserting.is_some(), self.show.is_some()),
+                (self.sections.count_folded(), self.charts.is_open()),
+                (self.editor.current(), self.editor.selected_shapes().len()),
+            )
+        )
+    }
 }
 
 impl Focusable for SlidesView {

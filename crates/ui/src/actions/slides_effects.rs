@@ -1,8 +1,6 @@
 //! Animations: the list, and what the selected shape has.
 
-use std::sync::Arc;
-
-use gpui::RenderImage;
+use super::LatePicture;
 
 /// One effect of the gallery.
 #[derive(Debug)]
@@ -12,7 +10,7 @@ pub struct OfferedEffect {
     pub group: &'static str,
     pub options: Vec<&'static str>,
     /// The shape half way, with where it is without the effect behind it.
-    pub picture: Option<Arc<RenderImage>>,
+    pub picture: LatePicture,
 }
 
 impl PartialEq for OfferedEffect {

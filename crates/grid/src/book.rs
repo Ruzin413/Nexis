@@ -534,6 +534,10 @@ static DEFAULT_STYLE: Style = Style {
     },
     unlocked: false,
     formula_hidden: false,
+    turn: ed_model::sheet::Turn::Level,
+    shrink: false,
+    pattern: None,
+    cell_style: None,
 };
 
 /// Most cells formatting creates in a range that is not made of whole rows
@@ -556,6 +560,9 @@ pub enum BorderEdges {
 /// A part of a range and what formatting does to its cells.
 type Restyle<'a> = (Rect, &'a dyn Fn(&mut Style));
 
+/// The statistics worked out last, with the version, sheet and ranges.
+type KnownStats = (u64, usize, Vec<Rect>, Stats);
+
 /// A workbook in a history, with the formula engine attached. Every change
 /// goes through operations, so it can be undone, and formula results are
 /// recalculated for the cells it affects.
@@ -576,7 +583,7 @@ pub struct Book {
     merge_reach: Vec<Vec<u32>>,
     /// Counts changes of any kind.
     version: u64,
-    stats: std::cell::RefCell<Option<(u64, usize, Vec<Rect>, Stats)>>,
+    stats: std::cell::RefCell<Option<KnownStats>>,
     rules: std::cell::RefCell<RuleCache>,
     pub(crate) charts: std::cell::RefCell<ChartCache>,
     pub(crate) spark_cache: std::cell::RefCell<SparkCache>,

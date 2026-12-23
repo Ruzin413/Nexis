@@ -222,7 +222,6 @@ fn para(text: &str, size: f32, color: ThemeColor) -> SlidePara {
     let half = Some(((size * 1.5).round() as u32).max(2));
     let chars = CharFormat {
         size: half,
-        size_cs: half,
         color: Some(theme(color, None)),
         ..CharFormat::default()
     };
@@ -622,6 +621,13 @@ impl<S: Shaper> SlideEditor<S> {
         }
         out.name = list.name();
         out.transform = Some(t);
+        if let ShapeKind::Opaque(o) = &mut out.kind {
+            let paras = shapes.iter().filter_map(Shape::text);
+            let paras = paras.flat_map(|b| &b.paragraphs);
+            let texts = paras.map(|p| p.text.text.as_str());
+            let texts: Vec<&str> = texts.filter(|t| !t.is_empty()).collect();
+            o.text = texts.join(" ");
+        }
         out.group = Some(Box::new(Group {
             x: 0,
             y: 0,

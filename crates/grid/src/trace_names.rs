@@ -29,7 +29,15 @@ actions!(
         RefreshPivots,
         GroupCells,
         UngroupCells,
-        FlashFill
+        FlashFill,
+        FormatCells,
+        AsGeneral,
+        AsNumber,
+        AsTime,
+        AsDate,
+        AsMoney,
+        AsPercent,
+        AsScientific
     ]
 );
 
@@ -50,6 +58,21 @@ pub(crate) fn bind_keys(cx: &mut gpui::App, context: &str) {
         Key::new("alt-shift-right", GroupCells, on),
         Key::new("alt-shift-left", UngroupCells, on),
         Key::new("ctrl-e", FlashFill, on),
+        Key::new("ctrl-1", FormatCells, on),
+        Key::new("ctrl-~", AsGeneral, on),
+        Key::new("ctrl-shift-`", AsGeneral, on),
+        Key::new("ctrl-!", AsNumber, on),
+        Key::new("ctrl-shift-1", AsNumber, on),
+        Key::new("ctrl-@", AsTime, on),
+        Key::new("ctrl-shift-2", AsTime, on),
+        Key::new("ctrl-#", AsDate, on),
+        Key::new("ctrl-shift-3", AsDate, on),
+        Key::new("ctrl-%", AsPercent, on),
+        Key::new("ctrl-shift-5", AsPercent, on),
+        Key::new("ctrl-^", AsScientific, on),
+        Key::new("ctrl-shift-6", AsScientific, on),
+        Key::new("ctrl-$", AsMoney, on),
+        Key::new("ctrl-shift-4", AsMoney, on),
     ]);
 }
 
@@ -336,6 +359,7 @@ impl SheetView {
             }
             return;
         }
+        crate::trace_functions::used_function(function);
         let sum = self.book.autosum_formula(self.sheet, self.sel.active);
         let text = sum.replacen("SUM", function, 1);
         let mut line = LineEdit::new(text.clone());
@@ -435,7 +459,15 @@ impl SheetView {
         let e = on::<RefreshPivots, _>(e, |v, cx| v.refresh_all_pivots(cx), cx);
         let e = on::<GroupCells, _>(e, |v, cx| v.group_lines(true, cx), cx);
         let e = on::<UngroupCells, _>(e, |v, cx| v.group_lines(false, cx), cx);
-        on::<FlashFill, _>(e, |v, cx| v.flash_fill(cx), cx)
+        let e = on::<FlashFill, _>(e, |v, cx| v.flash_fill(cx), cx);
+        let e = on::<FormatCells, _>(e, |v, cx| v.open_format_cells(0, cx), cx);
+        let e = on::<AsGeneral, _>(e, |v, cx| v.set_number_format("General", cx), cx);
+        let e = on::<AsNumber, _>(e, |v, cx| v.set_number_format("#,##0.00", cx), cx);
+        let e = on::<AsTime, _>(e, |v, cx| v.set_number_format("h:mm AM/PM", cx), cx);
+        let e = on::<AsDate, _>(e, |v, cx| v.set_number_format("d\\-mmm\\-yy", cx), cx);
+        let e = on::<AsPercent, _>(e, |v, cx| v.set_number_format("0%", cx), cx);
+        let e = on::<AsScientific, _>(e, |v, cx| v.set_number_format("0.00E+00", cx), cx);
+        on::<AsMoney, _>(e, |v, cx| v.accounting("Rs.", true, cx), cx)
     }
 }
 

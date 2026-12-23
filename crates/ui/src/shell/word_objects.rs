@@ -93,6 +93,7 @@ fn wraps(now: Option<ObjectWrap>) -> Choices {
 pub(super) fn arrange_group(s: Option<WordObjectState>) -> Group {
     let some = s.is_some();
     let floats = s.is_some_and(|s| s.wrap.is_some());
+    let turns = s.is_some_and(|s| s.kind != ObjectKind::Chart);
     let order = |id, icon, name, letters, one: O, all: O, all_name, help| {
         Button::new(id, icon, name)
             .letters(letters)
@@ -190,8 +191,8 @@ pub(super) fn arrange_group(s: Option<WordObjectState>) -> Group {
         .item(
             Button::new("object-rotate", "redo-2", "Rotate")
                 .letters("AY")
-                .help("Turn or mirror the object.")
-                .enabled(some)
+                .help("Turn or mirror the object. Charts stay upright.")
+                .enabled(turns)
                 .drop(|_, _| {
                     let one = |name, icon, c| Entry::new(name).icon(icon).does(act(c));
                     Choices::new([

@@ -81,8 +81,19 @@ impl Store {
     /// untouched. A file that is not a SQLite database is refused as
     /// [`StoreError::Corrupt`] and is also left untouched.
     pub fn open(path: impl AsRef<Path>) -> Result<Store> {
+        let path = path.as_ref();
         let conn = Connection::open(path).map_err(map_sqlite)?;
-        Store::configure(conn, true)
+        let new = read_schema_version(&conn)? == 0;
+        let store = Store::configure(conn, true)?;
+        if new {
+            // See `configure`: nobody waits for the disk here.
+            let path = path.to_owned();
+            std::thread::spawn(move || {
+                let file = std::fs::File::options().write(true).open(path);
+                file.and_then(|f| f.sync_all())
+            });
+        }
+        Ok(store)
     }
 
     /// Opens a second connection to a file this process has just opened with
@@ -105,16 +116,27 @@ impl Store {
         // Everything up to the migration only reads: a file we cannot read,
         // one from a newer build or one with damaged pages must be refused
         // before anything writes to it.
-        check_schema_version(read_schema_version(&conn)?)?;
+        let version = read_schema_version(&conn)?;
+        check_schema_version(version)?;
         if check {
             check_integrity(&conn)?;
         }
 
         conn.pragma_update(None, "foreign_keys", "ON")
             .map_err(map_sqlite)?;
+        // A busy disk can take seconds to confirm a write, and the window
+        // waits for a new file at the very first start. There is nothing in
+        // it yet that could be lost.
+        // Afterwards the write-ahead log keeps the file sound even when the
+        // power fails; only the last moments before it can be missing. The
+        // app itself ending badly loses nothing.
+        let sync = if version == 0 { "OFF" } else { "NORMAL" };
+        conn.pragma_update(None, "synchronous", sync)
+            .map_err(map_sqlite)?;
         use_write_ahead_log(&conn)?;
-
         schema::migrate(&mut conn)?;
+        conn.pragma_update(None, "synchronous", "NORMAL")
+            .map_err(map_sqlite)?;
 
         Ok(Store { conn })
     }

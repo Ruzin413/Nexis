@@ -65,6 +65,11 @@ impl Ink {
         self.slides.get(&slide).map_or(&[], Vec::as_slice)
     }
 
+    /// The mouse holds something that works on the slide.
+    pub fn draws(&self) -> bool {
+        matches!(self.tool, Tool::Pen | Tool::Highlighter | Tool::Eraser)
+    }
+
     /// The button went down with a tool that works on the slide.
     pub fn press(&mut self, slide: SlideId, p: Point) {
         self.drawing = true;

@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 030332968d38560605453d5ad8a03e2cb70ae119c4def39691eec1033849267c # shrinks to groups = [[SetPart { sheet: 0, part: Drawings([SheetDrawing { name: "Chart 1", anchor: Cells { from: Corner { cell: CellRef { row: 7, col: 0 }, dx: 100, dy: 200 }, to: Corner { cell: CellRef { row: 8, col: 0 }, dx: 100, dy: 200 }, sized: true }, kind: Chart(ChartPart { xml: "<c/>", refs: ["A1", "Data!A2"] }), source: None, description: "", hidden: false }]) }, Delete { sheet: 0, axis: Rows, at: 8, count: 1, styles: [], parts: [], formulas: Set([]) }], [MoveSheet { from: 1, to: 0 }], [Delete { sheet: 1, axis: Rows, at: 8, count: 1, styles: [], parts: [], formulas: Set([]) }]]

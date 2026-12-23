@@ -312,8 +312,12 @@ impl Shell {
                         Choices::new([
                             one("Rotate Right 90°", "redo-2", C::Turn(90)),
                             one("Rotate Left 90°", "undo-2", C::Turn(-90)),
-                            one("Flip Vertical", "chevrons-up", C::Flip { across: false }),
-                            one("Flip Horizontal", "chevron-right", C::Flip { across: true }),
+                            one("Flip Vertical", "flip-vertical", C::Flip { across: false }),
+                            one(
+                                "Flip Horizontal",
+                                "flip-horizontal",
+                                C::Flip { across: true },
+                            ),
                             Entry::line(),
                             Entry::new("Size and Rotation...").does(act(C::Size)),
                         ])

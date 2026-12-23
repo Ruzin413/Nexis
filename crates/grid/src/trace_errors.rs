@@ -185,7 +185,7 @@ impl Look<'_> {
                     let taken = match self.value(&args[0]) {
                         Value::Error(_) => 0,
                         Value::Bool(false) | Value::Blank => 2,
-                        Value::Number(n) if n == 0.0 => 2,
+                        Value::Number(0.0) => 2,
                         _ => 1,
                     };
                     args.get(taken).into_iter().collect()
@@ -309,7 +309,7 @@ impl Look<'_> {
             };
         });
         let mut out = self.doubt(String::new());
-        out.part = Some(part.to_formula()).filter(|_| part != whole);
+        out.part = (part != whole).then(|| part.to_formula());
         let empty = || Expr::Text(String::new());
         out.because = match (error, part) {
             _ if lost => {
@@ -863,7 +863,7 @@ impl Dialog for Checking {
                 if let Some(fix) = &self.found.fix {
                     let (sheet, at) = fix.cell;
                     if let Err(e) = view.book.enter(sheet, at, &fix.text) {
-                        view.message = Some(crate::view::short_message(&e).into());
+                        view.message = Some(crate::view::short_message(&e));
                         return false;
                     }
                     view.after_book_change(cx);

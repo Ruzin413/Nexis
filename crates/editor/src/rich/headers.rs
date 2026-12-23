@@ -480,6 +480,7 @@ mod tests {
     use super::super::header_tests::{doc, editor, printed};
     use super::*;
     use ed_model::doc::SectionStart;
+    use ed_render::{Glyph, Item};
 
     type Ed = DocEditor<ed_text::FakeShaper>;
 
@@ -620,11 +621,28 @@ mod tests {
         assert_eq!(e.page_numbering(), (PageNumbers::LowerRoman, None));
         e.select_range(Pos::new(b, 0), Pos::new(b, 0));
         e.set_page_numbering(PageNumbers::Devanagari, Some(8));
+        // The lowest line of every page, its letters from left to right.
         let last = |e: &mut Ed| -> Vec<String> {
-            others(e)
-                .iter()
-                .map(|p| p.last().unwrap().clone())
-                .collect()
+            e.lay_out_all();
+            let pages = e.page_list();
+            let line = |p| {
+                let mut all: Vec<(i32, i32, char)> = Vec::new();
+                for item in &e.print_page(p).items {
+                    if let Item::Glyphs { origin, glyphs, .. } = item {
+                        let y = origin.y.round() as i32;
+                        let letter = |g: &Glyph| {
+                            let x = ((origin.x + g.x) * 10.0) as i32;
+                            Some((y, x, char::from_u32(g.id)?))
+                        };
+                        all.extend(glyphs.iter().filter_map(letter));
+                    }
+                }
+                let low = all.iter().map(|l| l.0).max().unwrap();
+                all.retain(|l| l.0 == low);
+                all.sort();
+                all.iter().map(|l| l.2).collect()
+            };
+            pages.iter().map(line).collect()
         };
         let all = last(&mut e);
         let n = all.len();

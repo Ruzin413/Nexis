@@ -269,6 +269,12 @@ impl DocumentView {
         }
     }
 
+    /// Whether the document shows something that is only tried out. The
+    /// ribbon and the open menu then stay as they are.
+    pub fn is_trial(&self) -> bool {
+        matches!(&self.doc, Doc::Word(e) if e.is_trial())
+    }
+
     pub fn word_state(&self) -> WordState {
         let Doc::Word(e) = &self.doc else {
             return WordState::default();

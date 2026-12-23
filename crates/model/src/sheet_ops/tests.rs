@@ -965,6 +965,37 @@ fn reorder_moves_only_the_range_and_sets_formulas() {
     assert_eq!(wb, workbook());
 }
 
+#[test]
+fn undo_restores_what_shifting_back_would_not() {
+    let mut wb = workbook();
+    let column = range(0, 0, MAX_ROWS - 1, 0);
+    let mut drawing = chart((7, 0), (8, 0), &[]);
+    if let Anchor::Cells { to, .. } = &mut drawing.anchor {
+        to.dy = 0;
+    }
+    for part in [
+        SheetPart::Rules(vec![rule(&[column], "A1>1")]),
+        SheetPart::Drawings(vec![drawing]),
+    ] {
+        wb.apply(&SheetOp::SetPart { sheet: 0, part }).unwrap();
+    }
+    let before = wb.clone();
+    // The rule still covers the column, and the drawing stays where it is.
+    for op in [
+        SheetOp::insert(0, Axis::Rows, 3, 2),
+        SheetOp::delete(0, Axis::Rows, 8, 1),
+    ] {
+        let undo = wb.apply(&op).unwrap();
+        let after = wb.clone();
+        let redo = wb.apply(&undo).unwrap();
+        assert_eq!(wb, before);
+        wb.apply(&redo).unwrap();
+        assert_eq!(wb, after);
+        wb.apply(&undo).unwrap();
+        assert_eq!(wb, before);
+    }
+}
+
 proptest! {
     #[test]
     fn undo_all_then_redo_all_is_exact(

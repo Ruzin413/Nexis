@@ -457,6 +457,11 @@ impl SheetView {
         self.find = None;
         self.drawings.clear();
         self.pending.clear();
+        self.traces.clear();
+        self.groups = Default::default();
+        let open = self.watches.open;
+        self.watches = Default::default();
+        self.watches.open = open;
         self.after_book_change(cx);
         self.done(cx);
     }
@@ -528,7 +533,8 @@ impl SheetView {
                 }
             },
             editing: self.edit.is_some(),
-            can_undo: self.book.can_undo(),
+            // Undo gives up what is being typed.
+            can_undo: self.edit.is_some() || self.book.can_undo(),
             can_redo: self.book.can_redo(),
         }
     }
@@ -576,9 +582,8 @@ impl SheetView {
         }
         if self.edit.take().is_some() {
             self.message = None;
-        } else if self.book.undo() {
+        } else if self.step_history(Book::undo) {
             self.message = None;
-            self.drawings.picked = None;
             self.after_book_change(cx);
         }
         self.done(cx);
@@ -588,12 +593,26 @@ impl SheetView {
         if self.object_key(Key::Redo, cx) {
             return;
         }
-        if self.edit.is_none() && self.book.redo() {
+        if self.edit.is_none() && self.step_history(Book::redo) {
             self.message = None;
-            self.drawings.picked = None;
             self.after_book_change(cx);
         }
         self.done(cx);
+    }
+
+    /// Undoes or redoes a step. Selected objects stay selected while the
+    /// sheet has the same objects as before.
+    fn step_history(&mut self, step: fn(&mut Book) -> bool) -> bool {
+        let names = |view: &Self| -> Vec<String> {
+            let all = view.book.drawings(view.sheet).iter();
+            all.map(|d| d.name.clone()).collect()
+        };
+        let before = self.drawings.picked.map(|_| names(self));
+        let done = step(&mut self.book);
+        if done && before.is_some_and(|b| b != names(self)) {
+            self.drawings.picked = None;
+        }
+        done
     }
 
     pub fn copy(&mut self, cx: &mut Context<Self>) {

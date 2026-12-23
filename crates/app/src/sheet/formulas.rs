@@ -41,6 +41,7 @@ pub(super) fn state(sheet: &SheetView) -> FormulasState {
         stale: now.stale,
         names: now.names.into_iter().map(Into::into).collect(),
         library: library(),
+        recent: ed_grid::recent_functions(),
     }
 }
 

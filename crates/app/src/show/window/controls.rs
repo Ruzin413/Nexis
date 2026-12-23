@@ -50,6 +50,7 @@ impl ShowWindow {
             // The same key once more puts it away.
             let now = s.ink.tool;
             s.ink.choose(if now == tool { Tool::Arrow } else { tool });
+            s.set_timer(cx);
             cx.notify();
         });
     }
@@ -153,7 +154,7 @@ impl ShowWindow {
                 ink::paint(ink.of(slide), ink.laser, (bounds, scale, corner), window);
             },
         );
-        Some(layer.absolute().size_full())
+        Some(layer.absolute().top_0().left_0().size_full())
     }
 
     // ---- The menu ----
@@ -294,6 +295,7 @@ impl ShowWindow {
                     v.show.update(cx, |s, cx| {
                         s.ink.pen = color;
                         s.ink.choose(Tool::Pen);
+                        s.set_timer(cx);
                         cx.notify();
                     });
                     cx.notify();

@@ -57,7 +57,16 @@ impl Shell {
                 continue;
             }
             self.tab = tab.id;
-            for group in self.tab_groups(cx).unwrap_or_default() {
+            let groups = self.tab_groups(cx);
+            if groups.is_none() {
+                steps.push(Step {
+                    tab: tab.id,
+                    name: format!("{} \u{203a} (all)", tab.name),
+                    button: "old".into(),
+                    what: What::Not("a tab drawn in the old way"),
+                });
+            }
+            for group in groups.unwrap_or_default() {
                 let place = format!("{} \u{203a} {}", tab.name, group.label);
                 if let Some((act, _)) = &group.more {
                     steps.push(Step {

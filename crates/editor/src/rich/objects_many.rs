@@ -106,7 +106,7 @@ impl<S: Shaper> DocEditor<S> {
         all
     }
 
-    fn choose(&mut self, all: &[Pos]) {
+    pub(crate) fn choose(&mut self, all: &[Pos]) {
         let Some((first, rest)) = all.split_first() else {
             return;
         };

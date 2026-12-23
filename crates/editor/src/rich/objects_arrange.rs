@@ -14,7 +14,7 @@ use ed_text::Shaper;
 use super::DocEditor;
 use super::core::Core;
 use super::objects::extent;
-use super::objects_edit::{is_line, set_placement};
+use super::objects_edit::{ObjectSort, is_line, set_placement};
 use crate::frame::emu as units;
 use crate::picture::{picture_size, picture_type};
 
@@ -195,9 +195,13 @@ impl<S: Shaper> DocEditor<S> {
         })
     }
 
-    /// Turns the selected object clockwise by degrees.
+    /// Turns the selected object clockwise by degrees. A chart cannot be
+    /// turned or mirrored: its file has no place for that.
     pub fn turn_object(&mut self, degrees: i32) -> bool {
         const FULL: i32 = 360 * 60_000;
+        if self.object_sort() == Some(ObjectSort::Chart) {
+            return false;
+        }
         self.change_object("Rotate", |o| match o {
             Inline::Image(i) => i.rotation = (i.rotation + degrees * 60_000).rem_euclid(FULL),
             Inline::Shape(s) => s.rotation = (s.rotation + degrees * 60_000).rem_euclid(FULL),
@@ -209,6 +213,9 @@ impl<S: Shaper> DocEditor<S> {
     /// the other way then.
     pub fn flip_object(&mut self, across: bool) -> bool {
         const FULL: i32 = 360 * 60_000;
+        if self.object_sort() == Some(ObjectSort::Chart) {
+            return false;
+        }
         self.change_object("Flip", |o| {
             let (turn, flip) = match o {
                 Inline::Image(i) => (&mut i.rotation, &mut i.flip),

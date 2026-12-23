@@ -25,6 +25,9 @@ pub struct Shown {
     /// A number in General format, which may be shortened to fit its column
     /// with [`general_number`].
     pub general: Option<f64>,
+    /// Where in the text the room goes that is left in the cell: a currency
+    /// sign stands at the side then.
+    pub gap: Option<usize>,
 }
 
 /// A number formatted by one format code.
@@ -32,6 +35,8 @@ pub struct Shown {
 pub struct Formatted {
     pub text: Option<String>,
     pub color: Option<u32>,
+    /// As in [`Shown::gap`].
+    pub gap: Option<usize>,
 }
 
 pub fn is_general(code: &str) -> bool {
@@ -87,6 +92,7 @@ pub fn show(value: &CellValue, code: &str, date1904: bool) -> Shown {
         align,
         color: None,
         general: None,
+        gap: None,
     };
     match value {
         CellValue::Empty => shown(String::new(), Align::Left),
@@ -134,6 +140,7 @@ pub fn show(value: &CellValue, code: &str, date1904: bool) -> Shown {
                 align: Align::Right,
                 color: f.color,
                 general: None,
+                gap: f.gap,
             }
         }
     }
@@ -145,16 +152,20 @@ pub fn format_number(n: f64, code: &str, date1904: bool) -> Formatted {
         return Formatted {
             text: None,
             color: None,
+            gap: None,
         };
     }
     if is_general(code) {
         return Formatted {
             text: general_number(n, GENERAL_WIDTH),
             color: None,
+            gap: None,
         };
     }
     let parts = sections(code);
+    let conditional = crate::table_codes::conditional(&parts, n);
     let (section, value, minus) = match (parts.len(), n) {
+        _ if let Some((i, minus)) = conditional => (parts[i], n.abs(), minus),
         (1, n) => (parts[0], n.abs(), n < 0.0),
         (_, n) if n > 0.0 => (parts[0], n, false),
         (2, 0.0) => (parts[0], 0.0, false),
@@ -172,13 +183,23 @@ pub fn format_number(n: f64, code: &str, date1904: bool) -> Formatted {
             format_date(value, &toks, date1904)
         }
     } else {
-        Some(format_numeric(value, minus, &toks))
+        let before = |n, part: &str| format_numeric(n, false, &tokens(part).0);
+        let fraction = crate::table_codes::fraction(section, value, minus, before);
+        Some(fraction.unwrap_or_else(|| format_numeric(value, minus, &toks)))
     };
-    Formatted { text, color }
+    let mut text = text.map(|t| crate::table_codes::own_digits(section, t));
+    let gap = text.as_ref().and_then(|t| t.find(GAP));
+    if let (Some(at), Some(text)) = (gap, &mut text) {
+        text.remove(at);
+    }
+    Formatted { text, color, gap }
 }
 
+/// Stands in a text for the room left in the cell, until it is taken out.
+const GAP: char = '\u{1}';
+
 /// Splits a format code at `;` outside quotes, escapes and brackets.
-fn sections(code: &str) -> Vec<&str> {
+pub(crate) fn sections(code: &str) -> Vec<&str> {
     let mut out = Vec::new();
     let mut start = 0;
     let (mut quoted, mut bracket) = (false, false);
@@ -208,6 +229,8 @@ enum Tok {
     Lit(String),
     /// `0`, `#` or `?`.
     Digit(char),
+    /// The room left in the cell.
+    Gap,
     Point,
     Comma,
     Percent,
@@ -294,7 +317,10 @@ fn tokens(section: &str) -> (Vec<Tok>, Option<u32>) {
                 i += 1;
                 out.push(Tok::Lit(" ".to_owned()));
             }
-            '*' => i += 1,
+            '*' => {
+                i += 1;
+                out.push(Tok::Gap);
+            }
             '[' => {
                 let mut inner = String::new();
                 while i < chars.len() && chars[i] != ']' {
@@ -663,6 +689,7 @@ fn format_numeric(value: f64, minus: bool, toks: &[Tok]) -> String {
                 }
                 ep += 1;
             }
+            Tok::Gap if !out.contains(GAP) => out.push(GAP),
             Tok::Point => out.push('.'),
             Tok::Percent => out.push('%'),
             Tok::Exp(plus) => {
@@ -792,6 +819,7 @@ fn format_date(value: f64, toks: &[Tok], date1904: bool) -> Option<String> {
                 continue;
             }
             Tok::Lit(l) => out.push_str(l),
+            Tok::Gap => {}
             Tok::Point => out.push('.'),
             Tok::Comma => out.push(','),
             Tok::Percent => out.push('%'),

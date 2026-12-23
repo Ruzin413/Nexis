@@ -24,6 +24,7 @@ mod actions;
 mod anim;
 mod charts;
 mod comments;
+pub mod effect_names;
 pub mod effects;
 mod form;
 mod headers;

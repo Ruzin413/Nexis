@@ -34,6 +34,7 @@ use crate::paint::Painter;
 mod bar;
 mod commands;
 mod comments;
+mod counting;
 mod design;
 mod headers;
 mod home;
@@ -340,6 +341,8 @@ pub struct DocumentView {
     painting: Option<commands::Painting>,
     /// The command being carried out is only to be looked at.
     trying: bool,
+    /// The pages are being counted.
+    counting: bool,
     /// Taken with Ctrl+Shift+C.
     copied_format: Option<Brush>,
     notes: comments::Notes,
@@ -393,6 +396,7 @@ impl DocumentView {
             finding: Default::default(),
             painting: None,
             trying: false,
+            counting: false,
             copied_format: None,
             notes: Default::default(),
             styles: styles::Styles::default(),
@@ -1185,6 +1189,24 @@ impl DocumentView {
         println!("  {}", summary("build", &skip(&t.build)));
         println!("  {}", summary("paint", &skip(&t.paint)));
         println!("  {}", summary("frame interval", &t.interval));
+    }
+}
+
+#[cfg(test)]
+impl DocumentView {
+    /// What it shows beside the document, for the test of all buttons.
+    pub(crate) fn seen(&self) -> String {
+        let e = self.word();
+        format!(
+            "{:?}",
+            (
+                (self.zoom, self.pan, self.bar.is_some()),
+                (self.painting.is_some(), self.objects.is_busy()),
+                (self.navigation.is_some(), self.protecting.is_some()),
+                (self.styles.pane, self.aloud.is_some()),
+                e.map(|e| e.selection()),
+            )
+        )
     }
 }
 

@@ -6,6 +6,7 @@ use std::sync::{Arc, LazyLock};
 use ed_model::slides::{
     Animation, AnimationEffect, AnimationKind, AnimationStart, Edge, ShapeId, SlideError,
 };
+use ed_pptx::effect_names::name;
 use ed_pptx::effects::{self, Preset};
 use ed_text::Shaper;
 
@@ -202,7 +203,7 @@ const STAY_LIST: [Row; 16] = [
     ("Lighten", 30, ONE),
     ("Transparency", 9, ONE),
     ("Object Color", 19, ONE),
-    ("Complementary Color", 21, ONE),
+    ("Opposite Color", 21, ONE),
     ("Line Color", 7, &[("", 2)]),
     ("Fill Color", 1, &[("", 2)]),
     ("Font Color", 3, &[("", 2)]),
@@ -320,16 +321,8 @@ pub fn animation(shape: ShapeId, preset: Preset) -> Option<Animation> {
         (2, Some(edge)) => Some(AnimationEffect::Fly(edge)),
         _ => None,
     };
-    let name = || {
-        let all = offered().iter();
-        let of = |o: &&OfferedEffect| o.class == preset.0 && o.id == preset.1;
-        all.clone()
-            .find(of)
-            .map_or("Effect", |o| o.name)
-            .to_string()
-    };
     let effect = effect.unwrap_or_else(|| AnimationEffect::Other {
-        name: name(),
+        name: name(preset.0, preset.1).to_string(),
         raw: Arc::from(raw),
     });
     let mut a = Animation::new(shape, effect, kind);

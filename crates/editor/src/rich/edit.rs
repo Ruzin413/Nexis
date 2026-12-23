@@ -117,7 +117,9 @@ impl<S: Shaper> Core<S> {
         };
         let text = &para.text;
         if text.is_empty() {
-            return CharFormat::default();
+            // As the end of the paragraph says, which all of them have.
+            let mark = para.format.mark.as_deref();
+            return mark.map(CharFormat::untracked).unwrap_or_default();
         }
         // Behind the number of a note the text goes on as before it.
         let is_note = |i: usize| {

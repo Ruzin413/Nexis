@@ -159,6 +159,7 @@ impl SheetPane {
             copied: sheet.has_copied(),
             painting: sheet.is_painting(),
             formulas: formulas::state(sheet),
+            look: data::look_state(sheet),
             note: sheet.has_note(),
             table_styles: self.tiles.of(sheet, table.as_ref()),
             table,
@@ -241,6 +242,11 @@ impl SheetPane {
 
     /// Commands only the spreadsheet ribbon has.
     pub fn command(&mut self, command: SheetCommand, cx: &mut Context<Self>) {
+        // An open dialog is about other cells than the command. How the sheet
+        // shows may change behind it.
+        if !matches!(command, SheetCommand::View(_) | SheetCommand::Pivot(_)) {
+            self.sheet.update(cx, |s, cx| s.leave_dialog(cx));
+        }
         // What has a file of its own does its own work.
         let command = match command {
             SheetCommand::Chart(c) => return charts::run(self, c, cx),
@@ -273,9 +279,11 @@ impl SheetPane {
                 let wrap = !s.selection_info().style.wrap;
                 s.format_selection("Wrap text", |c| c.wrap = wrap, cx)
             }
-            SheetCommand::Fill(color) => {
-                s.format_selection("Fill color", |c| c.fill_color = color, cx)
-            }
+            SheetCommand::Fill(color) => s.format_selection(
+                "Fill color",
+                |c| (c.fill_color, c.pattern) = (color, None),
+                cx,
+            ),
             SheetCommand::Borders(choice) => {
                 let (edges, line) = border_choice(choice);
                 s.set_borders(edges, line, cx)

@@ -9,7 +9,7 @@ libraries do the window (GPUI), letter shapes (HarfRust, Skrifa), line breaks
 Fonts, icons, word lists and the definitions of the shapes also come from open
 sources; their licenses are in the repository.
 
-This is the list of everything done so far. State: 23 December 2026, 00:50.
+This is the list of everything done so far. State: 23 December 2026, 10:10.
 
 **What the words mean here**
 
@@ -26,30 +26,28 @@ Nobody has done a real day's work in Nexis yet, so expect faults.
 | | |
 |---|---|
 | Started | 16 December 2026 |
-| Code | about 414,000 lines of Rust in 24 parts, tests included |
-| Tests | 2,300 pass, 2 fail (both in Word: columns and page numbers) |
-| Start with a small file | the version of 22 December, 20:40: 0.2 to 0.5 seconds; the real Word, Excel and PowerPoint on the same PC: 0.9 to 4.2. **Today's version starts about 0.9 seconds slower. This is a fault that is being repaired.** |
+| Code | about 420,000 lines of Rust in 24 parts, tests included |
+| Tests | 2,323 pass, 1 fails (Excel: the test did not yet know the new cell styles) |
+| Start | the first picture after 0.2 seconds (the very first start of a new version takes longer, as Windows checks the file). The version of 22 December opened a small file in 0.2 to 0.5 seconds; the real Word, Excel and PowerPoint on the same PC need 0.9 to 4.2 |
 | Memory with a small file | about 45 MB; the real ones: 82 to 136 MB |
 | Languages | English and Devanagari (Nepali) |
 
 **A test that presses every button.** It presses each button and menu entry in a
 hidden window, undoes and redoes it, saves the file and reads it again. It cannot
 tell whether a button does what its name says; that is what the lists below are
-for. It also does not reach most of the tabs that come with a selected table,
-picture or header yet. Result of 23 December, 00:47:
+for. Result of 23 December, 10:03:
 
 | | Word | Excel | PowerPoint |
 |---|---|---|---|
-| Buttons and menu entries | 490 | 803 | 560 |
-| Changed the file; undo, redo and saving were right | 291 | 686 | 230 |
-| Only change the view | 52 | 6 | 20 |
-| Had nothing to do in the test file | 53 | 64 | 18 |
-| Something was different after undo or saving | 64 | 19 | 237 |
-| Not pressed (grey, or asks Windows for a file) | 30 | 28 | 55 |
+| Buttons and menu entries | 650 | 1,177 | 616 |
+| Changed the file; undo, redo and saving were right | 534 | 1,120 | 551 |
+| Only change the view | 71 | 17 | 38 |
+| Had nothing to do in the test file | 4 | 5 | 0 |
+| Something was different after undo or saving | 5 | 0 | 0 |
+| Not pressed (grey, or asks Windows for a file) | 36 | 35 | 27 |
 
-Of PowerPoint's 237, 212 are one fault: most animations are called "Effect" in
-the list after a file is opened again. Most of Word's 64 are formats given to a
-selected picture or shape, which are not saved.
+Word's five are small: a text box gets a name in the file that it did not have
+before.
 
 ## How to start it
 
@@ -77,15 +75,17 @@ selected picture or shape, which are not saved.
 **Checked**
 
 - **Home:** bold, italic, all underlines, strikethrough, sub- and superscript,
-  size, colour, highlighting, UPPERCASE, clear formatting, format painter,
+  size, color, highlighting, UPPERCASE, clear formatting, format painter,
   alignment, indents, line spacing, bullets, numbers, multilevel lists, styles,
-  show marks.
-- **Insert:** pictures, shapes, icons, diagrams (20 kinds), charts, text box,
-  fancy text (bent text too), drop cap, quick parts, date and time, symbol,
-  comments, watermark.
+  show marks; the font buttons also on text boxes and shapes.
+- **Insert:** pictures, shapes, icons, diagrams (20 kinds), charts with titles
+  and grid lines, text box, fancy text (bent text too), drop cap, five cover
+  pages, quick parts, date and time, symbol, comments, watermark.
 - **Layout:** section breaks, columns, landscape, wide margins; for objects:
-  position, wrapping, alignment, order, rotating, groups.
-- **Design:** page colour with a live preview, page borders.
+  position, wrapping, alignment, distributing, order, rotating, groups, several
+  at once, Selection Pane.
+- **Design:** page color with a live preview, page borders, style sets, paragraph
+  spacing, theme colors and fonts.
 - **References:** footnotes, endnotes, captions, table of figures,
   cross-references, index, citations, bibliography.
 - **Review:** spelling with red and blue lines, right-click suggestions, F7,
@@ -97,38 +97,40 @@ footer, ruler, gridlines, navigation pane, hyphenation, read aloud, change
 picture, change shape.
 
 **Not tried:** all buttons of the table tabs, pasting, replace, own margins and
-paper sizes, line numbers, page number formats (i ii iii, A B C, १ २ ३), table
-of contents with real headings, bookmark, combining two files, cover pages after
-their repair, selecting several objects, style sets, zoom buttons.
+paper sizes, page number formats (i ii iii, A B C, १ २ ३), table of contents with
+real headings, bookmark, combining two files, zoom buttons.
 
-**Wrong, known:** a PDF leaves out the page colour; the watermark is larger than
-in Word; text can stand shifted for a moment after going back to one column;
-"She go" and "They is" are not marked as mistakes.
+**Wrong, known:** a chart that was turned is not turned in the saved file; "First
+Page Differs" needs two undos; "She go" and "They is" are not marked as mistakes.
 
 ## Excel
 
 **Checked**
 
+- **Home:** more and fewer decimals, comma style, accounting (also Rs. and रू with
+  lakhs), Format Cells with all six pages, turned text, cell styles, Clear (Clear
+  Notes only in the window).
 - **Insert:** tables with styles, total row and filter buttons; pivot tables;
-  charts.
+  charts; pictures, shapes, icons, text boxes, links, symbols, sparklines;
+  arranging and the Selection Pane.
 - **Formulas:** about 400 functions, 1,058 values compared with the real Excel;
   names, name manager, manual calculation.
 - **Data:** Remove Duplicates, Text to Columns, Goal Seek, Group, Ungroup,
-  Subtotal, details, Advanced Filter.
+  Subtotal, details, Advanced Filter, Flash Fill.
+- **Review:** comments with replies, protecting sheets and workbooks, ranges that
+  may be edited, locked cells, hidden formulas.
 
 **Works in the window:** Insert Function, AutoSum, error checking, Evaluate
 Formula, watch window, arrows, show formulas, Recommended Charts, data
 validation.
 
-**Not tried:** pictures, shapes, icons, text boxes, links, symbols, sparklines,
-Selection Pane, new comments with replies, protecting sheets and workbooks, Flash
-Fill.
-
-**Older, tried only in part:** the Home tab (formats, borders, merging,
+**Older, tried only in part:** the rest of the Home tab (fonts, borders, merging,
 conditional formatting, sort, filter, find), Page Layout (margins, print area,
 breaks, titles, scale), View (page breaks, freeze, zoom), 52 kinds of chart.
 
-**Wrong, known:** some grid lines look double.
+**Wrong, known:** the patterns of a cell are drawn as one mixed color; borders of
+slanted cells stay straight; no double underline or superscript in cells; which
+sheet was open is not kept in the file.
 
 ## PowerPoint
 
@@ -141,14 +143,20 @@ breaks, titles, scale), View (page breaks, freeze, zoom), 52 kinds of chart.
 - **View:** slide master (layouts, placeholders, themes, background, footers),
   outline.
 - **Review:** comments with replies, language.
+- **Design:** slide size, variants.
+- **Transitions, Animations:** six kinds of transition with their options;
+  entrance, emphasis, exit and path, with start, duration, delay, repeat and
+  painter.
+- **Slide Show:** custom shows, show settings, rehearsing.
 
-**Works in the window:** spelling, reset, ruler, zoom, fit, reading view.
+**Works in the window:** spelling, reset, ruler, zoom, fit, reading view,
+presenter view, pen, highlighter and laser in the show.
 
-**Not tried:** 47 transitions, all animations with motion paths and painter,
-slide size, custom shows, show settings, rehearsing, pen and laser in the show.
+**Not tried:** most of the 47 kinds of transition by eye, how the animations look
+in the middle of their movement.
 
 **Older, tried only in part:** text formats, 187 shapes, arranging, tables,
-themes, presenter view, slide sorter, notes, guides.
+themes, slide sorter, notes, guides.
 
 ## PDF
 
@@ -175,19 +183,28 @@ hand, so a few can be judged differently:
 | Excel | 232 | 138 (59 %) |
 | PowerPoint | 185 | 109 (59 %) |
 
+**The biggest difference is the fonts.** Nexis draws every text with two fonts
+of its own: Carlito, which looks like Calibri, and Noto Sans Devanagari. A letter
+in Times New Roman or Arial therefore looks different here and breaks its lines
+in other places, on screen, in a PDF and in print. The file itself keeps the name
+of its font. Work on using the fonts of the PC began on 23 December.
+
 "There" does not mean tested; the lists above say what was tried. In polish and
 trust Office is far ahead until somebody has used Nexis for real work.
+
+Since that count Excel got the missing buttons of its Home tab.
 
 ## Not done yet
 
 Most used first:
 
-- **Excel:** the Format Cells window, more and fewer decimals, comma style, cell
-  styles, Clear, turned text; spelling; split window; themes; files with text
-  or CSV; slicers.
+- **All three:** the fonts installed on the PC (see above).
+- **Excel:** spelling, split window, themes, files with text or CSV, page layout
+  view, slicers.
 - **Word:** borders and shading of paragraphs, whole themes, mail merge with
   envelopes and labels, equations, the views Read, Web, Outline and Draft.
-- **PowerPoint:** change case, clear formatting, text highlight, vertical text
+- **PowerPoint:** the tabs that Office shows for a selected shape, picture, table
+  or chart; change case, clear formatting, text highlight, vertical text
   place, columns, equations, video and audio.
 - **All:** the Draw tab with pens.
 - An installer. Never tried on a real printer, on macOS or on Linux.

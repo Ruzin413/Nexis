@@ -54,7 +54,7 @@ fn read_time(s: &str) -> Option<i64> {
         && hour <= 24
         && minute <= 59
         && second <= 60;
-    let clock = fits.then(|| Clock {
+    let clock = fits.then_some(Clock {
         year: year as i32,
         month: month as u8,
         day: day as u8,

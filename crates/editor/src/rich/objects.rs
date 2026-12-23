@@ -557,7 +557,7 @@ impl<S: Shaper> Core<S> {
                 if j > i && f.follows && (below || self.floats.restless.contains(anchor)) {
                     continue;
                 }
-                if zone.bottom + by > y && !out.iter().any(|z: &Zone| *z == *zone) {
+                if zone.bottom + by > y && !out.contains(zone) {
                     out.push(if by == 0.0 {
                         zone.clone()
                     } else {
@@ -629,7 +629,7 @@ impl<S: Shaper> Core<S> {
                 let may_go = from.is_none() && !at_top && pages.height.is_finite();
                 if may_go && (lifted || self.floats.bumped.get(&id) == Some(&first)) {
                     from = next(&mut zones);
-                    height = l.flow_around(&text, y, pages, from, &zones);
+                    l.flow_around(&text, y, pages, from, &zones);
                     continue;
                 }
                 let own = floats.iter().filter_map(|f| f.zone.as_ref());
@@ -638,7 +638,7 @@ impl<S: Shaper> Core<S> {
                 if may_go && first_page(&l, y, pages) > first && self.trial_page(&floats).is_none()
                 {
                     from = next(&mut zones);
-                    height = l.flow_around(&text, y, pages, from, &zones);
+                    l.flow_around(&text, y, pages, from, &zones);
                     continue;
                 }
                 found = floats;

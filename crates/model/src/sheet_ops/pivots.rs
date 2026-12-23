@@ -348,7 +348,7 @@ pub fn refresh_all(wb: &Workbook, show: ShowFn) -> (PivotUpdate, Vec<(String, Re
         for i in 0..wb.sheets[sheet].pivots.len() {
             let mut pivot = wb.sheets[sheet].pivots[i].clone();
             let name = pivot.name.clone();
-            let mut refresh = || {
+            let refresh = || {
                 if !caches.contains_key(&pivot.source) {
                     let (names, cache) = source::read(&wb, &pivot.source)?;
                     caches.insert(pivot.source.clone(), (names, Arc::new(cache)));

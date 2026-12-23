@@ -188,6 +188,11 @@ impl<S: Shaper> DocEditor<S> {
     /// Takes all formats from the selected text. Whole paragraphs, and the
     /// one with the caret when nothing is selected, become plain text.
     pub fn clear_format(&mut self) {
+        if let Some(paras) = self.chosen_text() {
+            let mut props = vec![ParaProp::Style(None)];
+            props.extend(plain_paragraph());
+            return self.format_inside("Clear formatting", &paras, &plain_text(), &props);
+        }
         let (a, b) = self.core.ordered();
         let paras = self.core.selected_paras();
         let len = |b: BlockId| self.core.para_text(b).len();
@@ -268,6 +273,7 @@ mod tests {
     use ed_model::doc::Align;
     use ed_text::FakeShaper;
 
+    use super::super::table_design::TablePart;
     use super::*;
 
     type Ed = DocEditor<FakeShaper>;
@@ -343,6 +349,16 @@ mod tests {
         assert_eq!(texts(&e), wanted);
         e.undo();
         assert_eq!(texts(&e), before);
+        // A total row stays below the others.
+        e.toggle_table_part(TablePart::TotalRow);
+        assert!(e.sort(SortBy::Number, true));
+        let wanted = ["Name", "Age", "Sita", "30", "Asha", "४", "Bir", "121"];
+        assert_eq!(texts(&e), wanted);
+        // Without a header row the first one is sorted, too.
+        e.toggle_table_part(TablePart::TotalRow);
+        e.toggle_table_part(TablePart::HeaderRow);
+        assert!(e.sort(SortBy::Number, true));
+        assert_eq!(texts(&e)[..4], ["Bir", "121", "Sita", "30"]);
     }
 
     #[test]

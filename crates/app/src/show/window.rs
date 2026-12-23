@@ -7,7 +7,7 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use ed_model::slides::{LinkTarget, MoveDirection, Presentation, ShowKind, ShowRange, SlideId};
-use ed_render::{DisplayList, Point, Rect, Scale};
+use ed_render::{DisplayList, Rect, Scale};
 use ed_slides::{Shown, Tint, safe_url, tint_items};
 use gpui::{
     AnyElement, AnyWindowHandle, App, AppContext, AsyncApp, Bounds, ContentMask, Context,
@@ -242,7 +242,9 @@ fn end(show: &Entity<Show>, cx: &mut App) {
 impl Show {
     /// Waits for when the slide moves on by itself.
     fn set_timer(&mut self, cx: &mut Context<Self>) {
-        let wait = self.play.goes_on_after().filter(|_| !self.held);
+        // Nor does the slide leave while somebody draws on it.
+        let stays = self.held || self.ink.draws();
+        let wait = self.play.goes_on_after().filter(|_| !stays);
         self._timer = wait.map(|wait| {
             cx.spawn(async move |this, cx| {
                 cx.background_executor().timer(wait).await;
@@ -920,13 +922,6 @@ impl Focusable for ShowWindow {
 impl Render for ShowWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.moved.borrow_mut().next_frame(window);
-        if std::env::var_os("NEXIS_FRAMES").is_some() {
-            // How smooth it is: the time of every frame that moves something.
-            let s = self.show.read(cx);
-            if s.play.moving(Instant::now()) {
-                eprintln!("frame {:.1}", s.begun.elapsed().as_secs_f64() * 1000.0);
-            }
-        }
         let root = div()
             .key_context(CONTEXT)
             .track_focus(&self.focus)
