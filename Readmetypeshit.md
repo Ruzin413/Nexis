@@ -208,11 +208,13 @@ formatting, selection and format pane.
 audio; recording; photo album; comparing two files; gray views; thesaurus.
 
 **Morph** moves shapes, pictures, words and letters as PowerPoint does, compared in
-ten cases at five moments each; charts and diagrams only fade over.
+ten cases at five moments each; charts and diagrams only fade over. **Pan, Ferris
+Wheel, Conveyor, Rotate, Window, Orbit and Fly Through** move only what is on the
+slide while the background stays, compared in sixteen cases.
 
-**Wrong, known:** about 20 of 50 transitions look
-simpler than in PowerPoint, and 7 move the whole slide where PowerPoint moves only
-what is on it; no highlight colors beyond 16; videos over 128 MB are only linked.
+**Wrong, known:** about 20 of 50 transitions look simpler than in PowerPoint; the
+first change of a show can stop for a third of a second; no highlight colors
+beyond 16; videos over 128 MB are only linked.
 
 **Older, tried only in part:** text formats, 187 shapes, arranging, tables,
 themes, slide sorter, notes, guides.
