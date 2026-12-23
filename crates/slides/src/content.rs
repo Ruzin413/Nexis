@@ -301,7 +301,7 @@ pub fn sheets(key: &str, k: f32, ratio: f32) -> Vec<Sheet> {
             let far = 1.096 * (1.0 - (runs * PI).cos()) / 2.0;
             let (sin, cos) = TILT.to_radians().sin_cos();
             // Beside each other they keep apart while they turn.
-            let apart = 0.23 * (1.0 - t);
+            let apart = 0.277 * (1.0 - t);
             let (first, second) = if k < 0.5 { (0.0, apart) } else { (apart, 0.0) };
             let one = |s: Sheet, by: f32| {
                 let away = 0.117 * t - by * sin;
