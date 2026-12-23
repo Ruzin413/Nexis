@@ -88,6 +88,7 @@ GOOD, BAD, SETS = HOME / "good.json", HOME / "bad.json", HOME / "sets.json"
 WIDEST = "ed-app"
 JOBS = "4"
 STARTS, BEST = HOME / "starts.json", HOME / "start-best.exe"
+SPARE = 2e9  # Free memory for a compile nobody asked for.
 PLENTY = 3e9  # Free memory for two compilers at once, or tests beside one.
 TESTS_AT_ONCE = 4
 TEST_LIMIT, MEASURE_LIMIT = 180, 900
@@ -1057,7 +1058,7 @@ OWNERS = dict(
     view=("2cc84b43-910a-44da-ae4e-5df4972849fc", "ed-render ed-print"),
     deck=("79cf39d3-b9c7-4ef5-a53a-ed11543704ea", ""),
     fonts=("dffed1c3-aec5-4169-9296-90ddd4a9e22f", "ed-text ed-spell"),
-    ai=("14eb618f-b190-4beb-b6db-084e91109947", "ed-ai-client ed-store ed-ui:shared"),
+    ai=("14eb618f-b190-4beb-b6db-084e91109947", "ed-ai-client ed-store ed-html ed-ui:shared"),
 )
 
 
@@ -2041,7 +2042,8 @@ def serve():
         waiting.sort(key=lambda w: (not w[1].get("stop"), waits(w) < 300, waits(w) < 300 and not named(w[1])))
         # Every two minutes the present files are compiled as they are, if any has changed.
         stopping = waiting and waiting[0][1].get("stop")
-        if not hold and not stopping and now - looked > LOOK_EVERY:
+        # Not by itself while there is little memory: the user works at this PC.
+        if not hold and not stopping and now - looked > LOOK_EVERY and free_memory() > SPARE:
             try:
                 if (tree := snapshot()) != tried:
                     SIGN[0] = now

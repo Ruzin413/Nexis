@@ -223,9 +223,10 @@ fn mixed_text_uses_both_fonts() {
         .map(|c| c.text.clone())
         .collect();
     assert_eq!(deva_clusters, vec![6..9, 9..12, 12..24, 24..25]);
-    // Line height takes the taller font: Noto's win ascent 1348/1000.
-    assert!(close(s.ascent, 1348.0 * 16.0 / 1000.0));
-    assert!(close(s.descent, 558.0 * 16.0 / 1000.0));
+    // The higher font counts on each side. Noto asks for its typographic
+    // heights (896 and 408 of 1000), and Word goes by them; Carlito is higher.
+    assert!(close(s.ascent, 1950.0 * 16.0 / 2048.0));
+    assert!(close(s.descent, 408.0 * 16.0 / 1000.0));
 }
 
 #[test]

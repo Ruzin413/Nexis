@@ -51,6 +51,8 @@ function Started([int]$window) {
     $id = 0
     if ($window) { [void][Nexis.Window]::GetWindowThreadProcessId([IntPtr]$window, [ref]$id) }
     else { $new = @(Ids | Where-Object { $there -notcontains $_ }); if ($new.Count -eq 1) { $id = $new[0] } }
+    # For the next run, should this one be killed before it can close the app.
+    if ($id -and $there -notcontains $id) { [IO.File]::WriteAllText("$PSScriptRoot\started", "$id " + (Get-Process -Id $id).StartTime.ToFileTimeUtc()) }
     Say 'started' "$id"
     $script:own = $id
 }
@@ -174,8 +176,23 @@ def end(process):
     subprocess.run(["taskkill", "/F", "/PID", str(process)], capture_output=True, creationflags=HIDDEN)
 
 
+def leftovers(now):
+    """Ends the apps of runs that were killed. Whoever has the turn is the only one running."""
+    for note in Path(tempfile.gettempdir()).glob("nexis-office-*/started"):
+        if note.parent == now:
+            continue
+        process, at = note.read_text(encoding="utf-8").split()
+        query = f"(Get-Process -Id {int(process)} -ErrorAction SilentlyContinue).StartTime.ToFileTimeUtc()"
+        got = subprocess.run(["powershell", "-NoProfile", "-Command", query], capture_output=True, text=True, creationflags=HIDDEN)
+        if got.stdout.strip() == at:
+            end(process)
+            time.sleep(1)
+        shutil.rmtree(note.parent, ignore_errors=True)
+
+
 def look(file, args, folder):
     """Gives (verdict, lines to print)."""
+    leftovers(folder)
     kind = KINDS[file.suffix.lower()]
     program = PROGRAM[kind]
     before = running(program)

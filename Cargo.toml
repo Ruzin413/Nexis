@@ -32,7 +32,6 @@ ed-shapes = { path = "crates/shapes" }
 ed-math = { path = "crates/math" }
 ed-print = { path = "crates/print" }
 ed-play = { path = "crates/play" }
-ed-html = { path = "crates/html" }
 
 gpui = "=0.3.0"
 gpui_platform = "=0.3.0"

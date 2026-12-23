@@ -55,7 +55,7 @@ runs each one's tests from that build. A build agent keeps it running.
     and ends with 4: its answer comes out of the one that waits. When that one says
     `Still waiting`, run `python tools/check.py wait` in the background. Write no
     loops of your own around the queue.
-- Every two minutes the queue compiles all files as they are now, without being
+- Every two minutes, when 2 GB of memory are free, the queue compiles all files as they are now, without being
   asked. When they compile, that is the version everybody builds on. When not,
   `target/checks/errors.txt` lists the errors by owner: look there first. An
   error that stays in your file for five minutes is sent to you. So leave your

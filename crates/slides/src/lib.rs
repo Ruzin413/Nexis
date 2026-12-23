@@ -63,7 +63,6 @@ pub mod timings;
 pub mod transitions;
 pub mod transitions_list;
 mod trial;
-mod trial;
 
 #[cfg(test)]
 mod decks_tests;
