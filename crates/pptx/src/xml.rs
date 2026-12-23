@@ -75,7 +75,7 @@ pub(crate) struct Tree {
 
 impl Tree {
     pub fn parse(xml: &str, range: Range<usize>, part: &str) -> Result<Tree, Error> {
-        let offset = range.start;
+        let offset = range.start + ed_opc::uncounted_mark(&xml[range.clone()]);
         let mut reader = Reader::from_str(&xml[range]);
         let mut nodes: Vec<Node> = Vec::new();
         let mut stack: Vec<usize> = Vec::new();
@@ -138,7 +138,7 @@ impl Tree {
 
 /// The elements at the top level of `xml[range]`, streaming.
 pub(crate) fn elements(xml: &str, range: Range<usize>, part: &str) -> Result<Vec<Node>, Error> {
-    let offset = range.start;
+    let offset = range.start + ed_opc::uncounted_mark(&xml[range.clone()]);
     let mut reader = Reader::from_str(&xml[range]);
     let mut nodes = Vec::new();
     let mut depth = 0usize;

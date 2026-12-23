@@ -259,6 +259,33 @@ fn page_ends_are_moved_with_the_mouse() {
     assert_eq!((area[0].right, area[0].bottom), (4, 199));
 }
 
+/// The copy that is printed is not calculated, but shows what arrays fill.
+#[test]
+fn what_an_array_fills_is_on_the_paper() {
+    let mut book = Book::new();
+    let at = |row, col| ed_model::sheet::CellRef { row, col };
+    book.enter(0, at(0, 0), "=SEQUENCE(3,2)").unwrap();
+    book.enter(0, at(4, 0), "last").unwrap();
+    let paper = Book::as_it_is(book.workbook().clone());
+    for (row, col, text) in [(0, 0, "1"), (0, 1, "2"), (2, 0, "5"), (2, 1, "6")] {
+        let shown = paper.shown(0, at(row, col));
+        assert_eq!(shown.text.as_deref(), Some(text), "row {row}, column {col}");
+    }
+    let shaper = TextShaper::bundled().unwrap();
+    let glyphs = |book: &Book| {
+        let pages = book.pages(0, &shaper);
+        let page = book.draw_page(0, &pages, 0, &Default::default(), &shaper);
+        let items = page.unwrap().list.items;
+        let count = items.iter().map(|i| match i {
+            ed_render::Item::Glyphs { glyphs, .. } => glyphs.len(),
+            _ => 0,
+        });
+        count.sum::<usize>()
+    };
+    // Six figures and the word.
+    assert_eq!((glyphs(&paper), glyphs(&book)), (10, 10));
+}
+
 #[test]
 #[ignore = "measures"]
 fn speed_of_pages_of_many_rows() {

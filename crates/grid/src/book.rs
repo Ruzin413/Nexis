@@ -685,7 +685,22 @@ impl Book {
         book.doc.names = parse_names(&book.doc.wb);
         book.measure();
         book.index_merges();
+        book.restore_arrays();
         book
+    }
+
+    /// The cells that arrays fill have their values only in the cell with the
+    /// formula.
+    fn restore_arrays(&mut self) {
+        for (i, sheet) in self.doc.wb.sheets.iter().enumerate() {
+            for (at, cell) in &sheet.cells {
+                if let Some(s) = cell.spill.as_deref().filter(|s| !s.values.is_empty()) {
+                    let values = s.values.iter().map(to_value).collect();
+                    let anchor = CellAddr::new(i as u32, at.row, at.col);
+                    self.graph.restore_spill(anchor, s.rows, s.cols, values);
+                }
+            }
+        }
     }
 
     pub(crate) fn rule_cache(&self) -> &std::cell::RefCell<RuleCache> {

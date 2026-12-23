@@ -681,6 +681,29 @@ impl DependencyGraph {
         out
     }
 
+    /// Takes the values an array formula had before, row by row, without
+    /// calculating it. Does nothing unless there are `rows` times `cols`.
+    pub fn restore_spill(&mut self, anchor: CellAddr, rows: u32, cols: u32, values: Vec<Value>) {
+        let count = u64::from(rows) * u64::from(cols);
+        let last = (anchor.row.checked_add(rows), anchor.col.checked_add(cols));
+        let (true, (Some(end_row), Some(end_col))) = (count == values.len() as u64, last) else {
+            return;
+        };
+        if count == 0 {
+            return;
+        }
+        let area = Area {
+            sheet: anchor.sheet,
+            first_row: anchor.row,
+            first_col: anchor.col,
+            last_row: end_row - 1,
+            last_col: end_col - 1,
+        };
+        self.spills.remove(anchor);
+        let state = ClaimState::Filled(Array::from_values(rows, cols, values));
+        self.spills.insert(anchor, Claim { area, state });
+    }
+
     /// The cells the array formula in `anchor` fills, itself included.
     /// `None` for formulas with one value and arrays that show `#SPILL!`.
     pub fn spill_area(&self, anchor: CellAddr) -> Option<Area> {
