@@ -1,7 +1,7 @@
 //! The looks of the Shape Styles gallery for the selected shapes.
 
 use ed_model::slide_ops::SlideOp;
-use ed_model::slides::{Shape, ShapeKind, SlideError, quick_style};
+use ed_model::slides::{Fill, Shape, ShapeKind, SlideError, quick_style};
 use ed_text::Shaper;
 
 use crate::editor::SlideEditor;
@@ -31,13 +31,19 @@ impl<S: Shaper> SlideEditor<S> {
     /// The row and column of the gallery the first selected shape has.
     pub fn shape_look(&self) -> Option<(usize, usize)> {
         let s = *self.styled().first()?;
+        // A gradient is told by its detail; its markup is only in files.
+        let same_fill = |fill: &Option<Fill>| match (&s.fill, fill) {
+            (Some(Fill::Other(_)), Some(Fill::Other(_))) => true,
+            (own, fill) => own == fill,
+        };
         let columns = 0..ed_model::slides::QUICK_COLORS.len();
         let rows = 0..ed_model::slides::QUICK_STYLES.len();
         rows.flat_map(|r| columns.clone().map(move |c| (r, c)))
             .find(|(r, c)| {
                 quick_style(*r, *c).is_some_and(|q| {
                     s.style.as_ref() == Some(&q.style)
-                        && (&s.fill, &s.outline) == (&q.fill, &q.outline)
+                        && same_fill(&q.fill)
+                        && (&s.fill_detail, &s.outline) == (&q.fill_detail, &q.outline)
                 })
             })
     }

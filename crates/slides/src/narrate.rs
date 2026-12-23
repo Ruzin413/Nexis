@@ -118,10 +118,15 @@ impl<S: Shaper> SlideEditor<S> {
             .filter(|s| narration(s))
             .map(|s| s.id)
             .collect();
-        match old.is_empty() {
-            true => Ok(Vec::new()),
-            false => p.delete_shapes(slide, &old),
+        if old.is_empty() {
+            return Ok(Vec::new());
         }
+        let mut ops = p.delete_shapes(slide, &old)?;
+        // The effect that plays it goes too.
+        let mut animations = s.animations.clone();
+        animations.retain(|a| !old.contains(&a.shape));
+        ops.push(SlideOp::SetAnimations { slide, animations });
+        Ok(ops)
     }
 }
 

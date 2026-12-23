@@ -777,6 +777,12 @@ pub(crate) fn color(c: &Color, auto: u32) -> String {
             };
             format!("<a:schemeClr val=\"{name}\">{change}</a:schemeClr>")
         }
+        Color::Mixed { color, white, left } => {
+            let name = SCHEME.iter().find(|s| s.0 == *color);
+            let name = name.map_or("tx1", |s| s.1);
+            let change = if *white { "tint" } else { "shade" };
+            format!("<a:schemeClr val=\"{name}\"><a:{change} val=\"{left}\"/></a:schemeClr>")
+        }
     }
 }
 

@@ -17,9 +17,11 @@ fn put(p: &mut Presentation, r: &Reused) -> Vec<SlideOp> {
         undo.push(p.apply(&op).unwrap());
     }
     for (id, slide) in &r.slides {
+        let index = p.slide_ids().len();
         let op = SlideOp::InsertSlide {
-            index: p.slide_ids().len(),
-            section: None,
+            index,
+            // `None` only where there are no sections, and this file has two.
+            section: p.section_for_insert(index),
             id: *id,
             slide: Box::new(slide.clone()),
         };

@@ -32,12 +32,29 @@ fn text(e: &SlideEditor<FakeShaper>, loc: TextLoc) -> String {
     e.para_text(loc, 0).to_string()
 }
 
-/// Opens what is saved of the presentation.
+/// Opens what is saved of the presentation, in the file that [`deck`] opened:
+/// it has the masters.
 fn again(e: &SlideEditor<FakeShaper>) -> SlideEditor<FakeShaper> {
-    let bytes = ed_pptx::save_new(e.presentation()).unwrap();
+    let bytes = std::fs::read(format!("{DATA}powerpoint.pptx")).unwrap();
+    let file = ed_pptx::open(&bytes).unwrap().1;
+    let bytes = file.save(e.presentation()).unwrap();
     let mut new = SlideEditor::new(FakeShaper, ed_pptx::open(&bytes).unwrap().0);
     new.go_to(e.current());
     new
+}
+
+/// The same place in what was opened again, where shapes have other numbers.
+fn there(e: &SlideEditor<FakeShaper>, new: &SlideEditor<FakeShaper>, at: TextLoc) -> TextLoc {
+    let shapes = |e: &SlideEditor<FakeShaper>| -> Vec<ShapeId> {
+        let slide = e.presentation().slide(e.current_slide().unwrap());
+        slide.unwrap().shapes.iter().map(|s| s.id).collect()
+    };
+    let i = shapes(e).iter().position(|id| *id == at.shape).unwrap();
+    TextLoc {
+        slide: new.current_slide().unwrap(),
+        shape: shapes(new)[i],
+        ..at
+    }
 }
 
 #[test]
@@ -91,7 +108,7 @@ fn the_box_of_a_text_is_changed_saved_and_given_back() {
     assert_eq!(new.direction, "vert270");
     assert_eq!((new.columns, new.column_gap), (2, 360_000));
     let mut back = again(&e);
-    back.select_shapes(vec![b.shape]);
+    back.select_shapes(vec![there(&e, &back, b).shape]);
     assert_eq!(back.home_state(), new);
     for _ in 0..3 {
         e.undo();
@@ -111,10 +128,13 @@ fn cells_of_a_selected_table_are_changed_together() {
     e.set_text_columns(2, None).unwrap();
     let slide = e.current_slide().unwrap();
     let last = TextLoc::cell(slide, table, 1, 2);
-    let props = |e: &SlideEditor<FakeShaper>| e.presentation().text(last).unwrap().props.clone();
-    assert_eq!(props(&e).anchor, Some(TextAnchor::Middle));
-    assert_eq!(props(&e).columns, None);
-    assert_eq!(props(&again(&e)).anchor, Some(TextAnchor::Middle));
+    let props =
+        |e: &SlideEditor<FakeShaper>, at: TextLoc| e.presentation().text(at).unwrap().props.clone();
+    assert_eq!(props(&e, last).anchor, Some(TextAnchor::Middle));
+    assert_eq!(props(&e, last).columns, None);
+    let back = again(&e);
+    let same = props(&back, there(&e, &back, last));
+    assert_eq!(same.anchor, Some(TextAnchor::Middle));
 }
 
 #[test]
@@ -130,7 +150,8 @@ fn letters_get_room_highlight_and_height_and_lose_them() {
     assert_eq!(state.highlight, Some(0xFFFF00));
     assert_eq!(state.raised, Some(true));
     let mut back = again(&e);
-    choose(&mut back, t.at(0, 0), t.at(0, 4));
+    let same = there(&e, &back, t);
+    choose(&mut back, same.at(0, 0), same.at(0, 4));
     assert_eq!(back.home_state(), state);
     e.toggle_raised(true).unwrap();
     assert_eq!(e.home_state().raised, None);

@@ -14,7 +14,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use ed_model::doc::{Doc as WordDoc, Inline, Paragraph};
-use ed_model::sheet::{CellRef, Workbook};
+use ed_model::sheet::{Border, CellRef, Style, Themed, Workbook, face_of};
 use ed_model::slides::Presentation;
 use ed_ui::actions::SlideViewCommand;
 use ed_ui::shell::ribbon::Step;
@@ -98,7 +98,9 @@ impl Sample {
     }
 
     /// Whether this is `before` again. Undo may leave a style in a Word file
-    /// that was added to its list, as Word does.
+    /// that was added to its list, as Word does, and in a presentation the
+    /// bytes of a sound or picture for doing it again. Those are in no file
+    /// that is saved then: `a_sound_is_kept_with_its_file` in ed-pptx.
     fn is_back_at(&self, before: &Sample) -> bool {
         match (self, before) {
             (Sample::Word(now), Sample::Word(before)) if now != before => {
@@ -106,6 +108,14 @@ impl Sample {
                 let mut kept = before.styles.iter();
                 if kept.all(|(id, style)| now.styles.get(id) == Some(style)) {
                     now.styles = before.styles.clone();
+                }
+                now == *before
+            }
+            (Sample::Slides(now, _), Sample::Slides(before, _)) if now != before => {
+                let mut now = now.clone();
+                let mut kept = before.media.iter();
+                if kept.all(|(key, media)| now.media.get(key) == Some(media)) {
+                    now.media = before.media.clone();
                 }
                 now == *before
             }
@@ -149,7 +159,11 @@ impl Sample {
             Sample::Sheet(wb) => wb
                 .sheets
                 .iter()
-                .map(|s| {
+                .enumerate()
+                .map(|(i, s)| {
+                    let spot = in_a_file.then(|| spot_in_a_file(wb, i));
+                    let spot = spot.unwrap_or_else(|| s.spot.clone());
+                    let s = ed_model::sheet::Sheet { spot, ..s.clone() };
                     let text = with_styles(&format!("{s:?}"), wb);
                     let text = text.replace("number_format: \"General\"", "number_format: \"\"");
                     tell(without_chance(&text))
@@ -247,6 +261,80 @@ fn quoted_length(text: &str) -> Option<usize> {
     })
 }
 
+/// Where the user was on a sheet, as a file says it: what shows first comes
+/// after the frozen cells, and one sheet is open, the first one that shows
+/// when none says so.
+fn spot_in_a_file(wb: &Workbook, sheet: usize) -> ed_model::sheet::Spot {
+    let s = &wb.sheets[sheet];
+    let mut spot = s.spot.clone();
+    spot.corner.row = spot.corner.row.max(s.frozen.rows);
+    spot.corner.col = spot.corner.col.max(s.frozen.cols);
+    let shown = |s: &ed_model::sheet::Sheet| s.tab.is_shown();
+    let mut sheets = wb.sheets.iter();
+    let open = sheets.position(|s| s.spot.open && shown(s));
+    let open = open.or_else(|| wb.sheets.iter().position(shown));
+    spot.open = open == Some(sheet);
+    spot
+}
+
+#[test]
+fn a_file_says_which_sheet_is_open() {
+    let mut wb = ed_grid::Book::new().workbook().clone();
+    let mut second = wb.sheets[0].clone();
+    second.name = "Second".into();
+    second.frozen.rows = 3;
+    wb.sheets.push(second);
+    let open = |wb: &Workbook| [0, 1].map(|i| spot_in_a_file(wb, i).open);
+    assert_eq!(open(&wb), [true, false]);
+    wb.sheets[1].spot.open = true;
+    assert_eq!(open(&wb), [false, true]);
+    wb.sheets[1].spot.open = false;
+    wb.sheets[0].tab.state = ed_model::sheet::SheetState::Hidden;
+    assert_eq!(open(&wb), [false, true]);
+    // Scrolled away from what is frozen, the place counts.
+    let row = |wb: &Workbook| spot_in_a_file(wb, 1).corner.row;
+    assert_eq!(row(&wb), 3);
+    wb.sheets[1].spot.corner.row = 40;
+    assert_eq!(row(&wb), 40);
+}
+
+/// What a style takes from the theme counts only while it still has the
+/// color or font that stands for (see `Themed`); a file has only that.
+fn what_counts(s: &mut Style, wb: &Workbook) {
+    let (theme, t, b) = (&wb.theme, s.themed, &s.borders);
+    let line = |i: usize, b: Option<Border>| theme.stands(t.lines[i], b.and_then(|b| b.color));
+    let design = wb.design();
+    s.themed = Themed {
+        font: theme.stands(t.font, s.font_color),
+        fill: theme.stands(t.fill, s.fill_color),
+        pattern: theme.stands(t.pattern, s.pattern.and_then(|p| p.color)),
+        lines: [
+            line(0, b.left),
+            line(1, b.right),
+            line(2, b.top),
+            line(3, b.bottom),
+        ],
+        face: t
+            .face
+            .filter(|f| s.font_name.as_deref() == Some(face_of(&design, *f))),
+    };
+}
+
+#[test]
+fn a_font_of_the_theme_counts_while_it_is_there() {
+    let wb = ed_grid::Book::new().workbook().clone();
+    let mut s = Style {
+        font_name: Some("Calibri".into()),
+        ..Style::default()
+    };
+    s.themed.face = Some(ed_model::sheet::ThemeFace::Minor);
+    what_counts(&mut s, &wb);
+    assert!(s.themed.face.is_some());
+    s.font_name = Some("Mangal".into());
+    what_counts(&mut s, &wb);
+    assert_eq!(s.themed.face, None);
+}
+
 /// The styles themselves in place of their numbers.
 fn with_styles(text: &str, wb: &Workbook) -> String {
     const STYLE: &str = "StyleId(";
@@ -263,8 +351,12 @@ fn with_styles(text: &str, wb: &Workbook) -> String {
         // No font means that of the first style.
         let first = wb.styles.first();
         let style = style.cloned().map(|mut s| {
-            s.font_name = s.font_name.or(first.and_then(|f| f.font_name.clone()));
+            if s.font_name.is_none() {
+                s.font_name = first.and_then(|f| f.font_name.clone());
+                s.themed.face = first.and_then(|f| f.themed.face);
+            }
             s.font_size = s.font_size.or(first.and_then(|f| f.font_size));
+            what_counts(&mut s, wb);
             s
         });
         let _ = write!(out, "{style:?}");
@@ -1164,7 +1256,9 @@ async fn do_firsts(
             First::Draw => {
                 cx.update(|cx| parts.first(First::Draw, cx));
                 settle(window, cx).await;
-                click(window, gpui::point(px(700.0), px(500.0)), cx).await;
+                // On the cells also where the screen, and so the window, is
+                // no wider than 1024 pixels: the chat takes 425 of them.
+                click(window, gpui::point(px(300.0), px(500.0)), cx).await;
             }
             First::Key(key) => {
                 let pressed = window.update(cx, |_, window, cx| {

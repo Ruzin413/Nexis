@@ -479,20 +479,16 @@ impl<S: Shaper> Core<S> {
         if p.offset >= text.len() {
             return self.next_pos(p);
         }
-        let mut at = p.offset;
-        for c in text[at..].chars().take_while(|c| c.is_whitespace()) {
-            at += c.len_utf8();
+        // To the start of the next word, as in Word: behind this one and the
+        // blanks after it.
+        let mut target = p.offset;
+        let on_blank = text[target..].starts_with(char::is_whitespace);
+        if !on_blank {
+            let end = self.shaper.word_at(&text, target).end;
+            target = end.clamp(target, text.len());
         }
-        let target = if at >= text.len() {
-            text.len()
-        } else {
-            let r = self.shaper.word_at(&text, at);
-            if r.end > at {
-                r.end.min(text.len())
-            } else {
-                at
-            }
-        };
+        let rest = text[target..].trim_start();
+        let target = text.len() - rest.len();
         let t = match self.layout(p.block) {
             Some(l) => l.ceil_stop(target),
             None => target,

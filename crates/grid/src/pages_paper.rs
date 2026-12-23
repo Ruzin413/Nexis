@@ -184,12 +184,19 @@ impl Paper {
                 true => a.rows.clone(),
                 false => a.cols.clone(),
             };
-            let printed = match pages.areas.as_slice() {
+            let mut printed = match pages.areas.as_slice() {
                 [one] => spans(one),
                 _ => Vec::new(),
             };
             for a in &pages.areas {
-                breaks.extend(spans(a).iter().flat_map(|s| [s.0, s.1 + 1]));
+                let spans = spans(a);
+                breaks.extend(spans.iter().map(|s| s.0));
+                breaks.extend(spans.last().map(|s| s.1 + 1).filter(|_| !pages.all));
+            }
+            // Without a print area the last page goes on with what is empty
+            // below, as in Excel.
+            if pages.all {
+                printed.pop();
             }
             Bands {
                 axis,

@@ -30,6 +30,8 @@ defaults:
 jobs:
   app:
     name: nexis.exe
+    # A trial of repairs needs only the tests.
+    if: ${{ !startsWith(github.ref, 'refs/heads/ci/') }}
     runs-on: windows-latest
     timeout-minutes: 90
     env:

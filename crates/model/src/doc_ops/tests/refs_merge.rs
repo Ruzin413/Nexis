@@ -108,18 +108,21 @@ fn everybody_gets_a_letter_on_a_page_of_its_own() {
     }
     let out = doc.merged(&MailMerge::default(), &data, &all(3));
     assert_eq!((out.written, out.skipped), (3, 0));
-    // Lines whose fields have nothing are left out.
+    // The line of a merge field that has nothing is left out, that of an IF
+    // stays: Word 16 makes these letters of the same document and people.
     assert_eq!(
         shown(&out.doc, Container::Body),
         [
             "Dear Name0,",
             "Kathmandu",
+            "",
             "Bye",
             "Dear Name1,",
             "Pokhara",
             "See you at the lake.",
             "Bye",
             "Dear Name2,",
+            "",
             "Bye"
         ]
     );

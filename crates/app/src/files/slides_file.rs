@@ -485,6 +485,9 @@ mod tests {
             flip_v: false,
         };
         e.select_shapes(vec![tb]);
+        // A new text box is as high as its text; this one keeps its height.
+        let fixed = ed_slides::select_format::ShapeChange::Autofit(ed_model::slides::Autofit::None);
+        e.change_shape("fit", &fixed).unwrap();
         e.set_transform(tb, tb_transform, "Rotate").unwrap();
         let ellipse_transform = Transform::new(1_047_750, 904_875, 914_400, 457_200);
         assert_eq!(e.transform_of(ellipse), Some(ellipse_transform));

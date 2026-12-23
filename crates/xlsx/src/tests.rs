@@ -764,15 +764,20 @@ fn a_new_workbook_opens_with_what_was_written() {
     // Style 0 reads back with its format spelled out.
     assert_eq!(again.styles[0].number_format, "General");
     again.styles[0].number_format.clear();
-    // The default font reads back by name.
+    // The default font reads back by name, and as the text font of the
+    // theme: a new workbook of Excel says `<scheme val="minor"/>` too.
     for style in &mut again.styles {
         assert_eq!(style.font_name.take().as_deref(), Some("Calibri"));
+        let face = style.themed.face.take();
+        assert_eq!(face, Some(ed_model::sheet::ThemeFace::Minor));
         assert_eq!(style.font_size.take(), Some(11.0));
     }
     // Every file names the style that cells begin with.
     let named: Vec<_> = again.cell_styles.drain(..).collect();
     let named: Vec<_> = named.iter().map(|s| (&*s.name, s.built_in)).collect();
     assert_eq!(named, [("Normal", Some(0))]);
+    // Every file has a theme: the usual one, when the workbook has none.
+    assert_eq!(again.design.take(), Some(wb.design()));
     assert_eq!(again, wb);
     let sheet = part_text(&bytes, "/xl/worksheets/sheet1.xml");
     assert!(sheet.contains(r#"<cols><col min="1" max="2" width="12.5" customWidth="1"/><col min="6" max="6" width="3" customWidth="1"/></cols><sheetData>"#), "{sheet}");

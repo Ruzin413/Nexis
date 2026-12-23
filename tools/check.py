@@ -89,6 +89,7 @@ WIDEST = "ed-app"
 JOBS = "4"
 STARTS, BEST = HOME / "starts.json", HOME / "start-best.exe"
 SPARE = 2e9  # Free memory for a compile nobody asked for.
+NO_FULL = HOME / "no-full-test"  # With this file the queue starts no full test by itself: GitHub does it.
 PLENTY = 3e9  # Free memory for two compilers at once, or tests beside one.
 TESTS_AT_ONCE = 4
 TEST_LIMIT, MEASURE_LIMIT = 180, 900
@@ -2060,7 +2061,7 @@ def serve():
             continue
         # All tests of the base, when it is new and nobody waits, or it is long ago.
         base, ago = load(BASE, {}).get("tree"), now - checked
-        if not hold and not stopping and base and base != load(CHECKED, {}).get("tree") and ago > (TEST_EVERY if waiting else TEST_IDLE):
+        if not hold and not stopping and not NO_FULL.exists() and base and base != load(CHECKED, {}).get("tree") and ago > (TEST_EVERY if waiting else TEST_IDLE):
             checked = now
             write(CHECKED, json.dumps(dict(tree=base)))
             ask("test", ["all"], tree=base, auto=True)

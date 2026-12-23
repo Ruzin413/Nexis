@@ -77,10 +77,14 @@ mod tests {
     fn the_same_text_is_in_view_after_a_trial() {
         let mut e = text(400);
         e.set_viewport(600.0);
+        let body = e.doc().body().to_vec();
+        e.select_range(Pos::new(body[0], 0), Pos::new(body[399], 0));
+        // That went to its end.
+        e.scroll_by(-1e6);
         e.scroll_by(3000.0);
         e.lay_out_all();
-        let (body, seen) = (e.doc().body().to_vec(), e.scroll_offset());
-        e.select_range(Pos::new(body[0], 0), Pos::new(body[399], 0));
+        let seen = e.scroll_offset();
+        assert!((2000.0..4000.0).contains(&seen), "{seen}");
         e.try_out(|e| e.set_paragraph(vec![ParaProp::SpaceAfter(Some(600))]));
         e.scroll_by(5000.0);
         e.lay_out_all();

@@ -499,7 +499,8 @@ mod tests {
         give(&mut e, 2..3, vec![borders(thick)]);
         assert_eq!(tops(&mut e), [0.0, 2.0, 15.0, 25.0]);
         assert_eq!(drawn(&mut e).1.len(), 8);
-        for _ in 0..3 {
+        // Both boxes taken back, but not the first step: no space after.
+        for _ in 0..2 {
             e.undo();
         }
         assert_eq!(tops(&mut e), [0.0; 4]);
@@ -523,6 +524,7 @@ mod tests {
     #[test]
     fn the_buttons_put_lines_on_and_take_them_off() {
         let mut e = text(3);
+        let before = e.doc().clone();
         let b = e.doc().body().to_vec();
         e.select_range(Pos::new(b[0], 0), Pos::new(b[1], 2));
         e.toggle_para_lines(ParaLines::Bottom);
@@ -557,10 +559,11 @@ mod tests {
         assert!(e.doc().paragraph(b[2]).unwrap().format.shading.is_none());
         e.set_para_shading(None);
         assert!(e.doc().paragraph(b[0]).unwrap().format.shading.is_none());
+        // One step for each of them. (`text` made one itself.)
         for _ in 0..6 {
-            e.undo();
+            assert!(e.undo());
         }
-        assert!(!e.undo());
+        assert!(*e.doc() == before);
     }
 
     #[test]

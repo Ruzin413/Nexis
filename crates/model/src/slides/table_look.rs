@@ -485,7 +485,7 @@ fn style(family: Family, accent: usize) -> TableStyle {
                     part()
                         .text(Light1)
                         .empty()
-                        .around(themed(1, own))
+                        .around(Some(TableEdge::Theme(1, tint(own, 50_000))))
                         .inside(none(), none()),
                 ),
                 (A::LastColumn, TablePart::bold().left(themed(2, Light1))),
@@ -760,8 +760,7 @@ impl Presentation {
 impl TableLooks<'_> {
     fn color(&self, ink: &TableInk) -> (u32, u32) {
         let rgb = self.pres.rgb(self.slide, &ink.color);
-        let rgb = ink.changes.iter().fold(rgb, |c, change| change.of(c));
-        (rgb, ink.alpha)
+        (ColorChange::all(&ink.changes, rgb), ink.alpha)
     }
 
     fn edge(&self, e: &TableEdge) -> Option<CellEdge> {

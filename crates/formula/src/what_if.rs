@@ -111,6 +111,8 @@ struct Other<'a> {
     source: &'a dyn CellSource,
     values: HashMap<CellAddr, Value>,
     arrays: Vec<(Area, Array)>,
+    /// What those arrays fill now, with the values of the inputs themselves.
+    gone: Vec<Area>,
 }
 
 impl CellSource for Other<'_> {
@@ -121,7 +123,13 @@ impl CellSource for Other<'_> {
         let array = self.arrays.iter().find(|(area, _)| area.contains(at));
         let filled =
             array.and_then(|(area, a)| a.get(at.row - area.first_row, at.col - area.first_col));
-        filled.cloned().unwrap_or_else(|| self.source.value(at))
+        if let Some(v) = filled {
+            return v.clone();
+        }
+        match self.gone.iter().any(|a| a.contains(at)) {
+            true => Value::Blank,
+            false => self.source.value(at),
+        }
     }
 
     fn sheet_index(&self, name: &str) -> Option<u32> {
@@ -135,9 +143,14 @@ impl CellSource for Other<'_> {
     fn used_extent(&self, sheet: u32) -> (u32, u32) {
         // An input may be past the last cell with content.
         let known = self.values.keys().filter(|a| a.sheet == sheet);
-        known.fold(self.source.used_extent(sheet), |(rows, cols), a| {
-            (rows.max(a.row + 1), cols.max(a.col + 1))
-        })
+        let filled = self.arrays.iter().map(|(area, _)| area);
+        let filled = filled.filter(|a| a.sheet == sheet);
+        let ends = known.map(|a| (a.row, a.col));
+        let ends = ends.chain(filled.map(|a| (a.last_row, a.last_col)));
+        ends.fold(
+            self.source.used_extent(sheet),
+            |(rows, cols), (row, col)| (rows.max(row + 1), cols.max(col + 1)),
+        )
     }
 
     fn row_hidden(&self, sheet: u32, row: u32) -> bool {
@@ -248,6 +261,10 @@ pub(crate) fn fill(
         source,
         values: HashMap::new(),
         arrays: Vec::new(),
+        gone: formulas
+            .iter()
+            .filter_map(|(at, ..)| graph.spill_area(*at))
+            .collect(),
     };
     for run in 0..runs {
         other.values.clear();

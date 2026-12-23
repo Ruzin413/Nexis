@@ -149,7 +149,10 @@ async fn two_windows(parts: Parts, first: AnyWindowHandle, cx: &mut AsyncApp) {
     press(second, &["ctrl-z"], cx).await;
     assert_eq!(number(&parts, 0, at(0, 0), cx), is(1.0));
     assert_eq!(number(&parts, 0, at(2, 0), cx), is(42.0));
-    assert_eq!(seen(&parts, second, cx).1, at(3, 0));
+    // It goes to the cell that changed, as in Excel; the first stays.
+    assert_eq!(seen(&parts, second, cx).1, at(0, 0));
+    assert_eq!(seen(&parts, first, cx).1, at(1, 0));
+    press(second, &["down", "down", "down"], cx).await;
 
     // What is being typed in one is entered when the other gets a key.
     press(second, &["9"], cx).await;
@@ -209,8 +212,11 @@ async fn two_windows(parts: Parts, first: AnyWindowHandle, cx: &mut AsyncApp) {
     assert_eq!(cx.update(|cx| view.read(cx).window_count()), 1);
     assert!(!title(&parts, cx).contains(":1"), "{}", title(&parts, cx));
     press(first, &["8", "enter"], cx).await;
+    // From A1, where its last Up led. Rows that came and went above did not
+    // move it: a selection of Excel keeps its address too.
     let info = cx.update(|cx| view.read(cx).selection_info());
-    assert_eq!((info.sheet_name.as_str(), info.active.row), ("Sheet1", 2));
+    assert_eq!((info.sheet_name.as_str(), info.active.row), ("Sheet1", 1));
+    assert_eq!(number(&parts, 0, at(0, 0), cx), is(8.0));
     println!("{DONE}");
 }
 

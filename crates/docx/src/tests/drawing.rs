@@ -106,10 +106,12 @@ fn reads_the_shapes_of_word() {
         round.fill,
         ShapeFill::Solid(theme(ThemeColor::Accent1, None))
     );
-    // Darkened to 15 %.
+    // Darkened to 15 %. Word wrote only `<a:lnRef idx="2">`: the second line
+    // of the theme, which is one point thick.
     let edge = ShapeLine {
         color: theme(ThemeColor::Accent1, Some(38)),
         width: PT,
+        themed: Some(2),
         ..ShapeLine::default()
     };
     assert_eq!(round.line, Some(edge));

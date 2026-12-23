@@ -7,7 +7,7 @@
 //! the values it uses. The first season comes from moving averages.
 
 /// Weights for the level, the trend and the season.
-const LEVELS: [f64; 6] = [0.002, 0.1, 0.126, 0.25, 0.5, 0.9];
+const LEVELS: [f64; 7] = [0.002, 0.1, 0.126, 0.25, 0.5, 0.75, 0.9];
 const LEVELS_IN_SEASON: [f64; 6] = [0.002, 0.126, 0.251, 0.501, 0.751, 0.998];
 const TRENDS: [f64; 3] = [0.001, 0.099, 0.249];
 const SEASONS: [f64; 5] = [0.001, 0.125, 0.25, 0.5, 0.75];
@@ -135,11 +135,11 @@ fn run(y: &[f64], start: &State, w: [f64; 3], f: &mut dyn FnMut(f64, f64)) -> St
 
 fn all_weights(m: usize) -> Vec<[f64; 3]> {
     let (levels, seasons) = match m {
-        1 => (LEVELS, &[0.0][..]),
-        _ => (LEVELS_IN_SEASON, &SEASONS[..]),
+        1 => (&LEVELS[..], &[0.0][..]),
+        _ => (&LEVELS_IN_SEASON[..], &SEASONS[..]),
     };
     let mut out = Vec::new();
-    for level in levels {
+    for &level in levels {
         for trend in TRENDS.into_iter().filter(|t| *t < level) {
             let fits = seasons.iter().filter(|s| level + *s < 1.0);
             out.extend(fits.map(|season| [level, trend, *season]));

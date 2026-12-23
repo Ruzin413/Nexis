@@ -105,9 +105,10 @@ mod tests {
         e.set_viewport(600.0);
         let mut other = e.view_place();
         e.scroll_by(3000.0);
-        let (down, seen) = (e.scroll_offset(), e.core.items[e.core.scroll_item].id);
-        let at = Pos::new(seen, 0);
+        let at = Pos::new(e.core.items[e.core.scroll_item].id, 0);
         e.select_range(at, at);
+        // The caret's line was cut off above: selecting it scrolled a little.
+        let (down, seen) = (e.scroll_offset(), e.core.items[e.core.scroll_item].id);
         e.swap_scroll(&mut other);
         assert_eq!(e.scroll_offset(), 0.0);
         assert_eq!(e.core.sel.head, at);

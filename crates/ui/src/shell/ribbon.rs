@@ -2178,6 +2178,11 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        // Alt let go comes as a key of that name first; what it does is in
+        // `ribbon_modifiers`.
+        if event.is_modifier_key() {
+            return false;
+        }
         self.ribbon.alt = false;
         if self.settings_open.is_some() || self.home.is_some() {
             return false;

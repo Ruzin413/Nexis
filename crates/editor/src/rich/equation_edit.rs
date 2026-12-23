@@ -782,14 +782,9 @@ impl<S: Shaper> DocEditor<S> {
         };
         let shown = ed_math::to_linear(&read.row);
         let object = Inline::new_equation(shown, &read.markup());
-        let near = self.core.typing_format(a);
-        let format = CharFormat {
-            style: near.style,
-            size: near.size,
-            size_cs: near.size_cs,
-            color: near.color,
-            ..CharFormat::default()
-        };
+        // The look of the words around it, as one from a file has it: for what
+        // is typed behind it.
+        let format = self.core.typing_format(a);
         let mut text = RichText::default();
         text.push_object(object, format);
         self.history.end_merge();

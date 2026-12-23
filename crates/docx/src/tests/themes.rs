@@ -60,19 +60,13 @@ fn shapes_that_follow_the_theme_read_back() {
     let mut p = RichText::default();
     let new = Inline::Shape(shape(Some(2), Some(3)));
     p.push_object(new, CharFormat::default());
-    let first = doc.body()[0];
     let id = doc.new_block_id();
     let new = Paragraph {
         text: p,
         ..Paragraph::default()
     };
-    doc.apply(&DocOp::insert_paragraph(
-        Container::Body,
-        Some(first),
-        id,
-        new,
-    ))
-    .unwrap();
+    doc.apply(&DocOp::insert_paragraph(Container::Body, None, id, new))
+        .unwrap();
     let bytes = save_new(&doc).unwrap();
     let (mut doc, file) = open(&bytes).unwrap();
     assert_eq!(only(&doc), (12_700, Some(2), Some(3), None));

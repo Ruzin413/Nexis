@@ -40,6 +40,8 @@ pub struct SheetPages {
     pub scale: f64,
     /// Areas start on pages of their own.
     pub areas: Vec<PageArea>,
+    /// All that is used is printed: there is no print area.
+    pub all: bool,
     pub titles: PrintTitles,
     /// Across the sheet first, then down.
     pub across: bool,
@@ -579,6 +581,7 @@ impl Book {
         };
         let wb = self.workbook();
         let area = wb.print_area(sheet).unwrap_or_default();
+        let all = area.is_empty();
         let mut sizes = Sizes::new(self, s, shaper);
         let used = sizes.used();
         let areas: Vec<Rect> = match area.is_empty() {
@@ -628,6 +631,7 @@ impl Book {
             scale,
             // Excel leaves breaks by hand out when it fits a sheet.
             areas: divided(scale, !page.fit.on),
+            all,
             titles,
             across: page.across,
             notes,

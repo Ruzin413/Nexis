@@ -79,7 +79,8 @@ fn typing_builds_and_each_build_is_a_step_of_undo() {
     for c in "a/b".chars() {
         e.type_text(&c.to_string());
     }
-    assert_eq!(equations(&e), ["a/b"]);
+    // Not a fraction yet: `\/` is a stroke as a letter in the linear form.
+    assert_eq!(equations(&e), ["a\\/b"]);
     e.type_text(" ");
     let built = read(&raw(&e)).unwrap();
     assert!(matches!(built[0].kind, super::math::Kind::Fraction { .. }));
@@ -88,7 +89,7 @@ fn typing_builds_and_each_build_is_a_step_of_undo() {
     let typed = read(&raw(&e)).unwrap();
     assert_eq!(typed[0].as_text().unwrap().text, "a/b");
     e.type_text("c");
-    assert_eq!(equations(&e), ["a/bc"]);
+    assert_eq!(equations(&e), ["a\\/bc"]);
     e.undo();
     e.undo();
     assert_eq!(equations(&e), [""]);
@@ -240,13 +241,25 @@ fn it_is_drawn_and_answers_the_mouse() {
     e.click(Point::new(x, bar.y - 5.0), false);
     assert!(e.in_equation());
     e.type_text("1");
-    e.click(Point::new(x, bar.y + 6.0), false);
+    // The line is longer now, and b in the middle below it.
+    let list = e.display_list();
+    let below = list.items.iter().find_map(|i| match i {
+        Item::Rect { rect, color } if rect.h < 2.0 && rect.w > 3.0 && color.0 == 0xFF => {
+            Some(*rect)
+        }
+        _ => None,
+    });
+    let below = below.expect("the longer line");
+    assert!(below.w > bar.w);
+    // On the right half of b.
+    let far = below.x + below.w / 2.0 + bar.w * 0.3;
+    e.click(Point::new(far, below.y + 6.0), false);
     e.type_text("2");
-    assert_eq!(equations(&e), ["a1/b2"]);
+    assert_eq!(equations(&e), ["(a1)/(b2)"]);
     // Up and down go between them, and then out.
     e.move_cursor(Motion::Up, false);
     e.type_text("3");
-    assert_eq!(equations(&e), ["a13/b2"]);
+    assert_eq!(equations(&e), ["(a13)/(b2)"]);
     e.click(Point::new(bar.x - 60.0, bar.y), false);
     assert!(!e.in_equation());
     // On paper no box and no caret is drawn, on the page they are.
@@ -285,9 +298,10 @@ fn undo_from_the_text_goes_back_into_the_equation() {
     let mut e = editor(&["a"]);
     at(&mut e, 0, 1);
     e.insert_equation(Some(from_linear("x/2")));
+    // From behind the fraction to the end of what is below its line.
     e.move_cursor(Motion::Left, false);
     e.type_text("y");
-    assert_eq!(equations(&e), ["x/2 y"]);
+    assert_eq!(equations(&e), ["x/(2y)"]);
     e.newline();
     e.type_text("b");
     e.undo();
@@ -299,7 +313,7 @@ fn undo_from_the_text_goes_back_into_the_equation() {
     assert_eq!(equations(&e), ["x/2"]);
     e.redo();
     e.type_text("z");
-    assert_eq!(equations(&e), ["x/2 yz"]);
+    assert_eq!(equations(&e), ["x/(2yz)"]);
 }
 
 /// As when one writes नेपाली with an input method: every key gives the word so

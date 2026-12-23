@@ -1580,9 +1580,7 @@ impl SlidesView {
             q.x < f.x + edge || q.x > f.x + f.w - edge || q.y < f.y + edge || q.y > f.y + f.h - edge
         };
         let text_loc = match b.kind {
-            BoxKind::Shape if b.text.is_some() || b.empty_placeholder => {
-                Some(TextLoc::shape(slide, b.id))
-            }
+            BoxKind::Shape if self.editor.click_types(b.id) => Some(TextLoc::shape(slide, b.id)),
             BoxKind::Table => cell_at(&b, q),
             _ => None,
         };

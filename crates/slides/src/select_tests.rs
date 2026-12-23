@@ -77,3 +77,27 @@ fn shapes_move_one_step_and_stay_beside_each_other() {
     e.step_shapes(false).unwrap();
     assert_eq!(e.changes(), changes);
 }
+
+#[test]
+fn a_click_selects_a_shape_without_words() {
+    let (_, mut e) = deck();
+    // Its title is an ordinary placeholder: a click types.
+    let title = e.shape_list().last().unwrap().id;
+    assert!(e.click_types(title));
+    e.go_to(2);
+    let named = |e: &SlideEditor<FakeShaper>, name: &str| {
+        let mut list = e.shape_list().into_iter();
+        list.find(|s| s.name == name).unwrap().id
+    };
+    let (still, animated) = (named(&e, "Still"), named(&e, "Animated"));
+    // The middle of the circle: 6,858,000 and 1,016,000 EMU.
+    let scene = e.scene(2).unwrap();
+    let hit = scene.shape_at(ed_render::Point::new(720.0, 106.7), 1.0);
+    assert_eq!(hit.unwrap().id, still);
+    assert!(!e.click_types(still));
+    assert!(e.click_types(animated));
+    let slide = e.current_slide().unwrap();
+    e.edit_text_at(ed_model::slides::TextLoc::shape(slide, still).at(0, 0));
+    e.type_text("गोलो").unwrap();
+    assert!(e.click_types(still));
+}

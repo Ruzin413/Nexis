@@ -859,8 +859,10 @@ impl Presentation {
         let s = self.slide_mut(slide)?;
         let background = std::mem::replace(&mut s.background, background.clone());
         let detail = std::mem::replace(&mut s.background_detail, detail);
+        // `SetBackground` with the one that is there keeps its detail.
+        let same = s.background == background;
         Ok(match detail {
-            None => SlideOp::SetBackground { slide, background },
+            None if !same => SlideOp::SetBackground { slide, background },
             detail => SlideOp::SetBackgroundDetail {
                 slide,
                 background,
@@ -883,8 +885,10 @@ impl Presentation {
         let s = self.drawn_shape_mut(slide, shape)?;
         let fill = std::mem::replace(&mut s.fill, fill.clone());
         let detail = std::mem::replace(&mut s.fill_detail, detail);
+        // `SetFill` with the fill that is there keeps its detail.
+        let same = s.fill == fill;
         Ok(match detail {
-            None => SlideOp::SetFill { slide, shape, fill },
+            None if !same => SlideOp::SetFill { slide, shape, fill },
             detail => SlideOp::SetFillDetail {
                 slide,
                 shape,

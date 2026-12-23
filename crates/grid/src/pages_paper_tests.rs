@@ -42,8 +42,13 @@ fn a_page_has_the_rows_that_are_printed_on_it() {
         assert_eq!(p.page_of(s, Axis::Rows, 46), 0);
         assert_eq!(p.page_of(s, Axis::Rows, 47), 1);
         assert_eq!(p.span(Axis::Rows, 1), Some((47, 93)));
+        // The pages of an axis are found when they are first asked for.
+        assert_eq!(p.page_of(s, Axis::Cols, 1), 0);
         assert_eq!(p.printed(1, 0), Some(1));
-        // Behind the last one the paper goes on, but is not printed.
+        // The third one is as long as the others, and behind it the paper goes
+        // on, but is not printed.
+        assert_eq!(p.page_of(s, Axis::Rows, 140), 2);
+        assert_eq!(p.printed(2, 0), Some(2));
         assert_eq!(p.page_of(s, Axis::Rows, 200), 4);
         assert_eq!(p.printed(4, 0), None);
         assert_eq!(p.printed(0, 1), None);

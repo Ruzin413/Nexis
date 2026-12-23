@@ -1853,6 +1853,11 @@ pub fn resolve_rgb(theme: &Theme, map: ColorMap, c: &Color) -> u32 {
             }
             crate::doc::from_hsl_with(h, s, l.clamp(0.0, 1.0), true)
         }
+        Color::Mixed { color, white, left } => theme.color_rgb(&Color::Mixed {
+            color: map.map(color),
+            white,
+            left,
+        }),
         ref other => theme.color_rgb(other),
     }
 }

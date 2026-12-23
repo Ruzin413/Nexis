@@ -153,11 +153,14 @@ mod tests {
         assert!(e.insert_authorities(None, true));
         let all = lines(&e);
         let at = all.iter().position(|l| l == "Cases").expect("its title");
+        // A field for each kind, whose end is in a paragraph of its own, as in
+        // Word.
         assert_eq!(
-            all[at..at + 4],
+            all[at..at + 5],
             [
                 "Cases".to_string(),
                 format!("{long}\t1"),
+                String::new(),
                 "Constitutional Provisions".into(),
                 format!("{law}\t1"),
             ]

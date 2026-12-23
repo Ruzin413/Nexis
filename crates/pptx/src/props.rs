@@ -192,33 +192,35 @@ pub(crate) fn read_color(element: &str, ctx: &Ctx) -> Option<Color> {
             }
         }
     }
-    // What it shows as.
-    let mut rgb = resolve_rgb(ctx.theme, ctx.map, &base);
-    for c in &children {
-        let v = int(xml::get(&attrs(element, c), "val")).map(|v| v as f64 / 100_000.0);
-        match (c.local.as_str(), v) {
-            ("lumMod", Some(v)) => rgb = lum(rgb, v, 0.0),
-            ("lumOff", Some(v)) => rgb = lum(rgb, 1.0, v),
-            ("tint", Some(v)) => rgb = in_light(rgb, |c| c * v + 1.0 - v),
-            ("shade", Some(v)) => rgb = in_light(rgb, |c| c * v),
-            _ => {}
+    let change = |c: &Node| {
+        let v = int(xml::get(&attrs(element, c), "val"))?;
+        let v = v.clamp(-10_000_000, 10_000_000) as i32;
+        Some(match c.local.as_str() {
+            "lumMod" => ColorChange::LumMod(v),
+            "lumOff" => ColorChange::LumOff(v),
+            "tint" => ColorChange::Tint(v),
+            "shade" => ColorChange::Shade(v),
+            _ => return None,
+        })
+    };
+    let changes: Vec<ColorChange> = children.iter().filter_map(change).collect();
+    if let (Color::Theme { color, .. }, [one], false) = (&base, &changes[..], other_mods) {
+        let mixed = match *one {
+            ColorChange::Tint(left) => Some((true, left)),
+            ColorChange::Shade(left) => Some((false, left)),
+            _ => None,
+        };
+        if let Some((white, left)) = mixed.filter(|m| (0..=100_000).contains(&m.1)) {
+            return Some(Color::Mixed {
+                color: *color,
+                white,
+                left,
+            });
         }
     }
-    Some(Color::Rgb(rgb))
-}
-
-/// Changes each channel in linear light, where DrawingML mixes with white
-/// and black.
-fn in_light(rgb: u32, change: impl Fn(f64) -> f64) -> u32 {
-    [16, 8, 0].into_iter().fold(0, |out, s| {
-        let c = f64::from((rgb >> s) & 0xFF) / 255.0;
-        let linear = if c <= 0.040_45 {
-            c / 12.92
-        } else {
-            ((c + 0.055) / 1.055).powf(2.4)
-        };
-        out | (encode(change(linear)) << s)
-    })
+    // What it shows as.
+    let rgb = resolve_rgb(ctx.theme, ctx.map, &base);
+    Some(Color::Rgb(ColorChange::all(&changes, rgb)))
 }
 
 /// A channel from linear light, as a byte.
@@ -229,43 +231,6 @@ fn encode(linear: f64) -> u32 {
         1.055 * linear.powf(1.0 / 2.4) - 0.055
     };
     (s.clamp(0.0, 1.0) * 255.0).round() as u32
-}
-
-/// Luminance modulation and offset in HSL, as DrawingML defines them.
-fn lum(rgb: u32, m: f64, o: f64) -> u32 {
-    let c = |s: u32| f64::from((rgb >> s) & 0xFF) / 255.0;
-    let (r, g, b) = (c(16), c(8), c(0));
-    let max = r.max(g).max(b);
-    let min = r.min(g).min(b);
-    let mut l = (max + min) / 2.0;
-    let d = max - min;
-    let (h, s) = if d == 0.0 {
-        (0.0, 0.0)
-    } else {
-        let s = d / (1.0 - (2.0 * l - 1.0).abs());
-        let h = if max == r {
-            60.0 * ((g - b) / d).rem_euclid(6.0)
-        } else if max == g {
-            60.0 * ((b - r) / d + 2.0)
-        } else {
-            60.0 * ((r - g) / d + 4.0)
-        };
-        (h, s)
-    };
-    l = (l * m + o).clamp(0.0, 1.0);
-    let cc = (1.0 - (2.0 * l - 1.0).abs()) * s;
-    let x = cc * (1.0 - ((h / 60.0).rem_euclid(2.0) - 1.0).abs());
-    let mm = l - cc / 2.0;
-    let (r, g, b) = match (h / 60.0) as u32 {
-        0 => (cc, x, 0.0),
-        1 => (x, cc, 0.0),
-        2 => (0.0, cc, x),
-        3 => (0.0, x, cc),
-        4 => (x, 0.0, cc),
-        _ => (cc, 0.0, x),
-    };
-    let byte = |v: f64| (((v + mm) * 255.0).round().clamp(0.0, 255.0)) as u32;
-    (byte(r) << 16) | (byte(g) << 8) | byte(b)
 }
 
 /// The markup of a colour.
@@ -292,6 +257,11 @@ pub(crate) fn color_xml(c: &Color) -> String {
             } else {
                 format!(r#"<a:schemeClr val="{name}">{mods}</a:schemeClr>"#)
             }
+        }
+        Color::Mixed { color, white, left } => {
+            let name = scheme_name(*color);
+            let change = if *white { "tint" } else { "shade" };
+            format!(r#"<a:schemeClr val="{name}"><a:{change} val="{left}"/></a:schemeClr>"#)
         }
     }
 }

@@ -282,6 +282,13 @@ pub(crate) fn paint(color: &DocColor) -> Paint {
     match color {
         DocColor::Auto => Paint::Rgb(0),
         DocColor::Rgb(c) => Paint::Rgb(*c),
+        DocColor::Mixed { color, white, left } => {
+            let part = (100 - left.clamp(&0, &100_000) / 1000) as i8;
+            Paint::Theme {
+                slot: color.slot() as u8,
+                tint: if *white { part } else { -part },
+            }
+        }
         DocColor::Theme { color, tint, shade } => Paint::Theme {
             slot: color.slot() as u8,
             tint: match (tint, shade) {

@@ -2,7 +2,7 @@
 //! looks of the Shape Styles gallery that are made of them.
 
 use super::*;
-use crate::doc::{from_hsl_with, to_hsl};
+use crate::doc::{channels, hsl_of, rgb_of};
 
 /// One change of a theme's color; amounts in 1000ths of a percent.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -20,28 +20,38 @@ pub enum ColorChange {
 impl ColorChange {
     /// The changed color, as Office works it out.
     pub fn of(self, rgb: u32) -> u32 {
+        Self::all(&[self], rgb)
+    }
+
+    /// The color after all these changes. Nothing is rounded between them.
+    pub fn all(changes: &[ColorChange], rgb: u32) -> u32 {
+        let changed = changes.iter().fold(channels(rgb), |c, x| x.on(c));
+        changed.into_iter().fold(0, |out, v| {
+            let byte = (v.clamp(0.0, 1.0) * 255.0).round() as u32;
+            (out << 8) | byte
+        })
+    }
+
+    fn on(self, color: [f64; 3]) -> [f64; 3] {
         let part = |v: i32| f64::from(v) / 100_000.0;
         let hsl = |f: &dyn Fn(&mut f64, &mut f64)| {
-            let (h, mut s, mut l) = to_hsl(rgb);
+            let (h, mut s, mut l) = hsl_of(color);
             f(&mut s, &mut l);
-            from_hsl_with(h, s.clamp(0.0, 1.0), l.clamp(0.0, 1.0), true)
+            rgb_of(h, s.clamp(0.0, 1.0), l.clamp(0.0, 1.0))
         };
         // Tints and shades mix light, not the numbers of the screen.
         let light = |f: &dyn Fn(f64) -> f64| {
-            let one = |shift: u32| {
-                let v = f64::from((rgb >> shift) & 0xFF) / 255.0;
+            color.map(|v| {
                 let v = match v <= 0.04045 {
                     true => v / 12.92,
                     false => ((v + 0.055) / 1.055).powf(2.4),
                 };
                 let v = f(v).clamp(0.0, 1.0);
-                let v = match v <= 0.003_130_8 {
+                match v <= 0.003_130_8 {
                     true => v * 12.92,
                     false => 1.055 * v.powf(1.0 / 2.4) - 0.055,
-                };
-                ((v * 255.0).round() as u32) << shift
-            };
-            one(16) | one(8) | one(0)
+                }
+            })
         };
         match self {
             ColorChange::LumMod(v) => hsl(&|_, l| *l *= part(v)),
@@ -66,7 +76,7 @@ pub struct ThemeFill {
 impl ThemeFill {
     /// The colors with their places for a color of a shape.
     fn colors(&self, rgb: u32) -> Vec<(u32, u32)> {
-        let one = |changes: &[ColorChange]| changes.iter().fold(rgb, |c, change| change.of(c));
+        let one = |changes: &[ColorChange]| ColorChange::all(changes, rgb);
         match self.stops.is_empty() {
             true => vec![(0, rgb)],
             false => self.stops.iter().map(|(at, c)| (*at, one(c))).collect(),
@@ -155,9 +165,12 @@ pub fn quick_style(row: usize, column: usize) -> Option<QuickStyle> {
         }
         1 => {
             let mut s = style(2, 1, 0, &light);
-            // A shade of 15% of the light is one of 42% of the numbers.
-            if let Some(Color::Theme { shade, .. }) = &mut s.style.line_color {
-                *shade = Some(108);
+            if let Color::Theme { color, .. } = color {
+                s.style.line_color = Some(Color::Mixed {
+                    color,
+                    white: false,
+                    left: 15_000,
+                });
             }
             s
         }
@@ -276,10 +289,17 @@ mod tests {
 
     #[test]
     fn changes_of_colors_are_those_of_office() {
-        // Accent 1 darker 25% and lighter 40%, as the color picker shows them.
+        // Accents darker 25% and lighter 40, 60 and 80%: `ForeColor.RGB` of
+        // PowerPoint 16 after `ForeColor.Brightness` was set.
         assert_eq!(ColorChange::LumMod(75_000).of(0x4472C4), 0x2F5597);
-        let lighter = ColorChange::LumOff(40_000).of(ColorChange::LumMod(60_000).of(0x4472C4));
-        assert_eq!(lighter, 0x8FAADC);
+        let lighter = |by: i32, rgb| {
+            let changes = [ColorChange::LumMod(100_000 - by), ColorChange::LumOff(by)];
+            ColorChange::all(&changes, rgb)
+        };
+        assert_eq!(lighter(40_000, 0x4472C4), 0x8FAADC);
+        assert_eq!(lighter(40_000, 0xED7D31), 0xF4B183);
+        assert_eq!(lighter(60_000, 0xFFC000), 0xFFE699);
+        assert_eq!(lighter(80_000, 0x5B9BD5), 0xDEEBF7);
         assert_eq!(ColorChange::Tint(100_000).of(0x4472C4), 0x4472C4);
         assert_eq!(ColorChange::Shade(0).of(0x4472C4), 0);
         assert_eq!(ColorChange::Tint(0).of(0x4472C4), 0xFFFFFF);

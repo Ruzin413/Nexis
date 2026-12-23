@@ -249,9 +249,12 @@ mod tests {
         e.set_view_width(900.0);
         e.set_page_view(PageView::Web);
         e.lay_out_all();
-        let line = e.core.heights.get(0);
-        // The break leaves a line of its own, and what follows is below.
-        assert!((e.core.item_top(2) - e.core.item_top(0) - 3.0 * line).abs() < 0.5);
+        // The break leaves a line of its own, and what follows is below: three
+        // lines, and the space after each of the two paragraphs.
+        let first = e.core.heights.get(0);
+        let line = f64::from(e.core.layouts[&b[0]].lines[0].height);
+        let down = e.core.item_top(2) - e.core.item_top(0);
+        assert!((down - 2.0 * first - line).abs() < 0.5, "{down}");
     }
 
     #[test]

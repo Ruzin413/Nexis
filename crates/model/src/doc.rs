@@ -342,6 +342,13 @@ pub enum Color {
         tint: Option<u8>,
         shade: Option<u8>,
     },
+    /// A theme colour mixed in light with white or black, as `a:tint` and
+    /// `a:shade` do; `left` is what stays of it, in 1000ths of a percent.
+    Mixed {
+        color: ThemeColor,
+        white: bool,
+        left: i32,
+    },
 }
 
 /// Word's highlight colours. `None` is an explicit "no highlight".

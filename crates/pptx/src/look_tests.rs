@@ -1062,3 +1062,95 @@ fn a_table_with_another_grid_is_written() {
     };
     assert_eq!(text(&back), text(&table));
 }
+
+#[test]
+fn a_table_with_another_style_is_written() {
+    let bytes = data_file("powerpoint.pptx");
+    let (mut p, file) = open(&bytes).unwrap();
+    let tables = |p: &Presentation| {
+        let mut all = Vec::new();
+        for &id in p.slide_ids() {
+            for s in &p.slide(id).unwrap().shapes {
+                all.extend(s.table().map(|t| (id, s.id, t.clone())));
+            }
+        }
+        all
+    };
+    let (slide, shape, mut table) = tables(&p).swap_remove(0);
+    assert_eq!(table.options, ["firstRow", "bandRow"]);
+    // "No Style, No Grid" without the header row, with a last column: what
+    // PowerPoint writes for that, but for the order of the attributes.
+    table.style = Some("{2D5ABB26-0587-4C30-8999-92F81FD0307C}".into());
+    table.options = vec!["bandRow".into(), "lastCol".into()];
+    let set = |table: &SlideTable| SlideOp::SetTable {
+        slide,
+        shape,
+        table: Box::new(table.clone()),
+    };
+    apply(&mut p, set(&table));
+    let (q, saved) = reopen(&file, &p);
+    let (_, _, back) = tables(&q).swap_remove(0);
+    assert_eq!((&back.style, &back.options), (&table.style, &table.options));
+    let changed = changed(&bytes, &saved);
+    assert_eq!(changed.len(), 1, "{changed:?}");
+    let text = text_of(&saved, &changed[0]);
+    let want = r#"<a:tblPr bandRow="1" lastCol="1"><a:tableStyleId>{2D5ABB26-0587-4C30-8999-92F81FD0307C}</a:tableStyleId></a:tblPr>"#;
+    assert!(text.contains(want), "{text}");
+
+    // None of it, and a row more.
+    table.style = None;
+    table.options.clear();
+    table.rows.push(table.rows[0].clone());
+    apply(&mut p, set(&table));
+    let (q, _) = reopen(&file, &p);
+    let (_, _, back) = tables(&q).swap_remove(0);
+    assert_eq!((&back.style, back.options.len()), (&None, 0));
+    assert_eq!(back.rows.len(), table.rows.len());
+}
+
+/// "Transparent, Colored Outline - Accent 1" as PowerPoint 16 writes it.
+const NO_FILL_STYLE: &str = r#"<p:style><a:lnRef idx="0"><a:scrgbClr r="0" g="0" b="0"/></a:lnRef><a:fillRef idx="0"><a:scrgbClr r="0" g="0" b="0"/></a:fillRef><a:effectRef idx="0"><a:scrgbClr r="0" g="0" b="0"/></a:effectRef><a:fontRef idx="minor"><a:schemeClr val="accent1"/></a:fontRef></p:style>"#;
+
+#[test]
+fn looks_are_those_powerpoint_writes() {
+    let (mut p, file) = open(&data_file("powerpoint.pptx")).unwrap();
+    let is_plain = |s: &&Shape| matches!(s.kind, ShapeKind::Auto(_)) && s.placeholder.is_none();
+    let mut ids = p.slide_ids().iter();
+    let found = ids.find_map(|id| {
+        let s = p.slide(*id).unwrap().shapes.iter().find(is_plain)?;
+        Some((*id, s.id))
+    });
+    let (slide, shape) = found.expect("a shape");
+    let written = |p: &Presentation| {
+        let (q, saved) = reopen(&file, p);
+        let i = p.slide_ids().iter().position(|id| *id == slide).unwrap();
+        let back = q.slide(q.slide_ids()[i]).unwrap();
+        let mut styles = back.shapes.iter().filter(is_plain);
+        let style = styles.find_map(|s| s.style.clone());
+        (
+            style,
+            text_of(&saved, &format!("/ppt/slides/slide{}.xml", i + 1)),
+        )
+    };
+    // Row and column 1: "Colored Fill - Accent 1".
+    for (row, line) in [
+        (
+            1,
+            r#"<a:lnRef idx="2"><a:schemeClr val="accent1"><a:shade val="15000"/></a:schemeClr></a:lnRef>"#,
+        ),
+        (7, NO_FILL_STYLE),
+    ] {
+        let style = quick_style(row, 1).unwrap().style;
+        apply(
+            &mut p,
+            SlideOp::SetStyle {
+                slide,
+                shape,
+                style: Some(Box::new(style.clone())),
+            },
+        );
+        let (back, text) = written(&p);
+        assert_eq!(back, Some(style));
+        assert!(text.contains(line), "{row}: {text}");
+    }
+}

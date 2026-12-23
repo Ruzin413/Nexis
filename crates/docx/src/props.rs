@@ -777,6 +777,8 @@ pub(crate) fn write_rpr(f: &CharFormat, w: &W, doc: &Doc) -> Result<String, Erro
                 let (v, theme, tint, shade) = match c {
                     Color::Auto => ("auto".to_string(), None, None, None),
                     Color::Rgb(v) => (format!("{v:06X}"), None, None, None),
+                    // `w:themeTint` counts in another way.
+                    Color::Mixed { .. } => (format!("{:06X}", doc.color_rgb(c)), None, None, None),
                     Color::Theme { color, tint, shade } => (
                         format!("{:06X}", doc.color_rgb(c)),
                         Some(name_of(THEME_COLORS, *color).to_string()),

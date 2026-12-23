@@ -106,9 +106,14 @@ fn read_style(element: &str, ctx: &Ctx) -> ShapeStyle {
     for c in &children {
         let t = c.text(element);
         let a = attrs(element, c);
-        let color = parts(t)
-            .ok()
-            .and_then(|(_, k)| props::read_color(k.first()?.text(t), ctx));
+        let index = u32v(xml::get(&a, "idx"));
+        let color = parts(t).ok().and_then(|(_, k)| {
+            let first = k.first()?;
+            // Office writes this black where the style gives nothing.
+            let nothing = index == Some(0) && first.local == "scrgbClr";
+            let color = props::read_color(first.text(t), ctx);
+            color.filter(|c| !(nothing && *c == Color::Rgb(0)))
+        });
         match c.local.as_str() {
             "lnRef" => {
                 st.line_ref = u32v(xml::get(&a, "idx")).unwrap_or(0);
@@ -883,24 +888,40 @@ fn grid(t: &SlideTable) -> (&[i64], Vec<(i64, Vec<(u32, u32, bool, bool)>)>) {
     (&t.columns, rows.collect())
 }
 
-/// A whole `a:tbl`, with the markup of its `a:tblPr` when that is kept.
-fn table_xml(t: &SlideTable, props: Option<&str>, out: &mut ShapeOut) -> Result<String, Error> {
-    let mut s = String::from("<a:tbl>");
-    if let Some(p) = props {
-        s.push_str(p);
-    } else {
-        s.push_str("<a:tblPr");
-        for o in &t.options {
-            s.push_str(&format!(r#" {}="1""#, xml::escape_attr(o)));
-        }
-        match &t.style {
-            Some(id) => s.push_str(&format!(
-                "><a:tableStyleId>{}</a:tableStyleId></a:tblPr>",
-                xml::escape_text(id)
-            )),
-            None => s.push_str("/>"),
-        }
+/// The `a:tblPr` of `new`, from that of `old`, whose other properties stay.
+fn table_props(had: &str, old: &SlideTable, new: &SlideTable) -> Result<String, Error> {
+    let gone = old.options.iter().filter(|o| !new.options.contains(o));
+    let come = new.options.iter().filter(|o| !old.options.contains(o));
+    let mut changes: Vec<_> = gone.map(|o| (o.as_str(), None)).collect();
+    changes.extend(come.map(|o| (o.as_str(), Some("1".to_string()))));
+    let mut s = props::set_root_attrs(had, &changes)?;
+    if old.style != new.style {
+        let id = new.style.as_ref().map(|id| {
+            let id = xml::escape_text(id);
+            format!("<a:tableStyleId>{id}</a:tableStyleId>")
+        });
+        let names = ["tableStyleId", "tableStyle"];
+        let order = ["tableStyleId", "extLst"];
+        let before = [
+            "noFill",
+            "solidFill",
+            "gradFill",
+            "blipFill",
+            "pattFill",
+            "grpFill",
+            "effectLst",
+            "effectDag",
+        ];
+        let order = [&before[..], &order[..]].concat();
+        s = set_children(&s, &names, &id.unwrap_or_default(), &order)?;
     }
+    Ok(s)
+}
+
+/// A whole `a:tbl` with this `a:tblPr`.
+fn table_xml(t: &SlideTable, props: &str, out: &mut ShapeOut) -> Result<String, Error> {
+    let mut s = String::from("<a:tbl>");
+    s.push_str(props);
     s.push_str("<a:tblGrid>");
     for w in &t.columns {
         s.push_str(&format!(r#"<a:gridCol w="{w}"/>"#));
@@ -945,14 +966,17 @@ fn patch_table(
     let Some(tbl) = tree.nodes.iter().position(|n| n.local == "tbl") else {
         return Ok(None);
     };
+    let had = tree.children(tbl).find(|n| n.local == "tblPr");
+    let props = match had {
+        Some(n) if (&old.style, &old.options) == (&new.style, &new.options) => {
+            n.text(frame).to_string()
+        }
+        Some(n) => table_props(n.text(frame), old, new)?,
+        None => table_props("<a:tblPr/>", old, new)?,
+    };
     if grid(old) != grid(new) {
         let n = &tree.nodes[tbl];
-        let props = tree
-            .children(tbl)
-            .find(|n| n.local == "tblPr")
-            .filter(|_| (&old.style, &old.options) == (&new.style, &new.options))
-            .map(|n| n.text(frame));
-        return Ok(Some((n.range(), table_xml(new, props, out)?)));
+        return Ok(Some((n.range(), table_xml(new, &props, out)?)));
     }
     let rows: Vec<usize> = tree.nodes[tbl]
         .children
@@ -961,6 +985,14 @@ fn patch_table(
         .filter(|c| tree.nodes[*c].local == "tr")
         .collect();
     let mut edits = Vec::new();
+    match had {
+        Some(n) if n.text(frame) != props => edits.push((n.range(), props)),
+        None if props != "<a:tblPr/>" => {
+            let at = tree.nodes[tbl].tag_end;
+            edits.push((at..at, props));
+        }
+        _ => {}
+    }
     for (r, (a, b)) in old.rows.iter().zip(&new.rows).enumerate() {
         let Some(&tr) = rows.get(r) else { continue };
         let cells: Vec<usize> = tree.nodes[tr]
@@ -1134,7 +1166,8 @@ fn generate(shape: &Shape, out: &mut ShapeOut) -> Result<String, Error> {
                 nv_pr(shape),
                 xfrm_xml("p:xfrm", &tr)
             );
-            s.push_str(&table_xml(t, None, out)?);
+            let props = table_props("<a:tblPr/>", &SlideTable::default(), t)?;
+            s.push_str(&table_xml(t, &props, out)?);
             s.push_str("</a:graphicData></a:graphic></p:graphicFrame>");
             s
         }

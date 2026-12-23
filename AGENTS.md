@@ -30,6 +30,14 @@ Read `Plan.md` first. It is the source of truth for what we build and why.
 
 ## Building
 
+**Since 23 December 2026 nothing is built on this PC, by the user's wish.** No
+queue, no `check.py`, no `cargo` except `cargo fmt -p`. `bash
+target/handover/try.sh "<message>"` sends the present files to GitHub (branch
+`ci/fix`), waits, and prints compile errors and failed tests; full outputs lie in
+`target/github/<run>/`. It takes 6 to 18 minutes: collect repairs, read them
+twice, run it in the background. What follows about the queue holds only if the
+user wants builds here again.
+
 One queue builds and tests for everybody: it builds once for all who wait and
 runs each one's tests from that build. A build agent keeps it running.
 

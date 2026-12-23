@@ -1,7 +1,7 @@
 //! The shapes of a slide by name: to select, hide, rename and restack them.
 
 use ed_model::slide_ops::SlideOp;
-use ed_model::slides::{Shape, ShapeId, SlideError};
+use ed_model::slides::{Shape, ShapeId, ShapeKind, SlideError};
 use ed_text::Shaper;
 
 use crate::editor::SlideEditor;
@@ -18,6 +18,22 @@ pub struct ListedShape {
 }
 
 impl<S: Shaper> SlideEditor<S> {
+    /// Whether a click inside this shape puts the caret into its text. One
+    /// without words is selected instead and can be dragged, as in
+    /// PowerPoint; what is typed then goes into it too.
+    pub fn click_types(&self, id: ShapeId) -> bool {
+        let slide = self.current_slide();
+        let Some(s) = slide.and_then(|s| self.deck.pres.shape(s, id)) else {
+            return false;
+        };
+        let ShapeKind::Auto(a) = &s.kind else {
+            return false;
+        };
+        let mut words = a.text.iter().flat_map(|t| &t.paragraphs);
+        let has_words = words.any(|p| !p.text.is_empty());
+        a.text_box || s.placeholder.is_some() || has_words
+    }
+
     /// The shapes of the slide, the one on top first, those of a group
     /// below it.
     pub fn shape_list(&self) -> Vec<ListedShape> {

@@ -391,17 +391,15 @@ impl<S: Shaper> Core<S> {
                 },
             });
         }
-        // Other programs get the text without object characters.
-        let text = self
-            .selected_text()
-            .chars()
-            .filter(|c| *c != ed_model::doc::OBJECT)
-            .collect();
-        Some(Clip {
-            text,
+        let mut clip = Clip {
+            text: self.selected_text(),
             paragraphs,
             blocks: self.copy_blocks(),
-        })
+        };
+        // Other programs get what equations say, and no object characters.
+        super::equation_edit::told(&mut clip);
+        clip.text.retain(|c| c != ed_model::doc::OBJECT);
+        Some(clip)
     }
 
     /// Operations pasting `clip` over the selection. Objects whose media
@@ -678,9 +676,7 @@ impl<S: Shaper> DocEditor<S> {
         if let Some(clip) = self.equation_copy() {
             return clip;
         }
-        let mut clip = self.core.copy_clip()?;
-        super::equation_edit::told(&mut clip);
-        Some(clip)
+        self.core.copy_clip()
     }
 
     /// Pastes formatted paragraphs copied in Nexis.

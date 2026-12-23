@@ -1,4 +1,4 @@
-use ed_model::slides::{Fill, Paint, ShapeId};
+use ed_model::slides::{Paint, ShapeId};
 use ed_render::Rect;
 use ed_text::FakeShaper;
 
@@ -37,7 +37,17 @@ fn every_look_is_saved_and_found_again() {
     let (file, mut e) = deck();
     let id = square(&mut e);
     let before = shape(&e, id);
-    for (row, column) in [(0, 0), (1, 1), (2, 6), (3, 2), (5, 4), (7, 3), (9, 5)] {
+    for (row, column) in [
+        (0, 0),
+        (1, 1),
+        (2, 6),
+        (3, 2),
+        (5, 4),
+        (7, 3),
+        (8, 1),
+        (9, 5),
+        (10, 2),
+    ] {
         e.set_shape_look(row, column).unwrap();
         assert_eq!(e.shape_look(), Some((row, column)));
         let bytes = file.save(e.presentation()).unwrap();

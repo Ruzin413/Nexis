@@ -401,7 +401,8 @@ impl DocxFile {
         now: &MailMerge,
     ) -> Result<[Option<String>; 2], Error> {
         let same = was.is_some_and(|w| w.source == now.source && w.left_out == now.left_out);
-        if same {
+        // Without its markup the links to the list are written anew.
+        if same && now.origin.is_some() {
             return Ok([None, None]);
         }
         self.drop_source(package, part)?;
@@ -443,6 +444,8 @@ fn element(
 ) -> Result<String, Error> {
     let [list, people] = links;
     let base = now.origin.as_deref();
+    // Without markup to begin with nothing is there already.
+    let was = was.filter(|_| base.is_some());
     // The prefix for links may have to be made known.
     let own = format!(" xmlns:r=\"{REL_NS}\"");
     let (r, known) = match &r {

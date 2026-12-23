@@ -68,6 +68,13 @@ fn paint_of(color: Option<&Color>) -> Paint {
         None => Paint::Clear,
         Some(Color::Auto) => Paint::Rgb(0),
         Some(Color::Rgb(c)) => Paint::Rgb(*c),
+        Some(Color::Mixed { color, white, left }) => {
+            let part = (100 - left.clamp(&0, &100_000) / 1000) as i8;
+            Paint::Theme {
+                slot: color.slot() as u8,
+                tint: if *white { part } else { -part },
+            }
+        }
         Some(Color::Theme { color, tint, shade }) => Paint::Theme {
             slot: color.slot() as u8,
             tint: match (tint, shade) {

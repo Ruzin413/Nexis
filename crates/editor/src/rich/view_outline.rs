@@ -174,19 +174,25 @@ impl<S: Shaper> Core<S> {
             return self.fold_items(0..i + 1, false);
         };
         let mut level = u8::MAX;
+        let mut nearest = true;
         loop {
             let head = self.outline.heads[k];
             if head.1 < level {
                 level = head.1;
                 let at = self.item_of(head.0).unwrap_or(0);
-                let under = self.under_head(k);
-                // Of the nearest heading its text, of those above it all
-                // that is one level down.
-                let end = match self.outline.heads.get(k + 1) {
-                    Some(h) => self.item_of(h.0).unwrap_or(under.end),
-                    None => under.end,
+                // Of the nearest heading its text, of those above it only
+                // themselves.
+                let end = match nearest {
+                    true => {
+                        let under = self.under_head(k).end;
+                        let next = self.outline.heads.get(k + 1);
+                        let next = next.and_then(|h| self.item_of(h.0));
+                        next.unwrap_or(under).min(under)
+                    }
+                    false => at + 1,
                 };
-                self.fold_items(at..end.min(under.end).max(at + 1), false);
+                nearest = false;
+                self.fold_items(at..end.max(at + 1), false);
             }
             if level == 1 || k == 0 {
                 break;

@@ -389,6 +389,10 @@ impl<'a> Collector<'a> {
                     self.flags.names = true;
                 }
                 if is_data_table(name) {
+                    // One out of place reads nothing, not even itself.
+                    if let Some(Err(_)) = DataTable::of(e, self.cell) {
+                        return;
+                    }
                     // Its inputs get other values: only the two lines count.
                     args.iter().skip(2).for_each(|a| self.collect(a));
                     return;

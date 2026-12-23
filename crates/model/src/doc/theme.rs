@@ -1,6 +1,7 @@
 //! The document theme: the colours and fonts that styles refer to.
 
 use super::*;
+use crate::slides::ColorChange;
 
 /// Fonts of one theme font group: Latin, East Asian, complex script, and
 /// per-script choices such as `Deva`.
@@ -91,6 +92,13 @@ impl Theme {
                     l = l * t + (1.0 - t);
                 }
                 from_hsl(h, s, l.clamp(0.0, 1.0))
+            }
+            Color::Mixed { color, white, left } => {
+                let change = match white {
+                    true => ColorChange::Tint(left),
+                    false => ColorChange::Shade(left),
+                };
+                change.of(self.colors[color.slot()])
             }
         }
     }
@@ -227,8 +235,15 @@ impl Theme {
 
 /// Hue in degrees, saturation and lightness in 0..=1.
 pub(crate) fn to_hsl(rgb: u32) -> (f64, f64, f64) {
-    let c = |shift: u32| f64::from((rgb >> shift) & 0xFF) / 255.0;
-    let (r, g, b) = (c(16), c(8), c(0));
+    hsl_of(channels(rgb))
+}
+
+/// Red, green and blue in 0..=1.
+pub(crate) fn channels(rgb: u32) -> [f64; 3] {
+    [16, 8, 0].map(|shift| f64::from((rgb >> shift) & 0xFF) / 255.0)
+}
+
+pub(crate) fn hsl_of([r, g, b]: [f64; 3]) -> (f64, f64, f64) {
     let max = r.max(g).max(b);
     let min = r.min(g).min(b);
     let l = (max + min) / 2.0;
@@ -253,6 +268,17 @@ fn from_hsl(h: f64, s: f64, l: f64) -> u32 {
 
 /// RGB from HSL; Word truncates each channel, PowerPoint rounds.
 pub(crate) fn from_hsl_with(h: f64, s: f64, l: f64, round: bool) -> u32 {
+    let [r, g, b] = rgb_of(h, s, l);
+    let byte = |v: f64| {
+        let v = v * 255.0;
+        let v = if round { v.round() } else { (v + 1e-6).floor() };
+        v.clamp(0.0, 255.0) as u32
+    };
+    (byte(r) << 16) | (byte(g) << 8) | byte(b)
+}
+
+/// Red, green and blue in 0..=1 from HSL.
+pub(crate) fn rgb_of(h: f64, s: f64, l: f64) -> [f64; 3] {
     let c = (1.0 - (2.0 * l - 1.0).abs()) * s;
     let x = c * (1.0 - ((h / 60.0).rem_euclid(2.0) - 1.0).abs());
     let m = l - c / 2.0;
@@ -264,10 +290,5 @@ pub(crate) fn from_hsl_with(h: f64, s: f64, l: f64, round: bool) -> u32 {
         4 => (x, 0.0, c),
         _ => (c, 0.0, x),
     };
-    let byte = |v: f64| {
-        let v = (v + m) * 255.0;
-        let v = if round { v.round() } else { (v + 1e-6).floor() };
-        v.clamp(0.0, 255.0) as u32
-    };
-    (byte(r) << 16) | (byte(g) << 8) | byte(b)
+    [r + m, g + m, b + m]
 }

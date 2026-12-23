@@ -51,6 +51,7 @@ fn a_sound_is_kept_with_its_file() {
             ..Transition::new(TransitionKind::Push(MoveDirection::Left))
         }),
     };
+    let plain = file.save(&p).unwrap();
     // Not without its bytes.
     assert!(p.apply(&set(Some(ding(false)))).is_err());
     p.media.insert(
@@ -60,7 +61,11 @@ fn a_sound_is_kept_with_its_file() {
             bytes: Arc::from(&b"RIFF"[..]),
         },
     );
-    p.apply(&set(Some(ding(false)))).unwrap();
+    let undo = p.apply(&set(Some(ding(false)))).unwrap();
+    let redo = p.apply(&undo).unwrap();
+    // Undone, the sound stays only for doing it again: no file gets it.
+    assert_eq!(file.save(&p).unwrap(), plain);
+    p.apply(&redo).unwrap();
     let bytes = file.save(&p).unwrap();
     check_package(&bytes);
     let (mut q, again) = crate::open(&bytes).unwrap();

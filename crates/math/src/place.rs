@@ -224,12 +224,18 @@ impl Layout {
                 y > here.y + 0.01
             }
         };
-        // First within the innermost part, then further out.
-        for depth in (0..=from.path.len()).rev() {
-            let rows = self
-                .rows
-                .iter()
-                .filter(|r| r.path.starts_with(&from.path[..depth]));
+        // First within the innermost part, then further out: there the other
+        // parts of the same fraction or sum come before what is around it.
+        let depths = (0..=from.path.len()).rev();
+        for (depth, beside) in depths.flat_map(|d| [(d, true), (d, false)]) {
+            let own = from.path.get(depth).map(|s| s.node);
+            if beside && own.is_none() {
+                continue;
+            }
+            let rows = self.rows.iter().filter(|r| {
+                r.path.starts_with(&from.path[..depth])
+                    && (!beside || r.path.get(depth).map(|s| s.node) == own)
+            });
             let stops = rows.flat_map(|r| {
                 // Another row of the same part, or another line of this one.
                 r.stops

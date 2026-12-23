@@ -77,7 +77,10 @@ fn text_in_a_placeholder_shrinks_and_grows_again() {
         line_reduction: None,
     });
     assert_eq!(fit(&e), whole);
-    e.type_text(&"\npoint".repeat(24)).unwrap();
+    // Room for 335 points. The 10 before each paragraph never shrink, as a PDF
+    // of PowerPoint shows: 13 lines of 28 points fit at about 70 %, and 25
+    // would not fit at any size.
+    e.type_text(&"\npoint".repeat(12)).unwrap();
     let Some(Autofit::Shrink {
         font_scale: Some(scale),
         ..

@@ -270,8 +270,14 @@ fn read(query: &str) -> Option<Read> {
             (Some(q), c) if q == c => quote = None,
             (None, '`' | '\'' | '"') => quote = Some(c),
             (None, c) if c.is_whitespace() => {
-                let next = upper[from + i..].trim_start();
-                if next.starts_with("WHERE") || next.starts_with("ORDER") {
+                // Whole words: a folder can be called "my order".
+                let mut next = upper[from + i..].split_whitespace();
+                let ends = match next.next() {
+                    Some("ORDER") => next.next() == Some("BY"),
+                    Some(word) => word == "WHERE" || word.starts_with("WHERE("),
+                    None => false,
+                };
+                if ends {
                     end = from + i;
                     break;
                 }

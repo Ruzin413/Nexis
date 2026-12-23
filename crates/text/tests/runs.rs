@@ -158,14 +158,16 @@ fn devanagari_in_a_latin_run_falls_back_in_the_same_weight() {
     // Carlito Bold, Noto Sans Devanagari Bold, Carlito Bold.
     assert_eq!(fonts_of(&s), [2, 5, 2]);
     let deva = s.runs.iter().find(|r| r.font == FontId(5)).unwrap();
-    assert_eq!(&text[deva.text.clone()], "नेपाली ");
+    // The space is in the font of the run: in Word's PDF of this text it is
+    // Calibri, before and behind the word.
+    assert_eq!(&text[deva.text.clone()], "नेपाली");
     assert!(close(
         s.clusters
             .iter()
             .filter(|c| deva.text.contains(&c.text.start))
             .map(|c| c.advance)
             .sum(),
-        only(5).shape("नेपाली ", 20.0).width
+        only(5).shape("नेपाली", 20.0).width
     ));
     // Italic Devanagari uses the slanted face; Latin stays in its italic.
     let runs = [run(text.len(), style(CARLITO, false, true, 20.0))];
