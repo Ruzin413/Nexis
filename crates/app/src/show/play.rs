@@ -12,6 +12,7 @@ use ed_model::slides::{
     TransitionSound,
 };
 use ed_render::{Item, Layer, Point, Rect, Scale};
+use ed_slides::morph::{By, Morph};
 use ed_slides::transitions_list::key_of;
 use ed_slides::{Due, Fired, Playback, Renderer, Shown, SlideScene, link_at, shape_at, tint_items};
 use ed_text::Shaper;
@@ -26,6 +27,13 @@ pub enum Effect {
     Push(MoveDirection),
     /// Pieces of pictures of both slides, by the transition's key.
     Pieces(String),
+    /// What both slides have moves from one to the other.
+    Morph(By),
+}
+
+/// Whether a transition is Morph, and how.
+fn morphs(kind: &TransitionKind) -> Option<By> {
+    By::of(&key_of(kind)?)
 }
 
 /// A change under way.
@@ -157,10 +165,16 @@ impl<S: Shaper> Play<S> {
         self.step = if done { self.playback.clicks() } else { 0 };
         self.step_at = (!done).then_some(now);
         self.waits = true;
-        let transition = self
-            .current()
-            .and_then(|id| self.pres.slide(id)?.transition.as_ref());
-        let Some(t) = transition.filter(|_| !done && !self.still) else {
+        let change_of = |id: SlideId| self.pres.slide(id)?.transition.as_ref();
+        let transition = match done {
+            false => self.current().and_then(change_of),
+            // Morph also goes back the way it came.
+            true => from
+                .filter(|id| self.pres.slide_index(*id) > self.nav.current())
+                .and_then(change_of)
+                .filter(|t| self.current().is_some() && morphs(&t.kind).is_some()),
+        };
+        let Some(t) = transition.filter(|_| !self.still) else {
             return;
         };
         let effect = match &t.kind {
@@ -170,9 +184,10 @@ impl<S: Shaper> Play<S> {
             } => Effect::ThroughBlack,
             TransitionKind::Push(d) => Effect::Push(*d),
             TransitionKind::Fade { .. } => Effect::Fade,
-            kind => match key_of(kind) {
-                Some(key) => Effect::Pieces(key),
-                None => return,
+            kind => match (morphs(kind), key_of(kind)) {
+                (Some(by), _) => Effect::Morph(by),
+                (None, Some(key)) => Effect::Pieces(key),
+                (None, None) => return,
             },
         };
         // Damage in a file must not hold the show up.
@@ -186,7 +201,7 @@ impl<S: Shaper> Play<S> {
             long,
         });
         // The slide's own animations wait for it to be there.
-        self.step_at = Some(now + long);
+        self.step_at = (!done).then_some(now + long);
     }
 
     /// The change under way and how much of it is done, 0 to 1.
@@ -200,7 +215,9 @@ impl<S: Shaper> Play<S> {
     pub fn restart_change(&mut self, now: Instant) {
         if let Some(c) = &mut self.change {
             c.at = now;
-            self.step_at = Some(now + c.long);
+            if !self.back {
+                self.step_at = Some(now + c.long);
+            }
         }
     }
 
@@ -231,13 +248,14 @@ impl<S: Shaper> Play<S> {
 
     /// The slide that a change leaves behind, as it was left.
     pub fn left(&mut self, slide: SlideId) -> Moment {
+        // One goes back only from where a slide begins.
         let clicks = self
             .pres
             .slide(slide)
             .map_or(0, |s| s.animation_steps().len().saturating_sub(1));
         Moment {
             slide,
-            step: clicks,
+            step: if self.back { 0 } else { clicks },
             ms: LONG_AGO,
             clock: LONG_AGO,
         }
@@ -262,6 +280,39 @@ impl<S: Shaper> Play<S> {
         let playback = Playback::of(&self.pres, m.slide, &scene);
         let now = playback.after_clicks(m.step, m.ms, fired, m.clock);
         Playback::ranges(&scene, &now)
+    }
+
+    /// The way from one slide to another as Morph goes it; `None` if they
+    /// can only fade.
+    pub fn morph(&mut self, old: Moment, new: Moment, by: By) -> Option<Morph> {
+        let (a, b) = (self.there(old), self.there(new));
+        let old_there = |id: ShapeId| a.get(&id).copied();
+        let new_there = |id: ShapeId| b.get(&id).copied();
+        Morph::new(
+            &mut self.renderer,
+            &self.pres,
+            (old.slide, &old_there),
+            (new.slide, &new_there),
+            by,
+        )
+    }
+
+    /// The shapes that show at a moment, and how far from their places.
+    fn there(&mut self, m: Moment) -> HashMap<ShapeId, (f32, f32)> {
+        let parts = self.parts(m);
+        let Some(scene) = self.scene(m.slide) else {
+            return HashMap::new();
+        };
+        let mut all = HashMap::new();
+        for (id, range) in scene.parts.iter().filter(|p| !p.1.is_empty()) {
+            let around = |p: &&(Range<usize>, Shown)| {
+                p.0.start <= range.start && range.end <= p.0.end && p.1.alpha > 0.0
+            };
+            if let Some((_, shown)) = parts.iter().find(around) {
+                all.insert(*id, (shown.dx, shown.dy));
+            }
+        }
+        all
     }
 
     /// What a slide shows at a moment, in slide pixels.
@@ -347,7 +398,9 @@ impl<S: Shaper> Play<S> {
     pub fn next(&mut self, now: Instant) -> Step {
         if self.change(now).is_some() {
             self.change = None;
-            self.step_at = Some(now);
+            if !self.back {
+                self.step_at = Some(now);
+            }
             return self.nav.here();
         }
         if self.step < self.playback.clicks() {
@@ -783,6 +836,42 @@ mod tests {
         let gone = p.scene(slide).unwrap();
         let range = &gone.parts.iter().find(|x| x.0 == other).unwrap().1;
         assert!(p.parts(left).iter().all(|x| !x.0.contains(&range.start)));
+    }
+
+    #[test]
+    fn morph_goes_back_the_way_it_came() {
+        let (mut p, t) = show(|t| {
+            t.kind = ed_slides::transitions_list::kind_of("morph option=byWord");
+        });
+        let ids = p.pres.slide_ids().to_vec();
+        p.next(t);
+        let change = p.change(t + ms(100)).unwrap().0.clone();
+        assert_eq!(change.effect, Effect::Morph(By::Word));
+        assert_eq!(change.from, Some(ids[0]));
+        let (old, new) = (p.left(ids[0]), p.moment(t).unwrap());
+        assert!(p.morph(old, new, By::Word).is_some());
+        // Of the two boxes only the one that shows already is there.
+        assert_eq!(p.there(new).len(), 1);
+        let t = t + ms(400);
+        assert_eq!(p.prev(t), Step::Slide(0));
+        let change = p.change(t + ms(100)).unwrap().0.clone();
+        assert_eq!(change.effect, Effect::Morph(By::Word));
+        assert_eq!(change.from, Some(ids[1]));
+        let old = p.left(ids[1]);
+        assert_eq!((old.step, p.there(old).len()), (0, 1));
+        p.restart_change(t + ms(50));
+        assert!(p.moving(t + ms(449)) && !p.moving(t + ms(450)));
+        // A click ends it, and nothing plays again.
+        p.next(t);
+        assert_eq!(p.next(t), Step::Slide(1));
+        p.prev(t + ms(400));
+        assert_eq!(p.next(t + ms(410)), Step::Slide(0));
+        assert!(!p.moving(t + ms(410)));
+        // The other changes are not shown on the way back.
+        let (mut p, t) = show(|_| {});
+        p.next(t);
+        p.prev(t + ms(400));
+        assert!(p.change(t + ms(400)).is_none());
     }
 
     #[test]
