@@ -79,6 +79,7 @@ fn read(
     }
     let all = shelf::AllTemplates {
         folder: folder.to_path_buf(),
+        open: None,
     };
     let path = all.path(id).ok_or("It is not there any more.")?;
     let kind = form::template_kind(&path).ok_or("It is not a template.")?;

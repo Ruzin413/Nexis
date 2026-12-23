@@ -38,8 +38,12 @@ mod tests {
             assert!((130..=175).contains(&size.height.0), "{}: {size:?}", o.id);
             // More than one color.
             let bytes = image.as_bytes(0).unwrap();
-            let first = &bytes[..4];
-            assert!(bytes.chunks_exact(4).any(|p| p != first), "{}", o.id);
+            let first = &bytes.as_chunks::<4>().0[0];
+            assert!(
+                bytes.as_chunks::<4>().0.iter().any(|p| p != first),
+                "{}",
+                o.id
+            );
         }
         assert!(draw(&Presentation::default(), 0, 100).is_none());
     }

@@ -7,6 +7,7 @@ use std::sync::Arc;
 
 use ed_model::slides::Presentation;
 use ed_opc::Package;
+use ed_pptx::PptxFile;
 use ed_slides::design::Colors;
 use ed_slides::template::{self, About, Logo, Recipe, TemplateError, TemplateId, Templates, ours};
 use ed_ui::Kind;
@@ -243,6 +244,9 @@ pub fn copied(folder: &Path, entry: &Entry, set: usize, about: &About) -> Result
 /// The place that knows all templates for presentations.
 pub struct AllTemplates {
     pub folder: PathBuf,
+    /// The package of the presentation that is open, which one to be kept
+    /// may come from.
+    pub open: Option<Arc<PptxFile>>,
 }
 
 impl AllTemplates {
@@ -254,6 +258,24 @@ impl AllTemplates {
         plain
             .then(|| self.folder.join(name))
             .filter(|p| p.is_file())
+    }
+}
+
+impl AllTemplates {
+    /// A presentation needs the package its layouts are from.
+    fn bytes(&self, pres: &Presentation) -> Result<Vec<u8>, String> {
+        let text = |e: ed_pptx::Error| e.to_string();
+        if let Some(bytes) = self.open.as_ref().and_then(|f| f.save(pres).ok()) {
+            return Ok(bytes);
+        }
+        let name = pres.masters.values().next().map(|m| m.name.as_str());
+        let ours = ours::all()
+            .iter()
+            .find(|o| Some(o.recipe.name.as_str()) == name);
+        match ours {
+            Some(o) => made(&o.recipe, 0)?.file.save(pres).map_err(text),
+            None => ed_pptx::save_new(pres).map_err(text),
+        }
     }
 }
 
@@ -278,8 +300,7 @@ impl Templates for AllTemplates {
 
     fn save(&self, about: About, pres: &Presentation) -> Result<TemplateId, TemplateError> {
         let about = about.tidy();
-        let bytes = ed_pptx::save_new(pres);
-        let bytes = bytes.map_err(|e| TemplateError::Failed(e.to_string()))?;
+        let bytes = self.bytes(pres).map_err(TemplateError::Failed)?;
         keep(&self.folder, Kind::Presentation, &bytes, &about)
             .map(|path| own_id(&path))
             .map_err(TemplateError::Failed)
@@ -355,6 +376,7 @@ mod tests {
         let dir = TestDir::new("shelf-all");
         let all = AllTemplates {
             folder: dir.path().join("mine"),
+            open: None,
         };
         let first = all.list()[0].0.clone();
         let pres = all.make(&first).unwrap();

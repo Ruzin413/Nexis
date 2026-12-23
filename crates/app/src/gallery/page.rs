@@ -4,7 +4,7 @@
 use std::path::PathBuf;
 
 use ed_slides::design::Colors;
-use ed_slides::template::About;
+use ed_slides::template::{About, ours};
 use ed_ui::controls::{heading, icon_button, muted, search_field, small_button};
 use ed_ui::dialog::{Dialog, Input, Row};
 use ed_ui::icons::icon;
@@ -214,15 +214,20 @@ impl Gallery {
         let nothing = cards.is_empty() && read;
         let own = self.filter == Filter::Own;
         let folder = self.folder.to_string_lossy().into_owned();
-        let bar =
-            self.bar("Templates".into(), cx)
-                .child(search_field(self.search.clone()).w(px(280.)))
-                .child(
-                    small_button("template-keep", "Save the open file as a template", false)
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.command(TemplateCommand::Keep, cx);
-                        })),
-                );
+        let bar = self
+            .bar("Templates".into(), cx)
+            .child(search_field(self.search.clone()).w(px(280.)))
+            .child(
+                small_button("template-new", "Create a template", true)
+                    .on_click(cx.listener(|this, _, window, cx| this.begin_creator(0, window, cx))),
+            )
+            .child(
+                small_button("template-keep", "Save the open file as a template", false).on_click(
+                    cx.listener(|this, _, _, cx| {
+                        this.command(TemplateCommand::Keep, cx);
+                    }),
+                ),
+            );
         let chips = div()
             .flex()
             .flex_none()
@@ -470,7 +475,12 @@ impl Gallery {
             .on_click(cx.listener(|this, _, window, cx| this.copy(window, cx)));
         let row = div().flex().flex_wrap().gap_2().child(copy);
         let Some(path) = entry.path().map(PathBuf::from) else {
-            return row;
+            let design = ours::all().iter().position(|o| o.id() == entry.id);
+            return row.children(design.map(|base| {
+                small_button("template-change", "Make my own of it", false).on_click(
+                    cx.listener(move |this, _, window, cx| this.begin_creator(base, window, cx)),
+                )
+            }));
         };
         let edit =
             small_button("template-edit", "Change it", false).on_click(cx.listener(
@@ -606,6 +616,19 @@ impl Gallery {
         let first = self.first(cx);
         let room = f32::from(window.viewport_size().width) - 2. * SIDE + GAP;
         let cols = ((room / (CARD.0 + 2. + GAP)) as isize).max(1);
+        if self.creator.is_some() {
+            // Letters go to the field for a color.
+            if !self.focus.is_focused(window) && keys.key != "escape" {
+                return;
+            }
+            match keys.key.as_str() {
+                "escape" => self.end_creator(cx),
+                "left" | "up" => self.creator_step(-1, cx),
+                "right" | "down" => self.creator_step(1, cx),
+                _ => return,
+            }
+            return cx.stop_propagation();
+        }
         match keys.key.as_str() {
             "escape" if looks => self.chosen = None,
             "escape" => return self.close(window, cx),
@@ -697,6 +720,7 @@ impl Render for Gallery {
         let chosen = self.chosen.clone();
         let entry = chosen.as_ref().and_then(|c| self.entry(&c.id)).cloned();
         let page: AnyElement = match (chosen, entry) {
+            _ if self.creator.is_some() => self.creator_page(window, cx),
             (Some(c), Some(e)) => self.closer(c, e, window, cx).into_any_element(),
             _ => self.list(window, cx).into_any_element(),
         };

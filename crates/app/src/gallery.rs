@@ -36,6 +36,9 @@ const KEPT: usize = 4;
 /// Pictures kept; the oldest go first.
 const MOST: usize = 160;
 
+/// The slides of a template in one of its sets of colors, if it has any.
+type Made = ((TemplateId, usize), Option<Arc<Presentation>>);
+
 /// Slide `at` of a template in one of its sets of colors, so many pixels wide.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 struct Key {
@@ -78,7 +81,7 @@ pub struct Gallery {
     order: VecDeque<Key>,
     waiting: Vec<Key>,
     drawn_now: usize,
-    made: VecDeque<((TemplateId, usize), Option<Arc<Presentation>>)>,
+    made: VecDeque<Made>,
     /// A template is being created: the choices, and what comes of them.
     creator: Option<creator::Creator>,
     draft: Option<Entry>,

@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use ed_slides::template::invent::{Behind, FONT_PAIRS, color_of_picture, colors_from};
 use ed_slides::template::{self, About, ColorSet, Logo, Recipe, ours};
-use ed_ui::controls::{check, field, heading, muted, small_button};
+use ed_ui::controls::{field, heading, muted, small_button};
 use ed_ui::names::Named;
 use ed_ui::theme::{self, rgb};
 use gpui::{
@@ -145,7 +145,10 @@ impl Gallery {
                 .trim_start_matches('#')
                 .to_owned();
             if let (6, Ok(c)) = (text.len(), u32::from_str_radix(&text, 16)) {
-                this.choice(cx, |c_| c_.colors = Some(colors_from(c)));
+                this.choice(cx, |all| {
+                    all.colors = Some(colors_from(c));
+                    all.set = 0;
+                });
             }
         })
         .detach();
@@ -428,11 +431,7 @@ impl Gallery {
                     c.skip.insert(i);
                 }
             };
-            slides.push(
-                check(("wanted", i), "", on)
-                    .child(title)
-                    .on_click(cx.listener(move |this, _, _, cx| this.choice(cx, change))),
-            );
+            slides.push(self.pick(("wanted", i), title, on, cx, change));
         }
         div()
             .id("choices")
@@ -462,7 +461,7 @@ impl Gallery {
                     .child(muted("On the title page and small on all others."))
                     .child(div().flex().child(logo)),
             )
-            .child(Self::part("Slides").children(slides))
+            .child(Self::part("Slides").child(Self::wrap(slides)))
     }
 
     pub(super) fn creator_page(
