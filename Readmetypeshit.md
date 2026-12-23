@@ -233,8 +233,9 @@ themes, slide sorter, notes, guides.
   the pages, zoom, copy text. A PDF cannot be changed yet.
 - **Edit as a Word document** makes a new Word document out of a PDF, with real
   footnotes, tables, lists, headings and pictures. Good with files made by Word.
-  With PDFs of others it still makes faults: it takes other fonts, needs more pages,
-  loses some frames and check boxes, and breaks up formulas.
+  With PDFs of others it still makes faults: it needs more pages, puts pictures that
+  stood side by side below each other, and makes pictures of formulas, some of them
+  cut or doubled.
 - Save as PDF from Word, Excel and PowerPoint.
 
 ## Built and tested, but no button in the app yet

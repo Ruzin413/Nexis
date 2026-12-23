@@ -625,3 +625,105 @@ fn a_file_without_its_end_says_so() {
     assert!(lost.is_cut);
     assert_eq!(texts(&doc)[0].1, "The first page.");
 }
+
+#[test]
+fn turned_text_beside_columns_is_kept() {
+    let column = |x: f32, word: &str| -> String {
+        let lines = (0..12).map(|index| {
+            let text = format!("{word} text that fills its column here");
+            line("F", 9.0, x, 90.0 + index as f32 * 11.0, &text)
+        });
+        lines.collect()
+    };
+    let turned = "BT /F 12 Tf 0 1 -1 0 40 300 Tm (Stamp at the margin) Tj ET\n".to_string();
+    let doc = made(&[column(72.0, "Left") + &turned + &column(330.0, "Right")]);
+    let boxes: Vec<String> = doc
+        .stories()
+        .into_iter()
+        .filter(|story| matches!(story, Container::Box(_)))
+        .flat_map(|story| doc.children(story).unwrap_or(&[]).to_vec())
+        .filter_map(|id| Some(doc.paragraph(id)?.text.text.clone()))
+        .collect();
+    assert_eq!(boxes, ["Stamp at the margin"]);
+    // A page with nothing else has it too.
+    let alone = "BT /F 12 Tf 0 1 -1 0 40 300 Tm (Stamp at the margin) Tj ET\n".to_string();
+    let doc = made(&[alone]);
+    let boxes = doc.stories().into_iter();
+    assert_eq!(
+        boxes
+            .filter(|story| matches!(story, Container::Box(_)))
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn pages_of_a_preface_have_roman_numbers() {
+    let pages: Vec<String> = ["i", "ii", "iii", "iv"]
+        .iter()
+        .zip(["One", "Two", "Three", "Four"])
+        .map(|(number, word)| {
+            line(
+                "F",
+                11.0,
+                72.0,
+                90.0,
+                &format!("{word} is the text of this page."),
+            ) + &line("F", 9.0, 240.0, 740.0, &format!("About us | {number}"))
+        })
+        .collect();
+    let doc = made(&pages);
+    assert_eq!(header_texts(&doc), ["About us | <Page>"]);
+    assert_eq!(
+        doc.page.number_format,
+        ed_model::doc::PageNumbers::LowerRoman
+    );
+    assert_eq!(texts(&doc).len(), 4);
+}
+
+#[test]
+fn a_footnote_below_one_column_is_one() {
+    let column = |x: f32, word: &str, count: usize| -> String {
+        let lines = (0..count).map(|index| {
+            let text = format!("{word} text that fills its column here");
+            line("F", 9.0, x, 90.0 + index as f32 * 11.0, &text)
+        });
+        lines.collect()
+    };
+    let content = column(72.0, "Left", 50)
+        + &column(330.0, "Right", 56)
+        + &raised(267.0, 90.0, "1")
+        + "72 135 70 0.5 re f\n"
+        + &line("F", 5.0, 72.0, 669.5, "1")
+        + &line("F", 7.0, 76.0, 672.0, "Told on a journey.");
+    let doc = made(&[content]);
+    let notes = doc.note_refs(NoteKind::Footnote);
+    assert_eq!(notes.len(), 1);
+    let ids = doc.children(Container::Note(notes[0].id)).unwrap();
+    let text = &doc.paragraph(ids[0]).unwrap().text.text;
+    assert!(text.ends_with("Told on a journey."), "{text}");
+    assert!(!texts(&doc).iter().any(|text| text.1.contains("journey")));
+}
+
+#[test]
+fn margins_that_change_from_page_to_page_are_no_indents() {
+    let page = |x: f32, word: &str| -> String {
+        let lines = (0..12).map(|index| {
+            let text = format!(
+                "{word} {} and so on it goes for a while here.",
+                ["a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l"][index]
+            );
+            line("F", 11.0, x, 90.0 + index as f32 * 30.0, &text)
+        });
+        lines.collect()
+    };
+    let pages: Vec<String> = ["Ann", "Bob", "Cid", "Dan"]
+        .iter()
+        .enumerate()
+        .map(|(index, word)| page(if index % 2 == 0 { 90.0 } else { 72.0 }, word))
+        .collect();
+    let doc = made(&pages);
+    let paragraphs = doc.body().iter().filter_map(|id| doc.paragraph(*id));
+    let indents: Vec<_> = paragraphs.filter_map(|p| p.format.indent_left).collect();
+    assert!(indents.is_empty(), "{indents:?}");
+}

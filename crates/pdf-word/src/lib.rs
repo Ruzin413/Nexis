@@ -33,9 +33,11 @@ mod build;
 mod cells;
 mod flow;
 mod fonts;
+mod formulas;
 mod grid;
 mod layout;
 mod lists;
+mod mirror;
 mod notes;
 mod numbers;
 mod page;
@@ -45,18 +47,22 @@ mod repeat;
 mod styles;
 mod tags;
 mod text;
+mod wrap;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ops::Range;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use ed_model::doc::{self, Doc, Media};
-use ed_pdf_read::{Document, FontFile, FontRequest, Goal, Object, Picture, Renderer, text_string};
+use ed_pdf_read::{
+    Document, FieldKind, FontFile, FontRequest, Goal, Object, Picture, Renderer, text_string,
+};
 
 pub use cells::{CellTable, CellValue};
 
 use build::Target;
+use ed_render::Item;
 use layout::Parts;
 use page::Area;
 use styles::{Outline, squeezed};
@@ -101,6 +107,9 @@ struct Read {
     drawings: usize,
     drawn_words: usize,
     is_unread: bool,
+    samples: fonts::Samples,
+    /// The families of the fonts on the page.
+    families: BTreeSet<Arc<str>>,
 }
 
 /// The pages as one text.
@@ -115,6 +124,7 @@ struct Whole {
     pages: Range<usize>,
     notes: notes::Notes,
     background: Option<u32>,
+    fits: BTreeMap<fonts::Cut, i16>,
     lost: Lost,
 }
 
@@ -125,6 +135,8 @@ pub struct Lost {
     pub scanned: usize,
     /// Drawings of lines and curves that became pictures.
     pub drawings: usize,
+    /// Formulas that became pictures.
+    pub formulas: usize,
     /// Fields of forms that became text.
     pub fields: usize,
     /// Comments and marks that readers put on the pages.
@@ -150,6 +162,7 @@ fn read(document: &Arc<Document>, options: &Options, progress: Progress) -> Resu
         options,
         pages.clone(),
         &page_links,
+        &check_boxes(document),
         &tags,
         progress,
     )?;
@@ -161,34 +174,52 @@ fn read(document: &Arc<Document>, options: &Options, progress: Progress) -> Resu
         is_cut: document.is_cut_off(),
         ..Lost::default()
     };
+    let mut samples = fonts::Samples::default();
+    let mut families = BTreeSet::new();
     let mut parts = Vec::with_capacity(read.len());
     for page in read {
         lost.scanned += usize::from(page.is_scanned);
         lost.drawings += page.drawings;
         lost.drawn_words += page.drawn_words;
         lost.unread += usize::from(page.is_unread);
+        samples.join(page.samples);
+        families.extend(page.families);
         media.extend(page.media);
         parts.push(page.parts);
     }
+    let fits = match &options.fonts {
+        Some(find) => {
+            learn_heights(&families, options, find);
+            samples.fits(find)
+        }
+        None => BTreeMap::new(),
+    };
     drop_useless_marks(&mut parts);
+    mirror::level(&mut parts);
     let headers = [
         repeat::take(&mut parts, true),
         repeat::take(&mut parts, false),
     ];
     let notes = notes::take(&mut parts);
-    parts.iter_mut().for_each(layout::place_turned);
     let background = page_color(&parts);
     let mut words = text::Words::new(made_by_word(document));
     for line in parts.iter().flat_map(|page| &page.lines) {
         words.add(line);
     }
-    let flat = parts.into_iter().map(|parts| flow::Page {
+    let flat = parts.into_iter().map(|mut parts| flow::Page {
         width: parts.width,
         height: parts.height,
         notes: parts.notes,
+        fixed: std::mem::take(&mut parts.fixed),
         bands: layout::bands(parts),
     });
-    let (sections, placed) = flow::flow(flat.collect());
+    // Page 1 may come after a preface with numbers of its own.
+    let restart = headers.iter().map(|own| own.offset).min().unwrap_or(0);
+    let restart = usize::try_from(-restart).ok().filter(|page| *page > 0);
+    let (sections, mut placed) = flow::flow(flat.collect(), restart);
+    let formulas = formulas::take(&mut placed);
+    lost.formulas = formulas.len();
+    cut_formulas(document, options, pages.start, &formulas, &mut media)?;
     Ok(Whole {
         sections,
         placed,
@@ -200,8 +231,23 @@ fn read(document: &Arc<Document>, options: &Options, progress: Progress) -> Resu
         pages,
         notes,
         background,
+        fits,
         lost,
     })
+}
+
+/// Reads how high the lines of the installed fonts are.
+fn learn_heights(families: &BTreeSet<Arc<str>>, options: &Options, find: &Fonts) {
+    for family in families {
+        if !options.families.iter().any(|own| **own == **family) {
+            continue;
+        }
+        let file = find(&fonts::installed(family, false, false));
+        let measures = file.and_then(|file| ed_pdf_read::text_width(&file, ""));
+        if let Some((_, [height, above])) = measures {
+            fonts::learn(family, height, above);
+        }
+    }
 }
 
 /// The colour that most pages have.
@@ -211,6 +257,48 @@ fn page_color(pages: &[Parts]) -> Option<u32> {
         counter.add(page.background, 1);
     }
     counter.most().flatten()
+}
+
+/// Paints the pages with formulas, and cuts these out.
+fn cut_formulas(
+    document: &Arc<Document>,
+    options: &Options,
+    start: usize,
+    formulas: &[formulas::Formula],
+    media: &mut BTreeMap<String, Media>,
+) -> Result<(), Error> {
+    if formulas.is_empty() {
+        return Ok(());
+    }
+    let mut renderer = renderer(document, options);
+    for own in formulas.chunk_by(|a, b| a.page == b.page) {
+        let view = renderer.page(start + own[0].page, DRAWING_SCALE)?;
+        let painted = renderer.paint(&view);
+        for formula in own {
+            if let Some(picture) = cut(&painted, formula.area) {
+                media.insert(formula.key.clone(), picture);
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The boxes to tick of a form by their pages, and whether they are ticked.
+fn check_boxes(document: &Document) -> HashMap<usize, Vec<(Area, bool)>> {
+    let mut out: HashMap<usize, Vec<(Area, bool)>> = HashMap::new();
+    for field in document.fields() {
+        if !matches!(field.kind, FieldKind::CheckBox | FieldKind::Radio) {
+            continue;
+        }
+        for widget in &field.widgets {
+            let Some(page) = widget.page else { continue };
+            let area = area_in_view(document, page, &widget.rect);
+            if (4.0..24.0).contains(&area.width()) && (4.0..24.0).contains(&area.height()) {
+                out.entry(page).or_default().push((area, widget.checked));
+            }
+        }
+    }
+    out
 }
 
 /// How many comments and marks there are; links and fields are none.
@@ -259,6 +347,8 @@ pub fn convert_and_tell(
         properties: properties(document),
         notes: whole.notes,
         background: whole.background,
+        rulers: options.fonts.clone().map(fonts::Rulers::new),
+        fits: whole.fits,
     })?;
     Ok((doc, whole.lost))
 }
@@ -319,6 +409,7 @@ fn read_pages(
     options: &Options,
     pages: Range<usize>,
     links: &[Vec<(Area, u32)>],
+    boxes: &HashMap<usize, Vec<(Area, bool)>>,
     tags: &Tags,
     progress: Progress,
 ) -> Result<Vec<Read>, Error> {
@@ -341,6 +432,7 @@ fn read_pages(
                 options,
                 pages.start + index,
                 links,
+                boxes.get(&(pages.start + index)).map_or(&[], Vec::as_slice),
                 tags,
             )?);
             if !progress(done.fetch_add(1, Ordering::Relaxed) + 1) {
@@ -374,13 +466,14 @@ fn read_page(
     options: &Options,
     page: usize,
     links: &[(Area, u32)],
+    boxes: &[(Area, bool)],
     tags: &Tags,
 ) -> Result<Read, Error> {
     // A page that cannot be read is no reason to lose the others.
     let parts = renderer.parts(page).ok();
     let is_unread = parts.is_none();
     let mut sheet = match parts {
-        Some(parts) => page::read(parts, links, &options.families),
+        Some(parts) => page::read(parts, links, boxes, &options.families),
         None => page::Sheet {
             width: 612.0,
             height: 792.0,
@@ -401,6 +494,8 @@ fn read_page(
     let size = sheet.width * sheet.height;
     let has_text = !sheet.pieces.is_empty() || !sheet.turned.is_empty();
     let drawn_words = sheet.drawn_words;
+    let samples = std::mem::take(&mut sheet.samples);
+    let families = sheet.looks.iter().map(|look| look.family.clone()).collect();
     let is_scanned = !has_text
         && sheet
             .shown
@@ -427,6 +522,11 @@ fn read_page(
                 height,
                 pixels,
             }) => Some(png(*width, *height, pixels)),
+            None if shown.is_under => {
+                let mut view = renderer.page(page, DRAWING_SCALE)?;
+                only_drawings(&mut view.list.items);
+                cut(&renderer.paint(&view), shown.area)
+            }
             None => {
                 if painted.is_none() {
                     let view = renderer.page(page, DRAWING_SCALE)?;
@@ -454,7 +554,21 @@ fn read_page(
         drawings,
         drawn_words,
         is_unread,
+        samples,
+        families,
     })
+}
+
+/// Leaves out text, pictures, and what tables are made of.
+fn only_drawings(items: &mut Vec<Item>) {
+    items.retain_mut(|item| match item {
+        Item::Path { .. } => true,
+        Item::Layer(layer) => {
+            only_drawings(&mut layer.items);
+            !layer.items.is_empty()
+        }
+        _ => false,
+    });
 }
 
 fn png(width: u32, height: u32, pixels: &[u8]) -> Media {
@@ -501,14 +615,7 @@ impl Links {
         }
         let mut out = Vec::with_capacity(links.len());
         for link in links {
-            let corners = [[link.rect.x0, link.rect.y0], [link.rect.x1, link.rect.y1]];
-            let [a, b] = corners.map(|corner| to_view(document, page, corner));
-            let area = Area {
-                x0: a[0].min(b[0]),
-                y0: a[1].min(b[1]),
-                x1: a[0].max(b[0]),
-                y1: a[1].max(b[1]),
-            };
+            let area = area_in_view(document, page, &link.rect);
             // A link over two lines is two with one goal.
             if self.goals.last() != Some(&link.goal) {
                 self.goals.push(link.goal);
@@ -527,6 +634,17 @@ impl Links {
             }
         });
         goals.collect()
+    }
+}
+
+fn area_in_view(document: &Document, page: usize, rect: &ed_pdf_read::Rect) -> Area {
+    let corners = [[rect.x0, rect.y0], [rect.x1, rect.y1]];
+    let [a, b] = corners.map(|corner| to_view(document, page, corner));
+    Area {
+        x0: a[0].min(b[0]),
+        y0: a[1].min(b[1]),
+        x1: a[0].max(b[0]),
+        y1: a[1].max(b[1]),
     }
 }
 

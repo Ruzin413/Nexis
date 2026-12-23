@@ -8,12 +8,16 @@ use std::sync::Arc;
 use ed_pdf_read::{PageParts, Picture, TextPart};
 use ed_render::{Item, PathCmd, Point};
 
-use crate::fonts::{family_name, is_readable};
+use crate::fonts::{Samples, is_formula_font, is_readable, named};
 use crate::styles::is_complex;
 
 /// A line that is thinner than this may be a border or an underline.
 const MAX_RULE: f32 = 3.5;
 
+/// A long line may be thicker.
+const MAX_THICK: f32 = 8.0;
+/// Pages with more squares than this are ruled paper or drawings.
+const MAX_SQUARES: usize = 80;
 /// Pages with more dots than this are drawings.
 const MAX_DOTS: usize = 500;
 
@@ -26,6 +30,10 @@ pub struct Look {
     pub italic: bool,
     /// 0xRRGGBB
     pub color: u32,
+    /// The font of the file is one for formulas.
+    pub is_formula: bool,
+    /// The font of the file is not there, and this one stands for it.
+    pub is_other: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -68,6 +76,9 @@ pub struct Piece {
     /// The marked content it is in.
     pub mark: Option<i64>,
     pub is_artifact: bool,
+    /// How far it was drawn above or below the line that it is in now, for the
+    /// lines below it.
+    pub drawn: f32,
     /// Turned clockwise by this many degrees. The places of such letters are
     /// those after turning all back around the corner of the page.
     pub turn: i16,
@@ -141,6 +152,9 @@ pub struct Shown {
     pub picture: Option<String>,
     /// Alternative text.
     pub text: String,
+    /// A drawing below the text, such as a watermark: the text on it is none
+    /// of it.
+    pub is_under: bool,
 }
 
 #[derive(Default)]
@@ -162,9 +176,12 @@ pub struct Sheet {
     pub is_scan: bool,
     /// Words that are parts of drawings now.
     pub drawn_words: usize,
+    pub samples: Samples,
     pub pictures: BTreeMap<String, Picture>,
     /// Small round and square areas, which may be bullets, and their signs.
     pub dots: Vec<(Area, char)>,
+    /// Small empty squares, which may be boxes to tick.
+    pub squares: Vec<Area>,
 }
 
 impl Piece {
@@ -193,7 +210,12 @@ impl Sheet {
 
 /// Reads a page. `links` are the areas of its links with their numbers and
 /// `families` the fonts that the app has.
-pub fn read(parts: PageParts, links: &[(Area, u32)], families: &[String]) -> Sheet {
+pub fn read(
+    parts: PageParts,
+    links: &[(Area, u32)],
+    boxes: &[(Area, bool)],
+    families: &[String],
+) -> Sheet {
     let mut sheet = Sheet {
         width: parts.view.width,
         height: parts.view.height,
@@ -219,14 +241,25 @@ pub fn read(parts: PageParts, links: &[(Area, u32)], families: &[String]) -> She
     }
     reader.close(&mut sheet);
     sheet.add_bullets();
+    sheet.add_check_boxes(boxes);
     sheet.add_extras(links);
     sheet.group_drawings();
     sheet
 }
 
+/// A font of the file under the name that it gets.
+#[derive(Clone)]
+struct Known {
+    family: Arc<str>,
+    bold: bool,
+    italic: bool,
+    is_other: bool,
+    is_formula: bool,
+}
+
 struct PieceReader<'a> {
     looks: HashMap<(usize, u32, u32, bool, bool), u16>,
-    names: HashMap<String, Arc<str>>,
+    names: HashMap<String, Known>,
     /// Letters by place: bold text is sometimes drawn twice.
     seen: HashSet<(i32, i32, u64)>,
     families: &'a [String],
@@ -240,29 +273,37 @@ impl PieceReader<'_> {
         let size = size.clamp(1.0, 1000.0);
         let color = part.color;
         let color = u32::from_be_bytes([0, color[0], color[1], color[2]]);
-        let bold = part.font.bold || part.made_bold;
-        let italic = part.font.italic || part.made_italic;
         let key = (
             Arc::as_ptr(&part.font) as usize,
             size.to_bits(),
             color,
-            bold,
-            italic,
+            part.made_bold,
+            part.made_italic,
         );
         if let Some(&look) = self.looks.get(&key) {
             return look;
         }
-        let family = self
+        let known = self
             .names
             .entry(part.font.base_font.clone())
-            .or_insert_with(|| family_name(&part.font, self.families).into())
-            .clone();
+            .or_insert_with(|| {
+                let named = named(&part.font, self.families);
+                Known {
+                    family: named.family.into(),
+                    bold: named.bold,
+                    italic: named.italic,
+                    is_other: named.is_other,
+                    is_formula: is_formula_font(&part.font.base_font),
+                }
+            });
         let look = Look {
-            family,
+            family: known.family.clone(),
             size,
-            bold,
-            italic,
+            bold: known.bold || part.made_bold,
+            italic: known.italic || part.made_italic,
             color,
+            is_formula: known.is_formula,
+            is_other: known.is_other,
         };
         let known = sheet.looks.iter().position(|known| *known == look);
         let index = known.unwrap_or(sheet.looks.len());
@@ -310,6 +351,10 @@ impl PieceReader<'_> {
     fn read(&mut self, part: &TextPart, sheet: &mut Sheet) {
         let look = self.look(part, sheet);
         let size = sheet.looks.get(usize::from(look)).map_or(10.0, |l| l.size);
+        let is_other = sheet
+            .looks
+            .get(usize::from(look))
+            .is_some_and(|l| l.is_other);
         for glyph in &part.run.glyphs {
             let text = &part.run.text[glyph.text.clone()];
             let [x0, y0] = glyph.start.map(|v| v as f32);
@@ -333,6 +378,10 @@ impl PieceReader<'_> {
             let (left, right) = (x0.min(x1), x0.max(x1));
             if !text.trim().is_empty() && !self.is_new(text, left, y0 + f32::from(turn) * 1e4) {
                 continue;
+            }
+            if is_other && !text.trim().is_empty() && !text.chars().any(is_complex) {
+                let own = &sheet.looks[usize::from(look)];
+                sheet.samples.add(own, right - left, text);
             }
             // Fonts of Devanagari move signs up and down: they stay with
             // the letter that they were written after.
@@ -391,6 +440,7 @@ impl PieceReader<'_> {
                 mark: part.mark,
                 is_artifact: part.is_artifact,
                 turn,
+                drawn: 0.0,
             });
             piece.size = piece.size.max(size);
             piece.letters.push(letter);
@@ -531,6 +581,7 @@ impl Sheet {
                 area,
                 picture: key.filter(|_| !cut).cloned(),
                 text: String::new(),
+                is_under: false,
             });
         }
     }
@@ -542,7 +593,7 @@ impl Sheet {
         let (w, h) = (area.width(), area.height());
         if is_dot(area) {
             self.dots.push((area, '▪'));
-        } else if h <= MAX_RULE && w > h {
+        } else if h <= MAX_RULE && w > h || h <= MAX_THICK && w > h * 20.0 {
             self.across.push(Rule {
                 at: (area.y0 + area.y1) / 2.0,
                 from: area.x0,
@@ -609,12 +660,17 @@ impl Sheet {
                 is_plain = false;
                 break;
             }
-            corners.push((at, to));
+            if (to.x - at.x).abs() + (to.y - at.y).abs() > 0.01 {
+                corners.push((at, to));
+            }
             at = to;
         }
         let area = around(points(cmds));
         match (stroke, is_plain, area) {
             (Some(width), true, _) => {
+                if let Some(area) = area.filter(|area| is_tick_box(*area)) {
+                    self.squares.push(area);
+                }
                 for (a, b) in corners {
                     if (a.x - b.x).abs() + (a.y - b.y).abs() > 0.01 {
                         self.add_line(a, b, width, color);
@@ -629,6 +685,9 @@ impl Sheet {
             }
             (None, true, Some(outer)) if frame_inside(cmds, outer).is_some() => {
                 let inner = frame_inside(cmds, outer).unwrap_or(outer);
+                if is_tick_box(outer) {
+                    self.squares.push(outer);
+                }
                 let (x0, x1) = (outer.x0, outer.x1);
                 let (y0, y1) = (outer.y0, outer.y1);
                 for side in [
@@ -673,6 +732,7 @@ impl Sheet {
                         area,
                         picture: None,
                         text: String::new(),
+                        is_under: false,
                     });
                 }
             }
@@ -699,6 +759,7 @@ impl Sheet {
                     area,
                     picture: None,
                     text: String::new(),
+                    is_under: false,
                 });
                 continue;
             };
@@ -719,6 +780,124 @@ impl Sheet {
             };
             self.pieces.push(piece);
         }
+    }
+
+    /// Boxes to tick become signs in the text next to them. `boxes` are the
+    /// fields of a form with their state.
+    fn add_check_boxes(&mut self, boxes: &[(Area, bool)]) {
+        let mut all: Vec<(Area, bool)> = boxes.to_vec();
+        for square in std::mem::take(&mut self.squares) {
+            if !all.iter().any(|known| known.0.touches(&square, -1.0)) {
+                all.push((square, false));
+            }
+        }
+        if all.len() > MAX_SQUARES + boxes.len() {
+            return;
+        }
+        for (area, is_ticked) in all {
+            let (x, y) = ((area.x0 + area.x1) / 2.0, (area.y0 + area.y1) / 2.0);
+            let place = |piece: &Piece| ((piece.x0 + piece.x1) / 2.0, piece.y - piece.size * 0.3);
+            let inside = self.pieces.iter().position(|piece| {
+                let (px, py) = place(piece);
+                area.contains(px, py)
+            });
+            // What a form shows in its box is the tick; other letters stay.
+            if let Some(inside) = inside {
+                let is_mark = self.pieces[inside].letters.len() == 1;
+                if !is_mark || !boxes.iter().any(|own| own.0 == area) {
+                    continue;
+                }
+                self.pieces.remove(inside);
+            }
+            let next = self
+                .pieces
+                .iter()
+                .filter(|piece| (place(piece).1 - y).abs() < piece.size.max(area.height()) * 0.6);
+            let next = next.min_by(|a, b| {
+                let far = |piece: &Piece| {
+                    // The text of a box mostly stands behind it.
+                    if piece.x0 >= x {
+                        piece.x0 - x
+                    } else {
+                        (x - piece.x1).max(0.0) * 3.0
+                    }
+                };
+                far(a).total_cmp(&far(b))
+            });
+            let size = (area.height() * 2.4).round() / 2.0;
+            let look = Look {
+                family: "Segoe UI Symbol".into(),
+                size: size.clamp(5.0, 18.0),
+                bold: false,
+                italic: false,
+                color: 0,
+                is_formula: false,
+                is_other: false,
+            };
+            let known = self.looks.iter().position(|own| *own == look);
+            let index = known.unwrap_or(self.looks.len());
+            let Ok(number) = u16::try_from(index) else {
+                return;
+            };
+            if index == self.looks.len() {
+                self.looks.push(look);
+            }
+            let from = self.text.len() as u32;
+            self.text.push(if is_ticked { '☒' } else { '☐' });
+            let piece = Piece {
+                letters: vec![Letter {
+                    text: from..self.text.len() as u32,
+                    x0: area.x0,
+                    x1: area.x1,
+                    look: number,
+                    extras: Extras::default(),
+                }],
+                x0: area.x0,
+                x1: area.x1,
+                y: next.map_or(area.y1 - 1.0, |piece| piece.y),
+                size: next.map_or(size, |piece| piece.size),
+                mark: next.and_then(|piece| piece.mark),
+                is_artifact: false,
+                turn: 0,
+                drawn: 0.0,
+            };
+            self.pieces.push(piece);
+            let is_own = |x: f32, y: f32| {
+                (area.x0 - 1.0..=area.x1 + 1.0).contains(&x)
+                    && (area.y0 - 1.0..=area.y1 + 1.0).contains(&y)
+            };
+            let is_short = |rule: &Rule| rule.to - rule.from < area.width() + 2.0;
+            self.across
+                .retain(|rule| !(is_short(rule) && is_own((rule.from + rule.to) / 2.0, rule.at)));
+            self.down
+                .retain(|rule| !(is_short(rule) && is_own(rule.at, (rule.from + rule.to) / 2.0)));
+        }
+    }
+
+    /// Drawings that tables or many lines of text go over.
+    fn split_under(&self, groups: &mut Vec<Area>, grids: &[crate::grid::Grid]) -> Vec<Area> {
+        let is_under = |area: &Area| {
+            let (mut beyond, mut in_table, mut inside) = (0, 0, 0);
+            for piece in &self.pieces {
+                let (x, y) = ((piece.x0 + piece.x1) / 2.0, piece.y - piece.size * 0.3);
+                if !area.contains(x, y) {
+                    continue;
+                }
+                inside += piece.letters.len();
+                let goes_out = piece.x0 < area.x0 - 6.0 || piece.x1 > area.x1 + 6.0;
+                beyond += usize::from(goes_out && piece.letters.len() > 20);
+                // Boxes in a drawing may look like a table, but end with it.
+                in_table += usize::from(grids.iter().any(|grid| {
+                    let own = grid.area();
+                    own.contains(x, y)
+                        && (own.width() > area.width() + 8.0 || own.height() > area.height() * 1.5)
+                }));
+            }
+            beyond >= 3 || in_table >= 3 || inside > 350
+        };
+        let (under, rest) = groups.drain(..).partition(is_under);
+        *groups = rest;
+        under
     }
 
     /// Finds underlines, lines through text, marker colours and links.
@@ -742,7 +921,12 @@ impl Sheet {
             for at in near(rule.at - largest * 0.3, rule.at + largest * 0.6) {
                 let index = order[at];
                 let piece = &pieces[index];
-                let below = (rule.at - piece.y) / piece.size;
+                let size = if piece.drawn == 0.0 {
+                    piece.size
+                } else {
+                    piece.size * 0.7
+                };
+                let below = (rule.at - piece.y - piece.drawn) / size;
                 let kind = match below {
                     0.02..=0.28 => true,
                     -0.45..=-0.12 => false,
@@ -895,9 +1079,33 @@ impl Sheet {
                 found.push((index, large.y, large.size, large.y > small.y));
             }
         }
+        // Several beside one another: only the first stands at a larger one.
+        let mut at = 0;
+        while at < found.len() {
+            let (index, y, size, is_raised) = found[at];
+            at += 1;
+            let known = &self.pieces[index];
+            let row = (known.y / 8.0) as i32;
+            let around = (row - 1..=row + 1).filter_map(|row| rows.get(&row));
+            let next = around.flatten().take(400).copied().filter(|&other| {
+                let own = &self.pieces[other];
+                let gap = (own.x0 - known.x1).max(known.x0 - own.x1);
+                other != index
+                    && (own.y - known.y).abs() < 0.3
+                    && (own.size - known.size).abs() < 0.6
+                    && gap < known.size * 0.6
+                    && own.letters.len() <= 12
+            });
+            let next: Vec<usize> = next.collect();
+            for other in next {
+                if !found.iter().any(|own| own.0 == other) {
+                    found.push((other, y, size, is_raised));
+                }
+            }
+        }
         for (index, y, size, is_raised) in found {
             let piece = &mut self.pieces[index];
-            (piece.y, piece.size) = (y, size);
+            (piece.drawn, piece.y, piece.size) = (piece.y - y, y, size);
             for letter in &mut piece.letters {
                 letter.extras.rise = if is_raised { 1 } else { -1 };
             }
@@ -906,6 +1114,11 @@ impl Sheet {
 
     /// Joins drawings that lie together, with what is in them.
     fn group_drawings(&mut self) {
+        let grids = if self.shown.is_empty() {
+            Vec::new()
+        } else {
+            crate::grid::find(self)
+        };
         let shown = std::mem::take(&mut self.shown);
         let (mut drawings, mut pictures): (Vec<Shown>, Vec<Shown>) =
             shown.into_iter().partition(|s| s.picture.is_none());
@@ -924,6 +1137,7 @@ impl Sheet {
                     area,
                     picture: None,
                     text: String::new(),
+                    is_under: false,
                 })
                 .collect();
         }
@@ -947,6 +1161,7 @@ impl Sheet {
         }
         groups.retain(|area| area.width().min(area.height()) >= 8.0);
         groups.retain(|area| area.width() * area.height() < self.width * self.height * 0.8);
+        let under = self.split_under(&mut groups, &grids);
         // Lines and areas that touch a drawing are part of it.
         for area in &mut groups {
             for _ in 0..4 {
@@ -970,7 +1185,12 @@ impl Sheet {
                 };
                 let across = self.across.iter().map(|rule| of(rule, false));
                 let down = self.down.iter().map(|rule| of(rule, true));
-                let fills = self.fills.iter().map(|fill| fill.0);
+                // The ground of a page is no part of what is drawn on it.
+                let most = self.width * self.height * 0.15;
+                let fills = self.fills.iter().filter(|(own, color)| {
+                    *color != 0xFF_FFFF && own.width() * own.height() < most
+                });
+                let fills = fills.map(|fill| fill.0);
                 for part in across.chain(down).chain(fills) {
                     if part.touches(area, 1.0) {
                         *area = area.join(&part);
@@ -981,6 +1201,15 @@ impl Sheet {
                 }
             }
         }
+        // Those that grew into one another are one.
+        let mut whole: Vec<Area> = Vec::new();
+        for mut area in groups {
+            while let Some(at) = whole.iter().position(|other| other.touches(&area, -1.0)) {
+                area = area.join(&whole.swap_remove(at));
+            }
+            whole.push(area);
+        }
+        let groups = whole;
         let is_in = |x: f32, y: f32| groups.iter().any(|area| area.contains(x, y));
         self.across
             .retain(|rule| !is_in((rule.from + rule.to) / 2.0, rule.at));
@@ -1013,10 +1242,23 @@ impl Sheet {
             area,
             picture: None,
             text: String::new(),
+            is_under: false,
         });
         pictures.extend(groups);
+        pictures.extend(under.into_iter().map(|area| Shown {
+            area,
+            picture: None,
+            text: String::new(),
+            is_under: true,
+        }));
         self.shown = pictures;
     }
+}
+
+/// Whether a square is as large as a box to tick.
+fn is_tick_box(area: Area) -> bool {
+    let (w, h) = (area.width(), area.height());
+    (5.0..15.0).contains(&w) && (w - h).abs() < w * 0.12
 }
 
 /// Whether something is as small as a bullet, and as wide as high.

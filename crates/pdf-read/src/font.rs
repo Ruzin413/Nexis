@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use crate::cmap::{CodeMap, RangeMap, ToUnicode};
 use crate::document::Document;
-use crate::encoding::{Encoding, glyph_text, standard_width};
+use crate::encoding::{Encoding, glyph_text, standard_width, tex_text};
 use crate::object::{Dict, Object};
 
 /// CMaps are far smaller than this.
@@ -239,6 +239,7 @@ impl SimpleEncoding {
 
     /// The characters of codes 0 to 255.
     pub fn texts(&self, name: &str, true_type: bool) -> Vec<Option<String>> {
+        let font = name.to_string();
         let base = self.base.unwrap_or(if name.contains("ZapfDingbats") {
             Encoding::ZapfDingbats
         } else if name.ends_with("Symbol") || name.ends_with("SymbolMT") {
@@ -250,8 +251,18 @@ impl SimpleEncoding {
         });
         let table = base.table().into_iter();
         let mut texts: Vec<Option<String>> = table.map(|c| c.map(String::from)).collect();
+        if self.base.is_none() {
+            for (text, code) in texts.iter_mut().zip(0u8..=255) {
+                if let Some(own) = tex_text(name, code) {
+                    *text = Some(own.into());
+                }
+            }
+        }
         for (code, name) in &self.names {
-            texts[usize::from(*code)] = glyph_text(name);
+            // A name that says nothing is no reason to forget what is known.
+            let own = glyph_text(name);
+            let text = &mut texts[usize::from(*code)];
+            *text = own.or_else(|| tex_text(&font, *code).map(String::from));
         }
         texts
     }

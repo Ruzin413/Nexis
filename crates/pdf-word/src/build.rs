@@ -14,8 +14,8 @@ use ed_model::doc::{
 
 use crate::flow::Pitches;
 use crate::flow::{Item, Placed, Section, cell_paragraphs};
-use crate::fonts::{highlight, is_readable, marker_behind, measures};
-use crate::layout::{Boxed, Float, Line, Table as FoundTable, Thing};
+use crate::fonts::{Cut, Rulers, cut_of, highlight, is_readable, marker_behind, measures};
+use crate::layout::{Boxed, Float, Line, MARGIN, Table as FoundTable, Thing};
 use crate::notes::{Label, Notes};
 use crate::numbers::Lists;
 use crate::page::{Extras, Look, Rule, Shown};
@@ -23,6 +23,7 @@ use crate::para::{Align, Para, paragraphs};
 use crate::repeat::{Counted, Headers, Repeated, Splitter};
 use crate::styles::{Role, Style, Styles, extra, is_complex, spacing_of, squeezed};
 use crate::text::{Bit, Text, Words};
+use crate::wrap;
 
 /// Where a link leads.
 #[derive(Clone, Debug, PartialEq)]
@@ -44,6 +45,9 @@ pub struct Input {
     pub notes: Notes,
     /// The colour of the pages.
     pub background: Option<u32>,
+    /// How much further apart the letters of some fonts stand, in twips.
+    pub fits: BTreeMap<Cut, i16>,
+    pub rulers: Option<Rulers>,
 }
 
 pub fn twips(points: f32) -> i32 {
@@ -96,6 +100,13 @@ struct Builder {
     notes: Vec<(NoteId, Label)>,
     /// Objects on a page lie in the order in which they came.
     order: u32,
+    fits: BTreeMap<Cut, i16>,
+    rulers: Option<Rulers>,
+    /// What the paragraph that is being made adds to that, for as many lines as
+    /// it had.
+    more: i32,
+    /// Where the text of a page ends.
+    lowest: f32,
     /// The colour behind the text that is being made.
     background: u32,
     /// The levels of the lines of a table of contents.
@@ -137,6 +148,13 @@ pub fn build(input: Input) -> Result<Doc, doc::DocError> {
         order: 0,
         contents: contents(&input.placed, &styles.roles),
         background: input.background.unwrap_or(0xFF_FFFF),
+        fits: input.fits,
+        rulers: input.rulers,
+        more: 0,
+        lowest: input
+            .sections
+            .first()
+            .map_or(792.0, |section| section.frame.bottom),
         doc: Doc::default(),
         link_look: link_look(&input.placed),
         styles,
@@ -287,9 +305,16 @@ fn setups(sections: &[Section], [header, footer]: &[Headers; 2]) -> Vec<PageSetu
             } else {
                 footer.offset
             };
+            let is_front = !sections[..=index].iter().any(|section| section.restarts);
+            if is_front && (header.is_roman || footer.is_roman) {
+                page.number_format = doc::PageNumbers::LowerRoman;
+            }
             page.first_number = u32::try_from(offset + 1)
                 .ok()
                 .filter(|n| index == 0 && *n != 1);
+            if section.restarts {
+                page.first_number = Some(1);
+            }
             if page.is_valid() { page } else { base }
         })
         .collect();
@@ -326,6 +351,8 @@ impl Builder {
             ..ParaFormat::default()
         };
         normal.chars = style_chars(&body, None);
+        let fit = self.fit(&body.look);
+        normal.chars.spacing = (fit != 0).then_some(fit);
         self.doc.styles.insert(normal.id.clone(), normal);
         let id = "DefaultParagraphFont";
         let mut font = DocStyle::new(id, "Default Paragraph Font", StyleKind::Character);
@@ -369,6 +396,7 @@ impl Builder {
                 ..ParaFormat::default()
             };
             style.chars = style_chars(own, Some(&body));
+            style.chars.spacing = Some(self.fit(&own.look)).filter(|own| *own != fit);
             self.doc.styles.insert(style.id.clone(), style);
         }
         let mut levels: Vec<u8> = self.contents.iter().flatten().copied().collect();
@@ -411,6 +439,8 @@ impl Builder {
                 ..ParaFormat::default()
             };
             style.chars = style_chars(&note, Some(body));
+            let fit = self.fit(&note.look);
+            style.chars.spacing = Some(fit).filter(|own| *own != self.fit(&body.look));
             self.doc.styles.insert(text, style);
             let mut style =
                 DocStyle::new(&number, &format!("{name} reference"), StyleKind::Character);
@@ -535,6 +565,16 @@ impl Builder {
             return Ok(());
         }
         let top = Item::Para(para.clone()).top();
+        self.place_floats(text, floats, top, sides)
+    }
+
+    fn place_floats(
+        &mut self,
+        text: &mut RichText,
+        floats: Vec<&Float>,
+        top: f32,
+        sides: (f32, f32),
+    ) -> Result<(), doc::DocError> {
         for float in floats {
             let area = float.thing.area();
             self.order += 1;
@@ -551,7 +591,11 @@ impl Builder {
             };
             let placement = if float.on_page {
                 Placement {
-                    wrap: Wrap::Front,
+                    wrap: if float.is_behind {
+                        Wrap::Behind
+                    } else {
+                        Wrap::Front
+                    },
                     from_x: FromX::Page,
                     x: Place::At(emu(area.x0)),
                     from_y: FromY::Page,
@@ -577,16 +621,45 @@ impl Builder {
                     })
                 }
                 Thing::Boxed(boxed) => self.text_box(boxed, placement)?,
+                Thing::Table(table) => self.table_box(table, placement)?,
             };
             text.push_object(object, CharFormat::default());
         }
         Ok(())
     }
 
+    /// A table that text goes around, in a box without a frame.
+    fn table_box(
+        &mut self,
+        table: &FoundTable,
+        placement: Placement,
+    ) -> Result<Inline, doc::DocError> {
+        let area = table.grid.area();
+        let id: BoxId = self.doc.new_box_id();
+        self.table(table, (area.x0, area.x1), Container::Box(id))?;
+        // A box ends with a paragraph, whatever is above it.
+        let last = ParaFormat {
+            space_after: Some(0),
+            line_spacing: Some(LineSpacing::Exact(20)),
+            ..ParaFormat::default()
+        };
+        self.append(Container::Box(id), RichText::default(), last)?;
+        Ok(Inline::Shape(Shape {
+            width: emu(area.width() + 1.0),
+            height: emu((area.height() + 2.0).min(self.lowest - area.y0).max(20.0)),
+            placement: Some(placement),
+            fill: ShapeFill::None,
+            line: None,
+            text: Some(id),
+            insets: [0; 4],
+            ..Shape::default()
+        }))
+    }
+
     fn text_box(&mut self, boxed: &Boxed, placement: Placement) -> Result<Inline, doc::DocError> {
         let area = boxed.area;
         let id: BoxId = self.doc.new_box_id();
-        let paras = cell_paragraphs(&boxed.lines, boxed.inner);
+        let paras = cell_paragraphs(&boxed.lines, boxed.inner, MARGIN);
         let room: [f32; 4] = if boxed.line.is_some() {
             [7.2, 3.6, 7.2, 3.6]
         } else {
@@ -634,7 +707,18 @@ impl Builder {
         let (look, extras) = (&*bit.look, &bit.extras);
         let mut out = look_chars(look, style, &bit.text);
         self.extras(&mut out, extras, look, style);
+        if !bit.text.trim().is_empty() {
+            let is_other = bit.text.chars().any(is_complex);
+            let own = if is_other { 0 } else { self.fit(look) };
+            let own = own + i32::from(extras.spacing) + self.more;
+            out.spacing = Some(own).filter(|own| *own != self.fit(&style.look));
+        }
         out
+    }
+
+    /// The room between letters that a font needs, in twips.
+    fn fit(&self, look: &Look) -> i32 {
+        self.fits.get(&cut_of(look)).copied().map_or(0, i32::from)
     }
 
     fn extras(&self, out: &mut CharFormat, extras: &Extras, look: &Look, style: &Style) {
@@ -651,7 +735,6 @@ impl Builder {
         {
             out.highlight = Some(marker_behind(behind, look.color));
         }
-        out.spacing = (extras.spacing != 0).then(|| i32::from(extras.spacing));
         if extras.rise != 0 {
             let is_raised = extras.rise > 0;
             out.vertical = Some(if is_raised {
@@ -681,6 +764,10 @@ impl Builder {
             }),
             None => None,
         };
+        if out.link.is_some() && look.color == 0 {
+            // As it is, whatever links look like elsewhere.
+            out.color = Some(Color::Rgb(0));
+        }
         if out.link.is_some() && self.link_look == Some((look.color, extras.underline)) {
             out.style = Some("Hyperlink".into());
             (out.color, out.underline) = (None, None);
@@ -736,7 +823,7 @@ impl Builder {
                         let text = RichText::plain("\u{C}", CharFormat::default());
                         self.append(Container::Body, text, ParaFormat::default())?;
                     }
-                    let id = self.table(table, own.sides)?;
+                    let id = self.table(table, own.sides, Container::Body)?;
                     self.last = Some((id, false));
                     above = None;
                 }
@@ -791,6 +878,14 @@ impl Builder {
                                 is_single: false,
                             });
                             self.picture(&mut text, shown, own.sides)
+                        }
+                        Item::Anchor(floats) => {
+                            self.place_floats(&mut text, floats.iter().collect(), 0.0, own.sides)?;
+                            ParaFormat {
+                                space_after: Some(0),
+                                line_spacing: Some(LineSpacing::Exact(20)),
+                                ..ParaFormat::default()
+                            }
                         }
                         Item::Table(_) => continue,
                     };
@@ -910,6 +1005,7 @@ impl Builder {
             text.tabs.sort_by_key(|stop| stop.pos);
             format.tabs = Some(text.tabs.as_slice().into());
         }
+        self.more = self.correction(para, &text, sides);
         let mut out = RichText::default();
         for bit in &text.bits {
             let note = bit.extras.note.map(|note| note as usize);
@@ -922,7 +1018,39 @@ impl Builder {
             }
             out.push_str(&bit.text, self.chars(bit, &style));
         }
+        self.more = 0;
         (out, format)
+    }
+
+    /// What the letters of a paragraph in a stand-in font need for as many
+    /// lines as it had.
+    fn correction(&mut self, para: &Para, text: &Text, sides: (f32, f32)) -> i32 {
+        let is_other = text.bits.iter().any(|bit| bit.look.is_other);
+        let is_plain = text.bits.iter().all(|bit| {
+            !bit.text.contains('\t')
+                && !bit.text.chars().any(is_complex)
+                && bit.extras.note.is_none()
+        });
+        let has_floats = para.lines.iter().any(|line| !line.floats.is_empty());
+        let has_room = sides.1 - sides.0 > 40.0;
+        if !is_other || !is_plain || has_floats || !has_room {
+            return 0;
+        }
+        let Some(mut rulers) = self.rulers.take() else {
+            return 0;
+        };
+        let rest = sides.1 - sides.0 - para.right - para.left;
+        // Behind a label that hangs the text starts where the other lines do.
+        let first = if para.label.is_some() && para.first < 0.0 {
+            rest
+        } else {
+            rest - para.first
+        };
+        let fit = |bit: &Bit| self.fit(&bit.look) + i32::from(bit.extras.spacing);
+        let count = para.lines.len();
+        let more = wrap::correction(&text.bits, count, (first, rest), fit, &mut rulers);
+        self.rulers = Some(rulers);
+        more
     }
 
     /// Sets the room above a paragraph, which is the larger one of what the
@@ -1040,7 +1168,12 @@ impl Builder {
         ParaFormat::default()
     }
 
-    fn table(&mut self, found: &FoundTable, sides: (f32, f32)) -> Result<BlockId, doc::DocError> {
+    fn table(
+        &mut self,
+        found: &FoundTable,
+        sides: (f32, f32),
+        to: Container,
+    ) -> Result<BlockId, doc::DocError> {
         let grid = &found.grid;
         let (columns, rows) = (grid.xs.len() - 1, grid.ys.len() - 1);
         let mut slots = vec![usize::MAX; columns * rows];
@@ -1089,7 +1222,7 @@ impl Builder {
             own.origin = row_markup(found, row).map(Arc::from);
             table.rows.push(own);
         }
-        let id = self.doc.append(Container::Body, Block::Table(table))?;
+        let id = self.doc.append(to, Block::Table(table))?;
         let body = self.styles.of[&Role::Body].clone();
         let aligns = column_ends(found);
         for (cell, source) in fill {
@@ -1106,14 +1239,18 @@ impl Builder {
             self.background = grid.cells[source].fill.unwrap_or(outside);
             for shown in pictures(found, source) {
                 let mut text = RichText::default();
-                let mut format = self.picture(&mut text, shown, (area.x0 + 5.4, area.x1 - 5.4));
+                let mut format = self.picture(
+                    &mut text,
+                    shown,
+                    (area.x0 + found.margin, area.x1 - found.margin),
+                );
                 format.space_after = tight(&body).space_after;
                 self.append(to, text, format)?;
             }
-            let paras = cell_paragraphs(&found.cells[source], area);
+            let paras = cell_paragraphs(&found.cells[source], area, found.margin);
             let mut above: Option<f32> = None;
             for (index, para) in paras.iter().enumerate() {
-                let sides = (area.x0 + 5.4, area.x1 - 5.4);
+                let sides = (area.x0 + found.margin, area.x1 - found.margin);
                 let (text, mut format) = self.para(para, Role::Body, paras.get(index + 1), sides);
                 aligns[grid.cells[source].columns.end - 1].set(&mut format, para, area, sides);
                 let tight = tight(&body);
@@ -1163,7 +1300,7 @@ impl Builder {
             let mut format = tight(&style);
             let (place, tabs) = header_place(line, sides);
             format.align = (place != Align::Left).then(|| align(place));
-            format.borders = line.rule.map(|rule| bottom_border(&rule, line).into());
+            format.borders = rules_of(line, line).map(Arc::new);
             format.tabs = (!tabs.is_empty()).then(|| tabs.as_slice().into());
             let mut end: Option<f32> = None;
             for chunk in &line.chunks {
@@ -1250,6 +1387,7 @@ enum Ends {
 impl Ends {
     /// Sets the alignment of a paragraph in a cell whose place says little.
     fn set(self, format: &mut ParaFormat, para: &Para, area: crate::page::Area, sides: (f32, f32)) {
+        let margin = sides.0 - area.x0;
         if para.label.is_some() || para.lines.len() > 1 && para.align != Align::Left {
             return;
         }
@@ -1258,7 +1396,7 @@ impl Ends {
             Self::Right(x) if lines().all(|line| (line.x1 - x).abs() < 0.9) => {
                 // More room than cells have is an indent.
                 let room = twips(area.x1 - x);
-                format.indent_right = Some(room - 108).filter(|room| *room > 40);
+                format.indent_right = Some(room - twips(margin)).filter(|room| *room > 40);
                 doc::Align::Right
             }
             Self::Center(x)
@@ -1315,26 +1453,32 @@ fn column_ends(found: &FoundTable) -> Vec<Ends> {
     lines.iter().map(of).collect()
 }
 
-fn bottom_border(rule: &Rule, line: &Line) -> ParaBorders {
-    let space = rule.at - line.y - line.size * 0.25;
-    ParaBorders {
-        bottom: Some(BorderSide::Line(PageBorder {
+/// The lines drawn above the first and below the last line of a paragraph.
+fn rules_of(first: &Line, last: &Line) -> Option<ParaBorders> {
+    let side = |rule: &Rule, space: f32| {
+        BorderSide::Line(PageBorder {
             line: BorderLine::Single,
             width: (rule.width * 8.0).round().clamp(2.0, 96.0) as _,
             space: space.round().clamp(0.0, 31.0) as _,
             color: (rule.color != 0).then_some(rule.color),
             shadow: false,
-        })),
+        })
+    };
+    let top = first.over.as_ref();
+    let top = top.map(|rule| side(rule, first.y - first.size - rule.at));
+    let bottom = last.rule.as_ref();
+    let bottom = bottom.map(|rule| side(rule, rule.at - last.y - last.size * 0.25));
+    (top.is_some() || bottom.is_some()).then(|| ParaBorders {
+        top,
+        bottom,
         ..ParaBorders::default()
-    }
+    })
 }
 
 /// The line below a paragraph and the colour behind it.
 fn borders(format: &mut ParaFormat, para: &Para) {
     let last = &para.lines[para.lines.len() - 1];
-    if let Some(rule) = &last.rule {
-        format.borders = Some(bottom_border(rule, last).into());
-    }
+    format.borders = rules_of(&para.lines[0], last).map(Arc::new);
     if let Some(fill) = band_behind(para) {
         format.shading = Some(Color::Rgb(fill));
     }
@@ -1514,13 +1658,11 @@ fn breaks_early(placed: &[Placed], index: usize) -> bool {
                 need += shown.area.height() * 1.1 + 4.0;
                 break;
             }
+            Item::Anchor(_) => {}
         }
     }
     rest > need + 8.0
 }
-
-const TABLE: &str = "<w:tblCellMar><w:left w:w=\"108\" w:type=\"dxa\"/>\
-    <w:right w:w=\"108\" w:type=\"dxa\"/></w:tblCellMar><w:tblLook w:val=\"04A0\"/>";
 
 fn table_markup(found: &FoundTable, sides: (f32, f32)) -> String {
     let borders = match found.grid.line {
@@ -1550,6 +1692,8 @@ fn table_markup(found: &FoundTable, sides: (f32, f32)) -> String {
     let grid = &found.grid;
     let width: i32 = grid.xs.windows(2).map(|x| twips(x[1] - x[0]).max(1)).sum();
     let indent = twips(grid.xs[0] - sides.0);
+    // Not rounded to half points, as Word's own is none.
+    let margin = (found.margin * 20.0).round() as i32;
     let columns: String = grid
         .xs
         .windows(2)
@@ -1558,7 +1702,10 @@ fn table_markup(found: &FoundTable, sides: (f32, f32)) -> String {
     format!(
         "<w:tbl><w:tblPr><w:tblW w:w=\"{width}\" w:type=\"dxa\"/>\
          <w:tblInd w:w=\"{indent}\" w:type=\"dxa\"/>{borders}\
-         <w:tblLayout w:type=\"fixed\"/>{TABLE}</w:tblPr>\
+         <w:tblLayout w:type=\"fixed\"/>\
+         <w:tblCellMar><w:left w:w=\"{margin}\" w:type=\"dxa\"/>\
+         <w:right w:w=\"{margin}\" w:type=\"dxa\"/></w:tblCellMar>\
+         <w:tblLook w:val=\"04A0\"/></w:tblPr>\
          <w:tblGrid>{columns}</w:tblGrid></w:tbl>"
     )
 }

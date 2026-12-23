@@ -19,7 +19,15 @@ pub fn convert(document: &Arc<Document>, progress: Progress) -> Result<(Doc, Str
         .map(|store| store.families())
         .unwrap_or_default();
     if let Some(known) = store.and_then(|store| store.installed()) {
-        families.extend(known.families().iter().map(|family| family.name.clone()));
+        for family in known.families() {
+            families.push(family.name.clone());
+            // Arial Narrow calls itself Arial, but is known by its own name.
+            let faces = family
+                .faces
+                .iter()
+                .filter(|face| !face.bold && !face.italic);
+            families.extend(faces.map(|face| face.full_name.clone()));
+        }
     }
     let options = Options {
         pages: None,
@@ -74,6 +82,11 @@ fn told(lost: &Lost, pages: usize) -> String {
             ),
             n => format!("{n} drawings became pictures{words}."),
         });
+    }
+    match lost.formulas {
+        0 => {}
+        1 => out.push("One formula became a picture.".into()),
+        n => out.push(format!("{n} formulas became pictures.")),
     }
     if lost.fields > 0 {
         out.push("What is filled in the form was taken over as plain text.".into());

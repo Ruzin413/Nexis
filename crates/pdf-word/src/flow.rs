@@ -4,7 +4,7 @@ use std::collections::HashMap;
 
 use crate::fonts::measures;
 use crate::grid::{Grid, GridCell};
-use crate::layout::{Band, Block, Boxed, Float, Line, Table, Thing};
+use crate::layout::{Band, Block, Boxed, Float, Line, MARGIN, Table, Thing};
 use crate::page::{Area, Shown};
 pub use crate::para::Pitches;
 use crate::para::{Para, paragraphs};
@@ -28,6 +28,8 @@ pub struct Section {
     pub columns: Vec<(f32, f32)>,
     /// Starts on the page where the one before it ends.
     pub is_continuous: bool,
+    /// The page numbers start here with 1.
+    pub restarts: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -35,6 +37,8 @@ pub enum Item {
     Para(Para),
     Table(Box<Table>),
     Shown(Shown),
+    /// Nothing but what has its own place on the page.
+    Anchor(Vec<Float>),
 }
 
 /// Something in the text and where it was.
@@ -57,6 +61,8 @@ pub struct Page {
     pub height: f32,
     /// Where its footnotes start and end.
     pub notes: Option<(f32, f32)>,
+    /// What has a place on the page only.
+    pub fixed: Vec<Float>,
     pub bands: Vec<Band>,
 }
 
@@ -83,6 +89,7 @@ impl Item {
             Self::Para(para) => edges(&para.lines[0]).0,
             Self::Table(table) => table.grid.ys[0],
             Self::Shown(shown) => shown.area.y0,
+            Self::Anchor(_) => 0.0,
         }
     }
 
@@ -91,6 +98,7 @@ impl Item {
             Self::Para(para) => edges(&para.lines[para.lines.len() - 1]).1,
             Self::Table(table) => table.grid.area().y1,
             Self::Shown(shown) => shown.area.y1,
+            Self::Anchor(_) => 0.0,
         }
     }
 }
@@ -286,8 +294,8 @@ fn is_same_place(a: &[(f32, f32)], b: &[(f32, f32)]) -> bool {
     a.len() == b.len() && a.iter().zip(b).all(|(a, b)| (a.0 - b.0).abs() < 8.0)
 }
 
-/// Puts the pages together. `joins` says which paragraphs go on.
-pub fn flow(pages: Vec<Page>) -> (Vec<Section>, Vec<Placed>) {
+/// Puts the pages together. The page numbers start again on page `restart`.
+pub fn flow(pages: Vec<Page>, restart: Option<usize>) -> (Vec<Section>, Vec<Placed>) {
     // Pages of one size have one frame, turned ones have their own.
     let size = |page: &Page| (page.width.round() as i32, page.height.round() as i32);
     let mut sizes: HashMap<(i32, i32), Vec<&Page>> = HashMap::new();
@@ -317,6 +325,8 @@ pub fn flow(pages: Vec<Page>) -> (Vec<Section>, Vec<Placed>) {
         let frame = frames[&size(&page)];
         let end = page.notes.map_or(frame.bottom, |notes| notes.0);
         let mut bottom: Option<f32> = None;
+        let first = out.len();
+        let fixed = page.fixed;
         for (at, band) in page.bands.into_iter().enumerate() {
             let mut band = band;
             let mut columns = columns(&band, &frame);
@@ -337,11 +347,13 @@ pub fn flow(pages: Vec<Page>) -> (Vec<Section>, Vec<Placed>) {
             let is_same = sections.last().is_some_and(|section| {
                 section.frame == frame && is_same_place(&section.columns, &columns)
             });
-            if !is_same {
+            let restarts = at == 0 && restart == Some(number) && number > 0;
+            if !is_same || restarts {
                 sections.push(Section {
                     frame,
                     columns: columns.clone(),
                     is_continuous: at > 0,
+                    restarts,
                 });
             }
             let section = sections.len() - 1;
@@ -361,6 +373,36 @@ pub fn flow(pages: Vec<Page>) -> (Vec<Section>, Vec<Placed>) {
             }
             bottom = lowest.or(bottom);
         }
+        if fixed.is_empty() {
+            continue;
+        }
+        // A paragraph that starts on this page holds them.
+        let holder = out[first..].iter_mut().find_map(|own| match &mut own.item {
+            Item::Para(para) => Some(&mut para.lines[0]),
+            _ => None,
+        });
+        match holder {
+            Some(line) => line.floats.extend(fixed),
+            None => {
+                let columns = vec![(frame.left, frame.right)];
+                if sections.is_empty() {
+                    sections.push(Section {
+                        frame,
+                        columns: columns.clone(),
+                        is_continuous: false,
+                        restarts: false,
+                    });
+                }
+                out.push(Placed {
+                    item: Item::Anchor(fixed),
+                    page: number,
+                    section: sections.len() - 1,
+                    sides: columns[0],
+                    gap: None,
+                    rest: None,
+                });
+            }
+        }
     }
     (sections, out)
 }
@@ -369,7 +411,13 @@ pub fn flow(pages: Vec<Page>) -> (Vec<Section>, Vec<Placed>) {
 /// next to its top. The lines beside it get the room that it takes back, so
 /// that they look like all others.
 fn take_floats(blocks: Vec<Block>, sides: (f32, f32)) -> Vec<Block> {
-    let is_thing = |block: &Block| matches!(block, Block::Shown(_) | Block::Boxed(_));
+    // A table as wide as the column has nothing beside it.
+    let is_side = |table: &Table| table.grid.area().width() < (sides.1 - sides.0) * 0.7;
+    let is_thing = |block: &Block| match block {
+        Block::Shown(_) | Block::Boxed(_) => true,
+        Block::Table(table) => is_side(table),
+        Block::Line(_) => false,
+    };
     if !blocks.iter().any(is_thing) {
         return blocks;
     }
@@ -398,6 +446,10 @@ fn take_floats(blocks: Vec<Block>, sides: (f32, f32)) -> Vec<Block> {
         }
         let is_shown = matches!(blocks[index], Some(Block::Shown(_)));
         let is_behind = !on.is_empty() && is_shown;
+        // One line beside a table may be anything.
+        if matches!(blocks[index], Some(Block::Table(_))) && beside.len() < 3 {
+            continue;
+        }
         let Some(&first) = on
             .iter()
             .chain(&beside)
@@ -409,6 +461,7 @@ fn take_floats(blocks: Vec<Block>, sides: (f32, f32)) -> Vec<Block> {
         let thing = match blocks[index].take() {
             Some(Block::Shown(shown)) => Thing::Shown(shown),
             Some(Block::Boxed(boxed)) => Thing::Boxed(*boxed),
+            Some(Block::Table(table)) => Thing::Table(table),
             other => {
                 blocks[index] = other;
                 continue;
@@ -470,6 +523,7 @@ fn framed(boxed: Boxed) -> Table {
         cells: vec![boxed.lines],
         is_ruled: true,
         has_heading: false,
+        margin: MARGIN,
         shown: Vec::new(),
     }
 }
@@ -668,7 +722,11 @@ fn add_rows(last: &mut Table, next: Table) {
 }
 
 /// The paragraphs in a cell of a table.
-pub fn cell_paragraphs(lines: &[Line], area: Area) -> Vec<Para> {
+pub fn cell_paragraphs(lines: &[Line], area: Area, margin: f32) -> Vec<Para> {
     let pitches = Pitches::of(std::iter::once(lines));
-    paragraphs(lines.to_vec(), (area.x0 + 5.4, area.x1 - 5.4), &pitches)
+    paragraphs(
+        lines.to_vec(),
+        (area.x0 + margin, area.x1 - margin),
+        &pitches,
+    )
 }

@@ -5,7 +5,7 @@ use std::collections::HashMap;
 
 use ed_model::doc::{NoteKind, NoteNumbers, NoteRestart, NoteSetup, NumFormat, format_number};
 
-use crate::layout::{Line, Parts, Run};
+use crate::layout::{Chunk, Line, Parts, Run, lines};
 use crate::page::Rule;
 
 const SIGNS: &str = "*∗†‡§¶";
@@ -263,6 +263,7 @@ pub fn take(pages: &mut [Parts]) -> Notes {
     let mut last_page = usize::MAX;
     for (index, page) in pages.iter_mut().enumerate() {
         let goes_on = last_page.checked_add(1) == Some(index);
+        column_notes(page, size, &mut out);
         if footnotes(page, size, goes_on, &mut out) {
             last_page = index;
         }
@@ -335,11 +336,109 @@ fn footnotes(page: &mut Parts, size: f32, goes_on: bool, out: &mut Notes) -> boo
         page.lines[start - 1].rule = None;
     }
 
-    let has_rule = ruled.is_some();
+    let lines = page.lines.split_off(start);
+    let (found, rest) = collect(lines, ruled.is_some(), &known, out);
+    page.lines.extend(rest);
+    let end = start.min(page.lines.len());
+    refer_all(page, end, found);
+    true
+}
+
+/// Finds the notes for these numbers in the text of a page above line `end`.
+fn refer_all(page: &mut Parts, end: usize, found: Vec<(Label, usize)>) {
+    for (label, note) in found {
+        // A number after a unit is one only if there is no other.
+        let all = labels(page, end);
+        let own = all.iter().filter(|found| found.label == label);
+        if let Some(own) = own.min_by_key(|found| found.is_weak) {
+            refer(page, own, note as u32);
+        }
+    }
+}
+
+/// Footnotes below one of several columns: the lines there go over all columns.
+fn column_notes(page: &mut Parts, size: f32, out: &mut Notes) {
+    let rules: Vec<Rule> = page.rules.clone();
+    for rule in rules {
+        let width = rule.to - rule.from;
+        if !(24.0..page.width * 0.3).contains(&width) || rule.at < page.height * 0.3 {
+            continue;
+        }
+        let wide = rule.from + page.width * 0.55;
+        let is_across = |chunk: &Chunk| {
+            chunk.y > rule.at && (chunk.x0 - rule.from).abs() < 12.0 && chunk.x1 >= wide
+        };
+        if page
+            .lines
+            .iter()
+            .flat_map(|line| &line.chunks)
+            .any(is_across)
+        {
+            continue;
+        }
+        // The column ends where the lines do that start at the rule.
+        let chunks = page.lines.iter().flat_map(|line| &line.chunks);
+        let starts = chunks.filter(|chunk| (chunk.x0 - rule.from).abs() < 12.0);
+        let ends = starts.map(|chunk| chunk.x1);
+        let right = ends.filter(|end| *end < wide);
+        let right = right.fold(rule.to, f32::max) + 3.0;
+        if rule.from < page.width * 0.4 && right > page.width * 0.6 {
+            continue;
+        }
+        let mut chunks = page.lines.iter().flat_map(|line| &line.chunks);
+        let has_others = if rule.from < page.width * 0.4 {
+            chunks.any(|chunk| chunk.y > rule.at - 60.0 && chunk.x0 > right)
+        } else {
+            chunks.any(|chunk| chunk.x1 < rule.from)
+        };
+        if !has_others {
+            continue;
+        }
+        let is_own =
+            |chunk: &Chunk| chunk.y > rule.at && chunk.x0 > rule.from - 6.0 && chunk.x1 < right;
+        let own = page.lines.iter().flat_map(|line| &line.chunks);
+        let own: Vec<Chunk> = own.filter(|chunk| is_own(chunk)).cloned().collect();
+        let lines = lines(own);
+        let count = page.lines.len();
+        let known = labels(page, count);
+        let is_note = lines.len() <= MAX_LINES
+            && lines.iter().all(|line| line.size < size - 0.4)
+            && lines.first().is_some_and(|line| {
+                let label = start_label(line, true);
+                label.is_some_and(|(label, _)| known.iter().any(|found| found.label == label))
+            });
+        if !is_note {
+            continue;
+        }
+        let (changed, kept): (Vec<Line>, Vec<Line>) = std::mem::take(&mut page.lines)
+            .into_iter()
+            .partition(|line| line.chunks.iter().any(is_own));
+        let rest = changed.into_iter().flat_map(|line| line.chunks);
+        let rest: Vec<Chunk> = rest.filter(|chunk| !is_own(chunk)).collect();
+        page.lines = kept;
+        page.lines.extend(self::lines(rest));
+        page.lines.sort_by(|a, b| a.y.total_cmp(&b.y));
+        page.rules.retain(|other| *other != rule);
+        let (found, rest) = collect(lines, true, &known, out);
+        page.lines.extend(rest);
+        let end = page.lines.len();
+        refer_all(page, end, found);
+    }
+}
+
+/// Makes notes of lines that start with their numbers, and gives back what is
+/// none.
+fn collect(
+    lines: Vec<Line>,
+    has_rule: bool,
+    known: &[Found],
+    out: &mut Notes,
+) -> (Vec<(Label, usize)>, Vec<Line>) {
     let mut found: Vec<(Label, usize)> = Vec::new();
+    let mut rest = Vec::new();
     let mut is_new_page = true;
     let mut last_y: Option<f32> = None;
-    let mut lines = page.lines.split_off(start).into_iter();
+    let mut lines = lines.into_iter();
     while let Some(mut line) = lines.next() {
         let own = start_label(&line, has_rule).filter(|(label, _)| {
             let is_next = match found.iter().rev().find(|(known, _)| !known.is_sign()) {
@@ -352,8 +451,8 @@ fn footnotes(page: &mut Parts, size: f32, goes_on: bool, out: &mut Notes) -> boo
         // Something else at the end of the page, such as its number.
         let is_far = last_y.is_some_and(|y| line.y - y > line.size * 2.5);
         if own.is_none() && is_far {
-            page.lines.push(line);
-            page.lines.extend(lines);
+            rest.push(line);
+            rest.extend(lines);
             break;
         }
         last_y = Some(line.y);
@@ -378,15 +477,7 @@ fn footnotes(page: &mut Parts, size: f32, goes_on: bool, out: &mut Notes) -> boo
             }
         }
     }
-    for (label, note) in found {
-        // A number after a unit is one only if there is no other.
-        let all = labels(page, start.min(page.lines.len()));
-        let own = all.iter().filter(|found| found.label == label);
-        if let Some(own) = own.min_by_key(|found| found.is_weak) {
-            refer(page, own, note as u32);
-        }
-    }
-    true
+    (found, rest)
 }
 
 /// Takes the notes at the end of the file, which count from 1.

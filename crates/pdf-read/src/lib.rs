@@ -42,7 +42,7 @@ pub use document::{Document, Page, Permissions, Rect, text_string};
 pub use field_look::{ShapeText, ShapedLine};
 pub use filter::{Decoded, ImageFormat};
 pub use forms::{Field, FieldKind, Signature, Widget};
-pub use glyphs::{FontFile, FontRequest, FontSource};
+pub use glyphs::{FontFile, FontRequest, FontSource, text_width};
 pub use image::Picture;
 pub use navigation::{Bookmark, Goal, PageLink};
 pub use object::{Dict, Object, Reference, Stream};
