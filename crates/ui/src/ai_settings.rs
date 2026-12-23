@@ -16,7 +16,7 @@ use crate::ai_runners::{CONTEXT, ControlBefore, NextControl, Reach, RunnerChange
 use crate::ai_web::{WebChange, WebState};
 use crate::controls::{check, field, heading, label, muted, search_field, small_button, tag};
 use crate::icons::icon;
-use crate::prompt::{Prompt, Submitted};
+use crate::prompt::{Pressed, Prompt, Submitted};
 use crate::theme::{self, rgb};
 
 const MODEL_ROW_H: f32 = 42.;
@@ -281,8 +281,11 @@ impl AiSettings {
         })
         .detach();
         let limit = cx.new(|cx| Prompt::search("0.50", cx));
-        cx.subscribe(&limit, |_, _, Submitted(text), cx| {
-            cx.emit(ServiceEvent::Paint(PaintChange::Limit(text.clone())));
+        cx.subscribe(&limit, |_, limit, pressed: &Pressed, cx| {
+            if *pressed == Pressed::Enter {
+                let text = limit.read(cx).text().to_owned();
+                cx.emit(ServiceEvent::Paint(PaintChange::Limit(text)));
+            }
         })
         .detach();
         for prompt in [

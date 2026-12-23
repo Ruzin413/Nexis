@@ -147,7 +147,7 @@ impl Desk {
             .gap_1()
             // The card in the chat has it as its title.
             .when(self.alone, |d| d.child(heading(QUESTION)))
-            .children(rows)
+            // Before the answers: with it one answer is enough.
             .when(open > 1, |d| {
                 let all = format!("The same for all {open}");
                 d.child(
@@ -159,10 +159,20 @@ impl Desk {
                     )),
                 )
             })
+            .children(rows)
     }
 
-    fn words_field(&self) -> Div {
-        div().flex().child(field(self.words.clone()))
+    fn words_field(&self, cx: &mut Context<Self>) -> Div {
+        let some = !self.words.read(cx).text().trim().is_empty();
+        div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .child(field(self.words.clone()))
+            .child(
+                small_button("use-words", "OK", some)
+                    .on_click(cx.listener(|this, _, _, cx| this.use_words(cx))),
+            )
     }
 
     /// Back to the four sources, or no picture at all.
@@ -226,7 +236,7 @@ impl Desk {
             .flex_col()
             .gap_2()
             .child(div().flex().flex_wrap().gap_2().children(tiles))
-            .child(self.words_field())
+            .child(self.words_field(cx))
             .when(alike, |d| {
                 d.child(muted(
                     "BY-SA: when you change such a photo and pass it on, the changed photo has the same license.",
@@ -286,7 +296,7 @@ impl Desk {
                     .when(several, |d| d.child(button("paint-one", vec![id], cx))),
             )
             .child(muted("Something different? Say it in a sentence:"))
-            .child(self.words_field())
+            .child(self.words_field(cx))
     }
 
     fn detail(&self, line: &Line, cx: &mut Context<Self>) -> Div {
@@ -296,7 +306,7 @@ impl Desk {
             State::Ask => body.child(self.sources(line, cx)),
             State::Words => body
                 .child(heading("What should it show?"))
-                .child(self.words_field())
+                .child(self.words_field(cx))
                 .child(self.others(id, cx)),
             State::Mine(names) => {
                 let tiles = names.iter().enumerate().map(|(n, key)| {
@@ -340,7 +350,7 @@ impl Desk {
                     d.child(muted("No icon is called so. Try other words, in English."))
                 })
                 .child(div().flex().flex_wrap().gap_1().children(tiles))
-                .child(self.words_field())
+                .child(self.words_field(cx))
                 .child(self.others(id, cx))
             }
             State::Price => body
@@ -368,7 +378,7 @@ impl Desk {
                         ))
                     })
                     .when(line.source != Some(Source::Mine), |d| {
-                        d.child(self.words_field())
+                        d.child(self.words_field(cx))
                     })
                     .child(self.others(id, cx))
             }
@@ -419,8 +429,10 @@ impl Render for Desk {
                         true => format!("{number} of {count} \u{b7} {}", line.wish.shows),
                         false => line.wish.shows.clone(),
                     };
+                    // Of several only what tells them apart: the panel is low.
+                    let why = why.filter(|_| !several);
                     div()
-                        .child(shows)
+                        .child(div().truncate().child(shows))
                         .children(why.map(|w| muted(w).truncate()))
                         .into_any_element()
                 });
@@ -455,6 +467,7 @@ impl Render for Desk {
             .gap_2()
             .overflow_y_scroll()
             .max_h(px(HIGHEST))
+            .when(self.alone, |d| d.w_full())
             .when(!self.alone, |d| {
                 d.m_2()
                     .p_3()

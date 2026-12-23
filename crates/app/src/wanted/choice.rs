@@ -36,6 +36,30 @@ pub fn advice(wish: &PictureWish) -> (Source, &'static str) {
     }
 }
 
+/// Icons for some words: those that have all of them, else the best one of
+/// each word in turn.
+pub fn icons_for(words: &str, most: usize) -> Vec<&'static Icon> {
+    // They say how many or how, not what.
+    const EMPTY: [&str; 22] = [
+        "a", "an", "the", "of", "on", "in", "at", "to", "and", "or", "with", "over", "two",
+        "three", "four", "five", "small", "large", "big", "young", "fresh", "new",
+    ];
+    let mut found = ed_shapes::find_icons(words);
+    if found.is_empty() {
+        let words = words.to_lowercase();
+        let words = words.split_whitespace().filter(|w| !EMPTY.contains(w));
+        let lists: Vec<Vec<&'static Icon>> = words.map(ed_shapes::find_icons).collect();
+        let longest = lists.iter().map(Vec::len).max().unwrap_or(0).min(most);
+        for icon in (0..longest).flat_map(|n| lists.iter().filter_map(move |l| l.get(n))) {
+            if !found.iter().any(|f| f.name == icon.name) {
+                found.push(icon);
+            }
+        }
+    }
+    found.truncate(most);
+    found
+}
+
 /// Where one picture stands.
 #[derive(Clone, Debug)]
 pub enum State {
@@ -197,6 +221,20 @@ mod tests {
         assert!(!lines.is_over());
         lines.get(1).unwrap().state = State::Done("Painted".into());
         assert!(lines.is_over());
+    }
+
+    #[test]
+    fn icons_show_what_is_meant() {
+        let names =
+            |words: &str| -> Vec<&str> { icons_for(words, 12).iter().map(|i| i.name).collect() };
+        let first = names("Two hands plant a small tree");
+        assert!(
+            first[..4].iter().any(|n| n.starts_with("tree")),
+            "{first:?}"
+        );
+        assert!(!first.contains(&"moped") && first.len() == 12, "{first:?}");
+        assert_eq!(names("house")[0], "house");
+        assert!(names("a the two").is_empty() && names("qqqq").is_empty());
     }
 
     #[test]

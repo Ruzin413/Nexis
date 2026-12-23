@@ -18,7 +18,7 @@ use ed_model::doc::{BlockId, Media};
 use ed_model::slides::{ShapeId, SlideId};
 use ed_slides::slot::{Coming, Put};
 use ed_ui::ai_more::AiPage;
-use ed_ui::prompt::{Prompt, Submitted};
+use ed_ui::prompt::{Pressed, Prompt};
 use ed_ui::settings::Section;
 use ed_ui::{Kind, Shell};
 use gpui::{
@@ -26,7 +26,7 @@ use gpui::{
     Subscription, WeakEntity, Window, prelude::*,
 };
 
-use super::choice::{Line, Lines, Source, State, prompt, within};
+use super::choice::{Line, Lines, Source, State, icons_for, prompt, within};
 use super::fitting;
 use crate::ai::settings::dollars;
 use crate::deck::SlidesView;
@@ -161,8 +161,10 @@ fn why(error: &Error, from: &str) -> String {
 impl Desk {
     pub fn new(pages: Pages, kind: Kind, alone: bool, cx: &mut Context<Self>) -> Self {
         let words = cx.new(|cx| Prompt::search("Other words", cx));
-        cx.subscribe(&words, |this, _, Submitted(text), cx| {
-            this.look_again(text, cx)
+        cx.subscribe(&words, |this, _, pressed: &Pressed, cx| {
+            if *pressed == Pressed::Enter {
+                this.use_words(cx);
+            }
         })
         .detach();
         cx.observe(&words, |_, _, cx| cx.notify()).detach();
@@ -336,6 +338,12 @@ impl Desk {
             self.begin(id, cx);
         }
         self.open = Some(id);
+        let asks = self
+            .current()
+            .is_some_and(|l| matches!(l.state, State::Words));
+        if asks {
+            window.focus(&self.words.focus_handle(cx), cx);
+        }
         cx.notify();
     }
 
@@ -542,16 +550,7 @@ impl Desk {
         let Some(line) = self.lines.get(id) else {
             return;
         };
-        let words = line.wish.search.clone();
-        let mut found = ed_shapes::find_icons(&words);
-        // All the words together are seldom in one name.
-        if found.is_empty() {
-            for word in words.split(' ').filter(|w| w.chars().count() > 2) {
-                found.extend(ed_shapes::find_icons(word).into_iter().take(6));
-            }
-        }
-        found.truncate(SHOWN);
-        line.state = State::Icons(found);
+        line.state = State::Icons(icons_for(&line.wish.search, SHOWN));
     }
 
     fn photos(&mut self, id: u64, cx: &mut Context<Self>) {
@@ -621,6 +620,12 @@ impl Desk {
                 },
             );
         }
+    }
+
+    /// Goes on with what the user typed.
+    pub(super) fn use_words(&mut self, cx: &mut Context<Self>) {
+        let text = self.words.read(cx).text().to_owned();
+        self.look_again(&text, cx);
     }
 
     /// The line that is open is searched for with other words.
