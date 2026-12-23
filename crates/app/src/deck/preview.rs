@@ -22,7 +22,7 @@ use super::SlidesView;
 use crate::canvas::{Area, Canvas};
 use crate::options::GlyphMode;
 use crate::paint::Painter;
-use crate::show::change::{Stills, layers};
+use crate::show::change::{Part, Stills, layers};
 use crate::show::morphing::Player;
 
 /// Pixels of a picture in the gallery.
@@ -251,10 +251,9 @@ impl SlidesView {
         let morph = By::of(&key).and_then(|by| self.morph_player(at, by, window));
         let stills = match morph {
             Some(_) => Stills::default(),
-            None => Stills {
-                old: at.checked_sub(1).and_then(|i| self.still(i, window)),
-                new: self.still(at, window),
-            },
+            None => Stills::of(&key, |new, part| {
+                self.still(if new { at } else { at.checked_sub(1)? }, part, window)
+            }),
         };
         self.preview = Some(Preview {
             key,
@@ -279,23 +278,27 @@ impl SlidesView {
         Some(Player::new(morph, media, painter, scale))
     }
 
-    fn still(
-        &mut self,
-        slide: usize,
-        window: &Window,
-    ) -> Option<std::sync::Arc<gpui::RenderImage>> {
+    fn still(&mut self, slide: usize, part: Part, window: &Window) -> Option<Canvas> {
         let scale = self.geometry?.scale * window.scale_factor();
         let scene = self.editor.scene(slide)?;
         // Twice a full screen is enough, however large the slide is shown.
         let scale = scale.min((8e6 / (scene.width * scene.height)).sqrt());
-        let size = (
-            (scene.width * scale).ceil() as usize,
-            (scene.height * scale).ceil() as usize,
-        );
+        let area = Area {
+            left: 0,
+            top: 0,
+            width: (scene.width * scale).ceil() as usize,
+            height: (scene.height * scale).ceil() as usize,
+        };
+        let first = scene.parts.first().map_or(scene.items.len(), |p| p.1.start);
+        let (items, below) = match part {
+            Part::All => (&scene.items[..], 0xFFFFFFFF),
+            Part::Ground => (&scene.items[..first], 0xFFFFFFFF),
+            Part::Content => (&scene.items[first..], 0),
+        };
         let media = Some(&self.editor.presentation().media);
         let with = (self.editor.shaper(), media);
-        let white = ed_render::Color(0xFFFFFFFF);
-        self.painter.still(&scene.items, scale, size, white, with)
+        let below = ed_render::Color(below);
+        Some(self.painter.drawn_on(items, scale, area, below, with))
     }
 
     pub(super) fn end_preview(&mut self, window: &mut Window) {
@@ -327,7 +330,7 @@ impl SlidesView {
             .bg(gpui::black())
             .children(match &mut p.morph {
                 Some(player) => player.layers(k),
-                None => layers(&p.key, k, (s.w, s.h), p.chance, &p.stills),
+                None => layers(&p.key, k, (s.w, s.h), p.chance, &p.stills, window),
             });
         let seen = div().absolute().overflow_hidden();
         Some(

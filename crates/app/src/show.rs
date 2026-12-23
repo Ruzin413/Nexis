@@ -14,6 +14,8 @@ pub mod morphing;
 pub mod moved;
 mod play;
 mod rehearse;
+mod times;
+mod warp;
 mod window;
 
 pub use window::{elapsed, open, read};
