@@ -27,8 +27,8 @@ Nobody has done a real day's work in Nexis yet, so expect faults.
 |---|---|
 | Started | 16 December 2026 |
 | Code | about 420,000 lines of Rust in 24 parts, tests included |
-| Tests | 2,323 pass, 1 fails (Excel: the test did not yet know the new cell styles) |
-| Start | the first picture after 0.2 seconds (the very first start of a new version takes longer, as Windows checks the file). The version of 22 December opened a small file in 0.2 to 0.5 seconds; the real Word, Excel and PowerPoint on the same PC need 0.9 to 4.2 |
+| Tests | 2,323 pass, 1 fails (Excel: the test did not yet know the new cell styles), 1 was stopped after 3 minutes without a result (PDF to Word, a slow test with random pages) |
+| Start | ready after about 0.4 seconds, measured beside other work; the very first start of a new version takes longer, as Windows checks the file. The version of 22 December opened a small file in 0.2 to 0.5 seconds; the real Word, Excel and PowerPoint on the same PC need 0.9 to 4.2 |
 | Memory with a small file | about 45 MB; the real ones: 82 to 136 MB |
 | Languages | English and Devanagari (Nepali) |
 
@@ -46,8 +46,8 @@ for. Result of 23 December, 10:03:
 | Something was different after undo or saving | 5 | 0 | 0 |
 | Not pressed (grey, or asks Windows for a file) | 36 | 35 | 27 |
 
-Word's five are small: a text box gets a name in the file that it did not have
-before.
+Of Word's five, four are harmless: a text box gets a name in the file that it did
+not have before. The fifth is a real fault: "First Page Differs" needs two undos.
 
 ## How to start it
 
