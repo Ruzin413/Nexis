@@ -49,7 +49,13 @@ pub(super) async fn compare(
         Ok(None) => return Some(()),
         Err(e) => {
             let title = "The dialog to choose a file did not work";
-            tell(cx, PromptLevel::Critical, title, &e.to_string()).await;
+            tell(
+                cx,
+                PromptLevel::Critical,
+                title,
+                &ed_ui::outside::no_dialog(&e),
+            )
+            .await;
             return Some(());
         }
     };

@@ -379,7 +379,7 @@ impl Files {
                 .detach(),
             SettingsEvent::LicenceTexts => {
                 if let Some(file) = licence_texts() {
-                    cx.open_with_system(&file);
+                    ed_ui::outside::open_file(&file, cx);
                 }
             }
             SettingsEvent::Spelling => crate::view::spell_dialogs::open_options(0, window, cx),
@@ -1005,7 +1005,7 @@ async fn open(this: &WeakEntity<Files>, cx: &mut AsyncWindowContext) -> Option<(
                 cx,
                 PromptLevel::Critical,
                 "The Open dialog did not work",
-                &e.to_string(),
+                &ed_ui::outside::no_dialog(&e),
             )
             .await;
             return Some(());
@@ -1071,7 +1071,10 @@ async fn open_path(
     let already = this
         .update(cx, |this, _| {
             this.path(kind).is_some_and(|p| {
-                p.to_string_lossy().to_lowercase() == path.to_string_lossy().to_lowercase()
+                p == path
+                    || cfg!(windows)
+                        && p.to_string_lossy().to_lowercase()
+                            == path.to_string_lossy().to_lowercase()
             })
         })
         .ok()?;
@@ -1534,7 +1537,7 @@ async fn ask_path_as(
         .and_then(Path::parent)
         .map(Path::to_path_buf)
         .or(chosen)
-        .or_else(|| std::env::var_os("USERPROFILE").map(|h| PathBuf::from(h).join("Documents")))
+        .or_else(super::documents)
         .unwrap_or_default();
     let picked = cx
         .update(|_, cx| cx.prompt_for_new_path(&dir, Some(suggested)))
@@ -1549,7 +1552,7 @@ async fn ask_path_as(
                 cx,
                 PromptLevel::Critical,
                 "The Save dialog did not work",
-                &e.to_string(),
+                &ed_ui::outside::no_dialog(&e),
             )
             .await;
             return None;
@@ -1589,7 +1592,13 @@ async fn pick_folder(this: &WeakEntity<Files>, cx: &mut AsyncWindowContext) {
         Ok(Ok(Some(paths))) => paths.into_iter().next(),
         Ok(Err(e)) => {
             let title = "The folder dialog did not work";
-            return tell(cx, PromptLevel::Critical, title, &e.to_string()).await;
+            return tell(
+                cx,
+                PromptLevel::Critical,
+                title,
+                &ed_ui::outside::no_dialog(&e),
+            )
+            .await;
         }
         _ => None,
     };
@@ -1619,10 +1628,15 @@ fn about() -> About {
 
 /// The full licence texts, which the installer puts beside the program.
 fn licence_texts() -> Option<PathBuf> {
-    let file = std::env::current_exe()
-        .ok()?
-        .with_file_name("THIRD-PARTY-LICENSES.txt");
-    file.is_file().then_some(file)
+    const NAME: &str = "THIRD-PARTY-LICENSES.txt";
+    let program = std::env::current_exe().ok()?;
+    let beside = program.with_file_name(NAME);
+    if beside.is_file() {
+        return Some(beside);
+    }
+    // Where the package for Linux puts it.
+    let folder = program.parent()?.join("../share/doc/nexis");
+    Some(folder.join(NAME)).filter(|f| cfg!(not(windows)) && f.is_file())
 }
 
 /// Opens a recovered copy as unsaved work that still knows its file.

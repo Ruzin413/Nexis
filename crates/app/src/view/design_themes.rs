@@ -1,7 +1,5 @@
 //! Themes in files of their own, and the look for new documents.
 
-use std::path::PathBuf;
-
 use ed_model::doc::{Theme, ThemeFonts};
 use ed_ui::dialog::{Dialog, Input, Row};
 use gpui::{AsyncWindowContext, Context, PathPromptOptions, PromptLevel, Window};
@@ -35,14 +33,17 @@ async fn tell(cx: &mut AsyncWindowContext, title: &str, why: &str) {
 impl DocumentView {
     /// Takes the theme of a file: one for themes, or any document.
     pub(super) fn browse_theme(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let paths = cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: false,
-            prompt: Some("Use the Theme".into()),
-        });
+        let paths = ed_ui::outside::pick(
+            PathPromptOptions {
+                files: true,
+                directories: false,
+                multiple: false,
+                prompt: Some("Use the Theme".into()),
+            },
+            cx,
+        );
         cx.spawn_in(window, async move |view, cx| {
-            let Ok(Ok(Some(paths))) = paths.await else {
+            let Some(paths) = paths.await else {
                 return;
             };
             let Some(path) = paths.into_iter().next() else {
@@ -73,10 +74,10 @@ impl DocumentView {
     pub(super) fn save_theme(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(e) = self.word() else { return };
         let theme = e.theme().clone();
-        let home = std::env::var_os("USERPROFILE").map(|h| PathBuf::from(h).join("Documents"));
-        let path = cx.prompt_for_new_path(&home.unwrap_or_default(), Some("Theme.thmx"));
+        let home = crate::files::documents();
+        let path = ed_ui::outside::pick_new(&home.unwrap_or_default(), Some("Theme.thmx"), cx);
         cx.spawn_in(window, async move |_, cx| {
-            let Ok(Ok(Some(path))) = path.await else {
+            let Some(path) = path.await else {
                 return;
             };
             let write = cx.background_executor().spawn(async move {

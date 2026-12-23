@@ -18,7 +18,11 @@ pub enum Error {
     Kind,
     #[error("The file could not be read.")]
     File,
-    #[error("The player of this computer does not answer.")]
+    #[cfg_attr(windows, error("The player of this computer does not answer."))]
+    #[cfg_attr(
+        not(windows),
+        error("Nexis cannot play videos and sounds on Linux yet.")
+    )]
     NoPlayer,
 }
 

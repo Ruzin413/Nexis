@@ -274,14 +274,17 @@ fn answer(
 
 /// Asks for a file, for the field "file".
 pub fn browse(_: &mut Form, window: &mut Window, cx: &mut Context<Form>) {
-    let paths = cx.prompt_for_paths(PathPromptOptions {
-        files: true,
-        directories: false,
-        multiple: false,
-        prompt: None,
-    });
+    let paths = crate::outside::pick(
+        PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: None,
+        },
+        cx,
+    );
     cx.spawn_in(window, async move |form, cx| {
-        if let Ok(Ok(Some(paths))) = paths.await
+        if let Some(paths) = paths.await
             && let Some(path) = paths.first()
         {
             let path = path.display().to_string();

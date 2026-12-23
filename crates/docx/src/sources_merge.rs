@@ -97,11 +97,25 @@ fn path_of(target: &str) -> String {
         }
     }
     let path = String::from_utf8(out).unwrap_or_else(|_| path.to_string());
+    if cfg!(not(windows)) && !is_of_windows(&path) {
+        return match target.starts_with("file:///") {
+            true => format!("/{path}"),
+            false => path,
+        };
+    }
     path.replace('/', "\\")
+}
+
+/// `C:/lists/a.csv`, `\\server\a.csv`.
+fn is_of_windows(path: &str) -> bool {
+    path.contains('\\') || path.as_bytes().get(1) == Some(&b':')
 }
 
 fn target_of(path: &str) -> String {
     let path = path.replace('%', "%25").replace('#', "%23");
+    if cfg!(not(windows)) && path.starts_with('/') {
+        return format!("file://{path}");
+    }
     match path.contains([':', '\\']) {
         true => format!("file:///{path}"),
         false => path,
@@ -598,5 +612,24 @@ mod tests {
             assert_eq!(path_of(target), path);
             assert_eq!(path_of(&target_of(path)), path);
         }
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn paths_of_linux_come_back() {
+        for (target, path) in [
+            (
+                "file:///home/a/my%20lists/a.xlsx",
+                "/home/a/my lists/a.xlsx",
+            ),
+            ("lists/a.xlsx", "lists/a.xlsx"),
+        ] {
+            assert_eq!(path_of(target), path);
+            assert_eq!(path_of(&target_of(path)), path);
+        }
+        assert_eq!(
+            target_of("/home/a/50% #1.csv"),
+            "file:///home/a/50%25 %231.csv"
+        );
     }
 }

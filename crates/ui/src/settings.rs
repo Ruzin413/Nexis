@@ -247,7 +247,14 @@ impl Settings {
                         [
                             (Look::Light, "Light".into()),
                             (Look::Dark, "Dark".into()),
-                            (Look::System, "As Windows is set".into()),
+                            (
+                                Look::System,
+                                if cfg!(windows) {
+                                    "As Windows is set".into()
+                                } else {
+                                    "As the desktop is set".into()
+                                },
+                            ),
                         ],
                         &p.look,
                         |p, v| p.look = v,

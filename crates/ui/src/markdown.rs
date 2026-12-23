@@ -863,8 +863,9 @@ impl Parts {
         let ranges = rich.links.iter().map(|(range, _)| range.clone()).collect();
         let urls: Vec<SharedString> = rich.links.iter().map(|(_, url)| url.clone()).collect();
         box_.child(
-            InteractiveText::new(self.id("text"), text)
-                .on_click(ranges, move |i, _, cx| cx.open_url(&urls[i])),
+            InteractiveText::new(self.id("text"), text).on_click(ranges, move |i, _, cx| {
+                crate::outside::open_url(&urls[i], cx)
+            }),
         )
     }
 }

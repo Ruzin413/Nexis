@@ -13,13 +13,16 @@ pub mod dialog;
 pub mod equations;
 pub mod fancy_picker;
 pub mod fonts;
+pub mod frame;
 pub mod habits;
 pub mod home;
 pub mod icons;
 mod markdown;
 pub mod names;
+pub mod outside;
 pub mod pane;
 pub mod prompt;
+mod question;
 pub mod readable;
 pub mod settings;
 pub mod shape_picker;
@@ -44,4 +47,7 @@ pub fn init(cx: &mut gpui::App) {
     actions::bind_file_keys(cx);
     settings::bind_keys(cx);
     dialog::bind_keys(cx);
+    if cfg!(target_os = "linux") {
+        question::use_own(cx);
+    }
 }

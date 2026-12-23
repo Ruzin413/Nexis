@@ -520,9 +520,11 @@ impl AiSettings {
                 "API key"
             }))
             .child(state)
-            .child(muted(
-                "Kept in the Windows Credential Manager, sent only to this service's address, and never shown again.",
-            ))
+            .child(muted(if cfg!(windows) {
+                "Kept in the Windows Credential Manager, sent only to this service's address, and never shown again."
+            } else {
+                "Kept in the keyring of your desktop, sent only to this service's address, and never shown again."
+            }))
     }
 
     /// "Sign in with OpenRouter", which saves a key without pasting one.
@@ -832,7 +834,7 @@ impl AiSettings {
                             .hover(|s| s.underline())
                             .child(text)
                             .child(icon("external-link", 12., theme::FOCUS))
-                            .on_click(move |_, _, cx| cx.open_url(&url)),
+                            .on_click(move |_, _, cx| crate::outside::open_url(&url, cx)),
                     ),
                 )
             })

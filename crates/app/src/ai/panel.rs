@@ -562,7 +562,7 @@ impl Assistant {
                         if practice {
                             super::fake::browse(url);
                         } else {
-                            cx.open_url(url);
+                            ed_ui::outside::open_url(url, cx);
                         }
                     }));
                     self.start_polling(cx);

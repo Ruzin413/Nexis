@@ -15,6 +15,7 @@ use crate::actions::{
 };
 use crate::chat::{Chat, ChatEvent};
 use crate::dialog::{self, Layer};
+use crate::frame;
 use crate::home::{Home, HomeEvent, RecentRow, RecoveryRow, Start};
 use crate::icons::icon;
 use crate::names::Named;
@@ -823,7 +824,7 @@ impl Shell {
         }
     }
 
-    fn title_strip(&self, cx: &mut Context<Self>) -> Div {
+    fn title_strip(&self, window: &Window, cx: &mut Context<Self>) -> Div {
         let white = gpui::white().opacity(0.2);
         let on_accent = |id: &'static str, name: &str| {
             div()
@@ -905,7 +906,29 @@ impl Shell {
                 }
                 cx.notify();
             }));
-        div()
+        let left = div()
+            .flex()
+            .items_center()
+            .gap_1()
+            .child(on_accent("home", "house").on_click(self.file(FileCommand::Home, cx)))
+            .child(command(
+                "save",
+                "save",
+                Some(self.file(FileCommand::Save, cx)),
+            ))
+            .child(command("undo", "undo-2", self.send(Undo, |s| s.can_undo)))
+            .child(command("redo", "redo-2", self.send(Redo, |s| s.can_redo)));
+        let right = div()
+            .flex()
+            .items_center()
+            .gap_1()
+            .when(!self.only_kind, |d| {
+                d.child(word).child(excel).child(powerpoint).children(pdf)
+            })
+            .child(div().w_2())
+            .when(self.has_chat, |d| d.child(toggle))
+            .children(frame::buttons(theme::ON_ACCENT, window));
+        let bar = div()
             .flex()
             .flex_none()
             .items_center()
@@ -914,32 +937,10 @@ impl Shell {
             .px_3()
             .bg(rgb(self.accent()))
             .text_color(rgb(theme::ON_ACCENT))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_1()
-                    .child(on_accent("home", "house").on_click(self.file(FileCommand::Home, cx)))
-                    .child(command(
-                        "save",
-                        "save",
-                        Some(self.file(FileCommand::Save, cx)),
-                    ))
-                    .child(command("undo", "undo-2", self.send(Undo, |s| s.can_undo)))
-                    .child(command("redo", "redo-2", self.send(Redo, |s| s.can_redo))),
-            )
+            .child(frame::part(left, window))
             .child(self.title())
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_1()
-                    .when(!self.only_kind, |d| {
-                        d.child(word).child(excel).child(powerpoint).children(pdf)
-                    })
-                    .child(div().w_2())
-                    .when(self.has_chat, |d| d.child(toggle)),
-            )
+            .child(frame::part(right, window));
+        frame::moves(bar, window)
     }
 
     /// The ribbon's tabs in the order shown, each with its number.
@@ -1490,15 +1491,19 @@ impl Render for Shell {
         let open = !self.dialogs.read(cx).is_empty();
         let dialogs = open.then(|| self.dialogs.clone());
         let notice = self.notice_bar(cx);
+        let edges = frame::edges(window);
         if self.settings_open.is_some() {
             return root
+                .children(frame::strip("Nexis", window))
                 .children(notice)
                 .child(div().flex_1().min_h_0().child(self.settings.clone()))
                 .children(dialogs)
-                .children(busy);
+                .children(busy)
+                .children(edges);
         }
         if let Some(home) = &self.home {
             return root
+                .children(frame::strip("Nexis", window))
                 .children(notice)
                 .child(
                     div()
@@ -1508,14 +1513,16 @@ impl Render for Shell {
                         .child(div().flex_1().min_w_0().h_full().child(home.clone())),
                 )
                 .children(dialogs)
-                .children(busy);
+                .children(busy)
+                .children(edges);
         }
-        let root = root.child(self.title_strip(cx)).children(notice);
+        let root = root.child(self.title_strip(window, cx)).children(notice);
         if self.tab == 0 {
             return root
                 .child(self.file_page(cx))
                 .children(dialogs)
-                .children(busy);
+                .children(busy)
+                .children(edges);
         }
         let body = div().flex().flex_1().min_h_0();
         let body = match self.kind {
@@ -1538,6 +1545,7 @@ impl Render for Shell {
             .child(self.status())
             .children(dialogs)
             .children(busy)
+            .children(edges)
     }
 }
 

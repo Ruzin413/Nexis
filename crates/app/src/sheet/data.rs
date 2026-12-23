@@ -35,15 +35,18 @@ pub(super) fn run(pane: &mut SheetPane, command: DataCommand, cx: &mut Context<S
 }
 
 fn choose_text(pane: &mut SheetPane, cx: &mut Context<SheetPane>) {
-    let chosen = cx.prompt_for_paths(gpui::PathPromptOptions {
-        files: true,
-        directories: false,
-        multiple: false,
-        prompt: Some("Import".into()),
-    });
+    let chosen = ed_ui::outside::pick(
+        gpui::PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("Import".into()),
+        },
+        cx,
+    );
     let sheet = pane.sheet.downgrade();
     cx.spawn(async move |_, cx| {
-        let Ok(Ok(Some(paths))) = chosen.await else {
+        let Some(paths) = chosen.await else {
             return;
         };
         let Some(path) = paths.into_iter().next() else {

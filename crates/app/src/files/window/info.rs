@@ -325,7 +325,18 @@ pub(super) async fn new_from(this: &WeakEntity<Files>, cx: &mut AsyncWindowConte
         .ok()?;
     let path = match picked {
         Ok(Some(paths)) => paths.into_iter().next()?,
-        _ => return Some(()),
+        Ok(None) => return Some(()),
+        Err(e) => {
+            let title = "The dialog to choose a file did not work";
+            tell(
+                cx,
+                PromptLevel::Critical,
+                title,
+                &ed_ui::outside::no_dialog(&e),
+            )
+            .await;
+            return Some(());
+        }
     };
     let kind = match disk::kind_of(&path) {
         FileKind::Docx => Kind::Word,

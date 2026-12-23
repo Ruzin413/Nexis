@@ -116,14 +116,17 @@ fn put_aside(name: &str, bytes: &[u8]) -> Result<PathBuf, String> {
 impl DocumentView {
     /// Asks for a file and puts it into the document.
     pub(super) fn ask_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let paths = cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: false,
-            prompt: Some("Insert".into()),
-        });
+        let paths = ed_ui::outside::pick(
+            PathPromptOptions {
+                files: true,
+                directories: false,
+                multiple: false,
+                prompt: Some("Insert".into()),
+            },
+            cx,
+        );
         cx.spawn_in(window, async move |this, cx| {
-            let Ok(Ok(Some(paths))) = paths.await else {
+            let Some(paths) = paths.await else {
                 return;
             };
             let Some(path) = paths.into_iter().next() else {
@@ -197,18 +200,17 @@ impl DocumentView {
                         .spawn(async move { put_aside(&name, &bytes) });
                     match put.await {
                         Ok(path) => {
-                            let _ = cx.update(|_, cx| cx.open_with_system(&path));
+                            let _ = cx.update(|_, cx| ed_ui::outside::open_file(&path, cx));
                             Ok(())
                         }
                         Err(why) => Err(why),
                     }
                 }
                 Some(1) => {
-                    let home = std::env::var_os("USERPROFILE").map(PathBuf::from);
-                    let home = home.map(|h| h.join("Documents")).unwrap_or_default();
-                    let to = cx.update(|_, cx| cx.prompt_for_new_path(&home, Some(&name)));
+                    let home = crate::files::documents().unwrap_or_default();
+                    let to = cx.update(|_, cx| ed_ui::outside::pick_new(&home, Some(&name), cx));
                     let Ok(to) = to else { return };
-                    let Ok(Ok(Some(path))) = to.await else {
+                    let Some(path) = to.await else {
                         return;
                     };
                     let write = async move { write(&path, &bytes) };

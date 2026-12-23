@@ -74,6 +74,7 @@ pub(crate) fn key(name: &str) -> String {
 
 impl Catalogue {
     /// Where Windows keeps the fonts for all users and those for one.
+    #[cfg(windows)]
     pub fn system_folders() -> Vec<PathBuf> {
         let folder = |variable: &str, below: &str| {
             std::env::var_os(variable).map(|dir| PathBuf::from(dir).join(below))
@@ -85,6 +86,23 @@ impl Catalogue {
         .into_iter()
         .flatten()
         .collect()
+    }
+
+    /// Where Linux keeps the fonts for all users and those for one, each
+    /// folder with all below it.
+    #[cfg(not(windows))]
+    pub fn system_folders() -> Vec<PathBuf> {
+        let variable = |name: &str| std::env::var_os(name).filter(|v| !v.is_empty());
+        let home = variable("HOME").map(PathBuf::from);
+        let data = variable("XDG_DATA_HOME").map(PathBuf::from);
+        let data = data.or_else(|| Some(home.as_ref()?.join(".local/share")));
+        let tops = [
+            Some(PathBuf::from("/usr/share/fonts")),
+            Some(PathBuf::from("/usr/local/share/fonts")),
+            data.map(|d| d.join("fonts")),
+            home.map(|h| h.join(".fonts")),
+        ];
+        with_all_below(tops.into_iter().flatten().collect())
     }
 
     /// Reads the fonts in `folders`. Files that `known` has with the same
@@ -341,6 +359,27 @@ struct Found {
     face: InstalledFace,
 }
 
+/// These folders and those in them, each once, whatever the links are.
+#[cfg(not(windows))]
+fn with_all_below(mut folders: Vec<PathBuf>) -> Vec<PathBuf> {
+    /// A font folder of the largest systems has some hundreds.
+    const MOST: usize = 5000;
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    while let Some(folder) = folders.pop() {
+        let Ok(real) = std::fs::canonicalize(&folder) else {
+            continue;
+        };
+        if out.len() == MOST || !seen.insert(real) {
+            continue;
+        }
+        let entries = std::fs::read_dir(&folder).into_iter().flatten().flatten();
+        folders.extend(entries.map(|e| e.path()).filter(|p| p.is_dir()));
+        out.push(folder);
+    }
+    out
+}
+
 fn is_font_file(path: &Path) -> bool {
     let kind = path.extension().and_then(|e| e.to_str());
     kind.is_some_and(|k| {
@@ -532,6 +571,21 @@ mod tests {
         // Cut off, or of another version.
         assert_eq!(Catalogue::from_text(&text[..text.len() - 5]), None);
         assert_eq!(Catalogue::from_text(&text.replacen('1', "2", 1)), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn folders_in_folders_are_found_once() {
+        let top = std::env::temp_dir().join(format!("nexis-folders-{}", std::process::id()));
+        let deep = top.join("truetype/dejavu");
+        std::fs::create_dir_all(&deep).unwrap();
+        std::fs::write(top.join("fonts.dir"), "").unwrap();
+        // A link back up must not go round for ever.
+        std::os::unix::fs::symlink(&top, deep.join("up")).unwrap();
+        let mut found = with_all_below(vec![top.clone(), top.join("missing")]);
+        found.sort();
+        std::fs::remove_dir_all(&top).unwrap();
+        assert_eq!(found, [top.clone(), top.join("truetype"), deep]);
     }
 
     proptest! {

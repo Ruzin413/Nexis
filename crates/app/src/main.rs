@@ -10,6 +10,8 @@ mod deck;
 mod files;
 mod fonts;
 mod habits;
+#[cfg(target_os = "linux")]
+mod linux;
 mod opening;
 mod options;
 mod paint;
@@ -114,6 +116,10 @@ fn main() {
     if options.startup_times {
         startup::measure();
     }
+    #[cfg(target_os = "linux")]
+    if options.export.is_none() {
+        linux::prepare(options.attempt);
+    }
     fonts::read_installed(data_dir(&options));
     if let (Some(from), Some(to)) = (&options.open, &options.export) {
         let done = pdf_export::convert(from, to);
@@ -216,7 +222,7 @@ fn test_account(account: &str) -> (MemoryKeys, Option<String>) {
     let host = router.host().unwrap_or_default();
     let problem = match ed_ai_client::ApiKey::load(account, &host) {
         Ok(Some(key)) => keys.save(&router, &key).err(),
-        Ok(None) => Some("The Credential Manager has no key under that name.".to_owned()),
+        Ok(None) => Some("The credential store has no key under that name.".to_owned()),
         Err(e) => Some(e.to_string()),
     };
     (keys, problem)
@@ -304,6 +310,14 @@ fn ai_setup(
     }
 }
 
+/// The name desktops of Linux know the windows by.
+pub fn app_id() -> Option<String> {
+    #[cfg(target_os = "linux")]
+    return Some(linux::APP_ID.to_owned());
+    #[cfg(not(target_os = "linux"))]
+    None
+}
+
 /// The start page, ribbon and chat, with the document on the Word page.
 fn run_shell(doc: Doc, options: Options) {
     // The stores open while the graphics card gets ready. The first one
@@ -345,6 +359,8 @@ fn run_shell(doc: Doc, options: Options) {
         .with_assets(Icons)
         .run(move |cx: &mut App| {
             startup::step("graphics ready");
+            #[cfg(target_os = "linux")]
+            linux::letters(cx);
             bind_all_keys(cx);
             // The slide show has a window of its own; the app ends with the last.
             cx.on_window_closed(|cx, _| {
@@ -360,6 +376,7 @@ fn run_shell(doc: Doc, options: Options) {
                     title: Some("Nexis".into()),
                     ..Default::default()
                 }),
+                app_id: app_id(),
                 ..Default::default()
             };
             let opened = cx.open_window(window_options, move |window, cx| {
@@ -395,7 +412,7 @@ fn run_shell(doc: Doc, options: Options) {
                         ..
                     } = parts;
                     let closing = files.downgrade();
-                    window.on_window_should_close(cx, move |window, cx| {
+                    ed_ui::frame::on_close(window, cx, move |window, cx| {
                         closing
                             .update(cx, |files, cx| files.should_close(window, cx))
                             .unwrap_or(true)
@@ -738,6 +755,8 @@ fn crash_on_purpose(crash: Crash, document: gpui::Entity<DocumentView>, cx: &mut
 /// The document alone, filling the window: for measuring.
 fn run_bare(doc: Doc, options: Options) {
     gpui_platform::application().run(move |cx: &mut App| {
+        #[cfg(target_os = "linux")]
+        linux::letters(cx);
         cx.bind_keys(view::key_bindings());
         cx.on_window_closed(|cx, _| cx.quit()).detach();
         let bounds = Bounds::centered(None, size(px(900.0), px(700.0)), cx);
@@ -747,6 +766,7 @@ fn run_bare(doc: Doc, options: Options) {
                 title: Some("Nexis".into()),
                 ..Default::default()
             }),
+            app_id: app_id(),
             ..Default::default()
         };
         let opened = cx.open_window(window_options, move |window, cx| {

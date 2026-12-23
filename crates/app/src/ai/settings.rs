@@ -19,11 +19,11 @@ pub const MODEL: &str = "ai.model";
 /// The store's file name inside the data folder.
 pub const STORE_FILE: &str = "nexis.db";
 
-/// `%LOCALAPPDATA%\Nexis`, or `None` when Windows does not say where local
-/// app data goes.
+/// `%LOCALAPPDATA%\Nexis`, on Linux `~/.local/share/nexis`, or `None` when
+/// the system does not say where local app data goes.
 pub fn data_dir() -> Option<PathBuf> {
-    let base = std::env::var_os("LOCALAPPDATA").filter(|v| !v.is_empty())?;
-    Some(PathBuf::from(base).join("Nexis"))
+    let name = if cfg!(windows) { "Nexis" } else { "nexis" };
+    Some(crate::files::folders::data()?.join(name))
 }
 
 /// Opens the store at `path`. When that fails the app still works, with

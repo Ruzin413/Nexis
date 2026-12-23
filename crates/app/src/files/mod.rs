@@ -4,6 +4,7 @@
 //! Everything but [`window`] works without a window and is tested so.
 
 pub mod disk;
+pub mod folders;
 pub mod guard;
 pub mod link;
 pub mod recent;
@@ -23,6 +24,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use ed_store::Store;
+
+pub use folders::documents;
 
 /// Where the files side keeps its data: the recent list and recovery
 /// copies in the store, session locks in a folder.
