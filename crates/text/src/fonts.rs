@@ -141,14 +141,13 @@ pub const ALWAYS: [&str; 6] = [
 /// The faces of a family that comes with the program, without those that are
 /// only slanted.
 pub fn own_faces(family: &str) -> impl Iterator<Item = &'static BundledFace> {
-    let loaded: &'static [BundledFace] = &BUNDLED;
-    let all = loaded.iter().chain(&PACKED);
+    let all = BUNDLED.iter().chain(&PACKED);
     all.filter(move |f| !f.slanted && f.family.eq_ignore_ascii_case(family))
 }
 
 /// Every bundled face, in [`FontId`] order. The first two keep the ids
 /// [`CARLITO`] and [`NOTO_SANS_DEVANAGARI`].
-pub const BUNDLED: [BundledFace; 8] = [
+pub static BUNDLED: [BundledFace; 8] = [
     face(CARLITO_DATA, "Carlito", false, false, false),
     face(
         NOTO_DEVANAGARI_DATA,

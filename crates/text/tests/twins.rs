@@ -247,7 +247,13 @@ fn each_packed_file_is_the_face_it_is_said_to_be() {
             (false, true) => "Italic",
             (true, true) => "Bold Italic",
         };
-        assert_eq!(name(NameId::SUBFAMILY_NAME), style, "{}", face.family);
+        // Caladea calls its bold italic so only in the newer of the two names.
+        let newer = names.get(NameId::TYPOGRAPHIC_SUBFAMILY_NAME);
+        let id = match newer.and_then(|n| n.english_or_first()) {
+            Some(_) => NameId::TYPOGRAPHIC_SUBFAMILY_NAME,
+            None => NameId::SUBFAMILY_NAME,
+        };
+        assert_eq!(name(id), style, "{}", face.family);
     }
     assert_eq!(own_faces("gelasio").count(), 4);
     // The slanted ones of Devanagari are not files.
