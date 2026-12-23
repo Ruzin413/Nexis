@@ -9,7 +9,7 @@ libraries do the window (GPUI), letter shapes (HarfRust, Skrifa), line breaks
 Fonts, icons, word lists and the definitions of the shapes also come from open
 sources; their licenses are in the repository.
 
-This is the list of everything done so far. State: 23 December 2026, 21:00.
+This is the list of everything done so far. State: 23 December 2026, 22:00.
 
 **What the words mean here**
 
@@ -79,7 +79,10 @@ in the test file, are not pressed.
   use. On Linux text and pictures only.
 - The fonts installed on the PC. Checked in Word: Times New Roman, Cambria and
   Georgia break every line of the test documents where the real Word breaks it.
-  Fonts in Excel, PowerPoint, PDF and print: not looked at yet.
+  Fonts in Excel, PowerPoint, PDF and print: not looked at yet. Where a PC lacks
+  Arial, Times New Roman, Courier New, Cambria, Georgia or Calibri, free fonts of the
+  same widths that come with Nexis stand in, and the lines still break the same; the
+  file keeps the name of the font.
 - Chat panel at the right, like in VS Code, with a service, key and model of your
   choice. For OpenRouter, Vercel AI Gateway and Hugging Face one also chooses who
   runs the model: the cheapest, the fastest, or companies of one's own choice.
@@ -87,8 +90,9 @@ in the test file, are not pressed.
   each change shown first. For slides it picks one of the templates by its
   description, fills blocks such as steps, cards, numbers and charts that Nexis sets
   neatly, draws, designs whole templates, looks at its slides and corrects them, and
-  saves templates. Tried with recorded answers only; how good real models are with
-  the newest tools is not known yet.
+  saves templates. Tried with DeepSeek V4.1 Flash: four sets of slides in under a
+  minute and for about $0.003 each, with the right templates and right sums; it took
+  more rounds than needed, and some boxes were half empty.
 
 ## Word
 

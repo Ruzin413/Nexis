@@ -335,6 +335,11 @@ used first; these come before anything rare:
 
 0. The fonts installed on the PC, in all three programs, on screen, in PDF and in
    print; a font list as in Office with every family in its own look [fonts]
+   Decided 2026-12-23, 21:00: free fonts of the same widths are packed for PCs that
+   lack the real ones, above all on Linux: for Arial, Times New Roman, Courier New,
+   Cambria, Georgia, and one for equations (about 6 MB). Times New Roman is always in
+   the font list. Later: other fonts from Google Fonts with one click ("This file
+   uses Poppins. Get it?"), a page "Get more fonts", fonts put into saved files
    Copy and paste with formats between Nexis, the real Office and web pages, and of
    pictures and shapes; until now other programs got and gave plain text only
    [shared]
