@@ -10,7 +10,7 @@ use ed_model::sheet::header::{
 };
 use ed_model::sheet::{
     Anchor, Border, BorderLine, CellRef, CellValue, Corner, DrawingKind, HAlign, PrintComments,
-    PrintErrors, Sheet, Style, VAlign,
+    PrintErrors, Script, Sheet, Style, UnderlineKind, VAlign,
 };
 use ed_render::{Color, DisplayList, Item, Layer, PathCmd, Point, Rect as Area, Scale, rect_path};
 use ed_text::{RunStyle, ShapedText, Shaper, StyledRun};
@@ -19,6 +19,7 @@ use crate::book::Book;
 use crate::format::{Align, format_number, general_number};
 use crate::nav::{Rect, cell_name, has_content};
 use crate::pages::{DOTS, NotePage, PAD, SheetPage, SheetPages, Sizes, scaled};
+use crate::paint::NUMBER_MARGIN;
 use crate::rules::{Icon, with_look};
 use crate::table_turn::Turned;
 
@@ -32,7 +33,7 @@ const GRID: u32 = 0x9A9A9A;
 const NOTE: (f64, f64) = (108.0 * PER_POINT, 59.25 * PER_POINT);
 
 /// What headers say about the file.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct PageAbout {
     /// Name of the file, such as `Sales.xlsx`.
     pub file: String,
@@ -114,11 +115,14 @@ impl Frame {
 }
 
 /// How a text is put on the page.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Default)]
 struct Ink {
     color: u32,
-    underline: bool,
+    underline: Option<UnderlineKind>,
     strike: bool,
+    script: Script,
+    /// Where lines as wide as the cell go.
+    wide: Option<(f64, f64)>,
 }
 
 struct Pen<'a> {
@@ -173,6 +177,37 @@ impl Book {
     }
 }
 
+impl Book {
+    /// Only the header and footer of a page.
+    pub(crate) fn draw_page_headers(
+        &self,
+        sheet: usize,
+        pages: &SheetPages,
+        index: usize,
+        about: &PageAbout,
+        shaper: &dyn Shaper,
+    ) -> Option<DrawnPage> {
+        let s = self.sheet(sheet)?;
+        let mut pen = Pen {
+            book: self,
+            sheet: s,
+            index: sheet,
+            shaper,
+            sizes: Sizes::new(self, s, shaper),
+            scale: pages.scale,
+            plain: s.page.black_white,
+            items: Vec::new(),
+            media: HashMap::new(),
+        };
+        pen.headers(pages, index, about);
+        Some(DrawnPage {
+            list: DisplayList { items: pen.items },
+            media: pen.media.into_iter().collect(),
+            ..DrawnPage::default()
+        })
+    }
+}
+
 impl Pen<'_> {
     fn color(&self, c: u32) -> Color {
         Color(if self.plain { BLACK } else { c } << 8 | 0xff)
@@ -202,8 +237,12 @@ impl Pen<'_> {
     /// and starts at `y`.
     fn text(&mut self, shaped: ShapedText, x: f64, y: f64, h: f64, size: f64, ink: Ink) {
         let (x, y, h) = ((x * PIXEL) as f32, (y * PIXEL) as f32, (h * PIXEL) as f32);
-        let baseline = y + (h - shaped.ascent - shaped.descent) / 2.0 + shaped.ascent;
-        let em = (size * PIXEL * self.scale) as f32;
+        // Small letters keep the base line that large ones would have.
+        let small = ink.script.scale();
+        let base = y + h / 2.0 + (shaped.ascent - shaped.descent) / 2.0 / small;
+        let full = (size * PIXEL * self.scale) as f32;
+        let em = full * small;
+        let baseline = base + ink.script.drop() * full;
         let color = self.color(ink.color);
         let line = |at: f32, items: &mut Vec<Item>| {
             items.push(Item::Rect {
@@ -211,8 +250,19 @@ impl Pen<'_> {
                 color,
             });
         };
-        if ink.underline {
-            line(0.1, &mut self.items);
+        if let Some(kind) = ink.underline {
+            let (low, double) = crate::table_lines::under(kind);
+            let (from, to) = ink.wide.map_or((x, x + shaped.width), |(a, b)| {
+                ((a * PIXEL) as f32, (b * PIXEL) as f32)
+            });
+            let thick = (full * 0.06).max(0.4);
+            for i in 0..=i32::from(double) {
+                let at = base + low * full + 2.0 * thick * i as f32;
+                self.items.push(Item::Rect {
+                    rect: Area::new(from, at, to - from, thick),
+                    color,
+                });
+            }
         }
         if ink.strike {
             line(-0.26, &mut self.items);
@@ -316,8 +366,7 @@ impl Pen<'_> {
         let style = crate::pages::run_style(self.shaper, name, points, &Style::default());
         let ink = Ink {
             color: BLACK,
-            underline: false,
-            strike: false,
+            ..Ink::default()
         };
         let label = |pen: &mut Self, text: String, f: Frame| {
             let shaped = pen.shape(&text, style);
@@ -460,6 +509,19 @@ impl Pen<'_> {
                 let look = effect.as_ref().and_then(|e| e.look.fill_color);
                 let fill = look.or(book.drawn_style(self.index, from).shown_fill());
                 let fill = fill.filter(|_| !self.plain);
+                // With slanted text the cell leans.
+                let style = book.drawn_style(self.index, at);
+                let cell = Frame { x, y, w, h }.area();
+                let lean = crate::table_lines::lean(&style, cell.h).filter(|_| of.is_none());
+                if let (Some(c), Some(lean)) = (fill, lean) {
+                    if let Some((f, c)) = open.take() {
+                        self.rect(f, c);
+                    }
+                    let piece = crate::table_lines::leaning(cell.x, cell.y, cell.w, cell.h, lean);
+                    let color = self.color(c);
+                    self.items.push(crate::table_lines::item(&[piece], color));
+                    continue;
+                }
                 if let Some((f, c)) = &mut open
                     && fill == Some(*c)
                 {
@@ -576,8 +638,29 @@ impl Pen<'_> {
                 if b == Default::default() {
                     continue;
                 }
-                let m = merges.iter().find(|m| m.0.contains(at));
-                let m = m.map_or(Rect::cell(at), |m| m.0);
+                let merged = merges.iter().find(|m| m.0.contains(at));
+                let m = merged.map_or(Rect::cell(at), |m| m.0);
+                let place = merged.map_or(Frame { x, y, w, h }, |m| m.1).area();
+                let place = (place.x, place.y, place.w, place.h);
+                let one = (dot * PIXEL) as f32;
+                if let Some(line) = b
+                    .diagonal
+                    .filter(|_| merged.is_none() || m.top_left() == at)
+                {
+                    let color = self.color(line.border.color.unwrap_or(BLACK));
+                    let lines = crate::table_lines::across(line, place, one);
+                    for lines in lines.iter().filter(|lines| !lines.is_empty()) {
+                        self.items.push(crate::table_lines::item(lines, color));
+                    }
+                }
+                let lean = crate::table_lines::lean(&self.style(at), place.3);
+                if let Some(lean) = lean.filter(|_| merged.is_none()) {
+                    for (c, lines) in crate::table_lines::slanted(&b, place, lean, one) {
+                        let color = self.color(c);
+                        self.items.push(crate::table_lines::item(&lines, color));
+                    }
+                    continue;
+                }
                 let sides = [
                     (true, y, b.top.filter(|_| m.top == row)),
                     (true, y + h, b.bottom.filter(|_| m.bottom == row)),
@@ -712,8 +795,10 @@ impl Pen<'_> {
         };
         let ink = Ink {
             color: style.font_color.or(shown.color).unwrap_or(BLACK),
-            underline: style.underline,
+            underline: style.underline.then_some(style.underline_kind),
             strike: style.strike,
+            script: style.script,
+            wide: None,
         };
         let points = book.font_of(&style).1;
         let size = points * PER_POINT;
@@ -755,6 +840,14 @@ impl Pen<'_> {
                 return;
             }
         }
+        let whole = |k| crate::table_lines::whole_width(k, align == Align::Right, style.h_align);
+        let ink = Ink {
+            wide: ink
+                .underline
+                .is_some_and(whole)
+                .then_some((x + pad, x + w - pad)),
+            ..ink
+        };
         let start = self.items.len();
         let text = shown.text.as_deref().unwrap_or("#");
         let dots = RunStyle {
@@ -834,11 +927,12 @@ impl Pen<'_> {
             }
             return;
         }
-        if is_number && wide(&shaped) > avail + 1.0 {
+        let room = avail + f64::from(NUMBER_MARGIN) * pad;
+        if is_number && wide(&shaped) > room {
             let shorter = shown.general.and_then(|v| {
                 (1..=11).rev().find_map(|n| {
                     let shaped = self.shape(&general_number(v, n)?, run);
-                    (wide(&shaped) <= avail + 1.0).then_some(shaped)
+                    (wide(&shaped) <= room).then_some(shaped)
                 })
             });
             shaped = shorter.unwrap_or_else(|| self.shape(&hashes(), run));
@@ -1025,6 +1119,7 @@ impl Pen<'_> {
                 };
                 let options = Options {
                     format: &format,
+                    theme: self.book.chart_theme(),
                     ..Options::default()
                 };
                 // Laid out as on the screen, then made smaller.
@@ -1078,8 +1173,7 @@ impl Pen<'_> {
             let room = (f.w / self.scale - 2.0 * PAD).max(1.0);
             let ink = Ink {
                 color: BLACK,
-                underline: false,
-                strike: false,
+                ..Ink::default()
             };
             let lines = self.sizes.lines(&note.text, &style, room);
             for (i, text) in lines.iter().enumerate() {
@@ -1115,8 +1209,7 @@ impl Pen<'_> {
         let line = f64::from(crate::pages::line_height(points));
         let ink = Ink {
             color: BLACK,
-            underline: false,
-            strike: false,
+            ..Ink::default()
         };
         for (i, (label, text)) in page.iter().enumerate() {
             let y = y0 + i as f64 * line;
@@ -1282,8 +1375,13 @@ impl Pen<'_> {
                         tinted(wb.theme.0.get(i as usize).copied().unwrap_or(BLACK), tint)
                     }
                 }),
-                underline: look.underline != HeaderLine::None,
+                underline: match look.underline {
+                    HeaderLine::None => None,
+                    HeaderLine::Double => Some(UnderlineKind::Double),
+                    _ => Some(UnderlineKind::Single),
+                },
                 strike: look.strike,
+                ..Ink::default()
             };
             for (i, text) in text.split('\n').enumerate() {
                 if i > 0 {

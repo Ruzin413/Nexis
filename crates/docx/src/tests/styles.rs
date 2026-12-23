@@ -92,8 +92,8 @@ fn a_theme_is_made_where_there_is_none() {
     assert_eq!(doc.theme, blank().theme);
     let at = Pos::new(doc.body()[0], 0);
     let look = doc.char_format(at).unwrap();
-    assert_eq!(look.font, "Carlito");
-    assert_eq!(look.font_cs, "Noto Sans Devanagari");
+    assert_eq!(look.font, "Calibri");
+    assert_eq!(look.font_cs, "Nirmala UI");
 
     let mut p = Package::open(&saved).unwrap();
     p.remove_part(THEME_PART);

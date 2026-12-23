@@ -18,7 +18,7 @@ pub(crate) struct Protect {
 
 const LETTERS: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
-fn encode(bytes: &[u8]) -> String {
+pub(crate) fn encode(bytes: &[u8]) -> String {
     let mut out = String::new();
     for part in bytes.chunks(3) {
         let n = (0..3).fold(0, |n, i| {
@@ -34,7 +34,7 @@ fn encode(bytes: &[u8]) -> String {
     out
 }
 
-fn decode(text: &str) -> Option<Vec<u8>> {
+pub(crate) fn decode(text: &str) -> Option<Vec<u8>> {
     let (mut out, mut n, mut bits) = (Vec::new(), 0u32, 0);
     for b in text.bytes().filter(|b| !b.is_ascii_whitespace()) {
         if b == b'=' {

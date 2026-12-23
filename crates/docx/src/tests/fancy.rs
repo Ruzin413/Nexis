@@ -2,7 +2,9 @@
 
 use super::*;
 use crate::props::{self, W};
-use ed_model::slides::{Fill, GradientShape, LetterFill, LetterLook, Outline, ShadowSetting};
+use ed_model::slides::{
+    Fill, Glow, GradientShape, LetterFill, LetterLook, Outline, Reflection, ShadowSetting,
+};
 
 const NS: &str = r#"xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml""#;
 /// As Word writes them for its text effects.
@@ -79,6 +81,37 @@ fn another_colour_takes_the_place_of_a_gradient() {
     );
 }
 
+/// Both as Word 16 wrote them for its own choices "Half, 4 pt" and "Glow 5 pt,
+/// Accent 2".
+#[test]
+fn glow_and_reflection_are_written_as_word_has_them() {
+    const GLOW: &str = r#"<w14:glow w14:rad="63500"><w14:schemeClr w14:val="accent2"><w14:alpha w14:val="60000"/></w14:schemeClr></w14:glow>"#;
+    const MIRROR: &str = r#"<w14:reflection w14:blurRad="6350" w14:stA="60000" w14:stPos="0" w14:endA="900" w14:endPos="60000" w14:dist="29997" w14:dir="5400000" w14:fadeDir="5400000" w14:sx="100000" w14:sy="-100000" w14:kx="0" w14:ky="0" w14:algn="bl"/>"#;
+    let f = read(&format!("{GLOW}{MIRROR}"));
+    let look = f.look.clone().unwrap();
+    assert_eq!(
+        look.glow.as_ref().map(|g| (g.alpha, g.radius)),
+        Some((40_000, 63_500))
+    );
+    let mirror = Reflection {
+        blur: 6_350,
+        distance: 29_997,
+        alpha: 60_000,
+        end_alpha: 900,
+        size: 60_000,
+    };
+    assert_eq!(look.reflection, Some(mirror));
+    let own = CharFormat {
+        look: Some(look),
+        ..CharFormat::default()
+    };
+    let out = write(&own).replace(
+        r#" xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml""#,
+        "",
+    );
+    assert_eq!(out, format!("<w:rPr>{GLOW}{MIRROR}</w:rPr>"));
+}
+
 #[test]
 fn looks_made_here_are_read_back() {
     let given = read(&format!("{SHADOW}{OUTLINE}{FILL}"));
@@ -91,6 +124,22 @@ fn looks_made_here_are_read_back() {
             ..Outline::default()
         }),
         shadow: None,
+        glow: Some(Glow {
+            color: Color::Theme {
+                color: ThemeColor::Accent2,
+                tint: None,
+                shade: None,
+            },
+            alpha: 40_000,
+            radius: 63_500,
+        }),
+        reflection: Some(Reflection {
+            blur: 6_350,
+            distance: 29_997,
+            alpha: 60_000,
+            end_alpha: 900,
+            size: 58_000,
+        }),
     };
     for look in [given.look.unwrap(), Arc::new(hollow)] {
         let f = CharFormat {

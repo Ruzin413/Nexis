@@ -4,8 +4,8 @@
 use std::rc::Rc;
 
 use ed_editor::rich::{PARA_SPACINGS, StyleLook};
-use ed_model::doc::{COLOR_SETS, FONT_SETS};
-use ed_ui::actions::{WordCatalog, WordStyle};
+use ed_model::doc::{COLOR_SETS, EFFECT_SETS, FONT_SETS, THEMES, effects};
+use ed_ui::actions::{ThemeEffects, WordCatalog, WordStyle, WordTheme};
 use ed_ui::readable::readable;
 use ed_ui::theme::{self, rgb};
 use gpui::{Context, Div, FontWeight, Window, div, prelude::*, px};
@@ -46,10 +46,28 @@ impl DocumentView {
             let fonts = FONT_SETS
                 .iter()
                 .map(|(n, h, t)| ((*n).into(), (*h).into(), (*t).into()));
+            let themes = THEMES.iter().map(|t| WordTheme {
+                name: t.name.into(),
+                colors: t.colors,
+                headings: t.headings.into(),
+                text: t.text.into(),
+            });
+            let points = |v: i64| v as f32 / 12_700.0;
+            let effects = (0..EFFECT_SETS.len()).map(effects).map(|e| ThemeEffects {
+                line: points(e.lines[1]),
+                shadow: e.shadows[2].as_ref().map(|s| {
+                    let (y, x) = (s.direction as f32 / 60_000.0).to_radians().sin_cos();
+                    let far = points(s.distance);
+                    [x * far, y * far, points(s.blur), s.alpha as f32 / 1e5]
+                }),
+                name: e.name.into(),
+            });
             let fancy = crate::deck::fancy::pictures(|c| e.doc().color_rgb(c));
             self.styles.catalog = Rc::new(WordCatalog {
                 styles: looks.iter().map(style).collect(),
                 fancy: Rc::new(fancy),
+                themes: themes.collect(),
+                effects: effects.collect(),
                 colors: colors.collect(),
                 fonts: fonts.collect(),
                 style_sets: ed_editor::rich::style_sets().map(Into::into).collect(),
@@ -108,21 +126,21 @@ impl DocumentView {
                 .hover(|d| d.bg(rgb(theme::HOVER)))
                 .on_mouse_down(gpui::MouseButton::Left, |_, w, _| w.prevent_default())
                 .on_click(cx.listener(move |v, _, w, cx| v.use_style(i, w, cx)))
-                .child(
+                .child(ed_ui::fonts::lettered(
+                    s.font.clone(),
                     div()
                         .flex_1()
                         .min_w_0()
                         .overflow_hidden()
                         .whitespace_nowrap()
                         .text_ellipsis()
-                        .font_family(s.font.clone())
                         .text_size(px((s.size * 1.1).clamp(12.0, 20.0)))
                         .text_color(readable(s.color.unwrap_or(theme::TEXT), ground))
                         .when(s.bold, |d| d.font_weight(FontWeight::BOLD))
                         .when(s.italic, |d| d.italic())
                         .when(s.underline, |d| d.underline())
                         .child(s.name.clone()),
-                )
+                ))
                 .child(div().flex_none().text_color(rgb(theme::MUTED)).child(kind));
             // What can be done with the style at the caret.
             let tools = on.then(|| self.style_tools(s, cx));

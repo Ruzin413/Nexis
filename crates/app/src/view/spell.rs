@@ -290,7 +290,9 @@ impl DocumentView {
         let Some(s) = cx.try_global::<Speller>() else {
             return;
         };
-        let Some(e) = self.word_mut() else { return };
+        let Some(e) = self.word_mut().filter(|e| !e.in_equation()) else {
+            return;
+        };
         if !s.chosen().corrects {
             return;
         }

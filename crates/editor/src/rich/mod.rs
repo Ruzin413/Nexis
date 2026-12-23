@@ -11,6 +11,7 @@
 //! put text in another paragraph: operations carry the ids they make.
 //! Every change is one [`History`] step that also restores the selection.
 
+mod borders;
 mod captions;
 mod case;
 mod chapters;
@@ -21,6 +22,11 @@ mod columns_tests;
 mod contents;
 mod core;
 mod edit;
+mod equation;
+mod equation_art;
+mod equation_edit;
+#[cfg(test)]
+mod equation_tests;
 mod find;
 mod format;
 #[cfg(test)]
@@ -44,6 +50,7 @@ mod look;
 mod markup;
 #[cfg(test)]
 mod markup_tests;
+mod moves;
 mod narrow;
 #[cfg(test)]
 mod nepali_tests;
@@ -58,6 +65,7 @@ mod objects_covers;
 mod objects_design;
 mod objects_diagrams;
 mod objects_edit;
+mod objects_effects;
 mod objects_fancy;
 mod objects_form;
 #[cfg(test)]
@@ -67,6 +75,7 @@ mod objects_many;
 mod objects_many_tests;
 mod objects_page;
 mod objects_paint;
+mod objects_special;
 #[cfg(test)]
 mod objects_tests;
 mod objects_text;
@@ -76,6 +85,8 @@ mod paint;
 mod para;
 mod paragraph;
 mod refs;
+mod refs_authorities;
+mod refs_merge;
 mod refs_parts;
 mod refs_sources;
 mod review;
@@ -89,6 +100,7 @@ mod review_tests;
 mod ruler;
 mod runs;
 mod setup;
+mod signs;
 #[cfg(test)]
 mod speed_tests;
 mod spell;
@@ -109,6 +121,9 @@ mod tests;
 mod tools;
 mod trial;
 mod underline;
+mod view_kinds;
+mod view_outline;
+mod view_place;
 mod word_marks;
 
 use std::ops::Range;
@@ -123,9 +138,14 @@ use ed_render::{DisplayList, Point, Rect};
 use ed_text::Shaper;
 
 pub use crate::Motion;
+pub use borders::{ParaFrame, ParaLines};
 pub use captions::CaptionFor;
-pub use case::LetterCase;
+pub use case::{LetterCase, changes as case_changes};
 pub use chapters::chapter_end;
+pub use ed_math as math;
+pub use equation::EquationBox;
+pub use equation_art::{EquationArt, EquationPainter};
+pub use equation_edit::EquationState;
 pub use find::{FindOptions, FindState};
 pub use format::{CharState, Clip, ParaState, StyleChoice};
 pub use headers::{HeaderLook, NumberLook, NumberPlace};
@@ -138,10 +158,13 @@ pub use objects_covers::{Cover, CoverText};
 pub use objects_design::{PARA_SPACINGS, style_sets};
 pub use objects_diagrams::{DocDiagram, MOST_ENTRIES};
 pub use objects_edit::{Drag, ObjectSort, ObjectState};
+pub use objects_effects::LetterEffect;
 pub use objects_many::ListedObject;
+pub use objects_special::Drawn;
 pub use pages::PageBox;
 pub use paragraph::ParaLook;
 pub use refs::RefKind;
+pub use refs_merge::readable_code;
 pub use review::{CommentCard, CommentText, Markup, ShowChanges, author_color, change_label};
 pub use review_access::{AccessFinding, AccessKind};
 pub use review_list::{ReviewEntry, ReviewWhat};
@@ -153,6 +176,8 @@ pub use table_design::{TableDesign, TablePart};
 pub use table_edit::{BorderPen, CellBorders, ColumnLine, TableState};
 pub use tools::{Brush, Counts, LinkState, link_address};
 pub use underline::UnderlineLook;
+pub use view_kinds::PageView;
+pub use view_place::ViewPlace;
 pub use word_marks::WordMark;
 
 /// Paragraph layout and run styles, shared with the slide editor: shaping
@@ -160,6 +185,7 @@ pub use word_marks::WordMark;
 pub mod text {
     pub use super::para::{Geometry, GlyphRun, Label, Line, Pages, ParaLayout};
     pub use super::runs::{FontCache, ObjectKind, Paint, is_complex, is_devanagari, style_of};
+    pub use super::signs::{has_signs, is_sign_font};
 }
 
 use self::core::Core;
@@ -277,6 +303,7 @@ impl<S: Shaper> DocEditor<S> {
             return false;
         }
         self.end_trial();
+        self.core.equation.before_history();
         let done = self.history.undo(&mut self.core).unwrap_or(false);
         self.changes += u64::from(done);
         self.after_history();
@@ -288,6 +315,7 @@ impl<S: Shaper> DocEditor<S> {
             return false;
         }
         self.end_trial();
+        self.core.equation.before_history();
         let done = self.history.redo(&mut self.core).unwrap_or(false);
         self.changes += u64::from(done);
         self.after_history();
@@ -298,6 +326,7 @@ impl<S: Shaper> DocEditor<S> {
         self.core.composition = None;
         self.core.pending = None;
         self.core.reveal();
+        self.equation_after_history();
     }
 
     pub fn is_modified(&self) -> bool {
@@ -418,6 +447,9 @@ impl<S: Shaper> DocEditor<S> {
     /// Types `text` over the selection (or the composition) and ends
     /// composition. `\n` starts a new paragraph.
     pub fn type_text(&mut self, text: &str) {
+        if self.equation_type(text) {
+            return;
+        }
         if self.core.sel.anchor != self.core.sel.head && self.core.composition.is_none() {
             self.history.end_merge();
         }
@@ -432,6 +464,9 @@ impl<S: Shaper> DocEditor<S> {
 
     /// Pastes or inserts text as its own undo step.
     pub fn insert_text(&mut self, text: &str, label: &str) {
+        if self.equation_paste(text) {
+            return;
+        }
         self.history.end_merge();
         let (a, b) = self.core.ordered();
         let plan = self.core.plan_replace(a, b, text);
@@ -440,7 +475,7 @@ impl<S: Shaper> DocEditor<S> {
     }
 
     pub fn delete_selection(&mut self, label: &str) {
-        if self.delete_many() {
+        if self.equation_cut() || self.delete_many() {
             return;
         }
         let (a, b) = self.core.ordered();
@@ -453,7 +488,7 @@ impl<S: Shaper> DocEditor<S> {
     }
 
     pub fn backspace(&mut self) {
-        if self.delete_many() {
+        if self.equation_delete(false) || self.delete_many() {
             return;
         }
         if let Some(plan) = self.core.plan_list_backspace() {
@@ -467,7 +502,7 @@ impl<S: Shaper> DocEditor<S> {
     }
 
     pub fn delete_forward(&mut self) {
-        if self.delete_many() {
+        if self.equation_delete(true) || self.delete_many() {
             return;
         }
         let plan = self.core.plan_delete();
@@ -477,6 +512,9 @@ impl<S: Shaper> DocEditor<S> {
 
     /// Enter: a new paragraph.
     pub fn newline(&mut self) {
+        if self.equation_newline() {
+            return;
+        }
         self.history.end_merge();
         let plan = self.core.plan_newline();
         let _ = self.run("New paragraph", None, plan);
@@ -484,6 +522,9 @@ impl<S: Shaper> DocEditor<S> {
 
     /// Shift+Enter: a line break in the paragraph.
     pub fn line_break(&mut self) {
+        if self.equation_line_break() {
+            return;
+        }
         self.put("Line break", |format| RichText::plain("\n", format));
     }
 
@@ -534,7 +575,8 @@ impl<S: Shaper> DocEditor<S> {
     }
 
     pub fn has_selection(&self) -> bool {
-        self.core.sel.anchor != self.core.sel.head
+        let inside = self.equation_has_selection();
+        inside.unwrap_or(self.core.sel.anchor != self.core.sel.head)
     }
 
     /// Sets the selection, as after a search or an AI answer.
@@ -547,6 +589,7 @@ impl<S: Shaper> DocEditor<S> {
     }
 
     fn after_move(&mut self) {
+        self.core.equation.close();
         self.history.end_merge();
         self.core.pending = None;
         self.core.composition = None;
@@ -555,6 +598,9 @@ impl<S: Shaper> DocEditor<S> {
     }
 
     pub fn move_cursor(&mut self, motion: Motion, extend: bool) {
+        if self.equation_move(motion, extend) {
+            return;
+        }
         self.history.end_merge();
         self.core.move_cursor(motion, extend);
     }
@@ -562,6 +608,9 @@ impl<S: Shaper> DocEditor<S> {
     /// A click at `at`: x from the page's left edge, y from the viewport's
     /// top.
     pub fn click(&mut self, at: Point, extend: bool) {
+        if self.press_outline(at) {
+            return;
+        }
         self.core.settle();
         let at = self.point_in_text(at, extend);
         let y = self.core.view_top() + at.y as f64;
@@ -576,6 +625,9 @@ impl<S: Shaper> DocEditor<S> {
             }
         }
         let (p, up) = self.core.hit(at.x, y);
+        if self.equation_click(at.x, y, p, extend) {
+            return;
+        }
         self.core.sel.head = p;
         if !extend {
             self.core.sel.anchor = p;
@@ -617,6 +669,7 @@ impl<S: Shaper> DocEditor<S> {
 
     /// Edits the header or footer of the page the caret is on.
     pub fn open_header(&mut self, kind: HeaderKind) {
+        self.set_page_view(PageView::Print);
         let page = self.page_info().0 - 1;
         self.edit_header(page, kind);
         self.core.reveal();
@@ -764,17 +817,26 @@ impl<S: Shaper> DocEditor<S> {
         let at = self.point_in_text(at, false);
         let y = self.core.view_top() + at.y as f64;
         let (p, _) = self.core.hit(at.x, y);
+        if self.equation_double_click(at.x, y, p) {
+            return;
+        }
         self.core.select_word(p);
         self.after_move();
     }
 
     pub fn select_all(&mut self) {
+        if self.equation_select_all() {
+            return;
+        }
         self.core.select_all();
         self.after_move();
     }
 
     /// The selected text, paragraphs ending with `\n`.
     pub fn selected_text(&self) -> String {
+        if let Some(clip) = self.equation_copy() {
+            return clip.map_or_else(String::new, |c| c.text);
+        }
         self.core.selected_text()
     }
 
@@ -807,6 +869,9 @@ impl<S: Shaper> DocEditor<S> {
     // ---- Input method, in UTF-16 offsets over the whole text ----
 
     pub fn replace_utf16(&mut self, range: Option<Range<usize>>, text: &str) {
+        if self.equation_type(text) {
+            return;
+        }
         if let Some(r) = range {
             let (a, b) = self.range_from_utf16(r);
             self.core.composition = None;
@@ -821,6 +886,9 @@ impl<S: Shaper> DocEditor<S> {
         text: &str,
         selected: Option<Range<usize>>,
     ) {
+        if self.equation_compose(text) {
+            return;
+        }
         if let Some(r) = range {
             let (a, b) = self.range_from_utf16(r);
             self.core.composition = None;
@@ -851,6 +919,7 @@ impl<S: Shaper> DocEditor<S> {
     }
 
     pub fn end_composition(&mut self) {
+        self.equation_end_composition();
         self.core.composition = None;
     }
 
@@ -883,6 +952,9 @@ impl<S: Shaper> DocEditor<S> {
     /// Viewport coordinates of the start of `range`, for the candidate
     /// window: x from the page's left edge.
     pub fn bounds_utf16(&mut self, range: Range<usize>) -> Option<Rect> {
+        if self.in_equation() {
+            return Some(self.caret_box());
+        }
         let (a, b) = self.range_from_utf16(range);
         let up = self.core.upstream && a == self.core.sel.head;
         let (x0, y, h) = self.core.caret(a, up);
@@ -912,7 +984,10 @@ impl<S: Shaper> DocEditor<S> {
     /// wraps to the page.
     pub fn set_viewport(&mut self, height: f32) {
         let kept = height < self.core.view_height && self.core.sees_object();
-        self.core.view_height = height.max(0.0);
+        let old = std::mem::replace(&mut self.core.view_height, height.max(0.0));
+        if self.page_view() == PageView::Read && (old - height).abs() > 0.5 {
+            self.core.set_page();
+        }
         if kept {
             // As when the numbers of a chart open below the page.
             self.core.show_object();
@@ -950,7 +1025,9 @@ impl<S: Shaper> DocEditor<S> {
     /// The box of a caret at the selection's head: x from the page's left
     /// edge, y from the viewport's top.
     pub fn caret_box(&mut self) -> Rect {
-        let (x, y, h) = self.core.caret(self.core.sel.head, self.core.upstream);
+        let inside = self.equation_caret();
+        let (x, y, h) =
+            inside.unwrap_or_else(|| self.core.caret(self.core.sel.head, self.core.upstream));
         Rect::new(x, (y - self.core.view_top()) as f32, 1.0, h)
     }
 
@@ -959,7 +1036,10 @@ impl<S: Shaper> DocEditor<S> {
     pub fn page_info(&mut self) -> (usize, usize) {
         let (_, y, _) = self.core.caret(self.core.sel.head, self.core.upstream);
         let total = self.core.pages_total();
-        ((self.core.page_of(y) + 1).min(total), total)
+        match self.core.on_paper() {
+            true => ((self.core.page_of(y) + 1).min(total), total),
+            false => (1, self.core.view.sheets.max(1)),
+        }
     }
 
     /// Paragraphs shaped since the document was loaded.

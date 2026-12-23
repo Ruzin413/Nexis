@@ -17,6 +17,7 @@ use crate::objects::{
     MediaMap, Stage, emu, exchanged, kind_of, link_of, new_picture, new_shape, on_side, shape_of,
     stage, staged,
 };
+use crate::objects_fancy::DIAGRAM_NAME;
 use crate::view::SheetView;
 use ed_model::sheet_ops::{MAX_COLS, MAX_ROWS};
 
@@ -557,7 +558,9 @@ impl SheetView {
         let used = list.iter().map(|d| numbered(&d.name).1);
         let first = used.max().unwrap_or(0).min(u32::MAX - MOST as u32) + 1;
         let from = list.len().saturating_sub(count);
-        for (next, d) in (first..).zip(&mut list[from..]) {
+        let new = list[from..].iter_mut();
+        let new = new.filter(|d| !d.name.starts_with(DIAGRAM_NAME));
+        for (next, d) in (first..).zip(new) {
             let base = numbered(&d.name).0;
             let base = if base.is_empty() { "Object" } else { base };
             d.name = format!("{base} {next}");
@@ -736,7 +739,7 @@ impl SheetView {
             words = list.iter().map(|d| d.name.clone()).collect();
         }
         let item = ClipboardItem::new_string_with_metadata(words.join("\n"), mark.clone());
-        cx.write_to_clipboard(item);
+        crate::clipboard::write(cx, item);
         self.clip = None;
         self.drawings.objects.copied = Some(Copied {
             mark,
@@ -754,7 +757,7 @@ impl SheetView {
 
     /// Pastes objects or a picture, if that is what the clipboard has.
     pub(crate) fn paste_objects(&mut self, cx: &mut Context<Self>) -> bool {
-        let Some(item) = cx.read_from_clipboard() else {
+        let Some(item) = crate::clipboard::read(cx) else {
             return false;
         };
         let copied = self.drawings.objects.copied.as_mut();

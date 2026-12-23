@@ -271,6 +271,9 @@ impl<S: Shaper> Core<S> {
     /// text is hidden, and its end too or the text goes on after another
     /// paragraph whose end is.
     pub(crate) fn is_unseen(&self, id: BlockId) -> bool {
+        if self.is_in_folded(id) {
+            return true;
+        }
         if !self.markup.hides_some() {
             return false;
         }

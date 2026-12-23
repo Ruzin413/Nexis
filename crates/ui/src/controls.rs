@@ -5,6 +5,7 @@ use gpui::{
 };
 
 use crate::icons::icon;
+use crate::names::Named;
 use crate::prompt::Prompt;
 use crate::theme::{self, rgb};
 
@@ -98,12 +99,17 @@ pub fn small_button(
             }
         })
         .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
-        .child(label.into())
+        .map(|d| {
+            let label: SharedString = label.into();
+            d.named(label.clone()).child(label)
+        })
 }
 
 pub fn icon_button(id: impl Into<ElementId>, name: &str) -> Stateful<Div> {
+    let id = id.into();
     div()
-        .id(id)
+        .id(id.clone())
+        .named_by(&id)
         .p_1()
         .rounded_md()
         .cursor_pointer()
@@ -115,6 +121,7 @@ pub fn icon_button(id: impl Into<ElementId>, name: &str) -> Stateful<Div> {
 pub fn check(id: impl Into<ElementId>, text: &'static str, on: bool) -> Stateful<Div> {
     div()
         .id(id)
+        .named_as(gpui::Role::CheckBox, text)
         .flex()
         .flex_none()
         .items_center()
@@ -149,8 +156,10 @@ pub fn choice(
     text: impl Into<SharedString>,
     chosen: bool,
 ) -> Stateful<Div> {
+    let text = text.into();
     div()
         .id(id)
+        .named_as(gpui::Role::RadioButton, text.clone())
         .flex_none()
         .px_3()
         .py_1()
@@ -168,5 +177,5 @@ pub fn choice(
             }
         })
         .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
-        .child(text.into())
+        .child(text)
 }

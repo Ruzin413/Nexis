@@ -10,7 +10,7 @@ use crate::color::{Theme, ThemeSlot, default_color};
 use crate::extras::trend_name;
 use crate::ink::{Font, Ink, PT, arc, outline, polygon};
 use crate::model::*;
-use crate::{round, space};
+use crate::{round, space, special_draw};
 
 /// Data labels past this many are not drawn.
 const MAX_DATA_LABELS: usize = 5000;
@@ -75,6 +75,8 @@ pub(crate) struct Ctx<'a, S: Shaper + ?Sized> {
     pub ink: Ink<'a, S>,
     pub marks: Vec<Mark>,
     pub canvas: Rect,
+    /// The plot in the file that `chart` stands for, and what is drawn over.
+    special: Option<(&'a Plot, &'a special_draw::Over)>,
     /// Data labels, drawn over everything else: centre, text, font.
     labels: Vec<(Point, ShapedText, Font)>,
 }
@@ -93,6 +95,11 @@ pub fn draw<S: Shaper + ?Sized>(
         return Drawing::default();
     }
     let canvas = Rect::new(0.0, 0.0, width.min(20_000.0), height.min(20_000.0));
+    let stand = special_draw::stand(chart, options);
+    let of_file = |p: &&Plot| matches!(p.kind, PlotKind::Special(_));
+    let special = stand.as_ref().map(|s| &s.over);
+    let special = chart.plots.iter().find(of_file).zip(special);
+    let chart = stand.as_ref().map_or(chart, |s| &s.chart);
     let mut cx = Ctx {
         chart,
         options,
@@ -104,6 +111,7 @@ pub fn draw<S: Shaper + ?Sized>(
         },
         marks: Vec::new(),
         canvas,
+        special,
         labels: Vec::new(),
     };
     let white = cx.ink.theme_color(ThemeSlot::Light1);
@@ -186,6 +194,9 @@ impl Chart {
     pub fn title_shown(&self) -> Option<String> {
         if let Some(own) = &self.title.as_ref()?.text {
             return Some(own.text.clone());
+        }
+        if self.is_special() {
+            return Some("Chart Title".into());
         }
         let mut all = self.plots.iter().flat_map(|p| &p.series);
         Some(
@@ -389,6 +400,10 @@ impl<S: Shaper + ?Sized> Ctx<'_, S> {
     /// Draws every plot; returns the plot area.
     fn plots(&mut self, area: Rect, inner: bool) -> Rect {
         let chart = self.chart;
+        if let Some((plot, special_draw::Over::Tree(tree))) = self.special {
+            special_draw::fields(self, plot, tree, area);
+            return area;
+        }
         let mut groups: Vec<Group> = Vec::new();
         let mut radars = Vec::new();
         let mut out = area;
@@ -426,6 +441,9 @@ impl<S: Shaper + ?Sized> Ctx<'_, S> {
             out = frame.plot;
             self.ink.boxed(out, &chart.plot_shape, None, None);
             draw_group(self, &groups, &frame);
+            if let Some((plot, over)) = self.special {
+                special_draw::over(self, plot, over, &groups[0], out);
+            }
         }
         out
     }

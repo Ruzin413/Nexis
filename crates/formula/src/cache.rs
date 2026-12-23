@@ -10,6 +10,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use crate::coerce::{fold_char, parse_number, round15};
+use crate::functions::forecast::{Series, Source};
 use crate::value::{Area, CellAddr, ErrorKind, Value};
 
 /// Formulas that read a column before it is worth an index.
@@ -135,6 +136,7 @@ struct Shared {
     columns: HashMap<Area, (u32, Option<Rc<ColumnIndex>>)>,
     totals: HashMap<CellAddr, (u32, Totals)>,
     tallies: HashMap<Question, Tally>,
+    series: HashMap<Source, Result<Rc<Series>, ErrorKind>>,
     cells: usize,
 }
 
@@ -144,7 +146,11 @@ pub(crate) struct Cache(RefCell<Shared>);
 impl Cache {
     pub fn clear(&self) {
         let mut shared = self.0.borrow_mut();
-        if !shared.columns.is_empty() || !shared.totals.is_empty() || !shared.tallies.is_empty() {
+        if !shared.columns.is_empty()
+            || !shared.totals.is_empty()
+            || !shared.tallies.is_empty()
+            || !shared.series.is_empty()
+        {
             *shared = Shared::default();
         }
     }
@@ -160,6 +166,20 @@ impl Cache {
         if shared.cells + COST <= MAX_CELLS {
             shared.cells += COST;
             shared.tallies.insert(q, answer);
+        }
+    }
+
+    /// The series some formula made of the same cells.
+    pub fn series(&self, s: &Source) -> Option<Result<Rc<Series>, ErrorKind>> {
+        self.0.borrow().series.get(s).cloned()
+    }
+
+    pub fn remember_series(&self, s: Source, made: &Result<Rc<Series>, ErrorKind>) {
+        let mut shared = self.0.borrow_mut();
+        let cost = made.as_ref().map_or(32, |s| s.size());
+        if shared.cells + cost <= MAX_CELLS {
+            shared.cells += cost;
+            shared.series.insert(s, made.clone());
         }
     }
 

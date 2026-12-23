@@ -931,6 +931,7 @@ fn write_looks_for_powerpoint() {
                 duration,
                 on_click: after.is_none(),
                 after,
+                sound: None,
             }),
         });
     }

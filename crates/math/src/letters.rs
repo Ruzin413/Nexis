@@ -1,5 +1,8 @@
 //! Letters in the styles of mathematics, and what kind of sign each is.
 
+use std::collections::HashMap;
+use std::sync::OnceLock;
+
 use crate::symbols::{closing, is_closing, is_nary};
 use crate::tree::Look;
 
@@ -111,6 +114,62 @@ pub fn styled(c: char, look: Look) -> char {
     from(base, i)
 }
 
+/// The letter and the look that `c` shows, if it is one of the letters that
+/// have a look of their own.
+fn unstyled(c: char) -> Option<(char, Look)> {
+    use crate::tree::{Script, Style};
+    static LETTERS: OnceLock<HashMap<char, (char, Look)>> = OnceLock::new();
+    if c != 'ℎ' && !('\u{1D400}'..='\u{1D7FF}').contains(&c) {
+        return None;
+    }
+    let all = || {
+        let styles = [
+            None,
+            Some(Style::Bold),
+            Some(Style::BoldItalic),
+            Some(Style::Plain),
+            Some(Style::Italic),
+        ];
+        let scripts = [
+            Script::Roman,
+            Script::Script,
+            Script::Fraktur,
+            Script::DoubleStruck,
+            Script::SansSerif,
+            Script::Monospace,
+        ];
+        let letters = ('0'..='9').chain('A'..='Z').chain('a'..='z');
+        let letters = letters.chain('Α'..='Ω').chain('α'..='ω');
+        let letters: Vec<char> = letters.chain("ϴ∇∂ϵϑϰϕϱϖ".chars()).collect();
+        let mut known = HashMap::new();
+        for script in scripts {
+            for style in styles {
+                let look = Look {
+                    style,
+                    script,
+                    ..Look::default()
+                };
+                for l in &letters {
+                    known.entry(styled(*l, look)).or_insert((*l, look));
+                }
+            }
+        }
+        known
+    };
+    LETTERS.get_or_init(all).get(&c).copied()
+}
+
+/// Text of a run without a look as plain letters with one, where one look
+/// says all of it. PowerPoint and Excel write 𝑥 for x.
+pub fn folded(text: &str) -> Option<(String, Look)> {
+    let look = text.chars().find_map(unstyled)?.1;
+    let plain = text.chars().map(|c| match unstyled(c) {
+        Some((plain, of)) => (of == look).then_some(plain),
+        None => (styled(c, look) == c).then_some(c),
+    });
+    Some((plain.collect::<Option<String>>()?, look))
+}
+
 /// What a sign is for the space around it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Class {
@@ -209,6 +268,22 @@ pub fn space(left: Class, right: Class) -> (f32, bool) {
 mod tests {
     use super::*;
     use crate::tree::{Script, Style};
+
+    #[test]
+    fn letters_with_a_look_of_their_own_become_plain_ones() {
+        let bold = Look {
+            style: Some(Style::Bold),
+            ..Look::default()
+        };
+        let usual = Look::default();
+        assert_eq!(folded("2𝑥+ℎ"), Some(("2x+h".into(), usual)));
+        assert_eq!(folded("𝛼𝜕"), Some(("α∂".into(), usual)));
+        assert_eq!(folded("𝐀𝟏"), Some(("A1".into(), bold)));
+        // Two looks, or an upright letter beside one that leans.
+        assert_eq!(folded("𝑥𝐀"), None);
+        assert_eq!(folded("𝑥y"), None);
+        assert_eq!(folded("x=ℝ"), None);
+    }
 
     #[test]
     fn letters_get_their_style() {

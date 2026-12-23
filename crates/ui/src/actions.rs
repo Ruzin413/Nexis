@@ -1,6 +1,7 @@
 //! Editing commands the chrome sends to whichever editor is shown. Editor
 //! views handle them; the shell dispatches them from its buttons.
 
+mod equation;
 mod sheet_chart;
 mod sheet_data;
 mod sheet_formula;
@@ -12,32 +13,43 @@ mod sheet_tabs;
 mod sheet_view;
 mod slides_changes;
 mod slides_chart;
+mod slides_clip;
 mod slides_design;
 mod slides_effects;
+mod slides_home;
 mod slides_insert;
+mod slides_object;
 mod slides_review;
 mod slides_sections;
+mod slides_shape;
 mod slides_show;
+mod slides_table;
 mod slides_view;
 mod word_header;
 mod word_home;
 mod word_layout;
 mod word_object;
 mod word_refs;
+mod word_refs_mail;
 mod word_review;
 
 use gpui::SharedString;
 
+pub use equation::{EquationCommand, EquationState};
 pub use sheet_chart::{ChartCommand, ChartState, LegendPlace};
 pub use sheet_data::{
     CellStyleShown, ClearChoice, DataCommand, FormatPage, LookCommand, LookState,
 };
 pub use sheet_formula::{FormulaCommand, FormulasState, FunctionLibrary, FunctionShelf};
 pub use sheet_more::{
-    ProtectCommand, SheetMore, SheetMoreCommand, SheetSpark, SparkCommand, SparkLook, SparkPart,
+    ProtectCommand, SheetMore, SheetMoreCommand, SheetReview, SheetSpark, SparkCommand, SparkLook,
+    SparkPart,
 };
 pub use sheet_objects::{SheetObject, SheetObjectCommand};
-pub use sheet_page::{PageCommand, PageState, SheetPageView};
+pub use sheet_page::{
+    HEADER_PRESETS, HeaderField, HeaderSwitch, PageCommand, PageState, SheetDesign,
+    SheetDesignState, SheetHeaderState, SheetPageView,
+};
 pub use sheet_paste::SheetPasteCommand;
 pub use sheet_tabs::{SheetTabCommand, SheetTabState};
 pub use sheet_view::{SheetViewCommand, SheetViewState};
@@ -45,28 +57,42 @@ pub use sheet_view::{SheetViewCommand, SheetViewState};
 use crate::shell::{
     PivotCommand, SheetPivot, SheetTable, StyleTiles, TableCommand as SheetTableCommand,
 };
-pub use slides_changes::{LatePicture, OfferedChange, SlideChangeCommand, SlideChangeState};
-pub use slides_chart::SlideChartCommand;
+pub use slides_changes::{
+    LatePicture, OfferedChange, SlideChangeCommand, SlideChangeState, SlideSound,
+};
+pub use slides_chart::{
+    SlideChartColors, SlideChartCommand, SlideChartPart, SlideChartState, SlideChartStyle,
+};
+pub use slides_clip::{ClipBegin, SlideClipCommand, SlideClipState};
 pub use slides_design::{SLIDE_SIZES, SlideDesignCommand, SlideDesignState};
 pub use slides_effects::{OfferedEffect, SlideEffectCommand, SlideEffectState};
+pub use slides_home::{SlideAnchor, SlideHomeCommand, SlideHomeState, SlideTextTurn};
 pub use slides_insert::{FancyPicture, InsertCommand, SlideFancyState, SlideInsertState};
+pub use slides_object::{SlideObject, SlideObjectState};
 pub use slides_review::{SlideReviewCommand, SlideReviewPane, SlideReviewState};
 pub use slides_sections::{SectionCommand, SlideLayoutPicture, SlidePageCommand, SlidePageState};
+pub use slides_shape::{SlideShapeCommand, SlideShapeState};
 pub use slides_show::{SlideShowCommand, SlideShowState};
+pub use slides_table::{
+    SLIDE_TABLE_PARTS, SlideCellLines, SlideTableCommand, SlideTableLook, SlideTablePick,
+    SlideTableState,
+};
 pub use slides_view::{
-    MasterCommand, PlaceKind, SlideMasterState, SlideViewCommand, SlideViewState,
+    MasterCommand, PlaceKind, SlideMasterState, SlideTones, SlideViewCommand, SlideViewState,
 };
 pub use word_header::{
     HeaderCommand, HeaderPages, HeaderState, NUMBER_FORMATS, NUMBER_LOOKS, NumberPlace, Numbering,
 };
-pub use word_home::{HomeCommand, HomeState, TextCase, TextUnderline};
+pub use word_home::{HomeCommand, HomeState, TextCase, TextLines, TextUnderline};
 pub use word_layout::{
-    ColumnKind, LayoutCommand, LayoutDialog, LayoutState, LineCount, ParaSpace, SectionBreak,
+    ColumnKind, LayoutCommand, LayoutDialog, LayoutState, LineCount, OutlineCommand, ParaSpace,
+    SectionBreak, TextView,
 };
 pub use word_object::{
     ObjectAlign, ObjectKind, ObjectOrder, ObjectWrap, WordObjectCommand, WordObjectState,
 };
 pub use word_refs::{PROPERTIES, QuickParts, RefsCommand};
+pub use word_refs_mail::{MAIL_KINDS, MailColumns, MailCommand, MailState};
 pub use word_review::{CompareWith, Restrict, ReviewCommand, ReviewState, ShowMarkup};
 
 gpui::actions!(
@@ -179,8 +205,10 @@ pub enum WordCommand {
     View(ViewCommand),
     Review(ReviewCommand),
     Refs(RefsCommand),
+    Mail(MailCommand),
     /// Pictures, shapes and other things on the page.
     Object(WordObjectCommand),
+    Equation(EquationCommand),
     Design(DesignCommand),
 }
 
@@ -195,18 +223,32 @@ pub enum ViewCommand {
     Ruler,
     /// Lines on the pages to put objects at.
     Grid,
+    Show(TextView),
+    Outline(OutlineCommand),
+    /// Two parts of the window for two places, or one again.
+    Split,
 }
 
 /// What fills the window.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PageFit {
     Page,
+    /// Whole pages side by side, as many as fit.
+    Several,
     Width,
 }
 
 /// The look of the whole document, on the Design tab.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DesignCommand {
+    /// Places in [`WordCatalog::themes`] and [`WordCatalog::effects`].
+    Theme(usize),
+    Effects(usize),
+    /// The theme of another file, and a file for this theme.
+    BrowseTheme,
+    SaveTheme,
+    /// This look for new documents.
+    AskDefault,
     /// Places in [`WordCatalog::colors`] and [`WordCatalog::fonts`].
     Colors(usize),
     Fonts(usize),
@@ -223,6 +265,24 @@ pub enum DesignCommand {
     NoWatermark,
     PageColor(crate::colors::Paint),
     AskBorders,
+    Letters(LetterCommand),
+}
+
+/// The effects of the selected letters.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LetterCommand {
+    /// Place in [`WordCatalog::fancy`].
+    Look(usize),
+    /// Row by row: down right, down, down left, right, all sides ...
+    Shadow(Option<usize>),
+    /// Short, half and full; touching, a little lower and lower.
+    Reflection(Option<usize>),
+    /// The accent, from 0, and points.
+    Glow(Option<(usize, u8)>),
+    /// Place in the colors of the theme.
+    Outline(Option<usize>),
+    Plain,
+    Ask,
 }
 
 /// The words of ready watermarks.
@@ -372,6 +432,7 @@ pub struct WordState {
     pub can_insert_table: bool,
     pub tracking: bool,
     pub review: ReviewState,
+    pub mail: MailState,
     pub can_comment: bool,
     /// The caret is in commented text.
     pub in_comment: bool,
@@ -399,6 +460,16 @@ pub struct WordState {
     pub navigation: bool,
     pub ruler: bool,
     pub grid: bool,
+    pub view: TextView,
+    /// The window shows two places of the document.
+    pub split: bool,
+    /// Level of the paragraph in the outline; `None` for text.
+    pub outline_level: Option<u8>,
+    /// What is under the heading is folded away; `None` with nothing there.
+    pub outline_folded: Option<bool>,
+    /// Places in the catalog's themes and effects.
+    pub whole_theme: Option<usize>,
+    pub effects: Option<usize>,
     /// Places in the catalog's theme colours and fonts.
     pub colors: Option<usize>,
     pub fonts: Option<usize>,
@@ -412,6 +483,8 @@ pub struct WordState {
     pub page_borders: bool,
     /// The selected picture, shape or text box.
     pub object: Option<WordObjectState>,
+    /// The equation that the caret is in.
+    pub equation: Option<EquationState>,
     /// The document has a cover page.
     pub cover: bool,
     /// The paragraph can have a large first letter.
@@ -424,6 +497,8 @@ pub struct WordState {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct WordCatalog {
     pub styles: Vec<WordStyle>,
+    pub themes: Vec<WordTheme>,
+    pub effects: Vec<ThemeEffects>,
     /// The looks of Fancy Text.
     pub fancy: std::rc::Rc<Vec<FancyPicture>>,
     /// Name and colours: two dark and light pairs, six accents, two for
@@ -434,6 +509,26 @@ pub struct WordCatalog {
     /// Looks for all titles and headings.
     pub style_sets: Vec<SharedString>,
     pub para_spacings: Vec<SharedString>,
+}
+
+/// Colors, fonts and effects that go together.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct WordTheme {
+    pub name: SharedString,
+    pub colors: [u32; 12],
+    pub headings: SharedString,
+    pub text: SharedString,
+}
+
+/// How shapes look that follow the theme.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ThemeEffects {
+    pub name: SharedString,
+    /// How thick the usual line is, in points.
+    pub line: f32,
+    /// Of what is lifted most: how far right and down, how soft, all in
+    /// points, and how strong, from 0 to 1.
+    pub shadow: Option<[f32; 4]>,
 }
 
 /// A style with its look.
@@ -461,6 +556,7 @@ impl Default for WordState {
             can_insert_table: true,
             tracking: false,
             review: ReviewState::default(),
+            mail: MailState::default(),
             can_comment: true,
             in_comment: false,
             can_note: true,
@@ -479,9 +575,16 @@ impl Default for WordState {
             navigation: false,
             ruler: false,
             grid: false,
+            view: TextView::default(),
+            split: false,
+            outline_level: None,
+            outline_folded: None,
+            whole_theme: None,
+            effects: None,
             colors: None,
             fonts: None,
             object: None,
+            equation: None,
             style_set: None,
             para_spacing: None,
             theme: crate::colors::OFFICE,
@@ -656,6 +759,8 @@ pub struct SheetFormat {
     pub chosen: Option<SheetObject>,
     /// The Selection Pane shows.
     pub object_pane: bool,
+    /// The looks of Fancy Text, and that of the selected letters.
+    pub fancy: SlideFancyState,
     pub more: SheetMore,
     pub chart: Option<ChartState>,
     pub view: SheetViewState,
@@ -684,7 +789,7 @@ pub struct SheetFormat {
 // File commands, answered by the shell wherever the focus is.
 gpui::actions!(file, [Open, Save, SaveAs, Print]);
 
-/// Keys for the file commands. Call once at startup.
+// Keys for the file commands.
 gpui::actions!(
     ribbon,
     [
@@ -845,6 +950,12 @@ pub struct SlideState {
     pub change: SlideChangeState,
     pub effect: SlideEffectState,
     pub show: SlideShowState,
+    pub object: SlideObjectState,
+    pub shape: SlideShapeState,
+    pub table: SlideTableState,
+    pub chart: SlideChartState,
+    pub clip: SlideClipState,
+    pub home: SlideHomeState,
 }
 
 /// Commands of the presentation ribbon.
@@ -872,6 +983,8 @@ pub enum SlideCommand {
     /// Header & Footer, fields and symbols.
     Place(InsertCommand),
     Chart(SlideChartCommand),
+    /// Videos and sounds.
+    Clip(SlideClipCommand),
     /// Comments and checks.
     Review(SlideReviewCommand),
     /// Opens the bar that edits the link of what is selected.
@@ -902,6 +1015,12 @@ pub enum SlideCommand {
     NewSlide(usize),
     /// The layout and the sections of slides.
     Page(SlidePageCommand),
+    /// Letters, paragraphs and the box of a text.
+    Home(SlideHomeCommand),
+    /// Size, turn and words of the selected shape or picture.
+    Shape(SlideShapeCommand),
+    /// The style, the borders and the cells of the selected table.
+    Cells(SlideTableCommand),
     /// How the slides are shown.
     View(SlideViewCommand),
     /// The size of the slides and the variant of the theme.

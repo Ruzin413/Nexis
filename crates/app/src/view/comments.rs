@@ -61,7 +61,7 @@ pub(super) struct Notes {
     chosen: Option<(CommentId, Selection)>,
     writing: Option<Writing>,
     /// The threads in view.
-    cards: Vec<CommentCard>,
+    pub cards: Vec<CommentCard>,
     /// The page makes room for cards.
     pub shown: bool,
 }

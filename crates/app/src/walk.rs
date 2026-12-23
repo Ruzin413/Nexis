@@ -24,7 +24,9 @@ use gpui::{AnyWindowHandle, AsyncApp, FocusHandle, Keystroke, Window};
 use super::*;
 #[path = "walk_first.rs"]
 mod first;
-use first::{First, Situation};
+use first::{First, Only, Situation};
+#[path = "walk_windows.rs"]
+mod several;
 
 use crate::files::sheet_file::{SheetFile, read_xlsx};
 use crate::files::slides_file::{SlidesFile, blank as blank_slides, read_pptx};
@@ -42,9 +44,6 @@ const ASK_FOR_FILES: [&str; 5] = [
     "sheet-background",
     "sheet-pictures",
 ];
-
-/// Pressed only with `NEXIS_WALK_CLIPBOARD=1` set.
-const CLIPBOARD: [&str; 3] = ["paste", "cut", "copy"];
 
 /// No step takes longer, so a window of the system must have opened.
 const STUCK: Duration = Duration::from_secs(20);
@@ -352,10 +351,12 @@ fn as_in_a_file(text: &str, kind: Kind) -> String {
         }
     }
     // Every object needs a name in a file.
-    let mut out = out
-        .replace("name: \"Chart 1\"", "name: \"\"")
-        .replace("name: \"Text Box 1\"", "name: \"\"")
-        .replace("name: \"Picture 1\"", "name: \"\"");
+    let mut out = out;
+    for name in ["Chart", "Text Box", "Picture"] {
+        for number in 1..=3 {
+            out = out.replace(&format!("name: \"{name} {number}\""), "name: \"\"");
+        }
+    }
     if kind == Kind::Excel {
         out = without_numbers_of_shapes(&out);
         // `refs` have the cells of a chart; those in its XML can be old.
@@ -599,6 +600,12 @@ impl Parts {
                 if first == First::AllObjects {
                     select_all_shapes(view.editor_mut());
                 }
+                if first == First::Picture {
+                    let made = view
+                        .editor_mut()
+                        .insert_picture(PICTURE.to_vec(), "A picture");
+                    made.expect("a picture");
+                }
                 if first == First::Comment {
                     let _ = {
                         let by = ed_model::slides::CommentAuthor::new("Nexis");
@@ -640,6 +647,22 @@ impl Parts {
                 _ => {}
             }
         })
+    }
+
+    /// Whether something was put in beside `sample`, and is selected.
+    fn has_new_thing(&self, sample: &Sample, cx: &App) -> bool {
+        let selected = match sample {
+            Sample::Sheet(_) => true,
+            Sample::Slides(..) => {
+                let slides = self.slides.read(cx);
+                slides.editor().selected_shapes().len() == 1
+            }
+            Sample::Word(_) => {
+                let word = self.document.read(cx).word();
+                word.is_some_and(|e| e.selected_object().is_some())
+            }
+        };
+        selected && self.now(sample, cx) != *sample
     }
 
     /// What the window has now, of the kind of `sample`.
@@ -864,19 +887,28 @@ fn samples() -> Vec<Sample> {
 
 /// Why a button is not pressed here, if it is not: it leaves the window.
 fn goes_outside(step: &Step) -> Option<&'static str> {
+    use ed_ui::actions::{DesignCommand as D, PageCommand as P, WordObjectCommand as W};
     if let Some(why) = step.not() {
         return Some(why);
     }
     if ASK_FOR_FILES.contains(&step.button.as_ref()) {
         return Some("asks Windows for a file");
     }
-    if CLIPBOARD.contains(&step.button.as_ref())
-        && std::env::var_os("NEXIS_WALK_CLIPBOARD").is_none()
-    {
-        return Some("uses the clipboard of this PC, which may hold something of the user's");
-    }
     match step.event()? {
         ShellEvent::File(_) => Some("a command for files"),
+        ShellEvent::Word(
+            ed_ui::WordCommand::Object(W::File | W::OpenFile)
+            | ed_ui::WordCommand::Design(D::BrowseTheme | D::SaveTheme),
+        ) => Some("asks Windows for a file"),
+        ShellEvent::Sheet(ed_ui::SheetCommand::Page(
+            P::BrowseTheme | P::SaveTheme | P::HeaderPicture,
+        )) => Some("asks Windows for a file"),
+        ShellEvent::Word(ed_ui::WordCommand::Object(W::Screen)) => {
+            Some("takes pictures of the windows of the user")
+        }
+        ShellEvent::Word(ed_ui::WordCommand::Design(D::AskDefault)) => {
+            Some("changes every new document")
+        }
         ShellEvent::Slides(
             SlideCommand::Picture
             | SlideCommand::FillPicture
@@ -912,14 +944,38 @@ async fn walk(
     // The test program has written the name of the test and no end of the line.
     println!();
     let only = std::env::var("NEXIS_WALK").unwrap_or_default();
+    let everything = !only.is_empty() || std::env::var_os("NEXIS_WALK_ALL").is_some();
     let mut number = 0;
     for sample in samples().into_iter().filter(|s| s.kind() == kind) {
-        for situation in first::situations(kind) {
+        // Those that could be pressed in a situation before.
+        let mut could = BTreeSet::new();
+        for (round, situation) in first::situations(kind).into_iter().enumerate() {
             ready(&parts, window, &sample, situation, cx).await;
+            if matches!(situation.only, Only::Thing(_)) {
+                let there = cx.update(|cx| parts.has_new_thing(&sample, cx));
+                if from == 0 && !there {
+                    let name = situation.name();
+                    println!("{WRONG}{name}: (test): the thing is not there or not selected");
+                }
+            }
             let steps = parts.shell.update(cx, |s, cx| s.steps(cx));
+            let mut entries = HashMap::new();
+            let before = could.clone();
             for step in steps {
                 let name = told_name(&step);
-                if situation.tab.is_some_and(|t| t != first::tab_of(&name)) {
+                if step.not().is_none() {
+                    could.insert(name.clone());
+                }
+                let pressed = match situation.only {
+                    Only::All => everything || is_turn(&name, round, &mut entries),
+                    Only::Tab(tab) => tab == first::tab_of(&name),
+                    Only::Group(group) => name.starts_with(group),
+                    Only::Thing(_) => {
+                        step.not().is_none()
+                            && (first::is_for_things(&name) || !before.contains(&name))
+                    }
+                };
+                if !pressed {
                     continue;
                 }
                 let name = format!("{}: {name}", situation.name());
@@ -951,6 +1007,38 @@ async fn walk(
     }
     *under.lock().unwrap() = None;
     println!("{DONE}{number}");
+}
+
+/// Long lists do much the same with every entry: the first three are pressed
+/// in all of the usual situations, each other one in one of them.
+fn is_turn(name: &str, round: usize, entries: &mut HashMap<String, usize>) -> bool {
+    let Some((list, _)) = name
+        .rsplit_once(" \u{203a} ")
+        .filter(|(list, _)| list.matches('\u{203a}').count() >= 2)
+    else {
+        return true;
+    };
+    let count = entries.entry(list.to_owned()).or_default();
+    *count += 1;
+    *count <= 3 || *count % EVERY.len() == round
+}
+
+#[test]
+fn every_entry_of_a_list_has_its_turn() {
+    let turns = |name: &dyn Fn(usize) -> String| -> Vec<usize> {
+        let mut pressed = vec![0; 9];
+        for round in 0..EVERY.len() {
+            let mut entries = HashMap::new();
+            for (i, pressed) in pressed.iter_mut().enumerate() {
+                *pressed += usize::from(is_turn(&name(i), round, &mut entries));
+            }
+        }
+        pressed
+    };
+    let list = turns(&|i| format!("Home › Font › Size › {i}"));
+    assert_eq!(list, [4, 4, 4, 1, 1, 1, 1, 1, 1]);
+    let buttons = turns(&|i| format!("Home › Font › {i}"));
+    assert_eq!(buttons, [4; 9]);
 }
 
 /// Presses the buttons `names` once more, each after what gives it something
@@ -1216,6 +1304,9 @@ async fn ready(
 ) {
     let chosen = situation.chosen;
     let put = window.update(cx, |_, window, cx| {
+        assert!(ed_ui::clipboard::is_own(), "that of the PC is the user's");
+        let text = gpui::ClipboardItem::new_string("Pasted पाठ".into());
+        ed_ui::clipboard::write(cx, text);
         parts.put(sample, chosen, window, cx);
     });
     put.expect("the window is there");
@@ -1622,6 +1713,7 @@ fn press_in_a_process(
             .env("NEXIS_WALK_KIND", kind)
             .env("NEXIS_WALK_FROM", from.to_string())
             .env("NEXIS_WALK_AGAIN", again)
+            .env("NEXIS_CLIPBOARD", "own")
             .output()
             .expect("it starts");
         let text = String::from_utf8_lossy(&out.stdout);
@@ -1712,6 +1804,19 @@ fn in_a_process_of_its_own() {
             }
         }
     });
+    hidden(async move |parts, window, cx| {
+        let again = std::env::var("NEXIS_WALK_AGAIN").unwrap_or_default();
+        let again: Vec<_> = again.lines().map(str::to_owned).collect();
+        if again.is_empty() {
+            walk(kind, from, parts, window, under, cx).await;
+        } else {
+            walk_again(kind, from, &again, parts, window, under, cx).await;
+        }
+    });
+}
+
+/// Runs the program with a window nobody sees, until `run` ends.
+fn hidden(run: impl AsyncFnOnce(Parts, AnyWindowHandle, &mut AsyncApp) + 'static) {
     gpui_platform::application()
         .with_assets(Icons)
         .run(move |cx: &mut App| {
@@ -1748,13 +1853,7 @@ fn in_a_process_of_its_own() {
                 let now = window.update(cx, |_, window, _| window.viewport_size());
                 let now = now.expect("the window is there");
                 assert!(now.width > px(1000.0) && now.height > px(600.0), "{now:?}");
-                let again = std::env::var("NEXIS_WALK_AGAIN").unwrap_or_default();
-                let again: Vec<_> = again.lines().map(str::to_owned).collect();
-                if again.is_empty() {
-                    walk(kind, from, parts, window.into(), under, cx).await;
-                } else {
-                    walk_again(kind, from, &again, parts, window.into(), under, cx).await;
-                }
+                run(parts, window.into(), cx).await;
                 cx.update(|cx| cx.quit());
             })
             .detach();

@@ -123,7 +123,7 @@ fn hex(v: Option<&str>) -> Option<u32> {
 }
 
 /// A colour element (`a:srgbClr`, `a:schemeClr`, ...). Luminance changes
-/// of theme colours become tint or shade; anything the model cannot hold
+/// of theme colours become tint or shade of the model; anything the model cannot hold
 /// exactly becomes the RGB value it shows as.
 pub(crate) fn read_color(element: &str, ctx: &Ctx) -> Option<Color> {
     let (root, children) = parts(element).ok()?;
@@ -156,15 +156,7 @@ pub(crate) fn read_color(element: &str, ctx: &Ctx) -> Option<Color> {
                 .map_or(0, |(_, v)| *v),
         ),
         "scrgbClr" => {
-            let ch = |k: &str| {
-                let lin = int(xml::get(&a, k)).unwrap_or(0) as f64 / 100_000.0;
-                let s = if lin <= 0.003_130_8 {
-                    lin * 12.92
-                } else {
-                    1.055 * lin.powf(1.0 / 2.4) - 0.055
-                };
-                (s.clamp(0.0, 1.0) * 255.0).round() as u32
-            };
+            let ch = |k: &str| encode(int(xml::get(&a, k)).unwrap_or(0) as f64 / 100_000.0);
             Color::Rgb((ch("r") << 16) | (ch("g") << 8) | ch("b"))
         }
         "schemeClr" => Color::Theme {
@@ -198,17 +190,45 @@ pub(crate) fn read_color(element: &str, ctx: &Ctx) -> Option<Color> {
                     shade: None,
                 });
             }
-        } else if lum_mod.is_none() && lum_off.is_none() {
-            return Some(Color::Theme {
-                color,
-                tint: tint.map(byte),
-                shade: shade.map(byte),
-            });
         }
     }
     // What it shows as.
-    let rgb = resolve_rgb(ctx.theme, ctx.map, &base);
-    Some(Color::Rgb(lum(rgb, m, o)))
+    let mut rgb = resolve_rgb(ctx.theme, ctx.map, &base);
+    for c in &children {
+        let v = int(xml::get(&attrs(element, c), "val")).map(|v| v as f64 / 100_000.0);
+        match (c.local.as_str(), v) {
+            ("lumMod", Some(v)) => rgb = lum(rgb, v, 0.0),
+            ("lumOff", Some(v)) => rgb = lum(rgb, 1.0, v),
+            ("tint", Some(v)) => rgb = in_light(rgb, |c| c * v + 1.0 - v),
+            ("shade", Some(v)) => rgb = in_light(rgb, |c| c * v),
+            _ => {}
+        }
+    }
+    Some(Color::Rgb(rgb))
+}
+
+/// Changes each channel in linear light, where DrawingML mixes with white
+/// and black.
+fn in_light(rgb: u32, change: impl Fn(f64) -> f64) -> u32 {
+    [16, 8, 0].into_iter().fold(0, |out, s| {
+        let c = f64::from((rgb >> s) & 0xFF) / 255.0;
+        let linear = if c <= 0.040_45 {
+            c / 12.92
+        } else {
+            ((c + 0.055) / 1.055).powf(2.4)
+        };
+        out | (encode(change(linear)) << s)
+    })
+}
+
+/// A channel from linear light, as a byte.
+fn encode(linear: f64) -> u32 {
+    let s = if linear <= 0.003_130_8 {
+        linear * 12.92
+    } else {
+        1.055 * linear.powf(1.0 / 2.4) - 0.055
+    };
+    (s.clamp(0.0, 1.0) * 255.0).round() as u32
 }
 
 /// Luminance modulation and offset in HSL, as DrawingML defines them.
@@ -596,6 +616,7 @@ pub(crate) fn read_rpr(element: &str, ctx: &Ctx) -> CharFormat {
     }
     f.language = xml::get(&a, "lang").map(str::to_string);
     f.no_proof = toggle(xml::get(&a, "noProof"));
+    f.spacing = i32v(xml::get(&a, "spc")).map(|s| s.clamp(-400_000, 400_000));
     let mut letters = LetterLook::default();
     // Hundredths of a point to half-points.
     f.size = u32v(xml::get(&a, "sz")).map(|s| (s + 25) / 50);
@@ -720,6 +741,9 @@ pub(crate) fn write_rpr(
             VerticalAlign::Subscript => "-25000",
         });
         changes.push(("baseline", v.map(str::to_string)));
+    }
+    if old.spacing != new.spacing {
+        changes.push(("spc", new.spacing.map(|s| s.to_string())));
     }
     if old.language != new.language {
         changes.push(("lang", new.language.clone()));
@@ -886,6 +910,11 @@ pub(crate) fn read_ppr(element: &str) -> SlideParaFormat {
             "lnSpc" => f.line_spacing = read_spacing(t),
             "spcBef" => f.space_before = read_spacing(t),
             "spcAft" => f.space_after = read_spacing(t),
+            "buFontTx" => f.bullet_font = Some(BulletFont::OfText),
+            "buFont" => {
+                let name = xml::get(&ca, "typeface").and_then(font_ref);
+                f.bullet_font = name.map(BulletFont::Named);
+            }
             "buNone" => f.bullet = Some(Bullet::None),
             "buChar" => {
                 f.bullet = Some(Bullet::Char(
@@ -954,6 +983,17 @@ pub(crate) fn write_ppr(
                 s = set_children(&s, &[local], &e, PPR_ORDER)?;
             }
         }
+        if old.bullet_font != new.bullet_font {
+            let e = match &new.bullet_font {
+                None => String::new(),
+                Some(BulletFont::OfText) => "<a:buFontTx/>".into(),
+                Some(BulletFont::Named(f)) => {
+                    let name = font_name(f);
+                    format!(r#"<a:buFont typeface="{}"/>"#, xml::escape_attr(&name))
+                }
+            };
+            s = set_children(&s, &["buFontTx", "buFont"], &e, PPR_ORDER)?;
+        }
         if old.bullet != new.bullet {
             let e = match &new.bullet {
                 None => String::new(),
@@ -994,7 +1034,7 @@ fn anchor(v: &str) -> Option<TextAnchor> {
     })
 }
 
-fn anchor_name(a: TextAnchor) -> &'static str {
+pub(crate) fn anchor_name(a: TextAnchor) -> &'static str {
     match a {
         TextAnchor::Top => "t",
         TextAnchor::Middle => "ctr",
@@ -1034,6 +1074,8 @@ pub(crate) fn read_body_pr(element: &str) -> BodyProps {
             .iter()
             .find(|c| c.local == "prstTxWarp")
             .and_then(|c| crate::form::read_warp(c.text(element))),
+        columns: u32v(xml::get(&a, "numCol")).map(|n| n.clamp(1, 16)),
+        column_gap: emu(xml::get(&a, "spcCol")),
     }
 }
 
@@ -1083,6 +1125,12 @@ pub(crate) fn write_body_pr(base: Option<&str>, new: &BodyProps) -> Result<Strin
     }
     if old.vertical != new.vertical {
         changes.push(("vert", new.vertical.clone()));
+    }
+    if old.columns != new.columns {
+        changes.push(("numCol", new.columns.map(|n| n.to_string())));
+    }
+    if old.column_gap != new.column_gap {
+        changes.push(("spcCol", num(new.column_gap)));
     }
     if !changes.is_empty() {
         s = set_root_attrs(&s, &changes)?;
@@ -1177,3 +1225,11 @@ pub(crate) fn write_list_style(new: &ListStyle, ctx: &Ctx) -> Result<String, Err
     s.push_str("</a:lstStyle>");
     Ok(s)
 }
+
+#[cfg(test)]
+#[path = "props_color_tests.rs"]
+mod color_tests;
+
+#[cfg(test)]
+#[path = "props_bullet_tests.rs"]
+mod bullet_tests;

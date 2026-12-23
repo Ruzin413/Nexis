@@ -98,7 +98,7 @@ pub(crate) struct Drawings {
     pub picked: Option<usize>,
     /// A chart as the open dialog would change it.
     pub preview: Option<(usize, Arc<Chart>)>,
-    charts: HashMap<(usize, usize), Drawn>,
+    pub charts: HashMap<(usize, usize), Drawn>,
     pub objects: Objects,
     /// Decoded pictures by the address and length of their file.
     pictures: HashMap<(usize, usize), Option<Arc<RenderImage>>>,
@@ -427,6 +427,7 @@ impl SheetView {
         };
         let options = Options {
             format: &format,
+            theme: self.book.chart_theme(),
             ..Options::default()
         };
         ed_chart::draw(chart, painter.borrow().shaper(), &options, w, h).list

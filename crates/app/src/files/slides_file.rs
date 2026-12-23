@@ -40,6 +40,7 @@ impl Snapshot {
 pub fn read_pptx(bytes: &[u8]) -> Result<(Presentation, SlidesFile), String> {
     let (pres, file) = ed_pptx::open(bytes)
         .map_err(|e| format!("This is not a PowerPoint presentation that Nexis can read ({e})."))?;
+    crate::fonts::of_presentation(&file);
     Ok((
         pres,
         SlidesFile {
@@ -104,6 +105,16 @@ impl SlidesFile {
     /// The file name, or `untitled` for a presentation never saved.
     pub fn name(&self, untitled: &str) -> String {
         self.link.name(untitled)
+    }
+
+    /// The package saves start from.
+    pub fn base(&self) -> Option<Arc<PptxFile>> {
+        self.base.clone()
+    }
+
+    /// The same package with parts that slides taken elsewhere need.
+    pub fn set_base(&mut self, base: Arc<PptxFile>) {
+        self.base = Some(base);
     }
 
     pub fn snapshot(&self, pres: &Presentation) -> Snapshot {

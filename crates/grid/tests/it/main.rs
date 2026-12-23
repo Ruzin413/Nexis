@@ -14,6 +14,7 @@ mod names;
 mod nav;
 mod notes;
 mod outline;
+mod page_layout_theme;
 mod pages;
 mod paste;
 mod pivot;

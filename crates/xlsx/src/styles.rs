@@ -1,12 +1,12 @@
 //! `styles.xml`: cell formats read into [`Style`], and written back as a
-//! patch that keeps what the model does not know (theme fonts, gradients,
-//! diagonal borders, text rotation, protection).
+//! patch that keeps what the model does not know (theme fonts, gradients).
 
 use std::collections::{BTreeMap, HashMap};
 
+use ed_model::doc;
 use ed_model::sheet::{
-    Border, BorderLine, Borders, DEFAULT_FONT_NAME, DEFAULT_FONT_SIZE, HAlign, Look, Pattern, Sets,
-    Style, Theme, Turn, VAlign,
+    Border, BorderLine, Borders, DEFAULT_FONT_NAME, DEFAULT_FONT_SIZE, HAlign, Look, Pattern,
+    Script, Sets, Style, Theme, ThemeColor, ThemeFace, Themed, Turn, UnderlineKind, VAlign,
 };
 
 pub(crate) use ed_model::sheet::apply_tint;
@@ -15,6 +15,7 @@ use crate::Error;
 use crate::parts::is_true;
 use crate::xml::{self, Node};
 
+mod lines;
 pub(crate) mod look;
 mod named;
 
@@ -38,7 +39,7 @@ const ORDER: &[&str] = &[
 pub(crate) const TEMPLATE: &str = concat!(
     "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\r\n",
     "<styleSheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\">",
-    "<fonts count=\"1\"><font><sz val=\"11\"/><name val=\"Calibri\"/><family val=\"2\"/></font></fonts>",
+    "<fonts count=\"1\"><font><sz val=\"11\"/><name val=\"Calibri\"/><family val=\"2\"/><scheme val=\"minor\"/></font></fonts>",
     "<fills count=\"2\"><fill><patternFill patternType=\"none\"/></fill>",
     "<fill><patternFill patternType=\"gray125\"/></fill></fills>",
     "<borders count=\"1\"><border><left/><right/><top/><bottom/><diagonal/></border></borders>",
@@ -121,9 +122,21 @@ pub(crate) struct Palette {
     /// folHlink.
     pub theme: Vec<u32>,
     pub indexed: Vec<u32>,
+    /// The fonts of the theme for headings and for text.
+    pub faces: [String; 2],
 }
 
 impl Palette {
+    pub fn of(theme: &doc::Theme) -> Palette {
+        let mut colors = Theme::of(theme).0.to_vec();
+        colors.extend(&theme.colors[10..]);
+        Palette {
+            theme: colors,
+            indexed: Vec::new(),
+            faces: [theme.major.latin.clone(), theme.minor.latin.clone()],
+        }
+    }
+
     pub fn color(&self, attrs: &[(String, String)]) -> Option<u32> {
         let tint = xml::get(attrs, "tint")
             .and_then(|t| t.trim().parse::<f64>().ok())
@@ -150,6 +163,43 @@ impl Palette {
 }
 
 impl Palette {
+    /// The place in the theme that a color names.
+    fn place(&self, attrs: &[(String, String)]) -> Option<ThemeColor> {
+        if self.theme.len() < 10 || xml::get(attrs, "rgb").is_some() {
+            return None;
+        }
+        let number = |name| xml::get(attrs, name).map(str::trim);
+        let place = number("theme")?.parse().ok().filter(|p| *p < 10)?;
+        let tint = number("tint").and_then(|t| t.parse::<f64>().ok());
+        let tint = tint.filter(|t| t.is_finite()).unwrap_or(0.0);
+        Some(ThemeColor { place, tint })
+    }
+
+    /// What of `style.themed` still counts.
+    fn themed(&self, style: &Style) -> Themed {
+        if self.theme.len() < 10 {
+            return Themed::NONE;
+        }
+        let (theme, t) = (self.model_theme(), style.themed);
+        let b = &style.borders;
+        let line = |i: usize, b: Option<Border>| theme.stands(t.lines[i], b.and_then(|b| b.color));
+        Themed {
+            font: theme.stands(t.font, style.font_color),
+            fill: theme.stands(t.fill, style.fill_color),
+            pattern: theme.stands(t.pattern, style.pattern.and_then(|p| p.color)),
+            lines: [
+                line(0, b.left),
+                line(1, b.right),
+                line(2, b.top),
+                line(3, b.bottom),
+            ],
+            face: t.face.filter(|f| {
+                let name = &self.faces[usize::from(*f == ThemeFace::Minor)];
+                !name.is_empty() && style.font_name.as_ref() == Some(name)
+            }),
+        }
+    }
+
     /// For the styles of tables. A file without a theme gets the usual one.
     pub fn model_theme(&self) -> Theme {
         let colors = self.theme.first_chunk::<10>();
@@ -201,11 +251,23 @@ pub(crate) fn theme_colors(xml: &str, part: &str) -> Result<Vec<u32>, Error> {
 struct Font {
     bold: bool,
     italic: bool,
-    underline: bool,
+    underline: Option<UnderlineKind>,
+    script: Script,
     strike: bool,
     color: Option<u32>,
     name: Option<String>,
     size: Option<f64>,
+    place: Option<ThemeColor>,
+    face: Option<ThemeFace>,
+}
+
+/// The attributes of a color.
+fn color_attrs(color: u32, place: Option<ThemeColor>) -> String {
+    match place {
+        Some(c) if c.tint == 0.0 => format!("theme=\"{}\"", c.place),
+        Some(c) => format!("theme=\"{}\" tint=\"{}\"", c.place, c.tint),
+        None => format!("rgb=\"FF{color:06X}\""),
+    }
 }
 
 impl Font {
@@ -213,11 +275,14 @@ impl Font {
         Font {
             bold: style.bold,
             italic: style.italic,
-            underline: style.underline,
+            underline: style.underline.then_some(style.underline_kind),
+            script: style.script,
             strike: style.strike,
             color: style.font_color,
             name: style.font_name.clone(),
             size: style.font_size,
+            place: style.themed.font,
+            face: style.themed.face,
         }
     }
 }
@@ -386,9 +451,12 @@ pub(crate) struct Styles {
     fonts: Vec<Font>,
     /// Color and pattern.
     fills: Vec<(Option<u32>, Option<Pattern>)>,
+    /// The colors of the theme among them.
+    fill_places: Vec<(Option<ThemeColor>, Option<ThemeColor>)>,
     /// Whether each fill is `patternType="none"`.
     fill_none: Vec<bool>,
     borders: Vec<Borders>,
+    line_places: Vec<[Option<ThemeColor>; 4]>,
     xfs: Vec<Xf>,
     named: Vec<named::Named>,
     /// Entries of `cellStyleXfs`.
@@ -411,8 +479,10 @@ impl Styles {
             custom_formats: Vec::new(),
             fonts: Vec::new(),
             fills: Vec::new(),
+            fill_places: Vec::new(),
             fill_none: Vec::new(),
             borders: Vec::new(),
+            line_places: Vec::new(),
             xfs: Vec::new(),
             named: Vec::new(),
             style_xfs: Vec::new(),
@@ -459,9 +529,20 @@ impl Styles {
                             match c.local.as_str() {
                                 "b" => font.bold = flag(&attrs),
                                 "i" => font.italic = flag(&attrs),
-                                "u" => font.underline = xml::get(&attrs, "val") != Some("none"),
+                                "u" => font.underline = lines::underline(&attrs),
+                                "vertAlign" => font.script = lines::script(&attrs),
                                 "strike" => font.strike = flag(&attrs),
-                                "color" => font.color = palette.color(&attrs),
+                                "color" => {
+                                    font.color = palette.color(&attrs);
+                                    font.place = palette.place(&attrs);
+                                }
+                                "scheme" => {
+                                    font.face = match xml::get(&attrs, "val") {
+                                        Some("major") => Some(ThemeFace::Major),
+                                        Some("minor") => Some(ThemeFace::Minor),
+                                        _ => None,
+                                    };
+                                }
                                 "name" => {
                                     font.name = xml::get(&attrs, "val")
                                         .filter(|n| !n.is_empty())
@@ -483,6 +564,7 @@ impl Styles {
                         let mut color = None;
                         let mut over = None;
                         let mut none = false;
+                        let mut places = (None, None);
                         for p in xml::children(text, &f, PART)? {
                             if p.local != "patternFill" {
                                 continue;
@@ -495,8 +577,14 @@ impl Styles {
                                 for c in xml::children(text, &p, PART)? {
                                     let attrs = xml::tag_attrs(c.tag(text), PART)?;
                                     match c.local.as_str() {
-                                        "fgColor" => lines = palette.color(&attrs),
-                                        "bgColor" => color = palette.color(&attrs),
+                                        "fgColor" => {
+                                            lines = palette.color(&attrs);
+                                            places.1 = palette.place(&attrs);
+                                        }
+                                        "bgColor" => {
+                                            color = palette.color(&attrs);
+                                            places.0 = palette.place(&attrs);
+                                        }
                                         _ => {}
                                     }
                                 }
@@ -507,17 +595,21 @@ impl Styles {
                                     if c.local == "fgColor" {
                                         let attrs = xml::tag_attrs(c.tag(text), PART)?;
                                         color = palette.color(&attrs);
+                                        places.0 = palette.place(&attrs);
                                     }
                                 }
                             }
                         }
                         styles.fills.push((color, over));
+                        styles.fill_places.push(places);
                         styles.fill_none.push(none);
                     }
                 }
                 "borders" => {
                     for b in xml::children(text, s, PART)? {
                         let mut borders = Borders::default();
+                        let mut places = [None; 4];
+                        let own = xml::tag_attrs(b.tag(text), PART)?;
                         for side in xml::children(text, &b, PART)? {
                             let attrs = xml::tag_attrs(side.tag(text), PART)?;
                             let line = xml::get(&attrs, "style").and_then(|v| {
@@ -529,13 +621,21 @@ impl Styles {
                                 if c.local == "color" {
                                     let attrs = xml::tag_attrs(c.tag(text), PART)?;
                                     color = palette.color(&attrs);
+                                    let place =
+                                        SIDES.iter().position(|s| s.contains(&&*side.local));
+                                    if let Some(i) = place {
+                                        places[i] = palette.place(&attrs);
+                                    }
                                 }
                             }
                             if let Some(slot) = side_of(&mut borders, &side.local) {
                                 *slot = Some(Border { line, color });
+                            } else if side.local == "diagonal" {
+                                borders.diagonal = lines::diagonal(Border { line, color }, &own);
                             }
                         }
                         styles.borders.push(borders);
+                        styles.line_places.push(places);
                     }
                 }
                 "cellStyles" => styles.named = named::read(text, s)?,
@@ -595,10 +695,28 @@ impl Styles {
     }
 
     /// The template, for a package without `styles.xml`.
-    pub fn template() -> Styles {
-        let (styles, _) = Styles::parse(TEMPLATE, &Palette::default())
+    pub fn template(palette: &Palette) -> Styles {
+        let (styles, _) = Styles::parse(TEMPLATE, palette)
             .unwrap_or_else(|_| unreachable!("the template is valid"));
         styles
+    }
+
+    pub fn text(&self) -> &str {
+        &self.xml
+    }
+
+    /// The styles of the file in another theme. What conditional formatting
+    /// gives stays as it was read, for comparing with the sheets.
+    pub fn in_design(&self, was: &doc::Theme, now: &doc::Theme) -> Result<Styles, Error> {
+        let renamed = crate::page_setup_theme::rename_faces(&self.xml, was, now)?;
+        let text = renamed.as_deref().unwrap_or(&self.xml);
+        let palette = Palette {
+            indexed: self.palette.indexed.clone(),
+            ..Palette::of(now)
+        };
+        let (mut styles, _) = Styles::parse(text, &palette)?;
+        styles.looks.clone_from(&self.looks);
+        Ok(styles)
     }
 
     pub fn xf_count(&self) -> usize {
@@ -628,7 +746,9 @@ impl Styles {
             pattern,
             font_name: font.name,
             font_size: font.size,
-            underline: font.underline,
+            underline: font.underline.is_some(),
+            underline_kind: font.underline.unwrap_or_default(),
+            script: font.script,
             strike: font.strike,
             h_align: xf.alignment.h,
             indent: xf.alignment.indent,
@@ -640,6 +760,13 @@ impl Styles {
             turn: xf.alignment.turn,
             shrink: xf.alignment.shrink,
             cell_style: self.name_of(xf.named),
+            themed: Themed {
+                font: font.place,
+                fill: self.fill_places.get(xf.fill).and_then(|p| p.0),
+                pattern: self.fill_places.get(xf.fill).and_then(|p| p.1),
+                lines: self.line_places.get(xf.border).copied().unwrap_or_default(),
+                face: font.face,
+            },
         }
     }
 
@@ -650,10 +777,12 @@ impl Styles {
         if style.font_name.is_none() {
             let name = normal.and_then(|f| f.name.clone());
             style.font_name = Some(name.unwrap_or_else(|| DEFAULT_FONT_NAME.to_string()));
+            style.themed.face = normal.and_then(|f| f.face);
         }
         if style.font_size.is_none() {
             style.font_size = normal.and_then(|f| f.size).or(Some(DEFAULT_FONT_SIZE));
         }
+        style.themed = self.palette.themed(&style);
         style
     }
 
@@ -669,6 +798,14 @@ impl Styles {
         out
     }
 }
+
+/// The names of the sides, in the order of [`Themed::lines`].
+const SIDES: [[&str; 2]; 4] = [
+    ["left", "start"],
+    ["right", "end"],
+    ["top", "top"],
+    ["bottom", "bottom"],
+];
 
 fn side_of<'a>(borders: &'a mut Borders, name: &str) -> Option<&'a mut Option<Border>> {
     match name {
@@ -691,7 +828,22 @@ pub(crate) fn same_style(a: &Style, b: &Style) -> bool {
         && a.cell_style == b.cell_style
         && Alignment::of(a) == Alignment::of(b)
         && a.borders == b.borders
+        && a.themed == b.themed
         && (a.unlocked, a.formula_hidden) == (b.unlocked, b.formula_hidden)
+}
+
+/// Color, pattern, and their places in the theme.
+type Fill = (
+    Option<u32>,
+    Option<Pattern>,
+    Option<ThemeColor>,
+    Option<ThemeColor>,
+);
+type Lines = [Option<ThemeColor>; 4];
+
+fn fill_of(style: &Style) -> Fill {
+    let t = &style.themed;
+    (style.fill_color, style.pattern, t.fill, t.pattern)
 }
 
 /// Builds the new `styles.xml` from the cell formats the sheets ask for.
@@ -711,8 +863,8 @@ pub(crate) struct StyleWriter<'a> {
     derived: HashMap<(usize, usize), u32>,
     /// By the font derived from and the wanted font's debug text.
     fonts_made: HashMap<(usize, String), usize>,
-    fills_made: HashMap<(Option<u32>, Option<Pattern>), usize>,
-    borders_made: HashMap<(usize, Borders), usize>,
+    fills_made: Vec<(Fill, usize)>,
+    borders_made: Vec<((usize, Borders, Lines), usize)>,
     /// The `<xf>` elements of `cellXfs`, as written.
     xf_text: Vec<String>,
     font_nodes: Vec<Node>,
@@ -760,8 +912,8 @@ impl<'a> StyleWriter<'a> {
             replaced_xfs: BTreeMap::new(),
             derived: HashMap::new(),
             fonts_made: HashMap::new(),
-            fills_made: HashMap::new(),
-            borders_made: HashMap::new(),
+            fills_made: Vec::new(),
+            borders_made: Vec::new(),
             xf_text,
             font_nodes,
             border_nodes,
@@ -841,13 +993,13 @@ impl<'a> StyleWriter<'a> {
             let id = self.named_id(model.cell_style.as_deref())?;
             changes.push(("xfId", Some(id.to_string())));
         }
-        if (current.fill_color, current.pattern) != (model.fill_color, model.pattern) {
-            let id = self.fill_id(model.fill_color, model.pattern);
+        if fill_of(current) != fill_of(model) {
+            let id = self.fill_id(fill_of(model));
             changes.push(("fillId", Some(id.to_string())));
             changes.push(("applyFill", Some("1".into())));
         }
-        if current.borders != model.borders {
-            let id = self.border_id(xf.border, model.borders)?;
+        if (current.borders, current.themed.lines) != (model.borders, model.themed.lines) {
+            let id = self.border_id(xf.border, model.borders, model.themed.lines)?;
             changes.push(("borderId", Some(id.to_string())));
             changes.push(("applyBorder", Some("1".into())));
         }
@@ -944,7 +1096,6 @@ impl<'a> StyleWriter<'a> {
             ("b", current.bold, wanted.bold),
             ("i", current.italic, wanted.italic),
             ("strike", current.strike, wanted.strike),
-            ("u", current.underline, wanted.underline),
         ] {
             if was != on {
                 replaced.push(name);
@@ -953,10 +1104,22 @@ impl<'a> StyleWriter<'a> {
                 }
             }
         }
-        if current.color != wanted.color {
+        if current.underline != wanted.underline {
+            replaced.push("u");
+            if let Some(kind) = wanted.underline {
+                put("u", lines::underline_attr(kind));
+            }
+        }
+        if current.script != wanted.script {
+            replaced.push("vertAlign");
+            if let Some(attr) = lines::script_attr(wanted.script) {
+                put("vertAlign", attr);
+            }
+        }
+        if (current.color, current.place) != (wanted.color, wanted.place) {
             replaced.push("color");
             if let Some(c) = wanted.color {
-                put("color", format!(" rgb=\"FF{c:06X}\""));
+                put("color", format!(" {}", color_attrs(c, wanted.place)));
             }
         }
         if current.size != wanted.size {
@@ -965,10 +1128,17 @@ impl<'a> StyleWriter<'a> {
                 put("sz", format!(" val=\"{}\"", xml::number(size)));
             }
         }
-        if current.name != wanted.name {
+        if (&current.name, current.face) != (&wanted.name, wanted.face) {
             replaced.extend(["name", "family", "charset", "scheme"]);
             if let Some(name) = &wanted.name {
                 put("name", format!(" val=\"{}\"", xml::escape_attr(name)));
+            }
+            if let Some(face) = wanted.face {
+                let face = match face {
+                    ThemeFace::Major => "major",
+                    ThemeFace::Minor => "minor",
+                };
+                put("scheme", format!(" val=\"{face}\""));
             }
         }
         if let Some(node) = self.font_nodes.get(base) {
@@ -991,12 +1161,15 @@ impl<'a> StyleWriter<'a> {
         Ok(id)
     }
 
-    /// Border `base` with the sides that differ in `wanted`; its diagonal
-    /// and other lines stay.
-    fn border_id(&mut self, base: usize, wanted: Borders) -> Result<usize, Error> {
-        if let Some(id) = self.borders_made.get(&(base, wanted)) {
+    /// Border `base` with the sides that differ in `wanted`; its other lines
+    /// stay.
+    fn border_id(&mut self, base: usize, wanted: Borders, places: Lines) -> Result<usize, Error> {
+        let key = (base, wanted, places);
+        if let Some((_, id)) = self.borders_made.iter().find(|(k, _)| *k == key) {
             return Ok(*id);
         }
+        let old_places = self.styles.line_places.get(base).copied();
+        let old_places = old_places.unwrap_or_default();
         let p = &self.prefix;
         let text = self.styles.xml.as_str();
         let mut current = self.styles.borders.get(base).copied().unwrap_or_default();
@@ -1007,19 +1180,16 @@ impl<'a> StyleWriter<'a> {
         };
         let mut wanted_sides = wanted;
         let mut body = String::new();
-        for (name, alias) in [
-            ("left", "start"),
-            ("right", "end"),
-            ("top", ""),
-            ("bottom", ""),
-        ] {
+        for (i, [name, alias]) in SIDES.into_iter().enumerate() {
             let was = side_of(&mut current, name).and_then(|b| *b);
             let now = side_of(&mut wanted_sides, name).and_then(|b| *b);
             let old = children
                 .iter()
                 .find(|c| c.local == name || c.local == alias);
             match (old, now) {
-                (Some(c), _) if was == now => body.push_str(&text[c.range()]),
+                (Some(c), _) if (was, old_places[i]) == (now, places[i]) => {
+                    body.push_str(&text[c.range()])
+                }
                 (_, None) => body.push_str(&format!("<{p}{name}/>")),
                 (_, Some(b)) => {
                     let line = BORDER_LINES
@@ -1027,7 +1197,7 @@ impl<'a> StyleWriter<'a> {
                         .find(|(l, _)| *l == b.line)
                         .map_or("thin", |(_, n)| n);
                     let color = match b.color {
-                        Some(c) => format!("rgb=\"FF{c:06X}\""),
+                        Some(c) => color_attrs(c, places[i]),
                         None => "auto=\"1\"".to_string(),
                     };
                     body.push_str(&format!(
@@ -1036,24 +1206,32 @@ impl<'a> StyleWriter<'a> {
                 }
             }
         }
+        let mut tag = node.map_or(format!("<{p}border>"), |n| n.tag(text).to_string());
+        let redrawn = current.diagonal != wanted.diagonal;
+        if redrawn {
+            let (element, attrs) = lines::written(p, wanted.diagonal);
+            body.push_str(&element);
+            tag = xml::set_attrs(&tag, &attrs, PART)?;
+        }
         for c in children
             .iter()
             .filter(|c| side_of(&mut current, &c.local).is_none())
+            .filter(|c| !(redrawn && c.local == "diagonal"))
         {
             body.push_str(&text[c.range()]);
         }
-        let tag = node.map_or(format!("<{p}border>"), |n| n.tag(text).to_string());
         let open = tag.trim_end_matches("/>").trim_end_matches('>');
         let id = self.styles.borders.len() + self.new_borders.len();
         self.new_borders.push(format!("{open}>{body}</{p}border>"));
-        self.borders_made.insert((base, wanted), id);
+        self.borders_made.push((key, id));
         Ok(id)
     }
 
-    fn fill_id(&mut self, color: Option<u32>, over: Option<Pattern>) -> usize {
-        if let Some(id) = self.fills_made.get(&(color, over)) {
+    fn fill_id(&mut self, fill: Fill) -> usize {
+        if let Some((_, id)) = self.fills_made.iter().find(|(f, _)| *f == fill) {
             return *id;
         }
+        let (color, over, place, over_place) = fill;
         let existing = match color {
             _ if over.is_some() => None,
             None => self.styles.fill_none.iter().position(|n| *n),
@@ -1062,16 +1240,17 @@ impl<'a> StyleWriter<'a> {
         let id = existing.unwrap_or_else(|| {
             let p = &self.prefix;
             let pattern = match color {
-                _ if over.is_some() => named::pattern_fill(p, color, over),
+                _ if over.is_some() => named::pattern_fill(p, color, over, [over_place, place]),
                 Some(c) => format!(
-                    "<{p}patternFill patternType=\"solid\"><{p}fgColor rgb=\"FF{c:06X}\"/><{p}bgColor indexed=\"64\"/></{p}patternFill>"
+                    "<{p}patternFill patternType=\"solid\"><{p}fgColor {}/><{p}bgColor indexed=\"64\"/></{p}patternFill>",
+                    color_attrs(c, place)
                 ),
                 None => format!("<{p}patternFill patternType=\"none\"/>"),
             };
             self.new_fills.push(format!("<{p}fill>{pattern}</{p}fill>"));
             self.styles.fills.len() + self.new_fills.len() - 1
         });
-        self.fills_made.insert((color, over), id);
+        self.fills_made.push((fill, id));
         id
     }
 

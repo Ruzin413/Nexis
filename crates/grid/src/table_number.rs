@@ -134,9 +134,9 @@ impl SheetView {
     }
 
     pub fn step_decimals(&mut self, more: bool, cx: &mut Context<Self>) {
-        let (ranges, active) = (self.rects(), self.sel.active);
-        self.formatting(cx, |book, sheet, _| {
-            book.step_decimals(sheet, &ranges, active, more)
+        let active = self.sel.active;
+        self.formatting_numbers("Decimals", cx, |book, sheet, ranges| {
+            book.step_decimals(sheet, ranges, active, more)
         });
     }
 
@@ -160,9 +160,8 @@ impl SheetView {
             below_zero: false,
             nepali: false,
         };
-        let ranges = self.rects();
-        self.formatting(cx, |book, sheet, _| {
-            book.set_amount(sheet, &ranges, &amount)
+        self.formatting_numbers("Number format", cx, |book, sheet, ranges| {
+            book.set_amount(sheet, ranges, &amount)
         });
     }
 
@@ -171,7 +170,9 @@ impl SheetView {
         let Some(style) = self.cell_styles().into_iter().find(|s| &*s.name == name) else {
             return;
         };
-        self.format_selection("Cell style", |s| style.put_on(s), cx);
+        self.formatting_numbers("Cell style", cx, |book, sheet, ranges| {
+            book.format_ranges(sheet, ranges, "Cell style", |s| style.put_on(s))
+        });
     }
 
     /// The styles to choose from: those of the file, then those that every

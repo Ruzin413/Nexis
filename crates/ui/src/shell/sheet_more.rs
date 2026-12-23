@@ -4,8 +4,8 @@ use super::Shell;
 use super::pickers;
 use super::ribbon::{Button, Choices, Entry, Group};
 use crate::actions::{
-    ProtectCommand as P, SheetCommand, SheetMoreCommand as M, SheetSpark, SparkCommand as C,
-    SparkLook, SparkPart,
+    ProtectCommand as P, SheetCommand, SheetMoreCommand as M, SheetReview, SheetSpark,
+    SparkCommand as C, SparkLook, SparkPart,
 };
 use crate::color_picker::{Colors, Picked};
 use crate::colors::Paint;
@@ -306,6 +306,13 @@ impl Shell {
                     .letters("Z")
                     .help("Delete the comments of the selected cells with their replies.")
                     .does(does(M::DeleteComments)),
+            )
+            .item(
+                Button::new("comments-pane", "list", "Show Comments")
+                    .letters("H")
+                    .on(self.sheet_format.more.comments)
+                    .help("List all comments of the workbook beside the sheet.")
+                    .does(does(M::Review(SheetReview::Comments))),
             )
     }
 

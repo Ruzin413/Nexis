@@ -1144,6 +1144,7 @@ dependencies = [
  "ed-opc",
  "ed-pdf",
  "ed-pdf-read",
+ "ed-play",
  "ed-pptx",
  "ed-print",
  "ed-render",
@@ -1189,6 +1190,7 @@ version = "0.0.1"
 dependencies = [
  "ed-chart",
  "ed-docx",
+ "ed-math",
  "ed-model",
  "ed-render",
  "ed-shapes",
@@ -1293,6 +1295,14 @@ dependencies = [
  "miniz_oxide 0.9.1",
  "proptest",
  "thiserror",
+]
+
+[[package]]
+name = "ed-play"
+version = "0.0.1"
+dependencies = [
+ "thiserror",
+ "windows 0.61.3",
 ]
 
 [[package]]

@@ -62,6 +62,18 @@ impl Array {
         }
     }
 
+    /// An array of `rows * cols` values, row by row.
+    pub(crate) fn from_values(rows: u32, cols: u32, data: Vec<Value>) -> Self {
+        debug_assert_eq!(data.len() as u64, u64::from(rows) * u64::from(cols));
+        Array {
+            rows,
+            cols,
+            stored_rows: rows,
+            stored_cols: cols,
+            data,
+        }
+    }
+
     /// Fills an array of which the first `stored` rows and columns differ.
     pub(crate) fn build(
         ev: &Eval,

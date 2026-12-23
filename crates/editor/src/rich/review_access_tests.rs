@@ -235,6 +235,24 @@ fn headings_close_up_with_what_is_below_them() {
 }
 
 #[test]
+fn a_heading_keeps_its_own_colour_when_a_gap_closes() {
+    let mut doc = outline(&[1, 3]);
+    let block = doc.headings()[1].block;
+    let color = Some(Color::Rgb(0x00_4000));
+    let op = DocOp::FormatText {
+        at: Pos::new(block, 0),
+        len: doc.paragraph(block).unwrap().text.len(),
+        props: vec![CharProp::Color(color)],
+    };
+    doc.apply(&op).unwrap();
+    let mut e = editor(doc);
+    assert_eq!(e.fix_findings(K::SkippedLevel), 1);
+    assert_eq!(levels(&e), [1, 2]);
+    let text = &e.doc().paragraph(block).unwrap().text;
+    assert_eq!(text.format_at(0).unwrap().color, color);
+}
+
+#[test]
 fn bold_lines_become_headings_by_their_size() {
     let mut doc = Doc::new();
     let line = |doc: &mut Doc, text: &str, size: Option<u32>| {

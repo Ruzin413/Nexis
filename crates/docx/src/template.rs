@@ -1,12 +1,9 @@
 //! New documents: the package around an empty body, and a model with the
 //! usual styles and lists.
 //!
-//! Text is set in Carlito, which the editor bundles, and the font table
-//! names Calibri as its substitute with Calibri's PANOSE and signature, so
-//! Word on a machine without Carlito picks the metric-compatible Calibri and
-//! lines break in the same places. Devanagari is set in Noto Sans
-//! Devanagari, with Nirmala UI as its substitute; those two are not metric
-//! compatible, so there the substitution is only for looks.
+//! Text is set in Calibri and headings in Calibri Light, as Word 2013 to 2021
+//! begin; without them the editor draws Carlito, which is as wide. Devanagari
+//! is set in Nirmala UI, which every Windows has, unlike Word's Mangal.
 //!
 //! Styles refer to the theme for fonts and colours, so that another theme
 //! changes them.
@@ -24,7 +21,7 @@ const SETTINGS: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?
 <w:settings xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:zoom w:percent="100"/><w:defaultTabStop w:val="720"/><w:characterSpacingControl w:val="doNotCompress"/><w:compat><w:compatSetting w:name="compatibilityMode" w:uri="http://schemas.microsoft.com/office/word" w:val="15"/></w:compat></w:settings>"#;
 
 const FONTS: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<w:fonts xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:font w:name="Carlito"><w:altName w:val="Calibri"/><w:panose1 w:val="020F0502020204030204"/><w:charset w:val="00"/><w:family w:val="swiss"/><w:pitch w:val="variable"/><w:sig w:usb0="E4002EFF" w:usb1="C000247B" w:usb2="00000009" w:usb3="00000000" w:csb0="000001FF" w:csb1="00000000"/></w:font><w:font w:name="Noto Sans Devanagari"><w:altName w:val="Nirmala UI"/><w:panose1 w:val="020B0502040504020204"/><w:charset w:val="00"/><w:family w:val="swiss"/><w:pitch w:val="variable"/></w:font><w:font w:name="Symbol"><w:panose1 w:val="05050102010706020507"/><w:charset w:val="02"/><w:family w:val="roman"/><w:pitch w:val="variable"/></w:font></w:fonts>"#;
+<w:fonts xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:font w:name="Calibri"><w:panose1 w:val="020F0502020204030204"/><w:charset w:val="00"/><w:family w:val="swiss"/><w:pitch w:val="variable"/><w:sig w:usb0="E4002EFF" w:usb1="C200247B" w:usb2="00000009" w:usb3="00000000" w:csb0="000001FF" w:csb1="00000000"/></w:font><w:font w:name="Calibri Light"><w:panose1 w:val="020F0302020204030204"/><w:charset w:val="00"/><w:family w:val="swiss"/><w:pitch w:val="variable"/><w:sig w:usb0="E4002EFF" w:usb1="C200247B" w:usb2="00000009" w:usb3="00000000" w:csb0="000001FF" w:csb1="00000000"/></w:font><w:font w:name="Nirmala UI"><w:panose1 w:val="020B0502040504020204"/><w:charset w:val="00"/><w:family w:val="swiss"/><w:pitch w:val="variable"/></w:font><w:font w:name="Symbol"><w:panose1 w:val="05050102010706020507"/><w:charset w:val="02"/><w:family w:val="roman"/><w:pitch w:val="variable"/></w:font></w:fonts>"#;
 
 const CORE: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <cp:coreProperties xmlns:cp="http://schemas.openxmlformats.org/package/2006/metadata/core-properties" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:dcterms="http://purl.org/dc/terms/" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"></cp:coreProperties>"#;
@@ -60,17 +57,16 @@ fn numbering_xml() -> String {
     s
 }
 
-/// Office's colours with the fonts that Nexis brings along.
+/// Office's theme with a font for Devanagari.
 fn theme() -> Theme {
-    let fonts = ThemeFonts {
-        latin: "Carlito".into(),
-        cs: "Noto Sans Devanagari".into(),
+    let fonts = |latin: &str| ThemeFonts {
+        latin: latin.into(),
+        cs: "Nirmala UI".into(),
         ..ThemeFonts::default()
     };
     Theme {
-        major: fonts.clone(),
-        minor: fonts,
-        font_name: "Nexis".into(),
+        major: fonts("Calibri Light"),
+        minor: fonts("Calibri"),
         ..Theme::default()
     }
 }

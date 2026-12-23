@@ -6,6 +6,7 @@ use ed_model::doc::{
     CharFormat, Color, Doc, ParaFormat, Row, Style, StyleKind, Table, Twips, VMerge,
 };
 
+use super::borders::ink_on;
 use super::markup::{self, Element};
 use super::runs::twips;
 
@@ -41,6 +42,8 @@ pub enum VAlign {
 pub(crate) struct Under {
     pub para: ParaFormat,
     pub chars: CharFormat,
+    /// The colour of text without one of its own, on a dark cell.
+    pub ink: Option<u32>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -496,6 +499,7 @@ impl TableLook {
                 if cell.v_merge.is_some() && goes_on(t.rows.get(r + 1), c) {
                     edges[2] = None;
                 }
+                under.ink = fill.flatten().and_then(ink_on);
                 let under = match out.under.iter().position(|u| *u == under) {
                     Some(k) => k,
                     None => {

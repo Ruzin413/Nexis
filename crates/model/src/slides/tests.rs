@@ -197,6 +197,7 @@ pub(crate) fn sample() -> Sample {
         }),
         font_major: Some(false),
         font_color: Some(theme_color(ThemeColor::Background1)),
+        ..ShapeStyle::default()
     });
     let table = pres.new_shape_id();
     let mut tab = Shape::new(

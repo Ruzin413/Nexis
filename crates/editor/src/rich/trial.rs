@@ -6,7 +6,7 @@ use ed_model::history::History;
 use ed_text::Shaper;
 
 use super::core::Core;
-use super::{DocEditor, Selection};
+use super::{DocEditor, Selection, ViewPlace};
 
 /// What comes back when the trial is over.
 pub(super) struct Trial<S: Shaper> {
@@ -15,6 +15,8 @@ pub(super) struct Trial<S: Shaper> {
     history: History<Core<S>>,
     sel: Selection,
     pending: Option<CharFormat>,
+    /// What was in view: other lines and pages may have moved it.
+    place: ViewPlace,
 }
 
 impl<S: Shaper> DocEditor<S> {
@@ -27,6 +29,7 @@ impl<S: Shaper> DocEditor<S> {
             history,
             sel: self.core.sel,
             pending: self.core.pending.clone(),
+            place: self.view_place(),
         });
         f(self);
     }
@@ -34,7 +37,7 @@ impl<S: Shaper> DocEditor<S> {
     /// Takes back what [`Self::try_out`] did. Returns false when there was
     /// nothing.
     pub fn end_trial(&mut self) -> bool {
-        let Some(trial) = self.trial.take() else {
+        let Some(mut trial) = self.trial.take() else {
             return false;
         };
         let mut undone = false;
@@ -45,6 +48,9 @@ impl<S: Shaper> DocEditor<S> {
         self.history = trial.history;
         self.core.sel = trial.sel;
         self.core.pending = trial.pending;
+        if undone {
+            self.swap_scroll(&mut trial.place);
+        }
         true
     }
 
@@ -58,5 +64,29 @@ impl<S: Shaper> DocEditor<S> {
             Some(t) => &t.history,
             None => &self.history,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use ed_model::doc::{ParaProp, Pos};
+
+    use super::super::columns_tests::text;
+
+    #[test]
+    fn the_same_text_is_in_view_after_a_trial() {
+        let mut e = text(400);
+        e.set_viewport(600.0);
+        e.scroll_by(3000.0);
+        e.lay_out_all();
+        let (body, seen) = (e.doc().body().to_vec(), e.scroll_offset());
+        e.select_range(Pos::new(body[0], 0), Pos::new(body[399], 0));
+        e.try_out(|e| e.set_paragraph(vec![ParaProp::SpaceAfter(Some(600))]));
+        e.scroll_by(5000.0);
+        e.lay_out_all();
+        assert!(e.scroll_offset() > seen + 1000.0);
+        assert!(e.end_trial());
+        e.lay_out_all();
+        assert!((e.scroll_offset() - seen).abs() < 0.5);
     }
 }

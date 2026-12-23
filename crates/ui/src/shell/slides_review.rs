@@ -34,8 +34,13 @@ impl Shell {
             .help("Say which language the selected text is in, or that it is not to be checked.")
             .enabled(s.language)
             .does(c(R::Language));
-        let proofing =
-            Group::new("proofing", "Proofing", "spell-check").items([spelling, language]);
+        let thesaurus = Button::new("thesaurus", "book-text", "Thesaurus")
+            .keys("Shift+F7")
+            .letters("E")
+            .help("Other words that mean the same, in English.")
+            .does(c(R::Thesaurus));
+        let proofing = Group::new("proofing", "Proofing", "spell-check")
+            .items([spelling, thesaurus, language]);
         let checks = Group::new("checks", "Check", "accessibility").item(
             Button::new("accessibility", "accessibility", "Accessibility")
                 .big()
@@ -73,6 +78,13 @@ impl Shell {
                 .on(on(SlideReviewPane::Comments))
                 .does(c(R::Pane(SlideReviewPane::Comments))),
         ]);
-        vec![proofing, checks, comments]
+        let compare = Group::new("compare-group", "Compare", "columns-2").item(
+            Button::new("compare", "columns-2", "Compare")
+                .big()
+                .letters("M")
+                .help("See what is different in another version of the presentation, and take what you want of it.")
+                .does(c(R::Compare)),
+        );
+        vec![proofing, checks, comments, compare]
     }
 }

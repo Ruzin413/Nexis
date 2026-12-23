@@ -270,6 +270,9 @@ fn draw<S: Shaper>(
             number: 1,
             color: None,
             bold: false,
+            italic: false,
+            turn: None,
+            scale: None,
         };
         let b = lay_out(shaper, &mut fonts.borrow_mut(), pres, &request);
         [

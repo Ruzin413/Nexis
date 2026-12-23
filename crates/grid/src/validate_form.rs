@@ -535,8 +535,14 @@ impl SheetView {
 
 /// A small yellow card with a bold title.
 pub(crate) fn card(pos: Point<Pixels>, title: String, text: String) -> impl IntoElement + use<> {
+    let body = card_body(title, text);
+    deferred(anchored().position(pos).snap_to_window().child(body))
+}
+
+/// The card without a place.
+pub(crate) fn card_body(title: String, text: String) -> gpui::Div {
     let title = Some(title).filter(|t| !t.is_empty());
-    let body = div()
+    div()
         .max_w(px(260.))
         .max_h(px(420.))
         .overflow_hidden()
@@ -554,6 +560,5 @@ pub(crate) fn card(pos: Point<Pixels>, title: String, text: String) -> impl Into
                 .font_weight(gpui::FontWeight::SEMIBOLD)
                 .child(SharedString::from(t))
         }))
-        .child(SharedString::from(text));
-    deferred(anchored().position(pos).snap_to_window().child(body))
+        .child(SharedString::from(text))
 }

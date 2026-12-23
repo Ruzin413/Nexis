@@ -567,8 +567,13 @@ impl<'a> PageWriter<'a> {
             let content = &mut self.content;
             content.extend_from_slice(b"q\n");
             write_color(content, style.color, "rg", &mut self.used_alphas)?;
+            let thicker = |glyph: &RunGlyph| self.fonts[&glyph.font].thicker;
+            if piece.iter().any(|glyph| thicker(glyph) > 0.0) {
+                write_color(content, style.color, "RG", &mut self.used_alphas)?;
+            }
             content.extend_from_slice(b"BT\n");
             let mut font = None;
+            let mut is_thick = false;
             for group in piece.chunk_by(|a, b| a.whole.map(|w| w.0) == b.whole.map(|w| w.0)) {
                 if let Some((_, text)) = group[0].whole {
                     let text = actual_text_hex(text);
@@ -584,6 +589,14 @@ impl<'a> PageWriter<'a> {
                         content.extend_from_slice(
                             format!("/{} {size} Tf\n", entry.resource).as_bytes(),
                         );
+                        // Filled, with a line around it.
+                        if entry.thicker > 0.0 {
+                            let width = num(entry.thicker * style.size_pt)?;
+                            content.extend_from_slice(format!("2 Tr {width} w\n").as_bytes());
+                        } else if is_thick {
+                            content.extend_from_slice(b"0 Tr\n");
+                        }
+                        is_thick = entry.thicker > 0.0;
                     }
                     write_lines(content, entry, run, style.size_pt)?;
                 }

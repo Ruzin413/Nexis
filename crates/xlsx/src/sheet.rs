@@ -20,6 +20,7 @@ use crate::parts::{self, Parts, RowDefault, RowPlan, RowShape};
 use crate::refs;
 use crate::strings::{SharedStrings, StringWriter};
 use crate::styles::{Palette, StyleWriter};
+use crate::tables_data;
 use crate::xml::{self, Node, xml_error};
 
 pub(crate) const TEMPLATE: &str = concat!(
@@ -137,6 +138,8 @@ struct FormulaAttrs {
     kind: Option<String>,
     group: Option<u32>,
     range: Option<CellRange>,
+    /// What stands in its place for a data table.
+    data_table: Option<String>,
 }
 
 struct Pending {
@@ -482,7 +485,7 @@ fn prefix_of(e: &BytesStart<'_>) -> String {
         .map_or(String::new(), |(p, _)| format!("{p}:"))
 }
 
-fn attr(e: &BytesStart<'_>, local: &str, part: &str) -> Result<Option<String>, Error> {
+pub(crate) fn attr(e: &BytesStart<'_>, local: &str, part: &str) -> Result<Option<String>, Error> {
     for a in e.attributes() {
         let a = a.map_err(|e| xml_error(part, e))?;
         let name = a.key.local_name();
@@ -547,10 +550,17 @@ fn cell_attrs(
 }
 
 fn formula_attrs(e: &BytesStart<'_>, part: &str) -> Result<FormulaAttrs, Error> {
+    let kind = attr(e, "t", part)?;
+    let range = attr(e, "ref", part)?.and_then(|v| parts::range(&v));
+    let data_table = match kind.as_deref() {
+        Some("dataTable") => tables_data::read(e, range, part)?,
+        _ => None,
+    };
     Ok(FormulaAttrs {
-        kind: attr(e, "t", part)?,
+        kind,
         group: attr(e, "si", part)?.and_then(|v| v.trim().parse().ok()),
-        range: attr(e, "ref", part)?.and_then(|v| parts::range(&v)),
+        range,
+        data_table,
     })
 }
 
@@ -644,6 +654,7 @@ fn finish(
     };
     let mut shared = None;
     let formula = match (&p.formula_attrs, p.formula_text) {
+        (Some(attrs), _) if attrs.data_table.is_some() => attrs.data_table.clone(),
         (Some(attrs), Some(text)) => {
             let text = xml::decode_xstring(&text);
             if attrs.kind.as_deref() == Some("shared")
@@ -672,7 +683,7 @@ fn finish(
         let range = a
             .range
             .filter(|r| (r.top, r.left) == (p.at.row, p.at.col))?;
-        let array = a.kind.as_deref() == Some("array") && formula.is_some();
+        let array = matches!(a.kind.as_deref(), Some("array" | "dataTable")) && formula.is_some();
         array.then(|| arrays::size_only(range))
     });
     let style = if (p.xf as usize) < ctx.xf_count.max(1) {
@@ -777,11 +788,13 @@ pub(crate) fn read(
         filter: layout.parts.filter,
         page: layout.parts.page,
         screen: layout.parts.screen,
+        spot: layout.parts.spot,
         tab: layout.parts.tab,
         rules,
         validations,
         sparks: layout.parts.sparks,
         protection: layout.parts.protection,
+        scenarios: layout.parts.scenarios,
         ..Sheet::default()
     };
     arrays::absorb(&mut sheet);
@@ -1152,7 +1165,17 @@ fn write_cell(
         .is_some_and(|b| b.value == cell.value && b.formula.is_some() == cell.formula.is_some());
 
     let mut formula_xml = String::new();
-    if let Some(f) = &cell.formula {
+    let data_table = cell
+        .formula
+        .as_deref()
+        .and_then(|f| tables_data::written(f, cell, at));
+    if let Some(attrs) = &data_table
+        && !formula_same
+    {
+        if let Some(attrs) = attrs {
+            formula_xml = format!("<{p}f {attrs}/>");
+        }
+    } else if let Some(f) = &cell.formula {
         match orig.and_then(|o| o.formula.clone()) {
             Some(range) if formula_same && !group_broken => {
                 formula_xml.push_str(&text[range]);
@@ -1225,7 +1248,7 @@ fn write_cell(
             }
         }
     }
-    if cell.spill.is_some() && !formula_same {
+    if cell.spill.is_some() && !formula_same && data_table.is_none() {
         dynamic.used = true;
         extra.push_str(&format!(" cm=\"{}\"", dynamic.cm));
     }

@@ -10,6 +10,7 @@ use gpui::{
 };
 
 use crate::controls::muted;
+use crate::names::Named;
 use crate::theme::{self, rgb};
 
 const COLUMNS: usize = 4;
@@ -138,6 +139,7 @@ impl Preview {
     pub fn tile(&self, on: bool) -> gpui::Stateful<gpui::Div> {
         div()
             .id(("diagram", self.kind as usize))
+            .named(self.kind.label())
             .flex_none()
             .rounded_sm()
             .border_1()

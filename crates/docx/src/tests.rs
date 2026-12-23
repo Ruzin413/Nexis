@@ -15,6 +15,7 @@ use crate::{blank, open, save_new};
 
 mod borders;
 mod drawing;
+mod equation;
 mod fancy;
 mod forms;
 mod groups;
@@ -25,8 +26,11 @@ mod refs;
 mod review;
 mod sections;
 mod sources;
+mod sources_merge;
+mod special;
 mod styles;
 mod tables;
+mod themes;
 
 const REL: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/";
 const CT: &str = "application/vnd.openxmlformats-officedocument.wordprocessingml.";
@@ -828,7 +832,9 @@ fn a_new_document_reads_back() {
         assert!(again.styles.contains_key(id), "{id}");
     }
     let fonts = part_text(&bytes, "/word/fontTable.xml");
-    assert!(fonts.contains(r#"<w:font w:name="Carlito"><w:altName w:val="Calibri"/>"#));
+    assert!(
+        fonts.contains(r#"<w:font w:name="Calibri"><w:panose1 w:val="020F0502020204030204"/>"#)
+    );
     let body = find(&again, "  two");
     let at = |s: &str| {
         let t = &again.paragraph(body).unwrap().text.text;
@@ -837,8 +843,8 @@ fn a_new_document_reads_back() {
     let bold = again.char_format(at("bold")).unwrap();
     assert!(bold.bold && bold.bold_cs);
     assert_eq!(bold.color, Some(0xC00000));
-    assert_eq!(bold.font, "Carlito");
-    assert_eq!(bold.font_cs, "Noto Sans Devanagari");
+    assert_eq!(bold.font, "Calibri");
+    assert_eq!(bold.font_cs, "Nirmala UI");
     let link = again.char_format(at("link")).unwrap();
     assert_eq!(
         link.link.unwrap().url.as_deref(),

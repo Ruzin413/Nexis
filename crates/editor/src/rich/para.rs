@@ -6,8 +6,8 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use ed_model::doc::{
-    Align, COLUMN_BREAK, LINE_BREAK, LabelEnd, LineSpacing, OBJECT, ParaFormat, TabAlign,
-    TabLeader, TabStop, Twips, is_break,
+    Align, COLUMN_BREAK, Color, LINE_BREAK, LabelEnd, LineSpacing, OBJECT, PageBorder, ParaFormat,
+    TabAlign, TabLeader, TabStop, Twips, is_break,
 };
 use ed_text::{Glyph, RunStyle, ShapedText, Shaper, StyledRun};
 
@@ -146,6 +146,9 @@ impl Pages {
     /// Where the text after a break at the end of a line that ends at `y`
     /// goes: the next sheet, or the next column.
     pub(crate) fn after_break(&self, y: f64, kind: char) -> f64 {
+        if !self.height.is_finite() {
+            return y;
+        }
         let p = self.page_of(y - 1e-6);
         let next = match kind {
             COLUMN_BREAK => p + 1,
@@ -348,6 +351,11 @@ pub struct Geometry {
     /// A justified line may take a word more by narrower spaces, as in Word
     /// since 2013.
     pub narrows: bool,
+    /// The lines around it: top, left, bottom, right and between it and a
+    /// neighbour in the same box. See `borders`.
+    pub borders: Option<[Option<PageBorder>; 5]>,
+    /// The colour behind it.
+    pub shading: Option<Color>,
 }
 
 /// Where a list label stands and what follows it.
@@ -356,6 +364,9 @@ pub struct LabelPlace {
     /// Left, centre or right of where the first line starts.
     pub align: Align,
     pub end: LabelEnd,
+    /// Whether a label higher than the text makes the first line higher, as
+    /// in Word. What it has below the line does not count there.
+    pub lifts: bool,
 }
 
 impl Default for LabelPlace {
@@ -363,6 +374,7 @@ impl Default for LabelPlace {
         LabelPlace {
             align: Align::Left,
             end: LabelEnd::Tab,
+            lifts: false,
         }
     }
 }
@@ -374,8 +386,18 @@ impl Default for Geometry {
 }
 
 impl Geometry {
+    /// As text of an outline: at `left`, without space around it.
+    pub(crate) fn stand_at(&mut self, left: f32) {
+        (self.left, self.right, self.first) = (left, 0.0, 0.0);
+        (self.before, self.after) = (0.0, 0.0);
+        self.align = Align::Left;
+        self.spacing = LineSpacing::Auto(240);
+        self.new_page = false;
+        (self.borders, self.shading) = (None, None);
+    }
+
     pub fn of(f: &ParaFormat) -> Self {
-        Geometry {
+        let mut geometry = Geometry {
             left: twips(f.indent_left.unwrap_or(0)),
             right: twips(f.indent_right.unwrap_or(0)),
             first: twips(f.indent_first.unwrap_or(0)),
@@ -391,7 +413,11 @@ impl Geometry {
             widows: f.avoids_widows(),
             new_page: f.page_break_before == Some(true),
             narrows: true,
-        }
+            borders: None,
+            shading: None,
+        };
+        geometry.set_frame(f.borders.as_deref().copied(), f.shading.clone());
+        geometry
     }
 
     /// The next stop after `x`, from the column's left edge.
@@ -440,8 +466,17 @@ pub struct ParaLayout {
     pub(crate) above: f32,
     pub(crate) after: f32,
     pub(crate) need: f32,
+    /// Room for the lines around it above and below the text, and whether it
+    /// is in one box with the paragraphs before and after it.
+    pub(crate) rise: f32,
+    pub(crate) fall: f32,
+    pub(crate) joins: [bool; 2],
     pub lines: Vec<Line>,
     pub wrap_width: f32,
+    /// [`super::look::Under::ink`] it was laid out with.
+    pub(crate) ink: Option<u32>,
+    /// How deep it stands in the outline it was laid out for.
+    pub(crate) depth: Option<u8>,
     /// Where it was last placed, absolute, and on which pages.
     pub flowed_at: Option<(f64, Pages)>,
     pub height: f32,
@@ -591,8 +626,13 @@ impl ParaLayout {
             above: 0.0,
             after,
             need: 0.0,
+            rise: 0.0,
+            fall: 0.0,
+            joins: [false; 2],
             lines: Vec::new(),
             wrap_width: f32::NAN,
+            ink: None,
+            depth: None,
             flowed_at: None,
             height: 0.0,
             feet: Vec::new(),
@@ -700,6 +740,7 @@ impl ParaLayout {
         self.label = None;
         self.geometry.before = 0.0;
         self.geometry.after = 0.0;
+        (self.geometry.borders, self.geometry.shading) = (None, None);
         self.after = 0.0;
         let len = self.lines.last().map_or(0, |l| l.end);
         self.collapse(len);
@@ -905,7 +946,12 @@ impl ParaLayout {
         let (ascent, descent) = self.extents(start, end);
         let natural = ascent + descent;
         let height = match g.spacing {
-            LineSpacing::Auto(n) => natural * (n.clamp(24, 2400) as f32 / 240.0),
+            // Of two fonts in a line only the taller one counts for the
+            // room between lines, as measured in Word.
+            LineSpacing::Auto(n) => {
+                let more = n.clamp(24, 2400) as f32 / 240.0 - 1.0;
+                (natural + more * self.tallest(start, end).unwrap_or(natural)).max(1.0)
+            }
             LineSpacing::AtLeast(t) => natural.max(twips(t)),
             LineSpacing::Exact(t) => twips(t).max(1.0),
         };
@@ -944,6 +990,17 @@ impl ParaLayout {
         Line { glyphs, ..line }
     }
 
+    /// The height of the tallest font or object of a line.
+    fn tallest(&self, start: usize, end: usize) -> Option<f32> {
+        let runs = self.shaped.runs.iter();
+        let of_line = |r: &&ed_text::ShapedRun| {
+            r.text.start < end.max(start + 1) && r.text.end > start && r.ascent + r.descent > 0.0
+        };
+        runs.filter(of_line)
+            .map(|r| r.ascent + r.descent)
+            .reduce(f32::max)
+    }
+
     /// How far the runs of a line go above and below its baseline.
     pub(crate) fn extents(&self, start: usize, end: usize) -> (f32, f32) {
         let (mut ascent, mut descent) = (0.0f32, 0.0f32);
@@ -956,6 +1013,12 @@ impl ParaLayout {
         }
         if ascent + descent <= 0.0 {
             (ascent, descent) = self.mark;
+        }
+        if start == 0
+            && self.geometry.label.lifts
+            && let Some(label) = &self.label
+        {
+            ascent = ascent.max(label.shaped.ascent);
         }
         (ascent, descent)
     }
@@ -1022,7 +1085,7 @@ impl ParaLayout {
         let mut pages = *pages;
         let start = self.starts_at(y, &pages) + f64::from(self.lead());
         let (mut cur, _) = self.place_lines(y, start, &mut pages, &[]);
-        cur += f64::from(self.after);
+        cur += f64::from(self.fall + self.after);
         self.foot = pages.foot;
         self.height = ((cur - y) as f32).max(1.0);
         self.height
@@ -1050,13 +1113,13 @@ impl ParaLayout {
             return UNSEEN;
         }
         let lines: f32 = self.lines.iter().map(|l| l.height).sum();
-        (lines + self.lead() + self.after).max(1.0)
+        (lines + self.lead() + self.fall + self.after).max(1.0)
     }
 
     /// The space above the first line. Between two paragraphs is the larger
-    /// of their spaces, not both.
+    /// of their spaces, not both; a line around the paragraph comes to it.
     pub(crate) fn lead(&self) -> f32 {
-        (self.geometry.before - self.above).max(0.0)
+        (self.geometry.before - self.above).max(0.0) + self.rise
     }
 
     /// Shaped x of a position. Inside a cluster (only while composing or

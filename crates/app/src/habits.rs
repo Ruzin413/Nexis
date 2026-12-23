@@ -18,6 +18,8 @@ pub struct Kept {
     colors: colors::Recent,
     fonts: fonts::Recent,
     symbols: symbols::Recent,
+    /// Functions of the spreadsheet.
+    functions: Vec<SharedString>,
 }
 
 impl Kept {
@@ -28,6 +30,10 @@ impl Kept {
             colors: cx.try_global().cloned().unwrap_or_default(),
             fonts: cx.try_global().cloned().unwrap_or_default(),
             symbols: cx.try_global().cloned().unwrap_or_default(),
+            functions: ed_grid::chosen_functions()
+                .into_iter()
+                .map(Into::into)
+                .collect(),
         }
     }
 
@@ -36,6 +42,7 @@ impl Kept {
         cx.set_global(self.colors);
         cx.set_global(self.fonts);
         cx.set_global(self.symbols);
+        ed_grid::remember_functions(self.functions.iter().map(|f| f.as_ref()));
     }
 
     /// Anything odd in what was saved is left out.
@@ -70,6 +77,7 @@ impl Kept {
             ),
             fonts: fonts::Recent(words("fonts", 100)),
             symbols: symbols::Recent(words("symbols", 32)),
+            functions: words("functions", 40),
         }
     }
 
@@ -83,6 +91,7 @@ impl Kept {
             "colors": self.colors.0,
             "fonts": words(&self.fonts.0),
             "symbols": words(&self.symbols.0),
+            "functions": words(&self.functions),
         });
         let _ = store.set_setting(KEY, &value);
     }
@@ -104,6 +113,7 @@ mod tests {
             colors: colors::Recent(vec![0x123456, 0]),
             fonts: fonts::Recent(vec!["Kokila".into()]),
             symbols: symbols::Recent(vec!["रु".into(), "→".into()]),
+            functions: vec!["VLOOKUP".into(), "SUM".into()],
         };
         kept.save(&mut store);
         assert!(Kept::load(&store) == kept);

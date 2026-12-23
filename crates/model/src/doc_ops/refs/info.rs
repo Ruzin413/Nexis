@@ -2,8 +2,9 @@
 
 use super::*;
 
-/// What such fields can show: the name people know, and the code.
-pub const PROPERTY_FIELDS: [(&str, &str); 9] = [
+/// What such fields can show: the name people know, and the code. Not the
+/// status: Word shows an error in place of a field with it.
+pub const PROPERTY_FIELDS: [(&str, &str); 8] = [
     ("Title", "TITLE"),
     ("Subject", "SUBJECT"),
     ("Author", "AUTHOR"),
@@ -11,7 +12,6 @@ pub const PROPERTY_FIELDS: [(&str, &str); 9] = [
     ("Manager", "DOCPROPERTY Manager"),
     ("Keywords", "KEYWORDS"),
     ("Category", "DOCPROPERTY Category"),
-    ("Status", "DOCPROPERTY \"Content status\""),
     ("Comments", "COMMENTS"),
 ];
 

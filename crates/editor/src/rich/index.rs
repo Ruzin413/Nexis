@@ -21,7 +21,7 @@ fn in_word(c: char) -> bool {
 }
 
 /// The first place in `text` where `entry` stands as words of its own.
-fn whole_words(text: &str, entry: &str) -> Option<Range<usize>> {
+pub(super) fn whole_words(text: &str, entry: &str) -> Option<Range<usize>> {
     let edge = |c: Option<char>| !c.is_some_and(in_word);
     text.match_indices(entry)
         .map(|(i, m)| i..i + m.len())
@@ -50,10 +50,10 @@ impl<S: Shaper> Core<S> {
     }
 
     /// The paragraphs that tables of contents and indexes consist of.
-    fn listed(&self) -> HashSet<BlockId> {
+    pub(super) fn listed(&self) -> HashSet<BlockId> {
         let mut out = HashSet::new();
         for f in self.doc.fields() {
-            if !matches!(f.name().as_str(), "TOC" | "INDEX") {
+            if !matches!(f.name().as_str(), "TOC" | "INDEX" | "TOA") {
                 continue;
             }
             let siblings = self.doc.parent(f.start.block);

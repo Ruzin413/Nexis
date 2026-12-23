@@ -13,14 +13,37 @@ use ed_model::doc::{Doc, Media, OBJECT};
 use ed_model::sheet::Workbook;
 use ed_model::slides::Presentation;
 use ed_pdf::{PdfExport, Picture, TextSpan};
-use ed_render::{DisplayList, FontId, Item, PathCmd, Rect, Scale};
+use ed_render::{DisplayList, FontId, Glyph, Item, PathCmd, Point, Rect, Scale};
 use ed_slides::Renderer;
-use ed_text::{BUNDLED, FontMatch, SYNTHETIC_SLANT, ShapedText, Shaper, StyledRun, TextShaper};
+use ed_text::{FontMatch, FontStore, ShapedText, Shaper, StyledRun, TextShaper};
 
 use crate::paint::image_format;
 
 /// A pixel is 1/96 inch, a PDF point 1/72.
 const POINTS: f32 = 0.75;
+
+/// The file at `from` as a PDF at `to`, for `--export`.
+pub fn convert(from: &std::path::Path, to: &std::path::Path) -> Result<(), String> {
+    use crate::files::{sheet_file, slides_file, word_file};
+    let bytes = std::fs::read(from).map_err(|e| e.to_string())?;
+    let name = |part: Option<&std::ffi::OsStr>| -> String {
+        part.unwrap_or_default().to_string_lossy().into_owned()
+    };
+    let title = name(from.file_stem());
+    let kind = name(from.extension()).to_ascii_lowercase();
+    let pdf = match kind.as_str() {
+        "docx" => word(word_file::read_docx(&bytes)?.0, &title)?,
+        "pptx" => slides(&slides_file::read_pptx(&bytes)?.0, &title)?,
+        "xlsx" => {
+            let book = sheet_file::read_xlsx(&bytes)?.0.workbook().clone();
+            let all: Vec<usize> = (0..book.sheets.len()).collect();
+            let about = (name(from.file_name()), String::new());
+            sheets(book, &all, &title, about)?
+        }
+        _ => return Err(format!("{} cannot become a PDF.", from.display())),
+    };
+    std::fs::write(to, pdf).map_err(|e| e.to_string())
+}
 
 /// The document as a PDF, each page at its own size.
 pub fn word(doc: Doc, title: &str) -> Result<Vec<u8>, String> {
@@ -143,6 +166,9 @@ struct Pages {
     export: PdfExport,
     /// Media looked at already, whether or not it could be shown.
     pictures: BTreeSet<String>,
+    /// Fonts used so far, and whether they are in the file. Letters of the
+    /// others are drawn as shapes.
+    fonts: BTreeMap<FontId, bool>,
     count: usize,
 }
 
@@ -150,15 +176,10 @@ impl Pages {
     fn new(title: &str) -> Result<Pages, String> {
         let mut export = PdfExport::new();
         export.set_title(title);
-        for (i, face) in BUNDLED.iter().enumerate() {
-            let slant = if face.slanted { SYNTHETIC_SLANT } else { 0.0 };
-            export
-                .add_slanted_font(FontId(i as u32), face.data, slant)
-                .map_err(|e| e.to_string())?;
-        }
         Ok(Pages {
             export,
             pictures: BTreeSet::new(),
+            fonts: BTreeMap::new(),
             count: 0,
         })
     }
@@ -171,6 +192,7 @@ impl Pages {
         texts: &Texts,
     ) -> Result<(), String> {
         let mut spans = Vec::new();
+        let items = self.add_fonts(items);
         let items = plain(items, texts, &mut 0, &mut spans);
         self.add_pictures(&items, media);
         let to_page = Scale {
@@ -186,6 +208,51 @@ impl Pages {
             .map_err(|e| e.to_string())?;
         self.count += 1;
         Ok(())
+    }
+
+    /// Puts the fonts of `items` in the file. Letters of fonts that may not be
+    /// in a PDF or cannot become shapes.
+    fn add_fonts(&mut self, items: Vec<Item>) -> Vec<Item> {
+        let mut out = Vec::with_capacity(items.len());
+        for mut item in items {
+            match &mut item {
+                Item::Rotated { items, .. } => *items = self.add_fonts(std::mem::take(items)),
+                Item::Layer(layer) => {
+                    layer.items = self.add_fonts(std::mem::take(&mut layer.items));
+                }
+                Item::Glyphs {
+                    origin,
+                    size,
+                    color,
+                    glyphs,
+                } => {
+                    let mut shapes = Vec::new();
+                    glyphs.retain(|g| {
+                        let is_in = *self
+                            .fonts
+                            .entry(g.font)
+                            .or_insert_with(|| add_font(&mut self.export, g.font).is_some());
+                        if !is_in {
+                            shapes.extend(shape(g, *origin, *size));
+                        }
+                        is_in
+                    });
+                    if !shapes.is_empty() {
+                        out.push(Item::Path {
+                            cmds: shapes,
+                            color: *color,
+                            stroke: None,
+                        });
+                    }
+                    if glyphs.is_empty() {
+                        continue;
+                    }
+                }
+                _ => {}
+            }
+            out.push(item);
+        }
+        out
     }
 
     fn add_pictures(&mut self, items: &[Item], media: &BTreeMap<String, Media>) {
@@ -210,6 +277,31 @@ impl Pages {
     fn finish(self) -> Result<Vec<u8>, String> {
         self.export.finish().map_err(|e| e.to_string())
     }
+}
+
+fn add_font(export: &mut PdfExport, font: FontId) -> Option<()> {
+    let store = FontStore::shared().ok()?;
+    let origin = store.origin(font)?;
+    let data = origin.bytes.as_ref();
+    // The PDF takes one font, not a collection.
+    let alone = match data.starts_with(b"ttcf") {
+        true => Some(store.renamed(font, &origin.family)?),
+        false => None,
+    };
+    let data = alone.as_deref().unwrap_or(data);
+    export.add_slanted_font(font, data, origin.slant).ok()?;
+    export.thicken_font(font, origin.thicker).ok()
+}
+
+/// The outline of a glyph where it stands on the page.
+fn shape(glyph: &Glyph, origin: Point, size: f32) -> Vec<PathCmd> {
+    let Ok(store) = FontStore::shared() else {
+        return Vec::new();
+    };
+    let (x, y) = (origin.x + glyph.x, origin.y + glyph.y);
+    let outline = store.outline(glyph.font, glyph.id & GLYPH, size);
+    let place = |c: PathCmd| c.map(|p| Point::new(p.x + x, p.y + y));
+    outline.into_iter().map(place).collect()
 }
 
 /// A JPEG as it is, anything else decoded as for the screen.
@@ -278,7 +370,7 @@ struct Recorder<'a> {
 
 impl<'a> Recorder<'a> {
     fn new(texts: &'a RefCell<Texts>) -> Result<Self, String> {
-        let shaper = TextShaper::bundled().map_err(|e| e.to_string())?;
+        let shaper = crate::fonts::shaper().map_err(|e| e.to_string())?;
         Ok(Recorder { shaper, texts })
     }
 
@@ -323,6 +415,12 @@ impl Shaper for Recorder<'_> {
     }
     fn match_font(&self, name: &str) -> FontMatch {
         self.shaper.match_font(name)
+    }
+    fn origin(&self, font: FontId) -> Option<ed_text::FontOrigin> {
+        self.shaper.origin(font)
+    }
+    fn share_above(&self, font: FontId) -> Option<f32> {
+        self.shaper.share_above(font)
     }
 }
 

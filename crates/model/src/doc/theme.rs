@@ -14,6 +14,7 @@ pub struct ThemeFonts {
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Theme {
+    pub name: String,
     /// dk1, lt1, dk2, lt2, accent1-6, hlink, folHlink as 0xRRGGBB.
     pub colors: [u32; 12],
     pub major: ThemeFonts,
@@ -21,6 +22,7 @@ pub struct Theme {
     /// The names of the set of colours and the set of fonts.
     pub color_name: String,
     pub font_name: String,
+    pub effects: Effects,
 }
 
 impl ThemeFonts {
@@ -41,6 +43,8 @@ impl Default for Theme {
             ..ThemeFonts::default()
         };
         Theme {
+            name: "Office Theme".into(),
+            effects: Effects::default(),
             colors: [
                 0x000000, 0xFFFFFF, 0x44546A, 0xE7E6E6, 0x4472C4, 0xED7D31, 0xA5A5A5, 0xFFC000,
                 0x5B9BD5, 0x70AD47, 0x0563C1, 0x954F72,

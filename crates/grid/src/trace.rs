@@ -402,8 +402,7 @@ impl SheetView {
         line(8., 5., 1., 8.);
     }
 
-    pub(crate) fn draw_arrows(&self, l: &Layout, d: &mut Vec<Draw>) {
-        let clip = l.cells_clip();
+    pub(crate) fn draw_arrows(&self, l: &Layout, clip: Bounds<Pixels>, d: &mut Vec<Draw>) {
         let mut framed = HashSet::new();
         for a in &self.traces.arrows {
             let Some((from, to)) = self.arrow_ends(l, a) else {
@@ -468,6 +467,9 @@ impl SheetView {
         let Some(l) = self.layout.as_ref().filter(|_| self.has_arrows()) else {
             return false;
         };
+        let mut panes = l.split_up().into_iter();
+        let pane = panes.find(|(_, clip)| l.bar != (0.0, 0.0) && clip.contains(&pos));
+        let l = pane.as_ref().map_or(l, |(pane, _)| pane);
         let on = |a: &&Arrow| {
             self.arrow_ends(l, a).is_some_and(|(from, to)| {
                 // Inside the cells at its ends a double click edits them.

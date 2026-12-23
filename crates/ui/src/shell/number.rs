@@ -26,6 +26,7 @@ use super::ribbon::{Act, Button, Small};
 use super::{DISABLED, Shell, column};
 use crate::dialog::Input;
 use crate::icons::icon;
+use crate::names::Named;
 use crate::prompt::{Pressed, Prompt};
 use crate::theme::{self, rgb};
 use crate::units::Unit;
@@ -341,6 +342,7 @@ impl Shell {
         };
         let look = div()
             .id(id.clone())
+            .named_as(gpui::Role::SpinButton, number.button.label.clone())
             .flex()
             .items_center()
             .w(px(number.width))

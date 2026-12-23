@@ -7,6 +7,7 @@ use crate::actions::{DataCommand, SheetCommand};
 impl Shell {
     pub(super) fn sheet_data_groups(&self) -> Vec<Group> {
         vec![
+            sheet_import_group(),
             self.sheet_sort_group(),
             self.sheet_advanced_group(),
             self.sheet_tools_group(),
@@ -48,15 +49,39 @@ impl Shell {
                 )
                 .does(SheetCommand::Data(DataCommand::RemoveDuplicates)),
         )
+        .item(
+            Button::new("consolidate", "consolidate", "Consolidate")
+                .letters("N")
+                .help("Add up lists from several places or sheets, such as one for each month, by the names in their rows and columns.")
+                .does(SheetCommand::Data(DataCommand::Consolidate)),
+        )
     }
 
     fn sheet_forecast_group(&self) -> Group {
         Group::new("forecast", "Forecast", "goal-seek").item(
+            Button::new("scenarios", "scenarios", "Scenarios")
+                .big()
+                .letters("WS")
+                .help("Keep several sets of values for the same cells, such as a good and a bad year, and show or compare them.")
+                .does(SheetCommand::Data(DataCommand::Scenarios)),
+        ).item(
+            Button::new("data-table", "data-table", "Data Table")
+                .big()
+                .letters("WT")
+                .help("Work out one formula for a whole list of values, or for every pair out of two lists, such as payments for different rates and terms.")
+                .does(SheetCommand::Data(DataCommand::DataTable)),
+        ).item(
             Button::new("goal-seek", "goal-seek", "Goal Seek")
                 .big()
                 .letters("WG")
                 .help("Find the value that gives the result you want, such as the rate for a payment you can afford.")
                 .does(SheetCommand::Data(DataCommand::GoalSeek)),
+        ).item(
+            Button::new("forecast-sheet", "forecast-sheet", "Forecast Sheet")
+                .big()
+                .letters("FC")
+                .help("Continue values over time, such as sales by month, on a new sheet with a chart and how far the forecast may be off.")
+                .does(SheetCommand::Data(DataCommand::Forecast)),
         )
     }
 }
@@ -128,4 +153,14 @@ fn sheet_outline_group() -> Group {
             "Take all groups of this sheet away. The cells stay as they are.",
             DataCommand::ClearGroups,
         ))
+}
+
+fn sheet_import_group() -> Group {
+    Group::new("get-data", "Get Data", "import-text").item(
+        Button::new("import-text", "import-text", "From Text/CSV")
+            .big()
+            .letters("FT")
+            .help("Read a file of texts with commas, semicolons or tabs between them. You see the result and can change how it is read.")
+            .does(SheetCommand::Data(DataCommand::ImportText)),
+    )
 }

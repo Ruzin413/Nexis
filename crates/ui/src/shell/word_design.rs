@@ -4,6 +4,7 @@ use gpui::{AnyElement, IntoElement, ParentElement, Styled, div, px};
 
 use super::ribbon::{Button, Choices, Entry, Group};
 use super::word::{end_try, try_out};
+use super::word_design_themes::{default_button, effects_button, themes_button};
 use super::{Shell, pickers};
 use crate::actions::{DesignCommand as D, WATERMARKS, WordCommand};
 use crate::color_picker::{Colors, Picked};
@@ -11,19 +12,19 @@ use crate::theme::{self, rgb};
 
 const GREY: u32 = 0x9A_A0A6;
 
-fn act(command: D) -> WordCommand {
+pub(super) fn act(command: D) -> WordCommand {
     WordCommand::Design(command)
 }
 
 /// An entry that shows on the page while the mouse is on it.
-fn choice(name: impl Into<gpui::SharedString>, on: bool, command: D) -> Entry {
+pub(super) fn choice(name: impl Into<gpui::SharedString>, on: bool, command: D) -> Entry {
     Entry::new(name)
         .on(on)
         .tries(try_out(act(command)))
         .does(act(command))
 }
 
-fn swatches(colors: [u32; 12]) -> AnyElement {
+pub(super) fn swatches(colors: [u32; 12]) -> AnyElement {
     // Dark and light text, then the accents.
     let shown = colors.into_iter().skip(2).take(8);
     let boxes = shown.map(|c| div().size(px(14.)).bg(rgb(c)));
@@ -105,6 +106,7 @@ impl Shell {
     pub(super) fn word_design_groups(&self) -> Vec<Group> {
         let s = self.word_ribbon.state;
         let theme = Group::new("theme", "Theme", "paint-bucket")
+            .item(themes_button())
             .item(
                 Button::new("theme-colors", "paint-bucket", "Colors")
                     .big()
@@ -139,13 +141,15 @@ impl Shell {
                             let headings = gpui::SharedString::clone(headings);
                             let text = gpui::SharedString::clone(text);
                             let look = move || {
-                                let big = div().text_size(px(15.)).font_family(headings.clone());
-                                let small = div().text_size(px(12.)).font_family(text.clone());
+                                let line = |size, font: &gpui::SharedString| {
+                                    let name = div().text_size(px(size)).child(font.clone());
+                                    crate::fonts::lettered(font.clone(), name)
+                                };
                                 div()
                                     .w(px(130.))
                                     .overflow_hidden()
-                                    .child(big.child(headings.clone()))
-                                    .child(small.child(text.clone()))
+                                    .child(line(15., &headings))
+                                    .child(line(12., &text))
                                     .into_any_element()
                             };
                             choice(gpui::SharedString::clone(name), now == Some(i), D::Fonts(i))
@@ -153,7 +157,8 @@ impl Shell {
                         };
                         Choices::new(sets.map(entry).collect::<Vec<_>>()).leave(end_try())
                     }),
-            );
+            )
+            .item(effects_button());
         let styles = Group::new("design-styles", "Styles", "pilcrow")
             .item(
                 Button::new("style-sets", "book-text", "Style Set")
@@ -184,7 +189,8 @@ impl Shell {
                         };
                         Choices::new(sets.map(entry).collect::<Vec<_>>()).leave(end_try())
                     }),
-            );
+            )
+            .item(default_button());
         let page = Group::new("page-background", "Page Background", "file-text")
             .item(watermark_button(s.watermark))
             .item(

@@ -33,7 +33,7 @@ fn strokes(b: &PageBorder) -> Vec<(f32, f32)> {
     }
 }
 
-fn thickness(b: &PageBorder) -> f32 {
+pub(super) fn thickness(b: &PageBorder) -> f32 {
     strokes(b).last().map_or(0.0, |(at, w)| at + w)
 }
 

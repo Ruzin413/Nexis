@@ -11,10 +11,11 @@ use ed_text::Shaper;
 
 use crate::editor::{SlideEditor, View};
 use crate::scene::MEDIUM_STYLE_2;
+use crate::table_look::owner;
 
 /// PowerPoint's height of a new row: 0.41 inches.
 const ROW_HEIGHT: Emu = 370_840;
-const MIN_COLUMN: Emu = 91_440;
+pub(crate) const MIN_COLUMN: Emu = 91_440;
 /// Most rows and columns the Insert button makes, as in PowerPoint.
 pub const MAX_SIDE: usize = 75;
 
@@ -49,6 +50,8 @@ fn emptied(c: &SlideCell) -> SlideCell {
         h_merge: false,
         v_merge: false,
         fill: c.fill.clone(),
+        lines: c.lines.clone(),
+        origin: c.origin.clone(),
     }
 }
 
@@ -152,7 +155,7 @@ pub fn resized(t: &SlideTable, width: Emu, height: Emu) -> SlideTable {
     t
 }
 
-fn toggle(options: &mut Vec<String>, name: &str) {
+pub(crate) fn toggle(options: &mut Vec<String>, name: &str) {
     match options.iter().position(|o| o == name) {
         Some(i) => {
             options.remove(i);
@@ -292,37 +295,42 @@ impl<S: Shaper> SlideEditor<S> {
             return Ok(());
         };
         let (rows, columns) = (t.rows.len(), t.columns.len());
-        let (r, c) = cell.unwrap_or((rows - 1, columns - 1));
-        // Beside a merged cell means beside all of it.
-        let (down, across) = t
-            .cell(r, c)
-            .map_or((1, 1), |x| (x.row_span as usize, x.grid_span as usize));
+        // Several cells selected: as many rows or columns as they cover.
+        let several = self.cell_selection().is_some();
+        let end = (rows - 1, columns - 1);
+        let (first, last) = match self.target_cells() {
+            Some(a) if several || cell.is_some() => ((a.top, a.left), (a.bottom, a.right)),
+            _ => (end, end),
+        };
+        let (r, c) = first;
+        let down = if several { last.0 - r + 1 } else { 1 };
+        let across = if several { last.1 - c + 1 } else { 1 };
         let (label, to) = match what {
             TableEdit::RowAbove => {
-                insert_row(&mut t, r, r);
+                (0..down).for_each(|_| insert_row(&mut t, r, r));
                 ("Insert row", (r, c))
             }
             TableEdit::RowBelow => {
-                let at = (r + down).min(rows);
-                insert_row(&mut t, at, at - 1);
+                let at = last.0 + 1;
+                (0..down).for_each(|_| insert_row(&mut t, at, at - 1));
                 ("Insert row", (at, c))
             }
             TableEdit::ColumnLeft => {
-                insert_column(&mut t, c, c);
+                (0..across).for_each(|_| insert_column(&mut t, c, c));
                 ("Insert column", (r, c))
             }
             TableEdit::ColumnRight => {
-                let at = (c + across).min(columns);
-                insert_column(&mut t, at, at - 1);
+                let at = last.1 + 1;
+                (0..across).for_each(|_| insert_column(&mut t, at, at - 1));
                 ("Insert column", (r, at))
             }
-            TableEdit::DeleteRow if rows > 1 => {
-                delete_row(&mut t, r);
-                ("Delete row", (r.min(rows - 2), c))
+            TableEdit::DeleteRow if rows > down => {
+                (0..down).for_each(|_| delete_row(&mut t, r));
+                ("Delete row", (r.min(rows - down - 1), c))
             }
-            TableEdit::DeleteColumn if columns > 1 => {
-                delete_column(&mut t, c);
-                ("Delete column", (r, c.min(columns - 2)))
+            TableEdit::DeleteColumn if columns > across => {
+                (0..across).for_each(|_| delete_column(&mut t, c));
+                ("Delete column", (r, c.min(columns - across - 1)))
             }
             TableEdit::DeleteRow | TableEdit::DeleteColumn | TableEdit::DeleteTable => {
                 self.select_shapes(vec![id]);
@@ -343,7 +351,8 @@ impl<S: Shaper> SlideEditor<S> {
         let at = TextLoc::cell(slide, id, to.0, to.1).at(0, 0);
         self.edit(label, None, ops, move |_, v| View {
             shapes: vec![id],
-            text: v.text.map(|_| (at, at)),
+            text: (several || v.text.is_some()).then_some((at, at)),
+            cells: None,
             ..v.clone()
         })?;
         self.reset_typing();
@@ -410,16 +419,4 @@ impl<S: Shaper> SlideEditor<S> {
         let to = owner(t, to);
         Some(TextLoc::cell(loc.slide, loc.shape, to.0, to.1))
     }
-}
-
-/// The cell that shows at a place: itself, or the merged one covering it.
-fn owner(t: &SlideTable, at: (usize, usize)) -> (usize, usize) {
-    let (mut r, mut c) = at;
-    while r > 0 && t.cell(r, c).is_some_and(|x| x.v_merge) {
-        r -= 1;
-    }
-    while c > 0 && t.cell(r, c).is_some_and(|x| x.h_merge) {
-        c -= 1;
-    }
-    (r, c)
 }

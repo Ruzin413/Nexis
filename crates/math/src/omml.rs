@@ -3,6 +3,7 @@
 use std::fmt::Write;
 
 use crate::Error;
+use crate::letters::folded;
 use crate::tree::*;
 use crate::xml::{self, Node as Element};
 
@@ -280,6 +281,11 @@ fn run(e: &Element) -> Node {
             "tab" => text.push('\t'),
             _ => {}
         }
+    }
+    if look == Look::default()
+        && let Some((plain, of)) = folded(&text)
+    {
+        (text, look) = (plain, of);
     }
     Node {
         kind: Kind::Text(Text { text, look }),

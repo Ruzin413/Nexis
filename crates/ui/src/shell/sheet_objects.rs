@@ -3,14 +3,14 @@
 
 use super::Shell;
 use super::pickers;
-use super::ribbon::{Button, Choices, Entry, Group};
+use super::ribbon::{Act, Button, Choices, Entry, Group};
 use super::word_objects::WEIGHTS;
 use crate::actions::{
     ObjectAlign as A, ObjectKind, ObjectOrder as O, SheetCommand, SheetObject,
-    SheetObjectCommand as C,
+    SheetObjectCommand as C, SlideFancyState,
 };
 use crate::color_picker::{Colors, Picked};
-use crate::colors::OFFICE;
+use crate::colors::{OFFICE, Paint};
 
 fn act(command: C) -> SheetCommand {
     SheetCommand::Object(command)
@@ -70,6 +70,13 @@ pub(super) fn illustrations_group() -> Group {
                 .help("Small pictures that take the colors of the workbook.")
                 .opens(pickers::icons(|name| act(C::Icon(name)).into())),
         )
+        .item(
+            Button::new("sheet-diagram", "network", "Diagram")
+                .big()
+                .letters("M")
+                .help("Steps, cycles, trees and more, drawn from a list you type.")
+                .opens(pickers::diagrams(|kind| act(C::Diagram(kind)).into())),
+        )
 }
 
 pub(super) fn text_box_button() -> Button {
@@ -78,6 +85,84 @@ pub(super) fn text_box_button() -> Button {
         .letters("X")
         .help("Drag over the cells to draw a box for text, or click for the usual size.")
         .does(act(C::TextBox))
+}
+
+pub(super) fn fancy_button() -> Button {
+    Button::new("sheet-fancy-text", "sparkles", "Fancy Text")
+        .big()
+        .letters("W")
+        .help("Letters with a gradient, a line or a shadow, for new or marked text.")
+        .opens(pickers::fancy_styles(
+            |shell| shell.sheet_format.fancy.styles.clone(),
+            |i| act(C::Fancy(i)).into(),
+        ))
+}
+
+/// How the letters of the selected shapes look.
+fn letters_group(s: &SlideFancyState) -> Group {
+    Group::new("sheet-letters", "Text", "type")
+        .item(
+            Button::new("sheet-letter-style", "sparkles", "Text Style")
+                .letters("TS")
+                .help("Ready-made looks for the text of the selected shape.")
+                .enabled(s.text)
+                .opens(pickers::fancy_styles(
+                    |shell| shell.sheet_format.fancy.styles.clone(),
+                    |i| act(C::LetterStyle(i)).into(),
+                )),
+        )
+        .item(
+            Button::new("sheet-bend-text", "rainbow", "Bend Text")
+                .letters("TB")
+                .help("Bend the text of the selected shape into an arch, a circle, a wave...")
+                .enabled(s.bends)
+                .on(s.form.is_some())
+                .opens(pickers::bends(
+                    |shell| shell.sheet_format.fancy.form,
+                    |form| act(C::Bend(form)).into(),
+                )),
+        )
+        .item(
+            Button::new("sheet-letter-line", "pen-line", "Text Outline")
+                .letters("TO")
+                .help("A line around the letters of the selected text.")
+                .enabled(s.text)
+                .color(s.line)
+                .opens(pickers::colors(
+                    |shell| {
+                        let format = &shell.sheet_format;
+                        let theme = format.chosen.map_or(OFFICE, |s| s.theme);
+                        let now = format.fancy.line.map_or(Paint::Clear, Paint::Rgb);
+                        Colors::new(theme, now).clear("No outline")
+                    },
+                    |picked| match picked {
+                        Picked::Choose(paint) => Some(Act::run(move |shell, _, cx| {
+                            let theme = shell.sheet_format.chosen.map_or(OFFICE, |s| s.theme);
+                            let line = C::LetterLine(paint.rgb(&theme));
+                            cx.emit(act(line));
+                        })),
+                        _ => None,
+                    },
+                )),
+        )
+        .item(
+            Button::new("sheet-letter-shadow", "copy", "Text Shadow")
+                .letters("TH")
+                .help("A soft shadow behind the letters of the selected text.")
+                .enabled(s.text)
+                .on(s.shadow)
+                .does(act(C::LetterShadow(!s.shadow))),
+        )
+}
+
+fn diagram_group() -> Group {
+    Group::new("sheet-diagrams", "Diagram", "network").item(
+        Button::new("sheet-diagram-list", "list-tree", "Edit Diagram")
+            .big()
+            .letters("ML")
+            .help("The list the selected diagram is drawn from, its kind and its colors.")
+            .does(act(C::DiagramList)),
+    )
 }
 
 fn weights(now: u16) -> Choices {
@@ -196,7 +281,7 @@ impl Shell {
         let s = self.sheet_format.chosen?;
         match s.kind {
             ObjectKind::Picture => Some("Picture"),
-            ObjectKind::Chart => None,
+            ObjectKind::Chart | ObjectKind::File | ObjectKind::Signature => None,
             _ => Some("Shape"),
         }
     }
@@ -205,7 +290,15 @@ impl Shell {
         let Some(s) = self.sheet_format.chosen else {
             return Vec::new();
         };
-        vec![shape_group(s), self.sheet_arrange_group(), size_group()]
+        let mut groups = vec![shape_group(s)];
+        if s.diagram {
+            groups.insert(0, diagram_group());
+        }
+        if s.kind != ObjectKind::Picture && s.kind != ObjectKind::Line {
+            groups.push(letters_group(&self.sheet_format.fancy));
+        }
+        groups.extend([self.sheet_arrange_group(), size_group()]);
+        groups
     }
 
     /// Order, places and groups of the objects on the sheet; gray while none

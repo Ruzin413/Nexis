@@ -226,7 +226,12 @@ impl<S: Shaper> Core<S> {
 
     /// Replace `a..b` with `text`.
     pub(crate) fn plan_replace(&mut self, a: Pos, b: Pos, text: &str) -> Plan {
-        let format = self.typing_format(a);
+        let mut format = self.typing_format(a);
+        // Latin letters typed after Nepali ones are not complex script, as
+        // when the keyboard is changed in Word.
+        if format.complex == Some(true) && text.chars().any(|c| c.is_ascii_alphabetic()) {
+            format.complex = None;
+        }
         self.insertion(a, b, |c, at| c.insert_ops(at, text, &format))
     }
 

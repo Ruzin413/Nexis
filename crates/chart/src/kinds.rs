@@ -2,6 +2,7 @@
 
 use crate::color::{ChartColor, ColorMod, ThemeSlot};
 use crate::model::*;
+use crate::special::{BinRule, Bins, Boxes, Heads, Special, SpecialKind};
 
 /// A kind of chart as people choose it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -47,6 +48,13 @@ pub enum Kind {
     /// The line with an axis of its own on the right.
     ColumnLineSecond,
     AreaColumn,
+    Histogram,
+    Pareto,
+    BoxWhisker,
+    Waterfall,
+    Funnel,
+    Treemap,
+    Sunburst,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -164,6 +172,26 @@ pub const KINDS: [(&str, &[(Kind, &str)]); 10] = [
     ),
 ];
 
+/// The kinds that only workbooks offer.
+pub const SHEET_KINDS: [(&str, &[(Kind, &str)]); 3] = [
+    (
+        "Hierarchy",
+        &[(Kind::Treemap, "Treemap"), (Kind::Sunburst, "Sunburst")],
+    ),
+    (
+        "Statistical",
+        &[
+            (Kind::Histogram, "Histogram"),
+            (Kind::Pareto, "Pareto"),
+            (Kind::BoxWhisker, "Box and Whisker"),
+        ],
+    ),
+    (
+        "Waterfall",
+        &[(Kind::Waterfall, "Waterfall"), (Kind::Funnel, "Funnel")],
+    ),
+];
+
 /// A column (or row) of the table: its heading and its cells.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Column {
@@ -226,7 +254,7 @@ const DEPTH: &str = "500000005";
 
 impl Kind {
     pub fn name(self) -> &'static str {
-        let mut all = KINDS.iter().flat_map(|g| g.1);
+        let mut all = KINDS.iter().chain(&SHEET_KINDS).flat_map(|g| g.1);
         all.find(|k| k.0 == self).map_or("", |k| k.1)
     }
 
@@ -255,6 +283,16 @@ impl Kind {
     fn round(self) -> bool {
         use Kind::*;
         matches!(self, Pie | Pie3d | PieOfPie | BarOfPie | Doughnut)
+    }
+
+    /// Whether the chart shows one series only.
+    fn one_series(self) -> bool {
+        use Kind::*;
+        match self {
+            Doughnut => false,
+            Histogram | Pareto | Waterfall | Funnel | Treemap | Sunburst => true,
+            _ => self.round(),
+        }
     }
 
     /// Whether the first column holds X values rather than names.
@@ -304,6 +342,7 @@ impl Kind {
             lines: true,
             smooth,
         };
+        let special = |kind, gap| PlotKind::Special(Special { kind, gap });
         let kind = match self {
             K::Column(s) | K::Column3d(s) => bar(false, s),
             K::ColumnDeep => bar(false, Beside),
@@ -351,6 +390,25 @@ impl Kind {
             K::AreaColumn => PlotKind::Area {
                 grouping: Grouping::Stacked,
             },
+            K::Histogram => special(SpecialKind::Histogram(Bins::default()), 0.0),
+            K::Pareto => special(
+                SpecialKind::Pareto(Bins {
+                    rule: BinRule::Names,
+                    ..Bins::default()
+                }),
+                0.0,
+            ),
+            K::BoxWhisker => special(SpecialKind::Boxes(Boxes::default()), 1.0),
+            K::Waterfall => special(
+                SpecialKind::Waterfall {
+                    totals: Vec::new(),
+                    lines: true,
+                },
+                0.5,
+            ),
+            K::Funnel => special(SpecialKind::Funnel, 0.06),
+            K::Treemap => special(SpecialKind::Treemap { heads: Heads::Over }, 0.0),
+            K::Sunburst => special(SpecialKind::Sunburst, 0.0),
         };
         let three_d = matches!(
             self,
@@ -370,15 +428,31 @@ impl Kind {
         {
             axes.push(DEPTH.into());
         }
-        if self.round() {
-            axes.clear();
+        match self {
+            K::Pareto => axes.push(Y2.into()),
+            K::Funnel => axes.truncate(1),
+            _ if self.round() || matches!(self, K::Treemap | K::Sunburst) => axes.clear(),
+            _ => {}
         }
+        // Their names or values are part of how they are read.
+        let labels = match self {
+            K::Waterfall | K::Funnel => Some(Labels {
+                value: true,
+                ..Labels::default()
+            }),
+            K::Treemap | K::Sunburst => Some(Labels {
+                category: true,
+                ..Labels::default()
+            }),
+            _ => None,
+        };
         let mut first = Plot {
             kind,
             three_d,
             deep: self == K::ColumnDeep,
             vary_colors: self.round(),
             axes,
+            labels,
             ..Plot::default()
         };
         let at = self.first_plot(n).min(n);
@@ -506,9 +580,11 @@ impl Kind {
                     0 if self.scatter() => AxisKind::Value,
                     0 => AxisKind::Category,
                     1 => AxisKind::Value,
+                    // The shares of a Pareto chart.
+                    _ if id == Y2 => AxisKind::Value,
                     _ => AxisKind::Series,
                 };
-                let value = i == 1;
+                let value = i == 1 || id == Y2;
                 let second = id == Y2 || id == X2;
                 let radar = matches!(p.kind, PlotKind::Radar { .. });
                 let line = Shape {
@@ -575,7 +651,7 @@ impl Kind {
             }
             all.push(s);
         }
-        if self.round() && self != Kind::Doughnut {
+        if self.one_series() {
             all.truncate(1);
         }
         self.arrange(all, look)
@@ -629,13 +705,19 @@ impl Kind {
                 ..Shape::default()
             },
         };
+        let special = plots.iter().any(|p| matches!(p.kind, PlotKind::Special(_)));
+        let legend = match self {
+            Kind::Waterfall | Kind::Treemap => Some(LegendPosition::Top),
+            _ if special => None,
+            _ => (!one || self.round()).then_some(LegendPosition::Bottom),
+        };
         Chart {
-            title: (!one || named).then(|| Title {
+            title: (!one || named || special).then(|| Title {
                 style: text((look.text_size * 1.5).round()),
                 ..Title::default()
             }),
-            legend: (!one || self.round()).then(|| Legend {
-                position: LegendPosition::Bottom,
+            legend: legend.map(|position| Legend {
+                position,
                 style: TextStyle {
                     bold: None,
                     ..text(look.text_size)
@@ -756,6 +838,15 @@ impl Kind {
                 true => K::RadarMarkers,
                 false => K::Radar,
             },
+            PlotKind::Special(s) => match s.kind {
+                SpecialKind::Histogram(_) => K::Histogram,
+                SpecialKind::Pareto(_) => K::Pareto,
+                SpecialKind::Boxes(_) => K::BoxWhisker,
+                SpecialKind::Waterfall { .. } => K::Waterfall,
+                SpecialKind::Funnel => K::Funnel,
+                SpecialKind::Treemap { .. } => K::Treemap,
+                SpecialKind::Sunburst => K::Sunburst,
+            },
             PlotKind::Unsupported(_) => return None,
         })
     }
@@ -771,6 +862,9 @@ impl Kind {
             if self.takes() == 1 {
                 s.sizes = None;
             }
+            if c.is_special() {
+                s.labels = None;
+            }
             if let Some(l) = &mut s.labels {
                 l.position = None;
             }
@@ -779,15 +873,25 @@ impl Kind {
             }
             all.push(s);
         }
-        let labels = c.plots.first().and_then(|p| p.labels.clone());
+        if self.one_series() && !self.round() {
+            all.truncate(1);
+        }
+        let labels = c.plots.first().filter(|_| !c.is_special());
+        let labels = labels.and_then(|p| p.labels.clone());
         let mut new = self.arrange(all, look);
+        let other = new.is_special() || c.is_special();
         for p in &mut new.plots {
-            p.labels = labels.clone().map(|l| Labels {
+            let old = labels.clone().map(|l| Labels {
                 position: None,
                 percent: l.percent && self.round(),
                 ..l
             });
+            p.labels = old.or(p.labels.take());
         }
+        let legend = match other {
+            true => new.legend.take(),
+            false => c.legend.clone(),
+        };
         let titles: Vec<Option<Title>> = [AxisKind::Category, AxisKind::Value]
             .iter()
             .map(|k| c.axes.iter().find(|a| a.kind == *k)?.title.clone())
@@ -795,11 +899,15 @@ impl Kind {
         for (a, title) in new.axes.iter_mut().zip(titles) {
             a.title = title;
         }
+        // A table stands under names of categories only.
+        let table = !self.round() && !self.scatter() && !other;
+        let table = c.table.clone().filter(|_| table);
         Chart {
             title: c.title.clone(),
-            legend: c.legend.clone(),
+            legend,
             shape: c.shape.clone(),
             style: c.style.clone(),
+            table: table.or(new.table.take()),
             blanks: c.blanks,
             date1904: c.date1904,
             ..new
@@ -958,8 +1066,8 @@ impl Table {
                 data: Data {
                     formula: Some(format!("{sheet}!${l}$2:${l}${last}")),
                     cells: rows.iter().skip(1).map(cell).collect(),
-                    format: None,
                     levels: 1,
+                    ..Data::default()
                 },
             }
         };

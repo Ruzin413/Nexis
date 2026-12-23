@@ -39,6 +39,7 @@ impl SlidesView {
             kind: show.kind,
             presenter: self.presenter,
             rehearsed: None,
+            beside: self.played.folder(),
         }
     }
 

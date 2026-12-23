@@ -2,13 +2,16 @@
 
 use super::Shell;
 use super::ribbon::{Button, Group};
-use crate::actions::SheetCommand;
+use super::sheet_proof::review;
+use crate::actions::{SheetCommand, SheetReview};
 
 impl Shell {
     pub(super) fn sheet_review_groups(&self) -> Vec<Group> {
         use SheetCommand as C;
         let has = self.sheet_format.note;
         vec![
+            self.sheet_proof_group(),
+            self.sheet_access_group(),
             self.sheet_comments_group(),
             Group::new("notes", "Notes", "message-square")
                 .item(
@@ -41,6 +44,13 @@ impl Shell {
                         .letters("D")
                         .help("Delete the notes of the selected cells.")
                         .does(C::DeleteNotes),
+                )
+                .item(
+                    Button::new("all-notes", "eye", "Show All Notes")
+                        .letters("A")
+                        .on(self.sheet_format.more.all_notes)
+                        .help("Show all notes over the cells, not only the one the mouse is on.")
+                        .does(review(SheetReview::AllNotes)),
                 ),
             self.sheet_protect_group(),
         ]

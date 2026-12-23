@@ -22,8 +22,14 @@ mod extras;
 mod locks;
 mod outline;
 mod page_setup;
+mod page_setup_theme;
 mod pivots;
+mod scenarios;
+mod split;
+mod spots;
+mod tables_data;
 mod tables_filter;
+mod tables_lines;
 mod tabs;
 
 fn at(name: &str) -> CellRef {
@@ -763,6 +769,10 @@ fn a_new_workbook_opens_with_what_was_written() {
         assert_eq!(style.font_name.take().as_deref(), Some("Calibri"));
         assert_eq!(style.font_size.take(), Some(11.0));
     }
+    // Every file names the style that cells begin with.
+    let named: Vec<_> = again.cell_styles.drain(..).collect();
+    let named: Vec<_> = named.iter().map(|s| (&*s.name, s.built_in)).collect();
+    assert_eq!(named, [("Normal", Some(0))]);
     assert_eq!(again, wb);
     let sheet = part_text(&bytes, "/xl/worksheets/sheet1.xml");
     assert!(sheet.contains(r#"<cols><col min="1" max="2" width="12.5" customWidth="1"/><col min="6" max="6" width="3" customWidth="1"/></cols><sheetData>"#), "{sheet}");
@@ -1108,6 +1118,7 @@ fn styled() -> Workbook {
                     right: line(BorderLine::Dashed, Some(0x0070C0)),
                     top: line(BorderLine::Thick, Some(0xFF0000)),
                     bottom: line(BorderLine::Thin, None),
+                    ..Borders::default()
                 },
                 h_align: HAlign::Right,
                 indent: 2,

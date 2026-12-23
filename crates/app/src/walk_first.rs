@@ -39,19 +39,42 @@ pub enum First {
     Draw,
 }
 
+/// Which buttons are pressed in a situation.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Only {
+    All,
+    /// Those of a tab that is there only then.
+    Tab(&'static str),
+    /// Those of a group after something was copied.
+    Group(&'static str),
+    /// Those for a thing that has no tab of its own: what could not be
+    /// pressed without it, and the groups in [`FOR_THINGS`].
+    Thing(&'static str),
+}
+
+/// Groups whose buttons do something to the selected thing.
+const FOR_THINGS: [&str; 6] = [
+    "Arrange", "Drawing", "Pictures", "Shapes", "Charts", "Diagrams",
+];
+
+pub fn is_for_things(name: &str) -> bool {
+    let group = name.split(" › ").nth(1);
+    group.is_some_and(|g| FOR_THINGS.contains(&g))
+}
+
 /// What is selected while buttons are pressed.
 #[derive(Clone, Copy, Debug)]
 pub struct Situation {
-    /// Only the buttons of this tab, which is there only then.
-    pub tab: Option<&'static str>,
+    pub only: Only,
     pub chosen: Chosen,
     pub first: &'static [First],
 }
 
 impl Situation {
     pub fn name(&self) -> String {
-        match self.tab {
-            Some(tab) if !self.first.is_empty() => format!("In {tab}"),
+        match self.only {
+            Only::Tab(what) | Only::Thing(what) if !self.first.is_empty() => format!("In {what}"),
+            Only::Group(_) => "Copied".into(),
             _ => format!("{:?}", self.chosen),
         }
     }
@@ -122,20 +145,63 @@ pub fn tabs(kind: Kind) -> &'static [(&'static str, Chosen, &'static [First])] {
     }
 }
 
-/// All situations: the usual ones, then those of the other tabs.
+/// Things that can be selected and have no tab of their own.
+fn things(kind: Kind) -> &'static [(&'static str, &'static [First])] {
+    match kind {
+        Kind::Excel => &[],
+        Kind::Presentation => &[
+            ("Picture", &[Picture]),
+            ("Chart", &[Press("Insert › Charts › Chart")]),
+            ("Diagram", &[Press("Insert › Diagrams › Diagram › (list)")]),
+        ],
+        _ => &[(
+            "Diagram",
+            &[Press("Insert › Illustrations › Diagram › (list)")],
+        )],
+    }
+}
+
+/// All situations: the usual ones, then those of the other tabs and things.
 pub fn situations(kind: Kind) -> Vec<Situation> {
     let usual = super::EVERY.map(|chosen| Situation {
-        tab: None,
+        only: Only::All,
         chosen,
         first: &[],
     });
     let others = tabs(kind).iter().filter(|(_, _, first)| !first.is_empty());
     let others = others.map(|(tab, chosen, first)| Situation {
-        tab: Some(tab),
+        only: Only::Tab(tab),
         chosen: *chosen,
         first,
     });
-    usual.into_iter().chain(others).collect()
+    let things = things(kind).iter().map(|(thing, first)| Situation {
+        only: Only::Thing(thing),
+        chosen: Chosen::Nothing,
+        first,
+    });
+    // Pasting with formats needs something that was copied here.
+    let copied = Situation {
+        only: Only::Group("Home › Clipboard"),
+        chosen: match kind {
+            Kind::Presentation => Chosen::Object,
+            _ => Chosen::Text,
+        },
+        first: match kind {
+            Kind::Excel => &[
+                Cells((0, 0), (2, 1)),
+                Press("Home › Clipboard › Copy"),
+                Cells((5, 6), (5, 6)),
+            ],
+            Kind::Presentation => &[Press("Home › Clipboard › Copy")],
+            _ => &[
+                Press("Home › Font › Bold"),
+                Press("Home › Clipboard › Copy"),
+                Key("ctrl-end"),
+            ],
+        },
+    };
+    let all = usual.into_iter().chain(others).chain(things);
+    all.chain([copied]).collect()
 }
 
 /// The situations to try the button `name` in.
@@ -143,13 +209,13 @@ pub fn situations_of(kind: Kind, name: &str) -> Vec<Situation> {
     let own = tabs(kind).iter().find(|(tab, ..)| *tab == tab_of(name));
     match own {
         Some((tab, chosen, first)) => vec![Situation {
-            tab: Some(tab),
+            only: Only::Tab(tab),
             chosen: *chosen,
             first,
         }],
         None => situations(kind)
             .into_iter()
-            .filter(|s| s.tab.is_none())
+            .filter(|s| s.only == Only::All)
             .collect(),
     }
 }

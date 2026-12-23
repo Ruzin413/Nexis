@@ -27,6 +27,9 @@ pub struct View {
     pub shapes: Vec<ShapeId>,
     /// Text being edited: anchor and head of the text selection.
     pub text: Option<(TextPos, TextPos)>,
+    /// Several cells of the selected table: rows and columns of the first
+    /// and the last one.
+    pub cells: Option<[(usize, usize); 2]>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -68,6 +71,7 @@ pub enum AcceptError {
 pub struct SlideEditor<S: Shaper> {
     pub(crate) deck: Deck,
     pub(crate) history: History<Deck>,
+    pub(crate) trial: Option<crate::trial::Trial>,
     pub(crate) renderer: Renderer<S>,
     /// Goes up with every change to the presentation.
     changes: u64,
@@ -88,6 +92,7 @@ impl<S: Shaper> SlideEditor<S> {
         let mut e = SlideEditor {
             deck: Deck::default(),
             history: History::new(),
+            trial: None,
             renderer: Renderer::new(shaper),
             changes: 0,
             composition: None,
@@ -112,6 +117,7 @@ impl<S: Shaper> SlideEditor<S> {
             },
         };
         self.history = History::new();
+        self.trial = None;
         self.renderer.clear();
         self.changes += 1;
         self.reset_typing();
@@ -149,11 +155,13 @@ impl<S: Shaper> SlideEditor<S> {
     }
 
     pub fn undo(&mut self) -> bool {
+        self.end_trial();
         let done = self.history.undo(&mut self.deck).unwrap_or(false);
         self.after_history(done)
     }
 
     pub fn redo(&mut self) -> bool {
+        self.end_trial();
         let done = self.history.redo(&mut self.deck).unwrap_or(false);
         self.after_history(done)
     }
@@ -204,11 +212,20 @@ impl<S: Shaper> SlideEditor<S> {
         if ops.is_empty() {
             return Ok(());
         }
+        self.end_trial();
         let before = self.deck.view.clone();
+        let mut touched: Vec<_> = ops.iter().filter_map(crate::body::touched).collect();
+        touched.dedup();
+        let Renderer { shaper, fonts, .. } = &mut self.renderer;
         let run = |tx: &mut Transaction<'_, Deck>| -> Result<(), SlideError> {
             tx.apply(&DeckOp::View(before.clone()))?;
             for op in ops {
                 tx.apply(&DeckOp::Slide(Box::new(op)))?;
+            }
+            for shape in touched {
+                if let Some(op) = crate::body::fit(shaper, fonts, &tx.doc().pres, shape) {
+                    tx.apply(&DeckOp::Slide(Box::new(op)))?;
+                }
             }
             let view = after(&tx.doc().pres, &tx.doc().view);
             tx.apply(&DeckOp::View(view))
@@ -234,6 +251,7 @@ impl<S: Shaper> SlideEditor<S> {
         label: &str,
         ops: &[&Proposed<Presentation>],
     ) -> Result<(), AcceptError> {
+        self.end_trial();
         let before = self.deck.view.clone();
         self.history.end_merge();
         let r = self.history.transact(&mut self.deck, label, |tx| {
@@ -295,6 +313,16 @@ impl<S: Shaper> SlideEditor<S> {
                 || pres.check_text_pos(h).is_err())
         {
             v.text = None;
+        }
+        let table = match v.shapes[..] {
+            [id] => slide.find_shape(id).and_then(|s| s.table()),
+            _ => None,
+        };
+        let there = |at: &[(usize, usize); 2]| {
+            table.is_some_and(|t| at.iter().all(|(r, c)| t.cell(*r, *c).is_some()))
+        };
+        if v.text.is_some() || !v.cells.as_ref().is_some_and(there) {
+            v.cells = None;
         }
     }
 

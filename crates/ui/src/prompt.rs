@@ -9,9 +9,9 @@ use gpui::{
     App, AvailableSpace, Bounds, ClipboardItem, Context, CursorStyle, Element, ElementId,
     ElementInputHandler, Entity, EntityInputHandler, EventEmitter, FocusHandle, Focusable,
     GlobalElementId, InspectorElementId, KeyBinding, LayoutId, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, Pixels, Point, SharedString, Style, TextAlign, TextRun,
-    UTF16Selection, UnderlineStyle, Window, WrappedLine, actions, div, fill, point, prelude::*, px,
-    relative, rgba, size,
+    MouseMoveEvent, MouseUpEvent, Pixels, Point, ScrollHandle, SharedString, Style, TextAlign,
+    TextRun, UTF16Selection, UnderlineStyle, Window, WrappedLine, actions, div, fill, point,
+    prelude::*, px, relative, rgba, size,
 };
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -125,6 +125,47 @@ pub struct Prompt {
     earlier: Vec<(String, Range<usize>)>,
     /// Letters typed one after the other are one step of `earlier`.
     typing: bool,
+    /// Parts with a waved line under them in a color, in order.
+    waves: Vec<(Range<usize>, u32)>,
+    scroll: ScrollHandle,
+    /// The caret moved: scroll to it.
+    follow: bool,
+}
+
+/// What stands under each part of a text of `len` bytes: a line under what is
+/// being composed, waves under what is wrong. The parts are all of the text.
+fn under(
+    len: usize,
+    marked: Range<usize>,
+    waves: &[(Range<usize>, u32)],
+) -> Vec<(usize, Option<UnderlineStyle>)> {
+    let mut out = Vec::new();
+    let mut at = 0;
+    let line = UnderlineStyle {
+        thickness: px(1.),
+        ..Default::default()
+    };
+    let wave = |color: u32| UnderlineStyle {
+        thickness: px(1.),
+        color: Some(rgb(color).into()),
+        wavy: true,
+    };
+    let apart = |r: &Range<usize>| r.end <= marked.start || marked.end <= r.start;
+    let waves = waves.iter().filter(|w| marked.is_empty() || apart(&w.0));
+    let mut parts: Vec<_> = waves.map(|(r, c)| (r.clone(), wave(*c))).collect();
+    parts.push((marked.clone(), line));
+    parts.sort_by_key(|p| p.0.start);
+    for (r, style) in parts {
+        if r.is_empty() || r.start < at || r.end > len {
+            continue;
+        }
+        out.push((r.start - at, None));
+        out.push((r.len(), Some(style)));
+        at = r.end;
+    }
+    out.push((len - at, None));
+    out.retain(|p| p.0 > 0 || len == 0);
+    out
 }
 
 /// Stands before a line of a list once for each level it is below the first.
@@ -161,6 +202,9 @@ impl Prompt {
             most: None,
             earlier: Vec::new(),
             typing: false,
+            waves: Vec::new(),
+            scroll: ScrollHandle::new(),
+            follow: false,
         }
     }
 
@@ -197,8 +241,42 @@ impl Prompt {
 
     /// How high the box gets before it scrolls; `None` for the usual height.
     pub fn set_most(&mut self, height: Option<f32>, cx: &mut Context<Self>) {
-        self.most = height;
-        cx.notify();
+        if self.most != height {
+            self.most = height;
+            cx.notify();
+        }
+    }
+
+    /// Draws waved lines under parts of the text: what is wrong, in order and
+    /// each in its color. They count for the text as it is now; the owner sets
+    /// them again when it changed.
+    pub fn set_waves(&mut self, waves: Vec<(Range<usize>, u32)>, cx: &mut Context<Self>) {
+        if self.waves != waves {
+            self.waves = waves;
+            cx.notify();
+        }
+    }
+
+    /// The caret, while letters are typed one after the other.
+    pub fn typing_at(&self) -> Option<usize> {
+        (self.typing || self.marked.is_some()).then(|| self.cursor())
+    }
+
+    pub fn selection(&self) -> Range<usize> {
+        self.selected.clone()
+    }
+
+    /// Selects a part of the text and scrolls to it.
+    pub fn select(&mut self, range: Range<usize>, cx: &mut Context<Self>) {
+        if self.text.get(range.clone()).is_some() {
+            self.move_to(range.end, cx);
+            self.selected = range;
+        }
+    }
+
+    /// The place in the text under a point of the window.
+    pub fn place_under(&self, at: Point<Pixels>) -> usize {
+        self.index_at(at)
     }
 
     /// Moves the lines of the selection a level in or out.
@@ -316,6 +394,7 @@ impl Prompt {
             self.reversed = false;
             self.marked = None;
             self.typing = false;
+            self.follow = true;
             cx.notify();
         }
     }
@@ -364,10 +443,12 @@ impl Prompt {
         self.typing = false;
         self.selected = at..at;
         self.reversed = false;
+        self.follow = true;
         cx.notify();
     }
 
     fn select_to(&mut self, at: usize, cx: &mut Context<Self>) {
+        self.follow = true;
         if self.reversed {
             self.selected.start = at;
         } else {
@@ -478,7 +559,7 @@ impl Prompt {
     fn copy(&self, cx: &mut Context<Self>) {
         if !self.selected.is_empty() && self.kind != Kind::Masked {
             let text = self.text[self.selected.clone()].to_owned();
-            cx.write_to_clipboard(ClipboardItem::new_string(text));
+            crate::clipboard::write(cx, ClipboardItem::new_string(text));
         }
     }
 
@@ -594,6 +675,7 @@ impl EntityInputHandler for Prompt {
             .map(|s| self.range_from(&(base + s.start..base + s.end)))
             .map_or(end..end, |s| s.start.min(end)..s.end.min(end));
         self.reversed = false;
+        self.follow = true;
         cx.notify();
     }
 
@@ -649,6 +731,7 @@ impl Render for Prompt {
                 d.min_h(px(20.)).max_h(px(64.))
             })
             .overflow_y_scroll()
+            .track_scroll(&self.scroll)
             .line_height(px(20.))
             .text_size(px(13.))
             .on_action(cx.listener(|this, _: &Backspace, _, cx| {
@@ -742,7 +825,7 @@ impl Render for Prompt {
                 }
             }))
             .on_action(cx.listener(|this, _: &Paste, _, cx| {
-                if let Some(text) = cx.read_from_clipboard().and_then(|i| i.text()) {
+                if let Some(text) = crate::clipboard::read(cx).and_then(|i| i.text()) {
                     this.replace(this.selected.clone(), &text, cx);
                 }
             }))
@@ -816,7 +899,7 @@ impl PromptText {
         } else {
             prompt.shown().into()
         };
-        let run = |len: usize, marked: bool| TextRun {
+        let run = |len: usize, underline: Option<UnderlineStyle>| TextRun {
             len,
             font: style.font(),
             color: if empty {
@@ -825,20 +908,20 @@ impl PromptText {
                 style.color
             },
             background_color: None,
-            underline: marked.then(|| UnderlineStyle {
-                thickness: px(1.),
-                ..Default::default()
-            }),
+            underline,
             strikethrough: None,
         };
         let marked = prompt.marked.clone().filter(|_| !empty).map_or(0..0, |m| {
             prompt.shown_index(m.start)..prompt.shown_index(m.end)
         });
-        let runs = [
-            run(marked.start, false),
-            run(marked.len(), true),
-            run(text.len() - marked.end, false),
-        ];
+        let letters = |r: &Range<usize>| text.get(r.clone()).is_some();
+        let waves = prompt.waves.iter().filter(|w| letters(&w.0)).cloned();
+        let waves: Vec<_> = match empty || prompt.kind == Kind::Masked {
+            true => Vec::new(),
+            false => waves.collect(),
+        };
+        let runs = under(text.len(), marked, &waves).into_iter();
+        let runs: Vec<_> = runs.map(|(len, line)| run(len, line)).collect();
         // The hint of a box of one line is cut off, not wrapped.
         let width = width.filter(|_| !empty || prompt.kind == Kind::Prompt);
         let font_size = style.font_size.to_pixels(window.rem_size());
@@ -902,6 +985,19 @@ impl Element for PromptText {
             p.lines = Self::shape(p, Some(bounds.size.width), window);
             p.bounds = Some(bounds);
             p.line_height = line_height;
+            if !std::mem::take(&mut p.follow) {
+                return;
+            }
+            // By how much the line of the caret is out of the box.
+            let (view, y) = (p.scroll.bounds(), bounds.top() + p.position(p.cursor()).y);
+            let below = (y + line_height - view.bottom()).max(px(0.));
+            let above = (view.top() - y).max(px(0.));
+            if view.size.height >= line_height && (below > px(0.) || above > px(0.)) {
+                let offset = p.scroll.offset();
+                p.scroll
+                    .set_offset(point(offset.x, offset.y - below + above));
+                window.on_next_frame(|w, _| w.refresh());
+            }
         });
     }
 
@@ -954,5 +1050,35 @@ impl Element for PromptText {
                 rgb(theme::TEXT),
             ));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parts(len: usize, marked: Range<usize>, waves: &[(Range<usize>, u32)]) -> Vec<(usize, i32)> {
+        let kind = |u: Option<UnderlineStyle>| u.map_or(0, |u| 1 + i32::from(u.wavy));
+        let all = under(len, marked, waves).into_iter();
+        all.map(|(n, u)| (n, kind(u))).collect()
+    }
+
+    #[test]
+    fn waves_and_the_line_of_composing_share_a_text() {
+        let red = |r| (r, 0xFF0000);
+        assert_eq!(parts(10, 0..0, &[]), [(10, 0)]);
+        assert_eq!(parts(0, 0..0, &[]), [(0, 0)]);
+        assert_eq!(parts(10, 4..6, &[]), [(4, 0), (2, 1), (4, 0)]);
+        assert_eq!(
+            parts(10, 0..0, &[red(0..3), red(5..10)]),
+            [(3, 2), (2, 0), (5, 2)]
+        );
+        // What is being composed is not wrong yet.
+        assert_eq!(
+            parts(10, 4..6, &[red(0..3), red(5..9)]),
+            [(3, 2), (1, 0), (2, 1), (4, 0)]
+        );
+        // Lines of a longer text than this one is now.
+        assert_eq!(parts(10, 0..0, &[red(8..12)]), [(10, 0)]);
     }
 }

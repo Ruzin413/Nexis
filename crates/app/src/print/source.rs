@@ -162,7 +162,7 @@ impl Pages {
     /// Lays the pages out. Slow for a long document: not for the window's
     /// thread.
     pub fn new(source: Source) -> Result<Pages, String> {
-        let shaper = || TextShaper::bundled().map_err(|e| e.to_string());
+        let shaper = || crate::fonts::shaper().map_err(|e| e.to_string());
         let mut sizes = Vec::new();
         let inner = match source {
             Source::Word(doc) => {

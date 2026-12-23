@@ -5,8 +5,8 @@ use ed_editor::frame::{Handle, handles};
 use ed_editor::rich::{Cover, CoverText, DocEditor, Drag, ObjectSort, ObjectState, Order, Side};
 use ed_model::doc::DropCap;
 use ed_model::doc::{
-    CUSTOM_FORM, Color as DocColor, Inline, Place, Placement, Shape, ShapeFill, ThemeColor, Wrap,
-    clean_text, format_date,
+    CUSTOM_FORM, Color as DocColor, Inline, Place, Placement, Shape, ShapeFill, Stands, ThemeColor,
+    Wrap, clean_text, format_date,
 };
 use ed_model::slides::LineEnds;
 use ed_render::{Affine, Color, Item, PathCmd, Point, Rect};
@@ -101,7 +101,7 @@ fn crops(h: Handle) -> bool {
 fn grips(s: &ObjectState) -> Vec<(Handle, Point)> {
     let line = s.sort == ObjectSort::Line;
     let mut all = handles(s.frame, s.degrees, s.flip[0], s.flip[1], line);
-    if s.sort == ObjectSort::Chart {
+    if matches!(s.sort, ObjectSort::Chart | ObjectSort::Special) {
         all.retain(|(h, _)| *h != Handle::Rotate);
     }
     all
@@ -190,6 +190,8 @@ fn new_shape(pick: Pick) -> Shape {
         line: Some(ed_model::doc::ShapeLine {
             color: accent((!line).then_some(128)),
             width: 12_700,
+            // As thick as the theme says, until it is given a weight.
+            themed: Some(2),
             ends: LineEnds { start, end },
             ..Default::default()
         }),
@@ -235,7 +237,7 @@ fn in_front() -> Placement {
 }
 
 /// The colour of the document for one chosen in the ribbon.
-fn doc_color(paint: Paint) -> Option<DocColor> {
+pub(crate) fn doc_color(paint: Paint) -> Option<DocColor> {
     use ThemeColor as T;
     const SLOTS: [ThemeColor; 12] = [
         T::Text1,
@@ -275,7 +277,7 @@ fn doc_color(paint: Paint) -> Option<DocColor> {
     })
 }
 
-fn paint(color: &DocColor) -> Paint {
+pub(crate) fn paint(color: &DocColor) -> Paint {
     let percent = |keep: u8| 100 - (f32::from(keep) / 2.55).round() as i8;
     match color {
         DocColor::Auto => Paint::Rgb(0),
@@ -364,6 +366,14 @@ impl DocumentView {
                 e.select_object(pos);
             }
             if ev.click_count >= 2 {
+                if self.open_special(window, cx) {
+                    // The page would take the keys from the dialog.
+                    window.prevent_default();
+                    return true;
+                }
+                let Some(e) = self.word_mut() else {
+                    return true;
+                };
                 // Into a shape to type in it.
                 if e.edit_shape_text() {
                     self.changed(window, cx);
@@ -420,7 +430,10 @@ impl DocumentView {
         }
         // A picture keeps its shape, unless Shift is held; for others it is
         // the other way round.
-        let picture = matches!(e.object_sort(), Some(ObjectSort::Picture));
+        let picture = matches!(
+            e.object_sort(),
+            Some(ObjectSort::Picture | ObjectSort::Special)
+        );
         e.drag_object(match held {
             Held::Handle(Handle::Rotate) => Drag::Rotate {
                 to: at,
@@ -752,6 +765,10 @@ impl DocumentView {
         }
         match command {
             C::Pictures => return self.ask_pictures(Use::Insert, window, cx),
+            C::File => return self.ask_file(window, cx),
+            C::Screen => return self.ask_screen(window, cx),
+            C::OpenFile => return self.open_file(window, cx),
+            C::Signature => return self.ask_signature(window, cx),
             C::Replace => return self.ask_pictures(Use::Replace, window, cx),
             C::TextBox => {
                 self.objects.pen = Some(Pen::TextBox);
@@ -838,6 +855,10 @@ impl DocumentView {
             kind: match sort {
                 ObjectSort::Picture => ObjectKind::Picture,
                 ObjectSort::Chart => ObjectKind::Chart,
+                ObjectSort::Special => match e.selected_stands() {
+                    Some((Stands::Signature(_), _)) => ObjectKind::Signature,
+                    _ => ObjectKind::File,
+                },
                 ObjectSort::Shape | ObjectSort::Group => ObjectKind::Shape,
                 ObjectSort::TextBox => ObjectKind::TextBox,
                 ObjectSort::Line => ObjectKind::Line,
@@ -856,7 +877,9 @@ impl DocumentView {
             },
             fill,
             outline: line.map_or(Paint::Clear, |l| paint(&l.color)),
-            weight: line.map_or(0, |l| (l.width * 8 / 12_700).clamp(0, 65_535) as u16),
+            weight: line.map_or(0, |l| {
+                (e.theme().line_width(l) * 8 / 12_700).clamp(0, 65_535) as u16
+            }),
             theme: e.theme().colors,
         })
     }
@@ -871,7 +894,7 @@ impl DocumentView {
             _ => 0,
         };
         let turn = f64::from(turn) / 60_000.0;
-        let turns = self.word().and_then(|e| e.object_sort()) != Some(ObjectSort::Chart);
+        let turns = self.can_turn();
         let view = cx.entity();
         Dialog::new("Size")
             .rows(

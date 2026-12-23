@@ -2,16 +2,21 @@
 //! the cell, and the dialog to write one.
 
 use ed_model::sheet::{CellRef, Comment, SheetPart};
-use gpui::{Bounds, Context, IntoElement, PathBuilder, Pixels, Point, SharedString, point, px};
+use gpui::{
+    Bounds, Context, Div, IntoElement, PathBuilder, Pixels, Point, SharedString, Styled, Window,
+    point, px,
+};
 
 use crate::book::{Book, BookError};
 use crate::form::{Control, Dialog, Row, text};
 use crate::nav::{Rect, cell_name};
-use crate::validate_form::card;
+use crate::validate_form::{card, card_body};
 use crate::view::{Hit, SheetView, short_message};
 
 /// Longest text of a note, as in Excel.
 const MAX_NOTE: usize = 32_767;
+/// More notes than this in view cannot be told apart.
+const MOST_SHOWN: usize = 200;
 
 impl Book {
     pub fn note_at(&self, sheet: usize, at: CellRef) -> Option<&Comment> {
@@ -65,6 +70,14 @@ impl Book {
         let mut list = s.comments.clone();
         list.retain(|at, _| !r.contains(*at));
         self.set_part("Delete note", sheet, SheetPart::Comments(list))
+    }
+}
+
+/// Who wrote a note, unless its text begins with it, as in Excel.
+fn note_title(note: &Comment) -> String {
+    match note.text.starts_with(&note.author) {
+        true => String::new(),
+        false => note.author.clone(),
     }
 }
 
@@ -251,12 +264,57 @@ impl SheetView {
         }
     }
 
+    /// Shows all notes of the sheets over the cells, until asked again.
+    pub fn toggle_all_notes(&mut self, cx: &mut Context<Self>) {
+        self.all_notes = !self.all_notes;
+        cx.notify();
+    }
+
+    pub fn shows_all_notes(&self) -> bool {
+        self.all_notes
+    }
+
+    /// The notes of the cells in view, placed over the grid.
+    pub(crate) fn render_all_notes(&mut self, window: &Window) -> Vec<Div> {
+        let bounds = self.layout.as_ref().map(|l| l.bounds);
+        let Some(bounds) = bounds.filter(|_| self.all_notes) else {
+            return Vec::new();
+        };
+        // The last frame may have been before scrolling.
+        let l = self.compute_layout(bounds, window);
+        let Some(s) = self.book.sheet(self.sheet) else {
+            return Vec::new();
+        };
+        let rows = l.rows.iter().map(|r| r.0);
+        let (Some(first), Some(end)) = (rows.clone().min(), rows.max()) else {
+            return Vec::new();
+        };
+        let from = CellRef { row: first, col: 0 };
+        let to = CellRef {
+            row: end,
+            col: u32::MAX,
+        };
+        let notes = s.comments.range(from..=to);
+        let notes = notes.filter(|(_, c)| c.thread.is_none());
+        let cards = notes.filter_map(|(at, note)| {
+            let b = self.shown_bounds(&l, *at)?;
+            let pos = b.top_right() - l.bounds.origin + point(px(10.), px(2.));
+            let body = card_body(note_title(note), note.text.clone());
+            Some(body.max_w(px(200.)).absolute().left(pos.x).top(pos.y))
+        });
+        cards.take(MOST_SHOWN).collect()
+    }
+
     /// The note the mouse is on.
     pub(crate) fn render_note(&self) -> Option<impl IntoElement + use<>> {
         if self.form.is_some() || self.menu.is_some() || self.filter_menu.is_some() {
             return None;
         }
         let at = self.hovered?;
+        let here = self.book.note_at(self.sheet, at);
+        if self.all_notes && here.is_some_and(|c| c.thread.is_none()) {
+            return None;
+        }
         let b = self.shown_bounds(self.layout.as_ref()?, at)?;
         let Some(note) = self.book.note_at(self.sheet, at) else {
             let (title, text) = self.link_card(at)?;
@@ -267,12 +325,7 @@ impl SheetView {
             let pos = b.top_right() + point(px(8.), px(2.));
             return Some(card(pos, title, text));
         }
-        // Excel starts a new note with the name of who writes it.
-        let named = note.text.starts_with(&note.author);
-        let title = match named {
-            true => String::new(),
-            false => note.author.clone(),
-        };
+        let title = note_title(note);
         let pos = b.top_right() + point(px(8.), px(2.));
         Some(card(pos, title, note.text.clone()))
     }

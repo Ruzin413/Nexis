@@ -220,7 +220,7 @@ pub fn name(class: &str, id: u32) -> &'static str {
         "exit" => (&EXITS, "Exit"),
         "emph" => (&EMPHASES, "Emphasis"),
         "path" => (&PATHS, "Motion Path"),
-        "mediacall" => (&[], "Play or Stop"),
+        "mediacall" => (&[(1, "Play"), (2, "Pause"), (3, "Stop")], "Play or Stop"),
         _ => (&[], "Effect"),
     };
     match all.binary_search_by_key(&id, |n| n.0) {

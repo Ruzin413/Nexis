@@ -41,7 +41,7 @@ fn in_word(c: char) -> bool {
 
 /// The letters of `text` from byte `from` to `to` that change: where each is
 /// and what it becomes.
-fn changes(text: &str, from: usize, to: usize, case: LetterCase) -> Vec<(usize, char, String)> {
+pub fn changes(text: &str, from: usize, to: usize, case: LetterCase) -> Vec<(usize, char, String)> {
     let mut out = Vec::new();
     let mut before = text[..from].chars().next_back();
     let mut starts = sentence_starts(&text[..from]);

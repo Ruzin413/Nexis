@@ -11,7 +11,9 @@ use ed_opc::{Package, Relationship, resolve_target};
 use crate::props::{self, Ctx, attrs, emu, parts, u32v};
 use crate::shapes;
 use crate::xml::{self, Node};
-use crate::{Error, OrigSlide, PptxFile, anim, charts, comments, headers, look, notes, show};
+use crate::{
+    Error, OrigSlide, PptxFile, anim, charts, clips, comments, headers, look, notes, show,
+};
 
 pub(crate) fn part_text<'a>(package: &'a Package, part: &str) -> Result<&'a str, Error> {
     let bytes = package
@@ -177,6 +179,7 @@ pub(crate) fn read_theme(text: &str) -> Theme {
             }
         }
     }
+    crate::form_theme::read(text, &tree, &mut theme);
     theme
 }
 
@@ -258,6 +261,9 @@ pub(crate) fn read_slide_like(
         animations: Vec::new(),
     };
     let media_of = |rid: &str| media_key(ctx.rels, part, rid, package);
+    if let (Some(t), Some(n)) = (&mut out.transition, look::transition_node(text, &children)) {
+        t.sound = look::read_sound(n.text(text), &media_of);
+    }
     if let Some(c) = child(&children, "clrMapOvr") {
         out.color_map = read_color_override(c.text(text));
     }
@@ -302,9 +308,23 @@ pub(crate) fn read_slide_like(
             });
         }
         out.animations = anim::read(timing.text(text), &ids);
+        let players = clips::read_timing(timing.text(text), &ids);
+        for s in out.shapes.iter_mut().filter(|_| !players.is_empty()) {
+            s.visit_mut(&mut |s| {
+                if let ShapeKind::Picture(p) = &mut s.kind
+                    && let Some(clip) = &mut p.clip
+                    && let Some(how) = players.get(&s.id)
+                {
+                    *clip = Arc::new(clips::played(clip, how));
+                }
+            });
+        }
     }
     let background = out.background_detail.as_ref().and_then(FillDetail::media);
-    for key in out.shapes.iter().flat_map(Shape::media).chain(background) {
+    let sound = out.transition.as_ref().and_then(|t| t.sound.as_ref());
+    let sound = sound.and_then(TransitionSound::media);
+    let shapes = out.shapes.iter().flat_map(Shape::media);
+    for key in shapes.chain(background).chain(sound) {
         if !pres.media.contains_key(key)
             && let Some(bytes) = package.part(key)
         {
@@ -602,6 +622,15 @@ pub(crate) fn read_package(
     {
         show::read_settings(text, &mut reader.pres.show);
     }
+    let styles = rels
+        .iter()
+        .find(|r| !r.external && r.rel_type.ends_with("/tableStyles"));
+    if let Some(part) = styles.and_then(|r| resolve_target(Some(&main_part), &r.target).ok())
+        && let Ok(text) = part_text(&package, &part)
+        && let Ok(styles) = crate::form_table::read(text, &part)
+    {
+        reader.pres.table_styles = styles;
+    }
     let layout_parts = reader
         .layouts
         .iter()
@@ -616,8 +645,36 @@ pub(crate) fn read_package(
         layout_parts,
         sections,
         package,
+        taken: Default::default(),
     };
     Ok((pres, file))
+}
+
+/// Reads more slides of a package into a presentation that has none, with the
+/// masters and layouts they bring.
+pub(crate) fn read_more(
+    package: &Package,
+    pres: &mut Presentation,
+    slides: &[(SlideId, String)],
+) -> Result<crate::form_reuse::NewPages, Error> {
+    let mut reader = Reader {
+        package,
+        pres: std::mem::take(pres),
+        layouts: HashMap::new(),
+        masters: HashMap::new(),
+        slides: slides.iter().map(|(id, p)| (p.clone(), *id)).collect(),
+    };
+    for (id, part) in slides {
+        let slide = reader.slide(part)?;
+        let pushed = reader.pres.push_slide_as(*id, slide);
+        pushed.map_err(|e| Error::Model(e.to_string()))?;
+    }
+    *pres = reader.pres;
+    let mut layouts: Vec<_> = reader.layouts.into_iter().collect();
+    let mut masters: Vec<_> = reader.masters.into_iter().collect();
+    layouts.sort_by_key(|l| l.1);
+    masters.sort_by_key(|m| m.1);
+    Ok((layouts, masters))
 }
 
 /// Sections as (name, id, number of slides), when they cover the slides in

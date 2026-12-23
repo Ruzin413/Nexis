@@ -462,6 +462,9 @@ impl<S: Shaper> Core<S> {
 
 impl<S: Shaper> DocEditor<S> {
     pub fn char_state(&self) -> CharState {
+        if let Some(state) = self.equation_char_state() {
+            return state;
+        }
         match self.chosen_text() {
             Some(paras) => self.state_inside(&paras),
             None => self.core.char_state(),
@@ -475,6 +478,9 @@ impl<S: Shaper> DocEditor<S> {
     /// Sets character properties on the selection. When nothing is selected,
     /// on the word that the caret is in, or on what is typed next.
     pub fn format_chars(&mut self, label: &str, props: &[CharProp]) {
+        if self.equation_format(label, props) {
+            return;
+        }
         if let Some(paras) = self.chosen_text() {
             return self.format_inside(label, &paras, props, &[]);
         }
@@ -509,7 +515,7 @@ impl<S: Shaper> DocEditor<S> {
         self.core.sel = before;
     }
 
-    fn is_inside_word(&self, at: Pos) -> bool {
+    pub(crate) fn is_inside_word(&self, at: Pos) -> bool {
         let text = self.core.para_text(at.block);
         let (a, b) = text.split_at_checked(at.offset).unwrap_or_default();
         let ends =
@@ -649,7 +655,7 @@ impl<S: Shaper> DocEditor<S> {
 
     /// Tab: the next cell of a table, a list level deeper in a list, else a tab character.
     pub fn tab(&mut self, back: bool) {
-        if self.tab_cell(back) {
+        if self.equation_tab(back) || self.tab_cell(back) {
             return;
         }
         if let Some(ops) = self.core.plan_level(!back) {
@@ -669,11 +675,19 @@ impl<S: Shaper> DocEditor<S> {
     /// The selection with its formatting, or `None` when nothing is
     /// selected.
     pub fn copy(&self) -> Option<Clip> {
-        self.core.copy_clip()
+        if let Some(clip) = self.equation_copy() {
+            return clip;
+        }
+        let mut clip = self.core.copy_clip()?;
+        super::equation_edit::told(&mut clip);
+        Some(clip)
     }
 
     /// Pastes formatted paragraphs copied in Nexis.
     pub fn paste_clip(&mut self, clip: &Clip) {
+        if self.equation_paste(&clip.text) {
+            return;
+        }
         self.history.end_merge();
         let plan = self.core.plan_paste(clip);
         if self.run("Paste", None, plan).is_err() {

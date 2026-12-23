@@ -11,6 +11,7 @@ mod drawing;
 mod forms;
 mod lists;
 mod refs;
+mod refs_merge;
 mod review;
 mod sections;
 mod sources;

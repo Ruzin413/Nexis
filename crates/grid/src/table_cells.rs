@@ -5,7 +5,8 @@
 use std::collections::HashSet;
 
 use ed_model::sheet::{
-    Border, BorderLine, CellValue, HAlign, Pattern, PatternKind, Style, StyleId, Turn, VAlign,
+    Border, BorderLine, CellValue, HAlign, Pattern, PatternKind, Script, Style, StyleId, Turn,
+    UnderlineKind, VAlign,
 };
 use gpui::{Context, SharedString};
 
@@ -60,6 +61,7 @@ const PATTERN_COLOR: usize = 29;
 const LOCKED: usize = 30;
 const HIDDEN: usize = 31;
 const DIGITS: usize = 32;
+const SCRIPT: usize = 33;
 
 const CATEGORIES: [&str; 11] = [
     "General",
@@ -164,6 +166,21 @@ const TURNS: [(Turn, &str); 7] = [
     (Turn::Degrees(0), "Own degrees"),
 ];
 const OWN_TURN: usize = 6;
+const UNDERLINES: [(Option<UnderlineKind>, &str); 5] = [
+    (None, "None"),
+    (Some(UnderlineKind::Single), "Single"),
+    (Some(UnderlineKind::Double), "Double"),
+    (Some(UnderlineKind::Accounting), "Under the whole cell"),
+    (
+        Some(UnderlineKind::DoubleAccounting),
+        "Double, under the whole cell",
+    ),
+];
+const SCRIPTS: [(Script, &str); 3] = [
+    (Script::Normal, "Normal"),
+    (Script::Super, "Small and raised, as in x²"),
+    (Script::Sub, "Small and lowered, as in H₂O"),
+];
 const LINES: [(BorderLine, &str); 13] = [
     (BorderLine::Thin, "Thin"),
     (BorderLine::Medium, "Medium"),
@@ -229,15 +246,20 @@ pub(crate) enum Side {
     /// Between the rows, and between the columns.
     Rows,
     Cols,
+    /// From corner to corner.
+    Up,
+    Down,
 }
 
-const SIDES: [(Side, &str); 6] = [
+const SIDES: [(Side, &str); 8] = [
     (Side::Top, "Top"),
     (Side::Bottom, "Bottom"),
     (Side::Left, "Left"),
     (Side::Right, "Right"),
     (Side::Rows, "Between rows"),
     (Side::Cols, "Between columns"),
+    (Side::Up, "Corner to corner /"),
+    (Side::Down, "Corner to corner \\"),
 ];
 
 // What the buttons of the page Border send.
@@ -262,7 +284,8 @@ pub(crate) struct Changes {
     pub size: Option<f64>,
     pub bold: Option<bool>,
     pub italic: Option<bool>,
-    pub underline: Option<bool>,
+    pub underline: Option<Option<UnderlineKind>>,
+    pub script: Option<Script>,
     pub strike: Option<bool>,
     pub color: Option<Option<u32>>,
     pub sides: Vec<(Side, Option<Border>)>,
@@ -306,7 +329,11 @@ impl Changes {
         s.font_size = self.size.or(s.font_size);
         set(&mut s.bold, &self.bold);
         set(&mut s.italic, &self.italic);
-        set(&mut s.underline, &self.underline);
+        if let Some(kind) = self.underline {
+            s.underline = kind.is_some();
+            s.underline_kind = kind.unwrap_or_default();
+        }
+        set(&mut s.script, &self.script);
         set(&mut s.strike, &self.strike);
         set(&mut s.font_color, &self.color);
         set(&mut s.fill_color, &self.fill);
@@ -381,6 +408,17 @@ impl Book {
             Side::Right => BorderEdges::Right,
             Side::Top => BorderEdges::Top,
             Side::Bottom => BorderEdges::Bottom,
+            Side::Up | Side::Down => {
+                return self.format_ranges(sheet, ranges, "Borders", |s| {
+                    let mut d = s.borders.diagonal.unwrap_or_default();
+                    d.border = line.unwrap_or(d.border);
+                    match side {
+                        Side::Up => d.up = line.is_some(),
+                        _ => d.down = line.is_some(),
+                    }
+                    s.borders.diagonal = (d.up || d.down).then_some(d);
+                });
+            }
             Side::Rows | Side::Cols => {
                 // The line belongs to the cells on both sides of it.
                 for &r in ranges {
@@ -461,7 +499,7 @@ struct FormatCells {
     /// Lines to draw or take away.
     sides: Vec<(Side, Option<Border>)>,
     /// What is there now, where all cells agree.
-    drawn: [Option<Option<Border>>; 6],
+    drawn: [Option<Option<Border>>; SIDES.len()],
     /// The colors that have no name, by control.
     own_colors: Vec<u32>,
     sample: SharedString,
@@ -775,7 +813,8 @@ impl FormatCells {
             size,
             bold: on(BOLD),
             italic: on(ITALIC),
-            underline: on(UNDERLINE),
+            underline: pick(UNDERLINE).and_then(|i| Some(UNDERLINES.get(i)?.0)),
+            script: pick(SCRIPT).and_then(|i| Some(SCRIPTS.get(i)?.0)),
             strike: on(STRIKE),
             color: pick(COLOR).map(|i| self.color_at(i)),
             sides: self.sides.clone(),
@@ -898,6 +937,7 @@ impl Dialog for FormatCells {
                 row("Italic", ITALIC),
                 row("Underline", UNDERLINE),
                 row("Strikethrough", STRIKE),
+                row("Letters", SCRIPT),
             ],
             3 => {
                 let mut all = Row::new("", []);
@@ -958,7 +998,7 @@ impl Dialog for FormatCells {
                 }
             }
             INSIDE => {
-                for (side, _) in &SIDES[4..] {
+                for (side, _) in &SIDES[4..6] {
                     self.set(*side, line);
                 }
             }
@@ -992,9 +1032,8 @@ impl Dialog for FormatCells {
         if changes == Changes::default() {
             return Ok(());
         }
-        let ranges = view.rects();
-        view.formatting(cx, |book, sheet, _| {
-            book.change_cells(sheet, &ranges, &changes)
+        view.formatting_numbers("Format cells", cx, |book, sheet, ranges| {
+            book.change_cells(sheet, ranges, &changes)
         });
         Ok(())
     }
@@ -1084,6 +1123,9 @@ impl SheetView {
             }
         });
         let number = |n: Option<f64>| n.map_or(String::new(), |n| n.to_string());
+        let underline = common(s, |s| s.underline.then_some(s.underline_kind));
+        let underline = underline.and_then(|u| place(&UNDERLINES, &u));
+        let script = common(s, |s| s.script).and_then(|v| place(&SCRIPTS, &v));
         let sides = SIDES.map(|(side, _)| {
             common(s, |s| match side {
                 Side::Left => s.borders.left,
@@ -1091,6 +1133,8 @@ impl SheetView {
                 Side::Top | Side::Rows => s.borders.top,
                 Side::Bottom => s.borders.bottom,
                 Side::Cols => s.borders.left,
+                Side::Up => s.borders.diagonal.filter(|d| d.up).map(|d| d.border),
+                Side::Down => s.borders.diagonal.filter(|d| d.down).map(|d| d.border),
             })
         });
         let chosen_amount =
@@ -1132,7 +1176,7 @@ impl SheetView {
             self.new_field(&number(font_size), "", cx),
             check(common(s, |s| s.bold)),
             check(common(s, |s| s.italic)),
-            check(common(s, |s| s.underline)),
+            list(names(&UNDERLINES), underline),
             check(common(s, |s| s.strike)),
             list(colors(), color_place(color)),
             list(names(&LINES), Some(0)),
@@ -1146,6 +1190,7 @@ impl SheetView {
                 &["123", "१२३"],
                 usize::from(amount.as_ref().is_some_and(|a| a.nepali)),
             ),
+            list(names(&SCRIPTS), script),
         ];
         let mut dialog = FormatCells {
             before: (0..controls.len()).map(|i| chosen(&controls, i)).collect(),
@@ -1248,7 +1293,8 @@ mod tests {
             })),
             bold: Some(true),
             turn: Some(Turn::Degrees(45)),
-            sides: vec![(Side::Rows, line), (Side::Left, line)],
+            sides: vec![(Side::Rows, line), (Side::Left, line), (Side::Up, line)],
+            underline: Some(Some(UnderlineKind::Double)),
             locked: Some(false),
             ..Changes::default()
         };
@@ -1261,6 +1307,9 @@ mod tests {
         assert!(style.bold && style.unlocked && style.turn == Turn::Degrees(45));
         assert_eq!((style.borders.bottom, style.borders.left), (line, line));
         assert_eq!((style.borders.top, style.borders.right), (None, None));
+        let across = style.borders.diagonal.unwrap();
+        assert!(across.up && !across.down);
+        assert!(style.underline && style.underline_kind.is_double());
         assert_eq!(b.cell_style(0, below).borders.top, line);
         assert_eq!(b.cell_style(0, beside).borders.left, None);
         b.undo();

@@ -29,17 +29,21 @@ use super::slides_file::{self, SlidesFile};
 use super::word_file::{self, WordFile};
 use crate::ai::panel::Assistant;
 use crate::ai::saved::{ago, now_ms};
-use crate::deck::SlidesView;
+use crate::deck::{MakeAlbum, SlidesView, TakeSlides};
 use crate::habits::Kept;
 use crate::pdf_export;
 use crate::pdf_view::PdfView;
 use crate::pdf_view::file::{PdfFile, Refused};
 use crate::preferences;
-use crate::view::DocumentView;
+use crate::view::{DocumentView, FinishMail};
 
+mod album;
 mod compare;
+mod compare_merge;
 mod info;
 mod print;
+mod reuse;
+mod several;
 
 /// The name of a workbook that was never saved.
 const UNTITLED: &str = "Book1";
@@ -105,6 +109,8 @@ pub struct Files {
     slides: Entity<SlidesView>,
     pdf: Entity<PdfView>,
     print: Entity<crate::print::PrintPane>,
+    /// The letters of a mail merge, on their way to the page for printing.
+    letters: Option<Box<ed_model::doc::Doc>>,
     assistant: Entity<Assistant>,
     link: SheetFile,
     word: WordFile,
@@ -135,7 +141,10 @@ pub struct Files {
     /// The user agreed to close; the window may go.
     closing: bool,
     _tick: Task<()>,
-    _subscriptions: Vec<Subscription>,
+    /// Those that show what is open. `shell` and `print` belong to the one
+    /// the user works in.
+    windows: Vec<several::Open>,
+    keys: Option<Subscription>,
 }
 
 impl Files {
@@ -161,59 +170,6 @@ impl Files {
         };
         let settings = shell.read(cx).settings();
         let (print, print_leaves) = print::pane(&shell, window, cx);
-        let subscriptions = vec![
-            print_leaves,
-            cx.subscribe_in(&settings, window, |this, _, event, window, cx| {
-                this.on_settings(event, window, cx)
-            }),
-            cx.observe_window_appearance(window, |this, window, cx| this.apply_look(window, cx)),
-            cx.subscribe_in(
-                &shell,
-                window,
-                |this, _, event: &ShellEvent, window, cx| match event {
-                    ShellEvent::KindChanged(_) => this.update_title(window, cx),
-                    ShellEvent::File(command) => this.command(command.clone(), window, cx),
-                    _ => {}
-                },
-            ),
-            cx.subscribe_in(
-                &sheet,
-                window,
-                |this, sheet, event: &SheetEvent, window, cx| {
-                    if *event == SheetEvent::Changed {
-                        if this.sheet.read(cx).book().is_modified() {
-                            this.sheet_copies.timer.changed(now_ms());
-                        }
-                        this.update_title(window, cx);
-                    }
-                    crate::sheet::answer(sheet, event, window, cx);
-                },
-            ),
-            cx.observe_in(&document, window, |this, document, window, cx| {
-                let (changes, modified) = document
-                    .read(cx)
-                    .word()
-                    .map_or((0, false), |e| (e.changes(), e.is_modified()));
-                if changes != this.word_changes {
-                    this.word_changes = changes;
-                    if modified {
-                        this.word_copies.timer.changed(now_ms());
-                    }
-                    this.update_title(window, cx);
-                }
-            }),
-            cx.observe_in(&slides, window, |this, slides, window, cx| {
-                let e = slides.read(cx).editor();
-                let (changes, modified) = (e.changes(), e.is_modified());
-                if changes != this.slides_changes {
-                    this.slides_changes = changes;
-                    if modified {
-                        this.slides_copies.timer.changed(now_ms());
-                    }
-                    this.update_title(window, cx);
-                }
-            }),
-        ];
         let tick = cx.spawn(async move |this: WeakEntity<Files>, cx| {
             loop {
                 cx.background_executor().timer(TICK).await;
@@ -242,6 +198,7 @@ impl Files {
             slides,
             pdf,
             print,
+            letters: None,
             assistant,
             link,
             word: WordFile::new(),
@@ -263,8 +220,11 @@ impl Files {
             working: false,
             closing: false,
             _tick: tick,
-            _subscriptions: subscriptions,
+            windows: Vec::new(),
+            keys: None,
         };
+        let (shell, print) = (this.shell.clone(), this.print.clone());
+        this.add_window_with(shell, print, print_leaves, window, cx);
         settings.update(cx, |s, cx| {
             s.set_preferences(this.prefs.clone(), cx);
             s.set_about(about(), cx);
@@ -277,6 +237,116 @@ impl Files {
         this.refresh_lists(cx);
         this.update_title(window, cx);
         this
+    }
+
+    /// What a window that shows the files is listened to for.
+    fn listen(
+        &self,
+        shell: &Entity<Shell>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Vec<Subscription> {
+        let settings = shell.read(cx).settings();
+        vec![
+            cx.subscribe_in(&settings, window, |this, _, event, window, cx| {
+                this.enter(window, cx);
+                this.on_settings(event, window, cx)
+            }),
+            cx.observe_window_activation(window, |this, window, cx| {
+                if window.is_window_active() {
+                    this.enter(window, cx);
+                }
+            }),
+            cx.observe_window_appearance(window, |this, window, cx| this.apply_look(window, cx)),
+            cx.subscribe_in(
+                shell,
+                window,
+                |this, _, event: &ShellEvent, window, cx| match event {
+                    ShellEvent::KindChanged(kind) => {
+                        if *kind != Kind::Excel {
+                            this.close_others(cx);
+                        }
+                        this.update_title(window, cx)
+                    }
+                    ShellEvent::File(command) => {
+                        this.enter(window, cx);
+                        this.command(command.clone(), window, cx)
+                    }
+                    _ => {}
+                },
+            ),
+            cx.subscribe_in(
+                &self.sheet.clone(),
+                window,
+                |this, sheet, event: &SheetEvent, window, cx| {
+                    if !this.is_front(window, cx) {
+                        return;
+                    }
+                    if *event == SheetEvent::Changed {
+                        if this.sheet.read(cx).book().is_modified() {
+                            this.sheet_copies.timer.changed(now_ms());
+                        }
+                        this.update_title(window, cx);
+                    }
+                    crate::sheet::answer(sheet, event, window, cx);
+                },
+            ),
+            cx.observe_in(
+                &self.document.clone(),
+                window,
+                |this, document, window, cx| {
+                    let (changes, modified) = document
+                        .read(cx)
+                        .word()
+                        .map_or((0, false), |e| (e.changes(), e.is_modified()));
+                    if changes != this.word_changes {
+                        this.word_changes = changes;
+                        if modified {
+                            this.word_copies.timer.changed(now_ms());
+                        }
+                        this.update_title(window, cx);
+                    }
+                },
+            ),
+            cx.subscribe_in(
+                &self.document.clone(),
+                window,
+                |this, _, ask: &FinishMail, window, cx| {
+                    if this.is_front(window, cx) {
+                        this.finish_mail(ask.clone(), window, cx);
+                    }
+                },
+            ),
+            cx.subscribe_in(
+                &self.slides.clone(),
+                window,
+                |this, _, ask: &TakeSlides, window, cx| {
+                    if this.is_front(window, cx) {
+                        this.take_slides(ask.clone(), window, cx);
+                    }
+                },
+            ),
+            cx.subscribe_in(
+                &self.slides.clone(),
+                window,
+                |this, _, ask: &MakeAlbum, window, cx| {
+                    if this.is_front(window, cx) {
+                        this.make_album(ask.clone(), window, cx);
+                    }
+                },
+            ),
+            cx.observe_in(&self.slides.clone(), window, |this, slides, window, cx| {
+                let e = slides.read(cx).editor();
+                let (changes, modified) = (e.changes(), e.is_modified());
+                if changes != this.slides_changes {
+                    this.slides_changes = changes;
+                    if modified {
+                        this.slides_copies.timer.changed(now_ms());
+                    }
+                    this.update_title(window, cx);
+                }
+            }),
+        ]
     }
 
     /// Opens what the window starts with: `file`, or the last file if the
@@ -326,6 +396,9 @@ impl Files {
         if let Err(why) = saved {
             self.shell
                 .update(cx, |s, cx| s.set_notice(Some(why.into()), cx));
+        }
+        if (&prefs.font, prefs.size) != (&self.prefs.font, self.prefs.size) {
+            crate::view::design_default::letters_changed(&prefs);
         }
         self.prefs = prefs;
         self.apply_look(window, cx);
@@ -391,6 +464,10 @@ impl Files {
     pub fn should_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if self.closing {
             return true;
+        }
+        // Only the last window asks about unsaved work.
+        if self.windows.len() > 1 {
+            return !self.working && self.leave(window, cx);
         }
         self.keep_habits(cx);
         if guard::questions(Leave::CloseWindow, self.work(cx)).is_empty() {
@@ -465,25 +542,18 @@ impl Files {
     }
 
     fn update_title(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let modified = self.sheet.read(cx).book().is_modified();
-        let name = self.link.name(UNTITLED);
-        let word_modified = self.word_modified(cx);
-        let word_name = self.word.name(UNTITLED_DOC);
-        let slides_modified = self.slides_modified(cx);
-        let slides_name = self.deck.name(UNTITLED_SLIDES);
-        let pdf_name = self.name(Kind::Pdf);
-        self.shell.update(cx, |s, cx| {
-            s.set_sheet_title(name.into(), modified, cx);
-            s.set_document_title(word_name.into(), word_modified, cx);
-            s.set_slides_title(slides_name.into(), slides_modified, cx);
-            s.set_pdf_title(pdf_name.into(), cx);
-        });
-        let title = self.shell.read(cx).title();
-        window.set_window_title(&if title.is_empty() {
-            "Nexis".to_owned()
-        } else {
-            format!("{title} - Nexis")
-        });
+        let folder = self
+            .word
+            .path()
+            .and_then(Path::parent)
+            .map(Path::to_path_buf);
+        self.document
+            .update(cx, |d, _| d.set_folder(folder.as_deref()));
+        let folder = self.deck.path().and_then(Path::parent);
+        let folder = folder.map(Path::to_path_buf);
+        self.slides.update(cx, |s, _| s.set_folder(folder));
+        self.tell_pages(cx);
+        self.name_windows(Some(window), cx);
     }
 
     fn copies(&mut self, kind: Kind) -> &mut Copies {
@@ -597,6 +667,7 @@ impl Files {
 
     /// Puts another workbook in the spreadsheet.
     fn install(&mut self, book: Book, link: SheetFile, cx: &mut Context<Self>) {
+        self.close_others(cx);
         self.drop_copy(Kind::Excel);
         self.link = link;
         self.sheet.update(cx, |view, cx| view.set_book(book, cx));
@@ -663,11 +734,6 @@ impl Files {
             .document
             .update(cx, |d, _| d.word_mut().map(|e| e.substituted_fonts()))
             .unwrap_or_default();
-        // Carlito has Calibri's widths, so lines break as in Word.
-        let fonts: Vec<String> = fonts
-            .into_iter()
-            .filter(|f| !f.eq_ignore_ascii_case("Calibri"))
-            .collect();
         let text = (!fonts.is_empty()).then(|| {
             format!(
                 "This document uses fonts Nexis does not have, shown with similar ones: {}. Lines may break differently than in Word.",
@@ -739,6 +805,7 @@ impl Files {
             Kind::Excel => {
                 let link = &mut self.link;
                 self.sheet.update(cx, |view, cx| {
+                    view.remember();
                     view.update_book(cx, |book| link.save(book, target, check, &mut RealIo))
                 })?;
             }
@@ -801,6 +868,9 @@ async fn run(this: &WeakEntity<Files>, command: FileCommand, cx: &mut AsyncWindo
         FileCommand::NewFrom => info::new_from(this, cx).await,
         FileCommand::NewTemplate(number) => info::new_template(this, number, cx).await,
         FileCommand::ShowInFolder(path) => cx.update(|_, cx| cx.reveal_path(&path)).ok(),
+        FileCommand::NewWindow => cx
+            .update(|window, cx| crate::windows::open(this, window, cx))
+            .ok(),
         FileCommand::ShowPrint => this.update(cx, |this, cx| this.show_print(cx)).ok(),
         FileCommand::RemoveRecent(_) => Some(()),
     };
@@ -908,6 +978,7 @@ async fn home(this: &WeakEntity<Files>, cx: &mut AsyncWindowContext) -> Option<(
         this.install_slides(pres, link, false, cx);
         this.install_pdf(None, cx);
         this.refresh_lists(cx);
+        this.close_others(cx);
         this.shell.update(cx, |s, cx| s.show_home(window, cx));
     })
     .ok()

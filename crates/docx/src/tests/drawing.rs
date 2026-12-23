@@ -26,14 +26,14 @@ fn picture(doc: &Doc, n: usize) -> (Pos, Image) {
     }
 }
 
-fn shape(doc: &Doc, n: usize) -> (Pos, Shape) {
+pub(super) fn shape(doc: &Doc, n: usize) -> (Pos, Shape) {
     match objects(doc).swap_remove(n) {
         (at, Inline::Shape(s)) => (at, s),
         other => panic!("{other:?}"),
     }
 }
 
-fn swap(doc: &mut Doc, at: Pos, new: Inline) {
+pub(super) fn swap(doc: &mut Doc, at: Pos, new: Inline) {
     for op in doc.replace_object(at, new).unwrap() {
         doc.apply(&op).unwrap();
     }

@@ -9,6 +9,7 @@
 mod apart;
 mod axes;
 mod cache;
+mod change;
 mod color;
 mod draw;
 mod extras;
@@ -20,19 +21,23 @@ mod read;
 mod round;
 mod scale;
 mod space;
+mod special;
+mod special_draw;
 mod stack;
 mod trend;
 mod write;
 mod xml;
 
 pub use cache::Cache;
+pub use change::{COLORS, Part, STYLES, TREND_LINES, color_of};
 pub use color::{BaseColor, ChartColor, ColorMod, Theme, ThemeSlot, default_color};
 pub use draw::{Drawing, Mark, Options, Place, draw};
 pub use ed_render::Color;
 pub use format::format_number;
-pub use kinds::{Column, KINDS, Kind, Look, Stacking, Table};
+pub use kinds::{Column, KINDS, Kind, Look, SHEET_KINDS, Stacking, Table};
 pub use model::*;
 pub use read::read;
+pub use special::{BinRule, Bins, Boxes, Heads, Special, SpecialKind};
 pub use write::{update, write};
 
 #[derive(Debug, thiserror::Error)]
@@ -53,5 +58,7 @@ mod draw_tests;
 mod kinds_tests;
 #[cfg(test)]
 mod read_tests;
+#[cfg(test)]
+mod special_tests;
 #[cfg(test)]
 mod write_tests;

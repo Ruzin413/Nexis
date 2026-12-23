@@ -17,7 +17,7 @@ impl<S: Shaper> Core<S> {
     /// The number of the page every paragraph of the body starts on. Lays
     /// the whole text out.
     pub(crate) fn page_labels(&mut self) -> HashMap<BlockId, String> {
-        self.in_body(|c| {
+        self.on_sheets(|c| {
             let mut out = HashMap::new();
             for i in 0..c.items.len() {
                 c.ensure_item(i);
@@ -151,7 +151,9 @@ impl<S: Shaper> DocEditor<S> {
         let labels = self.core.page_labels();
         let page = |p: Pos| labels.get(&p.block).cloned();
         let index = self.core.doc.update_index(&page);
+        let laws = self.core.doc.update_authorities(&page);
         self.refresh_step(label, index);
+        self.refresh_step(label, laws);
     }
 
     /// One of several steps that are undone together.

@@ -10,10 +10,12 @@ use ed_ui::actions::{
     Copy, Cut, InsertCommand, Paste, SectionCommand, SlidePageCommand, SlideReviewCommand,
     TableCommand,
 };
+use ed_ui::names::Named;
+use ed_ui::prompt;
 use ed_ui::theme::{self, rgb};
 use gpui::{
-    AnyElement, Context, FocusHandle, FontWeight, KeyDownEvent, MouseButton, MouseDownEvent,
-    Pixels, SharedString, Window, anchored, deferred, div, prelude::*, px,
+    Action, AnyElement, Context, FocusHandle, Focusable, FontWeight, KeyDownEvent, MouseButton,
+    MouseDownEvent, Pixels, SharedString, Window, anchored, deferred, div, prelude::*, px,
 };
 
 use super::spelling::{OpenMenu, Place};
@@ -42,6 +44,8 @@ pub(super) struct Menu {
     /// By the arrow keys.
     chosen: Option<usize>,
     focus: FocusHandle,
+    /// What gets the keys again when the menu closes.
+    back: FocusHandle,
 }
 
 /// More suggestions than these make the menu long and are hardly right.
@@ -181,6 +185,44 @@ impl SlidesView {
             Some(t) if self.is_selected(t) => {}
             Some(t) => self.editor.edit_text_at(t),
             None => self.editor.select_shapes(vec![id]),
+        }
+    }
+
+    /// A right click in the speaker notes.
+    pub(super) fn notes_menu(
+        &mut self,
+        ev: &MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        cx.stop_propagation();
+        let Some(text) = self.notes.as_ref().map(|n| n.text.clone()) else {
+            return;
+        };
+        let at = text.read(cx).place_under(ev.position);
+        let selected = text.read(cx).selection();
+        if !(selected.start <= at && at <= selected.end) || selected.is_empty() {
+            text.update(cx, |t, cx| t.select(at..at, cx));
+        }
+        let some = !text.read(cx).selection().is_empty();
+        let mut lines = Vec::new();
+        if let Some((place, at)) = self.line_of_notes(at) {
+            let here = |f: &Found| f.range.start <= at && at <= f.range.end;
+            if let Some(f) = self.problems_in(place).into_iter().find(here) {
+                lines = mending(place, &f, self.suggestions(&f));
+            }
+        }
+        let press = |name: &'static str, keys, action: fn() -> Box<dyn Action>| {
+            item(name, keys, move |_, w, cx| w.dispatch_action(action(), cx))
+        };
+        lines.extend([
+            when(press("Cut", "Ctrl+X", || Box::new(prompt::Cut)), some),
+            when(press("Copy", "Ctrl+C", || Box::new(prompt::Copy)), some),
+            press("Paste", "Ctrl+V", || Box::new(prompt::Paste)),
+        ]);
+        self.open_menu(ev.position, lines, window, cx);
+        if let Some(menu) = &mut self.spelling.menu {
+            menu.back = text.focus_handle(cx);
         }
     }
 
@@ -350,6 +392,7 @@ impl SlidesView {
             lines,
             chosen: None,
             focus,
+            back: self.focus.clone(),
         });
         cx.notify();
     }
@@ -364,8 +407,8 @@ impl SlidesView {
     }
 
     fn close_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.spelling.menu.take().is_some() {
-            window.focus(&self.focus, cx);
+        if let Some(menu) = self.spelling.menu.take() {
+            window.focus(&menu.back, cx);
             cx.notify();
         }
     }
@@ -439,6 +482,7 @@ impl SlidesView {
                 ..
             } => div()
                 .id(("slide-menu", i))
+                .named_as(gpui::Role::MenuItem, name.clone())
                 .flex()
                 .items_center()
                 .gap_4()

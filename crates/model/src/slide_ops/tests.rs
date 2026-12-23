@@ -622,6 +622,17 @@ fn concrete(p: &mut Presentation, a: &Action, layouts: &[LayoutId]) -> Option<Sl
                         custom: None,
                     },
                 },
+                14 if v % 32 > 15 => SlideOp::SetName {
+                    slide,
+                    shape,
+                    name: format!("आकार {v}"),
+                    hidden: v % 3 == 0,
+                },
+                14 if v % 32 > 7 => SlideOp::SetStyle {
+                    slide,
+                    shape,
+                    style: quick_style(usize::from(v) % 6, 2).map(|s| Box::new(s.style)),
+                },
                 14 => SlideOp::SetDescription {
                     slide,
                     shape,

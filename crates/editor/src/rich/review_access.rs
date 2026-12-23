@@ -722,6 +722,8 @@ impl<S: Shaper> Core<S> {
                 let new = all.iter().zip(levels).filter(|(h, l)| h.level != *l);
                 let new: Vec<_> = new.map(|(h, l)| (h.block, l)).collect();
                 ops = self.heading_ops(&new);
+                // It stays the same heading: a colour of its own does too.
+                ops.retain(|op| !matches!(op, DocOp::FormatText { .. }));
             }
             AccessKind::LooksLikeHeading => ops = self.heading_ops(&self.new_levels(found)),
             AccessKind::LinkText => return None,

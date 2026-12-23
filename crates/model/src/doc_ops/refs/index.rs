@@ -16,7 +16,7 @@ pub struct IndexMark {
 }
 
 /// Quotes a word of a field code.
-fn quoted(text: &str) -> String {
+pub(super) fn quoted(text: &str) -> String {
     let text = clean_text(text.trim());
     format!("\"{}\"", text.replace('\\', "\\\\").replace('"', "\\\""))
 }
@@ -39,7 +39,7 @@ fn parts(entry: &str) -> Vec<String> {
 }
 
 /// Entries are sorted as they are read, whatever their case.
-fn sort_key(s: &str) -> (String, String) {
+pub(super) fn sort_key(s: &str) -> (String, String) {
     let letters = s
         .chars()
         .filter(|c| c.is_alphanumeric() || *c == ' ' || is_mark(*c));

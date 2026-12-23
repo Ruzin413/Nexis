@@ -4,11 +4,16 @@
 use std::sync::{Arc, LazyLock};
 use std::time::{Duration, Instant};
 
-use ed_model::slides::{SlideError, TransitionKind};
+use ed_model::slides::{SlideError, TransitionKind, TransitionSound};
+use ed_slides::sounds;
 use ed_slides::transitions::picture;
 use ed_slides::transitions_list::{OFFERED, key_of, kind_of, place_of};
-use ed_ui::actions::{LatePicture, OfferedChange, SlideChangeCommand, SlideChangeState};
-use gpui::{Context, Div, RenderImage, Window, div, prelude::*, px};
+use ed_ui::actions::{
+    LatePicture, OfferedChange, SlideChangeCommand, SlideChangeState, SlideSound,
+};
+use gpui::{
+    Context, Div, PathPromptOptions, PromptLevel, RenderImage, Window, div, prelude::*, px,
+};
 
 use super::SlidesView;
 use crate::canvas::{Area, Canvas};
@@ -66,12 +71,33 @@ pub(super) struct Preview {
 
 impl SlidesView {
     pub(super) fn change_state(&self) -> SlideChangeState {
-        let kind = self.editor.transition().map(|t| &t.kind);
+        let now = self.editor.transition();
+        let kind = now.map(|t| &t.kind);
         let kind = kind.filter(|k| **k != TransitionKind::None);
+        let sound = now.and_then(|t| t.sound.as_ref());
+        let (sound, sound_name, repeat) = match sound {
+            None => (SlideSound::None, "No Sound".to_string(), false),
+            Some(TransitionSound::Stop) => (SlideSound::Stop, "Stop Previous".to_string(), false),
+            Some(s @ TransitionSound::Play { name, repeat, .. }) => match sounds::offered(s) {
+                Some(i) => (
+                    SlideSound::Offered(i),
+                    sounds::SOUNDS[i].to_string(),
+                    *repeat,
+                ),
+                None => {
+                    let name = name.strip_suffix(".wav").unwrap_or(name);
+                    (SlideSound::File, name.to_string(), *repeat)
+                }
+            },
+        };
         SlideChangeState {
             offered: offered(),
             at: kind.and_then(place_of),
             any: kind.is_some(),
+            sounds: &sounds::SOUNDS,
+            sound,
+            sound_name,
+            repeat,
         }
     }
 
@@ -107,9 +133,97 @@ impl SlidesView {
                 self.change_transition(|t| t.kind = kind_of(key))?;
             }
             SlideChangeCommand::Preview => {}
+            SlideChangeCommand::Sound(sound) => return self.slide_sound(sound, window, cx),
+            SlideChangeCommand::Repeat(on) => {
+                return self.change_transition(|t| {
+                    if let Some(TransitionSound::Play { repeat, .. }) = &mut t.sound {
+                        *repeat = on;
+                    }
+                });
+            }
         }
         self.begin_preview(window, cx);
         Ok(())
+    }
+
+    fn slide_sound(
+        &mut self,
+        sound: SlideSound,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<(), SlideError> {
+        let new = match sound {
+            SlideSound::None => None,
+            SlideSound::Stop => Some(TransitionSound::Stop),
+            SlideSound::Offered(i) => Some(self.editor.offered_sound(i)?),
+            SlideSound::File => {
+                self.pick_sound(window, cx);
+                return Ok(());
+            }
+        };
+        self.set_sound(new)?;
+        self.hear(cx);
+        Ok(())
+    }
+
+    /// Another sound goes on starting over if the one before did.
+    fn set_sound(&mut self, mut new: Option<TransitionSound>) -> Result<(), SlideError> {
+        self.change_transition(|t| {
+            if let Some(TransitionSound::Play { repeat: old, .. }) = &t.sound
+                && let Some(TransitionSound::Play { repeat, .. }) = &mut new
+            {
+                *repeat = *old;
+            }
+            t.sound = new;
+        })
+    }
+
+    fn pick_sound(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let paths = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("Choose a sound".into()),
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(Ok(Some(paths))) = paths.await else {
+                return;
+            };
+            let Some(path) = paths.into_iter().next() else {
+                return;
+            };
+            let name = path.file_name().unwrap_or_default();
+            let name = name.to_string_lossy().into_owned();
+            // A video chosen by mistake is not read whole.
+            let bytes = cx.background_executor().spawn(async move {
+                let size = std::fs::metadata(&path).ok()?.len();
+                let fits = size <= sounds::LARGEST as u64;
+                fits.then(|| std::fs::read(&path).ok())?
+            });
+            let bytes = bytes.await.unwrap_or_default();
+            let _ = this.update_in(cx, |this, window, cx| {
+                match this.editor.sound(bytes, &name) {
+                    Ok(sound) => {
+                        let _ = this.set_sound(Some(sound));
+                        this.hear(cx);
+                    }
+                    Err(_) => {
+                        let detail = format!(
+                            "{name} is not a sound a slide can come with. WAV files up to 32 MB work."
+                        );
+                        let _answer = window.prompt(
+                            PromptLevel::Info,
+                            "The sound could not be used",
+                            Some(&detail),
+                            &["OK"],
+                            cx,
+                        );
+                    }
+                }
+                this.changed(window, cx);
+            });
+        })
+        .detach();
     }
 
     fn begin_preview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -122,6 +236,7 @@ impl SlidesView {
         if cx.reduce_motion() {
             return;
         }
+        self.hear(cx);
         let at = self.editor.current();
         let stills = Stills {
             old: at.checked_sub(1).and_then(|i| self.still(i, window)),

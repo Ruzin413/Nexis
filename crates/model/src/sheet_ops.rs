@@ -10,8 +10,9 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use crate::history::Document;
 use crate::sheet::{
-    Anchor, BookProtection, Cell, CellLink, CellRange, CellRef, Corner, DefinedName, DrawingKind,
-    PartKind, Pivot, Sheet, SheetPart, Style, StyleId, Table, Workbook, sparks_fit, usable_merges,
+    Anchor, BookDesign, BookProtection, Cell, CellLink, CellRange, CellRef, Corner, DefinedName,
+    DrawingKind, PartKind, Pivot, Sheet, SheetPart, Style, StyleId, Table, Workbook, sparks_fit,
+    usable_merges,
 };
 use crate::suggest::Inspect;
 
@@ -234,6 +235,9 @@ pub enum SheetOp {
     SetNames(Vec<DefinedName>),
     /// Locks the order and names of the sheets, or not.
     SetBookProtection(Box<BookProtection>),
+    /// Another theme, with the styles as they are in it; made by
+    /// [`Workbook::designed`].
+    SetDesign(Box<BookDesign>),
     /// Applies all of these in order, or none if one fails.
     Batch(Vec<SheetOp>),
 }
@@ -729,6 +733,13 @@ fn shift_parts(sheet: &mut Sheet, axis: Axis, at: u32, count: u32, insert: bool)
             })
             .collect();
     }
+    if !sheet.scenarios.list.is_empty() {
+        let cell = |p: CellRef| {
+            let v = axis.of(p);
+            Some(axis.with(p, moved(v, v, at, count, axis, insert)?.0))
+        };
+        sheet.scenarios.shift(cell, range);
+    }
     for d in &mut sheet.drawings {
         d.anchor = shift_anchor(d.anchor, axis, at, count, insert);
     }
@@ -837,6 +848,7 @@ fn check_part(part: &SheetPart) -> Result<(), SheetError> {
         SheetPart::Links(list) => list.iter().all(CellLink::is_valid),
         SheetPart::Sparks(list) => sparks_fit(list),
         SheetPart::Protection(p) => p.is_valid(),
+        SheetPart::Scenarios(s) => s.is_valid(),
         SheetPart::Screen(_) | SheetPart::Tab(_) => true,
     };
     if ok {
@@ -1695,6 +1707,10 @@ impl Document for Workbook {
                 let old = std::mem::replace(&mut self.protection, (**new).clone());
                 Ok(SheetOp::SetBookProtection(Box::new(old)))
             }
+            SheetOp::SetDesign(new) => {
+                let old = self.swap_design((**new).clone());
+                Ok(SheetOp::SetDesign(Box::new(old)))
+            }
             SheetOp::Batch(ops) => self.batch(ops),
         }
     }
@@ -1832,6 +1848,7 @@ impl Inspect for Workbook {
             SheetOp::MoveSheet { from, to } => vec![T::SheetName(from), T::SheetName(to)],
             SheetOp::SetNames(_) => vec![T::Names],
             SheetOp::SetBookProtection(_) => vec![T::Protection],
+            SheetOp::SetDesign(_) => vec![T::Style(0)],
             SheetOp::Batch(ref ops) => {
                 let mut all: Vec<T> = Vec::new();
                 for t in ops.iter().flat_map(|op| self.targets(op)) {

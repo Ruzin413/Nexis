@@ -1,4 +1,7 @@
-//! The thesaurus beside the page: other words for the one at the caret.
+//! The thesaurus beside the page: other words for the one at the caret, in
+//! documents and spreadsheets.
+
+use std::rc::Rc;
 
 use ed_spell::{Meaning, synonyms};
 use ed_ui::pane::{self, Pane};
@@ -6,7 +9,7 @@ use ed_ui::prompt::{Prompt, Submitted};
 use ed_ui::theme::{self, rgb};
 use gpui::{
     App, Context, Div, Entity, FocusHandle, Focusable, FontWeight, MouseButton, Stateful,
-    Subscription, Window, div, prelude::*, px,
+    Subscription, WeakEntity, Window, div, prelude::*, px,
 };
 
 use super::DocumentView;
@@ -17,8 +20,16 @@ const ID: &str = "thesaurus";
 /// So many words of one meaning are shown.
 const MOST: usize = 24;
 
-pub(super) struct ThesaurusPane {
-    document: Entity<DocumentView>,
+/// Where the words come from and go to.
+pub(crate) trait WordPlace {
+    fn can_edit(&self, cx: &App) -> bool;
+    /// Puts `with` in place of the word there if it is one of `known`: the
+    /// one that was looked up, or was put there from here. Else at the caret.
+    fn put(&self, with: &str, known: &[String], window: &mut Window, cx: &mut App);
+}
+
+pub(crate) struct ThesaurusPane {
+    place: Rc<dyn WordPlace>,
     focus: FocusHandle,
     prompt: Entity<Prompt>,
     word: String,
@@ -54,32 +65,72 @@ impl DocumentView {
         let word = here.map(|w| w.2).unwrap_or_default();
         let trim = |c: char| !c.is_alphanumeric();
         let word = word.trim_matches(trim).to_string();
-        if let Some(pane) = self.synonym_pane.upgrade() {
-            if pane::is_shown(ID, window, cx) || !word.is_empty() {
-                pane.update(cx, |p, cx| p.look_up(word, true, cx));
-                return pane::focus(ID, window, cx);
-            }
-        }
-        let document = cx.entity();
-        let view = cx.new(|cx| ThesaurusPane::new(document, window, cx));
-        view.update(cx, |p, cx| p.look_up(word, false, cx));
-        self.synonym_pane = view.downgrade();
-        pane::show(
-            Pane::new(ID, "Thesaurus", "book-text", view, cx),
-            window,
-            cx,
-        );
+        let place = Rc::new(cx.entity());
+        self.synonym_pane = open(&self.synonym_pane, word, place, window, cx);
     }
 }
 
+impl WordPlace for Entity<DocumentView> {
+    fn can_edit(&self, cx: &App) -> bool {
+        self.read(cx).word().is_some_and(|e| e.can_edit())
+    }
+
+    fn put(&self, with: &str, known: &[String], window: &mut Window, cx: &mut App) {
+        self.update(cx, |v, cx| {
+            let here = v.word().and_then(|e| e.words_here());
+            v.word_edit(window, cx, |e| {
+                let part = here.and_then(|(block, range, text)| {
+                    let mut known = known.iter();
+                    let (i, n) = known.find_map(|w| Some((text.find(w)?, w.len())))?;
+                    let start = range.start + i;
+                    Some((block, start..start + n))
+                });
+                match part {
+                    Some((block, range)) => {
+                        e.correct(block, range, with);
+                    }
+                    None => e.insert_text(with, "Insert word"),
+                }
+            });
+            window.focus(&v.focus, cx);
+        });
+    }
+}
+
+/// Looks `word` up in the pane that is `open`, or in a new one.
+pub(crate) fn open(
+    open: &WeakEntity<ThesaurusPane>,
+    word: String,
+    place: Rc<dyn WordPlace>,
+    window: &mut Window,
+    cx: &mut App,
+) -> WeakEntity<ThesaurusPane> {
+    if let Some(pane) = open.upgrade()
+        && (pane::is_shown(ID, window, cx) || !word.is_empty())
+    {
+        pane.update(cx, |p, cx| p.look_up(word, true, cx));
+        pane::focus(ID, window, cx);
+        return open.clone();
+    }
+    let view = cx.new(|cx| ThesaurusPane::new(place, window, cx));
+    view.update(cx, |p, cx| p.look_up(word, false, cx));
+    let new = view.downgrade();
+    pane::show(
+        Pane::new(ID, "Thesaurus", "book-text", view, cx),
+        window,
+        cx,
+    );
+    new
+}
+
 impl ThesaurusPane {
-    fn new(document: Entity<DocumentView>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    fn new(place: Rc<dyn WordPlace>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let prompt = cx.new(|cx| Prompt::search("Look up a word", cx).keeps_enter());
         let sent = cx.subscribe_in(&prompt, window, |p: &mut Self, _, s: &Submitted, _, cx| {
             p.look_up(s.0.trim().to_string(), true, cx);
         });
         ThesaurusPane {
-            document,
+            place,
             focus: cx.focus_handle(),
             prompt,
             word: String::new(),
@@ -125,31 +176,15 @@ impl ThesaurusPane {
         let looked = self.word.clone();
         let with = cased(with, &looked);
         let known = [self.put.replace(with.clone()), Some(looked)];
-        self.document.update(cx, |v, cx| {
-            let here = v.word().and_then(|e| e.words_here());
-            v.word_edit(window, cx, |e| {
-                let part = here.and_then(|(block, range, text)| {
-                    let mut known = known.iter().flatten();
-                    let (i, n) = known.find_map(|w| Some((text.find(w)?, w.len())))?;
-                    let start = range.start + i;
-                    Some((block, start..start + n))
-                });
-                match part {
-                    Some((block, range)) => {
-                        e.correct(block, range, &with);
-                    }
-                    None => e.insert_text(&with, "Insert word"),
-                }
-            });
-            window.focus(&v.focus, cx);
-        });
+        let known: Vec<String> = known.into_iter().flatten().collect();
+        self.place.put(&with, &known, window, cx);
         cx.notify();
     }
 
     /// A word: a click looks it up, the button puts it into the text.
     fn render_word(&self, id: usize, word: &str, cx: &mut Context<Self>) -> Stateful<Div> {
         let (look, put) = (word.to_string(), word.to_string());
-        let can_edit = self.document.read(cx).word().is_some_and(|e| e.can_edit());
+        let can_edit = self.place.can_edit(cx);
         div()
             .id(("synonym", id))
             .group("synonym")

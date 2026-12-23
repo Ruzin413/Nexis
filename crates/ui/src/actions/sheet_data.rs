@@ -7,6 +7,16 @@ pub enum DataCommand {
     FlashFill,
     RemoveDuplicates,
     GoalSeek,
+    /// Asks for a file of separated texts and how to read it.
+    ImportText,
+    /// Puts the numbers of several areas together.
+    Consolidate,
+    /// Opens the sets of values kept for some cells.
+    Scenarios,
+    /// Asks for a table of values to work out results for.
+    DataTable,
+    /// Asks for values over time to continue on a new sheet.
+    Forecast,
     /// Puts the selected rows or columns into a group.
     Group,
     Ungroup,

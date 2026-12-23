@@ -36,20 +36,36 @@ mod commands;
 mod comments;
 mod counting;
 mod design;
+pub(crate) mod design_default;
+mod design_text;
+mod design_themes;
+pub(crate) mod equation;
 mod headers;
 mod home;
 mod layout;
+mod layout_borders;
 mod layout_dialogs;
 mod layout_hyphens;
 mod navigation;
 mod objects;
 mod objects_chart;
 mod objects_diagram;
+mod objects_drawn;
 mod objects_pane;
+mod objects_screen;
+mod objects_special;
 mod protect;
 mod refs;
+mod refs_authorities;
 mod refs_dialogs;
 mod refs_index;
+mod refs_merge;
+mod refs_merge_dialogs;
+mod refs_merge_finish;
+mod refs_merge_list;
+mod refs_merge_pages;
+mod refs_merge_pane;
+mod refs_merge_typed;
 mod refs_notes;
 pub(crate) mod refs_parts;
 mod refs_sources;
@@ -62,10 +78,17 @@ pub(crate) mod spell;
 pub(crate) mod spell_dialogs;
 mod spell_menu;
 mod spell_pane;
-mod spell_synonyms;
+pub(crate) mod spell_synonyms;
 pub(crate) mod spell_words;
+mod split;
+mod spread;
 mod styles;
 mod viewing;
+
+pub use refs_merge_finish::{FinishMail, MailTo, people_text};
+
+pub(crate) use design_themes::kept_fonts;
+pub(crate) use objects::{doc_color, paint as doc_paint};
 
 pub const CONTEXT: &str = "Document";
 
@@ -104,6 +127,12 @@ impl Shaper for AppShaper {
     }
     fn match_font(&self, name: &str) -> ed_text::FontMatch {
         self.0.match_font(name)
+    }
+    fn origin(&self, font: ed_text::FontId) -> Option<ed_text::FontOrigin> {
+        self.0.origin(font)
+    }
+    fn share_above(&self, font: ed_text::FontId) -> Option<f32> {
+        self.0.share_above(font)
     }
 }
 
@@ -194,6 +223,7 @@ pub fn key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("ctrl-shift-z", Redo, Some(CONTEXT)),
     ]);
     v.extend(commands::key_bindings());
+    v.extend(viewing::key_bindings());
     v.extend(bar::key_bindings());
     v.extend(comments::key_bindings());
     v.extend(protect::key_bindings());
@@ -349,7 +379,11 @@ pub struct DocumentView {
     styles: styles::Styles,
     navigation: Option<Entity<navigation::NavigationPane>>,
     ruler: ruler::RulerBar,
+    split: Option<split::Split>,
+    /// Set while pages stand side by side.
+    spread: Option<spread::Spread>,
     protecting: Option<protect::Asking>,
+    mail: refs_merge::Mail,
     review_pane: WeakEntity<review_pane::ReviewPane>,
     access_pane: WeakEntity<review_access::AccessPane>,
     proof: spell::Proof,
@@ -402,7 +436,10 @@ impl DocumentView {
             styles: styles::Styles::default(),
             navigation: None,
             ruler: ruler::RulerBar::default(),
+            split: None,
+            spread: None,
             protecting: None,
+            mail: refs_merge::Mail::default(),
             review_pane: WeakEntity::new_invalid(),
             access_pane: WeakEntity::new_invalid(),
             proof: spell::Proof::default(),
@@ -443,6 +480,7 @@ impl DocumentView {
         self.bar = None;
         self.painting = None;
         self.protecting = None;
+        self.mail.forget();
         self.notes = Default::default();
         self.forget_ignored();
         self.stop_reading(cx);
@@ -542,6 +580,9 @@ impl DocumentView {
 
     /// "Page 2 of 5" for the status bar.
     pub fn page_status(&mut self) -> Option<String> {
+        if !self.on_paper() {
+            return None;
+        }
         let (page, pages) = self.word_mut()?.page_info();
         Some(format!("Page {page} of {pages}"))
     }
@@ -621,6 +662,9 @@ impl DocumentView {
     }
 
     fn motion(&mut self, m: Motion, extend: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.turn_by_key(m, cx) {
+            return;
+        }
         if let Doc::Word(e) = &mut self.doc {
             e.move_cursor(m, extend);
             self.selection_changed(window, cx);
@@ -783,13 +827,13 @@ impl DocumentView {
             let Some(clip) = e.copy() else {
                 return false;
             };
-            cx.write_to_clipboard(ClipboardItem::new_string(clipboard_text(&clip.text)));
+            ed_ui::clipboard::write(cx, ClipboardItem::new_string(clipboard_text(&clip.text)));
             self.clip = Some(clip);
             return true;
         }
         match self.selected_text() {
             Some(text) => {
-                cx.write_to_clipboard(ClipboardItem::new_string(text));
+                ed_ui::clipboard::write(cx, ClipboardItem::new_string(text));
                 true
             }
             None => false,
@@ -807,7 +851,7 @@ impl DocumentView {
         }
     }
     fn paste(&mut self, _: &Paste, w: &mut Window, cx: &mut Context<Self>) {
-        let Some(item) = cx.read_from_clipboard() else {
+        let Some(item) = ed_ui::clipboard::read(cx) else {
             return;
         };
         if self.paste_pictures(&item, w, cx) {
@@ -831,12 +875,22 @@ impl DocumentView {
             return None;
         };
         let z = self.zoom;
+        if let Some((top, all)) = self.spread_scrolled() {
+            let wide = self.bounds.size.width.as_f32();
+            let g = PageGeometry::new(self.bounds, wide, f64::from(top), f64::from(all));
+            return Some(PageGeometry {
+                origin: self.bounds.origin,
+                ..g
+            });
+        }
         let page = e.page_width() * z;
         let (offset, content) = (e.scroll_offset(), e.content_height());
         let (offset, content) = (offset * f64::from(z), content * f64::from(z));
         let mut g = PageGeometry::new(self.bounds, page, offset, content);
         let free = self.bounds.size.width.as_f32() - SCROLLBAR_WIDTH;
-        if self.notes.shown {
+        if !self.on_paper() {
+            g.origin.x = self.bounds.origin.x;
+        } else if self.notes.shown {
             g.origin.x = self.bounds.origin.x + px(self.left_with_cards(free, page));
         }
         g.origin.x -= px(self.pan.min(self.most_pan()));
@@ -847,6 +901,9 @@ impl DocumentView {
     fn most_pan(&self) -> f32 {
         let page = self.word().map_or(0.0, |e| e.page_width()) * self.zoom;
         let free = self.bounds.size.width.as_f32() - SCROLLBAR_WIDTH;
+        if !self.on_paper() {
+            return (page - self.view_room()).max(0.0);
+        }
         (page + 2.0 * PAGE_GAP - free).max(0.0)
     }
 
@@ -874,6 +931,21 @@ impl DocumentView {
         if let Some(g) = self.page_geometry()
             && ev.position.x >= right - px(SCROLLBAR_WIDTH)
         {
+            if let (Some((top, _)), Some(thumb)) = (self.spread_scrolled(), g.thumb) {
+                let y = ev.position.y;
+                let step = self.viewport.1 * 0.9;
+                let top = match thumb.contains(&point(thumb.origin.x, y)) {
+                    true => top,
+                    false if y < thumb.origin.y => (top - step).max(0.0),
+                    false => top + step,
+                };
+                self.scroll_spread(top, cx);
+                self.thumb_drag = Some(ThumbDrag {
+                    mouse_y: y.as_f32(),
+                    offset: f64::from(top),
+                });
+                return;
+            }
             if let (Some(thumb), Doc::Word(e)) = (g.thumb, &mut self.doc) {
                 let y = ev.position.y;
                 if y < thumb.origin.y || y > thumb.origin.y + thumb.size.height {
@@ -977,6 +1049,13 @@ impl DocumentView {
                 return;
             }
             let h = self.viewport.1;
+            if let Some((_, all)) = self.spread_scrolled() {
+                let thumb = self.page_geometry().and_then(|g| g.thumb);
+                let long = thumb.map_or(0.0, |t| t.size.height.as_f32());
+                let moved = ev.position.y.as_f32() - drag.mouse_y;
+                let to = drag.offset as f32 + moved * (all - h) / (h - long).max(1.0);
+                return self.scroll_spread(to, cx);
+            }
             if let (Some(g), Doc::Word(e)) = (self.page_geometry(), &mut self.doc)
                 && let Some(thumb) = g.thumb
             {
@@ -989,6 +1068,7 @@ impl DocumentView {
             }
             return;
         }
+        self.come_to(ev.position);
         if self.object_move(ev, cx) {
             return;
         }
@@ -1006,7 +1086,8 @@ impl DocumentView {
             return;
         }
         if ev.pressed_button.is_none() {
-            self.hover(ev, cx);
+            let part = self.part_at(ev.position);
+            self.in_part(part, |v| v.hover(ev, cx));
         }
         if !self.selecting || ev.pressed_button != Some(MouseButton::Left) {
             self.selecting = false;
@@ -1023,6 +1104,11 @@ impl DocumentView {
     }
 
     fn scroll(&mut self, ev: &ScrollEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let part = self.part_at(ev.position);
+        self.in_part(part, |v| v.scroll_part(ev, cx));
+    }
+
+    fn scroll_part(&mut self, ev: &ScrollEvent, cx: &mut Context<Self>) {
         // One wheel line, about one line of text at the default sizes.
         let line = 22.0;
         let delta = ev.delta.pixel_delta(px(line));
@@ -1036,6 +1122,15 @@ impl DocumentView {
                 self.set_zoom(zoom, Some(y), cx);
             }
             return;
+        }
+        if let Some((top, _)) = self.spread_scrolled() {
+            return self.scroll_spread(top - dy, cx);
+        }
+        if self.reads() {
+            if let Some(e) = self.word_mut().filter(|_| dy != 0.0) {
+                e.turn_page(dy < 0.0);
+            }
+            return cx.notify();
         }
         let most = self.most_pan();
         if let Doc::Word(e) = &mut self.doc {
@@ -1054,7 +1149,13 @@ impl DocumentView {
 
     /// Prepaint: give the editor the element's size and take its display list.
     /// `pixel` is the size of one on the screen.
-    fn build(&mut self, bounds: Bounds<Pixels>, focused: bool, pixel: f32) -> DisplayList {
+    fn build(
+        &mut self,
+        bounds: Bounds<Pixels>,
+        focused: bool,
+        pixel: f32,
+        lower: bool,
+    ) -> DisplayList {
         let start = Instant::now();
         self.bounds = bounds;
         let viewport = (bounds.size.width.as_f32(), bounds.size.height.as_f32());
@@ -1062,10 +1163,21 @@ impl DocumentView {
         let resized = viewport != self.viewport;
         self.viewport = viewport;
         let z = self.zoom;
+        let room = self.view_room();
+        let reads = self.reads();
+        let works = self.works_in(lower);
+        let spread = self.spread.is_some();
+        if spread && let Doc::Word(e) = &mut self.doc {
+            e.set_cursor_visible(focused || bench);
+        }
+        let drawn = spread.then(|| self.build_spread(bounds));
         let mut list = match &mut self.doc {
+            _ if drawn.is_some() => drawn.unwrap_or_default(),
             Doc::Word(e) => {
+                e.set_view_width(room / z);
+                e.set_further_part(lower);
                 e.set_viewport(viewport.1 / z);
-                e.set_cursor_visible(focused || bench);
+                e.set_cursor_visible((focused || bench) && !reads && works);
                 if bench && self.timing.frame > 0 {
                     e.scroll_by(97.0);
                 }
@@ -1083,8 +1195,10 @@ impl DocumentView {
             }
             Doc::Fixed(_, list) => list.clone(),
         };
-        self.object_marks(&mut list.items);
-        if z != 1.0 {
+        if !spread {
+            self.object_marks(&mut list.items);
+        }
+        if z != 1.0 && !spread {
             let scale = ed_render::Scale {
                 s: z,
                 dx: 0.0,
@@ -1100,12 +1214,21 @@ impl DocumentView {
                 *width = width.max(pixel);
             }
         }
-        self.find_cards();
-        self.bring_caret();
+        if spread {
+            self.notes.cards.clear();
+            self.notes.shown = false;
+        } else {
+            if works {
+                self.find_cards();
+            }
+            self.bring_caret();
+        }
         if self.page && crate::dark::pages() {
             crate::dark::darken(&mut list);
         }
-        self.origin = self.page_geometry().map_or(bounds.origin, |g| g.origin);
+        if !spread {
+            self.origin = self.page_geometry().map_or(bounds.origin, |g| g.origin);
+        }
         self.timing.build.push(start.elapsed());
         list
     }
@@ -1268,7 +1391,8 @@ impl Render for DocumentView {
             .on_drop(cx.listener(Self::drop_files));
         let d = Self::on_commands(d, cx);
         let d = Self::on_home_keys(d, cx);
-        let page = on_motions(d, cx).child(DocumentElement { view: cx.entity() });
+        let d = Self::on_view_keys(d, cx);
+        let page = on_motions(d, cx).child(self.render_parts(cx));
         if !self.page {
             return page;
         }
@@ -1364,6 +1488,12 @@ impl EntityInputHandler for DocumentView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.reads() {
+            if text == " " {
+                self.turn_by_key(Motion::Down, cx);
+            }
+            return;
+        }
         if let Doc::Word(e) = &mut self.doc {
             e.replace_utf16(range, text);
             if let Some(typed) = text.chars().next_back() {
@@ -1489,6 +1619,8 @@ fn clipboard_text(text: &str) -> String {
 
 struct DocumentElement {
     view: Entity<DocumentView>,
+    /// The lower part of a view in two.
+    lower: bool,
 }
 
 impl Element for DocumentElement {
@@ -1527,17 +1659,19 @@ impl Element for DocumentElement {
     ) -> (DisplayList, Option<Hitbox>) {
         let focused = self.view.read(cx).focus.is_focused(window);
         let pixel = 1.0 / window.scale_factor();
-        let list = self.view.update(cx, |v, _| v.build(bounds, focused, pixel));
+        let lower = self.lower;
+        let (list, area) = self.view.update(cx, |v, _| {
+            v.in_part(lower, |v| {
+                let list = v.build(bounds, focused, pixel, lower);
+                (list, v.page_geometry().map(|g| g.page_area(bounds)))
+            })
+        });
         let word = self.view.read(cx).word();
         if word.is_some_and(|e| e.is_counting_lines()) {
             let view = self.view.clone();
             window.on_next_frame(move |_, cx| view.update(cx, |_, cx| cx.notify()));
         }
-        let page = self
-            .view
-            .read(cx)
-            .page_geometry()
-            .map(|g| window.insert_hitbox(g.page_area(bounds), HitboxBehavior::Normal));
+        let page = area.map(|area| window.insert_hitbox(area, HitboxBehavior::Normal));
         (list, page)
     }
 
@@ -1560,15 +1694,19 @@ impl Element for DocumentElement {
             };
             window.set_cursor_style(cursor, page);
         }
-        let focus = self.view.read(cx).focus.clone();
-        window.handle_input(
-            &focus,
-            ElementInputHandler::new(bounds, self.view.clone()),
-            cx,
-        );
+        let lower = self.lower;
+        if self.view.read(cx).works_in(lower) {
+            let focus = self.view.read(cx).focus.clone();
+            window.handle_input(
+                &focus,
+                ElementInputHandler::new(bounds, self.view.clone()),
+                cx,
+            );
+        }
         window.with_content_mask(Some(ContentMask { bounds }), |window| {
-            self.view
-                .update(cx, |v, cx| v.paint_list(list, bounds, window, cx));
+            self.view.update(cx, |v, cx| {
+                v.in_part(lower, |v| v.paint_list(list, bounds, window, cx));
+            });
         });
     }
 }

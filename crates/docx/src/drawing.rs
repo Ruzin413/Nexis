@@ -4,7 +4,8 @@
 
 use ed_model::doc::*;
 use ed_model::slides::{
-    CustomForm, Gradient, GradientShape, GradientStop, LineEnds, OPAQUE, Shadow, Warp,
+    CustomForm, Glow, Gradient, GradientShape, GradientStop, LineEnds, OPAQUE, Reflection, Shadow,
+    Warp,
 };
 use ed_shapes::{Dash, EndKind, EndSize, LineEnd};
 
@@ -21,7 +22,7 @@ pub(crate) const WPS_NS: &str = "http://schemas.microsoft.com/office/word/2010/w
 pub(crate) const WPG_NS: &str = "http://schemas.microsoft.com/office/word/2010/wordprocessingGroup";
 
 /// The largest size and distance that DrawingML allows.
-pub(crate) const MAX: Emu = 27_273_042_316_900;
+pub(crate) const MAX: Emu = 20_116_800;
 /// `ST_PositionOffset` is a 32-bit number.
 const FAR: Emu = i32::MAX as Emu;
 
@@ -410,9 +411,9 @@ impl View<'_> {
         }
     }
 
-    /// The line that an `a:ln` draws in this colour. `themed` is how thick
-    /// it is when the element does not say it.
-    pub fn line(&self, ln: usize, color: Color, themed: Option<Emu>) -> ShapeLine {
+    /// The line that an `a:ln` draws in this colour. `themed` is the line of
+    /// the theme that says how thick it is when the element does not.
+    pub fn line(&self, ln: usize, color: Color, themed: Option<u8>) -> ShapeLine {
         let end = |local: &str| {
             let Some(e) = self.kid(ln, local) else {
                 return LineEnd::default();
@@ -428,7 +429,8 @@ impl View<'_> {
         let width = self.number(ln, "w").map(|w| w.clamp(0, 20_116_800));
         ShapeLine {
             color,
-            width: width.or(themed).unwrap_or(9525),
+            width: width.unwrap_or(themed.map_or(9525, usual_width)),
+            themed: themed.filter(|_| width.is_none()),
             dash: dash.map_or(Dash::default(), |d| Dash::from_name(&d)),
             ends: LineEnds {
                 start: end("headEnd"),
@@ -451,6 +453,29 @@ impl View<'_> {
             distance: size("dist"),
             direction: self.number(s, "dir").map_or(0, |d| (d % TURN) as i32),
         })
+    }
+
+    pub fn glow_in(&self, i: usize) -> Option<Glow> {
+        Some(Glow {
+            color: self.color(i)?,
+            alpha: self.alpha(i),
+            radius: self.number(i, "rad").unwrap_or(0).clamp(0, 20_116_800),
+        })
+    }
+
+    pub fn reflection_in(&self, i: usize) -> Reflection {
+        let size = |a: &str| self.number(i, a).unwrap_or(0).clamp(0, 20_116_800);
+        let share = |a: &str, usual: i64| {
+            let v = self.number(i, a).unwrap_or(usual);
+            v.clamp(0, i64::from(OPAQUE)) as u32
+        };
+        Reflection {
+            blur: size("blurRad"),
+            distance: size("dist"),
+            alpha: share("stA", 100_000),
+            end_alpha: share("endA", 0),
+            size: share("endPos", 100_000),
+        }
     }
 
     /// How opaque the colour in an element is.
@@ -520,12 +545,13 @@ impl View<'_> {
             Some(f) => Some(line_color(f)),
             None => themed.as_ref().map(|(_, c)| c.clone()),
         };
-        let themed = themed.map(|(n, _)| THEME_LINES[n.min(3) as usize]);
+        let themed = themed.map(|(n, _)| n.clamp(1, 3) as u8);
         let line = color.map(|color| match ln {
             Some(ln) => self.line(ln, color, themed),
             None => ShapeLine {
                 color,
-                width: themed.unwrap_or(9525),
+                width: themed.map_or(9525, usual_width),
+                themed,
                 ..ShapeLine::default()
             },
         });
@@ -566,6 +592,14 @@ impl View<'_> {
             },
             warp: body.and_then(|b| self.warp(b)),
             shadow: pr.and_then(|p| self.shadow(p)),
+            // A list of its own effects, empty or not, hides the theme's.
+            effect: pr
+                .is_none_or(|p| self.kid(p, "effectLst").is_none())
+                .then(|| self.path(style?, &["effectRef"]))
+                .flatten()
+                .and_then(|r| self.number(r, "idx"))
+                .filter(|n| *n > 0)
+                .map(|n| n.min(3) as u8),
             name: frame.name,
             description: frame.description,
             decorative: frame.decorative,
@@ -673,8 +707,10 @@ pub(crate) fn line_color(f: ShapeFill) -> Color {
 /// 360 degrees.
 const TURN: i64 = 21_600_000;
 
-/// The widths of the three lines of Office's themes.
-const THEME_LINES: [Emu; 4] = [0, 6350, 12_700, 19_050];
+/// How thick a line of Office's theme is.
+fn usual_width(line: u8) -> Emu {
+    [6350, 12_700, 19_050][usize::from(line.clamp(1, 3)) - 1]
+}
 
 const FROM_X: [(FromX, &str); 8] = [
     (FromX::Page, "page"),
@@ -806,6 +842,27 @@ pub(crate) fn shadow(s: &Shadow) -> String {
     )
 }
 
+pub(crate) fn glow(g: &Glow) -> String {
+    format!(
+        "<a:glow rad=\"{}\">{}</a:glow>",
+        g.radius.clamp(0, 20_116_800),
+        color_alpha(&g.color, 0, g.alpha)
+    )
+}
+
+/// Straight down, as Word's own choices have it.
+pub(crate) fn reflection(r: &Reflection) -> String {
+    let size = |v: Emu| v.clamp(0, 20_116_800);
+    format!(
+        "<a:reflection blurRad=\"{}\" stA=\"{}\" stPos=\"0\" endA=\"{}\" endPos=\"{}\" dist=\"{}\" dir=\"5400000\" fadeDir=\"5400000\" sx=\"100000\" sy=\"-100000\" kx=\"0\" ky=\"0\" algn=\"bl\"/>",
+        size(r.blur),
+        r.alpha.min(OPAQUE),
+        r.end_alpha.min(OPAQUE),
+        r.size.min(OPAQUE),
+        size(r.distance),
+    )
+}
+
 pub(crate) fn dash(d: Dash) -> String {
     match d == Dash::default() {
         true => String::new(),
@@ -829,9 +886,13 @@ fn line(l: &Option<ShapeLine>) -> String {
     match l {
         None => "<a:ln><a:noFill/></a:ln>".into(),
         Some(l) => {
-            let (w, color) = (l.width.clamp(0, 20_116_800), color(&l.color, 0));
+            let color = color(&l.color, 0);
+            let w = match l.themed {
+                Some(_) => String::new(),
+                None => format!(" w=\"{}\"", l.width.clamp(0, 20_116_800)),
+            };
             format!(
-                "<a:ln w=\"{w}\"><a:solidFill>{color}</a:solidFill>{}{}{}</a:ln>",
+                "<a:ln{w}><a:solidFill>{color}</a:solidFill>{}{}{}</a:ln>",
                 dash(l.dash),
                 line_end("headEnd", l.ends.start),
                 line_end("tailEnd", l.ends.end)
@@ -1079,7 +1140,10 @@ pub(crate) fn new_shape(s: &Shape, frame: &Frame, about: &str, text: Option<&str
         Some(_) => "<wps:cNvSpPr txBox=\"1\"/>",
         None => "<wps:cNvSpPr/>",
     };
-    let style = s.text_color.as_ref().map(new_style).unwrap_or_default();
+    let style = match (&s.text_color, theme_refs(s)) {
+        (None, (0, 0)) => String::new(),
+        _ => new_style(s),
+    };
     let text = text.map(|t| format!("<wps:txbx>{t}</wps:txbx>"));
     let grow = if s.grow {
         "<a:spAutoFit/>"
@@ -1099,17 +1163,30 @@ bIns=\"{b}\" anchor=\"{}\" anchorCtr=\"0\">{warp}{grow}</wps:bodyPr></wps:wsp>",
     )
 }
 
-/// A `wps:style` that says nothing but the colour of the text.
-fn new_style(c: &Color) -> String {
-    let none = |n: &str| format!("<a:{n} idx=\"0\"><a:schemeClr val=\"accent1\"/></a:{n}>");
+/// The line and the effect of the theme that a shape has, 0 for none.
+fn theme_refs(s: &Shape) -> (u8, u8) {
+    let line = s.line.as_ref().and_then(|l| l.themed);
+    (line.unwrap_or(0).min(3), s.effect.unwrap_or(0).min(3))
+}
+
+fn theme_ref(name: &str, i: u8) -> String {
+    format!("<a:{name} idx=\"{i}\"><a:schemeClr val=\"accent1\"/></a:{name}>")
+}
+
+/// A `wps:style` with the colour of the text and what follows the theme.
+fn new_style(s: &Shape) -> String {
+    let (line, effect) = theme_refs(s);
+    let font = s.text_color.as_ref().map(text_style);
     format!(
         "<wps:style>{}{}{}{}</wps:style>",
-        none("lnRef"),
-        none("fillRef"),
-        none("effectRef"),
-        text_style(c)
+        theme_ref("lnRef", line),
+        theme_ref("fillRef", 0),
+        theme_ref("effectRef", effect),
+        font.unwrap_or(PLAIN_FONT.into())
     )
 }
+
+const PLAIN_FONT: &str = "<a:fontRef idx=\"minor\"/>";
 
 /// Edits of one piece of markup.
 pub(crate) struct Patch<'a> {
@@ -1407,18 +1484,27 @@ impl<'a> Patch<'a> {
         let form = |s: &Shape| (s.form.clone(), s.adjusts.clone(), s.custom.clone());
         let form = form(was) != form(now) && (now.form != CUSTOM_FORM || now.custom.is_some());
         self.look(wsp, frame, was.into(), now.into(), form)?;
-        if was.text_color != now.text_color {
-            let new = now.text_color.as_ref();
+        let (old, new) = (theme_refs(was), theme_refs(now));
+        if was.text_color != now.text_color || old != new {
             match view.kid(wsp, "style") {
                 Some(s) => {
-                    let font = new.map(text_style);
-                    let font = font.unwrap_or("<a:fontRef idx=\"minor\"/>".into());
-                    self.child(s, &["fontRef"], &["effectRef"], font);
+                    if old.0 != new.0 {
+                        self.child(s, &["lnRef"], &[], theme_ref("lnRef", new.0));
+                    }
+                    if old.1 != new.1 {
+                        let after = ["lnRef", "fillRef"];
+                        self.child(s, &["effectRef"], &after, theme_ref("effectRef", new.1));
+                    }
+                    if was.text_color != now.text_color {
+                        let font = now.text_color.as_ref().map(text_style);
+                        let font = font.unwrap_or(PLAIN_FONT.into());
+                        self.child(s, &["fontRef"], &["effectRef"], font);
+                    }
                 }
                 None => {
                     let at = view.kid(wsp, "spPr").map(|p| view.tree.nodes[p].end);
-                    if let (Some(at), Some(c)) = (at, new) {
-                        let style = new_style(c).replacen(
+                    if let Some(at) = at {
+                        let style = new_style(now).replacen(
                             "<wps:style>",
                             &format!("<wps:style xmlns:wps=\"{WPS_NS}\" xmlns:a=\"{A_NS}\">"),
                             1,
@@ -1476,9 +1562,9 @@ impl<'a> Patch<'a> {
         let view = self.view;
         let node = &view.tree.nodes[ln];
         let width = now.width.clamp(0, 20_116_800).to_string();
-        let w = match was.width == now.width {
+        let w = match (was.width, was.themed) == (now.width, now.themed) {
             true => Vec::new(),
-            false => vec![("w".to_string(), Some(width))],
+            false => vec![("w".to_string(), now.themed.is_none().then_some(width))],
         };
         let tag = xml::set_attrs(node.tag(view.xml), &w, "drawing")?;
         let kept = |names: &[&str]| -> String {

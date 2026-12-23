@@ -16,6 +16,7 @@ use crate::field::{Field, FieldEvent};
 use crate::filter::{Choice, FilterColumn, FilterOf};
 use crate::form::{Control, Dialog, Row, button, check_box, choice, chosen, text};
 use crate::menu::popup;
+use crate::names::Named;
 use crate::nav::{Dir, Rect};
 use crate::sort::SortKey;
 use crate::view::{SheetView, short_message, theme};
@@ -592,6 +593,7 @@ impl SheetView {
         let item = |id: &'static str, label: &'static str| {
             div()
                 .id(id)
+                .named_as(gpui::Role::MenuItem, label)
                 .px_2()
                 .py_1()
                 .rounded_sm()

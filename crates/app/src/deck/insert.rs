@@ -178,6 +178,7 @@ impl SlidesView {
             }
             InsertCommand::Diagram(kind) => {
                 let r = self.editor.insert_diagram(kind).map(|_| ());
+                self.open_object_tab();
                 self.report(r, w, cx);
                 self.show_diagram(true, w, cx);
             }

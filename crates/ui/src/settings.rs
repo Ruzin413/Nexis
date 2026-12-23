@@ -17,6 +17,7 @@ use crate::ai_settings::{AiSettings, ServiceEvent};
 use crate::controls::{check, choice, heading, icon_button, label, muted, small_button};
 use crate::fonts::{FontPicker, Picked};
 use crate::icons::{LOGO, icon};
+use crate::names::Named;
 use crate::theme::{self, Look, rgb};
 use crate::units::{self, Unit};
 
@@ -77,7 +78,7 @@ impl Default for Preferences {
             open_last: false,
             look: Look::Light,
             dark_pages: false,
-            font: "Carlito".into(),
+            font: "Calibri".into(),
             size: 11.0,
             unit: Unit::Cm,
             copies: true,
@@ -551,6 +552,7 @@ impl Settings {
 fn section_row(i: usize, name: &'static str, image: &str, here: bool) -> Stateful<Div> {
     div()
         .id(("section", i))
+        .named_as(gpui::Role::Tab, name)
         .flex()
         .items_center()
         .gap_2()

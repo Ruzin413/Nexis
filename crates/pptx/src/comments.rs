@@ -806,15 +806,19 @@ fn write_authors(
 
 /// The markup of a shape with this alternative text.
 pub(crate) fn set_description(shape: String, text: &str) -> Result<String, Error> {
+    set_own(shape, "descr", (!text.is_empty()).then(|| text.to_string()))
+}
+
+/// The markup of a shape with an attribute of its name, or without it.
+pub(crate) fn set_own(shape: String, key: &str, to: Option<String>) -> Result<String, Error> {
     let tree = Tree::parse(&shape, 0..shape.len(), "")?;
     let Some(n) = tree.nodes.iter().find(|n| n.local == "cNvPr") else {
         return Ok(shape);
     };
-    if xml::attr(&shape, n, "descr").unwrap_or_default() == text {
+    if xml::attr(&shape, n, key) == to {
         return Ok(shape);
     }
-    let text = (!text.is_empty()).then(|| text.to_string());
-    let tag = xml::set_attrs(n.tag(&shape), &[("descr".into(), text)], "")?;
+    let tag = xml::set_attrs(n.tag(&shape), &[(key.into(), to)], "")?;
     Ok(xml::splice(&shape, vec![(n.start..n.tag_end, tag)]))
 }
 

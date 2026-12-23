@@ -123,6 +123,14 @@ mod tests {
     }
 
     #[test]
+    fn a_chart_stays_upright() {
+        let mut e = DocEditor::new(FakeShaper, ed_docx::blank());
+        assert!(e.insert_chart("<one/>", b"PK1".to_vec()));
+        assert!(!e.turn_object(90) && !e.flip_object(true));
+        assert_eq!((image(&e).rotation, image(&e).flip), (0, [false; 2]));
+    }
+
+    #[test]
     fn a_chart_has_its_numbers_and_changes_in_one_step() {
         let mut e = DocEditor::new(FakeShaper, ed_docx::blank());
         assert!(e.insert_chart("<one/>", b"PK1".to_vec()));

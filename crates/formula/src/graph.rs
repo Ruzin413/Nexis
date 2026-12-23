@@ -30,6 +30,7 @@ use crate::functions::{
 use crate::order::{Step, calculation_order};
 use crate::tables::{TableInfo, TableRef, TableRows, find_table};
 use crate::value::{Area, CellAddr, ErrorKind, MAX_COLS, MAX_ROWS, Value};
+use crate::what_if::{self, DataTable, is_data_table};
 
 /// Most names one formula reaches through each other.
 const MAX_NAMES: usize = 200;
@@ -387,6 +388,11 @@ impl<'a> Collector<'a> {
                     // The text given to INDIRECT can be a name.
                     self.flags.names = true;
                 }
+                if is_data_table(name) {
+                    // Its inputs get other values: only the two lines count.
+                    args.iter().skip(2).for_each(|a| self.collect(a));
+                    return;
+                }
                 if !is_supported(name) {
                     self.name(name);
                 }
@@ -656,6 +662,18 @@ impl DependencyGraph {
         let mut out: Vec<CellAddr> = sets.flat_map(Set::iter).collect();
         out.sort();
         out.dedup();
+        out
+    }
+
+    /// [`Self::dependents`], and those of the cells that an array formula in
+    /// `cell` fills.
+    pub(crate) fn dependents_of_all(&self, cell: CellAddr) -> Vec<CellAddr> {
+        let mut out = self.dependents(cell);
+        if let Some(area) = self.spills.filled(cell) {
+            self.readers(area, &mut |c| out.push(c));
+            out.sort();
+            out.dedup();
+        }
         out
     }
 
@@ -1020,7 +1038,10 @@ impl DependencyGraph {
             store: &*store,
             spills: &self.spills,
         };
-        let result = if flags.dynamic {
+        let result = if let Some(table) = DataTable::of(&node.expr, cell) {
+            let filled = table.and_then(|t| what_if::fill(self, &t, &source, &ctx));
+            filled.map_err(Value::Error)
+        } else if flags.dynamic {
             evaluate_spilling(&node.expr, &source, &ctx, &state)
         } else {
             Err(evaluate_cell(&node.expr, &source, &ctx, &state))

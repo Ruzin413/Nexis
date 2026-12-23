@@ -13,11 +13,13 @@ use crate::doc::*;
 
 use super::DocOp;
 
+mod authorities;
 mod dates;
 mod index;
 mod info;
 mod sources;
 
+pub use authorities::{AUTHORITIES, Citation};
 pub use dates::{ENGLISH_DATES, NEPALI_DATES, date_code, format_moment};
 pub use index::IndexMark;
 pub use info::PROPERTY_FIELDS;
@@ -417,7 +419,7 @@ impl Doc {
     }
 
     /// Puts `new` in place of the result of a field, unless it is there.
-    fn set_result(&self, f: &Field, new: &str) -> Vec<DocOp> {
+    pub(super) fn set_result(&self, f: &Field, new: &str) -> Vec<DocOp> {
         let Some(p) = self.paragraph(f.start.block) else {
             return Vec::new();
         };

@@ -36,6 +36,7 @@ use crate::color_picker::{ColorPicker, Colors, Picked};
 use crate::colors::Paint;
 use crate::controls::{icon_button, muted};
 use crate::icons::icon;
+use crate::names::Named;
 use crate::prompt::{Pressed, Prompt};
 use crate::theme::{self, rgb};
 use crate::units::{self, Unit};
@@ -629,6 +630,18 @@ impl Dialog {
         self
     }
 
+    /// The lines and pages without title and buttons, to be shown in a pane:
+    /// everything is done at once by `on_change`.
+    pub fn docked(mut self, window: &mut Window, cx: &mut App) -> Entity<Form> {
+        self.beside = true;
+        self.confirm = None;
+        cx.new(|cx| {
+            let mut form = Form::new(self, None, window, cx);
+            form.docked = true;
+            form
+        })
+    }
+
     /// Shows it over the page, with the keyboard in its first field. One with
     /// the same title that is open is replaced.
     pub fn open(self, window: &mut Window, cx: &mut App) -> Entity<Form> {
@@ -658,6 +671,8 @@ pub struct Form {
     ok: Option<Answer>,
     cancel: Option<Press>,
     beside: bool,
+    /// Drawn in a pane, which it cannot close.
+    docked: bool,
     error: Option<SharedString>,
     /// The drop-down that is open and the entry marked in it.
     open: Option<(&'static str, usize)>,
@@ -830,6 +845,9 @@ impl Form {
 
     /// Goes away without asking `on_cancel`.
     pub fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.docked {
+            return;
+        }
         // Only if the keyboard is here: the user may be typing in the page.
         let here = self.focus.contains_focused(window, cx) || window.focused(cx).is_none();
         if let Some(back) = self.back.take().filter(|_| here) {
@@ -974,6 +992,7 @@ impl Form {
             ok: dialog.ok,
             cancel: dialog.cancel,
             beside: dialog.beside,
+            docked: false,
             error: None,
             open: None,
             list: UniformListScrollHandle::new(),
@@ -1071,6 +1090,11 @@ impl Form {
         if let Some(prompt) = &input.prompt {
             prompt.clone().update(cx, |p, cx| p.select_all(cx));
         }
+    }
+
+    /// The place of the page that is seen.
+    pub fn seen_page(&self) -> usize {
+        self.page
     }
 
     /// Puts the keyboard into an input of the page that is seen.
@@ -1376,6 +1400,8 @@ impl Form {
                     .into_any_element();
             }
             What::Text { lines, .. } => sized(frame(on, false))
+                .id((id, 2usize))
+                .named_as(gpui::Role::TextInput, input.name.clone())
                 .px_1p5()
                 .when(*lines > 1, |d| {
                     d.items_start().h(px(*lines as f32 * 20. + 8.)).py_1()
@@ -1401,6 +1427,8 @@ impl Form {
                         )
                 };
                 sized(frame(on, wrong.is_some()))
+                    .id((id, 2usize))
+                    .named_as(gpui::Role::SpinButton, input.name.clone())
                     .pl_1p5()
                     .child(
                         div()
@@ -1605,7 +1633,14 @@ impl Form {
     /// Lets something that is no text box take the keyboard.
     fn keyed(&self, d: Div, input: &Input, cx: &mut Context<Self>) -> Stateful<Div> {
         let id = input.id;
-        let d = d.id(id);
+        let role = match input.what {
+            What::Check(_) => gpui::Role::CheckBox,
+            What::Button(_) => gpui::Role::Button,
+            What::List { .. } => gpui::Role::ListBox,
+            What::Choice { .. } => gpui::Role::RadioGroup,
+            _ => gpui::Role::ComboBox,
+        };
+        let d = d.id(id).named_as(role, input.name.clone());
         let Some(focus) = input.focus.clone().filter(|_| self.is_enabled(input)) else {
             return d;
         };
@@ -1656,6 +1691,7 @@ impl Form {
                                 true => d.bg(rgb(theme::SELECTED)),
                                 false => d.hover(|s| s.bg(rgb(theme::HOVER))),
                             })
+                            .named_as(gpui::Role::ListBoxOption, name.clone())
                             .child(div().truncate().child(name))
                             .on_click(move |_, window, cx| {
                                 cx.stop_propagation();
@@ -1779,6 +1815,7 @@ impl Form {
                 let is = i == self.page;
                 div()
                     .id(("page", i))
+                    .named_as(gpui::Role::Tab, page.name.clone())
                     .px_2()
                     .py_1()
                     .cursor_pointer()
@@ -1802,8 +1839,10 @@ impl Form {
         let extra = self.buttons.len();
         let button = |i: usize, name: SharedString, main: bool| {
             let focus = &self.button_focus[i];
+            let named = name.clone();
             push_button(name, main, focus.is_focused(window))
                 .id(("dialog-button", i))
+                .named(named)
                 .track_focus(focus)
                 .cursor_pointer()
                 .hover(move |s| match main {
@@ -1859,6 +1898,52 @@ impl Form {
     }
 
     /// Enter: what the keyboard is on, or OK.
+    /// The page that is seen, for a pane.
+    fn draw_docked(
+        &self,
+        rows: Vec<Div>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let tabs = (self.pages.len() > 1).then(|| self.draw_tabs(window, cx));
+        div()
+            .id("docked-form")
+            .key_context("Dialog")
+            .track_focus(&self.focus)
+            .size_full()
+            .flex()
+            .flex_col()
+            .text_color(rgb(theme::TEXT))
+            .text_size(px(13.))
+            .on_action(cx.listener(|form, _: &Confirm, window, cx| form.enter(window, cx)))
+            .on_action(cx.listener(|form, _: &Close, _, cx| {
+                // Without a list to close, the pane has the key.
+                if form.open.take().is_none() {
+                    cx.propagate();
+                }
+                cx.notify();
+            }))
+            .on_action(cx.listener(|form, _: &NextField, window, cx| form.go(false, window, cx)))
+            .on_action(cx.listener(|form, _: &FieldBefore, window, cx| form.go(true, window, cx)))
+            .on_action(cx.listener(|form, _: &NextPage, window, cx| form.turn(false, window, cx)))
+            .on_action(cx.listener(|form, _: &PageBefore, window, cx| form.turn(true, window, cx)))
+            .children(tabs)
+            .child(
+                div()
+                    .id(("docked-page", self.page))
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .gap_2()
+                    .px_3()
+                    .py_2()
+                    .children(rows),
+            )
+            .into_any_element()
+    }
+
     fn enter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some((id, at)) = self.open {
             return self.choose(id, at, window, cx);
@@ -1927,6 +2012,9 @@ impl Render for Form {
             .filter(|r| r.shown.as_ref().is_none_or(|test| test(self)))
             .map(|r| self.draw_row(r, window, cx))
             .collect();
+        if self.docked {
+            return self.draw_docked(rows, window, cx);
+        }
         let title = div()
             .id("dialog-title")
             .flex()
@@ -2011,6 +2099,7 @@ impl Render for Form {
             )
             .children(error)
             .child(buttons)
+            .into_any_element()
     }
 }
 

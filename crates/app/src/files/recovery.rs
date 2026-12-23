@@ -21,7 +21,7 @@ use super::{sheet_file, slides_file, word_file};
 
 /// A document as it is now, to encode on another thread.
 pub enum Snapshot {
-    Sheet(sheet_file::Snapshot),
+    Sheet(Box<sheet_file::Snapshot>),
     Word(Box<word_file::Snapshot>),
     Slides(Box<slides_file::Snapshot>),
 }
@@ -38,7 +38,7 @@ impl Snapshot {
 
 impl From<sheet_file::Snapshot> for Snapshot {
     fn from(s: sheet_file::Snapshot) -> Self {
-        Snapshot::Sheet(s)
+        Snapshot::Sheet(Box::new(s))
     }
 }
 

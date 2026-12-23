@@ -10,6 +10,9 @@ use super::SheetPane;
 
 pub(super) fn run(pane: &mut SheetPane, command: DataCommand, cx: &mut Context<SheetPane>) {
     pane.sheet.update(cx, |s, cx| s.leave_dialog(cx));
+    if command == DataCommand::ImportText {
+        return choose_text(pane, cx);
+    }
     pane.sheet.update(cx, |s, cx| match command {
         DataCommand::AdvancedFilter => s.open_advanced_filter(cx),
         DataCommand::FlashFill => s.flash_fill(cx),
@@ -23,7 +26,48 @@ pub(super) fn run(pane: &mut SheetPane, command: DataCommand, cx: &mut Context<S
         DataCommand::ShowDetail => s.fold_here(false, cx),
         DataCommand::HideDetail => s.fold_here(true, cx),
         DataCommand::Look(command) => look(s, command, cx),
+        DataCommand::ImportText => {}
+        DataCommand::Consolidate => s.open_consolidate(cx),
+        DataCommand::Scenarios => s.open_scenarios(cx),
+        DataCommand::DataTable => s.open_data_table(cx),
+        DataCommand::Forecast => s.open_forecast(cx),
     });
+}
+
+fn choose_text(pane: &mut SheetPane, cx: &mut Context<SheetPane>) {
+    let chosen = cx.prompt_for_paths(gpui::PathPromptOptions {
+        files: true,
+        directories: false,
+        multiple: false,
+        prompt: Some("Import".into()),
+    });
+    let sheet = pane.sheet.downgrade();
+    cx.spawn(async move |_, cx| {
+        let Ok(Ok(Some(paths))) = chosen.await else {
+            return;
+        };
+        let Some(path) = paths.into_iter().next() else {
+            return;
+        };
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        let name = name.into_owned();
+        let read = cx.background_executor().spawn(async move {
+            let size = std::fs::metadata(&path).map_err(|e| e.to_string())?.len();
+            if size > ed_grid::table_import::MAX_FILE {
+                return Err(format!(
+                    "it is larger than {} MB",
+                    ed_grid::table_import::MAX_FILE >> 20
+                ));
+            }
+            std::fs::read(&path).map_err(|e| e.to_string())
+        });
+        let bytes = read.await;
+        let _ = sheet.update(cx, |s, cx| match bytes {
+            Ok(bytes) => s.open_import(&name, bytes.into(), cx),
+            Err(why) => s.say(&format!("{name} could not be read: {why}"), cx),
+        });
+    })
+    .detach();
 }
 
 fn look(s: &mut SheetView, command: LookCommand, cx: &mut Context<SheetView>) {

@@ -21,7 +21,7 @@ use crate::editor::{SlideEditor, View};
 use crate::table::{resized, table_ops};
 use crate::text::EMU_PER_PX;
 
-fn emu(v: f32) -> Emu {
+pub(crate) fn emu(v: f32) -> Emu {
     (v * EMU_PER_PX).round() as Emu
 }
 
@@ -106,6 +106,7 @@ impl<S: Shaper> SlideEditor<S> {
     pub fn select_shapes(&mut self, ids: Vec<ShapeId>) {
         self.deck.view.shapes = ids;
         self.deck.view.text = None;
+        self.deck.view.cells = None;
         self.reset_typing();
     }
 
@@ -127,7 +128,10 @@ impl<S: Shaper> SlideEditor<S> {
             .view
             .slide
             .and_then(|s| self.deck.pres.slide(s))
-            .map(|s| s.shapes.iter().map(|x| x.id).collect())
+            .map(|s| {
+                let shown = s.shapes.iter().filter(|x| !x.hidden);
+                shown.map(|x| x.id).collect()
+            })
             .unwrap_or_default();
         self.select_shapes(ids);
     }
@@ -203,6 +207,9 @@ impl<S: Shaper> SlideEditor<S> {
     }
 
     pub fn delete_shapes(&mut self) -> Result<(), SlideError> {
+        if self.cell_selection().is_some() {
+            return self.empty_cells();
+        }
         let Some(slide) = self.deck.view.slide else {
             return Ok(());
         };
@@ -507,8 +514,9 @@ impl<S: Shaper> SlideEditor<S> {
         let mut out = Vec::new();
         for top in &slide.shapes {
             top.visit(&mut |s| {
-                if self.deck.view.shapes.contains(&s.id) {
-                    let mut s = s.clone();
+                if self.deck.view.shapes.contains(&s.id)
+                    && let Some(mut s) = self.deck.pres.apart(slide_id, s.id)
+                {
                     // Its place on the slide: a placeholder may inherit it, a
                     // shape in a group has it in the group's space.
                     s.transform = self.deck.pres.placed_transform(slide_id, s.id);
@@ -712,6 +720,50 @@ mod tests {
             5.0,
         );
         assert_eq!((dx, dy, guides.len()), (100.0, 100.0, 0));
+    }
+
+    #[test]
+    fn a_pasted_title_looks_like_the_one_it_came_from() {
+        use ed_model::slides::{TextLoc, TextPos};
+
+        let mut e = SlideEditor::new(ed_text::FakeShaper, ed_pptx::blank().unwrap().0);
+        let slide = e.presentation().slide_ids()[0];
+        let title = e.presentation().slide(slide).unwrap().shapes[0].id;
+        let look = |e: &SlideEditor<ed_text::FakeShaper>, id| {
+            let (para, offset) = (0, 0);
+            let loc = TextLoc::shape(slide, id);
+            let p = e.presentation();
+            let at = TextPos { loc, para, offset };
+            let format = p.resolve_para(loc, &Default::default());
+            let props = p.body_props(slide, id);
+            (
+                p.char_format(at).unwrap(),
+                format,
+                props,
+                p.shape_fill(slide, id),
+            )
+        };
+        let want = look(&e, title);
+        assert!(want.0.size > 36, "{}", want.0.size);
+        e.select_shapes(vec![title]);
+        let copy = e.copy_shapes();
+        e.paste_shapes(&copy).unwrap();
+        let new = e.view().shapes[0];
+        assert_ne!(new, title);
+        let s = e.presentation().slide(slide).unwrap();
+        assert_eq!(s.find_shape(new).unwrap().placeholder, None);
+        assert_eq!(look(&e, new), want);
+        // In a file as well.
+        let (_, file) = ed_pptx::blank().unwrap();
+        let again = ed_pptx::open(&file.save(e.presentation()).unwrap())
+            .unwrap()
+            .0;
+        let slide = again.slide_ids()[0];
+        let last = again.slide(slide).unwrap().shapes.last().unwrap().id;
+        let loc = TextLoc::shape(slide, last);
+        let (para, offset) = (0, 0);
+        let got = again.char_format(TextPos { loc, para, offset }).unwrap();
+        assert_eq!(got.size, want.0.size);
     }
 
     #[test]

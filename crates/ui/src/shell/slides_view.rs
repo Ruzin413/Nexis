@@ -2,7 +2,7 @@
 
 use super::Shell;
 use super::ribbon::{Button, Choices, Entry, Group};
-use crate::actions::{SlideCommand, SlideViewCommand as V};
+use crate::actions::{SlideCommand, SlideTones, SlideViewCommand as V};
 
 const ZOOMS: [u16; 7] = [33, 50, 66, 100, 150, 200, 400];
 
@@ -95,6 +95,39 @@ impl Shell {
                 .on(fitted)
                 .does(C::View(V::Zoom(None))),
         ]);
-        vec![views, masters, show, zoom]
+        let tone = |id, icon, name, letters, to, help| {
+            Button::new(id, icon, name)
+                .letters(letters)
+                .help(help)
+                .on(s.view.tones == to)
+                .does(C::View(V::Tones(to)))
+        };
+        let tones = Group::new("tones", "Color/Grayscale", "droplet").items([
+            tone(
+                "view-color",
+                "droplet",
+                "Color",
+                "C",
+                SlideTones::Color,
+                "The slides as they are.",
+            ),
+            tone(
+                "view-gray",
+                "circle",
+                "Grayscale",
+                "Y",
+                SlideTones::Gray,
+                "How the slides look in shades of gray. Only this view changes, not the slides.",
+            ),
+            tone(
+                "view-pure",
+                "square",
+                "Black and White",
+                "U",
+                SlideTones::Pure,
+                "Black lines and letters on white. Only this view changes, not the slides.",
+            ),
+        ]);
+        vec![views, masters, show, zoom, tones]
     }
 }

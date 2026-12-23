@@ -10,10 +10,14 @@
 //! cursor in the same way.
 
 pub mod actions;
+pub mod album;
 pub mod anim;
+mod body;
 mod chart;
+pub mod clips;
 pub mod comments;
 pub mod comments_check;
+mod compare;
 pub mod design;
 pub mod diagram;
 pub mod editor;
@@ -27,23 +31,39 @@ pub mod form_icon;
 mod form_tests;
 pub mod geom;
 pub mod headers;
+pub mod home;
+mod line_height;
 pub mod links;
 pub mod looks;
 pub mod masters;
 pub mod masters_view;
 pub mod moves;
+pub mod narrate;
 pub mod outline;
 pub mod painter;
+pub mod png;
+pub mod reuse;
 pub mod scene;
 pub mod sections;
+pub mod select;
+pub mod select_format;
+mod select_picture;
+mod select_turn;
+mod shape_styles;
 pub mod shapes;
+pub mod sounds;
 pub mod spelling;
 pub mod table;
+pub mod table_look;
+mod table_look_draw;
 pub mod text;
 pub mod textedit;
+mod thesaurus;
 pub mod timings;
 pub mod transitions;
 pub mod transitions_list;
+mod trial;
+mod trial;
 
 #[cfg(test)]
 mod decks_tests;
@@ -58,15 +78,16 @@ mod tests;
 
 pub use ed_chart as charts;
 
-pub use anim::Playback;
+pub use anim::{Due, Fired, Playback};
 pub use editor::{Deck, DeckOp, SlideEditor, View};
 pub use find::{Found, Query};
-pub use links::{link_at, link_text, parse_link, safe_url};
+pub use links::{link_at, link_text, parse_link, safe_url, shape_at};
 pub use moves::{Shown, Tint, tint_items, tinted};
 pub use painter::Format;
 pub use scene::{BoxKind, Renderer, ShapeBox, SlideScene, background_rgb, prompt_text};
 pub use shapes::{Handle, NewShape};
 pub use table::TableEdit;
+pub use table_look::{CellSides, TableState};
 pub use text::{EMU_PER_PX, TextBox, px};
 pub use textedit::{TextClip, TextState};
 

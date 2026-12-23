@@ -46,20 +46,32 @@ use crate::view::{AppShaper, next_size, normalize_newlines};
 mod actions;
 mod bar;
 pub(crate) mod chart;
+mod chart_tab;
+mod clip;
+mod compare;
 mod design;
-mod diagram;
+pub(crate) mod diagram;
 mod effect_marks;
 mod effects;
 pub(crate) mod fancy;
 mod form;
+mod format;
+mod format_tones;
+mod home;
 mod insert;
 mod master;
+mod media_album;
+mod object;
+mod object_shape;
+mod object_table;
 mod outline;
 mod outline_page;
 mod panes;
 mod preview;
+mod reuse;
 mod review;
 mod sections;
+mod select;
 mod show_setup;
 mod sorter;
 #[cfg(test)]
@@ -67,6 +79,7 @@ mod speed_tests;
 mod spelling;
 mod spelling_menu;
 mod spelling_pane;
+mod thesaurus;
 mod tools;
 mod zoom;
 
@@ -74,8 +87,10 @@ use bar::{Bar, BarKind};
 use chart::Charts;
 use insert::Insert;
 use master::Masters;
+pub use media_album::MakeAlbum;
 use panes::Notes;
 use preview::Preview;
+pub use reuse::TakeSlides;
 use review::Review;
 use sections::Sections;
 use sorter::Sorter;
@@ -258,6 +273,8 @@ pub fn key_bindings() -> Vec<KeyBinding> {
     v.extend(panes::key_bindings());
     v.extend(diagram::key_bindings());
     v.extend(zoom::key_bindings());
+    v.extend(home::key_bindings());
+    v.extend(thesaurus::key_bindings());
     v.extend(outline::key_bindings());
     v.extend(spelling::key_bindings());
     v
@@ -468,6 +485,8 @@ pub struct SlidesView {
     /// The last format copied with its key.
     kept_format: Option<Format>,
     charts: Charts,
+    chart_known: chart_tab::Known,
+    played: clip::Played,
     insert: Insert,
     dialog_focus: FocusHandle,
     review: Review,
@@ -479,6 +498,11 @@ pub struct SlidesView {
     playing: Option<effects::Playing>,
     /// Effects the next shape clicked gets.
     effects_taken: Option<Vec<Animation>>,
+    /// How often the ribbon was sent to the tab of an object.
+    object_opened: u64,
+    table_pen: object_table::Pen,
+    synonyms: gpui::WeakEntity<crate::view::spell_synonyms::ThesaurusPane>,
+    table_gallery: object_table::Gallery,
 }
 
 fn new_shape(s: ed_ui::NewShape) -> NewShape {
@@ -555,6 +579,8 @@ impl SlidesView {
             painting: None,
             kept_format: None,
             charts: Charts::default(),
+            chart_known: Default::default(),
+            played: Default::default(),
             insert: Insert::default(),
             dialog_focus: cx.focus_handle(),
             review: Review::default(),
@@ -563,6 +589,10 @@ impl SlidesView {
             preview: None,
             playing: None,
             effects_taken: None,
+            object_opened: 0,
+            table_pen: Default::default(),
+            synonyms: gpui::WeakEntity::new_invalid(),
+            table_gallery: Default::default(),
         }
     }
 
@@ -649,7 +679,9 @@ impl SlidesView {
     }
 
     pub fn take_show(&mut self) -> Option<crate::show::Start> {
-        self.show.take()
+        let show = self.show.take()?;
+        self.stop_clip();
+        Some(show)
     }
 
     pub fn edit_state(&self) -> EditState {
@@ -758,12 +790,17 @@ impl SlidesView {
             SlideCommand::AdvanceAfter(ms) => self.change_transition(|t| t.after = ms),
             SlideCommand::TransitionToAll => self.transition_to_all(),
             SlideCommand::InsertTable { rows, columns } => {
-                e.insert_table(rows, columns).map(|_| ())
+                let r = e.insert_table(rows, columns).map(|_| ());
+                self.open_object_tab();
+                r
             }
             SlideCommand::Table(t) => e.edit_table(tools::table_edit(t)),
             SlideCommand::Place(c) => return self.insert_command(c, window, cx),
             SlideCommand::Review(c) => return self.review_command(c, window, cx),
             SlideCommand::Page(c) => return self.page_command(c, window, cx),
+            SlideCommand::Home(c) => return self.home_command(c, window, cx),
+            SlideCommand::Shape(c) => return self.shape_command(c, window, cx),
+            SlideCommand::Cells(c) => return self.table_command(c, window, cx),
             SlideCommand::EditLink => {
                 self.open_bar(BarKind::Link, window, cx);
                 return;
@@ -841,6 +878,7 @@ impl SlidesView {
             }
             SlideCommand::Design(d) => self.design(d, window, cx),
             SlideCommand::Change(c) => self.slide_change(c, window, cx),
+            SlideCommand::Clip(c) => self.clip_command(c, window, cx),
             SlideCommand::Effect(c) => self.slide_effect(c, window, cx),
             SlideCommand::Theme(i) => e.set_built_in(i),
             SlideCommand::ThemeColors(i) => e.set_color_theme(i),
@@ -856,8 +894,22 @@ impl SlidesView {
     }
 
     /// Formatting from the ribbon or a key, for the text or shapes chosen.
+    /// Shows the selected text in a font without changing it; `None` ends that.
+    pub fn try_font(&mut self, name: Option<&str>, cx: &mut Context<Self>) {
+        match name {
+            Some(name) => self.editor.try_out(|e| {
+                let _ = e.set_font(name);
+            }),
+            None => {
+                self.editor.end_trial();
+            }
+        }
+        cx.notify();
+    }
+
     pub fn format(&mut self, command: FormatCommand, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.focus, cx);
+        self.editor.end_trial();
         let e = &mut self.editor;
         let r = match command {
             FormatCommand::Bold => e.toggle_bold(),
@@ -1227,6 +1279,9 @@ impl SlidesView {
     }
 
     fn find_before(&mut self, _: &FindBefore, w: &mut Window, cx: &mut Context<Self>) {
+        if self.bar.is_none() && !self.editor.selected_shapes().is_empty() {
+            return self.next_case(w, cx);
+        }
         self.find(true, w, cx);
     }
 
@@ -1256,7 +1311,10 @@ impl SlidesView {
             let Some(clip) = self.editor.copy_text() else {
                 return false;
             };
-            cx.write_to_clipboard(ClipboardItem::new_string(clip.text.replace('\n', "\r\n")));
+            ed_ui::clipboard::write(
+                cx,
+                ClipboardItem::new_string(clip.text.replace('\n', "\r\n")),
+            );
             self.clip_text = Some(clip);
             return true;
         }
@@ -1265,7 +1323,7 @@ impl SlidesView {
             return false;
         }
         self.clip_shapes = shapes;
-        cx.write_to_clipboard(ClipboardItem::new_string(SHAPES_ON_CLIPBOARD.into()));
+        ed_ui::clipboard::write(cx, ClipboardItem::new_string(SHAPES_ON_CLIPBOARD.into()));
         true
     }
 
@@ -1286,7 +1344,7 @@ impl SlidesView {
     }
 
     fn paste(&mut self, _: &Paste, w: &mut Window, cx: &mut Context<Self>) {
-        let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) else {
+        let Some(text) = ed_ui::clipboard::read(cx).and_then(|item| item.text()) else {
             return;
         };
         let text = normalize_newlines(&text);
@@ -1550,6 +1608,9 @@ impl SlidesView {
                     self.open_numbers(window, cx);
                     return;
                 }
+                if ev.click_count >= 2 {
+                    self.open_object_tab();
+                }
                 self.press = Some(start_move);
             }
         }
@@ -1611,7 +1672,14 @@ impl SlidesView {
                     .scene(self.editor.current())
                     .and_then(|s| s.shape(loc.shape).and_then(|b| b.text_affine().invert()))
                     .map_or(p, |i| i.apply(p));
-                self.editor.click_text(loc, q, true);
+                let over = loc.cell.and_then(|_| self.cell_under(loc, q));
+                match over.filter(|c| Some(*c) != loc.cell) {
+                    Some(cell) => self.editor.select_cells(loc, cell),
+                    None if self.editor.cell_selection().is_some() => {
+                        self.editor.select_cells(loc, loc.cell.unwrap_or_default());
+                    }
+                    None => self.editor.click_text(loc, q, true),
+                }
                 window.notify_text_selection_changed(&self.focus);
                 Press::Text(loc)
             }
@@ -1775,6 +1843,9 @@ impl SlidesView {
                         h.abs().max(4.0),
                     ),
                 };
+                if kind != NewShape::TextBox {
+                    self.open_object_tab();
+                }
                 placed.unwrap_or_else(|| self.editor.insert_shape(kind, rect).map(|_| ()))
             }
             Press::Band { start, now } => {
@@ -1930,11 +2001,11 @@ impl SlidesView {
                 color: edge_color(),
             });
             let cur = self.editor.current();
-            items.extend(
-                self.editor
-                    .slide_list(cur, g.scale, Point::new(s.x, s.y), true)
-                    .items,
-            );
+            let mut list = self
+                .editor
+                .slide_list(cur, g.scale, Point::new(s.x, s.y), true);
+            format_tones::without_colors(&mut list.items, s, self.zoom.tones);
+            items.extend(list.items);
             self.line_marks(&g, items);
             self.spelling_marks(&g, items);
             self.selection_marks(&g, items);
@@ -1972,7 +2043,9 @@ impl SlidesView {
                 color: if i == cur { ACCENT } else { edge_color() },
             });
             let at = Point::new(r.x, r.y);
-            layers.clipped(r, self.editor.slide_list(i, g.thumb_scale, at, false));
+            let mut list = self.editor.slide_list(i, g.thumb_scale, at, false);
+            format_tones::without_colors(&mut list.items, r, self.zoom.tones);
+            layers.clipped(r, list);
             let hidden = self.editor.is_hidden(i);
             if hidden {
                 layers.open().push(Item::Rect {
@@ -2175,6 +2248,14 @@ fn span(a: Point, b: Point) -> Rect {
     )
 }
 
+impl SlidesView {
+    /// The cell at `q` of the table that `loc` is in.
+    fn cell_under(&mut self, loc: TextLoc, q: Point) -> Option<(usize, usize)> {
+        let scene = self.editor.scene(self.editor.current())?;
+        cell_at(scene.shape(loc.shape)?, q)?.cell
+    }
+}
+
 /// The table cell at `q` (slide pixels, unturned).
 fn cell_at(b: &ed_slides::ShapeBox, q: Point) -> Option<TextLoc> {
     b.cells
@@ -2322,6 +2403,8 @@ impl Render for SlidesView {
         self.sync_notes(cx);
         self.follow_speller(cx);
         self.check_shown(cx);
+        self.fit_notes(cx);
+        self.mark_notes(cx);
         let canvas = div()
             .key_context(self.keys(CONTEXT))
             .track_focus(&self.focus)
@@ -2356,6 +2439,11 @@ impl Render for SlidesView {
             .on_action(cx.listener(Self::justify))
             .on_action(cx.listener(Self::grow))
             .on_action(cx.listener(Self::shrink))
+            .on_action(cx.listener(Self::subscript))
+            .on_action(cx.listener(Self::other_words))
+            .on_action(cx.listener(Self::superscript))
+            .on_action(cx.listener(Self::clear_letters))
+            .on_action(cx.listener(Self::list_shapes))
             .on_action(cx.listener(Self::copy))
             .on_action(cx.listener(Self::cut))
             .on_action(cx.listener(Self::paste))
@@ -2375,6 +2463,7 @@ impl Render for SlidesView {
             .relative()
             .child(SlidesElement { view: cx.entity() })
             .children(self.render_preview(window))
+            .children(self.render_clip(window, cx))
             .children(self.render_playing(window));
         div()
             .key_context(self.keys(PAGE))

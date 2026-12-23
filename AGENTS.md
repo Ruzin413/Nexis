@@ -48,8 +48,13 @@ runs each one's tests from that build. A build agent keeps it running.
     that did; the answer says so. Crates with several authors are divided by the
     names of the files: see `PARTS` in `tools/check.py`, and name new files so
     that they fall to you. If the queue takes the wrong part for yours, add
-    `--mine sheet|formula|slides|deck|word|docx|refs|spell|pdf|view|ai`.
+    `--mine sheet|formula|slides|deck|word|docx|refs|fonts|pdf|view|ai`.
   - `python tools/check.py status` shows the last result of every crate.
+  - Waiting processes cost the memory a compiler needs. So only one of yours waits
+    for all your questions; another one that has no answer after 50 s says `Noted`
+    and ends with 4: its answer comes out of the one that waits. When that one says
+    `Still waiting`, run `python tools/check.py wait` in the background. Write no
+    loops of your own around the queue.
 - Every two minutes the queue compiles all files as they are now, without being
   asked. When they compile, that is the version everybody builds on. When not,
   `target/checks/errors.txt` lists the errors by owner: look there first. An
@@ -73,9 +78,20 @@ out.pdf` write it from there, `--run look.ps1` runs your PowerShell with
 Use it instead of scripts of your own: agents take turns, and it ends only the
 process it started. Try every kind of file you write at least once.
 
-`python tools/screen.py [--max 120] <command>` runs what clicks, types or takes
-pictures in a real window of Nexis: one at a time, as two take the focus from
-each other. Keep a turn short, at most 240 seconds.
+## Looking at Nexis itself
+
+The user works at this PC. Never take their screen, mouse, keyboard or clipboard.
+
+- `python tools/window.py start <nexis.exe> [file]` opens Nexis where nobody sees
+  it and prints its number; `python tools/window.py <number> click=120,60 key=ctrl+b
+  "type=text" drag=10,10>90,10 shot=a.png` presses, types and takes pictures.
+  `press=Bold` presses a button by its name, `names` lists the names.
+  Several run at once, with no turns to wait for. This is the way to press
+  buttons. Read its head for all steps; end your window when you have looked.
+- `python tools/screen.py [--max 120] <command>` is only for what must be on the
+  real screen: smoothness, time per key as seen. It starts when nobody touched
+  the PC for two minutes, and ends at once when somebody does (exit code 5).
+- Start no window in any other way: it would jump in front of the user's work.
 
 ## Code
 
@@ -86,7 +102,7 @@ each other. Keep a turn short, at most 240 seconds.
 - Parsers get untrusted files: return errors, never panic, no unbounded
   allocation from a length field, and add a proptest that feeds random bytes.
 - No `unsafe`, except for the Windows printing calls in one file of
-  `crates/print`. Simple and direct; comments only for what the code cannot say.
+  `crates/print` and the call that places a window, in one file of the app. Simple and direct; comments only for what the code cannot say.
 - Tests must check behaviour against known-good values, not against the code's
   own output.
 

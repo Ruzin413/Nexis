@@ -144,6 +144,8 @@ enum Piece {
     /// An object that is not in a run. It takes the format of the nearest
     /// text, apart from what is around it.
     Bare(Inline, Around),
+    /// The same with the look of its first letters.
+    Equation(Inline, Around, CharFormat),
 }
 
 pub(crate) struct Reader<'a> {
@@ -695,7 +697,14 @@ impl<'a> Reader<'a> {
         let object =
             |kind: &str, text: String| Piece::Bare(opaque(kind, text, raw), around.clone());
         if !is_w {
-            pieces.push(object(kind_of(&n.local), self.display_text(tree, i)));
+            let shown = object(kind_of(&n.local), self.display_text(tree, i));
+            pieces.push(match shown {
+                Piece::Bare(o, around) if o.equation().is_some() => {
+                    let look = crate::equation::own_format(raw, &self.w);
+                    Piece::Equation(o, around, look)
+                }
+                other => other,
+            });
             return Ok(());
         }
         if change {
@@ -869,6 +878,10 @@ impl<'a> Reader<'a> {
                     flush(&mut text, pieces);
                     mark.origin = Some(Arc::from(whole(child).as_str()));
                     pieces.push(Piece::Object(Inline::Watermark(mark), format.clone()));
+                }
+                "pict" | "object" if let Some(o) = self.special(tree, c, &whole(child)) => {
+                    flush(&mut text, pieces);
+                    pieces.push(Piece::Object(o, format.clone()));
                 }
                 "footnoteReference" | "endnoteReference" => {
                     flush(&mut text, pieces);
@@ -1479,12 +1492,14 @@ pub(crate) fn id_of(xml: &str, n: &Node) -> Option<u32> {
 fn assemble(pieces: Vec<Piece>) -> RichText {
     let own = |p: &Piece| match p {
         Piece::Text(_, f) | Piece::Object(_, f) => Some(f.untracked()),
-        Piece::Bare(..) => None,
+        Piece::Bare(..) | Piece::Equation(..) => None,
     };
     let mut text = RichText::default();
     // The last format before the current piece, or the first in the text.
     let mut near: Option<CharFormat> = None;
-    let bare = pieces.iter().any(|p| matches!(p, Piece::Bare(..)));
+    let bare = pieces
+        .iter()
+        .any(|p| matches!(p, Piece::Bare(..) | Piece::Equation(..)));
     if bare {
         near = pieces.iter().find_map(own);
     }
@@ -1495,6 +1510,12 @@ fn assemble(pieces: Vec<Piece>) -> RichText {
         match p {
             Piece::Text(s, f) => text.push_str(&s, f),
             Piece::Object(o, f) => text.push_object(o, f),
+            Piece::Equation(o, around, look) => {
+                let mut f = near.clone().unwrap_or_default();
+                crate::equation::carry(&look, &mut f);
+                around.apply(&mut f);
+                text.push_object(o, f);
+            }
             Piece::Bare(o, around) => {
                 let mut f = near.clone().unwrap_or_default();
                 around.apply(&mut f);

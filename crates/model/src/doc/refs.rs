@@ -275,6 +275,81 @@ impl Opaque {
     fn is_simple_field(&self) -> bool {
         self.raw.starts_with('<') && local_name(&first_tag(&self.raw)[1..]) == "fldSimple"
     }
+
+    /// Whether this object is all of a field: a simple one, or one without
+    /// a result, such as `NEXT`, whose end is in it.
+    pub(crate) fn is_whole_field(&self) -> bool {
+        if !self.raw.starts_with('<') {
+            return false;
+        }
+        let mut marks = self.raw.rsplit('<');
+        let last = marks.find(|t| local_name(t) == "fldChar");
+        match last.and_then(|t| attribute(t.split('>').next()?, "fldCharType")) {
+            Some(kind) => kind == "end",
+            None => self.is_simple_field(),
+        }
+    }
+
+    pub(crate) fn is_field_start(&self) -> bool {
+        self.kind.starts_with("field") && self.kind != FIELD_END && !self.is_whole_field()
+    }
+
+    /// Like [`Opaque::field_code`], with the fields inside it between
+    /// [`FIELD_IN`] and [`FIELD_OUT`] and what they show after
+    /// [`FIELD_SHOWS`].
+    pub fn nested_code(&self) -> Option<String> {
+        if !self.raw.starts_with('<') || self.is_simple_field() {
+            return self.field_code();
+        }
+        if self.kind == FIELD_END || !self.kind.starts_with("field") {
+            return None;
+        }
+        let mut code = String::new();
+        let mut depth = 0;
+        for piece in self.raw.split('<').skip(1) {
+            let Some((tag, text)) = piece.split_once('>') else {
+                continue;
+            };
+            if let Some(tag) = tag.strip_prefix('/') {
+                if local_name(tag) == "fldSimple" {
+                    code.push(FIELD_OUT);
+                }
+                continue;
+            }
+            match local_name(tag) {
+                // Word writes the fields inside a merge field so.
+                "fldSimple" => {
+                    code.push(FIELD_IN);
+                    code.push_str(&attribute(tag, "instr").unwrap_or_default());
+                    code.push(match tag.ends_with('/') {
+                        true => FIELD_OUT,
+                        false => FIELD_SHOWS,
+                    });
+                }
+                "instrText" | "delInstrText" | "t" => code.push_str(&unescape(text)),
+                "br" | "cr" => code.push('\n'),
+                "tab" => code.push('\t'),
+                "fldChar" => match attribute(tag, "fldCharType").as_deref() {
+                    Some("begin") => {
+                        depth += 1;
+                        if depth > 1 {
+                            code.push(FIELD_IN);
+                        }
+                    }
+                    Some("separate") if depth > 1 => code.push(FIELD_SHOWS),
+                    Some("end") => {
+                        if depth > 1 {
+                            code.push(FIELD_OUT);
+                        }
+                        depth -= 1;
+                    }
+                    _ => {}
+                },
+                _ => {}
+            }
+        }
+        (!code.trim().is_empty()).then(|| code.trim().to_string())
+    }
 }
 
 impl Inline {
@@ -401,7 +476,7 @@ impl Doc {
                     }
                     let Some(code) = o.field_code() else { continue };
                     let after = Pos::new(block, at + MARK);
-                    let simple = o.is_simple_field();
+                    let simple = o.is_whole_field();
                     if !simple {
                         open.push(out.len());
                     }

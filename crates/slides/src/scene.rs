@@ -23,6 +23,7 @@ use crate::chart;
 use crate::fills;
 use crate::form;
 use crate::geom;
+use crate::table_look_draw::TableAt;
 use crate::text::{self, Request, Source, TextBox, color, px};
 
 const OPAQUE_FILL: Color = Color(0xE4E4E4FF);
@@ -65,6 +66,8 @@ pub struct ShapeBox {
     pub empty_placeholder: bool,
     /// The group of the slide this shape is in, if any.
     pub group: Option<ShapeId>,
+    /// How far text on its side is turned besides, in degrees.
+    pub text_turn: f32,
 }
 
 /// How a shape is filled and drawn, as the model resolved it.
@@ -95,6 +98,7 @@ impl ShapeBox {
             cells: Vec::new(),
             empty_placeholder: false,
             group: None,
+            text_turn: 0.0,
         }
     }
 
@@ -125,8 +129,8 @@ impl ShapeBox {
 
     /// How far the text is turned: on its head in a shape that is mirrored
     /// upside down, as PowerPoint has it.
-    fn text_degrees(&self) -> f32 {
-        self.degrees + if self.flip_v { 180.0 } else { 0.0 }
+    pub(crate) fn text_degrees(&self) -> f32 {
+        self.degrees + self.text_turn + if self.flip_v { 180.0 } else { 0.0 }
     }
 
     /// From the unrotated text to the slide: text turns but is not
@@ -357,21 +361,23 @@ impl<S: Shaper> Renderer<S> {
         if let Some(l) = layout {
             decorations.extend(l.shapes.iter().filter(|x| x.placeholder.is_none()));
         }
-        for d in decorations {
+        for d in decorations.into_iter().filter(|d| !d.hidden) {
             let Some(t) = d.transform else { continue };
             let mut placed = d.clone();
             placed.transform = Some(t);
             for d in placed.flattened() {
                 let Some(t) = d.transform else { continue };
+                let styled = pres.style_detail(slide, &d);
                 let look = Look {
                     fill: decoration_fill(pres, slide, &d),
-                    detail: d.fill_detail.as_ref(),
+                    detail: d.fill_detail.as_ref().or(styled.as_ref()),
                     outline: decoration_outline(pres, slide, &d),
                     dash: d.outline.as_ref().and_then(|o| o.dash.as_deref()),
                     ends: d.outline.as_ref().map(|o| o.ends).unwrap_or_default(),
                     shadow: match &d.shadow {
                         Some(ShadowSetting::On(s)) => Some(s),
-                        _ => None,
+                        Some(ShadowSetting::Off) => None,
+                        None => pres.style_shadow(slide, &d),
                     },
                 };
                 let source = Source::Decoration {
@@ -382,7 +388,7 @@ impl<S: Shaper> Renderer<S> {
                 self.draw(pres, slide, number, &d, t, look, source, &mut scene);
             }
         }
-        for shape in &s.shapes {
+        for shape in s.shapes.iter().filter(|s| !s.hidden) {
             let Some(t) = pres.shape_transform(slide, shape.id) else {
                 continue;
             };
@@ -434,15 +440,18 @@ impl<S: Shaper> Renderer<S> {
             x.outline.as_ref()?.fill.as_ref()
         })
         .map(|c| (c, px(width).max(0.75)));
+        let styled = pres.style_detail(slide, shape);
         let look = Look {
             fill,
-            detail: pres.shape_fill_detail(slide, shape.id),
+            detail: pres.shape_fill_detail(slide, shape.id).or(styled.as_ref()),
             outline,
             dash: chain()
                 .into_iter()
                 .find_map(|x| x.outline.as_ref()?.dash.as_deref()),
             ends: shape.outline.as_ref().map(|o| o.ends).unwrap_or_default(),
-            shadow: pres.shape_shadow(slide, shape.id),
+            shadow: pres
+                .shape_shadow(slide, shape.id)
+                .or_else(|| pres.style_shadow(slide, shape)),
         };
         let source = Source::Slide(TextLoc::shape(slide, shape.id));
         self.draw(pres, slide, number, shape, t, look, source, scene);
@@ -518,6 +527,9 @@ impl<S: Shaper> Renderer<S> {
                     .as_ref()
                     .is_none_or(|t| t.paragraphs.iter().all(|p| p.text.is_empty()));
                 let place = form::text_area(a, &shape.form, frame, bx.flip_h != bx.flip_v);
+                let props = source.body_props(pres);
+                bx.text_turn = text::turn_of(&props);
+                let turn = Some((bx.text_turn, bx.center()));
                 if let Some(body_text) = &a.text {
                     let tb = text::lay_out(
                         &self.shaper,
@@ -530,9 +542,11 @@ impl<S: Shaper> Renderer<S> {
                             number,
                             color: None,
                             bold: false,
+                            italic: false,
+                            turn,
+                            scale: None,
                         },
                     );
-                    let props = source.body_props(pres);
                     let straight = own && self.straight == Some(TextLoc::shape(slide, shape.id));
                     if !straight && crate::fancy::is_fancy(&props, body_text) {
                         let to = &mut words;
@@ -571,6 +585,9 @@ impl<S: Shaper> Renderer<S> {
                                 number,
                                 color: None,
                                 bold: false,
+                                italic: false,
+                                turn,
+                                scale: None,
                             },
                         );
                         text::paint(&self.shaper, &tb, &mut prompts);
@@ -601,9 +618,15 @@ impl<S: Shaper> Renderer<S> {
             }
             ShapeKind::Table(table) => {
                 bx.kind = BoxKind::Table;
-                let cells = self.draw_table(
-                    pres, slide, number, shape.id, table, frame, own, &mut body, &mut words,
-                );
+                let at = TableAt {
+                    pres,
+                    slide,
+                    number,
+                    shape: shape.id,
+                    table,
+                    frame,
+                };
+                let cells = self.draw_table(&at, &mut body, &mut words);
                 // Rows grow with their text, whatever the file says.
                 if let Some(c) = cells.first() {
                     let (x, y) = (c.frame.x, c.frame.y);
@@ -696,133 +719,6 @@ impl<S: Shaper> Renderer<S> {
         if own {
             scene.shapes.push(bx);
         }
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn draw_table(
-        &mut self,
-        pres: &Presentation,
-        slide: SlideId,
-        number: usize,
-        shape: ShapeId,
-        table: &SlideTable,
-        frame: Rect,
-        own: bool,
-        back: &mut Vec<Item>,
-        words: &mut Vec<Item>,
-    ) -> Vec<TextBox> {
-        let styled = table.style.as_deref() == Some(MEDIUM_STYLE_2);
-        let header = table.options.iter().any(|o| o == "firstRow");
-        let banded = table.options.iter().any(|o| o == "bandRow");
-        let accent = |tint: Option<u8>| {
-            pres.rgb(
-                slide,
-                &ModelColor::Theme {
-                    color: ThemeColor::Accent1,
-                    tint,
-                    shade: None,
-                },
-            )
-        };
-        let mut xs = vec![frame.x];
-        for w in &table.columns {
-            xs.push(xs.last().copied().unwrap_or(0.0) + px(*w));
-        }
-        let cols = table.columns.len();
-        let span_w = |c: usize, n: u32| xs[(c + n as usize).min(cols)] - xs[c];
-        // A table on a layout resolves as if on the slide; such tables are
-        // rare and their text takes the plain styles either way.
-        let _ = own;
-        let source = |r: usize, c: usize| Source::Slide(TextLoc::cell(slide, shape, r, c));
-        let header_text = |r: usize| styled && header && r == 0;
-        // Rows grow to fit their text.
-        let mut heights: Vec<f32> = table.rows.iter().map(|r| px(r.height)).collect();
-        for (r, row) in table.rows.iter().enumerate() {
-            for (c, cell) in row.cells.iter().enumerate() {
-                if cell.h_merge || cell.v_merge || cell.row_span > 1 {
-                    continue;
-                }
-                let f = Rect::new(xs[c], 0.0, span_w(c, cell.grid_span), 0.0);
-                let tb = self.cell_text(pres, number, source(r, c), cell, f, header_text(r));
-                let need = tb.height + (tb.inner.y - tb.frame.y) * 2.0;
-                heights[r] = heights[r].max(need);
-            }
-        }
-        let mut ys = vec![frame.y];
-        for h in &heights {
-            ys.push(ys.last().copied().unwrap_or(0.0) + h);
-        }
-        let rows = table.rows.len();
-        let mut boxes = Vec::new();
-        for (r, row) in table.rows.iter().enumerate() {
-            for (c, cell) in row.cells.iter().enumerate() {
-                if cell.h_merge || cell.v_merge {
-                    continue;
-                }
-                let h = ys[(r + cell.row_span as usize).min(rows)] - ys[r];
-                let f = Rect::new(xs[c], ys[r], span_w(c, cell.grid_span), h);
-                let fill = match &cell.fill {
-                    Some(Fill::Solid(col)) => Some(pres.rgb(slide, col)),
-                    Some(Fill::None) => None,
-                    Some(Fill::Other(raw)) => markup_rgb(pres, slide, raw),
-                    None if styled && header && r == 0 => Some(accent(None)),
-                    None if styled => {
-                        let body_row = r - usize::from(header);
-                        Some(if banded && body_row % 2 == 0 {
-                            accent(Some(102))
-                        } else {
-                            accent(Some(51))
-                        })
-                    }
-                    None => None,
-                };
-                if let Some(col) = fill {
-                    back.push(Item::Rect {
-                        rect: f,
-                        color: color(col),
-                    });
-                }
-                let (edge, width) = if styled {
-                    (0xFFFFFF, 1.33)
-                } else {
-                    (0x7F7F7F, 0.75)
-                };
-                back.push(Item::Path {
-                    cmds: geom::rect(f),
-                    color: color(edge),
-                    stroke: Some(width),
-                });
-                let tb = self.cell_text(pres, number, source(r, c), cell, f, header_text(r));
-                text::paint(&self.shaper, &tb, words);
-                boxes.push(tb);
-            }
-        }
-        boxes
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn cell_text(
-        &mut self,
-        pres: &Presentation,
-        number: usize,
-        source: Source<'_>,
-        cell: &SlideCell,
-        frame: Rect,
-        header: bool,
-    ) -> TextBox {
-        text::lay_out(
-            &self.shaper,
-            &mut self.fonts,
-            pres,
-            &Request {
-                source,
-                body: &cell.text,
-                frame,
-                number,
-                color: header.then_some(0xFFFFFF),
-                bold: header,
-            },
-        )
     }
 }
 
@@ -957,7 +853,7 @@ fn decoration_fill(pres: &Presentation, slide: SlideId, s: &Shape) -> Option<u32
         Some(Fill::Solid(c)) => Some(pres.rgb(slide, c)),
         Some(Fill::Other(raw)) => Some(markup_rgb(pres, slide, raw).unwrap_or(0xD9D9D9)),
         None => match &s.style {
-            Some(st) if st.fill_ref > 0 => st.fill_color.as_ref().map(|c| pres.rgb(slide, c)),
+            Some(st) if st.fill_ref > 0 => pres.style_fill(slide, s),
             _ => None,
         },
     }
@@ -990,7 +886,7 @@ pub fn background_rgb(pres: &Presentation, slide: SlideId) -> u32 {
     }
 }
 
-fn markup_rgb(pres: &Presentation, slide: SlideId, raw: &str) -> Option<u32> {
+pub(crate) fn markup_rgb(pres: &Presentation, slide: SlideId, raw: &str) -> Option<u32> {
     markup_color(raw).map(|c| pres.rgb(slide, &c))
 }
 

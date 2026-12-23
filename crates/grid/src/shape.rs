@@ -253,7 +253,12 @@ impl Book {
         } else {
             "Unfreeze panes"
         };
-        self.set_part(label, sheet, SheetPart::Frozen(Frozen { rows, cols }))
+        self.as_one(label, |book| {
+            if rows + cols > 0 {
+                book.set_screen(sheet, label, |s| s.split = None)?;
+            }
+            book.set_part(label, sheet, SheetPart::Frozen(Frozen { rows, cols }))
+        })
     }
 
     /// The nearest visible cell to `at`, looking first in `dir`.

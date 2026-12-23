@@ -3,7 +3,7 @@
 
 use std::ops::Range;
 
-use ed_model::doc::{Block, BlockId, CommentInfo, HeaderKind, Pos, TabLeader};
+use ed_model::doc::{Block, BlockId, CommentInfo, Container, HeaderKind, Pos, TabLeader};
 use ed_render::{Color, DisplayList, Item, Point, Rect};
 use ed_text::Shaper;
 
@@ -11,9 +11,11 @@ use super::core::{Core, Geom, OPAQUE_HEIGHT};
 use super::objects_paint::{Depth, Drawn};
 use super::runs::{Changed, ObjectKind};
 use super::underline::UnderlineLook;
+use super::view_kinds::PageView;
 use super::word_marks::wave;
 
 pub(crate) const SELECTION: Color = Color(0xB4D5FEFF);
+const SELECTION_ON_DARK: Color = Color(0x5B84B8FF);
 /// Behind every match of a search.
 pub(crate) const FOUND: Color = Color(0xFFE38AFF);
 pub(super) const CURSOR: Color = Color(0x000000FF);
@@ -24,6 +26,7 @@ const OPAQUE_TEXT: Color = Color(0x555555FF);
 
 pub(crate) const SEPARATOR: Color = Color(0x000000FF);
 const HEADER_EDGE: Color = Color(0x4A6FA5FF);
+const HEADER_LABEL: Color = Color(0xE8EFF8FF);
 
 /// Half way to the white of the paper, for text that is not being edited.
 pub(crate) fn fade(items: &mut [Item]) {
@@ -37,6 +40,8 @@ pub(crate) fn fade(items: &mut [Item]) {
 
 /// Behind commented text, and where the caret is in it.
 const COMMENTED: Color = Color(0xFFF1CCFF);
+/// The ground of the fields of a mail merge.
+const MERGED: Color = Color(0xD9D9D9FF);
 const COMMENT_ACTIVE: Color = Color(0xFFD98AFF);
 /// Beside lines with tracked changes.
 const CHANGE_BAR: Color = Color(0x8A8A8AFF);
@@ -117,7 +122,7 @@ impl<S: Shaper> Core<S> {
     fn paint_view(&mut self) -> DisplayList {
         self.settle();
         self.refresh_comments();
-        if !self.printing {
+        if !self.printing && !self.view.further {
             self.word_marks.begin();
         }
         let top = self.view_top();
@@ -128,7 +133,14 @@ impl<S: Shaper> Core<S> {
         let pages: Vec<usize> = (self.page_of(top)..total)
             .take_while(|p| self.page_top(*p) < top + vh)
             .collect();
-        for &p in &pages {
+        if !self.on_paper() {
+            paper.push(Item::Rect {
+                rect: Rect::new(0.0, 0.0, self.page_width(), self.view_height),
+                color: self.paper_color(),
+            });
+        }
+        let sheets: &[usize] = if self.on_paper() { &pages } else { &[] };
+        for &p in sheets {
             let sheet = self.page_sheet(p);
             let y = (self.page_top(p) - top) as f32;
             let paper_rect = Rect::new(sheet.x, y, sheet.width, sheet.pages.height as f32);
@@ -244,7 +256,17 @@ impl<S: Shaper> Core<S> {
             HeaderKind::Header => y + 13.0,
             HeaderKind::Footer => y - 5.0,
         };
-        let label = self.header_label(page, kind);
+        let label = self.shaper.shape(&self.header_label(page, kind), 11.0);
+        // The text of the page may go on under it.
+        out.text.push(Item::Rect {
+            rect: Rect {
+                x: sheet.x + 4.0,
+                y: y - 12.0,
+                w: label.width + 8.0,
+                h: 16.0,
+            },
+            color: HEADER_LABEL,
+        });
         out.text.push(Item::Glyphs {
             origin: Point {
                 x: sheet.x + 8.0,
@@ -252,7 +274,7 @@ impl<S: Shaper> Core<S> {
             },
             size: 11.0,
             color: HEADER_EDGE,
-            glyphs: self.shaper.shape(&label, 11.0).glyphs,
+            glyphs: label.glyphs,
         });
     }
 
@@ -306,6 +328,9 @@ impl<S: Shaper> Core<S> {
                 Some(Block::Paragraph(_)) => {
                     let x = sheet.left + self.cap_shift(id);
                     self.paint_para(id, x, item_top, top, sel, sel_keys, active, out);
+                    if self.in_outline() && self.story == Container::Body {
+                        self.paint_outline_mark(i, (item_top - top) as f32, out);
+                    }
                 }
                 Some(Block::Table(_)) => self.paint_table(i, top, sel, active, out),
                 _ => {
@@ -335,7 +360,7 @@ impl<S: Shaper> Core<S> {
                     }
                 }
             }
-            i += 1;
+            i = self.shown_from(i + 1);
         }
     }
 
@@ -425,6 +450,7 @@ impl<S: Shaper> Core<S> {
         let selected = self.selected_in(id, text.len(), sel, keys);
         let head = self.sel.head;
         let here = active && !self.printing && self.show_cursor && head.block == id;
+        let here = here && self.open_equation().is_none();
         let caret =
             (here && sel.is_none() && self.chosen_object().is_none()).then_some(head.offset);
         let composition = self
@@ -450,14 +476,18 @@ impl<S: Shaper> Core<S> {
             .map_or(&[][..], Vec::as_slice);
         let spoken = self.spoken.as_ref().filter(|s| s.0 == id && !self.printing);
         let found = found.iter().chain(spoken.map(|s| &s.1));
+        let merged = self.merge_ranges(id);
         let with_comments = !self.printing && self.markup.comments;
         let comments = self.comments.marks.get(&id).filter(|_| with_comments);
         let comments = comments.map_or(&[][..], Vec::as_slice);
         let current = (!comments.is_empty() && active).then(|| self.comment_at(head));
+        self.paint_frame(id, l, (ox, oy), view_top, out);
         let format = self.doc.paragraph(id).map(|p| &p.format);
         let mark = format.and_then(|f| self.markup.mark(f));
         let reshaped = format.is_some_and(|f| self.markup.reshaped(f));
         let caret_line = caret.map(|c| l.line_index(c, upstream));
+        // White text, on a dark colour.
+        let dark = l.ink.is_some();
         for (k, line) in l.lines.iter().enumerate() {
             let line_top = oy + line.top as f64;
             if line_top > bottom || line_top + (line.height as f64) < seen {
@@ -473,6 +503,15 @@ impl<S: Shaper> Core<S> {
                 h: line.height,
             };
             let last = k + 1 == l.lines.len();
+            for r in &merged {
+                let (a, b) = (r.start.max(line.start), r.end.min(line.end));
+                if a < b {
+                    out.back.push(Item::Rect {
+                        rect: row(x(a), x(b)),
+                        color: MERGED,
+                    });
+                }
+            }
             for (r, c) in comments {
                 let (a, b) = (r.start.max(line.start), r.end.min(line.end));
                 let empty = r.is_empty() && l.line_index(r.start, false) == k;
@@ -538,6 +577,12 @@ impl<S: Shaper> Core<S> {
                             media: key.clone(),
                         }),
                         ObjectKind::Marker => {}
+                        ObjectKind::Equation(shown) => {
+                            let at = Pos::new(id, r.text.start);
+                            let look = (r.size, author.unwrap_or(paint.color));
+                            let origin = Point::new(x0, baseline - paint.raise);
+                            self.paint_equation(shown, at, origin, look, active, out);
+                        }
                         ObjectKind::Drawing => {
                             let at = Pos::new(id, r.text.start);
                             out.objects.extend(self.drawn_in_line(at, rect, view_top));
@@ -621,7 +666,7 @@ impl<S: Shaper> Core<S> {
                     out.text.push(wave(x(a), x(b), y, m.grammar));
                 }
             }
-            if self.symbols && !self.printing {
+            if (self.symbols || self.view.kind == PageView::Draft) && !self.printing {
                 self.paint_symbols(
                     (&text, line),
                     x,
@@ -652,7 +697,7 @@ impl<S: Shaper> Core<S> {
                     };
                     out.select.push(Item::Rect {
                         rect: row(x0, x1 + extra),
-                        color: SELECTION,
+                        color: if dark { SELECTION_ON_DARK } else { SELECTION },
                     });
                 }
             }
@@ -722,7 +767,7 @@ impl<S: Shaper> Core<S> {
                         w: 1.0,
                         h: line.height,
                     },
-                    color: CURSOR,
+                    color: l.ink.map_or(CURSOR, rgb),
                 });
             }
         }

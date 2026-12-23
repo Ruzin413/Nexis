@@ -31,6 +31,8 @@ ed-spell = { path = "crates/spell" }
 ed-shapes = { path = "crates/shapes" }
 ed-math = { path = "crates/math" }
 ed-print = { path = "crates/print" }
+ed-play = { path = "crates/play" }
+ed-html = { path = "crates/html" }
 
 gpui = "=0.3.0"
 gpui_platform = "=0.3.0"
@@ -47,7 +49,13 @@ serde_json = "1"
 ureq = { version = "3.6", features = ["json"] }
 keyring = "4.2"
 thiserror = "2"
+# Only ed-play uses it: another version than the one of GPUI, so that GPUI
+# is not compiled again.
+windows-media = { package = "windows", version = "0.61.3", default-features = false }
 rusqlite = { version = "0.44", features = ["bundled"] }
+# All formats of the clipboard. Older ones read outside of what is there when the
+# HTML of another program is wrong.
+clipboard-win = "=5.4.3"
 proptest = "1.12"
 unicode-segmentation = "1"
 

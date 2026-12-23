@@ -28,6 +28,12 @@ impl DocumentView {
             R::Figures => return self.ask_figures(window, cx),
             R::MarkEntry => return self.ask_index_mark(window, cx),
             R::Index => return self.ask_index(window, cx),
+            R::MarkCitation => return self.ask_authority(window, cx),
+            R::Authorities => return self.ask_authorities(window, cx),
+            R::AddText(level) => {
+                let name = level.map_or("Normal".to_string(), |l| format!("Heading {l}"));
+                return self.style_named(&name, window, cx);
+            }
             R::QuickPart(at) => return self.insert_part(at, window, cx),
             R::SavePart => return self.ask_save_part(window, cx),
             R::Parts => return self.ask_parts(window, cx),

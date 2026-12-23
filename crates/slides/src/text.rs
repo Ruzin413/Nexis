@@ -4,15 +4,18 @@
 //!
 //! Lengths are slide pixels: 96 per inch, so 9525 EMU each.
 
-use ed_editor::rich::text::{Geometry, ObjectKind, Pages, Paint, ParaLayout, is_complex, style_of};
+use ed_editor::rich::text::{
+    Geometry, ObjectKind, Pages, Paint, ParaLayout, has_signs, is_complex, is_sign_font, style_of,
+};
 use ed_model::doc::{
-    Align, CharFormat, EffectiveChar, Emu, Inline, LineSpacing, NumFormat, OBJECT, format_number,
+    Align, CharFormat, EffectiveChar, Emu, FontRef, Inline, LineSpacing, NumFormat, OBJECT,
+    bullet_char, format_number,
 };
 use ed_model::slides::{
-    Autofit, BodyProps, Bullet, LevelStyle, ListStyle, Master, Presentation, Shape, SlideId,
-    SlideParaFormat, Spacing, TextAnchor, TextBody, TextLoc,
+    Autofit, BodyProps, Bullet, BulletFont, LevelStyle, ListStyle, Master, Presentation, Shape,
+    SlideId, SlideParaFormat, Spacing, TextAnchor, TextBody, TextLoc,
 };
-use ed_render::{Color, Item, Point, Rect};
+use ed_render::{Affine, Color, Item, Point, Rect};
 use ed_text::{ObjectBox, RunStyle, Shaper, StyledRun};
 
 use crate::{Fonts, headers};
@@ -139,6 +142,8 @@ fn shape_defaults() -> BodyProps {
         rotation: Some(0),
         vertical: Some("horz".into()),
         warp: None,
+        columns: Some(1),
+        column_gap: Some(0),
     }
 }
 
@@ -155,9 +160,17 @@ pub struct ParaBox {
     /// Left edge of the paragraph's column and its top, slide pixels.
     pub x: f32,
     pub y: f32,
+    /// How far each line is moved to the right into its column; empty for
+    /// text that has only one.
+    pub shifts: Vec<f32>,
 }
 
 impl ParaBox {
+    /// How far line `k` is moved into its column.
+    pub fn shift(&self, k: usize) -> f32 {
+        self.shifts.get(k).copied().unwrap_or(0.0)
+    }
+
     pub fn height(&self) -> f32 {
         self.layout.height
     }
@@ -176,15 +189,51 @@ pub struct TextBox {
     pub paras: Vec<ParaBox>,
     /// Of all paragraphs together.
     pub height: f32,
+    /// Degrees the text of a table cell is turned about the middle of the
+    /// cell; the lines are laid out as if it was not.
+    pub turn: f32,
 }
 
 impl TextBox {
+    /// From the lines as they are laid out to the shape or table.
+    pub(crate) fn affine(&self) -> Affine {
+        let f = self.frame;
+        let middle = Point::new(f.x + f.w / 2.0, f.y + f.h / 2.0);
+        Affine::rotation(middle, self.turn, false, false)
+    }
+
+    /// Where a point of the shape or table is among the lines.
+    pub(crate) fn upright(&self, p: Point) -> Point {
+        match self.affine().invert() {
+            Some(back) if self.turn != 0.0 => back.apply(p),
+            _ => p,
+        }
+    }
+
+    /// What is drawn over the lines, turned as they are.
+    pub(crate) fn turned(&self, items: Vec<Item>) -> Vec<Item> {
+        if self.turn == 0.0 || items.is_empty() {
+            return items;
+        }
+        let f = self.frame;
+        vec![Item::Rotated {
+            center: Point::new(f.x + f.w / 2.0, f.y + f.h / 2.0),
+            degrees: self.turn,
+            flip_h: false,
+            flip_v: false,
+            items,
+        }]
+    }
+
     /// The paragraph and line nearest to `p`, and the cursor stop on it
     /// nearest to `p.x`, as (paragraph, offset).
     pub fn hit(&self, p: Point) -> (usize, usize) {
         let Some(first) = self.paras.first() else {
             return (0, 0);
         };
+        if self.paras.iter().any(|b| !b.shifts.is_empty()) {
+            return self.hit_columns(p);
+        }
         let mut k = 0;
         for (i, b) in self.paras.iter().enumerate() {
             if p.y >= b.y {
@@ -198,6 +247,35 @@ impl TextBox {
         let line = b.layout.line_at_y(p.y - b.y);
         let (off, _) = b.layout.hit(&b.text, line, p.x - b.x);
         (k, off)
+    }
+
+    /// The same for text in columns: the last column that begins before
+    /// `p`, and in it the last line above.
+    fn hit_columns(&self, p: Point) -> (usize, usize) {
+        let mut best = None;
+        for (i, b) in self.paras.iter().enumerate() {
+            for (k, line) in b.layout.lines.iter().enumerate() {
+                let (dx, y) = (b.shift(k), b.y + line.top);
+                let rank = (dx <= p.x - b.x || dx == 0.0, dx, y <= p.y, y);
+                let better = |(_, _, r): &(usize, usize, (bool, f32, bool, f32))| {
+                    // Above every line of a column its first is nearest.
+                    let same = (rank.0, rank.1) == (r.0, r.1);
+                    match same {
+                        true if !rank.2 && !r.2 => rank.3 < r.3,
+                        true => (rank.2, rank.3) > (r.2, r.3),
+                        false => (rank.0, rank.1) > (r.0, r.1),
+                    }
+                };
+                if best.as_ref().is_none_or(better) && rank.0 {
+                    best = Some((i, k, rank));
+                }
+            }
+        }
+        let Some((i, k, _)) = best else {
+            return (0, 0);
+        };
+        let b = &self.paras[i];
+        (i, b.layout.hit(&b.text, k, p.x - b.x).0)
     }
 
     /// The caret's place for `offset` in paragraph `para`: top and height
@@ -251,11 +329,56 @@ pub struct Request<'a> {
     pub frame: Rect,
     /// The slide's number, for slide-number fields.
     pub number: usize,
-    /// A colour that replaces what the formatting gives, such as white
-    /// header text in a styled table.
+    /// The color of text that has none of its own, as in a styled table.
     pub color: Option<u32>,
     /// Bold on, as a table's header row has.
     pub bold: bool,
+    pub italic: bool,
+    /// Text on its side: degrees, and the point the text is turned around
+    /// when it is drawn. It is laid out here as if upright.
+    pub turn: Option<(f32, Point)>,
+    /// The size of the letters and what is taken off the lines, in place of
+    /// what the text box says; 1000ths of a percent.
+    pub scale: Option<(u32, u32)>,
+}
+
+/// How far text with this direction is turned.
+pub fn turn_of(props: &BodyProps) -> f32 {
+    match props.vertical.as_deref() {
+        Some("vert" | "eaVert" | "mongolianVert") => 90.0,
+        Some("vert270") => 270.0,
+        _ => 0.0,
+    }
+}
+
+/// The box that covers `r` when it is turned by a quarter around `pivot`.
+fn before_turn(r: Rect, (degrees, pivot): (f32, Point)) -> Rect {
+    let middle = Point::new(r.x + r.w / 2.0, r.y + r.h / 2.0);
+    let c = Affine::rotation(pivot, -degrees, false, false).apply(middle);
+    Rect::new(c.x - r.h / 2.0, c.y - r.w / 2.0, r.h, r.w)
+}
+
+/// Moves the lines that do not fit into `high` to the next of `count`
+/// columns, `step` further right each. Says how high the text is then.
+fn into_columns(paras: &mut [ParaBox], count: u32, step: f32, high: f32) -> f32 {
+    let (mut column, mut top, mut most) = (0, 0.0f32, 0.0f32);
+    for b in paras {
+        for line in &mut b.layout.lines {
+            let y = b.y + line.top;
+            if column + 1 < count && y > top && y + line.height > top + high + 0.5 {
+                column += 1;
+                top = y;
+            }
+            let dx = step * column as f32;
+            line.top -= top;
+            line.left += dx;
+            let glyphs = line.glyphs.iter_mut().flat_map(|g| &mut g.glyphs);
+            glyphs.for_each(|g| g.x += dx);
+            b.shifts.push(dx);
+            most = most.max(y - top + line.height);
+        }
+    }
+    most
 }
 
 /// Lays out a text body in its frame.
@@ -265,6 +388,7 @@ pub fn lay_out<S: Shaper>(
     pres: &Presentation,
     req: &Request<'_>,
 ) -> TextBox {
+    let shaper = &crate::line_height::Lines(shaper);
     let props = req.source.body_props(pres);
     let get = |v: Option<Emu>, d: Emu| px(v.unwrap_or(d));
     let (l, t, r, b) = (
@@ -280,7 +404,15 @@ pub fn lay_out<S: Shaper>(
         (f.w - l - r).max(1.0),
         (f.h - t - b).max(0.0),
     );
+    let (f, inner) = match req.turn.filter(|t| t.0 != 0.0) {
+        Some(turn) => (before_turn(f, turn), before_turn(inner, turn)),
+        None => (f, inner),
+    };
     let (font_scale, line_cut) = match props.autofit {
+        _ if req.scale.is_some() => {
+            let (size, lines) = req.scale.unwrap_or_default();
+            (size as f32 / 100_000.0, lines as f32 / 100_000.0)
+        }
         Some(Autofit::Shrink {
             font_scale,
             line_reduction,
@@ -295,6 +427,10 @@ pub fn lay_out<S: Shaper>(
         _ => (1.0, 0.0),
     };
     let wrap = props.wrap != Some(false);
+    let columns = props.columns.filter(|n| wrap && *n > 1).unwrap_or(1);
+    let gap = px(props.column_gap.unwrap_or(0)).max(0.0);
+    let wide = (inner.w - gap * (columns - 1) as f32) / columns as f32;
+    let wide = wide.max(1.0);
     let mut paras = Vec::with_capacity(req.body.paragraphs.len());
     let mut numbers: [u32; 9] = [0; 9];
     let mut y = 0.0f32;
@@ -303,16 +439,20 @@ pub fn lay_out<S: Shaper>(
         let level = fmt.level.unwrap_or(0).min(8);
         let char_of = |direct: &CharFormat| {
             let mut e = req.source.chars(pres, level, direct);
-            if let Some(c) = req.color {
+            if let Some(c) = req.color.filter(|_| direct.color.is_none()) {
                 e.color = Some(c);
             }
-            if req.bold {
+            if req.bold && direct.bold.is_none() {
                 e.bold = true;
                 e.bold_cs = true;
             }
+            if req.italic && direct.italic.is_none() {
+                e.italic = true;
+                e.italic_cs = true;
+            }
             e
         };
-        let built = build_runs(shaper, fonts, p, &char_of, font_scale, req.number);
+        let mut built = build_runs(shaper, fonts, p, &char_of, font_scale, req.number);
         // Numbering counts consecutive numbered paragraphs at a level.
         let label = match &fmt.bullet {
             Some(Bullet::AutoNumber { scheme, start }) if !p.text.is_empty() => {
@@ -320,9 +460,15 @@ pub fn lay_out<S: Shaper>(
                 *n = if *n == 0 { *start } else { *n + 1 };
                 Some(number_label(scheme, *n))
             }
-            Some(Bullet::Char(c)) if !p.text.is_empty() => Some(bullet_char(c)),
+            Some(Bullet::Char(c)) if !p.text.is_empty() => Some(c.clone()),
             _ => None,
         };
+        let label = label.map(|l| match &fmt.bullet_font {
+            Some(BulletFont::Named(f)) => {
+                in_font(shaper, fonts, l, f, &char_of, &mut built.label.0)
+            }
+            _ => l.chars().map(bullet_char).collect(),
+        });
         if !matches!(fmt.bullet, Some(Bullet::AutoNumber { .. })) {
             numbers[usize::from(level)] = 0;
         }
@@ -355,7 +501,7 @@ pub fn lay_out<S: Shaper>(
             },
             ..Default::default()
         };
-        let width = if wrap { inner.w } else { 1.0e6 };
+        let width = if wrap { wide } else { 1.0e6 };
         let mut layout = ParaLayout::new(
             shaper,
             &p.text.text,
@@ -381,10 +527,14 @@ pub fn lay_out<S: Shaper>(
             layout,
             x: 0.0,
             y,
+            shifts: Vec::new(),
         });
         y += h;
     }
-    let height = y;
+    let height = match columns {
+        1 => y,
+        n => into_columns(&mut paras, n, wide + gap, inner.h),
+    };
     let top = match props.anchor.unwrap_or(TextAnchor::Top) {
         TextAnchor::Middle => inner.y + (inner.h - height) / 2.0,
         TextAnchor::Bottom => inner.y + inner.h - height,
@@ -422,6 +572,7 @@ pub fn lay_out<S: Shaper>(
         inner,
         paras,
         height,
+        turn: 0.0,
     }
 }
 
@@ -445,6 +596,7 @@ fn build_runs<S: Shaper>(
     let mut paints: Vec<Paint> = Vec::new();
     let scaled = |(mut s, p): (RunStyle, Paint)| {
         s.size *= scale;
+        s.spacing *= scale;
         (s, p)
     };
     let mut push = |len: usize, style: RunStyle, paint: Paint| {
@@ -506,7 +658,8 @@ fn build_runs<S: Shaper>(
                 piece_start = i + OBJECT.len_utf8();
                 continue;
             }
-            complex = is_complex(ch, complex);
+            // Unlike Word, PowerPoint has spaces in the font of the word before.
+            complex = is_complex(ch, complex) || complex && ch == ' ';
             match piece_complex {
                 Some(pc) if pc == complex => {}
                 Some(pc) => {
@@ -538,18 +691,34 @@ fn build_runs<S: Shaper>(
     }
 }
 
-/// Bullets from symbol fonts as the Unicode characters they draw.
-fn bullet_char(c: &str) -> String {
-    c.chars()
-        .map(|c| match c {
-            '\u{F0B7}' => '•',
-            '\u{F0A7}' | '\u{F06E}' => '▪',
-            '\u{F0D8}' => '➢',
-            '\u{F0FC}' => '✓',
-            '\u{F076}' => '❖',
-            c => c,
-        })
-        .collect()
+/// Sets a bullet or number in its font, or if that is one of signs which is
+/// not there, puts characters like them for the signs.
+fn in_font<S: Shaper>(
+    shaper: &S,
+    fonts: &mut Fonts,
+    label: String,
+    font: &FontRef,
+    char_of: &dyn Fn(&CharFormat) -> EffectiveChar,
+    style: &mut RunStyle,
+) -> String {
+    let eff = char_of(&CharFormat {
+        font: Some(font.clone()),
+        ..CharFormat::default()
+    });
+    let signs = is_sign_font(&eff.font);
+    if signs && !has_signs(shaper, fonts, &eff.font) {
+        // The files have the place of the sign in the font.
+        let sign = |c: char| match u32::from(c) {
+            c @ 0x21..=0xFF => bullet_char(char::from_u32(0xF000 + c).unwrap_or('•')),
+            _ => bullet_char(c),
+        };
+        return label.chars().map(sign).collect();
+    }
+    style.family = style_of(shaper, fonts, &eff, false).0.family;
+    match signs {
+        true => label,
+        false => label.chars().map(bullet_char).collect(),
+    }
 }
 
 /// The label of item `n` in a PowerPoint numbering scheme such as
@@ -660,7 +829,7 @@ pub fn paint<S: Shaper>(shaper: &S, tb: &TextBox, out: &mut Vec<Item>) {
                 && !label.shaped.glyphs.is_empty()
             {
                 out.push(Item::Glyphs {
-                    origin: Point::new(b.x + l.label_x(), baseline),
+                    origin: Point::new(b.x + b.shift(0) + l.label_x(), baseline),
                     size: label.style.size,
                     color: color(label.paint.color),
                     glyphs: label.shaped.glyphs.clone(),
@@ -673,6 +842,32 @@ pub fn paint<S: Shaper>(shaper: &S, tb: &TextBox, out: &mut Vec<Item>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bullets_of_a_font_of_signs_are_drawn_without_it() {
+        // PowerPoint has the square of Wingdings as "§", and the tick as "ü".
+        let shaper = ed_text::TextShaper::bundled().unwrap();
+        let mut fonts = Fonts::default();
+        let pres = Presentation::new(ed_model::slides::SlideSize::WIDESCREEN);
+        let char_of = |f: &CharFormat| pres.effective_char(SlideId(0), f);
+        let mut style = RunStyle::new(16.0);
+        for (sign, shown) in [("§", "▪"), ("ü", "✓"), ("\u{F0D8}", "➢")] {
+            let font = FontRef::Name("Wingdings".into());
+            let label = in_font(
+                &shaper,
+                &mut fonts,
+                sign.into(),
+                &font,
+                &char_of,
+                &mut style,
+            );
+            assert_eq!(label, shown);
+        }
+        // In other fonts these are the letters they are.
+        let font = FontRef::Name("Calibri".into());
+        let label = in_font(&shaper, &mut fonts, "ü".into(), &font, &char_of, &mut style);
+        assert_eq!(label, "ü");
+    }
 
     #[test]
     fn numbering_schemes() {

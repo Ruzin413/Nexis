@@ -1,7 +1,8 @@
 //! The commands of the Home tab that only Word has.
 
-use ed_editor::rich::{LetterCase, SortBy, UnderlineLook};
-use ed_ui::actions::{FormatCommand, HomeCommand, HomeState, TextCase, TextUnderline};
+use ed_editor::rich::{BorderPen, CellBorders, LetterCase, ParaLines, SortBy, UnderlineLook};
+use ed_model::doc::Color;
+use ed_ui::actions::{FormatCommand, HomeCommand, HomeState, TextCase, TextLines, TextUnderline};
 use gpui::{Context, KeyBinding, Window, actions, prelude::*};
 
 use super::{AppShaper, CONTEXT, DocEditor, DocumentView, highlight_of, normalize_newlines};
@@ -38,12 +39,44 @@ pub(super) fn key_bindings() -> Vec<KeyBinding> {
 
 pub(super) fn state(e: &DocEditor<AppShaper>) -> HomeState {
     let letters = e.char_state();
+    let (lines, shading) = e.para_frame_shared();
     HomeState {
         raised: letters.raised,
         highlight: letters.highlight,
         symbols: e.symbols_shown(),
         can_sort: e.can_sort(),
+        lines,
+        shading,
     }
+}
+
+/// In a table the button is for the cells, as in Word.
+fn put_lines(e: &mut DocEditor<AppShaper>, lines: TextLines) {
+    use TextLines as T;
+    if e.table_state().is_some() {
+        let cells = match lines {
+            T::Bottom => CellBorders::Bottom,
+            T::Top => CellBorders::Top,
+            T::Left => CellBorders::Left,
+            T::Right => CellBorders::Right,
+            T::None => CellBorders::None,
+            T::All => CellBorders::All,
+            T::Outside => CellBorders::Outside,
+            T::Inside => CellBorders::Inside,
+        };
+        e.set_cell_borders(cells, BorderPen::default());
+        return;
+    }
+    e.toggle_para_lines(match lines {
+        T::Bottom => ParaLines::Bottom,
+        T::Top => ParaLines::Top,
+        T::Left => ParaLines::Left,
+        T::Right => ParaLines::Right,
+        T::None => ParaLines::None,
+        T::All => ParaLines::All,
+        T::Outside => ParaLines::Outside,
+        T::Inside => ParaLines::Between,
+    });
 }
 
 impl DocumentView {
@@ -55,7 +88,7 @@ impl DocumentView {
     ) {
         use HomeCommand as H;
         let text = match command {
-            H::PasteText => match cx.read_from_clipboard().and_then(|c| c.text()) {
+            H::PasteText => match ed_ui::clipboard::read(cx).and_then(|c| c.text()) {
                 Some(text) => normalize_newlines(&text),
                 None => return,
             },
@@ -92,6 +125,13 @@ impl DocumentView {
             })),
             H::Raise(up) => e.toggle_raised(up),
             H::Clear => e.clear_format(),
+            H::Lines(lines) => put_lines(e, lines),
+            H::Shading(color) => match e.table_state() {
+                Some(_) => {
+                    e.set_cell_fill(color);
+                }
+                None => e.set_para_shading(color.map(Color::Rgb)),
+            },
             H::Sort { numbers, falling } => {
                 let by = if numbers {
                     SortBy::Number

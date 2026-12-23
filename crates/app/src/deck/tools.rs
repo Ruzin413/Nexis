@@ -34,7 +34,13 @@ pub struct Guide {
 pub enum PictureFor {
     Slide,
     Fill,
-    Background { all: bool },
+    /// In the place of the selected picture.
+    Replace,
+    Background {
+        all: bool,
+    },
+    /// It stands for the selected video.
+    Poster,
 }
 
 fn direction(from: Side) -> MoveDirection {
@@ -153,6 +159,12 @@ impl SlidesView {
             change: self.change_state(),
             effect: self.effect_state(),
             show: self.show_state(),
+            object: self.object_state(),
+            shape: self.shape_state(),
+            table: self.table_state(),
+            chart: self.chart_state(),
+            clip: self.clip_state(),
+            home: self.home_state(),
         }
     }
 
@@ -167,7 +179,8 @@ impl SlidesView {
         let now = self.editor.transition().cloned();
         let mut t = now.unwrap_or_else(|| Transition::new(TransitionKind::None));
         change(&mut t);
-        let plain = t.kind == TransitionKind::None && t.on_click && t.after.is_none();
+        let plain =
+            t.kind == TransitionKind::None && t.on_click && t.after.is_none() && t.sound.is_none();
         self.editor.set_transition((!plain).then_some(t), false)
     }
 
@@ -313,7 +326,13 @@ impl SlidesView {
     ) -> Result<(), SlideError> {
         let e = &mut self.editor;
         match want {
-            PictureFor::Slide => e.insert_picture(bytes, name).map(|_| ()),
+            PictureFor::Slide => {
+                let r = e.insert_picture(bytes, name).map(|_| ());
+                self.open_object_tab();
+                r
+            }
+            PictureFor::Replace => e.replace_picture(bytes, name),
+            PictureFor::Poster => e.set_poster(bytes, name),
             PictureFor::Fill => {
                 let key = e.add_media(bytes, name)?;
                 e.fill_with(FillDetail::picture(&key))

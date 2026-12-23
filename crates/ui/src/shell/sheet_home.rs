@@ -3,11 +3,12 @@
 use super::ribbon::{Act, Button, Choices, Entry, Field, Group};
 use super::sheet::{BORDERS, CELL_FILLS, NUMBER_FORMATS, entries, number_format_name};
 use super::sheet_data_look::{clear_button, corner, decimal_buttons, number_buttons};
-use super::{COLORS, FONTS, SIZES, Shell, size_label};
+use super::{COLORS, SIZES, Shell, pickers, size_label};
 use crate::actions::{
     AutoSum, CellVAlign, Copy, Cut, FormatCommand, FormatPage, MergeChoice, ParaAlign, Paste,
     Percent, RuleChoice, SheetCommand, SheetPasteCommand, SheetTabCommand, SheetTabState,
 };
+use crate::fonts;
 
 const MERGES: [(SheetCommand, &str); 4] = [
     (SheetCommand::Merge(MergeChoice::Center), "Merge & Center"),
@@ -249,14 +250,16 @@ impl Shell {
                 Field::new("font", "Font", font, 130.)
                     .letters("FF")
                     .help("The font of the selected cells.")
-                    .drop(|shell, _| {
-                        let now = shell.sheet_format.text.font.clone();
-                        Choices::new(FONTS.map(|name| {
-                            Entry::new(name)
-                                .on(now.as_deref() == Some(name))
-                                .does(F::Font(name.to_owned()))
-                        }))
-                    })
+                    .opens(pickers::fonts(
+                        |shell| {
+                            let now = shell.sheet_format.text.font.clone();
+                            (now.unwrap_or_default().into(), None)
+                        },
+                        |picked| match picked {
+                            fonts::Picked::Choose(name) => Some(F::Font(name.to_string()).into()),
+                            other => Some(pickers::try_font(&other)),
+                        },
+                    ))
                     .into(),
                 Field::new("size", "Font Size", size, 52.)
                     .letters("FS")

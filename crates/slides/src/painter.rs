@@ -45,6 +45,7 @@ fn char_props(f: &CharFormat) -> Vec<CharProp> {
         P::Color(f.color),
         P::Highlight(f.highlight),
         P::Vertical(f.vertical),
+        P::Spacing(f.spacing),
     ]
 }
 

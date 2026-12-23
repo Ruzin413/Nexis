@@ -72,7 +72,7 @@ impl SlidesView {
         } else if !self.zoom.page && std::mem::take(&mut self.notes_for_page) {
             self.notes = None;
         }
-        self.leave_page_text(cx);
+        self.leave_page_text();
         let focus = self.notes.as_ref().filter(|_| self.zoom.page);
         match focus {
             Some(n) => window.focus(&n.text.focus_handle(cx), cx),
@@ -81,14 +81,21 @@ impl SlidesView {
     }
 
     /// Nothing on the slide itself is edited in this view.
-    fn leave_page_text(&mut self, cx: &mut Context<Self>) {
+    fn leave_page_text(&mut self) {
         self.editor.select_shapes(Vec::new());
         self.inserting = None;
         self.cropping = false;
-        let height = self.zoom.page.then_some(4000.0);
-        if let Some(n) = &self.notes {
-            n.text.update(cx, |t, cx| t.set_most(height, cx));
-        }
+    }
+
+    fn notes_place(&self) -> Option<Rect> {
+        let (w, h) = self.editor.slide_size();
+        let g = self.geometry?;
+        let g = Geometry::zoomed(g.width, g.height, w, h, &self.zoom);
+        Some(notes_on(g.sheet?))
+    }
+
+    pub(super) fn page_notes_height(&self) -> Option<f32> {
+        self.notes_place().map(|r| (r.h - 8.0).max(20.0))
     }
 
     pub(super) fn page_layers(&mut self, g: &Geometry, layers: &mut Layers) -> bool {
@@ -126,16 +133,14 @@ impl SlidesView {
     /// The notes, over the place the page has for them.
     pub(super) fn render_page_notes(&self, cx: &mut Context<Self>) -> Option<Div> {
         let n = self.notes.as_ref()?;
-        let (w, h) = self.editor.slide_size();
-        let g = self.geometry?;
-        let g = Geometry::zoomed(g.width, g.height, w, h, &self.zoom);
-        let r = notes_on(g.sheet?);
+        let r = self.notes_place()?;
         Some(
             div()
                 .key_context(NOTES)
                 .on_action(cx.listener(Self::undo))
                 .on_action(cx.listener(Self::redo))
                 .on_mouse_down(MouseButton::Left, cx.listener(Self::focus_notes))
+                .on_mouse_down(MouseButton::Right, cx.listener(Self::notes_menu))
                 .absolute()
                 .left(gpx(r.x))
                 .top(gpx(r.y))

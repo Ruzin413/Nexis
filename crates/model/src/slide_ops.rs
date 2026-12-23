@@ -213,6 +213,19 @@ pub enum SlideOp {
         shape: ShapeId,
         text: String,
     },
+    /// What a shape takes from its theme.
+    SetStyle {
+        slide: SlideId,
+        shape: ShapeId,
+        style: Option<Box<ShapeStyle>>,
+    },
+    /// The name of a shape, and whether it is hidden.
+    SetName {
+        slide: SlideId,
+        shape: ShapeId,
+        name: String,
+        hidden: bool,
+    },
     /// Gives a chart another look or other numbers. `chart` is its part in
     /// the file and `data` the workbook behind it.
     SetChart {
@@ -278,6 +291,8 @@ impl SlideOp {
 /// one the model keeps as markup.
 fn check_fill(other: Option<&str>, detail: Option<&FillDetail>) -> Result<(), SlideError> {
     match (other, detail) {
+        // A plain color with its opacity.
+        (None, Some(d)) if d.one_color().is_some() => Ok(()),
         (None, Some(_)) => Err(SlideError::BadFill),
         (Some(""), None) => Err(SlideError::BadFill),
         _ => Ok(()),
@@ -374,6 +389,12 @@ impl Document for Presentation {
                 })
             }
             SlideOp::SetTransition { slide, transition } => {
+                let sound = transition.as_ref().and_then(|t| t.sound.as_ref());
+                if let Some(key) = sound.and_then(TransitionSound::media)
+                    && !self.media.contains_key(key)
+                {
+                    return Err(SlideError::NoMedia(key.into()));
+                }
                 let s = self.slide_mut(*slide)?;
                 let old = std::mem::replace(&mut s.transition, transition.clone());
                 Ok(SlideOp::SetTransition {
@@ -563,6 +584,39 @@ impl Document for Presentation {
                     slide: *slide,
                     shape: *shape,
                     text: std::mem::replace(&mut s.description, text.clone()),
+                })
+            }
+            SlideOp::SetStyle {
+                slide,
+                shape,
+                style,
+            } => {
+                let s = self.shape_mut(*slide, *shape)?;
+                if !matches!(s.kind, ShapeKind::Auto(_)) {
+                    return Err(SlideError::NotEditable(*shape));
+                }
+                let old = std::mem::replace(&mut s.style, style.as_deref().cloned());
+                Ok(SlideOp::SetStyle {
+                    slide: *slide,
+                    shape: *shape,
+                    style: old.map(Box::new),
+                })
+            }
+            SlideOp::SetName {
+                slide,
+                shape,
+                name,
+                hidden,
+            } => {
+                if let Some(c) = name.chars().find(|c| !slide_char(*c)) {
+                    return Err(SlideError::BadChar(c));
+                }
+                let s = self.shape_mut(*slide, *shape)?;
+                Ok(SlideOp::SetName {
+                    slide: *slide,
+                    shape: *shape,
+                    name: std::mem::replace(&mut s.name, name.clone()),
+                    hidden: std::mem::replace(&mut s.hidden, *hidden),
                 })
             }
             SlideOp::SetChart {
@@ -1197,6 +1251,8 @@ impl Inspect for Presentation {
             | SlideOp::SetLink { slide, shape, .. }
             | SlideOp::SetForm { slide, shape, .. }
             | SlideOp::SetDescription { slide, shape, .. }
+            | SlideOp::SetName { slide, shape, .. }
+            | SlideOp::SetStyle { slide, shape, .. }
             | SlideOp::SetTable { slide, shape, .. }
             | SlideOp::SetChart { slide, shape, .. }
             | SlideOp::SetOutline { slide, shape, .. } => vec![T::Shape(*slide, *shape)],

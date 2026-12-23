@@ -44,7 +44,6 @@ pub struct FunctionShelf {
     pub functions: Vec<(&'static str, &'static str)>,
 }
 
-/// All functions by kind, in the order Excel has them.
 /// The functions chosen last, the newest first. Until some were, those that
 /// are needed most.
 static RECENT: Mutex<Vec<&'static str>> = Mutex::new(Vec::new());
@@ -62,6 +61,17 @@ pub(crate) fn used_function(name: &str) {
     list.truncate(USUAL.len());
 }
 
+/// The names of the functions chosen, the newest first, to be kept for the
+/// next start.
+pub fn chosen_functions() -> Vec<&'static str> {
+    RECENT.lock().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
+/// Brings back what [`chosen_functions`] gave. Unknown names are left out.
+pub fn remember_functions<'a>(names: impl DoubleEndedIterator<Item = &'a str>) {
+    names.rev().for_each(used_function);
+}
+
 /// Ten functions with what they do, those used last first.
 pub fn recent_functions() -> Vec<(&'static str, &'static str)> {
     let list = RECENT.lock().unwrap_or_else(|e| e.into_inner()).clone();
@@ -71,6 +81,7 @@ pub fn recent_functions() -> Vec<(&'static str, &'static str)> {
     guides.take(USUAL.len()).map(|g| (g.name, g.help)).collect()
 }
 
+/// All functions by kind, in the order Excel has them.
 pub fn function_shelves() -> Vec<FunctionShelf> {
     let shelf = |kind: FunctionKind| {
         let of = |g: &&FunctionGuide| g.kind == kind && g.newer.is_none();

@@ -490,7 +490,7 @@ pub(crate) fn views(
 
 /// Whether the attributes of the view are the same.
 pub(crate) fn same_view(a: &Screen, b: &Screen) -> bool {
-    let all = |s: &Screen| (s.view, s.gridlines, s.headings, s.formulas, s.zoom);
+    let all = |s: &Screen| (s.view, s.gridlines, s.headings, s.formulas, s.zoom, s.split);
     all(a) == all(b)
 }
 
@@ -564,6 +564,8 @@ pub(crate) fn read_pictures(package: &Package, sheet: &str) -> Result<Pictures, 
             };
             if let (Some(data), Some(width), Some(height)) = (data, size("width"), size("height")) {
                 let name = quoted("<v:imagedata", "title=").unwrap_or_default();
+                let plain = quick_xml::escape::unescape(&name).map(|n| n.into_owned());
+                let name = plain.unwrap_or(name);
                 pictures.insert(
                     place,
                     HeaderPicture {

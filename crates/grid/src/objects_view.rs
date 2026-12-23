@@ -1,7 +1,7 @@
 //! Objects over the cells on the screen: how they look, which are selected,
 //! and what the mouse does to them.
 
-use std::cell::OnceCell;
+use std::cell::{OnceCell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -21,6 +21,7 @@ use crate::chart_view::{Edge, SharedPainter, dragged};
 use crate::objects::{MediaMap, emu, exchanged, ink, kind_of, media_of, on_side, shape_of, stage};
 use crate::objects_type::Typing;
 use crate::paint::{Draw, Layout, color};
+use crate::proof_objects::ReadObjects;
 use crate::view::{Drag, SheetView, theme};
 
 /// Half the side of a handle.
@@ -51,6 +52,7 @@ pub(crate) struct Known {
     pub media: Rc<MediaMap>,
     /// How its text looks, once it was selected.
     pub text: OnceCell<ed_slides::TextState>,
+    pub letters: OnceCell<crate::LetterState>,
 }
 
 impl Known {
@@ -62,6 +64,7 @@ impl Known {
             media: Rc::new(media_of(&shape, &media)),
             shape,
             text: OnceCell::new(),
+            letters: OnceCell::new(),
         }
     }
 
@@ -85,7 +88,7 @@ impl Known {
 }
 
 /// Whether two are the same without comparing what they hold.
-fn same(a: &DrawingKind, b: &DrawingKind) -> bool {
+pub(crate) fn same(a: &DrawingKind, b: &DrawingKind) -> bool {
     match (a, b) {
         (DrawingKind::Shape(a), DrawingKind::Shape(b)) => Arc::ptr_eq(&a.xml, &b.xml),
         (DrawingKind::Picture(a), DrawingKind::Picture(b)) => Arc::ptr_eq(a, b),
@@ -125,7 +128,20 @@ pub(crate) struct Objects {
     pub copied: Option<crate::objects_edit::Copied>,
     /// Steps to undo before and after the last small move.
     pub nudged: Option<(usize, usize)>,
+    /// The same for what was typed last in the list of a diagram.
+    pub listed: Option<(usize, usize)>,
+    /// What the spelling was asked for.
+    pub read: RefCell<ReadObjects>,
     pub pane: crate::objects_pane::Pane,
+}
+
+impl Objects {
+    /// Forgets how the objects look.
+    pub fn forget(&mut self) {
+        self.known.clear();
+        self.laid.clear();
+        self.read.get_mut().clear();
+    }
 }
 
 /// An object on the screen: its box before it is turned, off screen parts
@@ -377,6 +393,7 @@ impl SheetView {
                 let shapes = vec![known.shape.clone()];
                 let (stage, _) = stage(painter, theme, shapes, MediaMap::new());
                 let _ = known.text.set(stage.text_state());
+                let _ = known.letters.set(crate::LetterState::of(&stage));
             }
         }
     }
@@ -824,6 +841,7 @@ impl SheetView {
                 },
                 media: known.media.clone(),
                 text: OnceCell::new(),
+                letters: OnceCell::new(),
             }));
         }
     }

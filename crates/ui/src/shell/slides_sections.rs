@@ -3,7 +3,9 @@
 use super::Shell;
 use super::ribbon::{Button, Choices, Entry, Group};
 use super::slides_gallery::{PICTURE, frame, named};
-use crate::actions::{SectionCommand, SlideCommand, SlideLayoutPicture, SlidePageCommand};
+use crate::actions::{
+    SectionCommand, SlideCommand, SlideHomeCommand, SlideLayoutPicture, SlidePageCommand,
+};
 use crate::theme::{self, rgb};
 use gpui::{AnyElement, div, prelude::*, px};
 
@@ -84,6 +86,13 @@ impl Shell {
                     .letters("I")
                     .help("A slide after this one, with the layout you choose.")
                     .drop(|shell, _| layouts(shell, false, C::NewSlide)),
+            )
+            .item(
+                Button::new("reuse-slides", "folder-open", "Reuse Slides")
+                    .letters("WU")
+                    .help("Take slides from another presentation.")
+                    .enabled(there)
+                    .does(C::Home(SlideHomeCommand::Reuse)),
             )
             .item(
                 Button::new("slide-layout", "panel-top", "Layout")

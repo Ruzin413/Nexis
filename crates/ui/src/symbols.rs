@@ -8,6 +8,7 @@ use gpui::{
 };
 
 use crate::controls::{muted, search_field};
+use crate::names::Named;
 use crate::prompt::{Pressed, Prompt};
 use crate::theme::{self, rgb};
 
@@ -253,6 +254,7 @@ impl SymbolPicker {
     ) -> gpui::Stateful<gpui::Div> {
         div()
             .id(id)
+            .named(symbol.clone())
             .size(px(TILE))
             .flex()
             .flex_none()

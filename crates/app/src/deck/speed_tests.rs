@@ -49,6 +49,18 @@ fn a_large_presentation() {
     };
     times("a slide for the first time", count, |i| show(&mut e, i));
     times("a slide again", count, |i| show(&mut e, i));
+    // The sorter on a full screen: six rows of eight.
+    let sheet = |e: &mut SlideEditor<TextShaper>, from: usize| {
+        for i in (from..count).take(48) {
+            e.slide_list(i, 0.17, Point::new(0.0, 0.0), false);
+        }
+    };
+    times("the sorter for the first time", 4, |i| {
+        sheet(&mut e, i * 48);
+    });
+    times("the sorter scrolled by a row", 60, |i| {
+        sheet(&mut e, (i * 8) % (count - 47));
+    });
     let middle = count / 2;
     e.go_to(middle);
     let loc = a_text(e.presentation(), middle);

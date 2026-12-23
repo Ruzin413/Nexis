@@ -34,6 +34,7 @@ actions!(
         UpdateFields,
         EditBookmark,
         InsertDate,
+        MarkCitation,
         MarkEntry,
         CheckSpelling,
         ReadAloud,
@@ -61,6 +62,7 @@ actions!(
 pub fn key_bindings() -> Vec<KeyBinding> {
     let c = Some(CONTEXT);
     let mut all = home::key_bindings();
+    all.extend(super::equation::key_bindings());
     all.extend([
         KeyBinding::new("ctrl-f", Find, c),
         KeyBinding::new("ctrl-h", Replace, c),
@@ -75,6 +77,7 @@ pub fn key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("ctrl-shift-f5", EditBookmark, c),
         KeyBinding::new("alt-shift-d", InsertDate, c),
         KeyBinding::new("alt-shift-x", MarkEntry, c),
+        KeyBinding::new("alt-shift-i", MarkCitation, c),
         KeyBinding::new("f7", CheckSpelling, c),
         KeyBinding::new("ctrl-alt-space", ReadAloud, c),
         KeyBinding::new("alt-f3", SavePart, c),
@@ -206,11 +209,16 @@ impl DocumentView {
             C::Layout(command) => return self.layout_command(command, window, cx),
             C::View(command) => return self.view_command(command, window, cx),
             C::Home(command) => return self.home_command(command, window, cx),
-            C::HeaderFooter(command) => return self.header_command(command, window, cx),
+            C::HeaderFooter(command) => {
+                self.show_as(ed_ui::actions::TextView::Print, cx);
+                return self.header_command(command, window, cx);
+            }
             C::Review(command) => return self.review_command(command, window, cx),
             C::Refs(command) => return self.refs_command(command, window, cx),
+            C::Mail(command) => return self.mail_command(command, window, cx),
             C::Design(command) => return self.design_command(command, window, cx),
             C::Object(command) => return self.object_command(command, window, cx),
+            C::Equation(command) => return self.equation_command(command, window, cx),
             _ => {}
         }
         self.word_edit(window, cx, |e| match command {
@@ -242,7 +250,9 @@ impl DocumentView {
             | C::Home(_)
             | C::Review(_)
             | C::Refs(_)
+            | C::Mail(_)
             | C::Object(_)
+            | C::Equation(_)
             | C::Design(_) => {}
         });
     }
@@ -294,6 +304,7 @@ impl DocumentView {
             numbering: super::headers::numbering(e),
             tracking: e.is_tracking(),
             review: self.review_state(),
+            mail: self.mail_state(),
             can_comment: e.can_comment(),
             in_comment: e.comment_here().is_some(),
             can_note: e.can_add_note(),
@@ -312,6 +323,12 @@ impl DocumentView {
             navigation: self.navigation.is_some(),
             ruler: self.ruler.shown,
             grid: e.grid_shown(),
+            view: super::viewing::shown_as(e.page_view()),
+            split: self.split.is_some(),
+            outline_level: e.outline_level(),
+            outline_folded: e.outline_folded(),
+            whole_theme: e.theme().set(),
+            effects: e.theme().effect_set(),
             colors: place(COLOR_SETS.iter().map(|s| s.0), &e.theme().color_name),
             fonts: place(FONT_SETS.iter().map(|s| s.0), &e.theme().font_name),
             style_set: e.style_set(),
@@ -321,6 +338,7 @@ impl DocumentView {
             watermark: e.watermark().is_some(),
             page_borders: !page.borders.is_empty(),
             object: self.object_state(),
+            equation: super::equation::state(e),
             cover: e.has_cover(),
             can_drop_cap: e.can_drop_cap(),
             drop_cap: e.drop_cap().map(|c| c.in_margin),
@@ -393,12 +411,15 @@ impl DocumentView {
             });
         } else if self.bar.is_some() {
             self.close_bar(w, cx);
+        } else if self.reads() {
+            self.show_as(ed_ui::actions::TextView::Print, cx);
         } else {
             cx.propagate();
         }
     }
 
     pub(super) fn on_commands(div: gpui::Div, cx: &mut Context<Self>) -> gpui::Div {
+        let div = super::equation::on_keys(div, cx);
         let div = div.on_action(cx.listener(|v, _: &OpenMenu, w, cx| v.menu_at_caret(w, cx)));
         macro_rules! commands {
             ($($action:ident => $command:expr,)*) => {
@@ -422,6 +443,7 @@ impl DocumentView {
             EditBookmark => C::Refs(RefsCommand::Bookmark),
             InsertDate => C::Refs(RefsCommand::DateTime),
             MarkEntry => C::Refs(RefsCommand::MarkEntry),
+            MarkCitation => C::Refs(RefsCommand::MarkCitation),
             CheckSpelling => C::Review(ReviewCommand::Spelling),
             ReadAloud => C::Review(ReviewCommand::ReadAloud),
             SavePart => C::Refs(RefsCommand::SavePart),

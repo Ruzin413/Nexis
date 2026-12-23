@@ -9,6 +9,14 @@ use crate::shape_picker::Pick;
 pub enum WordObjectCommand {
     /// Asks for picture files and puts them at the caret.
     Pictures,
+    /// Asks which window or part of the screen becomes a picture.
+    Screen,
+    /// Asks for a file that goes into the document.
+    File,
+    /// Opens or saves the file that the selected picture stands for.
+    OpenFile,
+    /// Asks who is to sign, for a new line or the selected one.
+    Signature,
     TextBox,
     /// One of the icons, by its name.
     Icon(&'static str),
@@ -148,6 +156,9 @@ pub enum ObjectKind {
     Shape,
     TextBox,
     Line,
+    /// A picture that stands for a file.
+    File,
+    Signature,
 }
 
 /// The selected object, for the ribbon.

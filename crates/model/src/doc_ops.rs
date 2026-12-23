@@ -18,15 +18,18 @@ mod forms;
 mod lists;
 mod notes;
 mod refs;
+mod refs_merge;
 mod sections;
 mod styles;
 mod track;
 mod track_table;
 
 pub use refs::{
-    ENGLISH_DATES, IndexMark, NEPALI_DATES, PROPERTY_FIELDS, PageLabels, RefShows, RefTarget,
-    date_code, format_moment,
+    AUTHORITIES, Citation, ENGLISH_DATES, IndexMark, NEPALI_DATES, PROPERTY_FIELDS, PageLabels,
+    RefShows, RefTarget, date_code, format_moment,
 };
+
+pub use refs_merge::{ENVELOPES, EnvelopeSize, LABELS, LabelSize, MergeProblem, Merged};
 
 /// A row with the content of its cells.
 #[derive(Clone, Debug, PartialEq)]
@@ -149,6 +152,7 @@ pub enum DocOp {
         sources: Vec<Source>,
         style: CiteStyle,
     },
+    SetMailMerge(Option<Arc<MailMerge>>),
     SetMedia {
         key: String,
         media: Option<Media>,
@@ -335,6 +339,10 @@ impl Document for Doc {
                 sources: std::mem::replace(&mut self.sources, sources.clone()),
                 style: std::mem::replace(&mut self.cite_style, *style),
             }),
+            DocOp::SetMailMerge(m) => Ok(DocOp::SetMailMerge(std::mem::replace(
+                &mut self.mail_merge,
+                m.clone(),
+            ))),
             DocOp::SetMedia { key, media } => {
                 if media.is_none() && self.media_in_use(key) {
                     return Err(DocError::MediaInUse(key.clone()));
@@ -1026,6 +1034,7 @@ pub enum DocTarget {
     Hyphenation,
     NoteNumbers,
     Sources,
+    MailMerge,
     Media(String),
     /// The section break a paragraph ends with.
     Section(BlockId),
@@ -1046,6 +1055,7 @@ pub enum DocValue {
     Hyphenation(Hyphenation),
     NoteNumbers(Box<NoteSetup>),
     Sources(Vec<Source>, CiteStyle),
+    MailMerge(Option<Arc<MailMerge>>),
     Media(Option<Media>),
     Section(Option<Box<SectionBreak>>),
 }
@@ -1168,6 +1178,7 @@ impl Inspect for Doc {
             DocOp::SetHyphenation(_) => vec![T::Hyphenation],
             DocOp::SetNoteNumbers(_) => vec![T::NoteNumbers],
             DocOp::SetSources { .. } => vec![T::Sources],
+            DocOp::SetMailMerge(_) => vec![T::MailMerge],
             DocOp::SetMedia { key, .. } => vec![T::Media(key.clone())],
         }
     }
@@ -1196,6 +1207,7 @@ impl Inspect for Doc {
             DocTarget::Hyphenation => DocValue::Hyphenation(self.hyphenation),
             DocTarget::NoteNumbers => DocValue::NoteNumbers(Box::new(self.note_numbers.clone())),
             DocTarget::Sources => DocValue::Sources(self.sources.clone(), self.cite_style),
+            DocTarget::MailMerge => DocValue::MailMerge(self.mail_merge.clone()),
             DocTarget::Media(k) => DocValue::Media(self.media.get(k).cloned()),
             DocTarget::Section(b) => {
                 DocValue::Section(self.section_break(*b).cloned().map(Box::new))

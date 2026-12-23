@@ -3,7 +3,9 @@
 use super::ribbon::{Act, Button, Choices, Entry, Group, OldMenu, Opens};
 use super::slides::SlideMenu;
 use super::{Menu, Shell, ShellEvent, pickers};
-use crate::actions::{InsertCommand, NewShape, SlideChartCommand as Chart, SlideCommand};
+use crate::actions::{
+    InsertCommand, NewShape, SlideChartCommand as Chart, SlideCommand, SlideHomeCommand,
+};
 use crate::color_picker::{Colors, Picked};
 use crate::colors::Paint;
 
@@ -38,6 +40,12 @@ impl Shell {
                     .letters("P")
                     .help("Put a picture from a file on the slide.")
                     .does(C::Picture),
+            )
+            .item(
+                Button::new("photo-album", "photo-album", "Photo Album")
+                    .letters("A")
+                    .help("Make a new presentation with a slide for each picture or for a few of them.")
+                    .does(C::Home(SlideHomeCommand::Album)),
             )
             .item(
                 Button::new("crop", "scissors", "Crop")
@@ -248,7 +256,15 @@ impl Shell {
                     .opens(pickers::symbols(|text| C::Place(I::Symbol(text)).into())),
             );
         vec![
-            tables, pictures, shapes, charts, diagrams, links, comments, text,
+            tables,
+            pictures,
+            shapes,
+            charts,
+            diagrams,
+            links,
+            comments,
+            text,
+            super::slides_clip::slide_media_group(),
         ]
     }
 }

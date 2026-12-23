@@ -12,7 +12,7 @@ const LEVELS: [&str; 9] = [
     "lvl9pPr",
 ];
 /// The smallest id a layout may have.
-const FIRST_ID: u32 = 2_147_483_648;
+pub(crate) const FIRST_ID: u32 = 2_147_483_648;
 
 /// What a layout or a master shares with a slide.
 fn layout_page(id: LayoutId, l: &Layout, pres: &Presentation) -> Slide {
@@ -108,7 +108,7 @@ fn styled(text: &str, old: &Master, new: &Master, ctx: &Ctx, part: &str) -> Resu
 }
 
 /// The ids of the masters or layouts that the markup lists.
-fn listed_ids(text: &str, list: &str, part: &str) -> Result<Vec<u32>, Error> {
+pub(crate) fn listed_ids(text: &str, list: &str, part: &str) -> Result<Vec<u32>, Error> {
     let root = xml::root(text, part)?;
     let children = xml::children(text, &root, part)?;
     let Some(l) = children.iter().find(|c| c.local == list) else {
@@ -291,7 +291,8 @@ impl Writer<'_> {
     /// Lists the layouts of a master in their order.
     fn write_layout_list(&mut self, part: &str, old: &Master, new: &Master) -> Result<(), Error> {
         let main = part_text(&self.package, &self.file.main_part)?;
-        let mut last = FIRST_ID;
+        let taken = self.file.taken.masters.iter().map(|m| m.number);
+        let mut last = taken.fold(FIRST_ID, u32::max);
         for id in listed_ids(main, "sldMasterIdLst", &self.file.main_part)? {
             last = last.max(id);
         }

@@ -1,10 +1,11 @@
 //! What the Home tab has for a presentation besides the clipboard and the
 //! slides: letters, paragraphs, shapes and finding.
 
-use super::ribbon::{Act, Button, Choices, Entry, Field, Group, Small};
-use super::{PARA_SPACINGS, SIZES, SPACINGS, Shell, ShellEvent, pickers, size_label};
+use super::ribbon::{Button, Choices, Entry, Field, Group, Small};
+use super::{PARA_SPACINGS, SIZES, SPACINGS, Shell, pickers, size_label};
 use crate::actions::{
-    FormatCommand as F, InsertCommand, NewShape, ParaAlign, ShapeAlign, SlideCommand as C,
+    FormatCommand as F, InsertCommand, NewShape, ParaAlign, ShapeAlign, SlideAnchor,
+    SlideCommand as C, SlideHomeCommand as H, SlideTextTurn, TextCase,
 };
 use crate::color_picker::{self, Colors};
 use crate::colors::{OFFICE, Paint};
@@ -18,8 +19,8 @@ pub(super) const GRADIENTS: [(u32, u32, &str); 6] = [
     (0xD9C3E8, 0x5B2C83, "Purple"),
     (0xF2F2F2, 0x7F7F7F, "Gray"),
 ];
-const WIDTHS: [f32; 6] = [0.5, 1.0, 1.5, 2.25, 3.0, 6.0];
-const DASHES: [(&str, &str); 5] = [
+pub(super) const WIDTHS: [f32; 6] = [0.5, 1.0, 1.5, 2.25, 3.0, 6.0];
+pub(super) const DASHES: [(&str, &str); 5] = [
     ("solid", "Solid"),
     ("sysDot", "Dots"),
     ("dash", "Dashes"),
@@ -27,12 +28,55 @@ const DASHES: [(&str, &str); 5] = [
     ("dashDot", "Dash and dot"),
 ];
 
+const CASES: [(TextCase, &str); 5] = [
+    (TextCase::Sentence, "Sentence case."),
+    (TextCase::Lower, "lowercase"),
+    (TextCase::Upper, "UPPERCASE"),
+    (TextCase::Words, "Capitalize Each Word"),
+    (TextCase::Swap, "tOGGLE cASE"),
+];
+const HIGHLIGHTS: [(u32, &str); 15] = [
+    (0xFFFF00, "Yellow"),
+    (0x00FF00, "Bright green"),
+    (0x00FFFF, "Turquoise"),
+    (0xFF00FF, "Pink"),
+    (0x0000FF, "Blue"),
+    (0xFF0000, "Red"),
+    (0x000080, "Dark blue"),
+    (0x008080, "Teal"),
+    (0x008000, "Green"),
+    (0x800080, "Violet"),
+    (0x800000, "Dark red"),
+    (0x808000, "Dark yellow"),
+    (0x808080, "Gray 50%"),
+    (0xC0C0C0, "Gray 25%"),
+    (0x000000, "Black"),
+];
+/// Hundredths of a point.
+const LETTER_SPACINGS: [(i32, &str); 5] = [
+    (-300, "Very Tight"),
+    (-150, "Tight"),
+    (0, "Normal"),
+    (300, "Loose"),
+    (600, "Very Loose"),
+];
+const TURNS: [(SlideTextTurn, &str); 3] = [
+    (SlideTextTurn::Across, "Horizontal"),
+    (SlideTextTurn::Down, "Rotate all text 90°"),
+    (SlideTextTurn::Up, "Rotate all text 270°"),
+];
+const ANCHORS: [(SlideAnchor, &str, &str); 3] = [
+    (SlideAnchor::Top, "Top", "align-top"),
+    (SlideAnchor::Middle, "Middle", "align-middle"),
+    (SlideAnchor::Bottom, "Bottom", "align-bottom"),
+];
+
 /// A button for a color, which may be one of the theme or any other.
-fn color(
+pub(super) fn color(
     button: Button,
     clear: &'static str,
     now: fn(&Shell) -> Option<u32>,
-    event: fn(Option<u32>) -> ShellEvent,
+    command: fn(Paint) -> H,
 ) -> Button {
     button.opens(pickers::colors(
         move |shell| {
@@ -40,9 +84,7 @@ fn color(
             Colors::new(shell.slide_colors(), now).clear(clear)
         },
         move |picked| match picked {
-            color_picker::Picked::Choose(paint) => Some(Act::run(move |shell, _, cx| {
-                cx.emit(event(paint.rgb(&shell.slide_colors())));
-            })),
+            color_picker::Picked::Choose(paint) => Some(C::Home(command(paint)).into()),
             _ => None,
         },
     ))
@@ -68,6 +110,7 @@ impl Shell {
 
     fn slide_font_group(&self) -> Group {
         let f = self.text_format();
+        let home = self.slide_ribbon.state.home;
         let font = f.font.clone().unwrap_or_default();
         let size = f.size.map(size_label).unwrap_or_default();
         let toggle = |id, icon, label, keys: &'static str, letters, on, act: F| -> Small {
@@ -90,7 +133,7 @@ impl Shell {
                         },
                         |picked| match picked {
                             fonts::Picked::Choose(name) => Some(F::Font(name.to_string()).into()),
-                            _ => None,
+                            other => Some(pickers::try_font(&other)),
                         },
                     ))
                     .into(),
@@ -117,6 +160,24 @@ impl Shell {
                     .keys("Ctrl+Shift+<")
                     .help("One size smaller.")
                     .does(F::Grow(false))
+                    .into(),
+                Button::new("case", "case-sensitive", "Change Case")
+                    .letters("7")
+                    .keys("Shift+F3")
+                    .help("Small and capital letters of the selected text, or of the word at the caret.")
+                    .enabled(home.text)
+                    .drop(|_, _| {
+                        Choices::new(
+                            CASES.map(|(case, name)| Entry::new(name).does(C::Home(H::Case(case)))),
+                        )
+                    })
+                    .into(),
+                Button::new("clear-format", "remove-formatting", "Clear All Formatting")
+                    .letters("E")
+                    .keys("Ctrl+Space")
+                    .help("Letters look as their place on the slide has them. Links stay.")
+                    .enabled(home.text)
+                    .does(C::Home(H::Clear))
                     .into(),
             ],
             vec![
@@ -148,6 +209,52 @@ impl Shell {
                     f.strike,
                     F::Strike,
                 ),
+                Button::new("subscript", "subscript", "Subscript")
+                    .letters("5")
+                    .keys("Ctrl+=")
+                    .on(home.raised == Some(false))
+                    .does(C::Home(H::Raise(false)))
+                    .into(),
+                Button::new("superscript", "superscript", "Superscript")
+                    .letters("6")
+                    .keys("Ctrl+Shift+=")
+                    .on(home.raised == Some(true))
+                    .does(C::Home(H::Raise(true)))
+                    .into(),
+                Button::new("letter-spacing", "letter-spacing", "Character Spacing")
+                    .letters("9")
+                    .help("The space between letters.")
+                    .enabled(home.text)
+                    .drop(|shell, _| {
+                        let now = shell.slide_ribbon.state.home.letter_spacing;
+                        let kinds = LETTER_SPACINGS.map(|(by, name)| {
+                            Entry::new(name)
+                                .on(by == now)
+                                .does(C::Home(H::LetterSpacing(by)))
+                        });
+                        let more = Entry::new("More Spacing…").does(C::Home(H::AskLetterSpacing));
+                        Choices::new(kinds.into_iter().chain([Entry::line(), more]))
+                    })
+                    .into(),
+                Button::new("highlight", "highlighter", "Text Highlight Color")
+                    .letters("I")
+                    .help("Marks the text like a pen.")
+                    .color(home.highlight)
+                    .enabled(home.text)
+                    .drop(|shell, _| {
+                        let now = shell.slide_ribbon.state.home.highlight;
+                        let pens = HIGHLIGHTS.map(|(rgb, name)| {
+                            Entry::new(name)
+                                .swatch(Some(rgb))
+                                .on(now == Some(rgb))
+                                .does(C::Home(H::Highlight(Some(rgb))))
+                        });
+                        let none = Entry::new("No color")
+                            .swatch(None)
+                            .does(C::Home(H::Highlight(None)));
+                        Choices::new(std::iter::once(none).chain(pens))
+                    })
+                    .into(),
                 color(
                     Button::new("color", "font-color", "Font Color")
                         .letters("FC")
@@ -155,7 +262,7 @@ impl Shell {
                         .color(f.color),
                     "Automatic",
                     |shell| shell.text_format().color,
-                    |c| ShellEvent::Format(F::Color(c)),
+                    H::Color,
                 )
                 .into(),
             ],
@@ -164,6 +271,7 @@ impl Shell {
 
     fn slide_paragraph_group(&self) -> Group {
         let f = self.text_format();
+        let home = self.slide_ribbon.state.home;
         let align = |id, icon, label, keys: &'static str, letters, a| -> Small {
             Button::new(id, icon, label)
                 .keys(keys)
@@ -172,85 +280,140 @@ impl Shell {
                 .does(F::Align(a))
                 .into()
         };
-        Group::new("paragraph", "Paragraph", "align-left").rows([
-            vec![
-                Button::new("bullets", "list", "Bullets")
-                    .letters("U")
-                    .on(f.bullets)
-                    .help("A list with a sign before each paragraph.")
-                    .does(F::Bullets)
-                    .into(),
-                Button::new("numbers", "list-ordered", "Numbering")
-                    .letters("N")
-                    .on(f.numbers)
-                    .help("A list with numbers that count by themselves.")
-                    .does(F::Numbers)
-                    .into(),
-                Button::new("outdent", "indent-less", "Decrease List Level")
-                    .letters("AO")
-                    .keys("Shift+Tab")
-                    .help("One level up in the list.")
-                    .does(F::Indent(false))
-                    .into(),
-                Button::new("indent", "indent-more", "Increase List Level")
-                    .letters("AI")
-                    .keys("Tab")
-                    .help("One level down in the list.")
-                    .does(F::Indent(true))
-                    .into(),
-                Button::new("spacing", "line-spacing", "Line Spacing")
-                    .letters("K")
-                    .help("The space between lines and between paragraphs.")
-                    .drop(|_, _| {
-                        let lines =
-                            SPACINGS.map(|l| Entry::new(format!("{l}")).does(F::LineSpacing(l)));
-                        let paras = PARA_SPACINGS.map(|(name, before, after)| {
-                            Entry::new(name).does(F::ParaSpacing(before, after))
-                        });
-                        Choices::new(
-                            std::iter::once(Entry::heading("Lines"))
-                                .chain(lines)
-                                .chain([Entry::heading("Paragraphs")])
-                                .chain(paras),
+        Group::new("paragraph", "Paragraph", "align-left")
+            .rows([
+                vec![
+                    Button::new("bullets", "list", "Bullets")
+                        .letters("U")
+                        .on(f.bullets)
+                        .help("A list with a sign before each paragraph.")
+                        .does(F::Bullets)
+                        .into(),
+                    Button::new("numbers", "list-ordered", "Numbering")
+                        .letters("N")
+                        .on(f.numbers)
+                        .help("A list with numbers that count by themselves.")
+                        .does(F::Numbers)
+                        .into(),
+                    Button::new("outdent", "indent-less", "Decrease List Level")
+                        .letters("AO")
+                        .keys("Shift+Tab")
+                        .help("One level up in the list.")
+                        .does(F::Indent(false))
+                        .into(),
+                    Button::new("indent", "indent-more", "Increase List Level")
+                        .letters("AI")
+                        .keys("Tab")
+                        .help("One level down in the list.")
+                        .does(F::Indent(true))
+                        .into(),
+                    Button::new("spacing", "line-spacing", "Line Spacing")
+                        .letters("K")
+                        .help("The space between lines and between paragraphs.")
+                        .drop(|_, _| {
+                            let more =
+                                Entry::new("Line Spacing Options…").does(C::Home(H::AskParagraph));
+                            let lines = SPACINGS
+                                .map(|l| Entry::new(format!("{l}")).does(F::LineSpacing(l)));
+                            let paras = PARA_SPACINGS.map(|(name, before, after)| {
+                                Entry::new(name).does(F::ParaSpacing(before, after))
+                            });
+                            Choices::new(
+                                std::iter::once(Entry::heading("Lines"))
+                                    .chain(lines)
+                                    .chain([Entry::heading("Paragraphs")])
+                                    .chain(paras)
+                                    .chain([Entry::line(), more]),
+                            )
+                        })
+                        .into(),
+                    Button::new("text-direction", "turn-text", "Text Direction")
+                        .letters("AX")
+                        .help("Turns the text in its box.")
+                        .enabled(home.text)
+                        .drop(|shell, _| {
+                            let now = shell.slide_ribbon.state.home.direction;
+                            Choices::new(TURNS.map(|(turn, name)| {
+                                Entry::new(name)
+                                    .on(now == Some(turn))
+                                    .does(C::Home(H::Direction(turn)))
+                            }))
+                        })
+                        .into(),
+                ],
+                vec![
+                    align(
+                        "left",
+                        "align-left",
+                        "Align Left",
+                        "Ctrl+L",
+                        "AL",
+                        ParaAlign::Left,
+                    ),
+                    align(
+                        "center",
+                        "align-center",
+                        "Center",
+                        "Ctrl+E",
+                        "AC",
+                        ParaAlign::Center,
+                    ),
+                    align(
+                        "right",
+                        "align-right",
+                        "Align Right",
+                        "Ctrl+R",
+                        "AR",
+                        ParaAlign::Right,
+                    ),
+                    align(
+                        "justify",
+                        "align-justify",
+                        "Justify",
+                        "Ctrl+J",
+                        "AJ",
+                        ParaAlign::Justify,
+                    ),
+                    Button::new("text-columns", "columns-2", "Columns")
+                        .letters("J")
+                        .help("Puts the text of a shape into columns beside each other.")
+                        .enabled(home.text && !home.in_cells)
+                        .drop(|shell, _| {
+                            let now = shell.slide_ribbon.state.home.columns;
+                            let kinds = [
+                                (1, "One Column", "columns-1"),
+                                (2, "Two Columns", "columns-2"),
+                                (3, "Three Columns", "columns-3"),
+                            ];
+                            let kinds = kinds.map(|(n, name, icon)| {
+                                Entry::new(name)
+                                    .icon(icon)
+                                    .on(now == n)
+                                    .does(C::Home(H::Columns(n)))
+                            });
+                            let more = Entry::new("More Columns…").does(C::Home(H::AskColumns));
+                            Choices::new(kinds.into_iter().chain([Entry::line(), more]))
+                        })
+                        .into(),
+                    Button::new("align-text", "align-middle", "Align Text")
+                        .letters("AT")
+                        .help(
+                            "Puts the text at the top, in the middle or at the bottom of its box.",
                         )
-                    })
-                    .into(),
-            ],
-            vec![
-                align(
-                    "left",
-                    "align-left",
-                    "Align Left",
-                    "Ctrl+L",
-                    "AL",
-                    ParaAlign::Left,
-                ),
-                align(
-                    "center",
-                    "align-center",
-                    "Center",
-                    "Ctrl+E",
-                    "AC",
-                    ParaAlign::Center,
-                ),
-                align(
-                    "right",
-                    "align-right",
-                    "Align Right",
-                    "Ctrl+R",
-                    "AR",
-                    ParaAlign::Right,
-                ),
-                align(
-                    "justify",
-                    "align-justify",
-                    "Justify",
-                    "Ctrl+J",
-                    "AJ",
-                    ParaAlign::Justify,
-                ),
-            ],
-        ])
+                        .enabled(home.text)
+                        .drop(|shell, _| {
+                            let now = shell.slide_ribbon.state.home.anchor;
+                            Choices::new(ANCHORS.map(|(anchor, name, icon)| {
+                                Entry::new(name)
+                                    .icon(icon)
+                                    .on(now == Some(anchor))
+                                    .does(C::Home(H::Anchor(anchor)))
+                            }))
+                        })
+                        .into(),
+                ],
+            ])
+            .more("Everything about the paragraph", C::Home(H::AskParagraph))
     }
 
     fn slide_drawing_group(&self) -> Group {
@@ -278,6 +441,10 @@ impl Shell {
                     .enabled(there)
                     .drop(|_, _| arrangements()),
             )
+            .item(
+                super::slides_shape::quick_styles("SS")
+                    .enabled(self.slide_ribbon.state.home.can_style),
+            )
             .item(color(
                 Button::new("fill", "paint-bucket", "Fill")
                     .letters("SF")
@@ -285,7 +452,7 @@ impl Shell {
                     .enabled(there),
                 "No fill",
                 |_| None,
-                |c| ShellEvent::Slides(C::Fill(c)),
+                H::Fill,
             ))
             .item(color(
                 Button::new("outline", "pen-line", "Outline")
@@ -294,7 +461,7 @@ impl Shell {
                     .enabled(there),
                 "No outline",
                 |_| None,
-                |c| ShellEvent::Slides(C::Outline(c)),
+                H::Outline,
             ))
             .item(
                 Button::new("shape-line", "minus", "Line")
@@ -328,6 +495,12 @@ impl Shell {
                         ]))
                     }),
             )
+            .item(
+                Button::new("format-pane", "settings", "Format Pane")
+                    .letters("O")
+                    .help("Fill, line, shadow, size, place and text box in numbers, beside the slide.")
+                    .does(C::Home(H::FormatPane)),
+            )
     }
 
     fn slide_find_group(&self) -> Group {
@@ -346,6 +519,23 @@ impl Shell {
                     .keys("Ctrl+H")
                     .help("Put other text in the place of what is found.")
                     .does(C::Replace),
+            )
+            .item(
+                Button::new("select", "mouse-pointer", "Select")
+                    .letters("SL")
+                    .help("All shapes of the slide, or one of them by its name.")
+                    .drop(|_, _| {
+                        Choices::new([
+                            Entry::new("Select All")
+                                .icon("mouse-pointer")
+                                .keys("Ctrl+A")
+                                .does(C::Home(H::SelectAll)),
+                            Entry::new("Selection Pane")
+                                .icon("list-checks")
+                                .keys("Alt+F10")
+                                .does(C::Home(H::SelectionPane)),
+                        ])
+                    }),
             )
             .item(
                 Button::new("format-painter", "paintbrush", "Format Painter")
@@ -367,6 +557,8 @@ fn arrangements() -> Choices {
         Entry::new("Send to Back")
             .icon("send-to-back")
             .does(C::SendToBack),
+        Entry::new("Bring Forward").does(C::Home(H::Step(true))),
+        Entry::new("Send Backward").does(C::Home(H::Step(false))),
         Entry::line(),
         Entry::new("Group")
             .icon("group-cells")
@@ -386,5 +578,10 @@ fn arrangements() -> Choices {
         Entry::line(),
         Entry::new("Distribute Horizontally").does(C::Distribute { across: true }),
         Entry::new("Distribute Vertically").does(C::Distribute { across: false }),
+        Entry::line(),
+        Entry::new("Selection Pane")
+            .icon("list-checks")
+            .keys("Alt+F10")
+            .does(C::Home(H::SelectionPane)),
     ])
 }

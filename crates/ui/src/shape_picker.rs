@@ -14,6 +14,7 @@ use gpui::{
 };
 
 use crate::controls::{muted, search_field};
+use crate::names::Named;
 use crate::prompt::{Pressed, Prompt};
 use crate::theme::{self, rgb};
 
@@ -163,6 +164,7 @@ fn picture(d: Rc<Drawn>) -> impl IntoElement {
 fn tile(id: impl Into<ElementId>, d: Rc<Drawn>, name: SharedString, on: bool) -> Stateful<Div> {
     div()
         .id(id)
+        .named(name.clone())
         .size(px(TILE))
         .flex()
         .flex_none()
@@ -568,6 +570,7 @@ impl Render for IconPicker {
                 let on = group == self.group && !searching;
                 div()
                     .id(("icon-group", i))
+                    .named(name)
                     .px_2()
                     .py_0p5()
                     .rounded_sm()

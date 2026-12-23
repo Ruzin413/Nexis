@@ -139,12 +139,14 @@ fn kind(address: &str) -> usize {
     }
 }
 
+type Remove = Rc<dyn Fn(&mut Window, &mut App)>;
+
 /// Asks for a link. `on_ok` gets it; `remove`, for a link that is there
 /// already, takes it away.
 pub fn link(
     ask: LinkAsk,
     on_ok: impl Fn(Link, &mut Window, &mut App) + 'static,
-    remove: Option<Rc<dyn Fn(&mut Window, &mut App)>>,
+    remove: Option<Remove>,
     window: &mut Window,
     cx: &mut App,
 ) -> Entity<Form> {

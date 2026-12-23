@@ -13,6 +13,10 @@ pub struct MasterPages {
     pub masters: Vec<(MasterId, Master)>,
     /// `None` takes the layout away.
     pub layouts: Vec<(LayoutId, Option<LayoutPage>)>,
+    /// Masters that were not there, with their layouts in `layouts`.
+    pub added: Vec<(MasterId, Master)>,
+    /// Masters taken away, with their layouts in `layouts`.
+    pub removed: Vec<MasterId>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -31,7 +35,7 @@ pub enum MasterPage {
 
 /// The character properties that go from the text of a master to all text
 /// made from it; the values do not matter.
-const LIFTED: [CharProp; 17] = [
+const LIFTED: [CharProp; 18] = [
     CharProp::Bold(None),
     CharProp::BoldCs(None),
     CharProp::Italic(None),
@@ -49,6 +53,7 @@ const LIFTED: [CharProp; 17] = [
     CharProp::Vertical(None),
     CharProp::Kern(None),
     CharProp::Ligatures(None),
+    CharProp::Spacing(None),
 ];
 
 fn formats(p: &SlidePara) -> impl Iterator<Item = &CharFormat> {
@@ -409,6 +414,18 @@ impl Presentation {
             }
             self.check_page(&m.shapes, m.background_detail.as_ref())?;
         }
+        for (id, m) in &to.added {
+            let used = self.masters.contains_key(id)
+                || self.layouts.contains_key(&LayoutId(id.0))
+                || self.slides.contains_key(&SlideId(id.0));
+            if used {
+                return Err(SlideError::IdInUse(id.0));
+            }
+            self.check_page(&m.shapes, m.background_detail.as_ref())?;
+        }
+        if let Some(id) = to.removed.iter().find(|m| !self.masters.contains_key(m)) {
+            return Err(SlideError::NoMaster(*id));
+        }
         for (id, l) in &to.layouts {
             let used = self.masters.contains_key(&MasterId(id.0))
                 || self.slides.contains_key(&SlideId(id.0));
@@ -425,7 +442,8 @@ impl Presentation {
             return Err(e);
         }
         self.pages_revision += 1;
-        for (_, m) in &to.masters {
+        for (id, m) in to.masters.iter().chain(&to.added) {
+            self.reserve(id.0);
             m.shapes.iter().for_each(|s| self.reserve_shape(s));
         }
         for (id, l) in &to.layouts {
@@ -443,6 +461,15 @@ impl Presentation {
         for (id, m) in to.masters {
             if let Some(m) = self.masters.insert(id, m) {
                 old.masters.push((id, m));
+            }
+        }
+        for (id, m) in to.added {
+            self.masters.insert(id, m);
+            old.removed.push(id);
+        }
+        for id in to.removed {
+            if let Some(m) = self.masters.remove(&id) {
+                old.added.push((id, m));
             }
         }
         for (id, l) in to.layouts {

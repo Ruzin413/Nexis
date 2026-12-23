@@ -349,7 +349,7 @@ impl<'a> Writer<'a> {
 
     /// The relationship id for a picture or chart, adding the part when
     /// needed. `like` is the part of the chart it was before.
-    fn media_rel(&mut self, key: &str, like: Option<&str>) -> Result<String, Error> {
+    pub(super) fn media_rel(&mut self, key: &str, like: Option<&str>) -> Result<String, Error> {
         if let Some(id) = self.media_rels.get(key) {
             return Ok(id.clone());
         }

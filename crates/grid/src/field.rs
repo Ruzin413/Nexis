@@ -138,6 +138,12 @@ impl Field {
         self.changed(cx);
     }
 
+    /// Puts `text` where the caret is, in place of what is selected.
+    pub fn insert(&mut self, text: &str, cx: &mut Context<Self>) {
+        self.line.insert(text);
+        self.changed(cx);
+    }
+
     pub fn select_all(&mut self, cx: &mut Context<Self>) {
         self.line.select_all();
         cx.notify();
@@ -228,7 +234,7 @@ impl Field {
     fn copy(&self, cx: &mut Context<Self>) {
         if !self.line.sel.is_empty() && !self.secret {
             let text = self.line.selected().to_owned();
-            cx.write_to_clipboard(ClipboardItem::new_string(text));
+            crate::clipboard::write(cx, ClipboardItem::new_string(text));
         }
     }
 
@@ -427,7 +433,7 @@ impl Render for Field {
                 this.changed(cx);
             },
             Paste => |this: &mut Self, cx: &mut Context<Self>| {
-                if let Some(text) = cx.read_from_clipboard().and_then(|i| i.text()) {
+                if let Some(text) = crate::clipboard::read(cx).and_then(|i| i.text()) {
                     this.line.insert(&text);
                     this.changed(cx);
                 }

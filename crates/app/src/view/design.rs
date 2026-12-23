@@ -3,7 +3,8 @@
 
 use ed_editor::rich::SetupScope;
 use ed_model::doc::{
-    BorderLine, BorderPages, COLOR_SETS, FONT_SETS, PageBorder, PageBorders, Theme, Watermark,
+    BorderLine, BorderPages, COLOR_SETS, FONT_SETS, PageBorder, PageBorders, THEMES, Theme,
+    Watermark,
 };
 use ed_ui::actions::{DesignCommand, WATERMARKS};
 use ed_ui::color_picker::Colors;
@@ -23,7 +24,7 @@ fn fonts(theme: &Theme, i: usize) -> Option<Theme> {
     Some(theme.with_fonts(name, headings, text))
 }
 
-const LINES: [(&str, BorderLine); 12] = [
+pub(super) const LINES: [(&str, BorderLine); 12] = [
     ("Line", BorderLine::Single),
     ("Thick line", BorderLine::Thick),
     ("Two lines", BorderLine::Double),
@@ -64,11 +65,13 @@ impl DocumentView {
         let theme = match command {
             D::Colors(i) => colors(e.theme(), i),
             D::Fonts(i) => fonts(e.theme(), i),
+            D::Theme(i) => THEMES.get(i).map(|set| e.theme().with_all(set)),
+            D::Effects(i) => Some(e.theme().with_effects(i)),
             _ => None,
         };
         let theme_colors = e.theme().colors;
         match command {
-            D::Colors(_) | D::Fonts(_) => {
+            D::Colors(_) | D::Fonts(_) | D::Theme(_) | D::Effects(_) => {
                 self.word_edit(window, cx, |e| {
                     if let Some(theme) = theme {
                         e.set_theme(theme);
@@ -110,6 +113,10 @@ impl DocumentView {
             }
             D::AskWatermark => self.ask_watermark(window, cx),
             D::AskBorders => self.ask_borders(window, cx),
+            D::BrowseTheme => self.browse_theme(window, cx),
+            D::SaveTheme => self.save_theme(window, cx),
+            D::AskDefault => self.ask_default(window, cx),
+            D::Letters(l) => self.letter_command(l, window, cx),
         }
     }
 

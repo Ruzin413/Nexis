@@ -94,7 +94,7 @@ fn named(chart: &str, id: &str, part: &str) -> Result<String, Error> {
     Ok(xml::splice(chart, vec![(at, new)]))
 }
 
-/// Removes the pictures and charts of `part` that its markup named when it was
+/// Removes the pictures, charts and files of `part` that its markup named when it was
 /// `old` and does not name now, with the workbooks and styles only they had.
 /// What nothing named before is not ours to judge.
 pub(crate) fn drop_unnamed(
@@ -106,7 +106,7 @@ pub(crate) fn drop_unnamed(
     let mut gone = Vec::new();
     for r in package.relationships(Some(part))? {
         let kind = r.rel_type.rsplit('/').next().unwrap_or_default();
-        let ours = !r.external && (kind == "image" || kind == "chart");
+        let ours = !r.external && matches!(kind, "image" | "chart" | "package" | "oleObject");
         let id = xml::escape_attr(&r.id);
         let quoted = ['"', '\''].map(|q| format!("{q}{id}{q}"));
         let named = |t: &str| quoted.iter().any(|q| t.contains(q));

@@ -3,6 +3,7 @@
 
 use std::time::Duration;
 
+use ed_slides::spelling::NOTES;
 use ed_ui::pane::{self, Pane};
 use ed_ui::prompt::{Prompt, Submitted};
 use ed_ui::theme::{self, rgb};
@@ -80,6 +81,12 @@ impl SlidesView {
             let word = self.editor.words_here().map(|w| w.0.range.start);
             ((first.loc, first.para), word.unwrap_or(first.offset))
         });
+        let notes = self.notes.as_ref().filter(|n| {
+            let focus = n.text.focus_handle(cx);
+            focus.is_focused(window)
+        });
+        let caret = notes.map(|n| n.text.read(cx).selection().start);
+        let from = caret.and_then(|at| self.line_of_notes(at)).or(from);
         // Without a caret from the slide shown on.
         let shown = self.editor.proof_shown().first().map(|p| (*p, 0));
         let view = cx.new(|cx| SpellPane::new(slides, from.or(shown), window, cx));
@@ -241,6 +248,11 @@ impl SpellPane {
         self.suggestions = self.slides.update(cx, |v, cx| {
             if select && v.editor.show_part(place.0, place.1, f.range.clone()) {
                 v.leave_outline();
+                if place.0.shape == NOTES {
+                    v.open_notes(cx);
+                    v.sync_notes(cx);
+                    v.select_in_notes(place.1, f.range.clone(), cx);
+                }
                 v.changed(window, cx);
             }
             v.suggestions(&f)
@@ -287,7 +299,7 @@ impl SpellPane {
         self.settle(window, cx, |v, place, f, w, cx| {
             v.correct_word(place, f, &with, w, cx);
             let caret = v.editor.text_selection();
-            caret.map_or(f.range.end, |(_, h)| h.offset)
+            caret.map_or(f.range.start + with.len(), |(_, h)| h.offset)
         });
     }
 
@@ -486,7 +498,14 @@ impl Render for SpellPane {
         let head = match (self.now, slide, self.left) {
             (_, _, left) if left > 0 => format!("Reading, {left} paragraphs to go..."),
             (Some(now), Some(slide), _) => {
-                format!("{} of {}, slide {}", now + 1, self.all.len(), slide + 1)
+                let notes = current.as_ref().is_some_and(|c| c.0.0.shape == NOTES);
+                let part = if notes { ", notes" } else { "" };
+                format!(
+                    "{} of {}, slide {}{part}",
+                    now + 1,
+                    self.all.len(),
+                    slide + 1
+                )
             }
             _ => String::new(),
         };

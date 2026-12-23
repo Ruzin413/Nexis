@@ -458,3 +458,16 @@ pub(crate) fn prefix_for(tag: &str, uri: &str) -> Option<String> {
         }
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn characters_no_file_may_have_are_left_out() {
+        let xml = "<t a='x\u{10}y'>one\u{1C} two&#x15;\tनेपाल</t>";
+        assert_eq!(text_in(xml, 0..xml.len(), "p").unwrap(), "one two\tनेपाल");
+        let attrs = tag_attrs("<t a='x\u{10}y'>", "p").unwrap();
+        assert_eq!(attrs, [("a".to_string(), "xy".to_string())]);
+    }
+}

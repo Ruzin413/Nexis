@@ -18,6 +18,17 @@ pub struct CellRange {
     pub right: u32,
 }
 
+impl From<CellRef> for CellRange {
+    fn from(at: CellRef) -> CellRange {
+        CellRange {
+            top: at.row,
+            left: at.col,
+            bottom: at.row,
+            right: at.col,
+        }
+    }
+}
+
 impl CellRange {
     pub fn contains(&self, at: CellRef) -> bool {
         (self.top..=self.bottom).contains(&at.row) && (self.left..=self.right).contains(&at.col)
@@ -305,6 +316,7 @@ pub enum SheetPart {
     Links(Vec<CellLink>),
     Sparks(Vec<SparkGroup>),
     Protection(Box<SheetProtection>),
+    Scenarios(Box<super::Scenarios>),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -328,10 +340,11 @@ pub enum PartKind {
     Links,
     Sparks,
     Protection,
+    Scenarios,
 }
 
 impl PartKind {
-    pub const ALL: [PartKind; 19] = [
+    pub const ALL: [PartKind; 20] = [
         PartKind::Merges,
         PartKind::RowHeights,
         PartKind::HiddenRows,
@@ -351,6 +364,7 @@ impl PartKind {
         PartKind::Links,
         PartKind::Sparks,
         PartKind::Protection,
+        PartKind::Scenarios,
     ];
 }
 
@@ -376,6 +390,7 @@ impl SheetPart {
             SheetPart::Links(_) => PartKind::Links,
             SheetPart::Sparks(_) => PartKind::Sparks,
             SheetPart::Protection(_) => PartKind::Protection,
+            SheetPart::Scenarios(_) => PartKind::Scenarios,
         }
     }
 }

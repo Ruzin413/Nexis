@@ -339,7 +339,8 @@ pub(crate) fn read_transition(element: &str) -> Option<Transition> {
         None => TransitionKind::None,
         Some(e) => known(e).unwrap_or_else(|| TransitionKind::Other {
             name: transitions::key(element, e),
-            raw: Arc::from(element),
+            // The sound is on its own, with an id only this slide knows.
+            raw: Arc::from(without_sound(element)),
         }),
     };
     let spd = xml::get(&a, "spd").unwrap_or("fast");
@@ -353,12 +354,64 @@ pub(crate) fn read_transition(element: &str) -> Option<Transition> {
         }),
         on_click: props::toggle(xml::get(&a, "advClick")).unwrap_or(true),
         after: u32v(xml::get(&a, "advTm")),
+        sound: None,
     })
 }
 
-/// The transition's markup; `old` is what the slide has now, whose sound
-/// is kept.
-pub(crate) fn transition_xml(t: &Transition, old: Option<&str>) -> Result<String, Error> {
+/// The `p:sndAc` elements in a transition or its alternatives.
+fn sounds_in(element: &str) -> Vec<Node> {
+    let all = transitions_in(element).into_iter();
+    let sound = |n: Node| {
+        let c = xml::children(element, &n, "").ok()?;
+        c.into_iter().find(|c| c.local == "sndAc")
+    };
+    all.filter_map(sound).collect()
+}
+
+/// The sound of a transition.
+pub(crate) fn read_sound(element: &str, media_of: MediaOf) -> Option<TransitionSound> {
+    let node = sounds_in(element).into_iter().next()?;
+    let kids = xml::children(element, &node, "").ok()?;
+    if child(&kids, "endSnd").is_some() {
+        return Some(TransitionSound::Stop);
+    }
+    let start = child(&kids, "stSnd")?;
+    let inner = xml::children(element, start, "").ok()?;
+    let file = attrs(element, child(&inner, "snd")?);
+    Some(TransitionSound::Play {
+        name: xml::get(&file, "name").unwrap_or("Sound").to_string(),
+        media: media_of(xml::get(&file, "embed")?)?,
+        repeat: props::toggle(xml::get(&attrs(element, start), "loop")).unwrap_or(false),
+    })
+}
+
+/// The markup of a sound, in the part whose relationships `media_id` gives.
+pub(crate) fn sound_xml(sound: &TransitionSound, media_id: impl FnOnce(&str) -> String) -> String {
+    match sound {
+        TransitionSound::Stop => "<p:sndAc><p:endSnd/></p:sndAc>".into(),
+        TransitionSound::Play {
+            name,
+            media,
+            repeat,
+        } => format!(
+            r#"<p:sndAc><p:stSnd{}><p:snd r:embed="{}" name="{}"/></p:stSnd></p:sndAc>"#,
+            if *repeat { r#" loop="1""# } else { "" },
+            media_id(media),
+            xml::escape_attr(name)
+        ),
+    }
+}
+
+fn without_sound(element: &str) -> String {
+    let sounds = sounds_in(element).into_iter();
+    xml::splice(
+        element,
+        sounds.map(|n| (n.range(), String::new())).collect(),
+    )
+}
+
+/// The transition's markup, with that of its sound.
+pub(crate) fn transition_xml(t: &Transition, sound: &str) -> Result<String, Error> {
     let mut timing = String::new();
     if !t.on_click {
         timing.push_str(r#" advClick="0""#);
@@ -387,15 +440,8 @@ pub(crate) fn transition_xml(t: &Transition, old: Option<&str>) -> Result<String
             newer = space;
             e
         }
-        TransitionKind::Other { raw, .. } => return retime(raw, t),
+        TransitionKind::Other { raw, .. } => return with_sound(&retime(raw, t)?, sound),
     };
-    let sound = old
-        .and_then(|o| {
-            let n = transitions_in(o).into_iter().next()?;
-            let c = xml::children(o, &n, "").ok()?;
-            Some(child(&c, "sndAc")?.text(o).to_string())
-        })
-        .unwrap_or_default();
     let spd = speed(t.duration);
     if let Some((prefix, space)) = newer {
         return Ok(format!(
@@ -415,7 +461,11 @@ pub(crate) fn transition_xml(t: &Transition, old: Option<&str>) -> Result<String
 
 /// An effect the model does not know, with its timing changed.
 fn retime(raw: &str, t: &Transition) -> Result<String, Error> {
-    if read_transition(raw).as_ref() == Some(t) {
+    let silent = Transition {
+        sound: None,
+        ..t.clone()
+    };
+    if read_transition(raw) == Some(silent) {
         return Ok(raw.to_string());
     }
     let mut edits = Vec::new();
@@ -435,6 +485,21 @@ fn retime(raw: &str, t: &Transition) -> Result<String, Error> {
         edits.push((n.start..n.tag_end, xml::set_attrs(tag, &changes, "")?));
     }
     Ok(xml::splice(raw, edits))
+}
+
+/// The sound put after the effect in each of the alternatives.
+fn with_sound(element: &str, sound: &str) -> Result<String, Error> {
+    if sound.is_empty() {
+        return Ok(element.to_string());
+    }
+    let mut edits = Vec::new();
+    for n in transitions_in(element) {
+        let kids = xml::children(element, &n, "")?;
+        if let Some(last) = kids.iter().rfind(|c| c.local != "extLst") {
+            edits.push((last.end..last.end, sound.to_string()));
+        }
+    }
+    Ok(xml::splice(element, edits))
 }
 
 // ---------------------------------------------------------------------------
@@ -520,3 +585,7 @@ pub(crate) fn set_link(shape: &str, link: &str) -> Result<String, Error> {
     )?;
     Ok(xml::splice(shape, vec![(n.range(), new)]))
 }
+
+#[cfg(test)]
+#[path = "look_sound_tests.rs"]
+mod sound_tests;

@@ -213,6 +213,31 @@ pub struct Transition {
     pub on_click: bool,
     /// Moves on by itself after this many milliseconds.
     pub after: Option<u32>,
+    pub sound: Option<TransitionSound>,
+}
+
+/// What is heard when a slide comes.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum TransitionSound {
+    /// Nothing any more: the sound of a slide before ends.
+    Stop,
+    Play {
+        /// The name of its file.
+        name: String,
+        /// Key into [`Presentation::media`].
+        media: String,
+        /// It starts over until another sound comes.
+        repeat: bool,
+    },
+}
+
+impl TransitionSound {
+    pub fn media(&self) -> Option<&str> {
+        match self {
+            TransitionSound::Stop => None,
+            TransitionSound::Play { media, .. } => Some(media),
+        }
+    }
 }
 
 impl Transition {
@@ -222,6 +247,7 @@ impl Transition {
             duration: 700,
             on_click: true,
             after: None,
+            sound: None,
         }
     }
 }
@@ -522,10 +548,13 @@ impl Shape {
     }
 
     /// The shapes to draw: the shape itself, or all that a group holds at
-    /// any depth, placed on the slide.
+    /// any depth and does not hide, placed on the slide.
     pub fn flattened(&self) -> Vec<Shape> {
         match self.ungrouped() {
-            Some(shapes) => shapes.iter().flat_map(Shape::flattened).collect(),
+            Some(shapes) => {
+                let shown = shapes.iter().filter(|s| !s.hidden);
+                shown.flat_map(Shape::flattened).collect()
+            }
             None => vec![self.clone()],
         }
     }
@@ -595,10 +624,12 @@ impl Slide {
         self.shapes.iter().find(|s| s.find(id).is_some())
     }
 
-    /// The media the slide's shapes and background use.
+    /// The media the slide's shapes, background and transition use.
     pub fn media(&self) -> Vec<&str> {
         let own = self.background_detail.as_ref().and_then(FillDetail::media);
+        let sound = self.transition.as_ref().and_then(|t| t.sound.as_ref());
         own.into_iter()
+            .chain(sound.and_then(TransitionSound::media))
             .chain(self.shapes.iter().flat_map(Shape::media))
             .collect()
     }

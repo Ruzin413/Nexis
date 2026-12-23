@@ -27,23 +27,32 @@ use crate::doc::{
 };
 
 mod anim;
+mod apart;
 mod clip;
 mod comments;
+mod compare;
 mod fancy;
 mod form;
 mod headers;
 mod look;
+mod reuse;
 mod sections;
+mod shape_styles;
 mod show;
+mod table_look;
 
 pub use anim::*;
 pub use clip::*;
 pub use comments::*;
+pub use compare::*;
 pub use fancy::*;
 pub use form::*;
 pub use headers::*;
 pub use look::*;
+pub use reuse::*;
+pub use shape_styles::*;
 pub use show::*;
+pub use table_look::*;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct SlideId(pub u64);
@@ -276,6 +285,9 @@ pub struct ShapeStyle {
     /// Index into the theme's line styles; 0 is no line.
     pub line_ref: u32,
     pub line_color: Option<Color>,
+    /// Index into the theme's effects; 0 is none.
+    pub effect_ref: u32,
+    pub effect_color: Option<Color>,
     /// `Some(true)` for the heading font, `Some(false)` for the body font.
     pub font_major: Option<bool>,
     pub font_color: Option<Color>,
@@ -307,6 +319,14 @@ pub enum Bullet {
     Other(Arc<str>),
 }
 
+/// The font bullets and numbers are in.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum BulletFont {
+    /// That of the text.
+    OfText,
+    Named(FontRef),
+}
+
 /// Paragraph formatting of slide text. See the module notes.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Default)]
 pub struct SlideParaFormat {
@@ -321,6 +341,7 @@ pub struct SlideParaFormat {
     pub space_after: Option<Spacing>,
     pub line_spacing: Option<Spacing>,
     pub bullet: Option<Bullet>,
+    pub bullet_font: Option<BulletFont>,
     /// The markup this formatting was read from.
     pub origin: Option<Arc<str>>,
 }
@@ -348,7 +369,12 @@ impl SlideParaFormat {
             P::SpaceBefore(v) => self.space_before = v,
             P::SpaceAfter(v) => self.space_after = v,
             P::LineSpacing(v) => self.line_spacing = v,
-            P::Bullet(v) => self.bullet = v,
+            P::Bullet(v) => {
+                // A font of signs is for the bullet that was there.
+                let sign = matches!(v, Some(Bullet::Char(_) | Bullet::AutoNumber { .. }));
+                self.bullet_font = sign.then_some(BulletFont::OfText);
+                self.bullet = v;
+            }
         }
     }
 
@@ -367,6 +393,7 @@ impl SlideParaFormat {
             space_after: pick(&self.space_after, &over.space_after),
             line_spacing: pick(&self.line_spacing, &over.line_spacing),
             bullet: pick(&self.bullet, &over.bullet),
+            bullet_font: pick(&self.bullet_font, &over.bullet_font),
             origin: self.origin.clone(),
         }
     }
@@ -452,6 +479,9 @@ pub struct BodyProps {
     /// Vertical text, such as `vert` or `eaVert`.
     pub vertical: Option<String>,
     pub warp: Option<Warp>,
+    /// Columns side by side that the text runs through.
+    pub columns: Option<u32>,
+    pub column_gap: Option<Emu>,
 }
 
 impl BodyProps {
@@ -470,6 +500,8 @@ impl BodyProps {
             rotation: pick(&self.rotation, &over.rotation),
             vertical: pick(&self.vertical, &over.vertical),
             warp: pick(&self.warp, &over.warp),
+            columns: pick(&self.columns, &over.columns),
+            column_gap: pick(&self.column_gap, &over.column_gap),
         }
     }
 }
@@ -694,6 +726,20 @@ pub struct SlideCell {
     /// Covered by the cell above.
     pub v_merge: bool,
     pub fill: Option<Fill>,
+    pub lines: CellLines,
+    /// The markup of the cell's properties that this was read from. Its
+    /// margins, anchor and direction are in the text's.
+    pub origin: Option<Arc<str>>,
+}
+
+/// The lines around a table cell that it has itself; the others are the
+/// table style's.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Default)]
+pub struct CellLines {
+    pub left: Option<Outline>,
+    pub right: Option<Outline>,
+    pub top: Option<Outline>,
+    pub bottom: Option<Outline>,
 }
 
 impl SlideCell {
@@ -705,6 +751,8 @@ impl SlideCell {
             h_merge: false,
             v_merge: false,
             fill: None,
+            lines: CellLines::default(),
+            origin: None,
         }
     }
 }
@@ -774,15 +822,8 @@ pub enum ShapeKind {
 }
 
 /// A chart as the file has it: the bytes of its XML part.
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq, Hash)]
 pub struct ChartPart(pub Arc<[u8]>);
-
-/// By length: a slide is hashed for every frame, and charts are long.
-impl std::hash::Hash for ChartPart {
-    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
-        self.0.len().hash(state);
-    }
-}
 
 impl std::fmt::Debug for ChartPart {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -796,6 +837,8 @@ pub struct Shape {
     pub name: String,
     /// Alternative text.
     pub description: String,
+    /// Kept in the file and not drawn.
+    pub hidden: bool,
     /// `None` inherits the position of the layout's placeholder.
     pub transform: Option<Transform>,
     pub placeholder: Option<Placeholder>,
@@ -827,6 +870,7 @@ impl Shape {
             id,
             name: name.into(),
             description: String::new(),
+            hidden: false,
             transform: None,
             placeholder: None,
             fill: None,
@@ -1130,6 +1174,8 @@ pub struct Presentation {
     pub default_text: ListStyle,
     /// Picture bytes by key.
     pub media: BTreeMap<String, Media>,
+    /// The table styles the file brings with it, by their ids.
+    pub table_styles: BTreeMap<String, Arc<TableStyle>>,
     /// Title slides show no date, footer and number.
     pub no_title_footers: bool,
     /// How the slides are shown.
@@ -1536,7 +1582,10 @@ impl Presentation {
         }
         match &s.style {
             Some(st) if st.fill_ref > 0 => match &st.fill_color {
-                Some(c) => Paint::Solid(self.rgb(slide, c)),
+                Some(c) => Paint::Solid(
+                    self.style_fill(slide, s)
+                        .unwrap_or_else(|| self.rgb(slide, c)),
+                ),
                 None => Paint::Other,
             },
             _ => Paint::None,
@@ -1555,9 +1604,8 @@ impl Presentation {
             .iter()
             .find_map(|x| x.outline.as_ref()?.width)
             .or_else(|| {
-                // The Office themes' line widths: 0.5, 1 and 1.5 points.
-                let r = s.style.as_ref()?.line_ref;
-                (1..=3).contains(&r).then(|| 6_350 * Emu::from(r))
+                let i = s.style.as_ref()?.line_ref.checked_sub(1)? as usize;
+                self.colors(slide)?.0.effects.lines.get(i).copied()
             })
             .unwrap_or(9_525);
         let fill = chain.iter().find_map(|x| x.outline.as_ref()?.fill.as_ref());
@@ -1596,6 +1644,8 @@ impl Presentation {
             rotation: Some(0),
             vertical: Some("horz".into()),
             warp: None,
+            columns: Some(1),
+            column_gap: Some(0),
         };
         let mut chain: Vec<&Shape> = self.inherited(slide, shape);
         chain.reverse();
@@ -1738,6 +1788,8 @@ impl Presentation {
             raise: 0,
             kern: f.kern.unwrap_or(1),
             ligatures: f.ligatures.unwrap_or(true),
+            spacing: f.spacing.unwrap_or(0),
+            complex: false,
             look: f.look.clone(),
             link: f.link.clone(),
         }

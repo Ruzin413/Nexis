@@ -24,32 +24,40 @@ use std::sync::Arc;
 mod builtin;
 mod control;
 mod drawing;
+mod drawing_special;
+mod equation;
 mod lists;
 mod note_numbers;
 mod properties;
 mod protect;
 mod refs;
+mod refs_merge;
 mod review;
 mod section;
 mod sources;
 mod tables;
 mod theme;
+mod theme_sets;
 mod watermark;
 
 pub use control::*;
 pub use drawing::*;
+pub use drawing_special::*;
+pub use equation::*;
 pub use lists::*;
 pub use note_numbers::*;
 pub use properties::*;
 pub use protect::*;
 pub use refs::{BOOKMARK, Bookmark, FIELD_END, Field, Heading, is_bookmark_name};
 pub(crate) use refs::{BookmarkEdge, FieldArgs};
+pub use refs_merge::*;
 pub(crate) use review::Segment;
 pub use review::*;
 pub use section::*;
 pub use sources::*;
 pub use tables::*;
 pub use theme::*;
+pub use theme_sets::*;
 pub use watermark::*;
 
 /// Stands for an inline object in paragraph text.
@@ -445,12 +453,17 @@ pub struct CharFormat {
     pub kern: Option<u32>,
     /// Whether letters such as "fi" may join.
     pub ligatures: Option<bool>,
+    /// Hundredths of a point added after every letter, or taken away.
+    pub spacing: Option<i32>,
     /// The language for spelling, such as "en-US".
     pub language: Option<String>,
     /// The same for complex scripts, such as "ne-NP".
     pub language_cs: Option<String>,
     /// Spelling and grammar leave this text alone.
     pub no_proof: Option<bool>,
+    /// All of this text is complex script: also its digits and signs are in
+    /// `font_cs`. Without it only the letters of such scripts are.
+    pub complex: Option<bool>,
     /// Fancy Text: a gradient, an outline or a shadow of the letters.
     pub look: Option<Arc<crate::slides::LetterLook>>,
     /// Not inherited from styles.
@@ -487,9 +500,11 @@ pub enum CharProp {
     Raise(Option<i32>),
     Kern(Option<u32>),
     Ligatures(Option<bool>),
+    Spacing(Option<i32>),
     Language(Option<String>),
     LanguageCs(Option<String>),
     NoProof(Option<bool>),
+    Complex(Option<bool>),
     /// Comes after a color, which takes the place of a gradient.
     Look(Option<Arc<crate::slides::LetterLook>>),
     Link(Option<Link>),
@@ -522,9 +537,11 @@ impl CharProp {
             P::Raise(_) => P::Raise(f.raise),
             P::Kern(_) => P::Kern(f.kern),
             P::Ligatures(_) => P::Ligatures(f.ligatures),
+            P::Spacing(_) => P::Spacing(f.spacing),
             P::Language(_) => P::Language(f.language.clone()),
             P::LanguageCs(_) => P::LanguageCs(f.language_cs.clone()),
             P::NoProof(_) => P::NoProof(f.no_proof),
+            P::Complex(_) => P::Complex(f.complex),
             P::Look(_) => P::Look(f.look.clone()),
             P::Link(_) => P::Link(f.link.clone()),
             P::Inserted(_) => P::Inserted(f.inserted.clone()),
@@ -562,9 +579,11 @@ impl CharFormat {
             P::Raise(v) => self.raise = v,
             P::Kern(v) => self.kern = v,
             P::Ligatures(v) => self.ligatures = v,
+            P::Spacing(v) => self.spacing = v,
             P::Language(v) => self.language = v,
             P::LanguageCs(v) => self.language_cs = v,
             P::NoProof(v) => self.no_proof = v,
+            P::Complex(v) => self.complex = v,
             P::Look(v) => self.look = v.filter(|l| !l.is_plain()),
             P::Link(v) => self.link = v,
             P::Inserted(v) => self.inserted = v,
@@ -600,9 +619,11 @@ impl CharFormat {
             raise: pick(&self.raise, &over.raise),
             kern: pick(&self.kern, &over.kern),
             ligatures: pick(&self.ligatures, &over.ligatures),
+            spacing: pick(&self.spacing, &over.spacing),
             language: pick(&self.language, &over.language),
             language_cs: pick(&self.language_cs, &over.language_cs),
             no_proof: pick(&self.no_proof, &over.no_proof),
+            complex: pick(&self.complex, &over.complex),
             look: pick(&self.look, &over.look),
             link: self.link.clone(),
             inserted: self.inserted.clone(),
@@ -1499,6 +1520,8 @@ pub struct Doc {
     /// What the text cites or could cite.
     pub sources: Vec<Source>,
     pub cite_style: CiteStyle,
+    /// The list of people this is written to, and which of them.
+    pub mail_merge: Option<Arc<MailMerge>>,
     /// The space after a paragraph and the space before the next one are
     /// added up; otherwise the larger one counts. Files by Word say this.
     pub adds_spacing: bool,
@@ -1536,6 +1559,7 @@ impl PartialEq for Doc {
             && self.note_numbers == other.note_numbers
             && self.sources == other.sources
             && self.cite_style == other.cite_style
+            && self.mail_merge == other.mail_merge
             && self.adds_spacing == other.adds_spacing
             && self.compat_mode == other.compat_mode
             && self.protection == other.protection
@@ -1643,9 +1667,9 @@ impl Doc {
                 check_level(p.format.list_level)?;
                 for o in &p.text.objects {
                     if let Inline::Image(i) = o
-                        && !self.media.contains_key(&i.media)
+                        && let Some(lost) = i.keys().find(|k| !self.media.contains_key(*k))
                     {
-                        return Err(DocError::NoMedia(i.media.clone()));
+                        return Err(DocError::NoMedia(lost.into()));
                     }
                 }
                 Ok(())
@@ -2023,6 +2047,8 @@ impl Doc {
             // Word joins and kerns no letters unless it is asked to.
             kern: f.kern.unwrap_or(0),
             ligatures: f.ligatures.unwrap_or(false),
+            spacing: f.spacing.unwrap_or(0),
+            complex: f.complex.unwrap_or(false),
             look: f.look.clone(),
             link: f.link.clone(),
         }
@@ -2070,6 +2096,10 @@ pub struct EffectiveChar {
     /// See [`CharFormat::kern`].
     pub kern: u32,
     pub ligatures: bool,
+    /// See [`CharFormat::spacing`].
+    pub spacing: i32,
+    /// See [`CharFormat::complex`].
+    pub complex: bool,
     pub look: Option<Arc<crate::slides::LetterLook>>,
     pub link: Option<Link>,
 }

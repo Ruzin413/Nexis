@@ -25,8 +25,11 @@ pub struct Data {
     /// The number format of the source cells.
     pub format: Option<String>,
     /// Columns (or rows) of a multi-level category range; otherwise 1.
-    /// `cells` holds the innermost level only.
+    /// `cells` holds the innermost level only. 0 when the file does not say
+    /// how many there are.
     pub levels: usize,
+    /// The other levels, the outermost first, for charts that show them.
+    pub outer: Vec<Vec<Cell>>,
 }
 
 impl Data {
@@ -229,6 +232,8 @@ pub enum PlotKind {
         second: f32,
         split: Split,
     },
+    /// Histogram, box, waterfall, funnel, treemap or sunburst.
+    Special(crate::special::Special),
     /// A type this crate does not draw, by its name in the file, such as
     /// `radarChart`. Its series are still read.
     Unsupported(String),
@@ -631,10 +636,19 @@ impl Chart {
         let mut data_used = false;
         for s in self.plots.iter_mut().flat_map(|p| &mut p.series) {
             s.name.iter_mut().for_each(&mut name);
+            let names = s.categories.as_mut().filter(|d| d.levels == 0);
+            if let Some(d) = names.filter(|d| d.formula.as_deref() == Some(formula)) {
+                let columns = rows.iter().map(Vec::len).max().unwrap_or(0);
+                d.levels = columns.min(rows.len()).max(1);
+                d.outer = vec![Vec::new(); d.levels - 1];
+            }
             for d in s.data_mut() {
                 if d.formula.as_deref() == Some(formula) {
                     data_used = true;
                     d.cells = innermost(rows, d.levels);
+                    if !d.outer.is_empty() {
+                        d.outer = outer(rows, d.levels);
+                    }
                 }
             }
         }
@@ -661,6 +675,20 @@ impl Series {
         let own = self.categories.iter_mut().chain([&mut self.values]);
         own.chain(&mut self.sizes).chain(errors.flatten())
     }
+}
+
+/// The levels of a range before the innermost one.
+fn outer(rows: &[Vec<Cell>], levels: usize) -> Vec<Vec<Cell>> {
+    let columns = rows.iter().map(Vec::len).max().unwrap_or(0);
+    let levels = levels.min(crate::special::MAX_LEVELS);
+    if columns != levels {
+        return rows.iter().take(levels - 1).cloned().collect();
+    }
+    let column = |i: usize| {
+        let cell = |r: &Vec<Cell>| r.get(i).cloned().unwrap_or_default();
+        rows.iter().take(MAX_POINTS).map(cell).collect()
+    };
+    (0..levels - 1).map(column).collect()
 }
 
 /// The cells of a range in order; of several levels only the innermost.

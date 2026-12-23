@@ -28,6 +28,8 @@ use super::runs::emu;
 /// Rounds in which text and the objects beside it are placed again until
 /// neither moves.
 const ROUNDS: usize = 8;
+/// How far above its text an object is looked for where there are no pages.
+const LEAST_REACH: f64 = 2_000.0;
 /// Straight pieces a curve of an outline is cut into.
 const FLAT: usize = 8;
 /// The size of the square an outline in a file is given in.
@@ -402,9 +404,14 @@ impl Spot {
         let even = self.sheet.pages.number(self.page).is_multiple_of(2);
         let (wide, tall) = (f64::from(w), f64::from(h));
         let mut x = along(p.x, self.across(p.from_x), wide, even);
-        let mut y = along(p.y, self.down(p.from_y), tall, even);
         let turn = extent(object).map_or(0.0, |e| e.2);
         let follows = matches!(p.from_y, FromY::Paragraph | FromY::Line);
+        let paged = self.sheet.pages.height.is_finite();
+        // Without pages a place on the page is none.
+        let mut y = match follows || paged {
+            true => along(p.y, self.down(p.from_y), tall, even),
+            false => self.para,
+        };
         let mut lifted = false;
         let wraps = !matches!(p.wrap, Wrap::Front | Wrap::Behind);
         if wraps {
@@ -418,7 +425,9 @@ impl Spot {
             x = (x + dx).min(left + width - bw).max(left) - dx;
             let (top, height) = self.down(if follows { FromY::Margin } else { FromY::Page });
             let wanted = y;
-            y = (y + dy).min(top + height - bh).max(top) - dy;
+            if paged {
+                y = (y + dy).min(top + height - bh).max(top) - dy;
+            }
             lifted = follows && y < wanted - 0.01 && y + dy < self.para - 0.01;
         }
         let frame = Rect::new(x as f32, 0.0, w, h);
@@ -862,6 +871,9 @@ impl<S: Shaper> Core<S> {
         for _ in 0..ROUNDS {
             self.floats.changed = false;
             let first = match self.story {
+                Container::Body if !self.sheet(i).pages.height.is_finite() => {
+                    (self.heights.prefix(i) - LEAST_REACH).max(0.0)
+                }
                 Container::Body => (self.strip_top(start) - self.base()).max(0.0),
                 _ => 0.0,
             };
@@ -890,9 +902,16 @@ impl<S: Shaper> Core<S> {
         }
         for _ in 0..2 {
             let view = self.view_top();
-            let first = self.page_top(self.page_of(view));
-            let last = self.page_of(view + f64::from(self.view_height));
-            let end = self.page_top(last) + self.page_sheet(last).pages.height;
+            let height = f64::from(self.view_height);
+            let last = self.page_of(view + height);
+            let (first, end) = match self.page_sheet(last).pages.height {
+                h if h.is_finite() => {
+                    let first = self.page_top(self.page_of(view));
+                    (first, self.page_top(last) + h)
+                }
+                // Without pages: what may reach into the view.
+                _ => (view - height.max(LEAST_REACH), view + height),
+            };
             let mut i = self
                 .heights
                 .find((first - self.base()).max(0.0))

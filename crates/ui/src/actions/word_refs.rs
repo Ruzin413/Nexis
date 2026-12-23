@@ -45,12 +45,18 @@ pub enum RefsCommand {
     Bibliography,
     /// Puts the index at the caret.
     Index,
+    /// Asks how the selected law or judgment is listed.
+    MarkCitation,
+    /// Asks which authorities to list, and puts the tables at the caret.
+    Authorities,
+    /// Shows the paragraph in the table of contents on this level, from 1,
+    /// or not at all.
+    AddText(Option<u8>),
 }
 
 /// What [`RefsCommand::Property`] can show.
-pub const PROPERTIES: [&str; 9] = [
-    "Title", "Subject", "Author", "Company", "Manager", "Keywords", "Category", "Status",
-    "Comments",
+pub const PROPERTIES: [&str; 8] = [
+    "Title", "Subject", "Author", "Company", "Manager", "Keywords", "Category", "Comments",
 ];
 
 /// The names of the pieces of text that are kept, from A to Z.

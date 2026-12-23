@@ -132,6 +132,15 @@ impl PdfExport {
         Ok(())
     }
 
+    /// Draws the glyphs of a registered font thicker by this part of their
+    /// size: a bold for a family without one.
+    pub fn thicken_font(&mut self, id: FontId, by: f32) -> Result<(), Error> {
+        let by = finite(by, "thickness")?;
+        let entry = self.fonts.get_mut(&id).ok_or(Error::UnknownFont(id))?;
+        entry.thicker = by.max(0.0);
+        Ok(())
+    }
+
     /// Registers the picture that image items name `media`. A picture that
     /// was not registered is drawn as a grey box.
     pub fn add_picture(&mut self, media: impl Into<String>, picture: Picture) {

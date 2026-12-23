@@ -328,7 +328,22 @@ fn operator() -> impl Strategy<Value = String> {
             .prop_map(|(v, w)| format!("{} {w} 0.5 re f", v.join(" "))),
         2 => (prop::collection::vec(number.clone(), 2), 1..500)
             .prop_map(|(v, h)| format!("{} 0.5 {h} re f", v.join(" "))),
-        1 => Just("0.7 -0.7 0.7 0.7 0 0 cm".to_string()),
+        1 => (prop::collection::vec(number, 2)).prop_map(|at| format!(
+            "q {TURNED} BT /F 12 Tf {} {} Td (Word) Tj ET Q", at[0], at[1]
+        )),
+    ]
+}
+
+const TURNED: &str = "0.7 -0.7 0.7 0.7 0 0 cm";
+
+/// What makes a drawing of a page: a curve, or areas that are not upright.
+fn drawing() -> impl Strategy<Value = String> {
+    prop_oneof![
+        prop::collection::vec(-50i32..800, 8).prop_map(|v| {
+            let to: Vec<String> = v[2..].iter().map(i32::to_string).collect();
+            format!("{} {} m {} c S", v[0], v[1], to.join(" "))
+        }),
+        Just(TURNED.to_string()),
     ]
 }
 
@@ -338,14 +353,15 @@ proptest! {
     #[test]
     fn any_page_makes_a_document(
         pages in prop::collection::vec(prop::collection::vec(operator(), 0..40), 1..4),
-        curve in prop::option::weighted(0.05, prop::collection::vec(-50i32..800, 8)),
-    ) {
-        let mut pages: Vec<String> = pages.iter().map(|page| page.join("\n")).collect();
         // Painting drawings takes long without optimization, so few have one.
-        if let Some(v) = curve {
-            let to: Vec<String> = v[2..].iter().map(i32::to_string).collect();
-            pages[0] += &format!("\n{} {} m {} c S", v[0], v[1], to.join(" "));
+        drawing in prop::option::weighted(0.1, (drawing(), any::<prop::sample::Index>())),
+    ) {
+        let mut pages = pages;
+        if let Some((drawing, at)) = drawing {
+            let at = at.index(pages[0].len() + 1);
+            pages[0].insert(at, drawing);
         }
+        let pages: Vec<String> = pages.iter().map(|page| page.join("\n")).collect();
         let doc = made(&pages);
         // It can be saved and opened again.
         let bytes = ed_docx::save_new(&doc).unwrap();

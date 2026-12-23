@@ -6,11 +6,11 @@ use super::Shell;
 use super::ribbon::{Button, Choices, Entry, Field, Group, Small};
 use super::slides::{TIMES, WAITS, seconds};
 use super::slides_gallery::{Tile, boxes, frame, gallery};
-use crate::actions::{SlideChangeCommand as D, SlideCommand as C};
+use crate::actions::{SlideChangeCommand as D, SlideChangeState, SlideCommand as C, SlideSound};
 
 /// None at all, and every one offered.
 fn kinds(shell: &Shell) -> Vec<Tile> {
-    let state = shell.slide_ribbon.state.change;
+    let state = &shell.slide_ribbon.state.change;
     let mut none = Tile::new("None", || boxes(&[]), C::Change(D::None));
     (none.on, none.help) = (!state.any, "The next slide is just there.");
     let mut group = "";
@@ -30,7 +30,7 @@ fn kinds(shell: &Shell) -> Vec<Tile> {
 
 /// The ways the slide's transition can go.
 fn options(shell: &Shell) -> Choices {
-    let state = shell.slide_ribbon.state.change;
+    let state = &shell.slide_ribbon.state.change;
     let names = state.at.map(|(i, now)| (&state.offered[i].options, now));
     let entries = names.into_iter().flat_map(|(names, now)| {
         names
@@ -39,6 +39,39 @@ fn options(shell: &Shell) -> Choices {
             .map(move |(i, name)| Entry::new(*name).on(i == now).does(C::Change(D::Option(i))))
     });
     Choices::new(entries)
+}
+
+/// The sound that plays while the slide comes.
+fn sound_field(now: &SlideChangeState) -> Field {
+    let text = format!("Sound  {}", now.sound_name);
+    Field::new("transition-sound", "Sound", text, 160.)
+        .letters("U")
+        .help("A sound that plays while the slide takes its place.")
+        .drop(|shell, _| {
+            let now = &shell.slide_ribbon.state.change;
+            let one = |name: &str, sound| {
+                Entry::new(name.to_string())
+                    .on(now.sound == sound)
+                    .does(C::Change(D::Sound(sound)))
+            };
+            let first = [
+                one("No Sound", SlideSound::None),
+                one("Stop Previous Sound", SlideSound::Stop),
+                Entry::line(),
+            ];
+            let all = now.sounds.iter().enumerate();
+            let all = all.map(|(i, name)| one(name, SlideSound::Offered(i)));
+            let plays = !matches!(now.sound, SlideSound::None | SlideSound::Stop);
+            let last = [
+                Entry::line(),
+                one("Other Sound…", SlideSound::File),
+                Entry::new("Loop Until Next Sound")
+                    .on(now.repeat)
+                    .enabled(plays)
+                    .does(C::Change(D::Repeat(!now.repeat))),
+            ];
+            Choices::new(first.into_iter().chain(all).chain(last))
+        })
 }
 
 impl Shell {
@@ -112,7 +145,11 @@ impl Shell {
             .on(s.on_click)
             .does(C::AdvanceOnClick(!s.on_click));
         let timing = Group::new("transition-timing", "Timing", "clock")
-            .rows([vec![Small::from(duration)], vec![Small::from(advance)]])
+            .rows([
+                vec![Small::from(sound_field(&s.change))],
+                vec![Small::from(duration)],
+                vec![Small::from(advance)],
+            ])
             .item(click)
             .item(
                 Button::new("transition-all", "copy-plus", "Apply To All")

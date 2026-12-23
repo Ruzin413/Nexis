@@ -41,6 +41,8 @@ pub enum ObjectSort {
     TextBox,
     Line,
     Group,
+    /// A file or a line for a signature.
+    Special,
 }
 
 /// A selected object where it is in view.
@@ -109,6 +111,7 @@ pub(crate) fn is_line(s: &Shape) -> bool {
 pub(crate) fn sort_of(object: &Inline, chart: bool) -> Option<ObjectSort> {
     match object {
         Inline::Image(_) if chart => Some(ObjectSort::Chart),
+        Inline::Image(i) if i.stands.is_some() => Some(ObjectSort::Special),
         Inline::Image(_) => Some(ObjectSort::Picture),
         Inline::Shape(s) if s.group.is_some() => Some(ObjectSort::Group),
         Inline::Shape(s) if is_line(s) => Some(ObjectSort::Line),
@@ -121,6 +124,7 @@ pub(crate) fn sort_of(object: &Inline, chart: bool) -> Option<ObjectSort> {
 pub(crate) fn set_extent(object: &mut Inline, t: &Transform) {
     let flip = [t.flip_h, t.flip_v];
     match object {
+        Inline::Image(i) if i.stands.is_some() => (i.width, i.height) = (t.width, t.height),
         Inline::Image(i) => {
             (i.width, i.height, i.rotation, i.flip) = (t.width, t.height, t.rotation, flip);
         }
@@ -136,6 +140,7 @@ pub(crate) fn set_extent(object: &mut Inline, t: &Transform) {
 /// Gives a picture or shape another place.
 pub(crate) fn set_placement(object: &mut Inline, p: Option<Placement>) {
     match object {
+        Inline::Image(i) if i.stands.is_some() => {}
         Inline::Image(i) => i.placement = p,
         Inline::Shape(s) => s.placement = p,
         _ => {}
