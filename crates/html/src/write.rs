@@ -33,6 +33,7 @@ pub fn write(content: &Content, kind: Kind, addresses: Addresses<'_>) -> String 
         addresses,
         out: String::new(),
         classes: HashMap::new(),
+        above: HashMap::new(),
         names: Vec::new(),
         lists: Vec::new(),
         counts: HashMap::new(),
@@ -91,6 +92,9 @@ struct Writer<'c, 'p> {
     out: String,
     /// The looks of the cells of a sheet, each told once.
     classes: HashMap<String, usize>,
+    /// The last look in each column and its class: most cells have the one of
+    /// the cell above.
+    above: HashMap<usize, (Cell, Option<CharFormat>, Option<usize>)>,
     names: Vec<String>,
     /// The `ol` and `ul` that are open: the list and the tag.
     lists: Vec<(usize, &'static str)>,
@@ -674,7 +678,6 @@ impl Writer<'_, '_> {
     }
 
     fn cell(&mut self, c: &Cell, t: &Table) {
-        let mut css = String::new();
         let mut attrs = String::new();
         if c.columns > 1 {
             let _ = write!(attrs, " colspan={}", c.columns);
@@ -682,24 +685,41 @@ impl Writer<'_, '_> {
         if c.rows > 1 {
             let _ = write!(attrs, " rowspan={}", c.rows);
         }
-        if self.kind == Kind::Text {
-            let own = t.columns.get(c.column).copied().flatten();
-            if let Some(w) = c.width.or(own.filter(|_| c.columns == 1)) {
-                let _ = write!(css, "width:{};", points(w));
-            }
-            let sides = ["left", "right", "top", "bottom"];
-            for (name, p) in sides.iter().zip(c.padding) {
-                let p = p.unwrap_or(if matches!(*name, "left" | "right") {
-                    108
-                } else {
-                    0
-                });
-                let _ = write!(css, "padding-{name}:{};", points(p));
+        if self.kind == Kind::Sheet {
+            return self.sheet_cell(c, attrs);
+        }
+        let mut css = String::new();
+        let own = t.columns.get(c.column).copied().flatten();
+        if let Some(w) = c.width.or(own.filter(|_| c.columns == 1)) {
+            let _ = write!(css, "width:{};", points(w));
+        }
+        for (name, p) in ["left", "right", "top", "bottom"].iter().zip(c.padding) {
+            let usual = if matches!(*name, "left" | "right") {
+                108
+            } else {
+                0
+            };
+            let _ = write!(css, "padding-{name}:{};", points(p.unwrap_or(usual)));
+        }
+        self.frame(c, &mut css);
+        let _ = write!(self.out, "\n<td{attrs} style='{css}'>");
+        let lists = std::mem::take(&mut self.lists);
+        for b in &c.blocks {
+            match b {
+                Block::Para(p) => self.para(p, true),
+                Block::Table(t) => self.table(t),
             }
         }
+        self.end_lists(0);
+        self.lists = lists;
+        self.out.push_str("</td>");
+    }
+
+    /// The lines, the color and where the text stands.
+    fn frame(&self, c: &Cell, css: &mut String) {
         for (name, line) in ["left", "right", "top", "bottom"].iter().zip(c.lines) {
             if line.is_some() || self.kind == Kind::Text {
-                side(name, line, &mut css);
+                side(name, line, css);
             }
         }
         if let Some(f) = c.fill {
@@ -712,25 +732,19 @@ impl Writer<'_, '_> {
             None if self.kind == Kind::Text => css.push_str("vertical-align:top;"),
             None => {}
         }
-        if self.kind == Kind::Text {
-            let _ = write!(self.out, "\n<td{attrs} style='{css}'>");
-            let lists = std::mem::take(&mut self.lists);
-            for b in &c.blocks {
-                match b {
-                    Block::Para(p) => self.para(p, true),
-                    Block::Table(t) => self.table(t),
-                }
-            }
-            self.end_lists(0);
-            self.lists = lists;
-            self.out.push_str("</td>");
-            return;
-        }
-        self.sheet_cell(c, css, attrs);
     }
 
-    /// A cell of a sheet: its text in one look, which the cell has.
-    fn sheet_cell(&mut self, c: &Cell, mut css: String, mut attrs: String) {
+    /// The class for the look of a cell and of its text.
+    fn class_of(&mut self, c: &Cell, chars: Option<&CharFormat>) -> Option<usize> {
+        if let Some((a, f, class)) = self.above.get(&c.column) {
+            let frame = (a.lines, a.fill, a.upright) == (c.lines, c.fill, c.upright);
+            let text = (a.no_wrap, &a.align) == (c.no_wrap, &c.align);
+            if frame && text && a.number_format == c.number_format && f.as_ref() == chars {
+                return *class;
+            }
+        }
+        let mut css = String::new();
+        self.frame(c, &mut css);
         if c.no_wrap {
             css.push_str("white-space:nowrap;");
         }
@@ -742,6 +756,41 @@ impl Writer<'_, '_> {
             quoted(f, &mut css);
             css.push(';');
         }
+        if let Some(f) = chars {
+            css.push_str(&letters_css(f, false));
+            for (on, text) in [
+                (f.bold == Some(true), "font-weight:700;"),
+                (f.italic == Some(true), "font-style:italic;"),
+                (f.strike == Some(true), "text-decoration:line-through;"),
+                (
+                    f.underline.as_ref().is_some_and(|u| *u != Underline::None),
+                    "text-decoration:underline;",
+                ),
+            ] {
+                if on {
+                    css.push_str(text);
+                }
+            }
+        }
+        let class = (!css.is_empty()).then(|| {
+            let next = self.names.len();
+            *self.classes.entry(css).or_insert_with_key(|css| {
+                self.names.push(css.clone());
+                next
+            })
+        });
+        let look = Cell {
+            blocks: Vec::new(),
+            formula: None,
+            value: None,
+            ..c.clone()
+        };
+        self.above.insert(c.column, (look, chars.cloned(), class));
+        class
+    }
+
+    /// A cell of a sheet: its text in one look, which the cell has.
+    fn sheet_cell(&mut self, c: &Cell, mut attrs: String) {
         match &c.value {
             Some(Value::Number(n)) => {
                 let _ = write!(attrs, " x:num=\"{n}\"");
@@ -765,28 +814,7 @@ impl Writer<'_, '_> {
             [one] => Some(&one.format),
             _ => None,
         };
-        if let Some(f) = one {
-            css.push_str(&letters_css(f, false));
-            for (on, text) in [
-                (f.bold == Some(true), "font-weight:700;"),
-                (f.italic == Some(true), "font-style:italic;"),
-                (f.strike == Some(true), "text-decoration:line-through;"),
-                (
-                    f.underline.as_ref().is_some_and(|u| *u != Underline::None),
-                    "text-decoration:underline;",
-                ),
-            ] {
-                if on {
-                    css.push_str(text);
-                }
-            }
-        }
-        if !css.is_empty() {
-            let next = self.names.len();
-            let class = *self.classes.entry(css).or_insert_with_key(|css| {
-                self.names.push(css.clone());
-                next
-            });
+        if let Some(class) = self.class_of(c, one) {
             let _ = write!(attrs, " class=x{class}");
         }
         let _ = write!(self.out, "\n<td{attrs}>");

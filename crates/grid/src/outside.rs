@@ -11,7 +11,7 @@ use ed_model::doc::{
 };
 use ed_model::sheet::{
     Border, BorderLine, Borders, Cell, CellLink, CellRange, CellRef, CellValue, HAlign, Script,
-    Style, StyleId, UnderlineKind, VAlign,
+    Sheet, Style, StyleId, UnderlineKind, VAlign,
 };
 use ed_model::sheet_ops::{MAX_COLS, MAX_ROWS};
 
@@ -515,6 +515,7 @@ impl Book {
                 .collect(),
             ..Table::default()
         };
+        let mut looks = HashMap::new();
         for r in 0..rows {
             let mut cells = Vec::new();
             for c in (0..cols).filter(|c| !covered.contains(&(r, *c))) {
@@ -523,7 +524,7 @@ impl Book {
                     col: clip.rect.left + c,
                 };
                 let (columns, down) = firsts.get(&(r, c)).copied().unwrap_or((1, 1));
-                let mut cell = self.cell_for_others(clip, at);
+                let mut cell = self.cell_for_others(sheet, clip, at, &mut looks);
                 cell.column = c as usize;
                 (cell.columns, cell.rows) = (columns as usize, down as usize);
                 cells.push(cell);
@@ -539,20 +540,12 @@ impl Book {
         })
     }
 
-    fn cell_for_others(&self, clip: &Clip, at: CellRef) -> OutCell {
-        let style = self.cell_style(clip.sheet, at);
+    /// How cells of a style look, and the text in them.
+    fn look_for_others(&self, style: &Style) -> (OutCell, CharFormat) {
         let (font, points) = self.font_of(style);
         let name = Some(FontRef::Name(font.to_owned()));
         let size = Some((points * 2.0).round() as u32);
         let on = |v: bool| v.then_some(true);
-        let place = CellRange::from(Rect::cell(at));
-        let link = self.sheet(clip.sheet).and_then(|s| {
-            let l = s.links.iter().find(|l| l.range.intersects(&place))?;
-            l.place().is_none().then(|| Link {
-                url: Some(l.target.clone()),
-                ..Link::default()
-            })
-        });
         let chars = CharFormat {
             bold: on(style.bold),
             bold_cs: on(style.bold),
@@ -575,26 +568,10 @@ impl Book {
                 Script::Sub => Some(VerticalAlign::Subscript),
                 Script::Normal => None,
             },
-            link,
             ..CharFormat::default()
         };
-        let text = cell_text(self, clip.sheet, at);
-        let value = match &*self.value_at(clip.sheet, at) {
-            CellValue::Number(n) => Some(Value::Number(*n)),
-            CellValue::Text(_) => Some(Value::Text),
-            CellValue::Bool(b) => Some(Value::Bool(*b)),
-            CellValue::Error(_) => Some(Value::Error),
-            CellValue::Empty => None,
-        };
         let b = &style.borders;
-        OutCell {
-            blocks: vec![Block::Para(Para {
-                text: Paragraph {
-                    text: RichText::plain(&text, chars),
-                    format: ParaFormat::default(),
-                },
-                ..Para::default()
-            })],
+        let cell = OutCell {
             fill: style.fill_color,
             lines: [b.left, b.right, b.top, b.bottom].map(|b| b.map(line)),
             upright: Some(match style.v_align {
@@ -604,7 +581,6 @@ impl Book {
             }),
             no_wrap: !style.wrap,
             number_format: Some(style.number_format.clone()).filter(|f| !is_general(f)),
-            value,
             align: match style.h_align {
                 HAlign::General => None,
                 HAlign::Left => Some(Align::Left),
@@ -613,6 +589,48 @@ impl Book {
                 HAlign::Justify => Some(Align::Justify),
             },
             ..OutCell::default()
+        };
+        (cell, chars)
+    }
+
+    /// A cell of a copy with the look that its style gives.
+    fn cell_for_others(
+        &self,
+        sheet: &Sheet,
+        clip: &Clip,
+        at: CellRef,
+        looks: &mut HashMap<StyleId, (OutCell, CharFormat)>,
+    ) -> OutCell {
+        let id = sheet.style_at(at);
+        let look = looks.entry(id);
+        let (cell, chars) = look.or_insert_with(|| self.look_for_others(self.style(id)));
+        let mut chars = chars.clone();
+        if !sheet.links.is_empty() {
+            let place = CellRange::from(Rect::cell(at));
+            let link = sheet.links.iter().find(|l| l.range.intersects(&place));
+            chars.link = link.filter(|l| l.place().is_none()).map(|l| Link {
+                url: Some(l.target.clone()),
+                ..Link::default()
+            });
+        }
+        let value = match &*self.value_at(clip.sheet, at) {
+            CellValue::Number(n) => Some(Value::Number(*n)),
+            CellValue::Text(_) => Some(Value::Text),
+            CellValue::Bool(b) => Some(Value::Bool(*b)),
+            CellValue::Error(_) => Some(Value::Error),
+            CellValue::Empty => None,
+        };
+        let text = cell_text(self, clip.sheet, at);
+        OutCell {
+            blocks: vec![Block::Para(Para {
+                text: Paragraph {
+                    text: RichText::plain(&text, chars),
+                    format: ParaFormat::default(),
+                },
+                ..Para::default()
+            })],
+            value,
+            ..cell.clone()
         }
     }
 }

@@ -590,23 +590,22 @@ impl<'a> Reader<'a, '_> {
         });
         let list = named.or(item.filter(|_| own.list.is_none()));
         let mut format = own.para_format(look, true);
-        if let Some(l) = list.filter(|_| tag.name == "li") {
-            // Its margin begins where the list puts it.
+        if let Some(l) = named.filter(|_| tag.name == "li") {
+            // Word's own lists: this margin begins where the list puts it.
             let level = &self.out.lists[l.list][l.level as usize].para;
-            format.indent_left = format
-                .indent_left
-                .map(|i| i + level.indent_left.unwrap_or(0));
-            if format.indent_left.is_none() {
-                format.indent_first = None;
-            }
+            let left = own.margin[0].map(twips).filter(|m| *m != 0);
+            format.indent_left = left.map(|m| m + level.indent_left.unwrap_or(0));
+            format.indent_first = level.indent_first.filter(|_| left.is_some());
         }
         if let Some(l) = named {
             // Only what differs from the level is the paragraph's own.
             let level = &self.out.lists[l.list][l.level as usize].para;
             let same =
                 |a: Option<i32>, b: Option<i32>| (a.unwrap_or(0) - b.unwrap_or(0)).abs() <= 1;
-            if same(format.indent_left, level.indent_left)
-                && same(format.indent_first, level.indent_first)
+            let none = tag.name == "li" && format.indent_left.is_none();
+            if none
+                || same(format.indent_left, level.indent_left)
+                    && same(format.indent_first, level.indent_first)
             {
                 (format.indent_left, format.indent_first) = (None, None);
             }
