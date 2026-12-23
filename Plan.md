@@ -75,7 +75,8 @@ bundled families, and a letter in Times New Roman was drawn like Calibri.
   else the nearest installed one. For a character the font does not have: the
   font of the document for complex scripts, then an installed or bundled font of
   that script, then a visible box.
-- Carlito and Noto Sans Devanagari stay bundled: for PCs without Office fonts, and
+- Carlito, Noto Sans Devanagari, Liberation Sans, Serif and Mono, Caladea, Gelasio
+  and STIX Two Math are bundled: for PCs without the fonts of Office and Windows, and
   for the tests, which use only bundled fonts so that they give the same everywhere.
 - New files name Calibri (or the user's choice), never a stand-in.
 - Old Nepali fonts that put Devanagari on Latin letters (Preeti, Kantipur and
