@@ -109,7 +109,8 @@ in the test file, are not pressed.
   drawing, a free photo from Wikimedia Commons or Openverse with its credit, or
   painted by an AI, with the price shown before. Painting was tried only with a
   practice service.
-- **Web search** for the AI, off at first; tried only with a practice service.
+- **Web search** for the AI, off at first, with OpenRouter and Anthropic. Tried once
+  for real: the population of Nepal by its last census came right, with a footnote.
 - **A limit for the money:** one question may cost at most $0.05 (Settings > AI >
   Limits changes it), an answer has a longest length, and one that goes in circles
   is stopped; tried only with a practice service.
