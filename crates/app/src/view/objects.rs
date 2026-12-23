@@ -207,7 +207,7 @@ fn new_shape(pick: Pick) -> Shape {
 }
 
 /// An icon in the line, an inch wide and black until it is given a colour.
-pub(crate) fn new_icon(name: &str) -> Option<Shape> {
+fn new_icon(name: &str) -> Option<Shape> {
     let form = ed_slides::form_icon::icon_form(name)?;
     let label = ed_shapes::icon(name)?.label();
     Some(Shape {

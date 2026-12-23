@@ -436,7 +436,7 @@ impl Conversation {
                 "Little credit is left, so the answers to this request are kept short.".into(),
             )),
             // The card with the question comes below the chat.
-            RunEvent::Pictures(_) => {}
+            RunEvent::Pictures(_) | RunEvent::Priced(_) => {}
             RunEvent::Usage(_) | RunEvent::RunBy(_) | RunEvent::Done(_) => {}
         }
         r.since = Instant::now();

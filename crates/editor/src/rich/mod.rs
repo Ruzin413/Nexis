@@ -110,7 +110,6 @@ mod signs;
 mod speed_tests;
 mod spell;
 mod spell_aloud;
-mod steps;
 #[cfg(test)]
 mod style_tests;
 mod styles;

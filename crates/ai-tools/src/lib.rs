@@ -45,7 +45,4 @@ pub use slides::{
 };
 pub use tools::{Proposal, TOOL_NAMES, Tools, definitions};
 pub use wishes::{MOST_WISHES, PictureKind, PictureWish, WishPlace, Wishes};
-pub use word::{
-    DesignTask, Line, Looks, Numbers, ObjectKind, ObjectTask, PageTask, PagesSeen, TableTask,
-    WordHands, WordSelection, WordTask, WordTools, Worked, word_definitions,
-};
+pub use word::{WordSelection, WordTools, word_definitions};

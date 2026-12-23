@@ -1163,9 +1163,14 @@ impl Assistant {
                     *templates = files.read(cx).template_place();
                 }
                 let model = config.model.clone();
+                let unpriced = !provider.is_local()
+                    && !limits::is_known(&self.setup.store, &provider.id, &model);
                 let slot = self.slot();
                 slot.target = Some((provider, model));
-                slot.run = Some(runner::start(job, config, key));
+                slot.run = Some(match unpriced {
+                    true => runner::start_unpriced(job, config, key),
+                    false => runner::start(job, config, key),
+                });
                 self.start_polling(cx);
             }
             Err(e) => self.slot().convo.note_error(e),
@@ -1337,6 +1342,11 @@ impl Assistant {
                         }
                     }
                     RunEvent::Pictures(wishes) => wanted.push((kind, wishes)),
+                    RunEvent::Priced(model) => {
+                        if let Some((provider, _)) = &slot.target {
+                            limits::note_price(&mut self.setup.store, &provider.id, &model);
+                        }
+                    }
                     other => slot.convo.on_event(other),
                 }
             }

@@ -139,18 +139,6 @@ pub fn describe_word_call(name: &str, arguments: &str) -> String {
             _ => "Preparing to replace words".to_owned(),
         },
         "insert_table" => "Preparing a table".to_owned(),
-        "design_document" => "Preparing the design of the document".to_owned(),
-        "insert_object" => match args["kind"].as_str() {
-            Some("contents") => "Preparing a table of contents".to_owned(),
-            Some("chart") => "Preparing a chart".to_owned(),
-            Some("diagram") => "Preparing a diagram".to_owned(),
-            Some("icon") => "Preparing an icon".to_owned(),
-            Some("caption") => "Preparing a caption".to_owned(),
-            _ => "Preparing a break".to_owned(),
-        },
-        "set_page" => "Preparing the pages".to_owned(),
-        "design_table" => "Preparing the look of a table".to_owned(),
-        "look" => "Looking at the pages".to_owned(),
         "change_table" => "Preparing changes to a table".to_owned(),
         "set_header_footer" => "Preparing a header or footer".to_owned(),
         "add_notes" => format!(
