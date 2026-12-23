@@ -8,6 +8,16 @@ fn samples() -> Vec<(&'static str, &'static str)> {
     lines.filter_map(|l| l.split_once('\t')).collect()
 }
 
+#[test]
+fn letters_with_a_look_are_the_same_typed_and_read() {
+    let row = from_linear("𝐀[¡");
+    let markup = write(&row, "");
+    assert!(markup.contains(r#"<m:sty m:val="b"/>"#), "{markup}");
+    let back = read(&markup).unwrap();
+    assert_eq!(back, row);
+    assert_eq!(write(&back, ""), markup);
+}
+
 /// Only what the structure is, not how the letters look.
 fn bare(mut row: Row) -> Row {
     fn plain(row: &mut Row) {

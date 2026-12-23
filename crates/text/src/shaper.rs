@@ -209,7 +209,7 @@ impl TextShaper {
             let first = text.chars().find(|c| !self.ignorable.contains(*c))?;
             let (id, font) = self
                 .fonts
-                .other(first, style, &|font| self.covers(font, text))?;
+                .other(text, first, style, &|font| self.covers(font, text))?;
             let there = used.iter().position(|(known, _)| *known == id);
             Some(there.unwrap_or_else(|| {
                 used.push((id, font));

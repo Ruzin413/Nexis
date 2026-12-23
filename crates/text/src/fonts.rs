@@ -31,6 +31,9 @@ const MAX_THICKENED: u16 = 550;
 /// Windows have about 35 MB.
 const MAX_FONT: u64 = 64 << 20;
 
+/// A letter with more bytes of signs than this is not remembered.
+const LONGEST_NOTED: usize = 64;
+
 static CARLITO_DATA: &[u8] = include_bytes!("../../../assets/fonts/Carlito-Regular.ttf");
 static CARLITO_BOLD_DATA: &[u8] = include_bytes!("../../../assets/fonts/Carlito-Bold.ttf");
 static CARLITO_ITALIC_DATA: &[u8] = include_bytes!("../../../assets/fonts/Carlito-Italic.ttf");
@@ -312,7 +315,10 @@ struct State {
     hints: HashMap<String, FontHint>,
     /// The font for a character that the font of its run does not have, by
     /// character, bold and italic.
-    others: HashMap<(char, bool, bool), Option<FontId>>,
+    others: HashMap<(char, bool, bool), FontId>,
+    /// Letters with their signs that no font has, by style. Whole ones: a
+    /// sign that is missing everywhere says nothing of the letter below it.
+    nowhere: HashMap<Box<str>, [bool; 4]>,
     /// Files in use, for the other fonts of a collection.
     files: HashMap<PathBuf, Weak<[u8]>>,
 }
@@ -636,6 +642,7 @@ impl FontStore {
         let before = state.matches.len();
         state.matches.retain(|_, m| !m.substituted);
         state.others.clear();
+        state.nowhere.clear();
         state.matches.len() != before
     }
 
@@ -726,6 +733,7 @@ impl FontStore {
         let mut state = self.state_mut();
         state.matches.remove(&key(family));
         state.others.clear();
+        state.nowhere.clear();
         true
     }
 
@@ -817,19 +825,27 @@ impl FontStore {
         known.or_else(|| self.state_mut().face(family, bold, italic))
     }
 
-    /// The font for text that `first`, the face of its run, does not have
-    /// all characters of: `covers` says whether a font has them.
+    /// The font for a letter with its signs, `text`, that the face of its run
+    /// does not have: `covers` says whether a font has all of it. `first` is
+    /// the first character of it that shows.
     pub(crate) fn other(
         &self,
+        text: &str,
         first: char,
         (bold, italic): (bool, bool),
         covers: &dyn Fn(&LoadedFont) -> bool,
     ) -> Option<(FontId, Arc<LoadedFont>)> {
         let slot = (first, bold, italic);
-        let known = self.state().others.get(&slot).copied();
-        if let Some(known) = known {
+        let known = {
+            let state = self.state();
             // Many letters are missing everywhere.
-            let id = known?;
+            let nowhere = state.nowhere.get(text);
+            if nowhere.is_some_and(|styles| styles[style(bold, italic)]) {
+                return None;
+            }
+            state.others.get(&slot).copied()
+        };
+        if let Some(id) = known {
             let font = self.get(id)?;
             if covers(&font) {
                 return Some((id, font));
@@ -866,9 +882,15 @@ impl FontStore {
                     good(self.face(m.family, bold, italic))
                 })
             });
-        if known.is_none() {
-            let id = found.as_ref().map(|(id, _)| *id);
-            self.state_mut().others.insert(slot, id);
+        match &found {
+            Some((id, _)) if known.is_none() => {
+                self.state_mut().others.insert(slot, *id);
+            }
+            None if text.len() <= LONGEST_NOTED => {
+                let mut state = self.state_mut();
+                state.nowhere.entry(text.into()).or_default()[style(bold, italic)] = true;
+            }
+            _ => {}
         }
         found
     }

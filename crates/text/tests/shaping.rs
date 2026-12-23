@@ -189,6 +189,14 @@ fn ra_virama_ma_shows_reph() {
     assert_eq!(s.glyphs[1].x, 598.0);
 }
 
+/// U+1AB0 is a sign above letters that neither font has.
+#[test]
+fn a_sign_no_font_has_does_not_take_its_letter_away() {
+    let shaper = TextShaper::bundled().expect("bundled fonts load");
+    assert!(ids(&shaper.shape("र\u{1AB0}", NOTO_UPEM)).contains(&0));
+    assert_eq!(ids(&shaper.shape("र्म", NOTO_UPEM)), vec![80, 506]);
+}
+
 #[test]
 fn mixed_text_uses_both_fonts() {
     let text = "Hello नमस्ते world";
