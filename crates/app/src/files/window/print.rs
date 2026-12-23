@@ -35,6 +35,11 @@ pub(super) fn pane(
 }
 
 impl Files {
+    #[cfg(test)]
+    pub fn print_page(&self) -> Entity<PrintPane> {
+        self.print.clone()
+    }
+
     pub(super) fn show_print(&mut self, cx: &mut Context<Self>) {
         let kind = self.shell.read(cx).kind();
         let name = self.name(kind);

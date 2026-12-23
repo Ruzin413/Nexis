@@ -500,14 +500,17 @@ impl DocumentView {
 
     /// Asks for the file with the people.
     pub(super) fn choose_list(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let paths = cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: false,
-            prompt: Some("Use as List".into()),
-        });
+        let paths = ed_ui::outside::pick(
+            PathPromptOptions {
+                files: true,
+                directories: false,
+                multiple: false,
+                prompt: Some("Use as List".into()),
+            },
+            cx,
+        );
         cx.spawn_in(window, async move |this, cx| {
-            let Ok(Ok(Some(paths))) = paths.await else {
+            let Some(paths) = paths.await else {
                 return;
             };
             let Some(path) = paths.into_iter().next() else {

@@ -154,6 +154,12 @@ impl Speaker {
         if cfg!(test) || ed_play::silent() {
             return Ok(Self::silent());
         }
+        if cfg!(not(windows)) {
+            // Its end without a word brings the sentence about it.
+            let (_, from) = channel();
+            let voice = Voice::Silent(channel().0);
+            return Ok(Speaker { voice, from });
+        }
         Self::of_windows()
     }
 
@@ -386,7 +392,11 @@ impl DocumentView {
                     return false;
                 }
                 Err(TryRecvError::Disconnected) => {
-                    a.note = "Windows could not start a voice on this computer.".into();
+                    a.note = if cfg!(windows) {
+                        "Windows could not start a voice on this computer.".into()
+                    } else {
+                        "Nexis cannot read aloud on Linux yet.".into()
+                    };
                     cx.notify();
                     return false;
                 }

@@ -36,12 +36,12 @@ fn typed(form: &Form, count: usize) -> Vec<String> {
 impl DocumentView {
     /// Asks where the new list is to be kept, then for the first person.
     pub(super) fn type_list(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let home = std::env::var_os("USERPROFILE").map(|h| PathBuf::from(h).join("Documents"));
+        let home = crate::files::documents();
         let folder = self.mail_folder().or(home).unwrap_or_default();
         let name = format!("{TYPED}.xlsx");
-        let path = cx.prompt_for_new_path(&folder, Some(&name));
+        let path = ed_ui::outside::pick_new(&folder, Some(&name), cx);
         cx.spawn_in(window, async move |this, cx| {
-            let Ok(Ok(Some(path))) = path.await else {
+            let Some(path) = path.await else {
                 return;
             };
             let _ = this.update_in(cx, |v, window, cx| {

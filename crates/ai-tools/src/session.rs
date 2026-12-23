@@ -87,6 +87,8 @@ pub enum SessionEvent {
     LowCredit { max_tokens: u32 },
     /// Tokens and cost of one model response.
     Usage(Usage),
+    /// The company that ran one model response, when the service tells.
+    RunBy(String),
 }
 
 /// The result of a finished request.
@@ -334,6 +336,7 @@ impl Session {
             let event = match event {
                 ed_ai_client::Event::Text(text) => SessionEvent::Text(text),
                 ed_ai_client::Event::Usage(usage) => SessionEvent::Usage(usage),
+                ed_ai_client::Event::RunBy(company) => SessionEvent::RunBy(company),
                 ed_ai_client::Event::Thinking(text) => SessionEvent::Thinking(text),
                 ed_ai_client::Event::Retrying(retry) => SessionEvent::Retrying(retry),
                 ed_ai_client::Event::LowCredit { max_tokens } => {

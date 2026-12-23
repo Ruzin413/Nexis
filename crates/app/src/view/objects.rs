@@ -684,14 +684,17 @@ impl DocumentView {
     }
 
     fn ask_pictures(&mut self, what: Use, window: &mut Window, cx: &mut Context<Self>) {
-        let paths = cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: what == Use::Insert,
-            prompt: Some("Insert".into()),
-        });
+        let paths = ed_ui::outside::pick(
+            PathPromptOptions {
+                files: true,
+                directories: false,
+                multiple: what == Use::Insert,
+                prompt: Some("Insert".into()),
+            },
+            cx,
+        );
         cx.spawn_in(window, async move |this, cx| {
-            if let Ok(Ok(Some(paths))) = paths.await {
+            if let Some(paths) = paths.await {
                 let _ = this.update_in(cx, |this, window, cx| {
                     this.read_pictures(paths, what, window, cx);
                 });

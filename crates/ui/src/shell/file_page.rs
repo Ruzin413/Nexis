@@ -295,7 +295,12 @@ impl Shell {
     fn info_page(&self, cx: &mut Context<Self>) -> AnyElement {
         let info = &self.file_part.info;
         let saved = !info.folder.is_empty();
-        let full = format!("{}\\{}", info.folder.trim_end_matches('\\'), info.name);
+        let between = std::path::MAIN_SEPARATOR;
+        let full = format!(
+            "{}{between}{}",
+            info.folder.trim_end_matches(between),
+            info.name
+        );
         let name = div()
             .flex()
             .flex_col()

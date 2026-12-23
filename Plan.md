@@ -346,6 +346,33 @@ used first; these come before anything rare:
    their first slide on the start page and under New, for the program in use first;
    a choice of colors; opening .potx, .dotx and .xltx as a new file and saving
    one's own as a template. Then the same for Word and Excel
+   After a look at Slidesgo, Microsoft, SlideModel and SlidesCarnival: 20 kinds, a
+   professional look first ("make it professional"). Work: business plan, pitch,
+   proposal, company profile, quarterly report, roadmap, marketing plan, strategy,
+   meeting, training. School: thesis defense (rules of Tribhuvan University), lesson
+   in English and in Nepali, research. Own: portfolio, about me, photo album, event
+   in Nepali, certificate, celebration
+   Faults seen on the way: "Insert a chart" is wider than the page when the chat is
+   open, its left edge is cut off; while the numbers of a chart are edited the slide
+   shrinks to 9 % in a low window
+   A template creator (the user, the same day), by hand or with AI: a template is a
+   recipe (colors, fonts, background, decoration, slides). By hand one changes the
+   recipe beside a live preview; the AI fills in the same recipe from a sentence,
+   and one goes on by hand. By hand first, the AI part after it
+   It is a place of its own ("Templates"), where one makes, changes and saves them.
+   Every template says what it is for (description, uses, language, look), written
+   by the user or, when the AI makes it, by the AI. Asked for a presentation, the
+   AI looks through these descriptions, takes the template that fits, says which
+   and why, and makes a new one only when none fits
+   Drawing by the AI (the user, the same day: "cant we just give it tools"): the
+   normal chat model, the one that writes the text, gets tools beside those it has
+   (add_shapes, change_shapes, set_theme): draw a free shape from curves, set the
+   background of the master, look at the slide (gets a picture of it back; models
+   that see none get places, overlaps and contrast in words), paint a picture with
+   an image model, with its price shown before. It draws, looks and corrects, in
+   the chat and in the template creator alike; text stays real text, and one undo
+   takes a step back. After the creator by hand; then compare three models with the
+   same task, side by side
 1. Excel, Home: Format Cells (Ctrl+1: number, alignment, font, border, fill,
    protection), Increase and Decrease Decimal, Comma Style, Accounting,
    Orientation (turned text), Cell Styles, Clear (all, formats, contents, notes,

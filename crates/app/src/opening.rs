@@ -49,17 +49,24 @@ impl Opening {
 }
 
 impl Render for Opening {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         let page = div().size_full().bg(rgb(SURFACE)).text_color(rgb(TEXT));
         match &self.shell {
             Some(shell) => page.child(shell.clone()),
             None => page
                 .flex()
-                .items_center()
-                .justify_center()
-                .font_family("Segoe UI")
-                .text_size(px(15.))
-                .child("Getting your settings and recent files..."),
+                .flex_col()
+                .children(ed_ui::frame::strip("Nexis", window))
+                .child(
+                    div()
+                        .flex()
+                        .flex_1()
+                        .items_center()
+                        .justify_center()
+                        .font_family("Segoe UI")
+                        .text_size(px(15.))
+                        .child("Getting your settings and recent files..."),
+                ),
         }
     }
 }

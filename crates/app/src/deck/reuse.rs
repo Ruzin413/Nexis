@@ -72,14 +72,17 @@ fn read(path: &Path) -> Result<(Vec<u8>, Presentation), String> {
 
 impl ReusePane {
     fn browse(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        let paths = cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: false,
-            prompt: Some("Choose a presentation".into()),
-        });
+        let paths = ed_ui::outside::pick(
+            PathPromptOptions {
+                files: true,
+                directories: false,
+                multiple: false,
+                prompt: Some("Choose a presentation".into()),
+            },
+            cx,
+        );
         cx.spawn_in(w, async move |this, cx| {
-            let Ok(Ok(Some(paths))) = paths.await else {
+            let Some(paths) = paths.await else {
                 return;
             };
             let Some(path) = paths.into_iter().next() else {

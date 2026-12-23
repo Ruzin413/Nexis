@@ -151,7 +151,8 @@ fn read_error(e: io::Error) -> ReadError {
 
 /// Windows' ERROR_SHARING_VIOLATION and ERROR_LOCK_VIOLATION.
 fn is_sharing_violation(e: &io::Error) -> bool {
-    matches!(e.raw_os_error(), Some(32 | 33))
+    // The numbers mean other things elsewhere.
+    cfg!(windows) && matches!(e.raw_os_error(), Some(32 | 33))
 }
 
 /// Why a save did not happen. In every case the file on disk is unchanged.
@@ -177,7 +178,11 @@ impl fmt::Display for WriteError {
                 "The file is open in another program, such as Excel. Close it there and save again.",
             ),
             WriteError::Denied => {
-                f.write_str("Windows does not allow saving here. The folder may be protected.")
+                let system = if cfg!(windows) { "Windows" } else { "The system" };
+                write!(
+                    f,
+                    "{system} does not allow saving here. The folder may be protected."
+                )
             }
             WriteError::Full => f.write_str("The disk is full."),
             WriteError::FolderMissing => f.write_str("The folder is not there any more."),
@@ -220,6 +225,11 @@ impl Io for RealIo {
 /// returns the new file's stamp. On any error the old file, if there was
 /// one, is untouched and the temporary file is gone.
 pub fn replace_safely(path: &Path, bytes: &[u8], io: &mut dyn Io) -> Result<Stamp, WriteError> {
+    // A link stays a link: the file it leads to is the one replaced.
+    #[cfg(unix)]
+    let followed = fs::canonicalize(path);
+    #[cfg(unix)]
+    let path = followed.as_deref().unwrap_or(path);
     let meta = match fs::metadata(path) {
         Ok(m) => Some(m),
         Err(e) if e.kind() == io::ErrorKind::NotFound => None,
@@ -235,6 +245,11 @@ pub fn replace_safely(path: &Path, bytes: &[u8], io: &mut dyn Io) -> Result<Stam
     if let Err(e) = io.write_new(&temp, bytes) {
         let _ = io.remove(&temp);
         return Err(write_error(e, path));
+    }
+    // Who may read the file stays as it was.
+    #[cfg(unix)]
+    if let Some(m) = &meta {
+        let _ = fs::set_permissions(&temp, m.permissions());
     }
     if let Err(e) = io.replace(&temp, path) {
         let _ = io.remove(&temp);
@@ -262,7 +277,8 @@ pub fn temp_path(path: &Path) -> PathBuf {
 
 fn write_error(e: io::Error, path: &Path) -> WriteError {
     // ERROR_DISK_FULL, ERROR_HANDLE_DISK_FULL
-    if matches!(e.raw_os_error(), Some(112 | 39)) || e.kind() == io::ErrorKind::StorageFull {
+    let full = cfg!(windows) && matches!(e.raw_os_error(), Some(112 | 39));
+    if full || e.kind() == io::ErrorKind::StorageFull {
         return WriteError::Full;
     }
     if is_sharing_violation(&e) {
@@ -441,6 +457,22 @@ mod tests {
         #[allow(clippy::permissions_set_readonly_false)]
         p.set_readonly(false);
         fs::set_permissions(&path, p).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn saving_keeps_links_and_who_may_read() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let dir = TestDir::new("link");
+        let (file, link) = (dir.path().join("a.xlsx"), dir.path().join("b.xlsx"));
+        fs::write(&file, b"one").unwrap();
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
+        symlink(&file, &link).unwrap();
+        replace_safely(&link, b"two", &mut RealIo).unwrap();
+        assert_eq!(fs::read(&file).unwrap(), b"two");
+        assert!(fs::symlink_metadata(&link).unwrap().is_symlink());
+        let mode = fs::metadata(&file).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
     }
 
     #[cfg(windows)]

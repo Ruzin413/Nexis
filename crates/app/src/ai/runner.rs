@@ -63,6 +63,8 @@ pub enum RunEvent {
     Tool(String),
     Proposed(Proposal),
     Usage(Usage),
+    /// The company that ran a part of it.
+    RunBy(String),
     /// A piece of the model's thinking.
     Thinking(String),
     /// Turned away for the moment; sent again after a pause.
@@ -112,6 +114,7 @@ fn run(job: Job, config: &Config, key: &ApiKey, tx: &Sender<RunEvent>, cancel: &
                 }
                 SessionEvent::Proposed(p) => RunEvent::Proposed(p),
                 SessionEvent::Usage(u) => RunEvent::Usage(u),
+                SessionEvent::RunBy(company) => RunEvent::RunBy(company),
                 SessionEvent::Thinking(t) => RunEvent::Thinking(t),
                 SessionEvent::Retrying(r) => RunEvent::Retrying(r),
                 SessionEvent::LowCredit { .. } => RunEvent::LowCredit,

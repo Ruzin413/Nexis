@@ -1139,7 +1139,7 @@ impl PdfView {
             Target::Page { index, y } => self.go_to(*index, *y, cx),
             Target::Web(url) => {
                 if let Some(url) = web_address(url) {
-                    cx.open_url(url);
+                    ed_ui::outside::open_url(url, cx);
                 }
             }
         }

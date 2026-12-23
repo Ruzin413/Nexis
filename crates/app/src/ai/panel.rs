@@ -5,10 +5,11 @@ use std::collections::HashMap;
 use std::sync::mpsc::{Receiver, TryRecvError};
 use std::time::Duration;
 
-use ed_ai_client::{ApiKey, Error, KeyNeed, ModelInfo, Provider};
+use ed_ai_client::{ApiKey, Error, KeyNeed, ModelInfo, Provider, Wish};
 use ed_ai_tools::{PdfRequest, Selection, WordSelection};
 use ed_grid::{SheetEvent, SheetView};
 use ed_store::Store;
+use ed_ui::ai_runners::RunnerChange;
 use ed_ui::ai_settings::{
     AiSettings, KeyState, Models, ServiceDetail, ServiceEvent, ServiceRow, ServiceState,
     SettingsState, SignInState, TestState,
@@ -22,6 +23,7 @@ use super::convo::{CONTINUE, Conversation};
 use super::keys::KeyStore;
 use super::pdf::PdfPages;
 use super::runner::{self, RunEvent, RunHandle};
+use super::runners;
 use super::saved;
 use super::settings;
 use super::sign_in::{self, SigningIn};
@@ -83,6 +85,8 @@ pub struct Assistant {
     model: Option<String>,
     /// Each service's model list, once asked for.
     lists: HashMap<String, ModelList>,
+    /// Who runs the models, once asked for.
+    companies: runners::Lists,
     keys: HashMap<String, KeyState>,
     /// The service opened in settings.
     open: Option<String>,
@@ -174,6 +178,7 @@ impl Assistant {
             provider: Provider::openrouter(),
             model: None,
             lists: HashMap::new(),
+            companies: runners::Lists::default(),
             keys: HashMap::new(),
             open: None,
             notice: None,
@@ -446,6 +451,7 @@ impl Assistant {
         self.settings_error = None;
         self.open = Some(self.provider.id.clone());
         self.load_models(&self.provider.id.clone(), false);
+        self.read_companies();
         // Whether the services on this PC are running.
         let local: Vec<String> = self
             .services
@@ -468,6 +474,7 @@ impl Assistant {
                 } else {
                     self.open = Some(id.clone());
                     self.load_models(id, false);
+                    self.read_companies();
                 }
             }
             ServiceEvent::SaveKey { service, key } => {
@@ -502,9 +509,15 @@ impl Assistant {
                         self.setup.store_problem = Some(e);
                     }
                     self.use_service(provider, Some(model.clone()));
+                    self.read_companies();
                     self.back_to_chat_if_ready(window, cx);
                 }
             }
+            ServiceEvent::ChangeRunners {
+                service,
+                model,
+                change,
+            } => self.change_runners(service, model, change),
             ServiceEvent::Add { name, address, key } => {
                 self.settings_error = None;
                 match settings::add_custom(&mut self.setup.store, name, address, saved::now_ms()) {
@@ -562,7 +575,7 @@ impl Assistant {
                         if practice {
                             super::fake::browse(url);
                         } else {
-                            cx.open_url(url);
+                            ed_ui::outside::open_url(url, cx);
                         }
                     }));
                     self.start_polling(cx);
@@ -575,6 +588,45 @@ impl Assistant {
             }
         }
         self.refresh(cx);
+    }
+
+    fn change_runners(&mut self, service: &str, model: &str, change: &RunnerChange) {
+        let Some(routing) = self.service(service).and_then(|p| p.routing) else {
+            return;
+        };
+        let store = &mut self.setup.store;
+        let before = runners::chosen(store, service, model);
+        let offers = self.companies.offers(service, model);
+        let after = runners::change(before.clone(), change, &routing, offers);
+        if after != before
+            && let Err(e) = runners::choose(store, service, model, &after)
+        {
+            self.setup.store_problem = Some(e);
+        }
+        if matches!(change, RunnerChange::Wish(_) | RunnerChange::ReadAgain) {
+            self.read_companies();
+        }
+    }
+
+    /// Asks who runs the model of the service open in settings, while the
+    /// user chooses among them.
+    fn read_companies(&mut self) {
+        let open = self.open.as_deref().and_then(|id| self.service(id));
+        let Some(provider) = open.filter(|p| p.routing.is_some()) else {
+            return;
+        };
+        let store = &self.setup.store;
+        let Some(model) = settings::model_for(store, &provider.id) else {
+            return;
+        };
+        if runners::chosen(store, &provider.id, &model).wish != Wish::Own {
+            return;
+        }
+        let key = self.setup.keys.load(&provider).ok().flatten();
+        let key = key.unwrap_or_else(|| ApiKey::new(""));
+        let config = ed_ai_client::Config::for_provider(provider, model);
+        self.companies.read(config, key);
+        self.polling_needed = true;
     }
 
     fn allow_sharing(&mut self, on: bool) {
@@ -1052,6 +1104,7 @@ impl Assistant {
                 changed |= !matches!(list, ModelList::Loading(_));
             }
         }
+        changed |= self.companies.poll();
         if let Some(login) = &mut self.sign_in
             && login.is_waiting()
         {
@@ -1074,6 +1127,7 @@ impl Assistant {
                 .lists
                 .values()
                 .any(|l| matches!(l, ModelList::Loading(_)))
+            || self.companies.is_reading()
             || self.sign_in.as_ref().is_some_and(SigningIn::is_waiting);
         if !more {
             self.polling = false;
@@ -1155,6 +1209,10 @@ impl Assistant {
             needs_sharing: selected
                 .as_deref()
                 .is_some_and(|m| self.needs_sharing(provider, m)),
+            runners: selected.as_deref().and_then(|m| {
+                let choice = runners::chosen(&self.setup.store, &provider.id, m);
+                self.companies.view(provider, m, &choice)
+            }),
             selected: selected.map(Into::into),
             privacy: preset.privacy_sentence_for(!sharing).into(),
         }

@@ -94,6 +94,14 @@ fn answer(
     reader.read_exact(&mut body)?;
     let body = String::from_utf8_lossy(&body).into_owned();
 
+    if request_line.starts_with("GET") && request_line.contains("/endpoints") {
+        // One model whose companies are not told.
+        if request_line.contains("talker") {
+            let missing = r#"{"error":{"message":"Not Found","code":404}}"#;
+            return write_status(&mut stream, 404, missing);
+        }
+        return write_json(&mut stream, &companies());
+    }
     if request_line.starts_with("GET") && request_line.contains("/models") {
         if request_line.contains("/custom/") {
             return write_json(&mut stream, PLAIN_MODELS);
@@ -139,8 +147,77 @@ fn answer(
 const DAILY: &str = r#"{"error":{"message":"Rate limit exceeded: free-models-per-day. Add 5 credits to unlock 1000 free model requests per day: https://openrouter.ai/settings/credits?...","code":429,"metadata":{"headers":{"X-RateLimit-Limit":"50","X-RateLimit-Remaining":"0","X-RateLimit-Reset":"1797984000000"},"limit_source":"openrouter_free_tier_daily","remedy_hint":"..."}}}"#;
 const BUSY: &str = r#"{"error":{"message":"Provider returned error","code":429}}"#;
 const AFFORD: &str = r#"{"error":{"message":"This request requires more credits, or fewer max_tokens. You requested up to 65536 tokens, but can only afford 11385. To increase, visit https://... and adjust the key's total limit","code":402,"metadata":{"limit_source":"openrouter_key_limit","scope":"key_limit","remedy_hint":"..."}}}"#;
-const KEY_LIMIT: &str = r#"{"error":{"message":"Key limit exceeded","code":402,"metadata":{"limit_source":"openrouter_key_limit"}}}"#;
+const KEY_LIMIT: &str = r#"{"error":{"message":"Key limit exceeded (total limit). $0.13 of $0.12 used; does not reset.","code":403,"metadata":{"limit_source":"openrouter_key_limit"}}}"#;
 const POLICY: &str = r#"{"error":{"message":"No endpoints found matching your data policy (Free model training). Configure: https://openrouter.ai/settings/privacy","code":404}}"#;
+
+/// Who runs the fake models, by OpenRouter's entry. The first two are one
+/// company in two regions, and only the last keeps nothing.
+pub const COMPANIES: [&str; 5] = [
+    "Fake North",
+    "Fake North",
+    "Fake South",
+    "\u{928}\u{947}\u{92a}\u{93e}\u{932} AI",
+    "Fake Vault",
+];
+const COMPANY_IDS: [&str; 5] = [
+    "north/fp8/eu",
+    "north/fp8/us",
+    "south/fp4",
+    "nepal",
+    "vault/bf16",
+];
+
+fn companies() -> String {
+    let precision = ["fp8", "fp8", "fp4", "unknown", "bf16"];
+    let uptime = [Some(100.0), Some(99.95), Some(87.5), None, Some(99.0)];
+    let entry = |i: usize| {
+        let n = (i + 1) as f64;
+        json!({
+            "provider_name": COMPANIES[i],
+            "tag": COMPANY_IDS[i],
+            "quantization": precision[i],
+            "pricing": {"prompt": format!("{:.9}", 0.000001 * n),
+                        "completion": format!("{:.9}", 0.000004 * n)},
+            "uptime_last_1d": uptime[i],
+            "throughput_last_30m": {"p50": 40.0 * n},
+            "latency_last_30m": {"p50": 1500.0 / n},
+            "status": 0,
+        })
+    };
+    let endpoints: Vec<Value> = (0..COMPANIES.len()).map(entry).collect();
+    json!({"data": {"id": "fake/careful", "endpoints": endpoints}}).to_string()
+}
+
+/// The company that runs a request, as OpenRouter's options say; `Err` when
+/// they leave nobody. `None` when nothing about it was asked for.
+fn run_by(sent: &Value) -> Result<Option<&'static str>, &'static str> {
+    let options = &sent["provider"];
+    let names = |name: &str| -> Option<Vec<&str>> {
+        let list = options[name].as_array()?;
+        Some(list.iter().filter_map(Value::as_str).collect())
+    };
+    let (order, ignore) = (names("order"), names("ignore").unwrap_or_default());
+    let kept = options["zdr"] == true;
+    if order.is_none() && ignore.is_empty() && !kept && options["sort"].is_null() {
+        return Ok(None);
+    }
+    let able = |id: &str| !ignore.contains(&id) && (!kept || id.starts_with("vault"));
+    let first = order
+        .iter()
+        .flatten()
+        .find_map(|id| COMPANY_IDS.iter().position(|c| c == id && able(c)));
+    let any = || COMPANY_IDS.iter().position(|c| able(c));
+    let others = options["allow_fallbacks"] != false;
+    match first.or_else(|| others.then(any).flatten()) {
+        Some(at) => Ok(Some(COMPANIES[at])),
+        None if kept => Err(NOT_KEPT),
+        None => Err(NOBODY),
+    }
+}
+
+// As OpenRouter wrote them on 2026-12-23.
+const NOBODY: &str = r#"{"error":{"message":"No endpoints found for fake/careful. Every candidate endpoint was removed during routing: Filter by Fallback removed north/fp8/eu, north/fp8/us, south/fp4, nepal, vault/bf16.","code":404}}"#;
+const NOT_KEPT: &str = r#"{"error":{"message":"No endpoints found for fake/careful. Every candidate endpoint was removed during routing: Filter by Data Policy removed north/fp8/eu, north/fp8/us, south/fp4, nepal; Filter by Fallback removed vault/bf16.","code":404}}"#;
 
 /// The user's last question, in small letters.
 fn question(body: &str) -> String {
@@ -162,6 +239,9 @@ fn refusal(body: &str, seen: usize) -> Option<(u16, &'static str)> {
     if free && sent["provider"]["data_collection"] == "deny" {
         return Some((404, POLICY));
     }
+    if let Err(nobody) = run_by(&sent) {
+        return Some((404, nobody));
+    }
     let question = question(body);
     let asks = |words: &str| question.contains(words);
     if asks("daily limit") {
@@ -171,7 +251,7 @@ fn refusal(body: &str, seen: usize) -> Option<(u16, &'static str)> {
     } else if asks("little credit") && sent["max_tokens"].as_u64().is_none_or(|n| n > 11_385) {
         Some((402, AFFORD))
     } else if asks("key limit") {
-        Some((402, KEY_LIMIT))
+        Some((403, KEY_LIMIT))
     } else {
         None
     }
@@ -457,9 +537,14 @@ pub const TABLE_ROWS: &str =
 
 /// The scripted answer for one request body.
 fn reply(body: &str) -> Vec<String> {
-    let events = special(body).unwrap_or_else(|| scripted(body));
+    let mut events = special(body).unwrap_or_else(|| scripted(body));
     if question(body).contains("think") {
-        return think_first(events);
+        events = think_first(events);
+    }
+    if let Ok(Some(company)) = run_by(&from_str(body).unwrap_or_default()) {
+        for e in &mut events {
+            *e = e.replacen('{', &format!(r#"{{"provider":{},"#, quote(company)), 1);
+        }
     }
     events
 }

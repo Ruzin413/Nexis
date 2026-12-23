@@ -19,11 +19,11 @@ pub const MODEL: &str = "ai.model";
 /// The store's file name inside the data folder.
 pub const STORE_FILE: &str = "nexis.db";
 
-/// `%LOCALAPPDATA%\Nexis`, or `None` when Windows does not say where local
-/// app data goes.
+/// `%LOCALAPPDATA%\Nexis`, on Linux `~/.local/share/nexis`, or `None` when
+/// the system does not say where local app data goes.
 pub fn data_dir() -> Option<PathBuf> {
-    let base = std::env::var_os("LOCALAPPDATA").filter(|v| !v.is_empty())?;
-    Some(PathBuf::from(base).join("Nexis"))
+    let name = if cfg!(windows) { "Nexis" } else { "nexis" };
+    Some(crate::files::folders::data()?.join(name))
 }
 
 /// Opens the store at `path`. When that fails the app still works, with
@@ -203,6 +203,7 @@ pub fn config(store: &Store, provider: Provider, model: &str) -> Config {
     Config {
         max_output_tokens: output_limit(store, &provider.id),
         deny_data_collection: !sharing_allowed(store),
+        runners: super::runners::chosen(store, &provider.id, model),
         ..Config::for_provider(provider, model)
     }
 }
@@ -322,7 +323,7 @@ pub fn explain(error: &Error, p: &Provider) -> String {
             "Your {name} account is out of credit or needs billing set up (402). Check your account with {name} and try again."
         ),
         Error::KeyLimit => format!(
-            "This {name} API key has reached its own spending limit (402); your account may still have credit. Raise the key's limit in your {name} account, or use another key."
+            "This {name} API key has reached its own spending limit; your account may still have credit. Raise the key's limit in your {name} account, or use another key."
         ),
         Error::LowCredit { key_limit: true, .. } => format!(
             "This {name} API key has almost reached its own spending limit (402), so the request was refused. Raise the key's limit in your {name} account, or choose a cheaper model."
@@ -341,7 +342,7 @@ pub fn explain(error: &Error, p: &Provider) -> String {
             *unlock,
         ),
         Error::DataPolicy => format!(
-            "{name} found no service for this model that promises not to keep or learn from what you send. Most free models need that to be allowed."
+            "{name} found no service it may use for this model that promises not to keep or learn from what you send. Most free models need that to be allowed."
         ),
         Error::NoConnection if p.is_local() => format!(
             "{name} is not running, or not at {}. Start it, then try again.",
@@ -464,7 +465,12 @@ pub fn price_text(m: &ModelInfo) -> String {
     if m.is_free() {
         return String::new();
     }
-    match (m.prompt_price, m.completion_price) {
+    prices_text(m.prompt_price, m.completion_price)
+}
+
+/// The same for two prices per token.
+pub fn prices_text(input: Option<f64>, output: Option<f64>) -> String {
+    match (input, output) {
         (Some(input), Some(output)) => format!(
             "{} in, {} out per million tokens",
             dollars(input * 1e6),

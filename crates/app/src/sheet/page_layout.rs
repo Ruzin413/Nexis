@@ -1,7 +1,5 @@
 //! Commands of the Page Layout tab of a spreadsheet.
 
-use std::path::PathBuf;
-
 use ed_grid::{HeaderOption, HeaderPages, SheetView};
 use ed_model::doc::{COLOR_SETS, FONT_SETS, THEMES, Theme};
 use ed_model::sheet::{Margins, PageSetup, Paper, SheetViewKind};
@@ -119,15 +117,18 @@ fn designed(old: &Theme, design: SheetDesign) -> Theme {
 }
 
 fn browse_theme(pane: &mut SheetPane, cx: &mut Context<SheetPane>) {
-    let chosen = cx.prompt_for_paths(gpui::PathPromptOptions {
-        files: true,
-        directories: false,
-        multiple: false,
-        prompt: Some("Use the Theme".into()),
-    });
+    let chosen = ed_ui::outside::pick(
+        gpui::PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("Use the Theme".into()),
+        },
+        cx,
+    );
     let sheet = pane.sheet.downgrade();
     cx.spawn(async move |_, cx| {
-        let Ok(Ok(Some(paths))) = chosen.await else {
+        let Some(paths) = chosen.await else {
             return;
         };
         let read = cx.background_executor().spawn(async move {
@@ -145,11 +146,11 @@ fn browse_theme(pane: &mut SheetPane, cx: &mut Context<SheetPane>) {
 
 fn save_theme(pane: &mut SheetPane, cx: &mut Context<SheetPane>) {
     let theme = pane.sheet.read(cx).book().workbook().design();
-    let home = std::env::var_os("USERPROFILE").map(|h| PathBuf::from(h).join("Documents"));
-    let path = cx.prompt_for_new_path(&home.unwrap_or_default(), Some("Theme.thmx"));
+    let home = crate::files::documents();
+    let path = ed_ui::outside::pick_new(&home.unwrap_or_default(), Some("Theme.thmx"), cx);
     let sheet = pane.sheet.downgrade();
     cx.spawn(async move |_, cx| {
-        let Ok(Ok(Some(path))) = path.await else {
+        let Some(path) = path.await else {
             return;
         };
         let write = cx.background_executor().spawn(async move {
@@ -211,15 +212,18 @@ fn fit(page: &mut PageSetup, wide: Option<u16>, tall: Option<u16>) {
 const MAX_BACKGROUND: u64 = 32 << 20;
 
 fn choose_background(pane: &mut SheetPane, cx: &mut Context<SheetPane>) {
-    let chosen = cx.prompt_for_paths(gpui::PathPromptOptions {
-        files: true,
-        directories: false,
-        multiple: false,
-        prompt: None,
-    });
+    let chosen = ed_ui::outside::pick(
+        gpui::PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: None,
+        },
+        cx,
+    );
     let sheet = pane.sheet.downgrade();
     cx.spawn(async move |_, cx| {
-        let Ok(Ok(Some(paths))) = chosen.await else {
+        let Some(paths) = chosen.await else {
             return;
         };
         let read = cx.background_executor().spawn(async move {
@@ -239,15 +243,18 @@ fn choose_background(pane: &mut SheetPane, cx: &mut Context<SheetPane>) {
 }
 
 fn choose_header_picture(pane: &mut SheetPane, cx: &mut Context<SheetPane>) {
-    let chosen = cx.prompt_for_paths(gpui::PathPromptOptions {
-        files: true,
-        directories: false,
-        multiple: false,
-        prompt: None,
-    });
+    let chosen = ed_ui::outside::pick(
+        gpui::PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: None,
+        },
+        cx,
+    );
     let sheet = pane.sheet.downgrade();
     cx.spawn(async move |_, cx| {
-        let Ok(Ok(Some(paths))) = chosen.await else {
+        let Some(paths) = chosen.await else {
             return;
         };
         let read = cx.background_executor().spawn(async move {

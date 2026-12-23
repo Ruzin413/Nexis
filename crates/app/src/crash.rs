@@ -10,7 +10,6 @@
 use std::backtrace::Backtrace;
 use std::fmt::Write as _;
 use std::fs;
-use std::os::windows::process::CommandExt;
 use std::panic::PanicHookInfo;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -28,7 +27,11 @@ const MAX_MESSAGE: usize = 400;
 pub const ATTEMPTS: u32 = 3;
 /// Left behind by a crash, for the next start to mention.
 const MARK: &str = "crashed";
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+const SYSTEM: &str = if cfg!(windows) {
+    "Windows"
+} else {
+    "the system"
+};
 /// Autosave writes a copy three seconds after the last change.
 const LET_AUTOSAVE_FINISH: Duration = Duration::from_secs(5);
 
@@ -113,13 +116,20 @@ pub fn bad_options(why: &str) -> ! {
     std::process::exit(2);
 }
 
+/// Started where no window can be shown, as on a server.
+#[cfg(target_os = "linux")]
+pub fn no_screen() -> ! {
+    tell("Nexis could not start: there is no screen here to show its window on.");
+    std::process::exit(1);
+}
+
 fn retry_or_give_up(report: Option<PathBuf>) -> ! {
     let attempt = SETUP.get().map_or(ATTEMPTS, |s| s.attempt);
     if attempt < ATTEMPTS && start_again(attempt + 1) {
         std::process::exit(75);
     }
     tell(&format!(
-        "Nexis could not start, because Windows gave it no working graphics device or window. \
+        "Nexis could not start, because {SYSTEM} gave it no working graphics device or window. \
          It tried {attempt} times.\n\nRestarting the PC or updating the graphics driver usually \
          helps.{}",
         report_line(report.as_deref())
@@ -143,6 +153,10 @@ fn start_again(attempt: u32) -> bool {
     if attempt == ATTEMPTS {
         // Last try: without the newest way of showing a window.
         command.env("GPUI_DISABLE_DIRECT_COMPOSITION", "1");
+    }
+    #[cfg(target_os = "linux")]
+    for name in crate::linux::DRIVERS {
+        command.env_remove(name);
     }
     command.spawn().is_ok()
 }
@@ -226,7 +240,9 @@ fn write_report(
         // With addresses: a release has no symbols beside it, so they are
         // looked up later, counted from `main`.
         &format!("main at {:p}\n{backtrace:#}", crate::main as fn()),
-        std::env::var("USERPROFILE").ok().as_deref(),
+        crate::files::folders::home()
+            .as_deref()
+            .and_then(Path::to_str),
     );
     fs::create_dir_all(logs).ok()?;
     let path = logs.join(format!(
@@ -342,6 +358,13 @@ fn tell(text: &str) {
     if TOLD.swap(true, Ordering::Relaxed) {
         return;
     }
+    show_box(text);
+}
+
+#[cfg(windows)]
+fn show_box(text: &str) {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     const SCRIPT: &str = "Add-Type -AssemblyName System.Windows.Forms; \
         $o = New-Object System.Windows.Forms.Form; $o.TopMost = $true; \
         [void][System.Windows.Forms.MessageBox]::Show($o, $env:NEXIS_MESSAGE, 'Nexis', 'OK', 'Error')";
@@ -356,6 +379,33 @@ fn tell(text: &str) {
         .stderr(Stdio::null())
         .creation_flags(CREATE_NO_WINDOW)
         .spawn();
+}
+
+/// With the first of the programs for this that the desktop has. Without any
+/// the words are only where the program was started from.
+#[cfg(not(windows))]
+fn show_box(text: &str) {
+    // `<` and `&` would be marks to zenity.
+    let programs: [(&str, &[&str]); 3] = [
+        (
+            "zenity",
+            &["--error", "--no-markup", "--title=Nexis", "--text"],
+        ),
+        ("kdialog", &["--title", "Nexis", "--error"]),
+        ("xmessage", &["-center"]),
+    ];
+    for (program, args) in programs {
+        let started = Command::new(program)
+            .args(args)
+            .arg(text)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn();
+        if started.is_ok() {
+            return;
+        }
+    }
 }
 
 #[cfg(test)]

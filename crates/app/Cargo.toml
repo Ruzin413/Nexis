@@ -32,6 +32,10 @@ gpui.workspace = true
 gpui_platform.workspace = true
 miniz_oxide.workspace = true
 
+# The two kinds of desktop Linux has.
+[target.'cfg(target_os = "linux")'.dependencies]
+gpui_platform = { workspace = true, features = ["wayland", "x11"] }
+
 [dev-dependencies]
 ed-opc.workspace = true
 proptest.workspace = true

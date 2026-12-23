@@ -112,6 +112,9 @@ fn heard(line: &str) -> Option<Said> {
 
 impl Camera {
     fn start() -> Option<Self> {
+        if cfg!(not(windows)) {
+            return None;
+        }
         let mut command = Command::new("powershell.exe");
         command
             .args(["-NoLogo", "-NoProfile", "-NonInteractive"])
@@ -305,7 +308,13 @@ impl DocumentView {
                         }));
                         "For the screen, this window steps aside. Minimized windows are not listed."
                     }
-                    None => "Windows does not let Nexis take pictures of the screen here.",
+                    None if cfg!(windows) => {
+                        "Windows does not let Nexis take pictures of the screen here."
+                    }
+                    None => {
+                        "Nexis cannot take pictures of the screen on Linux yet. Take one with \
+                         the program of your desktop and insert it as a picture."
+                    }
                 };
                 cx.notify();
             });

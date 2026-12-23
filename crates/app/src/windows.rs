@@ -25,6 +25,7 @@ pub fn open(files: &WeakEntity<Files>, from: &Window, cx: &mut App) {
             title: Some("Nexis".into()),
             ..Default::default()
         }),
+        app_id: crate::app_id(),
         // Tests have windows nobody sees.
         show: !cfg!(test),
         focus: !cfg!(test),
@@ -38,7 +39,7 @@ pub fn open(files: &WeakEntity<Files>, from: &Window, cx: &mut App) {
         files.update(cx, |f, cx| f.add_window(shell.clone(), window, cx));
         tell(&shell, &pane, cx);
         let closing = files.downgrade();
-        window.on_window_should_close(cx, move |window, cx| {
+        ed_ui::frame::on_close(window, cx, move |window, cx| {
             closing
                 .update(cx, |files, cx| files.should_close(window, cx))
                 .unwrap_or(true)

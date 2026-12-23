@@ -546,14 +546,13 @@ impl PrintPane {
             return self.start(None, cx);
         };
         let folder = self.book.as_ref().map(|b| PathBuf::from(&b.folder));
-        let folder = folder.filter(|f| f.is_dir()).or_else(|| {
-            let home = PathBuf::from(std::env::var_os("USERPROFILE")?);
-            Some(home.join("Documents"))
-        });
+        let folder = folder
+            .filter(|f| f.is_dir())
+            .or_else(crate::files::documents);
         let name = format!("{}.{ext}", self.title);
-        let asked = cx.prompt_for_new_path(&folder.unwrap_or_default(), Some(&name));
+        let asked = ed_ui::outside::pick_new(&folder.unwrap_or_default(), Some(&name), cx);
         cx.spawn_in(window, async move |this, cx| {
-            if let Ok(Ok(Some(path))) = asked.await {
+            if let Some(path) = asked.await {
                 let path = crate::files::disk::with_ext(path, ext);
                 let _ = this.update(cx, |this, cx| this.start(Some(path), cx));
             }
@@ -1124,12 +1123,15 @@ impl PrintPane {
         let this = cx.entity().downgrade();
         let measure = canvas(
             move |bounds, _, cx| {
-                let _ = this.update(cx, |this, cx| {
-                    if this.area != bounds {
-                        this.area = bounds;
-                        cx.notify();
-                    }
+                let changed = this.update(cx, |pane, _| {
+                    std::mem::replace(&mut pane.area, bounds) != bounds
                 });
+                if changed.unwrap_or(false) {
+                    // Heard only after this frame, not while it is drawn.
+                    cx.defer(move |cx| {
+                        let _ = this.update(cx, |_, cx| cx.notify());
+                    });
+                }
             },
             |_, _, _, _| {},
         )
@@ -1223,6 +1225,20 @@ impl PrintPane {
                     ),
             )
             .child(bar)
+    }
+}
+
+#[cfg(test)]
+impl PrintPane {
+    /// Whether the preview has its page, and the printers have answered.
+    pub fn is_seen_with_printers(&self) -> bool {
+        let drawn = |(_, image): &(u32, Option<Arc<RenderImage>>)| image.is_some();
+        self._abilities.is_ready() && self.images.get(&self.at).is_some_and(drawn)
+    }
+
+    /// As before the first frame.
+    pub fn forget_room(&mut self) {
+        self.area = Bounds::default();
     }
 }
 
