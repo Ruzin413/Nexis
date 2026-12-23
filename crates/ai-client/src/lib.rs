@@ -13,6 +13,7 @@ mod anthropic;
 mod client;
 mod config;
 mod error;
+mod guard;
 mod key;
 mod oauth;
 mod openai;
@@ -28,10 +29,11 @@ mod web;
 
 pub use client::{Event, ModelInfo, Retrying, RunSummary, list_models, list_runners, run};
 pub use config::{
-    Config, DEFAULT_CONNECT_TIMEOUT, DEFAULT_IDLE_TIMEOUT, DEFAULT_MAX_OUTPUT_TOKENS,
-    DEFAULT_MAX_TOOL_ROUNDS, DEFAULT_RETRIES, DEFAULT_RETRY_PAUSE,
+    Config, DEFAULT_ANSWER_TOKENS, DEFAULT_CONNECT_TIMEOUT, DEFAULT_IDLE_TIMEOUT,
+    DEFAULT_MAX_OUTPUT_TOKENS, DEFAULT_MAX_TOOL_ROUNDS, DEFAULT_RETRIES, DEFAULT_RETRY_PAUSE,
 };
 pub use error::{Error, NoRunner};
+pub use guard::Money;
 pub use key::{ApiKey, KEYRING_SERVICE, KEYRING_USER};
 pub use oauth::{SIGN_IN_TIMEOUT, SignIn};
 pub use paint::{
@@ -43,8 +45,8 @@ pub use photos::{
     photo_preview,
 };
 pub use provider::{
-    DEFAULT_PROVIDER, Format, KeyHeader, KeyNeed, Listing, PRESET_IDS, Provider, StreamUsage,
-    normalize_base_url,
+    AnswerLimit, DEFAULT_PROVIDER, Format, KeyHeader, KeyNeed, Listing, PRESET_IDS, Provider,
+    StreamUsage, normalize_base_url,
 };
 pub use routing::{Routing, Runner, RunnerChoice, RunnerOffer, Wish};
 /// For callers that read and write the JSON this crate's types use.

@@ -10,6 +10,7 @@ use gpui::{
     UniformListScrollHandle, Window, div, prelude::*, px, uniform_list,
 };
 
+use crate::ai_limits::LimitsState;
 use crate::ai_more::AiPage;
 use crate::ai_pictures::{PaintChange, PaintState};
 use crate::ai_runners::{CONTEXT, ControlBefore, NextControl, Reach, RunnerChange, Runners};
@@ -144,6 +145,7 @@ pub struct SettingsState {
     pub paint: PaintState,
     /// Whether the AI searches the web.
     pub web: WebState,
+    pub limits: LimitsState,
 }
 
 /// What the user did. Not `Debug`: keys are secret.
@@ -192,6 +194,11 @@ pub enum ServiceEvent {
     Paint(PaintChange),
     /// Something about searching the web.
     Web(WebChange),
+    /// Dollars for one question and tokens of an answer, as typed.
+    Limits {
+        money: String,
+        answer: String,
+    },
 }
 
 /// Which models are listed.
@@ -233,6 +240,9 @@ pub struct AiSettings {
     /// The key for pictures only, and the most a file may cost.
     pub(crate) paint_key: Entity<Prompt>,
     pub(crate) limit: Entity<Prompt>,
+    /// Dollars for a question, and the longest answer.
+    pub(crate) money: Entity<Prompt>,
+    pub(crate) answer: Entity<Prompt>,
     state: SettingsState,
 }
 
@@ -288,6 +298,17 @@ impl AiSettings {
             }
         })
         .detach();
+        let money = cx.new(|cx| Prompt::search("0.05", cx));
+        let answer = cx.new(|cx| Prompt::search("16000", cx));
+        for prompt in [&money, &answer] {
+            cx.subscribe(prompt, |this, _, pressed: &Pressed, cx| {
+                if *pressed == Pressed::Enter {
+                    this.save_limits(cx);
+                }
+            })
+            .detach();
+            cx.observe(prompt, |_, _, cx| cx.notify()).detach();
+        }
         for prompt in [
             &key, &find, &name, &address, &new_key, &rules, &paint_key, &limit,
         ] {
@@ -312,8 +333,14 @@ impl AiSettings {
             rules,
             paint_key,
             limit,
+            money,
+            answer,
             state: SettingsState::default(),
         }
+    }
+
+    pub(crate) fn limits(&self) -> &LimitsState {
+        &self.state.limits
     }
 
     pub(crate) fn web(&self) -> &WebState {
@@ -358,6 +385,18 @@ impl AiSettings {
         if state.paint.limit != self.state.paint.limit {
             let limit = state.paint.limit.clone();
             self.limit.update(cx, |p, cx| p.set_text(&limit, cx));
+        }
+        for (prompt, new, old) in [
+            (&self.money, &state.limits.money, &self.state.limits.money),
+            (
+                &self.answer,
+                &state.limits.answer,
+                &self.state.limits.answer,
+            ),
+        ] {
+            if new != old {
+                prompt.update(cx, |p, cx| p.set_text(new, cx));
+            }
         }
         self.state = state;
         self.match_models(cx);
@@ -1081,6 +1120,7 @@ impl Render for AiSettings {
                 AiPage::Instructions => d.child(self.instructions_page(cx)),
                 AiPage::Pictures => d.child(self.pictures_page(cx)),
                 AiPage::Web => d.child(self.web_page(cx)),
+                AiPage::Limits => d.child(self.limits_page(cx)),
             })
     }
 }

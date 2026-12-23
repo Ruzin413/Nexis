@@ -102,6 +102,9 @@ in the test file, are not pressed.
   painted by an AI, with the price shown before. Painting was tried only with a
   practice service.
 - **Web search** for the AI, off at first; tried only with a practice service.
+- **A limit for the money:** one question may cost at most $0.05 (Settings > AI >
+  Limits changes it), an answer has a longest length, and one that goes in circles
+  is stopped; tried only with a practice service.
 
 ## Word
 
@@ -223,6 +226,11 @@ themes, slide sorter, notes, guides.
 
 - Open and read, also files with a password. Search, outline, small pictures of
   the pages, zoom, copy text. A PDF cannot be changed yet.
+- **Edit as a Word document** makes a new Word document out of a PDF, with real
+  footnotes, tables, lists, headings and pictures. Good with files made by Word.
+  With PDFs of others it still makes faults: it takes other fonts, needs more pages,
+  loses frames, check boxes and text on dark boxes, breaks up formulas and text
+  that stands upright, and may take a number in a header for the page number.
 - Save as PDF from Word, Excel and PowerPoint.
 
 ## Built and tested, but no button in the app yet

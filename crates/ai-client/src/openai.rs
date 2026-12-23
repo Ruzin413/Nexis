@@ -10,7 +10,7 @@ use crate::client::{ApiError, Event, ModelInfo, Round, Stream, map_api_error};
 use crate::config::Config;
 use crate::error::Error;
 use crate::pictures::{Sent, sent};
-use crate::provider::{Listing, StreamUsage};
+use crate::provider::{AnswerLimit, Listing, StreamUsage};
 use crate::routing;
 use crate::web::{self, Searched};
 
@@ -27,6 +27,8 @@ struct ChatRequest<'a> {
     stream: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     max_tokens: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    max_completion_tokens: Option<u32>,
     /// Who may run the model; sent only where the service has such options.
     #[serde(flatten)]
     routing: Map<String, Value>,
@@ -48,14 +50,14 @@ struct StreamOptions {
     include_usage: bool,
 }
 
-/// `max_tokens` limits the answer; without it the model's own limit counts.
+/// `longest` limits the answer, under the name the service knows.
 /// `searches` of the web may still be made.
 pub(crate) fn request_body(
     config: &Config,
     messages: &[Message],
     tools: &[ToolDefinition],
     searches: u32,
-    max_tokens: Option<u32>,
+    (name, longest): (AnswerLimit, u32),
 ) -> Result<String, Error> {
     let provider = &config.provider;
     let request = ChatRequest {
@@ -67,7 +69,8 @@ pub(crate) fn request_body(
             .chain(web::tool(config, searches).map(Offered::Web))
             .collect(),
         stream: true,
-        max_tokens,
+        max_tokens: (name == AnswerLimit::MaxTokens).then_some(longest),
+        max_completion_tokens: (name == AnswerLimit::MaxCompletionTokens).then_some(longest),
         routing: routing::request_fields(config),
         stream_options: (provider.stream_usage == StreamUsage::Ask).then_some(StreamOptions {
             include_usage: true,
@@ -504,6 +507,22 @@ impl Stream for RoundState {
         self.done = true;
         self.look_for_company(body);
         self.chunk(chunk, key, on_event)
+    }
+
+    fn growing(&self) -> Vec<(&str, bool)> {
+        let thinking = &self.thinking;
+        let thought = thinking
+            .reasoning
+            .as_ref()
+            .or(thinking.reasoning_content.as_ref());
+        let words = [Some(&self.text), thought].into_iter().flatten();
+        let words = words.map(|t| (t.as_str(), false));
+        let calls = self
+            .tool_calls
+            .parts
+            .iter()
+            .map(|p| (p.arguments.as_str(), true));
+        words.chain(calls).collect()
     }
 
     fn saw_event(&self) -> bool {

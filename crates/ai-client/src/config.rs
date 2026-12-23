@@ -3,7 +3,8 @@
 use std::time::Duration;
 
 use crate::error::Error;
-use crate::provider::{Provider, is_loopback};
+use crate::guard::Money;
+use crate::provider::{Format, Provider, is_loopback};
 use crate::routing::RunnerChoice;
 use crate::web::WebSearch;
 
@@ -18,11 +19,14 @@ pub const DEFAULT_RETRIES: u32 = 3;
 /// The first pause before that, when the service does not say how long to
 /// wait. Each further pause is twice as long.
 pub const DEFAULT_RETRY_PAUSE: Duration = Duration::from_secs(5);
-/// Longest answer asked for where the service needs a limit (Anthropic) and
-/// the model's own limit is not known.
+/// Longest answer asked for, thinking included, unless the user chooses
+/// another.
+pub const DEFAULT_ANSWER_TOKENS: u32 = 16_000;
+/// The same for Anthropic when the model's own limit is not known: it refuses
+/// more than that.
 pub const DEFAULT_MAX_OUTPUT_TOKENS: u32 = 4096;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Config {
     /// The service, its address and what it accepts.
     pub provider: Provider,
@@ -41,7 +45,8 @@ pub struct Config {
     pub deny_data_collection: bool,
     /// Who runs the model, where the service passes requests on.
     pub runners: RunnerChoice,
-    /// The answer's token limit, for services that need one.
+    /// The longest answer in tokens, thinking included where the service
+    /// counts it.
     pub max_output_tokens: u32,
     /// How often one request is sent again after a short limit or while the
     /// model is briefly unavailable. Never after words have arrived.
@@ -51,6 +56,8 @@ pub struct Config {
     pub pictures: bool,
     /// The model may search the web, where the service does that.
     pub web: Option<WebSearch>,
+    /// What one run may cost.
+    pub money: Option<Money>,
 }
 
 impl Default for Config {
@@ -63,7 +70,8 @@ impl Default for Config {
             idle_timeout: DEFAULT_IDLE_TIMEOUT,
             deny_data_collection: true,
             runners: RunnerChoice::default(),
-            max_output_tokens: DEFAULT_MAX_OUTPUT_TOKENS,
+            max_output_tokens: DEFAULT_ANSWER_TOKENS,
+            money: None,
             retries: DEFAULT_RETRIES,
             retry_pause: DEFAULT_RETRY_PAUSE,
             pictures: false,
@@ -82,7 +90,12 @@ impl Config {
     }
 
     pub fn for_provider(provider: Provider, model: impl Into<String>) -> Self {
+        let max_output_tokens = match provider.format {
+            Format::Anthropic => DEFAULT_MAX_OUTPUT_TOKENS,
+            Format::OpenAi => DEFAULT_ANSWER_TOKENS,
+        };
         Self {
+            max_output_tokens,
             provider,
             model: model.into(),
             ..Self::default()

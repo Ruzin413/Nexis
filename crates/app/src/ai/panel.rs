@@ -10,6 +10,7 @@ use ed_ai_client::{ApiKey, Error, KeyNeed, ModelInfo, Provider, Wish, web_offer}
 use ed_ai_tools::{PdfRequest, Selection, WordSelection};
 use ed_grid::{SheetEvent, SheetView};
 use ed_store::Store;
+use ed_ui::ai_limits::LimitsState;
 use ed_ui::ai_more::AiPage;
 use ed_ui::ai_runners::RunnerChange;
 use ed_ui::ai_settings::{
@@ -24,6 +25,7 @@ use gpui::{Context, Entity, Subscription, Task, WeakEntity, Window};
 
 use super::convo::{CONTINUE, Conversation};
 use super::keys::KeyStore;
+use super::limits;
 use super::pdf::PdfPages;
 use super::rules::{self, Origin, Rules};
 use super::runner::{self, Job, RunEvent, RunHandle, Suggested};
@@ -130,6 +132,8 @@ pub struct Assistant {
     notice: Option<String>,
     /// A change in settings that failed, in plain words.
     settings_error: Option<String>,
+    /// What was wrong with the limits that were typed.
+    limits_problem: Option<String>,
     /// A login in the browser, under way or failed.
     sign_in: Option<SigningIn>,
     excel: Slot,
@@ -231,6 +235,7 @@ impl Assistant {
             open: None,
             notice: None,
             settings_error: None,
+            limits_problem: None,
             sign_in: None,
             excel: Slot::new(Kind::Excel),
             word: Slot::new(Kind::Word),
@@ -658,6 +663,11 @@ impl Assistant {
             ServiceEvent::Test(id) => self.load_models(id, true),
             ServiceEvent::ChooseModel { service, model } => {
                 if let Some(provider) = self.service(service) {
+                    if let Some(ModelList::Loaded(list)) = self.lists.get(service)
+                        && let Some(info) = list.iter().find(|m| &m.id == model)
+                    {
+                        limits::note_price(&mut self.setup.store, service, info);
+                    }
                     let max_output = match self.lists.get(service) {
                         Some(ModelList::Loaded(list)) => list
                             .iter()
@@ -753,6 +763,9 @@ impl Assistant {
                 }
             }
             ServiceEvent::Paint(change) => self.change_painting(change),
+            ServiceEvent::Limits { money, answer } => {
+                self.limits_problem = limits::choose(&mut self.setup.store, money, answer).err();
+            }
             ServiceEvent::Web(change) => {
                 let mut chosen = web::chosen(&self.setup.store);
                 match *change {
@@ -1063,7 +1076,18 @@ impl Assistant {
                 return;
             }
         };
+        // The price may have changed since the model was chosen.
+        if let Some(ModelList::Loaded(list)) = self.lists.get(&self.provider.id)
+            && let Some(model) = list.iter().find(|m| m.id == config.model)
+        {
+            limits::note_price(&mut self.setup.store, &self.provider.id, model);
+        }
         let mut config = config;
+        config.money = Some(limits::money(
+            &self.setup.store,
+            &self.provider.id,
+            &config.model,
+        ));
         if self.kind == Kind::Presentation {
             config.pictures |= self.note_seeing(&config.model);
         }
@@ -1493,6 +1517,7 @@ impl Assistant {
         state.web = web::state(&self.setup.store, &self.provider, here);
         let web = state.web.clone();
         state.switch = if switch.len() > 1 { switch } else { Vec::new() };
+        let limit = limits::chosen(&self.setup.store);
         let settings = SettingsState {
             notice: self.notice.clone().map(Into::into),
             services: self
@@ -1518,6 +1543,11 @@ impl Assistant {
             rules: rules::everywhere(&self.setup.store).into(),
             paint: self.paint_state(),
             web,
+            limits: LimitsState {
+                money: format!("{}", limit.money).into(),
+                answer: limit.answer.to_string().into(),
+                problem: self.limits_problem.clone().map(Into::into),
+            },
         };
         self.show_pictures(cx);
         self.chat.update(cx, |chat, cx| {

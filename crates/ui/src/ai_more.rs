@@ -15,13 +15,15 @@ pub enum AiPage {
     Instructions,
     Pictures,
     Web,
+    Limits,
 }
 
-const PAGES: [(AiPage, &str); 4] = [
+const PAGES: [(AiPage, &str); 5] = [
     (AiPage::Services, "Services and models"),
     (AiPage::Instructions, "Instructions for all documents"),
     (AiPage::Pictures, "Pictures by AI"),
     (AiPage::Web, "Web search"),
+    (AiPage::Limits, "Limits"),
 ];
 
 impl AiSettings {

@@ -8,9 +8,9 @@
 //! network. Beside OUT.pptx it leaves what the model saw, and what was said.
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::AtomicBool;
 
-use ed_ai_client::{ApiKey, Config, Provider, list_models, serde_json};
+use ed_ai_client::{ApiKey, Config, Money, Provider, list_models, serde_json};
 use ed_ai_tools::{
     Seen, Session, SessionEvent, SlideEyes, SlideHelp, SlideTools, SlidesRequest,
     describe_slides_call,
@@ -142,6 +142,15 @@ impl Trial {
         let models = list_models(&config, &key).map_err(|e| e.to_string())?;
         let model = models.iter().find(|m| m.id == self.model);
         config.pictures = model.and_then(|m| m.pictures) == Some(true);
+        // As in the window: a limit for each answer, and one of money that
+        // counts while the answer arrives.
+        let own = model.and_then(|m| m.max_output).unwrap_or(u64::MAX);
+        config.max_output_tokens = u64::from(config.max_output_tokens).min(own) as u32;
+        config.money = Some(Money {
+            limit: MOST_COST,
+            prompt: model.and_then(|m| m.prompt_price),
+            completion: model.and_then(|m| m.completion_price),
+        });
         println!("{} sees pictures: {}", self.model, config.pictures);
         let request = SlidesRequest {
             text: text.to_owned(),
@@ -170,9 +179,6 @@ impl Trial {
                 SessionEvent::Usage(u) => {
                     cost += u.cost;
                     println!("  {} in, {} out", u.prompt_tokens, u.completion_tokens);
-                    if cost > MOST_COST {
-                        cancel.store(true, Ordering::Relaxed);
-                    }
                 }
                 SessionEvent::Retrying(r) => println!("  waiting {} s", r.wait.as_secs()),
                 _ => {}
@@ -185,9 +191,6 @@ impl Trial {
                 "{}\ntokens {}, cost ${cost:.6}",
                 done.text, done.usage.total_tokens
             ),
-            Err(_) if cost > MOST_COST => {
-                println!("stopped: the trial may cost ${MOST_COST}; cost ${cost:.6}")
-            }
             Err(e) => println!("stopped: {e}; cost ${cost:.6}"),
         }
         serde_json::to_value(session.messages()).map_err(|e| e.to_string())

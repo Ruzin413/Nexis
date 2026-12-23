@@ -151,6 +151,9 @@ fn answer(
     if let Some((status, answer)) = refusal(&body, seen) {
         return write_status(&mut stream, status, answer);
     }
+    if question(&body).contains("never stop") {
+        return never_stop(&mut stream);
+    }
     if request_line.contains("/messages") {
         return write_anthropic(&mut stream, &anthropic_reply(&body), delay);
     }
@@ -736,6 +739,20 @@ fn write_status(stream: &mut TcpStream, status: u16, body: &str) -> std::io::Res
     stream.write_all(head.as_bytes())?;
     stream.write_all(body.as_bytes())?;
     stream.flush()
+}
+
+/// A model that got stuck: the same words until nobody listens any more.
+fn never_stop(stream: &mut TcpStream) -> std::io::Result<()> {
+    stream.write_all(
+        b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n",
+    )?;
+    let piece = json!({"choices": [{"index": 0, "delta": {"reasoning": "Let me think about the gold ornaments again. "}}]});
+    let data = format!("data: {piece}\n\n");
+    // An end all the same, should the watch fail.
+    for _ in 0..200_000 {
+        write!(stream, "{:x}\r\n{data}\r\n", data.len())?;
+    }
+    Ok(())
 }
 
 /// Streams server-sent events, one chunk each, pausing between them.

@@ -76,6 +76,8 @@ pub struct Provider {
     pub key_page: Option<String>,
     pub listing: Listing,
     pub stream_usage: StreamUsage,
+    /// The name of the limit of an answer.
+    pub answer_limit: AnswerLimit,
     /// The answer includes its cost in US dollars.
     pub reports_cost: bool,
     /// The service passes requests on, and can keep text away from
@@ -86,6 +88,17 @@ pub struct Provider {
     pub routing: Option<Routing>,
     /// Added by the user; its name and address can be edited.
     pub custom: bool,
+}
+
+/// The field that limits an answer. A service that refuses the name is asked
+/// with the other one, and then without.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AnswerLimit {
+    /// `max_tokens`, which most services know.
+    MaxTokens,
+    /// `max_completion_tokens`, OpenAI's newer name.
+    MaxCompletionTokens,
+    Nothing,
 }
 
 /// The preset ids, in the order the settings list shows them.
@@ -128,6 +141,7 @@ impl Provider {
             key_page: Some(key_page.to_owned()),
             listing: Listing::OpenAi,
             stream_usage: StreamUsage::NotAsked,
+            answer_limit: AnswerLimit::MaxTokens,
             reports_cost: false,
             privacy_routing: false,
             routing: None,
@@ -154,6 +168,7 @@ impl Provider {
             },
             "openai" => Self {
                 stream_usage: StreamUsage::Ask,
+                answer_limit: AnswerLimit::MaxCompletionTokens,
                 ..Self::preset(
                     "openai",
                     "OpenAI",
@@ -361,6 +376,7 @@ impl Provider {
             key_page: None,
             listing: Listing::OpenAi,
             stream_usage: StreamUsage::NotAsked,
+            answer_limit: AnswerLimit::MaxTokens,
             reports_cost: false,
             privacy_routing: false,
             routing: None,
