@@ -685,7 +685,9 @@ fn with_tables(blocks: Vec<Block>, fills: &[(Area, u32)], rules: &[Rule]) -> Vec
         let mut rest = std::mem::take(row).into_iter();
         while !rest.as_slice().is_empty() {
             let lines = rest.as_slice();
-            match aligned(lines) {
+            let found = aligned(lines)
+                .map(|(count, columns)| (ruled_count(&lines[..count], &columns, rules), columns));
+            match found {
                 Some((count, columns)) if !is_tabbed(&lines[..count], left, rules) => {
                     let lines: Vec<Line> = rest.by_ref().take(count).collect();
                     out.push(Block::Table(Box::new(aligned_table(
@@ -708,6 +710,27 @@ fn with_tables(blocks: Vec<Block>, fills: &[(Area, u32)], rules: &[Rule]) -> Vec
     }
     flush(&mut row, &mut out);
     out
+}
+
+/// How many of the lines are in a table with lines across: it ends at the last
+/// of these.
+fn ruled_count(lines: &[Line], columns: &[(f32, f32)], rules: &[Rule]) -> usize {
+    let (left, right) = (columns[0].0, columns[columns.len() - 1].1);
+    let top = lines[0].area().y0 - 14.0;
+    let bottom = lines[lines.len() - 1].area().y1 + 14.0;
+    let own = rules.iter().filter(|rule| {
+        (top..bottom).contains(&rule.at)
+            && rule.to.min(right) - rule.from.max(left) > (right - left) * 0.6
+    });
+    let ends: Vec<f32> = own.map(|rule| rule.at).collect();
+    let end = ends.iter().copied().fold(f32::MIN, f32::max);
+    let count = lines.iter().take_while(|line| line.y < end).count();
+    // One line below the head says nothing about the end.
+    if ends.len() > 1 && count > 2 {
+        count
+    } else {
+        lines.len()
+    }
 }
 
 /// Whether a few lines with gaps are text with tabs: it starts where all

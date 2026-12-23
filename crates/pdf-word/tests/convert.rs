@@ -408,7 +408,7 @@ fn note(y: f32, label: &str, text: &str) -> String {
 #[test]
 fn footnotes_are_told_from_powers_and_go_on_over_a_page() {
     let first = with_raised(90.0, "The field is 20 m", "2", " wide and the 1") // 1st
-        + &with_raised(120.0, "Others saw it too", "1", ", in the spring.")
+        + &with_raised(118.0, "Others saw it too", "1", ", in the spring.")
         + &with_raised(150.0, "Nobody asked them", "2", " why it was so.")
         + &line("F", 11.0, 72.0, 180.0, "The page ends here.")
         + &rule(640.0, 144.0)
@@ -419,7 +419,7 @@ fn footnotes_are_told_from_powers_and_go_on_over_a_page() {
             "This note is long and goes on over the end of the page because there is much to say",
         );
     let second = line("F", 11.0, 72.0, 90.0, "More text stands on the next page.")
-        + &with_raised(120.0, "It has a note too", "3", ".")
+        + &with_raised(118.0, "It has a note too", "3", ".")
         + &line("F", 11.0, 72.0, 150.0, "Then it ends.")
         + &rule(640.0, 468.0)
         + &note(655.0, "", "and no more room there.")
@@ -467,11 +467,21 @@ fn raised_numbers_without_a_note_stay_text() {
 /// takes about a second.
 #[test]
 fn three_hundred_pages_take_less_than_twenty_seconds() {
+    // Numbers as letters: lines that differ in their numbers only and stand
+    // at one place are headers.
+    let word = |number: usize| -> String {
+        let digits = number.to_string().into_bytes().into_iter();
+        digits
+            .map(|digit| char::from(digit - b'0' + b'k'))
+            .collect()
+    };
     let pages: Vec<String> = (0..300)
         .map(|page| {
             let lines = (0..46).map(|index| {
                 let text = format!(
-                    "Page {page} has line {index} with words that say little, as all others here do"
+                    "Page {} has line {} with words that say little, as others do",
+                    word(page),
+                    word(index)
                 );
                 line("F", 11.0, 72.0, 80.0 + index as f32 * 13.43, &text)
             });
@@ -484,7 +494,8 @@ fn three_hundred_pages_take_less_than_twenty_seconds() {
     let took = start.elapsed();
     println!("300 pages in {took:.1?}");
     let all: String = texts(&doc).into_iter().map(|text| text.1 + " ").collect();
-    assert!(all.contains("Page 299 has line 45 with"));
+    let last = format!("Page {} has line {} with", word(299), word(45));
+    assert!(all.contains(&last));
     assert_eq!(all.matches("words that say little").count(), 300 * 46);
     assert!(took.as_secs() < 20, "{took:?}");
 }
