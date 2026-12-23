@@ -20,7 +20,7 @@ pub enum Error {
     /// The key has its own spending limit, and that is used up; the account
     /// may still have credit.
     #[error(
-        "This API key has reached its own spending limit (402). Raise the key's limit with the service, or use another key."
+        "This API key has reached its own spending limit. Raise the key's limit with the service, or use another key."
     )]
     KeyLimit,
 
@@ -52,6 +52,10 @@ pub enum Error {
         "Every service that runs this model may keep or learn from what you send (404), which is not allowed in Settings. Allow it there, or choose another model."
     )]
     DataPolicy,
+
+    /// The choice of who runs the model leaves nobody.
+    #[error("{}", no_runner_message(*.why, *.status))]
+    NoRunner { why: NoRunner, status: u16 },
 
     #[error(
         "The chosen model or service is unavailable right now ({status}). Try again, or choose a different model in Settings."
@@ -120,6 +124,41 @@ pub enum Error {
     TooLarge,
 }
 
+/// Why no company is left to run the model.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NoRunner {
+    /// None of the chosen ones runs it now, or all are marked as never.
+    Chosen,
+    /// The chosen ones do not answer.
+    Down,
+    /// The chosen ones run it without tools.
+    Tools,
+    /// Nobody who runs it keeps nothing.
+    KeepNothing,
+    /// The chosen ones may keep what is sent, which is not allowed.
+    ChosenKeep,
+}
+
+fn no_runner_message(why: NoRunner, status: u16) -> String {
+    match why {
+        NoRunner::Chosen => format!(
+            "None of the companies you allow runs this model now ({status}). Tick another one in Settings, under \u{201c}Who runs the model\u{201d}, or choose Automatic there."
+        ),
+        NoRunner::Down => format!(
+            "The companies you chose to run this model do not answer now ({status}). Try again, or let others take over in Settings, under \u{201c}Who runs the model\u{201d}."
+        ),
+        NoRunner::Tools => format!(
+            "The companies you allow run this model without the tools that edit files ({status}). Tick another one in Settings, under \u{201c}Who runs the model\u{201d}, or choose Automatic there."
+        ),
+        NoRunner::ChosenKeep => format!(
+            "The companies you chose to run this model may keep what you send ({status}), and you allow only companies that keep nothing. Tick another one in Settings, under \u{201c}Who runs the model\u{201d}, or turn that rule off."
+        ),
+        NoRunner::KeepNothing => format!(
+            "No company that keeps nothing of what you send can run this model now ({status}). Turn off \u{201c}Only companies that keep nothing\u{201d} in Settings, or choose another model. The account with the service can have the same rule."
+        ),
+    }
+}
+
 fn rate_limited_message(retry_after: Option<u64>) -> String {
     match retry_after {
         Some(seconds) => format!(
@@ -132,11 +171,17 @@ fn rate_limited_message(retry_after: Option<u64>) -> String {
 
 /// Longest server-supplied message kept in an error, in characters.
 const MAX_MESSAGE_CHARS: usize = 500;
+/// The same for a refusal that names the companies each rule removed.
+const MAX_STEPS_CHARS: usize = 20_000;
 
 /// Removes the API key from a server-supplied message, so it can never reach
 /// an error, and shortens the message. The key is removed before shortening,
 /// so a cut cannot leave part of it behind.
 pub(crate) fn redact(message: &str, key: &str) -> String {
+    shorten(message, key, MAX_MESSAGE_CHARS)
+}
+
+fn shorten(message: &str, key: &str, longest: usize) -> String {
     let message = if key.is_empty() {
         message.to_owned()
     } else {
@@ -145,9 +190,9 @@ pub(crate) fn redact(message: &str, key: &str) -> String {
     let mut short: String = message
         .chars()
         .map(|c| if c.is_control() { ' ' } else { c })
-        .take(MAX_MESSAGE_CHARS)
+        .take(longest)
         .collect();
-    if message.chars().nth(MAX_MESSAGE_CHARS).is_some() {
+    if message.chars().nth(longest).is_some() {
         short.push('…');
     }
     short
@@ -169,22 +214,31 @@ pub(crate) struct Refusal<'a> {
 pub(crate) fn map_status(refusal: &Refusal, now_ms: u64, key: &str) -> Error {
     let status = refusal.status;
     let message = redact(refusal.message, key);
+    let key_limit = refusal.limit_source.contains("key_limit");
     match status {
         400 | 413 | 422 => Error::BadRequest { status, message },
         401 => Error::BadKey,
-        402 => {
-            let key_limit = refusal.limit_source.contains("key_limit");
-            match number_after(&message, "can only afford ") {
-                Some(affordable) if affordable > 0 => Error::LowCredit {
-                    affordable,
-                    key_limit,
-                },
-                _ if key_limit => Error::KeyLimit,
-                _ => Error::OutOfCredit,
-            }
-        }
+        402 => match number_after(&message, "can only afford ") {
+            Some(affordable) if affordable > 0 => Error::LowCredit {
+                affordable,
+                key_limit,
+            },
+            _ if key_limit => Error::KeyLimit,
+            _ => Error::OutOfCredit,
+        },
+        // OpenRouter says it so too.
+        403 if key_limit || message.starts_with("Key limit exceeded") => Error::KeyLimit,
         403 => Error::Forbidden { message },
-        404 if message.to_lowercase().contains("data policy") => Error::DataPolicy,
+        // Which rule removed whom is read later, from the whole message.
+        404 if refusal.message.contains(crate::routing::STEPS) => Error::NotFound {
+            message: shorten(refusal.message, key, MAX_STEPS_CHARS),
+        },
+        404 if message.to_lowercase().contains("data policy")
+            // That one is about companies that keep nothing at all.
+            && !message.to_lowercase().contains("zero data retention") =>
+        {
+            Error::DataPolicy
+        }
         404 => Error::NotFound { message },
         408 | 504 => Error::Timeout,
         429 if refusal.limit_source.contains("daily") || message.contains("per-day") => {

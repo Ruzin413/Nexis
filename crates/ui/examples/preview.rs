@@ -7,6 +7,7 @@
 
 #![windows_subsystem = "windows"]
 
+use ed_ui::ai_runners::{Companies, CompanyList, CompanyRow, Mark, Runners};
 use ed_ui::ai_settings::{
     KeyState, ModelRow, Models, ServiceDetail, ServiceRow, ServiceState, SettingsState,
     SignInState, TestState,
@@ -26,6 +27,53 @@ use gpui::{
     App, Bounds, Entity, TitlebarOptions, Window, WindowAppearance, WindowBounds, WindowOptions,
     div, prelude::*, px, size,
 };
+
+fn runners() -> Runners {
+    let row = |id: &'static str, name: &'static str, mark, gone| CompanyRow {
+        id: id.into(),
+        name: name.into(),
+        detail: if gone {
+            "".into()
+        } else {
+            "$0.03 in, $0.15 out per million tokens \u{b7} 289 tokens a second \u{b7} 4-bit".into()
+        },
+        mark,
+        gone,
+    };
+    let used = |place| Mark::Used { place, of: 2 };
+    Runners {
+        wishes: [
+            "Automatic",
+            "Cheapest",
+            "Fastest",
+            "Quickest to begin",
+            "My choice",
+        ]
+        .map(Into::into)
+        .to_vec(),
+        wish: 4,
+        about: "Only yours are asked, in this order.".into(),
+        warning: None,
+        companies: Some(Companies {
+            list: CompanyList::Read("4 companies run this model.".into()),
+            rows: vec![
+                row("a", "First Company", used(0), false),
+                row("b", "Closed Company", used(1), true),
+                row(
+                    "c",
+                    "\u{928}\u{947}\u{92a}\u{93e}\u{932} AI",
+                    Mark::None,
+                    false,
+                ),
+                row("d", "Other Company", Mark::Never, false),
+            ],
+            others: Some(false),
+            never: true,
+        }),
+        keep_nothing: Some(true),
+        keep_nothing_note: Some("Google may still keep some of it.".into()),
+    }
+}
 
 fn ai() -> SettingsState {
     let service = |id: &'static str, name: &'static str, state| ServiceRow {
@@ -65,6 +113,7 @@ fn ai() -> SettingsState {
             privacy: "Document text goes to OpenRouter and the model's maker.".into(),
             sharing: Some(false),
             needs_sharing: true,
+            runners: Some(runners()),
             ..Default::default()
         }),
         problem: None,

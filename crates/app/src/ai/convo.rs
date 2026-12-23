@@ -77,6 +77,8 @@ struct Running {
     before: Vec<Message>,
     batch: usize,
     usage: Usage,
+    /// The companies that ran it, where the service tells.
+    run_by: Vec<String>,
     stopping: bool,
 }
 
@@ -229,6 +231,7 @@ impl Conversation {
             before: session.messages().to_vec(),
             batch,
             usage: Usage::default(),
+            run_by: Vec::new(),
             stopping: false,
         });
     }
@@ -367,6 +370,14 @@ impl Conversation {
             }
             return;
         }
+        if let RunEvent::RunBy(company) = &event {
+            if let Some(r) = &mut self.running
+                && !r.run_by.contains(company)
+            {
+                r.run_by.push(company.clone());
+            }
+            return;
+        }
         self.close_open(matches!(event, RunEvent::Retrying(_)));
         let Some(r) = &mut self.running else {
             return;
@@ -399,7 +410,7 @@ impl Conversation {
             RunEvent::LowCredit => self.items.push(Item::Note(
                 "Little credit is left, so the answers to this request are kept short.".into(),
             )),
-            RunEvent::Usage(_) | RunEvent::Done(_) => {}
+            RunEvent::Usage(_) | RunEvent::RunBy(_) | RunEvent::Done(_) => {}
         }
         r.since = Instant::now();
     }
@@ -495,7 +506,7 @@ impl Conversation {
                     self.items.push(Item::Assistant(answer.into()));
                 }
                 self.items.push(Item::Note(
-                    took_line(&usage, running.began.elapsed()).into(),
+                    took_line(&usage, running.began.elapsed(), &running.run_by).into(),
                 ));
                 if cut_off {
                     self.items.push(Item::CutOff(if empty {
@@ -660,14 +671,18 @@ fn retry_line(retry: &Retrying, secs: u64) -> String {
     }
 }
 
-/// The cost line with the time the answer took.
-fn took_line(usage: &Usage, took: Duration) -> String {
+/// The cost line with the time the answer took and who ran the model.
+fn took_line(usage: &Usage, took: Duration, run_by: &[String]) -> String {
     let secs = took.as_secs_f64().round() as u64;
     let time = match secs {
         0..60 => format!("{} s", secs.max(1)),
         _ => format!("{} min {} s", secs / 60, secs % 60),
     };
-    format!("{} \u{b7} {time}", cost_line(usage))
+    let line = format!("{} \u{b7} {time}", cost_line(usage));
+    match run_by {
+        [] => line,
+        companies => format!("{line} \u{b7} run by {}", companies.join(", ")),
+    }
 }
 
 /// "Cost: $0.0042 · 1,234 tokens", or "1,234 tokens" from a service that
