@@ -7,8 +7,8 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, ClickEvent, Context, Div, FocusHandle, KeyBinding, MouseButton, ScrollHandle,
-    SharedString, Stateful, Window, actions, canvas, div, prelude::*, px,
+    AnyElement, App, BoxShadow, ClickEvent, Context, Div, FocusHandle, KeyBinding, MouseButton,
+    ScrollHandle, SharedString, Stateful, Window, actions, canvas, div, point, prelude::*, px,
 };
 
 use crate::ai_settings::{AiSettings, ServiceEvent};
@@ -151,9 +151,15 @@ impl Reach {
         control
             .track_focus(&handle)
             .focus_visible(|s| {
-                s.bg(rgb(theme::SELECTED))
-                    .border_color(rgb(theme::FOCUS))
-                    .text_color(rgb(theme::TEXT))
+                // A ring around it, since a chosen one is blue already.
+                let ring = |color, width| BoxShadow {
+                    color: rgb(color).into(),
+                    offset: point(px(0.), px(0.)),
+                    blur_radius: px(0.),
+                    spread_radius: px(width),
+                    inset: false,
+                };
+                s.shadow(vec![ring(theme::FOCUS, 3.), ring(theme::PANEL, 1.5)])
             })
             .children(self.follower(&handle, window))
     }
@@ -267,7 +273,7 @@ impl AiSettings {
                     matches!(row.mark, Mark::Used { .. }),
                 )
                 .rounded_sm()
-                .px_1()
+                .pr_1()
                 .when(row.mark == Mark::Never, |d| d.text_color(rgb(theme::MUTED)))
                 .on_click(on(RunnerChange::Use(row.id.to_string())));
                 let mut line = div().flex().items_center().gap_2().child(self.reach.stop(
@@ -326,7 +332,7 @@ impl AiSettings {
                         .when(!row.detail.is_empty(), |d| {
                             d.child(
                                 div()
-                                    .pl(px(28.))
+                                    .pl(px(24.))
                                     .text_size(px(11.))
                                     .text_color(rgb(theme::MUTED))
                                     .child(row.detail.clone()),
@@ -334,22 +340,23 @@ impl AiSettings {
                         }),
                 );
             }
-            let others = companies.others.map(|others| {
-                let switch = check("runner-others", "Use another one when mine is down", others)
-                    .rounded_sm()
-                    .px_1()
-                    .on_click(on(RunnerChange::Others(!others)));
-                div()
-                    .flex()
-                    .child(self.reach.stop("runner-others", switch, window, cx))
-            });
             div()
                 .flex()
                 .flex_col()
                 .gap_2()
                 .child(head)
                 .child(div().flex().flex_col().children(rows))
-                .children(others)
+        });
+        // Above the companies, because there can be a hundred of them.
+        let others = shown.companies.as_ref().and_then(|c| c.others);
+        let others = others.map(|others| {
+            let switch = check("runner-others", "Use another one when mine is down", others)
+                .rounded_sm()
+                .pr_1()
+                .on_click(on(RunnerChange::Others(!others)));
+            div()
+                .flex()
+                .child(self.reach.stop("runner-others", switch, window, cx))
         });
         let keep_nothing = shown.keep_nothing.map(|kept| {
             let switch = check(
@@ -358,7 +365,7 @@ impl AiSettings {
                 kept,
             )
             .rounded_sm()
-            .px_1()
+            .pr_1()
             .on_click(on(RunnerChange::KeepNothing(!kept)));
             let note = shown.keep_nothing_note.clone().filter(|_| kept);
             div()
@@ -371,7 +378,7 @@ impl AiSettings {
                     window,
                     cx,
                 )))
-                .children(note.map(|n| muted(n).pl(px(28.))))
+                .children(note.map(|n| muted(n).pl(px(24.))))
         });
         let warning = shown.warning.clone().map(|why| {
             div()
@@ -393,7 +400,8 @@ impl AiSettings {
             .child(div().flex().flex_wrap().gap_2().children(wishes))
             .child(muted(shown.about.clone()))
             .children(warning)
-            .children(companies)
+            .children(others)
             .children(keep_nothing)
+            .children(companies)
     }
 }
