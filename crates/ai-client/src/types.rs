@@ -28,6 +28,11 @@ pub struct Message {
     /// back unchanged where the service asks for it, and nowhere else.
     #[serde(flatten)]
     pub thinking: Thinking,
+    /// The parts of an answer in which Anthropic searched the web. They go
+    /// back as they came while the same question is answered, and are not
+    /// kept.
+    #[serde(skip)]
+    pub parts: Vec<serde_json::Value>,
 }
 
 /// Thinking that belongs to an assistant message, under the names services
@@ -88,6 +93,7 @@ impl Message {
             tool_call_id: None,
             pictures: Vec::new(),
             thinking: Thinking::default(),
+            parts: Vec::new(),
         }
     }
 
@@ -99,6 +105,7 @@ impl Message {
             tool_call_id: Some(tool_call_id.into()),
             pictures: Vec::new(),
             thinking: Thinking::default(),
+            parts: Vec::new(),
         }
     }
 
@@ -110,6 +117,7 @@ impl Message {
             tool_call_id: None,
             pictures: Vec::new(),
             thinking: Thinking::default(),
+            parts: Vec::new(),
         }
     }
 }

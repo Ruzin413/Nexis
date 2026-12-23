@@ -11,6 +11,7 @@ use ed_model::doc::Doc;
 use ed_text::Shaper;
 
 use super::disk::{Io, Stamp};
+use super::instructions::Instructions;
 use super::link::{Check, Link, SaveError};
 
 pub struct WordFile {
@@ -18,12 +19,14 @@ pub struct WordFile {
     /// The package the document was read from; `None` for a document made
     /// from nothing.
     base: Option<Arc<DocxFile>>,
+    pub instructions: Instructions,
 }
 
 /// What is needed to encode the document away from the window.
 pub struct Snapshot {
     pub doc: Doc,
     base: Option<Arc<DocxFile>>,
+    pub instructions: Instructions,
 }
 
 impl Snapshot {
@@ -32,7 +35,7 @@ impl Snapshot {
             Some(base) => base.save(&self.doc),
             None => ed_docx::save_new(&self.doc),
         };
-        r.map_err(|e| e.to_string())
+        self.instructions.put(r.map_err(|e| e.to_string())?)
     }
 }
 
@@ -46,6 +49,7 @@ pub fn read_docx(bytes: &[u8]) -> Result<(Doc, WordFile), String> {
         WordFile {
             link: Link::default(),
             base: Some(Arc::new(file)),
+            instructions: Instructions::read(bytes),
         },
     ))
 }
@@ -64,6 +68,7 @@ impl WordFile {
         WordFile {
             link: Link::default(),
             base: None,
+            instructions: Instructions::default(),
         }
     }
 
@@ -72,6 +77,7 @@ impl WordFile {
         WordFile {
             link: Link::default(),
             base: self.base.clone(),
+            instructions: self.instructions.clone(),
         }
     }
 
@@ -98,6 +104,7 @@ impl WordFile {
         Snapshot {
             doc: doc.clone(),
             base: self.base.clone(),
+            instructions: self.instructions.clone(),
         }
     }
 

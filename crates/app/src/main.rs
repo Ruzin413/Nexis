@@ -30,6 +30,7 @@ mod stress;
 mod view;
 #[cfg(test)]
 mod walk;
+mod wanted;
 mod windows;
 
 use ed_editor::Editor;

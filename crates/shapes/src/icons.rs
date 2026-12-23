@@ -75,12 +75,29 @@ pub fn find_icons(text: &str) -> Vec<&'static Icon> {
     if wanted.is_empty() {
         return icons().iter().collect();
     }
+    // Signs of computers, which come after things of the same name.
+    const SIGNS: [&str; 5] = [
+        "Coding & development",
+        "Cursors",
+        "File icons",
+        "Layout",
+        "Text formatting",
+    ];
+    let groups = icon_groups();
+    let sign = |i: &Icon| {
+        i.groups.iter().any(|g| {
+            groups
+                .get(usize::from(*g))
+                .is_some_and(|g| SIGNS.contains(g))
+        })
+    };
     let mut found: Vec<(usize, &Icon)> = icons()
         .iter()
         .filter_map(|i| {
             let worst = wanted.iter().map(|w| i.rank(w)).sum::<Option<usize>>()?;
             // Of two that fit alike the plainer one is meant.
-            Some((worst * 100 + i.name.split('-').count(), i))
+            let last = if sign(i) { 50 } else { 0 };
+            Some((worst * 100 + last + i.name.split('-').count(), i))
         })
         .collect();
     found.sort_by_key(|(rank, _)| *rank);
@@ -100,14 +117,17 @@ impl Icon {
     /// How well a word fits, 0 best.
     fn rank(&self, word: &str) -> Option<usize> {
         let parts = |s: &'static str, by: &'static [char]| s.split(by);
-        if parts(self.name, &['-']).any(|p| p == word) {
+        if self.name.split('-').next() == Some(word) {
+            // A tree of pines before one of folders.
             Some(0)
-        } else if parts(self.words, &[' ', ',']).any(|p| p == word) {
+        } else if parts(self.name, &['-']).any(|p| p == word) {
             Some(1)
-        } else if parts(self.name, &['-']).any(|p| p.starts_with(word)) {
+        } else if parts(self.words, &[' ', ',']).any(|p| p == word) {
             Some(2)
-        } else if parts(self.words, &[' ', ',']).any(|p| p.starts_with(word)) {
+        } else if parts(self.name, &['-']).any(|p| p.starts_with(word)) {
             Some(3)
+        } else if parts(self.words, &[' ', ',']).any(|p| p.starts_with(word)) {
+            Some(4)
         } else {
             None
         }

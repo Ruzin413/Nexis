@@ -9,7 +9,7 @@ libraries do the window (GPUI), letter shapes (HarfRust, Skrifa), line breaks
 Fonts, icons, word lists and the definitions of the shapes also come from open
 sources; their licenses are in the repository.
 
-This is the list of everything done so far. State: 23 December 2026, 22:30.
+This is the list of everything done so far. State: 23 December 2026, 23:00.
 
 **What the words mean here**
 
@@ -90,9 +90,18 @@ in the test file, are not pressed.
   each change shown first. For slides it picks one of the templates by its
   description, fills blocks such as steps, cards, numbers and charts that Nexis sets
   neatly, draws, designs whole templates, looks at its slides and corrects them, and
-  saves templates. Tried with DeepSeek V4.1 Flash: four sets of slides in under a
-  minute and for about $0.003 each, with the right templates and right sums; it took
-  more rounds than needed, and some boxes were half empty.
+  saves templates. Tried with DeepSeek V4.1 Flash: slides for a wedding, a lesson, a
+  school program in Nepali, sales figures and a design of its own, each in 20 to 75
+  seconds and for less than one cent. The templates and sums were right; now and then
+  a slide still says the wrong thing, so read them before you accept.
+- **Rules for the AI in each document,** written by the user and kept inside the file,
+  also an `agent.md` in a folder and rules for all documents. Those of a stranger
+  are used only after a yes.
+- **Pictures:** Nexis always asks where one comes from: the user's own, an icon or
+  drawing, a free photo from Wikimedia Commons or Openverse with its credit, or
+  painted by an AI, with the price shown before. Painting was tried only with a
+  practice service.
+- **Web search** for the AI, off at first; tried only with a practice service.
 
 ## Word
 

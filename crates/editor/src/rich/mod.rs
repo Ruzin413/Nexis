@@ -30,6 +30,7 @@ mod equation_art;
 mod equation_edit;
 #[cfg(test)]
 mod equation_tests;
+mod figures;
 mod find;
 mod format;
 #[cfg(test)]
@@ -151,6 +152,7 @@ pub use ed_math as math;
 pub use equation::EquationBox;
 pub use equation_art::{EquationArt, EquationPainter};
 pub use equation_edit::EquationState;
+pub use figures::Figure;
 pub use find::{FindOptions, FindState};
 pub use format::{CharState, Clip, ParaState, StyleChoice};
 pub use headers::{HeaderLook, NumberLook, NumberPlace};

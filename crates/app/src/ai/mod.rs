@@ -8,9 +8,11 @@ pub mod eyes;
 pub mod fake;
 pub mod keys;
 pub mod pages;
+pub mod painting;
 pub mod panel;
 pub mod pdf;
 pub mod review;
+pub mod rules;
 pub mod runner;
 pub mod runners;
 pub mod saved;
@@ -18,6 +20,7 @@ pub mod settings;
 pub mod shelf;
 pub mod sign_in;
 pub mod trial;
+pub mod web;
 pub mod word;
 
 #[cfg(test)]

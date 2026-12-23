@@ -16,12 +16,15 @@ mod error;
 mod key;
 mod oauth;
 mod openai;
+mod paint;
+mod photos;
 mod pictures;
 mod provider;
 mod routing;
 mod sha256;
 mod sse;
 mod types;
+mod web;
 
 pub use client::{Event, ModelInfo, Retrying, RunSummary, list_models, list_runners, run};
 pub use config::{
@@ -31,6 +34,14 @@ pub use config::{
 pub use error::{Error, NoRunner};
 pub use key::{ApiKey, KEYRING_SERVICE, KEYRING_USER};
 pub use oauth::{SIGN_IN_TIMEOUT, SignIn};
+pub use paint::{
+    PAINT_SERVICES, PaintModel, PaintService, Painted, paint, paint_models, paint_service,
+    usual_paint_model,
+};
+pub use photos::{
+    LARGEST_PICTURE, License, Photo, PhotoService, find_photos, is_picture, photo_picture,
+    photo_preview,
+};
 pub use provider::{
     DEFAULT_PROVIDER, Format, KeyHeader, KeyNeed, Listing, PRESET_IDS, Provider, StreamUsage,
     normalize_base_url,
@@ -38,8 +49,10 @@ pub use provider::{
 pub use routing::{Routing, Runner, RunnerChoice, RunnerOffer, Wish};
 /// For callers that read and write the JSON this crate's types use.
 pub use serde_json;
+pub use sha256::fingerprint;
 pub use sse::SseParser;
 pub use types::{
     FunctionCall, FunctionDefinition, Message, Role, Thinking, ToolCall, ToolDefinition,
     ToolExecutor, Usage,
 };
+pub use web::{MOST_SEARCHES, Page, Searched, USUAL_SEARCHES, WebOffer, WebSearch, web_offer};

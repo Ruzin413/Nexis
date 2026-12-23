@@ -7,6 +7,7 @@ pub mod disk;
 pub mod folders;
 pub mod form;
 pub mod guard;
+pub mod instructions;
 pub mod link;
 pub mod recent;
 pub mod recovery;

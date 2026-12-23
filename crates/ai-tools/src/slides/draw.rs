@@ -168,6 +168,11 @@ fn filling(
     radial: bool,
 ) -> Result<(Fill, Option<FillDetail>), String> {
     let texts: Vec<&str> = match arg {
+        // A list that came as text.
+        FillArg::One(one) if one.starts_with('[') => {
+            let colors = one.trim_matches(['[', ']', ' ']).split(',');
+            colors.map(|c| c.trim().trim_matches('"')).collect()
+        }
         FillArg::One(one) => vec![one],
         FillArg::Many(many) => many.iter().map(String::as_str).collect(),
     };
@@ -551,10 +556,14 @@ impl SlideTools<'_> {
         if args.shapes.len() > MAX_PIECES {
             return Err(format!("A drawing has 1 to {MAX_PIECES} shapes."));
         }
-        let (unit, count) = (unit(&self.scratch), args.shapes.len());
+        // A piece with only a look and no form is left out beside others.
+        let formed = |p: &&Piece| p.path.is_some() || p.circle.is_some() || p.rect.is_some();
+        let some = args.shapes.iter().any(|p| formed(&p));
+        let pieces: Vec<&Piece> = args.shapes.iter().filter(|p| !some || formed(p)).collect();
+        let (unit, count) = (unit(&self.scratch), pieces.len());
         let mut left = MAX_ALL_STEPS;
         let (mut shapes, mut pale) = (Vec::with_capacity(count), false);
-        for (i, piece) in args.shapes.iter().enumerate() {
+        for (i, piece) in pieces.into_iter().enumerate() {
             let (shape, pale_line) = piece_shape(piece, unit, &mut left)
                 .map_err(|e| format!("Shape {}: {e} Nothing was drawn.", i + 1))?;
             pale |= pale_line;

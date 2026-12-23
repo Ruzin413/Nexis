@@ -267,6 +267,11 @@ impl SlidesView {
 
     // ---- Pictures ----
 
+    /// Asks for a picture file for the slide.
+    pub fn choose_picture(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.pick_picture(PictureFor::Slide, window, cx);
+    }
+
     /// Asks for a picture file and puts it where it is wanted.
     pub(super) fn pick_picture(
         &mut self,

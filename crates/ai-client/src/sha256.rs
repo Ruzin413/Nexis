@@ -11,6 +11,12 @@ const K: [u32; 64] = [
     0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
 ];
 
+/// What tells one text from any other: 64 letters and digits.
+pub fn fingerprint(text: &str) -> String {
+    let hash = sha256(text.as_bytes());
+    hash.iter().map(|b| format!("{b:02x}")).collect()
+}
+
 pub(crate) fn sha256(message: &[u8]) -> [u8; 32] {
     let mut hash: [u32; 8] = [
         0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab,

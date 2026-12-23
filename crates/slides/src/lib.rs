@@ -54,6 +54,7 @@ mod select_picture;
 mod select_turn;
 mod shape_styles;
 pub mod shapes;
+pub mod slot;
 pub mod sounds;
 pub mod spelling;
 pub mod table;

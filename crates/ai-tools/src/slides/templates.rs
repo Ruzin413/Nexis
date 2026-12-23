@@ -3,7 +3,7 @@
 //! to the open presentation, and keeps a design of its own as a new one.
 
 use ed_model::slide_ops::SlideOp;
-use ed_model::slides::Presentation;
+use ed_model::slides::{Presentation, Shape};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -28,6 +28,71 @@ pub struct TemplateAbout {
     pub look: String,
 }
 
+/// Most templates named for a request.
+const MOST_FITTING: usize = 3;
+
+/// The templates whose uses share words with the request, the best first.
+fn best_templates(
+    all: Vec<(String, TemplateAbout)>,
+    request: &str,
+) -> Vec<(String, TemplateAbout)> {
+    // Said of any presentation.
+    const COMMON: [&str; 16] = [
+        "slide",
+        "slides",
+        "presentation",
+        "make",
+        "with",
+        "for",
+        "the",
+        "and",
+        "about",
+        "three",
+        "new",
+        "please",
+        "from",
+        "that",
+        "this",
+        "our",
+    ];
+    let words = |text: &str| -> Vec<String> {
+        let text = text.to_lowercase().replace(['\'', '\u{2019}'], " ");
+        let parts = text.split(|c: char| !c.is_alphanumeric() && !is_mark(c));
+        let long = parts.filter(|w| w.chars().count() > 2 && !COMMON.contains(w));
+        long.map(str::to_owned).collect()
+    };
+    // "wedding" and "weddings", "quarter" and "quarterly".
+    let alike = |a: &str, b: &str| {
+        let short = a.len().min(b.len());
+        a == b
+            || (a.starts_with(b) || b.starts_with(a))
+                && a.chars().count().min(b.chars().count()) >= 4
+                && short > 3
+    };
+    let asked = words(request);
+    let score = |about: &TemplateAbout| -> usize {
+        let count = |text: &str| {
+            let there = words(text);
+            let known = |w: &&String| there.iter().any(|t| alike(w, t));
+            asked.iter().filter(known).count()
+        };
+        3 * (count(&about.name) + count(&about.good_for.join(" "))) + count(&about.description)
+    };
+    let mut scored: Vec<_> = all.into_iter().map(|t| (score(&t.1), t)).collect();
+    scored.retain(|(score, _)| *score > 0);
+    scored.sort_by_key(|(score, _)| std::cmp::Reverse(*score));
+    scored
+        .into_iter()
+        .take(MOST_FITTING)
+        .map(|(_, t)| t)
+        .collect()
+}
+
+/// The vowel signs of Devanagari belong to their words.
+fn is_mark(c: char) -> bool {
+    ('\u{900}'..='\u{97F}').contains(&c) && !matches!(c, '\u{964}' | '\u{965}')
+}
+
 /// Where the app keeps templates. Errors are written for the user.
 pub trait TemplateShelf {
     fn list(&self) -> Vec<(String, TemplateAbout)>;
@@ -49,6 +114,32 @@ fn words(text: &str) -> usize {
 }
 
 impl SlideTools<'_> {
+    /// Whether nothing but the places of the text is on the layouts.
+    pub(super) fn is_plain(&self) -> bool {
+        let bare = |shapes: &[Shape]| shapes.iter().all(|s| s.placeholder.is_some());
+        let pres = &self.scratch;
+        pres.masters.values().all(|m| bare(&m.shapes))
+            && pres.layouts.values().all(|l| bare(&l.shapes))
+    }
+
+    /// For a new presentation that has no design yet: the templates that fit
+    /// the request best, or how to find one.
+    pub(super) fn no_design(&self) -> Option<Value> {
+        let request = self
+            .fresh
+            .as_ref()
+            .filter(|_| !self.design && !self.dressed)?;
+        let best = best_templates(self.shelf?.list(), request);
+        Some(match best.is_empty() {
+            true => json!("Call list_templates and use_template first."),
+            false => {
+                let one = |(id, a): &(String, TemplateAbout)| json!({"id": id, "name": a.name, "for": short(&a.description, 70)});
+                let best: Vec<Value> = best.iter().map(one).collect();
+                json!({"do": "use_template first, with the one that fits", "fitting": best})
+            }
+        })
+    }
+
     pub(super) fn list_templates(&self, _: NoArgs) -> Result<Value, String> {
         let shelf = self.shelf.ok_or("There are no templates here.")?;
         let all = shelf.list();
@@ -58,9 +149,9 @@ impl SlideTools<'_> {
             let mut out = json!({
                 "id": id,
                 "name": about.name,
-                "for": short(&about.description, 160),
-                "good_for": short(&uses, 120),
-                "look": about.look,
+                "for": short(&about.description, 70),
+                "good_for": short(&uses, 70),
+                "look": short(&about.look, 30),
             });
             if !about.language.is_empty() {
                 out["language"] = json!(about.language);
@@ -92,6 +183,7 @@ impl SlideTools<'_> {
         self.scratch.media = copy.media;
         let label = format!("Use the design \u{201c}{}\u{201d}", short(&about.name, 40));
         let mut out = self.propose(label, ops, Vec::new(), json!({}))?;
+        self.dressed = true;
         let outline = self.outline();
         out["layouts"] = outline["layouts"].clone();
         out["note"] = json!(

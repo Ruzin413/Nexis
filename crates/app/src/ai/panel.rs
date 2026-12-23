@@ -2,19 +2,22 @@
 //! store. The logic lives in the window-free modules next to this one.
 
 use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, TryRecvError};
 use std::time::Duration;
 
-use ed_ai_client::{ApiKey, Error, KeyNeed, ModelInfo, Provider, Wish};
+use ed_ai_client::{ApiKey, Error, KeyNeed, ModelInfo, Provider, Wish, web_offer};
 use ed_ai_tools::{PdfRequest, Selection, WordSelection};
 use ed_grid::{SheetEvent, SheetView};
 use ed_store::Store;
+use ed_ui::ai_more::AiPage;
 use ed_ui::ai_runners::RunnerChange;
 use ed_ui::ai_settings::{
     AiSettings, KeyState, Models, ServiceDetail, ServiceEvent, ServiceRow, ServiceState,
     SettingsState, SignInState, TestState,
 };
-use ed_ui::chat::{Chat, ChatEvent, ChatOffer, SwitchRow};
+use ed_ui::ai_web::WebChange;
+use ed_ui::chat::{Chat, ChatEvent, ChatOffer, RulesState, SwitchRow};
 use ed_ui::settings::Section;
 use ed_ui::{Kind, Shell, ShellEvent};
 use gpui::{Context, Entity, Subscription, Task, WeakEntity, Window};
@@ -22,16 +25,21 @@ use gpui::{Context, Entity, Subscription, Task, WeakEntity, Window};
 use super::convo::{CONTINUE, Conversation};
 use super::keys::KeyStore;
 use super::pdf::PdfPages;
+use super::rules::{self, Origin, Rules};
 use super::runner::{self, Job, RunEvent, RunHandle, Suggested};
 use super::runners;
 use super::saved;
 use super::settings;
 use super::sign_in::{self, SigningIn};
+use super::web;
 use crate::deck::SlidesView;
 use crate::files::window::Files;
 use crate::pdf_view::PdfView;
 use crate::view::DocumentView;
+use crate::wanted::WantPicture;
 use ed_model::suggest::Suggestions;
+
+mod painting;
 
 /// How often a running request's events are read.
 const POLL: Duration = Duration::from_millis(30);
@@ -52,6 +60,8 @@ struct Slot {
     run: Option<RunHandle>,
     /// Where the running request went, with its model.
     target: Option<(Provider, String)>,
+    /// Whether this chat searches the web, when the user said so here.
+    web: Option<bool>,
 }
 
 impl Slot {
@@ -60,7 +70,26 @@ impl Slot {
             convo: Conversation::new(kind),
             run: None,
             target: None,
+            web: None,
         }
+    }
+}
+
+/// The instructions for one open document.
+#[derive(Default)]
+struct DocumentRules {
+    /// Those in the document itself.
+    own: String,
+    path: Option<PathBuf>,
+    rules: Rules,
+}
+
+fn place(kind: Kind) -> usize {
+    match kind {
+        Kind::Word => 0,
+        Kind::Excel => 1,
+        Kind::Presentation => 2,
+        Kind::Pdf => 3,
     }
 }
 
@@ -80,6 +109,8 @@ pub struct Assistant {
     file: Entity<PdfView>,
     /// The open files, once they are there: a new design adds to them.
     files: Option<WeakEntity<Files>>,
+    /// What the open files say about how the AI works on them.
+    documents: [DocumentRules; 4],
     kind: Kind,
     setup: Setup,
     /// Every service, presets first.
@@ -115,6 +146,8 @@ pub struct Assistant {
     offer: Option<ChatOffer>,
     /// The seconds each running request shows.
     clocks: [Option<u64>; 4],
+    /// Pictures that are wanted, and who paints.
+    painting: painting::Painting,
     polling: bool,
     /// A model list started loading where no context was at hand.
     polling_needed: bool,
@@ -159,6 +192,15 @@ impl Assistant {
                     this.sheet_changed(cx);
                 }
             }),
+            cx.subscribe_in(&sheet, window, |this, _, _: &WantPicture, window, cx| {
+                this.ask_picture(Kind::Excel, window, cx)
+            }),
+            cx.subscribe_in(&document, window, |this, _, _: &WantPicture, window, cx| {
+                this.ask_picture(Kind::Word, window, cx)
+            }),
+            cx.subscribe_in(&deck, window, |this, _, _: &WantPicture, window, cx| {
+                this.ask_picture(Kind::Presentation, window, cx)
+            }),
             cx.observe(&document, |this, _, cx| this.word_changed(cx)),
             cx.observe(&deck, |this, _, cx| this.slides_changed(cx)),
             cx.subscribe(shell, |this, _, event: &ShellEvent, cx| {
@@ -177,6 +219,7 @@ impl Assistant {
             deck,
             file,
             files: None,
+            documents: Default::default(),
             kind,
             setup,
             services: Vec::new(),
@@ -198,14 +241,91 @@ impl Assistant {
             sheet_path: None,
             offer: None,
             clocks: [None; 4],
+            painting: Default::default(),
             polling: false,
             polling_needed: false,
             _poll: None,
             _subscriptions: subscriptions,
         };
         this.reload_services();
+        for kind in Kind::ALL.into_iter().chain([Kind::Pdf]) {
+            this.gather_rules(kind);
+        }
         this.refresh(cx);
         this
+    }
+
+    /// The document of this kind, where it is and the instructions in it.
+    /// Called for every change of the open files, so it does nothing when
+    /// all is as before.
+    pub fn document_rules(
+        &mut self,
+        kind: Kind,
+        own: &str,
+        path: Option<&Path>,
+        cx: &mut Context<Self>,
+    ) {
+        let own = match (kind, path) {
+            (Kind::Pdf, Some(path)) => rules::beside_pdf(&self.setup.store, path),
+            _ => own.to_owned(),
+        };
+        let now = &mut self.documents[place(kind)];
+        if now.own == own && now.path.as_deref() == path {
+            return;
+        }
+        let had_name = now.path.is_some();
+        let same = now.path.as_deref() == path;
+        (now.own, now.path) = (own, path.map(Path::to_path_buf));
+        if !same {
+            self.count_costs(kind, had_name);
+        }
+        self.gather_rules(kind);
+        self.refresh(cx);
+    }
+
+    fn gather_rules(&mut self, kind: Kind) {
+        let now = &mut self.documents[place(kind)];
+        now.rules = Rules::of(&self.setup.store, &now.own, now.path.as_deref());
+    }
+
+    /// The user wrote these instructions for the document that is shown.
+    fn save_rules(&mut self, text: &str, cx: &mut Context<Self>) {
+        let kind = self.kind;
+        let path = self.documents[place(kind)].path.clone();
+        let kept = match (kind, &path) {
+            (Kind::Pdf, Some(path)) => rules::set_beside_pdf(&mut self.setup.store, path, text),
+            _ => {
+                if let Some(files) = self.files.as_ref().and_then(WeakEntity::upgrade) {
+                    files.update(cx, |f, cx| f.set_instructions(kind, text, cx));
+                }
+                Ok(())
+            }
+        };
+        if let Err(e) = kept.and_then(|()| rules::agree(&mut self.setup.store, text)) {
+            self.slot().convo.note_error(e);
+        }
+        self.documents[place(kind)].own = text.to_owned();
+        self.gather_rules(kind);
+    }
+
+    fn rules_state(&self) -> RulesState {
+        let now = &self.documents[place(self.kind)];
+        let sent = now.rules.to_send();
+        let whole: usize = now.rules.0.iter().map(|r| r.text.chars().count()).sum();
+        RulesState {
+            own: now.own.clone().into(),
+            used: sent.iter().map(|r| r.from.clone().into()).collect(),
+            tokens: now.rules.tokens(),
+            cut: whole > rules::MOST,
+            unknown: now.rules.unknown().map(|r| {
+                let from = match &r.origin {
+                    Origin::Folder(path) => path.to_string_lossy().into_owned(),
+                    _ => "This file".to_owned(),
+                };
+                (from.into(), r.text.clone().into())
+            }),
+            in_file: self.kind != Kind::Pdf,
+        }
     }
 
     pub fn know_files(&mut self, files: WeakEntity<Files>) {
@@ -220,6 +340,7 @@ impl Assistant {
             run.cancel();
         }
         self.excel = Slot::new(Kind::Excel);
+        self.forget_pictures(Kind::Excel);
         self.offer = path
             .as_deref()
             .and_then(|p| saved::last_chat_for(&self.setup.store, p, saved::now_ms()));
@@ -239,6 +360,7 @@ impl Assistant {
             run.cancel();
         }
         self.word = Slot::new(Kind::Word);
+        self.forget_pictures(Kind::Word);
         self.refresh(cx);
     }
 
@@ -248,6 +370,7 @@ impl Assistant {
             run.cancel();
         }
         self.slides = Slot::new(Kind::Presentation);
+        self.forget_pictures(Kind::Presentation);
         self.refresh(cx);
     }
 
@@ -376,6 +499,7 @@ impl Assistant {
             }
             ChatEvent::NewChat => {
                 *self.slot() = Slot::new(self.kind);
+                self.forget_pictures(self.kind);
             }
             ChatEvent::Close => {}
             ChatEvent::OpenSettings => self.settings_shown(),
@@ -399,6 +523,7 @@ impl Assistant {
                         convo,
                         run: None,
                         target: None,
+                        web: None,
                     };
                     self.resume_service(kind);
                 }
@@ -421,6 +546,34 @@ impl Assistant {
                     }
                 }
                 self.show_history(cx);
+            }
+            ChatEvent::SaveRules(text) => self.save_rules(text, cx),
+            ChatEvent::AgreeRules => {
+                let now = &self.documents[place(self.kind)];
+                if let Some(rule) = now.rules.unknown().cloned() {
+                    if let Err(e) = rules::agree(&mut self.setup.store, &rule.text) {
+                        self.slot().convo.note_error(e);
+                    }
+                    self.gather_rules(self.kind);
+                }
+            }
+            ChatEvent::Remember(id, yes) => {
+                if let Some(rule) = self.slot().convo.remember(*id, *yes) {
+                    let own = self.documents[place(self.kind)].own.trim_end().to_owned();
+                    let line = if own.is_empty() { "" } else { "\n" };
+                    self.save_rules(&format!("{own}{line}- {rule}"), cx);
+                }
+            }
+            ChatEvent::Web(on) => {
+                if web_offer(&self.provider).is_ok() {
+                    self.slot().web = Some(*on);
+                } else {
+                    let _ = self.shell.update(cx, |shell, cx| {
+                        shell.open_settings(Section::Ai, window, cx);
+                        let ai = shell.settings().read(cx).ai();
+                        ai.update(cx, |ai, cx| ai.go_to(AiPage::Web, cx));
+                    });
+                }
             }
             // A refusal is shown on the card itself.
             ChatEvent::Accept(card) => {
@@ -591,6 +744,26 @@ impl Assistant {
                 }
             }
             ServiceEvent::CancelSignIn => self.sign_in = None,
+            ServiceEvent::SaveRules(text) => {
+                if let Err(e) = rules::set_everywhere(&mut self.setup.store, text) {
+                    self.settings_error = Some(e);
+                }
+                for kind in Kind::ALL.into_iter().chain([Kind::Pdf]) {
+                    self.gather_rules(kind);
+                }
+            }
+            ServiceEvent::Paint(change) => self.change_painting(change),
+            ServiceEvent::Web(change) => {
+                let mut chosen = web::chosen(&self.setup.store);
+                match *change {
+                    WebChange::On(on) => chosen.on = on,
+                    WebChange::Thorough(thorough) => chosen.thorough = thorough,
+                    WebChange::Most(most) => chosen.most = most,
+                }
+                if let Err(e) = web::choose(&mut self.setup.store, chosen) {
+                    self.settings_error = Some(e);
+                }
+            }
             ServiceEvent::AllowSharing(on) => {
                 self.allow_sharing(*on);
                 self.back_to_chat_if_ready(window, cx);
@@ -894,6 +1067,8 @@ impl Assistant {
         if self.kind == Kind::Presentation {
             config.pictures |= self.note_seeing(&config.model);
         }
+        let here = self.slot().web;
+        config.web = web::for_request(&self.setup.store, &self.provider, here);
         let label = self.label(&self.provider, &config.model);
         let provider = self.provider.clone();
         self.slot()
@@ -955,6 +1130,10 @@ impl Assistant {
         };
         match job {
             Ok(mut job) => {
+                // The file in the folder may be another one by now.
+                self.gather_rules(self.kind);
+                let rules = self.documents[place(self.kind)].rules.to_send();
+                job.session().set_rules(rules);
                 let files = self.files.as_ref().and_then(WeakEntity::upgrade);
                 if let (Job::Slides { templates, .. }, Some(files)) = (&mut job, files) {
                     *templates = files.read(cx).template_place();
@@ -1067,6 +1246,7 @@ impl Assistant {
         let mut finished = false;
         let files = self.files.as_ref().and_then(WeakEntity::upgrade);
         let deck = self.deck.clone();
+        let mut wanted = Vec::new();
         for kind in Kind::ALL.into_iter().chain([Kind::Pdf]) {
             loop {
                 let slot = match kind {
@@ -1132,9 +1312,13 @@ impl Assistant {
                             slot.convo.note_error("The presentation changed meanwhile, so the new design does not fit it any more. Ask again.");
                         }
                     }
+                    RunEvent::Pictures(wishes) => wanted.push((kind, wishes)),
                     other => slot.convo.on_event(other),
                 }
             }
+        }
+        for (kind, wishes) in wanted {
+            self.want_pictures(kind, wishes, cx);
         }
         if finished {
             self.check_pages(cx);
@@ -1157,6 +1341,7 @@ impl Assistant {
             }
         }
         changed |= self.companies.poll();
+        changed |= self.poll_painting();
         if let Some(login) = &mut self.sign_in
             && login.is_waiting()
         {
@@ -1180,6 +1365,7 @@ impl Assistant {
                 .values()
                 .any(|l| matches!(l, ModelList::Loading(_)))
             || self.companies.is_reading()
+            || self.painting.is_reading()
             || self.sign_in.as_ref().is_some_and(SigningIn::is_waiting);
         if !more {
             self.polling = false;
@@ -1302,6 +1488,10 @@ impl Assistant {
         };
         let mut state = self.slot().convo.view(&model);
         state.offer = offer;
+        state.rules = self.rules_state();
+        let here = self.slot().web;
+        state.web = web::state(&self.setup.store, &self.provider, here);
+        let web = state.web.clone();
         state.switch = if switch.len() > 1 { switch } else { Vec::new() };
         let settings = SettingsState {
             notice: self.notice.clone().map(Into::into),
@@ -1325,7 +1515,11 @@ impl Assistant {
                 .clone()
                 .or_else(|| self.setup.store_problem.clone())
                 .map(Into::into),
+            rules: rules::everywhere(&self.setup.store).into(),
+            paint: self.paint_state(),
+            web,
         };
+        self.show_pictures(cx);
         self.chat.update(cx, |chat, cx| {
             chat.set_state(state, cx);
         });

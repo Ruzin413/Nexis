@@ -8,7 +8,7 @@ use ed_ai_tools::{Seen, SlideEyes};
 use ed_model::slides::{Presentation, SlideId};
 use ed_render::{Affine, Color};
 use ed_slides::Renderer;
-use ed_slides::check::check;
+use ed_slides::check::{Finding, check};
 use ed_text::TextShaper;
 use ed_ui::chat::Drawing;
 use gpui::{Image, ImageFormat};
@@ -63,16 +63,24 @@ impl SlideEyes for Eyes {
         let Some((renderer, shaper)) = &mut self.tools else {
             return Seen::default();
         };
-        let problems = slides.iter().map(|id| {
+        let (mut problems, mut advice) = (Vec::new(), Vec::new());
+        for id in slides {
             let found = check(renderer, pres, *id);
-            let words = found.iter().take(MOST_PROBLEMS).map(|f| f.words());
-            words.collect()
-        });
-        let problems = problems.collect();
+            let (soft, hard): (Vec<_>, Vec<_>) = found.iter().partition(|f| f.is_advice());
+            let words = |all: Vec<&Finding>| -> Vec<String> {
+                all.iter().take(MOST_PROBLEMS).map(|f| f.words()).collect()
+            };
+            problems.push(words(hard));
+            advice.push(words(soft));
+        }
         let picture = picture
             .then(|| draw(renderer, shaper, &mut self.artist, pres, slides, ALONE))
             .flatten();
-        Seen { picture, problems }
+        Seen {
+            picture,
+            problems,
+            advice,
+        }
     }
 }
 

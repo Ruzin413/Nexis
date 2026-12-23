@@ -5,6 +5,7 @@ use std::time::Duration;
 use crate::error::Error;
 use crate::provider::{Provider, is_loopback};
 use crate::routing::RunnerChoice;
+use crate::web::WebSearch;
 
 pub const DEFAULT_MAX_TOOL_ROUNDS: u32 = 20;
 pub const DEFAULT_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
@@ -48,6 +49,8 @@ pub struct Config {
     pub retry_pause: Duration,
     /// The model can see pictures, so tools may show it some.
     pub pictures: bool,
+    /// The model may search the web, where the service does that.
+    pub web: Option<WebSearch>,
 }
 
 impl Default for Config {
@@ -64,6 +67,7 @@ impl Default for Config {
             retries: DEFAULT_RETRIES,
             retry_pause: DEFAULT_RETRY_PAUSE,
             pictures: false,
+            web: None,
         }
     }
 }

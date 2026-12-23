@@ -11,6 +11,7 @@ use ed_slides::SlideEditor;
 use ed_text::Shaper;
 
 use super::disk::{Io, Stamp};
+use super::instructions::Instructions;
 use super::link::{Check, Link, SaveError};
 
 pub struct SlidesFile {
@@ -18,12 +19,14 @@ pub struct SlidesFile {
     /// The package the presentation was read from, or the blank template
     /// a new one starts from.
     base: Option<Arc<PptxFile>>,
+    pub instructions: Instructions,
 }
 
 /// What is needed to encode the presentation away from the window.
 pub struct Snapshot {
     pub pres: Presentation,
     base: Option<Arc<PptxFile>>,
+    pub instructions: Instructions,
 }
 
 impl Snapshot {
@@ -32,7 +35,7 @@ impl Snapshot {
             Some(base) => base.save(&self.pres),
             None => ed_pptx::save_new(&self.pres),
         };
-        r.map_err(|e| e.to_string())
+        self.instructions.put(r.map_err(|e| e.to_string())?)
     }
 }
 
@@ -46,6 +49,7 @@ pub fn read_pptx(bytes: &[u8]) -> Result<(Presentation, SlidesFile), String> {
         SlidesFile {
             link: Link::default(),
             base: Some(Arc::new(file)),
+            instructions: Instructions::read(bytes),
         },
     ))
 }
@@ -58,6 +62,7 @@ pub fn blank() -> (Presentation, SlidesFile) {
             SlidesFile {
                 link: Link::default(),
                 base: Some(Arc::new(file)),
+                instructions: Instructions::default(),
             },
         ),
         Err(_) => (Presentation::default(), SlidesFile::new()),
@@ -85,6 +90,7 @@ impl SlidesFile {
         SlidesFile {
             link: Link::default(),
             base: None,
+            instructions: Instructions::default(),
         }
     }
 
@@ -93,6 +99,7 @@ impl SlidesFile {
         SlidesFile {
             link: Link::default(),
             base: Some(Arc::new(base)),
+            instructions: Instructions::default(),
         }
     }
 
@@ -129,6 +136,7 @@ impl SlidesFile {
         Snapshot {
             pres: pres.clone(),
             base: self.base.clone(),
+            instructions: self.instructions.clone(),
         }
     }
 

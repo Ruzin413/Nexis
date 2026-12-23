@@ -14,6 +14,7 @@
 //! still survives a round trip.
 
 mod content_types;
+mod custom;
 mod package;
 mod rels;
 mod xml;
@@ -21,6 +22,7 @@ mod xml;
 #[cfg(test)]
 mod tests;
 
+pub use custom::CustomText;
 pub use package::{Limits, Package};
 pub use rels::{Relationship, rels_part_name, resolve_target};
 pub use xml::uncounted_mark;

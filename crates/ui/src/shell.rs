@@ -216,6 +216,8 @@ pub enum FileCommand {
     /// The page for printing opened.
     ShowPrint,
     SetProperties(Box<file_page::FileProperties>),
+    /// Take the instructions for the AI out of the file.
+    RemoveInstructions,
     /// An earlier version of the file, as a copy without a name or in the
     /// place of what is open.
     OpenVersion {

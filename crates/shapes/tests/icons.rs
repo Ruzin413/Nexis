@@ -50,6 +50,12 @@ fn icons_are_found_by_what_they_mean() {
     let names = |text: &str| -> Vec<&str> { find_icons(text).iter().map(|i| i.name).collect() };
     assert_eq!(names("house")[0], "house");
     assert!(names("home").contains(&"house"));
+    // The plant, not the folders of a computer.
+    assert!(
+        names("tree")[0].starts_with("tree"),
+        "{:?}",
+        &names("tree")[..4]
+    );
     assert_eq!(names("Arrow LEFT")[0], "arrow-left");
     assert!(names("calend").contains(&"calendar"));
     assert!(names("qqqq").is_empty());
