@@ -5,10 +5,11 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ops::Range;
 use std::sync::Arc;
 
-use ed_pdf_read::{PageParts, Picture, TextPart};
+use ed_pdf_read::{Figure, PageParts, Picture, TextPart};
 use ed_render::{Item, PathCmd, Point};
 
 use crate::fonts::{Samples, is_formula_font, is_readable, named};
+use crate::formulas::Formula;
 use crate::styles::is_complex;
 
 /// A line that is thinner than this may be a border or an underline.
@@ -51,6 +52,27 @@ pub struct Extras {
     pub spacing: i16,
     /// The colour behind light text, which would not show on paper.
     pub behind: Option<u32>,
+    /// It is no letter, but holds the place of a formula.
+    pub inset: Option<Inset>,
+}
+
+/// The picture of a formula in a line of text.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Inset {
+    pub page: u32,
+    /// Index in [`Sheet::formulas`].
+    pub number: u32,
+    pub width: f32,
+    pub height: f32,
+    /// How far it reaches below the line.
+    pub below: f32,
+}
+
+impl Inset {
+    /// The key of its picture.
+    pub fn key(&self) -> String {
+        format!("formula-{}-{}", self.page + 1, self.number)
+    }
 }
 
 /// One glyph with the text it stands for, which may be nothing.
@@ -155,6 +177,9 @@ pub struct Shown {
     /// A drawing below the text, such as a watermark: the text on it is none
     /// of it.
     pub is_under: bool,
+    /// The pictures that stand here side by side, from left to right, if this
+    /// is not one alone.
+    pub beside: Vec<Shown>,
 }
 
 #[derive(Default)]
@@ -182,6 +207,9 @@ pub struct Sheet {
     pub dots: Vec<(Area, char)>,
     /// Small empty squares, which may be boxes to tick.
     pub squares: Vec<Area>,
+    /// Figures that came into the file as a whole.
+    pub figures: Vec<Area>,
+    pub formulas: Vec<Formula>,
 }
 
 impl Piece {
@@ -240,8 +268,10 @@ pub fn read(
         }
     }
     reader.close(&mut sheet);
+    sheet.add_figures(&parts.figures);
     sheet.add_bullets();
     sheet.add_check_boxes(boxes);
+    crate::formulas::take(&mut sheet);
     sheet.add_extras(links);
     sheet.group_drawings();
     sheet
@@ -582,6 +612,7 @@ impl Sheet {
                 picture: key.filter(|_| !cut).cloned(),
                 text: String::new(),
                 is_under: false,
+                beside: Vec::new(),
             });
         }
     }
@@ -733,6 +764,7 @@ impl Sheet {
                         picture: None,
                         text: String::new(),
                         is_under: false,
+                        beside: Vec::new(),
                     });
                 }
             }
@@ -760,6 +792,7 @@ impl Sheet {
                     picture: None,
                     text: String::new(),
                     is_under: false,
+                    beside: Vec::new(),
                 });
                 continue;
             };
@@ -815,12 +848,14 @@ impl Sheet {
                 .filter(|piece| (place(piece).1 - y).abs() < piece.size.max(area.height()) * 0.6);
             let next = next.min_by(|a, b| {
                 let far = |piece: &Piece| {
-                    // The text of a box mostly stands behind it.
-                    if piece.x0 >= x {
+                    // The text of a box mostly stands behind it, and always
+                    // at its height.
+                    let beside = if piece.x0 >= x {
                         piece.x0 - x
                     } else {
                         (x - piece.x1).max(0.0) * 3.0
-                    }
+                    };
+                    beside + (place(piece).1 - y).abs() * 20.0
                 };
                 far(a).total_cmp(&far(b))
             });
@@ -1112,6 +1147,32 @@ impl Sheet {
         }
     }
 
+    /// Keeps the parts of a page that are figures: they have many lines and
+    /// no long texts.
+    fn add_figures(&mut self, figures: &[Figure]) {
+        let page = self.width * self.height;
+        for figure in figures {
+            let [x0, y0, x1, y1] = figure.area.map(|v| v as f32);
+            let area = Area {
+                x0: x0.max(0.0),
+                y0: y0.max(0.0),
+                x1: x1.min(self.width),
+                y1: y1.min(self.height),
+            };
+            let is_small = area.width().min(area.height()) < 24.0;
+            if figure.drawn < 8 || is_small || area.width() * area.height() > page * 0.6 {
+                continue;
+            }
+            let inside = self.pieces.iter().filter(|piece| {
+                area.contains((piece.x0 + piece.x1) / 2.0, piece.y - piece.size * 0.3)
+            });
+            let long = inside.filter(|piece| piece.letters.len() > 30);
+            if long.count() < 4 {
+                self.figures.push(area);
+            }
+        }
+    }
+
     /// Joins drawings that lie together, with what is in them.
     fn group_drawings(&mut self) {
         let grids = if self.shown.is_empty() {
@@ -1138,6 +1199,7 @@ impl Sheet {
                     picture: None,
                     text: String::new(),
                     is_under: false,
+                    beside: Vec::new(),
                 })
                 .collect();
         }
@@ -1162,6 +1224,13 @@ impl Sheet {
         groups.retain(|area| area.width().min(area.height()) >= 8.0);
         groups.retain(|area| area.width() * area.height() < self.width * self.height * 0.8);
         let under = self.split_under(&mut groups, &grids);
+        for figure in std::mem::take(&mut self.figures) {
+            groups.retain(|area| {
+                let (x, y) = ((area.x0 + area.x1) / 2.0, (area.y0 + area.y1) / 2.0);
+                !figure.contains(x, y)
+            });
+            groups.push(figure);
+        }
         // Lines and areas that touch a drawing are part of it.
         for area in &mut groups {
             for _ in 0..4 {
@@ -1238,11 +1307,20 @@ impl Sheet {
             let area = picture.area;
             !is_in((area.x0 + area.x1) / 2.0, (area.y0 + area.y1) / 2.0)
         });
+        // A formula in a drawing is no picture of its own; the others keep
+        // their numbers.
+        for formula in self.formulas.iter_mut().filter(|own| !own.is_inset) {
+            let area = &mut formula.area;
+            if is_in((area.x0 + area.x1) / 2.0, (area.y0 + area.y1) / 2.0) {
+                (area.x1, area.y1) = (area.x0, area.y0);
+            }
+        }
         let groups = groups.into_iter().map(|area| Shown {
             area,
             picture: None,
             text: String::new(),
             is_under: false,
+            beside: Vec::new(),
         });
         pictures.extend(groups);
         pictures.extend(under.into_iter().map(|area| Shown {
@@ -1250,6 +1328,7 @@ impl Sheet {
             picture: None,
             text: String::new(),
             is_under: true,
+            beside: Vec::new(),
         }));
         self.shown = pictures;
     }

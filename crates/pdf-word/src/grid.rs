@@ -41,6 +41,17 @@ impl Grid {
         }
     }
 
+    /// Adds an edge between columns, and says which one it is.
+    pub fn split(&mut self, x: f32) -> usize {
+        let at = self.xs.partition_point(|edge| *edge < x);
+        self.xs.insert(at, x);
+        for cell in &mut self.cells {
+            cell.columns.start += usize::from(cell.columns.start >= at);
+            cell.columns.end += usize::from(cell.columns.end >= at);
+        }
+        at
+    }
+
     pub fn cell_area(&self, cell: &GridCell) -> Area {
         Area {
             x0: self.xs[cell.columns.start],

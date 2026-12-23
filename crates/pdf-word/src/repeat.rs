@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use ed_model::doc::{NumFormat, format_number};
 
 use crate::layout::{Line, Parts, Run};
-use crate::page::Shown;
+use crate::page::{Rule, Shown};
 
 /// Lines at the top and at the bottom that may be repeated.
 const MAX_LINES: usize = 5;
@@ -177,6 +177,16 @@ pub fn take(pages: &mut [Parts], is_header: bool) -> Headers {
         for line in &found.lines {
             let at = page.lines.iter().position(|other| other.y == line.y);
             at.map(|at| page.lines.remove(at));
+        }
+        // A line above the footer is none below the text.
+        if !is_header
+            && let Some(first) = found.lines.first_mut()
+            && let Some(last) = page.lines.last_mut()
+        {
+            let is_own = |rule: &Rule| (last.y + last.size..first.y).contains(&rule.at);
+            if let Some(rule) = last.rule.take_if(|rule| is_own(rule)) {
+                first.over.get_or_insert(rule);
+            }
         }
         let height = page.height;
         page.shown.retain(|shown| {

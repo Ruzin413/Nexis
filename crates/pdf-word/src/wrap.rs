@@ -1,6 +1,8 @@
 //! Where the lines of a paragraph break in another font than the one of the
 //! file, and how close its letters have to stand for as many lines as before.
 
+use ed_model::doc::OBJECT;
+
 use crate::fonts::Rulers;
 use crate::text::Bit;
 
@@ -26,7 +28,10 @@ fn words(bits: &[Bit], fit: &impl Fn(&Bit) -> i32, rulers: &mut Rulers) -> Optio
         let scale = if bit.extras.rise == 0 { 1.0 } else { 0.65 };
         let apart = fit(bit) as f32 / 20.0;
         for c in bit.text.chars() {
-            let width = rulers.width(&bit.look, c)? * scale + apart;
+            let width = match bit.extras.inset.filter(|_| c == OBJECT) {
+                Some(inset) => inset.width,
+                None => rulers.width(&bit.look, c)? * scale + apart,
+            };
             if c == ' ' {
                 if let Some(word) = out.last_mut() {
                     word.space += width;

@@ -47,7 +47,7 @@ pub use image::Picture;
 pub use navigation::{Bookmark, Goal, PageLink};
 pub use object::{Dict, Object, Reference, Stream};
 pub use text::{PageText, TextGlyph, TextRun};
-pub use view::{PageParts, PageView, Renderer, TextPart};
+pub use view::{Figure, PageParts, PageView, Renderer, TextPart};
 
 /// Errors from reading a PDF file.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
