@@ -9,7 +9,7 @@ libraries do the window (GPUI), letter shapes (HarfRust, Skrifa), line breaks
 Fonts, icons, word lists and the definitions of the shapes also come from open
 sources; their licenses are in the repository.
 
-This is the list of everything done so far. State: 23 December 2026, 22:00.
+This is the list of everything done so far. State: 23 December 2026, 22:30.
 
 **What the words mean here**
 
@@ -198,7 +198,10 @@ formatting, selection and format pane.
 **Not tried:** the tabs for a selected shape, picture, table and diagram; video and
 audio; recording; photo album; comparing two files; gray views; thesaurus.
 
-**Wrong, known:** Morph plays as a plain fade; about 20 of 50 transitions look
+**Morph** moves shapes, pictures, words and letters as PowerPoint does, compared in
+ten cases at five moments each; charts and diagrams only fade over.
+
+**Wrong, known:** about 20 of 50 transitions look
 simpler than in PowerPoint, and 7 move the whole slide where PowerPoint moves only
 what is on it; no highlight colors beyond 16; videos over 128 MB are only linked.
 
@@ -239,8 +242,8 @@ hand yet. It was not counted again.
 Most used first:
 
 - **Excel:** slicers, timeline, pivot chart.
-- **PowerPoint:** equations, the real Morph, notes and handout master, corrections
-  and new colors for pictures.
+- **PowerPoint:** equations, notes and handout master, corrections and new colors for
+  pictures.
 - **All:** the Draw tab with pens.
 - Never tried on a real printer or on macOS. The program is not signed.
 

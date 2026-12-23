@@ -74,9 +74,11 @@ jobs:
         with:
           cache-on-failure: true
       - name: System packages
+        # A mirror that does not answer once held a build for 40 minutes.
+        timeout-minutes: 10
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
+          sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 update
+          sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 install -y --no-install-recommends \
             libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev libfontconfig-dev libfreetype-dev \
             dpkg-dev desktop-file-utils xvfb xdotool imagemagick mesa-vulkan-drivers
       - run: cargo fetch --locked
@@ -98,7 +100,7 @@ jobs:
           retention-days: 14
       - name: Install it and look at it
         run: |
-          sudo apt-get install -y --no-install-recommends ./target/linux/Nexis-linux-x86_64.deb
+          sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 install -y --no-install-recommends ./target/linux/Nexis-linux-x86_64.deb
           xvfb-run -a -s "-screen 0 1280x800x24" bash tools/look_linux.sh /usr/bin/nexis target/look \
             crates/docx/tests/data/word.docx \
             crates/xlsx/tests/data/excel-rules.xlsx \
