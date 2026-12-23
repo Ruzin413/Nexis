@@ -434,8 +434,7 @@ pub const BAKERY: &str = r#"{"base": "about-me", "name": "Bakery in Patan",
   {"head": "Sourdough", "text": "Baked twice a day"}, {"head": "Barley", "text": "From hill farms"}, {"head": "Milk bread", "text": "For children"}]}},
  {"page": "content", "title": "From flour to table in four steps", "show": {"kind": "steps", "items": [
   {"head": "Mix"}, {"head": "Rest"}, {"head": "Bake"}, {"head": "Deliver"}]}},
- {"page": "content", "title": "What a cafe gets", "text": "Fresh bread before seven
-One price for the whole year"},
+ {"page": "content", "title": "What a cafe gets", "text": "Fresh bread before seven\nOne price for the whole year"},
  {"page": "quote", "title": "", "show": {"kind": "quote", "text": "The best crust in the valley", "by": "[Name of a guest]"}},
  {"page": "closing", "title": "Taste it on Saturday", "text": "[Address and hours]"}]}"#;
 

@@ -797,3 +797,44 @@ fn charts_that_would_show_nothing_are_refused() {
         assert!(e.contains(expect), "{chart}: {e}");
     }
 }
+
+/// A budget came with a pie at A28 and columns at J28: a hole of five
+/// columns, and three pages wide in print.
+#[test]
+fn charts_stand_in_a_row_and_a_new_sheet_prints_one_page_wide() {
+    let empty = book(vec![sheet("Budget", &[])]);
+    let cells = json!({"start": "A1", "rows": [["Part", "Cost"], ["Food", 170000], ["Hall", 60000]],
+        "column_widths": [{"columns": "A", "width": 22}]});
+    let chart = |place: &str| json!({"kind": "column", "values": "B1:B3", "labels": "A2:A3", "place": place});
+    let charts = json!({"charts": [chart("A28"), chart("J28"), chart("A50")]});
+    let (wb, _) = run(
+        &empty,
+        &[
+            ("set_cells", cells.clone()),
+            ("insert_charts", charts.clone()),
+        ],
+    );
+    let s = &wb.sheets[0];
+    let from = |i: usize| match s.drawings[i].anchor {
+        Anchor::Cell { from, .. } => from,
+        other => panic!("{other:?}"),
+    };
+    // The first is 480 pixels wide: A with 159 and five columns with 64
+    // take 479. After a gap of 12.6 the second begins in G.
+    let (first, second) = (from(0), from(1));
+    assert_eq!((first.cell, second.cell), (at("A28"), at("G28")));
+    assert_eq!(second.dx, (480 - 159 - 5 * 64) * 9_525 + 120_000);
+    assert_eq!(from(2).cell, at("A50"));
+    assert!(s.page.fit.on && s.page.landscape);
+    assert_eq!((s.page.fit.wide, s.page.fit.tall), (1, 0));
+    // The user's own sheet keeps its page.
+    let (wb, _) = run(
+        &shop(),
+        &[(
+            "insert_charts",
+            json!({"charts": [
+        {"kind": "column", "values": "B1:B3", "place": "A28"}]}),
+        )],
+    );
+    assert!(!wb.sheets[0].page.fit.on);
+}

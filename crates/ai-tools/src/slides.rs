@@ -540,7 +540,8 @@ impl<'a> SlideTools<'a> {
         Ok(out)
     }
 
-    fn add_slides(&mut self, args: AddSlidesArgs) -> Result<Value, String> {
+    fn add_slides(&mut self, mut args: AddSlidesArgs) -> Result<Value, String> {
+        join_halves(&mut args.slides);
         let count = args.slides.len();
         if count == 0 || count > MAX_NEW_SLIDES {
             return Err(format!("Give 1 to {MAX_NEW_SLIDES} slides."));
@@ -601,8 +602,14 @@ impl<'a> SlideTools<'a> {
                 continue;
             }
             if nothing && (new.notes.is_some() || new.replace.is_some()) {
-                let why = "It has no title, content or show. Send all fields of a slide, also those that were right before.";
-                failed.push((i + 1, why.to_owned()));
+                let why = match given.or(old).filter(|id| Some(*id) == self.only_blank()) {
+                    Some(id) => format!(
+                        "The first slide {} is still empty. Send its title and one line of content in the same entry as replace.",
+                        id.0
+                    ),
+                    None => "It has no title, content or show. Send all fields of a slide, also those that were right before.".to_owned(),
+                };
+                failed.push((i + 1, why));
                 continue;
             }
             // What is not said again stays as it was.
@@ -728,6 +735,47 @@ impl<'a> SlideTools<'a> {
         self.propose(label, ops, ids, json!({"notes_changed": numbers}))
     }
 
+    /// The first slide, while nothing is on it.
+    fn only_blank(&self) -> Option<SlideId> {
+        let first = *self.scratch.slide_ids().first()?;
+        let slide = self.scratch.slide(first)?;
+        let empty = |s: &Shape| s.text().is_none_or(|t| t.to_plain().trim().is_empty());
+        slide.shapes.iter().all(empty).then_some(first)
+    }
+
+    /// A new deck opens with a title page: a first slide that has only a
+    /// title and one line gets the layout for it, however it came there.
+    /// `pres` is as after the operations before, and so it is afterwards.
+    fn open_deck(&self, pres: &mut Presentation) -> Vec<SlideOp> {
+        let line = |s: &Shape| {
+            let text = s.text().map(TextBody::to_plain).unwrap_or_default();
+            s.placeholder.is_some() && text.trim().lines().count() == 1
+        };
+        let opens = |pres: &Presentation| {
+            let id = *pres.slide_ids().first()?;
+            let slide = pres.slide(id)?;
+            let names: Vec<&str> = slide.shapes.iter().filter_map(place_name).collect();
+            let plain = matches!(names[..], ["title", "content" | "text"]);
+            (plain && slide.shapes.iter().all(line)).then_some(id)
+        };
+        let new = self.fresh.is_some() && pres.slide_ids().len() > 1;
+        let (Some(id), Some(layout)) = (opens(pres).filter(|_| new), self.opening_layout()) else {
+            return Vec::new();
+        };
+        let next = pres.new_shape_id().0;
+        pres.keep_ids_below(fresh_ids(next));
+        let ops = pres.layout_ops(id, layout).unwrap_or_default();
+        let mut trial = pres.clone();
+        match ops.iter().all(|op| trial.apply(op).is_ok()) {
+            true => {
+                *pres = trial;
+                ops
+            }
+            // It stays as it was, which is no fault.
+            false => Vec::new(),
+        }
+    }
+
     /// The layout for the slide a presentation opens with.
     fn opening_layout(&self) -> Option<LayoutId> {
         let pres = &self.scratch;
@@ -744,11 +792,7 @@ impl<'a> SlideTools<'a> {
     /// where the slides of this call begin.
     fn new_slide(&mut self, new: NewSlide, index: usize, at: usize) -> Result<NewSlideOp, String> {
         // A title with a line below it opens a presentation.
-        let line = match new.content.as_slice() {
-            [] | [PlaceText::Para(_)] => true,
-            [PlaceText::Place(p)] => p.len() < 2,
-            _ => false,
-        };
+        let line = is_line(&new.content);
         let opening = (new.opens && line).then(|| self.opening_layout());
         let layout = match &new.layout {
             Some(layout) => self.layout(layout)?,
@@ -1085,8 +1129,46 @@ impl<'a> SlideTools<'a> {
             Some(t) => format!("Delete slide {number} \u{201c}{t}\u{201d}"),
             None => format!("Delete slide {number}"),
         };
-        let ops = vec![SlideOp::DeleteSlide { id }];
+        let mut ops = vec![SlideOp::DeleteSlide { id }];
+        let mut copy = self.scratch.clone();
+        if copy.apply(&ops[0]).is_ok() {
+            ops.extend(self.open_deck(&mut copy));
+        }
         self.propose(label, ops, Vec::new(), json!({}))
+    }
+}
+
+/// Models write `{"replace": 43}` and what is to stand there as two entries.
+/// They are one when the second is a title with at most a line.
+fn join_halves(slides: &mut Vec<NewSlide>) {
+    let mut i = 0;
+    while i + 1 < slides.len() {
+        let (one, two) = (&slides[i], &slides[i + 1]);
+        let says = |s: &NewSlide| s.title.as_deref().is_some_and(|t| !t.trim().is_empty());
+        let bare = one.replace.is_some_and(|id| id != 0)
+            && !says(one)
+            && one.content.is_empty()
+            && one.show.is_none()
+            && one.notes.is_none();
+        let title = says(two)
+            && two.show.is_none()
+            && two.replace.is_none_or(|id| id == 0)
+            && is_line(&two.content);
+        if bare && title {
+            let first = slides.remove(i);
+            slides[i].replace = first.replace;
+            slides[i].layout = slides[i].layout.take().or(first.layout);
+        }
+        i += 1;
+    }
+}
+
+/// At most one line in one place.
+fn is_line(content: &[PlaceText]) -> bool {
+    match content {
+        [] | [PlaceText::Para(_)] => true,
+        [PlaceText::Place(p)] => p.len() < 2,
+        _ => false,
     }
 }
 

@@ -417,6 +417,9 @@ impl<D: Page> PageReview<D> {
     pub fn card(&self, card: u64) -> Option<Card> {
         let c = self.cards.get(card as usize)?;
         let mut rows = self.ops(card as usize).map(D::rows).unwrap_or_default();
+        if c.picture.is_some() {
+            rows.retain(|r| r.new.as_ref() != NO_WORDS);
+        }
         let more = rows.len().saturating_sub(ROWS_SHOWN);
         rows.truncate(ROWS_SHOWN);
         Some(Card {
@@ -438,11 +441,14 @@ fn cut(text: &str, max: usize) -> String {
     }
 }
 
+/// Instead of text where only such a thing is.
+const NO_WORDS: &str = "(a note or picture)";
+
 /// Text without the places of notes and pictures, which have no letters.
 fn words(text: &str) -> String {
     let words = text.replace(OBJECT, "");
     match words.trim().is_empty() && text.contains(OBJECT) {
-        true => "(a note or picture)".to_owned(),
+        true => NO_WORDS.to_owned(),
         false => words,
     }
 }

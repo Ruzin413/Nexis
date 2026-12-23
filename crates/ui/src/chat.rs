@@ -701,8 +701,9 @@ impl Chat {
                         .items_center()
                         .gap_2()
                         .font_weight(FontWeight::SEMIBOLD)
-                        .child(icon("table", 14., theme::PROPOSED))
-                        .child(card.title.clone()),
+                        .child(div().flex_none().child(icon("table", 14., theme::PROPOSED)))
+                        // A long one goes on in the next line.
+                        .child(div().flex_1().min_w_0().child(card.title.clone())),
                 )
                 .children(card.picture.as_ref().map(drawing))
                 .children(rows)
