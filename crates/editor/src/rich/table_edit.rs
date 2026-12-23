@@ -1233,6 +1233,14 @@ impl<S: Shaper> DocEditor<S> {
         self.table_ops("Borders", ops)
     }
 
+    /// The parts of its design that the table at the caret shows.
+    pub fn shown_table_parts(&self) -> Vec<TablePart> {
+        let core = &self.core;
+        let table = core.table_of(core.sel.head.block);
+        let table = table.and_then(|t| core.doc.table(t));
+        table.map(Core::<S>::table_parts).unwrap_or_default()
+    }
+
     pub fn set_table_design(&mut self, design: TableDesign) -> bool {
         let core = &self.core;
         let ops = core.table_of(core.sel.head.block).and_then(|t| {

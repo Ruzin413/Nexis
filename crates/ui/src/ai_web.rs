@@ -123,6 +123,7 @@ impl Chat {
         };
         div()
             .id("web")
+            .flex_none()
             .named(name)
             .flex()
             .items_center()

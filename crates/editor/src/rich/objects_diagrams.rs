@@ -435,6 +435,11 @@ impl<S: Shaper> DocEditor<S> {
             };
             texts.map(entry).into()
         });
+        self.insert_diagram_of(kind, entries)
+    }
+
+    /// The same with this list.
+    pub fn insert_diagram_of(&mut self, kind: Diagram, entries: Vec<Entry>) -> bool {
         let list = DocDiagram {
             kind,
             entries,

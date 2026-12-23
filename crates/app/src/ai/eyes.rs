@@ -24,8 +24,8 @@ const BESIDE: usize = 640;
 const SMALL: usize = 544;
 const GAP: usize = 12;
 const COLUMNS: usize = 2;
-const BETWEEN: Color = Color(0x8080_80FF);
-const WHITE: Color = Color(0xFFFF_FFFF);
+pub(super) const BETWEEN: Color = Color(0x8080_80FF);
+pub(super) const WHITE: Color = Color(0xFFFF_FFFF);
 /// Problems told of one slide; more would only cost.
 const MOST_PROBLEMS: usize = 8;
 

@@ -6,6 +6,7 @@
 pub mod convo;
 pub mod eyes;
 pub mod fake;
+pub mod hands;
 pub mod keys;
 pub mod limits;
 pub mod pages;

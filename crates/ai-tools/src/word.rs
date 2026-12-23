@@ -18,7 +18,7 @@ use ed_model::suggest::{SuggestError, SuggestionId, Suggestions};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
-use crate::args::{Call, plain};
+use crate::args::{Call, plain, tool_name};
 use crate::cell_format::parse_color;
 use crate::content::SMALL_CHARS;
 use crate::prompt::FileView;
@@ -28,7 +28,13 @@ use crate::rewrite::{
 };
 use crate::tools::{NoArgs, Proposal, object};
 
+mod design;
 mod layout;
+
+pub use design::{
+    DesignTask, Line, Looks, Numbers, ObjectKind, ObjectTask, PageTask, PagesSeen, TableTask,
+    WordHands, WordTask, Worked,
+};
 
 use layout::{ListArg, Lists, line_spacing, list_like, list_props, twips};
 
@@ -90,6 +96,12 @@ pub struct WordTools<'a> {
     author: String,
     touched: HashSet<BlockId>,
     proposals: Vec<Proposal>,
+    /// The functions of the app, and whether the model sees pictures.
+    hands: Option<&'a mut dyn WordHands>,
+    sees: bool,
+    looks: usize,
+    /// Pictures for the answer to the call that made them.
+    pictures: Vec<Vec<u8>>,
 }
 
 impl<'a> WordTools<'a> {
@@ -101,6 +113,10 @@ impl<'a> WordTools<'a> {
             author: author.into(),
             touched: HashSet::new(),
             proposals: Vec::new(),
+            hands: None,
+            sees: false,
+            looks: 0,
+            pictures: Vec::new(),
         }
     }
 
@@ -116,6 +132,13 @@ impl<'a> WordTools<'a> {
 
     /// Runs one tool. Errors are messages for the model.
     pub fn call(&mut self, name: &str, arguments: &str) -> Result<Value, String> {
+        if let Some(hands) = &self.hands
+            && design::DESIGN_TOOLS.contains(&tool_name(name, &design::DESIGN_TOOLS))
+        {
+            let known = design::definitions(&hands.looks());
+            let call = Call::read(name, arguments, &design::DESIGN_TOOLS, known)?;
+            return self.design_call(call);
+        }
         let call = Call::read(name, arguments, &WORD_TOOL_NAMES, word_definitions())?;
         match call.name {
             "get_outline" => {
@@ -1156,6 +1179,10 @@ impl ToolExecutor for WordTools<'_> {
     fn execute(&mut self, call: &ToolCall) -> Result<String, String> {
         self.call(&call.function.name, &call.function.arguments)
             .map(|v| v.to_string())
+    }
+
+    fn pictures(&mut self) -> Vec<Vec<u8>> {
+        std::mem::take(&mut self.pictures)
     }
 }
 

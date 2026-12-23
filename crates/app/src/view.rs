@@ -91,7 +91,8 @@ mod viewing;
 pub use refs_merge_finish::{FinishMail, MailTo, people_text};
 
 pub(crate) use design_themes::kept_fonts;
-pub(crate) use objects::{doc_color, paint as doc_paint};
+pub(crate) use objects::{doc_color, new_icon, paint as doc_paint};
+pub(crate) use objects_chart::chart_with;
 
 pub const CONTEXT: &str = "Document";
 

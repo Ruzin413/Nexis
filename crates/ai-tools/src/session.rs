@@ -23,7 +23,7 @@ use crate::prompt::{
 use crate::slides::{SlideEyes, SlideTools, TemplateShelf, asks_for_design};
 use crate::tools::{Proposal, Tools, definitions};
 use crate::wishes::{self, WishPlace, Wishes};
-use crate::word::{WordSelection, WordTools, word_definitions};
+use crate::word::{WordHands, WordSelection, WordTools};
 
 /// Longest result of a tool, in bytes, that later requests still see.
 const MAX_OLD_RESULT: usize = 600;
@@ -264,17 +264,39 @@ impl Session {
         on_event: &mut dyn FnMut(SessionEvent),
         cancel: &AtomicBool,
     ) -> Result<SessionSummary, Error> {
-        let mut tools = WordTools::new(doc, suggestions, &self.author);
-        let (file, selection) = tools.first_view(request.selection.as_ref());
-        self.ask(word_message(&file, &selection, &request.text));
-        self.exchange(
+        self.run_word_with(
             config,
             key,
-            &word_definitions(),
-            &mut tools,
+            doc,
+            suggestions,
+            request,
+            None,
             on_event,
             cancel,
         )
+    }
+
+    /// The same with the functions of the app for the design of a document.
+    #[allow(clippy::too_many_arguments)]
+    pub fn run_word_with(
+        &mut self,
+        config: &Config,
+        key: &ApiKey,
+        doc: Doc,
+        suggestions: &mut Suggestions<Doc>,
+        request: &WordRequest,
+        hands: Option<&mut dyn WordHands>,
+        on_event: &mut dyn FnMut(SessionEvent),
+        cancel: &AtomicBool,
+    ) -> Result<SessionSummary, Error> {
+        let mut tools = WordTools::new(doc, suggestions, &self.author);
+        if let Some(hands) = hands {
+            tools = tools.with_hands(hands, config.pictures);
+        }
+        let definitions = tools.definitions();
+        let (file, selection) = tools.first_view(request.selection.as_ref());
+        self.ask(word_message(&file, &selection, &request.text));
+        self.exchange(config, key, &definitions, &mut tools, on_event, cancel)
     }
 
     /// Runs one request about `pres`, a copy of the user's presentation, as
