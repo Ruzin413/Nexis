@@ -37,11 +37,18 @@ const COVERS: [(&str, Cover); 5] = [
     ("night", Cover::Night),
     ("plain", Cover::Plain),
 ];
+/// In the first, second and sixth accent of the theme.
 const TABLES: [(&str, TableDesign); 7] = [
+    ("theme", TableDesign::Blue),
+    ("theme2", TableDesign::Orange),
+    ("theme6", TableDesign::Green),
     ("grid", TableDesign::Grid),
     ("light", TableDesign::Light),
     ("plain", TableDesign::Plain),
     ("gray", TableDesign::Gray),
+];
+/// As they are called with the colors of Office.
+const ACCENTS: [(&str, TableDesign); 3] = [
     ("blue", TableDesign::Blue),
     ("orange", TableDesign::Orange),
     ("green", TableDesign::Green),
@@ -393,30 +400,12 @@ fn set_page(e: &mut Editor, t: &PageTask) -> Result<(), String> {
     Ok(())
 }
 
-/// The design whose color is next to the first accent of the theme; gray
-/// lines when none is near it.
-fn of_theme(e: &Editor) -> TableDesign {
-    let far = |a: u32, b: u32| {
-        let part = |c: u32, i: u32| i64::from(c >> (8 * i) & 0xFF);
-        (0..3)
-            .map(|i| (part(a, i) - part(b, i)).pow(2))
-            .sum::<i64>()
-    };
-    let accent = e.theme().colors[4];
-    let all = [TableDesign::Blue, TableDesign::Orange, TableDesign::Green];
-    let near = |d: &TableDesign| d.colors().map_or(i64::MAX, |c| far(c[0], accent));
-    let best = all.into_iter().min_by_key(near);
-    best.filter(|d| near(d) < 60 * 60 * 3)
-        .unwrap_or(TableDesign::Light)
-}
-
 fn design_table(e: &mut Editor, t: &TableTask) -> Result<(), String> {
     if !matches!(e.doc().block(BlockId(t.table)), Some(Block::Table(_))) {
         return Err("This block is no table.".into());
     }
     if let Some(name) = &t.design {
-        let own = name.trim().eq_ignore_ascii_case("theme");
-        let design = own.then(|| of_theme(e)).or_else(|| named(&TABLES, name));
+        let design = named(&TABLES, name).or_else(|| named(&ACCENTS, name));
         let design = design.ok_or_else(|| no_such("design", TABLES.iter().map(|t| t.0)))?;
         e.set_table_design(design);
     }
@@ -528,6 +517,21 @@ fn problems(e: &mut Editor) -> Vec<String> {
         out.push(format!(
             "Page {on}: nothing follows the heading \u{201c}{title}\u{201d}."
         ));
+    }
+    // A last page for a line or two.
+    if let (Some((on, bottom)), Some(sheet)) = (end, pages.last())
+        && on == count
+        && count > 1
+    {
+        let top = f64::from(page.top) / f64::from(page.height.max(1));
+        let share = (bottom - sheet.y) / f64::from(sheet.height) - top;
+        let table = doc.body().last().and_then(|b| doc.block(*b));
+        if share < 0.09 && !matches!(table, Some(Block::Table(_))) {
+            out.push(format!(
+                "Page {on} holds only a line or two. Make a chart lower or the text shorter, so that it ends on page {}.",
+                on - 1
+            ));
+        }
     }
     let empty: Vec<String> = (1..=count)
         .filter(|p| !used.contains(p))
@@ -677,10 +681,7 @@ impl WordHands for Hands {
             themes: THEMES.iter().map(|t| t.name.to_owned()).collect(),
             style_sets: style_sets().map(str::to_owned).collect(),
             covers: COVERS.iter().map(|c| c.0.to_owned()).collect(),
-            tables: std::iter::once("theme")
-                .chain(TABLES.iter().map(|t| t.0))
-                .map(str::to_owned)
-                .collect(),
+            tables: TABLES.iter().map(|t| t.0.to_owned()).collect(),
             diagrams: Diagram::all().map(|d| d.name().to_owned()).collect(),
         }
     }

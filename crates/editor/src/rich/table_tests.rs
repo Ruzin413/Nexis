@@ -276,6 +276,27 @@ fn shading_lines_and_designs_are_painted() {
 }
 
 #[test]
+fn a_design_follows_the_theme_of_the_document() {
+    let mut e = with_table(3, 2);
+    e.set_cursor_visible(false);
+    let mut theme = e.theme().clone();
+    theme.colors[4] = 0x156082;
+    e.set_theme(theme.clone());
+    assert!(e.set_table_design(TableDesign::Blue));
+    let has = |e: &mut Ed, c: u32| fills(e).iter().any(|f| f.0 == c);
+    assert!(has(&mut e, 0x156082) && !has(&mut e, 0x4472C4));
+    // Another theme later on, as in Word.
+    theme.colors[4] = 0x70AD47;
+    e.set_theme(theme);
+    // The band is what Word writes for a fifth of this green.
+    assert!(
+        has(&mut e, 0x70AD47) && has(&mut e, 0xE2EFD9),
+        "{:X?}",
+        fills(&mut e)
+    );
+}
+
+#[test]
 fn a_merged_cell_has_one_colour_in_a_banded_table() {
     let mut e = with_table(4, 2);
     e.set_cursor_visible(false);
