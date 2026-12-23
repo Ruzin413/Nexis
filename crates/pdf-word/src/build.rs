@@ -5,10 +5,10 @@ use std::sync::Arc;
 
 use ed_model::doc::{
     self, Anchor, Block, BlockId, BorderLine, BorderSide, BoxId, Cell, CharFormat, Color, Columns,
-    Container, Doc, FontRef, HeaderKind, HeaderPages, HeaderPlace, Image, Inline, LineSpacing,
-    Link, Media, NOTE_NUMBER, NoteId, NoteKind, Opaque, PageBorder, PageField, PageSetup,
-    ParaBorders, ParaFormat, Paragraph, Place, Placement, RichText, Row, SectionStart, Shape,
-    ShapeFill, ShapeLine, Style as DocStyle, StyleKind, TabAlign, TabLeader, TabStop, Table,
+    Container, Doc, FontRef, FromX, FromY, HeaderKind, HeaderPages, HeaderPlace, Image, Inline,
+    LineSpacing, Link, Media, NOTE_NUMBER, NoteId, NoteKind, Opaque, PageBorder, PageField,
+    PageSetup, ParaBorders, ParaFormat, Paragraph, Place, Placement, RichText, Row, SectionStart,
+    Shape, ShapeFill, ShapeLine, Style as DocStyle, StyleKind, TabAlign, TabLeader, TabStop, Table,
     Underline, VMerge, VerticalAlign, Wrap,
 };
 
@@ -667,10 +667,32 @@ impl Builder {
             let is_new_page = index > 0
                 && own.section == placed[index - 1].section
                 && own.page > placed[index - 1].page
-                && breaks_early(placed, index);
+                && (breaks_early(placed, index) || [index - 1, index].into_iter().any(|at| {
+                    let own = &placed[at];
+                    matches!(&own.item, Item::Shown(shown) if fills_page(shown, pages[own.section]))
+                }));
             match &own.item {
                 Item::Table(table) => {
+                    let gap = own.gap.filter(|_| !is_new_page);
+                    if let (Some(gap), Some(above)) = (gap, above) {
+                        let gap = gap - above.extra;
+                        if (gap - above.after).abs() > 0.8 {
+                            let after = Some(twips(gap.max(0.0)));
+                            self.change(|format| format.space_after = after);
+                        }
+                    }
                     self.flush()?;
+                    if self.last.is_some_and(|last| !last.1) && !is_new_page {
+                        // Two tables would become one.
+                        let format = ParaFormat {
+                            space_after: Some(0),
+                            line_spacing: Some(LineSpacing::Exact(
+                                twips(gap.unwrap_or(1.0)).clamp(20, 1440),
+                            )),
+                            ..ParaFormat::default()
+                        };
+                        self.append(Container::Body, RichText::default(), format)?;
+                    }
                     if is_new_page {
                         let text = RichText::plain("\u{C}", CharFormat::default());
                         self.append(Container::Body, text, ParaFormat::default())?;
@@ -710,6 +732,10 @@ impl Builder {
                             let gap = own.gap.filter(|_| !is_new_page);
                             above = self.space(&mut format, para, role, gap, above);
                             format
+                        }
+                        Item::Shown(shown) if fills_page(shown, pages[own.section]) => {
+                            above = None;
+                            self.whole_page(&mut text, shown)
                         }
                         Item::Shown(shown) => {
                             let style = &self.styles.of[&Role::Body];
@@ -940,6 +966,34 @@ impl Builder {
             format.indent_left = Some(twips(area.x0 - sides.0));
         }
         format
+    }
+
+    /// The picture of a scanned page, where it was.
+    fn whole_page(&mut self, text: &mut RichText, shown: &Shown) -> ParaFormat {
+        let known = shown.picture.clone();
+        if let Some(media) = known.filter(|key| self.doc.media.contains_key(key)) {
+            let area = shown.area;
+            self.order += 1;
+            let image = Image {
+                media,
+                width: emu(area.width()),
+                height: emu(area.height()),
+                placement: Some(Placement {
+                    wrap: Wrap::Behind,
+                    from_x: FromX::Page,
+                    x: Place::At(emu(area.x0)),
+                    from_y: FromY::Page,
+                    y: Place::At(emu(area.y0)),
+                    distance: [0; 4],
+                    order: self.order * 1024,
+                    ..Placement::default()
+                }),
+                description: doc::clean_text(&shown.text),
+                ..Image::default()
+            };
+            text.push_object(doc::Inline::Image(image), CharFormat::default());
+        }
+        ParaFormat::default()
     }
 
     fn table(&mut self, found: &FoundTable, sides: (f32, f32)) -> Result<BlockId, doc::DocError> {
@@ -1372,6 +1426,12 @@ fn look_chars(look: &Look, style: &Style, text: &str) -> CharFormat {
         out.color = Some(color(look.color));
     }
     out
+}
+
+/// Whether a picture is a page, such as a scanned one.
+fn fills_page(shown: &Shown, page: PageSetup) -> bool {
+    let size = (page.width as f32 / 20.0) * (page.height as f32 / 20.0);
+    shown.area.width() * shown.area.height() > size * 0.5
 }
 
 /// Whether the page above ends though there was room for what comes next.

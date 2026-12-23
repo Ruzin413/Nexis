@@ -185,3 +185,38 @@ fn contents_are_a_field() {
     assert_eq!(styles, ["TOC1", "TOC2", "TOC3"].repeat(3));
     assert!(doc.note_refs(NoteKind::Footnote).is_empty());
 }
+
+#[test]
+fn a_file_of_a_browser_has_lists_links_and_a_box() {
+    let doc = made("browser");
+    let labels = doc.list_labels();
+    let of = |text: &str| {
+        let id = doc.body().iter().copied().find(|id| {
+            doc.paragraph(*id)
+                .is_some_and(|p| p.text.text.starts_with(text))
+        });
+        let id = id.unwrap_or_else(|| panic!("no {text}"));
+        let level = doc.paragraph(id).unwrap().format.list_level;
+        (labels.get(&id).cloned().unwrap_or_default(), level)
+    };
+    // The browser draws these bullets as circles.
+    assert_eq!(of("Peas"), ("•".to_string(), Some(0)));
+    assert_eq!(of("early"), ("◦".to_string(), Some(1)));
+    assert_eq!(of("Carrots"), ("•".to_string(), Some(0)));
+    assert_eq!(of("Draw a line"), ("2.".to_string(), Some(0)));
+    let link = doc.body().iter().filter_map(|id| doc.paragraph(*id));
+    let link = link
+        .flat_map(|p| p.text.spans.iter())
+        .find(|span| span.format.link.is_some())
+        .unwrap();
+    let url = link.format.link.as_ref().unwrap().url.clone();
+    assert_eq!(url.as_deref(), Some("https://example.org/garden"));
+    let style = &doc.styles[link.format.style.as_ref().unwrap()];
+    assert!(style.chars.underline.is_some(), "{style:?}");
+    // The table, and the frame around one paragraph.
+    let tables = doc.body().iter().filter_map(|id| doc.table(*id));
+    let sizes: Vec<_> = tables
+        .map(|t| (t.rows.len(), t.rows[0].cells.len()))
+        .collect();
+    assert_eq!(sizes, [(4, 3), (1, 1)]);
+}

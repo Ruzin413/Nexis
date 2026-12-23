@@ -147,6 +147,11 @@ fn frame(pages: &[&Page]) -> Frame {
                 most = most.max(line.x1);
             }
             for block in band.blocks.iter().flatten() {
+                let area = block.area();
+                // The picture of a page has no margins.
+                if area.width() * area.height() > width * height * 0.5 && line_of(block).is_none() {
+                    continue;
+                }
                 let (top, bottom) = match block {
                     Block::Line(line) => {
                         pitch = pitch.max(line.size * 1.4);

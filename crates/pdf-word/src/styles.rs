@@ -246,9 +246,9 @@ impl Styles {
         let body = &self.of[&Role::Body];
         let look = keys.most().map_or(body.look.clone(), |key: Key| key.look());
         let style = Style {
-            look,
             complex: body.complex.clone(),
             complex_size: look.size,
+            look,
             before: 0.0,
             after: 0.0,
             spacing: spacings.most().unwrap_or(240),
