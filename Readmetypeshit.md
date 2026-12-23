@@ -9,7 +9,7 @@ libraries do the window (GPUI), letter shapes (HarfRust, Skrifa), line breaks
 Fonts, icons, word lists and the definitions of the shapes also come from open
 sources; their licenses are in the repository.
 
-This is the list of everything done so far. State: 23 December 2026, 23:30.
+This is the list of everything done so far. State: 24 December 2026, 00:15.
 
 **What the words mean here**
 
@@ -94,6 +94,11 @@ in the test file, are not pressed.
   school program in Nepali, sales figures and a design of its own, each in 20 to 75
   seconds and for less than one cent. The templates and sums were right; now and then
   a slide still says the wrong thing, so read them before you accept.
+  For Word it sets theme and cover, contents, charts, diagrams, icons, page size,
+  header and footer, designs tables and looks at the pages. Tried with the same model:
+  a report with cover and chart, a plan for a picnic and a notice in Nepali, each in 20
+  to 31 seconds and for less than half a cent; words and sums were right, a chart
+  left half a page empty.
 - **Rules for the AI in each document,** written by the user and kept inside the file,
   also an `agent.md` in a folder and rules for all documents. Those of a stranger
   are used only after a yes.
