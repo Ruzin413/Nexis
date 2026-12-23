@@ -63,7 +63,7 @@ jobs:
 
   linux:
     name: nexis for Linux
-    if: ${{ !startsWith(github.ref, 'refs/heads/ci/') || github.ref == 'refs/heads/ci/linux' }}
+    if: ${{ !startsWith(github.ref, 'refs/heads/ci/') || github.ref == 'refs/heads/ci/linux' || contains(github.event.head_commit.message, '[linux]') }}
     # The oldest one there is: a program runs where the C library is as new or newer.
     runs-on: ubuntu-22.04
     timeout-minutes: 60
@@ -103,6 +103,16 @@ jobs:
             crates/docx/tests/data/word.docx \
             crates/xlsx/tests/data/excel-rules.xlsx \
             crates/pptx/tests/data/powerpoint.pptx
+      - name: Look at it without any font installed
+        run: |
+          sudo mv /usr/share/fonts /usr/share/fonts.away
+          xvfb-run -a -s "-screen 0 1280x800x24" bash tools/look_linux.sh /usr/bin/nexis target/look/without-fonts \
+            crates/docx/tests/data/twins.docx \
+            crates/docx/tests/data/equation.docx \
+            crates/xlsx/tests/data/twins.xlsx
+          # The list of fonts, which says what stands in for which.
+          CLICK=221,91 xvfb-run -a -s "-screen 0 1280x800x24" bash tools/look_linux.sh /usr/bin/nexis \
+            target/look/font-list crates/docx/tests/data/twins.docx
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
@@ -213,7 +223,7 @@ jobs:
 
   test-linux:
     name: tests on Linux
-    if: ${{ !startsWith(github.ref, 'refs/heads/ci/') || github.ref == 'refs/heads/ci/linux' }}
+    if: ${{ !startsWith(github.ref, 'refs/heads/ci/') || github.ref == 'refs/heads/ci/linux' || contains(github.event.head_commit.message, '[linux]') }}
     runs-on: ubuntu-22.04
     timeout-minutes: 60
     steps:

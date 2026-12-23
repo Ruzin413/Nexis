@@ -3,6 +3,7 @@
 #
 #   xvfb-run -s "-screen 0 1280x800x24" tools/look_linux.sh <nexis> <folder for pictures> FILE...
 #
+# CLICK=x,y presses there before the picture is taken.
 # Fails when Nexis ends by itself, shows no window or paints nothing.
 # Needs xdotool and ImageMagick.
 set -uo pipefail
@@ -23,6 +24,10 @@ for file in "$@"; do
   done
   # Time to open the file and to paint it without a graphics card.
   [ -n "$window" ] && sleep 10
+  if [ -n "$window" ] && [ -n "${CLICK:-}" ]; then
+    xdotool mousemove "${CLICK%,*}" "${CLICK#*,}" click 1
+    sleep 3
+  fi
   if ! kill -0 $pid 2>/dev/null; then
     wait $pid; echo "$name: Nexis ended by itself with $?"; bad=1
   elif [ -z "$window" ]; then

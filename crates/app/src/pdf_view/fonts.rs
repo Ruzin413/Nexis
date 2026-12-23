@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock};
 
 use ed_pdf_read::{FontFile, FontRequest};
-use ed_text::{BUNDLED, Catalogue, FontStore};
+use ed_text::{Catalogue, FontStore, own_faces};
 
 /// A font file larger than this is not loaded; the largest that come with
 /// Windows have about 35 MB.
@@ -121,9 +121,24 @@ fn relatives(name: &str) -> &'static [&'static str] {
     found.map_or(&[], |(_, others)| others)
 }
 
+/// The font with the same widths that comes with the program.
+fn twin(name: &str) -> Option<&'static str> {
+    const TWINS: [(&str, &str); 8] = [
+        ("cambriamath", "STIX Two Math"),
+        ("cambria", "Caladea"),
+        ("georgia", "Gelasio"),
+        ("arial", "Liberation Sans"),
+        ("helvetica", "Liberation Sans"),
+        ("times", "Liberation Serif"),
+        ("courier", "Liberation Mono"),
+        ("calibri", "Carlito"),
+    ];
+    let found = TWINS.iter().find(|(part, _)| name.contains(part));
+    found.map(|(_, with)| *with)
+}
+
 fn bundled(family: &str, request: &FontRequest) -> Option<FontFile> {
-    let faces = BUNDLED.iter().filter(|f| f.family == family && !f.slanted);
-    let face = faces.min_by_key(|f| {
+    let face = own_faces(family).min_by_key(|f| {
         2 * u8::from(f.bold != request.bold) + u8::from(f.italic != request.italic)
     })?;
     Some(FontFile {
@@ -198,25 +213,22 @@ pub fn stand_in(request: &FontRequest) -> Option<FontFile> {
         };
         face(usual).or_else(|| face(on_linux))
     };
-    if let Some(file) = exact
-        .or_else(related)
-        .or_else(similar)
-        .as_ref()
-        .and_then(load)
-    {
+    let own = || bundled(twin(&base).or_else(|| twin(&family))?, request);
+    let found = exact.or_else(related).as_ref().and_then(load);
+    let found = found.or_else(own);
+    if let Some(file) = found.or_else(|| similar().as_ref().and_then(load)) {
         return Some(file);
     }
     let last = devanagari
         .iter()
         .any(|name| base.contains(name) || family.contains(name));
-    bundled(
-        if last {
-            "Noto Sans Devanagari"
-        } else {
-            "Carlito"
-        },
-        request,
-    )
+    let family = match (request.monospace, request.serif) {
+        _ if last => "Noto Sans Devanagari",
+        (true, _) => "Liberation Mono",
+        (_, true) => "Liberation Serif",
+        _ => "Liberation Sans",
+    };
+    bundled(family, request)
 }
 
 #[cfg(test)]
@@ -250,6 +262,20 @@ mod tests {
     fn names_are_compared_without_spaces_and_case() {
         assert_eq!(plain("Times New Roman"), plain("TimesNewRoman"));
         assert_eq!(plain("Nirmala UI"), "nirmalaui");
+    }
+
+    #[test]
+    fn twins_have_the_style_asked_for() {
+        let of = |name| bundled(twin(name).unwrap(), &request("", "", true, false));
+        let same = |file: Option<FontFile>, family: &str| {
+            let bold = own_faces(family).find(|f| f.bold && !f.italic).unwrap();
+            assert!(file.unwrap().data[..] == *bold.data, "{family}");
+        };
+        same(of("timesnewromanpsmt"), "Liberation Serif");
+        same(of("helveticabold"), "Liberation Sans");
+        same(of("georgiabold"), "Gelasio");
+        assert_eq!(twin("cambriamath"), Some("STIX Two Math"));
+        assert_eq!(twin("mangal"), None);
     }
 
     #[cfg(windows)]

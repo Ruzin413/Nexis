@@ -110,6 +110,14 @@ $list.Add('Carlito (font)  -  OFL-1.1')
 Add-Text ([IO.File]::ReadAllText("$root/assets/fonts/OFL-Carlito.txt")) 'Carlito (font)'
 $list.Add('Noto Sans Devanagari (font)  -  OFL-1.1')
 Add-Text ([IO.File]::ReadAllText("$root/assets/fonts/OFL-NotoSansDevanagari.txt")) 'Noto Sans Devanagari (font)'
+foreach ($font in @(
+        @('Liberation Sans, Serif and Mono (fonts)', 'OFL-1.1', 'OFL-Liberation.txt'),
+        @('Caladea (font)', 'Apache-2.0', 'LICENSE-Caladea.txt'),
+        @('Gelasio (font)', 'OFL-1.1', 'OFL-Gelasio.txt'),
+        @('STIX Two Math (font)', 'OFL-1.1', 'OFL-STIXTwoMath.txt'))) {
+    $list.Add("$($font[0])  -  $($font[1])")
+    Add-Text ([IO.File]::ReadAllText("$root/assets/fonts/$($font[2])")) $font[0]
+}
 $list.Add('Icons (crates/ui/icons)  -  see their licence below')
 Add-Text ([IO.File]::ReadAllText("$root/crates/ui/icons/LICENSE")) 'Icons'
 $list.Add('SQLite (inside libsqlite3-sys)  -  public domain')

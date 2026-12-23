@@ -28,6 +28,11 @@ pub trait Source {
     fn is_signs(&self, name: &str) -> bool;
     /// What a font that is not on this PC is shown with.
     fn stand_in(&self, name: &str) -> Option<String>;
+    /// Those of [`names`](Self::names) that are not on this PC, each with the
+    /// font of the same widths that draws it.
+    fn twins(&self) -> Vec<(String, String)> {
+        Vec::new()
+    }
 }
 
 struct Known(Rc<dyn Source>);
@@ -165,6 +170,7 @@ pub struct FontPicker {
     now: SharedString,
     all: Rc<Vec<SharedString>>,
     missing: Option<(SharedString, SharedString)>,
+    twins: Vec<(String, String)>,
     lines: Rc<Vec<Line>>,
     at: Option<usize>,
     tried: bool,
@@ -278,6 +284,7 @@ impl FontPicker {
             now,
             all,
             missing,
+            twins: source(cx).map(|s| s.twins()).unwrap_or_default(),
             lines: Rc::default(),
             at: None,
             tried: false,
@@ -356,6 +363,11 @@ impl FontPicker {
         let line = &self.lines[i];
         let note = match line {
             Line::Heading(_) => String::new(),
+            Line::Font(name, "") => {
+                let mut twins = self.twins.iter();
+                let twin = twins.find(|(n, _)| name.eq_ignore_ascii_case(n));
+                twin.map_or_else(String::new, |(_, with)| format!("shown in {with}"))
+            }
             Line::Font(_, note) => note.to_string(),
             Line::Missing(_, with) => format!("shown in {with}"),
         };

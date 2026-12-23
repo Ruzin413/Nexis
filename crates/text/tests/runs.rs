@@ -98,7 +98,7 @@ fn document_font_names_map_to_bundled_families() {
         assert_eq!(m.family, NOTO, "{name}");
         assert!(m.substituted && !m.metric_compatible, "{name}");
     }
-    for name in ["Arial", "Times New Roman", "", "Wingdings"] {
+    for name in ["Verdana", "", "Wingdings"] {
         let m = s.match_font(name);
         assert_eq!(m.family, CARLITO, "{name}");
         assert!(m.substituted && !m.metric_compatible, "{name}");
