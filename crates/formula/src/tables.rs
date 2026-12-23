@@ -178,6 +178,8 @@ impl TableRef {
         };
         match (items, range, one) {
             ([], Some(r), _) => write!(f, "[{r}]"),
+            // Spaces around a name belong to it only in brackets of its own.
+            ([], None, Some(c)) if c.trim() != c => write!(f, "[[{c}]]"),
             ([], None, Some(c)) => write!(f, "[{c}]"),
             ([], None, None) if self.table.is_none() => f.write_str("[#Data]"),
             ([], None, None) => f.write_str("[]"),

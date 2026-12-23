@@ -6,3 +6,4 @@
 # everyone who runs the test benefits from these saved cases.
 cc f3a582aa705d1dbc42b1e94a572bba182bea841ffe0f488a2cdc1652fcd776a1 # shrinks to initial = [Number(0), Number(0), Number(0), Number(0), Number(0), Number(0), Number(0), Number(0), Number(0), Number(0), Number(0), Number(0), Formula("B5+A1"), Number(0), Number(0), Number(0), Number(0), Number(0), Number(0), Number(0), Formula("IF(A1>0,A3,A4*2)"), Number(0), Number(0), Number(0)], edits = [("B5", Number(-1)), ("A3", Formula("SUM(A:A)+A1"))]
 cc f22cea3658af901cd98de897e01dce8752fb7ae627925f87b42959c93df30e80 # shrinks to name = "@", row = false, last = false
+cc 510ca8be86761c925990cf9b3af4c3e0094a84d70c42284189687417829fdf2f # shrinks to text = "' "
