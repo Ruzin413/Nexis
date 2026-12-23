@@ -66,7 +66,7 @@ fn is_plain_markup(raw: &str) -> bool {
             }
             (true, None) => match c {
                 '"' | '\'' => quote = Some(c),
-                ':' if word != "w" && word != "xml" => return false,
+                ':' if !matches!(word.as_str(), "w" | "xml" | "xmlns") => return false,
                 '>' => in_tag = false,
                 _ => {}
             },
@@ -635,7 +635,7 @@ pub fn part_to_save(part: &Doc) -> Option<Doc> {
 impl<S: Shaper> DocEditor<S> {
     /// The selection as a document of its own, with all it needs. The last
     /// paragraph is cut short, as in [`Clip::paragraphs`].
-    pub fn copy_part(&self) -> Option<Doc> {
+    pub fn copy_along(&self) -> Option<Doc> {
         if self.in_equation() {
             return None;
         }
@@ -656,10 +656,10 @@ impl<S: Shaper> DocEditor<S> {
         alone(&core.doc, &blocks, true)
     }
 
-    /// Pastes what [`DocEditor::copy_part`] gave as one undo step. `same` says
+    /// Pastes what [`DocEditor::copy_along`] gave as one undo step. `same` says
     /// that it is from this document, whose lists it goes on with. False when
     /// it cannot be put here.
-    pub fn paste_part(&mut self, part: &Doc, same: bool) -> bool {
+    pub fn paste_along(&mut self, part: &Doc, same: bool) -> bool {
         if self.in_equation() {
             return false;
         }

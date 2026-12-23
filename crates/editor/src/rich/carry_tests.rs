@@ -190,13 +190,13 @@ fn check(doc: &Doc) {
 fn everything_comes_along_to_another_document() {
     let mut from = source();
     from.select_all();
-    let part = from.copy_part().unwrap();
+    let part = from.copy_along().unwrap();
     // From memory, and as another window reads it.
     let file = saved(&part_to_save(&part).unwrap());
     for part in [part, file] {
         let mut e = target();
         let clean = e.doc().clone();
-        assert!(e.paste_part(&part, false));
+        assert!(e.paste_along(&part, false));
         check(e.doc());
         check(&saved(e.doc()));
         e.display_list();
@@ -211,7 +211,7 @@ fn everything_comes_along_to_another_document() {
 fn a_style_of_the_same_name_keeps_the_look_it_has_here() {
     let mut from = source();
     from.select_all();
-    let part = from.copy_part().unwrap();
+    let part = from.copy_along().unwrap();
     let mut doc = ed_docx::blank();
     let mut own = Style::new("Own", "my OWN style", StyleKind::Paragraph);
     own.chars.color = Some(Color::Rgb(0xFF0000));
@@ -224,7 +224,7 @@ fn a_style_of_the_same_name_keeps_the_look_it_has_here() {
     );
     let count = doc.styles.len();
     let mut e = DocEditor::new(FakeShaper, doc);
-    e.paste_part(&part, false);
+    e.paste_along(&part, false);
     let doc = e.doc();
     let first = doc.paragraph(doc.body()[0]).unwrap();
     assert_eq!(first.format.style.as_deref(), Some("Own"));
@@ -237,14 +237,14 @@ fn in_the_same_document_lists_go_on_and_notes_are_doubled() {
     let mut e = source();
     e.set_viewport(700.0);
     e.select_all();
-    let part = e.copy_part().unwrap();
+    let part = e.copy_along().unwrap();
     assert!(has_stories(&part));
     let last = *e.doc().body().last().unwrap();
     let end = e.doc().paragraph(last).unwrap().text.len();
     e.select_range(Pos::new(last, end), Pos::new(last, end));
     let styles = e.doc().styles.len();
     let files = e.doc().media.len();
-    assert!(e.paste_part(&part, true));
+    assert!(e.paste_along(&part, true));
     let doc = e.doc();
     assert_eq!((doc.styles.len(), doc.media.len()), (styles, files));
     let mut labels: Vec<String> = doc.list_labels().into_values().collect();
@@ -270,11 +270,11 @@ fn a_part_of_a_line_goes_into_the_line() {
     let mut from = source();
     let id = from.doc().body()[0];
     from.select_range(Pos::new(id, 1), Pos::new(id, 3));
-    let part = from.copy_part().unwrap();
+    let part = from.copy_along().unwrap();
     let mut e = editor(&["xy"]);
     let id = e.doc().body()[0];
     e.select_range(Pos::new(id, 1), Pos::new(id, 1));
-    assert!(e.paste_part(&part, false));
+    assert!(e.paste_along(&part, false));
     assert_eq!(words(e.doc()), ["xiny"]);
     // Its look comes from a style that stayed behind.
     let p = e.doc().paragraph(id).unwrap();
@@ -299,13 +299,13 @@ fn files_of_word_travel_whole() {
         let mut from = DocEditor::new(FakeShaper, doc);
         from.set_viewport(700.0);
         from.select_all();
-        let Some(part) = from.copy_part() else {
+        let Some(part) = from.copy_along() else {
             panic!("{name}: nothing")
         };
         let file = saved(&part_to_save(&part).unwrap());
         for part in [&part, &file] {
             let mut e = target();
-            assert!(e.paste_part(part, false), "{name}");
+            assert!(e.paste_along(part, false), "{name}");
             e.display_list();
             let back = saved(e.doc());
             assert_eq!(words(&back), words(e.doc()), "{name}");
@@ -327,9 +327,9 @@ fn a_table_brings_the_style_that_draws_it() {
     let mut from = editor(&["x"]);
     from.insert_table(2, 2);
     from.select_all();
-    let part = from.copy_part().unwrap();
+    let part = from.copy_along().unwrap();
     let mut e = target();
-    assert!(e.paste_part(&part, false));
+    assert!(e.paste_along(&part, false));
     let doc = saved(e.doc());
     let table = doc.body().iter().find_map(|b| doc.table(*b)).unwrap();
     let origin = table.origin.as_deref().unwrap_or_default();

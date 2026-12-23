@@ -625,7 +625,7 @@ impl<S: Shaper> DocEditor<S> {
     }
 }
 
-/// The same for [`DocEditor::copy_part`].
+/// The same for [`DocEditor::copy_along`].
 pub fn content_of_part(part: &Doc) -> Content {
     leaving(part, &super::carry::clip_of_part(part))
 }

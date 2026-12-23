@@ -836,7 +836,7 @@ impl DocumentView {
                 return false;
             };
             let content = e.content_of(&clip);
-            let part = e.copy_part().map(std::sync::Arc::new);
+            let part = e.copy_along().map(std::sync::Arc::new);
             let mark = part.as_ref().map(|_| copied::mark());
             let html = copied::html(&content, ed_html::Kind::Text, mark.as_deref());
             let picture = copied::lone_picture(&content);

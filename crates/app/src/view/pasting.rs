@@ -91,7 +91,7 @@ impl DocumentView {
         if how == How::Theirs {
             let mut done = false;
             if let Some(part) = &part {
-                self.word_edit(w, cx, |e| done = e.paste_part(part, same));
+                self.word_edit(w, cx, |e| done = e.paste_along(part, same));
             } else if let Some(clip) = kept.filter(|_| same).map(|k| k.clip.clone()) {
                 return self.word_edit(w, cx, |e| e.paste_clip(&clip));
             }
