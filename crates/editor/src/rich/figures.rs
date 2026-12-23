@@ -202,7 +202,7 @@ mod tests {
         for (block, text) in [(one, "One"), (two, "Two")] {
             let end = e.doc().paragraph(block).unwrap().text.text.len();
             e.select_range(Pos::new(block, 0), Pos::new(block, end));
-            e.insert_text(text);
+            e.insert_text(text, "Typing");
         }
         e.end_merge();
         let before = e.doc().clone();

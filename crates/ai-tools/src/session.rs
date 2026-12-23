@@ -381,6 +381,11 @@ impl Session {
         on_event: &mut dyn FnMut(SessionEvent),
         cancel: &AtomicBool,
     ) -> Result<SessionSummary, Error> {
+        let mut definitions = definitions.to_vec();
+        definitions.push(remember_definition());
+        if tools.takes_pictures() {
+            definitions.push(wishes::definition());
+        }
         let events = RefCell::new(on_event);
         let mut executor = Executor {
             tools: &mut *tools,
@@ -399,11 +404,6 @@ impl Session {
             };
             (events.borrow_mut())(event);
         };
-        let mut definitions = definitions.to_vec();
-        definitions.push(remember_definition());
-        if tools.takes_pictures() {
-            definitions.push(wishes::definition());
-        }
         // After our own instruction, before the conversation.
         let with_rules = !self.rules.is_empty() && !self.messages.is_empty();
         if with_rules {
