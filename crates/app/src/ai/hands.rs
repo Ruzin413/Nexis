@@ -795,6 +795,41 @@ mod tests {
         assert!(tools.proposals().is_empty() && tools.scratch().body() == before.body());
     }
 
+    #[test]
+    fn tools_for_looks_are_sent_when_they_are_needed() {
+        use ed_ai_client::ToolExecutor;
+        let size = |all: &[ed_ai_client::ToolDefinition]| {
+            ed_ai_client::serde_json::to_string(all).unwrap().len()
+        };
+        let known = |request: &str| {
+            let (mut hands, mut list) = (Hands::default(), Suggestions::new());
+            let tools = WordTools::new(letter(), &mut list, "AI").with_hands(&mut hands, true);
+            let all = tools.about(request).definitions();
+            (
+                all.iter().any(|t| t.function.name == "design_document"),
+                size(&all),
+            )
+        };
+        let (plain, small) = known("Correct the spelling of this paragraph, please.");
+        assert!(!plain);
+        for request in [
+            "A report with a cover page",
+            "यो पृष्ठ राम्रो बनाउनुहोस्",
+            "Add a chart",
+        ] {
+            let (there, large) = known(request);
+            assert!(there && large > small + 2_000, "{request}: {small} {large}");
+            assert!(large < small + 4_500, "{request}: {small} {large}");
+        }
+        // Asked for, they come with the next step, once.
+        let (mut hands, mut list) = (Hands::default(), Suggestions::new());
+        let mut tools = WordTools::new(letter(), &mut list, "AI").with_hands(&mut hands, true);
+        assert!(tools.more_tools().is_empty());
+        tools.call("design_tools", "{}").unwrap();
+        assert_eq!(tools.more_tools().len(), 5);
+        assert!(tools.more_tools().is_empty());
+    }
+
     /// A chart that comes in later moves the headings to other pages.
     #[test]
     fn the_contents_follow_what_comes_in_later() {

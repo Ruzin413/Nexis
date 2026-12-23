@@ -104,7 +104,9 @@ fn play(
     hands: &mut Kept,
 ) -> Result<Value, String> {
     let calls: Vec<(String, Value)> = serde_json::from_str(calls).map_err(|e| e.to_string())?;
-    let mut tools = WordTools::new(doc.clone(), list, "Trial").with_hands(hands, true);
+    let mut tools = WordTools::new(doc.clone(), list, "Trial")
+        .with_hands(hands, true)
+        .about("design");
     let all = serde_json::to_string(&tools.definitions());
     println!(
         "descriptions of the tools: {} bytes, instruction: {} bytes",

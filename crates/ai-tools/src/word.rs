@@ -100,6 +100,9 @@ pub struct WordTools<'a> {
     hands: Option<&'a mut dyn WordHands>,
     sees: bool,
     looks: usize,
+    /// The tools for the looks were sent, and whether they should.
+    design: bool,
+    design_wanted: bool,
     /// Pictures for the answer to the call that made them.
     pictures: Vec<Vec<u8>>,
 }
@@ -116,6 +119,8 @@ impl<'a> WordTools<'a> {
             hands: None,
             sees: false,
             looks: 0,
+            design: false,
+            design_wanted: false,
             pictures: Vec::new(),
         }
     }
@@ -132,6 +137,10 @@ impl<'a> WordTools<'a> {
 
     /// Runs one tool. Errors are messages for the model.
     pub fn call(&mut self, name: &str, arguments: &str) -> Result<Value, String> {
+        if self.hands.is_some() && tool_name(name, &[design::MORE]) == design::MORE {
+            self.design_wanted = true;
+            return Ok(json!({"note": "The tools are there now."}));
+        }
         if let Some(hands) = &self.hands
             && design::DESIGN_TOOLS.contains(&tool_name(name, &design::DESIGN_TOOLS))
         {
@@ -1183,6 +1192,10 @@ impl ToolExecutor for WordTools<'_> {
 
     fn pictures(&mut self) -> Vec<Vec<u8>> {
         std::mem::take(&mut self.pictures)
+    }
+
+    fn more_tools(&mut self) -> Vec<ToolDefinition> {
+        self.send_more()
     }
 }
 

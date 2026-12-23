@@ -25,6 +25,52 @@ pub(super) const DESIGN_TOOLS: [&str; 5] = [
     "look",
 ];
 
+/// Asks for the tools above.
+pub(super) const MORE: &str = "design_tools";
+
+/// Whether a request is about more than words.
+fn asks_for_looks(request: &str) -> bool {
+    const SIGNS: [&str; 34] = [
+        "design",
+        "look",
+        "cover",
+        "theme",
+        "chart",
+        " graph",
+        "diagram",
+        "contents",
+        "report",
+        "page",
+        "margin",
+        "landscape",
+        "column",
+        "watermark",
+        "caption",
+        "icon",
+        "layout",
+        "beautif",
+        "nice",
+        "professional",
+        "template",
+        "brochure",
+        "newsletter",
+        "poster",
+        "invitation",
+        "डिजाइन",
+        "आवरण",
+        "चार्ट",
+        "रेखाचित्र",
+        "पृष्ठ",
+        "प्रतिवेदन",
+        "राम्रो",
+        "निमन्त्रणा",
+        "सूचना",
+    ];
+    // With a space in front: no paragraph is a graph.
+    let request = request.to_lowercase();
+    SIGNS.iter().any(|s| request.contains(s))
+}
+
 /// The names the app has for its looks, told to the model.
 #[derive(Clone, Debug, Default)]
 pub struct Looks {
@@ -330,9 +376,34 @@ impl<'a> WordTools<'a> {
     pub fn definitions(&self) -> Vec<ToolDefinition> {
         let mut all = super::word_definitions();
         if let Some(hands) = &self.hands {
-            all.extend(definitions(&hands.looks()));
+            match self.design {
+                true => all.extend(definitions(&hands.looks())),
+                false => all.push(ToolDefinition::function(
+                    MORE,
+                    "Get the tools for the theme, titles and cover page, contents, charts, diagrams, icons, captions, breaks, paper and margins, page numbers, watermark, looks of tables, and to look at the pages.",
+                    json!({"type": "object", "properties": {}}),
+                )),
+            }
         }
         all
+    }
+
+    /// The request speaks of the look of the document: the tools for it go
+    /// along from the start. Others would pay for them in every round.
+    pub fn about(mut self, request: &str) -> Self {
+        self.design = asks_for_looks(request);
+        self
+    }
+
+    pub(super) fn send_more(&mut self) -> Vec<ToolDefinition> {
+        if !std::mem::take(&mut self.design_wanted) || self.design {
+            return Vec::new();
+        }
+        self.design = true;
+        self.hands
+            .as_ref()
+            .map(|h| definitions(&h.looks()))
+            .unwrap_or_default()
     }
 
     pub(super) fn design_call(&mut self, call: Call<'_>) -> Result<Value, String> {

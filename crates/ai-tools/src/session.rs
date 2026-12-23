@@ -291,7 +291,9 @@ impl Session {
     ) -> Result<SessionSummary, Error> {
         let mut tools = WordTools::new(doc, suggestions, &self.author);
         if let Some(hands) = hands {
-            tools = tools.with_hands(hands, config.pictures);
+            tools = tools
+                .with_hands(hands, config.pictures)
+                .about(&request.text);
         }
         let definitions = tools.definitions();
         let (file, selection) = tools.first_view(request.selection.as_ref());
