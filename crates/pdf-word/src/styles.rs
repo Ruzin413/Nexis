@@ -116,6 +116,8 @@ impl Key {
             bold: self.bold,
             italic: self.italic,
             color: self.color,
+            is_formula: false,
+            is_other: false,
         }
     }
 }

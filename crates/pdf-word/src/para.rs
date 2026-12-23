@@ -307,7 +307,9 @@ fn paragraph(mut lines: Vec<Line>, (left, right): (f32, f32)) -> Para {
     let edge = ends.iter().copied().fold(f32::MIN, f32::max);
     // The last letters of a line may be narrower or wider than they are drawn.
     let far = if (edge - right).abs() < 1.5 { 1.3 } else { 0.7 };
-    let same_ends = ends.iter().all(|end| (end - edge).abs() < far);
+    let near = ends.iter().filter(|end| (**end - edge).abs() < far).count();
+    // Signs at the end of a line may stand a little further out.
+    let same_ends = near == ends.len() || near >= 4 && near * 5 >= ends.len() * 4;
     let same_starts = lines[1..].iter().all(|line| (line.x0 - body).abs() < 1.5);
     let middle = |line: &Line| (line.x0 + line.x1) / 2.0;
     let center = (left + right) / 2.0;
@@ -332,7 +334,7 @@ fn paragraph(mut lines: Vec<Line>, (left, right): (f32, f32)) -> Para {
             .any(|pair| (pair[0].x0 - pair[1].x0).abs() > 2.5)
     {
         Align::Center
-    } else if (!same_starts || (first - body).abs() > 3.0)
+    } else if (!same_starts || count == 2 && (first - body).abs() > 3.0)
         && same_ends
         && (last.x1 - edge).abs() < 1.2
         && label.is_none()

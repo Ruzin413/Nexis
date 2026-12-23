@@ -867,10 +867,14 @@ impl Chat {
             .border_color(rgb(theme::BORDER))
             .rounded_md()
             .text_size(px(12.))
+            .min_w_0()
             .child(icon("paperclip", 12., theme::MUTED))
-            .child(self.document.clone());
+            .child(div().min_w_0().truncate().child(self.document.clone()));
+        // A long name gets shorter; the signs beside it keep their place.
         let attached = div()
             .flex()
+            .w_full()
+            .min_w_0()
             .items_center()
             .gap_1()
             .child(attached)

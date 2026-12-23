@@ -22,7 +22,7 @@
     {"kind": "icons", "on": ["title"], "names": ["earth", "sun"], "places": [[920, 170, 180], [780, 440, 150]], "colors": ["accent1", "accent5"], "weight": 1.4},
     {"kind": "icons", "on": ["title", "closing"], "names": ["pencil"], "places": [[1080, 520, 120]], "colors": ["accent2"], "weight": 1.4},
     {"kind": "rect", "on": ["closing"], "at": [900, 130, 260, 260], "turn": -5, "color": "accent3"},
-    {"kind": "icons", "on": ["closing"], "names": ["house"], "places": [[960, 190, 140]], "colors": ["accent1"], "weight": 1.4}
+    {"kind": "icons", "on": ["closing"], "names": ["book-open"], "places": [[960, 190, 140]], "colors": ["accent1"], "weight": 1.4}
   ],
   "pages": {
     "*": {"title": {"at": [130, 44, 1070, 88]}, "area": [130, 158, 1070, 460]},

@@ -711,3 +711,81 @@ fn a_request_in_other_words_is_sent_to_the_list() {
         }
     }
 }
+
+/// A model wrote `"replace": 0` for "none", got an error for each such slide
+/// and gave the title of one slide to the text of another.
+#[test]
+fn what_a_model_leaves_out_of_a_slide_is_understood() {
+    let (pres, _) = ed_pptx::blank().unwrap();
+    let old = pres.slide_ids()[0].0;
+    let mut eyes = Asked::default();
+    let mut list = Suggestions::new();
+    let mut tools = SlideTools::new(pres, &mut list, "AI").with_eyes(&mut eyes, false);
+    let steps = json!({"kind": "steps", "items": [{"head": "Light"}, {"head": "Water"}]});
+    let text = [
+        "Every food chain starts with a leaf.",
+        "Name the gas a leaf takes in.",
+    ];
+    let args = json!({"slides": [
+        {"title": "How a leaf makes food", "content": [["Class 8"]], "replace": old},
+        {"show": steps, "notes": "Draw a leaf.", "replace": 0},
+        {"title": "Four steps in the leaf", "content": [text], "replace": 0},
+        {"title": "It feeds us all", "content": [text], "replace": 0},
+    ]});
+    let made = tools.call("add_slide", &args.to_string()).unwrap();
+    assert!(made.get("not_made").is_none(), "{made}");
+    let slides = made["slides"].as_array().unwrap();
+    assert_eq!(slides.len(), 4);
+    let layout = |tools: &SlideTools, i: usize| {
+        let pres = tools.scratch();
+        let slide = pres.slide(pres.slide_ids()[i]).unwrap();
+        pres.layouts[&slide.layout].name.clone()
+    };
+    assert_eq!(layout(&tools, 0), "Title Slide");
+    // The steps have a place that waits for the title.
+    assert_eq!(slides[1]["shapes"][0]["place"], "title");
+    let says = |slide: &Value, words: &str| slide["problems"].to_string().contains(words);
+    assert!(says(&slides[2], "the same as on slide 4"), "{made}");
+    assert!(
+        says(&slides[2], "promises 4, and the slide has only 2"),
+        "{made}"
+    );
+    assert!(says(&slides[3], "the same as on slide 3") && !says(&slides[3], "promises"));
+
+    // Only notes: the slide stays as it is.
+    let id = slides[2]["slide"].clone();
+    let args = json!({"slides": [{"replace": id, "notes": "Ask the class."}]});
+    let done = tools.call("add_slide", &args.to_string()).unwrap();
+    assert_eq!(done["notes_changed"], json!([3]), "{done}");
+    // New contents without a title and notes: both stay.
+    let four = ["Light", "Water", "Air", "Sugar"].map(|h| json!({"head": h}));
+    let args = json!({"slides": [{"replace": id, "show": {"kind": "steps", "items": four}}]});
+    let done = tools.call("add_slide", &args.to_string()).unwrap();
+    assert_eq!(done["number"], 3, "{done}");
+    assert!(!says(&done, "promises") && !says(&done, "same"), "{done}");
+    let pres = tools.scratch();
+    let slide = pres.slide(pres.slide_ids()[2]).unwrap();
+    assert_eq!(slide.title().as_deref(), Some("Four steps in the leaf"));
+    assert_eq!(slide.notes.as_deref(), Some("Ask the class."));
+    assert_eq!(pres.slide_ids().len(), 4);
+}
+
+#[test]
+fn a_figure_of_many_words_is_divided() {
+    let (pres, _) = ed_pptx::blank().unwrap();
+    let show =
+        json!({"kind": "numbers", "items": [{"value": "38 lakh rupees in Q4"}, {"value": "+90%"}]});
+    let args = json!({"slides": [{"title": "Sales", "show": show}]});
+    let (new, answers) = run(&pres, &[("add_slide", args)]);
+    let slide = new.slide(new.slide_ids()[0]).unwrap();
+    let shapes = slide.shapes.iter().flat_map(|s| s.flattened());
+    let words: Vec<String> = shapes.filter_map(|s| Some(s.text()?.to_plain())).collect();
+    for word in ["38", "lakh rupees in Q4", "+90%"] {
+        assert!(words.iter().any(|w| w == word), "{word}: {words:?}");
+    }
+    let notes = answers[0]["notes"].to_string();
+    assert!(
+        notes.contains("+90%") && notes.contains("no words"),
+        "{notes}"
+    );
+}

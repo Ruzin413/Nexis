@@ -44,6 +44,7 @@ impl Chat {
         let color = if any { theme::FOCUS } else { theme::MUTED };
         div()
             .id("instructions")
+            .flex_none()
             .named(if any {
                 "Instructions, some are used"
             } else {

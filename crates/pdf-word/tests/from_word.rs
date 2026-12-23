@@ -220,3 +220,55 @@ fn a_file_of_a_browser_has_lists_links_and_a_box() {
         .collect();
     assert_eq!(sizes, [(4, 3), (1, 1)]);
 }
+
+/// All words of a document, wherever they are.
+fn words_of(doc: &Doc) -> Vec<String> {
+    let mut out = Vec::new();
+    let stories = doc.stories().into_iter();
+    for id in stories.flat_map(|story| doc.paragraphs_of(story)) {
+        if let Some(paragraph) = doc.paragraph(id) {
+            let text = paragraph.text.text.replace('\u{FFFC}', " ");
+            out.extend(text.split_whitespace().map(str::to_string));
+        }
+    }
+    out
+}
+
+/// Every letter of the pages is in the document, but for numbers that are
+/// made anew there: those of pages, notes and lists.
+#[test]
+fn no_text_vanishes() {
+    for name in [
+        "browser",
+        "colours",
+        "contents",
+        "endnotes",
+        "invoice",
+        "nepalinotes",
+        "notes",
+        "pictures",
+        "signs",
+    ] {
+        let path = format!("{}/tests/data/{name}.pdf", env!("CARGO_MANIFEST_DIR"));
+        let document = Document::open(std::fs::read(path).unwrap()).unwrap();
+        let mut renderer = ed_pdf_read::Renderer::new(Arc::new(document.clone()));
+        let mut letters: std::collections::BTreeMap<char, i64> = Default::default();
+        for page in 0..document.page_count() {
+            for part in renderer.parts(page).unwrap().text {
+                for c in part.run.text.chars().filter(|c| c.is_alphabetic()) {
+                    *letters.entry(c).or_default() += 1;
+                }
+            }
+        }
+        for c in words_of(&made(name)).iter().flat_map(|word| word.chars()) {
+            if let Some(count) = letters.get_mut(&c) {
+                *count -= 1;
+            }
+        }
+        letters.retain(|_, count| *count > 0);
+        // Headers and the head of a table come once in the document, and Roman
+        // numbers of notes not at all.
+        let repeated = matches!(name, "contents" | "endnotes" | "colours");
+        assert!(letters.is_empty() || repeated, "{name}: {letters:?}");
+    }
+}

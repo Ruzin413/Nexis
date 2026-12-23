@@ -138,6 +138,81 @@ pub fn standard_width(font: &str, c: char) -> Option<u16> {
     table.get(index).copied()
 }
 
+/// The codes of TeX's fonts of signs, such as CMSY10.
+const TEX_SYMBOLS: [&str; 128] = [
+    "−", "·", "×", "∗", "÷", "⋄", "±", "∓", "⊕", "⊖", "⊗", "⊘", "⊙", "◯", "∘", "•", "≍", "≡", "⊆",
+    "⊇", "≤", "≥", "⪯", "⪰", "∼", "≈", "⊂", "⊃", "≪", "≫", "≺", "≻", "←", "→", "↑", "↓", "↔", "↗",
+    "↘", "≃", "⇐", "⇒", "⇑", "⇓", "⇔", "↖", "↙", "∝", "′", "∞", "∈", "∋", "△", "▽", "̸", "↦", "∀",
+    "∃", "¬", "∅", "ℜ", "ℑ", "⊤", "⊥", "ℵ", "A", "B", "C", "D", "E", "F", "G", "H", "I", "J", "K",
+    "L", "M", "N", "O", "P", "Q", "R", "S", "T", "U", "V", "W", "X", "Y", "Z", "∪", "∩", "⊎", "∧",
+    "∨", "⊢", "⊣", "⌊", "⌋", "⌈", "⌉", "{", "}", "⟨", "⟩", "|", "∥", "↕", "⇕", "\\", "≀", "√", "∐",
+    "∇", "∫", "⊔", "⊓", "⊑", "⊒", "§", "†", "‡", "¶", "♣", "♢", "♡", "♠",
+];
+
+/// The codes of TeX's fonts of formula letters, such as CMMI10.
+const TEX_LETTERS: [&str; 128] = [
+    "Γ", "Δ", "Θ", "Λ", "Ξ", "Π", "Σ", "Υ", "Φ", "Ψ", "Ω", "α", "β", "γ", "δ", "ϵ", "ζ", "η", "θ",
+    "ι", "κ", "λ", "μ", "ν", "ξ", "π", "ρ", "σ", "τ", "υ", "ϕ", "χ", "ψ", "ω", "ε", "ϑ", "ϖ", "ϱ",
+    "ς", "φ", "↼", "↽", "⇀", "⇁", "↩", "↪", "▷", "◁", "0", "1", "2", "3", "4", "5", "6", "7", "8",
+    "9", ".", ",", "<", "/", ">", "⋆", "∂", "A", "B", "C", "D", "E", "F", "G", "H", "I", "J", "K",
+    "L", "M", "N", "O", "P", "Q", "R", "S", "T", "U", "V", "W", "X", "Y", "Z", "♭", "♮", "♯", "⌣",
+    "⌢", "ℓ", "a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l", "m", "n", "o", "p", "q",
+    "r", "s", "t", "u", "v", "w", "x", "y", "z", "ı", "ȷ", "℘", "⃗", "⁀",
+];
+
+/// The codes of TeX's oldest fonts for text, such as CMR10.
+const TEX_TEXT: [&str; 128] = [
+    "Γ", "Δ", "Θ", "Λ", "Ξ", "Π", "Σ", "Υ", "Φ", "Ψ", "Ω", "ff", "fi", "fl", "ffi", "ffl", "ı",
+    "ȷ", "`", "´", "ˇ", "˘", "¯", "˚", "¸", "ß", "æ", "œ", "ø", "Æ", "Œ", "Ø", " ", "!", "”", "#",
+    "$", "%", "&", "’", "(", ")", "*", "+", ",", "-", ".", "/", "0", "1", "2", "3", "4", "5", "6",
+    "7", "8", "9", ":", ";", "¡", "=", "¿", "?", "@", "A", "B", "C", "D", "E", "F", "G", "H", "I",
+    "J", "K", "L", "M", "N", "O", "P", "Q", "R", "S", "T", "U", "V", "W", "X", "Y", "Z", "[", "“",
+    "]", "ˆ", "˙", "‘", "a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l", "m", "n", "o",
+    "p", "q", "r", "s", "t", "u", "v", "w", "x", "y", "z", "–", "—", "˝", "˜", "¨",
+];
+
+/// The text of a code in the fonts of TeX, whose files seldom say what their
+/// codes mean. `name` is the one in the file.
+pub fn tex_text(name: &str, code: u8) -> Option<&'static str> {
+    let name = name.split_once('+').map_or(name, |(_, name)| name);
+    let name = name.to_ascii_lowercase();
+    let starts = |parts: &[&str]| parts.iter().any(|part| name.starts_with(part));
+    // Only names such as CMR10: a number of points ends them.
+    if !name.ends_with(|c: char| c.is_ascii_digit()) {
+        return None;
+    }
+    let code = usize::from(code);
+    if starts(&["cmsy", "cmbsy"]) {
+        return TEX_SYMBOLS.get(code).copied();
+    }
+    if starts(&["cmmi"]) {
+        return TEX_LETTERS.get(code).copied();
+    }
+    if starts(&["cmex"]) {
+        // The signs that grow with what is in them.
+        return Some(match code {
+            0 | 16 | 18 | 32 => "(",
+            1 | 17 | 19 | 33 => ")",
+            2 | 20 | 34 | 104 => "[",
+            3 | 21 | 35 | 105 => "]",
+            8 | 26 | 40 | 110 => "{",
+            9 | 27 | 41 | 111 => "}",
+            12 => "|",
+            80 | 88 => "∑",
+            81 | 89 => "∏",
+            82 | 90 => "∫",
+            83 | 91 => "⋃",
+            84 | 92 => "⋂",
+            112..=118 => "√",
+            _ => return None,
+        });
+    }
+    let is_text = starts(&[
+        "cmr", "cmbx", "cmti", "cmsl", "cmss", "cmcsc", "cmb1", "cmu",
+    ]);
+    TEX_TEXT.get(code).copied().filter(|_| is_text)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -205,5 +280,19 @@ mod tests {
         ] {
             assert_eq!(glyph_text(name.as_bytes()), None, "{name}");
         }
+    }
+
+    #[test]
+    fn tex_codes() {
+        assert_eq!(tex_text("ABCDEF+CMSY10", 2), Some("×"));
+        assert_eq!(tex_text("CMSY10", b'f'), Some("{"));
+        assert_eq!(tex_text("CMSY8", 0x70), Some("√"));
+        assert_eq!(tex_text("CMMI10", 11), Some("α"));
+        assert_eq!(tex_text("CMMI7", 0x19), Some("π"));
+        assert_eq!(tex_text("CMMI7", b'x'), Some("x"));
+        assert_eq!(tex_text("CMR10", 12), Some("fi"));
+        assert_eq!(tex_text("CMR10", 0x7B), Some("–"));
+        assert_eq!(tex_text("CMEX10", 88), Some("∑"));
+        assert_eq!(tex_text("Cambria", 2), None);
     }
 }

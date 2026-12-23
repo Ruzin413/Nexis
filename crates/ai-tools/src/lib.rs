@@ -43,6 +43,13 @@ pub use slides::{
     Seen, SlideEyes, SlideTools, TemplateAbout, TemplateShelf, by_slide, slide_definitions,
     slides_of,
 };
-pub use tools::{Proposal, TOOL_NAMES, Tools, definitions};
+pub use tools::{
+    DashPart, Dashboard, MakePivot, MakeTable, PartKind, PivotValueOf, PrintArgs, Proposal,
+    ScenarioOf, SheetHands, SheetLooks, SheetSeen, SheetTask, SheetWorked, TOOL_NAMES, Tools,
+    TotalOf, definitions,
+};
 pub use wishes::{MOST_WISHES, PictureKind, PictureWish, WishPlace, Wishes};
-pub use word::{WordSelection, WordTools, word_definitions};
+pub use word::{
+    DesignTask, Line, Looks, Numbers, ObjectKind, ObjectTask, PageTask, PagesSeen, TableTask,
+    WordHands, WordSelection, WordTask, WordTools, Worked, word_definitions,
+};

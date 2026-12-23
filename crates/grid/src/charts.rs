@@ -234,7 +234,23 @@ impl Book {
         kind: impl Into<ChartType>,
         anchor: Anchor,
     ) -> Result<usize, String> {
-        let part = chart_part(self.chart_from(sheet, r, kind.into(), &LOOK)?);
+        self.add_chart_of(sheet, (sheet, r), kind, "", anchor)
+    }
+
+    /// The same with a title, of cells that may be on another sheet.
+    pub fn add_chart_of(
+        &mut self,
+        sheet: usize,
+        (from, r): (usize, Rect),
+        kind: impl Into<ChartType>,
+        title: &str,
+        anchor: Anchor,
+    ) -> Result<usize, String> {
+        let mut chart = self.chart_from(from, r, kind.into(), &LOOK)?;
+        if !title.trim().is_empty() {
+            crate::chart_edit::set_title(&mut chart, title.trim());
+        }
+        let part = chart_part(chart);
         let mut list = self.drawings(sheet).to_vec();
         let taken = |n: &String| list.iter().any(|d| d.name == *n);
         let name = (1..)

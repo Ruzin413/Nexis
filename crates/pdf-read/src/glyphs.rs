@@ -538,6 +538,24 @@ fn type3(document: &Document, dict: &Dict) -> Type3 {
     }
 }
 
+/// How wide a text is in a font for size 1, without joining its letters, and
+/// the height and the part above the baseline of a line, as Word has them.
+/// `None` if the font has not all letters.
+pub fn text_width(file: &FontFile, text: &str) -> Option<(f32, [f32; 2])> {
+    let font = FontRef::from_index(&file.data, file.index).ok()?;
+    let charmap = font.charmap();
+    let metrics = font.glyph_metrics(Size::new(1.0), LocationRef::default());
+    let mut width = 0.0;
+    for c in text.chars() {
+        width += metrics.advance_width(charmap.map(c)?)?;
+    }
+    let units = f32::from(font.head().ok()?.units_per_em()).max(1.0);
+    let os2 = font.os2().ok()?;
+    let above = f32::from(os2.us_win_ascent()) / units;
+    let below = f32::from(os2.us_win_descent()) / units;
+    Some((width, [above + below, above]))
+}
+
 fn request(base_font: &str, family: Option<&[u8]>, flags: i64, weight: f64) -> FontRequest {
     // Subsets have six letters and a plus sign in front.
     let name = match base_font.split_once('+') {

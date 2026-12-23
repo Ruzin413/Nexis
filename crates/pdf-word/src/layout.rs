@@ -6,6 +6,9 @@ use std::sync::Arc;
 use crate::grid::{self, Grid, GridCell};
 use crate::page::{Area, Extras, Letter, Look, Piece, Rule, Sheet, Shown, turned};
 
+/// The room at the sides of a cell that Word leaves, in points.
+pub const MARGIN: f32 = 5.4;
+
 /// Letters with one look.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Run {
@@ -44,6 +47,8 @@ pub struct Line {
     pub floats: Vec<Float>,
     /// A long line drawn right below it.
     pub rule: Option<Rule>,
+    /// One above it that is no other text's.
+    pub over: Option<Rule>,
     /// The colour of a band behind it.
     pub fill: Option<u32>,
 }
@@ -66,6 +71,7 @@ pub struct Boxed {
 pub enum Thing {
     Shown(Shown),
     Boxed(Boxed),
+    Table(Box<Table>),
 }
 
 impl Thing {
@@ -73,6 +79,7 @@ impl Thing {
         match self {
             Self::Shown(shown) => shown.area,
             Self::Boxed(boxed) => boxed.area,
+            Self::Table(table) => table.grid.area(),
         }
     }
 }
@@ -96,6 +103,8 @@ pub struct Table {
     pub is_ruled: bool,
     /// The first row comes again on each page.
     pub has_heading: bool,
+    /// The room between the sides of a cell and its text.
+    pub margin: f32,
     /// Pictures in cells, by the index of the cell.
     pub shown: Vec<(usize, Shown)>,
 }
@@ -199,8 +208,9 @@ pub struct Parts {
     pub rules: Vec<Rule>,
     /// Where the footnotes start and end that were taken out.
     pub notes: Option<(f32, f32)>,
-    /// Text that is turned.
-    pub turned: Vec<Boxed>,
+    /// Turned text, and drawings below the text: things with a place on the
+    /// page.
+    pub fixed: Vec<Float>,
     pub background: Option<u32>,
 }
 
@@ -322,6 +332,7 @@ pub fn parts(mut sheet: Sheet) -> Parts {
         cells: cells.into_iter().map(lines).collect(),
         is_ruled: true,
         has_heading: false,
+        margin: MARGIN,
         shown: Vec::new(),
     });
     // A grid without text is a drawing or a form.
@@ -330,6 +341,7 @@ pub fn parts(mut sheet: Sheet) -> Parts {
         .collect();
     let mut shown = std::mem::take(&mut sheet.shown);
     for table in &mut tables {
+        table.margin = margin_of(table);
         let around = table.grid.area();
         shown.retain(|shown| {
             let area = shown.area;
@@ -358,7 +370,29 @@ pub fn parts(mut sheet: Sheet) -> Parts {
         inner: area,
         turn: 0,
     });
-    let turned = turned_text(&sheet, &looks);
+    let turned = turned_text(&sheet, &looks).into_iter();
+    let turned = turned.map(|boxed| Float {
+        thing: Thing::Boxed(boxed),
+        is_behind: false,
+        on_page: true,
+    });
+    let mut fixed: Vec<Float> = turned.collect();
+    // So have ornaments that reach the edge of the paper.
+    let page = (sheet.width, sheet.height);
+    let is_fixed = |shown: &Shown| {
+        let area = shown.area;
+        let is_at_edge =
+            area.x0 < 2.0 || area.y0 < 2.0 || area.x1 > page.0 - 2.0 || area.y1 > page.1 - 2.0;
+        let is_page = area.width() * area.height() > page.0 * page.1 * 0.5;
+        shown.is_under || is_at_edge && !is_page
+    };
+    let (under, others): (Vec<Shown>, Vec<Shown>) = shown.into_iter().partition(is_fixed);
+    shown = others;
+    fixed.extend(under.into_iter().map(|shown| Float {
+        thing: Thing::Shown(shown),
+        is_behind: true,
+        on_page: true,
+    }));
     let mut lines = lines(outside);
     let half = sheet.width * 0.5;
     for line in &mut lines {
@@ -387,6 +421,16 @@ pub fn parts(mut sheet: Sheet) -> Parts {
             lines[index - 1].rule = None;
         }
     }
+    // A line below no text belongs to the one that follows.
+    for rule in rules.iter().filter(|rule| rule.to - rule.from > half) {
+        if lines.iter().any(|line| line.rule.as_ref() == Some(rule)) {
+            continue;
+        }
+        let below = lines.iter_mut().find(|line| line.y > rule.at);
+        if let Some(line) = below.filter(|line| line.y - line.size - rule.at < line.size * 3.0) {
+            line.over = Some(*rule);
+        }
+    }
     Parts {
         width: sheet.width,
         height: sheet.height,
@@ -397,8 +441,26 @@ pub fn parts(mut sheet: Sheet) -> Parts {
         boxes: boxes.collect(),
         rules,
         notes: None,
-        turned,
+        fixed,
         background: sheet.background,
+    }
+}
+
+/// The least room that the texts of a table leave at the sides of their cells.
+fn margin_of(table: &Table) -> f32 {
+    let cells = table.grid.cells.iter().zip(&table.cells);
+    let rooms = cells.flat_map(|(cell, lines)| {
+        let area = table.grid.cell_area(cell);
+        lines
+            .iter()
+            .flat_map(move |line| [line.x0 - area.x0, area.x1 - line.x1])
+    });
+    let least = rooms.fold(MARGIN, f32::min);
+    // A little less, as other fonts are never quite as wide.
+    if least > MARGIN - 0.9 {
+        MARGIN
+    } else {
+        ((least - 0.4) * 2.0).round().max(0.0) / 2.0
     }
 }
 
@@ -453,38 +515,6 @@ fn turned_text(sheet: &Sheet, looks: &[Arc<Look>]) -> Vec<Boxed> {
         }
     }
     out
-}
-
-/// Gives turned text to the line next to it, for its place in the file. Without
-/// any line on the page it becomes one that is not turned.
-pub fn place_turned(page: &mut Parts) {
-    for boxed in std::mem::take(&mut page.turned) {
-        let middle = (boxed.area.y0 + boxed.area.y1) / 2.0;
-        let near = page.lines.iter_mut().min_by(|a, b| {
-            let far = |line: &Line| (line.y - middle).abs();
-            far(a).total_cmp(&far(b))
-        });
-        match near {
-            Some(line) => line.floats.push(Float {
-                thing: Thing::Boxed(boxed),
-                is_behind: false,
-                on_page: true,
-            }),
-            None => {
-                let down = boxed.area.y0 - boxed.inner.y0;
-                let right = boxed.area.x0.max(0.0) - boxed.inner.x0;
-                page.lines.extend(boxed.lines.into_iter().map(|mut line| {
-                    line.y += down;
-                    (line.x0, line.x1) = (line.x0 + right, line.x1 + right);
-                    for chunk in &mut line.chunks {
-                        chunk.y += down;
-                        (chunk.x0, chunk.x1) = (chunk.x0 + right, chunk.x1 + right);
-                    }
-                    line
-                }));
-            }
-        }
-    }
 }
 
 /// Letters as runs, with spaces where the file only leaves room.
@@ -575,6 +605,7 @@ pub fn lines(mut chunks: Vec<Chunk>) -> Vec<Line> {
                 chunks: vec![chunk],
                 floats: Vec::new(),
                 rule: None,
+                over: None,
                 fill: None,
             }),
         }
@@ -744,8 +775,13 @@ pub fn bands(parts: Parts) -> Vec<Band> {
                     for chunk in line.chunks {
                         own[column(chunk.x0)].push(chunk);
                     }
+                    let is_one = own.iter().filter(|own| !own.is_empty()).count() == 1;
                     for (to, own) in parted.iter_mut().zip(own) {
-                        to.extend(lines_of_row(own).map(Block::Line));
+                        to.extend(self::lines(own).into_iter().map(|mut own| {
+                            own.fill = line.fill;
+                            own.rule = line.rule.filter(|_| is_one);
+                            Block::Line(own)
+                        }));
                     }
                 }
                 other => {
@@ -764,10 +800,6 @@ pub fn bands(parts: Parts) -> Vec<Band> {
     }
     finish(&mut single, &mut out);
     out
-}
-
-fn lines_of_row(chunks: Vec<Chunk>) -> impl Iterator<Item = Line> {
-    lines(chunks).into_iter()
 }
 
 /// Makes tables of lines whose parts stand below one another.
@@ -816,6 +848,15 @@ fn with_tables(blocks: Vec<Block>, fills: &[(Area, u32)], rules: &[Rule]) -> Vec
         }
     }
     flush(&mut row, &mut out);
+    // The last line of a table is none above the text that follows.
+    let mut end = f32::MIN;
+    for block in &mut out {
+        match block {
+            Block::Table(table) => end = table.grid.area().y1,
+            Block::Line(line) => line.over = line.over.filter(|rule| rule.at > end + 1.0),
+            _ => {}
+        }
+    }
     out
 }
 
@@ -957,9 +998,9 @@ fn aligned_table(
     let is_right = |column: usize| ends[column].1 > ends[column].0;
     // The edges are where the text of a side starts or ends, or else half
     // way between the columns.
-    let mut xs = vec![outer.map_or(left - 5.4, |rule| rule.from.min(left))];
+    let mut xs = vec![outer.map_or(left - MARGIN, |rule| rule.from.min(left))];
     xs.extend(columns.windows(2).enumerate().map(|(index, pair)| {
-        let (start, end) = (pair[1].0 - 5.4, pair[0].1 + 5.4);
+        let (start, end) = (pair[1].0 - MARGIN, pair[0].1 + MARGIN);
         let middle = (pair[0].1 + pair[1].0) / 2.0;
         if is_right(index) && end < pair[1].0 {
             end
@@ -969,7 +1010,7 @@ fn aligned_table(
             start.max(middle)
         }
     }));
-    xs.push(outer.map_or(right + 5.4, |rule| rule.to.max(right)));
+    xs.push(outer.map_or(right + MARGIN, |rule| rule.to.max(right)));
     // A line between two rows, or a place between them.
     let between = |above: f32, below: f32| {
         let mut own = own.iter().map(|rule| rule.at);
@@ -1042,6 +1083,7 @@ fn aligned_table(
         cells: texts,
         is_ruled: false,
         has_heading: false,
+        margin: MARGIN,
         shown: Vec::new(),
     }
 }

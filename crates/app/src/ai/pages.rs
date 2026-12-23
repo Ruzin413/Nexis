@@ -174,6 +174,10 @@ impl<D: Page> PageReview<D> {
             let Some(s) = list.get(self.cards[i].id) else {
                 continue;
             };
+            // What a step finds as an earlier step of the same suggestion
+            // left it, such as a cover it just put in, is not the user's.
+            let there = |b: &Basis<D>| D::same(&b.value, &doc.read(&b.target));
+            self.cards[i].basis.retain(there);
             let later = &order[k + 1..];
             let read = |doc: &D, cards: &[Tracked<D>]| -> Vec<D::Value> {
                 later

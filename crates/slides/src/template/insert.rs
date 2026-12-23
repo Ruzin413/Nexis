@@ -228,7 +228,7 @@ fn fill(
         let kind = shape.placeholder.as_ref().map(|p| p.kind.clone());
         let at = pres.shape_transform(id, shape.id);
         let at = at.map(|t| (px(t.x), px(t.y), px(t.width), px(t.height)));
-        let text = match kind {
+        let text = match kind.clone() {
             Some(PlaceholderKind::Title | PlaceholderKind::CenteredTitle) => {
                 below_title = at;
                 Some(from.title.as_str()).filter(|t| !t.is_empty())
@@ -246,6 +246,15 @@ fn fill(
             }
             None => None,
         };
+        // A slide about something needs a title: its place waits for one.
+        let title = kind
+            .as_ref()
+            .is_some_and(|k| k.master_kind() == PlaceholderKind::Title);
+        let speaks = matches!(from.show, None | Some(Block::Quote(_) | Block::Picture(_)));
+        if title && text.is_none() && !speaks {
+            kept.push(shape);
+            continue;
+        }
         if let (Some(text), ed_model::slides::ShapeKind::Auto(a)) = (text, &mut shape.kind) {
             a.text = Some(body(text));
             kept.push(shape);

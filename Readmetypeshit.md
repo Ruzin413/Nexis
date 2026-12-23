@@ -9,7 +9,7 @@ libraries do the window (GPUI), letter shapes (HarfRust, Skrifa), line breaks
 Fonts, icons, word lists and the definitions of the shapes also come from open
 sources; their licenses are in the repository.
 
-This is the list of everything done so far. State: 23 December 2026, 23:30.
+This is the list of everything done so far. State: 24 December 2026, 01:20.
 
 **What the words mean here**
 
@@ -86,7 +86,7 @@ in the test file, are not pressed.
 - Chat panel at the right, like in VS Code, with a service, key and model of your
   choice. For OpenRouter, Vercel AI Gateway and Hugging Face one also chooses who
   runs the model: the cheapest, the fastest, or companies of one's own choice.
-- **What the AI can do:** read and change all three kinds of files by about 50 tools,
+- **What the AI can do:** read and change all three kinds of files by about 60 tools,
   each change shown first. For slides it picks one of the templates by its
   description, fills blocks such as steps, cards, numbers and charts that Nexis sets
   neatly, draws, designs whole templates, looks at its slides and corrects them, and
@@ -94,6 +94,14 @@ in the test file, are not pressed.
   school program in Nepali, sales figures and a design of its own, each in 20 to 75
   seconds and for less than one cent. The templates and sums were right; now and then
   a slide still says the wrong thing, so read them before you accept.
+  For Word it sets theme and cover, contents, charts, diagrams, icons, page size,
+  header and footer, designs tables and looks at the pages. Tried with the same model:
+  a report with cover and chart, a plan for a picnic and a notice in Nepali, each in 20
+  to 31 seconds and for less than half a cent. Sums were right, but it once made up
+  details nobody had given it, and the contents once named a wrong page.
+  For Excel it makes tables with totals, pivot tables, dashboards, scenarios, goal seek,
+  small charts in cells and the print setup. Tried: a wedding budget, a sales
+  dashboard and a pivot table, all three right.
 - **Rules for the AI in each document,** written by the user and kept inside the file,
   also an `agent.md` in a folder and rules for all documents. Those of a stranger
   are used only after a yes.
@@ -228,8 +236,9 @@ themes, slide sorter, notes, guides.
   the pages, zoom, copy text. A PDF cannot be changed yet.
 - **Edit as a Word document** makes a new Word document out of a PDF, with real
   footnotes, tables, lists, headings and pictures. Good with files made by Word.
-  With PDFs of others it still makes faults: it takes other fonts, needs more pages,
-  loses some frames and check boxes, and breaks up formulas.
+  With PDFs of others it still makes faults: it needs more pages, puts pictures that
+  stood side by side below each other, and makes pictures of formulas, some of them
+  cut or doubled.
 - Save as PDF from Word, Excel and PowerPoint.
 
 ## Built and tested, but no button in the app yet

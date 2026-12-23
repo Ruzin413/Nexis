@@ -1604,6 +1604,11 @@ impl Doc {
         BlockId(self.next_id + key.0)
     }
 
+    /// Lets every id handed out from now on be above `id`.
+    pub fn keep_ids_below(&mut self, id: u64) {
+        self.next_id = self.next_id.max(id);
+    }
+
     pub fn new_cell_id(&mut self) -> CellId {
         self.next_id += 1;
         CellId(self.next_id)

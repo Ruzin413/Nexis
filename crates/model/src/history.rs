@@ -139,6 +139,15 @@ impl<D: Document> History<D> {
         move_step(doc, &mut self.redo, &mut self.undo).inspect(|_| self.merging = None)
     }
 
+    /// Undoes everything and gives the operations that do it again, the
+    /// first one first. The history is empty then.
+    pub fn take_forward(&mut self, doc: &mut D) -> Result<Vec<D::Op>, D::Error> {
+        self.redo.clear();
+        while self.undo(doc)? {}
+        let steps = std::mem::take(&mut self.redo).into_iter().rev();
+        Ok(steps.flat_map(|s| s.ops).collect())
+    }
+
     pub fn can_undo(&self) -> bool {
         !self.undo.is_empty()
     }

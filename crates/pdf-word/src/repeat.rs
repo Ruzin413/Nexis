@@ -3,6 +3,8 @@
 
 use std::collections::HashMap;
 
+use ed_model::doc::{NumFormat, format_number};
+
 use crate::layout::{Line, Parts, Run};
 use crate::page::Shown;
 
@@ -37,6 +39,8 @@ pub struct Headers {
     pub even: Option<Option<Repeated>>,
     /// The number of the first page less one.
     pub offset: i64,
+    /// The pages have Roman numbers.
+    pub is_roman: bool,
 }
 
 fn digit(c: char) -> Option<i64> {
@@ -61,16 +65,45 @@ pub fn numbers(text: &str) -> Vec<(std::ops::Range<usize>, i64)> {
     out
 }
 
+/// Small Roman numbers that stand alone, such as those of a preface.
+fn roman_numbers(text: &str) -> Vec<(std::ops::Range<usize>, i64)> {
+    let mut out = Vec::new();
+    let mut from = None;
+    for (at, c) in text.char_indices().chain([(text.len(), ' ')]) {
+        if c.is_alphanumeric() {
+            from.get_or_insert(at);
+            continue;
+        }
+        let Some(from) = from.take() else { continue };
+        let word = &text[from..at];
+        if word.len() > 7 || !word.chars().all(|c| "ivxlc".contains(c)) {
+            continue;
+        }
+        let value = (1..=200).find(|n| format_number(*n, &NumFormat::LowerRoman) == word);
+        out.extend(value.map(|value| (from..at, i64::from(value))));
+    }
+    out
+}
+
+/// All numbers of a header.
+fn all_numbers(text: &str) -> Vec<(std::ops::Range<usize>, i64)> {
+    let mut out = numbers(text);
+    out.extend(roman_numbers(text));
+    out.sort_by_key(|(range, _)| range.start);
+    out
+}
+
 /// The text without its numbers.
 fn key(line: &Line) -> String {
+    let text = line.text();
     let mut out = String::new();
-    for c in line.text().chars() {
-        if digit(c).is_none() {
-            out.push(c);
-        } else if !out.ends_with('#') {
-            out.push('#');
-        }
+    let mut at = 0;
+    for (range, _) in all_numbers(&text) {
+        out.push_str(&text[at..range.start]);
+        out.push('#');
+        at = range.end;
     }
+    out.push_str(&text[at..]);
     out
 }
 
@@ -119,6 +152,10 @@ pub fn take(pages: &mut [Parts], is_header: bool) -> Headers {
             }
             own.push(line);
         }
+        // The first page may have a footer of its own below a line.
+        if index == 0 && !is_header && own.is_empty() {
+            own = below_rule(page);
+        }
         own.sort_unstable();
         found.push(Repeated {
             lines: own.into_iter().map(|n| page.lines[n].clone()).collect(),
@@ -166,6 +203,20 @@ pub fn take(pages: &mut [Parts], is_header: bool) -> Headers {
     let signatures: Vec<String> = found.iter().map(|own| runs.signature(own)).collect();
     let mut out = choose(&found, &signatures);
     out.offset = runs.offset;
+    // Only the pages before number 1 if there are some.
+    let is_roman = |own: &Repeated| {
+        own.lines.iter().zip(&own.fields).any(|(line, fields)| {
+            let text = line.text();
+            let mut all = all_numbers(&text).into_iter().zip(fields);
+            all.any(|((range, _), field)| {
+                *field == Some(Counted::Page)
+                    && text[range].starts_with(|c: char| c.is_alphabetic())
+            })
+        })
+    };
+    let front = usize::try_from(-runs.offset).ok().filter(|page| *page > 0);
+    let mut front = found.iter().take(front.unwrap_or(count));
+    out.is_roman = front.any(is_roman);
     // A page that would show the header of others keeps its own as text.
     let of = |header: &Option<Repeated>| header.as_ref().map(|own| own.page);
     let shown_on = |page: usize| match (&out.first, &out.even) {
@@ -184,6 +235,22 @@ pub fn take(pages: &mut [Parts], is_header: bool) -> Headers {
         }
     }
     out
+}
+
+/// The last lines of a page below a line across all of its text.
+fn below_rule(page: &Parts) -> Vec<usize> {
+    let is_wide = |rule: &&crate::page::Rule| {
+        rule.to - rule.from > page.width * 0.6 && rule.at > page.height * 0.85
+    };
+    let Some(rule) = page.rules.iter().filter(is_wide).next_back() else {
+        return Vec::new();
+    };
+    let own = page.lines.iter().enumerate();
+    let own: Vec<usize> = own
+        .filter(|(_, line)| line.y > rule.at)
+        .map(|(index, _)| index)
+        .collect();
+    if own.len() <= 3 { own } else { Vec::new() }
 }
 
 /// How the numbers of the headers go on from page to page.
@@ -209,7 +276,7 @@ impl Runs {
         for own in found {
             for line in &own.lines {
                 let key = key(line);
-                for (at, (_, value)) in numbers(&line.text()).into_iter().enumerate() {
+                for (at, (_, value)) in all_numbers(&line.text()).into_iter().enumerate() {
                     let list = seen.entry((key.clone(), at)).or_default();
                     list.push((own.page, value));
                 }
@@ -258,7 +325,7 @@ impl Runs {
     /// What the numbers of a line count.
     fn fields(&self, line: &Line, page: usize, pages: usize) -> Vec<Option<Counted>> {
         let key = key(line);
-        let all = numbers(&line.text());
+        let all = all_numbers(&line.text());
         // A line that comes once may be a page number if it says nothing else.
         let letters = key.chars().filter(|c| c.is_alphabetic()).count();
         let is_alone = all.len() == 1 && letters <= 5;
@@ -284,7 +351,7 @@ impl Runs {
         for (line, fields) in own.lines.iter().zip(&own.fields) {
             out.push('\n');
             out += &key(line);
-            for ((_, value), field) in numbers(&line.text()).into_iter().zip(fields) {
+            for ((_, value), field) in all_numbers(&line.text()).into_iter().zip(fields) {
                 match field {
                     Some(_) => out += " #",
                     None => out += &format!(" {value}"),
@@ -358,7 +425,7 @@ impl Splitter {
         let mut out = Vec::new();
         let mut at = 0;
         let goes_on = self.in_number && !is_apart;
-        for (range, _) in numbers(&run.text) {
+        for (range, _) in all_numbers(&run.text) {
             // A number may have several looks.
             let is_rest = goes_on && range.start == 0;
             if !is_rest {

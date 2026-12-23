@@ -18,7 +18,7 @@ use ed_model::suggest::{SuggestError, SuggestionId, Suggestions};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
-use crate::args::{Call, plain};
+use crate::args::{Call, plain, tool_name};
 use crate::cell_format::parse_color;
 use crate::content::SMALL_CHARS;
 use crate::prompt::FileView;
@@ -28,7 +28,13 @@ use crate::rewrite::{
 };
 use crate::tools::{NoArgs, Proposal, object};
 
+mod design;
 mod layout;
+
+pub use design::{
+    DesignTask, Line, Looks, Numbers, ObjectKind, ObjectTask, PageTask, PagesSeen, TableTask,
+    WordHands, WordTask, Worked,
+};
 
 use layout::{ListArg, Lists, line_spacing, list_like, list_props, twips};
 
@@ -90,6 +96,15 @@ pub struct WordTools<'a> {
     author: String,
     touched: HashSet<BlockId>,
     proposals: Vec<Proposal>,
+    /// The functions of the app, and whether the model sees pictures.
+    hands: Option<&'a mut dyn WordHands>,
+    sees: bool,
+    looks: usize,
+    /// The tools for the looks were sent, and whether they should.
+    design: bool,
+    design_wanted: bool,
+    /// Pictures for the answer to the call that made them.
+    pictures: Vec<Vec<u8>>,
 }
 
 impl<'a> WordTools<'a> {
@@ -101,6 +116,12 @@ impl<'a> WordTools<'a> {
             author: author.into(),
             touched: HashSet::new(),
             proposals: Vec::new(),
+            hands: None,
+            sees: false,
+            looks: 0,
+            design: false,
+            design_wanted: false,
+            pictures: Vec::new(),
         }
     }
 
@@ -116,6 +137,17 @@ impl<'a> WordTools<'a> {
 
     /// Runs one tool. Errors are messages for the model.
     pub fn call(&mut self, name: &str, arguments: &str) -> Result<Value, String> {
+        if self.hands.is_some() && tool_name(name, &[design::MORE]) == design::MORE {
+            self.design_wanted = true;
+            return Ok(json!({"note": "The tools are there now."}));
+        }
+        if let Some(hands) = &self.hands
+            && design::DESIGN_TOOLS.contains(&tool_name(name, &design::DESIGN_TOOLS))
+        {
+            let known = design::definitions(&hands.looks());
+            let call = Call::read(name, arguments, &design::DESIGN_TOOLS, known)?;
+            return self.design_call(call);
+        }
         let call = Call::read(name, arguments, &WORD_TOOL_NAMES, word_definitions())?;
         match call.name {
             "get_outline" => {
@@ -868,6 +900,13 @@ impl<'a> WordTools<'a> {
         }
         check_count(new.len(), MAX_NEW_PARAGRAPHS)?;
         ops.extend(lists.ops);
+        // Text below a table does not stick to it.
+        if after.is_some_and(|a| self.scratch.table(a).is_some()) {
+            let now = self.scratch.resolve_para(&new[0].format).space_before;
+            if now.unwrap_or(0) < layout::AIR {
+                new[0].format.space_before = Some(layout::AIR);
+            }
+        }
 
         // Ids of this proposal's own, clear of any the user makes meanwhile.
         let first = fresh_ids(self.scratch.new_block_id().0);
@@ -1156,6 +1195,14 @@ impl ToolExecutor for WordTools<'_> {
     fn execute(&mut self, call: &ToolCall) -> Result<String, String> {
         self.call(&call.function.name, &call.function.arguments)
             .map(|v| v.to_string())
+    }
+
+    fn pictures(&mut self) -> Vec<Vec<u8>> {
+        std::mem::take(&mut self.pictures)
+    }
+
+    fn more_tools(&mut self) -> Vec<ToolDefinition> {
+        self.send_more()
     }
 }
 

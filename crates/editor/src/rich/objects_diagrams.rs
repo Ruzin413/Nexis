@@ -435,6 +435,22 @@ impl<S: Shaper> DocEditor<S> {
             };
             texts.map(entry).into()
         });
+        self.put_diagram(kind, entries, SIZE[1])
+    }
+
+    /// The same with this list, and no higher than it needs.
+    pub fn insert_diagram_of(&mut self, kind: Diagram, entries: Vec<Entry>) -> bool {
+        let details = entries.iter().any(|e| e.level > 0);
+        let high = match kind {
+            // One row of boxes.
+            Diagram::Process | Diagram::Chevrons if !details => SIZE[1] / 2,
+            Diagram::Timeline if !details => SIZE[1] * 2 / 3,
+            _ => SIZE[1],
+        };
+        self.put_diagram(kind, entries, high)
+    }
+
+    fn put_diagram(&mut self, kind: Diagram, entries: Vec<Entry>, high: Emu) -> bool {
         let list = DocDiagram {
             kind,
             entries,
@@ -445,7 +461,7 @@ impl<S: Shaper> DocEditor<S> {
         }
         let room = emu(self.core.sheet(0).column).max(360_000);
         let width = SIZE[0].min(room);
-        let size = [width, width * SIZE[1] / SIZE[0]];
+        let size = [width, width * high / SIZE[0]];
         let (shape, ops) = self.diagram_group(&list, size, None);
         self.insert_objects("Insert diagram", vec![Inline::Shape(shape)], ops) == 1
     }

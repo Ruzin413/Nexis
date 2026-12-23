@@ -1,5 +1,5 @@
-//! For testing without a window: asks a model about a presentation, accepts
-//! what it proposes and saves it. Instead of a model it can play back tool
+//! For testing without a window: asks a model about a presentation or, with
+//! OUT.docx or OUT.xlsx, accepts what it proposes and saves it. Instead of a model it can play back tool
 //! calls from a file.
 //!
 //! `nexis FILE --fake-ai=account:NAME --ask=TEXT --model=ID --answer=OUT.pptx`
@@ -10,9 +10,9 @@
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 
-use ed_ai_client::{ApiKey, Config, Money, Provider, list_models, serde_json};
+use ed_ai_client::{ApiKey, Config, Error, Money, Provider, list_models, serde_json};
 use ed_ai_tools::{
-    Seen, Session, SessionEvent, SlideEyes, SlideHelp, SlideTools, SlidesRequest,
+    Seen, Session, SessionEvent, SessionSummary, SlideEyes, SlideHelp, SlideTools, SlidesRequest,
     describe_slides_call,
 };
 use ed_model::history::History;
@@ -62,22 +62,28 @@ impl SlideEyes for Kept {
     }
 }
 
-fn beside(out: &Path, what: &str) -> PathBuf {
+pub(super) fn beside(out: &Path, what: &str) -> PathBuf {
     out.with_extension(what)
 }
 
 impl Trial {
     pub fn run(&self) -> Result<(), String> {
+        let text = match std::fs::read_to_string(&self.ask) {
+            Ok(text) => text,
+            Err(_) => self.ask.clone(),
+        };
+        if self.out.extension().is_some_and(|e| e == "docx") {
+            return super::trial_word::run(self, &text);
+        }
+        if self.out.extension().is_some_and(|e| e == "xlsx") {
+            return super::trial_sheet::run(self, &text);
+        }
         let (mut pres, mut file) = match &self.file {
             Some(path) => {
                 let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
                 slides_file::read_pptx(&bytes)?
             }
             None => slides_file::blank(),
-        };
-        let text = match std::fs::read_to_string(&self.ask) {
-            Ok(text) => text,
-            Err(_) => self.ask.clone(),
         };
         let mut eyes = Kept {
             eyes: Eyes::default(),
@@ -123,14 +129,8 @@ impl Trial {
         std::fs::write(&self.out, bytes).map_err(|e| e.to_string())
     }
 
-    fn talk(
-        &self,
-        account: &str,
-        pres: &Presentation,
-        text: &str,
-        list: &mut Suggestions<Presentation>,
-        (eyes, shelf): (&mut Kept, &Shelf),
-    ) -> Result<Value, String> {
+    /// The real service with the model and the limits of a trial.
+    pub(super) fn connect(&self, account: &str) -> Result<(Config, ApiKey), String> {
         let provider = Provider::openrouter();
         let host = provider.host().ok_or("no host")?;
         let key = ApiKey::load(account, &host).map_err(|e| e.to_string())?;
@@ -152,12 +152,24 @@ impl Trial {
             completion: model.and_then(|m| m.completion_price),
         });
         println!("{} sees pictures: {}", self.model, config.pictures);
+        Ok((config, key))
+    }
+
+    fn talk(
+        &self,
+        account: &str,
+        pres: &Presentation,
+        text: &str,
+        list: &mut Suggestions<Presentation>,
+        (eyes, shelf): (&mut Kept, &Shelf),
+    ) -> Result<Value, String> {
+        let (config, key) = self.connect(account)?;
         let request = SlidesRequest {
             text: text.to_owned(),
             slide: pres.slide_ids().first().copied(),
             shapes: Vec::new(),
         };
-        let (cancel, mut cost) = (AtomicBool::new(false), 0.0);
+        let mut told = Told::new(describe_slides_call);
         let mut session = Session::for_slides(format!("AI ({})", self.model), Vec::new());
         let result = session.run_slides_seen(
             &config,
@@ -169,31 +181,55 @@ impl Trial {
                 eyes: Some(eyes),
                 templates: Some(shelf),
             },
-            &mut |event| match event {
-                SessionEvent::ToolCall(c) => {
-                    println!(
-                        "{}",
-                        describe_slides_call(&c.function.name, &c.function.arguments)
-                    );
-                }
-                SessionEvent::Usage(u) => {
-                    cost += u.cost;
-                    println!("  {} in, {} out", u.prompt_tokens, u.completion_tokens);
-                }
-                SessionEvent::Retrying(r) => println!("  waiting {} s", r.wait.as_secs()),
-                _ => {}
-            },
-            &cancel,
+            &mut |event| told.event(event),
+            &AtomicBool::new(false),
         );
-        // What came before a failure is worth seeing too.
-        match &result {
+        told.end(&result);
+        serde_json::to_value(session.messages()).map_err(|e| e.to_string())
+    }
+}
+
+/// Prints what happens, and adds up what it costs.
+pub(super) struct Told {
+    describe: fn(&str, &str) -> String,
+    cost: f64,
+}
+
+impl Told {
+    pub fn new(describe: fn(&str, &str) -> String) -> Self {
+        Self {
+            describe,
+            cost: 0.0,
+        }
+    }
+
+    pub fn event(&mut self, event: SessionEvent) {
+        match event {
+            SessionEvent::ToolCall(c) => {
+                println!(
+                    "{}",
+                    (self.describe)(&c.function.name, &c.function.arguments)
+                );
+            }
+            SessionEvent::Usage(u) => {
+                self.cost += u.cost;
+                println!("  {} in, {} out", u.prompt_tokens, u.completion_tokens);
+            }
+            SessionEvent::Retrying(r) => println!("  waiting {} s", r.wait.as_secs()),
+            _ => {}
+        }
+    }
+
+    /// What came before a failure is worth seeing too.
+    pub fn end(&self, result: &Result<SessionSummary, Error>) {
+        let cost = self.cost;
+        match result {
             Ok(done) => println!(
                 "{}\ntokens {}, cost ${cost:.6}",
                 done.text, done.usage.total_tokens
             ),
             Err(e) => println!("stopped: {e}; cost ${cost:.6}"),
         }
-        serde_json::to_value(session.messages()).map_err(|e| e.to_string())
     }
 }
 

@@ -138,7 +138,7 @@ For testing the AI chat without a key or a network:
                     the real OpenRouter, which costs money, with the key saved
                     in the Credential Manager under NAME)
   --ask=TEXT        with --fake-ai, send TEXT when the window opens
-  --answer=PPTX     with --ask, ask without a window about the presentation FILE,
+  --answer=OUT      with --ask, ask without a window about FILE (.pptx or .docx, as OUT is),
                     accept what is proposed, save it as PPTX and quit
   --model=ID        the model for --answer
   --ai-settings     with --fake-ai, open the AI settings when the window opens
