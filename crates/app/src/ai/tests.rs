@@ -1484,6 +1484,11 @@ fn the_design_of_a_document_is_accepted_and_undone_from_its_cards() {
         .map(|id| convo.word_review.card(*id).unwrap().title.to_string())
         .collect();
     assert_eq!(titles.len(), 3, "{titles:?}");
+    // Each shows its page and the next one.
+    let picture = |id: &u64| convo.word_review.card(*id).unwrap().picture;
+    let pictures: Vec<_> = card_ids(&convo).iter().map(picture).collect();
+    assert!(pictures.iter().all(Option::is_some));
+    assert_eq!(pictures[0].as_ref().unwrap().size.0, 544);
     assert!(
         titles[0].contains("theme Facet") && titles[1].contains("chart"),
         "{titles:?}"
@@ -1514,6 +1519,14 @@ fn a_dashboard_is_accepted_card_by_card_or_all_at_once() {
         run_sheet(&mut convo, &book, ask, false, &server.base);
         let cards = card_ids(&convo);
         assert_eq!(cards.len(), 3, "{:?}", entries(&convo));
+        // The cells are listed; the table and the dashboard are shown.
+        let shown = cards.iter().map(|id| {
+            let c = card(&convo, *id);
+            (c.picture.is_some(), c.rows.len())
+        });
+        let shown: Vec<_> = shown.collect();
+        assert!(!shown[0].0 && shown[0].1 > 0, "{shown:?}");
+        assert_eq!(shown[1..], [(true, 0), (true, 0)]);
         if one_by_one {
             for id in cards {
                 convo.review.accept(id, &mut book).unwrap();

@@ -18,11 +18,13 @@ use ed_model::doc::{
 };
 use ed_model::doc_ops::DocOp;
 use ed_model::history::Document;
+use ed_model::suggest::{SuggestionId, Suggestions};
 use ed_shapes::{Diagram, Entry};
 use ed_slides::charts::{Cell, Kind, Stacking};
 use ed_text::TextShaper;
+use ed_ui::chat::Drawing;
 
-use super::eyes::WHITE;
+use super::eyes::{SMALL, WHITE, card_picture};
 use crate::canvas::{Area, Artist, Canvas};
 use crate::print::source::FromMedia;
 use crate::view::objects_drawn::png;
@@ -61,6 +63,8 @@ const BESIDE: usize = 2;
 const GAP: usize = 12;
 /// A longer document is not laid out whole for a look.
 const MOST_BLOCKS: usize = 3_000;
+/// Cards of one answer that get a picture.
+const MOST_CARDS: usize = 6;
 const MOST_PROBLEMS: usize = 12;
 
 #[derive(Default)]
@@ -555,6 +559,118 @@ fn contents_are_right(mut e: Editor) -> bool {
     e.into_ops().is_empty()
 }
 
+impl Hands {
+    /// Pages of a document that is laid out in one picture, two beside each
+    /// other.
+    fn picture(
+        &mut self,
+        e: &mut Editor,
+        pages: &[usize],
+        wide: usize,
+    ) -> Result<Option<Vec<u8>>, String> {
+        let list = e.page_list();
+        let shown: Vec<_> = pages
+            .iter()
+            .filter_map(|p| list.get(p.checked_sub(1)?))
+            .collect();
+        let shaper = crate::fonts::shaper().map_err(|_| "The fonts are not there.".to_owned())?;
+        let high = |p: &&ed_editor::rich::PageBox| {
+            (p.height * wide as f32 / p.width.max(1.0)).ceil() as usize
+        };
+        let Some(row) = shown.iter().map(high).max() else {
+            return Ok(None);
+        };
+        let row = row.clamp(1, 4 * wide);
+        let columns = shown.len().min(BESIDE);
+        let rows = shown.len().div_ceil(BESIDE);
+        let whole = Area {
+            left: 0,
+            top: 0,
+            width: columns * wide + (columns - 1) * GAP,
+            height: rows * row + (rows - 1) * GAP,
+        };
+        let mut canvas = Canvas::new(whole, super::eyes::BETWEEN);
+        let mut pictures = HashMap::new();
+        for (i, page) in shown.iter().enumerate() {
+            let at = Area {
+                left: (i % BESIDE * (wide + GAP)) as i32,
+                top: (i / BESIDE * (row + GAP)) as i32,
+                width: wide,
+                height: high(page).min(row),
+            };
+            let mut part = Canvas::new(at, WHITE);
+            let scale = wide as f32 / page.width.max(1.0);
+            let map = ed_render::Affine([scale, 0.0, 0.0, scale, at.left as f32, at.top as f32]);
+            let items = e.print_page(page).items;
+            let mut sources = FromMedia {
+                media: &e.doc().media,
+                pictures: &mut pictures,
+                shaper: &shaper,
+            };
+            self.artist.draw(&items, &map, &mut part, &mut sources);
+            canvas.paint(&part);
+        }
+        let dots: Vec<u8> = canvas
+            .pixels
+            .iter()
+            .flat_map(|p| [p[0], p[1], p[2]])
+            .collect();
+        Ok(Some(png(whole.width, whole.height, &dots)))
+    }
+
+    /// Pictures for the cards of suggestions that change how the document
+    /// looks: the page of each and the next one, with all of them done.
+    pub fn cards(&mut self, mut doc: Doc, list: &Suggestions<Doc>) -> Vec<(SuggestionId, Drawing)> {
+        let mut places: Vec<(SuggestionId, Option<BlockId>)> = Vec::new();
+        for s in list.iter() {
+            let (mut looks, mut at) = (false, None);
+            for p in s.ops() {
+                match &p.op {
+                    DocOp::SetTheme(_) | DocOp::SetPage(_) | DocOp::SetMedia { .. } => looks = true,
+                    DocOp::InsertBlocks {
+                        parent: Container::Body,
+                        blocks,
+                        ..
+                    } => {
+                        at = at.or(blocks.top.first().copied());
+                        looks |= blocks.blocks.iter().any(|(_, b)| match b {
+                            Block::Paragraph(p) => p
+                                .text
+                                .objects
+                                .iter()
+                                .any(|o| matches!(o, Inline::Image(_) | Inline::Shape(_))),
+                            Block::Table(_) => true,
+                            _ => false,
+                        });
+                    }
+                    _ => {}
+                }
+                // It worked for the request, on the same content.
+                let _ = doc.apply(&p.op);
+            }
+            if looks {
+                places.push((s.id(), at));
+            }
+        }
+        places.truncate(MOST_CARDS);
+        if places.is_empty() || doc.body().len() > MOST_BLOCKS {
+            return Vec::new();
+        }
+        let Ok(mut e) = editor(doc) else {
+            return Vec::new();
+        };
+        e.set_cursor_visible(false);
+        e.lay_out_all();
+        let drawn = places.into_iter().filter_map(|(id, at)| {
+            let page = at.and_then(|b| page_of(&mut e, b)).unwrap_or(1);
+            let wide = (SMALL - GAP) / 2;
+            let picture = self.picture(&mut e, &[page, page + 1], wide).ok()??;
+            Some((id, card_picture(picture)?))
+        });
+        drawn.collect()
+    }
+}
+
 impl WordHands for Hands {
     fn looks(&self) -> Looks {
         Looks {
@@ -612,58 +728,15 @@ impl WordHands for Hands {
         if has_contents(doc) && !editor(doc.clone()).map(contents_are_right)? {
             problems.push("The table of contents shows old titles or pages. insert_object with contents renews it.".into());
         }
+        let picture = match picture {
+            true => self.picture(&mut e, pages, WIDE)?,
+            false => None,
+        };
         let list = e.page_list();
-        let shown: Vec<_> = pages
-            .iter()
-            .filter_map(|p| list.get(p.checked_sub(1)?))
-            .collect();
-        let shaper = crate::fonts::shaper().map_err(|_| "The fonts are not there.".to_owned())?;
-        let picture = picture.then(|| {
-            let high = |p: &&ed_editor::rich::PageBox| {
-                (p.height * WIDE as f32 / p.width.max(1.0)).ceil() as usize
-            };
-            let row = shown.iter().map(high).max()?.min(4 * WIDE);
-            let columns = shown.len().min(BESIDE);
-            let rows = shown.len().div_ceil(BESIDE);
-            let whole = Area {
-                left: 0,
-                top: 0,
-                width: columns * WIDE + (columns - 1) * GAP,
-                height: rows * row + (rows - 1) * GAP,
-            };
-            let mut canvas = Canvas::new(whole, super::eyes::BETWEEN);
-            let mut pictures = HashMap::new();
-            for (i, page) in shown.iter().enumerate() {
-                let at = Area {
-                    left: (i % BESIDE * (WIDE + GAP)) as i32,
-                    top: (i / BESIDE * (row + GAP)) as i32,
-                    width: WIDE,
-                    height: high(page).min(row),
-                };
-                let mut part = Canvas::new(at, WHITE);
-                let scale = WIDE as f32 / page.width.max(1.0);
-                let map =
-                    ed_render::Affine([scale, 0.0, 0.0, scale, at.left as f32, at.top as f32]);
-                let mut sources = FromMedia {
-                    media: &doc.media,
-                    pictures: &mut pictures,
-                    shaper: &shaper,
-                };
-                let items = e.print_page(page).items;
-                self.artist.draw(&items, &map, &mut part, &mut sources);
-                canvas.paint(&part);
-            }
-            let dots: Vec<u8> = canvas
-                .pixels
-                .iter()
-                .flat_map(|p| [p[0], p[1], p[2]])
-                .collect();
-            Some(png(whole.width, whole.height, &dots))
-        });
         Ok(PagesSeen {
             count: list.len(),
             problems,
-            picture: picture.flatten(),
+            picture,
         })
     }
 }
@@ -674,7 +747,6 @@ mod tests {
     use ed_ai_client::serde_json::{Value, json};
     use ed_ai_tools::WordTools;
     use ed_model::history::History;
-    use ed_model::suggest::Suggestions;
 
     fn letter() -> Doc {
         let mut doc = ed_docx::blank();

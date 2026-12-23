@@ -188,6 +188,7 @@ fn run(job: Job, config: &Config, key: &ApiKey, tx: &Sender<RunEvent>, cancel: &
         } => {
             let mut list = Suggestions::new();
             let mut hands = SheetWork::default();
+            let before = workbook.clone();
             let result = session.run_with(
                 config,
                 key,
@@ -198,10 +199,11 @@ fn run(job: Job, config: &Config, key: &ApiKey, tx: &Sender<RunEvent>, cancel: &
                 &mut forward(describe_call),
                 cancel,
             );
+            let pictures = hands.cards(before, &list);
             Done {
                 session,
                 suggestions: Suggested::Sheet(list),
-                pictures: Vec::new(),
+                pictures,
                 brought: None,
                 result,
             }
@@ -213,6 +215,7 @@ fn run(job: Job, config: &Config, key: &ApiKey, tx: &Sender<RunEvent>, cancel: &
         } => {
             let mut list = Suggestions::new();
             let mut hands = Hands::default();
+            let before = Doc::clone(&doc);
             let result = session.run_word_with(
                 config,
                 key,
@@ -223,10 +226,11 @@ fn run(job: Job, config: &Config, key: &ApiKey, tx: &Sender<RunEvent>, cancel: &
                 &mut forward(describe_word_call),
                 cancel,
             );
+            let pictures = hands.cards(before, &list);
             Done {
                 session,
                 suggestions: Suggested::Word(list),
-                pictures: Vec::new(),
+                pictures,
                 brought: None,
                 result,
             }
