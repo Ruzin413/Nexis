@@ -12,8 +12,9 @@ use ed_editor::rich::{
     Cover, DocEditor, NumberLook, NumberPlace, SetupScope, TableDesign, TablePart, style_sets,
 };
 use ed_model::doc::{
-    Align, Block, BlockId, Columns, Container, Doc, FontRef, Fragment, HeaderKind, Inline,
-    ParaFormat, Paragraph, Pos, SectionStart, THEMES, Watermark,
+    Align, Block, BlockId, Color as DocColor, Columns, Container, Doc, FontRef, Fragment,
+    HeaderKind, Inline, ParaFormat, Paragraph, Pos, SectionStart, ShapeFill, THEMES, ThemeColor,
+    Watermark,
 };
 use ed_model::doc_ops::DocOp;
 use ed_model::history::Document;
@@ -77,6 +78,19 @@ fn named<T: Copy>(all: &[(&str, T)], name: &str) -> Option<T> {
     all.iter().find(|a| a.0 == name).map(|a| a.1)
 }
 
+/// Which names there are, for a call with another one.
+fn no_such<'a>(what: &str, names: impl Iterator<Item = &'a str>) -> String {
+    let names: Vec<&str> = names.collect();
+    format!(
+        "There is no {what} of this name. There are: {}.",
+        names.join(", ")
+    )
+}
+
+fn has_contents(doc: &Doc) -> bool {
+    doc.fields().iter().any(|f| f.code.starts_with("TOC"))
+}
+
 /// The caret goes to the end of a block; of a table to its first cell.
 fn go_to(e: &mut Editor, block: BlockId) -> bool {
     let doc = e.doc();
@@ -101,12 +115,12 @@ fn design(e: &mut Editor, t: &DesignTask) -> Result<Vec<String>, String> {
         let set = THEMES
             .iter()
             .find(|s| s.name.eq_ignore_ascii_case(name.trim()));
-        let set = set.ok_or("There is no theme of this name.")?;
+        let set = set.ok_or_else(|| no_such("theme", THEMES.iter().map(|t| t.name)))?;
         e.set_theme(e.theme().with_all(set));
     }
     if let Some(name) = &t.style_set {
         let set = style_sets().position(|s| s.eq_ignore_ascii_case(name.trim()));
-        e.use_style_set(set.ok_or("There is no style set of this name.")?);
+        e.use_style_set(set.ok_or_else(|| no_such("style set", style_sets()))?);
     }
     match t.cover.as_deref().map(str::trim) {
         None => {}
@@ -114,7 +128,8 @@ fn design(e: &mut Editor, t: &DesignTask) -> Result<Vec<String>, String> {
             e.remove_cover();
         }
         Some(name) => {
-            let cover = named(&COVERS, name).ok_or("There is no cover of this name.")?;
+            let cover = named(&COVERS, name);
+            let cover = cover.ok_or_else(|| no_such("cover", COVERS.iter().map(|c| c.0)))?;
             let mut text = e.cover_text();
             for (new, old) in [
                 (&t.title, &mut text.title),
@@ -213,6 +228,11 @@ fn insert(doc: &Doc, t: &ObjectTask) -> Result<Vec<DocOp>, String> {
         return Err("Nothing can go after this block.".into());
     }
     let done = match t.kind {
+        // Two of them would only say the same twice.
+        ObjectKind::Contents if has_contents(e.doc()) => {
+            e.update_fields();
+            true
+        }
         ObjectKind::Contents => {
             let title = match t.text.trim() {
                 "" => "Contents",
@@ -225,7 +245,8 @@ fn insert(doc: &Doc, t: &ObjectTask) -> Result<Vec<DocOp>, String> {
             e.insert_chart(&chart, book)
         }
         ObjectKind::Diagram => {
-            let kind = Diagram::from_name(t.look.trim()).ok_or("type is no diagram's name.")?;
+            let kind = Diagram::from_name(t.look.trim());
+            let kind = kind.ok_or_else(|| no_such("diagram", Diagram::all().map(Diagram::name)))?;
             let entries = t.items.iter().map(|l| Entry {
                 text: l.text.trim().to_owned(),
                 level: l.level.min(3),
@@ -235,7 +256,12 @@ fn insert(doc: &Doc, t: &ObjectTask) -> Result<Vec<DocOp>, String> {
         ObjectKind::Icon => {
             let found = ed_shapes::find_icons(t.icon.trim());
             let icon = found.first().and_then(|i| crate::view::new_icon(i.name));
-            let icon = icon.ok_or("No icon is called so. Try another English word.")?;
+            let mut icon = icon.ok_or("No icon is called so. Try another English word.")?;
+            icon.fill = ShapeFill::Solid(DocColor::Theme {
+                color: ThemeColor::Accent1,
+                tint: None,
+                shade: None,
+            });
             e.insert_objects("Insert icon", vec![Inline::Shape(icon)], Vec::new()) == 1
         }
         ObjectKind::PageBreak => {
@@ -258,8 +284,16 @@ fn insert(doc: &Doc, t: &ObjectTask) -> Result<Vec<DocOp>, String> {
     if !done {
         return Err("This cannot go there.".into());
     }
+    renew(&mut e);
     before.extend(e.into_ops());
     Ok(before)
+}
+
+/// The headings may stand on other pages now than a table of contents says.
+fn renew(e: &mut Editor) {
+    if has_contents(e.doc()) {
+        e.update_fields();
+    }
 }
 
 fn set_page(e: &mut Editor, t: &PageTask) -> Result<(), String> {
@@ -316,7 +350,9 @@ fn design_table(e: &mut Editor, t: &TableTask) -> Result<(), String> {
         return Err("This block is no table.".into());
     }
     if let Some(name) = &t.design {
-        e.set_table_design(named(&TABLES, name).ok_or("There is no design of this name.")?);
+        let design = named(&TABLES, name);
+        let design = design.ok_or_else(|| no_such("design", TABLES.iter().map(|t| t.0)))?;
+        e.set_table_design(design);
     }
     for (part, on) in [
         (TablePart::TotalRow, t.total_row),
@@ -431,6 +467,12 @@ fn problems(e: &mut Editor) -> Vec<String> {
     out
 }
 
+/// Whether renewing the contents changes nothing.
+fn contents_are_right(mut e: Editor) -> bool {
+    e.update_fields();
+    e.into_ops().is_empty()
+}
+
 impl WordHands for Hands {
     fn looks(&self) -> Looks {
         Looks {
@@ -462,6 +504,7 @@ impl WordHands for Hands {
                     }
                     WordTask::Object(_) => {}
                 }
+                renew(&mut e);
                 e.into_ops()
             }
         };
@@ -475,7 +518,10 @@ impl WordHands for Hands {
         let mut e = editor(doc.clone())?;
         e.set_cursor_visible(false);
         e.lay_out_all();
-        let problems = problems(&mut e);
+        let mut problems = problems(&mut e);
+        if has_contents(doc) && !editor(doc.clone()).map(contents_are_right)? {
+            problems.push("The table of contents shows old titles or pages. insert_object with contents renews it.".into());
+        }
         let list = e.page_list();
         let shown: Vec<_> = pages
             .iter()
@@ -704,7 +750,12 @@ mod tests {
         let at = before.body()[1].0;
         for (name, args, part) in [
             ("design_document", json!({}), "at least one"),
-            ("design_document", json!({"theme": "Sunny"}), "no theme"),
+            (
+                "design_document",
+                json!({"theme": "Sunny"}),
+                "There are: Office",
+            ),
+            ("design_document", json!({"style_set": "Casual"}), "Clear"),
             ("design_document", json!({"cover": "band"}), "title"),
             (
                 "insert_object",
@@ -742,6 +793,39 @@ mod tests {
             assert!(error.contains(part), "{name} {args}: {error}");
         }
         assert!(tools.proposals().is_empty() && tools.scratch().body() == before.body());
+    }
+
+    /// A chart that comes in later moves the headings to other pages.
+    #[test]
+    fn the_contents_follow_what_comes_in_later() {
+        let mut before = letter();
+        let after = before.body()[2].0;
+        let p = Paragraph::new(
+            "The end",
+            ParaFormat {
+                outline: Some(0),
+                ..ParaFormat::default()
+            },
+        );
+        before.append(Container::Body, Block::Paragraph(p)).unwrap();
+        let page_of_end = |d: &Doc| -> String {
+            let all = d.body().iter().filter_map(|b| d.paragraph(*b));
+            let mut lines = all.map(|p| p.text.text.replace(ed_model::doc::OBJECT, ""));
+            lines.find(|t| t.starts_with("The end\t")).unwrap()
+        };
+        let contents = json!({"kind": "contents", "after": before.body()[0].0});
+        let page_break = json!({"kind": "page_break", "after": after});
+        let calls = [("insert_object", contents.clone())];
+        let (with, _) = run(&before, &calls);
+        assert_eq!(page_of_end(&with), "The end\t1");
+        let (moved, _) = run(&before, &[calls[0].clone(), ("insert_object", page_break)]);
+        assert_eq!(page_of_end(&moved), "The end\t2");
+        // Again it is renewed, not put there twice; here nothing is old.
+        let (_, answers) = run(&moved, &[("insert_object", contents)]);
+        assert!(
+            answers[0]["note"].as_str().unwrap().contains("so already"),
+            "{answers:?}"
+        );
     }
 
     #[test]

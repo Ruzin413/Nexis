@@ -4,7 +4,7 @@
 //! operations, which are proposed like any other change.
 
 use ed_ai_client::ToolDefinition;
-use ed_model::doc::{BlockId, Doc};
+use ed_model::doc::{BlockId, Container, Doc};
 use ed_model::doc_ops::DocOp;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -188,7 +188,7 @@ pub(super) fn definitions(looks: &Looks) -> Vec<ToolDefinition> {
         ),
         ToolDefinition::function(
             "insert_object",
-            "Put something after a block. contents: a table of contents from the headings. chart: type col, bar, line or pie, names, series. diagram: type is its name, items. icon: one word for it. caption: text, for the picture or table that the block is.",
+            "Put something after a block. contents: a table of contents from the headings; again, it renews the one there is. chart: type col, bar, line or pie, names, series. diagram: type is its name, items. icon: one word for it. caption: text, for the picture or table that the block is.",
             json!({"type": "object", "properties": {
                 "kind": {"type": "string", "enum": ["contents", "chart", "diagram", "icon", "page_break", "section_break", "caption"]},
                 "after": id, "text": text,
@@ -368,7 +368,12 @@ impl<'a> WordTools<'a> {
             .ops
             .iter()
             .filter_map(|op| match op {
-                DocOp::InsertBlocks { blocks, .. } => Some(blocks.top.clone()),
+                // Not the texts of shapes.
+                DocOp::InsertBlocks {
+                    parent: Container::Body,
+                    blocks,
+                    ..
+                } => Some(blocks.top.clone()),
                 _ => None,
             })
             .flatten()
