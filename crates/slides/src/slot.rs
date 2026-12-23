@@ -360,9 +360,10 @@ mod tests {
         // All of it is one step. The bytes of pictures stay until the file is
         // saved, which leaves out those nobody uses.
         assert!(e.undo());
-        let slides = |p: &Presentation| Presentation {
-            media: Default::default(),
-            ..p.clone()
+        let slides = |p: &Presentation| {
+            let mut p = p.clone();
+            p.media.clear();
+            p
         };
         assert_eq!(slides(e.presentation()), slides(&before));
         let wrong = Coming::Picture {
