@@ -395,7 +395,7 @@ impl<S: Shaper> Core<S> {
         let mut moved = false;
         for r in rows {
             match self.layout_row(&mut g, id, r, shown) {
-                Some(m) => moved |= m,
+                Some(m) => moved |= m || self.fits_above(&g, i, r),
                 None => return false,
             }
         }
@@ -451,6 +451,18 @@ impl<S: Shaper> Core<S> {
             align_cell(&mut g.rows, r, c, cell.v_align);
         }
         Some(moved)
+    }
+
+    /// Whether row `r`, which went whole to the next page, could begin right
+    /// below the row before it by now: at the same height the first lines of
+    /// its cells may have moved up.
+    fn fits_above(&self, g: &TableGeom, i: usize, r: usize) -> bool {
+        let Some((y, pages)) = self.items[i].flowed_at else {
+            return false;
+        };
+        let above = r.checked_sub(1).map(|r| &g.rows[r]);
+        let end = above.map_or(0.0, |r| r.top + r.height);
+        g.rows[r].top > end + 0.5 && self.starts_fit(g, r, y + f64::from(end), &pages)
     }
 
     /// The footnotes every row of a table refers to.
