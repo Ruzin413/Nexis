@@ -198,6 +198,7 @@ impl Brought {
         // For each column where a cell from above starts: the rows it still
         // covers, and its columns.
         let mut above = vec![(0usize, 1usize); count];
+        let mut looks: Vec<Option<Arc<str>>> = vec![None; count];
         for row in &t.rows {
             let mut cells = Vec::new();
             let mut next = row.cells.iter().peekable();
@@ -209,6 +210,8 @@ impl Brought {
                     above[at].0 -= 1;
                     let mut cell = self.blank(ids, span, &grid[at..at + span]);
                     cell.v_merge = Some(VMerge::Continue);
+                    // Its part of the lines and the color.
+                    cell.origin = looks[at].clone();
                     cells.push(cell);
                     at += span;
                     continue;
@@ -223,6 +226,7 @@ impl Brought {
                             above[at] = (c.rows - 1, span);
                         }
                         self.fill(doc, c, &mut cell, ids, depth);
+                        looks[at] = cell.origin.clone();
                         cells.push(cell);
                         at += span;
                     }
@@ -958,6 +962,15 @@ mod tests {
             [2, 3, 3]
         );
         assert_eq!(table.rows[2].cells[2].v_merge, Some(VMerge::Continue));
+        // The lines go around all of a merged cell.
+        let look = TableLook::of(doc, table);
+        let edges = |r: usize| look.cells[r][2].edges.map(|e| e.is_some());
+        assert!(
+            edges(1)[1] && edges(2)[1] && edges(2)[2],
+            "{:?} {:?}",
+            edges(1),
+            edges(2)
+        );
         assert_eq!(table.rows[0].cells[0].span, 2);
         // All of it is one step.
         e.undo();

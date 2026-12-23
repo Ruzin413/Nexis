@@ -255,9 +255,8 @@ fn one_end(text: &str, at: CellRef) -> Option<Option<(End, &str)>> {
             return Some((Some((own, false)), 1));
         }
         let n: u32 = rest[..digits].parse().ok()?;
-        (1..=most)
-            .contains(&n)
-            .then_some((Some((n - 1, true)), digits + 1))
+        let there = (1..=most).contains(&n);
+        there.then(|| (Some((n - 1, true)), digits + 1))
     };
     let (row, used) = side(text, 'R', at.row, MAX_ROWS)?;
     let (col, more) = side(&text[used..], 'C', at.col, MAX_COLS)?;
@@ -781,6 +780,7 @@ mod tests {
             "Table1[Sum]",
             "'a b'!RC",
             "\"open",
+            "R0C1",
         ] {
             assert_eq!(to(wrong), None, "{wrong}");
         }

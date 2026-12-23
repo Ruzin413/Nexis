@@ -182,6 +182,9 @@ impl State {
                 if self.covered.len() < end {
                     self.covered.resize(end, 0);
                 }
+                if self.covered[first..end].iter().any(|n| *n > 0) {
+                    return None;
+                }
                 self.covered[first..end].fill(rows);
                 self.at = end;
                 let style = attr(e, "StyleID").and_then(|s| self.looks.get(&s));

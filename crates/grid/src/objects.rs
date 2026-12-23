@@ -7,7 +7,7 @@ use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use ed_editor::picture::{picture_size, picture_type};
+use ed_editor::picture::{natural_size, picture_type};
 use ed_model::doc::{CharFormat, Media, Opaque, Theme};
 use ed_model::sheet::{DrawingKind, DrawingLink, LinkedTo, ShapePart, SheetDrawing};
 use ed_model::slides::{
@@ -416,7 +416,7 @@ pub(crate) fn new_picture(
     if picture_type(&bytes).is_none() {
         return Err("This is not a picture that can be shown.".into());
     }
-    let size = picture_size(&bytes).unwrap_or((400, 300));
+    let size = natural_size(&bytes).unwrap_or((400, 300));
     let media = add_picture(media, &bytes.into());
     let shape = Shape::new(ShapeId(0), "", ShapeKind::Picture(still(media)));
     Ok((shape, size))

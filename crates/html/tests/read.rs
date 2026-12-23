@@ -495,6 +495,28 @@ fn text_of_word_goes_out_as_it_came() {
 }
 
 #[test]
+fn a_moved_item_goes_out_with_its_own_indent() {
+    let c = office("word.html");
+    let page = ed_html::write(&c, ed_html::Kind::Text, &mut |_, _| None);
+    // Word adds the 36 points of the list: 54 in all, as it was there.
+    let item = &page[page.find("Inner").unwrap() - 400..];
+    assert!(item.contains("margin-left:18pt"), "{item}");
+    let b = again(&c, ed_html::Kind::Text);
+    assert_eq!(para(&b, 4).text.format.indent_left, Some(1080));
+    assert_eq!(para(&b, 3).text.format.indent_left, None);
+}
+
+#[test]
+fn cells_never_lie_on_each_other() {
+    let c = page("<table><tr><td>a<td rowspan=9>b<tr><td colspan=3>c<td>d</table>");
+    let t = table(&c);
+    assert_eq!(
+        (t.rows[1].cells[0].columns, t.rows[1].cells[1].column),
+        (1, 2)
+    );
+}
+
+#[test]
 fn cells_go_out_as_they_came() {
     use ed_html::{Kind, read_sheet};
     let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/excel.xml");

@@ -217,6 +217,18 @@ pub(crate) fn write_png(
     out
 }
 
+/// A PNG that says how many pixels it has to a metre.
+pub(crate) fn with_density(mut png: Vec<u8>, density: u32) -> Vec<u8> {
+    let mut about = [density.to_be_bytes(), density.to_be_bytes()].concat();
+    about.push(1);
+    let mut part = Vec::new();
+    chunk(&mut part, b"pHYs", &about);
+    // After the first part, which is 13 bytes and 12 around them.
+    let at = png.len().min(8 + 25);
+    png.splice(at..at, part);
+    png
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

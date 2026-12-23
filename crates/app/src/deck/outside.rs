@@ -115,7 +115,7 @@ impl SlidesView {
     }
 
     /// The selected shapes as they look on the slide, on nothing.
-    fn shapes_picture(&mut self) -> Option<Picture> {
+    fn shapes_picture(&mut self) -> Option<(Picture, f32)> {
         let scene = self.editor.scene(self.editor.current())?;
         let chosen = self.editor.selected_shapes();
         // One in a group is drawn by the group.
@@ -151,13 +151,14 @@ impl SlidesView {
         self.picture(&items, area, ed_render::Color(0))
     }
 
-    /// `area` is left, top, right and bottom in slide pixels.
+    /// `area` is left, top, right and bottom in slide pixels. With how many
+    /// pixels the picture has for each.
     fn picture(
         &mut self,
         items: &[ed_render::Item],
         area: [f32; 4],
         color: ed_render::Color,
-    ) -> Option<Picture> {
+    ) -> Option<(Picture, f32)> {
         let [left, top, right, bottom] = area;
         let (w, h) = ((right - left).max(1.0), (bottom - top).max(1.0));
         let scale = (8e6 / (w * h)).sqrt().min(2.0);
@@ -169,7 +170,8 @@ impl SlidesView {
         };
         let media = Some(&self.editor.presentation().media);
         let with = (self.editor.shaper(), media);
-        copied::drawn(&self.painter.drawn_on(items, scale, area, color, with))
+        let picture = copied::drawn(&self.painter.drawn_on(items, scale, area, color, with))?;
+        Some((picture, scale))
     }
 
     pub(super) fn copy(&mut self, _: &Copy, _: &mut Window, cx: &mut Context<Self>) {
@@ -395,7 +397,7 @@ impl SlidesView {
             let Some(m) = content.media.get(&i.media) else {
                 continue;
             };
-            let own = ed_editor::picture::picture_size(&m.bytes).unwrap_or((400, 300));
+            let own = ed_editor::picture::natural_size(&m.bytes).unwrap_or((400, 300));
             let own = (Emu::from(own.0) * 9525, Emu::from(own.1) * 9525);
             let (w, h) = match (i.width, i.height) {
                 (w, h) if w > 0 && h > 0 => (w, h),

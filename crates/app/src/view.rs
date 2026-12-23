@@ -52,7 +52,7 @@ mod objects;
 mod objects_chart;
 mod objects_diagram;
 mod objects_drawn;
-pub(crate) use objects_drawn::write_png;
+pub(crate) use objects_drawn::{with_density, write_png};
 mod objects_pane;
 mod objects_screen;
 mod objects_special;
@@ -837,7 +837,7 @@ impl DocumentView {
             let picture = copied::lone_picture(&content);
             let text =
                 Some(clipboard_text(&clip.text)).filter(|t| picture.is_none() || !t.is_empty());
-            let number = copied::put(text, html, picture, cx);
+            let number = copied::put(text, html, picture.map(|p| (p, 1.0)), cx);
             self.clip = Some((number, clip));
             return true;
         }

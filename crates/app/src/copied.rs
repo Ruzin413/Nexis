@@ -142,16 +142,17 @@ pub(crate) fn html(content: &Content, kind: Kind) -> Option<Vec<u8>> {
 }
 
 /// Puts what is copied there, in all its forms. The number tells it apart
-/// from what is copied later.
+/// from what is copied later. `picture` comes with its pixels for each one at
+/// 96 to an inch.
 pub(crate) fn put(
     text: Option<String>,
     html: Option<Vec<u8>>,
-    picture: Option<Picture>,
+    picture: Option<(Picture, f32)>,
     cx: &App,
 ) -> u64 {
     let mut copied = Copied {
         html,
-        picture: picture.map(|p| (png(&p), bitmap(&p))),
+        picture: picture.map(|(p, scale)| (png(&p, scale), bitmap(&p, scale))),
         ..Copied::default()
     };
     if let Some(text) = text {
@@ -181,21 +182,27 @@ pub(crate) fn lone_picture(content: &Content) -> Option<Picture> {
     Picture::from_image(&image)
 }
 
-fn png(p: &Picture) -> Vec<u8> {
-    write_png(p.width, p.height, p.pixels.as_flattened(), 4, 3)
+/// Pixels to a metre.
+fn density(scale: f32) -> u32 {
+    (scale * 96.0 / 0.0254).round() as u32
+}
+
+fn png(p: &Picture, scale: f32) -> Vec<u8> {
+    let png = write_png(p.width, p.height, p.pixels.as_flattened(), 4, 3);
+    crate::view::with_density(png, density(scale))
 }
 
 /// The picture on white, as programs show it that know no clear pixels: rows
 /// from the bottom up, of 24 bits, filled to 4 bytes.
-fn bitmap(p: &Picture) -> Vec<u8> {
+fn bitmap(p: &Picture, scale: f32) -> Vec<u8> {
     let mut out = Vec::with_capacity(40 + p.height * (p.width * 3 + 3));
     for v in [40u32, p.width as u32, p.height as u32] {
         out.extend(v.to_le_bytes());
     }
     out.extend(1u16.to_le_bytes());
     out.extend(24u16.to_le_bytes());
-    // Nothing packed, the size of it, 96 dots an inch and no list of colors.
-    for v in [0, 0, 3780u32, 3780, 0, 0] {
+    // Nothing packed, the size of it, the dots to a metre, no list of colors.
+    for v in [0, 0, density(scale), density(scale), 0, 0] {
         out.extend(v.to_le_bytes());
     }
     for row in p.pixels.chunks_exact(p.width.max(1)).rev() {
@@ -281,7 +288,7 @@ mod tests {
     #[test]
     fn a_bitmap_is_on_white_and_upside_down() {
         let p = Picture::from_rgba(1, 2, &[255, 0, 0, 255, 0, 0, 0, 0]).unwrap();
-        let b = bitmap(&p);
+        let b = bitmap(&p, 1.0);
         assert_eq!(b.len(), 40 + 8);
         assert_eq!(b[40..], [255, 255, 255, 0, 0, 0, 255, 0]);
         // A file with its head is one that the decoder knows.
@@ -299,9 +306,14 @@ mod tests {
     #[test]
     fn a_png_keeps_clear_pixels() {
         let p = Picture::from_rgba(2, 1, &[255, 0, 0, 255, 0, 0, 255, 128]).unwrap();
-        let image = gpui::Image::from_bytes(gpui::ImageFormat::Png, png(&p));
+        let image = gpui::Image::from_bytes(gpui::ImageFormat::Png, png(&p, 2.0));
         let svg = gpui::SvgRenderer::new(std::sync::Arc::new(()));
         let back = Picture::from_image(&image.to_image_data(svg).unwrap()).unwrap();
         assert_eq!(back.pixels, p.pixels);
+        // Two pixels for one: it is shown half as large.
+        let size = ed_editor::picture::natural_size(&png(&p, 2.0));
+        assert_eq!(size, Some((1, 1)));
+        let size = ed_editor::picture::natural_size(&png(&p, 1.0));
+        assert_eq!(size, Some((2, 1)));
     }
 }

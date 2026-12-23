@@ -277,6 +277,10 @@ fn para_css(f: &ParaFormat, level: Option<&Level>) -> String {
         if of_list(name) {
             continue;
         }
+        // Counted from where the list puts it.
+        let from = level.and_then(|l| l.para.indent_left);
+        let from = from.filter(|_| *name == "left").unwrap_or(0);
+        let m = m.map(|m| m - from);
         let _ = write!(css, "margin-{name}:{};", points(m.unwrap_or(0)));
     }
     if let Some(first) = f.indent_first.filter(|i| *i != 0 && level.is_none()) {

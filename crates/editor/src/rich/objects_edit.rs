@@ -27,7 +27,7 @@ use super::paint::{CURSOR, Layers};
 use super::runs::emu;
 use super::{DocEditor, Selection};
 use crate::frame::{self, Handle};
-use crate::picture::{picture_size, picture_type};
+use crate::picture::{natural_size, picture_type};
 
 /// How near to an object a click still takes it.
 const REACH: f32 = 4.0;
@@ -793,7 +793,7 @@ impl<S: Shaper> DocEditor<S> {
             let Some((kind, ending)) = picture_type(&bytes) else {
                 continue;
             };
-            let (w, h) = picture_size(&bytes).unwrap_or((300, 200));
+            let (w, h) = natural_size(&bytes).unwrap_or((300, 200));
             let room = self.core.sheet(0).column;
             let s = (room / w.max(1) as f32).min(1.0);
             let key = self.core.doc.new_media_key(ending, objects.len());

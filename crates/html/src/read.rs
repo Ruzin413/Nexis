@@ -590,6 +590,16 @@ impl<'a> Reader<'a, '_> {
         });
         let list = named.or(item.filter(|_| own.list.is_none()));
         let mut format = own.para_format(look, true);
+        if let Some(l) = list.filter(|_| tag.name == "li") {
+            // Its margin begins where the list puts it.
+            let level = &self.out.lists[l.list][l.level as usize].para;
+            format.indent_left = format
+                .indent_left
+                .map(|i| i + level.indent_left.unwrap_or(0));
+            if format.indent_left.is_none() {
+                format.indent_first = None;
+            }
+        }
         if let Some(l) = named {
             // Only what differs from the level is the paragraph's own.
             let level = &self.out.lists[l.list][l.level as usize].para;
@@ -770,7 +780,10 @@ impl<'a> Reader<'a, '_> {
             return;
         }
         let span = |name| tag.number(name).unwrap_or(1).max(1) as usize;
-        let columns = span("colspan").min(room);
+        // Up to what a cell above covers.
+        let free = |c: &usize| t.covered.get(*c).is_none_or(|n| *n == 0);
+        let wide = t.column..t.column + span("colspan").min(room);
+        let columns = wide.take_while(free).count();
         let rows = span("rowspan").min(MAX_ROWS);
         self.cells += columns;
         if t.covered.len() < t.column + columns {
