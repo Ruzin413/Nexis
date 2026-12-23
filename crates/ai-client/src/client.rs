@@ -193,6 +193,7 @@ pub fn run(
     let mut total_usage = Usage::default();
     let mut tool_rounds: u32 = 0;
     let mut answer_limit = None;
+    let mut tools = tools.to_vec();
     for message in messages.iter_mut() {
         message.thinking.for_new_request(&config.provider.base_url);
         message.pictures.clear();
@@ -209,7 +210,7 @@ pub fn run(
             &url,
             &headers,
             messages,
-            tools,
+            &tools,
             tool_rounds,
             &mut answer_limit,
             key.expose_secret(),
@@ -277,6 +278,7 @@ pub fn run(
             }
             messages.push(answer);
         }
+        tools.extend(executor.more_tools());
     }
 }
 

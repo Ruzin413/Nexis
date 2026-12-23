@@ -219,6 +219,12 @@ impl Usage {
 pub trait ToolExecutor {
     fn execute(&mut self, call: &ToolCall) -> Result<String, String>;
 
+    /// Tools to offer from now on besides those there are, asked for after
+    /// every round of calls.
+    fn more_tools(&mut self) -> Vec<ToolDefinition> {
+        Vec::new()
+    }
+
     /// Pictures that go with the answer just given.
     fn pictures(&mut self) -> Vec<Vec<u8>> {
         Vec::new()

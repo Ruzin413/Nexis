@@ -42,6 +42,15 @@ pub trait Page: Inspect + Clone {
     /// What a target is with its verb, for "... changed since this was
     /// suggested".
     fn name(target: &Self::Target) -> &'static str;
+    /// Whether an operation would do harm when `target` is no longer as it
+    /// was.
+    fn minds(_: &Self::Op, _: &Self::Target) -> bool {
+        true
+    }
+    /// The operation as it has to be for the document as it is now.
+    fn placed(&self, p: &Proposed<Self>) -> Self::Op {
+        p.op.clone()
+    }
 }
 
 /// Content a suggestion was based on.
@@ -134,8 +143,15 @@ impl<D: Page> PageReview<D> {
             let card = &mut self.cards[i];
             match list.get(card.id) {
                 Some(s) => {
-                    for change in s.ops().iter().flat_map(|p| &p.changes) {
-                        if !card.basis.iter().any(|b| b.target == change.target) {
+                    let all = s.ops().iter();
+                    let all = all.flat_map(|p| p.changes.iter().map(move |c| (&p.op, c)));
+                    let mut seen: Vec<&D::Target> = Vec::new();
+                    for (op, change) in all {
+                        if seen.contains(&&change.target) {
+                            continue;
+                        }
+                        seen.push(&change.target);
+                        if D::minds(op, &change.target) {
                             card.basis.push(Basis {
                                 target: change.target.clone(),
                                 value: change.old.clone(),
@@ -316,13 +332,12 @@ impl<D: Page> PageReview<D> {
             };
             let fits = history.transact(&mut trial, "", |tx| {
                 for p in ops {
-                    if p.changes
-                        .iter()
-                        .any(|c| !D::same(&c.old, &tx.doc().read(&c.target)))
-                    {
+                    let mut minded = p.changes.iter().filter(|c| D::minds(&p.op, &c.target));
+                    if minded.any(|c| !D::same(&c.old, &tx.doc().read(&c.target))) {
                         return Err(());
                     }
-                    tx.apply(&p.op).map_err(|_| ())?;
+                    let op = tx.doc().placed(p);
+                    tx.apply(&op).map_err(|_| ())?;
                 }
                 Ok(())
             });
@@ -676,5 +691,13 @@ impl Page for Presentation {
             SlideTarget::Slide(_) | SlideTarget::ShapeOrder(_) => "this slide was",
             SlideTarget::Shape(..) => "this text was",
         }
+    }
+
+    fn minds(op: &SlideOp, target: &SlideTarget) -> bool {
+        Presentation::minds(op, target)
+    }
+
+    fn placed(&self, p: &Proposed<Presentation>) -> SlideOp {
+        Presentation::placed(self, p)
     }
 }

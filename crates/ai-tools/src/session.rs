@@ -19,7 +19,7 @@ use crate::prompt::{
     SLIDES_SYSTEM_PROMPT, SYSTEM_PROMPT, WORD_SYSTEM_PROMPT, pdf_message, slides_message,
     without_file, word_message, workbook_message,
 };
-use crate::slides::{SlideEyes, SlideTools, TemplateShelf, slide_definitions};
+use crate::slides::{SlideEyes, SlideTools, TemplateShelf, asks_for_design};
 use crate::tools::{Proposal, Tools, definitions};
 use crate::word::{WordSelection, WordTools, word_definitions};
 
@@ -283,18 +283,17 @@ impl Session {
         on_event: &mut dyn FnMut(SessionEvent),
         cancel: &AtomicBool,
     ) -> Result<SessionSummary, Error> {
-        let mut definitions = slide_definitions();
         let mut tools = SlideTools::new(pres, suggestions, &self.author);
-        match help.eyes {
-            Some(eyes) => tools = tools.with_eyes(eyes, config.pictures),
-            None => definitions.retain(|d| d.function.name != "look"),
+        if let Some(eyes) = help.eyes {
+            tools = tools.with_eyes(eyes, config.pictures);
         }
-        match help.templates {
-            Some(shelf) => tools = tools.with_templates(shelf),
-            None => definitions.retain(|d| {
-                !d.function.name.ends_with("_templates") && !d.function.name.ends_with("_template")
-            }),
+        if let Some(shelf) = help.templates {
+            tools = tools.with_templates(shelf);
         }
+        if asks_for_design(&request.text) {
+            tools = tools.for_design();
+        }
+        let definitions = tools.definitions();
         self.ask(slides_message(
             &tools.first_view(request.slide),
             &tools.place_json(request.slide, &request.shapes),
@@ -447,6 +446,10 @@ impl ToolExecutor for Executor<'_, '_, '_> {
 
     fn pictures(&mut self) -> Vec<Vec<u8>> {
         self.tools.pictures()
+    }
+
+    fn more_tools(&mut self) -> Vec<ToolDefinition> {
+        self.tools.more_tools()
     }
 }
 

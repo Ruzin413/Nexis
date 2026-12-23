@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 use super::pages::main_master;
 use super::{SlideTools, place_name};
 use crate::rewrite::{fresh_ids, short};
-use crate::tools::{NoArgs, object};
+use crate::tools::NoArgs;
 
 /// Most templates listed in one answer.
 const MAX_LISTED: usize = 80;
@@ -273,38 +273,4 @@ fn dressed_layout(
         layout,
         background: like.layout_backgrounds.get(&found).cloned(),
     }
-}
-
-/// Names, descriptions and schemas of the tools here.
-pub(super) fn schemas() -> Vec<(&'static str, String, Value)> {
-    let text = |d: &str| json!({"type": "string", "description": d});
-    vec![
-        (
-            "list_templates",
-            "All templates with what each is good for.".into(),
-            object(json!({}), &[]),
-        ),
-        (
-            "use_template",
-            "Give the presentation the design of a template; text is kept.".into(),
-            object(
-                json!({"template": text("Id from list_templates.")}),
-                &["template"],
-            ),
-        ),
-        (
-            "save_template",
-            "Keep the present design as a new template, once the user wants that.".into(),
-            object(
-                json!({
-                    "name": text("Short, in the user's language."),
-                    "description": text("One or two plain sentences in the user's language: what it is for, and for whom."),
-                    "good_for": {"type": "array", "items": {"type": "string"}, "description": "2 to 8 short uses, such as wedding or thesis."},
-                    "language": text("en, ne, or empty for any."),
-                    "look": text("A few words: calm, dark green, serif."),
-                }),
-                &["name", "description", "good_for"],
-            ),
-        ),
-    ]
 }

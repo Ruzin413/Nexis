@@ -1,6 +1,7 @@
 //! Drawings, backgrounds and layouts: what the model sends against known
 //! places and looks, on slides and on what all slides follow.
 
+use ed_ai_client::{ToolDefinition, ToolExecutor};
 use ed_ai_tools::{
     Seen, SlideEyes, SlideTools, TemplateAbout, TemplateShelf, by_slide, slide_definitions,
     slides_of,
@@ -348,22 +349,27 @@ fn a_look_shows_what_was_worked_on() {
     }
 }
 
-/// Every token of the descriptions is paid for in each round.
+/// Every token of the descriptions is paid for in each round, so the ones
+/// for a design go out only when they are needed.
 #[test]
 fn the_descriptions_stay_short() {
-    let all = slide_definitions();
-    let size = |names: &[&str]| -> usize {
-        let some = all
-            .iter()
-            .filter(|d| names.contains(&d.function.name.as_str()));
-        some.map(|d| serde_json::to_string(d).unwrap().len()).sum()
-    };
-    let new = size(&["draw", "set_background", "design_layouts", "look"]);
-    let whole: usize = serde_json::to_string(&all).unwrap().len();
-    println!("descriptions: {whole} bytes, {new} of them for design");
-    // About four bytes are a token.
-    assert!(new < 6_500, "{new}");
-    assert!(whole < 21_000, "{whole}");
+    let size = |all: &[ToolDefinition]| serde_json::to_string(all).unwrap().len();
+    let has = |all: &[ToolDefinition], name: &str| all.iter().any(|d| d.function.name == name);
+    let (pres, _) = deck();
+    let (shelf, mut eyes, mut list) = (Shelf::default(), Asked::default(), Suggestions::new());
+    let tools = SlideTools::new(pres, &mut list, "AI").with_templates(&shelf);
+    let mut tools = tools.with_eyes(&mut eyes, false);
+    let small = tools.definitions();
+    assert!(size(&small) < 7_700, "{}", size(&small));
+    assert!(has(&small, "design_tools") && !has(&small, "draw"));
+    assert!(tools.more_tools().is_empty());
+    tools.call("design_tools", "{}").unwrap();
+    let more = tools.more_tools();
+    assert!(size(&more) < 5_200, "{}", size(&more));
+    assert!(has(&more, "draw") && tools.more_tools().is_empty());
+    // Together they are all there are.
+    assert_eq!(small.len() + more.len(), slide_definitions().len());
+    assert!(ed_ai_tools::SLIDES_SYSTEM_PROMPT.len() < 3_000);
 }
 
 /// Two templates, and what was kept.

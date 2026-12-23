@@ -16,7 +16,6 @@ use super::pages::{Draft, Page, find_page, places, places_json, read_box};
 use super::{LayoutArg, SlideTools};
 use crate::args::plain;
 use crate::rewrite::{fresh_ids, short};
-use crate::tools::object;
 use crate::word::AlignArg;
 
 const MAX_LAYOUTS_AT_ONCE: usize = 20;
@@ -400,42 +399,4 @@ fn draft(
         change_place(&mut draft, pres, p, ShapeId(id()))?;
     }
     Ok((draft, page))
-}
-
-/// Name, description and schema of the tool here.
-pub(super) fn schema() -> (&'static str, String, Value) {
-    let text = |d: &str| json!({"type": "string", "description": d});
-    let color = json!({"type": "string"});
-    let place = object(
-        json!({
-            "place": text("title, subtitle, content, content 2, text, picture; or footer for date, footer and number."),
-            "box": {"type": "array", "items": {"type": "number"}, "description": "[left, top, width, height]. A content, text or picture place that is not there yet is added."},
-            "size": {"type": "number", "description": "Of the text, in points."},
-            "color": color,
-            "bold": {"type": "boolean"},
-            "align": {"type": "string", "enum": ["left", "center", "right"]},
-            "anchor": {"type": "string", "enum": ["top", "middle", "bottom"]},
-            "remove": {"type": "boolean"},
-        }),
-        &["place"],
-    );
-    let layout = object(
-        json!({
-            "layout": {"type": ["string", "integer"], "description": "Name of a layout, \"master\" for the text of all, or a new name together with like."},
-            "like": text("Name of the layout a new one is copied from."),
-            "clear": {"type": "boolean", "description": "First take its drawings and background away."},
-            "master_drawings": {"type": "boolean", "description": "Whether what is drawn on the master shows."},
-            "text_color": text("Of all its text, such as light on a dark background."),
-            "places": {"type": "array", "items": place},
-        }),
-        &["layout"],
-    );
-    (
-        "design_layouts",
-        "Place and style the text of layouts, or make new ones; slides made from them follow. Units and colors as in draw.".into(),
-        object(
-            json!({"layouts": {"type": "array", "items": layout}}),
-            &["layouts"],
-        ),
-    )
 }

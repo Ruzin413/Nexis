@@ -13,6 +13,7 @@ mod shapes;
 mod templates;
 
 use std::collections::HashSet;
+use std::sync::LazyLock;
 
 use ed_ai_client::{ToolCall, ToolDefinition, ToolExecutor};
 use ed_model::doc::{CharFormat, OBJECT, RichText};
@@ -34,8 +35,8 @@ use crate::rewrite::{
     SHOWN_CHARS, apply_edits, checked_text, format_for, fresh_ids, occurrences, replace_found,
     rewrite, short,
 };
-use crate::tools::{NoArgs, Proposal, object};
-use crate::word::{FindTextArgs, MAX_CHANGES, changes, listed};
+use crate::tools::{NoArgs, Proposal};
+use crate::word::{FindTextArgs, MAX_CHANGES, listed};
 
 pub use group::{by_slide, slides_of};
 pub use look::{MAX_SHOWN, Seen, SlideEyes};
@@ -57,7 +58,7 @@ const PREVIEW_CHARS: usize = 80;
 const NOT_ACCEPTED: &str = "Proposed only: the user has not accepted it yet, and the presentation is unchanged until they do. Later tools in this request see it, marked as proposed.";
 
 /// The tools, in the order they are offered.
-pub const SLIDE_TOOL_NAMES: [&str; 20] = [
+pub const SLIDE_TOOL_NAMES: [&str; 21] = [
     "get_outline",
     "read_slide",
     "find",
@@ -78,6 +79,7 @@ pub const SLIDE_TOOL_NAMES: [&str; 20] = [
     "list_templates",
     "use_template",
     "save_template",
+    "design_tools",
 ];
 
 /// The tools of one request: a scratch copy of the presentation and the
@@ -93,6 +95,9 @@ pub struct SlideTools<'a> {
     sees: bool,
     looks: usize,
     shelf: Option<&'a dyn TemplateShelf>,
+    /// Whether the tools for a design were sent, and whether they should.
+    design: bool,
+    design_wanted: bool,
     /// Pages the model drew on, the latest last.
     worked_on: Vec<pages::Page>,
     /// Pictures for the answer to the call that made them.
@@ -116,8 +121,33 @@ impl<'a> SlideTools<'a> {
             sees: false,
             looks: 0,
             shelf: None,
+            design: false,
+            design_wanted: false,
             worked_on: Vec::new(),
             pictures: Vec::new(),
+        }
+    }
+
+    /// Sends the tools for a design from the start.
+    pub fn for_design(mut self) -> Self {
+        (self.design, self.design_wanted) = (true, true);
+        self
+    }
+
+    /// The tools to send with a request.
+    pub fn definitions(&self) -> Vec<ToolDefinition> {
+        let all = described().iter();
+        let now = all.filter(|d| self.offered(d) && (self.design || !d.design));
+        let needless = |d: &&Described| self.design && d.name == "design_tools";
+        now.filter(|d| !needless(d)).map(definition).collect()
+    }
+
+    /// Whether the app can do what a tool is for.
+    fn offered(&self, d: &Described) -> bool {
+        match d.name.as_str() {
+            "look" => self.eyes.is_some(),
+            "list_templates" | "use_template" | "save_template" => self.shelf.is_some(),
+            _ => true,
         }
     }
 
@@ -146,7 +176,14 @@ impl<'a> SlideTools<'a> {
     /// Runs one tool. Errors are messages for the model.
     pub fn call(&mut self, name: &str, arguments: &str) -> Result<Value, String> {
         let call = Call::read(name, arguments, &SLIDE_TOOL_NAMES, slide_definitions())?;
+        let design = described().iter().find(|d| d.name == call.name);
+        self.design_wanted |= design.is_some_and(|d| d.design);
         match call.name {
+            "design_tools" => {
+                let _: NoArgs = call.args()?;
+                self.design_wanted = true;
+                Ok(json!({"ready": "The tools for a design are there now."}))
+            }
             "get_outline" => {
                 let _: NoArgs = call.args()?;
                 Ok(self.outline())
@@ -596,12 +633,9 @@ impl<'a> SlideTools<'a> {
         let texts = by_place(new.content, 1)?;
         let mut lines = Vec::new();
         for p in texts.into_iter().flatten() {
-            let (text, level) = match p {
-                NewPara::Text(text) => (text, None),
-                NewPara::Level(LevelText { text, level }) => (text, level),
-            };
+            let (text, level) = p.parts();
             let tabs = "\t".repeat(usize::from(level.unwrap_or(0).min(8)));
-            lines.push(format!("{tabs}{}", slide_text(&text)?));
+            lines.push(format!("{tabs}{}", slide_text(text)?));
         }
         let mut copy = self.scratch.clone();
         // Ids of this proposal's own, clear of any the user makes meanwhile.
@@ -863,6 +897,15 @@ impl ToolExecutor for SlideTools<'_> {
     fn pictures(&mut self) -> Vec<Vec<u8>> {
         std::mem::take(&mut self.pictures)
     }
+
+    fn more_tools(&mut self) -> Vec<ToolDefinition> {
+        if self.design || !self.design_wanted {
+            return Vec::new();
+        }
+        self.design = true;
+        let new = described().iter().filter(|d| d.design && self.offered(d));
+        new.map(definition).collect()
+    }
 }
 
 /// The text bodies of a shape: its own, or its table's cells (0-based).
@@ -1013,10 +1056,7 @@ fn fill(shape: &mut Shape, paragraphs: &[NewPara]) -> Result<(), String> {
 fn with_paragraphs(old: &TextBody, new: &[NewPara]) -> Result<TextBody, String> {
     let mut wanted: Vec<(String, Option<u8>)> = Vec::new();
     for p in new {
-        let (text, level) = match p {
-            NewPara::Text(t) => (t, None),
-            NewPara::Level(LevelText { text, level }) => (text, *level),
-        };
+        let (text, level) = p.parts();
         if level.is_some_and(|l| l > 8) {
             return Err("level goes from 0 to 8.".into());
         }
@@ -1136,6 +1176,21 @@ enum NewPara {
     Level(LevelText),
 }
 
+impl NewPara {
+    /// The text and its level, which tabs in front say too.
+    fn parts(&self) -> (&str, Option<u8>) {
+        match self {
+            NewPara::Level(LevelText { text, level }) => (text, *level),
+            NewPara::Text(text) => {
+                let bare = text.trim_start_matches('\t');
+                let tabs = text.len() - bare.len();
+                let level = u8::try_from(tabs).unwrap_or(u8::MAX);
+                (bare, (level > 0).then_some(level))
+            }
+        }
+    }
+}
+
 #[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct LevelText {
@@ -1221,118 +1276,50 @@ struct ReplaceArgs {
     column: Option<usize>,
 }
 
-/// The tool definitions sent with every request about a presentation.
-pub fn slide_definitions() -> Vec<ToolDefinition> {
-    let slide = json!({"type": "integer", "description": "Id of the slide, from get_outline. Not its number."});
-    let shape = json!({"type": "integer", "description": "Id of the shape, from read_slide."});
-    let row =
-        json!({"type": "integer", "minimum": 1, "description": "For a table: the row, from 1."});
-    let column =
-        json!({"type": "integer", "minimum": 1, "description": "For a table: the column, from 1."});
-    let paragraphs = json!({
-        "type": "array",
-        "maxItems": MAX_SHAPE_PARAGRAPHS,
-        "description": "One entry per paragraph or bullet. Plain text, no Markdown and no bullet characters.",
-        "items": {
-            "type": "object",
-            "properties": {
-                "text": {"type": "string"},
-                "level": {"type": "integer", "minimum": 0, "maximum": 8, "description": "Indent level. Default: as it was, or 0."},
-            },
-            "required": ["text"],
-            "additionalProperties": false,
-        },
+/// One tool as `tools.json` describes it. What is said there goes out with
+/// every round and is paid for each time: the instruction says the rest,
+/// and answers to wrong calls say how to do it right.
+#[derive(Deserialize)]
+struct Described {
+    name: String,
+    description: String,
+    parameters: Value,
+    /// Sent only once a design is asked for.
+    #[serde(default)]
+    design: bool,
+}
+
+fn described() -> &'static [Described] {
+    static ALL: LazyLock<Vec<Described>> = LazyLock::new(|| {
+        // A test reads it.
+        serde_json::from_str(include_str!("slides/tools.json")).unwrap_or_default()
     });
-    let mut all = vec![
-        ToolDefinition::function(
-            "get_outline",
-            "Not needed for a file given complete. The slides in order with ids and titles, and the layouts for new slides with their places for text.",
-            object(json!({}), &[]),
-        ),
-        ToolDefinition::function(
-            "read_slide",
-            "Not needed for a file given complete. Read one slide: its shapes with ids, texts and tables, and the speaker notes.",
-            object(json!({"slide": slide}), &["slide"]),
-        ),
-        ToolDefinition::function(
-            "find",
-            format!(
-                "Find shapes and table cells that contain some text. Lists at most {MAX_MATCHES}."
-            ),
-            object(
-                json!({
-                    "query": {"type": "string", "description": "Text to look for."},
-                    "match_case": {"type": "boolean", "description": "Default false."},
-                }),
-                &["query"],
-            ),
-        ),
-        ToolDefinition::function(
-            "add_slide",
-            "Add slides from layouts, with title, text and speaker notes filled in. All slides that follow each other in one call.",
-            object(
-                json!({
-                    "slides": {
-                        "type": "array",
-                        "minItems": 1,
-                        "maxItems": MAX_NEW_SLIDES,
-                        "description": "The new slides in order.",
-                        "items": object(
-                            json!({
-                                "layout": {"type": ["integer", "string"], "description": "Id or name of a layout. Default: one with a title and one place for text."},
-                                "title": {"type": "string"},
-                                "content": {"type": "array", "description": "Text for the layout's other text places, in order: one list of paragraphs per place.", "items": paragraphs},
-                                "notes": {"type": "string", "description": "Speaker notes."},
-                                "show": {
-                                    "type": "object",
-                                    "description": format!("Instead of content, or beside it: what Nexis lays out well by itself, on a layout it chooses. {SHOW_HELP}"),
-                                    "properties": {"kind": {"type": "string", "enum": ["cards", "steps", "list", "circle", "timeline", "numbers", "table", "chart", "plan", "quote", "picture"]}},
-                                    "required": ["kind"],
-                                },
-                            }),
-                            &[],
-                        ),
-                    },
-                    "after": {"type": "integer", "description": "Id of the slide they follow; 0 for the start. Default: the end."},
-                }),
-                &["slides"],
-            ),
-        ),
-        ToolDefinition::function(
-            "set_text",
-            "Set the whole text of shapes or table cells, all in one call. Words that stay the same keep their formatting.",
-            changes(
-                json!({"slide": slide, "shape": shape, "paragraphs": paragraphs, "row": row, "column": column}),
-                &["slide", "shape", "paragraphs"],
-            ),
-        ),
-        ToolDefinition::function(
-            "replace_text",
-            "Replace some words in shapes or table cells, all in one call.",
-            changes(
-                json!({
-                    "slide": slide,
-                    "shape": shape,
-                    "find": {"type": "string", "description": "The exact words to replace. They must occur once, unless all is true."},
-                    "text": {"type": "string", "description": "The new words."},
-                    "all": {"type": "boolean", "description": "Replace every occurrence. Default false."},
-                    "row": row,
-                    "column": column,
-                }),
-                &["slide", "shape", "find", "text"],
-            ),
-        ),
-        ToolDefinition::function(
-            "delete_slide",
-            "Delete a slide.",
-            object(json!({"slide": slide}), &["slide"]),
-        ),
+    &ALL
+}
+
+fn definition(d: &Described) -> ToolDefinition {
+    ToolDefinition::function(&d.name, &d.description, d.parameters.clone())
+}
+
+/// Every tool for a presentation. A request gets those it needs, see
+/// [`SlideTools::definitions`].
+pub fn slide_definitions() -> Vec<ToolDefinition> {
+    described().iter().map(definition).collect()
+}
+
+/// Whether a request is about the design, so that its tools go along at
+/// once. Otherwise the model asks for them.
+pub(crate) fn asks_for_design(request: &str) -> bool {
+    let text = request.to_lowercase();
+    let words = [
+        "design",
+        "draw",
+        "background",
+        "ornament",
+        "new template",
+        "\u{921}\u{93f}\u{91c}\u{93e}\u{907}\u{928}",
+        "\u{92c}\u{941}\u{91f}\u{94d}\u{91f}\u{93e}",
+        "\u{92a}\u{943}\u{937}\u{94d}\u{920}\u{92d}\u{942}\u{92e}\u{93f}",
     ];
-    let more = shapes::schemas()
-        .into_iter()
-        .chain(draw::schemas())
-        .chain([layouts::schema(), look::schema()])
-        .chain(templates::schemas());
-    all.extend(more.map(|(name, what, takes)| ToolDefinition::function(name, what, takes)));
-    all
+    words.iter().any(|w| text.contains(w))
 }

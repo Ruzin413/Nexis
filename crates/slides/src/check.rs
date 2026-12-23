@@ -56,6 +56,8 @@ pub enum Problem {
     /// Its left edge is nearly that of another shape: so many 1000ths of
     /// the slide's width beside it.
     NotInLine { other: ShapeId, by: u32 },
+    /// The text fills so many percent of a large place, at this size.
+    MuchSpace { filled: u32, points: f32 },
     /// A place of the layout nobody filled.
     EmptyPlace,
 }
@@ -98,6 +100,9 @@ impl Finding {
                 "{what} starts {by} beside the left edge of the shape with id {}; put them in one line.",
                 other.0
             ),
+            Problem::MuchSpace { filled, points } => format!(
+                "The text of {what} fills only {filled} % of its place, at {points:.0} points. Write it in 24 to 28, or show the contents as a block instead: steps, cards, numbers, a picture or a chart."
+            ),
             Problem::EmptyPlace => format!("The place {what} is empty: fill or delete it."),
         }
     }
@@ -122,6 +127,9 @@ pub fn check<S: Shaper>(
     for b in &scene.shapes {
         text_problems(&look, b, footer(b.id), &mut found);
         fit_problems(&scene, b, &mut found);
+        if !footer(b.id) {
+            space_problems(&look, b, &mut found);
+        }
     }
     for (i, a) in look.texts.iter().enumerate() {
         for b in &look.texts[i + 1..] {
@@ -563,6 +571,32 @@ fn fit_problems(scene: &SlideScene, b: &ShapeBox, out: &mut Vec<(ShapeId, Proble
     }
 }
 
+/// A few small words at the top of a large place, with nothing else in it.
+fn space_problems(look: &Look, b: &ShapeBox, out: &mut Vec<(ShapeId, Problem)>) {
+    let (scene, r) = (look.scene, b.bounds());
+    let Some(t) = b.text.as_ref().filter(|_| !b.empty_placeholder) else {
+        return;
+    };
+    let share = t.height / t.inner.h.max(1.0);
+    if r.h < scene.height * 0.42 || r.w < scene.width * 0.3 || share >= 0.5 {
+        return;
+    }
+    let letters = look.texts.iter().filter(|x| x.shape == b.id);
+    let sizes = letters.flat_map(|x| &x.letters).map(|l| l.size);
+    let points = sizes.fold(0.0, f32::max);
+    // Large words with air around them are meant so.
+    if points <= 0.0 || points >= 32.0 {
+        return;
+    }
+    let holds = |x: &&ShapeBox| x.id != b.id && (x.text.is_some() || x.kind != BoxKind::Shape);
+    let others = scene.shapes.iter().filter(holds);
+    let taken: f32 = others.map(|x| shared(x.bounds(), r)).sum();
+    if taken < 0.1 * r.w * r.h {
+        let filled = (share * 100.0).round() as u32;
+        out.push((b.id, Problem::MuchSpace { filled, points }));
+    }
+}
+
 /// Edges nearly in line, and rows with uneven gaps.
 fn place_problems(
     look: &Look,
@@ -764,6 +798,24 @@ mod tests {
             matches!(found[..], [(20, Problem::NearEdge { edge: "left", .. })]),
             "{found:?}"
         );
+    }
+
+    #[test]
+    fn a_large_place_with_few_small_words_is_found() {
+        let place = |h: i64| text(20, at(60, 130, 880, h), "One\nTwo\nThree");
+        let found = problems(vec![place(330)], none);
+        assert!(
+            matches!(found[..], [(20, Problem::MuchSpace { filled, points })] if filled < 50 && points == 18.0),
+            "{found:?}"
+        );
+        // A smaller place, or a picture of its own in the empty part, is fine.
+        assert_eq!(problems(vec![place(150)], none), []);
+        let chart = text(
+            21,
+            at(60, 300, 880, 150),
+            "What it means\nin words\nand so on",
+        );
+        assert_eq!(problems(vec![place(330), chart], none), []);
     }
 
     #[test]

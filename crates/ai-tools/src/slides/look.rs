@@ -13,7 +13,6 @@ use serde_json::{Value, json};
 
 use super::pages::{Page, find_page};
 use super::{LayoutArg, SlideTools, place_name, takes_text};
-use crate::tools::object;
 
 /// Most slides in one look.
 pub const MAX_SHOWN: usize = 6;
@@ -214,21 +213,4 @@ impl SlideTools<'_> {
         out["looks_left"] = json!(MAX_LOOKS - self.looks);
         Ok(out)
     }
-}
-
-/// Name, description and schema of the tool here.
-pub(super) fn schema() -> (&'static str, String, Value) {
-    (
-        "look",
-        format!(
-            "See slides as they are now with your proposals, and what is wrong with them. Without arguments: what you worked on. At most {MAX_SHOWN} at once and {MAX_LOOKS} looks."
-        ),
-        object(
-            json!({
-                "slides": {"type": "array", "items": {"type": "integer"}, "description": "Ids."},
-                "layouts": {"type": "array", "items": {"type": "string"}, "description": "Names; shown with a slide that uses it or with sample text."},
-            }),
-            &[],
-        ),
-    )
 }

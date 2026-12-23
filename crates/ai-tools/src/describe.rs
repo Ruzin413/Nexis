@@ -179,6 +179,7 @@ pub fn describe_slides_call(name: &str, arguments: &str) -> String {
             _ => "Drawing".to_owned(),
         },
         "set_background" => "Preparing a background".to_owned(),
+        "design_tools" => "Preparing a design".to_owned(),
         "design_layouts" => "Designing the layouts".to_owned(),
         "look" => "Looking at the slides".to_owned(),
         "list_templates" => "Looking through the templates".to_owned(),

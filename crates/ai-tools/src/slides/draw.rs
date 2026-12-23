@@ -16,7 +16,6 @@ use super::path::{self, At, Step};
 use super::shapes::{brightness, plain_color, theme_color};
 use super::{LayoutArg, SlideTools};
 use crate::rewrite::{fresh_ids, short};
-use crate::tools::object;
 
 /// Most pieces in one drawing.
 const MAX_PIECES: usize = 60;
@@ -740,80 +739,6 @@ fn first_color(fill: &Fill, detail: Option<&FillDetail>) -> Option<Color> {
         (_, Some(FillDetail::Gradient(g))) => g.stops.first().map(|s| s.color.clone()),
         _ => None,
     }
-}
-
-/// Names, descriptions and schemas of the tools here.
-pub(super) fn schemas() -> Vec<(&'static str, String, Value)> {
-    let text = |d: &str| json!({"type": "string", "description": d});
-    let numbers = |d: &str| json!({"type": "array", "items": {"type": "number"}, "description": d});
-    let number = |d: &str| json!({"type": "number", "description": d});
-    let slide = json!({"type": "integer", "description": "Id of a slide, for this slide only."});
-    let layout = json!({"type": ["string", "integer"], "description": "Name of a layout, for the slides made from it, or \"master\" for all slides."});
-    let fill = json!({
-        "type": ["string", "array"],
-        "items": {"type": "string"},
-        "description": format!("One color, or several for a gradient. {COLOR_HELP}"),
-    });
-    let angle = number("Of a gradient: 0 left to right, 90 top to bottom (default).");
-    vec![
-        (
-            "draw",
-            "Draw real shapes behind the text. The slide is 1000 wide and 563 high (750 on 4:3); drawing beyond its edges is fine. Later shapes cover earlier ones. The shapes of one call are one drawing; the same name again replaces it, without shapes it goes.".into(),
-            object(
-                json!({
-                    "slide": slide,
-                    "layout": layout,
-                    "name": text("What it shows, such as Mountains."),
-                    "shapes": {"type": "array", "items": object(
-                        json!({
-                            "path": text("Like the d of an SVG path: M L H V C S Q T A Z."),
-                            "circle": numbers("Instead of path: [x, y, radius], or [x, y, rx, ry]."),
-                            "rect": numbers("Instead of path: [left, top, width, height]."),
-                            "round": number("Radius of the corners of rect."),
-                            "fill": fill,
-                            "angle": angle,
-                            "radial": {"type": "boolean", "description": "Gradient from the middle outwards."},
-                            "line": text("Color of the outline. Default: none."),
-                            "line_width": number("In points."),
-                            "dashed": {"type": "boolean"},
-                            "shadow": {"type": "boolean"},
-                            "repeat": object(
-                                json!({
-                                    "count": {"type": "integer"},
-                                    "dx": {"type": "number"},
-                                    "dy": {"type": "number"},
-                                    "turn": number("Degrees."),
-                                    "scale": {"type": "number"},
-                                    "around": numbers("[x, y] to turn about. Default: its middle."),
-                                }),
-                                &["count"],
-                            ),
-                        }),
-                        &[],
-                    )},
-                    "front": {"type": "boolean", "description": "Before the text of a slide instead."},
-                }),
-                &["name", "shapes"],
-            ),
-        ),
-        (
-            "set_background",
-            "Set the background: a color, a gradient, a quiet pattern over it, or both.".into(),
-            object(
-                json!({
-                    "slide": slide,
-                    "layout": layout,
-                    "fill": {"type": ["string", "array"], "items": {"type": "string"}, "description": "As in draw; none takes that of the master."},
-                    "angle": angle,
-                    "radial": {"type": "boolean"},
-                    "pattern": {"type": "string", "enum": ["none", "dots", "diamonds", "lines", "diagonal", "grid", "waves", "zigzag"]},
-                    "pattern_color": text("Default: hardly seen."),
-                    "pattern_size": number("Between its parts. Default 40."),
-                }),
-                &[],
-            ),
-        ),
-    ]
 }
 
 #[cfg(test)]
