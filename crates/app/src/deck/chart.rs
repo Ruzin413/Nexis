@@ -639,7 +639,7 @@ impl SlidesView {
         Some(
             // In a low window it is this that gives way, not the slide.
             base.h(gpx(260.))
-                .flex_shrink()
+                .flex_shrink(1.0)
                 .min_h_0()
                 .overflow_hidden()
                 .child(bar)

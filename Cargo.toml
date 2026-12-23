@@ -29,6 +29,7 @@ ed-chart = { path = "crates/chart" }
 ed-pdf-word = { path = "crates/pdf-word" }
 ed-spell = { path = "crates/spell" }
 ed-shapes = { path = "crates/shapes" }
+ed-html = { path = "crates/html" }
 ed-math = { path = "crates/math" }
 ed-print = { path = "crates/print" }
 ed-play = { path = "crates/play" }

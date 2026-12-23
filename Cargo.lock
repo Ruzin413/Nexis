@@ -1294,6 +1294,7 @@ dependencies = [
  "ed-docx",
  "ed-editor",
  "ed-grid",
+ "ed-html",
  "ed-model",
  "ed-opc",
  "ed-pdf",
@@ -1345,6 +1346,7 @@ version = "0.0.1"
 dependencies = [
  "ed-chart",
  "ed-docx",
+ "ed-html",
  "ed-math",
  "ed-model",
  "ed-render",
@@ -1368,6 +1370,7 @@ dependencies = [
  "ed-chart",
  "ed-editor",
  "ed-formula",
+ "ed-html",
  "ed-model",
  "ed-pptx",
  "ed-render",
@@ -1379,6 +1382,15 @@ dependencies = [
  "gpui_platform",
  "proptest",
  "unicode-segmentation",
+]
+
+[[package]]
+name = "ed-html"
+version = "0.0.1"
+dependencies = [
+ "ed-model",
+ "proptest",
+ "quick-xml 0.42.0",
 ]
 
 [[package]]

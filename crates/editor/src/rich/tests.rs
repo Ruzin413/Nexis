@@ -1119,12 +1119,11 @@ fn a_picture_adds_no_room_between_lines() {
     let mut e = DocEditor::new(FakeShaper, doc);
     e.set_viewport(800.0);
     e.display_list();
-    let height = |e: &DocEditor<FakeShaper>| e.core.layout(first).unwrap().lines[0].height;
     e.select_range(Pos::new(first, 0), Pos::new(first, 0));
     let mut spaced = |n| {
         e.set_paragraph(vec![ParaProp::LineSpacing(Some(LineSpacing::Auto(n)))]);
         e.display_list();
-        height(&e)
+        e.core.layout(first).unwrap().lines[0].height
     };
     let (single, more) = (spaced(240), spaced(360));
     // In Word a picture of 30 pt beside text of 13.45 pt makes a line of
@@ -1140,7 +1139,7 @@ fn three_clicks_select_the_paragraph() {
     let ids: Vec<BlockId> = e.doc().body().to_vec();
     let right = Align::Right;
     e.select_range(Pos::new(ids[1], 0), Pos::new(ids[1], 0));
-    e.set_paragraph(vec![ParaProp::Align(Some(right))]);
+    e.set_paragraph(vec![ParaProp::Align(Some(right.clone()))]);
     let y = |e: &mut DocEditor<FakeShaper>, i: usize| {
         e.select_range(Pos::new(ids[i], 1), Pos::new(ids[i], 1));
         let r = e.caret_box();
