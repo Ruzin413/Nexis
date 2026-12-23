@@ -104,6 +104,9 @@ pub struct ModelInfo {
     /// says.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_output: Option<u64>,
+    /// Whether the model can see pictures, when the service says.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pictures: Option<bool>,
 }
 
 impl ModelInfo {
@@ -118,6 +121,7 @@ impl ModelInfo {
             completion_price: None,
             tools: None,
             max_output: None,
+            pictures: None,
         }
     }
 
@@ -191,6 +195,7 @@ pub fn run(
     let mut answer_limit = None;
     for message in messages.iter_mut() {
         message.thinking.for_new_request(&config.provider.base_url);
+        message.pictures.clear();
     }
 
     loop {
@@ -262,7 +267,15 @@ pub fn run(
                 return Err(Error::Cancelled);
             }
             let result = run_tool_call(call, executor, round.cut_off);
-            messages.push(Message::tool(&call.id, result));
+            let mut answer = Message::tool(&call.id, result);
+            let pictures = executor.pictures();
+            if config.pictures && !pictures.is_empty() {
+                // Only the latest look counts, and each is paid for again in
+                // every round.
+                messages.iter_mut().for_each(|m| m.pictures.clear());
+                answer.pictures = pictures.into_iter().map(Into::into).collect();
+            }
+            messages.push(answer);
         }
     }
 }

@@ -8,6 +8,7 @@ publish.workspace = true
 ed-model.workspace = true
 ed-formula.workspace = true
 ed-ai-client.workspace = true
+ed-shapes.workspace = true
 thiserror.workspace = true
 serde.workspace = true
 serde_json.workspace = true

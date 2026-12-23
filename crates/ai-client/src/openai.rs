@@ -9,6 +9,7 @@ use serde_json::Value;
 use crate::client::{ApiError, Event, ModelInfo, Round, Stream, map_api_error};
 use crate::config::Config;
 use crate::error::Error;
+use crate::pictures::{Sent, sent};
 use crate::provider::{Listing, StreamUsage};
 
 /// Most entries read from one model list.
@@ -18,7 +19,7 @@ use crate::types::{FunctionCall, Message, Thinking, ToolCall, ToolDefinition, Us
 #[derive(Serialize)]
 struct ChatRequest<'a> {
     model: &'a str,
-    messages: &'a [Message],
+    messages: Vec<Sent<'a>>,
     #[serde(skip_serializing_if = "<[ToolDefinition]>::is_empty")]
     tools: &'a [ToolDefinition],
     stream: bool,
@@ -53,7 +54,7 @@ pub(crate) fn request_body(
     let provider = &config.provider;
     let request = ChatRequest {
         model: config.model.trim(),
-        messages,
+        messages: sent(messages, provider.privacy_routing),
         tools,
         stream: true,
         max_tokens,
@@ -592,6 +593,12 @@ fn model_entry(entry: &Value, listing: Listing) -> Option<ModelInfo> {
         max_output: number("max_tokens")
             .or_else(|| number("max_completion_tokens"))
             .or_else(|| host_limit("max_completion_tokens")),
+        // OpenRouter and Hugging Face.
+        pictures: entry
+            .get("architecture")
+            .and_then(|a| a.get("input_modalities"))
+            .filter(|m| m.is_array())
+            .map(|m| has(m, "image")),
         id,
     })
 }

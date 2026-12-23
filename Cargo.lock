@@ -1134,6 +1134,7 @@ dependencies = [
  "ed-ai-client",
  "ed-formula",
  "ed-model",
+ "ed-shapes",
  "proptest",
  "serde",
  "serde_json",

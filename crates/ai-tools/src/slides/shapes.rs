@@ -8,17 +8,19 @@ use std::collections::BTreeSet;
 use std::ops::Range;
 
 use ed_model::doc::{Align, CharProp, Color, RichText, ThemeColor};
+use ed_model::history::Document;
 use ed_model::slide_ops::SlideOp;
 use ed_model::slides::{
-    Autofit, Background, BodyProps, Fill, FillDetail, Geometry, GradientShape, MoveDirection,
-    Outline, Picture, PlaceholderKind, Shape, ShapeId, ShapeKind, SlideCell, SlideId,
-    SlideParaProp, SlideRow, SlideTable, TextAnchor, TextBody, TextLoc, Transform, Transition,
-    TransitionKind,
+    Autofit, BodyProps, Fill, Geometry, MoveDirection, Outline, Picture, PlaceholderKind, Shape,
+    ShapeId, ShapeKind, SlideCell, SlideId, SlideParaProp, SlideRow, SlideTable, TextAnchor,
+    TextBody, TextLoc, Transform, Transition, TransitionKind,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::{MAX_LAYOUTS, NewPara, SlideTools, place_name, with_paragraphs};
+use super::draw::{COLOR_HELP, ink};
+use super::pages::{box_json, is_scenery, read_box};
+use super::{LayoutArg, MAX_LAYOUTS, NewPara, SlideTools, place_name, with_paragraphs};
 use crate::args::plain;
 use crate::cell_format::{is_sign, parse_color};
 use crate::rewrite::{fresh_ids, occurrences, short};
@@ -56,6 +58,8 @@ struct NewShape {
     picture: Option<String>,
     #[serde(default)]
     area: Option<AreaArg>,
+    #[serde(rename = "box")]
+    at: Option<Vec<f64>>,
     #[serde(default)]
     fill_color: Option<String>,
     #[serde(default)]
@@ -105,6 +109,8 @@ struct ShapeChange {
     shape: u64,
     #[serde(default)]
     area: Option<AreaArg>,
+    #[serde(rename = "box")]
+    at: Option<Vec<f64>>,
     #[serde(default)]
     fill_color: Option<String>,
     #[serde(default)]
@@ -141,8 +147,7 @@ struct FormatShape {
 pub(super) struct EditSlidesArgs {
     #[serde(default)]
     slides: Vec<u64>,
-    background: Option<String>,
-    background2: Option<String>,
+    layout: Option<LayoutArg>,
     transition: Option<TransitionArg>,
     hidden: Option<bool>,
     notes: Option<String>,
@@ -369,7 +374,7 @@ fn fitting(from: f64, fits: impl Fn(f64) -> bool) -> Option<f64> {
     sizes.into_iter().filter(|s| *s <= from).find(|s| fits(*s))
 }
 
-fn theme_color(color: ThemeColor) -> Color {
+pub(super) fn theme_color(color: ThemeColor) -> Color {
     Color::Theme {
         color,
         tint: None,
@@ -377,8 +382,13 @@ fn theme_color(color: ThemeColor) -> Color {
     }
 }
 
-/// A theme colour by name, or any other; `None` removes it.
+/// A colour that is seen in full; `None` removes it.
 fn slide_color(text: &str) -> Result<Option<Color>, String> {
+    Ok(ink(text)?.color)
+}
+
+/// A theme colour by name, or any other.
+pub(super) fn plain_color(text: &str) -> Result<Option<Color>, String> {
     use ThemeColor as T;
     let named = match plain(text.trim()).as_str() {
         "accent1" => T::Accent1,
@@ -391,7 +401,11 @@ fn slide_color(text: &str) -> Result<Option<Color>, String> {
         "light" | "light1" => T::Background1,
         "dark2" => T::Text2,
         "light2" => T::Background2,
-        _ => return Ok(parse_color(text)?.map(Color::Rgb)),
+        _ => {
+            let other = parse_color(text);
+            let other = other.map_err(|_| format!("'{text}' is not a color. {COLOR_HELP}"))?;
+            return Ok(other.map(Color::Rgb));
+        }
     };
     Ok(Some(theme_color(named)))
 }
@@ -401,7 +415,7 @@ fn fill_of(text: &str) -> Result<Fill, String> {
 }
 
 /// Brightness as the eye sees it, 0 to 1.
-fn brightness(rgb: u32) -> f64 {
+pub(super) fn brightness(rgb: u32) -> f64 {
     let part = |shift: u32| f64::from((rgb >> shift) & 0xFF) / 255.0;
     0.299 * part(16) + 0.587 * part(8) + 0.114 * part(0)
 }
@@ -451,9 +465,10 @@ impl SlideTools<'_> {
     }
 
     /// The box of a shape that takes up room on the slide. Lines, empty
-    /// places and pictures behind the whole slide take none.
+    /// places, drawings and pictures behind the whole slide take none.
     fn room_taken(&self, slide: SlideId, shape: &Shape) -> Option<Transform> {
-        if matches!(&shape.kind, ShapeKind::Auto(a) if a.connector) || is_free_place(shape) {
+        let line = matches!(&shape.kind, ShapeKind::Auto(a) if a.connector);
+        if line || is_free_place(shape) || is_scenery(shape) {
             return None;
         }
         let t = outer(&self.scratch.shape_transform(slide, shape.id)?);
@@ -489,8 +504,14 @@ impl SlideTools<'_> {
                 Some((self.room_taken(slide_id, s)?, name))
             })
             .collect();
-        let mut areas: Vec<Option<Area>> = Vec::new();
+        let mut boxes: Vec<Option<Transform>> = Vec::new();
         for (i, new) in args.shapes.iter().enumerate() {
+            // A box says exactly where, also on top of something: text on a
+            // card, a number in a circle.
+            if let Some(at) = &new.at {
+                boxes.push(Some(read_box(&self.scratch, at)?));
+                continue;
+            }
             let area = new.area.as_ref().map(AreaArg::read).transpose()?;
             if new.kind == Kind::Line {
                 if area.is_none() {
@@ -507,9 +528,15 @@ impl SlideTools<'_> {
                 }
                 there.push((t, format!("shape {} of this call", i + 1)));
             }
-            areas.push(area);
+            boxes.push(area.map(|a| grid.rect(a)));
         }
-        let open = areas.iter().filter(|a| a.is_none()).count();
+        // Those without a place share what the others leave.
+        for (t, new) in boxes.iter().zip(&args.shapes) {
+            if let (Some(t), Some(_)) = (t, &new.at) {
+                there.push((*t, "a shape of this call".into()));
+            }
+        }
+        let open = boxes.iter().filter(|a| a.is_none()).count();
         if open > 0 {
             let free = free_area(&grid, &there);
             let mut parts = free
@@ -521,8 +548,8 @@ impl SlideTools<'_> {
                     )
                 })?
                 .into_iter();
-            for area in areas.iter_mut().filter(|a| a.is_none()) {
-                *area = parts.next();
+            for t in boxes.iter_mut().filter(|t| t.is_none()) {
+                *t = parts.next().map(|a| grid.rect(a));
             }
         }
 
@@ -533,22 +560,20 @@ impl SlideTools<'_> {
             .filter(|s| is_free_place(s))
             .filter(|s| {
                 let t = self.scratch.shape_transform(slide_id, s.id);
-                let new = areas.iter().flatten().map(|a| grid.rect(*a));
-                t.is_some_and(|t| new.into_iter().any(|n| overlap(&n, &t, slack)))
+                let mut new = boxes.iter().flatten();
+                t.is_some_and(|t| new.any(|n| overlap(n, &t, slack)))
             })
             .map(|s| s.id)
             .collect();
         let start = slide.shapes.len() - covered.len();
         let mut shapes = Vec::new();
-        for (i, (new, area)) in args.shapes.iter().zip(&areas).enumerate() {
-            let area = area.ok_or("There is no room for this shape.")?;
-            let shape =
-                self.new_shape(slide_id, new, grid.rect(area))
-                    .map_err(|e| match count {
-                        1 => e,
-                        _ => format!("Shape {}: {e} Nothing was proposed.", i + 1),
-                    })?;
-            shapes.push((shape, area));
+        for (i, (new, t)) in args.shapes.iter().zip(&boxes).enumerate() {
+            let t = t.ok_or("There is no room for this shape.")?;
+            let shape = self.new_shape(slide_id, new, t).map_err(|e| match count {
+                1 => e,
+                _ => format!("Shape {}: {e} Nothing was proposed.", i + 1),
+            })?;
+            shapes.push((shape, t));
         }
         let first = fresh_ids(self.scratch.new_shape_id().0);
         let mut ops: Vec<SlideOp> = covered
@@ -559,10 +584,14 @@ impl SlideTools<'_> {
             })
             .collect();
         let mut made = Vec::new();
-        for (i, (mut shape, area)) in shapes.into_iter().enumerate() {
+        for (i, (mut shape, t)) in shapes.into_iter().enumerate() {
             shape.id = ShapeId(first + i as u64);
             shape.name = format!("{} {}", shape.name, i + 1);
-            made.push(json!({"shape": shape.id.0, "kind": what(&shape), "area": area.json()}));
+            let mut about = json!({"shape": shape.id.0, "kind": what(&shape), "box": box_json(&self.scratch, &t)});
+            if let Some(area) = grid.cells(&t).filter(|_| args.shapes[i].at.is_none()) {
+                about["area"] = area.json();
+            }
+            made.push(about);
             ops.push(SlideOp::InsertShape {
                 slide: slide_id,
                 index: start + i,
@@ -817,6 +846,7 @@ impl SlideTools<'_> {
         let mut ops = Vec::new();
         if args.delete {
             let others = args.area.is_some()
+                || args.at.is_some()
                 || args.fill_color.is_some()
                 || args.line_color.is_some()
                 || args.table_rows.is_some();
@@ -882,21 +912,41 @@ impl SlideTools<'_> {
             });
             did.push(format!("move to {}", area.words()));
         }
+        if let Some(at) = &args.at {
+            if args.area.is_some() {
+                return Err("Give area or box, not both.".into());
+            }
+            let old = place.unwrap_or_default();
+            let t = Transform {
+                rotation: old.rotation,
+                flip_h: old.flip_h,
+                flip_v: old.flip_v,
+                ..read_box(&self.scratch, at)?
+            };
+            place = Some(t);
+            ops.push(SlideOp::SetTransform {
+                slide,
+                shape: id,
+                transform: Some(t),
+            });
+            did.push("move".into());
+        }
+        let moved = args.area.is_some() || args.at.is_some();
         match (&shape.kind, &args.table_rows) {
-            (ShapeKind::Table(old), rows) if rows.is_some() || args.area.is_some() => {
+            (ShapeKind::Table(old), rows) if rows.is_some() || moved => {
                 let t = place.ok_or("This table has no place on the slide.")?;
                 let merged = |c: &SlideCell| c.grid_span > 1 || c.row_span > 1;
                 if old.rows.iter().flat_map(|r| &r.cells).any(merged) {
                     return Err("This table has merged cells, so its rows cannot be changed here. Use set_text for single cells.".into());
                 }
                 let mut table = old.clone();
-                let height = match (&args.area, rows) {
-                    (None, _) => {
+                let height = match moved {
+                    false => {
                         // Down to the margin at most.
                         let grid = self.grid();
                         (grid.height - grid.margins().1 - t.y).max(t.height)
                     }
-                    _ => t.height,
+                    true => t.height,
                 };
                 match rows {
                     Some(rows) => {
@@ -949,7 +999,7 @@ impl SlideTools<'_> {
         }
         if ops.is_empty() {
             return Err(
-                "Give at least one change: area, fill_color, line_color, table_rows or delete."
+                "Give at least one change: area, box, fill_color, line_color, table_rows or delete."
                     .into(),
             );
         }
@@ -1066,25 +1116,10 @@ impl SlideTools<'_> {
         }
         let notes = args.notes.as_deref().map(super::slide_text).transpose()?;
         let mut did = Vec::new();
-        let background = match (&args.background, &args.background2) {
-            (None, None) => None,
-            (Some(one), None) => {
-                did.push("background");
-                Some((slide_color(one)?, None))
-            }
-            (Some(one), Some(two)) => {
-                did.push("background");
-                let (Some(a), Some(b)) = (slide_color(one)?, slide_color(two)?) else {
-                    return Err("A gradient needs two colors.".into());
-                };
-                Some((Some(a), Some(b)))
-            }
-            (None, Some(_)) => {
-                return Err(
-                    "background2 is the second color of a gradient; give background too.".into(),
-                );
-            }
-        };
+        let layout = args.layout.as_ref().map(|l| self.layout(l)).transpose()?;
+        if layout.is_some() {
+            did.push("layout");
+        }
         if args.transition.is_some() {
             did.push("transition");
         }
@@ -1098,24 +1133,23 @@ impl SlideTools<'_> {
         }
         if did.is_empty() {
             return Err(
-                "Give at least one change: background, transition, hidden or notes.".into(),
+                "Give at least one change: layout, transition, hidden or notes. set_background changes the background.".into(),
             );
         }
         let mut ops = Vec::new();
+        // Places a layout adds get ids far from those the user makes.
+        let mut copy = self.scratch.clone();
+        if layout.is_some() {
+            copy.keep_ids_below(fresh_ids(copy.new_shape_id().0));
+        }
         for (id, _) in &slides {
             let slide = *id;
-            match &background {
-                Some((Some(a), Some(b))) => {
-                    // From top to bottom.
-                    let shape = GradientShape::Linear { angle: 5_400_000 };
-                    let detail = FillDetail::gradient(a.clone(), b.clone(), shape);
-                    ops.push(SlideOp::fill_background(slide, detail));
+            if let Some(layout) = layout {
+                let refused = |e| format!("The layout cannot be used: {e}.");
+                for op in copy.layout_ops(slide, layout).map_err(refused)? {
+                    copy.apply(&op).map_err(refused)?;
+                    ops.push(op);
                 }
-                Some((color, _)) => ops.push(SlideOp::SetBackground {
-                    slide,
-                    background: color.clone().map_or(Background::Inherit, Background::Solid),
-                }),
-                None => {}
             }
             if let Some(t) = args.transition {
                 let kind = match t {
@@ -1186,7 +1220,7 @@ impl SlideTools<'_> {
                 let op = copy
                     .move_slide_op(id, index)
                     .map_err(|e| format!("The slide cannot be moved: {e}."))?;
-                ed_model::history::Document::apply(&mut copy, &op)
+                copy.apply(&op)
                     .map_err(|e| format!("The slide cannot be moved: {e}."))?;
                 ops.push(op);
             }
@@ -1431,7 +1465,12 @@ pub(super) fn schemas() -> Vec<(&'static str, String, Value)> {
     let text = |d: &str| json!({"type": "string", "description": d});
     let slide = json!({"type": "integer", "description": "Id of the slide."});
     let shape = json!({"type": "integer", "description": "Id of the shape."});
-    let color = text("accent1 to accent6, dark, light, dark2, light2, #RRGGBB or none.");
+    let color = text("As in draw.");
+    let place = json!({
+        "type": "array",
+        "items": {"type": "number"},
+        "description": "Instead of area: [left, top, width, height] in the units of draw; may lie on other shapes.",
+    });
     let align = json!({"type": "string", "enum": ["left", "center", "right", "justify"]});
     let area = json!({
         "type": "object",
@@ -1465,7 +1504,7 @@ pub(super) fn schemas() -> Vec<(&'static str, String, Value)> {
     vec![
         (
             "add_shapes",
-            "Put text boxes, shapes, tables and pictures of the presentation on a slide. Without an area they share the free space evenly; nothing may overlap. Text gets the largest size that fits.".into(),
+            "Put text boxes, shapes, tables and pictures of the presentation on a slide. Without a place they share the free space evenly. Text gets the largest size that fits.".into(),
             object(
                 json!({
                     "slide": slide,
@@ -1476,6 +1515,7 @@ pub(super) fn schemas() -> Vec<(&'static str, String, Value)> {
                             "rows": rows,
                             "picture": text("Name of a picture, from get_outline."),
                             "area": area,
+                            "box": place,
                             "fill_color": color,
                             "line_color": color,
                             "font_color": color,
@@ -1497,6 +1537,7 @@ pub(super) fn schemas() -> Vec<(&'static str, String, Value)> {
                     "slide": slide,
                     "shape": shape,
                     "area": area,
+                    "box": place,
                     "fill_color": color,
                     "line_color": color,
                     "table_rows": rows,
@@ -1526,12 +1567,11 @@ pub(super) fn schemas() -> Vec<(&'static str, String, Value)> {
         ),
         (
             "edit_slides",
-            "Set the background, transition, notes or visibility of slides.".into(),
+            "Give slides another layout, a transition, notes, or hide them.".into(),
             object(
                 json!({
                     "slides": {"type": "array", "items": {"type": "integer"}, "description": "Ids. Default: all slides."},
-                    "background": color,
-                    "background2": text("Second color, for a gradient from top to bottom."),
+                    "layout": {"type": ["string", "integer"], "description": "Name of the layout; the text is kept."},
                     "transition": {"type": "string", "enum": ["none", "fade", "push", "wipe"]},
                     "hidden": {"type": "boolean", "description": "Left out of the show."},
                     "notes": text("Speaker notes, for one slide."),

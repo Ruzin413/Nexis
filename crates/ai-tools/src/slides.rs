@@ -3,6 +3,11 @@
 //! Slides and shapes are addressed by the presentation's own ids. One
 //! request works on a copy with its own proposals applied.
 
+mod draw;
+mod layouts;
+mod look;
+mod pages;
+mod path;
 mod shapes;
 
 use std::collections::HashSet;
@@ -29,6 +34,8 @@ use crate::rewrite::{
 use crate::tools::{NoArgs, Proposal, object};
 use crate::word::{FindTextArgs, MAX_CHANGES, changes, listed};
 
+pub use look::{MAX_SHOWN, Seen, SlideEyes};
+
 /// Most characters of text in one `read_slide` answer.
 pub const MAX_SLIDE_CHARS: usize = 20_000;
 /// Most paragraphs one shape takes.
@@ -45,7 +52,7 @@ const PREVIEW_CHARS: usize = 80;
 const NOT_ACCEPTED: &str = "Proposed only: the user has not accepted it yet, and the presentation is unchanged until they do. Later tools in this request see it, marked as proposed.";
 
 /// The tools, in the order they are offered.
-pub const SLIDE_TOOL_NAMES: [&str; 13] = [
+pub const SLIDE_TOOL_NAMES: [&str; 17] = [
     "get_outline",
     "read_slide",
     "find",
@@ -59,6 +66,10 @@ pub const SLIDE_TOOL_NAMES: [&str; 13] = [
     "edit_slides",
     "move_slides",
     "set_theme",
+    "draw",
+    "set_background",
+    "design_layouts",
+    "look",
 ];
 
 /// The tools of one request: a scratch copy of the presentation and the
@@ -69,6 +80,14 @@ pub struct SlideTools<'a> {
     author: String,
     touched: HashSet<SlideId>,
     proposals: Vec<Proposal>,
+    /// What shows slides, and whether the model can see pictures.
+    eyes: Option<&'a mut dyn SlideEyes>,
+    sees: bool,
+    looks: usize,
+    /// Pages the model drew on, the latest last.
+    worked_on: Vec<pages::Page>,
+    /// Pictures for the answer to the call that made them.
+    pictures: Vec<Vec<u8>>,
 }
 
 impl<'a> SlideTools<'a> {
@@ -84,7 +103,18 @@ impl<'a> SlideTools<'a> {
             author: author.into(),
             touched: HashSet::new(),
             proposals: Vec::new(),
+            eyes: None,
+            sees: false,
+            looks: 0,
+            worked_on: Vec::new(),
+            pictures: Vec::new(),
         }
+    }
+
+    /// Lets the model look at slides; `sees` when it can see pictures.
+    pub fn with_eyes(mut self, eyes: &'a mut dyn SlideEyes, sees: bool) -> Self {
+        (self.eyes, self.sees) = (Some(eyes), sees);
+        self
     }
 
     /// The copy with this request's proposals applied.
@@ -117,6 +147,10 @@ impl<'a> SlideTools<'a> {
             "edit_slides" => self.edit_slides(call.args()?),
             "move_slides" => self.move_slides(call.args()?),
             "set_theme" => self.set_theme(call.args()?),
+            "draw" => self.draw(call.args()?),
+            "set_background" => self.set_background(call.args()?),
+            "design_layouts" => self.design_layouts(call.args()?),
+            "look" => self.look(call.args()?),
             _ => Err(call.unknown(&SLIDE_TOOL_NAMES)),
         }
     }
@@ -185,10 +219,21 @@ impl<'a> SlideTools<'a> {
             .take(MAX_LAYOUTS)
             .map(|(id, l)| {
                 let places: Vec<&str> = l.shapes.iter().filter_map(place_name).collect();
-                json!({"id": id.0, "name": short(&l.name, PREVIEW_CHARS), "places": places})
+                let name = short(&l.name, PREVIEW_CHARS);
+                let mut out = json!({"id": id.0, "name": name, "places": places});
+                let drawings = self.drawings(pages::Page::Layout(*id));
+                if !drawings.is_empty() {
+                    out["drawings"] = json!(drawings);
+                }
+                out
             })
             .collect();
         let mut out = json!({"slides": slides, "layouts": layouts});
+        let master = pages::find_page(pres, &LayoutArg::Name("master".into()));
+        let drawings = master.map_or(Vec::new(), |m| self.drawings(m));
+        if !drawings.is_empty() {
+            out["master_drawings"] = json!(drawings);
+        }
         if !pres.media.is_empty() {
             let pictures: Vec<&String> = pres.media.keys().take(MAX_LAYOUTS).collect();
             out["pictures"] = json!(pictures);
@@ -248,6 +293,9 @@ impl<'a> SlideTools<'a> {
             let shape_id = shape["shape"].as_u64().unwrap_or_default();
             if let Some(area) = self.area_json(id, ShapeId(shape_id)) {
                 shape["area"] = area;
+            }
+            if let Some(t) = self.scratch.shape_transform(id, ShapeId(shape_id)) {
+                shape["box"] = pages::box_json(&self.scratch, &t);
             }
         }
         if left == 0 {
@@ -367,7 +415,10 @@ impl<'a> SlideTools<'a> {
                 }
             }
         }
-        self.touched.extend(touched);
+        for id in touched {
+            self.see(pages::Page::Slide(id, 0));
+            self.touched.insert(id);
+        }
         self.proposals.push(Proposal {
             id,
             label: label.clone(),
@@ -499,30 +550,8 @@ impl<'a> SlideTools<'a> {
         found.ok_or_else(|| "This presentation has no layouts for new slides.".to_owned())
     }
 
-    /// A layout by id or by name.
     fn layout(&self, wanted: &LayoutArg) -> Result<LayoutId, String> {
-        let pres = &self.scratch;
-        let found = match wanted {
-            LayoutArg::Id(id) => Some(LayoutId(*id)).filter(|id| pres.layouts.contains_key(id)),
-            LayoutArg::Name(name) => {
-                let named = |(_, l): &(&LayoutId, &Layout)| plain(&l.name) == plain(name);
-                let by_name = pres.layouts.iter().find(named).map(|(id, _)| *id);
-                let id = || name.trim().parse().ok().map(LayoutId);
-                by_name.or_else(|| id().filter(|id| pres.layouts.contains_key(id)))
-            }
-        };
-        found.ok_or_else(|| {
-            let all: Vec<String> = pres
-                .layouts
-                .iter()
-                .take(MAX_LAYOUTS)
-                .map(|(id, l)| format!("{} ({})", id.0, l.name))
-                .collect();
-            format!(
-                "There is no such layout. The layouts are: {}.",
-                all.join(", ")
-            )
-        })
+        find_layout(&self.scratch, wanted)
     }
 
     /// The text body named by the arguments; an empty one for a shape that
@@ -702,10 +731,39 @@ impl<'a> SlideTools<'a> {
     }
 }
 
+/// A layout by id or by name.
+fn find_layout(pres: &Presentation, wanted: &LayoutArg) -> Result<LayoutId, String> {
+    let found = match wanted {
+        LayoutArg::Id(id) => Some(LayoutId(*id)).filter(|id| pres.layouts.contains_key(id)),
+        LayoutArg::Name(name) => {
+            let named = |(_, l): &(&LayoutId, &Layout)| plain(&l.name) == plain(name);
+            let by_name = pres.layouts.iter().find(named).map(|(id, _)| *id);
+            let id = || name.trim().parse().ok().map(LayoutId);
+            by_name.or_else(|| id().filter(|id| pres.layouts.contains_key(id)))
+        }
+    };
+    found.ok_or_else(|| {
+        let all: Vec<String> = pres
+            .layouts
+            .iter()
+            .take(MAX_LAYOUTS)
+            .map(|(id, l)| format!("{} ({})", id.0, l.name))
+            .collect();
+        format!(
+            "There is no such layout. The layouts are: {}.",
+            all.join(", ")
+        )
+    })
+}
+
 impl ToolExecutor for SlideTools<'_> {
     fn execute(&mut self, call: &ToolCall) -> Result<String, String> {
         self.call(&call.function.name, &call.function.arguments)
             .map(|v| v.to_string())
+    }
+
+    fn pictures(&mut self) -> Vec<Vec<u8>> {
+        std::mem::take(&mut self.pictures)
     }
 }
 
@@ -987,7 +1045,7 @@ struct LevelText {
     level: Option<u8>,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(untagged)]
 enum LayoutArg {
     Id(u64),
@@ -1156,7 +1214,10 @@ pub fn slide_definitions() -> Vec<ToolDefinition> {
             object(json!({"slide": slide}), &["slide"]),
         ),
     ];
-    let more = shapes::schemas().into_iter();
+    let more = shapes::schemas()
+        .into_iter()
+        .chain(draw::schemas())
+        .chain([layouts::schema(), look::schema()]);
     all.extend(more.map(|(name, what, takes)| ToolDefinition::function(name, what, takes)));
     all
 }
