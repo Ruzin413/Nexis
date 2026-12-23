@@ -340,3 +340,16 @@ fn a_table_brings_the_style_that_draws_it() {
             .any(|s| s.kind == StyleKind::Table && s.id == "TableGrid")
     );
 }
+
+#[test]
+fn all_of_a_text_that_begins_with_a_table_is_copied() {
+    let mut from = editor(&[""]);
+    from.insert_table(1, 2);
+    let first = from.doc().body()[0];
+    assert!(from.doc().table(first).is_some());
+    from.select_all();
+    assert!(from.copy().unwrap().blocks.is_some());
+    let mut e = target();
+    assert!(e.paste_along(&from.copy_along().unwrap(), false));
+    assert_eq!(words(e.doc())[0], "[table]");
+}

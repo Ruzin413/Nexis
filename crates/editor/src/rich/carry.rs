@@ -641,10 +641,7 @@ impl<S: Shaper> DocEditor<S> {
         }
         let core = &self.core;
         let mut blocks = core.selection_blocks()?;
-        let (a, b) = core.ordered();
-        let first = core.first_para() == Some(a.block) && a.offset == 0;
-        let last = core.last_para() == Some(b.block) && b.offset == core.para_text(b.block).len();
-        if first && last && self.header_open().is_none() {
+        if core.selects_all() && self.header_open().is_none() {
             // All of the text ends with the mark of its last paragraph.
             let id = core.doc.body().iter().map(|b| b.0).max().unwrap_or(0);
             let used = blocks.blocks.iter().map(|b| b.0.0).max().unwrap_or(0);

@@ -91,6 +91,15 @@ impl<S: Shaper> Core<S> {
     pub(super) fn copy_blocks(&self) -> Option<Fragment> {
         let (a, b) = self.ordered();
         let mut out = Fragment::default();
+        let tables = self.items.iter().any(|i| self.doc.table(i.id).is_some());
+        if tables && self.selects_all() {
+            // The text may begin or end with a table.
+            for item in &self.items {
+                self.collect(item.id, &mut out.blocks);
+                out.top.push(item.id);
+            }
+            return Some(out);
+        }
         if let Some(rect) = self.cell_rect(a.block, b.block) {
             let table = self.cells_alone(&rect)?;
             self.collect_cells(&table, &mut out.blocks);
@@ -122,6 +131,14 @@ impl<S: Shaper> Core<S> {
             out.top.push(*id);
         }
         Some(out)
+    }
+
+    /// Whether all of the text is selected, from its first letter to its last.
+    pub(super) fn selects_all(&self) -> bool {
+        let (a, b) = self.ordered();
+        let last = b.offset == self.para_text(b.block).len();
+        let whole = a.offset == 0 && last;
+        whole && self.first_para() == Some(a.block) && self.last_para() == Some(b.block)
     }
 
     fn collect(&self, id: BlockId, out: &mut Vec<(BlockId, Block)>) {
