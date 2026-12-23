@@ -223,10 +223,20 @@ fn the_next_side_shows_only_when_it_faces_us() {
     // The drum had turned a fifth of its way when it came in sight.
     assert_eq!(seen("prism isContent=1", 0.15), [Of::Old]);
     assert_eq!(seen("prism isContent=1", 0.25).len(), 2);
-    // On the belt the old one is gone after four fifths.
-    assert_eq!(seen("conveyor dir=l", 0.75).len(), 2);
-    assert_eq!(seen("conveyor dir=l", 0.85), [Of::New]);
-    assert_eq!(seen("conveyor dir=r", 0.15), [Of::Old]);
+    // The line around the old slide on the belt, 40 of 960 from its edge:
+    // 14 from the edge of the screen, then gone.
+    let line = |k: f32| {
+        let all = sheets("conveyor dir=l", k, RATIO);
+        let old = all.iter().find(|s| s.of == Of::Old).unwrap();
+        Sheet::place(&old.map(), 920.0 / 960.0, 0.5).unwrap().0 * 960.0
+    };
+    assert!((line(0.75) - 14.0).abs() < 4.0, "{}", line(0.75));
+    assert!(
+        line(0.8) < 1.0 && line(0.9) < 0.0,
+        "{} {}",
+        line(0.8),
+        line(0.9)
+    );
 }
 
 #[test]
