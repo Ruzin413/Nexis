@@ -72,7 +72,7 @@ use thiserror::Error;
 
 pub use fonts::EmbeddedFont;
 pub use form_reuse::Reused;
-pub use properties::Properties;
+pub use properties::{Properties, read_properties, write_properties};
 pub use single::{SingleLink, read_single, write_single};
 pub use snippet::read_shapes;
 pub use template::{blank, save_new};

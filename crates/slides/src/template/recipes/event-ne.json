@@ -1,180 +1,476 @@
 {
-  "name": "कार्यक्रम",
-  "about": "विद्यालय, संघसंस्था वा परिवारको कार्यक्रमका लागि: निमन्त्रणा, समयतालिका, अतिथि र धन्यवाद। Program of an event in Nepali, with a garland and festive colors.",
-  "good_for": ["event program", "invitation", "कार्यक्रम", "निमन्त्रणा", "annual day", "wedding", "festival"],
-  "style": "festive, dark red and marigold, garland",
-  "language": "ne",
-  "colors": [
-    {
-      "name": "सयपत्री",
-      "text": "FFF7E8",
-      "back": "7A1022",
-      "text2": "FFD9A8",
-      "back2": "8F1B2F",
-      "accents": ["F7B52C", "F28C28", "F9CF5F", "7DB46C", "F4A3A8", "FFE3A3"]
-    },
-    {
-      "name": "मखमली",
-      "text": "FFFFFF",
-      "back": "4A1650",
-      "text2": "F1D3F4",
-      "back2": "5E2466",
-      "accents": ["F6BE3B", "EE8FC0", "FFD978", "8CC07A", "C9A7F0", "FFE6A8"]
-    },
-    {
-      "name": "मोरपङ्ख",
-      "text": "FFFFFF",
-      "back": "0B4650",
-      "text2": "C7ECEC",
-      "back2": "155864",
-      "accents": ["F5B93A", "F29A4B", "FFD978", "8ACB88", "7FD1D9", "FFE6A8"]
-    },
-    {
-      "name": "बिहानी",
-      "text": "4A1018",
-      "back": "FFF8EC",
-      "text2": "8A3A2A",
-      "back2": "FBEBD2",
-      "accents": ["F0A41E", "EE8A3C", "F6C94F", "8DBB6D", "F0A0A0", "F7DFA0"]
-    }
-  ],
-  "fonts": {"head": "Nirmala UI", "body": "Nirmala UI"},
-  "look": {
-    "title": 36,
-    "text": 22,
-    "bold": true,
-    "align": "ctr",
-    "mark": "bar",
-    "accent": "accent1",
-    "many": false,
-    "fill": "soft",
-    "corner": 8,
-    "icon": "circle",
-    "steps": "path",
-    "table": "lines"
+ "name": "कार्यक्रम",
+ "about": "विद्यालय, संघसंस्था वा परिवारको कार्यक्रमका लागि: निमन्त्रणा, समयतालिका, अतिथि र धन्यवाद। Program of an event in Nepali, with a garland and festive colors.",
+ "good_for": [
+  "event program",
+  "invitation",
+  "कार्यक्रम",
+  "निमन्त्रणा",
+  "annual day",
+  "wedding",
+  "festival"
+ ],
+ "style": "festive, dark red and marigold, garland",
+ "language": "ne",
+ "colors": [
+  {
+   "name": "सयपत्री",
+   "text": "FFF7E8",
+   "back": "7A1022",
+   "text2": "FFD9A8",
+   "back2": "8F1B2F",
+   "accents": [
+    "F7B52C",
+    "F28C28",
+    "F9CF5F",
+    "7DB46C",
+    "F4A3A8",
+    "FFE3A3"
+   ]
   },
-  "decor": [
-    {
-      "kind": "rosette",
-      "on": ["title", "section"],
-      "at": [430, 420, 420, 420],
-      "petals": 20,
-      "colors": ["back2", "accent2@45", "accent1@55", "accent3@70"]
-    },
-    {
-      "kind": "rosette",
-      "on": ["title", "closing"],
-      "at": [-170, 430, 440, 440],
-      "petals": 18,
-      "colors": ["back2", "accent2@60", "accent1@75", "accent3"]
-    },
-    {
-      "kind": "rosette",
-      "on": ["title", "closing"],
-      "at": [1010, 430, 440, 440],
-      "petals": 18,
-      "colors": ["back2", "accent2@60", "accent1@75", "accent3"]
-    },
-    {
-      "kind": "garland",
-      "on": ["title", "closing"],
-      "at": [0, -6, 1280, 178],
-      "count": 5,
-      "size": 15,
-      "colors": ["accent2", "accent1", "accent3"],
-      "leaf": "accent4"
-    },
-    {
-      "kind": "garland",
-      "on": ["inside", "section", "quote"],
-      "not": ["picture"],
-      "at": [0, -4, 1280, 74],
-      "count": 10,
-      "size": 7.5,
-      "colors": ["accent2", "accent1"],
-      "leaf": "accent4"
-    },
-    {"kind": "line", "on": ["inside", "section", "quote"], "at": [40, 690, 1200, 0], "color": "accent1@60", "width": 2}
-  ],
-  "pages": {
-    "*": {"title": {"at": [140, 84, 1000, 76]}, "area": [120, 194, 1040, 440]},
-    "title": {
-      "title": {"at": [140, 200, 1000, 130], "size": 60, "color": "accent1", "align": "ctr"},
-      "texts": [{"at": [240, 340, 800, 80], "size": 24, "align": "ctr"}]
-    },
-    "section": {
-      "title": {"at": [140, 180, 1000, 130], "size": 52, "color": "accent1", "align": "ctr"},
-      "texts": [{"at": [240, 318, 800, 70], "align": "ctr", "size": 22}]
-    },
-    "picture": {
-      "title": {"at": [700, 120, 500, 110], "align": "l"},
-      "texts": [{"at": [700, 250, 500, 360], "size": 20}],
-      "frames": [{"at": [0, 0, 620, 720], "scene": 1, "colors": {"sky": "accent1", "far": "accent2", "near": "back2", "sun": "accent3"}}]
-    },
-    "closing": {
-      "title": {"at": [140, 220, 1000, 140], "size": 60, "color": "accent1", "align": "ctr"},
-      "texts": [{"at": [270, 376, 740, 140], "size": 22, "align": "ctr"}]
-    }
+  {
+   "name": "मखमली",
+   "text": "FFFFFF",
+   "back": "4A1650",
+   "text2": "F1D3F4",
+   "back2": "5E2466",
+   "accents": [
+    "F6BE3B",
+    "EE8FC0",
+    "FFD978",
+    "8CC07A",
+    "C9A7F0",
+    "FFE6A8"
+   ]
   },
-  "slides": [
-    {"page": "title", "title": "वार्षिकोत्सव २०८३", "text": "विद्यालय वा संस्थाको नाम\nमिति, समय र स्थान"},
+  {
+   "name": "मोरपङ्ख",
+   "text": "FFFFFF",
+   "back": "0B4650",
+   "text2": "C7ECEC",
+   "back2": "155864",
+   "accents": [
+    "F5B93A",
+    "F29A4B",
+    "FFD978",
+    "8ACB88",
+    "7FD1D9",
+    "FFE6A8"
+   ]
+  },
+  {
+   "name": "बिहानी",
+   "text": "4A1018",
+   "back": "FFF8EC",
+   "text2": "8A3A2A",
+   "back2": "FBEBD2",
+   "accents": [
+    "F0A41E",
+    "EE8A3C",
+    "F6C94F",
+    "8DBB6D",
+    "F0A0A0",
+    "F7DFA0"
+   ]
+  }
+ ],
+ "fonts": {
+  "head": "Nirmala UI",
+  "body": "Nirmala UI"
+ },
+ "look": {
+  "title": 36,
+  "text": 22,
+  "bold": true,
+  "align": "ctr",
+  "mark": "bar",
+  "accent": "accent1",
+  "many": false,
+  "fill": "soft",
+  "corner": 8,
+  "icon": "circle",
+  "steps": "path",
+  "table": "lines"
+ },
+ "decor": [
+  {
+   "kind": "rosette",
+   "on": [
+    "title",
+    "section"
+   ],
+   "at": [
+    430,
+    420,
+    420,
+    420
+   ],
+   "petals": 20,
+   "colors": [
+    "back2",
+    "accent2@45",
+    "accent1@55",
+    "accent3@70"
+   ]
+  },
+  {
+   "kind": "rosette",
+   "on": [
+    "title",
+    "closing"
+   ],
+   "at": [
+    -170,
+    430,
+    440,
+    440
+   ],
+   "petals": 18,
+   "colors": [
+    "back2",
+    "accent2@60",
+    "accent1@75",
+    "accent3"
+   ]
+  },
+  {
+   "kind": "rosette",
+   "on": [
+    "title",
+    "closing"
+   ],
+   "at": [
+    1010,
+    430,
+    440,
+    440
+   ],
+   "petals": 18,
+   "colors": [
+    "back2",
+    "accent2@60",
+    "accent1@75",
+    "accent3"
+   ]
+  },
+  {
+   "kind": "garland",
+   "on": [
+    "title",
+    "closing"
+   ],
+   "at": [
+    0,
+    -6,
+    1280,
+    178
+   ],
+   "count": 5,
+   "size": 15,
+   "colors": [
+    "accent2",
+    "accent1",
+    "accent3"
+   ],
+   "leaf": "accent4"
+  },
+  {
+   "kind": "garland",
+   "on": [
+    "inside",
+    "section",
+    "quote"
+   ],
+   "not": [
+    "picture"
+   ],
+   "at": [
+    0,
+    -4,
+    1280,
+    74
+   ],
+   "count": 10,
+   "size": 7.5,
+   "colors": [
+    "accent2",
+    "accent1"
+   ],
+   "leaf": "accent4"
+  },
+  {
+   "kind": "line",
+   "on": [
+    "inside",
+    "section",
+    "quote"
+   ],
+   "at": [
+    40,
+    690,
+    1200,
+    0
+   ],
+   "color": "accent1@60",
+   "width": 2
+  }
+ ],
+ "pages": {
+  "*": {
+   "title": {
+    "at": [
+     140,
+     84,
+     1000,
+     76
+    ]
+   },
+   "area": [
+    120,
+    194,
+    1040,
+    440
+   ]
+  },
+  "title": {
+   "title": {
+    "at": [
+     140,
+     200,
+     1000,
+     130
+    ],
+    "size": 60,
+    "color": "accent1",
+    "align": "ctr"
+   },
+   "texts": [
     {
-      "page": "content",
-      "title": "हार्दिक निमन्त्रणा",
-      "text": "यस विद्यालयको वार्षिकोत्सवमा तपाईंको गरिमामय उपस्थितिका लागि हार्दिक अनुरोध गर्दछौँ।",
-      "show": {
-        "kind": "list",
-        "items": [
-          {"icon": "calendar", "head": "मिति", "text": "फागुन १५ गते, शनिबार"},
-          {"icon": "clock", "head": "समय", "text": "बिहान ११ बजेदेखि"},
-          {"icon": "map-pin", "head": "स्थान", "text": "विद्यालयको सभाहल"}
-        ]
-      }
-    },
+     "at": [
+      240,
+      340,
+      800,
+      110
+     ],
+     "size": 24,
+     "align": "ctr"
+    }
+   ]
+  },
+  "section": {
+   "title": {
+    "at": [
+     140,
+     180,
+     1000,
+     130
+    ],
+    "size": 52,
+    "color": "accent1",
+    "align": "ctr"
+   },
+   "texts": [
     {
-      "page": "content",
-      "title": "कार्यक्रमको समयतालिका",
-      "show": {
-        "kind": "list",
-        "items": [
-          {"sign": "११:००", "head": "अतिथि स्वागत", "text": "ब्याज वितरण र आसन ग्रहण"},
-          {"sign": "११:३०", "head": "राष्ट्रिय गान र स्वागत मन्तव्य", "text": "प्रधानाध्यापक"},
-          {"sign": "१२:००", "head": "सांस्कृतिक कार्यक्रम", "text": "नृत्य, गीत र नाटक"},
-          {"sign": "१:३०", "head": "पुरस्कार वितरण", "text": "उत्कृष्ट विद्यार्थी र खेलाडी"},
-          {"sign": "२:००", "head": "धन्यवाद र जलपान", "text": "सबै अतिथि र अभिभावक"}
-        ]
-      }
-    },
-    {"page": "section", "title": "सांस्कृतिक कार्यक्रम", "text": "विद्यार्थीहरूको प्रस्तुति"},
+     "at": [
+      240,
+      318,
+      800,
+      70
+     ],
+     "align": "ctr",
+     "size": 22
+    }
+   ]
+  },
+  "picture": {
+   "title": {
+    "at": [
+     700,
+     120,
+     500,
+     110
+    ],
+    "align": "l"
+   },
+   "texts": [
     {
-      "page": "content",
-      "title": "आजका प्रस्तुति",
-      "show": {
-        "kind": "cards",
-        "items": [
-          {"icon": "drum", "head": "लोक नृत्य", "text": "कक्षा ६ र ७ का विद्यार्थी, तीन समूहमा"},
-          {"icon": "mic", "head": "समूह गीत", "text": "विद्यालयको गायन समूह"},
-          {"icon": "drama", "head": "नाटक", "text": "“सफा गाउँ, राम्रो गाउँ”, कक्षा ९"}
-        ]
-      }
-    },
+     "at": [
+      700,
+      250,
+      500,
+      360
+     ],
+     "size": 20
+    }
+   ],
+   "frames": [
     {
-      "page": "content",
-      "title": "हाम्रो एक वर्ष",
-      "show": {
-        "kind": "numbers",
-        "items": [
-          {"value": "४८०", "text": "विद्यार्थी अध्ययनरत"},
-          {"value": "९२ %", "text": "वार्षिक परीक्षामा उत्तीर्ण"},
-          {"value": "१४", "text": "जिल्लास्तरीय पुरस्कार"}
-        ]
-      }
-    },
+     "at": [
+      0,
+      0,
+      620,
+      720
+     ],
+     "scene": 1,
+     "colors": {
+      "sky": "accent1",
+      "far": "accent2",
+      "near": "back2",
+      "sun": "accent3"
+     }
+    }
+   ]
+  },
+  "closing": {
+   "title": {
+    "at": [
+     140,
+     220,
+     1000,
+     140
+    ],
+    "size": 60,
+    "color": "accent1",
+    "align": "ctr"
+   },
+   "texts": [
     {
-      "page": "picture",
-      "title": "गत वर्षको सम्झना",
-      "text": "यहाँ गत वर्षको कार्यक्रमको तस्बिर राख्नुहोस् र त्यस दिनको एउटा रमाइलो कुरा लेख्नुहोस्।"
-    },
-    {"page": "closing", "title": "धन्यवाद", "text": "तपाईंको उपस्थितिका लागि हामी आभारी छौँ\nसम्पर्क: फोन नम्बर"}
-  ]
+     "at": [
+      270,
+      376,
+      740,
+      140
+     ],
+     "size": 22,
+     "align": "ctr"
+    }
+   ]
+  }
+ },
+ "slides": [
+  {
+   "page": "title",
+   "title": "वार्षिकोत्सव २०८३",
+   "text": "विद्यालय वा संस्थाको नाम\nमिति, समय र स्थान"
+  },
+  {
+   "page": "content",
+   "title": "हार्दिक निमन्त्रणा",
+   "text": "यस विद्यालयको वार्षिकोत्सवमा तपाईंको गरिमामय उपस्थितिका लागि हार्दिक अनुरोध गर्दछौँ।",
+   "show": {
+    "kind": "list",
+    "items": [
+     {
+      "icon": "calendar",
+      "head": "मिति",
+      "text": "फागुन १५ गते, शनिबार"
+     },
+     {
+      "icon": "clock",
+      "head": "समय",
+      "text": "बिहान ११ बजेदेखि"
+     },
+     {
+      "icon": "map-pin",
+      "head": "स्थान",
+      "text": "विद्यालयको सभाहल"
+     }
+    ]
+   }
+  },
+  {
+   "page": "content",
+   "title": "कार्यक्रमको समयतालिका",
+   "show": {
+    "kind": "list",
+    "items": [
+     {
+      "sign": "११:००",
+      "head": "अतिथि स्वागत",
+      "text": "ब्याज वितरण र आसन ग्रहण"
+     },
+     {
+      "sign": "११:३०",
+      "head": "राष्ट्रिय गान र स्वागत मन्तव्य",
+      "text": "प्रधानाध्यापक"
+     },
+     {
+      "sign": "१२:००",
+      "head": "सांस्कृतिक कार्यक्रम",
+      "text": "नृत्य, गीत र नाटक"
+     },
+     {
+      "sign": "१:३०",
+      "head": "पुरस्कार वितरण",
+      "text": "उत्कृष्ट विद्यार्थी र खेलाडी"
+     },
+     {
+      "sign": "२:००",
+      "head": "धन्यवाद र जलपान",
+      "text": "सबै अतिथि र अभिभावक"
+     }
+    ]
+   }
+  },
+  {
+   "page": "section",
+   "title": "सांस्कृतिक कार्यक्रम",
+   "text": "विद्यार्थीहरूको प्रस्तुति"
+  },
+  {
+   "page": "content",
+   "title": "आजका प्रस्तुति",
+   "show": {
+    "kind": "cards",
+    "items": [
+     {
+      "icon": "drum",
+      "head": "लोक नृत्य",
+      "text": "कक्षा ६ र ७ का विद्यार्थी, तीन समूहमा"
+     },
+     {
+      "icon": "mic",
+      "head": "समूह गीत",
+      "text": "विद्यालयको गायन समूह"
+     },
+     {
+      "icon": "drama",
+      "head": "नाटक",
+      "text": "“सफा गाउँ, राम्रो गाउँ”, कक्षा ९"
+     }
+    ]
+   }
+  },
+  {
+   "page": "content",
+   "title": "हाम्रो एक वर्ष",
+   "show": {
+    "kind": "numbers",
+    "items": [
+     {
+      "value": "४८०",
+      "text": "विद्यार्थी अध्ययनरत"
+     },
+     {
+      "value": "९२ %",
+      "text": "वार्षिक परीक्षामा उत्तीर्ण"
+     },
+     {
+      "value": "१४",
+      "text": "जिल्लास्तरीय पुरस्कार"
+     }
+    ]
+   }
+  },
+  {
+   "page": "picture",
+   "title": "गत वर्षको सम्झना",
+   "text": "यहाँ गत वर्षको कार्यक्रमको तस्बिर राख्नुहोस् र त्यस दिनको एउटा रमाइलो कुरा लेख्नुहोस्।"
+  },
+  {
+   "page": "closing",
+   "title": "धन्यवाद",
+   "text": "तपाईंको उपस्थितिका लागि हामी आभारी छौँ\nसम्पर्क: फोन नम्बर"
+  }
+ ]
 }

@@ -9,6 +9,7 @@ mod dark;
 mod deck;
 mod files;
 mod fonts;
+mod gallery;
 mod habits;
 mod opening;
 mod options;

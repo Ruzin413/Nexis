@@ -4,13 +4,14 @@
 //! Everything but [`window`] works without a window and is tested so.
 
 pub mod disk;
+pub mod form;
 pub mod guard;
 pub mod link;
 pub mod recent;
 pub mod recovery;
 pub mod sheet_file;
 pub mod slides_file;
-mod templates;
+pub mod templates;
 pub mod window;
 pub mod word_file;
 

@@ -61,7 +61,11 @@ impl About {
     /// What the file says; one that has no title gets `name`, and what it
     /// leaves out stays empty.
     pub fn of_file(file: &PptxFile, name: &str) -> About {
-        let p = file.properties();
+        About::of_properties(file.properties(), name)
+    }
+
+    /// The same for files of all kinds.
+    pub fn of_properties(p: Properties, name: &str) -> About {
         let title = match p.title.trim() {
             // PowerPoint puts this into files that nobody has named.
             "" | "PowerPoint Presentation" => name.to_owned(),
@@ -80,15 +84,19 @@ impl About {
 
     /// Writes it into the file.
     pub fn put_in(&self, file: &mut PptxFile) -> Result<(), ed_pptx::Error> {
+        file.set_properties(&self.to_properties())
+    }
+
+    pub fn to_properties(&self) -> Properties {
         let a = self.tidy();
-        file.set_properties(&Properties {
+        Properties {
             title: a.name,
             description: a.description,
             // Office parts tags by semicolons.
             keywords: a.good_for.join("; "),
             category: a.look,
             language: a.language,
-        })
+        }
     }
 
     /// Whether all words of `text` are somewhere in it.

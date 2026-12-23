@@ -457,6 +457,7 @@ impl<'s> Builder<'s> {
         }
         let number = mine
             .number
+            .or(all.number)
             .unwrap_or(!matches!(name, "title" | "closing" | "section"));
         if number {
             self.small(&mut d, false);

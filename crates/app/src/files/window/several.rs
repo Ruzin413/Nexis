@@ -10,7 +10,14 @@ pub(super) struct Open {
     handle: AnyWindowHandle,
     shell: Entity<Shell>,
     print: Entity<crate::print::PrintPane>,
+    templates: Entity<Gallery>,
     _subscriptions: Vec<Subscription>,
+}
+
+impl Open {
+    pub(super) fn templates(&self) -> &Entity<Gallery> {
+        &self.templates
+    }
 }
 
 fn id_of(window: &Window) -> WindowId {
@@ -26,7 +33,8 @@ impl Files {
         cx: &mut Context<Self>,
     ) {
         let (print, leaves) = print::pane(&shell, window, cx);
-        self.add_window_with(shell, print, leaves, window, cx);
+        let templates = gallery::place(&shell, own::folder(&self.prefs), window, cx);
+        self.add_window_with(shell, print, templates, leaves, window, cx);
         self.one_or_more(cx);
         // Keys go to the window they are pressed in, before anything else.
         let this = cx.weak_entity();
@@ -41,6 +49,7 @@ impl Files {
         &mut self,
         shell: Entity<Shell>,
         print: Entity<crate::print::PrintPane>,
+        templates: Entity<Gallery>,
         leaves: Subscription,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -54,6 +63,7 @@ impl Files {
             handle,
             shell,
             print,
+            templates,
             _subscriptions: subscriptions,
         });
     }
@@ -71,6 +81,7 @@ impl Files {
         if let Some(open) = self.windows.iter().find(|o| o.handle.window_id() == id) {
             self.shell = open.shell.clone();
             self.print = open.print.clone();
+            self.templates = open.templates.clone();
             self.sheet.update(cx, |s, cx| s.enter_window(id, cx));
         }
     }
@@ -132,6 +143,7 @@ impl Files {
         if let Some(next) = self.windows.first() {
             self.shell = next.shell.clone();
             self.print = next.print.clone();
+            self.templates = next.templates.clone();
         }
         self.one_or_more(cx);
         self.name_windows(None, cx);

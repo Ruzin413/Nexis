@@ -67,6 +67,7 @@ pub enum FileKind {
     Unknown,
 }
 
+/// For templates see [`super::form::template_kind`].
 pub fn kind_of(path: &Path) -> FileKind {
     let ext = path
         .extension()
@@ -78,20 +79,17 @@ pub fn kind_of(path: &Path) -> FileKind {
         "docx" => FileKind::Docx,
         "doc" => FileKind::NotYet("Word 97-2003 documents (.doc)"),
         "docm" => FileKind::NotYet("Word documents with macros (.docm)"),
-        "dotx" | "dotm" => FileKind::NotYet("Word templates"),
         "rtf" => FileKind::NotYet("RTF documents"),
         "odt" => FileKind::NotYet("OpenDocument text documents"),
         "xlsm" => FileKind::NotYet("Excel workbooks with macros (.xlsm)"),
         "xls" => FileKind::NotYet("Excel 97-2003 workbooks (.xls)"),
         "xlsb" => FileKind::NotYet("Excel binary workbooks (.xlsb)"),
-        "xltx" | "xltm" => FileKind::NotYet("Excel templates"),
         "csv" | "tsv" => FileKind::NotYet("CSV files"),
         "ods" => FileKind::NotYet("OpenDocument spreadsheets"),
         "pdf" => FileKind::Pdf,
         "pptx" => FileKind::Pptx,
         "ppt" => FileKind::NotYet("PowerPoint 97-2003 presentations (.ppt)"),
         "pptm" => FileKind::NotYet("PowerPoint presentations with macros (.pptm)"),
-        "potx" | "potm" => FileKind::NotYet("PowerPoint templates"),
         "ppsx" => FileKind::NotYet("PowerPoint shows (.ppsx)"),
         "odp" => FileKind::NotYet("OpenDocument presentations"),
         _ => FileKind::Unknown,
