@@ -1,5 +1,6 @@
 # Builds and tests Nexis on GitHub's computers, so that no PC has to.
-# The finished program lies under "Artifacts" of each run.
+# The finished program and its installer lie under "Releases": one of main, and
+# one for trying of wip. Each push replaces the one of its branch.
 name: build
 
 on:
@@ -31,17 +32,62 @@ jobs:
     name: nexis.exe
     runs-on: windows-latest
     timeout-minutes: 90
+    env:
+      # The C runtime goes into the program: a new PC does not have the DLL.
+      RUSTFLAGS: -C target-feature=+crt-static
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: rustup toolchain install $RUST --profile minimal && rustup default $RUST
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: cargo fetch --locked
+      - name: List of licences
+        shell: powershell
+        run: packaging\licences.ps1
       - run: cargo build --release --locked -p ed-app --bin nexis
+      - name: Installer
+        shell: powershell
+        run: |
+          packaging\build-installer.ps1 -Program target\release\nexis.exe
+          Copy-Item target\release\nexis.exe target\installer\
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: nexis
-          path: target/release/nexis.exe
+          path: |
+            target/installer/nexis.exe
+            target/installer/Nexis-Setup-*.exe
+            target/installer/THIRD-PARTY-LICENSES.txt
           if-no-files-found: error
           retention-days: 14
+
+  release:
+    name: release
+    needs: app
+    if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/wip'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: nexis
+          path: files
+      - run: |
+          if [ "$GITHUB_REF_NAME" = main ]; then
+            tag=nexis-main; title="Nexis"; kind=--latest
+            text="The good version."
+          else
+            tag=nexis-test; title="Nexis, newest version for trying"; kind=--prerelease
+            text="Has the newest features and known faults. Do not use it on files that matter."
+          fi
+          ls -l files
+          gh release delete "$tag" --cleanup-tag --yes || true
+          gh release create "$tag" files/* --target "$GITHUB_SHA" --title "$title" $kind \
+            --notes "$text For Windows 10 and 11, 64 bit. Built from ${GITHUB_SHA::8}; its tests: $RUN"
 
   test:
     name: tests, ${{ matrix.part }}
