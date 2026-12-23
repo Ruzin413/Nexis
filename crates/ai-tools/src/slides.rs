@@ -24,6 +24,7 @@ use ed_model::slides::{
     TextBody, TextLoc, slide_char,
 };
 use ed_model::suggest::{SuggestError, Suggestions};
+use ed_slides::slot::is_empty_place;
 use ed_slides::template::{self, Block};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
@@ -659,15 +660,14 @@ impl<'a> SlideTools<'a> {
             return Err("The slide cannot be made.".into());
         };
         let title = slide.title().map(|t| short(&t, 40)).unwrap_or_default();
-        let shapes: Vec<Shape> = slide.shapes.iter().flat_map(|s| s.flattened()).collect();
+        let empty = slide.shapes.iter().find(|s| is_empty_place(s));
+        let places = empty.map(|s| json!({"shape": s.id.0, "place": "picture"}));
         let op = SlideOp::InsertSlide {
             index,
             section,
             id,
             slide,
         };
-        let empty = shapes.iter().find(|s| s.name == "Picture goes here");
-        let places = empty.map(|s| json!({"shape": s.id.0, "place": "picture"}));
         Ok((op, id, title, places.into_iter().collect(), notes))
     }
 

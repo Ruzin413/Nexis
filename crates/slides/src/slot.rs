@@ -19,8 +19,14 @@ const COMING: u64 = 0x_51_07;
 /// points.
 const LINE: i64 = 190_000;
 const LETTERS: u32 = 16;
-/// The name of a place that a block leaves for a picture.
+/// How the name of a place that is left for a picture begins; a number
+/// follows where it was drawn.
 const EMPTY: &str = "Picture goes here";
+
+/// Whether this shape only keeps a place for a picture.
+pub fn is_empty_place(shape: &Shape) -> bool {
+    shape.name.starts_with(EMPTY)
+}
 
 /// What comes into a place.
 pub enum Coming {
@@ -69,8 +75,8 @@ impl<S: Shaper> SlideEditor<S> {
     /// The first empty place for a picture on the slide that is shown.
     pub fn empty_picture_place(&self) -> Option<ShapeId> {
         let slide = self.deck.pres.slide(self.current_slide()?)?;
-        let empty = |s: &&Shape| s.name == EMPTY;
-        slide.shapes.iter().find(empty).map(|s| s.id)
+        let empty = slide.shapes.iter().find(|s| is_empty_place(s));
+        empty.map(|s| s.id)
     }
 
     /// The place itself, or on a slide without one the right part.
@@ -126,7 +132,7 @@ impl<S: Shaper> SlideEditor<S> {
             inside && s.name.starts_with("Icon ")
         };
         let empty = slot.and_then(|s| shapes.iter().find(|x| x.id == s));
-        if empty.is_some_and(|s| s.name == EMPTY) {
+        if empty.is_some_and(is_empty_place) {
             gone.extend(shapes.iter().filter(sign).map(|s| s.id));
         }
         gone.retain(|id| shapes.iter().any(|s| s.id == *id));
@@ -288,7 +294,7 @@ mod tests {
         let (op, _) = new_slide(&mut pres, None, &made).unwrap();
         ed_model::history::Document::apply(&mut pres, &op).unwrap();
         let slide = pres.slide_ids()[1];
-        let empty = |s: &&Shape| s.name == "Picture goes here";
+        let empty = |s: &&Shape| is_empty_place(s);
         let slot = pres
             .slide(slide)
             .unwrap()
@@ -324,7 +330,7 @@ mod tests {
         assert!(
             names(&e)
                 .iter()
-                .all(|n| !n.starts_with("Icon ") && n != "Picture goes here")
+                .all(|n| !n.starts_with("Icon ") && !n.starts_with(EMPTY))
         );
 
         // Another one without an author takes the whole height again.
