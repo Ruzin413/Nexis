@@ -7,6 +7,7 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::thread;
 
 use super::eyes::Eyes;
+use super::hands::Hands;
 use super::pdf::PdfPages;
 use super::shelf::{Brought, Place, Shelf};
 use ed_ai_client::{ApiKey, Config, Error, ModelInfo, Retrying, Usage, list_models};
@@ -184,12 +185,14 @@ fn run(job: Job, config: &Config, key: &ApiKey, tx: &Sender<RunEvent>, cancel: &
             request,
         } => {
             let mut list = Suggestions::new();
-            let result = session.run_word(
+            let mut hands = Hands::default();
+            let result = session.run_word_with(
                 config,
                 key,
                 *doc,
                 &mut list,
                 &request,
+                Some(&mut hands),
                 &mut forward(describe_word_call),
                 cancel,
             );
