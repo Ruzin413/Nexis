@@ -1,10 +1,10 @@
 //! Where a design goes: one slide, a layout, or the master that every slide
 //! follows.
 
-use ed_model::doc::Color;
+use ed_model::doc::{Color, Emu};
 use ed_model::slide_ops::{LayoutPage, MasterPages, SlideOp};
 use ed_model::slides::{
-    Background, ColorMap, Emu, FillDetail, Layout, LayoutId, Master, MasterId, Presentation, Shape,
+    Background, ColorMap, FillDetail, Layout, LayoutId, Master, MasterId, Presentation, Shape,
     ShapeId, ShapeKind, SlideId, Transform, resolve_rgb,
 };
 use serde_json::{Value, json};

@@ -3,7 +3,8 @@
 //! A path is read into straight lines and curves with absolute places, turned
 //! and moved as asked, and becomes the outline of a shape of its own.
 
-use ed_model::slides::{CustomForm, Emu, Transform};
+use ed_model::doc::Emu;
+use ed_model::slides::{CustomForm, Transform};
 use ed_shapes::{Custom, CustomCmd, CustomPath, Fill, Value};
 
 pub(super) type At = [f64; 2];

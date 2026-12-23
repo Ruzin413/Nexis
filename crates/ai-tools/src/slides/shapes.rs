@@ -1140,7 +1140,8 @@ impl SlideTools<'_> {
         // Places a layout adds get ids far from those the user makes.
         let mut copy = self.scratch.clone();
         if layout.is_some() {
-            copy.keep_ids_below(fresh_ids(copy.new_shape_id().0));
+            let next = copy.new_shape_id().0;
+            copy.keep_ids_below(fresh_ids(next));
         }
         for (id, _) in &slides {
             let slide = *id;
