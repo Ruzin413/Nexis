@@ -12,6 +12,7 @@ mod cell_format;
 mod content;
 mod describe;
 mod formula;
+pub mod maker;
 pub mod pdf;
 mod prompt;
 mod recalc;
@@ -27,6 +28,7 @@ pub use address::{
 };
 pub use describe::{describe_call, describe_slides_call, describe_word_call};
 pub use formula::{check_formula, rewrite_formula};
+pub use maker::{TEMPLATE_PROMPT, TemplateEyes, TemplateMaker};
 pub use pdf::{
     PDF_SYSTEM_PROMPT, PdfRequest, PdfSource, PdfTools, describe_pdf_call, pdf_definitions,
 };

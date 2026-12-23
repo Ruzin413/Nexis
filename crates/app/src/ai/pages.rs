@@ -438,24 +438,31 @@ fn cut(text: &str, max: usize) -> String {
     }
 }
 
-/// Text for a row: one line, objects as a sign of their own.
+/// Text without the places of notes and pictures, which have no letters.
+fn words(text: &str) -> String {
+    let words = text.replace(OBJECT, "");
+    match words.trim().is_empty() && text.contains(OBJECT) {
+        true => "(a note or picture)".to_owned(),
+        false => words,
+    }
+}
+
+/// Text for a row, in one line.
 fn line(text: &str) -> String {
-    let text: String = text
-        .chars()
-        .map(|c| match c {
-            OBJECT => '\u{25a1}',
-            c if c.is_whitespace() => ' ',
-            c => c,
-        })
-        .collect();
+    let text = words(text).replace(char::is_whitespace, " ");
     cut(text.trim(), ROW_CHARS)
 }
 
 fn row(place: &str, old: &str, new: &str) -> CardRow {
+    let (before, mut after) = (line(old), line(new));
+    let count = |t: &str| t.matches(OBJECT).count();
+    if before == after && count(new) > count(old) {
+        after.push_str(" (with a note or picture)");
+    }
     CardRow {
         place: place.to_owned().into(),
-        old: line(old).into(),
-        new: line(new).into(),
+        old: before.into(),
+        new: after.into(),
     }
 }
 
@@ -582,7 +589,7 @@ impl Page for Doc {
                 out.push(b.text.text);
             }
         }
-        out.join("\n").replace(OBJECT, "\u{25a1}")
+        words(&out.join("\n"))
     }
 
     fn places(ops: &[Proposed<Doc>]) -> Vec<BlockId> {
@@ -679,7 +686,7 @@ impl Page for Presentation {
             }
         }
         out.retain(|t| !t.trim().is_empty());
-        out.join("\n").replace(OBJECT, "\u{25a1}")
+        words(&out.join("\n"))
     }
 
     fn places(ops: &[Proposed<Presentation>]) -> Vec<SlideId> {
@@ -711,5 +718,26 @@ impl Page for Presentation {
 
     fn placed(&self, p: &Proposed<Presentation>) -> SlideOp {
         Presentation::placed(self, p)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_note_has_no_empty_box_on_its_card() {
+        let shown = |old: &str, new: &str| {
+            let r = row("Text", old, new);
+            (r.old.to_string(), r.new.to_string())
+        };
+        let own = |a: &str, b: &str| (a.to_owned(), b.to_owned());
+        assert_eq!(
+            shown("29 million.", "29 million.\u{fffc}"),
+            own("29 million.", "29 million. (with a note or picture)")
+        );
+        assert_eq!(shown("", "29 million.\u{fffc}"), own("", "29 million."));
+        assert_eq!(shown("", "\u{fffc}"), own("", "(a note or picture)"));
+        assert_eq!(shown("a\tb", "a\nc"), own("a b", "a c"));
     }
 }

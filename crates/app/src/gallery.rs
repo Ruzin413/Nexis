@@ -8,6 +8,7 @@
 mod creator;
 mod page;
 mod pictures;
+mod sentence;
 pub mod shelf;
 mod strip;
 
@@ -84,6 +85,7 @@ pub struct Gallery {
     made: VecDeque<Made>,
     /// A template is being created: the choices, and what comes of them.
     creator: Option<creator::Creator>,
+    assistant: Option<WeakEntity<crate::ai::panel::Assistant>>,
     draft: Option<Entry>,
     draft_number: u64,
     /// Its slides before the last choice, by number and width, shown until
@@ -154,6 +156,7 @@ impl Gallery {
             drawn_now: 0,
             made: VecDeque::new(),
             creator: None,
+            assistant: None,
             draft: None,
             draft_number: 0,
             before: HashMap::new(),

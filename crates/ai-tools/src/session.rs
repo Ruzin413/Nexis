@@ -15,6 +15,7 @@ use ed_model::suggest::Suggestions;
 
 use crate::address::{Range, range_name};
 use crate::args::tool_name;
+use crate::maker::{TEMPLATE_PROMPT, TemplateMaker};
 use crate::pdf::{PDF_SYSTEM_PROMPT, PdfRequest, PdfSource, PdfTools, pdf_definitions, place_json};
 use crate::prompt::{
     DocumentRule, SLIDES_SYSTEM_PROMPT, SYSTEM_PROMPT, WORD_SYSTEM_PROMPT, pdf_message,
@@ -391,6 +392,27 @@ impl Session {
         self.exchange(config, key, &definitions, &mut tools, on_event, cancel)
     }
 
+    /// A request for a template, for [`Session::run_template`].
+    pub fn for_template() -> Self {
+        Self::with_prompt(TEMPLATE_PROMPT, "AI", Vec::new())
+    }
+
+    /// Lets the model make a template from `request`, or change the one the
+    /// maker has. What came of it is in the maker, also after an error.
+    pub fn run_template(
+        &mut self,
+        config: &Config,
+        key: &ApiKey,
+        maker: &mut TemplateMaker<'_>,
+        request: &str,
+        on_event: &mut dyn FnMut(SessionEvent),
+        cancel: &AtomicBool,
+    ) -> Result<SessionSummary, Error> {
+        self.ask(maker.message(request));
+        let tools = TemplateMaker::definitions();
+        self.exchange(config, key, &tools, maker, on_event, cancel)
+    }
+
     /// Runs one request about a PDF file. It is only read, so nothing is
     /// suggested.
     pub fn run_pdf(
@@ -452,7 +474,9 @@ impl Session {
         cancel: &AtomicBool,
     ) -> Result<SessionSummary, Error> {
         let mut definitions = definitions.to_vec();
-        definitions.push(remember_definition());
+        if tools.has_document() {
+            definitions.push(remember_definition());
+        }
         if tools.takes_pictures() {
             definitions.push(wishes::definition());
         }
@@ -485,7 +509,9 @@ impl Session {
                 && ed_ai_client::web_offer(&config.provider).is_ok();
             if searches {
                 let prompt = prompt.content.as_deref().unwrap_or_default();
-                extra.push(Message::system(web_message(prompt)));
+                let now = utc_now();
+                let today = format!("{}-{:02}-{:02}", now.year, now.month, now.day);
+                extra.push(Message::system(web_message(prompt, &today)));
             }
             // Last, as they win.
             if !self.rules.is_empty() {
@@ -521,6 +547,10 @@ impl Session {
 trait Toolbox: ToolExecutor {
     /// Suggestions made so far, oldest first.
     fn made(&self) -> &[Proposal];
+    /// Whether it is about a document, which has rules of the user.
+    fn has_document(&self) -> bool {
+        true
+    }
     /// Whether pictures can go into the file.
     fn takes_pictures(&self) -> bool {
         true
@@ -582,6 +612,21 @@ impl Toolbox for SlideTools<'_> {
 impl Toolbox for PdfTools<'_> {
     fn made(&self) -> &[Proposal] {
         &[]
+    }
+    fn takes_pictures(&self) -> bool {
+        false
+    }
+    fn there(&self, _: &WishPlace) -> Option<f64> {
+        None
+    }
+}
+
+impl Toolbox for TemplateMaker<'_> {
+    fn made(&self) -> &[Proposal] {
+        &[]
+    }
+    fn has_document(&self) -> bool {
+        false
     }
     fn takes_pictures(&self) -> bool {
         false

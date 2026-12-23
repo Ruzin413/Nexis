@@ -24,6 +24,7 @@ use ed_ui::{Kind, Shell, ShellEvent};
 use gpui::{Context, Entity, Subscription, Task, WeakEntity, Window};
 
 use super::convo::{CONTINUE, Conversation};
+use super::designing::{self, Making};
 use super::keys::KeyStore;
 use super::limits;
 use super::pdf::PdfPages;
@@ -40,6 +41,7 @@ use crate::pdf_view::PdfView;
 use crate::view::DocumentView;
 use crate::wanted::WantPicture;
 use ed_model::suggest::Suggestions;
+use ed_slides::template::Recipe;
 
 mod painting;
 
@@ -1186,6 +1188,30 @@ impl Assistant {
             Err(e) => self.slot().convo.note_error(e),
         }
         self.refresh(cx);
+    }
+
+    /// Lets the chosen model make a template, or change `present`.
+    pub fn make_template(
+        &mut self,
+        request: &str,
+        present: Option<Recipe>,
+    ) -> Result<Making, String> {
+        let ready = self.ready();
+        let (mut config, key) = ready.map_err(|why| {
+            let why = why.replace("To send messages", "For this");
+            format!("{why} The settings of the AI are in the chat.")
+        })?;
+        let store = &self.setup.store;
+        let id = self.provider.id.clone();
+        config.money = Some(limits::money(store, &id, &config.model));
+        let known = self.provider.is_local() || limits::is_known(store, &id, &config.model);
+        config.pictures |= self.note_seeing(&config.model);
+        let job = designing::job(request, present);
+        let run = match known {
+            true => runner::start(job, config, key),
+            false => runner::start_unpriced(job, config, key),
+        };
+        Ok(Making::new(run, self.provider.clone()))
     }
 
     /// Whether the list of the service in use says that a model sees

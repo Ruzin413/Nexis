@@ -210,6 +210,7 @@ pub fn describe_slides_call(name: &str, arguments: &str) -> String {
         "look" => "Looking at the slides".to_owned(),
         "list_templates" => "Looking through the templates".to_owned(),
         "use_template" => "Preparing the design of a template".to_owned(),
+        "make_template" => "Drawing the template".to_owned(),
         "save_template" => "Keeping the design as a template".to_owned(),
         _ => "Working".to_owned(),
     }

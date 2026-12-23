@@ -5,6 +5,7 @@
 
 pub mod convo;
 mod dashboard;
+pub mod designing;
 pub mod eyes;
 pub mod fake;
 pub mod hands;
@@ -25,6 +26,7 @@ pub mod shelf;
 pub mod sign_in;
 pub mod trial;
 mod trial_sheet;
+mod trial_template;
 mod trial_word;
 pub mod web;
 pub mod word;

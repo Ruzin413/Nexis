@@ -1,0 +1,418 @@
+//! A template from one sentence. A template is a recipe, plain data: the
+//! model begins with one of the designs of Nexis and says what is to be
+//! different, Nexis draws it and tells what is wrong with it. The person
+//! goes on by hand, or with another sentence.
+
+use ed_ai_client::{ToolCall, ToolDefinition, ToolExecutor};
+use ed_model::slides::Presentation;
+use ed_slides::template::{self, DECORATIONS, Recipe, invent::FONT_PAIRS, ours};
+use serde_json::{Map, Value, json};
+
+use crate::args::Call;
+use crate::slides::Seen;
+
+/// Most times one request may make it.
+const MOST_TRIES: usize = 4;
+/// Slides that are looked at.
+const LOOKED_AT: usize = 9;
+const MAKE: &str = "make_template";
+
+/// Sent first in every request for a template.
+pub const TEMPLATE_PROMPT: &str = "\
+You design a presentation template in an office editor, from what the user says it is for. Call make_template once with all of it. It answers with what is wrong, and with a picture if you can see one. Correct every problem and what looks poor in one more call that holds only what changes; then answer in one or two sentences, in the language of the user, what you made and why it fits. The user goes on by hand.
+
+Begin with the design in the list whose form fits best, as base: what you leave out stays as it is there. Then make it this user's own: always name, about (for whom and what for), good_for, style, language, colors and slides; fonts, back, look and decor when they should differ. When a template is given as present, change only what the user asks for.
+
+colors: one to four sets, the first is the one used; each has text on back (dark on light, or light on dark), text2 for less important words, back2 a little off back for boxes, and six accents that belong together: the first two carry the design. RRGGBB. Take colors from the subject, not blue by habit.
+
+A slide is 1280 x 720; at is left, top, width, height. In decor and back a color is text, back, text2, back2 or accent1 to accent6; ~80 behind it is 80 % lighter, !25 darker, @30 only 30 % opaque. decor lies behind the text and must leave it quiet: strong forms on title, section and closing, little on pages with content (inside), at the edges. A list of decor replaces all there is, an empty one takes it away.
+
+slides: six to nine samples with real words about the user's subject, not placeholder text: a title page, pages that show different blocks, a closing page. Titles say something. Names, dates and figures you make up stand as samples in [brackets]. Only letters of the languages the user writes.";
+
+/// Looks at a template and may show it to the user at once.
+pub trait TemplateEyes {
+    fn made(&mut self, recipe: &Recipe, pres: &Presentation, picture: bool) -> Seen;
+}
+
+/// The tool of one request.
+pub struct TemplateMaker<'a> {
+    eyes: &'a mut dyn TemplateEyes,
+    sees: bool,
+    /// The template as it is now.
+    recipe: Option<Recipe>,
+    made: bool,
+    tries: usize,
+    pictures: Vec<Vec<u8>>,
+}
+
+/// These are put together field by field, all others are taken whole.
+const JOINED: [&str; 4] = ["fonts", "back", "look", "pages"];
+
+fn join(into: &mut Value, new: Map<String, Value>) {
+    for (key, value) in new {
+        if value.is_null() {
+            continue;
+        }
+        if let (true, Some(Value::Object(old)), Value::Object(new)) =
+            (JOINED.contains(&key.as_str()), into.get_mut(&key), &value)
+        {
+            old.extend(new.clone());
+        } else {
+            into[&key] = value;
+        }
+    }
+}
+
+fn is_color(text: &str) -> bool {
+    text.len() == 6 && text.chars().all(|c| c.is_ascii_hexdigit())
+}
+
+/// What a recipe lacks or gets wrong that no drawing shows.
+fn faults(r: &Recipe) -> Vec<String> {
+    let mut out = Vec::new();
+    if r.name.trim().is_empty() || r.about.trim().is_empty() {
+        out.push("Give it a name, and in about for whom and what for it is.".into());
+    }
+    let sets = r.colors.iter().flat_map(|s| {
+        let four = [&s.text, &s.back, &s.text2, &s.back2];
+        four.into_iter().chain(&s.accents)
+    });
+    let wrong: Vec<&str> = sets.map(String::as_str).filter(|c| !is_color(c)).collect();
+    if !wrong.is_empty() {
+        out.push(format!(
+            "These are no colors: {}. Write them as RRGGBB, without #.",
+            wrong.into_iter().take(5).collect::<Vec<_>>().join(", ")
+        ));
+    }
+    if r.colors.iter().any(|s| s.accents.len() < 6) {
+        out.push("Each set of colors needs six accents.".into());
+    }
+    let unknown = r.decor.iter().map(|d| d.kind.as_str());
+    let unknown: Vec<&str> = unknown.filter(|k| !template::is_decoration(k)).collect();
+    if !unknown.is_empty() {
+        out.push(format!(
+            "There is no decor {}. There are: {}.",
+            unknown.join(", "),
+            DECORATIONS.join(", ")
+        ));
+    }
+    if r.slides.len() < 3 {
+        out.push("Give six to nine sample slides.".into());
+    }
+    out
+}
+
+impl<'a> TemplateMaker<'a> {
+    /// `present` is the template to change, if there is one already.
+    pub fn new(eyes: &'a mut dyn TemplateEyes, present: Option<Recipe>, sees: bool) -> Self {
+        TemplateMaker {
+            eyes,
+            sees,
+            recipe: present,
+            made: false,
+            tries: 0,
+            pictures: Vec::new(),
+        }
+    }
+
+    /// What was made, if anything was.
+    pub fn into_recipe(self) -> Option<Recipe> {
+        self.recipe.filter(|_| self.made)
+    }
+
+    /// The message of the request, with what there is to begin with.
+    pub fn message(&self, request: &str) -> String {
+        let design = |o: &ours::Ours| {
+            let r = &o.recipe;
+            json!({"id": o.id, "for": r.good_for, "looks": r.style, "language": r.language,
+                   "fonts": [r.fonts.head, r.fonts.body]})
+        };
+        let designs: Vec<Value> = ours::all().iter().map(design).collect();
+        let present = match &self.recipe {
+            Some(r) => format!("\nThe present template: {}", json!(r)),
+            None => String::new(),
+        };
+        format!(
+            "Designs: {}{present}\n\nThe user asks: {request}",
+            json!(designs)
+        )
+    }
+
+    pub fn definitions() -> Vec<ToolDefinition> {
+        let text = json!({"type": "string"});
+        let texts = json!({"type": "array", "items": text});
+        let number = json!({"type": "number"});
+        let yes = json!({"type": "boolean"});
+        let place = json!({"type": "array", "items": number});
+        let one_of = |all: &[&str]| json!({"type": "string", "enum": all});
+        let ids: Vec<&str> = ours::all().iter().map(|o| o.id).collect();
+        let fonts = |i: usize| {
+            let mut all: Vec<&str> = FONT_PAIRS.iter().map(|p| [p.0, p.1][i]).collect();
+            all.sort_unstable();
+            all.dedup();
+            all
+        };
+        let show = crate::slides::slide_definitions()
+            .into_iter()
+            .find_map(|d| {
+                let slides = &d.function.parameters["properties"]["slides"];
+                let show = &slides["items"]["properties"]["show"];
+                show.is_object().then(|| show.clone())
+            });
+        let pages = json!([
+            "title", "section", "content", "two", "picture", "quote", "closing"
+        ]);
+        vec![ToolDefinition::function(
+            MAKE,
+            "Make the template, or change it: only what is given changes.",
+            json!({"type": "object", "properties": {
+                "base": {"type": "string", "enum": ids, "description": "The design to begin with. Not when changing."},
+                "name": text, "about": text, "good_for": texts,
+                "style": {"type": "string", "description": "How it looks, in a few words."},
+                "language": {"type": "string", "enum": ["en", "ne"]},
+                "colors": {"type": "array", "items": {"type": "object", "properties": {
+                    "name": text, "text": text, "back": text, "text2": text, "back2": text, "accents": texts}}},
+                "fonts": {"type": "object", "properties": {"head": one_of(&fonts(0)), "body": one_of(&fonts(1))}},
+                "back": {"type": "object", "description": "What is behind title, section, closing or * for all: a color, or {from, to, angle}.",
+                    "properties": {"title": {}, "section": {}, "closing": {}, "*": {}}},
+                "look": {"type": "object", "properties": {
+                    "title": {"type": "number", "description": "Points, 28 to 40."},
+                    "text": {"type": "number", "description": "Points, 18 to 24."},
+                    "bold": yes, "align": one_of(&["left", "center"]),
+                    "mark": one_of(&["none", "bar", "side", "rule"]),
+                    "fill": one_of(&["soft", "solid", "outline", "tint", "none"]),
+                    "corner": {"type": "number", "description": "Of boxes, 0 to 30."},
+                    "shadow": yes, "strip": yes, "many": yes,
+                    "icon": one_of(&["circle", "square", "ring", "plain"]),
+                    "steps": one_of(&["path", "arrows", "stairs"]),
+                    "table": one_of(&["lines", "header", "grid"])}},
+                "decor": {"type": "array", "items": {"type": "object", "properties": {
+                    "kind": {"type": "string", "enum": DECORATIONS, "description": "glow: light that fades out. bars: count columns. tiles: squares of size. waves: one for each of colors. dots: step apart. rings, rays: count. garland, rosette, wreath: flowers of size. braid, corners: borders. seal. confetti: count. icons: names at places. letters: text of size. picture: a landscape. shape: form is a preset of PowerPoint."},
+                    "on": {"type": "array", "items": text, "description": "Pages; inside for all with content, * for all."},
+                    "not": texts, "at": place, "color": text, "colors": texts,
+                    "count": number, "size": number, "width": number, "turn": number,
+                    "corner": number, "hole": {"type": "number", "description": "Of a circle, 0 to 1."},
+                    "strength": number, "step": number, "depth": number,
+                    "form": text, "text": text, "names": texts,
+                    "places": {"type": "array", "items": place, "description": "Left, top, size of each icon."}},
+                    "required": ["kind", "on"]}},
+                "slides": {"type": "array", "items": {"type": "object", "properties": {
+                    "page": {"type": "string", "enum": pages}, "title": text,
+                    "text": {"type": "string", "description": "Lines."},
+                    "show": show.unwrap_or_else(|| json!({"type": "object"})),
+                    "notes": text}, "required": ["page", "title"]}}}}),
+        )]
+    }
+
+    fn make(&mut self, mut args: Map<String, Value>) -> Result<Value, String> {
+        if self.tries >= MOST_TRIES {
+            return Err(format!(
+                "It was made {MOST_TRIES} times, which is enough. Tell the user what you made."
+            ));
+        }
+        let base = args.remove("base");
+        let base = base.as_ref().and_then(Value::as_str).map(str::trim);
+        let start = match (base.filter(|b| !b.is_empty()), &self.recipe) {
+            (None, Some(now)) => now.clone(),
+            (None, None) => Recipe::default(),
+            (Some(id), _) => {
+                let id = id.trim_start_matches("nexis:");
+                let found = ours::all().iter().find(|o| o.id == id);
+                let ids = || ours::all().iter().map(|o| o.id).collect::<Vec<_>>();
+                let found = found.ok_or_else(|| {
+                    format!("There is no design {id}. There are: {}.", ids().join(", "))
+                })?;
+                found.recipe.clone()
+            }
+        };
+        if args.is_empty() {
+            return Err("Say what is different: colors, slides, name and so on.".into());
+        }
+        let mut value = serde_json::to_value(&start).map_err(|e| e.to_string())?;
+        join(&mut value, args);
+        let mut recipe: Recipe = serde_json::from_value(value).map_err(|e| {
+            format!("This cannot be read: {e}. Give only the fields that are described.")
+        })?;
+        for c in &mut recipe.colors {
+            let four = [&mut c.text, &mut c.back, &mut c.text2, &mut c.back2];
+            for color in four.into_iter().chain(&mut c.accents) {
+                *color = color.trim().trim_start_matches('#').to_uppercase();
+            }
+        }
+        let wrong = faults(&recipe);
+        if !wrong.is_empty() {
+            return Err(wrong.join(" "));
+        }
+        let made = template::make(&recipe).map_err(|e| format!("It cannot be made: {e}."))?;
+        self.tries += 1;
+        let seen = self.eyes.made(&recipe, &made.pres, self.sees);
+        let ids = made.pres.slide_ids();
+        let mut problems: Vec<String> = made.notes;
+        for (i, all) in seen.problems.iter().enumerate() {
+            problems.extend(all.iter().map(|p| format!("Slide {}: {p}", i + 1)));
+        }
+        problems.truncate(16);
+        self.recipe = Some(recipe);
+        self.made = true;
+        let mut out =
+            json!({"made": true, "slides": ids.len(), "tries_left": MOST_TRIES - self.tries});
+        out["problems"] = match problems.is_empty() {
+            true => json!("none found"),
+            false => json!(problems),
+        };
+        if let Some(picture) = seen.picture.filter(|_| self.sees) {
+            out["picture"] = json!("shows the slides in their order, row by row");
+            self.pictures.push(picture);
+        }
+        Ok(out)
+    }
+
+    /// Runs the tool. Errors are messages for the model.
+    pub fn call(&mut self, name: &str, arguments: &str) -> Result<Value, String> {
+        let call = Call::read(name, arguments, &[MAKE], Self::definitions())?;
+        match call.name {
+            MAKE => self.make(call.args()?),
+            _ => Err(call.unknown(&[MAKE])),
+        }
+    }
+}
+
+/// How many slides [`TemplateEyes`] should show.
+pub fn shown_of(pres: &Presentation) -> &[ed_model::slides::SlideId] {
+    let ids = pres.slide_ids();
+    &ids[..ids.len().min(LOOKED_AT)]
+}
+
+impl ToolExecutor for TemplateMaker<'_> {
+    fn execute(&mut self, call: &ToolCall) -> Result<String, String> {
+        self.call(&call.function.name, &call.function.arguments)
+            .map(|v| v.to_string())
+    }
+
+    fn pictures(&mut self) -> Vec<Vec<u8>> {
+        std::mem::take(&mut self.pictures)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[derive(Default)]
+    struct Eyes(Vec<String>);
+
+    impl TemplateEyes for Eyes {
+        fn made(&mut self, recipe: &Recipe, pres: &Presentation, picture: bool) -> Seen {
+            self.0.push(recipe.name.clone());
+            Seen {
+                picture: picture.then(|| vec![1]),
+                problems: vec![vec!["Too dark.".into()]; shown_of(pres).len().min(1)],
+                advice: Vec::new(),
+            }
+        }
+    }
+
+    fn tea() -> Value {
+        json!({
+            "base": "strategy", "name": "Tea shop", "about": "For a tea shop in Ilam.",
+            "good_for": ["tea"], "style": "green and calm", "language": "en",
+            "colors": [{"name": "Leaf", "text": "#1F2A1C", "back": "FFFFFF", "text2": "56604F",
+                "back2": "F1F5EC", "accents": ["3f7d20", "2B4A1B", "A4C686", "DDE8D0", "C98B2B", "6F7F63"]}],
+            "look": {"corner": 14},
+            "slides": [
+                {"page": "title", "title": "Tea from Ilam", "text": "[Name of the shop]"},
+                {"page": "content", "title": "Three teas to begin with", "show": {"kind": "cards",
+                    "items": [{"head": "Green"}, {"head": "Black"}, {"head": "कालो चिया"}]}},
+                {"page": "closing", "title": "Come and taste"}]
+        })
+    }
+
+    #[test]
+    fn a_template_is_made_from_a_design_and_changed_by_little() {
+        let mut eyes = Eyes::default();
+        let mut maker = TemplateMaker::new(&mut eyes, None, true);
+        let done = maker.call(MAKE, &tea().to_string()).unwrap();
+        assert_eq!(
+            (&done["slides"], &done["problems"]),
+            (&json!(3), &json!(["Slide 1: Too dark."]))
+        );
+        assert_eq!(maker.pictures().len(), 1);
+        // Only the fonts change; the colors and slides stay.
+        let more = json!({"fonts": {"head": "Georgia"}, "decor": []});
+        maker.call(MAKE, &more.to_string()).unwrap();
+        let r = maker.into_recipe().unwrap();
+        let strategy = &ours::all()
+            .iter()
+            .find(|o| o.id == "strategy")
+            .unwrap()
+            .recipe;
+        assert_eq!(
+            (r.fonts.head.as_str(), &r.fonts.body),
+            ("Georgia", &strategy.fonts.body)
+        );
+        assert_eq!(
+            (r.colors[0].text.as_str(), r.colors[0].accents[0].as_str()),
+            ("1F2A1C", "3F7D20")
+        );
+        assert_eq!((r.look.corner, r.look.title), (14.0, strategy.look.title));
+        assert_eq!((r.slides.len(), r.decor.len()), (3, 0));
+        assert_eq!(r.pages, strategy.pages);
+        assert_eq!(eyes.0, ["Tea shop", "Tea shop"]);
+    }
+
+    #[test]
+    fn wrong_calls_say_what_is_right() {
+        let mut eyes = Eyes::default();
+        let mut maker = TemplateMaker::new(&mut eyes, None, false);
+        let with = |key: &str, value: Value| {
+            let mut args = tea();
+            args[key] = value;
+            args
+        };
+        for (args, part) in [
+            (with("base", json!("sunny")), "There are: business-plan"),
+            (
+                with("decor", json!([{"kind": "unicorn", "on": ["title"]}])),
+                "rect, outline",
+            ),
+            (
+                with("colors", json!([{"text": "red", "back": "FFFFFF"}])),
+                "RRGGBB",
+            ),
+            (with("slides", json!([])), "six to nine"),
+            (with("name", json!("")), "name"),
+            (json!({}), "different"),
+        ] {
+            let error = maker.call(MAKE, &args.to_string()).unwrap_err();
+            assert!(error.contains(part), "{args}: {error}");
+        }
+        assert!(maker.into_recipe().is_none());
+        // It ends by itself.
+        let mut maker = TemplateMaker::new(&mut eyes, None, false);
+        for _ in 0..MOST_TRIES {
+            maker.call(MAKE, &tea().to_string()).unwrap();
+        }
+        assert!(
+            maker
+                .call(MAKE, &tea().to_string())
+                .unwrap_err()
+                .contains("enough")
+        );
+    }
+
+    #[test]
+    fn what_is_sent_stays_small() {
+        let mut eyes = Eyes::default();
+        let maker = TemplateMaker::new(&mut eyes, None, false);
+        let all = serde_json::to_string(&TemplateMaker::definitions()).unwrap();
+        let message = maker.message("Something for a tea shop");
+        assert!(
+            all.len() < 7_500 && message.len() < 7_000,
+            "{} {}",
+            all.len(),
+            message.len()
+        );
+        assert!(message.contains("\"lesson-ne\"") && message.ends_with("tea shop"));
+        assert!(TEMPLATE_PROMPT.len() < 3_000, "{}", TEMPLATE_PROMPT.len());
+    }
+}

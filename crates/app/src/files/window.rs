@@ -175,6 +175,7 @@ impl Files {
         let settings = shell.read(cx).settings();
         let (print, print_leaves) = print::pane(&shell, window, cx);
         let templates = gallery::place(&shell, own::folder(&prefs), window, cx);
+        templates.update(cx, |t, _| t.know_assistant(assistant.downgrade()));
         let tick = cx.spawn(async move |this: WeakEntity<Files>, cx| {
             loop {
                 cx.background_executor().timer(TICK).await;
