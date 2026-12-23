@@ -1,0 +1,43 @@
+{
+  "name": "Quarterly report",
+  "about": "For managers who report figures to a board or a team: key numbers on one page, income, costs, regions, what went well, what did not and the outlook.",
+  "good_for": ["quarterly report", "dashboard", "finance report", "annual report", "sales figures", "board meeting"],
+  "style": "sober, dark green line of a chart, serif titles",
+  "colors": [
+    {"name": "Ledger", "text": "18231F", "back": "FFFFFF", "text2": "56645E", "back2": "F2F5F3", "accents": ["0B5D4B", "A9B8B1", "C98A1B", "5C8F80", "D3DDD8", "77867F"]},
+    {"name": "Navy", "text": "151E2E", "back": "FFFFFF", "text2": "55617A", "back2": "F1F4F8", "accents": ["1B3F7A", "A8B4C8", "C4572E", "6683B3", "D3DBE8", "78849A"]},
+    {"name": "Claret", "text": "2B181C", "back": "FFFEFC", "text2": "6D565B", "back2": "F6F1EF", "accents": ["8A2436", "C2B1B0", "3F6473", "B56B78", "E2D6D4", "8C7A7B"]},
+    {"name": "Night desk", "text": "EEF4F1", "back": "111A17", "text2": "B1C0BA", "back2": "1D2925", "accents": ["5CC9AE", "40514B", "C98A1B", "2F8371", "586B64", "889A93"]}
+  ],
+  "fonts": {"head": "Georgia", "body": "Calibri"},
+  "look": {"title": 30, "text": 22, "mark": "rule", "accent": "accent1", "many": false, "fill": "outline", "line": 1, "corner": 0, "icon": "plain", "steps": "path", "table": "lines"},
+  "decor": [
+    {"kind": "line", "on": ["title"], "at": [0, 330, 1280, 0], "color": "text@10", "width": 1},
+    {"kind": "line", "on": ["title"], "at": [0, 430, 1280, 0], "color": "text@10", "width": 1},
+    {"kind": "line", "on": ["title"], "at": [0, 530, 1280, 0], "color": "text@10", "width": 1},
+    {"kind": "line", "on": ["title"], "at": [0, 630, 1280, 0], "color": "text@10", "width": 1},
+    {"kind": "area", "on": ["title"], "at": [0, 300, 1280, 420], "points": [[0, 88], [10, 80], [20, 84], [32, 68], [44, 73], [56, 52], [68, 57], [80, 32], [90, 36], [100, 8], [100, 100], [0, 100]], "color": "accent1@14"},
+    {"kind": "track", "on": ["title"], "stops": [[0, 669.6], [128, 636], [256, 652.8], [409.6, 585.6], [563.2, 606.6], [716.8, 518.4], [870.4, 539.4], [1024, 434.4], [1152, 451.2], [1290, 330]], "bend": 0, "color": "accent1", "width": 7},
+    {"kind": "rect", "on": ["section"], "at": [0, 0, 1280, 720], "color": "accent1"},
+    {"kind": "area", "on": ["section"], "at": [0, 420, 1280, 300], "points": [[0, 88], [10, 80], [20, 84], [32, 68], [44, 73], [56, 52], [68, 57], [80, 32], [90, 36], [100, 8], [100, 100], [0, 100]], "color": "back@14"},
+    {"kind": "area", "on": ["closing"], "at": [0, 520, 1280, 200], "points": [[0, 88], [10, 80], [20, 84], [32, 68], [44, 73], [56, 52], [68, 57], [80, 32], [90, 36], [100, 8], [100, 100], [0, 100]], "color": "accent1@14"}
+  ],
+  "pages": {
+    "*": {"title": {"at": [70, 40, 1140, 72]}, "area": [70, 146, 1140, 490]},
+    "title": {"title": {"at": [70, 90, 900, 120], "size": 54}, "texts": [{"at": [70, 222, 760, 80], "size": 22, "color": "text2"}]},
+    "section": {"title": {"at": [70, 170, 1000, 150], "color": "back"}, "texts": [{"at": [70, 330, 900, 80], "color": "back"}]},
+    "closing": {"title": {"at": [70, 90, 1000, 110], "size": 44}, "texts": [{"at": [70, 220, 1000, 270], "size": 24, "bullets": true}]}
+  },
+  "slides": [
+    {"page": "title", "title": "Third quarter 2026", "text": "Report to the board\nName of the company, date"},
+    {"page": "content", "title": "Income is up by 12 %, the profit follows more slowly", "show": {"kind": "board", "items": [
+      {"value": "8.4 M", "text": "income, 12 % more than a year ago", "strong": true}, {"value": "1.1 M", "text": "profit, 4 % more"}, {"head": "Income by month, in millions", "wide": 2, "high": 2, "chart": {"type": "line", "names": ["Apr", "May", "Jun", "Jul", "Aug", "Sep"], "series": [{"name": "Income", "values": [2.3, 2.5, 2.4, 2.6, 2.8, 3.0]}], "labels": true, "axis": false}},
+      {"value": "13 %", "text": "of the income stays as profit"}, {"value": "214", "text": "new customers in three months"}]}},
+    {"page": "content", "title": "Services grow, trade stays where it was", "text": "Services: two large contracts began in July\nTrade: prices rose, amounts fell\nRent: the last machines are sold in winter", "show": {"kind": "chart", "type": "stacked", "names": ["Q4", "Q1", "Q2", "Q3"], "series": [{"name": "Services", "values": [2.9, 3.2, 3.6, 4.3]}, {"name": "Trade", "values": [3.1, 3.0, 3.1, 3.1]}, {"name": "Rent", "values": [1.2, 1.1, 1.0, 1.0]}], "source": "In millions. Source: accounting, closed on 5 October"}},
+    {"page": "content", "title": "Wages make up most of the higher costs", "show": {"kind": "table", "total": true, "rows": [["In thousands", "Q3 2025", "Q3 2026", "Change", "In %"], ["Wages", "3,020", "3,540", "+520", "+17 %"], ["Goods", "2,110", "2,190", "+80", "+4 %"], ["Rooms and power", "640", "705", "+65", "+10 %"], ["Other", "670", "865", "+195", "+29 %"], ["Total", "6,440", "7,300", "+860", "+13 %"]]}},
+    {"page": "content", "title": "The west has overtaken the center", "text": "The new shop in the west pays off after ten months\nThe east needs a decision before winter", "show": {"kind": "chart", "type": "bar", "names": ["West", "Center", "South", "East"], "series": [{"name": "This year", "values": [2.9, 2.6, 1.9, 1.0]}, {"name": "Last year", "values": [2.1, 2.6, 1.7, 1.1]}], "source": "Income in millions"}},
+    {"page": "content", "title": "What went well, and what did not", "show": {"kind": "cards", "columns": 2, "items": [
+      {"icon": "check", "head": "Went well", "text": "Two large contracts signed\nDelivery takes three days instead of five"}, {"icon": "x", "head": "Did not", "text": "Eleven vacant posts are still open\nThe new system came six weeks late"}]}},
+    {"page": "closing", "title": "Outlook for the next quarter", "text": "Income between 8.6 and 9.0 million\nThe hiring stop ends in November\nDecision needed today: close or renew the shop in the east"}
+  ]
+}

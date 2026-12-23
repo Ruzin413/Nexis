@@ -6,7 +6,6 @@ use ed_ui::shell::file_page::{FileInfo, FileProperties, VersionRow};
 use gpui::SharedString;
 
 use super::*;
-use crate::files::templates::{self, Made};
 
 /// "1,204"
 fn grouped(n: u64) -> String {
@@ -170,7 +169,11 @@ impl Files {
 }
 
 /// Reads the bytes of a file of this kind, off the window's thread.
-async fn read_as(kind: Kind, bytes: Vec<u8>, cx: &AsyncWindowContext) -> Result<Read, String> {
+pub(super) async fn read_as(
+    kind: Kind,
+    bytes: Vec<u8>,
+    cx: &AsyncWindowContext,
+) -> Result<Read, String> {
     cx.background_executor()
         .spawn(async move {
             match kind {
@@ -187,7 +190,7 @@ async fn read_as(kind: Kind, bytes: Vec<u8>, cx: &AsyncWindowContext) -> Result<
 
 /// Puts `read` in the window as work that was not saved: under the name of
 /// `path`, or without a name.
-async fn put(
+pub(super) async fn put(
     this: &WeakEntity<Files>,
     kind: Kind,
     read: Read,
@@ -272,43 +275,6 @@ pub(super) async fn open_version(
     }
 }
 
-/// A new file from the template with this number.
-pub(super) async fn new_template(
-    this: &WeakEntity<Files>,
-    number: usize,
-    cx: &mut AsyncWindowContext,
-) -> Option<()> {
-    let blank = this
-        .update(cx, |this, _| preferences::blank_word(&this.prefs))
-        .ok()?;
-    let made = cx
-        .background_executor()
-        .spawn(async move { templates::make(number, blank, crate::shaper) })
-        .await;
-    let (kind, read) = match made {
-        Ok(Made::Word(doc)) => (Kind::Word, Read::Word(Box::new((doc, WordFile::new())))),
-        Ok(Made::Sheet(book)) => {
-            let link = SheetFile::new(&book);
-            (Kind::Excel, Read::Sheet(Box::new((book, link))))
-        }
-        Ok(Made::Slides(pres)) => {
-            let link = slides_file::blank().1;
-            (Kind::Presentation, Read::Slides(Box::new((pres, link))))
-        }
-        Err(why) => {
-            tell(
-                cx,
-                PromptLevel::Warning,
-                "The template could not be used",
-                &why,
-            )
-            .await;
-            return Some(());
-        }
-    };
-    put(this, kind, read, None, cx).await
-}
-
 /// A new file with the content of one the user chooses.
 pub(super) async fn new_from(this: &WeakEntity<Files>, cx: &mut AsyncWindowContext) -> Option<()> {
     let picked = cx
@@ -338,6 +304,9 @@ pub(super) async fn new_from(this: &WeakEntity<Files>, cx: &mut AsyncWindowConte
             return Some(());
         }
     };
+    if let Some(kind) = crate::files::form::template_kind(&path) {
+        return own::open_new(this, kind, path, cx).await;
+    }
     let kind = match disk::kind_of(&path) {
         FileKind::Docx => Kind::Word,
         FileKind::Xlsx => Kind::Excel,

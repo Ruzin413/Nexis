@@ -154,6 +154,7 @@ impl SlidesView {
                     fill: Some(Fill::Solid(self.table_pen.color.clone())),
                     dash: Some(self.table_pen.dash.to_string()),
                     ends: Default::default(),
+                    alpha: None,
                 };
                 let (sides, line) = match side {
                     L::None => (CellSides::All, None),

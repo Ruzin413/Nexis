@@ -5,13 +5,14 @@
 
 pub mod disk;
 pub mod folders;
+pub mod form;
 pub mod guard;
 pub mod link;
 pub mod recent;
 pub mod recovery;
 pub mod sheet_file;
 pub mod slides_file;
-mod templates;
+pub mod templates;
 pub mod window;
 pub mod word_file;
 

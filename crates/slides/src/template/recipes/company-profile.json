@@ -1,0 +1,49 @@
+{
+  "name": "Company profile",
+  "about": "For companies and organizations that introduce themselves to customers, partners or new staff: who we are, what we do, figures, people and how to reach us.",
+  "good_for": ["company profile", "about us", "introduction to a partner", "trade fair", "recruiting", "organization"],
+  "style": "modern grid of rounded boxes, grey and one blue",
+  "colors": [
+    {"name": "Graphite", "text": "14181F", "back": "FFFFFF", "text2": "596273", "back2": "F2F4F7", "accents": ["2F5BEA", "D5DAE3", "14181F", "9AA5B8", "B9C6F5", "6B7588"]},
+    {"name": "Sand", "text": "2A241C", "back": "FFFDF9", "text2": "6E6353", "back2": "F4EFE6", "accents": ["B4541A", "E3D8C6", "2A241C", "B5A58B", "EBC3A8", "857660"]},
+    {"name": "Pine", "text": "12211B", "back": "FFFFFF", "text2": "53675E", "back2": "EFF4F1", "accents": ["14784F", "D2DDD7", "12211B", "95AA9F", "AEDBC5", "687C72"]},
+    {"name": "Ink", "text": "F4F6FA", "back": "10131A", "text2": "B3BCCB", "back2": "1D222D", "accents": ["8FA8FF", "323A49", "F4F6FA", "5A6579", "3B4C8F", "7D889C"]}
+  ],
+  "fonts": {"head": "Segoe UI Semibold", "body": "Segoe UI"},
+  "look": {"title": 32, "text": 20, "mark": "none", "accent": "accent1", "many": false, "fill": "soft", "corner": 20, "icon": "square", "steps": "path", "table": "lines"},
+  "decor": [
+    {"kind": "rect", "on": ["title"], "at": [730, 60, 230, 290], "corner": 20, "color": "accent1"},
+    {"kind": "rect", "on": ["title"], "at": [730, 370, 230, 130], "corner": 20, "color": "back2"},
+    {"kind": "rect", "on": ["title"], "at": [980, 250, 240, 120], "corner": 20, "color": "accent3"},
+    {"kind": "rect", "on": ["title"], "at": [980, 390, 240, 270], "corner": 20, "color": "accent2"},
+    {"kind": "rect", "on": ["title"], "at": [730, 520, 230, 140], "corner": 20, "color": "accent5"},
+    {"kind": "rings", "on": ["title"], "at": [770, 130, 150, 150], "count": 3, "width": 9, "color": "back"},
+    {"kind": "icons", "on": ["title"], "names": ["users", "handshake", "map-pin", "sprout"], "places": [[812, 402, 66], [1066, 276, 68], [1056, 482, 86], [810, 554, 72]], "colors": ["accent1", "back", "text", "text"], "weight": 1.6},
+    {"kind": "rect", "on": ["section"], "at": [60, 60, 1160, 600], "corner": 28, "color": "accent1"},
+    {"kind": "rect", "on": ["closing"], "at": [760, 60, 460, 600], "corner": 28, "color": "accent1"},
+    {"kind": "rings", "on": ["closing"], "at": [860, 230, 260, 260], "count": 3, "width": 14, "color": "back"},
+    {"kind": "rect", "on": ["inside"], "not": ["picture"], "at": [1164, 60, 36, 36], "corner": 10, "color": "accent1"},
+    {"kind": "rect", "on": ["inside"], "not": ["picture"], "at": [1120, 60, 36, 36], "corner": 10, "color": "accent2"}
+  ],
+  "pages": {
+    "*": {"title": {"at": [80, 44, 1010, 84]}, "area": [80, 154, 1120, 480]},
+    "title": {"title": {"at": [80, 180, 590, 210], "size": 56}, "texts": [{"at": [80, 410, 560, 110], "size": 20, "color": "text2"}], "frames": [{"at": [980, 60, 240, 170], "scene": 0}]},
+    "section": {"title": {"at": [130, 270, 900, 150], "color": "back"}, "texts": [{"at": [130, 434, 900, 90], "color": "back"}]},
+    "picture": {"title": {"at": [700, 110, 500, 120]}, "texts": [{"at": [700, 246, 500, 380], "size": 20}], "frames": [{"at": [60, 60, 580, 600], "scene": 0}]},
+    "closing": {"title": {"at": [80, 170, 620, 160]}, "texts": [{"at": [80, 350, 620, 230], "size": 22}]}
+  },
+  "slides": [
+    {"page": "title", "title": "Name of the company", "text": "What we do, in one sentence that a child would understand"},
+    {"page": "picture", "title": "We make furniture that lasts thirty years", "text": "Begun in one room, today a workshop with sixty people\nEvery piece can be repaired, and we do it ourselves\nShow your team, your building or your product at the left"},
+    {"page": "content", "title": "The company at a glance", "show": {"kind": "board", "items": [
+      {"value": "60", "text": "people in one workshop and two shops", "strong": true}, {"value": "1994", "text": "founded by two carpenters"}, {"head": "Income in millions", "chart": {"type": "col", "names": ["2022", "2023", "2024", "2025"], "series": [{"name": "Income", "values": [3.1, 3.6, 4.4, 5.2]}]}, "wide": 2, "high": 2},
+      {"value": "31 %", "text": "of our furniture goes to other countries"}, {"value": "4,800", "text": "pieces a year, all made by hand"}]}},
+    {"page": "content", "title": "Three things we do well", "show": {"kind": "cards", "items": [
+      {"icon": "house", "head": "Homes", "text": "Tables, beds and shelves, made to measure"}, {"icon": "briefcase", "head": "Offices", "text": "Rooms for five to five hundred people"}, {"icon": "wrench", "head": "Repair", "text": "Ours for free, those of others at a fair price"}]}},
+    {"page": "content", "title": "From one room to three countries", "show": {"kind": "timeline", "items": [
+      {"date": "1994", "head": "First workshop", "text": "Two people, one saw"}, {"date": "2005", "head": "Own shop", "text": "In the center of the town"}, {"date": "2014", "head": "Sold abroad", "text": "First order from outside"}, {"date": "2021", "head": "Sun on the roof", "text": "Half of our power is our own"}, {"date": "2025", "head": "Second shop", "text": "With a school for carpenters"}]}},
+    {"page": "content", "title": "People you will talk to", "show": {"kind": "list", "columns": 2, "items": [
+      {"icon": "user-round", "head": "Name, director", "text": "Contracts and partnerships"}, {"icon": "user-round", "head": "Name, sales", "text": "Offers and prices"}, {"icon": "user-round", "head": "Name, workshop", "text": "Material, dates, quality"}, {"icon": "user-round", "head": "Name, service", "text": "Repairs and spare parts"}]}},
+    {"page": "closing", "title": "Come and see us", "text": "Street, town and opening hours\nPhone and e-mail\nWeb page"}
+  ]
+}

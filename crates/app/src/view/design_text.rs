@@ -122,6 +122,7 @@ fn changes(form: &Form, old: &LetterLook) -> Vec<LetterEffect> {
             .and_then(|i| DASHES.get(i))
             .map_or(old_line.dash, |d| d.1.map(String::from)),
         ends: old_line.ends,
+        alpha: old_line.alpha,
     });
     let shadow = form.is_on("shadow").then(|| Shadow {
         color: color("shadow-color").unwrap_or(Color::Rgb(0)),

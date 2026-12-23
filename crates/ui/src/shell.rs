@@ -64,6 +64,7 @@ mod slides_table;
 mod slides_transitions;
 mod slides_view;
 mod slides_view_master;
+mod templates;
 mod word;
 mod word_design;
 mod word_design_text;
@@ -89,6 +90,7 @@ pub use sheet_data_pivots::{PivotCommand, PivotPiece, PivotShape, SheetPivot};
 pub use sheet_data_tables::{
     SheetTable, StyleTile, StyleTiles, TILE_COLS, TILE_ROWS, TableCommand, TablePart, TileCell,
 };
+pub use templates::TemplateCommand;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Kind {
@@ -219,8 +221,7 @@ pub enum FileCommand {
     },
     /// Ask for a file, and make a new one with the same content.
     NewFrom,
-    /// A new file from one of [`Shell::set_templates`].
-    NewTemplate(usize),
+    Template(TemplateCommand),
     ShowInFolder(PathBuf),
     /// Another window on the workbook that is open.
     NewWindow,
@@ -297,6 +298,7 @@ pub struct Shell {
     word_ribbon: word::Ribbon,
     ribbon: ribbon::Ribbon,
     file_part: file_page::FilePart,
+    templates: templates::Part,
     side: Entity<Side>,
     dialogs: Entity<Layer>,
     /// Keys for the ribbon, which come before all others.
@@ -361,6 +363,7 @@ impl Shell {
             word_ribbon: Default::default(),
             ribbon: Default::default(),
             file_part: Default::default(),
+            templates: Default::default(),
             side,
             dialogs: dialog::layer(window, cx),
             _keys: ribbon::keys(window, cx),
@@ -378,6 +381,7 @@ impl Shell {
     pub fn show_home(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let home = cx.new(Home::new);
         home.update(cx, |home, cx| {
+            home.set_strip(self.templates.strip.clone(), cx);
             home.set_lists(self.recent.clone(), self.recoveries.clone(), cx)
         });
         cx.subscribe_in(&home, window, |this, _, event: &HomeEvent, window, cx| {
@@ -400,6 +404,7 @@ impl Shell {
         window.focus(&home.focus_handle(cx), cx);
         self.home = Some(home);
         self.settings_open = None;
+        self.leave_templates();
         self.tab = 1;
         cx.notify();
     }
@@ -449,6 +454,7 @@ impl Shell {
             self.chat_open = self.has_chat;
         }
         self.settings_open = None;
+        self.leave_templates();
         self.set_kind(kind, cx);
         self.focus_editor(window, cx);
         cx.notify();
@@ -1500,6 +1506,13 @@ impl Render for Shell {
                 .children(dialogs)
                 .children(busy)
                 .children(edges);
+        }
+        if let Some(page) = self.templates_page() {
+            return root
+                .children(notice)
+                .child(page)
+                .children(dialogs)
+                .children(busy);
         }
         if let Some(home) = &self.home {
             return root

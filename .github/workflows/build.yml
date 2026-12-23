@@ -188,6 +188,9 @@ jobs:
       - name: Build the tests
         run: cargo test --locked --no-run ${{ matrix.crates }}
       - name: Run the tests
+        env:
+          # Tests leave here what is to be opened with the real Office.
+          NEXIS_TEMPLATES: ${{ github.workspace }}/made
         run: cargo test --locked --no-fail-fast ${{ matrix.crates }} 2>&1 | tee tests.txt
       - name: What passed and what failed
         if: always()
@@ -202,7 +205,9 @@ jobs:
         if: always()
         with:
           name: tests, ${{ matrix.part }}
-          path: tests.txt
+          path: |
+            tests.txt
+            made
           if-no-files-found: ignore
           retention-days: 7
 

@@ -37,6 +37,18 @@ impl Presentation {
     /// Gives a slide a layout of another master. When that has a place for
     /// each of its placeholders, nothing else changes.
     pub fn move_to_layout(&mut self, slide: SlideId, layout: LayoutId) -> Result<(), SlideError> {
+        for op in &self.moving_ops(slide, layout)? {
+            crate::history::Document::apply(self, op)?;
+        }
+        Ok(())
+    }
+
+    /// The operations that do this.
+    pub fn moving_ops(
+        &mut self,
+        slide: SlideId,
+        layout: LayoutId,
+    ) -> Result<Vec<SlideOp>, SlideError> {
         let s = self.slide(slide).ok_or(SlideError::NoSlide(slide))?;
         let to = self.layouts.get(&layout);
         let to = to.ok_or(SlideError::NoLayout(layout))?;
@@ -45,15 +57,11 @@ impl Presentation {
             all.any(|q| q == p)
         };
         let mut placeholders = s.shapes.iter().filter_map(|s| s.placeholder.as_ref());
-        let ops = if placeholders.all(known) {
-            vec![SlideOp::SetLayout { slide, layout }]
+        if placeholders.all(known) {
+            Ok(vec![SlideOp::SetLayout { slide, layout }])
         } else {
-            self.layout_ops(slide, layout)?
-        };
-        for op in &ops {
-            crate::history::Document::apply(self, op)?;
+            self.layout_ops(slide, layout)
         }
-        Ok(())
     }
 }
 
