@@ -26,6 +26,8 @@ pub struct Seen {
     pub picture: Option<Vec<u8>>,
     /// For each slide what is wrong with it, in words.
     pub problems: Vec<Vec<String>>,
+    /// For each slide what could look better but may stay.
+    pub advice: Vec<Vec<String>>,
 }
 
 /// Draws and checks slides. The app has the fonts for it.
@@ -101,6 +103,35 @@ fn sample(pres: &mut Presentation, layout: LayoutId) -> Option<SlideId> {
 }
 
 impl SlideTools<'_> {
+    /// Advice about a slide's looks, unless it was given before.
+    fn advice(&mut self, slide: SlideId, advice: Vec<String>) -> Option<Value> {
+        let new = !advice.is_empty() && self.advised.insert(slide);
+        new.then(|| json!(advice))
+    }
+
+    /// Puts what is wrong with new slides into the answer about them, which
+    /// is one slide or a list of them.
+    pub(super) fn say_problems(&mut self, slides: &[SlideId], out: &mut Value) {
+        let Some(eyes) = &mut self.eyes else {
+            return;
+        };
+        let seen = eyes.look(&self.scratch, slides, false);
+        let mut advice = seen.advice.into_iter();
+        for (i, (id, problems)) in slides.iter().zip(seen.problems).enumerate() {
+            let advice = self.advice(*id, advice.next().unwrap_or_default());
+            let about = match out.get_mut("slides") {
+                Some(list) => &mut list[i],
+                None => &mut *out,
+            };
+            if !problems.is_empty() {
+                about["problems"] = json!(problems);
+            }
+            if let Some(advice) = advice {
+                about["could_be_better"] = advice;
+            }
+        }
+    }
+
     /// Remembers a page the model worked on: a look without arguments
     /// shows those.
     pub(super) fn see(&mut self, page: Page) {
@@ -194,6 +225,13 @@ impl SlideTools<'_> {
         };
         let seen = eyes.look(&pres, &slides, self.sees);
         self.looks += 1;
+        let mut advice = seen.advice.into_iter();
+        for (id, about) in slides.iter().zip(&mut shown) {
+            let advice = advice.next().unwrap_or_default();
+            if let Some(advice) = self.advice(*id, advice) {
+                about["could_be_better"] = advice;
+            }
+        }
         for (about, problems) in shown.iter_mut().zip(seen.problems) {
             about["problems"] = match problems.is_empty() {
                 true => json!("none found"),

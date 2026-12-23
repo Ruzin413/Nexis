@@ -509,7 +509,19 @@ impl Conversation {
             self.slides_review.set_picture(batch, id, picture);
         }
         self.items.extend(cards.into_iter().map(Item::Card));
+        // So many steps that Nexis ended it: what was done is kept, and the
+        // user can go on.
+        let steps = match &result {
+            Err(Error::TooManyRounds { limit }) => Some(*limit),
+            _ => None,
+        };
         let saved = match &result {
+            Err(_) if steps.is_some() => {
+                let start = if first_save { 0 } else { running.before.len() };
+                let messages = session.messages()[start.min(session.messages().len())..].to_vec();
+                self.session = Some(session);
+                Some((String::new(), running.usage, messages, false))
+            }
             Ok(summary) => {
                 let start = if first_save { 0 } else { running.before.len() };
                 let messages = session.messages()[start.min(session.messages().len())..].to_vec();
@@ -543,6 +555,23 @@ impl Conversation {
                         "The answer stops here because it reached the longest one the model may give.".into()
                     }));
                 }
+                Some(Saved {
+                    title: title(&running.text),
+                    messages,
+                    usage,
+                })
+            }
+            Err(Error::TooManyRounds { limit }) => {
+                let (_, usage, messages, _) = saved?;
+                self.items.push(Item::Note(
+                    took_line(&usage, running.began.elapsed(), &running.run_by).into(),
+                ));
+                self.items.push(Item::CutOff(
+                    format!(
+                        "Nexis stopped here because the answer took {limit} steps, the most for one question. What was suggested so far stands above: accept what you like, then go on."
+                    )
+                    .into(),
+                ));
                 Some(Saved {
                     title: title(&running.text),
                     messages,

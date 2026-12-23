@@ -101,6 +101,8 @@ pub struct SlideTools<'a> {
     design_wanted: bool,
     /// Pages the model drew on, the latest last.
     worked_on: Vec<pages::Page>,
+    /// Slides that were given advice on their looks, which comes once.
+    advised: HashSet<SlideId>,
     /// Pictures for the answer to the call that made them.
     pictures: Vec<Vec<u8>>,
 }
@@ -125,6 +127,7 @@ impl<'a> SlideTools<'a> {
             design: false,
             design_wanted: false,
             worked_on: Vec::new(),
+            advised: HashSet::new(),
             pictures: Vec::new(),
         }
     }
@@ -487,7 +490,12 @@ impl<'a> SlideTools<'a> {
             id,
             label: label.clone(),
         });
-        let mut out = json!({"proposed": label, "suggestion": id.0, "status": NOT_ACCEPTED});
+        // In full once: it goes along with every round from then on.
+        let status = match self.proposals.len() {
+            1 => NOT_ACCEPTED,
+            _ => "Proposed only.",
+        };
+        let mut out = json!({"proposed": label, "suggestion": id.0, "status": status});
         if let (Value::Object(out), Value::Object(details)) = (&mut out, details) {
             out.extend(details);
         }
@@ -506,22 +514,56 @@ impl<'a> SlideTools<'a> {
         };
         // Nobody misses the empty slide a new presentation starts with.
         let blank = self.blank_slide();
+        let blank = blank.filter(|b| args.slides.iter().all(|s| s.replace != Some(b.0)));
         let gone = usize::from(blank.is_some() && first > 0);
         let mut ops = Vec::new();
         let mut made = Vec::new();
         let mut titles = Vec::new();
+        // The slides as they come to stand, for those that replace others.
+        let mut order = self.scratch.slide_ids().to_vec();
+        let mut next = first;
+        let mut replaced = Vec::new();
         for (i, new) in args.slides.into_iter().enumerate() {
+            let old = match new.replace {
+                Some(id) => {
+                    let id = self.slide_number(id)?.0;
+                    if replaced.contains(&id) {
+                        return Err(format!("Two slides cannot both replace slide {}.", id.0));
+                    }
+                    Some(id)
+                }
+                None => None,
+            };
+            let (index, at) = match old {
+                Some(old) => {
+                    let place = order.iter().position(|o| *o == old);
+                    (place.unwrap_or(next), self.slide_number(old.0)?.1 - 1)
+                }
+                None => (next, first),
+            };
             let built = match new.show.is_some() {
-                true => self.block_slide(new, first + i, first),
-                false => self.new_slide(new, first + i, first),
+                true => self.block_slide(new, index, at),
+                false => self.new_slide(new, index, at),
             };
             let (op, id, title, shapes, notes) = built.map_err(|e| match count {
                 1 => e,
                 _ => format!("Slide {} of the list: {e} No slide was proposed.", i + 1),
             })?;
             ops.push(op);
-            let mut about =
-                json!({"slide": id.0, "number": first + i + 1 - gone, "shapes": shapes});
+            order.insert(index, id);
+            match old {
+                Some(old) => {
+                    ops.push(SlideOp::DeleteSlide { id: old });
+                    order.retain(|o| *o != old);
+                    replaced.push(old);
+                    // What was said of the old one need not be said again.
+                    if self.advised.remove(&old) {
+                        self.advised.insert(id);
+                    }
+                }
+                None => next += 1,
+            }
+            let mut about = json!({"slide": id.0, "number": index + 1 - gone, "shapes": shapes});
             if !notes.is_empty() {
                 about["notes"] = json!(notes);
             }
@@ -544,7 +586,11 @@ impl<'a> SlideTools<'a> {
                 json!({"slides": made}),
             ),
         };
-        self.propose(label, ops, ids, details)
+        let new: Vec<SlideId> = ids;
+        let mut out = self.propose(label, ops, new.clone(), details)?;
+        // What a look would say, so that none is needed for it.
+        self.say_problems(&new, &mut out);
+        Ok(out)
     }
 
     /// A new slide to go to `index`, with its title and places. `at` is
@@ -631,6 +677,12 @@ impl<'a> SlideTools<'a> {
     ) -> Result<NewSlideOp, String> {
         let show: Block = serde_json::from_value(new.show.unwrap_or_default())
             .map_err(|e| format!("show cannot be read: {e}. {SHOW_HELP}"))?;
+        // Taken as it is, it would be an empty slide.
+        if let Some(example) = show.lacks() {
+            return Err(format!(
+                "show has a kind but no contents. Give them in the same object, such as {example}."
+            ));
+        }
         let texts = by_place(new.content, 1)?;
         let mut lines = Vec::new();
         for p in texts.into_iter().flatten() {
@@ -1225,6 +1277,8 @@ struct NewSlide {
     notes: Option<String>,
     /// A [`Block`], read once the call is known to be about it.
     show: Option<Value>,
+    /// The slide this one takes the place of.
+    replace: Option<u64>,
 }
 
 /// The operation for a new slide, its id and title, its places, and what
@@ -1233,7 +1287,7 @@ type NewSlideOp = (SlideOp, SlideId, String, Vec<Value>, Vec<String>);
 
 /// What `show` of `add_slide` takes. Longer than others, for with it Nexis
 /// does the design.
-const SHOW_HELP: &str = "By kind: cards, steps, list, circle: items [{head, text, icon}]; timeline: items [{date, head, text}]; numbers: items [{value, text}]; table: rows, the header first; chart: type (col, bar, line, pie), names, series [{name, values}], source; plan: periods, rows [{name, bars [{text, from, to}]}]; quote: text, by; picture: text.";
+const SHOW_HELP: &str = "By kind: cards, steps, list, circle: items [{head, text, icon}]; timeline: items [{date, head, text}]; numbers: items [{value, text}]; table: rows, the header first; chart: type (col, bar, line, pie), names, series [{name, values}], source; plan: periods, tasks [{name, bars [{text, from, to}]}]; quote: text, by; picture: text.";
 
 /// The text for one place of a layout, or one paragraph where the list of a
 /// place was left out.

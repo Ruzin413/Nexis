@@ -25,7 +25,7 @@ use super::shelf::{Place, Shelf};
 use crate::files::slides_file;
 
 /// One trial stops when it has cost more than this, in dollars.
-const MOST_COST: f64 = 0.003;
+const MOST_COST: f64 = 0.006;
 
 /// What one trial needs, from the command line.
 pub struct Trial {
@@ -46,6 +46,10 @@ struct Kept {
 
 impl SlideEyes for Kept {
     fn look(&mut self, pres: &Presentation, slides: &[SlideId], picture: bool) -> Seen {
+        // The check that goes with every new slide needs no picture.
+        if !picture {
+            return self.eyes.look(pres, slides, false);
+        }
         let seen = self.eyes.look(pres, slides, true);
         self.count += 1;
         if let Some(bytes) = &seen.picture {
@@ -181,6 +185,9 @@ impl Trial {
                 "{}\ntokens {}, cost ${cost:.6}",
                 done.text, done.usage.total_tokens
             ),
+            Err(_) if cost > MOST_COST => {
+                println!("stopped: the trial may cost ${MOST_COST}; cost ${cost:.6}")
+            }
             Err(e) => println!("stopped: {e}; cost ${cost:.6}"),
         }
         serde_json::to_value(session.messages()).map_err(|e| e.to_string())

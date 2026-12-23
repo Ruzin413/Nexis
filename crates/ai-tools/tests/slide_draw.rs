@@ -275,7 +275,7 @@ fn wrong_calls_say_how_to_do_it_right() {
         ),
         (
             "draw",
-            json!({"name": "X", "shapes": [{"rect": [0, 0, 9, 9]}]}),
+            json!({"slide": 1, "layout": "master", "name": "X", "shapes": [{"rect": [0, 0, 9, 9]}]}),
             "Say where",
         ),
         (
@@ -321,6 +321,7 @@ impl SlideEyes for Asked {
         Seen {
             picture: Some(vec![1, 2, 3]),
             problems: vec![vec!["Too dark.".into()]; slides.len()],
+            advice: vec![vec!["Much room is left.".into()]; slides.len()],
         }
     }
 }
@@ -546,4 +547,99 @@ fn one_answer_is_put_together_by_slide() {
     assert_eq!(real, shown);
     history.undo(&mut real).unwrap();
     assert_eq!(real, pres);
+}
+
+/// What a real model did on 2026-12-23: a kind without its contents, eight
+/// times, as the empty slides were taken without a word.
+#[test]
+fn a_block_without_contents_is_refused_with_an_example() {
+    let (pres, _) = deck();
+    for kind in [
+        "cards", "steps", "list", "circle", "timeline", "numbers", "table", "chart", "plan",
+        "quote",
+    ] {
+        let args = json!({"slides": [{"title": "Sales", "show": {"kind": kind}}]});
+        let error = refused(&pres, "add_slide", args);
+        assert!(error.contains("no contents"), "{kind}: {error}");
+        // The example itself works.
+        let example = error
+            .split_once("such as ")
+            .unwrap()
+            .1
+            .trim_end_matches('.');
+        let example = example.split(". No slide").next().unwrap();
+        let show: Value = serde_json::from_str(example).unwrap();
+        let args = json!({"slides": [{"title": "Sales", "show": show}]});
+        run(&pres, &[("add_slide", args)]);
+    }
+}
+
+#[test]
+fn every_field_of_a_block_is_declared() {
+    let tools = slide_definitions();
+    let tool = tools
+        .iter()
+        .find(|t| t.function.name == "add_slide")
+        .unwrap();
+    let slide = &tool.function.parameters["properties"]["slides"]["items"]["properties"];
+    let show = &slide["show"]["properties"];
+    for name in [
+        "items", "names", "series", "rows", "periods", "tasks", "text", "by",
+    ] {
+        assert!(show[name].is_object(), "{name}");
+    }
+    assert!(slide["replace"].is_object());
+}
+
+#[test]
+fn a_slide_takes_the_place_of_another_and_advice_comes_once() {
+    let (pres, _) = deck();
+    let count = pres.slide_ids().len();
+    let old = pres.slide_ids()[0].0;
+    let mut eyes = Asked::default();
+    let mut list = Suggestions::new();
+    let mut tools = SlideTools::new(pres.clone(), &mut list, "AI").with_eyes(&mut eyes, true);
+    let show = json!({"kind": "steps", "items": [{"head": "Dig"}, {"head": "Plant"}]});
+    let mut call = |args: Value| tools.call("add_slide", &args.to_string()).unwrap();
+    let first = call(json!({"slides": [{"title": "New", "show": show, "replace": old}]}));
+    assert_eq!(
+        (&first["number"], &first["problems"]),
+        (&json!(1), &json!(["Too dark."]))
+    );
+    assert_eq!(first["could_be_better"], json!(["Much room is left."]));
+    // Once more in its place: what is wrong is said again, advice is not.
+    let again =
+        call(json!({"slides": [{"title": "Newer", "show": show, "replace": first["slide"]}]}));
+    assert_eq!(again["problems"], json!(["Too dark."]));
+    assert!(again.get("could_be_better").is_none());
+    let now = tools.scratch();
+    assert_eq!(now.slide_ids().len(), count);
+    assert_eq!(
+        now.slide(now.slide_ids()[0]).unwrap().title().unwrap(),
+        "Newer"
+    );
+}
+
+#[test]
+fn a_number_at_the_corner_of_its_card_is_not_hidden() {
+    let (pres, slide) = deck();
+    let shapes = json!({"slide": slide.0, "shapes": [
+        {"kind": "ellipse", "box": [60, 200, 64, 64], "paragraphs": ["1"]},
+        {"kind": "rounded", "box": [60, 240, 260, 200]},
+        {"kind": "text", "box": [80, 300, 220, 60], "paragraphs": ["Dig the hole"]},
+    ]});
+    let (new, _) = run(&pres, &[("add_shapes", shapes)]);
+    let all = new.slide(slide).unwrap();
+    let names: Vec<&str> = all
+        .shapes
+        .iter()
+        .rev()
+        .take(3)
+        .map(|s| s.name.as_str())
+        .collect();
+    // From the front: the number, the text, the card.
+    assert!(
+        names[0].ends_with(" 1") && names[1].ends_with(" 3") && names[2].ends_with(" 2"),
+        "{names:?}"
+    );
 }

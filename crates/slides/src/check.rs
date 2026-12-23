@@ -63,6 +63,18 @@ pub enum Problem {
 }
 
 impl Finding {
+    /// It can stay so: the slide can be read and nothing is in the way.
+    pub fn is_advice(&self) -> bool {
+        matches!(
+            self.problem,
+            Problem::MuchSpace { .. }
+                | Problem::ManyWords { .. }
+                | Problem::NearEdge { .. }
+                | Problem::UnevenGaps { .. }
+                | Problem::NotInLine { .. }
+        )
+    }
+
     /// In plain words, with what helps.
     pub fn words(&self) -> String {
         let what = format!("\u{201c}{}\u{201d} (id {})", self.name, self.shape.0);

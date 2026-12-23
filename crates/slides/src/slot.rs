@@ -102,7 +102,16 @@ impl<S: Shaper> SlideEditor<S> {
         before: &Put,
         new: Coming,
     ) -> Result<Put, SlideError> {
-        let place = self.slot(slide, before.shape.or(slot));
+        let mut place = self.slot(slide, before.shape.or(slot));
+        // The line with the author below it was cut from the same place,
+        // unless the user has moved one of them since.
+        let line = before.credit.filter(|_| before.shape.is_some());
+        let line = line.and_then(|c| self.deck.pres.shape_transform(slide, c));
+        if let Some(line) = line
+            .filter(|l| (l.x, l.width) == (place.x, place.width) && l.y == place.y + place.height)
+        {
+            place.height += line.height;
+        }
         let place = Transform {
             rotation: 0,
             flip_h: false,
