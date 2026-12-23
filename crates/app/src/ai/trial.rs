@@ -1,5 +1,5 @@
 //! For testing without a window: asks a model about a presentation or, with
-//! OUT.docx, a document, accepts what it proposes and saves it. Instead of a model it can play back tool
+//! OUT.docx or OUT.xlsx, accepts what it proposes and saves it. Instead of a model it can play back tool
 //! calls from a file.
 //!
 //! `nexis FILE --fake-ai=account:NAME --ask=TEXT --model=ID --answer=OUT.pptx`
@@ -74,6 +74,9 @@ impl Trial {
         };
         if self.out.extension().is_some_and(|e| e == "docx") {
             return super::trial_word::run(self, &text);
+        }
+        if self.out.extension().is_some_and(|e| e == "xlsx") {
+            return super::trial_sheet::run(self, &text);
         }
         let (mut pres, mut file) = match &self.file {
             Some(path) => {

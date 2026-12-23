@@ -1492,6 +1492,8 @@ fn the_design_of_a_document_is_accepted_and_undone_from_its_cards() {
     let done = convo.word_review.accept_all(&doc, |label, ops| {
         e.accept_proposed(label, ops).map_err(|_| "no".to_owned())
     });
+    // None of them is outdated: what one step of a card makes and the next
+    // changes is not the user's.
     assert_eq!(done, Ok(3));
     assert_eq!(e.theme().name, "Facet");
     assert!(e.has_cover());

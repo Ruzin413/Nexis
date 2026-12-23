@@ -55,7 +55,7 @@ impl Book {
             .unwrap_or_default()
     }
 
-    fn set_scenarios(&mut self, sheet: usize, all: Scenarios) -> Result<(), BookError> {
+    pub fn set_scenarios(&mut self, sheet: usize, all: Scenarios) -> Result<(), BookError> {
         self.set_part(LABEL, sheet, SheetPart::Scenarios(Box::new(all)))
     }
 
@@ -97,7 +97,7 @@ impl Book {
     }
 
     /// The last formulas that follow from the cells of the scenarios.
-    fn guessed_results(&self, sheet: usize, all: &Scenarios) -> Vec<Rect> {
+    pub fn guessed_results(&self, sheet: usize, all: &Scenarios) -> Vec<Rect> {
         let cells = all.list.iter().flat_map(|s| s.cells.iter().map(|c| c.0));
         let mut open: Vec<CellAddr> = cells
             .map(|at| CellAddr::new(sheet as u32, at.row, at.col))
@@ -127,7 +127,7 @@ impl Book {
 
     /// Adds a sheet after `sheet` that shows the values and the results of
     /// each scenario side by side, and returns its place.
-    pub(crate) fn compare_scenarios(
+    pub fn compare_scenarios(
         &mut self,
         sheet: usize,
         results: &[Rect],

@@ -4,6 +4,7 @@
 //! Everything but [`panel`] works without a window and is tested so.
 
 pub mod convo;
+mod dashboard;
 pub mod eyes;
 pub mod fake;
 pub mod hands;
@@ -19,9 +20,11 @@ pub mod runner;
 pub mod runners;
 pub mod saved;
 pub mod settings;
+pub mod sheet_hands;
 pub mod shelf;
 pub mod sign_in;
 pub mod trial;
+mod trial_sheet;
 mod trial_word;
 pub mod web;
 pub mod word;

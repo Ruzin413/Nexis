@@ -900,6 +900,13 @@ impl<'a> WordTools<'a> {
         }
         check_count(new.len(), MAX_NEW_PARAGRAPHS)?;
         ops.extend(lists.ops);
+        // Text below a table does not stick to it.
+        if after.is_some_and(|a| self.scratch.table(a).is_some()) {
+            let now = self.scratch.resolve_para(&new[0].format).space_before;
+            if now.unwrap_or(0) < layout::AIR {
+                new[0].format.space_before = Some(layout::AIR);
+            }
+        }
 
         // Ids of this proposal's own, clear of any the user makes meanwhile.
         let first = fresh_ids(self.scratch.new_block_id().0);

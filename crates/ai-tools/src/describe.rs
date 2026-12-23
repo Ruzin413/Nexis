@@ -92,6 +92,20 @@ pub fn describe_call(name: &str, arguments: &str) -> String {
         "conditional_format" => "Preparing conditional formatting".to_owned(),
         "validate_cells" => "Preparing limits for entries".to_owned(),
         "insert_charts" => "Preparing a chart".to_owned(),
+        "design_tools" => "Getting more tools".to_owned(),
+        "make_table" => match text("range") {
+            Some(range) => format!("Preparing a table of {range}"),
+            None => "Preparing a table".to_owned(),
+        },
+        "pivot_table" => "Preparing a pivot table".to_owned(),
+        "dashboard" => "Preparing a dashboard".to_owned(),
+        "what_if" => match args["kind"].as_str() {
+            Some("scenarios") => "Preparing scenarios".to_owned(),
+            _ => "Looking for the value that fits".to_owned(),
+        },
+        "sparklines" => "Preparing small charts in cells".to_owned(),
+        "print_setup" => "Preparing the page for printing".to_owned(),
+        "look" => "Looking at the sheet".to_owned(),
         "explain_errors" => "Looking for the cause of errors".to_owned(),
         _ => "Working".to_owned(),
     }

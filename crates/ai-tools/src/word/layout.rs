@@ -11,6 +11,7 @@ use ed_model::doc_ops::{DocOp, RowContent};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
+use super::design::{TableTask, WordTask};
 use super::{
     AlignArg, MAX_CHANGES, MAX_MATCHES, WordTools, changes, check_count, no_block, text_ops,
 };
@@ -234,6 +235,28 @@ fn cell_text(value: &Value) -> Result<String, String> {
     Ok(text)
 }
 
+/// Words before and after a number: a currency or a unit.
+fn unit(text: &str) -> Option<(&str, &str)> {
+    let first = text.find(char::is_numeric)?;
+    let last = text.rfind(char::is_numeric)?;
+    let end = last + text[last..].chars().next().map_or(0, char::len_utf8);
+    let inside = &text[first..end];
+    let number = |c: char| c.is_numeric() || " .,".contains(c);
+    let (before, after) = (text[..first].trim(), text[end..].trim());
+    let short = before.chars().count() <= 3 && after.split_whitespace().count() <= 2;
+    (short && inside.chars().all(number)).then_some((before, after))
+}
+
+/// Numbers, or numbers that all have the same unit.
+fn all_numbers<'a>(cells: impl Iterator<Item = &'a String> + Clone) -> bool {
+    let mut units = cells.clone().map(|t| unit(t.trim()));
+    let first = units.next().flatten();
+    cells.clone().all(|t| is_number(t)) || first.is_some() && units.all(|u| u == first)
+}
+
+/// Least room between a table and the text beside it.
+pub(super) const AIR: i32 = 160;
+
 fn is_number(text: &str) -> bool {
     let digits = text.chars().filter(|c| c.is_numeric()).count();
     let other = |c: char| !c.is_numeric() && !" .,-+%()$€£रु₹Rs/".contains(c);
@@ -241,6 +264,54 @@ fn is_number(text: &str) -> bool {
 }
 
 impl WordTools<'_> {
+    /// Room before or after a paragraph beside a table, if it has less.
+    fn air(&self, id: BlockId, before: bool) -> Option<DocOp> {
+        let p = self.scratch.paragraph(id).filter(|p| !p.text.is_empty())?;
+        let now = self.scratch.para_format(id)?;
+        let now = if before {
+            now.space_before
+        } else {
+            now.space_after
+        };
+        if now.unwrap_or(0) >= AIR {
+            return None;
+        }
+        let mut format = p.format.clone();
+        match before {
+            true => format.space_before = Some(AIR),
+            false => format.space_after = Some(AIR),
+        }
+        Some(DocOp::SetParaFormat { block: id, format })
+    }
+
+    /// In a document whose looks are asked for, a new table comes with one:
+    /// in the colors of the theme, unless the user has tables that look
+    /// another way.
+    fn table_look(&mut self, ops: &[DocOp], table: BlockId, header: bool) -> Vec<DocOp> {
+        let theirs = |id: &BlockId| {
+            let there = matches!(self.scratch.block(*id), Some(Block::Table(_)));
+            there && !self.touched.contains(id)
+        };
+        if !self.design || !header || self.scratch.body().iter().any(theirs) {
+            return Vec::new();
+        }
+        let Some(hands) = &mut self.hands else {
+            return Vec::new();
+        };
+        let mut doc = self.scratch.clone();
+        if ops.iter().any(|op| doc.apply(op).is_err()) {
+            return Vec::new();
+        }
+        let task = WordTask::Table(TableTask {
+            table: table.0,
+            design: Some("theme".into()),
+            total_row: None,
+            first_column: None,
+        });
+        // Without it the table is plain, which is no fault.
+        hands.work(&doc, &task).map(|w| w.ops).unwrap_or_default()
+    }
+
     pub(super) fn insert_table(&mut self, args: InsertTableArgs) -> Result<Value, String> {
         let columns = args.rows.iter().map(Vec::len).max().unwrap_or(0);
         if columns == 0 {
@@ -268,8 +339,7 @@ impl WordTools<'_> {
             .map(|c| {
                 let body = texts.iter().skip(usize::from(header)).map(|r| &r[c]);
                 let filled = body.filter(|t| !t.trim().is_empty());
-                let mut filled = filled.peekable();
-                filled.peek().is_some() && filled.all(|t| is_number(t))
+                filled.clone().next().is_some() && all_numbers(filled)
             })
             .collect();
 
@@ -316,6 +386,10 @@ impl WordTools<'_> {
         let at = after.and_then(|a| siblings.iter().position(|b| *b == a));
         let next = siblings.get(at.map_or(0, |i| i + 1));
         let is_table = |b: Option<&BlockId>| b.is_some_and(|b| self.scratch.table(*b).is_some());
+        let air = [
+            after.and_then(|a| self.air(a, false)),
+            next.and_then(|n| self.air(*n, true)),
+        ];
         let mut top = vec![id];
         let blank = |blocks: &mut Vec<_>, id: u64| {
             let id = BlockId(id);
@@ -333,7 +407,10 @@ impl WordTools<'_> {
             after,
             blocks: Fragment { top, blocks },
         }];
+        ops.extend(air.into_iter().flatten());
         ops.extend(self.blank_document(parent));
+        let look = self.table_look(&ops, id, header);
+        ops.extend(look);
         let near = neighbour.and_then(|id| self.scratch.paragraph(id));
         let near = near.map(|p| short(&p.text.text, 30)).unwrap_or_default();
         let place = match near.is_empty() {

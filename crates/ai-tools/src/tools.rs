@@ -15,6 +15,7 @@
 
 mod arrange;
 pub(crate) mod chart;
+mod design;
 mod errors;
 mod rules;
 
@@ -34,7 +35,7 @@ use crate::address::{
     Range, area_name, cell_name, parse_cell, parse_place, parse_range, quote_sheet, range_name,
     sheet_arg,
 };
-use crate::args::Call;
+use crate::args::{Call, tool_name};
 use crate::cell_format::{
     FormatArgs, StyleChange, Styler, WidthArgs, format_schema, style_json, width_ops, widths_json,
     widths_schema,
@@ -43,6 +44,11 @@ use crate::content::{around_json, workbook_json};
 use crate::formula::{Source, check_formula, rewrite_formula};
 use crate::prompt::FileView;
 use crate::recalc::{Place, Settled, settle};
+
+pub use design::{
+    DashPart, Dashboard, MakePivot, MakeTable, PartKind, PivotValueOf, PrintArgs, ScenarioOf,
+    SheetHands, SheetLooks, SheetSeen, SheetTask, SheetWorked, TotalOf,
+};
 
 /// Most results of formulas in one answer.
 const MAX_TOLD: usize = 30;
@@ -170,6 +176,17 @@ pub struct Tools<'a> {
     now: DateTime,
     marks: Marks,
     proposals: Vec<Proposal>,
+    /// The functions of the app, and whether the model sees pictures.
+    hands: Option<&'a mut dyn SheetHands>,
+    sees: bool,
+    looks: usize,
+    /// The tools for more than cells were sent, and whether they should.
+    design: bool,
+    design_wanted: bool,
+    /// Pictures for the answer to the call that made them.
+    pictures: Vec<Vec<u8>>,
+    /// Where the last table, dashboard or the like stands.
+    made: Option<Range>,
 }
 
 impl<'a> Tools<'a> {
@@ -190,6 +207,13 @@ impl<'a> Tools<'a> {
             now,
             marks: Marks::default(),
             proposals: Vec::new(),
+            hands: None,
+            sees: false,
+            looks: 0,
+            design: false,
+            design_wanted: false,
+            pictures: Vec::new(),
+            made: None,
         }
     }
 
@@ -205,6 +229,17 @@ impl<'a> Tools<'a> {
 
     /// Runs one tool. Errors are messages for the model.
     pub fn call(&mut self, name: &str, arguments: &str) -> Result<Value, String> {
+        if self.hands.is_some() && tool_name(name, &[design::MORE]) == design::MORE {
+            self.design_wanted = true;
+            return Ok(json!({"note": "The tools are there now."}));
+        }
+        if let Some(hands) = &self.hands
+            && design::DESIGN_TOOLS.contains(&tool_name(name, &design::DESIGN_TOOLS))
+        {
+            let known = design::definitions(&hands.looks());
+            let call = Call::read(name, arguments, &design::DESIGN_TOOLS, known)?;
+            return self.design_call(call);
+        }
         let call = Call::read(name, arguments, &TOOL_NAMES, definitions())?;
         match call.name {
             "get_outline" => {
@@ -929,6 +964,14 @@ impl ToolExecutor for Tools<'_> {
     fn execute(&mut self, call: &ToolCall) -> Result<String, String> {
         self.call(&call.function.name, &call.function.arguments)
             .map(|value| value.to_string())
+    }
+
+    fn pictures(&mut self) -> Vec<Vec<u8>> {
+        std::mem::take(&mut self.pictures)
+    }
+
+    fn more_tools(&mut self) -> Vec<ToolDefinition> {
+        self.send_more()
     }
 }
 

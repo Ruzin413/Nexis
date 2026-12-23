@@ -21,7 +21,7 @@ use crate::prompt::{
     rules_message, slides_message, web_message, without_file, word_message, workbook_message,
 };
 use crate::slides::{SlideEyes, SlideTools, TemplateShelf, asks_for_design};
-use crate::tools::{Proposal, Tools, definitions};
+use crate::tools::{Proposal, SheetHands, Tools};
 use crate::wishes::{self, WishPlace, Wishes};
 use crate::word::{WordHands, WordSelection, WordTools};
 
@@ -230,6 +230,32 @@ impl Session {
         on_event: &mut dyn FnMut(SessionEvent),
         cancel: &AtomicBool,
     ) -> Result<SessionSummary, Error> {
+        self.run_with(
+            config,
+            key,
+            workbook,
+            suggestions,
+            request,
+            None,
+            on_event,
+            cancel,
+        )
+    }
+
+    /// The same with the functions of the app for tables, dashboards and
+    /// the like.
+    #[allow(clippy::too_many_arguments)]
+    pub fn run_with(
+        &mut self,
+        config: &Config,
+        key: &ApiKey,
+        workbook: Workbook,
+        suggestions: &mut Suggestions<Workbook>,
+        request: &Request,
+        hands: Option<&mut dyn SheetHands>,
+        on_event: &mut dyn FnMut(SessionEvent),
+        cancel: &AtomicBool,
+    ) -> Result<SessionSummary, Error> {
         let selection = request
             .selection
             .filter(|s| s.sheet < workbook.sheets.len());
@@ -242,13 +268,19 @@ impl Session {
         let default_sheet = selection.map_or(0, |s| s.sheet);
         let now = request.now.unwrap_or_else(utc_now);
         let mut tools = Tools::new(workbook, suggestions, &self.author, default_sheet, now);
+        if let Some(hands) = hands {
+            tools = tools
+                .with_hands(hands, config.pictures)
+                .about(&request.text);
+        }
+        let definitions = tools.tools();
         self.ask(workbook_message(
             &tools.first_view(selected.as_ref()),
             name.as_deref(),
             &request.text,
         ));
 
-        self.exchange(config, key, &definitions(), &mut tools, on_event, cancel)
+        self.exchange(config, key, &definitions, &mut tools, on_event, cancel)
     }
 
     /// Runs one request about `doc`, a copy of the user's document, as
