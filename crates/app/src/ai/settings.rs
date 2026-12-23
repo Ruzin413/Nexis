@@ -323,7 +323,7 @@ pub fn explain(error: &Error, p: &Provider) -> String {
             "Your {name} account is out of credit or needs billing set up (402). Check your account with {name} and try again."
         ),
         Error::KeyLimit => format!(
-            "This {name} API key has reached its own spending limit (402); your account may still have credit. Raise the key's limit in your {name} account, or use another key."
+            "This {name} API key has reached its own spending limit; your account may still have credit. Raise the key's limit in your {name} account, or use another key."
         ),
         Error::LowCredit { key_limit: true, .. } => format!(
             "This {name} API key has almost reached its own spending limit (402), so the request was refused. Raise the key's limit in your {name} account, or choose a cheaper model."
@@ -342,7 +342,7 @@ pub fn explain(error: &Error, p: &Provider) -> String {
             *unlock,
         ),
         Error::DataPolicy => format!(
-            "{name} found no service for this model that promises not to keep or learn from what you send. Most free models need that to be allowed."
+            "{name} found no service it may use for this model that promises not to keep or learn from what you send. Most free models need that to be allowed."
         ),
         Error::NoConnection if p.is_local() => format!(
             "{name} is not running, or not at {}. Start it, then try again.",

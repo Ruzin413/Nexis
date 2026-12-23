@@ -1088,7 +1088,7 @@ fn little_credit_shortens_the_answers_and_says_so_once() {
     let Some(Entry::Error(text)) = got.end.last() else {
         panic!("{:?}", got.end)
     };
-    assert!(text.contains("its own spending limit (402)"), "{text}");
+    assert!(text.contains("its own spending limit;"), "{text}");
 }
 
 #[test]
@@ -1205,5 +1205,5 @@ fn the_chat_says_who_ran_the_model_or_why_nobody_can() {
     let Some(Entry::Error(why)) = got.end.last() else {
         panic!("{:?}", got.end)
     };
-    assert!(why.contains("keeps nothing of what you send"), "{why}");
+    assert!(why.contains("may keep what you send"), "{why}");
 }

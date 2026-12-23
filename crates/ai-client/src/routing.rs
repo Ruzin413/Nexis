@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use crate::config::Config;
-use crate::error::{Error, NoRunner};
+use crate::error::{Error, NoRunner, redact};
 
 /// Most companies read for one model.
 pub(crate) const MAX_RUNNERS: usize = 100;
@@ -524,28 +524,69 @@ pub(crate) fn told(answer: &Value, places: &[&str]) -> Option<String> {
         .and_then(clean)
 }
 
+/// What OpenRouter says when its rules leave no company:
+/// `...removed during routing: Filter by Data Policy removed a/fp4, b;
+/// Filter by Fallback removed c.`
+pub(crate) const STEPS: &str = "removed during routing";
+
+/// The companies that the steps with one of these words in their name
+/// removed. `message` is in small letters.
+fn removed_by<'a>(message: &'a str, words: &[&str]) -> Vec<&'a str> {
+    let steps = message.split_once(STEPS).map_or("", |(_, steps)| steps);
+    steps
+        .split(';')
+        .filter_map(|step| step.split_once(" removed "))
+        .filter(|(name, _)| words.iter().any(|w| name.contains(w)))
+        .flat_map(|(_, ids)| ids.split([',', ' ']))
+        .map(|id| id.trim_end_matches('.'))
+        .filter(|id| !id.is_empty())
+        .collect()
+}
+
 /// A refusal because the choice leaves no company says so. The words are
 /// those of the services, which use the same status for other things.
 pub(crate) fn no_runner(error: Error, config: &Config) -> Error {
-    let Some(routing) = &config.provider.routing else {
-        return error;
-    };
+    match (why_nobody(&error, config), error) {
+        (Some(known), _) => known,
+        // Kept whole until here, to be read above.
+        (None, Error::NotFound { message }) => Error::NotFound {
+            message: redact(&message, ""),
+        },
+        (None, error) => error,
+    }
+}
+
+fn why_nobody(error: &Error, config: &Config) -> Option<Error> {
+    let routing = config.provider.routing.as_ref()?;
     let choice = &config.runners;
     let own = choice.wish == Wish::Own;
     let alone = own && !choice.used.is_empty() && !(choice.others && routing.takes_several());
     let chosen = alone || (own && routing.takes_never() && !choice.never.is_empty());
-    let (message, status) = match &error {
+    let nothing = routing.takes_keep_nothing() && choice.keep_nothing;
+    let (message, status) = match error {
         Error::ModelUnavailable { status } if alone => {
-            return Error::NoRunner {
+            return Some(Error::NoRunner {
                 why: NoRunner::Down,
                 status: *status,
-            };
+            });
         }
         Error::NotFound { message } => (message.to_lowercase(), 404),
         Error::BadRequest { message, status } => (message.to_lowercase(), *status),
-        _ => return error,
+        _ => return None,
     };
     let says = |words: &[&str]| words.iter().any(|w| message.contains(w));
+    // Whether one of the chosen companies is among these.
+    let mine = |ids: &[&str]| {
+        choice.used.iter().any(|c| {
+            let id = c.id.to_lowercase();
+            ids.iter().any(|i| {
+                i.strip_prefix(&id)
+                    .is_some_and(|r| r.is_empty() || r.starts_with('/'))
+            })
+        })
+    };
+    let private = removed_by(&message, &["data policy", "zdr", "zero data"]);
+    let unable = removed_by(&message, &["tool", "parameter"]);
     let nobody = says(&[
         "allowed providers",
         "no endpoints",
@@ -553,8 +594,22 @@ pub(crate) fn no_runner(error: Error, config: &Config) -> Error {
         "providers have been ignored",
         "not supported by provider",
     ]);
-    let why = if says(&["disallow prompt training"]) {
-        return Error::DataPolicy;
+    let why = if says(&[STEPS]) {
+        if alone && mine(&private) && nothing {
+            NoRunner::ChosenKeep
+        } else if alone && mine(&unable) {
+            NoRunner::Tools
+        } else if !private.is_empty() && nothing && !alone {
+            NoRunner::KeepNothing
+        } else if !private.is_empty() && (!alone || mine(&private)) {
+            return Some(Error::DataPolicy);
+        } else if chosen {
+            NoRunner::Chosen
+        } else {
+            return None;
+        }
+    } else if says(&["disallow prompt training"]) {
+        return Some(Error::DataPolicy);
     } else if says(&["zero data retention", "zdr"]) {
         NoRunner::KeepNothing
     } else if nobody && chosen && says(&["tool", "function"]) {
@@ -562,9 +617,9 @@ pub(crate) fn no_runner(error: Error, config: &Config) -> Error {
     } else if nobody && chosen {
         NoRunner::Chosen
     } else {
-        return error;
+        return None;
     };
-    Error::NoRunner { why, status }
+    Some(Error::NoRunner { why, status })
 }
 
 #[cfg(test)]
@@ -711,6 +766,61 @@ mod tests {
             no_runner(training, &config("vercel", RunnerChoice::default())),
             Error::DataPolicy
         );
+    }
+
+    /// The answer to a real request on 2026-12-23, with fewer companies.
+    #[test]
+    fn the_steps_of_a_refusal_are_read() {
+        let real = "No endpoints found for deepseek/deepseek-v4.1-flash-1214. Every candidate endpoint was removed during routing: Filter by Tier Endpoint Rows removed fireworks/ultrafast (Excluded tier endpoint rows the request did not opt into); Filter by Data Policy removed hyperbolic/fp4, siliconflow/fp8, deepseek; Filter by Fallback removed ornn/fp8, relace/prime, wafer/us.";
+        assert_eq!(
+            removed_by(&real.to_lowercase(), &["data policy"]),
+            ["hyperbolic/fp4", "siliconflow/fp8", "deepseek"]
+        );
+        let ask = |choice: RunnerChoice| {
+            let error = Error::NotFound {
+                message: real.into(),
+            };
+            no_runner(error, &config("openrouter", choice))
+        };
+        let kept = |choice: RunnerChoice| RunnerChoice {
+            keep_nothing: true,
+            ..choice
+        };
+        let nobody = |why| Error::NoRunner { why, status: 404 };
+        // It keeps what is sent, which the user does not want.
+        let choice = kept(own(&["hyperbolic/fp4"], &[], false));
+        assert_eq!(ask(choice), nobody(NoRunner::ChosenKeep));
+        assert_eq!(
+            ask(kept(own(&["hyperbolic"], &[], false))),
+            nobody(NoRunner::ChosenKeep)
+        );
+        // It learns from what is sent.
+        assert_eq!(ask(own(&["deepseek"], &[], false)), Error::DataPolicy);
+        // It is gone, whatever happened to the others.
+        assert_eq!(
+            ask(kept(own(&["deep"], &[], false))),
+            nobody(NoRunner::Chosen)
+        );
+        assert_eq!(ask(own(&["gone"], &[], false)), nobody(NoRunner::Chosen));
+        // Nobody was chosen, so the rule itself leaves none.
+        assert_eq!(
+            ask(kept(RunnerChoice::default())),
+            nobody(NoRunner::KeepNothing)
+        );
+        assert_eq!(ask(RunnerChoice::default()), Error::DataPolicy);
+        // Without the rule in it, it stays an unknown error, and short.
+        let long = format!(
+            "Every one was removed during routing: Filter by X removed {}",
+            "a, ".repeat(900)
+        );
+        let error = no_runner(
+            Error::NotFound { message: long },
+            &config("openrouter", RunnerChoice::default()),
+        );
+        let Error::NotFound { message } = error else {
+            panic!("{error:?}")
+        };
+        assert_eq!(message.chars().count(), 501);
     }
 
     #[test]

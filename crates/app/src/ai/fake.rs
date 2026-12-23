@@ -147,7 +147,7 @@ fn answer(
 const DAILY: &str = r#"{"error":{"message":"Rate limit exceeded: free-models-per-day. Add 5 credits to unlock 1000 free model requests per day: https://openrouter.ai/settings/credits?...","code":429,"metadata":{"headers":{"X-RateLimit-Limit":"50","X-RateLimit-Remaining":"0","X-RateLimit-Reset":"1797984000000"},"limit_source":"openrouter_free_tier_daily","remedy_hint":"..."}}}"#;
 const BUSY: &str = r#"{"error":{"message":"Provider returned error","code":429}}"#;
 const AFFORD: &str = r#"{"error":{"message":"This request requires more credits, or fewer max_tokens. You requested up to 65536 tokens, but can only afford 11385. To increase, visit https://... and adjust the key's total limit","code":402,"metadata":{"limit_source":"openrouter_key_limit","scope":"key_limit","remedy_hint":"..."}}}"#;
-const KEY_LIMIT: &str = r#"{"error":{"message":"Key limit exceeded","code":402,"metadata":{"limit_source":"openrouter_key_limit"}}}"#;
+const KEY_LIMIT: &str = r#"{"error":{"message":"Key limit exceeded (total limit). $0.13 of $0.12 used; does not reset.","code":403,"metadata":{"limit_source":"openrouter_key_limit"}}}"#;
 const POLICY: &str = r#"{"error":{"message":"No endpoints found matching your data policy (Free model training). Configure: https://openrouter.ai/settings/privacy","code":404}}"#;
 
 /// Who runs the fake models, by OpenRouter's entry. The first two are one
@@ -215,8 +215,9 @@ fn run_by(sent: &Value) -> Result<Option<&'static str>, &'static str> {
     }
 }
 
-const NOBODY: &str = r#"{"error":{"message":"No allowed providers are available for the selected model.","code":404}}"#;
-const NOT_KEPT: &str = r#"{"error":{"message":"No endpoints found matching your data policy (Zero data retention). Configure: https://openrouter.ai/settings/privacy","code":404}}"#;
+// As OpenRouter wrote them on 2026-12-23.
+const NOBODY: &str = r#"{"error":{"message":"No endpoints found for fake/careful. Every candidate endpoint was removed during routing: Filter by Fallback removed north/fp8/eu, north/fp8/us, south/fp4, nepal, vault/bf16.","code":404}}"#;
+const NOT_KEPT: &str = r#"{"error":{"message":"No endpoints found for fake/careful. Every candidate endpoint was removed during routing: Filter by Data Policy removed north/fp8/eu, north/fp8/us, south/fp4, nepal; Filter by Fallback removed vault/bf16.","code":404}}"#;
 
 /// The user's last question, in small letters.
 fn question(body: &str) -> String {
@@ -250,7 +251,7 @@ fn refusal(body: &str, seen: usize) -> Option<(u16, &'static str)> {
     } else if asks("little credit") && sent["max_tokens"].as_u64().is_none_or(|n| n > 11_385) {
         Some((402, AFFORD))
     } else if asks("key limit") {
-        Some((402, KEY_LIMIT))
+        Some((403, KEY_LIMIT))
     } else {
         None
     }
