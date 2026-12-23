@@ -100,9 +100,15 @@ impl Finding {
                 "{what} starts {by} beside the left edge of the shape with id {}; put them in one line.",
                 other.0
             ),
-            Problem::MuchSpace { filled, points } => format!(
-                "The text of {what} fills only {filled} % of its place, at {points:.0} points. Write it in 24 to 28, or show the contents as a block instead: steps, cards, numbers, a picture or a chart."
-            ),
+            Problem::MuchSpace { filled, points } => {
+                let larger = match *points < 23.5 {
+                    true => "Write it in 24 to 28, or show",
+                    false => "Show",
+                };
+                format!(
+                    "The text of {what} fills only {filled} % of its place, at {points:.0} points. {larger} the contents as a block instead: steps, cards, numbers, a picture or a chart."
+                )
+            }
             Problem::EmptyPlace => format!("The place {what} is empty: fill or delete it."),
         }
     }
