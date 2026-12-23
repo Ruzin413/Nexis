@@ -8,7 +8,7 @@ use ed_ai_client::{
     ApiKey, Config, Error, Message, Role, ToolCall, ToolDefinition, ToolExecutor, Usage,
 };
 use ed_formula::DateTime;
-use ed_model::doc::Doc;
+use ed_model::doc::{BlockId, Doc};
 use ed_model::sheet::{CellRef, Workbook};
 use ed_model::slides::{Presentation, ShapeId, SlideId};
 use ed_model::suggest::Suggestions;
@@ -22,6 +22,7 @@ use crate::prompt::{
 };
 use crate::slides::{SlideEyes, SlideTools, TemplateShelf, asks_for_design};
 use crate::tools::{Proposal, Tools, definitions};
+use crate::wishes::{self, WishPlace, Wishes};
 use crate::word::{WordSelection, WordTools, word_definitions};
 
 /// Longest result of a tool, in bytes, that later requests still see.
@@ -87,6 +88,8 @@ pub enum SessionEvent {
     /// The model asked for a tool, which runs next. See
     /// [`crate::describe_call`] for a description to show.
     ToolCall(ToolCall),
+    /// The model would like pictures. The user says where they come from.
+    Pictures(Wishes),
     /// The model offers to keep this as a rule of the document. The user
     /// decides.
     Remember(String),
@@ -398,6 +401,9 @@ impl Session {
         };
         let mut definitions = definitions.to_vec();
         definitions.push(remember_definition());
+        if tools.takes_pictures() {
+            definitions.push(wishes::definition());
+        }
         // After our own instruction, before the conversation.
         let with_rules = !self.rules.is_empty() && !self.messages.is_empty();
         if with_rules {
@@ -431,11 +437,22 @@ impl Session {
 trait Toolbox: ToolExecutor {
     /// Suggestions made so far, oldest first.
     fn made(&self) -> &[Proposal];
+    /// Whether pictures can go into the file.
+    fn takes_pictures(&self) -> bool {
+        true
+    }
+    /// How wide a place for a picture is, by its height; `None` when it is
+    /// not in the file.
+    fn there(&self, place: &WishPlace) -> Option<f64>;
 }
 
 impl Toolbox for Tools<'_> {
     fn made(&self) -> &[Proposal] {
         self.proposals()
+    }
+    fn there(&self, place: &WishPlace) -> Option<f64> {
+        let cell = |c: &str| crate::address::parse_cell(c, self.scratch(), 0).is_ok();
+        matches!(place, WishPlace::Cell(c) if cell(c)).then_some(USUAL_RATIO)
     }
 }
 
@@ -443,11 +460,31 @@ impl Toolbox for WordTools<'_> {
     fn made(&self) -> &[Proposal] {
         self.proposals()
     }
+    fn there(&self, place: &WishPlace) -> Option<f64> {
+        let doc = self.scratch();
+        let block = matches!(place, WishPlace::Block(b) if doc.block(BlockId(*b)).is_some());
+        block.then_some(USUAL_RATIO)
+    }
 }
 
 impl Toolbox for SlideTools<'_> {
     fn made(&self) -> &[Proposal] {
         self.proposals()
+    }
+    fn there(&self, place: &WishPlace) -> Option<f64> {
+        let WishPlace::Slide { slide, shape } = place else {
+            return None;
+        };
+        let (pres, slide) = (self.scratch(), SlideId(*slide));
+        pres.slide(slide)?;
+        let Some(shape) = shape.map(ShapeId) else {
+            return Some(USUAL_RATIO);
+        };
+        pres.shape(slide, shape)?;
+        let at = pres.placed_transform(slide, shape);
+        let at = at.or_else(|| pres.shape_transform(slide, shape));
+        let at = at.filter(|t| t.width > 0 && t.height > 0);
+        Some(at.map_or(USUAL_RATIO, |t| t.width as f64 / t.height as f64))
     }
 }
 
@@ -455,12 +492,21 @@ impl Toolbox for PdfTools<'_> {
     fn made(&self) -> &[Proposal] {
         &[]
     }
+    fn takes_pictures(&self) -> bool {
+        false
+    }
+    fn there(&self, _: &WishPlace) -> Option<f64> {
+        None
+    }
 }
 
 struct Executor<'t, 'e, 'f> {
     tools: &'t mut dyn Toolbox,
     events: &'e RefCell<&'f mut dyn FnMut(SessionEvent)>,
 }
+
+/// Of a picture whose place does not say.
+const USUAL_RATIO: f64 = 1.5;
 
 const REMEMBER: &str = "remember_rule";
 /// Longest rule the model may offer, in characters.
@@ -497,6 +543,16 @@ impl ToolExecutor for Executor<'_, '_, '_> {
     fn execute(&mut self, call: &ToolCall) -> Result<String, String> {
         if tool_name(&call.function.name, &[REMEMBER]) == REMEMBER {
             return self.remember(call);
+        }
+        let wants = tool_name(&call.function.name, &[wishes::WANT]) == wishes::WANT;
+        if wants && self.tools.takes_pictures() {
+            let tools = &*self.tools;
+            let wishes = wishes::read(call, &|p| tools.there(p))?;
+            let count = wishes.pictures.len();
+            (self.events.borrow_mut())(SessionEvent::Pictures(wishes));
+            return Ok(format!(
+                "{{\"asked\":\"The user is asked where the {count} pictures come from. They come in by themselves; do not wait, and do not add others in their place.\"}}"
+            ));
         }
         (self.events.borrow_mut())(SessionEvent::ToolCall(call.clone()));
         let before = self.tools.made().len();

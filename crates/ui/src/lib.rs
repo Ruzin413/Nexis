@@ -2,6 +2,7 @@
 
 pub mod actions;
 pub mod ai_more;
+pub mod ai_pictures;
 pub mod ai_runners;
 pub mod ai_settings;
 pub mod asks;

@@ -1,0 +1,356 @@
+//! Pictures that come into a place kept for them: they fill it, cut at the
+//! sides where their form is another one, and may bring a small line with
+//! their author.
+
+use ed_editor::picture::picture_size;
+use ed_model::doc::{Align, CharProp, Color, ThemeColor};
+use ed_model::slide_ops::SlideOp;
+use ed_model::slides::{
+    BodyProps, Crop, Picture, Shape, ShapeId, ShapeKind, SlideError, SlideId, SlideParaProp,
+    TextAnchor, Transform,
+};
+use ed_text::Shaper;
+
+use crate::SlideEditor;
+
+/// Pictures that come one after the other are one step to undo.
+const COMING: u64 = 0x_51_07;
+/// Height of the line with the author, in EMU, and its letters in half
+/// points.
+const LINE: i64 = 190_000;
+const LETTERS: u32 = 16;
+/// The name of a place that a block leaves for a picture.
+const EMPTY: &str = "Picture goes here";
+
+/// What comes into a place.
+pub enum Coming {
+    /// The bytes of a picture file, its words for those who cannot see it,
+    /// and who is to be named.
+    Picture {
+        bytes: Vec<u8>,
+        alt: String,
+        credit: Option<String>,
+    },
+    /// An icon of Nexis by its name.
+    Icon(&'static str),
+}
+
+/// What stands there now, to be exchanged or taken out later.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Put {
+    pub shape: Option<ShapeId>,
+    pub credit: Option<ShapeId>,
+}
+
+/// What is cut off a picture of `w` by `h` to have the form of `to`.
+fn cut(w: u32, h: u32, to: &Transform) -> Crop {
+    let (w, h) = (f64::from(w.max(1)), f64::from(h.max(1)));
+    let (tw, th) = (to.width.max(1) as f64, to.height.max(1) as f64);
+    let (have, want) = (w / h, tw / th);
+    let side = |kept: f64| (((1.0 - kept) / 2.0) * 100_000.0).round() as i32;
+    let mut crop = Crop::default();
+    if have > want {
+        (crop.left, crop.right) = (side(want / have), side(want / have));
+    } else {
+        // Faces and skies are at the top: less is cut there.
+        let all = 2 * side(have / want);
+        (crop.top, crop.bottom) = (all / 3, all - all / 3);
+    }
+    crop
+}
+
+impl<S: Shaper> SlideEditor<S> {
+    /// Where a picture place is, as width by height.
+    pub fn slot_ratio(&self, slide: SlideId, slot: Option<ShapeId>) -> f64 {
+        let place = self.slot(slide, slot);
+        place.width.max(1) as f64 / place.height.max(1) as f64
+    }
+
+    /// The first empty place for a picture on the slide that is shown.
+    pub fn empty_picture_place(&self) -> Option<ShapeId> {
+        let slide = self.deck.pres.slide(self.current_slide()?)?;
+        let empty = |s: &&Shape| s.name == EMPTY;
+        slide.shapes.iter().find(empty).map(|s| s.id)
+    }
+
+    /// The place itself, or on a slide without one the right part.
+    fn slot(&self, slide: SlideId, slot: Option<ShapeId>) -> Transform {
+        let pres = &self.deck.pres;
+        let found = slot.and_then(|s| {
+            pres.placed_transform(slide, s)
+                .or_else(|| pres.shape_transform(slide, s))
+        });
+        let found = found.filter(|t| t.width > 0 && t.height > 0);
+        found.unwrap_or_else(|| {
+            let (w, h) = (pres.size.width, pres.size.height);
+            Transform::new(w * 58 / 100, h * 26 / 100, w * 36 / 100, h * 56 / 100)
+        })
+    }
+
+    /// Puts something in the place `slot` of a slide, instead of what is
+    /// there and of `before`, which came there earlier.
+    pub fn put_in_slot(
+        &mut self,
+        slide: SlideId,
+        slot: Option<ShapeId>,
+        before: &Put,
+        new: Coming,
+    ) -> Result<Put, SlideError> {
+        let place = self.slot(slide, before.shape.or(slot));
+        let place = Transform {
+            rotation: 0,
+            flip_h: false,
+            flip_v: false,
+            ..place
+        };
+        let mut gone: Vec<ShapeId> = [before.shape.or(slot), before.credit]
+            .into_iter()
+            .flatten()
+            .collect();
+        let shapes = &self
+            .deck
+            .pres
+            .slide(slide)
+            .ok_or(SlideError::NoSlide(slide))?
+            .shapes;
+        // The sign that stood in the empty place.
+        let middle = (place.x + place.width / 2, place.y + place.height / 2);
+        let sign = |s: &&Shape| {
+            let at = s.transform.map(|t| t.bounds());
+            let inside = at.is_some_and(|t| {
+                (t.x..=t.x + t.width).contains(&middle.0)
+                    && (t.y..=t.y + t.height).contains(&middle.1)
+                    && t.width < place.width
+                    && t.height < place.height
+            });
+            inside && s.name.starts_with("Icon ")
+        };
+        let empty = slot.and_then(|s| shapes.iter().find(|x| x.id == s));
+        if empty.is_some_and(|s| s.name == EMPTY) {
+            gone.extend(shapes.iter().filter(sign).map(|s| s.id));
+        }
+        gone.retain(|id| shapes.iter().any(|s| s.id == *id));
+        let index = gone
+            .iter()
+            .filter_map(|id| shapes.iter().position(|s| s.id == *id));
+        let index = index.min().unwrap_or(shapes.len());
+
+        let id = self.deck.pres.new_shape_id();
+        let mut put = Put {
+            shape: Some(id),
+            credit: None,
+        };
+        let mut made = Vec::new();
+        match new {
+            Coming::Icon(name) => {
+                let icon = crate::form::new_icon(id, place, name);
+                made.push(icon.ok_or(SlideError::NotEditable(id))?);
+            }
+            Coming::Picture { bytes, alt, credit } => {
+                let (w, h) = picture_size(&bytes).ok_or(SlideError::NoMedia(alt.clone()))?;
+                let mut place = place;
+                if let Some(credit) = credit {
+                    let line = self.deck.pres.new_shape_id();
+                    place.height = (place.height - LINE).max(place.height / 2);
+                    let under = Transform::new(place.x, place.y + place.height, place.width, LINE);
+                    made.push(credit_line(line, under, &credit));
+                    put.credit = Some(line);
+                }
+                let media = self.add_media(bytes, &alt)?;
+                let picture = Picture {
+                    media,
+                    crop: cut(w, h, &place),
+                    clip: None,
+                };
+                let name = format!("Picture {}", id.0);
+                let mut shape = Shape::new(id, &name, ShapeKind::Picture(picture));
+                shape.transform = Some(place);
+                shape.description = alt;
+                made.insert(0, shape);
+            }
+        }
+        let gone = gone
+            .into_iter()
+            .map(|shape| SlideOp::DeleteShape { slide, shape });
+        let made = made
+            .into_iter()
+            .enumerate()
+            .map(|(n, shape)| SlideOp::InsertShape {
+                slide,
+                index: index + n,
+                shape: Box::new(shape),
+            });
+        let ops = gone.chain(made).collect();
+        self.edit("Insert pictures", Some(COMING), ops, |_, v| v.clone())?;
+        Ok(put)
+    }
+
+    /// Takes out what came.
+    pub fn take_out(&mut self, slide: SlideId, put: &Put) -> Result<(), SlideError> {
+        let there = |id: &ShapeId| self.deck.pres.shape(slide, *id).is_some();
+        let gone = [put.shape, put.credit].into_iter().flatten().filter(there);
+        let ops = gone.map(|shape| SlideOp::DeleteShape { slide, shape });
+        let ops = ops.collect();
+        self.edit("Insert pictures", Some(COMING), ops, |_, v| v.clone())
+    }
+
+    /// Whether a slide and its place are in the presentation by now.
+    pub fn has_slot(&self, slide: SlideId, slot: Option<ShapeId>) -> bool {
+        let pres = &self.deck.pres;
+        pres.slide(slide).is_some() && slot.is_none_or(|s| pres.shape(slide, s).is_some())
+    }
+
+    /// A slide at the end with this list, such as the authors of pictures.
+    pub fn add_credits(&mut self, title: &str, lines: &[String]) -> Result<(), SlideError> {
+        let made = crate::template::Slide {
+            title: title.to_owned(),
+            text: lines.join("\n"),
+            ..Default::default()
+        };
+        let last = self.deck.pres.slide_ids().last().copied();
+        let (op, _) = crate::template::new_slide(&mut self.deck.pres, last, &made)?;
+        self.edit("Insert pictures", Some(COMING), vec![op], |_, v| v.clone())
+    }
+}
+
+fn credit_line(id: ShapeId, at: Transform, text: &str) -> Shape {
+    let mut s = Shape::text_box(id, at, text);
+    s.name = format!("Picture credit {}", id.0);
+    if let ShapeKind::Auto(a) = &mut s.kind
+        && let Some(body) = &mut a.text
+    {
+        body.props = BodyProps {
+            anchor: Some(TextAnchor::Top),
+            inset_left: Some(0),
+            inset_top: Some(18_000),
+            inset_right: Some(0),
+            inset_bottom: Some(0),
+            wrap: Some(true),
+            ..BodyProps::default()
+        };
+        let color = Color::Theme {
+            color: ThemeColor::Text2,
+            tint: None,
+            shade: None,
+        };
+        let look = [
+            CharProp::Size(Some(LETTERS)),
+            CharProp::SizeCs(Some(LETTERS)),
+            CharProp::Color(Some(color)),
+        ];
+        for p in &mut body.paragraphs {
+            for span in &mut p.text.spans {
+                look.iter().for_each(|l| span.format.apply(l));
+            }
+            look.iter().for_each(|l| p.end.apply(l));
+            p.format.apply(&SlideParaProp::Align(Some(Align::Left)));
+        }
+    }
+    s
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::template::{Block, Slide, new_slide};
+    use ed_text::FakeShaper;
+
+    fn coming(w: usize, h: usize, credit: Option<&str>) -> Coming {
+        Coming::Picture {
+            bytes: crate::png::png(w, h, &vec![90; w * h * 3], false),
+            alt: "Two hands plant a tree".into(),
+            credit: credit.map(str::to_owned),
+        }
+    }
+
+    #[test]
+    fn what_is_cut_leaves_the_form_of_the_place() {
+        let to = Transform::new(0, 0, 200, 100);
+        // Twice as high as needed: half of it goes, less at the top.
+        let crop = cut(100, 100, &to);
+        assert_eq!((crop.left, crop.right), (0, 0));
+        assert_eq!(crop.top + crop.bottom, 50_000);
+        assert!(crop.top < crop.bottom);
+        let crop = cut(400, 100, &to);
+        assert_eq!((crop.left, crop.right, crop.top), (25_000, 25_000, 0));
+        assert_eq!(cut(200, 100, &to), Crop::default());
+    }
+
+    #[test]
+    fn a_picture_fills_its_place_and_can_be_exchanged() {
+        let (mut pres, _) = ed_pptx::blank().unwrap();
+        let show = Block::Picture(Default::default());
+        let made = Slide {
+            title: "Step two".into(),
+            show: Some(show),
+            ..Slide::default()
+        };
+        let (op, _) = new_slide(&mut pres, None, &made).unwrap();
+        ed_model::history::Document::apply(&mut pres, &op).unwrap();
+        let slide = pres.slide_ids()[1];
+        let empty = |s: &&Shape| s.name == "Picture goes here";
+        let slot = pres
+            .slide(slide)
+            .unwrap()
+            .shapes
+            .iter()
+            .find(empty)
+            .unwrap();
+        let (slot, place) = (slot.id, slot.transform.unwrap());
+        let mut e = SlideEditor::new(FakeShaper, pres);
+        let before = e.presentation().clone();
+        assert!(e.has_slot(slide, Some(slot)));
+
+        let first = coming(300, 300, Some("\u{201c}Hands\u{201d} by A, CC BY 4.0"));
+        let put = e
+            .put_in_slot(slide, Some(slot), &Put::default(), first)
+            .unwrap();
+        let shape = |e: &SlideEditor<FakeShaper>, id: Option<ShapeId>| {
+            e.presentation().shape(slide, id.unwrap()).cloned()
+        };
+        let picture = shape(&e, put.shape).unwrap();
+        let line = shape(&e, put.credit).unwrap();
+        assert_eq!(picture.description, "Two hands plant a tree");
+        let (at, below) = (picture.transform.unwrap(), line.transform.unwrap());
+        assert_eq!((at.x, at.y, at.width), (place.x, place.y, place.width));
+        // Together they are as high as the place.
+        assert_eq!(at.height + below.height, place.height);
+        assert_eq!(below.y, at.y + at.height);
+        // The sign of the empty place is gone too.
+        let names = |e: &SlideEditor<FakeShaper>| -> Vec<String> {
+            let shapes = &e.presentation().slide(slide).unwrap().shapes;
+            shapes.iter().map(|s| s.name.clone()).collect()
+        };
+        assert!(
+            names(&e)
+                .iter()
+                .all(|n| !n.starts_with("Icon ") && n != "Picture goes here")
+        );
+
+        // Another one without an author takes the whole height again.
+        let next = e
+            .put_in_slot(slide, Some(slot), &put, coming(800, 200, None))
+            .unwrap();
+        assert!(shape(&e, put.shape).is_none() && shape(&e, put.credit).is_none());
+        assert_eq!(
+            shape(&e, next.shape).unwrap().transform.unwrap().height,
+            place.height
+        );
+        let icon = e
+            .put_in_slot(slide, Some(slot), &next, Coming::Icon("camera"))
+            .unwrap();
+        assert!(shape(&e, icon.shape).is_some());
+        e.take_out(slide, &icon).unwrap();
+        // All of it is one step.
+        assert!(e.undo());
+        assert_eq!(e.presentation(), &before);
+        let wrong = Coming::Picture {
+            bytes: b"no picture".to_vec(),
+            alt: String::new(),
+            credit: None,
+        };
+        let refused = e.put_in_slot(slide, Some(slot), &Put::default(), wrong);
+        assert!(refused.is_err());
+        assert_eq!(e.presentation(), &before);
+    }
+}

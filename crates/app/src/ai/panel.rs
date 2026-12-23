@@ -33,7 +33,10 @@ use crate::deck::SlidesView;
 use crate::files::window::Files;
 use crate::pdf_view::PdfView;
 use crate::view::DocumentView;
+use crate::wanted::WantPicture;
 use ed_model::suggest::Suggestions;
+
+mod painting;
 
 /// How often a running request's events are read.
 const POLL: Duration = Duration::from_millis(30);
@@ -137,6 +140,8 @@ pub struct Assistant {
     offer: Option<ChatOffer>,
     /// The seconds each running request shows.
     clocks: [Option<u64>; 4],
+    /// Pictures that are wanted, and who paints.
+    painting: painting::Painting,
     polling: bool,
     /// A model list started loading where no context was at hand.
     polling_needed: bool,
@@ -181,6 +186,15 @@ impl Assistant {
                     this.sheet_changed(cx);
                 }
             }),
+            cx.subscribe_in(&sheet, window, |this, _, _: &WantPicture, window, cx| {
+                this.ask_picture(Kind::Excel, window, cx)
+            }),
+            cx.subscribe_in(&document, window, |this, _, _: &WantPicture, window, cx| {
+                this.ask_picture(Kind::Word, window, cx)
+            }),
+            cx.subscribe_in(&deck, window, |this, _, _: &WantPicture, window, cx| {
+                this.ask_picture(Kind::Presentation, window, cx)
+            }),
             cx.observe(&document, |this, _, cx| this.word_changed(cx)),
             cx.observe(&deck, |this, _, cx| this.slides_changed(cx)),
             cx.subscribe(shell, |this, _, event: &ShellEvent, cx| {
@@ -221,6 +235,7 @@ impl Assistant {
             sheet_path: None,
             offer: None,
             clocks: [None; 4],
+            painting: Default::default(),
             polling: false,
             polling_needed: false,
             _poll: None,
@@ -252,7 +267,12 @@ impl Assistant {
         if now.own == own && now.path.as_deref() == path {
             return;
         }
+        let had_name = now.path.is_some();
+        let same = now.path.as_deref() == path;
         (now.own, now.path) = (own, path.map(Path::to_path_buf));
+        if !same {
+            self.count_costs(kind, had_name);
+        }
         self.gather_rules(kind);
         self.refresh(cx);
     }
@@ -314,6 +334,7 @@ impl Assistant {
             run.cancel();
         }
         self.excel = Slot::new(Kind::Excel);
+        self.forget_pictures(Kind::Excel);
         self.offer = path
             .as_deref()
             .and_then(|p| saved::last_chat_for(&self.setup.store, p, saved::now_ms()));
@@ -333,6 +354,7 @@ impl Assistant {
             run.cancel();
         }
         self.word = Slot::new(Kind::Word);
+        self.forget_pictures(Kind::Word);
         self.refresh(cx);
     }
 
@@ -342,6 +364,7 @@ impl Assistant {
             run.cancel();
         }
         self.slides = Slot::new(Kind::Presentation);
+        self.forget_pictures(Kind::Presentation);
         self.refresh(cx);
     }
 
@@ -470,6 +493,7 @@ impl Assistant {
             }
             ChatEvent::NewChat => {
                 *self.slot() = Slot::new(self.kind);
+                self.forget_pictures(self.kind);
             }
             ChatEvent::Close => {}
             ChatEvent::OpenSettings => self.settings_shown(),
@@ -710,6 +734,7 @@ impl Assistant {
                     self.gather_rules(kind);
                 }
             }
+            ServiceEvent::Paint(change) => self.change_painting(change),
             ServiceEvent::AllowSharing(on) => {
                 self.allow_sharing(*on);
                 self.back_to_chat_if_ready(window, cx);
@@ -1190,6 +1215,7 @@ impl Assistant {
         let mut finished = false;
         let files = self.files.as_ref().and_then(WeakEntity::upgrade);
         let deck = self.deck.clone();
+        let mut wanted = Vec::new();
         for kind in Kind::ALL.into_iter().chain([Kind::Pdf]) {
             loop {
                 let slot = match kind {
@@ -1255,9 +1281,13 @@ impl Assistant {
                             slot.convo.note_error("The presentation changed meanwhile, so the new design does not fit it any more. Ask again.");
                         }
                     }
+                    RunEvent::Pictures(wishes) => wanted.push((kind, wishes)),
                     other => slot.convo.on_event(other),
                 }
             }
+        }
+        for (kind, wishes) in wanted {
+            self.want_pictures(kind, wishes, cx);
         }
         if finished {
             self.check_pages(cx);
@@ -1280,6 +1310,7 @@ impl Assistant {
             }
         }
         changed |= self.companies.poll();
+        changed |= self.poll_painting();
         if let Some(login) = &mut self.sign_in
             && login.is_waiting()
         {
@@ -1303,6 +1334,7 @@ impl Assistant {
                 .values()
                 .any(|l| matches!(l, ModelList::Loading(_)))
             || self.companies.is_reading()
+            || self.painting.is_reading()
             || self.sign_in.as_ref().is_some_and(SigningIn::is_waiting);
         if !more {
             self.polling = false;
@@ -1450,7 +1482,9 @@ impl Assistant {
                 .or_else(|| self.setup.store_problem.clone())
                 .map(Into::into),
             rules: rules::everywhere(&self.setup.store).into(),
+            paint: self.paint_state(),
         };
+        self.show_pictures(cx);
         self.chat.update(cx, |chat, cx| {
             chat.set_state(state, cx);
         });

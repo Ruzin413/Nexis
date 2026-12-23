@@ -8,6 +8,7 @@ pub mod eyes;
 pub mod fake;
 pub mod keys;
 pub mod pages;
+pub mod painting;
 pub mod panel;
 pub mod pdf;
 pub mod review;

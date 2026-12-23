@@ -19,6 +19,7 @@ mod rewrite;
 mod session;
 pub mod slides;
 pub mod tools;
+mod wishes;
 pub mod word;
 
 pub use address::{
@@ -43,4 +44,5 @@ pub use slides::{
     slides_of,
 };
 pub use tools::{Proposal, TOOL_NAMES, Tools, definitions};
+pub use wishes::{MOST_WISHES, PictureKind, PictureWish, WishPlace, Wishes};
 pub use word::{WordSelection, WordTools, word_definitions};

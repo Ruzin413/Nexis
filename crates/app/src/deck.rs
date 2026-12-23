@@ -782,7 +782,7 @@ impl SlidesView {
                 Ok(())
             }
             SlideCommand::Picture => {
-                self.pick_picture(PictureFor::Slide, window, cx);
+                cx.emit(crate::wanted::WantPicture);
                 Ok(())
             }
             SlideCommand::FillPicture => {

@@ -117,6 +117,7 @@ fn ai() -> SettingsState {
             ..Default::default()
         }),
         problem: None,
+        ..Default::default()
     }
 }
 

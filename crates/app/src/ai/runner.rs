@@ -12,7 +12,7 @@ use super::shelf::{Brought, Place, Shelf};
 use ed_ai_client::{ApiKey, Config, Error, ModelInfo, Retrying, Usage, list_models};
 use ed_ai_tools::{
     PdfRequest, Proposal, Request, Seen, Session, SessionEvent, SessionSummary, SlideEyes,
-    SlideHelp, SlidesRequest, WordRequest, by_slide, describe_call, describe_pdf_call,
+    SlideHelp, SlidesRequest, Wishes, WordRequest, by_slide, describe_call, describe_pdf_call,
     describe_slides_call, describe_word_call, slides_of,
 };
 use ed_model::doc::Doc;
@@ -86,6 +86,8 @@ pub enum RunEvent {
     Proposed(Proposal),
     /// The model offers to keep this as a rule of the document.
     Remember(String),
+    /// The model would like pictures.
+    Pictures(Wishes),
     Usage(Usage),
     /// The company that ran a part of it.
     RunBy(String),
@@ -140,6 +142,7 @@ fn run(job: Job, config: &Config, key: &ApiKey, tx: &Sender<RunEvent>, cancel: &
                 }
                 SessionEvent::Proposed(p) => RunEvent::Proposed(p),
                 SessionEvent::Remember(rule) => RunEvent::Remember(rule),
+                SessionEvent::Pictures(wishes) => RunEvent::Pictures(wishes),
                 SessionEvent::Usage(u) => RunEvent::Usage(u),
                 SessionEvent::RunBy(company) => RunEvent::RunBy(company),
                 SessionEvent::Thinking(t) => RunEvent::Thinking(t),

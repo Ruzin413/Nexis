@@ -2,6 +2,7 @@
 
 use gpui::{Context, Div, Focusable, Stateful, div, prelude::*, px};
 
+use crate::ai_pictures::PaintChange;
 use crate::ai_settings::{AiSettings, ServiceEvent};
 use crate::controls::{muted, small_button};
 use crate::names::Named;
@@ -12,11 +13,13 @@ pub enum AiPage {
     #[default]
     Services,
     Instructions,
+    Pictures,
 }
 
-const PAGES: [(AiPage, &str); 2] = [
+const PAGES: [(AiPage, &str); 3] = [
     (AiPage::Services, "Services and models"),
     (AiPage::Instructions, "Instructions for all documents"),
+    (AiPage::Pictures, "Pictures by AI"),
 ];
 
 impl AiSettings {
@@ -55,6 +58,9 @@ impl AiSettings {
                 p.set_most(Some(360.), cx);
                 p.set_text(&text, cx);
             });
+        }
+        if page == AiPage::Pictures {
+            cx.emit(ServiceEvent::Paint(PaintChange::Shown));
         }
         cx.notify();
     }

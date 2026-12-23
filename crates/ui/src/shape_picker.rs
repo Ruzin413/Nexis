@@ -461,6 +461,17 @@ impl Focusable for IconPicker {
     }
 }
 
+/// An icon in a small square to be pressed.
+pub fn icon_tile(id: impl Into<ElementId>, icon: &'static Icon) -> Stateful<Div> {
+    let p = icon.paths(Rect::new(0., 0., PICTURE, PICTURE));
+    let d = Drawn {
+        lines: p.lines,
+        width: p.width,
+        fills: p.fills,
+    };
+    tile(id, Rc::new(d), icon.label().into(), false)
+}
+
 impl IconPicker {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let find = cx.new(|cx| Prompt::search("Find an icon", cx));

@@ -7,6 +7,7 @@ mod diagram;
 mod formulas;
 mod more;
 mod objects;
+pub use objects::choose_pictures;
 mod page_layout;
 mod paste;
 mod pivots;

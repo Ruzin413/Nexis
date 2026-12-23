@@ -1256,3 +1256,113 @@ fn the_chat_says_who_ran_the_model_or_why_nobody_can() {
     };
     assert!(why.contains("may keep what you send"), "{why}");
 }
+
+/// Asks for five slides with pictures, as the window does it.
+#[test]
+fn five_pictures_are_asked_for_once_painted_and_undone_together() {
+    use ed_ai_client::{paint, paint_models, usual_paint_model};
+    use ed_ai_tools::WishPlace;
+    use ed_model::slides::{ShapeId, SlideId};
+    use ed_slides::slot::{Coming, Put};
+    use std::sync::atomic::AtomicBool;
+
+    let server = fake::start(Duration::ZERO).unwrap();
+    let mut e = SlideEditor::new(FakeShaper, ed_pptx::blank().unwrap().0);
+    let mut convo = Conversation::new(Kind::Presentation);
+    let job = convo
+        .begin_slides(
+            "Five slides about our garden, with five pictures",
+            false,
+            e.presentation(),
+            e.current_slide(),
+            Vec::new(),
+            "AI (fake)",
+        )
+        .unwrap();
+    let run = runner::start(job, config(&server.base), ApiKey::new(KEY));
+    let mut wanted = Vec::new();
+    for event in run.events.iter() {
+        match event {
+            RunEvent::Pictures(w) => wanted.push(w),
+            RunEvent::Done(done) => {
+                convo.finish(*done, &Book::new(), &Provider::openrouter());
+                break;
+            }
+            other => convo.on_event(other),
+        }
+    }
+    // All five in one question.
+    assert_eq!(wanted.len(), 1);
+    let wishes = wanted.remove(0);
+    assert_eq!(wishes.pictures.len(), 5);
+    let places: Vec<(SlideId, Option<ShapeId>)> = wishes
+        .pictures
+        .iter()
+        .map(|p| match p.place {
+            WishPlace::Slide { slide, shape } => (SlideId(slide), shape.map(ShapeId)),
+            _ => panic!("not on a slide"),
+        })
+        .collect();
+    // Before the slides are accepted nothing can come in.
+    assert!(
+        places
+            .iter()
+            .all(|(s, p)| p.is_some() && !e.has_slot(*s, *p))
+    );
+    let pres = e.presentation().clone();
+    convo
+        .slides_review
+        .accept_all(&pres, |label, ops| {
+            e.accept_proposed(label, ops).map_err(|_| "no".to_owned())
+        })
+        .unwrap();
+    assert!(places.iter().all(|(s, p)| e.has_slot(*s, *p)));
+    let accepted = e.presentation().clone();
+
+    let stop = AtomicBool::new(false);
+    let (mut config, key) = (config(&server.base), ApiKey::new(KEY));
+    let models = paint_models(&config, &key, &stop).unwrap();
+    let order: Vec<Option<f64>> = models.iter().map(|m| m.price).collect();
+    assert_eq!(order, [Some(0.01), Some(0.04), None]);
+    let usual = usual_paint_model(&models).unwrap();
+    assert_eq!(usual.id, "recraft/recraft-v4.1-flash");
+    config.model = usual.id.clone();
+    let mut cost = 0.0;
+    for (wish, (slide, shape)) in wishes.pictures.iter().zip(&places) {
+        let ratio = e.slot_ratio(*slide, *shape);
+        assert!(
+            (wish.ratio - ratio).abs() < 1e-6,
+            "known before it was accepted"
+        );
+        let painted = paint(&config, &key, &wish.shows, ratio, &stop).unwrap();
+        cost += painted.cost.unwrap();
+        let (w, h) = ed_editor::picture::picture_size(&painted.bytes).unwrap();
+        let far = f64::from(w) / f64::from(h) / ratio;
+        assert!((0.8..1.25).contains(&far), "{w} x {h} for {ratio}");
+        let new = Coming::Picture {
+            bytes: painted.bytes,
+            alt: wish.alt.clone(),
+            credit: None,
+        };
+        e.put_in_slot(*slide, *shape, &Put::default(), new).unwrap();
+    }
+    assert!((cost - 0.05).abs() < 1e-9);
+    let saved = ed_pptx::save_new(e.presentation()).unwrap();
+    let back = ed_pptx::open(&saved).unwrap().0;
+    let pictures = back.slide_ids().iter().filter(|s| {
+        let shapes = &back.slide(**s).unwrap().shapes;
+        shapes.iter().any(|s| {
+            s.description.contains("plant")
+                || s.description.contains("garden")
+                || s.description.contains("People")
+                || s.description.contains("basket")
+        })
+    });
+    assert_eq!(pictures.count(), 5);
+    assert!(e.undo());
+    assert_eq!(e.presentation().slide_ids(), accepted.slide_ids());
+    assert!(
+        places.iter().all(|(s, p)| e.has_slot(*s, *p)),
+        "one undo takes all out"
+    );
+}

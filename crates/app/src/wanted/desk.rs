@@ -1,0 +1,914 @@
+//! The card that asks where a picture is to come from, and brings it. The
+//! chat shows it below the conversation, Insert > Picture in a dialog.
+
+use std::collections::{BTreeMap, HashMap};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{TryRecvError, channel};
+use std::time::Duration;
+
+use ed_ai_client::{
+    ApiKey, Config, Error, License, Photo, PhotoService, find_photos, paint, photo_picture,
+    photo_preview,
+};
+use ed_ai_tools::{PictureKind, PictureWish, WishPlace, Wishes};
+use ed_editor::rich::Figure;
+use ed_grid::SheetView;
+use ed_model::doc::{BlockId, Media};
+use ed_model::slides::{ShapeId, SlideId};
+use ed_slides::slot::{Coming, Put};
+use ed_ui::ai_more::AiPage;
+use ed_ui::prompt::{Prompt, Submitted};
+use ed_ui::settings::Section;
+use ed_ui::{Kind, Shell};
+use gpui::{
+    App, Context, Entity, EventEmitter, FocusHandle, Focusable, Image, PathPromptOptions,
+    Subscription, WeakEntity, Window, prelude::*,
+};
+
+use super::choice::{Line, Lines, Source, State, prompt, within};
+use super::fitting;
+use crate::ai::settings::dollars;
+use crate::deck::SlidesView;
+use crate::view::DocumentView;
+
+/// How often what other threads did is looked at.
+const POLL: Duration = Duration::from_millis(60);
+/// Photos and icons shown at once.
+pub(super) const SHOWN: usize = 12;
+/// Small photos brought at a time.
+const AT_ONCE: usize = 3;
+const LARGEST_FILE: u64 = 64 << 20;
+/// Of a picture of the file that is shown to choose from.
+const LARGEST_SHOWN: usize = 4 << 20;
+const IN_FILE: &str = "in this file: ";
+const NO_PICTURE: &str = "What came is no picture Nexis can place, or it is too large.";
+
+/// Who would paint, and what it costs.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Offer {
+    pub model: String,
+    /// Dollars for one picture, where it is known.
+    pub price: Option<f64>,
+    /// Dollars that may be spent on one file.
+    pub limit: f64,
+}
+
+pub enum DeskEvent {
+    /// The user agreed to the price of these.
+    Paint(Vec<u64>),
+    /// So many dollars were spent, or came back.
+    Spent(f64),
+    /// All pictures are in or not wanted.
+    Over,
+    /// The user does not want to see the card any more.
+    Close,
+}
+
+#[derive(Clone)]
+pub struct Pages {
+    pub shell: WeakEntity<Shell>,
+    pub slides: Entity<SlidesView>,
+    pub document: Entity<DocumentView>,
+    pub sheet: Entity<SheetView>,
+}
+
+/// Something that came for a line.
+enum Arrived {
+    Picture {
+        bytes: Vec<u8>,
+        /// The line to be shown with it.
+        credit: Option<String>,
+        /// Kept in the picture's data: who made it, and where it is.
+        about: Option<String>,
+        what: String,
+    },
+    Icon(&'static str),
+}
+
+/// A picture, if it is one, and what it cost.
+type Came = (Option<Vec<u8>>, Option<f64>);
+
+/// Where it stands now.
+#[derive(Clone)]
+enum Stands {
+    Slide(SlideId, Put),
+    Figure(Figure),
+}
+
+pub struct Desk {
+    pages: Pages,
+    pub(super) kind: Kind,
+    /// Opened with Insert > Picture, for one picture.
+    pub(super) alone: bool,
+    /// The painter, or why there is none, in words for the user.
+    pub(super) offer: Result<Offer, String>,
+    /// Dollars spent on this file so far.
+    spent: f64,
+    pub(super) lines: Lines,
+    /// The line whose photos, icons or price are shown.
+    pub(super) open: Option<u64>,
+    /// The next answer is for all that are not answered.
+    pub(super) for_all: bool,
+    /// Authors stand in a list at the end, not below each picture.
+    pub(super) list_at_end: bool,
+    /// Those named so far, for that list.
+    named: Vec<String>,
+    pub(super) words: Entity<Prompt>,
+    pub(super) previews: HashMap<String, Option<Arc<Image>>>,
+    found: HashMap<String, Vec<Photo>>,
+    stands: HashMap<u64, Stands>,
+    /// What came before its slide was accepted.
+    early: Vec<(u64, Arrived)>,
+    /// Small photos still to be brought, and how many are on their way.
+    waiting: Vec<Photo>,
+    coming: usize,
+    stop: Arc<AtomicBool>,
+    next: u64,
+    pub(super) focus: FocusHandle,
+    _watch: [Subscription; 2],
+}
+
+impl EventEmitter<DeskEvent> for Desk {}
+
+impl Focusable for Desk {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
+impl Drop for Desk {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+    }
+}
+
+/// Why something did not come, in words for the user.
+fn why(error: &Error, from: &str) -> String {
+    match error {
+        Error::NoConnection => format!("There is no connection to {from}."),
+        Error::RateLimited { .. } => {
+            format!(
+                "{from} has had enough questions for now. Try again later, or choose another source."
+            )
+        }
+        Error::Cancelled => "Stopped.".into(),
+        Error::TooLarge => "The picture is too large.".into(),
+        other => format!("{from}: {other}"),
+    }
+}
+
+impl Desk {
+    pub fn new(pages: Pages, kind: Kind, alone: bool, cx: &mut Context<Self>) -> Self {
+        let words = cx.new(|cx| Prompt::search("Other words", cx));
+        cx.subscribe(&words, |this, _, Submitted(text), cx| {
+            this.look_again(text, cx)
+        })
+        .detach();
+        cx.observe(&words, |_, _, cx| cx.notify()).detach();
+        // A slide or paragraph that was only proposed may be there now.
+        let watch = [
+            cx.observe(&pages.slides, |this, _, cx| this.place_early(cx)),
+            cx.observe(&pages.document, |this, _, cx| this.place_early(cx)),
+        ];
+        Self {
+            pages,
+            kind,
+            alone,
+            offer: Err("No service that paints is set up.".into()),
+            spent: 0.0,
+            lines: Lines::default(),
+            open: None,
+            for_all: false,
+            list_at_end: false,
+            named: Vec::new(),
+            words,
+            previews: HashMap::new(),
+            found: HashMap::new(),
+            stands: HashMap::new(),
+            early: Vec::new(),
+            waiting: Vec::new(),
+            coming: 0,
+            stop: Arc::new(AtomicBool::new(false)),
+            next: 0,
+            focus: cx.focus_handle(),
+            _watch: watch,
+        }
+    }
+
+    /// Asks for these pictures too.
+    pub fn want(&mut self, wishes: Wishes, cx: &mut Context<Self>) {
+        // What is finished makes room for the new ones.
+        if self.lines.is_over() {
+            self.lines.list.clear();
+        }
+        if !wishes.style.is_empty() {
+            self.lines.style = wishes.style;
+        }
+        for wish in wishes.pictures {
+            self.next += 1;
+            self.lines.list.push(Line {
+                id: self.next,
+                ratio: wish.ratio,
+                wish,
+                source: None,
+                state: State::Ask,
+                change: String::new(),
+            });
+        }
+        cx.notify();
+    }
+
+    /// One picture where the user is, as Insert > Picture asks for it.
+    pub fn want_here(&mut self, cx: &mut Context<Self>) {
+        let mut ratio = 1.5;
+        let place = match self.kind {
+            Kind::Presentation => {
+                let e = self.pages.slides.read(cx).editor();
+                let Some(slide) = e.current_slide() else {
+                    return;
+                };
+                let shape = e.empty_picture_place();
+                ratio = e.slot_ratio(slide, shape);
+                WishPlace::Slide {
+                    slide: slide.0,
+                    shape: shape.map(|s| s.0),
+                }
+            }
+            Kind::Word => {
+                let word = self.pages.document.read(cx).word();
+                let Some(at) = word.map(|e| e.selection_range().1.block) else {
+                    return;
+                };
+                WishPlace::Block(at.0)
+            }
+            Kind::Excel | Kind::Pdf => WishPlace::Cell(String::new()),
+        };
+        let one = PictureWish {
+            place,
+            ratio,
+            shows: String::new(),
+            why: String::new(),
+            mood: String::new(),
+            alt: String::new(),
+            search: String::new(),
+            kind: PictureKind::default(),
+        };
+        let wishes = Wishes {
+            style: String::new(),
+            pictures: vec![one],
+        };
+        self.want(wishes, cx);
+    }
+
+    /// Who would paint now, and what was spent on the file.
+    pub fn set_offer(&mut self, offer: Result<Offer, String>, spent: f64, cx: &mut Context<Self>) {
+        if self.offer != offer || self.spent != spent {
+            (self.offer, self.spent) = (offer, spent);
+            cx.notify();
+        }
+    }
+
+    /// Ends what is under way: the user is asked again.
+    pub fn stop(&mut self, cx: &mut Context<Self>) {
+        self.stop.store(true, Ordering::Relaxed);
+        self.stop = Arc::new(AtomicBool::new(false));
+        for line in &mut self.lines.list {
+            if matches!(line.state, State::Busy(_)) {
+                line.state = State::Ask;
+            }
+        }
+        cx.notify();
+    }
+
+    /// Runs `work` on a thread of its own, then `done` here.
+    fn away<T: Send + 'static>(
+        &self,
+        cx: &mut Context<Self>,
+        work: impl FnOnce(&AtomicBool) -> T + Send + 'static,
+        done: impl FnOnce(&mut Self, T, &mut Context<Self>) + 'static,
+    ) {
+        let (tx, rx) = channel();
+        let stop = Arc::clone(&self.stop);
+        std::thread::spawn(move || {
+            let _ = tx.send(work(&stop));
+        });
+        cx.spawn(async move |this, cx| {
+            let result = loop {
+                cx.background_executor().timer(POLL).await;
+                match rx.try_recv() {
+                    Ok(result) => break result,
+                    Err(TryRecvError::Empty) if this.upgrade().is_some() => {}
+                    Err(_) => return,
+                }
+            };
+            let _ = this.update(cx, |this, cx| {
+                done(this, result, cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn set(&mut self, id: u64, state: State) {
+        if let Some(line) = self.lines.get(id) {
+            line.state = state;
+        }
+    }
+
+    /// The user's answer for a line, or for all that have none.
+    pub fn answer(&mut self, id: u64, source: Source, window: &mut Window, cx: &mut Context<Self>) {
+        if self.alone && source == Source::Mine {
+            return self.insert_mine(window, cx);
+        }
+        let all: Vec<u64> = match self.for_all {
+            true => {
+                let open = |l: &&Line| matches!(l.state, State::Ask) || l.id == id;
+                self.lines.list.iter().filter(open).map(|l| l.id).collect()
+            }
+            false => vec![id],
+        };
+        self.for_all = false;
+        for id in all {
+            if let Some(line) = self.lines.get(id) {
+                line.source = Some(source);
+            }
+            self.begin(id, cx);
+        }
+        self.open = Some(id);
+        cx.notify();
+    }
+
+    /// Goes to work for a line whose source is known.
+    fn begin(&mut self, id: u64, cx: &mut Context<Self>) {
+        let Some(line) = self.lines.get(id) else {
+            return;
+        };
+        let source = line.source;
+        let mine = source == Some(Source::Mine);
+        if line.wish.shows.is_empty() && line.wish.search.is_empty() && !mine {
+            line.state = State::Words;
+            return;
+        }
+        match source {
+            Some(Source::Mine) => {
+                let there = self.in_file(cx);
+                match there.is_empty() {
+                    true => self.pick(id, cx),
+                    false => self.set(id, State::Mine(there)),
+                }
+            }
+            Some(Source::Icon) => self.icons(id),
+            Some(Source::Photo) => self.photos(id, cx),
+            Some(Source::Painted) => {
+                let new = match &self.offer {
+                    Ok(_) => State::Price,
+                    Err(reason) => State::Failed(reason.clone()),
+                };
+                self.set(id, new);
+            }
+            None => {}
+        }
+    }
+
+    /// The user's own files go in as they always did, several at once too.
+    fn insert_mine(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match self.kind {
+            Kind::Presentation => {
+                let slides = self.pages.slides.clone();
+                slides.update(cx, |v, cx| v.choose_picture(window, cx));
+            }
+            Kind::Word => {
+                let document = self.pages.document.clone();
+                document.update(cx, |d, cx| d.choose_pictures(window, cx));
+            }
+            Kind::Excel => crate::sheet::choose_pictures(self.pages.sheet.clone(), cx),
+            Kind::Pdf => {}
+        }
+        cx.emit(DeskEvent::Over);
+    }
+
+    fn media<'a>(&self, cx: &'a App) -> Option<&'a BTreeMap<String, Media>> {
+        match self.kind {
+            Kind::Presentation => Some(&self.pages.slides.read(cx).editor().presentation().media),
+            Kind::Word => Some(&self.pages.document.read(cx).word()?.doc().media),
+            Kind::Excel | Kind::Pdf => None,
+        }
+    }
+
+    /// The pictures the file has already, small enough to be shown.
+    fn in_file(&mut self, cx: &App) -> Vec<String> {
+        let Some(media) = self.media(cx) else {
+            return Vec::new();
+        };
+        let small = |m: &Media| m.bytes.len() <= LARGEST_SHOWN;
+        let mut names = Vec::new();
+        for (name, m) in media.iter().filter(|(_, m)| small(m)) {
+            if names.len() == SHOWN {
+                break;
+            }
+            let key = format!("{IN_FILE}{name}");
+            let there = self.previews.entry(key.clone());
+            if there.or_insert_with(|| shown(m.bytes.to_vec())).is_some() {
+                names.push(key);
+            }
+        }
+        names
+    }
+
+    /// One of the pictures of the file once more.
+    pub fn take_mine(&mut self, id: u64, key: &str, cx: &mut Context<Self>) {
+        let name = key.strip_prefix(IN_FILE).unwrap_or(key);
+        let Some(there) = self.media(cx).and_then(|m| m.get(name)) else {
+            return;
+        };
+        let new = Arrived::Picture {
+            bytes: there.bytes.to_vec(),
+            credit: None,
+            about: None,
+            what: "From this file".into(),
+        };
+        self.arrive(id, new, cx);
+        cx.notify();
+    }
+
+    /// Back to the question for this one.
+    pub fn ask_again(&mut self, id: u64, cx: &mut Context<Self>) {
+        self.set(id, State::Ask);
+        self.open = Some(id);
+        cx.notify();
+    }
+
+    /// The keys 1 to 4 answer now.
+    pub(super) fn is_at_question(&self, window: &Window) -> bool {
+        self.focus.is_focused(window)
+    }
+
+    /// The price is asked again before it is painted again.
+    pub(super) fn paint_again(&mut self, id: u64, cx: &mut Context<Self>) {
+        self.set(id, State::Price);
+        self.open = Some(id);
+        cx.notify();
+    }
+
+    /// No picture here. One that came is taken out.
+    pub fn leave_out(&mut self, id: u64, cx: &mut Context<Self>) {
+        match self.stands.remove(&id) {
+            Some(Stands::Slide(slide, put)) => self.pages.slides.update(cx, |v, cx| {
+                let _ = v.editor_mut().take_out(slide, &put);
+                cx.notify();
+            }),
+            Some(Stands::Figure(figure)) => self.pages.document.update(cx, |d, cx| {
+                if let Some(e) = d.word_mut() {
+                    e.remove_figure(&figure);
+                }
+                cx.notify();
+            }),
+            None => {}
+        }
+        self.early.retain(|(other, _)| *other != id);
+        self.set(id, State::Away);
+        self.finish_if_over(cx);
+        cx.notify();
+    }
+
+    pub fn pick(&mut self, id: u64, cx: &mut Context<Self>) {
+        self.set(id, State::Busy("Choose a picture\u{2026}"));
+        let paths = ed_ui::outside::pick(
+            PathPromptOptions {
+                files: true,
+                directories: false,
+                multiple: false,
+                prompt: Some("Choose a picture".into()),
+            },
+            cx,
+        );
+        cx.spawn(async move |this, cx| {
+            let path = paths.await.and_then(|p| p.into_iter().next());
+            let read = cx.background_executor().spawn(async move {
+                let path = path?;
+                let small = std::fs::metadata(&path).is_ok_and(|m| m.len() <= LARGEST_FILE);
+                let name = path.file_name().unwrap_or_default().to_string_lossy();
+                let name = name.into_owned();
+                let bytes = small.then(|| std::fs::read(&path).ok()).flatten();
+                Some((bytes.and_then(fitting::fitting), name))
+            });
+            let read = read.await;
+            let _ = this.update(cx, |this, cx| {
+                match read {
+                    // Nothing chosen: the question stands again.
+                    None => this.set(id, State::Ask),
+                    Some((None, name)) => {
+                        this.set(
+                            id,
+                            State::Failed(format!(
+                                "{name} is not a picture Nexis can place, or it is too large."
+                            )),
+                        );
+                    }
+                    Some((Some(bytes), what)) => {
+                        let new = Arrived::Picture {
+                            bytes,
+                            credit: None,
+                            about: None,
+                            what,
+                        };
+                        this.arrive(id, new, cx);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn icons(&mut self, id: u64) {
+        let Some(line) = self.lines.get(id) else {
+            return;
+        };
+        let words = line.wish.search.clone();
+        let mut found = ed_shapes::find_icons(&words);
+        // All the words together are seldom in one name.
+        if found.is_empty() {
+            for word in words.split(' ').filter(|w| w.chars().count() > 2) {
+                found.extend(ed_shapes::find_icons(word).into_iter().take(6));
+            }
+        }
+        found.truncate(SHOWN);
+        line.state = State::Icons(found);
+    }
+
+    fn photos(&mut self, id: u64, cx: &mut Context<Self>) {
+        let Some(words) = self.lines.get(id).map(|l| l.wish.search.clone()) else {
+            return;
+        };
+        if let Some(found) = self.found.get(&words).cloned() {
+            return self.show_photos(id, found, cx);
+        }
+        self.set(id, State::Busy("Looking for free photos\u{2026}"));
+        let asked = words.clone();
+        self.away(
+            cx,
+            move |stop| {
+                // Openverse takes only a few questions a day, so it comes
+                // second.
+                match find_photos(PhotoService::Commons, &asked, stop) {
+                    Ok(found) if !found.is_empty() => Ok(found),
+                    Err(Error::Cancelled) => Err(Error::Cancelled),
+                    first => {
+                        let second = find_photos(PhotoService::Openverse, &asked, stop);
+                        second.or(first)
+                    }
+                }
+            },
+            move |this, found, cx| match found {
+                Ok(found) => {
+                    this.found.insert(words, found.clone());
+                    this.show_photos(id, found, cx);
+                }
+                Err(e) => this.set(id, State::Failed(why(&e, "The photo service"))),
+            },
+        );
+    }
+
+    fn show_photos(&mut self, id: u64, mut found: Vec<Photo>, cx: &mut Context<Self>) {
+        if found.is_empty() {
+            let none = "No free photo was found for these words. Try others.";
+            return self.set(id, State::Failed(none.into()));
+        }
+        found.truncate(SHOWN);
+        for photo in &found {
+            if self.previews.contains_key(&photo.preview) {
+                continue;
+            }
+            self.previews.insert(photo.preview.clone(), None);
+            self.waiting.insert(0, photo.clone());
+        }
+        self.set(id, State::Photos(found));
+        self.bring_previews(cx);
+    }
+
+    /// A few at a time: the services are free and shared by all.
+    fn bring_previews(&mut self, cx: &mut Context<Self>) {
+        while self.coming < AT_ONCE
+            && let Some(photo) = self.waiting.pop()
+        {
+            self.coming += 1;
+            let name = photo.preview.clone();
+            self.away(
+                cx,
+                move |stop| photo_preview(&photo, stop).ok(),
+                move |this, bytes, cx| {
+                    this.coming -= 1;
+                    this.previews.insert(name, bytes.and_then(shown));
+                    this.bring_previews(cx);
+                },
+            );
+        }
+    }
+
+    /// The line that is open is searched for with other words.
+    fn look_again(&mut self, words: &str, cx: &mut Context<Self>) {
+        let words = words.trim().to_owned();
+        let Some(id) = self.current().map(|l| l.id).filter(|_| !words.is_empty()) else {
+            return;
+        };
+        let source = self.lines.get(id).and_then(|l| {
+            match l.source {
+                // The first words say what it is to show.
+                _ if l.wish.shows.is_empty() => {
+                    l.wish.shows = words.clone();
+                    l.wish.alt = words.clone();
+                    l.wish.search = words;
+                }
+                Some(Source::Painted) => l.change = words,
+                _ => l.wish.search = words,
+            }
+            l.source
+        });
+        self.words.update(cx, |p, cx| p.set_text("", cx));
+        if source.is_some() {
+            self.begin(id, cx);
+        }
+        cx.notify();
+    }
+
+    pub fn take_photo(&mut self, id: u64, photo: Photo, cx: &mut Context<Self>) {
+        self.set(id, State::Busy("Bringing the photo\u{2026}"));
+        self.away(
+            cx,
+            move |stop| {
+                let bytes = photo_picture(&photo, stop);
+                (bytes.map(fitting::fitting), photo)
+            },
+            move |this, (bytes, photo), cx| match bytes {
+                Ok(None) => this.set(id, State::Failed(NO_PICTURE.into())),
+                Ok(Some(bytes)) => {
+                    let credit = photo.credit();
+                    let new = Arrived::Picture {
+                        bytes,
+                        about: Some(format!("{credit}, {}", photo.page)),
+                        what: credit.clone(),
+                        // Free of all rights needs no line on the page.
+                        credit: (photo.license != License::Free).then_some(credit),
+                    };
+                    this.arrive(id, new, cx);
+                }
+                Err(e) => this.set(id, State::Failed(why(&e, photo.service.name()))),
+            },
+        );
+        cx.notify();
+    }
+
+    pub fn take_icon(&mut self, id: u64, name: &'static str, cx: &mut Context<Self>) {
+        self.arrive(id, Arrived::Icon(name), cx);
+        cx.notify();
+    }
+
+    /// The price of painting so many, or why it cannot be.
+    pub(super) fn price(&self, count: usize) -> Result<Option<f64>, String> {
+        let offer = self.offer.as_ref().map_err(Clone::clone)?;
+        match within(offer.limit, self.spent, count, offer.price) {
+            true => Ok(offer.price),
+            false => Err(format!(
+                "That is more than the {} one file may cost. You can change this in the settings.",
+                dollars(offer.limit)
+            )),
+        }
+    }
+
+    /// Paints these, each on a thread of its own. The user said yes.
+    pub fn paint(&mut self, ids: &[u64], config: &Config, key: &ApiKey, cx: &mut Context<Self>) {
+        let expected = self.offer.as_ref().ok().and_then(|o| o.price);
+        let expected = expected.unwrap_or(0.0);
+        for &id in ids {
+            let style = self.lines.style.clone();
+            let Some(line) = self.lines.get(id) else {
+                continue;
+            };
+            line.state = State::Busy("Painting\u{2026}");
+            let (text, ratio) = (prompt(line, &style), line.ratio);
+            // Counted when asked for, so that many at once cannot pass the
+            // limit together.
+            cx.emit(DeskEvent::Spent(expected));
+            let (config, key) = (config.clone(), key.clone());
+            let (name, model) = (config.provider.name.clone(), config.model.clone());
+            self.away(
+                cx,
+                move |stop| -> Result<Came, Error> {
+                    let painted = paint(&config, &key, &text, ratio, stop)?;
+                    Ok((fitting::fitting(painted.bytes), painted.cost))
+                },
+                move |this, painted: Result<Came, Error>, cx| {
+                    let real = match &painted {
+                        Ok((_, cost)) => cost.unwrap_or(expected),
+                        // It may have been painted all the same.
+                        Err(Error::Cancelled) => expected,
+                        Err(_) => 0.0,
+                    };
+                    cx.emit(DeskEvent::Spent(real - expected));
+                    match painted {
+                        Ok((Some(bytes), cost)) => {
+                            let cost = cost.map(|c| format!(", {}", dollars(c)));
+                            let new = Arrived::Picture {
+                                bytes,
+                                credit: None,
+                                about: None,
+                                what: format!("Painted by {model}{}", cost.unwrap_or_default()),
+                            };
+                            this.arrive(id, new, cx);
+                        }
+                        Ok((None, _)) => this.set(id, State::Failed(NO_PICTURE.into())),
+                        Err(Error::Cancelled) => {}
+                        Err(e) => this.set(id, State::Failed(why(&e, &name))),
+                    }
+                },
+            );
+        }
+        cx.notify();
+    }
+
+    /// Something came for a line: into its place, or kept until its slide
+    /// is accepted.
+    fn arrive(&mut self, id: u64, new: Arrived, cx: &mut Context<Self>) {
+        let Some(line) = self.lines.get(id) else {
+            return;
+        };
+        // The user said meanwhile that none is wanted.
+        if matches!(line.state, State::Away) {
+            return;
+        }
+        let place = line.wish.place.clone();
+        let there = match &place {
+            WishPlace::Slide { slide, shape } => {
+                let e = self.pages.slides.read(cx).editor();
+                e.has_slot(SlideId(*slide), shape.map(ShapeId))
+            }
+            WishPlace::Block(block) => {
+                let word = self.pages.document.read(cx).word();
+                word.is_some_and(|e| e.doc().block(BlockId(*block)).is_some())
+            }
+            WishPlace::Cell(_) => true,
+        };
+        if !there && !self.stands.contains_key(&id) {
+            self.early.push((id, new));
+            let text = "Ready. It comes in when you accept what it belongs to.";
+            return self.set(id, State::Busy(text));
+        }
+        let alt = line.wish.alt.clone();
+        match self.place(id, &place, &alt, new, cx) {
+            Ok(what) => {
+                self.set(id, State::Done(what));
+                self.open = self.open.filter(|open| *open != id);
+                self.finish_if_over(cx);
+            }
+            Err(text) => self.set(id, State::Failed(text)),
+        }
+    }
+
+    fn place_early(&mut self, cx: &mut Context<Self>) {
+        for (id, new) in std::mem::take(&mut self.early) {
+            // What still has no slide is kept again.
+            self.arrive(id, new, cx);
+        }
+    }
+
+    fn place(
+        &mut self,
+        id: u64,
+        place: &WishPlace,
+        words: &str,
+        new: Arrived,
+        cx: &mut Context<Self>,
+    ) -> Result<String, String> {
+        const NO: &str = "The picture could not be put in its place.";
+        let (what, credit) = match &new {
+            Arrived::Picture { what, credit, .. } => (what.clone(), credit.clone()),
+            Arrived::Icon(name) => (
+                format!("Icon \u{201c}{}\u{201d}", name.replace('-', " ")),
+                None,
+            ),
+        };
+        let below = credit.clone().filter(|_| !self.list_at_end);
+        // Author, license and page stay with the picture wherever it goes.
+        let alt = match &new {
+            Arrived::Picture {
+                about: Some(about), ..
+            } => format!("{words} ({about})"),
+            _ => words.to_owned(),
+        };
+        let before = self.stands.get(&id).cloned();
+        let stands = match (place, new) {
+            (WishPlace::Slide { slide, shape }, new) => {
+                let put = match before {
+                    Some(Stands::Slide(_, put)) => put,
+                    _ => Put::default(),
+                };
+                let new = match new {
+                    Arrived::Icon(name) => Coming::Icon(name),
+                    Arrived::Picture { bytes, .. } => Coming::Picture {
+                        bytes,
+                        alt,
+                        credit: below,
+                    },
+                };
+                let (slide, slot) = (SlideId(*slide), shape.map(ShapeId));
+                let put = self.pages.slides.update(cx, |v, cx| {
+                    let put = v.editor_mut().put_in_slot(slide, slot, &put, new);
+                    cx.notify();
+                    put
+                });
+                Some(Stands::Slide(slide, put.map_err(|_| NO)?))
+            }
+            (WishPlace::Block(block), Arrived::Picture { bytes, .. }) => {
+                let figure = match before {
+                    Some(Stands::Figure(figure)) => figure,
+                    _ => Figure::default(),
+                };
+                let caption = match below {
+                    Some(credit) => format!("{words} ({credit})"),
+                    None => words.to_owned(),
+                };
+                let block = BlockId(*block);
+                let put = self.pages.document.update(cx, |d, cx| {
+                    let put = d
+                        .word_mut()
+                        .and_then(|e| e.put_figure(block, &figure, bytes, &alt, &caption));
+                    cx.notify();
+                    put
+                });
+                Some(Stands::Figure(put.ok_or(NO)?))
+            }
+            (WishPlace::Block(_), Arrived::Icon(name)) => {
+                self.pages
+                    .document
+                    .update(cx, |d, cx| d.insert_icon(name, cx));
+                None
+            }
+            (WishPlace::Cell(_), Arrived::Icon(name)) => {
+                self.pages.sheet.update(cx, |s, cx| s.insert_icon(name, cx));
+                None
+            }
+            (WishPlace::Cell(cell), Arrived::Picture { bytes, .. }) => {
+                self.pages.sheet.update(cx, |s, cx| {
+                    let book = s.book().workbook();
+                    let at = ed_ai_tools::parse_cell(cell, book, s.selection_info().sheet);
+                    if let Ok(at) = at {
+                        s.set_sheet(at.sheet, cx);
+                        s.select(ed_grid::nav::Rect::cell(at.first), cx);
+                    }
+                    s.insert_pictures(vec![(alt, bytes)], cx);
+                });
+                None
+            }
+        };
+        if let Some(stands) = stands {
+            self.stands.insert(id, stands);
+        }
+        self.named.extend(credit.filter(|_| self.list_at_end));
+        Ok(what)
+    }
+
+    /// All answered and in: the list of authors, if the user wants one.
+    fn finish_if_over(&mut self, cx: &mut Context<Self>) {
+        if !self.lines.is_over() {
+            return;
+        }
+        let names = std::mem::take(&mut self.named);
+        if !names.is_empty() {
+            const TITLE: &str = "Picture credits";
+            match self.kind {
+                Kind::Presentation => self.pages.slides.update(cx, |v, cx| {
+                    let _ = v.editor_mut().add_credits(TITLE, &names);
+                    cx.notify();
+                }),
+                Kind::Word => self.pages.document.update(cx, |d, cx| {
+                    if let Some(e) = d.word_mut() {
+                        e.add_at_end(TITLE, &names);
+                    }
+                    cx.notify();
+                }),
+                Kind::Excel | Kind::Pdf => {}
+            }
+        }
+        cx.emit(DeskEvent::Over);
+    }
+
+    /// The page of the settings about pictures.
+    pub(super) fn settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let _ = self.pages.shell.update(cx, |shell, cx| {
+            shell.open_settings(Section::Ai, window, cx);
+            let ai = shell.settings().read(cx).ai();
+            ai.update(cx, |ai, cx| ai.go_to(AiPage::Pictures, cx));
+        });
+        if self.alone {
+            cx.emit(DeskEvent::Over);
+        }
+    }
+}
+
+/// A picture as the window shows it.
+fn shown(bytes: Vec<u8>) -> Option<Arc<Image>> {
+    let format = fitting::format(&bytes)?;
+    fitting::can_show(&bytes).then(|| Arc::new(Image::from_bytes(format, bytes)))
+}

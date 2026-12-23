@@ -659,13 +659,16 @@ impl<'a> SlideTools<'a> {
             return Err("The slide cannot be made.".into());
         };
         let title = slide.title().map(|t| short(&t, 40)).unwrap_or_default();
+        let shapes: Vec<Shape> = slide.shapes.iter().flat_map(|s| s.flattened()).collect();
         let op = SlideOp::InsertSlide {
             index,
             section,
             id,
             slide,
         };
-        Ok((op, id, title, Vec::new(), notes))
+        let empty = shapes.iter().find(|s| s.name == "Picture goes here");
+        let places = empty.map(|s| json!({"shape": s.id.0, "place": "picture"}));
+        Ok((op, id, title, places.into_iter().collect(), notes))
     }
 
     /// The first layout with a title and one place for text, which most

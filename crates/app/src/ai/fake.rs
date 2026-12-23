@@ -24,6 +24,8 @@ use std::time::Duration;
 use ed_ai_client::serde_json::{Value, from_str, json};
 use ed_ai_tools::request_text;
 
+pub mod painter;
+
 /// Longest request body read, in bytes.
 const MAX_BODY: usize = 8 * 1024 * 1024;
 
@@ -94,6 +96,17 @@ fn answer(
     reader.read_exact(&mut body)?;
     let body = String::from_utf8_lossy(&body).into_owned();
 
+    if request_line.contains("/images") {
+        let answer = match request_line.starts_with("GET") {
+            true if request_line.contains("/endpoints") => painter::prices(&request_line),
+            true => painter::MODELS.to_owned(),
+            false => {
+                thread::sleep(4 * delay);
+                painter::paint(&body)
+            }
+        };
+        return write_json(&mut stream, &answer);
+    }
     if request_line.starts_with("GET") && request_line.contains("/endpoints") {
         // One model whose companies are not told.
         if request_line.contains("talker") {
@@ -326,6 +339,8 @@ fn step(body: &str, results: &[Value]) -> Step {
         word_steps(results)
     } else if offers("list_templates") && question(body).contains("wedding") {
         template_steps(results)
+    } else if offers("add_slide") && question(body).contains("five pictures") {
+        picture_steps(results)
     } else if offers("add_slide") {
         slide_steps(results)
     } else if offers("read_pages") {
@@ -414,6 +429,49 @@ fn template_steps(results: &[Value]) -> Vec<Step> {
     steps.push(Step::Say([
         "I took the template for a wedding, as it fits best, ",
         "and kept the design as a template of your own.",
+    ]));
+    steps
+}
+
+/// What the five slides about a garden are to show.
+const GARDEN: [(&str, &str, &str); 5] = [
+    ("बगैंचाको सुरु", "Two hands plant a small tree", "real"),
+    (
+        "Water every morning",
+        "A watering can over young plants",
+        "real",
+    ),
+    (
+        "What the garden means to us",
+        "A calm garden at sunrise",
+        "idea",
+    ),
+    ("Who helps", "People working together", "symbol"),
+    ("The first harvest", "A basket of fresh vegetables", "real"),
+];
+
+/// Five slides with an empty place each, and what is to come there.
+fn picture_steps(results: &[Value]) -> Vec<Step> {
+    let slides = GARDEN.map(|(title, _, _)| json!({"title": title, "show": {"kind": "picture"}}));
+    let mut steps = vec![Step::Tool("add_slide", json!({"slides": slides}))];
+    let made = results.first().and_then(|r| r["slides"].as_array());
+    let pictures = made.into_iter().flatten().zip(GARDEN);
+    let pictures: Vec<Value> = pictures
+        .map(|(slide, (title, shows, kind))| {
+            json!({"slide": slide["slide"], "shape": slide["shapes"][0]["shape"],
+                   "shows": shows, "why": title, "mood": "friendly", "alt": shows,
+                   "search": shows, "kind": kind})
+        })
+        .collect();
+    if !pictures.is_empty() {
+        steps.push(Step::Tool(
+            "want_pictures",
+            json!({"style": "soft watercolor, green and warm yellow", "pictures": pictures}),
+        ));
+    }
+    steps.push(Step::Say([
+        "I made five slides about the garden. ",
+        "Say below where their pictures come from.",
     ]));
     steps
 }

@@ -255,7 +255,9 @@ pub(super) fn on_objects(
 pub(super) fn run(pane: &mut SheetPane, command: SheetObjectCommand, cx: &mut Context<SheetPane>) {
     use SheetObjectCommand as C;
     if command == C::Pictures {
-        return ask_pictures(pane.sheet.clone(), cx);
+        return pane
+            .sheet
+            .update(cx, |_, cx| cx.emit(crate::wanted::WantPicture));
     }
     pane.sheet.update(cx, |s, cx| match command {
         C::Pictures => {}
@@ -353,8 +355,8 @@ pub(super) fn run(pane: &mut SheetPane, command: SheetObjectCommand, cx: &mut Co
 }
 
 /// Asks for picture files, reads them away from the window's thread and puts
-/// them on the sheet.
-fn ask_pictures(sheet: Entity<SheetView>, cx: &mut Context<SheetPane>) {
+/// them at the active cell.
+pub fn choose_pictures(sheet: Entity<SheetView>, cx: &mut gpui::App) {
     let paths = ed_ui::outside::pick(
         PathPromptOptions {
             files: true,
@@ -364,7 +366,7 @@ fn ask_pictures(sheet: Entity<SheetView>, cx: &mut Context<SheetPane>) {
         },
         cx,
     );
-    cx.spawn(async move |_, cx| {
+    cx.spawn(async move |cx| {
         let Some(paths) = paths.await else {
             return;
         };

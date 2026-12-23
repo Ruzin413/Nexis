@@ -232,7 +232,8 @@ fn builds_a_budget_sheet_as_suggestions() {
     for body in &bodies {
         assert_eq!(
             body["tools"].as_array().unwrap().len(),
-            ed_ai_tools::TOOL_NAMES.len(),
+            // Two more offer a rule to keep and ask for pictures.
+            ed_ai_tools::TOOL_NAMES.len() + 2,
             "tools on every request"
         );
     }

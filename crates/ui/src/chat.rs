@@ -8,9 +8,9 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui::{
-    AnyElement, App, ClickEvent, Context, Div, Entity, EventEmitter, FocusHandle, Focusable,
-    FollowMode, FontWeight, Image, List, ListAlignment, ListState, SharedString, Stateful, Window,
-    div, img, list, prelude::*, px,
+    AnyElement, AnyView, App, ClickEvent, Context, Div, Entity, EventEmitter, FocusHandle,
+    Focusable, FollowMode, FontWeight, Image, List, ListAlignment, ListState, SharedString,
+    Stateful, Window, div, img, list, prelude::*, px,
 };
 
 pub use crate::chat_rules::RulesState;
@@ -238,6 +238,11 @@ pub struct Chat {
     read: Vec<Option<Rc<Vec<Block>>>>,
     /// The thinking that is unfolded.
     unfolded: HashSet<usize>,
+    /// A card above the prompt, such as the question where pictures come
+    /// from, with what takes the keyboard in it.
+    below: Option<(AnyView, FocusHandle)>,
+    /// It has just come.
+    below_is_new: bool,
 }
 
 impl EventEmitter<ChatEvent> for Chat {}
@@ -275,6 +280,8 @@ impl Chat {
             },
             read: Vec::new(),
             unfolded: HashSet::new(),
+            below: None,
+            below_is_new: false,
         }
     }
 
@@ -284,6 +291,16 @@ impl Chat {
             p.set_text(text, cx);
             p.submit(cx);
         });
+    }
+
+    /// Shows a card above the prompt, or none.
+    pub fn set_below(&mut self, view: Option<(AnyView, FocusHandle)>, cx: &mut Context<Self>) {
+        let id = |v: &Option<(AnyView, FocusHandle)>| v.as_ref().map(|v| v.0.entity_id());
+        if id(&view) != id(&self.below) {
+            self.below_is_new = view.is_some();
+            self.below = view;
+            cx.notify();
+        }
     }
 
     /// Starts a new chat, as the + button does.
@@ -1086,6 +1103,15 @@ fn author(name: &'static str, image: &str) -> Div {
 
 impl Render for Chat {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Who has just asked can answer with the keys at once; who writes
+        // something else is not disturbed.
+        if std::mem::take(&mut self.below_is_new)
+            && let Some((_, focus)) = &self.below
+            && self.prompt.read(cx).is_empty()
+            && self.prompt.focus_handle(cx).is_focused(window)
+        {
+            window.focus(&focus.clone(), cx);
+        }
         let title = match self.mode {
             Mode::Chat => "CHAT",
             Mode::History => "HISTORY",
@@ -1156,6 +1182,7 @@ impl Render for Chat {
                     }
                 })
                 .children(self.review_bar(cx))
+                .children(self.below.as_ref().map(|b| b.0.clone()))
                 .children(self.rules_question(cx))
                 .child(self.composer(window, cx)),
             Mode::History => panel.child(self.history_view(cx)),
