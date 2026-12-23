@@ -1,0 +1,126 @@
+{
+  "name": "Portfolio",
+  "about": "For designers, architects, photographers and makers who show their work to clients or on an application: large pictures, few words.",
+  "good_for": ["portfolio", "application", "design work", "architecture", "photography", "case study"],
+  "style": "black, white and yellow, large type, strict",
+  "colors": [
+    {
+      "name": "Signal",
+      "text": "111111",
+      "back": "F6F6F3",
+      "text2": "4F4F4A",
+      "back2": "E7E7E1",
+      "accents": ["FFD400", "C9C9C1", "9FA8A3", "F2A65A", "B9C7D6", "DAD3C2"]
+    },
+    {
+      "name": "Mint",
+      "text": "10201C",
+      "back": "F5F8F6",
+      "text2": "476059",
+      "back2": "E1EBE6",
+      "accents": ["5FE0B0", "BFD3CB", "9DB4AC", "F2C879", "A9CBE0", "D4DCC8"]
+    },
+    {
+      "name": "Coral",
+      "text": "1C1414",
+      "back": "FBF7F5",
+      "text2": "63514E",
+      "back2": "F0E5E1",
+      "accents": ["FF7F6B", "DCC9C3", "B5A49F", "F3C262", "A7C4C9", "E3D5BE"]
+    },
+    {
+      "name": "Black",
+      "text": "FFFFFF",
+      "back": "121212",
+      "text2": "C4C4C0",
+      "back2": "262626",
+      "accents": ["8A6A00", "4A4A48", "5C6662", "8F5420", "4B6076", "6B6350"]
+    }
+  ],
+  "fonts": {"head": "Bahnschrift", "body": "Segoe UI"},
+  "look": {
+    "title": 34,
+    "text": 18,
+    "mark": "none",
+    "accent": "accent1",
+    "many": false,
+    "bold": true,
+    "fill": "none",
+    "corner": 0,
+    "icon": "square",
+    "steps": "path",
+    "table": "lines"
+  },
+  "decor": [
+    {"kind": "rect", "on": ["title"], "at": [860, 0, 420, 720], "color": "accent1"},
+    {"kind": "rect", "on": ["title"], "at": [80, 80, 60, 12], "color": "tx1"},
+    {"kind": "rect", "on": ["section"], "at": [0, 0, 1280, 720], "color": "accent1"},
+    {"kind": "rect", "on": ["section"], "at": [80, 80, 60, 12], "color": "tx1"},
+    {"kind": "rect", "on": ["inside"], "at": [0, 0, 80, 12], "color": "accent1"},
+    {"kind": "rect", "on": ["closing"], "at": [0, 560, 1280, 160], "color": "accent1"},
+    {"kind": "letters", "on": ["quote"], "at": [70, 60, 260, 260], "text": "“", "size": 220, "color": "accent1"}
+  ],
+  "pages": {
+    "*": {"title": {"at": [80, 44, 1120, 84]}, "area": [80, 160, 1120, 470]},
+    "title": {
+      "title": {"at": [80, 420, 570, 130], "size": 76, "line": 85},
+      "texts": [{"at": [80, 566, 570, 90], "size": 20}],
+      "frames": [{"at": [680, 130, 460, 460], "scene": 2, "colors": {"sky": "bg2", "far": "tx1@45", "near": "tx1", "sun": "bg1"}}]
+    },
+    "section": {"title": {"at": [80, 330, 1120, 220], "size": 96, "line": 85}, "texts": [{"at": [80, 566, 900, 80], "size": 22}]},
+    "picture": {
+      "title": {"at": [860, 380, 350, 110], "size": 28},
+      "texts": [{"at": [860, 498, 350, 160], "size": 17}],
+      "frames": [{"at": [0, 0, 800, 720], "scene": 0, "colors": {"sky": "bg2", "far": "tx1@40", "near": "tx1", "sun": "accent1"}}]
+    },
+    "three": {
+      "name": "Three Pictures",
+      "title": {"at": [80, 44, 1120, 84]},
+      "frames": [
+        {"at": [80, 160, 640, 460], "scene": 1, "colors": {"sky": "accent1", "far": "tx1@45", "near": "tx1", "sun": "bg1"}},
+        {"at": [740, 160, 460, 220], "scene": 2, "colors": {"sky": "bg2", "far": "tx1@40", "near": "tx1", "sun": "accent1"}},
+        {"at": [740, 400, 460, 220], "scene": 0, "colors": {"sky": "accent2", "far": "tx1@45", "near": "tx1", "sun": "bg1"}}
+      ],
+      "texts": [{"at": [80, 630, 900, 40], "size": 14, "color": "tx2"}]
+    },
+    "quote": {"title": {"at": [300, 180, 860, 240], "align": "l"}, "texts": [{"at": [300, 440, 860, 50], "align": "l"}]},
+    "closing": {"title": {"at": [80, 180, 1000, 160], "size": 72}, "texts": [{"at": [80, 590, 1100, 100], "size": 20}]}
+  },
+  "slides": [
+    {"page": "title", "title": "Portfolio", "text": "Your name\nWhat you do, and where"},
+    {
+      "page": "content",
+      "title": "About me",
+      "text": "Two sentences about how you work and what you care about\nTraining and the places you worked at\nWhat you are looking for now",
+      "show": {
+        "kind": "list",
+        "items": [
+          {"sign": "8", "head": "years of work", "text": "in studios and on my own"},
+          {"sign": "46", "head": "finished projects", "text": "for shops, schools and museums"},
+          {"sign": "3", "head": "prizes", "text": "name the one that matters most"}
+        ]
+      }
+    },
+    {"page": "section", "title": "House on the hill", "text": "Client, place and year"},
+    {
+      "page": "picture",
+      "title": "One picture, one thought",
+      "text": "What the client needed, what you decided, and why it looks the way it does. Three sentences are enough."
+    },
+    {"page": "three", "title": "From sketch to result", "text": "Left the finished work, right two steps on the way there"},
+    {
+      "page": "content",
+      "title": "What I can do for you",
+      "show": {
+        "kind": "cards",
+        "items": [
+          {"icon": "pen-tool", "head": "Design", "text": "From the first sketch to the plan that can be built"},
+          {"icon": "layers", "head": "Models", "text": "In paper and in 3D, to decide before it costs money"},
+          {"icon": "camera", "head": "Pictures", "text": "Photos and drawings for web pages and print"}
+        ]
+      }
+    },
+    {"page": "quote", "title": "“They listened first, and drew afterwards.”", "text": "A client, about working together"},
+    {"page": "closing", "title": "Let’s talk", "text": "Phone and e-mail\nWeb page"}
+  ]
+}

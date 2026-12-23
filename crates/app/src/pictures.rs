@@ -108,6 +108,14 @@ fn decode(format: ImageFormat, bytes: Vec<u8>, size: (f32, f32)) -> Option<Ready
     })
 }
 
+/// All pixels of a picture in a file.
+pub fn decoded(bytes: &[u8], format: ImageFormat) -> Option<Picture> {
+    let image = Image::from_bytes(format, bytes.to_vec())
+        .to_image_data(SvgRenderer::new(Arc::new(())))
+        .ok()?;
+    Picture::from_image(&image)
+}
+
 fn render(p: &Picture) -> Option<Arc<RenderImage>> {
     let header = format!(
         "P7\nWIDTH {}\nHEIGHT {}\nDEPTH 4\nMAXVAL 255\nTUPLTYPE RGB_ALPHA\nENDHDR\n",

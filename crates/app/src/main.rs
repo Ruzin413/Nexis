@@ -9,6 +9,7 @@ mod dark;
 mod deck;
 mod files;
 mod fonts;
+mod gallery;
 mod habits;
 #[cfg(target_os = "linux")]
 mod linux;

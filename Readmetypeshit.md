@@ -9,7 +9,7 @@ libraries do the window (GPUI), letter shapes (HarfRust, Skrifa), line breaks
 Fonts, icons, word lists and the definitions of the shapes also come from open
 sources; their licenses are in the repository.
 
-This is the list of everything done so far. State: 23 December 2026, 18:00.
+This is the list of everything done so far. State: 23 December 2026, 19:00.
 
 **What the words mean here**
 
@@ -57,8 +57,13 @@ in the test file, are not pressed.
 
 ## The whole app
 
-- Start page with recent files, a new document, spreadsheet or presentation,
-  and ten templates.
+- Start page with recent files, a new document, spreadsheet or presentation.
+- **Templates:** 20 designed presentations with pictures and a description of what
+  each is for, two of them in Nepali, each in four sets of colors, and eight simple
+  ones for documents and spreadsheets. A place of its own for own templates, and a
+  page to make one: design, colors, fonts, background, decoration, with a live
+  picture. Real PowerPoint opens all 20. Own templates of all three programs
+  (`.potx`, `.dotx`, `.xltx`) open and save.
 - File page: Info with properties and earlier versions, New, Open, Save, Save
   As, Print, Export as PDF, Settings.
 - Print page with a live preview, for all four kinds of file: printer, copies,

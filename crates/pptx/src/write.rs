@@ -315,10 +315,12 @@ impl Writer<'_> {
             || self.file.snapshot.size != self.pres.size
             || self.file.snapshot.show.shows != self.pres.show.shows;
         let new_masters = self.taken_masters().next().is_some();
+        let gone_masters = !self.gone_masters().is_empty();
         if reordered
             || sections_changed
             || root_changed
             || new_masters
+            || gone_masters
             || self.notes_master.is_some()
         {
             self.write_presentation(&parts, &deleted)?;
@@ -347,6 +349,18 @@ impl Writer<'_> {
             let mut all = self.pres.masters.values();
             all.any(|m| m.source.as_deref() == Some(t.part.as_str()))
         })
+    }
+
+    /// The parts of the file's own masters that are not there any more.
+    fn gone_masters(&self) -> Vec<String> {
+        let gone = |part: &&str| {
+            let is = |m: &Master| m.source.as_deref() == Some(*part);
+            let came = self.file.taken.masters.iter().any(|t| t.part == **part);
+            !came && !self.pres.masters.values().any(is)
+        };
+        let read = self.file.snapshot.masters.values();
+        let parts = read.filter_map(|m| m.source.as_deref());
+        parts.filter(gone).map(str::to_string).collect()
     }
 
     fn write_show(&mut self) -> Result<(), Error> {
@@ -846,6 +860,19 @@ impl Writer<'_> {
             }
             if !new.is_empty() {
                 edits.push((l.inner_end..l.inner_end, new));
+            }
+            let gone = self.gone_masters();
+            let of_main = self.package.relationships(Some(&main))?;
+            for item in xml::children(text, l, &main)? {
+                let id = r_id(text, &item);
+                let rel = of_main.iter().find(|r| Some(&r.id) == id.as_ref());
+                let to = rel.and_then(|r| resolve_target(Some(&main), &r.target).ok());
+                let is = |g: &String| to.as_ref().is_some_and(|t| t.eq_ignore_ascii_case(g));
+                if let Some(rel) = rel.filter(|_| gone.iter().any(is)) {
+                    self.package.remove_relationship(Some(&main), &rel.id)?;
+                    self.dropped = true;
+                    edits.push((item.range(), String::new()));
+                }
             }
         }
         match old_list {

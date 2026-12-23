@@ -1,0 +1,41 @@
+{
+  "name": "Strategy",
+  "about": "For leaders who set the course for the next years: where we stand, strengths and weaknesses, goals, priorities, risks and how success is measured.",
+  "good_for": ["strategy", "SWOT", "goals", "vision", "annual planning", "consulting", "priorities"],
+  "style": "dark slate, one orange ring, strict",
+  "colors": [
+    {"name": "Slate", "text": "1D2530", "back": "FFFFFF", "text2": "5A6676", "back2": "F2F4F6", "accents": ["C2410C", "2B3644", "8B98A8", "DDE2E8", "E2A184", "5F6D7E"]},
+    {"name": "Deep sea", "text": "13233A", "back": "FFFFFF", "text2": "546782", "back2": "F0F4F8", "accents": ["0E7490", "1B3350", "8AA0B8", "DAE3EC", "86BCCB", "5C738E"]},
+    {"name": "Olive", "text": "25281C", "back": "FFFFFB", "text2": "626750", "back2": "F4F5EC", "accents": ["5F7012", "343A25", "9BA287", "E1E4D3", "B8C57E", "6F7658"]},
+    {"name": "Midnight", "text": "F3F5F8", "back": "161C25", "text2": "B4BECB", "back2": "232B37", "accents": ["FF9A6B", "C9D2DE", "4A5666", "384352", "8F4A2C", "7C899A"]}
+  ],
+  "fonts": {"head": "Corbel", "body": "Corbel"},
+  "back": {"title": "accent2", "section": "accent2", "closing": "accent2"},
+  "look": {"title": 34, "text": 22, "bold": true, "mark": "bar", "accent": "accent1", "many": false, "fill": "soft", "corner": 0, "icon": "circle", "steps": "path", "table": "header"},
+  "decor": [
+    {"kind": "rings", "on": ["title", "closing"], "at": [760, 200, 1040, 1040], "count": 9, "color": "back@26", "width": 2},
+    {"kind": "circle", "on": ["title", "closing"], "at": [991, 431, 578, 578], "hole": 0.93, "color": "accent1"},
+    {"kind": "rings", "on": ["section"], "at": [900, -300, 900, 900], "count": 8, "color": "back@22", "width": 2},
+    {"kind": "rect", "on": ["inside", "quote"], "not": ["picture"], "at": [0, 708, 1280, 12], "color": "accent2"},
+    {"kind": "rect", "on": ["inside", "quote"], "not": ["picture"], "at": [0, 708, 200, 12], "color": "accent1"}
+  ],
+  "pages": {
+    "*": {"title": {"at": [80, 42, 1120, 80]}, "area": [80, 164, 1120, 470]},
+    "title": {"title": {"at": [90, 180, 800, 200], "size": 60, "color": "back"}, "texts": [{"at": [90, 400, 620, 90], "size": 22, "color": "back"}]},
+    "section": {"title": {"color": "back"}, "texts": [{"color": "back", "size": 22}]},
+    "closing": {"title": {"at": [90, 120, 820, 140], "color": "back"}, "texts": [{"at": [90, 280, 760, 270], "size": 24, "color": "back"}]}
+  },
+  "slides": [
+    {"page": "title", "title": "Where we go until 2030", "text": "Strategy of the name of the organization\nVersion and date"},
+    {"page": "content", "title": "We are strong at home and unknown elsewhere", "show": {"kind": "cards", "columns": 2, "items": [
+      {"icon": "shield-check", "head": "Strengths", "text": "Customers stay for nine years on average\nOwn workshop, short ways"}, {"icon": "circle-minus", "head": "Weaknesses", "text": "Little known outside of the region\nThree quarters of the income from two clients"},
+      {"icon": "trending-up", "head": "Opportunities", "text": "Demand for repair grows every year\nTwo competitors have given up"}, {"icon": "cloud-lightning", "head": "Threats", "text": "Prices of energy\nToo few trained people"}]}},
+    {"page": "content", "title": "Three goals, each with one number", "show": {"kind": "numbers", "items": [
+      {"value": "50 %", "text": "of the income comes from new regions, today 20 %"}, {"value": "10", "text": "clients bring three quarters of the income, today 2"}, {"value": "95 %", "text": "of the orders are ready on the promised day"}]}},
+    {"page": "content", "title": "What we do first, and what we leave", "show": {"kind": "table", "rows": [["Project", "Effect", "Effort", "Decision"], ["Shop in the second town", "High", "Medium", "Begin now"], ["Repair service", "High", "Low", "Begin now"], ["New web page", "Medium", "Low", "Next year"], ["Own delivery", "Low", "High", "Leave it"]]}},
+    {"page": "content", "title": "Four years, one step after the other", "show": {"kind": "steps", "items": [
+      {"sign": "2027", "head": "Base", "text": "Repair service starts, team complete"}, {"sign": "2028", "head": "Second town", "text": "Shop opens, first large clients"}, {"sign": "2029", "head": "Depth", "text": "All processes the same in both towns"}, {"sign": "2030", "head": "Third region", "text": "Decision on the evidence of 2029"}]}},
+    {"page": "content", "title": "Risks we watch every quarter", "show": {"kind": "table", "rows": [["Risk", "Likely", "Damage", "Early sign", "Our answer"], ["A large client leaves", "Medium", "High", "Fewer orders in two months", "Talk at once, offer a contract"], ["We find no people", "High", "Medium", "Posts open for 60 days", "Train our own"], ["Energy costs double", "Low", "High", "Price on the market", "Panels on both roofs"]]}},
+    {"page": "closing", "title": "What we decide today", "text": "The three goals and their numbers\nThe two projects we begin now\nWho reports to this group every quarter"}
+  ]
+}

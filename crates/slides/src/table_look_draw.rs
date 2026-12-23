@@ -82,7 +82,10 @@ impl TableAt<'_> {
         let of = |o: &Outline| -> Option<Edge> {
             let color = match &o.fill {
                 Some(Fill::None) => return None,
-                Some(Fill::Solid(c)) => color(self.pres.rgb(self.slide, c)),
+                Some(Fill::Solid(c)) => {
+                    let alpha = o.alpha.unwrap_or(OPAQUE) as f32 / OPAQUE as f32;
+                    fills::see_through(self.pres.rgb(self.slide, c), alpha)
+                }
                 Some(Fill::Other(raw)) => color(markup_rgb(self.pres, self.slide, raw)?),
                 None => ink(styled?.color),
             };

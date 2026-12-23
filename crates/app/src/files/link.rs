@@ -99,7 +99,8 @@ impl Link {
         if check == Check::IfUnchanged && same_file && !self.unchanged_on_disk() {
             return Err(SaveError::Changed);
         }
-        let stamp = disk::replace_safely(path, bytes, io).map_err(SaveError::Write)?;
+        let bytes = super::form::for_path(bytes.to_vec(), path).map_err(SaveError::Encode)?;
+        let stamp = disk::replace_safely(path, &bytes, io).map_err(SaveError::Write)?;
         self.path = Some(path.to_path_buf());
         self.stamp = Some(stamp);
         Ok(())

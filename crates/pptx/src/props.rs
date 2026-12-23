@@ -307,6 +307,24 @@ pub(crate) fn fill_xml(f: &Fill) -> String {
     }
 }
 
+/// A colour where the theme is not known: one of its names stays a name.
+fn color_alone(element: &str) -> Option<Color> {
+    let ctx = Ctx {
+        theme: &Theme::default(),
+        map: ColorMap::default(),
+        rels: &[],
+        part: "",
+        slides: &HashMap::new(),
+    };
+    read_color(element, &ctx)
+}
+
+/// The first element inside of one.
+fn kids_of(element: &str) -> Option<String> {
+    let (_, children) = parts(element).ok()?;
+    Some(children.first()?.text(element).to_owned())
+}
+
 pub(crate) fn read_outline(element: &str, ctx: &Ctx) -> Option<Outline> {
     let (root, children) = parts(element).ok()?;
     let a = attrs(element, &root);
@@ -318,6 +336,12 @@ pub(crate) fn read_outline(element: &str, ctx: &Ctx) -> Option<Outline> {
             .find(|c| c.local == "prstDash")
             .and_then(|c| xml::get(&attrs(element, c), "val").map(str::to_string)),
         ends: crate::form::read_ends(element, &children),
+        alpha: children
+            .iter()
+            .find(|c| c.local == "solidFill")
+            .and_then(|c| kids_of(c.text(element)))
+            .map(|color| look::alpha_of(&color))
+            .filter(|a| *a < OPAQUE),
     })
 }
 
@@ -346,8 +370,13 @@ pub(crate) fn write_outline(
     if old.width != new.width {
         s = set_root_attrs(&s, &[("w", new.width.map(|w| w.to_string()))])?;
     }
-    if old.fill != new.fill {
-        let f = new.fill.as_ref().map(fill_xml).unwrap_or_default();
+    if (&old.fill, old.alpha) != (&new.fill, new.alpha) {
+        let f = match (&new.fill, new.alpha) {
+            (Some(Fill::Solid(c)), Some(alpha)) => {
+                format!("<a:solidFill>{}</a:solidFill>", look::color_xml(c, alpha)?)
+            }
+            (fill, _) => fill.as_ref().map(fill_xml).unwrap_or_default(),
+        };
         s = set_children(&s, FILLS, &f, LN_ORDER)?;
     }
     if old.dash != new.dash {
@@ -881,6 +910,11 @@ pub(crate) fn read_ppr(element: &str) -> SlideParaFormat {
             "spcBef" => f.space_before = read_spacing(t),
             "spcAft" => f.space_after = read_spacing(t),
             "buFontTx" => f.bullet_font = Some(BulletFont::OfText),
+            "buClrTx" => f.bullet_color = Some(BulletColor::OfText),
+            "buClr" => {
+                let color = kids_of(t).and_then(|c| color_alone(&c));
+                f.bullet_color = color.map(BulletColor::Of);
+            }
             "buFont" => {
                 let name = xml::get(&ca, "typeface").and_then(font_ref);
                 f.bullet_font = name.map(BulletFont::Named);

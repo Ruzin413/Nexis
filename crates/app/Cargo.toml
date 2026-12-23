@@ -21,6 +21,7 @@ ed-model.workspace = true
 ed-ui.workspace = true
 ed-xlsx.workspace = true
 ed-docx.workspace = true
+ed-opc.workspace = true
 ed-pptx.workspace = true
 ed-pdf.workspace = true
 ed-pdf-read.workspace = true
@@ -37,7 +38,6 @@ miniz_oxide.workspace = true
 gpui_platform = { workspace = true, features = ["wayland", "x11"] }
 
 [dev-dependencies]
-ed-opc.workspace = true
 proptest.workspace = true
 
 [build-dependencies]

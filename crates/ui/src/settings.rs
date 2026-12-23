@@ -70,6 +70,8 @@ pub struct Preferences {
     pub copy_secs: u32,
     /// Where a file saved for the first time goes; `None` is Documents.
     pub folder: Option<PathBuf>,
+    /// Where the user's own templates are; `None` is where Office has them.
+    pub templates: Option<PathBuf>,
 }
 
 impl Default for Preferences {
@@ -84,6 +86,7 @@ impl Default for Preferences {
             copies: true,
             copy_secs: 0,
             folder: None,
+            templates: None,
         }
     }
 }

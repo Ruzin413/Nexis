@@ -30,6 +30,7 @@ use super::word_file::{self, WordFile};
 use crate::ai::panel::Assistant;
 use crate::ai::saved::{ago, now_ms};
 use crate::deck::{MakeAlbum, SlidesView, TakeSlides};
+use crate::gallery::{self, Gallery};
 use crate::habits::Kept;
 use crate::pdf_export;
 use crate::pdf_view::PdfView;
@@ -41,6 +42,7 @@ mod album;
 mod compare;
 mod compare_merge;
 mod info;
+mod own;
 mod print;
 mod reuse;
 mod several;
@@ -109,6 +111,7 @@ pub struct Files {
     slides: Entity<SlidesView>,
     pdf: Entity<PdfView>,
     print: Entity<crate::print::PrintPane>,
+    templates: Entity<Gallery>,
     /// The letters of a mail merge, on their way to the page for printing.
     letters: Option<Box<ed_model::doc::Doc>>,
     assistant: Entity<Assistant>,
@@ -170,6 +173,7 @@ impl Files {
         };
         let settings = shell.read(cx).settings();
         let (print, print_leaves) = print::pane(&shell, window, cx);
+        let templates = gallery::place(&shell, own::folder(&prefs), window, cx);
         let tick = cx.spawn(async move |this: WeakEntity<Files>, cx| {
             loop {
                 cx.background_executor().timer(TICK).await;
@@ -198,6 +202,7 @@ impl Files {
             slides,
             pdf,
             print,
+            templates,
             letters: None,
             assistant,
             link,
@@ -224,13 +229,11 @@ impl Files {
             keys: None,
         };
         let (shell, print) = (this.shell.clone(), this.print.clone());
-        this.add_window_with(shell, print, print_leaves, window, cx);
+        let templates = this.templates.clone();
+        this.add_window_with(shell, print, templates, print_leaves, window, cx);
         settings.update(cx, |s, cx| {
             s.set_preferences(this.prefs.clone(), cx);
             s.set_about(about(), cx);
-        });
-        this.shell.update(cx, |s, cx| {
-            s.set_templates(super::templates::rows(), cx);
         });
         this.apply_look(window, cx);
         this.renew_blank_word(cx);
@@ -866,7 +869,7 @@ async fn run(this: &WeakEntity<Files>, command: FileCommand, cx: &mut AsyncWindo
             .ok(),
         FileCommand::OpenVersion { id, copy } => info::open_version(this, id, copy, cx).await,
         FileCommand::NewFrom => info::new_from(this, cx).await,
-        FileCommand::NewTemplate(number) => info::new_template(this, number, cx).await,
+        FileCommand::Template(command) => own::run(this, command, cx).await,
         FileCommand::ShowInFolder(path) => cx.update(|_, cx| cx.reveal_path(&path)).ok(),
         FileCommand::NewWindow => cx
             .update(|window, cx| crate::windows::open(this, window, cx))
@@ -1040,6 +1043,9 @@ async fn open_path(
     cx: &mut AsyncWindowContext,
 ) -> Option<()> {
     let name = file_name(&path);
+    if let Some(kind) = super::form::template_kind(&path) {
+        return own::open_new(this, kind, path, cx).await;
+    }
     let kind = match disk::kind_of(&path) {
         FileKind::Xlsx => Kind::Excel,
         FileKind::Docx => Kind::Word,
@@ -1508,6 +1514,12 @@ fn pdf_name(name: &str) -> String {
     format!("{}.pdf", stem.unwrap_or(name))
 }
 
+/// What the template of a file with this extension ends with.
+fn template_of(ends: &str) -> Option<&'static str> {
+    let kind = Kind::ALL.into_iter().find(|k| ext(*k) == ends)?;
+    super::form::template_ext(kind)
+}
+
 /// Asks where to save, suggesting the current file's folder and name.
 /// `None` when the user cancels.
 async fn ask_path(
@@ -1558,7 +1570,12 @@ async fn ask_path_as(
             return None;
         }
     };
-    let path = disk::with_ext(chosen.clone(), ext);
+    // A template stays one when it is called so.
+    let template = super::form::template_kind(&chosen).and_then(super::form::template_ext);
+    let path = match template {
+        Some(end) if Some(end) == template_of(ext) => disk::with_ext(chosen.clone(), end),
+        _ => disk::with_ext(chosen.clone(), ext),
+    };
     // The dialog asked about the name typed, not the one with the extension
     // added.
     if path != chosen && path.exists() {

@@ -1,0 +1,42 @@
+{
+  "name": "Marketing plan",
+  "about": "For shops, agencies and organizations that plan a campaign: audience, message, the way to a customer, budget, calendar and the numbers it has to reach.",
+  "good_for": ["marketing plan", "campaign", "product launch", "social media", "sales", "advertising budget"],
+  "style": "large coral circle, dark plum, bold titles",
+  "colors": [
+    {"name": "Coral", "text": "2A1D33", "back": "FFFFFF", "text2": "6A5B74", "back2": "F6F3F7", "accents": ["E8503A", "3A2A45", "B9AEC0", "F2A090", "E4DDE7", "85778F"]},
+    {"name": "Cobalt", "text": "17213A", "back": "FFFFFF", "text2": "56617C", "back2": "F2F5FA", "accents": ["2456E6", "1E2C4F", "AEB9D0", "8AA6F2", "DDE4F1", "75819C"]},
+    {"name": "Lime", "text": "1E2A1C", "back": "FFFFFF", "text2": "586853", "back2": "F3F7EF", "accents": ["3F8F1F", "26381F", "B2C2AA", "9CCB84", "DFE9D9", "7B8C74"]},
+    {"name": "After dark", "text": "FFFFFF", "back": "1D1426", "text2": "CDBFD8", "back2": "2D2139", "accents": ["FF8A75", "E9DEF0", "5A4A68", "9C4537", "40314E", "9A8AA6"]}
+  ],
+  "fonts": {"head": "Arial Black", "body": "Arial"},
+  "back": {"section": "accent2", "closing": "accent2"},
+  "look": {"title": 28, "text": 20, "mark": "none", "accent": "accent1", "many": false, "fill": "soft", "corner": 0, "icon": "circle", "steps": "arrows", "table": "header"},
+  "decor": [
+    {"kind": "circle", "on": ["title"], "at": [690, -60, 800, 800], "color": "accent1"},
+    {"kind": "circle", "on": ["title"], "at": [900, 380, 420, 420], "color": "accent2"},
+    {"kind": "dots", "on": ["title"], "at": [640, 40, 260, 240], "step": 24, "small": 3, "large": 3, "color": "accent2"},
+    {"kind": "circle", "on": ["section", "closing"], "at": [900, 280, 640, 640], "color": "accent1"},
+    {"kind": "dots", "on": ["section", "closing"], "at": [840, 90, 260, 240], "step": 24, "small": 3, "large": 3, "color": "back@70"},
+    {"kind": "circle", "on": ["inside"], "not": ["picture"], "at": [1190, -70, 160, 160], "color": "accent1"}
+  ],
+  "pages": {
+    "*": {"title": {"at": [80, 46, 1080, 90]}, "area": [80, 164, 1120, 466]},
+    "title": {"title": {"at": [80, 190, 580, 220], "size": 52, "line": 92}, "texts": [{"at": [80, 430, 500, 110], "size": 22, "color": "text2"}]},
+    "section": {"title": {"at": [90, 250, 760, 170], "size": 46, "color": "back"}, "texts": [{"at": [90, 434, 700, 90], "size": 22, "color": "back"}]},
+    "closing": {"title": {"at": [90, 180, 740, 170], "size": 44, "color": "back"}, "texts": [{"at": [90, 366, 700, 180], "size": 24, "color": "back"}]}
+  },
+  "slides": [
+    {"page": "title", "title": "Marketing plan 2027", "text": "Brand or product\nTeam and date"},
+    {"page": "content", "title": "We talk to people who repair, not replace", "show": {"kind": "cards", "items": [
+      {"icon": "house", "head": "Families", "text": "Compare prices, ask friends first"}, {"icon": "graduation-cap", "head": "Students", "text": "Little money, always on the phone"}, {"icon": "briefcase", "head": "Offices", "text": "Order monthly, want one bill"}]}},
+    {"page": "section", "title": "“It lasts.”", "text": "If people remember only one sentence, it is this one"},
+    {"page": "content", "title": "Four steps to a customer", "show": {"kind": "steps", "items": [
+      {"head": "See", "text": "Short videos, posters at bus stops"}, {"head": "Like", "text": "Pictures of real customers"}, {"head": "Try", "text": "Free check of an old piece"}, {"head": "Buy", "text": "Ten percent off in the first week"}]}},
+    {"page": "content", "title": "Most money goes where our customers are", "text": "Print only for the opening week\nWe look at the numbers every Friday and move money", "show": {"kind": "chart", "type": "bar", "names": ["Videos", "Posters", "Free checks", "Radio"], "series": [{"name": "Share in %", "values": [45, 25, 20, 10]}], "source": "Budget: 20,000 for six weeks"}},
+    {"page": "content", "title": "Six weeks from the first film to the last sale", "show": {"kind": "plan", "periods": ["Week 1", "Week 2", "Week 3", "Week 4", "Week 5", "Week 6"], "rows": [
+      {"name": "Videos", "bars": [{"text": "Filming", "from": 1, "to": 2}, {"text": "One every day", "from": 3, "to": 6}]}, {"name": "Posters", "bars": [{"text": "Print", "from": 2, "to": 2}, {"text": "In the town", "from": 3, "to": 5}]}, {"name": "Shop", "bars": [{"text": "Training", "from": 2, "to": 3}, {"text": "Free checks", "from": 4, "to": 6}]}]}},
+    {"page": "content", "title": "What it has to bring", "show": {"kind": "numbers", "items": [{"value": "50,000", "text": "people see a video to its end"}, {"value": "2,000", "text": "bring something for a check"}, {"value": "400", "text": "buy for the first time"}]}},
+    {"page": "closing", "title": "Decisions we need today", "text": "The budget of 20,000\nThe sentence we use everywhere\nWho speaks for us in the videos"}
+  ]
+}

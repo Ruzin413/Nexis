@@ -1500,11 +1500,14 @@ dependencies = [
  "ed-chart",
  "ed-editor",
  "ed-model",
+ "ed-opc",
  "ed-pptx",
  "ed-render",
  "ed-shapes",
  "ed-text",
  "proptest",
+ "serde",
+ "serde_json",
  "thiserror 2.0.21",
 ]
 
