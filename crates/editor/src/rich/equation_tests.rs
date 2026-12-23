@@ -367,6 +367,36 @@ fn reading_changes_nothing() {
     assert_eq!(raw(&e), was);
 }
 
+/// On a PC without any font: no grey box, but letters of the font that comes
+/// with the program, a root as high as what is in it, and the line below.
+#[test]
+fn without_cambria_math_it_is_drawn_with_the_own_font() {
+    let store = std::sync::Arc::new(FontStore::bundled().unwrap());
+    store.set_installed(Catalogue::default());
+    let shaper = TextShaper::with(store.clone());
+    let mut e = DocEditor::new(shaper, doc(&["Then "]));
+    e.set_viewport(900.0);
+    at(&mut e, 0, 5);
+    e.insert_equation(Some(from_linear("x=(-b±√(b^2-4ac))/2a")));
+    let list = e.display_list();
+    let mut signs = 0;
+    for item in &list.items {
+        if let Item::Glyphs { glyphs, .. } = item {
+            let math =
+                |g: &&ed_render::Glyph| store.origin(g.font).unwrap().family == "STIX Two Math";
+            signs += glyphs.iter().filter(math).count();
+            assert!(glyphs.iter().all(|g| g.id != 0));
+        }
+    }
+    // x = - b ± √ b 2 - 4 a c 2 a
+    assert_eq!(signs, 14);
+    let bars = list.items.iter().filter(|i| {
+        matches!(i, Item::Rect { rect, color } if rect.h < 2.0 && rect.w > 3.0 && color.0 == 0xFF)
+    });
+    // That of the fraction and that of the root.
+    assert_eq!(bars.count(), 2);
+}
+
 /// `python tools/check.py test ed-editor -- equation_tests::two_hundred --include-ignored --nocapture`
 #[test]
 #[ignore = "measures"]

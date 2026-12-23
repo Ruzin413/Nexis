@@ -9,7 +9,7 @@ libraries do the window (GPUI), letter shapes (HarfRust, Skrifa), line breaks
 Fonts, icons, word lists and the definitions of the shapes also come from open
 sources; their licenses are in the repository.
 
-This is the list of everything done so far. State: 23 December 2026, 21:00.
+This is the list of everything done so far. State: 23 December 2026, 22:30.
 
 **What the words mean here**
 
@@ -79,7 +79,10 @@ in the test file, are not pressed.
   use. On Linux text and pictures only.
 - The fonts installed on the PC. Checked in Word: Times New Roman, Cambria and
   Georgia break every line of the test documents where the real Word breaks it.
-  Fonts in Excel, PowerPoint, PDF and print: not looked at yet.
+  Fonts in Excel, PowerPoint, PDF and print: not looked at yet. Where a PC lacks
+  Arial, Times New Roman, Courier New, Cambria, Georgia or Calibri, free fonts of the
+  same widths that come with Nexis stand in, and the lines still break the same; the
+  file keeps the name of the font.
 - Chat panel at the right, like in VS Code, with a service, key and model of your
   choice. For OpenRouter, Vercel AI Gateway and Hugging Face one also chooses who
   runs the model: the cheapest, the fastest, or companies of one's own choice.
@@ -87,8 +90,9 @@ in the test file, are not pressed.
   each change shown first. For slides it picks one of the templates by its
   description, fills blocks such as steps, cards, numbers and charts that Nexis sets
   neatly, draws, designs whole templates, looks at its slides and corrects them, and
-  saves templates. Tried with recorded answers only; how good real models are with
-  the newest tools is not known yet.
+  saves templates. Tried with DeepSeek V4.1 Flash: four sets of slides in under a
+  minute and for about $0.003 each, with the right templates and right sums; it took
+  more rounds than needed, and some boxes were half empty.
 
 ## Word
 
@@ -194,7 +198,10 @@ formatting, selection and format pane.
 **Not tried:** the tabs for a selected shape, picture, table and diagram; video and
 audio; recording; photo album; comparing two files; gray views; thesaurus.
 
-**Wrong, known:** Morph plays as a plain fade; about 20 of 50 transitions look
+**Morph** moves shapes, pictures, words and letters as PowerPoint does, compared in
+ten cases at five moments each; charts and diagrams only fade over.
+
+**Wrong, known:** about 20 of 50 transitions look
 simpler than in PowerPoint, and 7 move the whole slide where PowerPoint moves only
 what is on it; no highlight colors beyond 16; videos over 128 MB are only linked.
 
@@ -235,8 +242,8 @@ hand yet. It was not counted again.
 Most used first:
 
 - **Excel:** slicers, timeline, pivot chart.
-- **PowerPoint:** equations, the real Morph, notes and handout master, corrections
-  and new colors for pictures.
+- **PowerPoint:** equations, notes and handout master, corrections and new colors for
+  pictures.
 - **All:** the Draw tab with pens.
 - Never tried on a real printer or on macOS. The program is not signed.
 

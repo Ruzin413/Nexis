@@ -85,6 +85,36 @@ struct Look<'a> {
     shadow: Option<&'a Shadow>,
 }
 
+/// A shape of the slide as it is painted, before it is turned: what Morph
+/// needs besides the scene.
+#[derive(Clone, Debug)]
+pub(crate) struct Raw {
+    pub id: ShapeId,
+    /// The parts of its form; none for pictures, tables and charts.
+    pub parts: Vec<RawPart>,
+    pub dash: Option<String>,
+    pub ends: LineEnds,
+    /// Another number for another fill.
+    pub fill: u64,
+    /// In place on the slide, turned.
+    pub shadow: Vec<Item>,
+    /// What casts it, for a shape with a fill: 0xRRGGBB, and whether the
+    /// shape is a plain box.
+    pub shade: Option<(Shadow, u32, bool)>,
+    /// Everything but the shadow and the text.
+    pub body: Vec<Item>,
+    /// Text with a look letters alone do not have.
+    pub fancy: Vec<Item>,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct RawPart {
+    pub cmds: Vec<PathCmd>,
+    /// Which of [`Raw::body`] fill it.
+    pub fill: Range<usize>,
+    pub line: Option<(Color, f32)>,
+}
+
 impl ShapeBox {
     fn new(id: ShapeId, t: Transform) -> Self {
         ShapeBox {
@@ -237,6 +267,8 @@ pub struct Renderer<S: Shaper> {
     laid_out: u64,
     /// The text being typed in, which is not bent.
     pub(crate) straight: Option<TextLoc>,
+    /// Filled while a slide is laid out for Morph.
+    raws: Option<Vec<Raw>>,
 }
 
 impl<S: Shaper> Renderer<S> {
@@ -248,6 +280,7 @@ impl<S: Shaper> Renderer<S> {
             cache: HashMap::new(),
             laid_out: 0,
             straight: None,
+            raws: None,
         }
     }
 
@@ -275,14 +308,7 @@ impl<S: Shaper> Renderer<S> {
 
     /// The slide laid out, from the cache when it has not changed.
     pub fn scene(&mut self, pres: &Presentation, slide: SlideId) -> Option<Rc<SlideScene>> {
-        // The pages of the Slide Master view have their layout's id and no
-        // number.
-        let page = pres.slide(slide)?.layout.0 == slide.0;
-        let number = if page {
-            0
-        } else {
-            pres.slide_index(slide)? + 1
-        };
+        let number = number_of(pres, slide)?;
         let mut key = content_key(pres, slide, number)?;
         if let Some(loc) = self.straight.filter(|l| l.slide == slide) {
             key ^= loc.shape.0.wrapping_add(1).rotate_left(32);
@@ -299,6 +325,18 @@ impl<S: Shaper> Renderer<S> {
         }
         self.cache.insert(slide, (key, scene.clone()));
         Some(scene)
+    }
+
+    /// The slide laid out with what its shapes are made of.
+    pub(crate) fn taken_apart(
+        &mut self,
+        pres: &Presentation,
+        slide: SlideId,
+    ) -> Option<(SlideScene, Vec<Raw>)> {
+        let number = number_of(pres, slide)?;
+        self.raws = Some(Vec::new());
+        let scene = self.lay_out(pres, slide, number);
+        Some((scene, self.raws.take().unwrap_or_default()))
     }
 
     /// The slide drawn with its top left at `origin`, `scale` window pixels
@@ -499,6 +537,9 @@ impl<S: Shaper> Renderer<S> {
         let mut body: Vec<Item> = Vec::new();
         let mut words: Vec<Item> = Vec::new();
         let mut prompts: Vec<Item> = Vec::new();
+        let raw = own && self.raws.is_some();
+        let mut raw_parts: Vec<RawPart> = Vec::new();
+        let mut fancy = false;
         match &shape.kind {
             ShapeKind::Auto(a) => {
                 let boxed = form::steps(&a.geometry, &shape.form).is_none();
@@ -514,6 +555,7 @@ impl<S: Shaper> Renderer<S> {
                 // A line with nothing set still shows.
                 let plain = (is_line && own).then_some((Color(0xFF), 1.0));
                 for part in &parts {
+                    let from = body.len();
                     if let Some(c) = fill.filter(|_| has_area(&part)) {
                         let drawn = look.detail.is_some_and(|d| {
                             fills::fill(pres, slide, d, &part.cmds, boxed, frame, &mut body)
@@ -533,9 +575,15 @@ impl<S: Shaper> Renderer<S> {
                             });
                         }
                     }
-                    if part.stroke
-                        && let Some((c, w)) = outline.or(plain)
-                    {
+                    let line = outline.or(plain).filter(|_| part.stroke);
+                    if raw {
+                        raw_parts.push(RawPart {
+                            cmds: part.cmds.clone(),
+                            fill: from..body.len(),
+                            line,
+                        });
+                    }
+                    if let Some((c, w)) = line {
                         form::line(&part.cmds, c, w, look.dash, look.ends, &mut body);
                     }
                 }
@@ -570,6 +618,7 @@ impl<S: Shaper> Renderer<S> {
                     );
                     let straight = own && self.straight == Some(TextLoc::shape(slide, shape.id));
                     if !straight && crate::fancy::is_fancy(&props, body_text) {
+                        fancy = true;
                         let to = &mut words;
                         crate::fancy::paint_fancy(
                             &self.shaper,
@@ -713,6 +762,8 @@ impl<S: Shaper> Renderer<S> {
                 items,
             }]
         };
+        let first = scene.items.len();
+        let solid_box = solid.as_ref().map(|s| s.1);
         if let Some(s) = look.shadow
             && !matches!(bx.kind, BoxKind::Table | BoxKind::Opaque)
         {
@@ -732,6 +783,22 @@ impl<S: Shaper> Renderer<S> {
                 }
             }
         }
+        if let Some(raws) = self.raws.as_mut().filter(|_| own) {
+            let mut h = DefaultHasher::new();
+            (look.fill, look.detail).hash(&mut h);
+            let solid = solid_box.zip(look.shadow);
+            raws.push(Raw {
+                shade: solid.map(|(boxed, s)| (s.clone(), pres.rgb(slide, &s.color), boxed)),
+                id: shape.id,
+                parts: raw_parts,
+                dash: look.dash.map(str::to_string),
+                ends: look.ends,
+                fill: h.finish(),
+                shadow: scene.items[first..].to_vec(),
+                body: body.clone(),
+                fancy: if fancy { words.clone() } else { Vec::new() },
+            });
+        }
         scene.items.extend(wrap(body, true, center));
         scene.items.extend(wrap(words, false, center));
         if !prompts.is_empty() {
@@ -741,6 +808,15 @@ impl<S: Shaper> Renderer<S> {
             scene.shapes.push(bx);
         }
     }
+}
+
+/// The slide's number, from 1. The pages of the Slide Master view have their
+/// layout's id and no number.
+fn number_of(pres: &Presentation, slide: SlideId) -> Option<usize> {
+    if pres.slide(slide)?.layout.0 == slide.0 {
+        return Some(0);
+    }
+    Some(pres.slide_index(slide)? + 1)
 }
 
 /// What PowerPoint shows in an empty placeholder while editing.

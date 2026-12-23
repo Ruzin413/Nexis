@@ -75,7 +75,8 @@ bundled families, and a letter in Times New Roman was drawn like Calibri.
   else the nearest installed one. For a character the font does not have: the
   font of the document for complex scripts, then an installed or bundled font of
   that script, then a visible box.
-- Carlito and Noto Sans Devanagari stay bundled: for PCs without Office fonts, and
+- Carlito, Noto Sans Devanagari, Liberation Sans, Serif and Mono, Caladea, Gelasio
+  and STIX Two Math are bundled: for PCs without the fonts of Office and Windows, and
   for the tests, which use only bundled fonts so that they give the same everywhere.
 - New files name Calibri (or the user's choice), never a stand-in.
 - Old Nepali fonts that put Devanagari on Latin letters (Preeti, Kantipur and
@@ -335,6 +336,11 @@ used first; these come before anything rare:
 
 0. The fonts installed on the PC, in all three programs, on screen, in PDF and in
    print; a font list as in Office with every family in its own look [fonts]
+   Decided 2026-12-23, 21:00: free fonts of the same widths are packed for PCs that
+   lack the real ones, above all on Linux: for Arial, Times New Roman, Courier New,
+   Cambria, Georgia, and one for equations (about 6 MB). Times New Roman is always in
+   the font list. Later: other fonts from Google Fonts with one click ("This file
+   uses Poppins. Get it?"), a page "Get more fonts", fonts put into saved files
    Copy and paste with formats between Nexis, the real Office and web pages, and of
    pictures and shapes; until now other programs got and gave plain text only
    [shared]

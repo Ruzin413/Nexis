@@ -83,7 +83,18 @@ macro_rules! two_ways {
 }
 
 /// Every transition offered but none at all.
-pub const OFFERED: [Offered; 47] = [
+pub const OFFERED: [Offered; 48] = [
+    offer(
+        SUBTLE,
+        "Morph",
+        "What both slides have moves and changes from one to the other.",
+        2000,
+        &[
+            ("Objects", "morph option=byObject"),
+            ("Words", "morph option=byWord"),
+            ("Characters", "morph option=byChar"),
+        ],
+    ),
     offer(
         SUBTLE,
         "Fade",
@@ -520,7 +531,8 @@ pub const OFFERED: [Offered; 47] = [
 ];
 
 /// What a key leaves out and what it says instead: the file format's own.
-const USUAL: [(&str, &str, &str); 15] = [
+const USUAL: [(&str, &str, &str); 16] = [
+    ("morph", "option", "byObject"),
     ("push", "dir", "l"),
     ("wipe", "dir", "l"),
     ("strips", "dir", "lu"),

@@ -15,8 +15,9 @@ mod shaper;
 
 pub use catalogue::{Catalogue, InstalledFace, InstalledFamily, InstalledFile};
 pub use fonts::{
-    BUNDLED, BundledFace, CARLITO, ComingFonts, FamilyId, FontBytes, FontError, FontHint,
-    FontMatch, FontOrigin, FontStore, NOTO_SANS_DEVANAGARI, SYNTHETIC_SLANT, SYNTHETIC_WEIGHT,
+    ALWAYS, BUNDLED, BundledFace, CARLITO, ComingFonts, FamilyId, FontBytes, FontError, FontHint,
+    FontMatch, FontOrigin, FontStore, NOTO_SANS_DEVANAGARI, PACKED, SYNTHETIC_SLANT,
+    SYNTHETIC_WEIGHT, own_faces,
 };
 pub use shaper::TextShaper;
 

@@ -674,6 +674,33 @@ mod tests {
         assert_eq!(count(&pdf, PAGE), editor.page_info().1);
     }
 
+    /// Word makes two pages of it, with the real fonts. Those that stand in
+    /// for them are in the file under their own names, and as fonts.
+    #[test]
+    fn a_pdf_has_the_twins_of_missing_fonts() {
+        let (doc, _) = read_docx(&data("docx/tests/data/twins.docx")).unwrap();
+        let pdf = word(doc, "twins").unwrap();
+        sample("twins.pdf", &pdf);
+        assert_eq!(count(&pdf, PAGE), 2);
+        for name in [
+            "LiberationSerif",
+            "LiberationSerif-Bold",
+            "LiberationSerif-Italic",
+            "LiberationSerif-BoldItalic",
+            "LiberationSans-Bold",
+            "LiberationMono",
+            "Gelasio-Regular",
+            "Caladea-Bold",
+            "NotoSansDevanagari-Regular",
+        ] {
+            // Twice: the font and its letters.
+            let base = format!("+{name}\n");
+            let found = String::from_utf8_lossy(&pdf).replace([' ', '/'], "\n");
+            assert!(found.contains(&base), "{name}");
+        }
+        assert_eq!(count(&pdf, b"/FontFile2"), 13);
+    }
+
     #[test]
     fn a_long_document_loses_no_page_and_no_line() {
         let line = "Line of text, नेपाली पाठ र अङ्कहरू.";

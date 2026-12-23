@@ -10,6 +10,7 @@ use gpui::{App, KeyBinding, actions};
 pub mod change;
 pub mod clips;
 mod ink;
+pub mod morphing;
 pub mod moved;
 mod play;
 mod rehearse;
