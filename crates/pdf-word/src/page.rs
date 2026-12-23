@@ -8,7 +8,7 @@ use std::sync::Arc;
 use ed_pdf_read::{PageParts, Picture, TextPart};
 use ed_render::{Item, PathCmd, Point};
 
-use crate::fonts::family_name;
+use crate::fonts::{family_name, is_readable};
 use crate::styles::is_complex;
 
 /// A line that is thinner than this may be a border or an underline.
@@ -41,6 +41,8 @@ pub struct Extras {
     pub note: Option<u32>,
     /// How much further apart letters are than usual, in twips.
     pub spacing: i16,
+    /// The colour behind light text, which would not show on paper.
+    pub behind: Option<u32>,
 }
 
 /// One glyph with the text it stands for, which may be nothing.
@@ -66,6 +68,15 @@ pub struct Piece {
     /// The marked content it is in.
     pub mark: Option<i64>,
     pub is_artifact: bool,
+    /// Turned clockwise by this many degrees. The places of such letters are
+    /// those after turning all back around the corner of the page.
+    pub turn: i16,
+}
+
+/// Turns a place back by `turn` degrees, or forward if that is below zero.
+pub fn turned(x: f32, y: f32, turn: i16) -> (f32, f32) {
+    let (sin, cos) = f32::from(turn).to_radians().sin_cos();
+    (x * cos + y * sin, y * cos - x * sin)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -143,6 +154,14 @@ pub struct Sheet {
     pub down: Vec<Rule>,
     pub fills: Vec<(Area, u32)>,
     pub shown: Vec<Shown>,
+    /// Text that does not run from left to right.
+    pub turned: Vec<Piece>,
+    /// The colour of the whole page.
+    pub background: Option<u32>,
+    /// The text is what a scanner read in the picture of the page.
+    pub is_scan: bool,
+    /// Words that are parts of drawings now.
+    pub drawn_words: usize,
     pub pictures: BTreeMap<String, Picture>,
     /// Small round and square areas, which may be bullets, and their signs.
     pub dots: Vec<(Area, char)>,
@@ -185,6 +204,7 @@ pub fn read(parts: PageParts, links: &[(Area, u32)], families: &[String]) -> She
     let shows = |part: &&TextPart| !part.run.invisible && !part.run.text.trim().is_empty();
     // Text that nobody sees is what a scanner read in the picture of a page.
     let is_scan = parts.text.iter().filter(shows).count() == 0;
+    sheet.is_scan = is_scan;
     let mut reader = PieceReader {
         looks: HashMap::new(),
         names: HashMap::new(),
@@ -280,7 +300,11 @@ impl PieceReader<'_> {
             places.fold(from, f)
         };
         (piece.x0, piece.x1) = (ends(f32::min, f32::MAX), ends(f32::max, f32::MIN));
-        sheet.pieces.push(piece);
+        if piece.turn == 0 {
+            sheet.pieces.push(piece);
+        } else {
+            sheet.turned.push(piece);
+        }
     }
 
     fn read(&mut self, part: &TextPart, sheet: &mut Sheet) {
@@ -294,19 +318,26 @@ impl PieceReader<'_> {
             if ![x0, y0, x1, y1].iter().all(|v| v.abs() < far) {
                 continue;
             }
-            let is_turned = (y1 - y0).abs() > (x1 - x0).abs().max(0.01);
-            let (left, right) = if is_turned {
-                // As wide as high, and each letter on its own.
-                (x0, x0 + size * 0.5)
+            // A glyph without a width stands as the others do.
+            let turn = if (x1 - x0).hypot(y1 - y0) > size * 0.02 {
+                let turn = (y1 - y0).atan2(x1 - x0).to_degrees().round() as i16;
+                if (-1..=1).contains(&turn) { 0 } else { turn }
             } else {
-                (x0.min(x1), x0.max(x1))
+                self.open.as_ref().map_or(0, |open| open.turn)
             };
-            if !text.trim().is_empty() && !self.is_new(text, left, y0) {
+            let ((x0, y0), (x1, _)) = if turn == 0 {
+                ((x0, y0), (x1, y1))
+            } else {
+                (turned(x0, y0, turn), turned(x1, y1, turn))
+            };
+            let (left, right) = (x0.min(x1), x0.max(x1));
+            if !text.trim().is_empty() && !self.is_new(text, left, y0 + f32::from(turn) * 1e4) {
                 continue;
             }
             // Fonts of Devanagari move signs up and down: they stay with
             // the letter that they were written after.
             if let Some(open) = &mut self.open
+                && open.turn == turn
                 && (open.y - y0).abs() >= 0.01 * size
                 && (open.y - y0).abs() < size
                 && (text.chars().all(is_sign)
@@ -333,9 +364,10 @@ impl PieceReader<'_> {
                 let same_line = (open.y - y0).abs() < 0.01 * size.max(open.size)
                     && (open.size - size).abs() < 0.3 * size.max(open.size)
                     && open.mark == part.mark
-                    && open.is_artifact == part.is_artifact;
+                    && open.is_artifact == part.is_artifact
+                    && open.turn == turn;
                 let gap = left - last;
-                if !same_line || is_turned && gap.abs() > size || gap > size || gap < -size * 1.5 {
+                if !same_line || gap > size || gap < -size * 1.5 {
                     self.close(sheet);
                 }
             }
@@ -358,6 +390,7 @@ impl PieceReader<'_> {
                 size,
                 mark: part.mark,
                 is_artifact: part.is_artifact,
+                turn,
             });
             piece.size = piece.size.max(size);
             piece.letters.push(letter);
@@ -525,8 +558,14 @@ impl Sheet {
                 width: w,
                 color,
             });
-        } else if w > MAX_RULE && h > MAX_RULE && w * h < self.width * self.height * 0.8 {
-            self.fills.push((area, color));
+        } else if w > MAX_RULE && h > MAX_RULE {
+            if w * h < self.width * self.height * 0.8 {
+                self.fills.push((area, color));
+            } else {
+                // What lay below it is hidden.
+                self.background = Some(color).filter(|color| *color != 0xFF_FFFF);
+                self.fills.clear();
+            }
         }
     }
 
@@ -795,6 +834,26 @@ impl Sheet {
             }
         }
 
+        // White text shows only on what is behind it.
+        for piece in &mut self.pieces {
+            let (x, y) = ((piece.x0 + piece.x1) / 2.0, piece.y - piece.size * 0.3);
+            let looks = &self.looks;
+            let is_light = |letter: &Letter| {
+                let color = looks[usize::from(letter.look)].color;
+                !is_readable(color, 0xFF_FFFF)
+            };
+            if !piece.letters.iter().any(is_light) {
+                continue;
+            }
+            let own = self.fills.iter().rev().find(|fill| fill.0.contains(x, y));
+            let behind = own.map(|fill| fill.1).or(self.background);
+            for letter in &mut piece.letters {
+                if is_light(letter) {
+                    letter.extras.behind = behind.filter(|color| *color != 0xFF_FFFF);
+                }
+            }
+        }
+
         for (area, link) in links {
             for at in near(area.y0, area.y1) {
                 for letter in &mut self.pieces[order[at]].letters {
@@ -930,8 +989,22 @@ impl Sheet {
         self.fills
             .retain(|(area, _)| !is_in((area.x0 + area.x1) / 2.0, (area.y0 + area.y1) / 2.0));
         // So is what is written in it.
-        self.pieces
-            .retain(|piece| !is_in((piece.x0 + piece.x1) / 2.0, piece.y - piece.size * 0.3));
+        let mut words = 0;
+        let text = &self.text;
+        let mut is_out = |piece: &Piece| {
+            let x = (piece.x0 + piece.x1) / 2.0;
+            let (x, y) = turned(x, piece.y - piece.size * 0.3, -piece.turn);
+            let is_drawn = is_in(x, y);
+            if is_drawn {
+                let letters = piece.letters.iter();
+                let own = letters.map(|l| &text[l.text.start as usize..l.text.end as usize]);
+                words += own.collect::<String>().split_whitespace().count();
+            }
+            !is_drawn
+        };
+        self.pieces.retain(&mut is_out);
+        self.turned.retain(&mut is_out);
+        self.drawn_words += words;
         pictures.retain(|picture| {
             let area = picture.area;
             !is_in((area.x0 + area.x1) / 2.0, (area.y0 + area.y1) / 2.0)

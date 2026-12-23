@@ -1430,3 +1430,34 @@ fn a_model_that_never_stops_is_stopped_and_asked_for_less() {
     assert!(!bodies[0].contains("went in circles"));
     assert!(bodies[1].contains("went in circles"));
 }
+
+/// Who chose their model before there was a limit has no price for it yet.
+#[test]
+fn an_unknown_price_is_looked_up_before_the_first_question() {
+    let server = fake::start(Duration::ZERO).unwrap();
+    let mut config = config(&server.base);
+    config.money = Some(ed_ai_client::Money {
+        limit: 0.05,
+        prompt: None,
+        completion: None,
+    });
+    let mut convo = Conversation::new(Kind::Excel);
+    let job = convo
+        .begin_sheet("Please never stop", false, &Book::new(), a1(), "AI")
+        .unwrap();
+    let run = runner::start_unpriced(job, config, ApiKey::new(KEY));
+    let first = run.events.recv_timeout(Duration::from_secs(20)).unwrap();
+    let RunEvent::Priced(model) = first else {
+        panic!("no price came first");
+    };
+    assert_eq!(
+        (model.id.as_str(), model.completion_price),
+        (MODEL, Some(0.00001))
+    );
+    finish(&mut convo, &Book::new(), &run);
+    let shown = entries(&convo);
+    let [.., Entry::Note(cost), Entry::Error(_)] = &shown[..] else {
+        panic!("{shown:?}");
+    };
+    assert!(cost.contains('$'), "the money was counted: {cost}");
+}

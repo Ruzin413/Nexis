@@ -70,6 +70,12 @@ pub fn note_price(store: &mut Store, service: &str, model: &ModelInfo) {
     }
 }
 
+/// Whether the prices of this model were looked up, found or not.
+pub fn is_known(store: &Store, service: &str, model: &str) -> bool {
+    let kept = store.get_setting(PRICES).ok().flatten().unwrap_or_default();
+    kept[service][0].as_str() == Some(model)
+}
+
 /// The limit for a question to this model. Without its prices only what the
 /// service reports counts, between two steps.
 pub fn money(store: &Store, service: &str, model: &str) -> Money {
@@ -125,6 +131,8 @@ mod tests {
             ..ModelInfo::bare("a/b")
         };
         note_price(&mut store, "openrouter", &model);
+        let looked_up = |s: &Store, id| is_known(s, "openrouter", id);
+        assert!(looked_up(&store, "a/b") && !looked_up(&store, "c"));
         let known = money(&store, "openrouter", "a/b");
         assert_eq!((known.prompt, known.completion), (Some(1e-7), Some(2.4e-7)));
         assert_eq!(known.limit, 0.05);

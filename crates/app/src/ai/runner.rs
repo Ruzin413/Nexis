@@ -89,6 +89,8 @@ pub enum RunEvent {
     /// The model would like pictures.
     Pictures(Wishes),
     Usage(Usage),
+    /// The model with its prices, which were looked up.
+    Priced(ModelInfo),
     /// The company that ran a part of it.
     RunBy(String),
     /// The service searched the web.
@@ -127,6 +129,28 @@ pub fn start(job: Job, config: Config, key: ApiKey) -> RunHandle {
     let (tx, events) = channel();
     let flag = Arc::clone(&cancel);
     thread::spawn(move || run(job, &config, &key, &tx, &flag));
+    RunHandle { cancel, events }
+}
+
+/// The same for a model whose price is not known yet: it is looked up
+/// first, as only then the limit of money counts while an answer arrives.
+pub fn start_unpriced(job: Job, mut config: Config, key: ApiKey) -> RunHandle {
+    let cancel = Arc::new(AtomicBool::new(false));
+    let (tx, events) = channel();
+    let flag = Arc::clone(&cancel);
+    thread::spawn(move || {
+        // Without an answer the other limits hold, and it is asked for again
+        // with the next question.
+        if let Ok(list) = list_models(&config, &key) {
+            let found = list.into_iter().find(|m| m.id == config.model);
+            let model = found.unwrap_or_else(|| ModelInfo::bare(config.model.as_str()));
+            if let Some(money) = &mut config.money {
+                (money.prompt, money.completion) = (model.prompt_price, model.completion_price);
+            }
+            let _ = tx.send(RunEvent::Priced(model));
+        }
+        run(job, &config, &key, &tx, &flag)
+    });
     RunHandle { cancel, events }
 }
 

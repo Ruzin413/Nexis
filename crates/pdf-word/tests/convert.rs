@@ -2,9 +2,9 @@
 
 use std::sync::Arc;
 
-use ed_model::doc::{Align, Block, Container, Doc, LineSpacing, NoteKind};
+use ed_model::doc::{Align, Block, Container, Doc, Highlight, Inline, LineSpacing, NoteKind};
 use ed_pdf_read::Document;
-use ed_pdf_word::{CellValue, Error, Options, convert, tables};
+use ed_pdf_word::{CellValue, Error, Options, convert, convert_and_tell, tables};
 use proptest::prelude::*;
 
 /// A file with these page contents. The fonts F, B (bold) and H (another
@@ -510,4 +510,118 @@ fn letters_that_stand_apart_are_still_words() {
     let spacings = doc.body().iter().filter_map(|id| doc.paragraph(*id));
     let spacings: Vec<_> = spacings.map(|p| p.text.spans[0].format.spacing).collect();
     assert_eq!(spacings, [Some(60), None]);
+}
+
+/// The texts of a header with its fields as `<Page>`.
+fn header_texts(doc: &Doc) -> Vec<String> {
+    let places = doc.headers().into_iter();
+    let ids = places.flat_map(|place| {
+        doc.children(Container::Header(place))
+            .unwrap_or(&[])
+            .to_vec()
+    });
+    let texts = ids.filter_map(|id| {
+        let text = &doc.paragraph(id)?.text;
+        let mut fields = text.objects.iter();
+        let shown = text.text.chars().map(|c| match c {
+            '\u{FFFC}' => format!("<{:?}>", fields.next().unwrap().page_field().unwrap()),
+            c => c.to_string(),
+        });
+        Some(shown.collect())
+    });
+    texts.collect()
+}
+
+#[test]
+fn only_numbers_that_run_along_are_page_numbers() {
+    let page = |number: usize, header: &str| {
+        line("F", 9.0, 72.0, 40.0, header)
+            + &line("F", 9.0, 486.0, 40.0, &format!("Page {number}"))
+            + &line(
+                "F",
+                11.0,
+                72.0,
+                90.0,
+                &format!(
+                    "Text {} of its own.",
+                    ["one", "two", "three", "four", "five", "six"][number - 1]
+                ),
+            )
+    };
+    let pages: Vec<String> = (1..=5).map(|n| page(n, "Form W-9 (Rev. 3-2024)")).collect();
+    assert_eq!(
+        header_texts(&made(&pages)),
+        ["Form W-9 (Rev. 3-2024)\tPage <Page>"]
+    );
+
+    // Nothing is lost when the header is another one in the second half.
+    let pages: Vec<String> = (1..=6)
+        .map(|n| page(n, if n < 4 { "About rivers" } else { "About lakes" }))
+        .collect();
+    let doc = made(&pages);
+    let mut all = header_texts(&doc);
+    all.extend(texts(&doc).into_iter().map(|text| text.1));
+    let all = all.join(" ");
+    assert!(
+        all.contains("About rivers") && all.contains("About lakes"),
+        "{all}"
+    );
+}
+
+#[test]
+fn white_text_on_a_dark_box_can_still_be_read() {
+    let content = "0 0 0 rg 72 690 60 14 re f 1 1 1 rg\n".to_string()
+        + &line("B", 11.0, 80.0, 99.0, "Part I")
+        + "0 0 0 rg\n"
+        + &line("B", 11.0, 160.0, 99.0, "Numbers of the form")
+        + &line("F", 11.0, 72.0, 130.0, "Then the text goes on.");
+    let doc = made(&[content]);
+    let id = doc.body()[0];
+    let text = &doc.paragraph(id).unwrap().text;
+    assert!(text.text.starts_with("Part I"), "{}", text.text);
+    assert_eq!(text.spans[0].format.highlight, Some(Highlight::Black));
+    assert_eq!(text.spans.last().unwrap().format.highlight, None);
+}
+
+#[test]
+fn turned_text_is_a_turned_box() {
+    let content = "BT /F 12 Tf 0 1 -1 0 40 300 Tm (Print or type.) Tj ET\n\
+         BT /F 12 Tf 0 1 -1 0 54 300 Tm (See the third page.) Tj ET\n"
+        .to_string()
+        + &line("F", 11.0, 72.0, 90.0, "The text of the page.");
+    let doc = made(&[content]);
+    let shape = doc.body().iter().find_map(|id| {
+        let objects = &doc.paragraph(*id)?.text.objects;
+        objects.iter().find_map(|object| match object {
+            Inline::Shape(shape) => Some(shape.clone()),
+            _ => None,
+        })
+    });
+    let shape = shape.expect("no box");
+    // Upwards is three quarters of a turn to the right.
+    assert_eq!(shape.rotation, 270 * 60_000);
+    let ids = doc.children(Container::Box(shape.text.unwrap())).unwrap();
+    let texts: Vec<&str> = ids
+        .iter()
+        .map(|id| doc.paragraph(*id).unwrap().text.text.as_str())
+        .collect();
+    assert_eq!(texts.join(" "), "Print or type. See the third page.");
+    assert!(shape.width > shape.height * 2);
+}
+
+#[test]
+fn a_file_without_its_end_says_so() {
+    let whole = file(&[
+        line("F", 11.0, 72.0, 90.0, "The first page."),
+        line("F", 11.0, 72.0, 90.0, "The second page."),
+    ]);
+    let told = |data: Vec<u8>| {
+        let document = Arc::new(Document::open(data).unwrap());
+        convert_and_tell(&document, &Options::default(), &|_| true).unwrap()
+    };
+    assert!(!told(whole.clone()).1.is_cut);
+    let end = whole.windows(4).rposition(|part| part == b"xref").unwrap();
+    let (doc, lost) = told(whole[..end - 20].to_vec());
+    assert!(lost.is_cut);
+    assert_eq!(texts(&doc)[0].1, "The first page.");
 }

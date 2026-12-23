@@ -14,13 +14,13 @@ use ed_model::doc::{
 
 use crate::flow::Pitches;
 use crate::flow::{Item, Placed, Section, cell_paragraphs};
-use crate::fonts::{highlight, measures};
+use crate::fonts::{highlight, is_readable, marker_behind, measures};
 use crate::layout::{Boxed, Float, Line, Table as FoundTable, Thing};
 use crate::notes::{Label, Notes};
 use crate::numbers::Lists;
 use crate::page::{Extras, Look, Rule, Shown};
 use crate::para::{Align, Para, paragraphs};
-use crate::repeat::{Counted, Headers, Repeated, split};
+use crate::repeat::{Counted, Headers, Repeated, Splitter};
 use crate::styles::{Role, Style, Styles, extra, is_complex, spacing_of, squeezed};
 use crate::text::{Bit, Text, Words};
 
@@ -40,9 +40,10 @@ pub struct Input {
     pub targets: Vec<Target>,
     pub media: BTreeMap<String, Media>,
     pub words: Words,
-    pub pages: usize,
     pub properties: doc::Properties,
     pub notes: Notes,
+    /// The colour of the pages.
+    pub background: Option<u32>,
 }
 
 pub fn twips(points: f32) -> i32 {
@@ -95,6 +96,8 @@ struct Builder {
     notes: Vec<(NoteId, Label)>,
     /// Objects on a page lie in the order in which they came.
     order: u32,
+    /// The colour behind the text that is being made.
+    background: u32,
     /// The levels of the lines of a table of contents.
     contents: Vec<Option<u8>>,
 }
@@ -133,6 +136,7 @@ pub fn build(input: Input) -> Result<Doc, doc::DocError> {
         notes: ids.collect(),
         order: 0,
         contents: contents(&input.placed, &styles.roles),
+        background: input.background.unwrap_or(0xFF_FFFF),
         doc: Doc::default(),
         link_look: link_look(&input.placed),
         styles,
@@ -148,6 +152,7 @@ pub fn build(input: Input) -> Result<Doc, doc::DocError> {
     builder.add_styles();
     let pages = setups(&input.sections, &input.headers);
     builder.body(&input.placed, &pages, &anchors)?;
+    builder.doc.page.background = input.background;
     builder.add_notes(&note_paras)?;
     builder.doc.note_numbers = input.notes.setup.clone();
     let sections = builder.doc.sections();
@@ -173,7 +178,7 @@ pub fn build(input: Input) -> Result<Doc, doc::DocError> {
         for (which, repeated) in all {
             if let Some(repeated) = repeated {
                 let place = HeaderPlace::new(first, kind, which);
-                builder.header(place, repeated, headers.offset, input.pages, sides)?;
+                builder.header(place, repeated, sides)?;
             }
         }
     }
@@ -544,6 +549,18 @@ impl Builder {
                 order: self.order * 1024,
                 ..Placement::default()
             };
+            let placement = if float.on_page {
+                Placement {
+                    wrap: Wrap::Front,
+                    from_x: FromX::Page,
+                    x: Place::At(emu(area.x0)),
+                    from_y: FromY::Page,
+                    y: Place::At(emu(area.y0)),
+                    ..placement
+                }
+            } else {
+                placement
+            };
             let object = match &float.thing {
                 Thing::Shown(shown) => {
                     let known = shown.picture.clone();
@@ -569,19 +586,29 @@ impl Builder {
     fn text_box(&mut self, boxed: &Boxed, placement: Placement) -> Result<Inline, doc::DocError> {
         let area = boxed.area;
         let id: BoxId = self.doc.new_box_id();
-        let paras = cell_paragraphs(&boxed.lines, area);
-        let insets = [7.2, 3.6, 7.2, 3.6].map(emu);
+        let paras = cell_paragraphs(&boxed.lines, boxed.inner);
+        let room: [f32; 4] = if boxed.line.is_some() {
+            [7.2, 3.6, 7.2, 3.6]
+        } else {
+            [0.0; 4]
+        };
+        let insets = room.map(emu);
         let body = self.styles.of[&Role::Body].clone();
+        let outside = std::mem::replace(&mut self.background, boxed.fill.unwrap_or(0xFF_FFFF));
         for (index, para) in paras.iter().enumerate() {
-            let sides = (area.x0 + 7.2, area.x1 - 7.2);
+            let sides = (boxed.inner.x0 + room[0], boxed.inner.x1 - room[2]);
             let (text, mut format) = self.para(para, Role::Body, paras.get(index + 1), sides);
             if index + 1 == paras.len() {
                 format.space_after = tight(&body).space_after;
             }
             // The insets are not the ones of cells.
             format.indent_left = format.indent_left.filter(|left| left.abs() > 60);
+            if boxed.turn != 0 {
+                format.line_spacing = Some(LineSpacing::Auto(240));
+            }
             self.append(Container::Box(id), text, format)?;
         }
+        self.background = outside;
         Ok(Inline::Shape(Shape {
             width: emu(area.width()),
             height: emu(area.height()),
@@ -590,11 +617,12 @@ impl Builder {
                 Some(color) => ShapeFill::Solid(Color::Rgb(color)),
                 None => ShapeFill::None,
             },
-            line: Some(ShapeLine {
-                color: Color::Rgb(boxed.line.1),
-                width: emu(boxed.line.0.max(0.25)),
+            line: boxed.line.map(|(width, color)| ShapeLine {
+                color: Color::Rgb(color),
+                width: emu(width.max(0.25)),
                 ..ShapeLine::default()
             }),
+            rotation: i32::from(boxed.turn).rem_euclid(360) * 60_000,
             text: Some(id),
             insets,
             ..Shape::default()
@@ -617,6 +645,12 @@ impl Builder {
             out.strike = Some(true);
         }
         out.highlight = extras.highlight.and_then(highlight);
+        // Light text on a dark area that this document does not have here.
+        if let Some(behind) = extras.behind.filter(|_| out.highlight.is_none())
+            && !is_readable(look.color, self.background)
+        {
+            out.highlight = Some(marker_behind(behind, look.color));
+        }
         out.spacing = (extras.spacing != 0).then(|| i32::from(extras.spacing));
         if extras.rise != 0 {
             let is_raised = extras.rise > 0;
@@ -727,7 +761,12 @@ impl Builder {
                             });
                             let role = self.styles.roles[index];
                             self.floats(&mut text, para, own.sides)?;
+                            let outside = self.background;
+                            if let Some(fill) = band_behind(para) {
+                                self.background = fill;
+                            }
                             let (own_text, mut format) = self.para(para, role, next, own.sides);
+                            self.background = outside;
                             if let Some(code) = self.contents_start(index) {
                                 text.push_object(Inline::field_start(&code), CharFormat::default());
                             }
@@ -1063,6 +1102,8 @@ impl Builder {
                 continue;
             };
             let area = grid.cell_area(&grid.cells[source]);
+            let outside = self.background;
+            self.background = grid.cells[source].fill.unwrap_or(outside);
             for shown in pictures(found, source) {
                 let mut text = RichText::default();
                 let mut format = self.picture(&mut text, shown, (area.x0 + 5.4, area.x1 - 5.4));
@@ -1094,6 +1135,7 @@ impl Builder {
                 above = Some(last.y + last.size * 0.26);
                 self.append(to, text, format)?;
             }
+            self.background = outside;
         }
         Ok(id)
     }
@@ -1102,8 +1144,6 @@ impl Builder {
         &mut self,
         place: HeaderPlace,
         repeated: &Repeated,
-        offset: i64,
-        pages: usize,
         sides: (f32, f32),
     ) -> Result<(), doc::DocError> {
         let style = self.styles.of[&Role::Body].clone();
@@ -1116,7 +1156,9 @@ impl Builder {
                 self.append(to, text, format)?;
             }
         }
-        for line in &repeated.lines {
+        for (index, line) in repeated.lines.iter().enumerate() {
+            let fields = repeated.fields.get(index).map_or(&[][..], Vec::as_slice);
+            let mut splitter = Splitter::default();
             let mut text = RichText::default();
             let mut format = tight(&style);
             let (place, tabs) = header_place(line, sides);
@@ -1126,15 +1168,15 @@ impl Builder {
             let mut end: Option<f32> = None;
             for chunk in &line.chunks {
                 let is_far = end.is_some_and(|end| chunk.x0 - end > chunk.size * 1.6);
+                let mut is_apart = end.is_none_or(|end| chunk.is_apart(end));
                 if is_far {
                     text.push_str("\t", CharFormat::default());
-                } else if end.is_some() {
+                } else if is_apart && end.is_some() {
                     text.push_str(" ", CharFormat::default());
                 }
                 end = Some(chunk.x1);
                 for run in &chunk.runs {
-                    let counted = |value| repeated.counted(value, offset, pages);
-                    for (part, counted) in split(run, counted) {
+                    for (part, counted) in splitter.split(run, is_apart, fields) {
                         let bit = Bit {
                             text: part,
                             look: run.look.clone(),
@@ -1151,6 +1193,7 @@ impl Builder {
                             None => text.push_str(&bit.text, chars),
                         }
                     }
+                    is_apart = false;
                 }
             }
             self.append(to, text, format)?;
@@ -1292,10 +1335,16 @@ fn borders(format: &mut ParaFormat, para: &Para) {
     if let Some(rule) = &last.rule {
         format.borders = Some(bottom_border(rule, last).into());
     }
-    let fill = para.lines[0].fill;
-    if fill.is_some() && para.lines.iter().all(|line| line.fill == fill) {
-        format.shading = fill.map(Color::Rgb);
+    if let Some(fill) = band_behind(para) {
+        format.shading = Some(Color::Rgb(fill));
     }
+}
+
+/// The colour behind all lines of a paragraph.
+fn band_behind(para: &Para) -> Option<u32> {
+    let fill = para.lines[0].fill?;
+    let is_all = para.lines.iter().all(|line| line.fill == Some(fill));
+    is_all.then_some(fill)
 }
 
 /// What the paragraph above leaves below it.

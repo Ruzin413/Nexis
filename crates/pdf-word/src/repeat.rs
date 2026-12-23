@@ -16,6 +16,8 @@ pub struct Repeated {
     pub shown: Vec<Shown>,
     /// The page that this is from.
     pub page: usize,
+    /// What the numbers in each line count, in their order.
+    pub fields: Vec<Vec<Option<Counted>>>,
 }
 
 /// What a number in a header counts.
@@ -122,6 +124,7 @@ pub fn take(pages: &mut [Parts], is_header: bool) -> Headers {
             lines: own.into_iter().map(|n| page.lines[n].clone()).collect(),
             shown: Vec::new(),
             page: index,
+            fields: Vec::new(),
         });
     }
     // Pictures at one place on most pages.
@@ -153,16 +156,147 @@ pub fn take(pages: &mut [Parts], is_header: bool) -> Headers {
             !is_own
         });
     }
-    choose(found)
+    let runs = Runs::of(&found);
+    for own in &mut found {
+        let lines = own.lines.iter();
+        own.fields = lines
+            .map(|line| runs.fields(line, own.page, count))
+            .collect();
+    }
+    let signatures: Vec<String> = found.iter().map(|own| runs.signature(own)).collect();
+    let mut out = choose(&found, &signatures);
+    out.offset = runs.offset;
+    // A page that would show the header of others keeps its own as text.
+    let of = |header: &Option<Repeated>| header.as_ref().map(|own| own.page);
+    let shown_on = |page: usize| match (&out.first, &out.even) {
+        (Some(first), _) if page == 0 => of(first),
+        (_, Some(even)) if page % 2 == 1 => of(even),
+        _ => of(&out.usual),
+    };
+    let keeps: Vec<bool> = (0..count)
+        .map(|page| shown_on(page).is_none_or(|from| signatures[from] != signatures[page]))
+        .collect();
+    for ((page, own), keeps) in pages.iter_mut().zip(found).zip(keeps) {
+        if keeps && !(own.lines.is_empty() && own.shown.is_empty()) {
+            page.lines.extend(own.lines);
+            page.lines.sort_by(|a, b| a.y.total_cmp(&b.y));
+            page.shown.extend(own.shown);
+        }
+    }
+    out
+}
+
+/// How the numbers of the headers go on from page to page.
+struct Runs {
+    /// By the text of a line without its numbers, and which number it is.
+    kinds: HashMap<(String, usize), Kind>,
+    /// The number of the first page less one.
+    offset: i64,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Kind {
+    /// The same on all pages.
+    Fixed(i64),
+    /// As far from the count of the pages everywhere.
+    Running(i64),
+    Other,
+}
+
+impl Runs {
+    fn of(found: &[Repeated]) -> Self {
+        let mut seen: HashMap<(String, usize), Vec<(usize, i64)>> = HashMap::new();
+        for own in found {
+            for line in &own.lines {
+                let key = key(line);
+                for (at, (_, value)) in numbers(&line.text()).into_iter().enumerate() {
+                    let list = seen.entry((key.clone(), at)).or_default();
+                    list.push((own.page, value));
+                }
+            }
+        }
+        let mut offsets: HashMap<i64, usize> = HashMap::new();
+        let kind = |list: &Vec<(usize, i64)>| {
+            let (_, first) = list[0];
+            if list.iter().all(|(_, value)| *value == first) {
+                return Kind::Fixed(first);
+            }
+            let mut counts: HashMap<i64, usize> = HashMap::new();
+            for (page, value) in list {
+                *counts.entry(value - *page as i64 - 1).or_default() += 1;
+            }
+            let best = counts
+                .into_iter()
+                .max_by_key(|(at, count)| (*count, -at.abs()));
+            match best {
+                // Numbers may start anew after the first pages.
+                Some((offset, count)) if count > 1 && count * 3 > list.len() * 2 => {
+                    Kind::Running(offset)
+                }
+                _ => Kind::Other,
+            }
+        };
+        let kinds: HashMap<(String, usize), Kind> = seen
+            .into_iter()
+            .map(|(key, list)| {
+                let kind = kind(&list);
+                if let Kind::Running(offset) = kind {
+                    *offsets.entry(offset).or_default() += list.len();
+                }
+                (key, kind)
+            })
+            .collect();
+        let best = offsets
+            .into_iter()
+            .max_by_key(|(offset, count)| (*count, -offset.abs()));
+        Self {
+            kinds,
+            offset: best.map_or(0, |(offset, _)| offset),
+        }
+    }
+
+    /// What the numbers of a line count.
+    fn fields(&self, line: &Line, page: usize, pages: usize) -> Vec<Option<Counted>> {
+        let key = key(line);
+        let all = numbers(&line.text());
+        // A line that comes once may be a page number if it says nothing else.
+        let letters = key.chars().filter(|c| c.is_alphabetic()).count();
+        let is_alone = all.len() == 1 && letters <= 5;
+        let mut has_page = false;
+        let fields = all.into_iter().enumerate().map(|(at, (_, value))| {
+            let kind = self.kinds.get(&(key.clone(), at));
+            let is_here = value == page as i64 + 1 + self.offset;
+            let own = match kind {
+                Some(Kind::Running(offset)) if *offset == self.offset => Some(Counted::Page),
+                Some(Kind::Fixed(_)) if is_alone && is_here && pages > 1 => Some(Counted::Page),
+                Some(Kind::Fixed(all)) if has_page && *all == pages as i64 => Some(Counted::Pages),
+                _ => None,
+            };
+            has_page |= own == Some(Counted::Page);
+            own
+        });
+        fields.collect()
+    }
+
+    /// The same for pages that one header does for.
+    fn signature(&self, own: &Repeated) -> String {
+        let mut out = own.shown.len().to_string();
+        for (line, fields) in own.lines.iter().zip(&own.fields) {
+            out.push('\n');
+            out += &key(line);
+            for ((_, value), field) in numbers(&line.text()).into_iter().zip(fields) {
+                match field {
+                    Some(_) => out += " #",
+                    None => out += &format!(" {value}"),
+                }
+            }
+        }
+        out
+    }
 }
 
 /// Which pages have which header.
-fn choose(found: Vec<Repeated>) -> Headers {
-    let signature = |repeated: &Repeated| -> String {
-        let lines: Vec<String> = repeated.lines.iter().map(key).collect();
-        format!("{}\n{}", repeated.shown.len(), lines.join("\n"))
-    };
-    let signatures: Vec<String> = found.iter().map(signature).collect();
+fn choose(found: &[Repeated], signatures: &[String]) -> Headers {
     let most = |pages: &mut dyn Iterator<Item = usize>| -> Option<usize> {
         let mut counts: HashMap<&str, (usize, usize)> = HashMap::new();
         for page in pages {
@@ -203,52 +337,50 @@ fn choose(found: Vec<Repeated>) -> Headers {
         out.first = Some(take(0));
     }
 
-    // Page numbers are as far from the count of the pages everywhere.
-    let mut offsets: HashMap<i64, usize> = HashMap::new();
-    for own in &found {
-        for (_, value) in own.lines.iter().flat_map(|line| numbers(&line.text())) {
-            *offsets.entry(value - own.page as i64 - 1).or_default() += 1;
-        }
-    }
-    let best = offsets.into_iter().max_by_key(|(offset, count)| {
-        // Of two that are as good, the plain one.
-        (*count, -offset.abs())
-    });
-    out.offset = best.map_or(0, |(offset, _)| offset);
     out
 }
 
-impl Repeated {
-    /// What the number `value` in this header counts.
-    pub fn counted(&self, value: i64, offset: i64, pages: usize) -> Option<Counted> {
-        if value == self.page as i64 + 1 + offset {
-            Some(Counted::Page)
-        } else if value == pages as i64 && pages > 1 {
-            Some(Counted::Pages)
-        } else {
-            None
-        }
-    }
+/// Takes the numbers that count pages out of the runs of a line.
+#[derive(Default)]
+pub struct Splitter {
+    ordinal: usize,
+    in_number: bool,
 }
 
-/// The text of a run with the numbers that count pages taken out.
-pub fn split(
-    run: &Run,
-    counted: impl Fn(i64) -> Option<Counted>,
-) -> Vec<(String, Option<Counted>)> {
-    let mut out = Vec::new();
-    let mut at = 0;
-    for (range, value) in numbers(&run.text) {
-        if let Some(counted) = counted(value) {
+impl Splitter {
+    pub fn split(
+        &mut self,
+        run: &Run,
+        // The run does not follow the one before.
+        is_apart: bool,
+        fields: &[Option<Counted>],
+    ) -> Vec<(String, Option<Counted>)> {
+        let mut out = Vec::new();
+        let mut at = 0;
+        let goes_on = self.in_number && !is_apart;
+        for (range, _) in numbers(&run.text) {
+            // A number may have several looks.
+            let is_rest = goes_on && range.start == 0;
+            if !is_rest {
+                self.ordinal += 1;
+            }
+            let field = self.ordinal.checked_sub(1).and_then(|at| fields.get(at));
+            let Some(counted) = field.copied().flatten() else {
+                continue;
+            };
             if range.start > at {
                 out.push((run.text[at..range.start].to_string(), None));
             }
-            out.push((run.text[range.clone()].to_string(), Some(counted)));
+            if !is_rest {
+                out.push((run.text[range.clone()].to_string(), Some(counted)));
+            }
             at = range.end;
         }
+        if at < run.text.len() {
+            out.push((run.text[at..].to_string(), None));
+        }
+        let last = run.text.chars().next_back();
+        self.in_number = last.map_or(goes_on, |c| digit(c).is_some());
+        out
     }
-    if at < run.text.len() {
-        out.push((run.text[at..].to_string(), None));
-    }
-    out
 }

@@ -99,6 +99,8 @@ struct Read {
     media: BTreeMap<String, Media>,
     is_scanned: bool,
     drawings: usize,
+    drawn_words: usize,
+    is_unread: bool,
 }
 
 /// The pages as one text.
@@ -112,6 +114,7 @@ struct Whole {
     tags: Tags,
     pages: Range<usize>,
     notes: notes::Notes,
+    background: Option<u32>,
     lost: Lost,
 }
 
@@ -126,6 +129,12 @@ pub struct Lost {
     pub fields: usize,
     /// Comments and marks that readers put on the pages.
     pub remarks: usize,
+    /// Words in drawings, which are parts of the pictures.
+    pub drawn_words: usize,
+    /// Pages of which nothing could be read.
+    pub unread: usize,
+    /// The file ends too early, as after a download that broke off.
+    pub is_cut: bool,
 }
 
 fn read(document: &Arc<Document>, options: &Options, progress: Progress) -> Result<Whole, Error> {
@@ -149,12 +158,15 @@ fn read(document: &Arc<Document>, options: &Options, progress: Progress) -> Resu
     let mut lost = Lost {
         fields: document.fields().len(),
         remarks: remarks(document, &pages),
+        is_cut: document.is_cut_off(),
         ..Lost::default()
     };
     let mut parts = Vec::with_capacity(read.len());
     for page in read {
         lost.scanned += usize::from(page.is_scanned);
         lost.drawings += page.drawings;
+        lost.drawn_words += page.drawn_words;
+        lost.unread += usize::from(page.is_unread);
         media.extend(page.media);
         parts.push(page.parts);
     }
@@ -164,6 +176,8 @@ fn read(document: &Arc<Document>, options: &Options, progress: Progress) -> Resu
         repeat::take(&mut parts, false),
     ];
     let notes = notes::take(&mut parts);
+    parts.iter_mut().for_each(layout::place_turned);
+    let background = page_color(&parts);
     let mut words = text::Words::new(made_by_word(document));
     for line in parts.iter().flat_map(|page| &page.lines) {
         words.add(line);
@@ -185,8 +199,18 @@ fn read(document: &Arc<Document>, options: &Options, progress: Progress) -> Resu
         tags,
         pages,
         notes,
+        background,
         lost,
     })
+}
+
+/// The colour that most pages have.
+fn page_color(pages: &[Parts]) -> Option<u32> {
+    let mut counter = styles::Counter::new();
+    for page in pages {
+        counter.add(page.background, 1);
+    }
+    counter.most().flatten()
 }
 
 /// How many comments and marks there are; links and fields are none.
@@ -232,9 +256,9 @@ pub fn convert_and_tell(
         targets,
         media: whole.media,
         words: whole.words,
-        pages: whole.pages.len(),
         properties: properties(document),
         notes: whole.notes,
+        background: whole.background,
     })?;
     Ok((doc, whole.lost))
 }
@@ -352,9 +376,18 @@ fn read_page(
     links: &[(Area, u32)],
     tags: &Tags,
 ) -> Result<Read, Error> {
-    let parts = renderer.parts(page)?;
-    let mut sheet = page::read(parts, links, &options.families);
-    for piece in &mut sheet.pieces {
+    // A page that cannot be read is no reason to lose the others.
+    let parts = renderer.parts(page).ok();
+    let is_unread = parts.is_none();
+    let mut sheet = match parts {
+        Some(parts) => page::read(parts, links, &options.families),
+        None => page::Sheet {
+            width: 612.0,
+            height: 792.0,
+            ..page::Sheet::default()
+        },
+    };
+    for piece in sheet.pieces.iter_mut().chain(&mut sheet.turned) {
         piece.mark = piece.mark.and_then(|mark| tags.paragraph(page, mark));
     }
     let texts = tags.pictures.get(&page);
@@ -364,8 +397,10 @@ fn read_page(
         }
     }
     let mut media = BTreeMap::new();
+    let is_scan = sheet.is_scan;
     let size = sheet.width * sheet.height;
-    let has_text = !sheet.pieces.is_empty();
+    let has_text = !sheet.pieces.is_empty() || !sheet.turned.is_empty();
+    let drawn_words = sheet.drawn_words;
     let is_scanned = !has_text
         && sheet
             .shown
@@ -373,9 +408,9 @@ fn read_page(
             .any(|shown| shown.area.width() * shown.area.height() > size * 0.5);
     let drawings = sheet.shown.iter().filter(|s| s.picture.is_none()).count();
     // The picture of a scanned page is not needed when its text is there.
-    sheet
-        .shown
-        .retain(|shown| !has_text || shown.area.width() * shown.area.height() < size * 0.8);
+    sheet.shown.retain(|shown| {
+        !has_text || !is_scan || shown.area.width() * shown.area.height() < size * 0.8
+    });
     let mut painted = None;
     for (index, shown) in sheet.shown.iter_mut().enumerate() {
         let known = shown
@@ -417,6 +452,8 @@ fn read_page(
         media,
         is_scanned,
         drawings,
+        drawn_words,
+        is_unread,
     })
 }
 

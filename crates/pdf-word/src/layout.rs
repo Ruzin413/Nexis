@@ -1,9 +1,10 @@
 //! What lies on a page: lines of text, tables and pictures, in columns.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use crate::grid::{self, Grid, GridCell};
-use crate::page::{Area, Extras, Letter, Look, Piece, Rule, Sheet, Shown};
+use crate::page::{Area, Extras, Letter, Look, Piece, Rule, Sheet, Shown, turned};
 
 /// Letters with one look.
 #[derive(Clone, Debug, PartialEq)]
@@ -52,9 +53,13 @@ pub struct Line {
 pub struct Boxed {
     pub area: Area,
     /// The width and colour of the frame.
-    pub line: (f32, u32),
+    pub line: Option<(f32, u32)>,
     pub fill: Option<u32>,
+    /// Their places are those before the box is turned.
     pub lines: Vec<Line>,
+    pub inner: Area,
+    /// Clockwise, in degrees.
+    pub turn: i16,
 }
 
 #[derive(Clone, Debug)]
@@ -78,6 +83,8 @@ pub struct Float {
     pub thing: Thing,
     /// The text lies on it; else it goes around.
     pub is_behind: bool,
+    /// It has a place on the page, whatever the text does.
+    pub on_page: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -192,6 +199,9 @@ pub struct Parts {
     pub rules: Vec<Rule>,
     /// Where the footnotes start and end that were taken out.
     pub notes: Option<(f32, f32)>,
+    /// Text that is turned.
+    pub turned: Vec<Boxed>,
+    pub background: Option<u32>,
 }
 
 /// Cells whose lines between columns are left out, though each column has a
@@ -342,10 +352,13 @@ pub fn parts(mut sheet: Sheet) -> Parts {
     let boxes = boxes.filter(|(_, own)| !own.is_empty());
     let boxes = boxes.map(|((area, line, fill), own)| Boxed {
         area,
-        line,
+        line: Some(line),
         fill,
         lines: lines(own),
+        inner: area,
+        turn: 0,
     });
+    let turned = turned_text(&sheet, &looks);
     let mut lines = lines(outside);
     let half = sheet.width * 0.5;
     for line in &mut lines {
@@ -384,6 +397,93 @@ pub fn parts(mut sheet: Sheet) -> Parts {
         boxes: boxes.collect(),
         rules,
         notes: None,
+        turned,
+        background: sheet.background,
+    }
+}
+
+/// Turned text in boxes: lines beside one another are in one.
+fn turned_text(sheet: &Sheet, looks: &[Arc<Look>]) -> Vec<Boxed> {
+    let mut by_turn: BTreeMap<i16, Vec<Chunk>> = BTreeMap::new();
+    for piece in &sheet.turned {
+        let own = by_turn.entry(piece.turn).or_default();
+        own.extend(chunk(sheet, looks, piece, &piece.letters));
+    }
+    let mut out: Vec<Boxed> = Vec::new();
+    for (turn, chunks) in by_turn {
+        let mut groups: Vec<Vec<Line>> = Vec::new();
+        for line in lines(chunks) {
+            let near = groups.iter_mut().find(|group| {
+                let above = &group[group.len() - 1];
+                line.y - above.y < line.size.max(above.size) * 1.8
+                    && line.x0 < above.x1
+                    && line.x1 > above.x0
+            });
+            match near {
+                Some(group) => group.push(line),
+                None => groups.push(vec![line]),
+            }
+        }
+        for lines in groups {
+            let areas = lines.iter().map(|line| Area {
+                y0: line.y - line.size,
+                y1: line.y + line.size * 0.3,
+                ..line.area()
+            });
+            let Some(inner) = areas.reduce(|a, b| a.join(&b)) else {
+                continue;
+            };
+            let (x, y) = ((inner.x0 + inner.x1) / 2.0, (inner.y0 + inner.y1) / 2.0);
+            let (x, y) = turned(x, y, -turn);
+            // Room for letters that another font makes a little wider.
+            let (w, h) = (inner.width() * 0.52 + 2.0, inner.height() / 2.0);
+            out.push(Boxed {
+                area: Area {
+                    x0: x - w,
+                    y0: y - h,
+                    x1: x + w,
+                    y1: y + h,
+                },
+                line: None,
+                fill: None,
+                lines,
+                inner,
+                turn,
+            });
+        }
+    }
+    out
+}
+
+/// Gives turned text to the line next to it, for its place in the file. Without
+/// any line on the page it becomes one that is not turned.
+pub fn place_turned(page: &mut Parts) {
+    for boxed in std::mem::take(&mut page.turned) {
+        let middle = (boxed.area.y0 + boxed.area.y1) / 2.0;
+        let near = page.lines.iter_mut().min_by(|a, b| {
+            let far = |line: &Line| (line.y - middle).abs();
+            far(a).total_cmp(&far(b))
+        });
+        match near {
+            Some(line) => line.floats.push(Float {
+                thing: Thing::Boxed(boxed),
+                is_behind: false,
+                on_page: true,
+            }),
+            None => {
+                let down = boxed.area.y0 - boxed.inner.y0;
+                let right = boxed.area.x0.max(0.0) - boxed.inner.x0;
+                page.lines.extend(boxed.lines.into_iter().map(|mut line| {
+                    line.y += down;
+                    (line.x0, line.x1) = (line.x0 + right, line.x1 + right);
+                    for chunk in &mut line.chunks {
+                        chunk.y += down;
+                        (chunk.x0, chunk.x1) = (chunk.x0 + right, chunk.x1 + right);
+                    }
+                    line
+                }));
+            }
+        }
     }
 }
 

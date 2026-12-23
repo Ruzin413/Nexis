@@ -134,27 +134,57 @@ pub fn family_name(font: &FontRequest, families: &[String]) -> String {
     }
 }
 
+const MARKERS: [Highlight; 15] = [
+    Highlight::Yellow,
+    Highlight::Green,
+    Highlight::Cyan,
+    Highlight::Magenta,
+    Highlight::Blue,
+    Highlight::Red,
+    Highlight::DarkBlue,
+    Highlight::DarkCyan,
+    Highlight::DarkGreen,
+    Highlight::DarkMagenta,
+    Highlight::DarkRed,
+    Highlight::DarkYellow,
+    Highlight::DarkGray,
+    Highlight::LightGray,
+    Highlight::Black,
+];
+
+/// How bright a colour is, from 0 to 1, as the eye sees it.
+fn brightness(color: u32) -> f32 {
+    let part = |shift: u32| {
+        let value = ((color >> shift) & 255) as f32 / 255.0;
+        value * value
+    };
+    0.2126 * part(16) + 0.7152 * part(8) + 0.0722 * part(0)
+}
+
+/// Whether text in one colour can be read on the other.
+pub fn is_readable(text: u32, behind: u32) -> bool {
+    let (a, b) = (brightness(text), brightness(behind));
+    (a.max(b) + 0.05) / (a.min(b) + 0.05) > 1.6
+}
+
+/// The marker colour nearest to `behind` on which `text` can be read.
+pub fn marker_behind(behind: u32, text: u32) -> Highlight {
+    let far = |rgb: u32| -> u32 {
+        let part = |shift: u32| ((rgb >> shift) & 255).abs_diff((behind >> shift) & 255);
+        part(0).pow(2) + part(8).pow(2) + part(16).pow(2)
+    };
+    let all = MARKERS
+        .into_iter()
+        .filter_map(|marker| Some((marker, marker.rgb()?)));
+    let readable = all.filter(|(_, rgb)| is_readable(text, *rgb));
+    let best = readable.min_by_key(|(_, rgb)| far(*rgb));
+    best.map_or(Highlight::Black, |(marker, _)| marker)
+}
+
 /// Word's marker colour for 0xRRGGBB.
 pub fn highlight(color: u32) -> Option<Highlight> {
-    use Highlight::*;
-    [
-        Yellow,
-        Green,
-        Cyan,
-        Magenta,
-        Blue,
-        Red,
-        DarkBlue,
-        DarkCyan,
-        DarkGreen,
-        DarkMagenta,
-        DarkRed,
-        DarkYellow,
-        DarkGray,
-        LightGray,
-    ]
-    .into_iter()
-    .find(|highlight| {
+    let mut markers = MARKERS.into_iter();
+    markers.find(|highlight| {
         highlight.rgb().is_some_and(|rgb| {
             let far = |shift: u32| ((rgb >> shift) & 255).abs_diff((color >> shift) & 255);
             far(0) <= 2 && far(8) <= 2 && far(16) <= 2
@@ -193,6 +223,17 @@ mod tests {
         ] {
             assert_eq!(name(base), family, "{base}");
         }
+    }
+
+    #[test]
+    fn white_text_gets_a_marker_that_shows_it() {
+        assert!(!is_readable(0xFFFFFF, 0xF2F2F2));
+        assert!(is_readable(0xFFFFFF, 0x4472C4));
+        assert_eq!(marker_behind(0x000000, 0xFFFFFF), Highlight::Black);
+        assert_eq!(marker_behind(0x1F2A7A, 0xFFFFFF), Highlight::DarkBlue);
+        // On a light box white can only stand on something darker.
+        let own = marker_behind(0xEEEEEE, 0xFFFFFF).rgb().unwrap();
+        assert!(is_readable(0xFFFFFF, own));
     }
 
     #[test]

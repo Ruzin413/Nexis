@@ -9,7 +9,7 @@ libraries do the window (GPUI), letter shapes (HarfRust, Skrifa), line breaks
 Fonts, icons, word lists and the definitions of the shapes also come from open
 sources; their licenses are in the repository.
 
-This is the list of everything done so far. State: 23 December 2026, 23:00.
+This is the list of everything done so far. State: 23 December 2026, 23:30.
 
 **What the words mean here**
 
@@ -229,8 +229,7 @@ themes, slide sorter, notes, guides.
 - **Edit as a Word document** makes a new Word document out of a PDF, with real
   footnotes, tables, lists, headings and pictures. Good with files made by Word.
   With PDFs of others it still makes faults: it takes other fonts, needs more pages,
-  loses frames, check boxes and text on dark boxes, breaks up formulas and text
-  that stands upright, and may take a number in a header for the page number.
+  loses some frames and check boxes, and breaks up formulas.
 - Save as PDF from Word, Excel and PowerPoint.
 
 ## Built and tested, but no button in the app yet

@@ -421,6 +421,7 @@ fn take_floats(blocks: Vec<Block>, sides: (f32, f32)) -> Vec<Block> {
                     line.floats.push(Float {
                         thing: thing.clone(),
                         is_behind,
+                        on_page: false,
                     });
                 }
                 if !is_behind && beside.contains(&at) {
@@ -464,7 +465,7 @@ fn framed(boxed: Boxed) -> Table {
                 fill: boxed.fill.filter(|color| *color != 0xFF_FFFF),
                 lines: [true; 4],
             }],
-            line: Some(boxed.line),
+            line: boxed.line,
         },
         cells: vec![boxed.lines],
         is_ruled: true,

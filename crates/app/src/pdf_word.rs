@@ -33,6 +33,23 @@ pub fn convert(document: &Arc<Document>, progress: Progress) -> Result<(Doc, Str
 /// What could not be taken over, in one line; empty if nothing.
 fn told(lost: &Lost, pages: usize) -> String {
     let mut out = Vec::new();
+    let read = pages.saturating_sub(lost.unread);
+    if lost.is_cut {
+        let count = match read {
+            0 => "no page".to_owned(),
+            1 => "one page".into(),
+            n => format!("{n} pages"),
+        };
+        out.push(format!(
+            "The PDF file is damaged: its end is missing, as after a download that broke off. \
+             Only what is left could be read, {count}."
+        ));
+    } else if lost.unread > 0 {
+        out.push(match lost.unread {
+            1 => "One page is damaged and could not be read.".into(),
+            n => format!("{n} pages are damaged and could not be read."),
+        });
+    }
     match lost.scanned {
         0 => {}
         n if n == pages => out.push(
@@ -46,9 +63,16 @@ fn told(lost: &Lost, pages: usize) -> String {
         )),
     }
     if lost.scanned < pages && lost.drawings > 0 {
+        let words = match lost.drawn_words {
+            0 => "",
+            _ => ", with the words in them",
+        };
         out.push(match lost.drawings {
-            1 => "One drawing became a picture.".into(),
-            n => format!("{n} drawings became pictures."),
+            1 => format!(
+                "One drawing became a picture{}.",
+                words.replace("them", "it")
+            ),
+            n => format!("{n} drawings became pictures{words}."),
         });
     }
     if lost.fields > 0 {
@@ -100,5 +124,12 @@ mod tests {
             ..nothing
         };
         assert!(told(&form, 1).ends_with("A comment or mark was left out."));
+        let cut = Lost {
+            is_cut: true,
+            unread: 1,
+            ..nothing
+        };
+        assert!(told(&cut, 2).starts_with("The PDF file is damaged"));
+        assert!(told(&cut, 2).ends_with("could be read, one page."));
     }
 }
