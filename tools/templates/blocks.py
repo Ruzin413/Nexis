@@ -188,7 +188,7 @@ def numbers(deck, d, s, x, y, w, h):
     """"items" with a "value" in large letters and what it means as "text"."""
     items = s["items"][:6]
     n = len(items)
-    if s.get("way") == "down":
+    if s.get("style") == "down":
         rh = h / n
         size, _ = whole(deck, items, "value", w * 0.34, 48, 18, rh * 0.8)
         ts, _ = texts(deck, items, "text", w * 0.6, 20, 12, rh - 14)

@@ -497,6 +497,7 @@ mod tests {
                 }
             };
             if let Some(folder) = &folder {
+                std::fs::create_dir_all(folder).unwrap();
                 std::fs::write(folder.join(format!("{i}.{kind}")), bytes).unwrap();
             }
         }

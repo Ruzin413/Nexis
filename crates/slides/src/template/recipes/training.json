@@ -136,7 +136,7 @@
       "text": "Read the case on your sheet: 5 minutes\nWrite down two ways to solve it: 10 minutes\nChoose one and say why: 5 minutes",
       "show": {
         "kind": "numbers",
-        "way": "down",
+        "style": "down",
         "items": [{"value": "3", "text": "people in a group"}, {"value": "20", "text": "minutes in all"}, {"value": "1", "text": "answer from each group"}]
       }
     },

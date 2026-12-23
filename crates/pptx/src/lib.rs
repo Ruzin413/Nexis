@@ -44,6 +44,7 @@ mod resize;
 mod shapes;
 mod show;
 mod single;
+mod snippet;
 mod template;
 mod text;
 mod transitions;
@@ -73,6 +74,7 @@ pub use fonts::EmbeddedFont;
 pub use form_reuse::Reused;
 pub use properties::Properties;
 pub use single::{SingleLink, read_single, write_single};
+pub use snippet::read_shapes;
 pub use template::{blank, save_new};
 
 pub(crate) const REL_BASE: &str =

@@ -28,6 +28,11 @@ fn between(a: u32, b: u32, share: f32) -> u32 {
 /// The same accents on white, on a light tint, on the theme's dark color
 /// and on near black.
 pub fn variants(c: &Colors) -> [Colors; VARIANTS] {
+    // A template brings its own.
+    let own = crate::template::ours::sets_with(c);
+    if let Some(own) = own.and_then(|s| <[Colors; VARIANTS]>::try_from(s).ok()) {
+        return own;
+    }
     // A built-in theme's own numbers, so that a variant leads back to it.
     let own = COLOR_THEMES.iter().find(|t| t.1[4..10] == c[4..10]);
     let c = own.map_or(c, |t| &t.1);
